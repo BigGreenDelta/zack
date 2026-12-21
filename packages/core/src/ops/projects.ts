@@ -35,7 +35,12 @@ import {
 import { isTimeOwner, timeOwner } from "../time/access.ts";
 import { dayAt, range, timezone } from "../time/calendar.ts";
 import { cents, clientRef, getClient } from "../time/master.ts";
-import { defineOp, idempotencyKey, type RunContext } from "./define.ts";
+import {
+  defineOp,
+  idempotencyKey,
+  type OpContext,
+  type RunContext,
+} from "./define.ts";
 import { Deletion, dryRun } from "./deletion.ts";
 import {
   actorRef,
@@ -54,6 +59,7 @@ import {
   stamp,
   taskRef,
   title,
+  today,
   workspaceUrl,
 } from "./fields.ts";
 import { insertMemoryDoc, runPlaybook } from "./memory.ts";
@@ -80,6 +86,7 @@ import {
 } from "./memory-core.ts";
 import { memoryVisibility } from "./memory-visibility.ts";
 import { taskDecision } from "./task-decisions.ts";
+import { taskBlocked } from "./tasks.ts";
 
 type Project = typeof s.project.$inferSelect;
 function publicProject<T extends Project>(project: T, money: boolean) {
@@ -98,18 +105,84 @@ function withoutProjectTime<T extends Project>(project: T) {
   };
 }
 
+function openProjectTasks(ctx: OpContext) {
+  return and(
+    eq(s.task.projectId, s.project.id),
+    memoryVisibility(ctx.actor).canSeeTask(),
+    inArray(s.task.status, ["backlog", "todo", "doing", "review"]),
+  );
+}
+
+function healthCounts(ctx: OpContext) {
+  return {
+    blockedCount:
+      sql<number>`count(${s.task.id}) filter (where ${taskBlocked()})`.mapWith(
+        Number,
+      ),
+    overdueCount:
+      sql<number>`count(${s.task.id}) filter (where ${s.task.dueOn} < ${today(ctx)})`.mapWith(
+        Number,
+      ),
+  };
+}
+
+function withHealth<
+  T extends Pick<Project, "health"> & {
+    blockedCount: number;
+    overdueCount: number;
+  },
+>(row: T) {
+  const risk = Math.max(row.blockedCount, row.overdueCount);
+  const autoHealth: s.ProjectHealth =
+    risk >= 2 ? "off_track" : risk ? "at_risk" : "on_track";
+  const healthSource: "manual" | "auto" = row.health ? "manual" : "auto";
+  return { ...row, health: row.health ?? autoHealth, healthSource };
+}
+
+export async function activeProjectHealth(ctx: OpContext) {
+  const rows = await ctx.db
+    .select({
+      slug: s.project.slug,
+      name: s.project.name,
+      tier: s.project.tier,
+      focus: s.project.focus,
+      statusText: s.project.statusText,
+      statusAt: s.project.statusAt,
+      health: s.project.health,
+      ...healthCounts(ctx),
+    })
+    .from(s.project)
+    .leftJoin(s.task, openProjectTasks(ctx))
+    .where(
+      and(
+        memoryVisibility(ctx.actor).canSeeProject(),
+        isNull(s.project.archivedAt),
+        isNull(s.project.dormantAt),
+      ),
+    )
+    .groupBy(s.project.id)
+    .orderBy(s.project.sort, s.project.name);
+  return rows.map(withHealth);
+}
+
 async function projectView(ctx: RunContext, project: Project) {
   const time = await isAreaOn(ctx.db, "time");
   const client =
     time && project.clientId ? await getClient(ctx, project.clientId) : null;
-  return {
+  const [counts] = await ctx.db
+    .select(healthCounts(ctx))
+    .from(s.project)
+    .leftJoin(s.task, openProjectTasks(ctx))
+    .where(eq(s.project.id, project.id));
+  return withHealth({
+    ...counts,
     ...publicProject(
       time ? project : withoutProjectTime(project),
       time && (await isTimeOwner(ctx)),
     ),
     url: workspaceUrl(ctx, `/projekte/${project.slug}`),
     client: client && { id: client.id, name: client.name },
-  };
+  });
 }
 
 import { fieldLimits } from "../text-limits.ts";
@@ -172,6 +245,7 @@ const list = defineOp({
     const rows = await ctx.db
       .select({
         ...getTableColumns(s.project),
+        ...healthCounts(ctx),
         client: { id: s.client.id, name: s.client.name },
         open: {
           total: count(s.task.id),
@@ -187,15 +261,10 @@ const list = defineOp({
       })
       .from(s.project)
       .leftJoin(s.client, eq(s.client.id, s.project.clientId))
-      .leftJoin(
-        s.task,
-        and(
-          eq(s.task.projectId, s.project.id),
-          inArray(s.task.status, ["backlog", "todo", "doing", "review"]),
-        ),
-      )
+      .leftJoin(s.task, openProjectTasks(ctx))
       .where(
         and(
+          memoryVisibility(ctx.actor).canSeeProject(),
           archivedOnly
             ? isNotNull(s.project.archivedAt)
             : archived
@@ -217,9 +286,11 @@ const list = defineOp({
     const time = await isAreaOn(ctx.db, "time");
     const money = time && (await isTimeOwner(ctx));
     return rows.map((row) =>
-      publicProject(
-        time ? row : { ...withoutProjectTime(row), client: null },
-        money,
+      withHealth(
+        publicProject(
+          time ? row : { ...withoutProjectTime(row), client: null },
+          money,
+        ),
       ),
     );
   },
@@ -659,12 +730,16 @@ const update = defineOp({
 export async function setProjectStatus(
   ctx: RunContext,
   slug: string,
-  text: string,
+  text?: string,
+  health?: s.ProjectHealth | null,
 ) {
-  checkText(ctx, "status", text);
+  if (text === undefined && health === undefined)
+    validation("Provide text or health.");
+  if (text !== undefined) checkText(ctx, "status", text);
   const now = stamp(ctx);
   return ctx.audit.update("project", await getProject(ctx, slug), {
     statusText: text,
+    health,
     statusAt: now,
     statusBy: ctx.actor.id,
     dormantAt: null,
@@ -677,11 +752,20 @@ const status = defineOp({
   kind: "write",
   positional: ["slug", "text"],
   input: z.strictObject({
-    slug: projectRef,
-    text: body.describe("Current project status."),
+    slug: projectRef.optional(),
+    project: projectRef.optional(),
+    text: body.optional().describe("Current project status."),
+    health: z
+      .enum(s.projectHealthValues)
+      .nullable()
+      .optional()
+      .describe("Manual health, or null to resume automatic health."),
   }),
-  async handler(ctx, { slug, text }) {
-    return projectView(ctx, await setProjectStatus(ctx, slug, text));
+  async handler(ctx, { slug, project, text, health }) {
+    const ref = slug ?? project;
+    if (!ref || (slug && project && slug !== project))
+      validation("Provide one project slug.");
+    return projectView(ctx, await setProjectStatus(ctx, ref, text, health));
   },
 });
 const archive = defineOp({

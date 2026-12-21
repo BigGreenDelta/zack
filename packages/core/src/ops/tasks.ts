@@ -6,7 +6,7 @@ import {
   inArray,
   isNotNull,
   isNull,
-  notExists,
+  not,
   notInArray,
   or,
   sql,
@@ -25,6 +25,7 @@ import { fieldLimits } from "../text-limits.ts";
 import { elapsed, iso, spanEnd } from "../time/calendar.ts";
 import { queryEntries } from "../time/entries.ts";
 import { stopTaskTimer } from "../time/mutations.ts";
+import { unsnoozeInboxForTarget } from "./collaboration.ts";
 import {
   defineOp,
   idempotencyKey,
@@ -593,8 +594,7 @@ export async function settleDraft(ctx: RunContext, id: string) {
   const expiresAt = record
     ? task.expiresAt || daysAfter(ctx.now, recordDays).toISOString()
     : null;
-  if (expiresAt !== task.expiresAt)
-    await ctx.audit.update("task", task, { expiresAt });
+  if (expiresAt !== task.expiresAt) await updateTask(ctx, task, { expiresAt });
 }
 
 /** The acting agent created or holds this record. */
@@ -769,6 +769,25 @@ export async function listTasks(
   }));
 }
 
+async function updateTask(
+  ctx: RunContext,
+  task: Task,
+  values: Partial<typeof s.task.$inferInsert>,
+) {
+  const changed = await ctx.audit.update("task", task, values);
+  await unsnoozeInboxForTarget(ctx.db, { taskId: task.id });
+  return changed;
+}
+
+/** One manual blocker or any unfinished incoming dependency keeps the task blocked. */
+export function taskBlocked() {
+  return sql<boolean>`(${s.task.blocker} is not null or exists (
+    select 1 from ${s.taskLink} incoming join ${s.task} blocker on blocker.id = incoming.from_id
+    where incoming.to_id = ${s.task.id} and incoming.kind = 'blocks'
+      and blocker.status not in ('done', 'trash')
+  ))`;
+}
+
 async function notifyCompletion(
   ctx: RunContext,
   completed: Task,
@@ -776,10 +795,9 @@ async function notifyCompletion(
 ) {
   // addressAgentChanges already signals the creator and each waiting agent.
   pushTaskUpdate(ctx, completed, completed.creatorId, { kind: "done", note });
-  const blocker = alias(s.task, "blocker");
-  const link = alias(s.taskLink, "incoming");
   const ready = await ctx.db
     .select({
+      id: s.task.id,
       num: s.task.num,
       title: s.task.title,
       assigneeId: s.task.assigneeId,
@@ -789,26 +807,16 @@ async function notifyCompletion(
     .innerJoin(s.task, eq(s.task.id, s.taskLink.toId))
     .where(
       and(
-        // A separate manual blocker is cleared only by task.unblock.
-        isNull(s.task.blocker),
+        not(taskBlocked()),
         eq(s.taskLink.fromId, completed.id),
         eq(s.taskLink.kind, "blocks"),
         notInArray(s.task.status, ["done", "trash"]),
-        notExists(
-          ctx.db
-            .select({ id: link.id })
-            .from(link)
-            .innerJoin(blocker, eq(blocker.id, link.fromId))
-            .where(
-              and(
-                eq(link.toId, s.task.id),
-                eq(link.kind, "blocks"),
-                notInArray(blocker.status, ["done", "trash"]),
-              ),
-            ),
-        ),
       ),
     );
+  if (ready.length)
+    await unsnoozeInboxForTarget(ctx.db, {
+      taskId: ready.map((row) => row.id),
+    });
   for (const task of ready)
     pushTaskUpdate(ctx, task, task.assigneeId ?? task.creatorId, {
       kind: "unblocked",
@@ -907,7 +915,7 @@ export async function transition(
   }
   if (next === "done" && (await isAreaOn(ctx.db, "time")))
     await stopTaskTimer(ctx, task);
-  const changed = await ctx.audit.update("task", task, {
+  const changed = await updateTask(ctx, task, {
     assigneeId,
     runPreference:
       assigneeId !== undefined && assigneeId !== task.assigneeId
@@ -1481,7 +1489,7 @@ const update = defineOp({
       change.expiresAt = expiry(ctx, fields.dueOn);
     }
     if (!Object.keys(change).length) return { ...task, suggestion, ...receipt };
-    const result = await ctx.audit.update("task", task, {
+    const result = await updateTask(ctx, task, {
       ...change,
       updatedAt: stamp(ctx),
     });
@@ -1637,7 +1645,7 @@ export const assignTask = defineOp({
     // Claiming an unassigned task begins work. Any other agent reassignment leaves work behind.
     if (task.assigneeId || assigneeId !== ctx.actor.id)
       requireStand(ctx, task, { forOwnerId });
-    const changed = await ctx.audit.update("task", task, {
+    const changed = await updateTask(ctx, task, {
       assigneeId,
       expiresAt: role.expiresAt,
       runPreference: null,
@@ -1725,7 +1733,7 @@ const decline = defineOp({
     const changed =
       task.status === "doing"
         ? await transition(ctx, task, "todo", { assigneeId })
-        : await ctx.audit.update("task", task, {
+        : await updateTask(ctx, task, {
             assigneeId,
             runPreference: null,
             stand: inheritedStand(task),
@@ -1789,7 +1797,7 @@ const block = defineOp({
       },
     );
     const blocker = status ?? text;
-    const changed = await ctx.audit.update("task", task, {
+    const changed = await updateTask(ctx, task, {
       blocker,
       updatedAt: stamp(ctx),
     });
@@ -1843,7 +1851,7 @@ const unblock = defineOp({
   async handler(ctx, { id }) {
     const task = await getTask(ctx, id);
     if (!task.blocker) return task;
-    const changed = await ctx.audit.update("task", task, {
+    const changed = await updateTask(ctx, task, {
       blocker: null,
       updatedAt: stamp(ctx),
     });
@@ -1891,7 +1899,7 @@ const answer = defineOp({
       ctx.actor.kind === "human" &&
       asker?.kind === "agent" &&
       (!task.assigneeId || task.assigneeId === ctx.actor.id);
-    const changed = await ctx.audit.update("task", task, {
+    const changed = await updateTask(ctx, task, {
       answer,
       selections,
       answerBy: ctx.actor.id,
@@ -1967,7 +1975,7 @@ const extend = defineOp({
         task.expiresAt ? new Date(task.expiresAt).getTime() : 0,
       ),
     );
-    const result = await ctx.audit.update("task", task, {
+    const result = await updateTask(ctx, task, {
       expiresAt: daysAfter(from, 7).toISOString(),
       updatedAt: stamp(ctx),
     });

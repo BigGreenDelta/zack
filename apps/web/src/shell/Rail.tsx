@@ -60,7 +60,7 @@ export function toggleRail() {
 
 /** A destination. The current one is a lit strip of glass. */
 const itemClass =
-  "group/item relative flex h-8 shrink-0 items-center short:h-7 gap-[11px] rounded-[10px] px-2.5 text-[14.5px] font-medium text-contrast/90 outline-none transition-[background-color] duration-150 ease-out hover-fine:bg-fill-2 active:bg-fill-1 focus-visible:outline-solid data-[status=active]:text-contrast data-[status=active]:glass-lit rail-collapsed:w-10 rail-collapsed:justify-center rail-collapsed:px-0 pointer-coarse:h-11 pointer-coarse:text-lede";
+  "group/item relative flex h-8 shrink-0 items-center short:h-7 gap-[11px] rounded-[10px] px-2.5 text-[14.5px] font-medium text-contrast/90 outline-none transition-[background-color,color] duration-150 ease-out hover-fine:bg-fill-2 hover-fine:text-contrast active:bg-fill-1 active:duration-0 focus-visible:outline-solid data-[status=active]:text-contrast data-[status=active]:glass-lit rail-collapsed:w-10 rail-collapsed:justify-center rail-collapsed:px-0 pointer-coarse:h-11 pointer-coarse:text-lede";
 
 /** Destinations a task can be dropped on: the same as P, B and the pinboard. */
 const taskDrops: Partial<Record<NavItem["to"], TaskDrop>> = {
@@ -99,7 +99,7 @@ function NavLink({ item, count }: { item: NavItem; count?: number }) {
         {t(item.label)}
       </span>
       {count ? (
-        <span className="chrome-face tabular flex h-5 min-w-[22px] items-center justify-center rounded-full px-1.5 text-[12px] font-bold rail-collapsed:absolute rail-collapsed:-top-0.5 rail-collapsed:-right-0.5 rail-collapsed:h-4 rail-collapsed:min-w-4 rail-collapsed:px-1 rail-collapsed:text-[10px]">
+        <span className="chrome-face tabular flex h-5 min-w-[22px] shrink-0 items-center justify-center rounded-full px-1.5 text-[12px] leading-none font-bold rail-collapsed:absolute rail-collapsed:-top-0.5 rail-collapsed:-right-0.5 rail-collapsed:h-4 rail-collapsed:min-w-4 rail-collapsed:px-1 rail-collapsed:text-[10px]">
           {count}
           <span className="sr-only"> {t("shell.unread")}</span>
         </span>
@@ -353,7 +353,7 @@ function RailNewTask() {
         data-sound="press"
         onClick={newTask}
         aria-label={t("shell.newTask")}
-        className="press group mt-2 flex h-[46px] short:h-10 w-full shrink-0 items-center gap-2.5 rounded-full bg-control pr-3 pl-[5px] text-left shadow-[inset_0_1px_0_rgb(255_255_255/0.14),inset_0_0_0_1px_rgb(255_255_255/0.07)] outline-none transition-[background-color] duration-150 hover-fine:bg-control-hover focus-visible:outline-solid rail-collapsed:size-[46px] rail-collapsed:justify-center rail-collapsed:px-0"
+        className="press group mt-2 flex h-[46px] short:h-10 w-full shrink-0 items-center gap-2.5 rounded-full bg-control pr-3 pl-[5px] text-left shadow-[var(--specular),inset_0_0_0_1px_var(--color-line)] outline-none transition-[background-color] duration-150 hover-fine:bg-control-hover focus-visible:outline-solid rail-collapsed:size-[46px] rail-collapsed:justify-center rail-collapsed:px-0"
       >
         <span className="chrome-orb grid size-9 shrink-0 place-items-center rounded-full transition-[filter] duration-150 group-hover:brightness-[1.08]">
           <IconPlus size={17} strokeWidth={1.8} />
@@ -514,7 +514,7 @@ export function Rail({
               type="button"
               onClick={toggleRail}
               aria-label={t("shell.sidebarToggle")}
-              className="flex size-8 items-center justify-center rounded-[10px] text-text-2 outline-none transition-colors duration-150 hover-fine:bg-fill-2 hover-fine:text-text focus-visible:outline-solid active:scale-[0.92]"
+              className="press flex size-8 items-center justify-center rounded-[10px] text-text-2 outline-none transition-[background-color,color,transform] duration-150 hover-fine:bg-fill-2 hover-fine:text-text focus-visible:outline-solid pointer-coarse:size-11"
             >
               <IconSidebar />
             </button>

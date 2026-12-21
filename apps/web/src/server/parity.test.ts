@@ -6,7 +6,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { createMcpHandler } from "@modelcontextprotocol/server";
-
 import {
   type AreaState,
   browserOnly,
@@ -16,6 +15,7 @@ import {
   invokeOpWithEvents,
   type ManifestEntry,
   manifest,
+  type OpContext,
   operations,
   readAreas,
   schema,
@@ -23,6 +23,7 @@ import {
 import { zackProvider } from "@zack/core/code/zack";
 import { createZackMcp, groupedMcpManifest } from "@zack/core/mcp";
 import { createTestDb, enableTestAreas } from "@zack/core/testing";
+import { eq } from "drizzle-orm";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import { commandTree } from "../../../../packages/cli/src/commands.ts";
 import { getOpenApi, getOps, getTypes, postOp } from "./http.server";
@@ -913,8 +914,21 @@ it("splits Code Mode into read-only execute and typed apply writes", async () =>
   expect(minted.isError).toBeUndefined();
   const retried = await rpc("tools/call", { name: "apply", arguments: mint });
   expect(retried.isError).toBeUndefined();
-  expect(retried.structuredContent).toEqual(minted.structuredContent);
   expect(await tokens()).toHaveLength(before + 1);
+  // The bearer token is shown once: the receipt keeps only its metadata.
+  const token = minted.structuredContent.results[0].data;
+  expect(token.token).toMatch(/^zk_/);
+  const { token: _secret, ...metadata } = token;
+  expect(retried.structuredContent.results[0].data).toEqual({
+    ...metadata,
+    secretOmitted: true,
+  });
+  const receipts = await database.db
+    .select()
+    .from(schema.idempotencyKey)
+    .where(eq(schema.idempotencyKey.actorId, areaOwner.id));
+  expect(receipts.map(({ key }) => key)).toContain("apply-token-check:1");
+  expect(JSON.stringify(receipts)).not.toContain(token.token);
   // The same key with a different write is refused, not run.
   const changed = await rpc("tools/call", {
     name: "apply",
@@ -926,6 +940,29 @@ it("splits Code Mode into read-only execute and typed apply writes", async () =>
   expect(changed.isError).toBe(true);
   expect(changed.structuredContent.failed.error.code).toBe("conflict");
   expect(await tokens()).toHaveLength(before + 1);
+
+  // The key binds the whole ordered batch: an appended write is a conflict
+  // and runs nothing, not even the new write.
+  const appended = await rpc("tools/call", {
+    name: "apply",
+    arguments: {
+      writes: [
+        { op: "task.create", input: { title } },
+        { op: "task.create", input: { title: "Appended later" } },
+      ],
+      idempotencyKey: "apply-split-check",
+    },
+  });
+  expect(appended.isError).toBe(true);
+  expect(appended.structuredContent.failed.error.code).toBe("conflict");
+  expect(appended.structuredContent.results).toEqual([]);
+  expect(appended.structuredContent.skipped).toEqual(["task.create"]);
+  expect(await created()).toHaveLength(1);
+  expect(
+    ((await callOp(ctx, "task.list", {})) as { title: string }[]).filter(
+      (task) => task.title === "Appended later",
+    ),
+  ).toEqual([]);
 
   // The batch stops at the first failure and names what did not run.
   const stopped = await rpc("tools/call", {
@@ -958,6 +995,84 @@ it("splits Code Mode into read-only execute and typed apply writes", async () =>
   });
   expect(tooMany.isError).toBe(true);
   expect(tooMany.content[0].text).toMatch(/^writes: Send 1 to 20 entries/);
+});
+
+it("replays a receipt only while the caller may still run the write", async () => {
+  let ctx: OpContext = {
+    db: database.db,
+    actor: areaOwner,
+    now: new Date(),
+    via: "mcp",
+    scopes: ["zack:work"],
+  };
+  const { prepareApply } = await import("./code.server");
+  const apply = prepareApply(areaOwner.id, async () => ctx);
+  const ideas = async () =>
+    (
+      (await callOp(
+        { ...ctx, scopes: undefined, via: "api" },
+        "idea.list",
+        {},
+      )) as { title: string }[]
+    ).filter((idea) => idea.title === "Replay guard");
+  const batch = {
+    writes: [{ op: "idea.create", input: { title: "Replay guard" } }],
+    idempotencyKey: "apply-revalidate-check",
+  };
+  const first = await apply(batch);
+  expect(first.failed).toBeUndefined();
+  expect(await ideas()).toHaveLength(1);
+  // A connection downgraded to read since the first call gets no replay.
+  ctx = { ...ctx, scopes: ["zack:read"] };
+  expect((await apply(batch)).failed?.error.code).toBe("forbidden");
+  // Nor once the area is switched off.
+  ctx = { ...ctx, scopes: ["zack:work"] };
+  const owner = { ...ctx, scopes: undefined, via: "api" } as const;
+  await callOp(owner, "area.set", { area: "ideas", enabled: false });
+  try {
+    expect((await apply(batch)).failed?.error.code).toBe("area_disabled");
+  } finally {
+    await callOp(owner, "area.set", { area: "ideas", enabled: true });
+  }
+  // Restored access replays the first result; nothing ran twice.
+  expect((await apply(batch)).results).toEqual(first.results);
+  expect(await ideas()).toHaveLength(1);
+});
+
+it("never stores a secret-bearing apply result as a workspace file", async () => {
+  const ctx = {
+    db: database.db,
+    actor: areaOwner,
+    now: new Date(),
+    via: "api",
+  } as const;
+  const { prepareApply } = await import("./code.server");
+  const apply = prepareApply(areaOwner.id, async () => ctx);
+  const files = async () =>
+    (await database.db.select().from(schema.file)).filter(
+      ({ name }) => name === "apply-result.json",
+    ).length;
+  const bulky = Array.from({ length: 12 }, (_, n) => ({
+    op: "task.create",
+    input: { title: `Bulky ${n}`, body: "y".repeat(1500) },
+  }));
+  // Control: the same size without a secret is kept as a file.
+  const before = await files();
+  const plain = await apply({ writes: bulky });
+  expect(plain.failed).toBeUndefined();
+  expect(await files()).toBe(before + 1);
+  // With token.create in the batch: a bounded inline preview, no file.
+  const secret = await apply({
+    writes: [
+      { op: "token.create", input: { name: "apply-no-file" } },
+      ...bulky,
+    ],
+  });
+  expect(secret.failed).toBeUndefined();
+  expect(await files()).toBe(before + 1);
+  const json = JSON.stringify(secret.results);
+  expect(json).not.toContain("/api/v1/files/");
+  expect(Buffer.byteLength(json)).toBeLessThan(16 * 1024);
 });
 
 it("previews oversized Code Mode results and grouped lists as valid JSON", async () => {

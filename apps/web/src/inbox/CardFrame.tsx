@@ -50,6 +50,8 @@ export function CardFrame({
   const project = card.project ? projects.bySlug.get(card.project) : undefined;
   const hue = card.project ? projects.hue(card.project) : undefined;
   const hasDetail = !!card.detail;
+  /** A blocker, not a note: an agent's question, or someone stopped until you act. */
+  const waitsOnYou = !!card.question || !!card.waiting;
   const owner = sender?.ownerId ? actors.byId.get(sender.ownerId) : undefined;
   const source: Source = !card.from
     ? "system"
@@ -93,11 +95,18 @@ export function CardFrame({
         aria-hidden="true"
         className="pointer-events-none absolute inset-x-0 top-0 h-[200px] bg-[radial-gradient(90%_100%_at_85%_-20%,color-mix(in_oklab,var(--h)_44%,transparent),transparent_70%)]"
         style={{
-          ["--h" as string]: card.question
+          ["--h" as string]: waitsOnYou
             ? "var(--color-glut)"
             : (hue ?? "var(--color-silber)"),
         }}
       />
+      {/* Someone is stopped until you act: the card is lit from its top edge. */}
+      {waitsOnYou && (
+        <span
+          aria-hidden="true"
+          className="edge-glut pointer-events-none absolute top-0 left-1/2 h-[3px] w-28 -translate-x-1/2 rounded-b-full"
+        />
+      )}
 
       <div className="relative flex shrink-0 items-center justify-between gap-2">
         <SourceRibbon source={source} label={ribbon} />

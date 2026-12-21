@@ -197,6 +197,10 @@ export function useProjectActions() {
           externalRef: null,
           budgetMinutes: null,
           budgetMonthly: false,
+          health: "on_track",
+          healthSource: "auto",
+          blockedCount: 0,
+          overdueCount: 0,
           open: { total: 0, sales: 0, produkt: 0 },
         };
         return optimistic(
@@ -232,6 +236,36 @@ export function useProjectActions() {
             statusBy: actorId,
           }),
           () => op("project.status", { slug: project.slug, text }),
+        ),
+      /**
+       * Sets the project's health by hand (`null` hands it back to the
+       * automatic reading), with an optional one-line status in the same write.
+       */
+      setHealth: (
+        project: Project,
+        health: Project["health"] | null,
+        text: string,
+        actorId: string,
+      ) =>
+        optimistic(
+          patch(project.slug, {
+            ...(health
+              ? { health, healthSource: "manual" as const }
+              : { healthSource: "auto" as const }),
+            ...(text
+              ? {
+                  statusText: text,
+                  statusAt: new Date().toISOString(),
+                  statusBy: actorId,
+                }
+              : {}),
+          }),
+          () =>
+            op("project.status", {
+              slug: project.slug,
+              health,
+              ...(text ? { text } : {}),
+            }),
         ),
       /**
        * Brings an archived project back where it was: in its own area. Undo

@@ -11,6 +11,7 @@ import {
   lt,
   lte,
   ne,
+  not,
   notInArray,
   or,
   sql,
@@ -104,7 +105,11 @@ import { discoverableDoc, memoryVisibility } from "./memory-visibility.ts";
 import { currentWriteActor, publicActor } from "./people.ts";
 import { renamePortfolioProject } from "./portfolio-evidence.ts";
 import { validateRef } from "./portfolio-fields.ts";
-import { validateDocPlacement, validateProjectParent } from "./projects.ts";
+import {
+  activeProjectHealth,
+  validateDocPlacement,
+  validateProjectParent,
+} from "./projects.ts";
 import { recordDays, recordSql } from "./records.ts";
 import { visibleRequestEvent } from "./request-access.ts";
 import { effectiveActionPolicy } from "./request-policy.ts";
@@ -123,6 +128,7 @@ import {
   moveDraft,
   requireBigTaskDowngradeHuman,
   settleDraft,
+  taskBlocked,
   transition,
 } from "./tasks.ts";
 import { wakeGuidance } from "./wake-status.ts";
@@ -133,6 +139,131 @@ const recordAssignee = alias(s.actor, "record_assignee");
 const primeCheckpoint = "prime.checkpoint";
 /** How many names a per-turn hook gets at most. */
 export const primeNameLimit = 500;
+
+async function taskPulse(ctx: OpContext, areas: AreaState, from?: string) {
+  const since =
+    from && from !== "last" ? iso(from) : daysAfter(ctx.now, -1).toISOString();
+  const through = stamp(ctx);
+  const visibility = memoryVisibility(ctx.actor);
+  const mine = or(
+    eq(s.task.assigneeId, ctx.actor.id),
+    eq(s.task.creatorId, ctx.actor.id),
+  );
+  // Projects are shared. For projectless work require a direct party or
+  // one of the viewer's agents. Closing somebody else's task grants no access.
+  const visible = and(
+    visibility.canSeeTask(),
+    visibility.canSeeProject(),
+    or(
+      isNotNull(s.task.projectId),
+      mine,
+      sql`exists (
+      select 1 from ${s.actor} party where party.id in (${s.task.creatorId}, ${s.task.assigneeId})
+      and party.owner_id = ${ctx.actor.id}
+    )`,
+    ),
+  );
+  const fields = {
+    ref: sql<string>`'Z-' || ${s.task.num}`,
+    num: s.task.num,
+    title: s.task.title,
+    project: s.project.slug,
+  };
+  const dependency = alias(s.task, "dependency");
+  const readyAt = sql<string>`max(${dependency.doneAt})`;
+  const [completed, ready] = await Promise.all([
+    ctx.db
+      .select({
+        ...fields,
+        byHandle: s.actor.handle,
+        byName: s.actor.name,
+        doneAt: s.event.at,
+      })
+      .from(s.event)
+      .innerJoin(s.actor, eq(s.actor.id, s.event.actorId))
+      // A completion can be one change in a larger audited operation.
+      .innerJoin(
+        s.task,
+        and(
+          eq(s.task.doneAt, s.event.at),
+          sql`exists (
+        select 1 from jsonb_array_elements(${s.event.changes}) change
+        where change->>'entity' = 'task' and change->>'id' = ${s.task.id}::text
+          and change->'before'->>'status' <> 'done' and change->'after'->>'status' = 'done'
+      )`,
+        ),
+      )
+      .leftJoin(s.project, eq(s.project.id, s.task.projectId))
+      .where(
+        and(
+          visible,
+          historyAudience(ctx, areas),
+          eq(s.actor.kind, "agent"),
+          eq(s.task.status, "done"),
+          gte(s.event.at, since),
+          lte(s.event.at, through),
+        ),
+      )
+      .orderBy(desc(s.event.at), desc(s.task.num))
+      .limit(10),
+    ctx.db
+      .select({ ...fields, unblockedAt: readyAt })
+      .from(s.task)
+      .innerJoin(s.taskLink, eq(s.taskLink.toId, s.task.id))
+      .innerJoin(dependency, eq(dependency.id, s.taskLink.fromId))
+      .leftJoin(s.project, eq(s.project.id, s.task.projectId))
+      .where(
+        and(
+          visible,
+          mine,
+          notInArray(s.task.status, ["done", "trash"]),
+          not(taskBlocked()),
+          eq(s.taskLink.kind, "blocks"),
+          eq(dependency.status, "done"),
+          lte(s.taskLink.createdAt, dependency.doneAt),
+          gte(dependency.doneAt, since),
+          lte(dependency.doneAt, through),
+        ),
+      )
+      .groupBy(s.task.id, s.project.id)
+      .orderBy(desc(readyAt), desc(s.task.num))
+      .limit(10),
+  ]);
+  return {
+    since,
+    completedByAgents: completed.map((row) => ({
+      ...row,
+      doneAt: iso(row.doneAt),
+    })),
+    unblocked: ready.map((row) => ({
+      ...row,
+      unblockedAt: iso(row.unblockedAt),
+    })),
+  };
+}
+
+/** Read-only 24h pulse for UI surfaces — never locks or mutates prime.checkpoint. */
+export async function readPulse(
+  ctx: Pick<OpContext, "db" | "actor" | "now">,
+  since?: string,
+) {
+  const full = { ...ctx, via: "ui" as const } as OpContext;
+  const areas = await readAreas(ctx.db);
+  const [pulse, projects, inboxRows] = await Promise.all([
+    taskPulse(full, areas, since),
+    activeProjectHealth(full),
+    listInbox(full, { includeAllKinds: true }),
+  ]);
+  return {
+    ...pulse,
+    waitingOnYou: waitingCount(inboxRows, ctx.now),
+    projectHealth: {
+      onTrack: projects.filter((p) => p.health === "on_track").length,
+      atRisk: projects.filter((p) => p.health === "at_risk").length,
+      offTrack: projects.filter((p) => p.health === "off_track").length,
+    },
+  };
+}
 
 const prime = (getManifest: () => readonly ManifestEntry[]) =>
   defineOp({
@@ -240,6 +371,7 @@ const prime = (getManifest: () => readonly ManifestEntry[]) =>
           tasks,
           inbox,
           projects,
+          pulse,
           changes,
           atBoundary,
           openIdeas,
@@ -247,24 +379,14 @@ const prime = (getManifest: () => readonly ManifestEntry[]) =>
         ] = await Promise.all([
           listTasks({ ...ctx, db }, { mine: true, limit: 21 }),
           // The same cards the person's pile shows; records never count.
-          listInbox({ ...ctx, db }, { includeAllKinds: true }).then((rows) => ({
-            cards: waitingCards(rows),
-            count: waitingCount(rows),
-          })),
-          db
-            .select({
-              slug: s.project.slug,
-              name: s.project.name,
-              tier: s.project.tier,
-              focus: s.project.focus,
-              statusText: s.project.statusText,
-              statusAt: s.project.statusAt,
-            })
-            .from(s.project)
-            .where(
-              and(isNull(s.project.archivedAt), isNull(s.project.dormantAt)),
-            )
-            .orderBy(s.project.sort, s.project.name),
+          listInbox({ ...ctx, db, now }, { includeAllKinds: true }).then(
+            (rows) => ({
+              cards: waitingCards(rows, now),
+              count: waitingCount(rows, now),
+            }),
+          ),
+          activeProjectHealth({ ...ctx, db, now }),
+          taskPulse({ ...ctx, db, now }, areas, since),
           from ? taskChanges : [],
           db
             .select({ id: s.event.id })
@@ -416,6 +538,15 @@ const prime = (getManifest: () => readonly ManifestEntry[]) =>
               : {},
           ),
           projects,
+          pulse: {
+            ...pulse,
+            waitingOnYou: inbox.count,
+            projectHealth: {
+              onTrack: projects.filter((p) => p.health === "on_track").length,
+              atRisk: projects.filter((p) => p.health === "at_risk").length,
+              offTrack: projects.filter((p) => p.health === "off_track").length,
+            },
+          },
           ...(brief ? { brief } : {}),
           ...(areas.ideas
             ? {

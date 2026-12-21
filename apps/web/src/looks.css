@@ -49,10 +49,20 @@
   --color-deep: #202020;
   --color-glut-deep: rgb(229 83 75 / 0.16);
 
+  /*
+   * Elevation like a lit desk at night: a crisp hairline, a short contact
+   * shadow and a long soft one. Raised surfaces catch a faint top edge.
+   */
   --shadow-float:
-    0 8px 24px -8px rgb(0 0 0 / 0.6), 0 0 0 1px rgb(255 255 255 / 0.06);
+    0 0 0 1px rgb(255 255 255 / 0.07), 0 1px 2px rgb(0 0 0 / 0.4),
+    0 10px 28px -10px rgb(0 0 0 / 0.65);
   --shadow-sheet:
-    0 24px 60px -16px rgb(0 0 0 / 0.7), 0 0 0 1px rgb(255 255 255 / 0.07);
+    0 0 0 1px rgb(255 255 255 / 0.08), 0 2px 6px rgb(0 0 0 / 0.35),
+    0 28px 64px -18px rgb(0 0 0 / 0.75);
+  --look-top-edge: inset 0 1px 0 rgb(255 255 255 / 0.06);
+}
+:root[data-look="dark"] ::selection {
+  background: rgb(82 156 202 / 0.42);
 }
 
 :root[data-look="light"] {
@@ -69,16 +79,18 @@
   --color-line-strong: rgb(55 53 47 / 0.18);
   --color-text: #37352f;
   --color-text-2: rgb(55 53 47 / 0.78);
-  --color-text-3: rgb(55 53 47 / 0.62);
+  /* 4.6:1 on the rail's #f7f7f5, 5:1 on white: tertiary text still reads. */
+  --color-text-3: rgb(55 53 47 / 0.72);
   --color-on-chrome: #fff;
 
   --color-strom: #2383e2;
   --color-glut: #d44c47;
-  --color-bernstein: #c47e14;
+  /* Deep enough to be text on white (4.6:1), still unmistakably amber. */
+  --color-bernstein: #a8660a;
   --color-minze: #2f8a68;
   --color-silber: #5f5e5b;
   --color-ok: #2f8a68;
-  --color-warn: #c47e14;
+  --color-warn: #a8660a;
   --color-danger: #d44c47;
   --color-chrome: #5f5e5b;
   --color-gold: #d44c47;
@@ -100,10 +112,14 @@
   --color-deep: #f7f7f5;
   --color-glut-deep: rgb(212 76 71 / 0.1);
 
+  /* Paper on a desk: a hairline, a contact shadow, a soft lift. */
   --shadow-float:
-    0 8px 24px -10px rgb(15 15 15 / 0.18), 0 0 0 1px rgb(15 15 15 / 0.06);
+    0 0 0 1px rgb(15 15 15 / 0.07), 0 1px 2px rgb(15 15 15 / 0.06),
+    0 8px 24px -10px rgb(15 15 15 / 0.16);
   --shadow-sheet:
-    0 24px 56px -16px rgb(15 15 15 / 0.22), 0 0 0 1px rgb(15 15 15 / 0.07);
+    0 0 0 1px rgb(15 15 15 / 0.08), 0 2px 6px rgb(15 15 15 / 0.05),
+    0 24px 56px -16px rgb(15 15 15 / 0.2);
+  --look-top-edge: 0 0 #0000;
 }
 
 :root[data-look] {
@@ -117,6 +133,10 @@
   --wordmark-top: var(--color-text);
   --wordmark-bottom: var(--color-text);
   --wordmark-shadow: none;
+  /* No liquid glass: no sheen, no specular line, no refraction. */
+  --specular: 0 0 #0000;
+  --sheen: none;
+  --refract: 0 0 #0000;
 }
 :root[data-look="light"] ::selection {
   background: rgb(35 131 226 / 0.22);
@@ -135,15 +155,17 @@
   --look-glass-sheet-background-color: var(--color-raised);
   --look-glass-sheet-wk-backdrop-filter: none;
   --look-glass-sheet-backdrop-filter: none;
-  --look-glass-sheet-box-shadow: var(--shadow-sheet);
+  --look-glass-sheet-background-image: none;
+  --look-glass-sheet-box-shadow: var(--look-top-edge), var(--shadow-sheet);
   --look-glass-background-color: var(--color-raised);
   --look-glass-wk-backdrop-filter: none;
   --look-glass-backdrop-filter: none;
-  --look-glass-box-shadow: var(--shadow-sheet);
+  --look-glass-box-shadow: var(--look-top-edge), var(--shadow-sheet);
   --look-glass-float-background-color: var(--color-raised);
   --look-glass-float-wk-backdrop-filter: none;
   --look-glass-float-backdrop-filter: none;
-  --look-glass-float-box-shadow: var(--shadow-float);
+  --look-glass-float-background-image: none;
+  --look-glass-float-box-shadow: var(--look-top-edge), var(--shadow-float);
   --look-glass-tile-background-color: var(--color-surface);
   --look-glass-tile-background-image: none;
   --look-glass-tile-box-shadow: inset 0 0 0 1px var(--color-line);
@@ -151,8 +173,10 @@
     var(--color-fill-2),
     var(--color-fill-2)
   );
-  --look-glass-lit-box-shadow: none;
+  --look-glass-lit-box-shadow: var(--look-top-edge);
   --look-well-box-shadow: inset 0 0 0 1px var(--color-line);
+  --look-glass-chip-box-shadow: inset 0 0 0 1px var(--color-line);
+  --look-tone-sheen: 0 0 #0000;
   --look-segmented-background-color: var(--color-fill-1);
   --look-segment-background-image: linear-gradient(
     var(--color-raised),
@@ -175,6 +199,29 @@
 }
 :root[data-look="light"] {
   --look-segment-background-image: linear-gradient(#fff, #fff);
+  /* On white a field needs a line you can see (3:1 for its edge is the goal). */
+  --look-well-box-shadow: inset 0 0 0 1px var(--color-line-strong);
+  /* A chip on paper: a hairline and the faintest contact shadow. */
+  --look-glass-chip-box-shadow:
+    inset 0 0 0 1px var(--color-line), 0 1px 1px rgb(15 15 15 / 0.04);
+}
+:root[data-look="light"] * {
+  scrollbar-color: rgb(55 53 47 / 0.22) transparent;
+}
+
+@media (prefers-contrast: more) {
+  :root[data-look="dark"] {
+    --color-text-2: rgb(255 255 255 / 0.8);
+    --color-text-3: rgb(255 255 255 / 0.68);
+    --color-line: rgb(255 255 255 / 0.16);
+    --color-line-strong: rgb(255 255 255 / 0.26);
+  }
+  :root[data-look="light"] {
+    --color-text-2: rgb(55 53 47 / 0.9);
+    --color-text-3: rgb(55 53 47 / 0.82);
+    --color-line: rgb(55 53 47 / 0.2);
+    --color-line-strong: rgb(55 53 47 / 0.32);
+  }
 }
 
 @layer utilities {
@@ -216,6 +263,16 @@
   :root[data-look]
     :is(.state-ring[data-state="doing"], .state-ring[data-state="review"]) {
     filter: none;
+  }
+  /* Lights keep their meaning, without the glow around them. */
+  :root[data-look] .state-ring[data-state="doing"] {
+    box-shadow: inset 0 0 0 1.6px var(--color-strom);
+  }
+  :root[data-look] .state-ring[data-state="review"] {
+    box-shadow: inset 0 0 0 1.6px var(--color-glut);
+  }
+  :root[data-look] .live-dot {
+    box-shadow: none;
   }
   :root[data-look] .day-blocks i[data-state="done"] {
     background: var(--color-strom);

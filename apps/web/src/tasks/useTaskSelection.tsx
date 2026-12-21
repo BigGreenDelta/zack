@@ -12,7 +12,10 @@ import { pass, useActiveScope, useShortcut } from "../keyboard/registry";
 import { bindTaskCopy } from "../keyboard/shortcuts";
 import { useMe, useProjects } from "../shell/data";
 import { useOpenTask } from "../shell/shell-state";
+import { cx } from "../ui/cx";
 import { Dialog } from "../ui/Dialog";
+import { IconChevron, IconClose } from "../ui/icons";
+import { Kbd } from "../ui/Kbd";
 import { Menu, type MenuEntry } from "../ui/Menu";
 import { toast } from "../ui/Toast";
 import { type ChainStep, useTaskActions } from "./actions";
@@ -21,6 +24,7 @@ import type { Side, TaskCard } from "./model";
 import { agentRefusal, offersStatus } from "./model";
 import { PickerCommand } from "./pickers";
 import { emptySelection, selectTask } from "./selection";
+import { ownsSpace, TaskPeek } from "./TaskPeek";
 import { TaskRowMenu } from "./TaskRowMenu";
 
 type Field = "plan" | "assignee" | "side" | "project";
@@ -85,6 +89,8 @@ export function useTaskSelection(
     y: number;
   } | null>(null);
   const [menuOpen, setMenuOpen] = useState(false);
+  /** The task Space peeks at, as the row showed it when Space was pressed. */
+  const [peek, setPeek] = useState<TaskCard | null>(null);
   const [picker, setPicker] = useState<{
     field: Field;
     ids: number[];
@@ -134,6 +140,25 @@ export function useTaskSelection(
     focus(next);
   };
   const enabled = { enabled: keyboard && rows.length > 0 };
+  // Space peeks at the cursor's task without leaving the list; the peek
+  // itself takes the next Space (and Esc) to close.
+  const peekable = keyboard && scope === "app" && cursor != null && !peek;
+  useEffect(() => {
+    if (!peekable) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== " " || event.repeat || event.defaultPrevented) return;
+      if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey)
+        return;
+      if (event.isComposing || ownsSpace(event.target)) return;
+      const task = latest.current.find((row) => row.num === cursor);
+      if (!task) return;
+      event.preventDefault();
+      setPeek(task);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [peekable, cursor]);
+  const peeked = peek && (current(peek.num) ?? peek);
   // Let the browser deliver the writable Copy event to bindTaskCopy.
   useShortcut("list.copySelection", () => pass, enabled);
   useShortcut("list.extendDown", () => extend(1), enabled);
@@ -322,19 +347,61 @@ export function useTaskSelection(
             }
           />
         )}
+        {peeked && (
+          <TaskPeek
+            key={peeked.num}
+            task={peeked}
+            onClose={() => setPeek(null)}
+            onOpen={(task) => openTask(task.num)}
+          />
+        )}
         {keyboard && !!selected.length && (
-          <div className="fixed bottom-6 left-1/2 z-30 flex -translate-x-1/2 items-center gap-4 glass-sheet rounded-control px-4 py-2 shadow-lg">
-            <span role="status">
-              {t("taskSelection.count", { count: selected.length })}
+          <div
+            role="toolbar"
+            aria-label={t("webTasks.actions")}
+            className="glass-float rim rise-in fixed bottom-[calc(24px+var(--safe-bottom,0px))] left-1/2 z-30 flex -translate-x-1/2 items-center gap-1.5 rounded-full py-1.5 pr-1.5 pl-2 text-meta text-text"
+          >
+            <span
+              role="status"
+              className="flex items-center gap-2 pr-2 pl-1 font-medium whitespace-nowrap tabular-nums"
+            >
+              <span
+                aria-hidden="true"
+                className="tone-strom grid h-7 min-w-7 place-items-center rounded-full px-2 text-[12.5px] font-semibold text-strom-ink tabular-nums"
+              >
+                {selected.length}
+              </span>
+              <span className="text-text-2">
+                {t("taskSelection.count", { count: selected.length })}
+              </span>
             </span>
             <Menu
               open={menuOpen}
               onOpenChange={setMenuOpen}
               items={menuEntries}
-              trigger={<button type="button">{t("webTasks.actions")}</button>}
+              trigger={
+                <button
+                  type="button"
+                  className={cx(
+                    barButton,
+                    "gap-1.5 pr-3 pl-3.5",
+                    menuOpen && "tone-strom",
+                  )}
+                >
+                  {t("webTasks.actions")}
+                  <IconChevron size={13} className="-rotate-90 text-text-3" />
+                </button>
+              }
             />
-            <button type="button" onClick={clear}>
-              {t("taskSelection.clear")}
+            <button
+              type="button"
+              onClick={clear}
+              title={t("taskSelection.clear")}
+              className={cx(barButton, "gap-2 pr-2.5 pl-3")}
+            >
+              <IconClose size={14} className="text-text-2" />
+              <span className="max-sm:sr-only">{t("taskSelection.clear")}</span>
+              <Kbd shortcut="close" />
             </button>
           </div>
         )}
@@ -390,6 +457,10 @@ export function useTaskSelection(
     ),
   };
 }
+
+/** A capsule on the selection bar: glass, 36 px (44 on touch), a crisp press. */
+const barButton =
+  "glass-chip press inline-flex h-9 items-center rounded-full font-medium whitespace-nowrap text-text outline-none transition-[background-color,box-shadow] duration-150 hover-fine:bg-fill-2 focus-visible:outline-solid max-sm:h-11 pointer-coarse:h-11";
 
 export const SelectionContext = createContext<ReturnType<
   typeof useTaskSelection

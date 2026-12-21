@@ -25,9 +25,9 @@ export function PageHeader({
   className?: string;
 }) {
   return (
-    <header className={cx("pt-[30px] pb-5 max-md:pt-5 max-md:pb-4", className)}>
+    <header className={cx("pt-[30px] pb-5 max-md:pt-6 max-md:pb-4", className)}>
       <div className="flex flex-wrap items-start gap-x-4 gap-y-2">
-        <h1 className="text-lit min-w-0 flex-[1_1_auto] pb-1 hyphens-auto [overflow-wrap:anywhere] text-page font-semibold max-md:text-[42px] max-md:leading-[46px]">
+        <h1 className="text-lit min-w-0 flex-[1_1_auto] pb-1 hyphens-auto [overflow-wrap:anywhere] text-balance text-page font-semibold max-md:text-[42px] max-md:leading-[46px]">
           {title}
         </h1>
         {actions && (
@@ -38,11 +38,11 @@ export function PageHeader({
       </div>
       {(meta || aside) && (
         <div className="mt-1 flex flex-wrap items-center justify-between gap-x-6 gap-y-3 text-body text-text-2 max-md:text-lede">
-          {meta && <p className="min-w-0">{meta}</p>}
+          {meta && <p className="min-w-0 text-pretty">{meta}</p>}
           {aside}
         </div>
       )}
-      {tabs && <div className="mt-4">{tabs}</div>}
+      {tabs && <div className="mt-5 max-md:mt-4">{tabs}</div>}
     </header>
   );
 }

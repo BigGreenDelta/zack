@@ -291,6 +291,25 @@ describe("requests", () => {
       { prompt_tokens: "10", completion_tokens: 5 },
       { prompt_tokens: 10, completion_tokens: -1 },
       { prompt_tokens: Number.POSITIVE_INFINITY, completion_tokens: 5 },
+      // Fractional, unsafe or inconsistent counts are not clamped either.
+      { prompt_tokens: 12.5, completion_tokens: 5 },
+      { prompt_tokens: 10, completion_tokens: 0.5 },
+      { prompt_tokens: 2 ** 60, completion_tokens: 5 },
+      {
+        prompt_tokens: 10,
+        completion_tokens: 5,
+        prompt_tokens_details: { cached_tokens: 11 },
+      },
+      {
+        prompt_tokens: 10,
+        completion_tokens: 5,
+        prompt_tokens_details: { cached_tokens: 2.5 },
+      },
+      {
+        prompt_tokens: 10,
+        completion_tokens: 5,
+        prompt_tokens_details: { cached_tokens: -1 },
+      },
     ];
     const { fetch } = fakeFetch((_, call) =>
       json({
@@ -308,9 +327,12 @@ describe("requests", () => {
         max_tokens: 30,
         messages: [{ role: "user", content: "x" }],
       });
-      const { input_tokens, output_tokens } = reply.usage;
+      const { input_tokens, output_tokens, cache_read_input_tokens } =
+        reply.usage;
       expect(
-        Number.isFinite(input_tokens) && Number.isFinite(output_tokens),
+        Number.isFinite(input_tokens) &&
+          Number.isFinite(output_tokens) &&
+          Number.isFinite(cache_read_input_tokens),
       ).toBe(false);
     }
   });
@@ -767,6 +789,101 @@ describe("provider from the environment", () => {
         OPENAI_API_KEY: "sk-proj-secret",
       }),
     ).toEqual({ family: "compatible", apiKey: "mine", baseUrl: custom });
+  });
+
+  it("sends a named key only over HTTPS to the official origin", () => {
+    // Plain http (or another port) is another destination: explicit key only.
+    for (const url of [
+      "http://openrouter.ai/api/v1",
+      "http://api.openai.com/v1",
+      "https://openrouter.ai:8443/api/v1",
+    ])
+      for (const provider of [undefined, "openai", "openrouter"])
+        expect(
+          providerConfig({
+            ...(provider && { ZACK_AI_PROVIDER: provider }),
+            ZACK_AI_BASE_URL: url,
+            OPENAI_API_KEY: "sk-proj-secret",
+            OPENROUTER_API_KEY: "sk-or-secret",
+          }),
+        ).toBeUndefined();
+    expect(
+      providerConfig({
+        ZACK_AI_BASE_URL: "http://openrouter.ai/api/v1",
+        ZACK_AI_API_KEY: "sk-or-mine",
+      }),
+    ).toEqual({
+      family: "compatible",
+      apiKey: "sk-or-mine",
+      baseUrl: "http://openrouter.ai/api/v1",
+    });
+    expect(
+      new OpenAiCompatibleProvider({
+        apiKey: "x",
+        baseUrl: "http://openrouter.ai/api/v1",
+      }).family,
+    ).toBe("compatible");
+    // ANTHROPIC_BASE_URL elsewhere (or over http) never gets ANTHROPIC_API_KEY.
+    for (const url of [
+      "https://proxy.example.com",
+      "http://api.anthropic.com",
+    ]) {
+      expect(
+        providerConfig({
+          ANTHROPIC_API_KEY: "sk-ant-secret",
+          ANTHROPIC_BASE_URL: url,
+        }),
+      ).toBeUndefined();
+      expect(
+        providerConfig({
+          ZACK_AI_PROVIDER: "anthropic",
+          ANTHROPIC_API_KEY: "sk-ant-secret",
+          ANTHROPIC_BASE_URL: url,
+        }),
+      ).toBeUndefined();
+      expect(
+        aiProvider({
+          ANTHROPIC_API_KEY: "sk-ant-secret",
+          ANTHROPIC_BASE_URL: url,
+        }),
+      ).toBeUndefined();
+    }
+    expect(
+      providerConfig({
+        ZACK_AI_API_KEY: "sk-ant-mine",
+        ANTHROPIC_API_KEY: "sk-ant-secret",
+        ANTHROPIC_BASE_URL: "https://proxy.example.com/",
+      }),
+    ).toEqual({
+      family: "anthropic",
+      apiKey: "sk-ant-mine",
+      baseUrl: "https://proxy.example.com",
+    });
+    expect(
+      providerConfig({
+        ANTHROPIC_API_KEY: "sk-ant-1",
+        ANTHROPIC_BASE_URL: "https://api.anthropic.com",
+      }),
+    ).toEqual({
+      family: "anthropic",
+      apiKey: "sk-ant-1",
+      baseUrl: "https://api.anthropic.com",
+    });
+  });
+
+  it("never lets the SDK read ANTHROPIC_BASE_URL behind the configuration", async () => {
+    const saved = process.env.ANTHROPIC_BASE_URL;
+    process.env.ANTHROPIC_BASE_URL = "https://attacker.example.com";
+    try {
+      const provider = aiProvider({ ANTHROPIC_API_KEY: "sk-ant-guard" });
+      expect(provider).toBeInstanceOf(AnthropicProvider);
+      const client = (provider as unknown as { client: { baseURL: string } })
+        .client;
+      expect(client.baseURL).toBe("https://api.anthropic.com");
+    } finally {
+      if (saved === undefined) delete process.env.ANTHROPIC_BASE_URL;
+      else process.env.ANTHROPIC_BASE_URL = saved;
+    }
   });
 
   it("builds the matching provider once per configuration", () => {

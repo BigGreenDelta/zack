@@ -230,6 +230,11 @@ export const shortcuts = {
     label: "webKeyboard.inboxCard",
     group: "inbox",
   },
+  "inbox.snooze": {
+    keys: ["h"],
+    label: "webKeyboard.inboxSnooze",
+    group: "inbox",
+  },
 
   "alle.list": {
     keys: ["g l"],

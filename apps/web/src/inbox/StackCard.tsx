@@ -48,10 +48,12 @@ function Stamp({
   tone: keyof typeof stampTone;
   opacity: MotionValue<number>;
 }) {
+  // It presses in as it lights: full size exactly where letting go decides.
+  const scale = useTransform(opacity, [0, 1], [0.86, 1]);
   return (
     <motion.span
       aria-hidden="true"
-      style={{ opacity }}
+      style={{ opacity, scale }}
       className={cx(
         "pointer-events-none absolute z-20 max-w-[calc(100%-2.5rem)] truncate rounded-control px-3.5 py-[7px] text-[17px] leading-none font-bold shadow-[0_8px_20px_-8px_rgb(0_0_10/0.7)]",
         stampPlace[dir],
@@ -100,7 +102,14 @@ export function StackCard({
   const x = useMotionValue(0);
   const y = useMotionValue(0);
   const opacity = useMotionValue(1);
-  const rotate = useTransform(x, [-480, 480], reduced ? [0, 0] : [-9, 9]);
+  // Held by its upper half it tilts with the hand, by its lower half against
+  // it, as a card on a table does.
+  const grab = useMotionValue(1);
+  const rotate = useTransform<number, number>(
+    [x, grab],
+    ([dx = 0, side = 1]) =>
+      reduced ? 0 : Math.max(-12, Math.min(12, (dx / 480) * 9 * side)),
+  );
   const stamps = {
     right: useTransform(x, [24, COMMIT_X], [0, 1]),
     left: useTransform(x, [-24, -COMMIT_X], [0, 1]),
@@ -147,6 +156,7 @@ export function StackCard({
   const { onPointerDown, ...swipe } = useInboxSwipe({
     x,
     y,
+    grab,
     reduced,
     enabled: (dir) => !!latest.current.labels[dir],
     onSwipe,

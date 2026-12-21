@@ -6,7 +6,7 @@
 //! ground. Every colour below reads the look, so a view never asks which one is on.
 
 use crate::api::{Actor, Project, Snapshot, Status, Task};
-use rune::{Color, Curve, El, Pixels, PixelsWrap, Shadow, TextStyle, Transition, el, text};
+use rune::{Color, Curve, Easing, El, Pixels, PixelsWrap, Shadow, TextStyle, Transition, el, text};
 use serde::{Deserialize, Serialize};
 use std::f32::consts::PI;
 use std::sync::atomic::{AtomicU8, Ordering};
@@ -308,32 +308,97 @@ fn inset_top(alpha: f32) -> Shadow {
     }
 }
 
-/// Solid surfaces for dialogs, the detail panel and the palette.
+// Glass, as light meets it. Every pane of "Glut im Glas" is built from the same three things,
+// so the material reads the same on macOS Liquid Glass, Windows Mica, Wayland blur and the
+// painted backdrop:
+// - a specular rim: a hairline that is bright where the light enters (top) and nearly gone
+//   where it leaves (bottom), `border_gradient`;
+// - a catch light: a one-point inset highlight just under the top edge, `inset_top`;
+// - a sheen: a soft wash of white over the upper part of the tint, so the pane has thickness.
+// The plain looks have none of it: a flat surface, one hairline, and a shadow tuned for the
+// ground (see `plain_lift`).
+
+/// A specular rim: `top` and `bottom` are white alphas.
+fn rim(e: El, top: f32, bottom: f32) -> El {
+    e.border_gradient(1.0, Color::WHITE.alpha(top), Color::WHITE.alpha(bottom))
+}
+
+/// The soft white wash over the upper part of a glass pane.
+fn sheen(e: El, strength: f32) -> El {
+    e.linear_gradient(
+        PI,
+        [
+            (0.0, Color::WHITE.alpha(strength)),
+            (0.42, Color::WHITE.alpha(strength * 0.28)),
+            (1.0, Color::TRANSPARENT),
+        ],
+    )
+}
+
+/// How far a plain surface stands off its ground. Dark grounds hide shadows, so the dark look
+/// leans on the hairline and a deep, soft drop; the light look uses the layered, low-alpha
+/// shadows of a paper notebook (a 1 px ring, a close contact shadow, a wide ambient one).
+#[derive(Clone, Copy)]
+enum Lift {
+    /// Menus, toasts, the floating pill.
+    Float,
+    /// Dialogs, the detail panel, the palette.
+    Sheet,
+}
+
+fn plain_lift(e: El, lift: Lift) -> El {
+    let shadow = |y: f32, blur: f32, spread: f32, color: Color| Shadow {
+        y,
+        blur,
+        spread,
+        color,
+        ..Shadow::default()
+    };
+    match (appearance(), lift) {
+        (Appearance::Light, Lift::Float) => e
+            .border(1.0, contrast().alpha(0.09))
+            .box_shadow(shadow(3.0, 6.0, 0.0, hex("#0f0f0f").alpha(0.08)))
+            .box_shadow(shadow(9.0, 24.0, 0.0, hex("#0f0f0f").alpha(0.14))),
+        (Appearance::Light, Lift::Sheet) => e
+            .border(1.0, contrast().alpha(0.09))
+            .box_shadow(shadow(5.0, 10.0, 0.0, hex("#0f0f0f").alpha(0.07)))
+            .box_shadow(shadow(18.0, 48.0, -6.0, hex("#0f0f0f").alpha(0.16))),
+        (_, Lift::Float) => e
+            .border(1.0, line_strong())
+            .box_shadow(shadow(2.0, 6.0, 0.0, Color::BLACK.alpha(0.3)))
+            .box_shadow(shadow(12.0, 32.0, -4.0, Color::BLACK.alpha(0.5))),
+        (_, Lift::Sheet) => e
+            .border(1.0, line_strong())
+            .box_shadow(shadow(2.0, 8.0, 0.0, Color::BLACK.alpha(0.32)))
+            .box_shadow(shadow(24.0, 60.0, -16.0, Color::BLACK.alpha(0.62))),
+    }
+}
+
+/// Strong ease-out for anything that enters or leaves: it starts fast, so the surface answers
+/// the moment it is asked for, and lands softly (`cubic-bezier(0.23, 1, 0.32, 1)`).
+pub const EASE_OUT: Easing = Easing::cubic(0.23, 1.0, 0.32, 1.0);
+
+/// Solid surfaces for dialogs, the detail panel and the palette. They sit inside a fading
+/// overlay, where a backdrop blur would only see the scrim, so the glass is solid here and
+/// carries its depth in the rim and the sheen.
 pub fn overlay_sheet(e: El) -> El {
-    sheet_edges(e.fill(sheet_fill()))
+    if plain() {
+        return plain_lift(e.fill(sheet_fill()), Lift::Sheet);
+    }
+    sheet_edges(sheen(e.fill(sheet_fill()), 0.05))
 }
 
 pub fn sheet(e: El, blur: bool) -> El {
     if plain() {
-        return sheet_edges(e.fill(sheet_fill()));
+        return plain_lift(e.fill(sheet_fill()), Lift::Sheet);
     }
-    let e = sheet_edges(e.fill(hex("#111422").alpha(if blur { 0.82 } else { 0.95 })));
-    if blur { e.backdrop_blur(30.0) } else { e }
+    let e = sheet_edges(sheen(e.fill(hex("#111422").alpha(if blur { 0.78 } else { 0.95 })), 0.06));
+    if blur { e.backdrop_blur(34.0) } else { e }
 }
 
 fn sheet_edges(e: El) -> El {
-    if plain() {
-        return e.border(1.0, line()).box_shadow(Shadow {
-            y: 24.0,
-            blur: 60.0,
-            spread: -16.0,
-            color: shade(0.7),
-            ..Shadow::default()
-        });
-    }
-    e
-        .border_gradient(1.0, Color::WHITE.alpha(0.2), Color::WHITE.alpha(0.05))
-        .box_shadow(inset_top(0.14))
+    rim(e, 0.24, 0.05)
+        .box_shadow(inset_top(0.16))
         .box_shadow(Shadow {
             y: 40.0,
             blur: 90.0,
@@ -347,50 +412,70 @@ fn sheet_edges(e: El) -> El {
 /// The floating pill and in-page indicators.
 pub fn float(e: El, blur: bool) -> El {
     if plain() {
-        return float_edges(e.fill(popover()));
+        return plain_lift(e.fill(popover()), Lift::Float);
     }
-    let e = float_edges(e.fill(hex("#1a1e34").alpha(if blur { 0.62 } else { 0.94 })));
-    if blur { e.backdrop_blur(18.0) } else { e }
+    let e = float_edges(sheen(e.fill(hex("#1a1e34").alpha(if blur { 0.58 } else { 0.94 })), 0.08));
+    if blur { e.backdrop_blur(22.0) } else { e }
 }
 
-/// Menus and toasts have a short fade even when Rune mounts them without explicit travel.
+/// Menus and toasts: they materialise, a short fade with a slight grow, even when Rune mounts
+/// them without explicit travel. Under Reduce Motion Rune drops the grow and keeps the fade.
 pub fn floating_overlay(e: El) -> El {
-    overlay_fade(float_edges(e.fill(popover())))
+    let e = if plain() {
+        plain_lift(e.fill(popover()), Lift::Float)
+    } else {
+        float_edges(sheen(e.fill(popover()), 0.06))
+    };
+    e.transition(Transition::scale(0.97)).transition_motion(
+        Curve::tween_proportional(0.18, EASE_OUT),
+        Curve::tween_proportional(0.13, EASE_OUT),
+    )
 }
 
+/// The fade of an overlay (a scrim, a dialog's layer): quick on the way in, quicker out, and
+/// reversible halfway.
 pub fn overlay_fade(e: El) -> El {
-    let fade = Curve::linear(0.12);
-    e.transition(Transition::opacity()).transition_motion(fade, fade)
+    e.transition(Transition::opacity()).transition_motion(
+        Curve::tween_proportional(0.16, EASE_OUT),
+        Curve::tween_proportional(0.12, EASE_OUT),
+    )
 }
 
 fn float_edges(e: El) -> El {
-    if plain() {
-        return e.border(1.0, line()).shadow(8.0, 24.0, shade(0.6));
-    }
-    e
-        .border(1.0, Color::WHITE.alpha(0.1))
-        .box_shadow(inset_top(0.16))
+    rim(e, 0.2, 0.06)
+        .box_shadow(inset_top(0.18))
         .shadow(18.0, 40.0, shade(0.55))
 }
 
 /// Cards on the work surface.
 pub fn tile(e: El) -> El {
-    if plain() {
-        return e.fill(contrast().alpha(pick(0.0, 0.035, 0.025))).border(1.0, line());
+    match appearance() {
+        // A sheet of paper on the page: white, one hairline, a contact shadow you feel more
+        // than see.
+        Appearance::Light => e
+            .fill(hex("#ffffff"))
+            .border(1.0, contrast().alpha(0.09))
+            .shadow(1.0, 3.0, hex("#0f0f0f").alpha(0.05)),
+        Appearance::Dark => e.fill(Color::WHITE.alpha(0.035)).border(1.0, line()),
+        Appearance::Glut => rim(
+            e.fill(hex("#0a0d1e").alpha(0.42))
+                .gradient(Color::WHITE.alpha(0.075), Color::WHITE.alpha(0.035)),
+            0.11,
+            0.04,
+        )
+        .box_shadow(inset_top(0.13)),
     }
-    e.fill(hex("#0a0d1e").alpha(0.42))
-        .gradient(Color::WHITE.alpha(0.075), Color::WHITE.alpha(0.035))
-        .border(1.0, Color::WHITE.alpha(0.07))
-        .box_shadow(inset_top(0.13))
 }
 
 /// The selected row or tab.
 pub fn lit(e: El) -> El {
     if plain() {
-        return e.fill(fill_2());
+        // A step up from hover, held by a hairline so the selection has an edge.
+        return e
+            .fill(contrast().alpha(pick(0.0, 0.08, 0.06)))
+            .border(1.0, contrast().alpha(pick(0.0, 0.06, 0.07)));
     }
-    e.gradient(Color::WHITE.alpha(0.13), Color::WHITE.alpha(0.07))
-        .border(1.0, Color::WHITE.alpha(0.07))
+    rim(e.gradient(Color::WHITE.alpha(0.13), Color::WHITE.alpha(0.07)), 0.14, 0.04)
         .box_shadow(inset_top(0.2))
         .shadow(10.0, 30.0, shade(0.45))
 }
@@ -400,8 +485,9 @@ pub fn lit(e: El) -> El {
 pub fn well(e: El) -> El {
     if plain() {
         return e
-            .fill(contrast().alpha(pick(0.0, 0.045, 0.035)))
+            .fill(contrast().alpha(pick(0.0, 0.045, 0.03)))
             .border(1.0, line_strong())
+            .hover_border(contrast().alpha(pick(0.0, 0.24, 0.26)))
             .focus_ring(2.0, -2.0, strom().alpha(0.7));
     }
     e.fill(shade(0.34))
@@ -758,8 +844,21 @@ pub fn clear(e: El, vibrancy: bool) -> El {
     if plain() {
         return e.fill(deep()).border_sides([0.0, 1.0, 0.0, 0.0], line());
     }
+    // The clearest pane: light falls in from the top of the rail and thins out on the way
+    // down, and its trailing edge catches it as a hairline.
     e.fill(hex("#090b18").alpha(if vibrancy { 0.58 } else { 0.42 }))
-        .border_sides([0.0, 1.0, 0.0, 0.0], Color::WHITE.alpha(0.07))
+        .gradient(Color::WHITE.alpha(0.035), Color::TRANSPARENT)
+        .border_sides([0.0, 1.0, 0.0, 0.0], Color::WHITE.alpha(0.08))
+}
+
+/// A quiet capsule control (a ghost button, a chip): in the glass look a small pane with its
+/// own rim and catch light, in the plain looks a tint and one hairline.
+pub fn capsule(e: El) -> El {
+    let e = e.fill(fill_1()).hover_fill(fill_2()).press_fill(contrast().alpha(pick(0.12, 0.11, 0.1)));
+    if plain() {
+        return e.border(1.0, line()).hover_border(line_strong());
+    }
+    rim(e, 0.16, 0.05).hover_border(Color::WHITE.alpha(0.24)).box_shadow(inset_top(0.08))
 }
 
 /// The light under the glass: the backdrop photo with an ember glow at the bottom left and

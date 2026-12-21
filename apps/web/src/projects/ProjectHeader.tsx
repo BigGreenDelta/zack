@@ -24,6 +24,7 @@ import { ViewSwitcher } from "../ui/ViewSwitcher";
 import { docsQuery } from "../wiki/actions";
 import { useProjectActions } from "./data";
 import { ProjectTimeDialog } from "./ProjectGlance";
+import { ProjectHealthPicker } from "./ProjectHealth";
 import { ProjectSettings } from "./ProjectSettings";
 import { fade } from "./Stand";
 import { ago, freshness } from "./time";
@@ -232,6 +233,8 @@ export function ProjectHeader({
                 ? t("webProjects.noneOpen")
                 : t("webProjects.openCount", { count: open })}
             </span>
+            <span className="px-1 text-text-3">·</span>
+            <ProjectHealthPicker project={project} />
             <ProjectDocs project={project} />
           </span>
         }

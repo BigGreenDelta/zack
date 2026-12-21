@@ -130,7 +130,11 @@ function PanelBody({ num }: { num: number }) {
             aria-hidden="true"
             className="flex flex-col gap-3 px-6 pt-1 max-sm:px-5"
           >
-            <span className="h-7 w-3/4 rounded-control bg-fill-2" />
+            <span className="h-7 w-3/4 rounded-control bg-fill-2 motion-safe:animate-pulse" />
+            <span className="mt-1 flex gap-1.5">
+              <span className="h-[30px] w-28 rounded-full bg-fill-1" />
+              <span className="h-[30px] w-20 rounded-full bg-fill-1" />
+            </span>
             <span className="h-5 rounded-control bg-fill-1" />
             <span className="h-5 w-2/3 rounded-control bg-fill-1" />
           </div>
@@ -196,10 +200,8 @@ function Banner({
         "flex flex-wrap items-center gap-x-3 gap-y-2 rounded-[16px] py-3 pr-3 pl-4 text-body",
         tone === "draft" &&
           "border border-dashed border-contrast/35 text-text-2",
-        tone === "gold" &&
-          "bg-[linear-gradient(180deg,rgb(255_111_74/0.14),rgb(255_111_74/0.05))] text-text shadow-[inset_0_0_0_1px_rgb(255_111_74/0.4)]",
-        tone === "warn" &&
-          "items-start bg-[linear-gradient(180deg,rgb(255_196_90/0.13),rgb(255_196_90/0.04))] text-text shadow-[inset_0_0_0_1px_rgb(255_196_90/0.38)]",
+        tone === "gold" && "tone-glut text-text",
+        tone === "warn" && "items-start tone-bernstein text-text",
       )}
     >
       {children}
@@ -537,10 +539,10 @@ function PanelContent({ task }: { task: TaskDetail }) {
       {/* The project's light falls in from the top corner. */}
       <span
         aria-hidden="true"
-        className="pointer-events-none absolute inset-x-0 top-0 h-72 bg-[radial-gradient(80%_100%_at_85%_-20%,color-mix(in_oklab,var(--h)_30%,transparent),transparent_72%)]"
+        className="pointer-events-none absolute inset-x-0 top-0 h-72 bg-[radial-gradient(80%_100%_at_85%_-20%,color-mix(in_oklab,var(--h)_30%,transparent),transparent_72%)] [:root[data-look]_&]:hidden"
         style={
           {
-            "--h": project ? projects.hue(project.slug) : "#6f9dff",
+            "--h": project ? projects.hue(project.slug) : "var(--color-strom)",
           } as CSSProperties
         }
       />
@@ -603,7 +605,7 @@ function PanelContent({ task }: { task: TaskDetail }) {
                 type="button"
                 aria-label={t("webTasks.statusAria", { status: statusText })}
                 className={cx(
-                  "press flex h-8 min-w-0 items-center gap-1.5 rounded-full bg-fill-2 pr-2.5 pl-3 text-meta font-semibold shadow-[inset_0_0_0_1px_var(--color-line),inset_0_1px_0_rgb(255_255_255/0.12)] outline-none transition-[background-color,transform] duration-150 ease-out focus-visible:outline-solid hover-fine:bg-fill-3 max-sm:h-11 max-sm:pr-3 max-sm:pl-3 pointer-coarse:h-11",
+                  "press flex h-8 min-w-0 items-center gap-1.5 glass-chip rounded-full pr-2.5 pl-3 text-meta font-semibold outline-none transition-[background-color,transform] duration-150 ease-out focus-visible:outline-solid hover-fine:bg-fill-3 data-[popup-open]:tone-strom max-sm:h-11 max-sm:pr-3 max-sm:pl-3 pointer-coarse:h-11",
                   task.blocker && !closed && "text-bernstein",
                   review && !task.blocker && "text-glut-ink-soft",
                 )}
@@ -897,7 +899,7 @@ function PanelContent({ task }: { task: TaskDetail }) {
                         })
                       : t("labels.fieldAssignee")
                   }
-                  className="press inline-flex h-[30px] max-w-full shrink-0 items-center gap-1.5 rounded-full bg-fill-1 pr-3 pl-1.5 text-meta font-medium text-text shadow-[inset_0_0_0_1px_var(--color-line),inset_0_1px_0_rgb(255_255_255/0.08)] outline-none transition-[background-color,box-shadow,transform] duration-150 ease-out hover-fine:bg-fill-3 focus-visible:outline-solid data-[popup-open]:bg-strom/20 data-[popup-open]:shadow-[inset_0_0_0_1px_rgb(111_157_255/0.6)] max-sm:h-11 max-sm:pr-4 max-sm:pl-2 max-sm:text-body pointer-coarse:h-11"
+                  className="press inline-flex h-[30px] max-w-full shrink-0 items-center gap-1.5 glass-chip rounded-full pr-3 pl-1.5 text-meta font-medium text-text outline-none transition-[background-color,box-shadow,transform] duration-150 ease-out hover-fine:bg-fill-3 focus-visible:outline-solid data-[popup-open]:tone-strom max-sm:h-11 max-sm:pr-4 max-sm:pl-2 max-sm:text-body pointer-coarse:h-11"
                 >
                   {assignee ? (
                     <Avatar
@@ -955,7 +957,7 @@ function PanelContent({ task }: { task: TaskDetail }) {
                     })
                   : null,
                 <IconToday size={14} />,
-                "bg-strom/14 text-text shadow-[inset_0_0_0_1px_rgb(111_157_255/0.35)]",
+                "bg-strom/14 text-text shadow-[inset_0_0_0_1px_color-mix(in_oklab,var(--color-strom)_35%,transparent)]",
               )}
             {showDue &&
               chip(
@@ -973,7 +975,7 @@ function PanelContent({ task }: { task: TaskDetail }) {
                 t(priorityKey[task.priority]),
                 <IconFlag size={14} />,
                 task.priority === "high"
-                  ? "bg-glut/15 text-glut-ink-soft shadow-[inset_0_0_0_1px_rgb(255_111_74/0.45)] [&>span:first-child]:text-glut"
+                  ? "bg-glut/15 text-glut-ink-soft shadow-[inset_0_0_0_1px_color-mix(in_oklab,var(--color-glut)_45%,transparent)] [&>span:first-child]:text-glut"
                   : undefined,
               )}
             {showWeight && chip("weight", t(weightKey[task.weight]), null)}
@@ -1005,7 +1007,7 @@ function PanelContent({ task }: { task: TaskDetail }) {
                   type="button"
                   aria-label={t("webTasks.add")}
                   title={t("webTasks.addFieldHint")}
-                  className="press inline-flex size-[30px] shrink-0 items-center justify-center rounded-full bg-fill-1 text-text-2 shadow-[inset_0_0_0_1px_var(--color-line)] outline-none transition-[background-color,color,transform] duration-150 ease-out hover-fine:bg-fill-3 hover-fine:text-text focus-visible:outline-solid data-[popup-open]:bg-strom/20 data-[popup-open]:text-text data-[popup-open]:shadow-[inset_0_0_0_1px_rgb(111_157_255/0.6)] max-sm:size-11 pointer-coarse:size-11"
+                  className="press inline-flex size-[30px] shrink-0 items-center justify-center glass-chip rounded-full text-text-2 outline-none transition-[background-color,color,transform] duration-150 ease-out hover-fine:bg-fill-3 hover-fine:text-text focus-visible:outline-solid data-[popup-open]:tone-strom data-[popup-open]:text-text max-sm:size-11 pointer-coarse:size-11"
                 >
                   <IconPlus size={14} />
                 </button>
@@ -1507,8 +1509,8 @@ function Choice({
                   className={cx(
                     "press flex min-h-12 items-center gap-3 rounded-[16px] px-4 py-2.5 text-left text-body font-medium outline-none transition-[background-color,box-shadow,opacity] duration-150 focus-visible:outline-solid disabled:cursor-not-allowed",
                     chosen
-                      ? "bg-strom/18 text-text shadow-[inset_0_0_0_1.5px_rgb(111_157_255/0.7)]"
-                      : "bg-fill-1 text-text shadow-[inset_0_0_0_1px_var(--color-line),inset_0_1px_0_rgb(255_255_255/0.08)] hover-fine:bg-fill-3 disabled:opacity-60",
+                      ? "bg-strom/18 text-text shadow-[inset_0_0_0_1.5px_color-mix(in_oklab,var(--color-strom)_70%,transparent)]"
+                      : "glass-chip text-text hover-fine:bg-fill-3 disabled:opacity-60",
                     sent && !chosen && "opacity-40",
                   )}
                 >

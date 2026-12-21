@@ -1,3 +1,4 @@
+import { useQuery } from "@tanstack/react-query";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { formatDate, type Translate, t as translate } from "@zack/i18n";
 import { useMemo } from "react";
@@ -8,6 +9,7 @@ import { opQuery } from "../../lib/api";
 import { areasQuery } from "../../shell/areas";
 import { shellQueries, useInboxCount, useMe } from "../../shell/data";
 import { FirstSteps } from "../../shell/FirstSteps";
+import { useNewTask } from "../../shell/new-task";
 import { PageColumn, PageHeader } from "../../shell/PageHeader";
 import { useOpenTask, useShell } from "../../shell/shell-state";
 import { useTranscriptPage } from "../../sources/TranscriptDrop";
@@ -19,11 +21,14 @@ import {
   type TaskCard,
   type TaskFilter,
 } from "../../tasks/model";
+import { PulseStrip } from "../../tasks/PulseStrip";
 import { useTasks } from "../../tasks/queries";
 import { TaskList, type TaskSection } from "../../tasks/TaskList";
 import { localDate, monday } from "../../time/model";
 import { cx } from "../../ui/cx";
-import { IconChevron } from "../../ui/icons";
+import { IconChevron, IconPlus } from "../../ui/icons";
+import { Kbd } from "../../ui/Kbd";
+import { StateRing } from "../../ui/StateRing";
 
 const heute: TaskFilter = {
   mine: true,
@@ -143,6 +148,13 @@ function Heute() {
     });
   useLaterKeys(spaeter === true);
   const waiting = useInboxCount();
+  // Everything of today finished, not simply nothing planned: say so.
+  const { data: finished } = useQuery(doneTodayQuery);
+  const caughtUp =
+    !tasks.length &&
+    (finished ?? []).some(
+      (task) => isoDate(new Date(task.updatedAt)) === today,
+    );
   return (
     <PageColumn>
       <PageHeader
@@ -154,7 +166,7 @@ function Heute() {
               ...previous,
               routinen: routinen ? undefined : true,
             })}
-            className="text-meta text-text-2"
+            className="press -mr-2 flex min-h-9 items-center rounded-full px-2 text-meta text-text-2 outline-none transition-colors duration-150 ease-[var(--ease-out)] hover-fine:text-text focus-visible:outline-solid pointer-coarse:min-h-11"
           >
             {routinen ? t("shell.goToday") : t("webRoutes.todayRoutines")}
           </Link>
@@ -178,10 +190,24 @@ function Heute() {
       ) : (
         <>
           <FirstSteps />
+          <PulseStrip />
           <TaskList
             sections={sections}
             hideAssignee
-            empty={t("webRoutes.todayEmpty")}
+            empty={
+              caughtUp ? (
+                <span className="rise-in flex flex-col items-center">
+                  <span className="mb-3">
+                    <StateRing state="done" size={44} />
+                  </span>
+                  <span className="text-[22px] leading-7 font-semibold text-text">
+                    {t("webInbox.allDone")}
+                  </span>
+                </span>
+              ) : (
+                t("webRoutes.todayEmpty")
+              )
+            }
             emptyHint={
               waiting > 0 ? (
                 <Link
@@ -193,6 +219,7 @@ function Heute() {
               ) : undefined
             }
           />
+          <QuickAdd />
           <LaterToggle
             open={spaeter === true}
             count={mine.length}
@@ -231,6 +258,36 @@ function useLaterKeys(enabled: boolean) {
 }
 
 /**
+ * The list's own last line: one click (or C) and the composer is open, so a
+ * thought costs a second. It looks like the row it will become, only empty.
+ */
+function QuickAdd() {
+  const t = useT();
+  const newTask = useNewTask();
+  return (
+    <button
+      type="button"
+      onClick={() => newTask()}
+      className="group mt-1 grid min-h-[52px] w-full grid-cols-[22px_minmax(0,1fr)_auto] items-center gap-x-3.5 rounded-card py-1.5 pr-3 pl-4 text-left outline-none transition-[background-color,scale] duration-150 ease-out hover-fine:bg-fill-1 active:scale-[0.99] active:bg-fill-1 focus-visible:outline-2 focus-visible:outline-strom max-sm:min-h-[56px] max-sm:grid-cols-[28px_minmax(0,1fr)_auto] max-sm:gap-x-3 max-sm:rounded-[18px] max-sm:pl-3.5"
+    >
+      <span
+        aria-hidden="true"
+        className="grid size-5 place-items-center justify-self-center rounded-full border border-dashed border-contrast/30 text-text-3 transition-colors duration-150 group-hover:border-contrast/50 group-hover:text-text-2"
+      >
+        <IconPlus size={11} />
+      </span>
+      <span className="truncate text-title text-text-3 transition-colors duration-150 group-hover:text-text-2 max-sm:text-[17px]">
+        {t("capture.titlePlaceholder")}
+      </span>
+      <Kbd
+        shortcut="newTask"
+        className="opacity-0 transition-opacity duration-150 group-hover:opacity-100 group-focus-visible:opacity-100"
+      />
+    </button>
+  );
+}
+
+/**
  * The fold under today's list: what you put off for later, opened in place.
  * Everyone's backlog and the trash stay one link away on `/backlog`.
  */
@@ -246,22 +303,25 @@ function LaterToggle({
   const t = useT();
   return (
     <div className="mt-4 flex items-center gap-2 border-t border-line pt-3">
-      <button
-        type="button"
-        aria-expanded={open}
-        onClick={onToggle}
-        className="press -ml-2 flex min-h-9 items-center gap-1.5 rounded-full px-2 text-meta font-medium text-text-2 outline-none transition-colors duration-150 ease-[var(--ease-out)] hover-fine:text-text focus-visible:outline-solid pointer-coarse:min-h-11"
-      >
-        <IconChevron
-          size={12}
-          className={cx(
-            "transition-transform duration-150 ease-[var(--ease-out)]",
-            open && "rotate-90",
-          )}
-        />
-        {open ? t("nav.laterHide") : t("nav.later")}
-        <span className="tabular font-normal text-text-3">{count}</span>
-      </button>
+      {/* Nothing put off: no fold to open, only the way to the backlog. */}
+      {(count > 0 || open) && (
+        <button
+          type="button"
+          aria-expanded={open}
+          onClick={onToggle}
+          className="press -ml-2 flex min-h-9 items-center gap-1.5 rounded-full px-2 text-meta font-medium text-text-2 outline-none transition-colors duration-150 ease-[var(--ease-out)] hover-fine:text-text focus-visible:outline-solid pointer-coarse:min-h-11"
+        >
+          <IconChevron
+            size={12}
+            className={cx(
+              "transition-transform duration-150 ease-[var(--ease-out)]",
+              open && "rotate-90",
+            )}
+          />
+          {open ? t("nav.laterHide") : t("nav.later")}
+          <span className="tabular font-normal text-text-3">{count}</span>
+        </button>
+      )}
       <Link
         to="/backlog"
         className="ml-auto flex min-h-9 items-center rounded-full px-2 text-meta text-text-2 outline-none transition-colors duration-150 ease-[var(--ease-out)] hover-fine:text-text focus-visible:outline-solid pointer-coarse:min-h-11"

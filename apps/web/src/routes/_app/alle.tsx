@@ -31,7 +31,12 @@ export const Route = createFileRoute("/_app/alle")({
     queryClient.query(opQuery("task.list", toTaskFilter(deps))),
   head: ({ match }) => ({
     meta: [
-      { title: translate(match.context.language, "webRoutes.allPageTitle") },
+      // Named like the rail item ("Aufgaben"), not the route.
+      {
+        title: translate(match.context.language, "webIdeas.zack", {
+          value: translate(match.context.language, "nav.tasks"),
+        }),
+      },
     ],
   }),
   component: Alle,

@@ -68,6 +68,7 @@ import { Route as ApiV1OnboardingDotpromptRouteImport } from './routes/api.v1.on
 import { Route as ApiV1OpenapiDotjsonRouteImport } from './routes/api/v1/openapi[.]json'
 import { Route as ApiV1OpsRouteImport } from './routes/api/v1/ops'
 import { Route as ApiV1PairRouteImport } from './routes/api/v1/pair'
+import { Route as ApiV1PulseRouteImport } from './routes/api/v1/pulse'
 import { Route as ApiV1StreamRouteImport } from './routes/api/v1/stream'
 import { Route as ApiV1TypesDotdDottsRouteImport } from './routes/api/v1/types[.]d[.]ts'
 import { Route as SkillsTeamSplatRouteImport } from './routes/skills.team.$'
@@ -375,6 +376,11 @@ const ApiV1PairRoute = ApiV1PairRouteImport.update({
   path: '/api/v1/pair',
   getParentRoute: () => rootRouteImport,
 } as any)
+const ApiV1PulseRoute = ApiV1PulseRouteImport.update({
+  id: '/api/v1/pulse',
+  path: '/api/v1/pulse',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const ApiV1StreamRoute = ApiV1StreamRouteImport.update({
   id: '/api/v1/stream',
   path: '/api/v1/stream',
@@ -466,6 +472,7 @@ export interface FileRoutesByFullPath {
   '/api/v1/openapi.json': typeof ApiV1OpenapiDotjsonRoute
   '/api/v1/ops': typeof ApiV1OpsRoute
   '/api/v1/pair': typeof ApiV1PairRoute
+  '/api/v1/pulse': typeof ApiV1PulseRoute
   '/api/v1/stream': typeof ApiV1StreamRoute
   '/api/v1/types.d.ts': typeof ApiV1TypesDotdDottsRoute
   '/skills/team/$': typeof SkillsTeamSplatRoute
@@ -533,6 +540,7 @@ export interface FileRoutesByTo {
   '/api/v1/openapi.json': typeof ApiV1OpenapiDotjsonRoute
   '/api/v1/ops': typeof ApiV1OpsRoute
   '/api/v1/pair': typeof ApiV1PairRoute
+  '/api/v1/pulse': typeof ApiV1PulseRoute
   '/api/v1/stream': typeof ApiV1StreamRoute
   '/api/v1/types.d.ts': typeof ApiV1TypesDotdDottsRoute
   '/skills/team/$': typeof SkillsTeamSplatRoute
@@ -602,6 +610,7 @@ export interface FileRoutesById {
   '/api/v1/openapi.json': typeof ApiV1OpenapiDotjsonRoute
   '/api/v1/ops': typeof ApiV1OpsRoute
   '/api/v1/pair': typeof ApiV1PairRoute
+  '/api/v1/pulse': typeof ApiV1PulseRoute
   '/api/v1/stream': typeof ApiV1StreamRoute
   '/api/v1/types.d.ts': typeof ApiV1TypesDotdDottsRoute
   '/skills/team/$': typeof SkillsTeamSplatRoute
@@ -671,6 +680,7 @@ export interface FileRouteTypes {
     | '/api/v1/openapi.json'
     | '/api/v1/ops'
     | '/api/v1/pair'
+    | '/api/v1/pulse'
     | '/api/v1/stream'
     | '/api/v1/types.d.ts'
     | '/skills/team/$'
@@ -738,6 +748,7 @@ export interface FileRouteTypes {
     | '/api/v1/openapi.json'
     | '/api/v1/ops'
     | '/api/v1/pair'
+    | '/api/v1/pulse'
     | '/api/v1/stream'
     | '/api/v1/types.d.ts'
     | '/skills/team/$'
@@ -806,6 +817,7 @@ export interface FileRouteTypes {
     | '/api/v1/openapi.json'
     | '/api/v1/ops'
     | '/api/v1/pair'
+    | '/api/v1/pulse'
     | '/api/v1/stream'
     | '/api/v1/types.d.ts'
     | '/skills/team/$'
@@ -853,6 +865,7 @@ export interface RootRouteChildren {
   ApiV1OpenapiDotjsonRoute: typeof ApiV1OpenapiDotjsonRoute
   ApiV1OpsRoute: typeof ApiV1OpsRoute
   ApiV1PairRoute: typeof ApiV1PairRoute
+  ApiV1PulseRoute: typeof ApiV1PulseRoute
   ApiV1StreamRoute: typeof ApiV1StreamRoute
   ApiV1TypesDotdDottsRoute: typeof ApiV1TypesDotdDottsRoute
   SkillsTeamSplatRoute: typeof SkillsTeamSplatRoute
@@ -1276,6 +1289,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ApiV1PairRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/api/v1/pulse': {
+      id: '/api/v1/pulse'
+      path: '/api/v1/pulse'
+      fullPath: '/api/v1/pulse'
+      preLoaderRoute: typeof ApiV1PulseRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/api/v1/stream': {
       id: '/api/v1/stream'
       path: '/api/v1/stream'
@@ -1478,6 +1498,7 @@ const rootRouteChildren: RootRouteChildren = {
   ApiV1OpenapiDotjsonRoute: ApiV1OpenapiDotjsonRoute,
   ApiV1OpsRoute: ApiV1OpsRoute,
   ApiV1PairRoute: ApiV1PairRoute,
+  ApiV1PulseRoute: ApiV1PulseRoute,
   ApiV1StreamRoute: ApiV1StreamRoute,
   ApiV1TypesDotdDottsRoute: ApiV1TypesDotdDottsRoute,
   SkillsTeamSplatRoute: SkillsTeamSplatRoute,

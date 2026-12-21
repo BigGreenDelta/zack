@@ -281,6 +281,13 @@
       "when": 1797851061533,
       "tag": "0039_cloud_relay",
       "breakpoints": true
+    },
+    {
+      "idx": 40,
+      "version": "7",
+      "when": 1797855587049,
+      "tag": "0040_linear_pulse_snooze",
+      "breakpoints": true
     }
   ]
 }

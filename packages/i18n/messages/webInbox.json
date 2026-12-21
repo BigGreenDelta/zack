@@ -1590,5 +1590,49 @@
   "webInbox.handoffRequested": {
     "en": "{who} requested this handover.",
     "de": "{who} hat diese Übergabe angefragt."
+  },
+  "webInbox.snooze": {
+    "en": "Snooze",
+    "de": "Später"
+  },
+  "webInbox.snoozeTitle": {
+    "en": "Back in the Inbox",
+    "de": "Zurück in die Inbox"
+  },
+  "webInbox.snoozeHour": {
+    "en": "In 1 hour",
+    "de": "In 1 Std."
+  },
+  "webInbox.snoozeTomorrow": {
+    "en": "Tomorrow 9:00",
+    "de": "Morgen 9:00"
+  },
+  "webInbox.snoozeMonday": {
+    "en": "Monday 9:00",
+    "de": "Montag 9:00"
+  },
+  "webInbox.snoozeTyped": {
+    "en": "When?",
+    "de": "Wann?"
+  },
+  "webInbox.snoozePlaceholder": {
+    "en": "Friday 14:00",
+    "de": "Freitag 14 Uhr"
+  },
+  "webInbox.snoozeUnknown": {
+    "en": "Not a date yet",
+    "de": "Noch kein Datum"
+  },
+  "webInbox.snoozePast": {
+    "en": "That time has passed",
+    "de": "Der Zeitpunkt ist vorbei"
+  },
+  "webInbox.snoozed": {
+    "en": "Back on {when}",
+    "de": "Kommt wieder: {when}"
+  },
+  "webInbox.snoozeEarly": {
+    "en": "Comes back earlier when something changes",
+    "de": "Kommt früher, wenn sich etwas tut"
   }
 }

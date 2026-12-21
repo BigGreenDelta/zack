@@ -272,14 +272,10 @@ export function fromChatResponse(
       ? "tool_use"
       : (stopReasons[choice.finish_reason ?? "stop"] ?? "end_turn");
   // prompt_tokens includes the cached part; Anthropic counts it apart. A
-  // missing or malformed count stays unknown (NaN), never 0: the call was
-  // billed, and runModel then keeps the full reservation booked.
-  const prompt = tokenCount(response.usage?.prompt_tokens);
-  const completion = tokenCount(response.usage?.completion_tokens);
-  const cached = Math.min(
-    prompt,
-    tokenCount(response.usage?.prompt_tokens_details?.cached_tokens) || 0,
-  );
+  // missing or malformed usage (not a safe non-negative integer, or more
+  // cached than prompt tokens) stays unknown (NaN), never clamped or 0: the
+  // call was billed, and runModel then keeps the full reservation booked.
+  const usage = readUsage(response.usage);
   return {
     id: response.id ?? "msg_openai",
     type: "message",
@@ -289,19 +285,28 @@ export function fromChatResponse(
     stop_reason: stop,
     stop_sequence: null,
     usage: {
-      input_tokens: prompt - cached,
-      output_tokens: completion,
+      input_tokens: usage.prompt - usage.cached,
+      output_tokens: usage.completion,
       cache_creation_input_tokens: 0,
-      cache_read_input_tokens: cached,
+      cache_read_input_tokens: usage.cached,
     },
   } as Anthropic.Message;
 }
 
-/** A reported token count, or NaN when it is missing or not a count. */
-function tokenCount(value: unknown) {
-  return typeof value === "number" && Number.isFinite(value) && value >= 0
-    ? value
-    : Number.NaN;
+const isCount = (value: unknown): value is number =>
+  Number.isSafeInteger(value) && (value as number) >= 0;
+
+/** The reported counts, all NaN unless every one of them is consistent. */
+function readUsage(usage: ChatResponse["usage"]) {
+  const prompt = usage?.prompt_tokens;
+  const completion = usage?.completion_tokens;
+  const cached = usage?.prompt_tokens_details?.cached_tokens ?? 0;
+  return isCount(prompt) &&
+    isCount(completion) &&
+    isCount(cached) &&
+    cached <= prompt
+    ? { prompt, completion, cached }
+    : { prompt: Number.NaN, completion: Number.NaN, cached: Number.NaN };
 }
 
 /**
@@ -378,11 +383,12 @@ export class OpenAiCompatibleProvider implements AiProvider {
 
   constructor(options: OpenAiCompatibleOptions) {
     this.baseUrl = options.baseUrl.replace(/\/+$/u, "");
+    const origin = new URL(this.baseUrl).origin;
     this.family =
       options.family ??
-      (new URL(this.baseUrl).hostname === "openrouter.ai"
+      (origin === "https://openrouter.ai"
         ? "openrouter"
-        : new URL(this.baseUrl).hostname === "api.openai.com"
+        : origin === "https://api.openai.com"
           ? "openai"
           : "compatible");
     this.timeout = options.timeout ?? 120_000;

@@ -227,8 +227,12 @@ export function registerAiProvider(factory: typeof registered) {
   registered = factory;
 }
 
+export const anthropicUrl = "https://api.anthropic.com";
 export const openRouterUrl = "https://openrouter.ai/api/v1";
 export const openAiUrl = "https://api.openai.com/v1";
+
+/** Whether `url` is the official HTTPS origin, port and scheme included. */
+const at = (url: string, origin: string) => new URL(url).origin === origin;
 
 export type ProviderConfig =
   | { family: "anthropic"; apiKey: string; baseUrl?: string }
@@ -249,19 +253,22 @@ export type ProviderConfig =
  * whichever of `ANTHROPIC_API_KEY` / `OPENROUTER_API_KEY` is set.
  *
  * `ZACK_AI_API_KEY` is the explicit key and goes wherever Zack is pointed.
- * Otherwise Anthropic takes `ANTHROPIC_API_KEY`, openrouter.ai takes
- * `OPENROUTER_API_KEY`, api.openai.com takes `OPENAI_API_KEY` (only when
- * asked for: other tools on the same machine set it too), and any other
- * `ZACK_AI_BASE_URL` takes nothing but `ZACK_AI_API_KEY`.
+ * Otherwise https://api.anthropic.com takes `ANTHROPIC_API_KEY`,
+ * https://openrouter.ai takes `OPENROUTER_API_KEY`, https://api.openai.com
+ * takes `OPENAI_API_KEY` (only when asked for: other tools on the same
+ * machine set it too), and any other URL (another host, plain http, another
+ * port, Anthropic's `ANTHROPIC_BASE_URL` pointed elsewhere) takes nothing but
+ * `ZACK_AI_API_KEY`.
  */
 export function providerConfig(
   env: NodeJS.ProcessEnv = process.env,
 ): ProviderConfig | undefined {
   const value = (name: string) => env[name]?.trim() || undefined;
+  const trim = (url: string | undefined) => url?.replace(/\/+$/u, "");
   const asked = value("ZACK_AI_PROVIDER")?.toLowerCase();
   if (asked && !["anthropic", "openai", "openrouter"].includes(asked))
     return undefined;
-  const baseUrl = value("ZACK_AI_BASE_URL")?.replace(/\/+$/u, "");
+  const baseUrl = trim(value("ZACK_AI_BASE_URL"));
   const explicit = value("ZACK_AI_API_KEY");
   const anthropic = asked
     ? asked === "anthropic"
@@ -270,12 +277,15 @@ export function providerConfig(
         (!explicit.startsWith("sk-or-") && !baseUrl)
       : !baseUrl && Boolean(value("ANTHROPIC_API_KEY"));
   if (anthropic) {
+    // The SDK would read ANTHROPIC_BASE_URL itself: resolved here instead,
+    // so the key is chosen for the URL the request really goes to.
+    const url = baseUrl ?? trim(value("ANTHROPIC_BASE_URL"));
     const apiKey =
       explicit ??
-      (!baseUrl || new URL(baseUrl).hostname === "api.anthropic.com"
-        ? value("ANTHROPIC_API_KEY")
-        : undefined);
-    return apiKey ? { family: "anthropic", apiKey, baseUrl } : undefined;
+      (!url || at(url, anthropicUrl) ? value("ANTHROPIC_API_KEY") : undefined);
+    return apiKey
+      ? { family: "anthropic", apiKey, ...(url && { baseUrl: url }) }
+      : undefined;
   }
   const openRouter =
     asked === "openrouter" ||
@@ -283,13 +293,11 @@ export function providerConfig(
       ? explicit.startsWith("sk-or-")
       : asked !== "openai" || Boolean(value("OPENROUTER_API_KEY")));
   const url = baseUrl ?? (openRouter ? openRouterUrl : openAiUrl);
-  const host = new URL(url).hostname;
-  const family =
-    host === "openrouter.ai"
-      ? "openrouter"
-      : host === "api.openai.com"
-        ? "openai"
-        : "compatible";
+  const family = at(url, "https://openrouter.ai")
+    ? "openrouter"
+    : at(url, "https://api.openai.com")
+      ? "openai"
+      : "compatible";
   const apiKey =
     explicit ??
     (family === "openrouter"
@@ -318,7 +326,11 @@ export function aiProvider(env: NodeJS.ProcessEnv = process.env) {
     cache.clear();
     provider =
       config.family === "anthropic"
-        ? new AnthropicProvider(config.apiKey, { baseURL: config.baseUrl })
+        ? // Always an explicit URL: the SDK never falls back to
+          // process.env.ANTHROPIC_BASE_URL behind providerConfig's back.
+          new AnthropicProvider(config.apiKey, {
+            baseURL: config.baseUrl ?? anthropicUrl,
+          })
         : new OpenAiCompatibleProvider({
             apiKey: config.apiKey,
             baseUrl: config.baseUrl,

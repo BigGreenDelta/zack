@@ -12,6 +12,7 @@ import {
   useState,
 } from "react";
 import { useLanguage, useT } from "../i18n";
+import { useMac } from "../keyboard/registry";
 import { ApiError, errorText, op, opKey } from "../lib/api";
 import { uploadFile } from "../lib/upload";
 import { useActors, useMe, useProjects } from "../shell/data";
@@ -255,6 +256,7 @@ function ComposerForm({
   const openTask = useOpenTask();
   const navigate = useNavigate();
   const phone = usePhone();
+  const mac = useMac();
   const listId = useId();
   const titleRef = useRef<HTMLTextAreaElement>(null);
   const bodyRef = useRef<HTMLTextAreaElement>(null);
@@ -1695,6 +1697,16 @@ function ComposerForm({
         {!audio && !voice.active && (
           <VoiceTrigger busy={create.isPending} voice={voice} />
         )}
+
+        {/* The second way out, said once where the hand already is: create and keep capturing. */}
+        <span className="flex min-w-0 flex-1 justify-end">
+          {!audio && !canCreateRoutine && (
+            <span className="flex items-center gap-1.5 text-[12.5px] whitespace-nowrap text-text-3 max-sm:hidden pointer-coarse:hidden">
+              <Kbd keys={[mac ? "⌘" : "Ctrl", "↵"]} />
+              {t("capture.andNext")}
+            </span>
+          )}
+        </span>
 
         <Button
           variant="primary"

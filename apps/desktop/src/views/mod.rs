@@ -70,7 +70,8 @@ pub fn icon(glyph: &'static Icon, size: f32, color: Color) -> El {
 /// What the window draws under its glass on this machine, decided once per frame.
 #[derive(Clone, Copy)]
 pub struct Look {
-    /// The OS draws real material behind the window (macOS glass, live Windows Mica).
+    /// The OS draws real material behind the window (macOS glass, live Windows Mica, Wayland
+    /// compositor blur).
     pub vibrancy: bool,
     /// In-window blur and shaders are available.
     pub blur: bool,
@@ -84,11 +85,16 @@ impl Look {
             && cx.window_backdrop().is_active()
             && state.focused
             && !reduced_transparency;
+        // Wayland blur is surface state, not focus state: compositors keep blurring an
+        // unfocused window, so it needs no focus check.
+        let wayland = crate::wayland_blur()
+            && cx.window_backdrop() == rune::WindowBackdrop::Blur
+            && !reduced_transparency;
         let reduced = cx.is_reduced_motion();
         state.sound_engine.set_reduced_motion(reduced);
         Self {
             // The plain looks draw no material: a flat ground, as on the web.
-            vibrancy: ((crate::glass() && !reduced_transparency) || mica) && !theme::plain(),
+            vibrancy: ((crate::glass() && !reduced_transparency) || mica || wayland) && !theme::plain(),
             blur: !cx.renderer_kind().is_cpu() && !reduced_transparency,
             reduced,
         }
@@ -135,10 +141,7 @@ fn ghost_frame(key: &str, caption: &str, press: impl Fn(&mut State, &mut Tx) + '
         .gap(7.0)
         .center_y()
         .radius(999.0)
-        .fill(fill_1())
-        .border(1.0, line())
-        .hover_fill(fill_2())
-        .hover_border(line_strong())
+        .apply(theme::capsule)
         .press_scale(0.965)
         .motion(rune::tok::motion::SNAPPY)
         .focus_ring(2.0, 2.0, strom().alpha(0.7))
@@ -604,6 +607,10 @@ pub fn window(state: &State, look: Look, root: El) -> El {
     let art = state.art.as_ref();
     let root = if crate::glass() && look.vibrancy {
         root.fill(ink()).system_material(rune::SystemMaterial::Glass)
+    } else if look.vibrancy && crate::wayland_blur() {
+        // Compositor blur has no tint of its own (Mica and Liquid Glass do): a deeper smoke
+        // keeps every text tone at 4.5:1 even over a white window behind.
+        root.fill(hex("#05060d").alpha(0.56))
     } else if look.vibrancy {
         root.fill(hex("#05060d").alpha(0.5))
     } else {
@@ -921,9 +928,12 @@ fn rail(state: &State, look: Look, insets: rune::ChromeInsets) -> El {
         .gap(9.0)
         .center_y()
         .radius(12.0)
-        .fill(shade(0.28))
+        // A well in the glass; on the plain grounds a shadow fill would read as a grey hole.
+        .fill(if theme::plain() { fill_1() } else { shade(0.28) })
         .border(1.0, line())
         .hover_border(line_strong())
+        .press_scale(0.98)
+        .motion(rune::tok::motion::SNAPPY)
         .focus_ring(2.0, 1.0, strom().alpha(0.7))
         .on_press_tx(State::open_palette)
         .child(icon(&icons::SEARCH, 15.0, text_3()))

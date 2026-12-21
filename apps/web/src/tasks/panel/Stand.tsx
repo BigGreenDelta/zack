@@ -1,14 +1,18 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { fieldLimits } from "@zack/core/text-limits";
 import { useId, useRef, useState } from "react";
-import { type PlainKey, useT } from "../../i18n";
+import { type PlainKey, useLanguage, useT } from "../../i18n";
 import { op } from "../../lib/api";
 import { Button } from "../../ui/Button";
+import { cx } from "../../ui/cx";
 import { FieldMessage, Input } from "../../ui/Input";
+import { IconCheck, IconCopy, IconPencil } from "../../ui/icons";
+import { toast } from "../../ui/Toast";
 import { DictateButton } from "../Dictate";
-import type { TaskDetail } from "../model";
+import { type TaskDetail, timeAgo } from "../model";
 
-const fields: Record<
+/** The five lines of a Stand, in reading order; the peek shows three. */
+export const standFields: Record<
   "goal" | "done" | "next" | "where" | "open",
   { label: PlainKey; hint: PlainKey }
 > = {
@@ -18,8 +22,8 @@ const fields: Record<
   where: { label: "webTasks.standWhere", hint: "webTasks.standWhereHint" },
   open: { label: "webTasks.standOpen", hint: "webTasks.standOpenHint" },
 };
-type Key = keyof typeof fields;
-const keys = Object.keys(fields) as Key[];
+type Key = keyof typeof standFields;
+const keys = Object.keys(standFields) as Key[];
 
 /** Whether the task has a handover state worth showing near the top. */
 export const hasStand = (task: TaskDetail) =>
@@ -32,9 +36,11 @@ export const hasStand = (task: TaskDetail) =>
  */
 export function TaskStand({ task }: { task: TaskDetail }) {
   const t = useT();
+  const language = useLanguage();
   const client = useQueryClient();
   const id = useId();
   const [open, setOpen] = useState(false);
+  const [copied, setCopied] = useState(false);
   const stand = task.stand;
   const [draft, setDraft] = useState<Record<Key, string>>(
     () =>
@@ -70,11 +76,11 @@ export function TaskStand({ task }: { task: TaskDetail }) {
           htmlFor={`${id}-${key}`}
           className="grid gap-1 text-meta text-text-2"
         >
-          {t(fields[key].label)}
+          {t(standFields[key].label)}
           <StandLine
             id={`${id}-${key}`}
             value={draft[key]}
-            hint={t(fields[key].hint)}
+            hint={t(standFields[key].hint)}
             onChange={(value) =>
               setDraft((current) => ({
                 ...current,
@@ -132,45 +138,117 @@ export function TaskStand({ task }: { task: TaskDetail }) {
       </button>
     );
 
+  const lines = stand ? keys.filter((key) => stand[key]) : [];
+  const copy = () => {
+    if (!stand) return;
+    void navigator.clipboard?.writeText(
+      lines
+        .map((key) => `${t(standFields[key].label)}: ${stand[key]}`)
+        .join("\n"),
+    );
+    setCopied(true);
+    toast(t("webWiki.kopiert"));
+  };
+  const tool =
+    "press grid size-9 place-items-center rounded-full text-text-2 outline-none transition-colors duration-150 hover-fine:bg-fill-2 hover-fine:text-text focus-visible:outline-solid max-sm:size-11 pointer-coarse:size-11";
+
   return (
-    <section className="glass-tile grid gap-2 rounded-[18px] p-3.5 wrap-anywhere">
-      <div className="flex items-center justify-between gap-2">
-        <h3 className="font-semibold">
+    <section
+      className={cx(
+        "glass-tile relative grid gap-2.5 rounded-[18px] p-4 wrap-anywhere",
+        // The current hand-off is the one to carry on from: a Strom hairline.
+        stand?.current &&
+          !open &&
+          "shadow-[inset_0_0_0_1px_color-mix(in_oklab,var(--color-strom)_34%,transparent)]",
+      )}
+    >
+      <div className="flex items-center gap-2">
+        {stand?.current && (
+          <span
+            aria-hidden="true"
+            className="size-1.5 shrink-0 rounded-full bg-strom"
+          />
+        )}
+        <h3 className="text-meta font-semibold tracking-[0.01em] text-text">
           {t("webTasks.standHeading")}
           {stand?.current && stand.takenOverAt && t("webTasks.standTakenOver")}
         </h3>
-        {!open && (
-          <Button
-            size="sm"
-            variant="ghost"
-            className="-my-1 max-sm:h-11 pointer-coarse:h-11"
-            onClick={begin}
+        {stand?.at && (
+          <time
+            dateTime={stand.at}
+            className="text-[12px] text-text-3 tabular-nums"
           >
-            {t("webTasks.standRevise")}
-          </Button>
+            {timeAgo(stand.at, undefined, language)}
+          </time>
+        )}
+        {!open && (
+          <span className="-my-1.5 -mr-1.5 ml-auto flex items-center gap-0.5">
+            {lines.length > 0 && (
+              <button
+                type="button"
+                onClick={copy}
+                onBlur={() => setCopied(false)}
+                aria-label={t("webAgents.copy")}
+                title={t("webAgents.copy")}
+                className={tool}
+              >
+                {copied ? (
+                  <IconCheck size={14} className="text-minze" />
+                ) : (
+                  <IconCopy size={14} />
+                )}
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={begin}
+              aria-label={t("webTasks.standRevise")}
+              title={t("webTasks.standRevise")}
+              className={tool}
+            >
+              <IconPencil size={14} />
+            </button>
+          </span>
         )}
       </div>
       {open ? (
         form
       ) : (
         <>
-          {stand && (
-            <dl className="grid gap-1">
-              {keys.map((key) => (
-                <div key={key} className="flex flex-wrap gap-x-2">
-                  <dt className="text-meta text-text-2">
-                    {t(fields[key].label)}
+          {lines.length > 0 && (
+            <dl className="grid gap-2">
+              {lines.map((key) => (
+                <div
+                  key={key}
+                  className="grid grid-cols-[minmax(0,7rem)_minmax(0,1fr)] gap-x-3 max-sm:grid-cols-1 max-sm:gap-y-0.5"
+                >
+                  <dt className="pt-px text-meta text-text-3">
+                    {t(standFields[key].label)}
                   </dt>
-                  <dd>{stand[key]}</dd>
+                  <dd
+                    className={cx(
+                      "text-body",
+                      key === "next" ? "font-medium text-text" : "text-text-2",
+                    )}
+                  >
+                    {stand?.[key]}
+                  </dd>
                 </div>
               ))}
             </dl>
           )}
           {!!task.clarifications?.length && (
-            <ul className="grid gap-1 text-meta text-text-2">
+            <ul
+              className={cx(
+                "grid gap-1 text-meta text-text-2",
+                lines.length > 0 && "border-t border-line pt-2.5",
+              )}
+            >
               {task.clarifications.map(({ question, answer }) => (
                 <li key={question}>
-                  {question} · {answer}
+                  <span className="text-text">{question}</span>
+                  <span className="px-1.5 text-text-3">·</span>
+                  {answer}
                 </li>
               ))}
             </ul>

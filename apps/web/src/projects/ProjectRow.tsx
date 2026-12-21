@@ -9,6 +9,7 @@ import { Button } from "../ui/Button";
 import { cx } from "../ui/cx";
 import { IconArchive, IconMore, IconPencil, IconPlus } from "../ui/icons";
 import { Menu } from "../ui/Menu";
+import { ProjectHealthPill } from "./ProjectHealth";
 import { StandInline } from "./Stand";
 import { useProjectDrag } from "./useProjectDrag";
 
@@ -126,6 +127,9 @@ export const ProjectRow = memo(function ProjectRow({
         <StandInline project={project} tabIndex={selected ? 0 : -1} />
       </div>
       <div className="flex shrink-0 items-center gap-1">
+        <span className="mr-3 flex max-sm:mr-1.5">
+          <ProjectHealthPill project={project} />
+        </span>
         {product ? (
           <SideSplit count={count} focus={project.focus} />
         ) : (

@@ -454,13 +454,13 @@ describe("reconnect backlog (S5)", () => {
     };
   }
 
-  function open(query: string, since: string) {
+  function open(query: string, lastEventId?: string) {
     const controller = new AbortController();
     return {
       controller,
       response: call("leo", `stream?${query}`, {
         signal: controller.signal,
-        headers: { "last-event-id": since },
+        headers: lastEventId ? { "last-event-id": lastEventId } : {},
       }),
     };
   }
@@ -475,14 +475,15 @@ describe("reconnect backlog (S5)", () => {
     expect(got.ids).toEqual(ids);
   });
 
-  it("ends a capped replay so the client resumes from its last id", async () => {
+  it("resumes a capped replay from Last-Event-ID even with the original since query", async () => {
     const { since, ids } = await bulk("room:flood", 520);
-    const first = open("channel=room:flood", since);
+    const query = `channel=room:flood&since=${encodeURIComponent(since)}`;
+    const first = open(query);
     const capped = await readStream(await first.response, () => false);
     expect(capped.ended).toBe(true);
     expect(capped.ids).toEqual(ids.slice(0, 500));
 
-    const second = open("channel=room:flood", capped.ids.at(-1) as string);
+    const second = open(query, capped.ids.at(-1));
     const rest = await readStream(await second.response, (text) =>
       text.includes(`id: ${ids.at(-1)}`),
     );

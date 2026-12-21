@@ -275,6 +275,9 @@ pub fn task_row(state: &State, task: &Task, index: usize, look: Look) -> El {
         .radius(14.0)
         .fill(if selected { contrast().alpha(0.06) } else { Color::TRANSPARENT })
         .hover_fill(fill_1())
+        // The row answers on pointer-down, before the panel opens: a fill, never a shrink, as
+        // rows are pressed dozens of times a day.
+        .press_fill(fill_2())
         .motion(rune::tok::motion::SNAPPY);
     if selected {
         item = lit(item);

@@ -10,11 +10,14 @@ import { codePath, operationPath, typesPath } from "@zack/client/source";
 import {
   type AreaState,
   areaDisabled,
+  browserOnly,
+  isAreaOn,
   languageOfActor,
   manifest,
   namespaceArea,
   normalizeOpError,
   type OpContext,
+  OpError,
   readAreas,
   storeFile,
   visibleManifest,
@@ -38,6 +41,7 @@ import {
   remember,
   replay,
 } from "../../../../packages/core/src/ops/idempotency.ts";
+import { currentWriter } from "../../../../packages/core/src/ops/people.ts";
 
 export function typesResponse(areas: AreaState) {
   // The generator emits one top-level block per namespace and one method per line.
@@ -124,6 +128,56 @@ function searchOperations(
 const bytes = (value: unknown) =>
   Buffer.byteLength(JSON.stringify(value ?? null));
 
+/** Writes whose result hands out a credential or a secret value. */
+const secretOps = new Set([
+  "token.create",
+  "secret.get",
+  "key.fetch",
+  "key.pickup",
+  "key.reveal",
+  "key.rotate",
+  "connection.decide",
+]);
+/** Field names that carry a secret in any result. */
+const revealing = new Set(["token", "secret", "privateKey", "raw"]);
+/** What a secret-bearing result loses before it is stored. */
+const secretFields = new Set([...revealing, "value", "values"]);
+
+const hasField = (value: unknown, names: Set<string>): boolean =>
+  Array.isArray(value)
+    ? value.some((item) => hasField(item, names))
+    : !!value &&
+      typeof value === "object" &&
+      Object.entries(value).some(
+        ([name, item]) => names.has(name) || hasField(item, names),
+      );
+
+/**
+ * Whether a write's result may carry a secret. Such a result is never kept
+ * where others can read it: not in a workspace file (any member can download
+ * /api/v1/files/<id>), not in a receipt row.
+ */
+const carriesSecret = (op: string, data: unknown) =>
+  secretOps.has(op) || hasField(data, revealing);
+
+/** The result as a receipt keeps it: secret fields dropped and marked. */
+function withoutSecrets(data: unknown) {
+  const strip = (value: unknown): unknown =>
+    Array.isArray(value)
+      ? value.map(strip)
+      : value && typeof value === "object"
+        ? Object.fromEntries(
+            Object.entries(value)
+              .filter(([name]) => !secretFields.has(name))
+              .map(([name, item]) => [name, strip(item)]),
+          )
+        : value;
+  const kept = strip(data);
+  return kept && typeof kept === "object" && !Array.isArray(kept)
+    ? { ...kept, secretOmitted: true }
+    : { secretOmitted: true };
+}
+
 /**
  * Logs and result past 8 KiB come back as a preview. A run that may write
  * also keeps the full JSON as a file; a read-only run changes nothing.
@@ -170,11 +224,21 @@ export function prepareExecution(
       const ctx = await currentContext(dryRun);
       return thread ? { ...ctx, harnessSession: thread } : ctx;
     };
-    let result = await executeInWorker(
-      code,
-      [zackProvider(actorId, context, dryRun, manifest, readOnly)],
-      dryRun,
+    // A program that ran a secret-bearing write keeps its result inline only.
+    let secret = false;
+    const provider = zackProvider(actorId, context, dryRun, manifest, readOnly);
+    provider.methods = provider.methods.map((method) =>
+      secretOps.has(method.name)
+        ? {
+            ...method,
+            invoke: (input, deadline) => {
+              secret = true;
+              return method.invoke(input, deadline);
+            },
+          }
+        : method,
     );
+    let result = await executeInWorker(code, [provider], dryRun);
     if (result.nextWrite) {
       const area = namespaceArea(
         result.nextWrite.operation.replace(/^zack\./, ""),
@@ -197,7 +261,10 @@ export function prepareExecution(
     }
     return fitResult(
       result,
-      dryRun || readOnly
+      dryRun ||
+        readOnly ||
+        secret ||
+        hasField([result.output, result.result], revealing)
         ? undefined
         : async (json) => {
             const file = await storeFile(await currentContext(false), {
@@ -229,11 +296,79 @@ type DispatchDeadline = NonNullable<OpContext["deadline"]>;
 const applyStep = z.object({ op: z.string(), input: z.unknown() });
 
 /**
+ * A stored result goes back only to a caller who could run the writes now:
+ * the same live credential and access level, the browser-only rule and the
+ * area, all read under the write lock. A revoked scope or a switched-off
+ * area since the first call refuses the replay.
+ */
+async function stillAllowed(
+  base: OpContext,
+  tx: OpContext["db"],
+  ops: string[],
+) {
+  for (const op of new Set(ops)) {
+    const entry = manifest.find(({ name }) => name === op);
+    if (!entry) continue;
+    await currentWriter(base, tx, op, entry.kind);
+    if (browserOnly.has(op) && base.via !== "ui" && !base.app)
+      throw new OpError(
+        "forbidden",
+        // i18n-ignore: stable agent or HTTP protocol text
+        `${op} is only available to a signed-in person in the Zack app.`,
+      );
+    const area = namespaceArea(op);
+    if (area && area !== "core" && !(await isAreaOn(tx, area)))
+      throw areaDisabled(area);
+  }
+}
+
+/**
+ * Binds a keyed batch to its whole ordered list of writes before any of them
+ * runs: the receipt `(actor, "code.apply.batch", key)` holds a hash of every
+ * write. A retry with an added, reordered or changed write is a conflict and
+ * runs nothing.
+ */
+async function bindBatch(
+  base: OpContext,
+  actorId: string,
+  key: string,
+  writes: z.infer<typeof applyStep>[],
+  deadline: DispatchDeadline,
+) {
+  const print = fingerprint(z.array(applyStep), writes) ?? "";
+  await writeTransaction(
+    base.db,
+    async (tx) => {
+      const now = base.clock?.() ?? base.now;
+      const first = await replay(
+        tx,
+        actorId,
+        "code.apply.batch",
+        key,
+        print,
+        now,
+      );
+      if (first)
+        await stillAllowed(
+          base,
+          tx,
+          writes.map(({ op }) => op),
+        );
+      else
+        await remember(tx, actorId, "code.apply.batch", key, print, null, now);
+    },
+    deadline,
+  );
+}
+
+/**
  * Runs one write of a keyed batch exactly once: its receipt, scoped by
  * `(actor, "code.apply", "<key>:<n>")`, commits in the same transaction as
  * the write, so a retry after a lost answer replays the first result instead
  * of running the write again. This covers every operation, also those
- * without an `idempotencyKey` input (token.create, task.status).
+ * without an `idempotencyKey` input (token.create, task.status). A secret in
+ * the result is not kept: the replay says `secretOmitted` and never mints a
+ * second token.
  */
 async function once(
   base: OpContext,
@@ -250,7 +385,10 @@ async function once(
     async (tx): Promise<{ data: unknown } | { error: unknown }> => {
       const now = base.clock?.() ?? base.now;
       const first = await replay(tx, actorId, "code.apply", key, print, now);
-      if (first) return first;
+      if (first) {
+        await stillAllowed(base, tx, [step.op]);
+        return first;
+      }
       let data: unknown;
       try {
         // The operation's own key is not used: this receipt replaces it.
@@ -260,7 +398,8 @@ async function once(
         // what its operation committed on refusal.
         return { error };
       }
-      await remember(tx, actorId, "code.apply", key, print, data, now);
+      const kept = carriesSecret(step.op, data) ? withoutSecrets(data) : data;
+      await remember(tx, actorId, "code.apply", key, print, kept, now);
       return { data };
     },
     deadline,
@@ -295,7 +434,20 @@ export function prepareApply(
     const applied: Applied[] = [];
     const lines: string[] = [];
     let failed: Failed | undefined;
-    for (const [index, { op, input = {} }] of writes.entries()) {
+    const steps = writes.map(({ op, input = {} }) => ({ op, input }));
+    if (idempotencyKey)
+      try {
+        await bindBatch(first, actorId, idempotencyKey, steps, deadline);
+      } catch (error) {
+        const [{ op, input }] = steps;
+        const { code, message } = normalizeOpError(error, op);
+        failed = {
+          op,
+          summary: describeOp(op, input, language),
+          error: { code, message },
+        };
+      }
+    for (const [index, { op, input }] of failed ? [] : steps.entries()) {
       const summary = describeOp(op, input, language);
       const entry = manifest.find(({ name }) => name === op);
       if (!entry || entry.kind === "read") {
@@ -374,13 +526,16 @@ async function fitApplied(
 ): Promise<Applied[]> {
   const json = JSON.stringify(applied);
   if (Buffer.byteLength(json) <= previewAt) return applied;
-  const file = await storeFile(await currentContext(), {
-    name: "apply-result.json",
-    mime: "application/json",
-    data: Buffer.from(json),
-  })
-    .then(({ id }) => `/api/v1/files/${id}`)
-    .catch(() => undefined);
+  // A secret never goes into a file other workspace members can download.
+  const file = applied.some(({ op, data }) => carriesSecret(op, data))
+    ? undefined
+    : await storeFile(await currentContext(), {
+        name: "apply-result.json",
+        mime: "application/json",
+        data: Buffer.from(json),
+      })
+        .then(({ id }) => `/api/v1/files/${id}`)
+        .catch(() => undefined);
   const hint = file
     ? // i18n-ignore: stable agent or HTTP protocol text
       `Preview only. The full JSON is at ${file}.`

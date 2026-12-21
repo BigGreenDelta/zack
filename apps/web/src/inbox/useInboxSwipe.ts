@@ -6,12 +6,26 @@ export type Swipe = "right" | "left";
 export type Velocity = { x: number; y: number };
 
 export const COMMIT_X = 120;
-const FLICK = 600;
 export const snapBack = { type: "spring", duration: 0.4, bounce: 0.2 } as const;
+
+/**
+ * Where a release is heading: the offset plus the distance its velocity
+ * still carries (px/s, decaying at 0.99 per ms as a fling on a phone does).
+ * A card pulled far and flicked back toward the middle stays; a short fast
+ * flick goes.
+ */
+export const projected = (offset: number, velocity: number) =>
+  offset + ((velocity / 1000) * 0.99) / (1 - 0.99);
+
+/** A side that does nothing gives way less and less, like a rubber band. */
+const RUBBER = 0.55;
+const rubber = (offset: number, span = COMMIT_X) =>
+  Math.sign(offset) * (1 - 1 / ((Math.abs(offset) * RUBBER) / span + 1)) * span;
 
 export function useInboxSwipe({
   x,
   y,
+  grab,
   reduced,
   enabled,
   onSwipe,
@@ -19,6 +33,8 @@ export function useInboxSwipe({
 }: {
   x: MotionValue<number>;
   y?: MotionValue<number>;
+  /** 1 when the card was taken by its upper half, -1 by its lower: it tilts as held. */
+  grab?: MotionValue<number>;
   reduced: boolean;
   enabled: (dir: Swipe) => boolean;
   onSwipe: (dir: Swipe, velocity: Velocity) => boolean;
@@ -31,6 +47,9 @@ export function useInboxSwipe({
     moved: boolean;
     startX: number;
     startY: number;
+    touch: boolean;
+    /** Past the commit line: crossing it again is felt once on a phone. */
+    armed: boolean;
   } | null>(null);
   const suppressClick = useRef(false);
   const springHome = (velocity?: Velocity) => {
@@ -51,8 +70,13 @@ export function useInboxSwipe({
       suppressClick.current = false;
       // Rows wait for the axis lock before taking capture.
       if (onTap) event.currentTarget.setPointerCapture(event.pointerId);
+      // Caught mid-flight: it stays where it is, under the finger.
       x.stop();
       y?.stop();
+      if (grab) {
+        const box = event.currentTarget.getBoundingClientRect();
+        grab.set(event.clientY < box.top + box.height / 2 ? 1 : -1);
+      }
       drag.current = {
         id: event.pointerId,
         sx: event.clientX,
@@ -60,6 +84,8 @@ export function useInboxSwipe({
         sy: event.clientY,
         startY: y?.get() ?? 0,
         moved: false,
+        touch: event.pointerType === "touch",
+        armed: Math.abs(x.get()) > COMMIT_X,
       };
       watchEscape(event);
     },
@@ -81,8 +107,15 @@ export function useInboxSwipe({
         state.moved = true;
       }
       if (!state.moved) return;
-      x.set(enabled(offset > 0 ? "right" : "left") ? offset : offset * 0.2);
+      const open = enabled(offset > 0 ? "right" : "left");
+      x.set(open ? offset : rubber(offset));
       y?.set(state.startY + dy * 0.15);
+      // One short tick where letting go would decide, as a switch clicks.
+      const past = open && Math.abs(offset) > COMMIT_X;
+      if (past !== state.armed) {
+        state.armed = past;
+        if (past && state.touch && !reduced) navigator.vibrate?.(8);
+      }
     },
     onPointerUp(event: PointerEvent) {
       const state = drag.current;
@@ -96,14 +129,14 @@ export function useInboxSwipe({
       }
       const ox = x.get();
       const velocity = { x: x.getVelocity(), y: y?.getVelocity() ?? 0 };
-      const dir: Swipe = ox > 0 ? "right" : "left";
-      const flick =
-        Math.sign(velocity.x) === Math.sign(ox) &&
-        Math.abs(velocity.x) > FLICK &&
-        Math.abs(ox) > 24;
+      // Decided by where the release is heading, not only where it is.
+      const to = projected(ox, velocity.x);
+      const dir: Swipe = to > 0 ? "right" : "left";
       if (
+        Math.sign(to) === Math.sign(ox) &&
+        Math.abs(ox) > 24 &&
+        Math.abs(to) > COMMIT_X &&
         enabled(dir) &&
-        (Math.abs(ox) > COMMIT_X || flick) &&
         onSwipe(dir, velocity)
       )
         return;

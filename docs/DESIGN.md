@@ -89,7 +89,9 @@ the top edge.
 ## Layout
 
 - **Desktop.** Rail of clear glass (240 px, collapses to 64), work surface of smoked glass,
-  lists in a centred 760 px column. The task panel is a sheet that floats at the right edge.
+  lists in a centred 760 px column. The rail is one short list of seven places, named for what
+  is there ("Aufgaben", not "Alle"); Agents and Verlauf are not rail items but tabs of Team
+  (`Leute | Agents | Verlauf`). The task panel is a sheet that floats at the right edge.
   The primary action is the floating "Neue Aufgabe" pill at the bottom centre (`C`); the
   composer rises from it. It floats only where tasks are the point (the lists, Alle, Inbox,
   Projekte). On pages for reading (Wiki, Team, Verlauf, Agents) the same control is parked in
@@ -105,6 +107,14 @@ the top edge.
   there. Two directions: right is yes (the recommended option), left is no or not now. What
   cannot be undone only arms on a swipe and asks once more. "Liste" is the same cards as
   rows; the choice is remembered per person. Cards, order and keys: `docs/INBOX-CARDS.md`.
+- **Peek.** Space on the focused row opens a small sheet over the list (560 px, 80 % of the
+  height at most): id, status, project, person and date, the blocker, the current Stand, the
+  description and the last three comments, with Erledigt, Heute, Backlog and Öffnen at its
+  foot. What the row knows shows on the first frame; the rest fills in. Space or Esc closes it
+  and the cursor and scroll stay where they were; Enter opens the full panel.
+- **Selection bar.** Selecting several rows floats a glass capsule at the bottom centre: the
+  count in a Strom badge, "Aktionen" and "Auswahl aufheben" (Esc) as glass chips, 36 px and
+  44 px on touch. It rises in once and stands still under reduced motion.
 - **Timeline.** Newest on top, elapsed time drawn as distance, three zoom levels. Milestones
   carry a Strom ring.
 - **Download page** (`/desktop-app`, public). The one place that shows the chrome itself: app
@@ -114,7 +124,8 @@ the top edge.
 
 ## Motion
 
-Motion says what happened; it never decorates. Press scales to 0.965 in 140 ms. Sheets, the
+Motion says what happened; it never decorates. Press scales to 0.975 in 100 ms and settles back
+in 160 ms (`press`). Sheets, the
 panel and the palette settle in 280 to 460 ms on `--ease-out` and can be interrupted at any
 point. Finishing a task by click pops the ring to chrome, strikes the title, flashes its day
 block and collapses the row; the same action from the keyboard is instant, because nothing may

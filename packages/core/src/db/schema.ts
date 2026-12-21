@@ -495,6 +495,13 @@ export const apiToken = pgTable(
   },
   (t) => [index().on(t.actorId)],
 );
+export const projectHealthValues = [
+  "on_track",
+  "at_risk",
+  "off_track",
+] as const;
+export type ProjectHealth = (typeof projectHealthValues)[number];
+
 export const project = pgTable(
   "project",
   {
@@ -505,6 +512,7 @@ export const project = pgTable(
     tier: tier("tier").notNull(),
     parentId: uuid("parent_id").references((): AnyPgColumn => project.id),
     focus: side("focus"),
+    health: text("health").$type<ProjectHealth>(),
     statusText: text("status_text"),
     statusAt: time("status_at"),
     statusBy: uuid("status_by").references(() => actor.id),
@@ -528,6 +536,10 @@ export const project = pgTable(
     check(
       "project_time_values",
       sql`${t.hourlyRateCents} >= 0 and ${t.budgetMinutes} >= 0`,
+    ),
+    check(
+      "project_health",
+      sql`${t.health} is null or ${t.health} in ('on_track', 'at_risk', 'off_track')`,
     ),
     check("project_budget_cents", sql`${t.budgetCents} >= 0`),
   ],
@@ -1151,6 +1163,7 @@ export const inboxItem = pgTable(
     memoryDigestId: uuid("memory_digest_id").references(
       (): AnyPgColumn => memoryDigest.id,
     ),
+    snoozedUntil: timestamp("snoozed_until", { withTimezone: true }),
     clearedAt: time("cleared_at"),
     action: text("action"),
     timeWeekId: uuid("time_week_id").references(() => timeWeek.id),
@@ -1166,6 +1179,7 @@ export const inboxItem = pgTable(
   },
   (t) => [
     index().on(t.actorId, t.clearedAt),
+    index().on(t.actorId, t.snoozedUntil),
     index().on(t.taskId, t.kind, t.clearedAt),
     index().on(t.ideaId, t.kind, t.clearedAt),
     index().on(t.experimentId, t.kind, t.clearedAt),

@@ -64,6 +64,7 @@ import { runHandoffId, sessionRun } from "../run-fields.ts";
 import { fieldLimits } from "../text-limits.ts";
 import { resolveInstallation, splitAddress } from "./agent-machines.ts";
 import { approvalPayload, freezeApproval } from "./approval-action.ts";
+import { unsnoozeInboxForTarget } from "./collaboration.ts";
 import type { OpContext, RunContext } from "./define.ts";
 import { defineOp, idempotencyKey } from "./define.ts";
 import {
@@ -136,6 +137,17 @@ import { cardNext, requestLine as line, requestText } from "./request-text.ts";
 import { outcomeCursor, waitForAgentEvents, waitForUpdate } from "./wait.ts";
 
 type Request = typeof request.$inferSelect;
+
+async function updateRequest(
+  ctx: RunContext,
+  row: Request,
+  values: Partial<typeof request.$inferInsert>,
+  irreversible = false,
+) {
+  const updated = await ctx.audit.update("request", row, values, irreversible);
+  await unsnoozeInboxForTarget(ctx.db, { requestId: row.id });
+  return updated;
+}
 
 const questionFields = {
   activity: line(300, "What you’re doing."),
@@ -618,7 +630,7 @@ async function applyRecovery(
       conflict(
         "The replacement needs access and the exact capability for this open handoff.",
       );
-    const transferred = await ctx.audit.update("request", original, {
+    const transferred = await updateRequest(ctx, original, {
       targetId: active.id,
       reviewerId: ctx.actor.id,
       decision: "once",
@@ -1084,8 +1096,8 @@ export async function closeTaskRequests(ctx: RunContext, taskId: string) {
     await requireRecordChange(ctx.db, async () => areas, "request", row, row);
   const now = ctx.now.toISOString();
   for (const row of active) {
-    await ctx.audit.update(
-      "request",
+    await updateRequest(
+      ctx,
       row,
       {
         closedAt: now,
@@ -1220,7 +1232,7 @@ async function replyInThread(
     ...(final ? { final } : {}),
   };
   const thread = [...(handoff.thread ?? []), turn];
-  const updated = await ctx.audit.update("request", row, {
+  const updated = await updateRequest(ctx, row, {
     handoff: { ...handoff, thread },
     ...(final ? { answer: text, answeredAt: ctx.now.toISOString() } : {}),
   });
@@ -1455,7 +1467,7 @@ const answer = defineOp({
     const secretRef = credential
       ? await deliverCredential(ctx, row, credential)
       : null;
-    const result = await ctx.audit.update("request", row, {
+    const result = await updateRequest(ctx, row, {
       secretRef,
       verdict,
       selections: keySelection ?? selections,
@@ -1506,6 +1518,7 @@ const answer = defineOp({
             clarifications: [...previous, ...answered].slice(-6),
             updatedAt: ctx.now.toISOString(),
           });
+          await unsnoozeInboxForTarget(ctx.db, { taskId: linked.id });
           const wsLanguage = await resolvedWorkspaceLanguage(ctx.db);
           for (const entry of answered)
             await ctx.audit.insert("comment", {
@@ -1528,7 +1541,7 @@ const answer = defineOp({
 async function escalateHandoff(ctx: RunContext, row: Request, expired = false) {
   if (!row.handoff) return row;
   const blocker = expired ? "handoffDeadlineExpired" : "handoffNoAgent";
-  const updated = await ctx.audit.update("request", row, {
+  const updated = await updateRequest(ctx, row, {
     targetId: null,
     reviewerId: null,
     decision: null,
@@ -1573,7 +1586,7 @@ async function persistFallback(ctx: RunContext, row: Request) {
     (row.targetId || !row.handoff.ownerNotifiedAt)
   )
     row = await escalateHandoff(ctx, row, true);
-  const settled = await ctx.audit.update("request", row, {
+  const settled = await updateRequest(ctx, row, {
     fallbackAt: row.deadline,
   });
   if (row.prompt || row.approval || isQuestion(row) || isNamed(row))
@@ -1826,7 +1839,7 @@ const acknowledge = defineOp({
         .where(and(eq(request.requesterId, ctx.actor.id), eq(keyBatchRef, id)));
       for (const card of cards)
         if (card.acknowledged !== outcome)
-          await ctx.audit.update("request", card, { acknowledged: outcome });
+          await updateRequest(ctx, card, { acknowledged: outcome });
       return { id, outcome };
     }
     let row = await requestById(ctx, id);
@@ -1837,7 +1850,7 @@ const acknowledge = defineOp({
     if (outcome === "fallback" && !row.fallbackAt)
       row = await persistFallback(ctx, row);
     if (row.acknowledged !== outcome)
-      await ctx.audit.update("request", row, {
+      await updateRequest(ctx, row, {
         acknowledged: outcome,
         ...(outcome === "fallback" ? { fallbackAt: row.deadline } : {}),
       });
@@ -1926,7 +1939,7 @@ export async function reopenInstallationHandoffs(
     if (!row.handoff || !ownerId) continue;
     const audit = ctx.audit.sibling();
     audit.restrictTo([row.ownerId, ownerId]);
-    const held = await audit.update("request", row, {
+    const held = await updateRequest({ ...ctx, audit }, row, {
       handoff: { ...row.handoff, ownerNotifiedAt: ctx.now.toISOString() },
       reviewerId: ownerId,
       decision: null,
@@ -1977,7 +1990,7 @@ async function reviewExpiredReleases(ctx: RunContext, filter?: SQLWrapper) {
       !(await canSeeRequestTask({ ...ctx, actor: receivingOwner }, row.taskId))
     )
       continue;
-    const held = await ctx.audit.update("request", row, {
+    const held = await updateRequest(ctx, row, {
       handoff: row.handoff && {
         ...row.handoff,
         ownerNotifiedAt: ctx.now.toISOString(),
@@ -2042,7 +2055,7 @@ export async function sweepRequests(ctx: RunContext) {
         !(await canSeeRequestTask({ ...ctx, actor: recipient }, row.taskId))
       )
         continue;
-      await ctx.audit.update("request", row, {
+      await updateRequest(ctx, row, {
         remindedAt: ctx.now.toISOString(),
       });
       await ctx.audit.flush("Scheduled one deadline reminder.");
@@ -2124,7 +2137,7 @@ export async function rerouteUnavailableHandoffs(
     )
     .limit(100);
   for (const { row, recipient } of unavailable) {
-    const rerouted = await ctx.audit.update("request", row, {
+    const rerouted = await updateRequest(ctx, row, {
       handoff: row.handoff && {
         ...row.handoff,
         ownerNotifiedAt: ctx.now.toISOString(),
@@ -2497,7 +2510,7 @@ const claim = defineOp({
     }
     const claimed = await deliverWorkTask(
       ctx,
-      await ctx.audit.update("request", row, {
+      await updateRequest(ctx, row, {
         ...route,
         handoff,
         question: {
@@ -2613,7 +2626,7 @@ const decide = defineOp({
         }
       }
     }
-    const result = await ctx.audit.update("request", row, {
+    const result = await updateRequest(ctx, row, {
       ...(destination && {
         handoff: { ...row.handoff, ...destination },
         question: {
@@ -2697,7 +2710,7 @@ async function returnHandoffWithReason(
   const answer =
     typeof reason === "string" ? requestText(reason) : t("en", reason.key);
   const blocker = t("en", "serverInbox.handoffReturned", { reason: answer });
-  const returned = await ctx.audit.update("request", row, {
+  const returned = await updateRequest(ctx, row, {
     answer,
     answeredAt: ctx.now.toISOString(),
     handoff: {
@@ -2782,7 +2795,7 @@ const deliver = defineOp({
     const secretRef = credential
       ? await deliverCredential(ctx, row, credential)
       : null;
-    const completed = await ctx.audit.update("request", row, {
+    const completed = await updateRequest(ctx, row, {
       answer: result,
       evidence,
       secretRef,
@@ -2875,7 +2888,7 @@ async function appendHandoffRunText(
 ) {
   const handoff = found(row.handoff ?? undefined, "Hand-over");
   const text = requestText(value);
-  await ctx.audit.update("request", row, {
+  await updateRequest(ctx, row, {
     handoff: {
       ...handoff,
       thread: [
@@ -3056,7 +3069,7 @@ async function withdraw(ctx: RunContext, row: Request, reason: string) {
       await transition(ctx, work, "trash");
     }
   }
-  const changed = await ctx.audit.update("request", row, {
+  const changed = await updateRequest(ctx, row, {
     stoppedAt: ctx.now.toISOString(),
     question: { ...row.question, withdrawal },
   });
@@ -3067,7 +3080,7 @@ async function withdraw(ctx: RunContext, row: Request, reason: string) {
     await withdrawKeyBatch(ctx, keyBatch, withdrawal.reason);
     for (const other of await keyCards(ctx, keyBatch)) {
       if (other.id === row.id) continue;
-      const done = await ctx.audit.update("request", other, {
+      const done = await updateRequest(ctx, other, {
         stoppedAt: ctx.now.toISOString(),
         question: { ...other.question, withdrawal },
       });
@@ -3152,7 +3165,7 @@ const stop = defineOp({
       }
     }
     const now = ctx.now.toISOString();
-    const stopped = await ctx.audit.update("request", row, {
+    const stopped = await updateRequest(ctx, row, {
       stoppedAt: now,
       answeredAt: row.answeredAt ?? now,
       answer: row.answeredAt
@@ -3206,7 +3219,7 @@ const setAutonomy = defineOp({
     for (const { row, target } of pending) {
       if (!(await canSeeRequestTask(ctx, row.taskId))) continue;
       if (preset === "approval") {
-        const held = await ctx.audit.update("request", row, {
+        const held = await updateRequest(ctx, row, {
           decision: null,
           decidedAt: null,
           autonomy: null,
@@ -3218,8 +3231,8 @@ const setAutonomy = defineOp({
         (!row.handoff?.capability ||
           target.capabilityProfile?.tags.includes(row.handoff.capability))
       ) {
-        await ctx.audit.update(
-          "request",
+        await updateRequest(
+          ctx,
           row,
           await handoffRoute(
             ctx,
@@ -3382,7 +3395,7 @@ export const capabilityProfile = defineOp({
             ))
       )
         continue;
-      await ctx.audit.update("request", row, {
+      await updateRequest(ctx, row, {
         decision: "denied",
         decidedAt: ctx.now.toISOString(),
         answer: t("en", "serverInbox.standingApprovalRemoved"),
@@ -3689,12 +3702,7 @@ export async function consumeRequestApproval(
     conflict(
       "This action needs an unexpired, unused approval with verdict yes.",
     );
-  return ctx.audit.update(
-    "request",
-    row,
-    { consumedAt: ctx.now.toISOString() },
-    true,
-  );
+  return updateRequest(ctx, row, { consumedAt: ctx.now.toISOString() }, true);
 }
 
 /** The caller constructs the payload from actual dispatch inputs inside its write transaction. */

@@ -318,5 +318,9 @@
   "webKeyboard.ideaStageDropped": {
     "en": "Dropped",
     "de": "Verworfen"
+  },
+  "webKeyboard.inboxSnooze": {
+    "en": "Snooze the card",
+    "de": "Karte auf später legen"
   }
 }

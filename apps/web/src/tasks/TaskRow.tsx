@@ -118,6 +118,9 @@ export const TaskRow = memo(function TaskRow({
   const agentMade = creator?.kind === "agent";
   const showProject = !hideProject && project;
   const done = leaving || task.status === "done";
+  // Blocked outranks urgent: nothing can move until the reason is gone.
+  const blocked = !!task.blocker && !done;
+  const urgent = high && !blocked;
   const ring = ringState(task);
   const working = ring === "agent" && assignee;
   const today = isoDate(new Date());
@@ -235,10 +238,12 @@ export const TaskRow = memo(function TaskRow({
         data-task={task.num}
         onPointerEnter={onHover ? () => onHover(task) : undefined}
         className={cx(
-          "group relative grid min-h-[52px] grid-cols-[22px_minmax(0,1fr)_auto] items-center gap-x-3.5 rounded-card py-1.5 pr-3 pl-4 transition-[background-color] duration-150 ease-out select-none max-sm:min-h-[64px] max-sm:grid-cols-[28px_minmax(0,1fr)_auto] max-sm:items-start max-sm:gap-x-3 max-sm:rounded-[18px] max-sm:py-2.5 max-sm:pr-1.5 max-sm:pl-3.5",
+          "group relative grid min-h-[52px] grid-cols-[22px_minmax(0,1fr)_auto] items-center gap-x-3.5 rounded-card py-1.5 pr-3 pl-4 transition-[background-color,scale] duration-150 ease-out select-none max-sm:min-h-[64px] max-sm:grid-cols-[28px_minmax(0,1fr)_auto] max-sm:items-start max-sm:gap-x-3 max-sm:rounded-[18px] max-sm:py-2.5 max-sm:pr-1.5 max-sm:pl-3.5",
           onBacklog && "[touch-action:pan-y_pinch-zoom]",
+          // The row gives under the press; never while it follows a swipe.
+          swipe.offset === 0 && !leaving && "active:scale-[0.99]",
           // Urgency lights the row from its edge.
-          high &&
+          urgent &&
             !selected &&
             "bg-[linear-gradient(90deg,rgb(255_111_74/0.13),transparent_34%)]",
           (multi?.ids.size ? marked : selected)
@@ -249,11 +254,18 @@ export const TaskRow = memo(function TaskRow({
             "before:pointer-events-none before:absolute before:inset-x-0 before:inset-y-0.5 before:rounded-[inherit] before:border before:border-dashed before:border-contrast/40",
         )}
       >
-        {high && (
+        {urgent && (
           <span
             role="img"
             aria-label={t("webViews.highPriority")}
             className="edge-glut absolute top-1/2 left-0 h-[26px] w-[3px] -translate-y-1/2 rounded-full max-sm:top-4 max-sm:h-[30px] max-sm:translate-y-0"
+          />
+        )}
+        {/* Blocked: a Bernstein edge; the reason is the one line under the title. */}
+        {blocked && (
+          <span
+            aria-hidden="true"
+            className="edge-bernstein absolute top-1/2 left-0 h-[26px] w-[3px] -translate-y-1/2 rounded-full max-sm:top-4 max-sm:h-[30px] max-sm:translate-y-0"
           />
         )}
         <div className="max-sm:pt-0.5">
@@ -291,7 +303,7 @@ export const TaskRow = memo(function TaskRow({
                 onOpen(task);
             }}
             className={cx(
-              "block max-w-full truncate text-left text-title outline-none after:absolute after:inset-0 after:rounded-[inherit] focus-visible:after:outline-2 focus-visible:after:outline-strom max-sm:line-clamp-3 max-sm:text-[17px] max-sm:leading-[22px] max-sm:break-words max-sm:whitespace-normal max-sm:text-pretty",
+              "block max-w-full truncate text-left text-title outline-none after:absolute after:inset-0 after:rounded-[inherit] focus-visible:after:outline-2 focus-visible:after:outline-strom max-sm:line-clamp-3 max-sm:text-[17px] max-sm:leading-[22px] max-sm:hyphens-auto max-sm:[overflow-wrap:anywhere] max-sm:whitespace-normal max-sm:text-pretty",
               done
                 ? "strike w-fit text-text-3"
                 : draft
@@ -408,18 +420,21 @@ export const TaskRow = memo(function TaskRow({
                 </span>
               )}
               {task.blocker && (
-                <span className="min-w-0 truncate text-bernstein max-sm:whitespace-normal">
+                <span
+                  title={task.blocker}
+                  className="min-w-0 truncate text-bernstein max-sm:line-clamp-2 max-sm:whitespace-normal max-sm:[overflow-wrap:anywhere]"
+                >
                   <span className="sr-only">{t("webViews.blockedPrefix")}</span>
                   {task.blocker}
                 </span>
               )}
               {working && !task.blocker && !task.decision && (
-                <span className="flex shrink-0 items-center gap-[7px] text-strom-ink">
-                  <span className="font-mono text-[0.9em]">
+                <span className="flex min-w-0 items-center gap-[7px] text-strom-ink">
+                  <span className="min-w-0 truncate font-mono text-[0.9em]">
                     {assignee.handle}
                   </span>
-                  {t("webTasks.agentWorking")}
-                  <span className="livebar" aria-hidden="true" />
+                  <span className="shrink-0">{t("webTasks.agentWorking")}</span>
+                  <span className="livebar shrink-0" aria-hidden="true" />
                 </span>
               )}
               {draft && agentMade && !working && !task.blocker && (

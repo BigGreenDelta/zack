@@ -289,7 +289,7 @@ export function createRelayHandler(runtime: () => Promise<RelayRuntime>) {
             channel: query("channel"),
             with: query("with"),
             from: query("from"),
-            since: query("since") ?? text(request.headers.get("last-event-id")),
+            since: text(request.headers.get("last-event-id")) ?? query("since"),
           });
         }
         default:
