@@ -8,7 +8,7 @@ import { type AreaState, namespaceArea } from "./area-definitions.ts";
 import { areaDisabled, visibleManifest } from "./areas.ts";
 import type { ManifestEntry } from "./contract.ts";
 import { OpError } from "./errors.ts";
-import { formatResult } from "./output.ts";
+import { compactPayload, formatResult, previewAt } from "./output.ts";
 import { sessionRule, zackLine } from "./rules.ts";
 import {
   errorText,
@@ -18,11 +18,52 @@ import {
 } from "./tools.ts";
 import { zackVersion } from "./version.ts";
 
+/** One line for a write's result (an ID and title, or the summary). */
+export { resultText } from "./tools.ts";
 export { zackVersion };
+
+/**
+ * Admin, review and rare actions stay in Code Mode, the CLI and REST, so the
+ * grouped tools a connector loads up front carry only everyday work.
+ */
+const codeModeNamespaces = new Set(["routine", "worker", "run"]);
+const codeModeActions = new Set([
+  ...["decline", "release", "answer", "approve", "reject", "extend"].map(
+    (action) => `task.${action}`,
+  ),
+  ...["restore", "link", "unlink", "links", "tags", "delete"].map(
+    (action) => `task.${action}`,
+  ),
+  ...["get", "create", "update", "status", "archive", "restore"].map(
+    (action) => `project.${action}`,
+  ),
+  ...["update", "move", "archive", "history", "restore"].map(
+    (action) => `doc.${action}`,
+  ),
+  ...["decide", "return", "approval", "clarify", "consume"].map(
+    (action) => `request.${action}`,
+  ),
+  "comment.delete",
+  "suggestion.apply",
+  "suggestion.dismiss",
+  "source.list",
+  "source.voice",
+  "source.retry",
+  "history.revert",
+  "language.set",
+  "agent.action-policy",
+  "secret.get",
+  "secret.revoke",
+]);
 
 /** Standalone commands keep their own tools. Namespaces need two actions. */
 export function groupedMcpManifest(manifest: readonly ManifestEntry[]) {
-  const candidates = manifest.filter((op) => op.mcp !== "code-only");
+  const candidates = manifest.filter(
+    ({ name, mcp }) =>
+      mcp !== "code-only" &&
+      !codeModeActions.has(name) &&
+      !codeModeNamespaces.has(name.split(".")[0]),
+  );
   const counts = new Map<string, number>();
   for (const { name } of candidates) {
     const [group] = groupedAddress(name);
@@ -154,13 +195,26 @@ export function createZackMcp(
     try {
       const { op, input } = await tool.resolve(args);
       const data = await invoke(op.name, input, mcpThread(params._meta));
+      // A list past the context budget comes back as a preview; a single
+      // record or page the agent asked to read stays whole.
+      const text = formatResult(op.name, data, { compact: true });
+      const json = JSON.stringify({ data });
+      const large = (value: string) => Buffer.byteLength(value) > previewAt;
+      const preview =
+        Array.isArray(data) && (large(text) || large(json))
+          ? compactPayload(
+              data,
+              `Preview of ${data.length} rows. Narrow with limit, offset or filters, or filter in Code Mode (/mcp/code).`,
+            )
+          : undefined;
       return server.projectCallToolResult(
         {
-          structuredContent: JSON.parse(JSON.stringify({ data })),
+          structuredContent:
+            preview && large(json) ? { data: preview } : JSON.parse(json),
           content: [
             {
               type: "text",
-              text: formatResult(op.name, data, { compact: true }),
+              text: preview && large(text) ? JSON.stringify(preview) : text,
             },
           ],
         },

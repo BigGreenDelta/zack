@@ -103,9 +103,16 @@ export function TaskPanel() {
           ? t("webTasks.taskTitle", { taskId: taskId(shown) })
           : t("webTasks.task")
       }
-      onClosed={() => setShown(undefined)}
+      onClosed={() => {
+        if (search.t === undefined) setShown(undefined);
+      }}
     >
-      {shown !== undefined && <PanelBody key={shown} num={shown} />}
+      <div
+        inert={search.t === undefined}
+        className="contents tabular-nums wrap-anywhere [&_button]:touch-manipulation"
+      >
+        {shown !== undefined && <PanelBody key={shown} num={shown} />}
+      </div>
     </Sheet>
   );
 }
@@ -118,6 +125,16 @@ function PanelBody({ num }: { num: number }) {
     return (
       <>
         <PanelHeader num={num} />
+        {!error && (
+          <div
+            aria-hidden="true"
+            className="flex flex-col gap-3 px-6 pt-1 max-sm:px-5"
+          >
+            <span className="h-7 w-3/4 rounded-control bg-fill-2" />
+            <span className="h-5 rounded-control bg-fill-1" />
+            <span className="h-5 w-2/3 rounded-control bg-fill-1" />
+          </div>
+        )}
         {error && (
           <p className="px-5 py-10 text-center text-body text-text-2">
             {error instanceof ApiError && error.code === "not_found"
@@ -586,12 +603,12 @@ function PanelContent({ task }: { task: TaskDetail }) {
                 type="button"
                 aria-label={t("webTasks.statusAria", { status: statusText })}
                 className={cx(
-                  "press flex h-8 shrink-0 items-center gap-1.5 rounded-full bg-fill-2 pr-2.5 pl-3 text-meta font-semibold shadow-[inset_0_0_0_1px_var(--color-line),inset_0_1px_0_rgb(255_255_255/0.12)] outline-none transition-[background-color,transform] duration-150 ease-out focus-visible:outline-solid hover-fine:bg-fill-3 max-sm:h-11 max-sm:pr-3 max-sm:pl-3 pointer-coarse:h-11",
+                  "press flex h-8 min-w-0 items-center gap-1.5 rounded-full bg-fill-2 pr-2.5 pl-3 text-meta font-semibold shadow-[inset_0_0_0_1px_var(--color-line),inset_0_1px_0_rgb(255_255_255/0.12)] outline-none transition-[background-color,transform] duration-150 ease-out focus-visible:outline-solid hover-fine:bg-fill-3 max-sm:h-11 max-sm:pr-3 max-sm:pl-3 pointer-coarse:h-11",
                   task.blocker && !closed && "text-bernstein",
                   review && !task.blocker && "text-glut-ink-soft",
                 )}
               >
-                <span className="whitespace-nowrap">{statusText}</span>
+                <span className="truncate">{statusText}</span>
                 <IconChevron
                   size={12}
                   className="shrink-0 rotate-90 opacity-65"
@@ -617,12 +634,14 @@ function PanelContent({ task }: { task: TaskDetail }) {
                   <IconPlay size={14} />
                 )
               }
-              className="max-sm:h-11 pointer-coarse:h-11"
+              className="min-w-20 max-sm:h-11 pointer-coarse:h-11 max-[380px]:size-11 max-[380px]:min-w-0 max-[380px]:px-0"
               onClick={() => actions.toggleStart(task)}
             >
-              {task.status === "doing"
-                ? t("webTasks.pause")
-                : t("webTasks.start")}
+              <span className="max-[380px]:sr-only">
+                {task.status === "doing"
+                  ? t("webTasks.pause")
+                  : t("webTasks.start")}
+              </span>
             </Button>
           )}
           <span className="shrink-0 pl-1 font-mono whitespace-nowrap text-meta text-text-3 max-sm:hidden">
@@ -631,7 +650,7 @@ function PanelContent({ task }: { task: TaskDetail }) {
         </div>
       </PanelHeader>
 
-      <div className="scroll-fade relative flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto overscroll-contain px-6 pt-1 pb-8 max-sm:px-5">
+      <div className="scroll-fade relative flex min-h-0 min-w-0 flex-1 flex-col gap-5 overflow-y-auto overscroll-contain [scrollbar-gutter:stable] px-6 pt-1 pb-8 max-sm:px-5">
         <div
           className={cx(
             "flex items-center gap-2",
@@ -645,7 +664,7 @@ function PanelContent({ task }: { task: TaskDetail }) {
             <Link
               to="/"
               search={{ routinen: true, t: undefined }}
-              className="truncate text-meta text-text-2 underline decoration-line-strong underline-offset-4"
+              className="truncate text-meta text-text-2 pointer-coarse:content-center pointer-coarse:min-h-10 underline decoration-line-strong underline-offset-4"
             >
               {t("webTasks.fromRoutine", { title: task.routine.title })}
             </Link>
@@ -819,13 +838,11 @@ function PanelContent({ task }: { task: TaskDetail }) {
         <Suggestions task={task} />
         <TaskDispatch task={task} />
         <RunAcknowledgement task={task.num} uncertain={task.uncertainRunId} />
-        <TaskRunHistory task={task.num} />
         {task.decision && !closed && (
           <p className="text-meta font-medium text-bernstein break-words">
             {decisionLabel(t, task.decision)}
           </p>
         )}
-        <RequestLog task={task.num} />
 
         {task.blocker && !blocking && (
           <Banner tone="warn">
@@ -1136,6 +1153,9 @@ function PanelContent({ task }: { task: TaskDetail }) {
           hideEmptyButton
         />
         {!hasStand(task) && !draft && !trash && <TaskStand task={task} />}
+        {/* These logs load independently. Keep them below the editing controls. */}
+        <RequestLog task={task.num} />
+        <TaskRunHistory task={task.num} />
         <History num={task.num} />
       </div>
       <CommentComposer
@@ -1493,8 +1513,14 @@ function Choice({
                   )}
                 >
                   <Kbd keys={[String(index + 1)]} />
-                  <span className="flex-1">{option}</span>
-                  {chosen && <IconCheck size={16} className="text-strom" />}
+                  <span className="min-w-0 flex-1">{option}</span>
+                  <IconCheck
+                    size={16}
+                    className={cx(
+                      "shrink-0 text-strom",
+                      !chosen && "invisible",
+                    )}
+                  />
                 </button>
               );
             })}

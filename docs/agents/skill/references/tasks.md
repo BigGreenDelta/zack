@@ -24,7 +24,7 @@ Search first. An exact open twin returns `duplicate: true`; close matches are re
 Read `zack docs get tasks` or call `zack_docs` with `{"action":"get","name":"tasks"}`.
 
 Preview removal of your own eligible draft with `zack task delete Z-12 --dry-run`
-or `zack_task` with `{"action":"delete","id":"Z-12","dryRun":true}`.
+or Code Mode `apply` with `{"writes":[{"op":"task.delete","input":{"id":"Z-12","dryRun":true}}]}`.
 Ask a human to remove a trashed task. Use the deletion guide
 when linked hours need a decision.
 

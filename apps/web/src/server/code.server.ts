@@ -1,19 +1,33 @@
-import { McpServer } from "@modelcontextprotocol/server";
+import { performance } from "node:perf_hooks";
+import {
+  fromJsonSchema,
+  type JsonSchemaType,
+  McpServer,
+} from "@modelcontextprotocol/server";
 import { responseSchemas } from "@zack/client/responses";
 import { signatures } from "@zack/client/signatures";
 import { codePath, operationPath, typesPath } from "@zack/client/source";
 import {
   type AreaState,
   areaDisabled,
+  languageOfActor,
   manifest,
   namespaceArea,
+  normalizeOpError,
   type OpContext,
   readAreas,
+  storeFile,
   visibleManifest,
 } from "@zack/core";
-import { codeInput } from "@zack/core/code";
+import {
+  applyInput,
+  type CodeResult,
+  codeInput,
+  codeLimits,
+} from "@zack/core/code";
 import { zackProvider } from "@zack/core/code/zack";
-import { mcpThread } from "@zack/core/mcp";
+import { mcpThread, resultText } from "@zack/core/mcp";
+import { compactPayload, previewAt } from "@zack/core/output";
 import { zackLine } from "@zack/core/rules";
 import { z } from "zod";
 import declarations from "../../../../packages/client/src/api.ts?raw";
@@ -100,12 +114,48 @@ function searchOperations(
   );
 }
 
+const bytes = (value: unknown) =>
+  Buffer.byteLength(JSON.stringify(value ?? null));
+
+/**
+ * Logs and result past 8 KiB come back as a preview. A run that may write
+ * also keeps the full JSON as a file; a read-only run changes nothing.
+ */
+async function fitResult(
+  result: CodeResult,
+  store?: (json: string) => Promise<string>,
+): Promise<CodeResult> {
+  const json = JSON.stringify({ output: result.output, result: result.result });
+  if (Buffer.byteLength(json) <= previewAt) return result;
+  const file = await store?.(json).catch(() => undefined);
+  const hint = file
+    ? // i18n-ignore: stable agent or HTTP protocol text
+      `Preview only. The full JSON is at ${file}. Return only the rows and fields you need.`
+    : // i18n-ignore: stable agent or HTTP protocol text
+      "Preview only. Return only the rows and fields you need, or count in code.";
+  const large = (value: unknown) => bytes(value) > previewAt / 2;
+  return {
+    ...result,
+    output: large(result.output)
+      ? [compactPayload(result.output, hint, file)]
+      : result.output,
+    ...("result" in result &&
+      large(result.result) && {
+        result: compactPayload(result.result, hint, file),
+      }),
+  };
+}
+
 export function prepareExecution(
   actorId: string,
   currentContext: (dryRun: boolean) => Promise<OpContext>,
 ) {
   return async (
-    { code, dryRun = false }: z.infer<typeof codeInput>,
+    {
+      code,
+      dryRun = false,
+      readOnly = false,
+    }: z.infer<typeof codeInput> & { readOnly?: boolean },
     thread?: string,
   ) => {
     const { executeInWorker } = await import("./code-worker.server");
@@ -113,9 +163,9 @@ export function prepareExecution(
       const ctx = await currentContext(dryRun);
       return thread ? { ...ctx, harnessSession: thread } : ctx;
     };
-    const result = await executeInWorker(
+    let result = await executeInWorker(
       code,
-      [zackProvider(actorId, context, dryRun)],
+      [zackProvider(actorId, context, dryRun, manifest, readOnly)],
       dryRun,
     );
     if (result.nextWrite) {
@@ -128,7 +178,7 @@ export function prepareExecution(
         !(await readAreas((await currentContext(true)).db))[area]
       ) {
         const { nextWrite, ...rest } = result;
-        return {
+        result = {
           ...rest,
           error: {
             code: "area_disabled" as const,
@@ -138,9 +188,126 @@ export function prepareExecution(
         };
       }
     }
-    return result;
+    return fitResult(
+      result,
+      dryRun || readOnly
+        ? undefined
+        : async (json) => {
+            const file = await storeFile(await currentContext(false), {
+              name: "code-result.json",
+              mime: "application/json",
+              data: Buffer.from(json),
+            });
+            return `/api/v1/files/${file.id}`;
+          },
+    );
   };
 }
+
+type Applied = { op: string; summary: string; result: string };
+type Failed = {
+  op: string;
+  summary: string;
+  error: { code: string; message: string };
+};
+
+/** Typed writes in order. The batch stops at the first failure. */
+export function prepareApply(
+  actorId: string,
+  currentContext: () => Promise<OpContext>,
+) {
+  return async (
+    { writes, idempotencyKey }: z.infer<typeof applyInput>,
+    thread?: string,
+  ) => {
+    const [{ describeOp }, first] = await Promise.all([
+      import("@zack/core/agent"),
+      currentContext(),
+    ]);
+    const language = await languageOfActor(first.db, first.actor);
+    const deadline = {
+      signal: AbortSignal.timeout(codeLimits.wall),
+      expiresAt: performance.now() + codeLimits.wall,
+    };
+    const applied: Applied[] = [];
+    let failed: Failed | undefined;
+    for (const [index, { op, input = {} }] of writes.entries()) {
+      const summary = describeOp(op, input, language);
+      const entry = manifest.find(({ name }) => name === op);
+      if (!entry || entry.kind === "read") {
+        failed = {
+          op,
+          summary,
+          error: entry
+            ? // i18n-ignore: stable agent or HTTP protocol text
+              {
+                code: "validation",
+                message: `${op} only reads. Run it with execute.`,
+              }
+            : {
+                code: "not_found",
+                // i18n-ignore: stable agent or HTTP protocol text
+                message: `${op} is not an operation. Call search with "${op}" for the exact name.`,
+              },
+        };
+        break;
+      }
+      const context = async () => ({
+        ...(await currentContext()),
+        ...(thread && { harnessSession: thread }),
+        // Each write gets its own replay key, so a retried batch repeats none.
+        ...(idempotencyKey && {
+          idempotencyKey: `${idempotencyKey}:${index + 1}`,
+        }),
+      });
+      const [method] = zackProvider(actorId, context, false, [entry]).methods;
+      try {
+        const { data } = await method.invoke(input, deadline);
+        applied.push({ op, summary, result: resultText(data, summary, op) });
+      } catch (error) {
+        const { code, message } = normalizeOpError(error, op);
+        failed = { op, summary, error: { code, message } };
+        break;
+      }
+    }
+    const skipped = writes
+      .slice(applied.length + (failed ? 1 : 0))
+      .map(({ op }) => op);
+    return {
+      applied,
+      ...(failed && { failed }),
+      ...(skipped.length && { skipped }),
+    };
+  };
+}
+
+/** One plain line per write, for the person reading along. */
+function applyText({
+  applied,
+  failed,
+  skipped,
+}: Awaited<ReturnType<ReturnType<typeof prepareApply>>>) {
+  return [
+    // i18n-ignore: stable agent or HTTP protocol text
+    ...applied.map(({ summary, result }) =>
+      result === summary ? `Done: ${summary}.` : `Done: ${summary}. ${result}`,
+    ),
+    ...(failed
+      ? // i18n-ignore: stable agent or HTTP protocol text
+        [`Failed: ${failed.summary}. ${failed.error.message}`]
+      : []),
+    // i18n-ignore: stable agent or HTTP protocol text
+    ...(skipped?.length ? [`Not run: ${skipped.join(", ")}.`] : []),
+  ].join("\n");
+}
+
+// Plain JSON Schema keeps the up-front tool list small; zod validates after.
+const schema = (properties: Record<string, unknown>, required: string[]) =>
+  fromJsonSchema({
+    type: "object",
+    properties,
+    required,
+  } as JsonSchemaType);
 
 export function createCodeMcp(
   execute: ReturnType<typeof prepareExecution>,
@@ -149,29 +316,41 @@ export function createCodeMcp(
   areas: () => Promise<AreaState>,
   /** What this connection may call; search shows nothing else. */
   allowed: (op: (typeof manifest)[number]) => boolean = () => true,
+  apply?: ReturnType<typeof prepareApply>,
 ) {
   const server = new McpServer(
     { name: "zack-code", version },
     {
-      instructions: `${zackLine} Here: execute \`return await zack.prime({ since: "last" })\`.`,
+      // i18n-ignore: stable agent or HTTP protocol text
+      instructions: `${zackLine} Here: execute \`return await zack.prime({ since: "last" })\`. execute reads and computes (batch reads with Promise.allSettled) and changes nothing. apply sends writes: {"writes":[{"op":"task.claim","input":{"id":"Z-12"}}],"idempotencyKey":"<random>"}; a retry with the same key repeats none.`,
     },
   );
+  const invalid = (message: string) => ({
+    isError: true,
+    content: [{ type: "text" as const, text: message }],
+  });
   server.registerTool(
     "search",
     {
       description:
         // i18n-ignore: stable agent or HTTP protocol text
-        "Find Zack operations and TypeScript signatures by name or intent.",
-      inputSchema: searchInput,
+        "Find operations and TypeScript signatures by name or intent.",
+      inputSchema: schema({ query: { type: "string", maxLength: 160 } }, [
+        "query",
+      ]),
       annotations: { readOnlyHint: true },
     },
-    async ({ query }) => {
+    async (args) => {
+      const parsed = searchInput.safeParse(args);
+      if (!parsed.success)
+        // i18n-ignore: stable agent or HTTP protocol text
+        return invalid("query: Send a name or intent, e.g. task.claim.");
       await recordUse();
       return {
         content: [
           {
             type: "text",
-            text: searchOperations(query, await areas(), allowed),
+            text: searchOperations(parsed.data.query, await areas(), allowed),
           },
         ],
       };
@@ -182,16 +361,67 @@ export function createCodeMcp(
     {
       description:
         // i18n-ignore: stable agent or HTTP protocol text
-        "Run an async JavaScript or erasable TypeScript function body with await, return, console.log and zack.*. Use search for signatures. Up to 64 calls. dryRun stops at the first write and previews its input.",
-      inputSchema: codeInput,
-      annotations: { readOnlyHint: false, destructiveHint: true },
+        "Run an async JS/TS function body: await zack.* reads, compute, return. Writes go to apply.",
+      inputSchema: schema(
+        { code: { type: "string", maxLength: codeLimits.source } },
+        ["code"],
+      ),
+      annotations: { readOnlyHint: true },
     },
-    async (input, { mcpReq }) => {
-      if (!input.dryRun) await recordUse();
-      const data = await execute(input, mcpThread(mcpReq._meta));
+    async (args, { mcpReq }) => {
+      const parsed = codeInput.pick({ code: true }).safeParse(args);
+      if (!parsed.success)
+        // i18n-ignore: stable agent or HTTP protocol text
+        return invalid("code: Send an async function body up to 16 KiB.");
+      await recordUse();
+      const data = await execute(
+        { code: parsed.data.code, readOnly: true },
+        mcpThread(mcpReq._meta),
+      );
       return {
         isError: data.error ? true : undefined,
         content: [{ type: "text", text: JSON.stringify(data) }],
+      };
+    },
+  );
+  server.registerTool(
+    "apply",
+    {
+      description:
+        // i18n-ignore: stable agent or HTTP protocol text
+        "Run up to 20 writes in order, e.g. {op:'task.claim',input:{id:'Z-12'}}.",
+      inputSchema: schema(
+        {
+          writes: {
+            type: "array",
+            items: {
+              type: "object",
+              properties: { op: { type: "string" }, input: { type: "object" } },
+              required: ["op"],
+            },
+          },
+          idempotencyKey: { type: "string" },
+        },
+        ["writes"],
+      ),
+      annotations: { destructiveHint: true },
+    },
+    async (args, { mcpReq }) => {
+      const parsed = applyInput.safeParse(args);
+      if (!parsed.success)
+        return invalid(
+          // i18n-ignore: stable agent or HTTP protocol text
+          `writes: Send 1 to ${codeLimits.writes} entries of {"op":"task.claim","input":{"id":"Z-12"}}; idempotencyKey: up to 160 characters.`,
+        );
+      if (!apply)
+        // i18n-ignore: stable agent or HTTP protocol text
+        return invalid("apply is unavailable on this connection.");
+      await recordUse();
+      const data = await apply(parsed.data, mcpThread(mcpReq._meta));
+      return {
+        isError: data.failed ? true : undefined,
+        structuredContent: data,
+        content: [{ type: "text", text: applyText(data) }],
       };
     },
   );

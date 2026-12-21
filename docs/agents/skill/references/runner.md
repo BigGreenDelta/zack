@@ -5,9 +5,9 @@ Connected machines maintain their CLI and Zack-owned hooks automatically. On a l
 
 | Task | CLI | MCP |
 | --- | --- | --- |
-| List workers and availability | `zack worker list` | `zack_worker` with `{"action":"list"}` |
-| Assign a task to your default | `zack worker assign Z-12` | `zack_worker` with `{"action":"assign","task":"Z-12"}` |
-| Read recent runs for a task | `zack run list Z-12` | `zack_run` with `{"action":"list","task":"Z-12"}` |
+| List workers and availability | `zack worker list` | Code Mode: `zack.worker.list({})` |
+| Assign a task to your default | `zack worker assign Z-12` | Code Mode: `apply` `worker.assign` |
+| Read recent runs for a task | `zack run list Z-12` | Code Mode: `zack.run.list({ task: "Z-12" })` |
 | Get setup or configuration instructions | `zack docs get runner` | `zack_docs` with `{"action":"get","name":"runner"}` |
 
 A human chooses the worker or assigns the task. The worker claims it, maintains a lease and

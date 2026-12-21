@@ -714,3 +714,89 @@ function keyText(name: string, data: Record<string, unknown>) {
     return `Moved ${data.name} to ${data.bundle}. Open grants on both bundles ended.`;
   return undefined;
 }
+
+/** Context budget for one tool result; larger payloads come back as a preview. */
+export const previewAt = 8 * 1024;
+
+export type Preview = {
+  truncated: true;
+  totalBytes: number;
+  count: number;
+  fields: string[];
+  preview: unknown;
+  hint: string;
+  file?: string;
+};
+
+const utf8 = (value: unknown) =>
+  Buffer.byteLength(JSON.stringify(value ?? null));
+
+function clipValue(value: unknown, depth = 0): unknown {
+  if (typeof value === "string")
+    return value.length > 200 ? `${value.slice(0, 200)}…` : value;
+  if (Array.isArray(value))
+    return depth > 1
+      ? `[${value.length} items]`
+      : value.slice(0, 3).map((item) => clipValue(item, depth + 1));
+  if (isRecord(value))
+    return depth > 1
+      ? `{${Object.keys(value).length} fields}`
+      : Object.fromEntries(
+          Object.entries(value).map(([key, item]) => [
+            key,
+            clipValue(item, depth + 1),
+          ]),
+        );
+  return value;
+}
+
+/**
+ * A payload over the context budget as valid JSON: its size, how many rows or
+ * fields it has, their names and a leading preview, plus how to get the rest.
+ */
+export function compactPayload(
+  value: unknown,
+  hint: string,
+  file?: string,
+  budget = previewAt / 2,
+): Preview {
+  const rows = Array.isArray(value) ? value : undefined;
+  const fields = [
+    ...new Set(
+      (rows ?? [value])
+        .slice(0, 20)
+        .flatMap((row) => (isRecord(row) ? Object.keys(row) : [])),
+    ),
+  ];
+  let preview: unknown;
+  if (rows) {
+    const kept: unknown[] = [];
+    for (const row of rows) {
+      const next = utf8(row) > budget / 2 ? clipValue(row) : row;
+      if (kept.length && utf8([...kept, next]) > budget) break;
+      kept.push(next);
+    }
+    preview = kept;
+  } else if (typeof value === "string") preview = value.slice(0, budget / 2);
+  else {
+    preview = clipValue(value);
+    if (isRecord(preview))
+      for (const key of Object.keys(preview).reverse()) {
+        if (utf8(preview) <= budget) break;
+        delete preview[key];
+      }
+  }
+  return {
+    truncated: true,
+    totalBytes: utf8(value),
+    count: rows
+      ? rows.length
+      : typeof value === "string"
+        ? value.length
+        : fields.length,
+    fields: fields.slice(0, 40),
+    preview,
+    hint,
+    ...(file && { file }),
+  };
+}

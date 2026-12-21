@@ -1,0 +1,294 @@
+import { and, eq } from "drizzle-orm";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import type { LiveEvent } from "../src/contract.ts";
+import * as schema from "../src/db/schema.ts";
+import { createTestDb, enableTestAreas } from "../src/db/testing.ts";
+import { EventBus } from "../src/events.ts";
+import type { Actor, OpContext } from "../src/ops/define.ts";
+import { callOp } from "../src/ops/index.ts";
+import { provisionActor } from "../src/ops/people.ts";
+import {
+  canSeeChannel,
+  dmChannel,
+  listRelayChannels,
+  listRelayMessages,
+  parseChannel,
+  readRelayMessage,
+  relayBacklog,
+  scrubSecrets,
+  sendRelayMessage,
+} from "../src/relay.ts";
+
+let database: Awaited<ReturnType<typeof createTestDb>>;
+let leo: Actor;
+let jp: Actor;
+let mia: Actor;
+let scout: Actor;
+let builder: Actor;
+const bus = new EventBus();
+const events: LiveEvent[] = [];
+const send = vi.fn(async (..._args: unknown[]) => 201);
+const jobs: Promise<void>[] = [];
+const ctx = (actor: Actor): OpContext => ({
+  db: database.db,
+  actor,
+  via: "cli",
+  now: new Date(),
+  bus,
+  push: { publicKey: "test-key", origin: "https://zack.example.test", send },
+  background: (job) => jobs.push(job),
+});
+const agent = async (handle: string, by: Actor) => {
+  await callOp(ctx(by), "agent.create", { handle });
+  const [row] = await database.db
+    .select()
+    .from(schema.actor)
+    .where(eq(schema.actor.handle, handle));
+  return row;
+};
+const signals = (agentId: string) =>
+  database.db
+    .select()
+    .from(schema.agentSignal)
+    .where(eq(schema.agentSignal.agentId, agentId));
+
+beforeAll(async () => {
+  database = await createTestDb();
+  const users = await database.db
+    .insert(schema.user)
+    .values([
+      { id: "leo", name: "Leo", email: "leo@example.test" },
+      { id: "jp", name: "JP", email: "jp@example.test" },
+      { id: "mia", name: "Mia", email: "mia@example.test" },
+    ])
+    .returning();
+  leo = await provisionActor(database.db, users[0]);
+  jp = await provisionActor(database.db, users[1]);
+  mia = await provisionActor(database.db, users[2]);
+  await enableTestAreas(database.db);
+  scout = await agent("scout", leo);
+  builder = await agent("builder", jp);
+  await database.db.insert(schema.pushSubscription).values({
+    actorId: jp.id,
+    endpoint: "https://fcm.googleapis.com/fcm/send/relay-test",
+    p256dh: "key",
+    auth: "auth",
+    device: "Phone",
+  });
+  bus.subscribe((event) => events.push(event));
+});
+
+afterAll(async () => {
+  await Promise.all(jobs);
+  await database?.close();
+});
+
+describe("channels", () => {
+  it("reads every target form people and agents type", () => {
+    expect(parseChannel("@Leo")).toEqual({ kind: "dm", handle: "leo" });
+    expect(parseChannel("Z-12")).toEqual({ kind: "task", num: 12 });
+    expect(parseChannel("task:7")).toEqual({ kind: "task", num: 7 });
+    expect(parseChannel("#web")).toEqual({ kind: "project", slug: "web" });
+    expect(parseChannel("project:web")).toEqual({
+      kind: "project",
+      slug: "web",
+    });
+    expect(parseChannel("room:Agents")).toEqual({
+      kind: "room",
+      slug: "agents",
+    });
+    expect(parseChannel("team")).toEqual({ kind: "room", slug: "team" });
+    expect(() => parseChannel("room:no spaces")).toThrow(/Unknown relay/);
+  });
+
+  it("names a DM the same from both sides", () => {
+    expect(dmChannel(leo.id, jp.id)).toBe(dmChannel(jp.id, leo.id));
+    expect(canSeeChannel(leo.id, dmChannel(leo.id, jp.id))).toBe(true);
+    expect(canSeeChannel(mia.id, dmChannel(leo.id, jp.id))).toBe(false);
+    expect(canSeeChannel(mia.id, "room:team")).toBe(true);
+  });
+
+  it("replaces credentials instead of refusing the message", () => {
+    expect(
+      scrubSecrets("use zk_abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG"),
+    ).toBe("use [redacted]");
+    expect(scrubSecrets("password: hunter2hunter2")).toBe("[redacted]");
+  });
+});
+
+describe("direct messages", () => {
+  it("keep a DM between Leo and JP private to them", async () => {
+    const sent = await sendRelayMessage(ctx(leo), {
+      to: "@jp",
+      body: "Kannst du kurz auf Z-1 schauen?",
+    });
+    expect(sent.channel).toBe(dmChannel(leo.id, jp.id));
+    expect(sent.recipient?.handle).toBe("jp");
+
+    const thread = await listRelayMessages(ctx(jp), { with: "@leo" });
+    expect(thread.messages.map((m) => m.id)).toEqual([sent.id]);
+
+    // A third person, and an agent, can neither read nor list it.
+    for (const outsider of [mia, scout]) {
+      await expect(
+        listRelayMessages(ctx(outsider), { channel: sent.channel }),
+      ).rejects.toMatchObject({ code: "forbidden" });
+      expect(await readRelayMessage(ctx(outsider), outsider.id, sent.id)).toBe(
+        null,
+      );
+      const { channels } = await listRelayChannels(ctx(outsider));
+      expect(channels.map((c) => c.channel)).not.toContain(sent.channel);
+      const backlog = await relayBacklog(ctx(outsider), {
+        since: new Date(0).toISOString(),
+      });
+      expect(backlog.map((m) => m.id)).not.toContain(sent.id);
+      await expect(
+        sendRelayMessage(ctx(outsider), {
+          channel: sent.channel,
+          body: "mitlesen",
+        }),
+      ).rejects.toMatchObject({ code: "forbidden" });
+    }
+
+    const { channels } = await listRelayChannels(ctx(jp));
+    const dm = channels.find((c) => c.channel === sent.channel);
+    expect(dm?.with?.handle).toBe("leo");
+    expect(dm?.latest?.body).toBe("Kannst du kurz auf Z-1 schauen?");
+  });
+
+  it("pushes a DM to the human recipient, never to the sender", async () => {
+    send.mockClear();
+    await sendRelayMessage(ctx(leo), { to: "jp", body: "Ping" });
+    await Promise.all(jobs);
+    expect(send).toHaveBeenCalledTimes(1);
+    const [subscription, payload] = send.mock.calls[0] as [
+      typeof schema.pushSubscription.$inferSelect,
+      string,
+    ];
+    expect(subscription.actorId).toBe(jp.id);
+    const notification = JSON.parse(payload).notification;
+    expect(notification.title).toBe("@leo");
+    expect(notification.body).toBe("Ping");
+    expect(notification.navigate).toContain("#chat=dm%3A");
+
+    send.mockClear();
+    await sendRelayMessage(ctx(jp), { to: "leo", body: "Pong" });
+    await Promise.all(jobs);
+    // Leo has no device: nothing to send, and JP never hears his own message.
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it("refuses writing to yourself and to unknown handles", async () => {
+    await expect(
+      sendRelayMessage(ctx(leo), { to: "@leo", body: "hi" }),
+    ).rejects.toMatchObject({ code: "validation" });
+    await expect(
+      sendRelayMessage(ctx(leo), { to: "@nobody", body: "hi" }),
+    ).rejects.toMatchObject({ code: "not_found" });
+    await expect(
+      sendRelayMessage(ctx(leo), { to: "@jp", body: "x".repeat(4001) }),
+    ).rejects.toMatchObject({ code: "validation" });
+  });
+});
+
+describe("agent to agent", () => {
+  it("wakes the receiving agent and publishes one live event", async () => {
+    events.length = 0;
+    const before = (await signals(builder.id)).length;
+    // Two connections, two machines: scout (Leo's) writes to builder (JP's).
+    const sent = await sendRelayMessage(
+      { ...ctx(scout), connectionId: undefined },
+      {
+        to: "@builder",
+        body: "Build is green on my side, your turn.",
+        metadata: { machine: "leo-mac", harness: "claude", bogus: 5 },
+      },
+    );
+    expect(sent.metadata).toEqual({
+      machine: "leo-mac",
+      harness: "claude",
+      via: "cli",
+    });
+    expect(events).toEqual([
+      {
+        entity: "relay",
+        id: sent.id,
+        op: "relay.message",
+        actorId: scout.id,
+        audience: [...[scout.id, builder.id].sort()],
+      },
+    ]);
+    const woke = await signals(builder.id);
+    expect(woke.length).toBe(before + 1);
+    expect(woke.at(-1)).toMatchObject({
+      kind: "chat",
+      actorId: scout.id,
+    });
+    expect(woke.at(-1)?.message).toContain("@scout wrote you directly");
+
+    // builder answers from its own connection and scout wakes in turn.
+    const answer = await sendRelayMessage(ctx(builder), {
+      to: "@scout",
+      body: "Merging now.",
+      replyToId: sent.id,
+    });
+    expect(answer.replyToId).toBe(sent.id);
+    expect((await signals(scout.id)).at(-1)?.kind).toBe("chat");
+    const thread = await listRelayMessages(ctx(scout), { with: "builder" });
+    expect(thread.messages.map((m) => m.body)).toEqual([
+      "Build is green on my side, your turn.",
+      "Merging now.",
+    ]);
+  });
+
+  it("wakes agents mentioned in a room, not those mentioned in a DM", async () => {
+    const before = (await signals(scout.id)).length;
+    const room = await sendRelayMessage(ctx(jp), {
+      channel: "room:agents",
+      body: "@scout bitte die Release-Notes prüfen",
+    });
+    expect(room.channel).toBe("room:agents");
+    const after = await signals(scout.id);
+    expect(after.length).toBe(before + 1);
+    expect(after.at(-1)?.kind).toBe("mention");
+
+    await sendRelayMessage(ctx(jp), {
+      to: "@leo",
+      body: "@scout soll das nicht sehen",
+    });
+    expect((await signals(scout.id)).length).toBe(before + 1);
+  });
+
+  it("links a task and keeps an agent loop from running away", async () => {
+    const created = await callOp(ctx(leo), "task.create", {
+      title: "Relay testen",
+    });
+    const num = (created as { num: number }).num;
+    const message = await sendRelayMessage(ctx(scout), {
+      task: `Z-${num}`,
+      body: "Ich übernehme.",
+    });
+    expect(message.channel).toBe(`task:${num}`);
+    expect(message.task).toBe(num);
+    const [row] = await database.db
+      .select()
+      .from(schema.relayMessage)
+      .where(
+        and(
+          eq(schema.relayMessage.id, message.id),
+          eq(schema.relayMessage.channel, `task:${num}`),
+        ),
+      );
+    expect(row.taskId).not.toBeNull();
+
+    const loud = await agent("loud", leo);
+    for (let i = 0; i < 30; i += 1)
+      await sendRelayMessage(ctx(loud), {
+        channel: "room:noise",
+        body: `${i}`,
+      });
+    await expect(
+      sendRelayMessage(ctx(loud), { channel: "room:noise", body: "again" }),
+    ).rejects.toMatchObject({ code: "conflict" });
+  });
+});

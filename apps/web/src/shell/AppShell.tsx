@@ -1,6 +1,7 @@
 import { Link, useLocation, useNavigate } from "@tanstack/react-router";
 import { type ReactNode, useEffect, useState } from "react";
 import { WinCapture } from "../asse/Wins";
+import { RelayDrawer } from "../chat/RelayDrawer";
 import { QuickIdeaDialog } from "../ideas/QuickIdeaDialog";
 import "../asse/asse.css";
 import { useT } from "../i18n";
@@ -321,6 +322,7 @@ export function AppShell({ children }: { children: ReactNode }) {
         <TranscriptDrop />
         <FileDrops />
         <SettingsDialog />
+        <RelayDrawer />
       </TimeProvider>
     </ShellProvider>
   );

@@ -6,6 +6,7 @@
     ".": "./src/index.ts",
     "./area-definitions": "./src/area-definitions.ts",
     "./duration": "./src/time/duration.ts",
+    "./parse-date": "./src/time/parse-date-pure.ts",
     "./phrase": "./src/time/phrase.ts",
     "./output": "./src/output.ts",
     "./errors": "./src/errors.ts",

@@ -74,9 +74,9 @@ export function CardFrame({
   const factList = card.facts && (
     <dl className="grid gap-2.5 pt-1 pb-3 text-[15px] leading-[22px]">
       {card.facts.map(({ name, value }) => (
-        <div key={name} className="grid gap-0.5">
+        <div key={name} className="grid min-w-0 gap-0.5">
           <dt className="text-meta font-semibold text-text-2">{name}</dt>
-          <dd className="font-mono text-[13.5px] break-words whitespace-pre-wrap text-text">
+          <dd className="font-mono text-[13.5px] whitespace-pre-wrap text-text">
             {value}
           </dd>
         </div>
@@ -86,7 +86,7 @@ export function CardFrame({
 
   return (
     <div
-      className="relative flex h-full flex-col gap-3 overflow-y-auto px-[22px] pt-4 pb-[18px] max-md:gap-2 max-md:px-4"
+      className="relative flex h-full min-w-0 flex-col gap-3 overflow-y-auto overscroll-contain tabular-nums wrap-anywhere [scrollbar-gutter:stable] [&_button]:touch-manipulation px-[22px] pt-4 pb-[18px] max-md:gap-2 max-md:px-4"
       data-form={card.question ? "question" : undefined}
     >
       <span
@@ -109,7 +109,9 @@ export function CardFrame({
             }}
           >
             <Bead hue={hue} />
-            <span className="truncate">{project.name}</span>
+            <span className="truncate" title={project.name}>
+              {project.name}
+            </span>
           </span>
         )}
       </div>
@@ -117,12 +119,14 @@ export function CardFrame({
       <div className="relative flex min-h-[38px] shrink-0 items-center gap-2.5 text-[14.5px]">
         {card.from ? (
           <span className="flex min-w-0 items-center gap-2.5">
-            {sender && (
+            {sender ? (
               <Avatar
                 actor={sender}
                 size="lg"
                 me={card.from.handle === me.handle}
               />
+            ) : (
+              <span aria-hidden="true" className="size-[38px] shrink-0" />
             )}
             <span className="min-w-0 leading-tight">
               <span
@@ -143,7 +147,7 @@ export function CardFrame({
             <Sub card={card} />
           </span>
         )}
-        <span className="ml-auto flex shrink-0 items-center gap-2 self-start pt-1.5">
+        <span className="ml-auto flex max-w-[45%] shrink-0 items-center gap-2 self-start pt-1.5">
           <Chip
             tone={
               card.chip === "draft"
@@ -158,7 +162,7 @@ export function CardFrame({
         </span>
       </div>
 
-      <h2 className="relative shrink-0 line-clamp-3 text-[25px] leading-[29px] font-semibold tracking-[-0.024em] text-balance break-words text-text">
+      <h2 className="relative shrink-0 line-clamp-3 text-[25px] leading-[29px] font-semibold tracking-[-0.024em] text-balance text-text">
         {card.title}
       </h2>
 
@@ -195,7 +199,7 @@ export function CardFrame({
         ) : (
           <>
             {card.body && (
-              <p className="text-[16.5px] leading-6 whitespace-pre-line break-words text-contrast/90">
+              <p className="text-[16.5px] leading-6 whitespace-pre-line text-contrast/90">
                 {card.body}
               </p>
             )}
@@ -232,7 +236,7 @@ export function CardFrame({
 
       <div className="relative flex shrink-0 flex-col gap-2">
         {card.selection && (
-          <fieldset disabled={!active} className="grid gap-1">
+          <fieldset disabled={!active} className="grid min-w-0 gap-1">
             <legend className="text-meta text-text-2">
               {card.selection.legend ?? t("webUi.multipleAnswers")}
             </legend>
@@ -312,7 +316,9 @@ function Sub({ card }: { card: Card }) {
           {t("taskHandover.viaAgent", { agent: card.from.viaAgent })} ·
         </span>
       )}
-      <span className="shrink-0">{timeAgo(card.at, undefined, language)}</span>
+      <span className="max-w-full truncate">
+        {timeAgo(card.at, undefined, language)}
+      </span>
       {card.meta?.map((piece, index) => (
         <span
           key={piece}
@@ -403,14 +409,19 @@ function OptionRow({
       )}
     >
       <Kbd keys={[String(index + 1)]} />
-      <span className="min-w-0 flex-1 truncate">{option.label}</span>
+      <span className="min-w-0 flex-1 truncate" title={option.label}>
+        {option.label}
+      </span>
       {armed ? (
         <span className="shrink-0 text-meta font-semibold">
           {t("webInbox.again")}
         </span>
       ) : (
         option.hint && (
-          <span className="shrink-0 text-meta font-normal opacity-75">
+          <span
+            className="max-w-2/5 truncate text-meta font-normal opacity-75"
+            title={option.hint}
+          >
             {option.hint}
           </span>
         )
@@ -470,7 +481,7 @@ function ReplyRow({
           inputRef?.(button);
         }}
         disabled={disabled}
-        className="well h-12 w-full rounded-[15px] px-4 text-left text-text"
+        className="well h-12 w-full truncate rounded-[15px] px-4 text-left text-text"
         onClick={() => {
           focusOnOpen.current = true;
           setClosed(false);
@@ -557,7 +568,7 @@ function ReplyRow({
           disabled={
             disabled || (secret ? !filled : !value.trim() && !reply.optional)
           }
-          className="press h-12 shrink-0 rounded-[15px] bg-fill-2 px-4 text-[14.5px] font-semibold text-text shadow-[inset_0_0_0_1px_var(--color-line)] outline-none hover-fine:bg-fill-3 focus-visible:outline-2 focus-visible:outline-strom disabled:opacity-40"
+          className="press h-12 max-w-1/2 shrink-0 truncate rounded-[15px] bg-fill-2 px-4 text-[14.5px] font-semibold text-text shadow-[inset_0_0_0_1px_var(--color-line)] outline-none hover-fine:bg-fill-3 focus-visible:outline-2 focus-visible:outline-strom disabled:opacity-40"
         >
           {reply.label}
         </button>

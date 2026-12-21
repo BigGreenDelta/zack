@@ -11,6 +11,8 @@ export type Start = {
   input: Record<string, unknown>;
   cli: string;
   mcp: string;
+  /** The same call in Code Mode. */
+  code: string;
 };
 
 export function parseStart(value: string | undefined | null): Start | null {
@@ -23,6 +25,7 @@ export function parseStart(value: string | undefined | null): Start | null {
       op: "task.next",
       input: {},
       cli: "zack next",
+      code: "zack.task.next()",
       mcp: '`zack_task` with `{"action":"next"}`',
     };
   const task = /^Z-(\d{1,9})$/i.exec(raw);
@@ -33,6 +36,7 @@ export function parseStart(value: string | undefined | null): Start | null {
       op: "task.get",
       input: { id: Number(task[1]) },
       cli: `zack task get Z-${task[1]}`,
+      code: `zack.task.get({ id: ${task[1]} })`,
       mcp: `\`zack_task\` with \`{"action":"get","id":${task[1]}}\``,
     };
   const idea = /^I-(\d{1,9})$/i.exec(raw);
@@ -43,6 +47,7 @@ export function parseStart(value: string | undefined | null): Start | null {
       op: "idea.get",
       input: { id: Number(idea[1]) },
       cli: `zack idea get I-${idea[1]}`,
+      code: `zack.idea.get({ id: ${idea[1]} })`,
       mcp: `\`zack_idea\` with \`{"action":"get","id":${idea[1]}}\``,
     };
   return null;

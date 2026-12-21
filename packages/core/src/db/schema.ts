@@ -3471,3 +3471,39 @@ export const sessionWake = pgTable(
   },
   (t) => [index().on(t.sessionId, t.at)],
 );
+
+/**
+ * One message on the relay: people and agents writing to each other through
+ * the server, from any machine that can open an outbound HTTPS connection.
+ * `channel` is canonical (relay.ts): `dm:<lower id>:<higher id>` for two
+ * actors, `task:<num>`, `project:<slug>` or `room:<slug>`. A DM is readable
+ * only by its two participants.
+ */
+export const relayMessage = pgTable(
+  "relay_message",
+  {
+    id: id(),
+    channel: text("channel").notNull(),
+    senderId: uuid("sender_id")
+      .notNull()
+      .references(() => actor.id, { onDelete: "cascade" }),
+    recipientId: uuid("recipient_id").references(() => actor.id, {
+      onDelete: "set null",
+    }),
+    taskId: uuid("task_id").references(() => task.id, {
+      onDelete: "set null",
+    }),
+    body: text("body").notNull(),
+    replyToId: uuid("reply_to_id"),
+    metadata: jsonb("metadata")
+      .$type<Record<string, string>>()
+      .notNull()
+      .default({}),
+    createdAt: created(),
+  },
+  (t) => [
+    index().on(t.channel, t.createdAt.desc()),
+    index().on(t.recipientId, t.createdAt.desc()),
+    check("relay_message_body", sql`char_length(${t.body}) between 1 and 4000`),
+  ],
+);

@@ -625,7 +625,7 @@ export function Stack({
     return (
       <div data-inbox>
         <EmptyState
-          className="min-h-[50vh]"
+          className="min-h-[50dvh]"
           hint={t("webInbox.emptyHint")}
           action={
             canSetUpPush ? (
@@ -675,12 +675,13 @@ export function Stack({
       ref={root}
       data-inbox
       tabIndex={-1}
-      className="flex w-full flex-col items-center outline-none"
+      className="flex w-full min-w-0 flex-col items-center tabular-nums outline-none"
     >
       <div className="mb-3 flex w-full items-center justify-between gap-3">
         <ViewSwitch view={view} onChange={setView} />
         <div
-          className="day-blocks [--block:13px] max-md:hidden"
+          className="day-blocks fit max-md:hidden"
+          style={{ ["--blocks" as string]: Math.min(most.current, 24) }}
           aria-hidden="true"
         >
           {Array.from({ length: Math.min(most.current, 24) }, (_, index) => (
@@ -723,6 +724,7 @@ export function Stack({
       {inList ? (
         <List
           cards={queue}
+          reduced={reduced}
           selected={selectedCard?.key}
           armed={armed}
           onSwipe={(card, dir, velocity) => direct(dir, velocity, card)}
@@ -763,9 +765,7 @@ export function Stack({
               onSwipe={(dir, velocity) => direct(dir, velocity, card)}
               onTap={() => toggleDetail(card)}
               onGone={() =>
-                setLeaving((l) =>
-                  l.filter((entry) => entry.card.key !== card.key),
-                )
+                setLeaving((l) => l.filter((entry) => entry.leave !== leave))
               }
             >
               <CardFrame
@@ -836,7 +836,7 @@ export function Stack({
         hideTitle
         animated={false}
         placement="top"
-        className="w-[min(480px,calc(100vw-32px))] overflow-hidden"
+        className="w-[min(480px,calc(100vw-32px))] overflow-hidden max-sm:pb-[var(--safe-bottom)]"
       >
         {picker && (
           <PickerCommand
@@ -865,7 +865,7 @@ function ViewSwitch({
 }) {
   const t = useT();
   return (
-    <div className="flex items-center rounded-full bg-fill-1 p-0.5 text-meta font-medium shadow-[inset_0_0_0_1px_var(--color-line)]">
+    <div className="flex shrink-0 items-center rounded-full bg-fill-1 p-0.5 text-meta font-medium shadow-[inset_0_0_0_1px_var(--color-line)]">
       {(["stack", "list"] as const).map((entry) => (
         <button
           key={entry}
@@ -873,7 +873,7 @@ function ViewSwitch({
           aria-pressed={view === entry}
           onClick={() => onChange(entry)}
           className={cx(
-            "press min-h-11 rounded-full px-4 outline-none transition-[background-color,color] duration-150 focus-visible:outline-2 focus-visible:outline-strom",
+            "press min-h-11 touch-manipulation rounded-full px-4 outline-none transition-[background-color,color] duration-150 focus-visible:outline-2 focus-visible:outline-strom",
             view === entry
               ? "bg-fill-3 text-text"
               : "text-text-2 hover-fine:text-text",
@@ -902,10 +902,10 @@ function FooterButton({
       type="button"
       disabled={disabled}
       onClick={onClick}
-      className="press flex min-h-11 min-w-11 flex-1 items-center justify-center gap-2 rounded-control px-2 font-medium text-text-2 outline-none transition-opacity hover-fine:text-text focus-visible:outline-2 focus-visible:outline-strom disabled:opacity-30"
+      className="press flex min-h-11 min-w-11 flex-1 touch-manipulation items-center justify-center gap-2 rounded-control px-2 max-sm:px-0 font-medium text-text-2 outline-none transition-opacity hover-fine:text-text focus-visible:outline-2 focus-visible:outline-strom disabled:opacity-30"
     >
       <Kbd keys={keys} />
-      {label}
+      <span className="truncate">{label}</span>
     </button>
   );
 }

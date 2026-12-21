@@ -12,12 +12,14 @@ export const snapBack = { type: "spring", duration: 0.4, bounce: 0.2 } as const;
 export function useInboxSwipe({
   x,
   y,
+  reduced,
   enabled,
   onSwipe,
   onTap,
 }: {
   x: MotionValue<number>;
   y?: MotionValue<number>;
+  reduced: boolean;
   enabled: (dir: Swipe) => boolean;
   onSwipe: (dir: Swipe, velocity: Velocity) => boolean;
   onTap?: () => void;
@@ -28,10 +30,16 @@ export function useInboxSwipe({
     sy: number;
     moved: boolean;
     startX: number;
+    startY: number;
   } | null>(null);
   const suppressClick = useRef(false);
   const springHome = (velocity?: Velocity) => {
     drag.current = null;
+    if (reduced) {
+      x.jump(0);
+      y?.jump(0);
+      return;
+    }
     animate(x, 0, { ...snapBack, velocity: velocity?.x });
     if (y) animate(y, 0, { ...snapBack, velocity: velocity?.y });
   };
@@ -39,7 +47,7 @@ export function useInboxSwipe({
 
   return {
     onPointerDown(event: PointerEvent) {
-      if (event.button !== 0 || (!onTap && !event.isPrimary)) return;
+      if (event.button !== 0 || !event.isPrimary || drag.current) return;
       suppressClick.current = false;
       // Rows wait for the axis lock before taking capture.
       if (onTap) event.currentTarget.setPointerCapture(event.pointerId);
@@ -49,7 +57,8 @@ export function useInboxSwipe({
         id: event.pointerId,
         sx: event.clientX,
         startX: x.get(),
-        sy: event.clientY - (y?.get() ?? 0),
+        sy: event.clientY,
+        startY: y?.get() ?? 0,
         moved: false,
       };
       watchEscape(event);
@@ -60,7 +69,7 @@ export function useInboxSwipe({
       const dx = event.clientX - state.sx;
       const dy = event.clientY - state.sy;
       const offset = state.startX + dx;
-      if (!state.moved && Math.hypot(onTap ? offset : dx, dy) > 6) {
+      if (!state.moved && Math.hypot(dx, dy) > 6) {
         if (!onTap) {
           suppressClick.current = true;
           if (Math.abs(dx) <= Math.abs(dy) * 1.25) {
@@ -71,15 +80,17 @@ export function useInboxSwipe({
         }
         state.moved = true;
       }
-      if (!onTap && !state.moved) return;
+      if (!state.moved) return;
       x.set(enabled(offset > 0 ? "right" : "left") ? offset : offset * 0.2);
-      y?.set(dy * 0.15);
+      y?.set(state.startY + dy * 0.15);
     },
     onPointerUp(event: PointerEvent) {
       const state = drag.current;
       if (!state || state.id !== event.pointerId) return;
       drag.current = null;
       if (!state.moved) {
+        // A tap can interrupt a spring. Never strand the card off centre.
+        if (state.startX || state.startY) springHome();
         onTap?.();
         return;
       }
@@ -98,8 +109,11 @@ export function useInboxSwipe({
         return;
       springHome(velocity);
     },
-    onPointerCancel() {
-      if (onTap || drag.current) springHome();
+    onPointerCancel(event: PointerEvent) {
+      if (drag.current?.id === event.pointerId) springHome();
+    },
+    onLostPointerCapture(event: PointerEvent) {
+      if (drag.current?.id === event.pointerId) springHome();
     },
     onClickCapture(event: MouseEvent) {
       if (onTap || !event.detail || !suppressClick.current) return;

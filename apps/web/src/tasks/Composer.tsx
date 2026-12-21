@@ -1,4 +1,4 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useLocation, useNavigate } from "@tanstack/react-router";
 import { fieldLimits, textLimit } from "@zack/core/text-limits";
 import {
@@ -12,7 +12,7 @@ import {
   useState,
 } from "react";
 import { useLanguage, useT } from "../i18n";
-import { ApiError, errorText, op, opKey, opQuery } from "../lib/api";
+import { ApiError, errorText, op, opKey } from "../lib/api";
 import { uploadFile } from "../lib/upload";
 import { useActors, useMe, useProjects } from "../shell/data";
 import { useOpenTask, useShell } from "../shell/shell-state";
@@ -61,6 +61,7 @@ import {
   NONE,
   type PickerOption,
   type PickerValues,
+  useParsedDate,
   usePickerOptions,
 } from "./pickers";
 import {
@@ -157,12 +158,21 @@ function OptionList({
                   {option.icon}
                 </span>
               )}
-              <span className="flex-1 truncate">{option.label}</span>
+              <span className="min-w-0 flex-1 truncate" title={option.label}>
+                {option.label}
+              </span>
               {option.group && (
-                <span className="text-[12px] text-text-3">{option.group}</span>
+                <span className="max-w-1/4 truncate text-[12px] text-text-3">
+                  {option.group}
+                </span>
               )}
               {option.hint && (
-                <span className="text-[12px] text-text-2">{option.hint}</span>
+                <span
+                  className="max-w-2/5 truncate text-[12px] text-text-2"
+                  title={option.hint}
+                >
+                  {option.hint}
+                </span>
               )}
               {option.value === current && (
                 <span className="text-[12px] text-text-2">
@@ -475,54 +485,26 @@ function ComposerForm({
   const token = active ? null : activeToken(title, caret);
   const listField: FieldKind | null = token?.field ?? active;
 
-  // Natural date detection via server op `time.parse` (debounced cleanly).
-  const [parseText, setParseText] = useState("");
-  useEffect(() => {
-    const candidate = title.slice(0, 400);
-    if (fields.dueOn || recurrence || token || candidate.trim().length < 2) {
-      setParseText("");
-      return;
-    }
-    const timer = setTimeout(() => setParseText(candidate), 70);
-    return () => clearTimeout(timer);
-  }, [title, fields.dueOn, recurrence, token]);
-
-  const parsedDateQuery = useQuery({
-    ...opQuery("time.parse", { text: parseText, locale: language }),
-    enabled: parseText.length >= 2,
-    staleTime: 60_000,
-    retry: false,
-  });
-
+  const candidate =
+    fields.dueOn || recurrence || token ? "" : title.slice(0, 400);
+  const parsedDate = useParsedDate(
+    candidate.trim().length >= 2 ? candidate : "",
+  );
   const dateMatch = (() => {
-    if (fields.dueOn || recurrence || token) return null;
-    const data = parsedDateQuery.data;
-    const match = data?.match;
+    const match = parsedDate?.match;
     if (!match) return null;
-    if (match.kind === "range" && (!match.date || match.date < data.today))
+    if (
+      match.kind === "range" &&
+      (!match.date || match.date < parsedDate.today)
+    )
       return null;
     if (!match.date && !match.recurrence) return null;
     if (suppressedDates.has(match.raw.toLowerCase())) return null;
-    if (title.slice(match.start, match.end) !== match.raw) return null;
     return match;
   })();
 
-  // Also allow natural dates when typing inside the `Fällig` combobox!
-  const [dueSearchText, setDueSearchText] = useState("");
-  useEffect(() => {
-    if (active !== "due" || !query.trim()) {
-      setDueSearchText("");
-      return;
-    }
-    const timer = setTimeout(() => setDueSearchText(query.trim()), 70);
-    return () => clearTimeout(timer);
-  }, [active, query]);
-  const duePickerParsed = useQuery({
-    ...opQuery("time.parse", { text: dueSearchText, locale: language }),
-    enabled: active === "due" && dueSearchText.length > 0,
-    staleTime: 60_000,
-    retry: false,
-  }).data?.match;
+  const dueSearchText = active === "due" ? query.trim() : "";
+  const duePickerParsed = useParsedDate(dueSearchText)?.match;
 
   const pickerOptions = usePickerOptions(listField ?? "priority", values);
   const allOptions = (() => {
@@ -1071,26 +1053,32 @@ function ComposerForm({
         : (() => {
             const who = actors.byHandle.get(effective.assignee ?? me.handle);
             return who ? (
-              <span className="flex items-center gap-1.5">
+              <span className="flex min-w-0 items-center gap-1.5">
                 <Avatar actor={who} size="xs" className="-ml-1" />
-                {who.handle === me.handle
-                  ? t("capture.me")
-                  : who.kind === "agent"
-                    ? who.handle
-                    : who.name}
+                <span className="truncate">
+                  {who.handle === me.handle
+                    ? t("capture.me")
+                    : who.kind === "agent"
+                      ? who.handle
+                      : who.name}
+                </span>
               </span>
             ) : null;
           })(),
     project: effective.project ? (
-      <span className="flex items-center gap-[7px]">
+      <span className="flex min-w-0 items-center gap-[7px]">
         <Bead hue={projects.hue(effective.project)} />
-        {projects.bySlug.get(effective.project)?.name}
+        <span className="truncate">
+          {projects.bySlug.get(effective.project)?.name ?? effective.project}
+        </span>
       </span>
     ) : null,
     due: dueDisplay ? (
-      <span className="flex items-center gap-1.5">
-        <IconCalendar size={13} className="text-strom" />
-        {dueDisplay}
+      <span className="flex min-w-0 items-center gap-1.5">
+        <IconCalendar size={13} className="shrink-0 text-strom" />
+        <span className="truncate" title={dueDisplay}>
+          {dueDisplay}
+        </span>
       </span>
     ) : null,
     priority:
@@ -1140,7 +1128,10 @@ function ComposerForm({
           ? effective.priority !== "mid"
           : Boolean(display);
     return (
-      <div key={field} className="relative flex shrink-0 items-center">
+      <div
+        key={field}
+        className="relative flex min-w-0 max-w-full items-center"
+      >
         <input
           aria-label={t(fieldKey[field])}
           role="combobox"
@@ -1209,7 +1200,7 @@ function ComposerForm({
               : undefined
           }
           className={cx(
-            "peer h-8 rounded-full px-3 text-meta outline-none pointer-coarse:h-11",
+            "peer h-8 min-w-0 max-w-full rounded-full px-3 text-meta outline-none pointer-coarse:h-11",
             focused
               ? "w-40 bg-strom/18 text-text shadow-[inset_0_0_0_1.5px_rgb(111_157_255/0.7)] placeholder:text-text-2"
               : "absolute inset-0 w-full cursor-pointer text-transparent caret-transparent opacity-0",
@@ -1219,7 +1210,7 @@ function ComposerForm({
           <span
             aria-hidden="true"
             className={cx(
-              "pointer-events-none flex h-8 items-center gap-1.5 rounded-full px-3 text-meta font-medium whitespace-nowrap transition-colors duration-150 peer-hover:bg-fill-3 pointer-coarse:h-11 pointer-coarse:px-4 pointer-coarse:text-body",
+              "pointer-events-none flex h-8 min-w-0 items-center gap-1.5 rounded-full px-3 text-meta font-medium whitespace-nowrap transition-colors duration-150 pointer-fine:peer-hover:bg-fill-3 pointer-coarse:h-11 pointer-coarse:px-4 pointer-coarse:text-body",
               hasValue
                 ? field === "due"
                   ? "bg-strom/14 text-text shadow-[inset_0_0_0_1px_rgb(111_157_255/0.35)]"
@@ -1227,7 +1218,7 @@ function ComposerForm({
                     ? "bg-glut/14 text-text shadow-[inset_0_0_0_1px_rgb(255_111_74/0.38)]"
                     : "bg-fill-1 text-text shadow-[inset_0_0_0_1px_var(--color-line),inset_0_1px_0_rgb(255_255_255/0.08)]"
                 : "bg-fill-1/70 text-text-2 shadow-[inset_0_0_0_1px_var(--color-line)]",
-              field === "due" && dueDisplay && "pr-7",
+              field === "due" && dueDisplay && "pr-7 pointer-coarse:pr-11",
             )}
           >
             {field === "due" && !dueDisplay && (
@@ -1247,7 +1238,7 @@ function ComposerForm({
               event.stopPropagation();
               clearDue();
             }}
-            className="press absolute right-1.5 flex size-5 items-center justify-center rounded-full text-text-2 hover-fine:bg-fill-3 hover-fine:text-text focus-visible:outline-solid"
+            className="press absolute right-1.5 flex size-5 pointer-coarse:right-0.5 pointer-coarse:size-10 items-center justify-center rounded-full text-text-2 hover-fine:bg-fill-3 hover-fine:text-text focus-visible:outline-solid"
           >
             <IconClose size={11} />
           </button>
@@ -1269,7 +1260,7 @@ function ComposerForm({
     // Ctrl/⌘+Enter creates and stays open from any field.
     // biome-ignore lint/a11y/noStaticElementInteractions: a shortcut for the whole form, not a control
     <div
-      className="flex min-h-0 flex-col"
+      className="flex min-h-0 min-w-0 flex-col tabular-nums wrap-anywhere [&_button]:touch-manipulation"
       onKeyDown={(event) => {
         if (
           event.key === "Enter" &&
@@ -1292,7 +1283,7 @@ function ComposerForm({
             <button
               type="button"
               onClick={clearDraft}
-              className="press rounded-full px-2 py-0.5 font-medium text-text-2 transition-colors duration-150 hover-fine:bg-fill-2 hover-fine:text-text focus-visible:outline-solid"
+              className="press rounded-full px-2 py-0.5 pointer-coarse:min-h-10 font-medium text-text-2 transition-colors duration-150 hover-fine:bg-fill-2 hover-fine:text-text focus-visible:outline-solid"
             >
               {t("capture.discard")}
             </button>
@@ -1331,32 +1322,41 @@ function ComposerForm({
             className="max-h-[112px] overflow-y-auto text-[21px] leading-[27px] font-semibold tracking-[-0.015em] max-sm:text-[23px] max-sm:leading-[29px]"
           />
 
-          {/* Live natural date suggestion chip: Tab accepts, Backspace dissolves. */}
-          {dateMatch && (
-            <div className="mt-2 flex items-center gap-1.5">
-              <button
-                type="button"
-                onClick={acceptDateMatch}
-                className="press inline-flex h-8 items-center gap-2 rounded-full bg-strom/16 pr-2.5 pl-3 text-meta font-medium text-text shadow-[inset_0_0_0_1px_rgb(111_157_255/0.4)] outline-none transition-colors duration-150 hover-fine:bg-strom/24 focus-visible:outline-solid pointer-coarse:h-10"
-              >
-                <IconCalendar size={13} className="shrink-0 text-strom" />
-                <span>{dateMatch.label}</span>
-                <Kbd keys={["Tab"]} className="max-sm:hidden" />
-              </button>
-              <button
-                type="button"
-                aria-label={t("capture.hideDate")}
-                onClick={() =>
-                  setSuppressedDates((prev) =>
-                    new Set(prev).add(dateMatch.raw.toLowerCase()),
-                  )
-                }
-                className="press flex size-7 items-center justify-center rounded-full text-text-3 hover-fine:bg-fill-2 hover-fine:text-text focus-visible:outline-solid pointer-coarse:size-10"
-              >
-                <IconClose size={12} />
-              </button>
-            </div>
-          )}
+          {/* Keep the title and submit button in place as feedback changes. */}
+          <div className="mt-2 flex min-h-8 items-center gap-1.5 pointer-coarse:min-h-10">
+            {dateMatch && (
+              <>
+                <button
+                  type="button"
+                  onClick={acceptDateMatch}
+                  className="press inline-flex h-8 min-w-0 items-center gap-2 rounded-full bg-strom/16 pr-2.5 pl-3 text-meta font-medium text-text shadow-[inset_0_0_0_1px_rgb(111_157_255/0.4)] outline-none transition-colors duration-150 hover-fine:bg-strom/24 focus-visible:outline-solid pointer-coarse:h-10"
+                >
+                  <IconCalendar size={13} className="shrink-0 text-strom" />
+                  <span className="truncate" title={dateMatch.label}>
+                    {dateMatch.label}
+                  </span>
+                  <Kbd keys={["Tab"]} className="max-sm:hidden" />
+                </button>
+                <button
+                  type="button"
+                  aria-label={t("capture.hideDate")}
+                  onClick={() =>
+                    setSuppressedDates((prev) =>
+                      new Set(prev).add(dateMatch.raw.toLowerCase()),
+                    )
+                  }
+                  className="press flex size-7 shrink-0 items-center justify-center rounded-full text-text-3 hover-fine:bg-fill-2 hover-fine:text-text focus-visible:outline-solid pointer-coarse:size-10"
+                >
+                  <IconClose size={12} />
+                </button>
+              </>
+            )}
+            {batchCount > 0 && (
+              <span className="ml-auto shrink-0 whitespace-nowrap text-[12.5px] text-text-3">
+                {t("capture.batchCreated", { count: batchCount })}
+              </span>
+            )}
+          </div>
 
           {/* A long title is offered a move into the details; only the server's limit refuses it. */}
           {(titleCount > LONG_TITLE || titleCount >= titleLimit - 30) && (
@@ -1380,7 +1380,7 @@ function ComposerForm({
                 <button
                   type="button"
                   onClick={moveOverflowToDetails}
-                  className="press rounded-full bg-fill-2 px-2.5 py-0.5 text-[12px] font-medium text-text hover-fine:bg-fill-3 focus-visible:outline-solid"
+                  className="press rounded-full bg-fill-2 px-2.5 py-0.5 pointer-coarse:min-h-10 text-[12px] font-medium text-text hover-fine:bg-fill-3 focus-visible:outline-solid"
                 >
                   {t("capture.overflowToDetails")}
                 </button>
@@ -1630,7 +1630,7 @@ function ComposerForm({
                           setActive(null);
                         }
                       }}
-                      className="well ml-auto h-8 rounded-[10px] px-2.5 text-meta text-text outline-none [color-scheme:dark] focus-visible:outline-solid"
+                      className="well ml-auto h-8 min-w-0 rounded-[10px] pointer-coarse:h-11 px-2.5 text-meta text-text outline-none [color-scheme:dark] focus-visible:outline-solid"
                     />
                   </label>
                 ) : undefined
@@ -1641,7 +1641,7 @@ function ComposerForm({
 
         {detailsOpen && withOptions && (
           <div className="grid gap-1.5 px-6 pt-3 max-sm:px-5 sm:grid-cols-2">
-            <label className="sm:col-span-2">
+            <label className="flex items-center gap-2 sm:col-span-2 pointer-coarse:min-h-10">
               <input
                 type="checkbox"
                 checked={multiple}
@@ -1691,22 +1691,16 @@ function ComposerForm({
         />
       </div>
 
-      <div className="flex shrink-0 items-center gap-2.5 px-6 pt-4 pb-5 max-sm:px-5 max-sm:pt-4 max-sm:pb-[max(20px,var(--safe-bottom))]">
+      <div className="flex shrink-0 items-center gap-2.5 px-6 pt-4 pb-5 max-sm:flex-wrap max-sm:px-5 max-sm:pt-4 max-sm:pb-[max(20px,var(--safe-bottom))] max-[380px]:[&_button:first-child:not(:last-child)>span]:sr-only">
         {!audio && !voice.active && (
           <VoiceTrigger busy={create.isPending} voice={voice} />
-        )}
-
-        {batchCount > 0 && (
-          <span className="tabular text-[12.5px] text-text-3">
-            {t("capture.batchCreated", { count: batchCount })}
-          </span>
         )}
 
         <Button
           variant="primary"
           size={phone ? "lg" : "md"}
           data-sound="press"
-          className="ml-auto shrink-0"
+          className="ml-auto max-w-full shrink-0 pointer-coarse:min-h-11"
           disabled={!ready || create.isPending}
           onClick={() => void submit(false)}
         >

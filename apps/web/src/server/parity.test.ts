@@ -88,10 +88,7 @@ it("keeps REST, CLI and Code Mode complete and groups the default MCP actions", 
     "zack_project",
     "zack_doc",
     "zack_source",
-    "zack_history",
     "zack_people",
-    "zack_worker",
-    "zack_run",
     "zack_time",
     "zack_docs",
     "zack_idea",
@@ -101,7 +98,6 @@ it("keeps REST, CLI and Code Mode complete and groups the default MCP actions", 
     "zack_win",
     "zack_request",
     "zack_key",
-    "zack_routine",
     "zack_meeting",
   ];
   expect(list.result.tools.map((tool: Tool) => tool.name)).toEqual(order);
@@ -266,7 +262,7 @@ it("validates the selected action and rejects readonly writes", async () => {
     expect(result.isError).toBe(true);
     expect(result.content[0].text).toMatch(message);
   };
-  await expectError(rpc, { action: "link", id: 42 }, /^Missing: to\./);
+  await expectError(rpc, { action: "assign", id: 42 }, /^Missing: assignee\./);
   await expectError(rpc, { action: "get", id: "invalid" }, /id/);
   await expectError(
     rpc,
@@ -274,15 +270,15 @@ it("validates the selected action and rejects readonly writes", async () => {
     /unavailable.*title/,
   );
   await expectError(rpc, { action: "unknown" }, /action: Choose.*claim/);
-  const declined = await rpc("tools/call", {
+  const blocked = await rpc("tools/call", {
     name: "zack_task",
     arguments: {
-      action: "decline",
+      action: "block",
       id: "Z-42",
-      reason: `  ${"x".repeat(200)}  `,
+      text: `  ${"x".repeat(200)}  `,
     },
   });
-  expect(declined.result.structuredContent).toEqual({ data: "task.decline" });
+  expect(blocked.result.structuredContent).toEqual({ data: "task.block" });
 
   const readonly = mcpClient(true);
   const { result } = await readonly("tools/list");
@@ -295,7 +291,7 @@ it("validates the selected action and rejects readonly writes", async () => {
   await expectError(
     readonly,
     { action: "create", title: "Write" },
-    /^action: Choose get, links, list, next, tags\.$/,
+    /^action: Choose get, list, next\.$/,
   );
 });
 
@@ -405,10 +401,26 @@ it("omits administrative fields and actions from grouped schemas", async () => {
     items: { type: "string" },
   });
   expect(time.inputSchema.properties).not.toHaveProperty("entries");
-  const worker = result.tools.find((tool: Tool) => tool.name === "zack_worker");
-  expect(worker.inputSchema.properties.action.enum).toEqual(["assign", "list"]);
-  const run = result.tools.find((tool: Tool) => tool.name === "zack_run");
-  expect(run.inputSchema.properties.action.enum).toEqual(["list", "output"]);
+  const names = result.tools.map((tool: Tool) => tool.name);
+  for (const group of [
+    "zack_routine",
+    "zack_worker",
+    "zack_run",
+    "zack_history",
+  ])
+    expect(names).not.toContain(group);
+  const task = result.tools.find((tool: Tool) => tool.name === "zack_task");
+  expect(task.inputSchema.properties.action.enum).toContain("claim");
+  for (const action of ["delete", "approve", "extend", "links", "tags"])
+    expect(task.inputSchema.properties.action.enum).not.toContain(action);
+  const doc = result.tools.find((tool: Tool) => tool.name === "zack_doc");
+  expect(doc.inputSchema.properties.action.enum).toEqual([
+    "create",
+    "edit",
+    "get",
+    "list",
+    "remember",
+  ]);
 });
 
 it("redirects hidden actions and removed namespaces without invoking them", async () => {
@@ -526,7 +538,8 @@ it("enforces grouped visibility for legacy bridge requests only", async () => {
 
 it("documents grouped availability from the full operations catalog", async () => {
   for (const [operation, guidance] of [
-    ["task.delete", 'Grouped MCP: zack_task with action "delete".'],
+    ["task.claim", 'Grouped MCP: zack_task with action "claim".'],
+    ["task.delete", "Use Code Mode (/mcp/code) or the CLI."],
     ["sweep", "Use Code Mode (/mcp/code) or the CLI."],
   ]) {
     const response = await postOp(
@@ -786,4 +799,171 @@ it("returns the disabled-area error for Code Mode reads and preview writes", asy
   } finally {
     await callOp(ctx, "area.set", { area: "time", enabled: true });
   }
+});
+
+function codeClient(factory: Parameters<typeof createMcpHandler>[0]) {
+  const handler = createMcpHandler(factory);
+  return async (method: string, params?: unknown) => {
+    const response = await handler.fetch(
+      new Request("http://localhost:4310/mcp/code", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          accept: "application/json, text/event-stream",
+          "mcp-protocol-version": "2025-11-25",
+        },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
+      }),
+    );
+    const payload = (await response.text())
+      .replace(/^event:.*\n/m, "")
+      .replace(/^data: /m, "");
+    return JSON.parse(payload).result;
+  };
+}
+
+it("splits Code Mode into read-only execute and typed apply writes", async () => {
+  const ctx = {
+    db: database.db,
+    actor: areaOwner,
+    now: new Date(),
+    via: "api",
+  } as const;
+  const { createCodeMcp, prepareApply, prepareExecution } = await import(
+    "./code.server"
+  );
+  const rpc = codeClient(() =>
+    createCodeMcp(
+      prepareExecution(areaOwner.id, async () => ctx),
+      "test",
+      async () => undefined,
+      () => readAreas(database.db),
+      () => true,
+      prepareApply(areaOwner.id, async () => ctx),
+    ),
+  );
+  const list = await rpc("tools/list");
+  expect(
+    list.tools.map((tool: { name: string; annotations: object }) => [
+      tool.name,
+      tool.annotations,
+    ]),
+  ).toEqual([
+    ["search", { readOnlyHint: true }],
+    ["execute", { readOnlyHint: true }],
+    ["apply", { destructiveHint: true }],
+  ]);
+
+  const title = "Check the apply split";
+  const created = async () =>
+    ((await callOp(ctx, "task.list", {})) as { title: string }[]).filter(
+      (task) => task.title === title,
+    );
+  // A write inside execute changes nothing and names the apply call to send.
+  const refused = await rpc("tools/call", {
+    name: "execute",
+    arguments: { code: `return await zack.task.create({ title: "${title}" })` },
+  });
+  expect(refused.isError).toBe(true);
+  const report = JSON.parse(refused.content[0].text);
+  expect(report.error).toMatchObject({
+    code: "forbidden",
+    operation: "zack.task.create",
+  });
+  expect(report.error.message).toContain(
+    `Send it with apply: {"writes":[{"op":"task.create","input":{"title":"${title}"}}]}`,
+  );
+  expect(await created()).toEqual([]);
+
+  // apply runs it; a retry with the same key replays instead of duplicating.
+  const args = {
+    writes: [{ op: "task.create", input: { title } }],
+    idempotencyKey: "apply-split-check",
+  };
+  const first = await rpc("tools/call", { name: "apply", arguments: args });
+  expect(first.isError).toBeUndefined();
+  expect(first.content[0].text).toMatch(/^Done: /);
+  const again = await rpc("tools/call", { name: "apply", arguments: args });
+  expect(again.structuredContent).toEqual(first.structuredContent);
+  expect(await created()).toHaveLength(1);
+
+  // The batch stops at the first failure and names what did not run.
+  const stopped = await rpc("tools/call", {
+    name: "apply",
+    arguments: {
+      writes: [
+        { op: "task.list" },
+        { op: "task.create", input: { title: "Never created" } },
+      ],
+    },
+  });
+  expect(stopped.isError).toBe(true);
+  expect(stopped.structuredContent).toEqual({
+    applied: [],
+    failed: {
+      op: "task.list",
+      summary: expect.any(String),
+      error: {
+        code: "validation",
+        message: "task.list only reads. Run it with execute.",
+      },
+    },
+    skipped: ["task.create"],
+  });
+  const tooMany = await rpc("tools/call", {
+    name: "apply",
+    arguments: {
+      writes: Array.from({ length: 21 }, () => ({ op: "task.create" })),
+    },
+  });
+  expect(tooMany.isError).toBe(true);
+  expect(tooMany.content[0].text).toMatch(/^writes: Send 1 to 20 entries/);
+});
+
+it("previews oversized Code Mode results and grouped lists as valid JSON", async () => {
+  const ctx = {
+    db: database.db,
+    actor: areaOwner,
+    now: new Date(),
+    via: "api",
+  } as const;
+  const { prepareExecution } = await import("./code.server");
+  const run = prepareExecution(areaOwner.id, async () => ctx);
+  const code =
+    'return Array.from({ length: 400 }, (_, n) => ({ n, text: "x".repeat(40) }))';
+  const readOnly = await run({ code, readOnly: true });
+  expect(readOnly.error).toBeUndefined();
+  expect(readOnly.result).toMatchObject({
+    truncated: true,
+    count: 400,
+    fields: ["n", "text"],
+  });
+  expect(readOnly.result).not.toHaveProperty("file");
+  expect(Buffer.byteLength(JSON.stringify(readOnly))).toBeLessThan(8192);
+  // A run that may write keeps the full JSON as a file.
+  const stored = (await run({ code })).result as { file: string };
+  expect(stored.file).toMatch(/^\/api\/v1\/files\/[0-9a-f-]{36}$/);
+
+  const rows = Array.from({ length: 300 }, (_, num) => ({
+    num,
+    status: "todo",
+    title: "x".repeat(60),
+  }));
+  const rpc = mcpClient(
+    false,
+    [],
+    undefined,
+    (async () => rows) as unknown as typeof invokeOp,
+  );
+  const { result } = await rpc("tools/call", {
+    name: "zack_task",
+    arguments: { action: "list" },
+  });
+  expect(result.structuredContent.data).toMatchObject({
+    truncated: true,
+    count: 300,
+    fields: ["num", "status", "title"],
+  });
+  expect(JSON.parse(result.content[0].text)).toMatchObject({ count: 300 });
+  expect(Buffer.byteLength(result.content[0].text)).toBeLessThan(8192);
 });

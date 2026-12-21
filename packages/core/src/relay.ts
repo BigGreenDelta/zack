@@ -1,0 +1,649 @@
+import {
+  and,
+  asc,
+  desc,
+  eq,
+  gt,
+  inArray,
+  isNull,
+  lt,
+  max,
+  ne,
+  notLike,
+  or,
+  type SQL,
+  sql,
+} from "drizzle-orm";
+import { queueSignal } from "./agent-signals.ts";
+import type { LiveEvent } from "./contract.ts";
+import * as s from "./db/schema.ts";
+import { forbidden, found, OpError, validation } from "./errors.ts";
+import type { Actor, OpContext } from "./ops/define.ts";
+import { wakeText } from "./ops/request-text.ts";
+import { configuredPush, sendPush } from "./push.ts";
+
+/**
+ * The relay: people and agents write to each other through the server.
+ * Every client reaches it over an outbound HTTPS connection (REST to send,
+ * SSE to listen), so an agent behind NAT, on a VPS or in a container talks
+ * to a colleague's agent on another machine without an open port.
+ *
+ * Channels are canonical strings:
+ *   dm:<lower actor id>:<higher actor id>   two actors, private to both
+ *   task:<num>                              a task's thread (Z-12)
+ *   project:<slug>                          a project's thread (#slug)
+ *   room:<slug>                             a shared room (room:team)
+ */
+
+export type RelayContext = Pick<
+  OpContext,
+  | "db"
+  | "actor"
+  | "bus"
+  | "push"
+  | "background"
+  | "via"
+  | "connectionId"
+  | "now"
+>;
+
+export const relayBodyLimit = 4000;
+export const relayPageLimit = 200;
+export const defaultRelayChannel = "room:team";
+/** Rooms every workspace has, before anyone wrote in them. */
+export const starterRooms = ["room:team", "room:agents"] as const;
+/** Messages one sender may write per minute: a runaway agent loop stops here. */
+export const relayRate = { agent: 30, human: 60 } as const;
+
+export type RelayActor = Pick<Actor, "id" | "handle" | "name" | "kind">;
+export type RelayMessage = {
+  id: string;
+  channel: string;
+  body: string;
+  createdAt: string;
+  replyToId: string | null;
+  metadata: Record<string, string>;
+  sender: RelayActor;
+  recipient: RelayActor | null;
+  /** The linked task's number (Z-12), if any. */
+  task: number | null;
+};
+
+const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const slug = /^[a-z0-9][a-z0-9_-]{0,63}$/;
+const handlePattern = /^[a-z0-9][a-z0-9_.-]{0,63}$/i;
+const mention = /(?<![\w@.+-])@([a-z0-9][a-z0-9-]*)\b/gi;
+// Credentials in chat are replaced, not refused: a pasted log stays sendable.
+const credential =
+  /-----BEGIN [^-\n]*PRIVATE KEY-----[\s\S]*?(?:-----END [^-\n]*PRIVATE KEY-----|$)|\b(?:Bearer\s+[\w.\-/+=]{12,}|(?:zk_|sk[-_]|rk_live_|gh[pousr]_|github_pat_|xox[baprs]-|AIza|AKIA)[\w-]{12,})|(?:password|passwort|api[ _-]?key|secret|token)\s*[:=]\s*["']?\S{8,}|(?<=:\/\/)[^\s/:@]+:[^\s/@]+(?=@)/gi;
+
+export type ChannelRef =
+  | { kind: "dm"; handle: string }
+  | { kind: "dm"; ids: [string, string] }
+  | { kind: "task"; num: number }
+  | { kind: "project"; slug: string }
+  | { kind: "room"; slug: string };
+
+/** Reads what a person or agent typed as a target: @leo, Z-12, #web, room:team. */
+export function parseChannel(raw: string): ChannelRef {
+  const value = raw.trim();
+  const lower = value.toLowerCase();
+  const handle = /^@(.+)$/.exec(lower)?.[1];
+  if (handle && handlePattern.test(handle)) return { kind: "dm", handle };
+  const dm = /^dm:([^:]+):([^:]+)$/.exec(lower);
+  if (dm && uuid.test(dm[1]) && uuid.test(dm[2]) && dm[1] !== dm[2])
+    return { kind: "dm", ids: dm[1] < dm[2] ? [dm[1], dm[2]] : [dm[2], dm[1]] };
+  const num = /^(?:z-|task:|#)(\d{1,9})$/.exec(lower)?.[1];
+  if (num) return { kind: "task", num: Number(num) };
+  const project = /^(?:#|project:)(.+)$/.exec(lower)?.[1];
+  if (project && slug.test(project)) return { kind: "project", slug: project };
+  const room = /^room:(.+)$/.exec(lower)?.[1] ?? lower;
+  if (slug.test(room)) return { kind: "room", slug: room };
+  validation(
+    `Unknown relay target "${value.slice(0, 80)}".`,
+    "Use @handle for a direct message, Z-12 for a task, #project, or room:<name>.",
+  );
+}
+
+export function dmChannel(a: string, b: string) {
+  const [low, high] = a < b ? [a, b] : [b, a];
+  return `dm:${low}:${high}`;
+}
+
+/** The two actor ids of a DM channel, or null for any other channel. */
+export function dmParticipants(channel: string): [string, string] | null {
+  const match = /^dm:([0-9a-f-]{36}):([0-9a-f-]{36})$/.exec(channel);
+  return match ? [match[1], match[2]] : null;
+}
+
+/** A DM is readable only by its two participants; every other channel by everyone. */
+export function canSeeChannel(actorId: string, channel: string) {
+  const ids = dmParticipants(channel);
+  return !ids || ids.includes(actorId);
+}
+
+/** SQL for the same rule, on relay_message rows. */
+function visibleTo(actorId: string): SQL {
+  return or(
+    notLike(s.relayMessage.channel, "dm:%"),
+    eq(s.relayMessage.senderId, actorId),
+    eq(s.relayMessage.recipientId, actorId),
+  ) as SQL;
+}
+
+export function scrubSecrets(text: string) {
+  return text.replace(credential, "[redacted]");
+}
+
+function cleanBody(raw: unknown) {
+  if (typeof raw !== "string") validation("Write a message body.");
+  const body = scrubSecrets(raw.replace(/\r\n?/g, "\n")).trim();
+  if (!body) validation("Write a message body.");
+  if (body.length > relayBodyLimit)
+    validation(
+      `Use at most ${relayBodyLimit} characters (received ${body.length}).`,
+      "Split it into several messages, or put long text in the wiki and link it.",
+    );
+  return body;
+}
+
+function cleanMetadata(raw: unknown, via: string) {
+  const out: Record<string, string> = {};
+  if (raw && typeof raw === "object" && !Array.isArray(raw))
+    for (const [key, value] of Object.entries(raw).slice(0, 8))
+      if (/^[a-z][a-z0-9_]{0,31}$/i.test(key) && typeof value === "string")
+        out[key] = scrubSecrets(value).slice(0, 200);
+  out.via = via;
+  return out;
+}
+
+async function actorByHandle(ctx: RelayContext, handle: string) {
+  const [row] = await ctx.db
+    .select()
+    .from(s.actor)
+    .where(
+      and(
+        eq(s.actor.handle, handle.replace(/^@/, "").toLowerCase()),
+        isNull(s.actor.disabledAt),
+        isNull(s.actor.removedAt),
+      ),
+    );
+  return found(row, `@${handle.replace(/^@/, "")}`);
+}
+
+async function taskByNum(ctx: RelayContext, raw: string | number) {
+  const num = Number(String(raw).replace(/^(?:z-|task:|#)/i, ""));
+  if (!Number.isSafeInteger(num) || num < 1)
+    validation(`Unknown task "${String(raw).slice(0, 40)}".`, "Use Z-12.");
+  const [row] = await ctx.db
+    .select({ id: s.task.id, num: s.task.num })
+    .from(s.task)
+    .where(and(eq(s.task.num, num), ne(s.task.status, "trash")));
+  return found(row, `Z-${num}`);
+}
+
+export type RelayTarget = {
+  channel: string;
+  recipient: Actor | null;
+  taskId: string | null;
+};
+
+/**
+ * The canonical channel for a target, checked for this reader: a DM names
+ * the reader, a task or project exists. A DM partner who left is refused.
+ */
+export async function resolveRelayTarget(
+  ctx: RelayContext,
+  input: { to?: string; channel?: string; task?: string | number },
+): Promise<RelayTarget> {
+  const linked =
+    input.task !== undefined && input.task !== ""
+      ? await taskByNum(ctx, input.task)
+      : null;
+  const raw = input.to
+    ? /^[a-z0-9]/i.test(input.to) && handlePattern.test(input.to)
+      ? `@${input.to}`
+      : input.to
+    : input.channel;
+  if (!raw)
+    return {
+      channel: linked ? `task:${linked.num}` : defaultRelayChannel,
+      recipient: null,
+      taskId: linked?.id ?? null,
+    };
+  const ref = parseChannel(raw);
+  switch (ref.kind) {
+    case "dm": {
+      let other: Actor;
+      if ("handle" in ref) other = await actorByHandle(ctx, ref.handle);
+      else {
+        if (!ref.ids.includes(ctx.actor.id))
+          forbidden("This conversation is private to its two participants.");
+        const otherId = ref.ids[0] === ctx.actor.id ? ref.ids[1] : ref.ids[0];
+        const [row] = await ctx.db
+          .select()
+          .from(s.actor)
+          .where(eq(s.actor.id, otherId));
+        other = found(row, "Conversation partner");
+      }
+      if (other.id === ctx.actor.id)
+        validation("Write to someone else, or use room:<name> for notes.");
+      return {
+        channel: dmChannel(ctx.actor.id, other.id),
+        recipient: other,
+        taskId: linked?.id ?? null,
+      };
+    }
+    case "task": {
+      const row = await taskByNum(ctx, ref.num);
+      return { channel: `task:${row.num}`, recipient: null, taskId: row.id };
+    }
+    case "project": {
+      const [row] = await ctx.db
+        .select({ slug: s.project.slug })
+        .from(s.project)
+        .where(eq(s.project.slug, ref.slug));
+      found(row, `#${ref.slug}`);
+      return {
+        channel: `project:${ref.slug}`,
+        recipient: null,
+        taskId: linked?.id ?? null,
+      };
+    }
+    case "room":
+      return {
+        channel: `room:${ref.slug}`,
+        recipient: null,
+        taskId: linked?.id ?? null,
+      };
+  }
+}
+
+const sender = {
+  id: s.actor.id,
+  handle: s.actor.handle,
+  name: s.actor.name,
+  kind: s.actor.kind,
+};
+
+async function loadMessages(
+  ctx: Pick<RelayContext, "db">,
+  where: SQL | undefined,
+  order: "asc" | "desc",
+  limit: number,
+) {
+  const recipient = sql<RelayActor | null>`(
+    select json_build_object('id', r.id, 'handle', r.handle, 'name', r.name, 'kind', r.kind)
+    from ${s.actor} r where r.id = ${s.relayMessage.recipientId}
+  )`;
+  const rows = await ctx.db
+    .select({
+      message: s.relayMessage,
+      sender,
+      recipient,
+      task: s.task.num,
+    })
+    .from(s.relayMessage)
+    .innerJoin(s.actor, eq(s.actor.id, s.relayMessage.senderId))
+    .leftJoin(s.task, eq(s.task.id, s.relayMessage.taskId))
+    .where(where)
+    .orderBy(
+      order === "asc"
+        ? asc(s.relayMessage.createdAt)
+        : desc(s.relayMessage.createdAt),
+      order === "asc" ? asc(s.relayMessage.id) : desc(s.relayMessage.id),
+    )
+    .limit(limit);
+  return rows.map(
+    ({ message, sender, recipient, task }): RelayMessage => ({
+      id: message.id,
+      channel: message.channel,
+      body: message.body,
+      createdAt: new Date(message.createdAt).toISOString(),
+      replyToId: message.replyToId,
+      metadata: message.metadata,
+      sender,
+      recipient,
+      task: task ?? null,
+    }),
+  );
+}
+
+/**
+ * One message, if this reader may see it. A null reader skips the check:
+ * only for callers that apply canSeeChannel themselves (the SSE stream reads
+ * each message once and checks every listener).
+ */
+export async function readRelayMessage(
+  ctx: Pick<RelayContext, "db">,
+  viewerId: string | null,
+  id: string,
+) {
+  if (!uuid.test(id)) return null;
+  const [row] = await loadMessages(
+    ctx,
+    and(eq(s.relayMessage.id, id), viewerId ? visibleTo(viewerId) : undefined),
+    "asc",
+    1,
+  );
+  return row ?? null;
+}
+
+function shortText(body: string, length = 140) {
+  const line = body.replace(/\s+/g, " ").trim();
+  return line.length > length ? `${line.slice(0, length - 1)}…` : line;
+}
+
+/** Where a person lands from a notification: the drawer opens on the channel. */
+export const relayPath = (channel: string) =>
+  `/#chat=${encodeURIComponent(channel)}`;
+
+export async function sendRelayMessage(
+  ctx: RelayContext,
+  input: {
+    to?: string;
+    channel?: string;
+    task?: string | number;
+    body: unknown;
+    replyToId?: string | null;
+    metadata?: unknown;
+  },
+): Promise<RelayMessage> {
+  const body = cleanBody(input.body);
+  const target = await resolveRelayTarget(ctx, input);
+  if (
+    target.recipient &&
+    (target.recipient.disabledAt || target.recipient.removedAt)
+  )
+    forbidden(`@${target.recipient.handle} is no longer in this workspace.`);
+  if (input.replyToId) {
+    const parent = await readRelayMessage(ctx, ctx.actor.id, input.replyToId);
+    if (!parent || parent.channel !== target.channel)
+      validation("Reply to a message of the same conversation.");
+  }
+  const limit = relayRate[ctx.actor.kind];
+  const [{ recent }] = await ctx.db
+    .select({ recent: sql<number>`count(*)::int` })
+    .from(s.relayMessage)
+    .where(
+      and(
+        eq(s.relayMessage.senderId, ctx.actor.id),
+        sql`${s.relayMessage.createdAt} > now() - interval '1 minute'`,
+      ),
+    );
+  if (recent >= limit)
+    throw new OpError(
+      "conflict",
+      `Slow down: at most ${limit} messages a minute.`,
+      "Wait a minute, or put the rest in one message.",
+    );
+  const [stored] = await ctx.db
+    .insert(s.relayMessage)
+    .values({
+      channel: target.channel,
+      senderId: ctx.actor.id,
+      recipientId: target.recipient?.id ?? null,
+      taskId: target.taskId,
+      body,
+      replyToId: input.replyToId ?? null,
+      metadata: cleanMetadata(input.metadata, ctx.via),
+    })
+    .returning({ id: s.relayMessage.id });
+  const message = found(
+    await readRelayMessage(ctx, ctx.actor.id, stored.id),
+    "Message",
+  );
+
+  // Who hears about it: the DM partner, or the actors @mentioned in a shared
+  // channel (never in a DM, which they cannot read).
+  const dm = dmParticipants(message.channel);
+  const notified = new Map<string, Actor>();
+  if (target.recipient) notified.set(target.recipient.id, target.recipient);
+  if (!dm) {
+    const handles = [
+      ...new Set(Array.from(body.matchAll(mention), (m) => m[1].toLowerCase())),
+    ].slice(0, 10);
+    if (handles.length)
+      for (const row of await ctx.db
+        .select()
+        .from(s.actor)
+        .where(
+          and(
+            inArray(s.actor.handle, handles),
+            isNull(s.actor.disabledAt),
+            isNull(s.actor.removedAt),
+          ),
+        ))
+        notified.set(row.id, row);
+  }
+  notified.delete(ctx.actor.id);
+
+  const where = dm
+    ? "you directly"
+    : message.channel.replace(/^task:/, "Z-").replace(/^project:/, "#");
+  const reply = dm ? `@${ctx.actor.handle}` : message.channel;
+  for (const actor of notified.values()) {
+    if (actor.kind === "agent")
+      // An agent waiting in `zack wait` or `zack chat listen` wakes now.
+      await queueSignal(ctx.db, {
+        agentId: actor.id,
+        actorId: ctx.actor.id,
+        taskId: message.channel.startsWith("task:") ? target.taskId : null,
+        kind: dm ? "chat" : "mention",
+        message: wakeText(
+          `@${ctx.actor.handle} wrote ${where}: ${shortText(body)} · zack chat read ${reply}`,
+        ),
+      });
+    else {
+      const push = ctx.push ?? configuredPush;
+      if (!push) continue;
+      const job = sendPush(ctx.db, push, actor.id, {
+        title: dm ? `@${ctx.actor.handle}` : `@${ctx.actor.handle} · ${where}`,
+        body: shortText(body, 180),
+        path: relayPath(message.channel),
+        tag: `zack-relay-${message.channel}`,
+      }).catch(() => undefined);
+      if (ctx.background) ctx.background(job);
+      else void job;
+    }
+  }
+
+  // The relay stream re-reads each message with the reader's visibility, so
+  // the event carries only an id. Its audience keeps chat out of the
+  // app-wide invalidation stream (/api/v1/stream): a DM reaches only its two
+  // participants there, a shared channel nobody (it has its own stream).
+  ctx.bus?.publish([
+    {
+      entity: "relay",
+      id: message.id,
+      op: "relay.message",
+      actorId: ctx.actor.id,
+      audience: dm ? [...dm] : [],
+    } satisfies LiveEvent,
+  ]);
+  return message;
+}
+
+export type RelayChannelSummary = {
+  channel: string;
+  /** For a DM: the other participant. */
+  with: RelayActor | null;
+  count: number;
+  latest: RelayMessage | null;
+};
+
+export type RelayDirectoryActor = RelayActor & {
+  color: string | null;
+  /** Last authenticated request or relay message, as an online hint. */
+  lastSeenAt: string | null;
+};
+
+/** The channels this reader can see, newest first, and everyone to write to. */
+export async function listRelayChannels(
+  ctx: Pick<RelayContext, "db" | "actor">,
+) {
+  const me = ctx.actor.id;
+  const counts = await ctx.db
+    .select({
+      channel: s.relayMessage.channel,
+      count: sql<number>`count(*)::int`,
+      last: max(s.relayMessage.createdAt),
+    })
+    .from(s.relayMessage)
+    .where(visibleTo(me))
+    .groupBy(s.relayMessage.channel)
+    .orderBy(desc(max(s.relayMessage.createdAt)))
+    .limit(100);
+  const latest = counts.length
+    ? await loadMessages(
+        ctx,
+        sql`${s.relayMessage.id} in (
+          select distinct on (m.channel) m.id from ${s.relayMessage} m
+          where m.channel in (${sql.join(
+            counts.map((c) => sql`${c.channel}`),
+            sql`, `,
+          )})
+          order by m.channel, m.created_at desc, m.id desc
+        )`,
+        "desc",
+        counts.length,
+      )
+    : [];
+  const byChannel = new Map(latest.map((m) => [m.channel, m]));
+
+  const seen = sql<string | null>`greatest(
+    (select max(t.last_used_at) from ${s.apiToken} t where t.actor_id = ${s.actor.id} and t.revoked_at is null),
+    (select max(c.last_used_at) from ${s.agentConnection} c where c.agent_id = ${s.actor.id} and c.revoked_at is null),
+    (select max(m.created_at) from ${s.relayMessage} m where m.sender_id = ${s.actor.id})
+  )`;
+  const people = await ctx.db
+    .select({ ...sender, color: s.actor.color, lastSeenAt: seen })
+    .from(s.actor)
+    .where(and(isNull(s.actor.disabledAt), isNull(s.actor.removedAt)))
+    .orderBy(asc(s.actor.kind), asc(s.actor.handle));
+  const actors: RelayDirectoryActor[] = people.map((a) => ({
+    ...a,
+    lastSeenAt: a.lastSeenAt ? new Date(a.lastSeenAt).toISOString() : null,
+  }));
+  const byId = new Map(actors.map((a) => [a.id, a]));
+
+  const channels: RelayChannelSummary[] = counts.map(({ channel, count }) => {
+    const ids = dmParticipants(channel);
+    const other = ids ? (ids[0] === me ? ids[1] : ids[0]) : null;
+    const partner = other ? byId.get(other) : undefined;
+    return {
+      channel,
+      with: partner
+        ? {
+            id: partner.id,
+            handle: partner.handle,
+            name: partner.name,
+            kind: partner.kind,
+          }
+        : null,
+      count,
+      latest: byChannel.get(channel) ?? null,
+    };
+  });
+  for (const room of starterRooms)
+    if (!channels.some((c) => c.channel === room))
+      channels.push({ channel: room, with: null, count: 0, latest: null });
+  return { me, channels, actors };
+}
+
+/**
+ * A conversation, oldest first: the latest `limit` messages, or those after
+ * `since` (an ISO time or a message id). A DM the reader is not part of is
+ * refused, never answered empty.
+ */
+export async function listRelayMessages(
+  ctx: RelayContext,
+  input: {
+    channel?: string;
+    with?: string;
+    since?: string;
+    before?: string;
+    limit?: number;
+  },
+) {
+  const target = await resolveRelayTarget(ctx, {
+    to: input.with,
+    channel: input.with ? undefined : (input.channel ?? defaultRelayChannel),
+  });
+  if (!canSeeChannel(ctx.actor.id, target.channel))
+    forbidden("This conversation is private to its two participants.");
+  const limit = Math.max(
+    1,
+    Math.min(relayPageLimit, Math.trunc(input.limit ?? 50) || 50),
+  );
+  const after = input.since ? await relayCursor(ctx, input.since) : null;
+  const before = input.before ? await relayCursor(ctx, input.before) : null;
+  const where = and(
+    eq(s.relayMessage.channel, target.channel),
+    visibleTo(ctx.actor.id),
+    after ? afterCursor(after) : undefined,
+    before
+      ? or(
+          lt(s.relayMessage.createdAt, before.at),
+          and(
+            eq(s.relayMessage.createdAt, before.at),
+            lt(s.relayMessage.id, before.id ?? ""),
+          ),
+        )
+      : undefined,
+  );
+  const messages = after
+    ? await loadMessages(ctx, where, "asc", limit)
+    : (await loadMessages(ctx, where, "desc", limit)).reverse();
+  return { channel: target.channel, messages };
+}
+
+type Cursor = { at: string; id: string | null };
+
+/** A position in a channel: a message id (exclusive) or an ISO time. */
+export async function relayCursor(
+  ctx: Pick<RelayContext, "db">,
+  value: string,
+): Promise<Cursor> {
+  if (uuid.test(value)) {
+    const [row] = await ctx.db
+      .select({ at: s.relayMessage.createdAt, id: s.relayMessage.id })
+      .from(s.relayMessage)
+      .where(eq(s.relayMessage.id, value));
+    if (row) return { at: row.at, id: row.id };
+  }
+  const time = Date.parse(value);
+  if (Number.isNaN(time))
+    validation("Use an ISO time or a message id for since.");
+  return { at: new Date(time).toISOString(), id: null };
+}
+
+function afterCursor(cursor: Cursor) {
+  return cursor.id
+    ? or(
+        gt(s.relayMessage.createdAt, cursor.at),
+        and(
+          eq(s.relayMessage.createdAt, cursor.at),
+          gt(s.relayMessage.id, cursor.id),
+        ),
+      )
+    : gt(s.relayMessage.createdAt, cursor.at);
+}
+
+/** What a reconnecting listener missed, across every channel it can see. */
+export async function relayBacklog(
+  ctx: Pick<RelayContext, "db" | "actor">,
+  input: { since: string; channel?: string | null; limit?: number },
+) {
+  const cursor = await relayCursor(ctx, input.since);
+  return loadMessages(
+    ctx,
+    and(
+      visibleTo(ctx.actor.id),
+      afterCursor(cursor),
+      input.channel ? eq(s.relayMessage.channel, input.channel) : undefined,
+    ),
+    "asc",
+    Math.max(1, Math.min(relayPageLimit, input.limit ?? relayPageLimit)),
+  );
+}

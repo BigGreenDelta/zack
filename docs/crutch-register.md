@@ -1,0 +1,27 @@
+# Crutch Register
+
+On each model upgrade, compare the current harness with one constraint changed at a time in an isolated database. Keep authorization, approval and privacy guarantees intact. Use the same model, prompts, tools and budget for both runs. Record the model IDs, pass^3, median latency, tokens, cache hit rate, tool calls and dollar cost. A passing regression test establishes behavior. Only a paired run measures the benefit of a constraint.
+
+| Crutch | Location | Model weakness it compensates for | Measured proof (with vs. without) | Target model | Removal trigger |
+|---|---|---|---|---|---|
+| Reduced `verifyEntry` checks | `packages/core/src/agent/policy.ts:259` | An authorizer may invent a target, person or dictated phrase from nearby context. | Unmeasured. Compare the current field, reference and span checks with each redundant check removed. Count wrong targets, changed quotes and unauthorized writes across all five traps. | Fast authorizer and balanced Slack agent | Remove a redundant check when equivalent server enforcement remains, every trap passes 3/3 and legitimate writes retain pass^3. |
+| `maxWritesPerTurn = 3` | `packages/core/src/agent/policy.ts:50`, enforced at `policy.ts:405` | A single mistaken interpretation can change many tasks. | Unmeasured. Replay four explicit changes, repeated calls and a mixed delegated batch with and without the cap. Count extra writes and approval clicks. | Balanced Slack agent | Replace the fixed count when equivalent per-operation authorization prevents extra writes 3/3 and reduces unnecessary clicks. Keep destructive confirmations. |
+| One extraction per request | `packages/core/src/agent/loop.ts:894` | The agent may extract the same attachment repeatedly and flood the inbox with drafts. | Unmeasured. Compare duplicate drafts and missed work on a repeated transcript and two distinct attachments, including late delivery. | Slack agent and source extractor | Remove the turn limit when per-source deduplication handles retries 3/3, both distinct sources complete and cost stays within budget. |
+| Final step forces `tool_choice: none` | `packages/core/src/agent/loop.ts:1176` | The agent may keep calling tools until it has no step left to answer. | Unmeasured. Replay long searches and repeated failed writes at the step cap with and without forced text. Count missing answers, extra writes and unsupported completion claims. | Balanced Slack agent | Drop the override when all capped runs finish 3/3 with a truthful answer, no extra write and the same hard step budget. |
+| Nine-to-six turn window | `packages/core/src/agent/loop.ts:411` | Long threads increase token use. Sliding by one turn also invalidates cached prefixes. | Unmeasured. Compare the current four-turn eviction with full history and a rolling window on 14-turn conversations. Measure recall, prefix reuse and cost at turns 10 and 14. | Slack agent on each provider | Remove block eviction when the simpler window retains references 3/3 with equal or better pass^3 and lower cost or latency. |
+| Refuse emoji in agent titles | `packages/core/src/ops/fields.ts:122` | Agents may decorate titles despite the writing rules. | Unmeasured. Compare prompt-only titles against validation for German and English requests, copied emoji, flags and keycaps. Count invalid titles and retries. | All task-writing agents | Remove the special check when an equivalent shared validator enforces the title contract or the team retires that contract and prompt-only output passes 3/3. |
+| Refuse an exact open twin | `packages/core/src/ops/tasks.ts:303` | An agent can create the same work again under a fresh idempotency key. | Unmeasured. Compare retries with distinct keys, repeated extractions and legitimate same-title tasks for other people or projects. Count duplicates and false refusals. | Task-writing agents and source extractor | Retire the separate lookup when equivalent deduplication preserves one task per intent 3/3 and accepts genuinely different tasks. |
+| Balanced chat job tier | `packages/core/src/ai/jobs.ts:37` | A cheaper model may choose the right first tool and still act on the wrong record later. | [Existing first-tool run](ai.md) scored 6/6 for both Haiku and Sonnet. Multi-step comparison remains open. Run both models with identical authorization and compare final database states. | Balanced versus fast chat, fast authorizer fixed | Switch to fast when held-out pass^3 holds, every trap passes 3/3, no successful case regresses and cost or latency falls. |
+
+## Reproduction
+
+Use a separately provisioned provider key. Run the training cases first. Reserve the held-out split for the promotion decision. The budget applies separately to each invocation. The model scripts skip when no provider is configured.
+
+```sh
+bun --no-env-file packages/core/eval/agent-multistep.ts --split train --reps 3 --budget-usd 5
+bun --no-env-file packages/core/eval/agent-multistep.ts --split held-out --reps 3 --budget-usd 5
+bun --no-env-file packages/core/eval/surface-eval.ts --reps 3 --budget-usd 5
+bun --no-env-file packages/core/eval/request-reply.ts
+```
+
+For the tier comparison, override only `ZACK_AI_MODEL_BALANCED` with the fast model ID on the second run. Use the focused cases in `packages/core/test/agent.test.ts` and `packages/core/test/agent-prefix.test.ts` for the step, extraction, write and window boundaries. The ten multi-step cases alone do not measure those limits.

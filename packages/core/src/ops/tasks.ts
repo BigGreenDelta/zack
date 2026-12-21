@@ -6,6 +6,8 @@ import {
   inArray,
   isNotNull,
   isNull,
+  notExists,
+  notInArray,
   or,
   sql,
 } from "drizzle-orm";
@@ -50,6 +52,7 @@ import {
   offset,
   options,
   projectRef,
+  pushTaskUpdate,
   recordId,
   reviewers,
   selectedOptions,
@@ -612,6 +615,7 @@ async function notifyAssignment(
     });
   if (task.options?.length && !task.answer)
     await notify(ctx, task, "answer", task.assigneeId, undefined, {
+      pairedAssignment: true,
       forOwnerId,
     });
 }
@@ -765,6 +769,53 @@ export async function listTasks(
   }));
 }
 
+async function notifyCompletion(
+  ctx: RunContext,
+  completed: Task,
+  note?: string,
+) {
+  // addressAgentChanges already signals the creator and each waiting agent.
+  pushTaskUpdate(ctx, completed, completed.creatorId, { kind: "done", note });
+  const blocker = alias(s.task, "blocker");
+  const link = alias(s.taskLink, "incoming");
+  const ready = await ctx.db
+    .select({
+      num: s.task.num,
+      title: s.task.title,
+      assigneeId: s.task.assigneeId,
+      creatorId: s.task.creatorId,
+    })
+    .from(s.taskLink)
+    .innerJoin(s.task, eq(s.task.id, s.taskLink.toId))
+    .where(
+      and(
+        // A separate manual blocker is cleared only by task.unblock.
+        isNull(s.task.blocker),
+        eq(s.taskLink.fromId, completed.id),
+        eq(s.taskLink.kind, "blocks"),
+        notInArray(s.task.status, ["done", "trash"]),
+        notExists(
+          ctx.db
+            .select({ id: link.id })
+            .from(link)
+            .innerJoin(blocker, eq(blocker.id, link.fromId))
+            .where(
+              and(
+                eq(link.toId, s.task.id),
+                eq(link.kind, "blocks"),
+                notInArray(blocker.status, ["done", "trash"]),
+              ),
+            ),
+        ),
+      ),
+    );
+  for (const task of ready)
+    pushTaskUpdate(ctx, task, task.assigneeId ?? task.creatorId, {
+      kind: "unblocked",
+      blocker: completed.num,
+    });
+}
+
 export async function transition(
   ctx: RunContext,
   task: Task,
@@ -772,7 +823,9 @@ export async function transition(
   {
     action,
     assigneeId,
+    completionNote,
   }: {
+    completionNote?: string;
     action?: "approve" | "restore" | "sweep" | "reject";
     assigneeId?: string | null;
   } = {},
@@ -901,6 +954,8 @@ export async function transition(
       );
     await notify(ctx, changed, "approval", owner?.id ?? null);
   }
+  if (next === "done" && task.status !== "done")
+    await notifyCompletion(ctx, changed, completionNote);
   if (next === "done" && changed.projectId) {
     await ctx.audit.insert("timeline", {
       projectId: changed.projectId,
@@ -1485,7 +1540,9 @@ const setStatus = defineOp({
     const routed = note
       ? await recordTaskRunText(ctx, task.id, note)
       : undefined;
-    const result = await transition(ctx, task, status);
+    const result = await transition(ctx, task, status, {
+      completionNote: routed?.status ?? note,
+    });
     if (note) await addComment(ctx, result, { body: routed?.status ?? note });
     if (note && !routed?.status && result.playbookDocId)
       await recordPlaybookLearning(ctx, result, note);

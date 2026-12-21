@@ -57,7 +57,7 @@ const byWhom = (by: { handle: string } | undefined) =>
 const queuedCreator = alias(schema.actor, "queued_creator");
 const queuedAssignee = alias(schema.actor, "queued_assignee");
 
-/** Queues one DM job per new inbox item or resolved blocker; the job id dedupes. */
+/** Queue DMs by inbox item or by event and destination, including across rescans. */
 export async function scanNotifications(runtime: Runtime) {
   // An agent's own record waits for nobody, so it is never queued.
   const records = runtime.db
@@ -93,6 +93,72 @@ export async function scanNotifications(runtime: Runtime) {
     from ${schema.event} e
     where e.op = 'task.unblock' and e.reverts_id is null
       and e.at > now() - interval '2 hours'
+    on conflict do nothing`);
+  // The timer can be the primary change. Read the actual status transition
+  // from the audit changes and take the note from this event only.
+  await runtime.db.execute(sql`
+    with recent as (
+      select * from ${schema.event}
+      where op in ('task.status', 'task.approve', 'comment.add', 'task.answer')
+        and reverts_id is null and audience is null
+        and at > now() - interval '2 hours'
+    ), completed as (
+      select e.id, e.at, e.created_at, t.id as task_id, t.creator_id
+      from recent e
+      cross join lateral jsonb_array_elements(e.changes) c
+      join ${schema.task} t on t.id = (c->>'id')::uuid
+      where e.op in ('task.status', 'task.approve') and c->>'entity' = 'task'
+        and c->'before'->>'status' <> 'done' and c->'after'->>'status' = 'done'
+        and t.status = 'done' and t.done_at = e.at
+    ), ready as (
+      -- A scan may see several closures at once. Only the last one released
+      -- this task, even when two operations used the same client timestamp.
+      select distinct on (t.id) e.id, t.id as task_id, coalesce(t.assignee_id, t.creator_id) as recipient
+      from completed e
+      join ${schema.taskLink} l on l.from_id = e.task_id and l.kind = 'blocks' and l.created_at <= e.at
+      join ${schema.task} t on t.id = l.to_id and t.status not in ('done','trash') and t.blocker is null
+      where not exists (
+        select 1 from ${schema.taskLink} other join ${schema.task} b on b.id = other.from_id
+        where other.to_id = t.id and other.kind = 'blocks'
+          and (b.status not in ('done','trash') or coalesce(b.done_at, b.trashed_at) > e.at)
+      )
+      order by t.id, e.at desc, e.created_at desc, e.id
+    ), destinations as (
+      select id, task_id, creator_id as recipient, 'creator' as reason, 'creator' as suffix from completed
+      union all
+      select id, task_id, recipient, 'unblocked', 'unblocked:' || task_id from ready
+      union all
+      select e.id, t.id, a.id, 'comment', 'comment:' || a.id
+      from recent e
+      join ${schema.comment} c on c.id = e.entity_id
+      join ${schema.task} t on t.id = c.task_id
+      join ${schema.actor} a on a.id in (t.assignee_id, t.creator_id)
+      join ${schema.actor} author on author.id = e.actor_id
+      where e.op = 'comment.add' and c.kind = 'comment' and t.status <> 'trash'
+        and (author.kind = 'human' or exists (
+          select 1 from ${schema.agentSignal} signal
+          join ${schema.event} prior on prior.id = signal.source_event_id
+          where signal.agent_id = author.id and signal.actor_id = a.id and signal.task_id = t.id
+            and prior.op = 'comment.add' and prior.entity_id = (
+              select p.id from ${schema.comment} p where p.task_id = t.id
+                and p.created_at < c.created_at order by p.created_at desc limit 1
+            )
+        ))
+        and not exists (
+          select 1 from ${schema.inboxItem} i where i.comment_id = c.id and i.actor_id = a.id
+        )
+      union all
+      select e.id, t.id, coalesce(t.asked_by, t.creator_id), 'answered', 'answered'
+      from recent e join ${schema.task} t on t.id = e.entity_id
+      where e.op = 'task.answer' and t.status <> 'trash'
+        and e.after->>'answer' is distinct from e.before->>'answer' and t.answer = e.after->>'answer'
+    )
+    insert into ${schema.slackJob} (id, payload)
+    select 'notify:event:' || d.id || ':' || d.suffix,
+      jsonb_build_object('kind', 'notify', 'event', d.id, 'task', d.task_id, 'recipient', d.recipient, 'reason', d.reason)
+    from destinations d join recent e on e.id = d.id
+    join ${schema.actor} a on a.id = d.recipient
+    where a.kind = 'human' and a.disabled_at is null and a.removed_at is null and a.id <> e.actor_id
     on conflict do nothing`);
 }
 
@@ -150,33 +216,95 @@ export async function runNotify(
       .select()
       .from(schema.event)
       .where(eq(schema.event.id, payload.event));
-    [task] = event
-      ? await db
-          .select()
-          .from(schema.task)
-          .where(eq(schema.task.id, event.entityId))
-      : [];
-    recipient = await actorById(runtime, task?.assigneeId);
-    if (!task || !recipient || recipient.id === event.actorId) return true;
-    if (["done", "trash", "draft"].includes(task.status)) return true;
+    if (!event || event.revertsId) return true;
+    const taskId =
+      typeof payload.task === "string" ? payload.task : event.entityId;
+    [task] = await db
+      .select()
+      .from(schema.task)
+      .where(eq(schema.task.id, taskId));
+    if (!task || task.status === "trash") return true;
+    const reason = payload.reason;
+    const target =
+      reason === "creator"
+        ? task.creatorId
+        : reason === "answered"
+          ? (task.askedBy ?? task.creatorId)
+          : reason === "comment"
+            ? [task.creatorId, task.assigneeId].find(
+                (id) => id === payload.recipient,
+              )
+            : (task.assigneeId ?? task.creatorId);
+    if (
+      !target ||
+      target === event.actorId ||
+      (payload.recipient && payload.recipient !== target)
+    )
+      return true;
+    recipient = await actorById(runtime, target);
+    if (
+      recipient?.kind !== "human" ||
+      recipient.disabledAt ||
+      recipient.removedAt
+    )
+      return true;
     const by = await actorById(runtime, event.actorId);
     const language = await languageOf(recipient);
-    lines = [
-      t(language, "serverSlack.unblocked", {
-        ...byWhom(by),
-        task: mrkdwnTask(config, task),
-      }),
-    ];
-    if (task.status !== "doing")
-      buttons = [
-        {
-          yes: t(language, "serverSlack.start"),
-          op: "task.status",
-          input: { id: task.num, status: "doing" },
-          label: t("de", "serverSlack.startedLabel", { num: task.num }),
-          style: "primary",
-        },
+    const ref = mrkdwnTask(config, {
+      ...task,
+      title: task.title.slice(0, 200),
+    });
+    if (reason === "creator" || reason === "comment" || reason === "answered") {
+      if (!by || (reason === "creator" && task.status !== "done")) return true;
+      const note = event.changes.find(
+        (change) =>
+          change.entity === "comment" &&
+          !change.before &&
+          change.after?.taskId === taskId,
+      )?.after?.body;
+      lines = [
+        reason === "answered"
+          ? `${t(language, "push.answered")} · @${by.handle} · ${ref}`
+          : `@${by.handle} ${t(language, reason === "creator" ? "webHistory.taskStatusDone" : "webHistory.commentAdd", { ref })}`,
       ];
+      if (typeof note === "string")
+        lines.push(`> ${escapeSlack(note.slice(0, 300))}`);
+    } else {
+      if (task.status === "done" || task.blocker) return true;
+      const [pending] = await db
+        .select({ id: schema.taskLink.id })
+        .from(schema.taskLink)
+        .innerJoin(schema.task, eq(schema.task.id, schema.taskLink.fromId))
+        .where(
+          and(
+            eq(schema.taskLink.toId, task.id),
+            eq(schema.taskLink.kind, "blocks"),
+            sql`${schema.task.status} not in ('done','trash')`,
+          ),
+        )
+        .limit(1);
+      if (pending) return true;
+      const blocker = event.changes.find(
+        (change) => change.entity === "task" && change.after?.status === "done",
+      )?.after?.num;
+      lines = [
+        t(language, "serverSlack.unblocked", { ...byWhom(by), task: ref }),
+      ];
+      if (typeof blocker === "number")
+        lines.push(
+          `${t(language, "webTasks.commentBlocker")} · <${taskUrl(config, blocker)}|Z-${blocker}>`,
+        );
+      if (task.status === "todo" || task.status === "backlog")
+        buttons = [
+          {
+            yes: t(language, "serverSlack.start"),
+            op: "task.status",
+            input: { id: task.num, status: "doing" },
+            label: t(language, "serverSlack.startedLabel", { num: task.num }),
+            style: "primary",
+          },
+        ];
+    }
   } else {
     const [item] = await db
       .select()
@@ -360,7 +488,12 @@ export async function runNotify(
             .from(schema.task)
             .where(eq(schema.task.id, item.taskId))
         : [];
-      if (!recipient || !task || ["done", "trash"].includes(task.status))
+      if (
+        !recipient ||
+        !task ||
+        task.status === "trash" ||
+        (task.status === "done" && item.kind !== "mention")
+      )
         return true;
       // Who caused it, and was it the recipient themself (directly or via their Slack session)?
       const [cause] = await db
@@ -370,6 +503,7 @@ export async function runNotify(
           sql`${schema.event.changes} @> ${JSON.stringify([{ entity: "inbox_item", id: item.id }])}::jsonb`,
         )
         .limit(1);
+      if (task.status === "done" && cause?.op !== "comment.add") return true;
       const by = await actorById(runtime, cause?.actorId);
       if (
         by &&
@@ -696,11 +830,26 @@ export async function runNotify(
         })),
       });
   }
-  if (task?.body)
+  if (task && payload.event) {
+    blocks.push({
+      type: "actions",
+      elements: [
+        {
+          type: "button",
+          action_id: "zack:open",
+          text: {
+            type: "plain_text",
+            text: t(language, "serverSlack.openInZack"),
+          },
+          url: taskUrl(config, task.num),
+        },
+      ],
+    });
+  } else if (task?.body)
     blocks.splice(1, 0, context(escapeSlack(task.body.slice(0, 200))));
   await postOnce(db, client, key, {
     channel,
-    text: [lines[0], ...requestSections.slice(0, 2)]
+    text: [...lines, ...requestSections.slice(0, 2)]
       .join("\n")
       .replace(/\*/g, ""),
     blocks,

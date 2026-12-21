@@ -1,10 +1,10 @@
-import { useQuery } from "@tanstack/react-query";
+import { parseNaturalDate } from "@zack/core/parse-date";
 import { Command } from "cmdk";
-import { type ReactNode, useDeferredValue, useMemo, useState } from "react";
+import { type ReactNode, useMemo, useState } from "react";
 import { type PlainKey, useLanguage, useT } from "../i18n";
-import { opQuery } from "../lib/api";
 import { useActors, useMe, useProjects } from "../shell/data";
 import { useShell } from "../shell/shell-state";
+import { useTimeSettings } from "../time/actions";
 import { Avatar } from "../ui/Avatar";
 import { Bead } from "../ui/Bead";
 import { cx } from "../ui/cx";
@@ -236,6 +236,19 @@ export function currentValue(kind: FieldKind, values: PickerValues): string {
   return value ?? NONE;
 }
 
+/** TimeProvider owns the settings query. Read its cached zone even offline. */
+export function useParsedDate(text: string) {
+  const locale = useLanguage();
+  const { zone: tz } = useTimeSettings(false);
+  return useMemo(
+    () =>
+      text && text.length <= 400
+        ? parseNaturalDate(text, { locale, tz })
+        : undefined,
+    [text, locale, tz],
+  );
+}
+
 /**
  * A filterable, keyboard-driven option list (cmdk). Type to filter, arrows
  * to move, Enter to choose. The due picker also accepts a typed date.
@@ -257,14 +270,9 @@ export function PickerCommand({
   const t = useT();
   const me = useMe();
   const [search, setSearch] = useState("");
-  const language = useLanguage();
-  const deferredSearch = useDeferredValue(search.trim());
   const datePicker = kind === "due" || kind === "plan";
-  const parsedDue = useQuery({
-    ...opQuery("time.parse", { text: deferredSearch, locale: language }),
-    enabled: datePicker && deferredSearch.length > 0,
-    staleTime: 60_000,
-  }).data?.match;
+  const dateText = datePicker ? search.trim() : "";
+  const parsedDue = useParsedDate(dateText)?.match;
   const all = usePickerOptions(kind, values);
   const options = forward ? all.filter((o) => o.value !== NONE) : all;
   const parsedOption =
@@ -274,7 +282,7 @@ export function PickerCommand({
           label: parsedDue.label,
           hint: parsedDue.date,
           icon: <IconCalendar size={14} className="text-strom" />,
-          keywords: [deferredSearch, parsedDue.raw],
+          keywords: [dateText, parsedDue.raw],
         }
       : null;
   const current = currentValue(kind, values);
@@ -299,7 +307,10 @@ export function PickerCommand({
       loop
       value={parsedOption?.value}
       defaultValue={start ? `${start.value} ${start.label}` : undefined}
-      className={cx("flex flex-col", className)}
+      className={cx(
+        "flex min-w-0 flex-col tabular-nums [&_[cmdk-item]]:touch-manipulation",
+        className,
+      )}
     >
       <Command.Input
         autoFocus
@@ -313,7 +324,7 @@ export function PickerCommand({
         data-own-size=""
         className="h-[52px] w-full border-b border-line bg-transparent px-[18px] text-[17px] font-medium text-text outline-none placeholder:font-normal placeholder:text-text-3"
       />
-      <Command.List className="max-h-[min(360px,50vh)] scroll-py-1.5 overflow-y-auto overscroll-contain p-1.5">
+      <Command.List className="max-h-[min(360px,50dvh)] scroll-py-1.5 overflow-y-auto overscroll-contain p-1.5">
         <Command.Empty className="px-3 py-6 text-center text-meta text-text-2">
           {t("capture.nothingFound")}
         </Command.Empty>
@@ -365,7 +376,10 @@ export function PickerCommand({
                   )}
                   <span className="flex-1 truncate">{option.label}</span>
                   {option.hint && (
-                    <span className="shrink-0 text-[12px] text-text-2">
+                    <span
+                      className="max-w-2/5 truncate text-[12px] text-text-2"
+                      title={option.hint}
+                    >
                       {option.hint}
                     </span>
                   )}
@@ -388,7 +402,7 @@ export function PickerCommand({
             onChange={(event) =>
               event.target.value && onSelect(event.target.value)
             }
-            className="well ml-auto h-9 rounded-[10px] px-2.5 text-meta text-text outline-none [color-scheme:dark] focus-visible:outline-solid"
+            className="well ml-auto h-9 min-w-0 rounded-[10px] pointer-coarse:h-11 px-2.5 text-meta text-text outline-none [color-scheme:dark] focus-visible:outline-solid"
           />
         </label>
       )}
@@ -473,7 +487,7 @@ export function QuickPicker() {
       hideTitle
       animated={false}
       placement="top"
-      className="w-[min(480px,calc(100vw-32px))] overflow-hidden rounded-[24px]"
+      className="w-[min(480px,calc(100vw-32px))] overflow-hidden rounded-[24px] max-sm:pb-[var(--safe-bottom)]"
     >
       {picker && task && (
         <>
@@ -486,7 +500,7 @@ export function QuickPicker() {
               type="button"
               aria-label={t("common.close")}
               onClick={closePicker}
-              className="ml-auto flex size-7 items-center justify-center rounded-full text-text-3 outline-none hover-fine:bg-fill-2 hover-fine:text-text focus-visible:outline-solid"
+              className="ml-auto flex size-7 shrink-0 touch-manipulation items-center pointer-coarse:size-11 justify-center rounded-full text-text-3 outline-none hover-fine:bg-fill-2 hover-fine:text-text focus-visible:outline-solid"
             >
               <IconClose size={14} />
             </button>

@@ -37,11 +37,22 @@ export function parseFrontmatter(markdown: string): {
     const field = /^([a-zA-Z0-9_-]+):\s*(.*)$/.exec(line);
     if (!field) continue;
     let value = field[2].trim();
-    if (
-      (value.startsWith('"') && value.endsWith('"')) ||
-      (value.startsWith("'") && value.endsWith("'"))
+    if (value.startsWith('"') && value.endsWith('"') && value.length >= 2) {
+      try {
+        const parsed = JSON.parse(value);
+        value =
+          typeof parsed === "string"
+            ? parsed
+            : value.slice(1, -1).replace(/\\"/g, '"');
+      } catch {
+        value = value.slice(1, -1).replace(/\\"/g, '"');
+      }
+    } else if (
+      value.startsWith("'") &&
+      value.endsWith("'") &&
+      value.length >= 2
     ) {
-      value = value.slice(1, -1).replace(/\\"/g, '"');
+      value = value.slice(1, -1).replace(/''/g, "'");
     }
     meta[field[1]] = value;
   }
