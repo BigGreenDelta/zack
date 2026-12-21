@@ -112,11 +112,18 @@ pub fn ink() -> Color {
 pub fn text_1() -> Color {
     hex(pick("#f6f8fc", "#ebebea", "#37352f"))
 }
+// On the light look the quieter inks stay at or above 4.5:1 on white and on the tinted rows and
+// buttons (secondary ≈ 7.6:1, tertiary ≈ 5.6:1 on white).
 pub fn text_2() -> Color {
-    pick(hex("#e6ecff").alpha(0.76), Color::WHITE.alpha(0.66), contrast().alpha(0.78))
+    pick(hex("#e6ecff").alpha(0.76), Color::WHITE.alpha(0.66), contrast().alpha(0.86))
 }
 pub fn text_3() -> Color {
-    pick(hex("#e6ecff").alpha(0.62), Color::WHITE.alpha(0.5), contrast().alpha(0.62))
+    pick(hex("#e6ecff").alpha(0.62), Color::WHITE.alpha(0.5), contrast().alpha(0.76))
+}
+/// An agent at work, as text: the shimmer's cyan on the dark looks, a deep teal on light so it
+/// reads on white and on the tinted urgent row alike.
+pub fn agent_ink() -> Color {
+    hex(pick("#7fe7ff", "#7fd8f0", "#0a5a78"))
 }
 /// Text on the primary action: dark on chrome, white on the plain looks' flat Strom.
 pub fn on_chrome() -> Color {

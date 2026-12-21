@@ -316,8 +316,7 @@ async function loadMessages(
 
 /**
  * One message, if this reader may see it. A null reader skips the check:
- * only for callers that apply canSeeChannel themselves (the SSE stream reads
- * each message once and checks every listener).
+ * only for callers that apply canSeeChannel themselves.
  */
 export async function readRelayMessage(
   ctx: Pick<RelayContext, "db">,
@@ -367,22 +366,20 @@ export async function sendRelayMessage(
       validation("Reply to a message of the same conversation.");
   }
   const limit = relayRate[ctx.actor.kind];
-  // Count and insert under one lock per sender: concurrent sends from the
-  // same agent queue here instead of all passing the same count. The two-key
-  // lock is a space of its own, apart from the shared write lock.
+  // Every sender shares the same replay cursor. Serialize the rate check
+  // and insert until commit and stamp after locking (now() predates the
+  // lock). Even a clock adjustment cannot move a new row behind a cursor.
   const stored = await ctx.db.transaction(async (tx) => {
     await tx.execute(
-      sql`select pg_advisory_xact_lock(hashtext('zack.relay'), hashtext(${ctx.actor.id}))`,
+      sql`select pg_advisory_xact_lock(hashtext('zack.relay'), 0)`,
     );
-    const [{ recent }] = await tx
-      .select({ recent: sql<number>`count(*)::int` })
-      .from(s.relayMessage)
-      .where(
-        and(
-          eq(s.relayMessage.senderId, ctx.actor.id),
-          sql`${s.relayMessage.createdAt} > now() - interval '1 minute'`,
-        ),
-      );
+    const [{ recent, latest }] = await tx
+      .select({
+        recent: sql<number>`(count(*) filter (where ${s.relayMessage.senderId} = ${ctx.actor.id}
+          and ${s.relayMessage.createdAt} > clock_timestamp() - interval '1 minute'))::int`,
+        latest: sql<string | null>`max(${s.relayMessage.createdAt})::text`,
+      })
+      .from(s.relayMessage);
     if (recent >= limit)
       throw new OpError(
         "conflict",
@@ -392,6 +389,7 @@ export async function sendRelayMessage(
     const [row] = await tx
       .insert(s.relayMessage)
       .values({
+        createdAt: sql`greatest(clock_timestamp(), ${latest}::timestamptz + interval '1 microsecond')`,
         channel: target.channel,
         senderId: ctx.actor.id,
         recipientId: target.recipient?.id ?? null,
@@ -650,6 +648,17 @@ function beforeCursor(cursor: Cursor) {
         ),
       )
     : lt(s.relayMessage.createdAt, cursor.at);
+}
+
+/** Start a fresh listener at the committed tail, without replaying history. */
+export async function relayTail(ctx: Pick<RelayContext, "db" | "actor">) {
+  const [last] = await ctx.db
+    .select({ id: s.relayMessage.id })
+    .from(s.relayMessage)
+    .where(visibleTo(ctx.actor.id))
+    .orderBy(desc(s.relayMessage.createdAt), desc(s.relayMessage.id))
+    .limit(1);
+  return last?.id ?? new Date(0).toISOString();
 }
 
 /** What a reconnecting listener missed, across every channel it can see. */

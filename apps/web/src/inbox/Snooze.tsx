@@ -64,6 +64,32 @@ export function snoozeAt(
 }
 
 /** "Mo., 22. Dez., 09:00" in the reader's language. */
+/**
+ * The rows one snooze has to name. `inbox.clear` snoozes and wakes every
+ * unread sibling of a row (same task or same request) in one transaction, so
+ * a card of siblings is one call on its first row; only rows that share
+ * nothing are named on their own.
+ */
+export function snoozeTargets<
+  Row extends {
+    id: string;
+    taskId?: string | null;
+    requestId?: string | null;
+  },
+>(rows: readonly Row[]): Row[] {
+  const seen = new Set<string>();
+  return rows.filter((row) => {
+    const key = row.requestId
+      ? `request:${row.requestId}`
+      : row.taskId
+        ? `task:${row.taskId}`
+        : `row:${row.id}`;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+
 export function snoozeLabel(language: Language, at: Date) {
   return formatDate(language, at, {
     weekday: "short",

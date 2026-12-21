@@ -5,7 +5,7 @@ import {
   useMotionValue,
   useTransform,
 } from "motion/react";
-import { type ReactNode, useEffect, useRef } from "react";
+import { type ReactNode, useEffect, useLayoutEffect, useRef } from "react";
 import { cx } from "../ui/cx";
 import {
   COMMIT_X,
@@ -116,6 +116,14 @@ export function StackCard({
   };
   const latest = useRef({ onGone, labels });
   latest.current = { onGone, labels };
+  // The top card sizes the pile; once it leaves it keeps the height it had,
+  // so it flies out whole while the next one takes its place.
+  const frame = useRef<HTMLDivElement | null>(null);
+  const height = useRef<number | null>(null);
+  const top = depth === 0 && !leave;
+  useLayoutEffect(() => {
+    if (top && frame.current) height.current = frame.current.offsetHeight;
+  });
 
   useEffect(() => {
     if (!leave) {
@@ -165,12 +173,19 @@ export function StackCard({
 
   return (
     <motion.div
+      ref={frame}
       className={cx(
-        "absolute inset-x-0 top-0 h-full origin-bottom",
+        "origin-bottom",
+        top
+          ? "relative flex min-h-[300px] flex-col"
+          : "absolute inset-x-0 top-0 h-full",
         // A card that is leaving must not catch the next press.
         !interactive && "pointer-events-none",
       )}
-      style={{ zIndex: leave ? 30 : 20 - depth * 10 }}
+      style={{
+        zIndex: leave ? 30 : 20 - depth * 10,
+        height: leave && height.current ? height.current : undefined,
+      }}
       initial={false}
       animate={{
         scale: 1 - depth * 0.055,
@@ -197,7 +212,7 @@ export function StackCard({
         }}
         className={cx(
           // No backdrop blur: the card moves under the finger every frame.
-          "rim relative h-full touch-pan-y touch-pinch-zoom overflow-hidden rounded-stack [background:var(--card-face)] shadow-[var(--card-shadow)] select-none",
+          "rim relative h-full flex-1 touch-pan-y touch-pinch-zoom overflow-hidden rounded-stack [background:var(--card-face)] shadow-[var(--card-shadow)] select-none",
           // A draft is not real yet: a dashed line runs inside its edge.
           draft &&
             "after:pointer-events-none after:absolute after:inset-[7px] after:rounded-[20px] after:border-[1.2px] after:border-dashed after:border-contrast/40",

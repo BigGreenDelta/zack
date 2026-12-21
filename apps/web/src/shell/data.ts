@@ -14,6 +14,17 @@ export const shellQueries = {
   inbox: opQuery("inbox.list", { includeAllKinds: true }),
 };
 
+/**
+ * The Inbox while it is on screen: a snoozed card's time can pass while the
+ * page sits idle, and the server only lists it again once asked. A bounded
+ * half-minute poll brings it back; it stops when the page is left.
+ */
+export const inboxWhileOpen = {
+  ...shellQueries.inbox,
+  refetchInterval: 30_000,
+  refetchIntervalInBackground: false,
+};
+
 export function useMe() {
   return useSuspenseQuery(shellQueries.me).data;
 }

@@ -46,8 +46,8 @@ export function HealthDot({
 }
 
 /**
- * A project's health in a list row: on track is a quiet dot, at risk and off
- * track say so, and what drives it (blocked, overdue) follows in `text-3`
+ * A project's health in a list row: on track carries no light at all (only
+ * the exceptions are coloured), at risk and off track say so, and what drives it (blocked, overdue) follows in `text-3`
  * when there is any. Not interactive; the row opens the project.
  */
 export function ProjectHealthPill({ project }: { project: Project }) {
@@ -65,7 +65,7 @@ export function ProjectHealthPill({ project }: { project: Project }) {
       title={[label, ...hints].join(" · ")}
       className="flex min-w-0 items-center gap-1.5 text-meta whitespace-nowrap"
     >
-      <HealthDot health={project.health} />
+      {!quiet && <HealthDot health={project.health} />}
       <span className={cx("text-text-2", quiet ? "sr-only" : "max-sm:sr-only")}>
         {label}
       </span>
@@ -94,18 +94,22 @@ export function ProjectHealthPicker({ project }: { project: Project }) {
   const label = t(healthKey[project.health]);
   const manual = project.healthSource === "manual";
 
-  const save = (health: Health | null) => {
+  /** `undefined`: the line alone, sent without a health, so a health set
+   *  meanwhile (here or by someone else) is never overwritten or reset. */
+  const save = (health: Health | null | undefined) => {
     const text = note.trim();
     setOpen(false);
     setNote("");
-    const shown = health ?? project.health;
     void actions
       .setHealth(project, health, text, me.id)
       .then(() =>
         toast(
           t("webProjects.healthSaved", {
             name: project.name,
-            health: health ? t(healthKey[shown]) : t("webProjects.healthAuto"),
+            health:
+              health === null
+                ? t("webProjects.healthAuto")
+                : t(healthKey[health ?? project.health]),
           }),
         ),
       )
@@ -194,7 +198,7 @@ export function ProjectHealthPicker({ project }: { project: Project }) {
           onKeyDown={(event) => {
             if (event.key === "Enter" && note.trim()) {
               event.preventDefault();
-              save(manual ? project.health : null);
+              save(undefined);
             }
           }}
           className="well h-9 w-full rounded-[10px] px-2.5 text-meta text-text outline-none placeholder:text-text-3 focus:shadow-[inset_0_0_0_1.5px_var(--color-strom)] pointer-coarse:h-11 pointer-coarse:text-[16px]"

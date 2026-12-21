@@ -491,3 +491,47 @@ describe("reconnect backlog (S5)", () => {
     expect(rest.ids).toEqual(ids.slice(500));
   });
 });
+
+it("delivers in commit order when the second publication arrives first and resumes after the first frame", async () => {
+  const query = "?channel=room:ordered&from=leo";
+  const stream = listen("jp", query);
+  try {
+    await stream.until(() => stream.frames.some((f) => f.event === "ready"));
+    const insert = async (senderId: string, body: string) => {
+      const [row] = await database.db
+        .insert(schema.relayMessage)
+        .values({ channel: "room:ordered", senderId, body })
+        .returning();
+      return row.id;
+    };
+    const first = await insert(actors.leo.id, "first");
+    await insert(actors.mia.id, "filtered");
+    const second = await insert(actors.leo.id, "second");
+    const publish = (id: string) =>
+      bus.publish([
+        {
+          entity: "relay",
+          id,
+          op: "relay.message",
+          actorId: actors.leo.id,
+          audience: [],
+        },
+      ]);
+    publish(second);
+    await stream.until(() => stream.messages().some((m) => m.id === second));
+    expect(stream.messages().map((m) => m.id)).toEqual([first, second]);
+    const resumed = listen("jp", `${query}&since=${stream.messages()[0].id}`);
+    try {
+      await resumed.until(() => resumed.messages().length > 0);
+      publish(first);
+      const third = await insert(actors.leo.id, "third");
+      publish(third);
+      await resumed.until(() => resumed.messages().some((m) => m.id === third));
+      expect(resumed.messages().map((m) => m.id)).toEqual([second, third]);
+    } finally {
+      await resumed.close();
+    }
+  } finally {
+    await stream.close();
+  }
+});

@@ -382,3 +382,22 @@ describe("Sol-Loop round 1 regressions", () => {
     expect(backlog.map((m) => m.id)).toEqual([fromMia.id]);
   });
 });
+
+it("keeps the next commit after the last cursor even when the database clock moved back", async () => {
+  const channel = "room:clock";
+  const [previous] = await database.db
+    .insert(schema.relayMessage)
+    .values({
+      channel,
+      senderId: jp.id,
+      body: "before",
+      createdAt: sql`clock_timestamp() + interval '1 minute'`,
+    })
+    .returning();
+  const next = await sendRelayMessage(ctx(leo), { channel, body: "after" });
+  expect(
+    (await relayBacklog(ctx(jp), { channel, since: previous.id })).map(
+      (row) => row.id,
+    ),
+  ).toEqual([next.id]);
+});

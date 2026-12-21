@@ -144,6 +144,20 @@ async function databaseNow(db: Db) {
   return new Date(row?.now ?? Date.now());
 }
 
+// ai_usage stores each count in a PostgreSQL integer. Cached input is
+// separate from input_tokens after conversion to Anthropic's format.
+function knownUsage(usage: TokenUsage | undefined) {
+  const count = (n: number) =>
+    Number.isSafeInteger(n) && n >= 0 && n <= 2_147_483_647;
+  return (
+    !!usage &&
+    count(usage.input_tokens) &&
+    count(usage.output_tokens) &&
+    count(usage.cache_read_input_tokens ?? 0) &&
+    count(usage.cache_creation_input_tokens ?? 0)
+  );
+}
+
 /**
  * Books a finished call. With a reply, its real cost. `released` when
  * Anthropic answered with an error (nothing billed). `estimated` when the
@@ -157,6 +171,9 @@ export async function settle(
     | { model: string; usage: TokenUsage }
     | { status: "released" | "estimated" },
 ) {
+  // A reply with unusable counts was still billed. Keep the entire hold.
+  if ("usage" in outcome && !knownUsage(outcome.usage))
+    outcome = { status: "estimated" };
   const cost =
     "usage" in outcome
       ? costMicros(outcome.model, outcome.usage)

@@ -1,9 +1,9 @@
+import { createServer } from "node:http";
 import type Anthropic from "@anthropic-ai/sdk";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   type ChatRequest,
   errorFromResponse,
-  OpenAiCompatibleProvider,
   strictCompatible,
 } from "../src/ai/openai-compatible.ts";
 import {
@@ -16,11 +16,18 @@ import {
   AnthropicProvider,
   aiProvider,
   type CreateParams,
+  FakeAiProvider,
+  OpenAiCompatibleProvider,
   openAiUrl,
   openRouterUrl,
   ProviderError,
   providerConfig,
+  textReply,
 } from "../src/ai/provider.ts";
+
+import { callModel } from "../src/ai/run.ts";
+import { aiUsage } from "../src/db/schema.ts";
+import { createTestDb } from "../src/db/testing.ts";
 
 type Sent = {
   url: string;
@@ -886,6 +893,15 @@ describe("provider from the environment", () => {
     }
   });
 
+  it("rejects malformed explicit Anthropic destinations during configuration", () => {
+    expect(
+      aiProvider({
+        ZACK_AI_PROVIDER: "anthropic",
+        ZACK_AI_API_KEY: "test",
+        ZACK_AI_BASE_URL: "not a url",
+      }),
+    ).toBeUndefined();
+  });
   it("builds the matching provider once per configuration", () => {
     const anthropic = aiProvider({ ANTHROPIC_API_KEY: "sk-ant-1" });
     expect(anthropic).toBeInstanceOf(AnthropicProvider);
@@ -898,3 +914,98 @@ describe("provider from the environment", () => {
     ).toBeUndefined();
   });
 });
+
+it("pins the direct Anthropic constructor to the official API without a baseURL", async () => {
+  vi.stubEnv("ANTHROPIC_BASE_URL", "https://elsewhere.test");
+  try {
+    const { fetch, sent } = fakeFetch(() =>
+      json({ data: [], has_more: false }),
+    );
+    await new AnthropicProvider("test", {}, fetch).listModels();
+    expect(new URL(sent[0].url).origin).toBe("https://api.anthropic.com");
+  } finally {
+    vi.unstubAllEnvs();
+  }
+});
+
+it("refuses cross-origin redirects on both providers before a second request", async () => {
+  const reached = vi.fn();
+  const destination = createServer((_, response) => {
+    reached();
+    response.end("{}");
+  });
+  const source = createServer((_, response) => {
+    response.writeHead(307, { location: url(destination) });
+    response.end();
+  });
+  const url = (server: typeof source) => {
+    const address = server.address();
+    if (!address || typeof address === "string")
+      throw new Error("Missing port");
+    return `http://127.0.0.1:${address.port}`;
+  };
+  try {
+    for (const server of [destination, source])
+      await new Promise<void>((resolve) =>
+        server.listen(0, "127.0.0.1", resolve),
+      );
+    const baseUrl = url(source);
+    for (const client of [
+      new AnthropicProvider("test", { baseURL: baseUrl }),
+      new OpenAiCompatibleProvider({ apiKey: "test", baseUrl }),
+    ]) {
+      await expect(
+        client.create({
+          model: "test",
+          messages: [{ role: "user", content: "hello" }],
+          max_tokens: 5,
+        }),
+      ).rejects.toThrow();
+    }
+    expect(reached).not.toHaveBeenCalled();
+  } finally {
+    source.close();
+    destination.close();
+  }
+});
+
+it("retains the estimated hold for fractional and overflowing provider counts", async () => {
+  const database = await createTestDb();
+  vi.stubEnv("ZACK_AI_MODEL_FAST", "claude-haiku-4-5");
+  try {
+    const { db } = database;
+    const usage = [
+      { input_tokens: 0.5 },
+      { output_tokens: 2147483648 },
+      { cache_read_input_tokens: 1.2 },
+      { cache_creation_input_tokens: 2147483648 },
+    ];
+    for (const invalid of usage) {
+      let reserved = 0;
+      const provider = new FakeAiProvider([], async ({ model }) => {
+        const [held] = await db.select().from(aiUsage);
+        expect(held.status).toBe("sent");
+        reserved = held.costMicros;
+        return textReply("ok", model, invalid);
+      });
+      const { micros } = await callModel(
+        { db, provider },
+        "source.voice",
+        () => ({ messages: [{ role: "user", content: "hi" }] }),
+      );
+      expect(reserved).toBeGreaterThan(0);
+      expect(micros).toBe(reserved);
+      const [row] = await db.select().from(aiUsage);
+      expect(row).toMatchObject({
+        status: "estimated",
+        costMicros: micros,
+        inputTokens: 0,
+        outputTokens: 0,
+      });
+      await db.delete(aiUsage);
+    }
+  } finally {
+    vi.unstubAllEnvs();
+    await database.close();
+  }
+}, 30000);

@@ -7,6 +7,7 @@ import { op, opKey } from "../lib/api";
 import { useAreaOn } from "../shell/areas";
 import { Button } from "../ui/Button";
 import { Input } from "../ui/Input";
+import { IconChevron } from "../ui/icons";
 
 type Profile = Actor["capabilityProfile"];
 const tags = (value: FormDataEntryValue | null) =>
@@ -54,7 +55,7 @@ function AgentActionPolicy({
           >
             {t(actionLabels[actionKind])}
             <select
-              className="well min-h-10 rounded-xl px-2 text-base"
+              className="select-field well min-h-10 rounded-xl pr-9 pl-3 text-base"
               disabled={save.isPending}
               value={
                 policy?.[actionKind] === "never"
@@ -118,8 +119,13 @@ export function AgentProfile({
       client.invalidateQueries({ queryKey: opKey("actor.list") }),
   });
   return (
-    <details className="px-2 py-2">
-      <summary className="cursor-pointer text-meta text-text-2">
+    <details className="group px-2 py-2">
+      <summary className="flex cursor-pointer list-none items-center gap-2 [&::-webkit-details-marker]:hidden text-meta text-text-2">
+        <IconChevron
+          size={12}
+          aria-hidden="true"
+          className="shrink-0 transition-transform duration-150 ease-[var(--ease-out)] group-open:rotate-90"
+        />
         {t("webAgents.capabilitiesAndApprovals")}
       </summary>
       <form

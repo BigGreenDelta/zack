@@ -13,7 +13,10 @@ type Pulse = OpOutput<"prime">["pulse"];
 const pulseQuery = {
   queryKey: ["pulse"] as const,
   staleTime: 60_000,
-  refetchOnWindowFocus: false,
+  // Live through the stream (lib/api.ts); the minute tick and a returning
+  // reader age out what is older than a day.
+  refetchOnWindowFocus: true,
+  refetchInterval: 60_000,
   queryFn: async (): Promise<Pulse> => {
     const res = await fetch("/api/v1/pulse", { credentials: "same-origin" });
     if (!res.ok) throw new Error(`pulse ${res.status}`);

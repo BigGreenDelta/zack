@@ -62,7 +62,7 @@ export function PromptHero() {
   return (
     <section
       aria-labelledby="connect"
-      className="schimmer-ring relative flex flex-col items-center gap-5 rounded-[24px] bg-[radial-gradient(90%_70%_at_50%_0%,color-mix(in_oklab,var(--color-strom)_20%,transparent),color-mix(in_oklab,var(--color-strom)_7%,transparent)_55%,transparent_80%),linear-gradient(180deg,var(--color-fill-1),transparent)] px-6 pt-10 pb-4 text-center [--schimmer-width:1px] max-sm:px-4 max-sm:pt-8"
+      className="prompt-hero schimmer-ring relative flex flex-col items-center gap-5 rounded-[24px] bg-[radial-gradient(90%_70%_at_50%_0%,color-mix(in_oklab,var(--color-strom)_20%,transparent),color-mix(in_oklab,var(--color-strom)_7%,transparent)_55%,transparent_80%),linear-gradient(180deg,var(--color-fill-1),transparent)] px-6 pt-10 pb-4 text-center [--schimmer-width:1px] max-sm:px-4 max-sm:pt-8"
     >
       <div className="relative flex flex-col gap-2">
         <h2

@@ -10,6 +10,7 @@ import {
 import { getSessionCookie } from "better-auth/cookies";
 import { sessionIdentity } from "../../../server/auth.server";
 import { isApiToken, oauthActor } from "../../../server/oauth.server";
+import { configuredOrigin } from "../../../server/relay.server";
 import { getRuntime } from "../../../server/runtime.server";
 
 const noStore = { "cache-control": "no-store" };
@@ -25,18 +26,28 @@ export const Route = createFileRoute("/api/v1/pulse")({
             /^(Bearer|DPoP) (\S+)$/i.exec(header ?? "") ?? [];
           let actor = null;
           let scopes: readonly string[] | undefined;
-          if (header && token) {
+          if (header !== null) {
+            if (!token)
+              // i18n-ignore: stable HTTP protocol text
+              throw new OpError("unauthorized", "Sign in first.");
             if (scheme.toLowerCase() === "bearer" && isApiToken(token)) {
-              actor = (await authenticateTokenRecord(db, token))?.actor ?? null;
+              actor =
+                (await authenticateTokenRecord(db, token, null))?.actor ?? null;
             } else {
               const connected = await oauthActor(request, new Date(), false);
               actor = connected?.actor ?? null;
               scopes = connected?.scopes;
             }
           } else if (getSessionCookie(request.headers)) {
-            actor = (await sessionIdentity(request.headers))?.actor ?? null;
+            const origin = request.headers.get("origin");
+            if (origin && origin !== configuredOrigin())
+              // i18n-ignore: stable HTTP protocol text
+              throw new OpError("forbidden", "Origin is not allowed.");
+            actor =
+              (await sessionIdentity(request.headers, true, true))?.actor ??
+              null;
           }
-          if (!actor || actor.disabledAt)
+          if (!actor || actor.disabledAt || actor.removedAt)
             // i18n-ignore: stable HTTP protocol text
             throw new OpError("unauthorized", "Sign in first.");
           requireAccess({ scopes }, "pulse", "read");

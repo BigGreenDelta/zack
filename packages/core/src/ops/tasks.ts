@@ -788,13 +788,27 @@ export function taskBlocked() {
   ))`;
 }
 
-async function notifyCompletion(
+async function wakeDependents(
   ctx: RunContext,
-  completed: Task,
-  note?: string,
+  blocker: Task,
+  unlinkedId?: string,
 ) {
-  // addressAgentChanges already signals the creator and each waiting agent.
-  pushTaskUpdate(ctx, completed, completed.creatorId, { kind: "done", note });
+  // After unlink the edge is gone. Check only its former target, otherwise
+  // check every outgoing edge of the newly closed blocker.
+  const targets = unlinkedId
+    ? eq(s.task.id, unlinkedId)
+    : inArray(
+        s.task.id,
+        ctx.db
+          .select({ id: s.taskLink.toId })
+          .from(s.taskLink)
+          .where(
+            and(
+              eq(s.taskLink.fromId, blocker.id),
+              eq(s.taskLink.kind, "blocks"),
+            ),
+          ),
+      );
   const ready = await ctx.db
     .select({
       id: s.task.id,
@@ -803,13 +817,11 @@ async function notifyCompletion(
       assigneeId: s.task.assigneeId,
       creatorId: s.task.creatorId,
     })
-    .from(s.taskLink)
-    .innerJoin(s.task, eq(s.task.id, s.taskLink.toId))
+    .from(s.task)
     .where(
       and(
+        targets,
         not(taskBlocked()),
-        eq(s.taskLink.fromId, completed.id),
-        eq(s.taskLink.kind, "blocks"),
         notInArray(s.task.status, ["done", "trash"]),
       ),
     );
@@ -820,7 +832,7 @@ async function notifyCompletion(
   for (const task of ready)
     pushTaskUpdate(ctx, task, task.assigneeId ?? task.creatorId, {
       kind: "unblocked",
-      blocker: completed.num,
+      blocker: blocker.num,
     });
 }
 
@@ -963,7 +975,16 @@ export async function transition(
     await notify(ctx, changed, "approval", owner?.id ?? null);
   }
   if (next === "done" && task.status !== "done")
-    await notifyCompletion(ctx, changed, completionNote);
+    pushTaskUpdate(ctx, changed, changed.creatorId, {
+      kind: "done",
+      note: completionNote,
+    });
+  if (
+    (next === "done" || next === "trash") &&
+    task.status !== "done" &&
+    task.status !== "trash"
+  )
+    await wakeDependents(ctx, changed);
   if (next === "done" && changed.projectId) {
     await ctx.audit.insert("timeline", {
       projectId: changed.projectId,
@@ -2047,7 +2068,7 @@ async function linkTarget(
         eq(s.taskLink.kind, kind),
       ),
     );
-  return { fromId, toId, kind, existing };
+  return { first, values: { fromId, toId, kind }, existing };
 }
 const link = defineOp({
   name: "task.link",
@@ -2056,7 +2077,7 @@ const link = defineOp({
   positional: ["id", "to"],
   input: linkInput,
   async handler(ctx, input) {
-    const { existing, ...values } = await linkTarget(ctx, input);
+    const { existing, values } = await linkTarget(ctx, input);
     return (
       existing ??
       ctx.audit.insert("task_link", { ...values, createdBy: ctx.actor.id })
@@ -2070,10 +2091,16 @@ const unlink = defineOp({
   positional: ["id", "to"],
   input: linkInput.extend({ dryRun }),
   async handler(ctx, { dryRun, ...input }) {
-    const { existing } = await linkTarget(ctx, input);
+    const { existing, first } = await linkTarget(ctx, input);
     const link = found(existing, "Task link");
     const plan = new Deletion(ctx, link.id, dryRun);
     plan.remove("task_link", [link]);
+    if (
+      link.kind === "blocks" &&
+      first.status !== "done" &&
+      first.status !== "trash"
+    )
+      plan.quietly(() => wakeDependents(ctx, first, link.toId));
     return plan.finish("Removed task link.");
   },
 });

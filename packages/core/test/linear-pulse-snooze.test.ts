@@ -1,3 +1,4 @@
+import { sql } from "drizzle-orm";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createTestDb } from "../src/db/testing.ts";
 import { waitingCards, waitingCount } from "../src/inbox-cards.ts";
@@ -385,3 +386,89 @@ it("does not count snoozed overflow cards on an inclusive page", async () => {
   });
   expect(waitingCount(active, at(1))).toBe(1);
 });
+
+it("omits a private projectless dependency's completion from my pulse", async () => {
+  const { task } = await assigned();
+  const hidden = await callOp(ctx(other), "task.create", { title: "Personal" });
+  await callOp(ctx(other), "task.link", {
+    id: hidden.num,
+    to: task.num,
+    kind: "blocks",
+  });
+  await finish(hidden.num, 1, other);
+  expect((await callOp(ctx(owner, 2), "prime", {})).pulse.unblocked).toEqual(
+    [],
+  );
+});
+
+it("snoozes and wakes active siblings in one private card update", async () => {
+  const { task, id } = await assigned();
+  const { db } = database;
+  const [sibling, history, foreign] = await db
+    .insert(schema.inboxItem)
+    .values([
+      { kind: "mention", taskId: task.id, actorId: owner.id },
+      {
+        kind: "mention",
+        taskId: task.id,
+        actorId: owner.id,
+        clearedAt: at(0).toISOString(),
+      },
+      { kind: "mention", taskId: task.id, actorId: other.id },
+    ])
+    .returning();
+  const state = async () =>
+    Object.fromEntries(
+      (await db.select().from(schema.inboxItem)).map((row) => [
+        row.id,
+        row.snoozedUntil,
+      ]),
+    );
+  await snooze(id);
+  expect(await state()).toMatchObject({
+    [id]: at(6),
+    [sibling.id]: at(6),
+    [history.id]: null,
+    [foreign.id]: null,
+  });
+  await callOp(ctx(), "inbox.clear", { id: sibling.id, snoozeUntil: null });
+  expect(await state()).toMatchObject({ [id]: null, [sibling.id]: null });
+  // Reject the assignment after its sibling has been updated.
+  await db.execute(sql`alter table inbox_item add constraint reject_snooze
+    check (kind <> 'assigned' or snoozed_until is null)`);
+  await expect(snooze(id)).rejects.toThrow();
+  expect(await state()).toMatchObject({ [id]: null, [sibling.id]: null });
+});
+
+it.each(["trash", "unlink"])(
+  "wakes only when the last open blocker goes away by %s",
+  async (action) => {
+    const { task, id } = await assigned();
+    const remove = async (title: string) => {
+      const blocker = await callOp(ctx(), "task.create", { title });
+      const link = { id: blocker.num, to: task.num, kind: "blocks" as const };
+      await callOp(ctx(), "task.link", link);
+      return async () => {
+        if (action === "trash")
+          await callOp(ctx(), "task.status", {
+            id: blocker.num,
+            status: "trash",
+          });
+        else {
+          await callOp(ctx(), "task.unlink", { ...link, dryRun: true });
+          expect(await callOp(ctx(), "inbox.list", {})).toEqual([]);
+          await callOp(ctx(), "task.unlink", link);
+        }
+      };
+    };
+    const first = await remove("First"),
+      last = await remove("Last");
+    await snooze(id);
+    await first();
+    expect(await callOp(ctx(), "inbox.list", {})).toEqual([]);
+    await last();
+    expect(await callOp(ctx(), "inbox.list", {})).toContainEqual(
+      expect.objectContaining({ id, snoozedUntil: null }),
+    );
+  },
+);

@@ -166,7 +166,7 @@ function Heute() {
               ...previous,
               routinen: routinen ? undefined : true,
             })}
-            className="press -mr-2 flex min-h-9 items-center rounded-full px-2 text-meta text-text-2 outline-none transition-colors duration-150 ease-[var(--ease-out)] hover-fine:text-text focus-visible:outline-solid pointer-coarse:min-h-11"
+            className="press -mr-2 flex min-h-9 items-center rounded-full px-2 text-meta font-medium text-text-2 outline-none transition-colors duration-150 ease-[var(--ease-out)] hover-fine:text-text focus-visible:outline-solid pointer-coarse:min-h-11 max-md:text-text"
           >
             {routinen ? t("shell.goToday") : t("webRoutes.todayRoutines")}
           </Link>

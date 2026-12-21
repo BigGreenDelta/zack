@@ -84,7 +84,7 @@ const copy = {
     listening: "hört zu",
     agentsListening: "Agents hören zu",
     seen: "zuletzt",
-    connect: "Agent von überall verbinden",
+    connect: "Agent verbinden",
     copy: "Befehl kopieren",
     copied: "Befehl kopiert",
     failed: "Nicht gesendet. Prüf die Verbindung.",
@@ -106,7 +106,7 @@ const copy = {
     listening: "listening",
     agentsListening: "Agents are listening",
     seen: "last seen",
-    connect: "Connect an agent from anywhere",
+    connect: "Connect an agent",
     copy: "Copy command",
     copied: "Command copied",
     failed: "Not sent. Check the connection.",
@@ -228,6 +228,32 @@ function Body({ text }: { text: string }) {
   );
 }
 
+/**
+ * Opens the chat from anywhere (the phone's "Mehr" sheet): the drawer
+ * listens for `#chat=<channel>`, so no state has to be shared.
+ */
+export function openChat(channel = "room:team") {
+  window.location.hash = `chat=${encodeURIComponent(channel)}`;
+}
+
+/**
+ * A draft typed under `@handle` while the DM resolved moves to the DM's
+ * canonical name. When that conversation already had words, both stay:
+ * the earlier draft first, the new words below it.
+ */
+export function moveDraft(
+  drafts: Record<string, string>,
+  from: string,
+  to: string,
+): Record<string, string> {
+  if (from === to) return drafts;
+  const moving = drafts[from];
+  if (!moving) return drafts;
+  const { [from]: _moved, ...rest } = drafts;
+  const there = drafts[to];
+  return { ...rest, [to]: there ? `${there}\n\n${moving}` : moving };
+}
+
 function useHashChannel(open: (channel: string) => void) {
   useEffect(() => {
     const read = () => {
@@ -309,8 +335,9 @@ export function RelayDrawer() {
           aria-keyshortcuts="Meta+J Control+J"
           onClick={() => setOpen((value) => !value)}
           className={cx(
-            "glass-float press fixed right-4 z-20 flex size-11 items-center justify-center rounded-full text-text-2 outline-none transition-[opacity,color,transform,scale] duration-150 ease-out hover-fine:text-text focus-visible:outline-solid",
-            "bottom-[calc(var(--dock-bottom,12px)+76px)] md:bottom-5",
+            "glass-float press fixed right-4 bottom-5 z-20 flex size-11 items-center justify-center rounded-full text-text-2 outline-none transition-[opacity,color,transform,scale] duration-150 ease-out hover-fine:text-text focus-visible:outline-solid",
+            // A phone reaches the chat from "Mehr": nothing floats over rows.
+            "max-md:hidden",
             open && "pointer-events-none scale-90 opacity-0",
           )}
         >
@@ -452,13 +479,14 @@ function Drawer({
   return (
     <>
       {/* On a phone the chat is a sheet over a dimmed page; on a wide
-          screen it is a panel beside the work, which stays usable. */}
+          screen a panel over a lightly dimmed one, so its edge never cuts
+          through the rows behind it. A click outside closes it. */}
       <button
         type="button"
         aria-label={t.close}
         tabIndex={-1}
         onClick={close}
-        className="fixed inset-0 z-30 bg-scrim/55 drawer-in [--drawer-from:none] md:hidden"
+        className="chat-scrim fixed inset-0 z-30 bg-scrim/55 drawer-in [--drawer-from:none] md:bg-scrim/45"
       />
       <aside
         aria-label={t.title}
@@ -535,15 +563,19 @@ function Drawer({
 
         <section className="flex min-w-0 flex-1 flex-col">
           <header className="flex min-h-[60px] shrink-0 items-center gap-3 border-b border-line pr-3 pl-4">
+            {/* A room already reads "# team": only a person or a task
+                needs a mark of its own. */}
             {partner ? (
               <Avatar actor={partner} size="sm" />
             ) : (
-              <span
-                aria-hidden="true"
-                className="glass-chip grid size-[26px] shrink-0 place-items-center rounded-[9px] font-mono text-[13px] text-text-2"
-              >
-                {current.startsWith("task:") ? "Z" : "#"}
-              </span>
+              current.startsWith("task:") && (
+                <span
+                  aria-hidden="true"
+                  className="glass-chip grid size-[26px] shrink-0 place-items-center rounded-[9px] font-mono text-[13px] text-text-2"
+                >
+                  Z
+                </span>
+              )
             )}
             <div className="min-w-0">
               <h2
@@ -945,11 +977,7 @@ function Composer({
   // Move a draft typed while @handle was resolving before painting the DM.
   useLayoutEffect(() => {
     if (requestedChannel === channel) return;
-    setDrafts((previous) => {
-      if (!previous[requestedChannel] || previous[channel]) return previous;
-      const { [requestedChannel]: draft, ...rest } = previous;
-      return { ...rest, [channel]: draft };
-    });
+    setDrafts((previous) => moveDraft(previous, requestedChannel, channel));
   }, [requestedChannel, channel]);
   // Where the reader is right now, for a send that fails after a switch.
   const where = useRef({ requestedChannel, channel });

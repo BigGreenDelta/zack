@@ -10,6 +10,7 @@ import type { TaskDetail } from "../tasks/model";
 import { taskId, timeAgo } from "../tasks/model";
 import { Button } from "../ui/Button";
 import { field, Input } from "../ui/Input";
+import { IconChevron } from "../ui/icons";
 import { toast } from "../ui/Toast";
 
 const workerQuery = { ...opQuery("worker.list", {}), refetchInterval: 15_000 };
@@ -173,8 +174,13 @@ export function WorkerList() {
         </article>
       ))}
       {me.kind === "human" && agents.length > 0 && (
-        <details className="glass-tile rounded-[18px] p-3 text-meta text-text-2">
-          <summary className="cursor-pointer">
+        <details className="group glass-tile rounded-[18px] p-3 text-meta text-text-2">
+          <summary className="flex cursor-pointer list-none items-center gap-2 [&::-webkit-details-marker]:hidden">
+            <IconChevron
+              size={12}
+              aria-hidden="true"
+              className="shrink-0 transition-transform duration-150 ease-[var(--ease-out)] group-open:rotate-90"
+            />
             {t("webAgents.defaultForAgentTasks")}
             {current &&
               ` · @${byId.get(current.agentId)?.handle ?? "?"} · ${current.harness}`}
@@ -200,7 +206,7 @@ export function WorkerList() {
           >
             <select
               aria-label={t("webAgents.appliesTo")}
-              className={`${field} h-11`}
+              className={`${field} select-field h-11 pr-9`}
               name="scope"
             >
               <option value="personal">{t("webAgents.forYou")}</option>
@@ -210,7 +216,7 @@ export function WorkerList() {
             </select>
             <select
               aria-label={t("webAgents.defaultAgent")}
-              className={`${field} h-11`}
+              className={`${field} select-field h-11 pr-9`}
               name="agent"
               defaultValue={current ? byId.get(current.agentId)?.handle : ""}
             >
@@ -283,8 +289,13 @@ function WorkerDeliveryContent({ agent }: { agent: string }) {
     onError: (error) => toast.error(errorText(error)),
   });
   return (
-    <details className="px-2 py-2 text-meta text-text-2">
-      <summary className="cursor-pointer">
+    <details className="group px-2 py-2 text-meta text-text-2">
+      <summary className="flex cursor-pointer list-none items-center gap-2 [&::-webkit-details-marker]:hidden">
+        <IconChevron
+          size={12}
+          aria-hidden="true"
+          className="shrink-0 transition-transform duration-150 ease-[var(--ease-out)] group-open:rotate-90"
+        />
         {t("webAgents.delivery", {
           mode:
             delivery?.mode === "slack"
@@ -311,7 +322,7 @@ function WorkerDeliveryContent({ agent }: { agent: string }) {
       >
         <select
           aria-label={t("webAgents.deliveryMode")}
-          className={`${field} h-11`}
+          className={`${field} select-field h-11 pr-9`}
           value={selectedMode}
           onChange={(event) =>
             setMode(event.target.value as NonNullable<typeof mode>)

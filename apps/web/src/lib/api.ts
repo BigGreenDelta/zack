@@ -150,6 +150,9 @@ export function useLiveInvalidation() {
       }
       timer = undefined;
       void queries.invalidateQueries({ queryKey: ["op"] });
+      // The 24h pulse is a plain GET, not an op: a finished agent task or a
+      // new link shows up there live too.
+      void queries.invalidateQueries({ queryKey: ["pulse"] });
     };
     const schedule = () => {
       timer ??= setTimeout(flush, 80);

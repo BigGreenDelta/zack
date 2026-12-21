@@ -243,15 +243,18 @@ export function useProjectActions() {
        */
       setHealth: (
         project: Project,
-        health: Project["health"] | null,
+        /** `undefined` leaves the health alone: a note never resets it. */
+        health: Project["health"] | null | undefined,
         text: string,
         actorId: string,
       ) =>
         optimistic(
           patch(project.slug, {
-            ...(health
-              ? { health, healthSource: "manual" as const }
-              : { healthSource: "auto" as const }),
+            ...(health === undefined
+              ? {}
+              : health
+                ? { health, healthSource: "manual" as const }
+                : { healthSource: "auto" as const }),
             ...(text
               ? {
                   statusText: text,
@@ -263,7 +266,7 @@ export function useProjectActions() {
           () =>
             op("project.status", {
               slug: project.slug,
-              health,
+              ...(health === undefined ? {} : { health }),
               ...(text ? { text } : {}),
             }),
         ),

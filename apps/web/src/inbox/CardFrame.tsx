@@ -14,8 +14,8 @@ import type { Card, CardOption, CardReply } from "./contract";
 /**
  * What every card looks like, whatever it is. The same regions in the same
  * places: sender and label on top, the headline, a body that gives way, the
- * question, up to four options, and the free-text answers. The card never
- * changes its size to fit; only the body does.
+ * question, up to four options, and the free-text answers. The card hugs
+ * its content; only the body gives way when there is more than fits.
  */
 export function CardFrame({
   card,
@@ -50,6 +50,21 @@ export function CardFrame({
   const project = card.project ? projects.bySlug.get(card.project) : undefined;
   const hue = card.project ? projects.hue(card.project) : undefined;
   const hasDetail = !!card.detail;
+  // The fade only when the body is cut: a short body ends crisp.
+  const body = useRef<HTMLDivElement | null>(null);
+  const [clipped, setClipped] = useState(false);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: measure again when the card or the open detail swaps the body's content
+  useEffect(() => {
+    const element = body.current;
+    if (!element || typeof ResizeObserver === "undefined") return;
+    const measure = () =>
+      setClipped(element.scrollHeight > element.clientHeight + 1);
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(element);
+    if (element.firstElementChild) observer.observe(element.firstElementChild);
+    return () => observer.disconnect();
+  }, [card, detailOpen]);
   /** A blocker, not a note: an agent's question, or someone stopped until you act. */
   const waitsOnYou = !!card.question || !!card.waiting;
   const owner = sender?.ownerId ? actors.byId.get(sender.ownerId) : undefined;
@@ -60,13 +75,11 @@ export function CardFrame({
       : !owner || owner.id === me.id
         ? "own"
         : "other";
+  // A person is named right below with their face: only an agent's or the
+  // system's origin needs a ribbon of its own.
   const ribbon =
     source === "person"
-      ? card.from?.handle === me.handle
-        ? t("webInbox.fromYou")
-        : t("webInbox.fromPerson", {
-            name: sender?.name ?? card.from?.handle ?? "",
-          })
+      ? null
       : source === "own"
         ? t("webInbox.yourAgent")
         : source === "other"
@@ -88,12 +101,12 @@ export function CardFrame({
 
   return (
     <div
-      className="relative flex h-full min-w-0 flex-col gap-3 overflow-y-auto overscroll-contain tabular-nums wrap-anywhere [scrollbar-gutter:stable] [&_button]:touch-manipulation px-[22px] pt-4 pb-[18px] max-md:gap-2 max-md:px-4"
+      className="relative flex max-h-[max(360px,calc(100dvh-220px-var(--dock,0px)))] min-w-0 flex-col gap-3 overflow-y-auto overscroll-contain tabular-nums wrap-anywhere [scrollbar-gutter:stable] [&_button]:touch-manipulation px-[22px] pt-4 pb-[18px] max-md:gap-2 max-md:px-4"
       data-form={card.question ? "question" : undefined}
     >
       <span
         aria-hidden="true"
-        className="pointer-events-none absolute inset-x-0 top-0 h-[200px] bg-[radial-gradient(90%_100%_at_85%_-20%,color-mix(in_oklab,var(--h)_44%,transparent),transparent_70%)]"
+        className="card-aura pointer-events-none absolute inset-x-0 top-0 h-[200px] bg-[radial-gradient(90%_100%_at_85%_-20%,color-mix(in_oklab,var(--h)_44%,transparent),transparent_70%)]"
         style={{
           ["--h" as string]: waitsOnYou
             ? "var(--color-glut)"
@@ -108,22 +121,24 @@ export function CardFrame({
         />
       )}
 
-      <div className="relative flex shrink-0 items-center justify-between gap-2">
-        <SourceRibbon source={source} label={ribbon} />
-        {project && (
-          <span
-            className="flex min-w-0 items-center gap-1.5 rounded-full py-1 pr-2.5 pl-2 text-meta font-semibold text-text shadow-[inset_0_0_0_1px_rgb(255_255_255/0.14)]"
-            style={{
-              background: `color-mix(in oklab, ${hue ?? "var(--color-silber)"} 26%, transparent)`,
-            }}
-          >
-            <Bead hue={hue} />
-            <span className="truncate" title={project.name}>
-              {project.name}
+      {(ribbon || project) && (
+        <div className="relative flex shrink-0 items-center justify-between gap-2">
+          {ribbon ? <SourceRibbon source={source} label={ribbon} /> : <span />}
+          {project && (
+            <span
+              className="flex min-w-0 items-center gap-1.5 rounded-full py-1 pr-2.5 pl-2 text-meta font-semibold text-text shadow-[inset_0_0_0_1px_rgb(255_255_255/0.14)]"
+              style={{
+                background: `color-mix(in oklab, ${hue ?? "var(--color-silber)"} 26%, transparent)`,
+              }}
+            >
+              <Bead hue={hue} />
+              <span className="truncate" title={project.name}>
+                {project.name}
+              </span>
             </span>
-          </span>
-        )}
-      </div>
+          )}
+        </div>
+      )}
 
       <div className="relative flex min-h-[38px] shrink-0 items-center gap-2.5 text-[14.5px]">
         {card.from ? (
@@ -193,11 +208,16 @@ export function CardFrame({
           // Arrows scroll the text here, they do not move the stack.
           if (event.key.startsWith("Arrow")) event.stopPropagation();
         }}
+        ref={body}
         className={cx(
-          "relative min-h-0 flex-1 overscroll-contain rounded-[10px] outline-none focus-visible:outline-2 focus-visible:outline-strom",
+          "relative min-h-0 shrink overscroll-contain rounded-[10px] outline-none focus-visible:outline-2 focus-visible:outline-strom",
           detailOpen || card.facts
-            ? "min-h-24 touch-pan-y overflow-y-auto"
-            : "overflow-hidden [mask-image:linear-gradient(to_bottom,#000_calc(100%-28px),transparent)]",
+            ? "max-h-[clamp(160px,calc(100dvh-440px),440px)] min-h-24 touch-pan-y overflow-y-auto"
+            : "max-h-[clamp(96px,calc(100dvh-560px),300px)] overflow-hidden",
+          !detailOpen &&
+            !card.facts &&
+            clipped &&
+            "[mask-image:linear-gradient(to_bottom,#000_calc(100%-28px),transparent)]",
         )}
       >
         {detailOpen && card.detail ? (
@@ -349,9 +369,9 @@ function Sub({ card }: { card: Card }) {
 type Source = "person" | "own" | "other" | "system";
 
 /**
- * Who it comes from, as a form and not a line of grey text: a person is a
- * solid silver plate, your own agent a blue one with the spark, another
- * person's agent the same spark on a dashed outline.
+ * Where it comes from when the header cannot say it: your own agent is a
+ * blue plate with the spark, another person's agent the same spark on a
+ * dashed outline. A person needs none; their face and name sit right below.
  */
 function SourceRibbon({ source, label }: { source: Source; label: string }) {
   return (
@@ -359,8 +379,6 @@ function SourceRibbon({ source, label }: { source: Source; label: string }) {
       data-source={source}
       className={cx(
         "flex min-w-0 shrink items-center gap-1.5 rounded-full py-1 pr-3 pl-2.5 text-meta font-semibold",
-        source === "person" &&
-          "bg-silber/90 text-[#0b0e1a] shadow-[inset_0_1px_0_rgb(255_255_255/0.6)]",
         source === "own" &&
           "bg-strom/25 text-strom-ink shadow-[inset_0_0_0_1px_rgb(111_157_255/0.55)]",
         source === "other" &&
@@ -428,7 +446,7 @@ function OptionRow({
       ) : (
         option.hint && (
           <span
-            className="max-w-2/5 truncate text-meta font-normal opacity-75"
+            className="max-w-2/5 truncate text-meta font-medium opacity-90"
             title={option.hint}
           >
             {option.hint}

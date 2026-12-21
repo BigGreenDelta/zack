@@ -214,7 +214,7 @@ fn meta_line(state: &State, task: &Task, board: bool) -> El {
     }
     if let Some(run) = state.active_runs.as_ref().and_then(|runs| runs.as_ref().ok())
         .and_then(|runs| runs.iter().find(|run| run.task == task.num && run.active)) {
-        let agent = label(messages::desktop_lists_working_on_it(&run.handle), META, hex(SCHIMMER[0]));
+        let agent = label(messages::desktop_lists_working_on_it(&run.handle), META, agent_ink());
         meta = meta.child(if board { agent.w_full().wrap_anywhere() } else { agent.truncate() });
     }
     if let Some(project) = data.and_then(|d| d.project(task)) {

@@ -16108,6 +16108,8 @@ pub fn web_shell_asse_tab_products_in(l: Lang) -> &'static str { match l { Lang:
 pub fn web_shell_asse_tab_products() -> &'static str { web_shell_asse_tab_products_in(lang()) }
 pub fn web_shell_asse_tab_wins_in(l: Lang) -> &'static str { match l { Lang::En => "Proof that something works: customers, commitments, numbers, praise.", Lang::De => "Belege, dass etwas funktioniert: Kunden, Zusagen, Zahlen, Lob." } }
 pub fn web_shell_asse_tab_wins() -> &'static str { web_shell_asse_tab_wins_in(lang()) }
+pub fn web_shell_chat_in(l: Lang) -> &'static str { match l { Lang::En => "Chat", Lang::De => "Chat" } }
+pub fn web_shell_chat() -> &'static str { web_shell_chat_in(lang()) }
 pub fn web_shell_customize_areas_in(l: Lang) -> &'static str { match l { Lang::En => "Choose areas", Lang::De => "Bereiche anpassen" } }
 pub fn web_shell_customize_areas() -> &'static str { web_shell_customize_areas_in(lang()) }
 pub fn web_shell_dismiss_in(l: Lang) -> &'static str { match l { Lang::En => "Hide", Lang::De => "Ausblenden" } }

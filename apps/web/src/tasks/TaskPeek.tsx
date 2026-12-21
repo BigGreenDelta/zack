@@ -154,12 +154,12 @@ export function TaskPeek({
   return (
     <Base.Root open onOpenChange={(next) => !next && onClose()}>
       <Base.Portal>
-        <Base.Backdrop className="fixed inset-0 z-40 bg-scrim/40 transition-opacity duration-150 ease-out data-[starting-style]:opacity-0" />
+        <Base.Backdrop className="fixed inset-0 z-40 bg-scrim/55 transition-opacity duration-150 ease-out data-[starting-style]:opacity-0" />
         <Base.Popup
           ref={popup}
           initialFocus={popup}
           className={cx(
-            "phone-sheet glass-sheet rim fixed top-1/2 left-1/2 z-50 flex max-h-[80dvh] w-[calc(100vw-24px)] max-w-[560px] -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden rounded-window text-text outline-none",
+            "phone-sheet glass-sheet peek-sheet rim fixed top-1/2 left-1/2 z-50 flex max-h-[80dvh] w-[calc(100vw-24px)] max-w-[560px] -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden rounded-window text-text outline-none",
             "max-sm:top-auto max-sm:bottom-[calc(12px+var(--safe-bottom,0px))] max-sm:translate-y-0 max-sm:rounded-[28px]",
             // Opened by a key many times a day: a 120 ms settle, never a wait.
             "origin-center transition-[opacity,scale] duration-[120ms] ease-[var(--ease-out)] data-[starting-style]:scale-[0.985] data-[starting-style]:opacity-0 motion-reduce:transition-opacity motion-reduce:data-[starting-style]:scale-100",

@@ -19,7 +19,12 @@
   --color-text: #ebebea;
   --color-text-2: rgb(255 255 255 / 0.66);
   --color-text-3: rgb(255 255 255 / 0.5);
-  --color-on-chrome: #fff;
+  /*
+   * What you press is a solid light Strom with dark ink on it: 7.4:1 for the
+   * label, and still 6:1 for a hint at 90 %. White on Strom was 3:1.
+   */
+  --color-on-chrome: #0b111a;
+  --color-strom-solid: #60a8e8;
 
   --color-strom: #529cca;
   --color-glut: #e5534b;
@@ -82,6 +87,8 @@
   /* 4.6:1 on the rail's #f7f7f5, 5:1 on white: tertiary text still reads. */
   --color-text-3: rgb(55 53 47 / 0.72);
   --color-on-chrome: #fff;
+  /* A deeper Strom for solid fills: white on it is 6.9:1 (on #2383e2, 3.9:1). */
+  --color-strom-solid: #1759a8;
 
   --color-strom: #2383e2;
   --color-glut: #d44c47;
@@ -185,13 +192,13 @@
   --look-segment-box-shadow:
     0 1px 2px rgb(0 0 0 / 0.12), inset 0 0 0 1px var(--color-line);
   /* Chrome is what you press: in the plain looks a flat button in Strom. */
-  --look-chrome-background-color: var(--color-strom);
+  --look-chrome-background-color: var(--color-strom-solid);
   --look-chrome-background-image: none;
   --look-chrome-box-shadow: none;
-  --look-chrome-face-background-color: var(--color-strom);
+  --look-chrome-face-background-color: var(--color-strom-solid);
   --look-chrome-face-background-image: none;
   --look-chrome-face-box-shadow: none;
-  --look-chrome-orb-background-color: var(--color-strom);
+  --look-chrome-orb-background-color: var(--color-strom-solid);
   --look-chrome-orb-background-image: none;
   --look-chrome-orb-box-shadow: none;
   --look-text-lit-background: none;
@@ -253,7 +260,7 @@
   }
   /* Done is a filled check, not a drop of chrome. */
   :root[data-look] .state-ring[data-state="done"] {
-    background: var(--color-strom);
+    background: var(--color-strom-solid);
     box-shadow: none;
     color: var(--color-on-chrome);
   }
@@ -309,5 +316,46 @@
   }
   :root[data-look] .edge-bernstein {
     background: var(--color-bernstein);
+  }
+  /* No light on paper: no aura behind a card, no lit wash behind a hero. */
+  :root[data-look] .card-aura {
+    display: none;
+  }
+  :root[data-look] .prompt-hero {
+    background: var(--color-surface);
+    box-shadow: inset 0 0 0 1px var(--color-line);
+  }
+  :root[data-look] .prompt-hero::before {
+    content: none;
+  }
+  :root[data-look] .metal-sheen::after {
+    content: none;
+  }
+}
+
+/*
+ * Key caps on a solid Strom button read in the button's own ink, on a
+ * translucent plate of it, never dark grey on blue. Unlayered, so it wins
+ * over the chrome key caps the component sets for "Glut im Glas".
+ */
+:root[data-look] :is(.chrome-face, .chrome-orb, .chrome) kbd {
+  background: rgb(from var(--color-on-chrome) r g b / 0.18);
+  color: var(--color-on-chrome);
+  box-shadow: inset 0 0 0 1px rgb(from var(--color-on-chrome) r g b / 0.28);
+}
+
+/* The dock and the peek on paper: solid surfaces with a crisp hairline. */
+:root[data-look] .peek-sheet {
+  background-color: var(--color-raised);
+}
+:root[data-look] .dock-pane {
+  background-color: var(--color-raised);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+/* On white a lighter dim behind the chat panel is enough. */
+@media (min-width: 768px) {
+  :root[data-look="light"] .chat-scrim {
+    background-color: rgb(15 15 15 / 0.25);
   }
 }

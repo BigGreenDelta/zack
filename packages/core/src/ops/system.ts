@@ -219,6 +219,16 @@ async function taskPulse(ctx: OpContext, areas: AreaState, from?: string) {
           notInArray(s.task.status, ["done", "trash"]),
           not(taskBlocked()),
           eq(s.taskLink.kind, "blocks"),
+          // A visible dependent does not grant access to its blocker. Use
+          // the same task and project bindings as the completion query.
+          inArray(
+            dependency.id,
+            ctx.db
+              .select({ id: s.task.id })
+              .from(s.task)
+              .leftJoin(s.project, eq(s.project.id, s.task.projectId))
+              .where(visible),
+          ),
           eq(dependency.status, "done"),
           lte(s.taskLink.createdAt, dependency.doneAt),
           gte(dependency.doneAt, since),

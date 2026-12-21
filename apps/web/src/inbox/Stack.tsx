@@ -32,7 +32,7 @@ import { keepOf, Noted } from "./Noted";
 import { pile, rearrange, type Session, waitingBehind } from "./order";
 import { useAllCards } from "./registry";
 import { useInboxCache } from "./resolve";
-import { SnoozeMenu, snoozeLabel } from "./Snooze";
+import { SnoozeMenu, snoozeLabel, snoozeTargets } from "./Snooze";
 import { type Leave, StackCard, type StampLabel } from "./StackCard";
 import type { Swipe, Velocity } from "./useInboxSwipe";
 
@@ -574,7 +574,8 @@ export function Stack({
     const card = queueRef.current.find((c) => c.key === snoozeKey.current);
     snoozeKey.current = undefined;
     if (!card || !snoozable(card)) return;
-    const rows = card.items;
+    // One atomic call per group of siblings, not one write per row.
+    const rows = snoozeTargets(card.items);
     const set = (snoozeUntil: string | null) =>
       Promise.all(
         rows.map((row) => op("inbox.clear", { id: row.id, snoozeUntil })),
@@ -828,8 +829,9 @@ export function Stack({
           }}
         />
       ) : (
-        // One size for every card, so nothing moves between kinds.
-        <div className="relative h-[clamp(360px,calc(100dvh-180px-var(--safe-top)-var(--dock)),660px)] max-md:portrait:[@media(max-height:640px)]:h-[max(360px,calc(100dvh-70px-var(--safe-top)-var(--dock)))] md:h-[clamp(440px,calc(100dvh-230px),660px)] w-full">
+        // The top card sets the height and hugs its content; the two behind
+        // take the same size, so the pile reads as one stack.
+        <div className="relative min-h-[300px] w-full">
           {[
             ...leaving.map((entry) => ({
               card: entry.card,

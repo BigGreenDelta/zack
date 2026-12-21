@@ -5,7 +5,6 @@ import {
   type Envelope,
   type ErrorCode,
   type EventBus,
-  type LiveEvent,
   normalizeOpError,
   type OpContext,
   OpError,
@@ -20,9 +19,9 @@ import {
   listRelayMessages,
   type RelayContext,
   type RelayMessage,
-  readRelayMessage,
   relayBacklog,
   relayPageLimit,
+  relayTail,
   resolveRelayTarget,
   sendRelayMessage,
 } from "../../../../packages/core/src/relay";
@@ -93,7 +92,7 @@ function failure(error: unknown) {
   );
 }
 
-function configuredOrigin() {
+export function configuredOrigin() {
   const configured =
     process.env.BETTER_AUTH_URL ??
     (process.env.NODE_ENV === "development"
@@ -200,18 +199,6 @@ function listen(actorId: string) {
     if (left > 0) listening.set(actorId, left);
     else listening.delete(actorId);
   };
-}
-
-// Each message is read once for all listeners, then checked per listener.
-const recent = new Map<string, Promise<RelayMessage | null>>();
-function lookup(db: Db, id: string) {
-  let found = recent.get(id);
-  if (!found) {
-    found = readRelayMessage({ db }, null, id).catch(() => null);
-    recent.set(id, found);
-    if (recent.size > 256) recent.delete(recent.keys().next().value as string);
-  }
-  return found;
 }
 
 export function createRelayHandler(runtime: () => Promise<RelayRuntime>) {
@@ -351,25 +338,21 @@ async function stream(
     (!channel || message.channel === channel) &&
     (!fromId || message.sender.id === fromId);
 
-  // Subscribe before reading the backlog: a message committed between the
-  // backlog query and the subscription would otherwise be skipped for good
-  // once a later message moves the client's cursor past it. Events arriving
-  // meanwhile wait in `buffered` until the backlog is out.
-  let live: ((event: LiveEvent) => void) | null = null;
-  const buffered: string[] = [];
-  const unsubscribe = deps.bus?.subscribe((event: LiveEvent) => {
+  // Establish the starting cursor before subscribing, then catch up from
+  // it after subscribing. Commits in either gap are included. Bus events
+  // are wakeups only: their publication order is independent of commit order.
+  let cursor = filter.since ?? (await relayTail(ctx));
+  const filters = { channel, senderId: fromId };
+  let pending = false;
+  let wake: (() => void) | undefined;
+  const unsubscribe = deps.bus?.subscribe((event) => {
     if (event.entity !== "relay") return;
-    if (live) live(event);
-    else buffered.push(event.id);
+    pending = true;
+    wake?.();
   });
-  let backlog: RelayMessage[] = [];
-  let truncated = false;
+  let initial: Awaited<ReturnType<typeof readBacklog>>;
   try {
-    if (filter.since)
-      ({ backlog, truncated } = await readBacklog(ctx, filter.since, {
-        channel,
-        senderId: fromId,
-      }));
+    initial = await readBacklog(ctx, cursor, filters);
   } catch (error) {
     unsubscribe?.();
     throw error;
@@ -380,7 +363,6 @@ async function stream(
   const body = new ReadableStream<Uint8Array>({
     start(controller) {
       let closed = false;
-      const delivered = new Set<string>();
       const send = (chunk: string) => {
         if (closed) return;
         // A reader that stopped reading is dropped, not buffered forever.
@@ -388,28 +370,31 @@ async function stream(
           return abort();
         controller.enqueue(encoder.encode(chunk));
       };
-      /** The message's SSE frame, once per message and listener; else "". */
-      const frame = (message: RelayMessage) => {
-        if (delivered.has(message.id) || !wanted(message)) return "";
-        delivered.add(message.id);
-        if (delivered.size > 1000)
-          delivered.delete(delivered.values().next().value as string);
-        return `id: ${message.id}\ndata: ${JSON.stringify(message)}\n\n`;
-      };
-      const deliver = (message: RelayMessage) => {
-        const chunk = frame(message);
+      // Send a page as one chunk so replay does not trip the slow-reader
+      // guard. A capped replay reconnects from its final frame before live.
+      const deliver = ({ backlog, truncated }: typeof initial) => {
+        let chunk = "";
+        for (const message of backlog) {
+          if (!wanted(message)) continue;
+          chunk += `id: ${message.id}\ndata: ${JSON.stringify(message)}\n\n`;
+          cursor = message.id;
+        }
         if (chunk) send(chunk);
+        if (truncated) abort();
       };
-      // Messages are read in order, so a burst arrives in the order it was written.
-      let queue = Promise.resolve();
-      const enqueue = (id: string) => {
-        if (closed) return;
-        queue = queue
-          .then(() => lookup(deps.db, id))
-          .then((message) => {
-            if (message) deliver(message);
-          });
-      };
+      // Only one drain may advance the cursor. A burst needs at most one
+      // further read for everything committed while a read was in flight.
+      async function drain() {
+        wake = undefined;
+        while (pending && !closed) {
+          pending = false;
+          deliver(await readBacklog(ctx, cursor, filters));
+        }
+        wake = schedule;
+      }
+      function schedule() {
+        void drain().catch(abort);
+      }
       const unlisten = listen(me);
       const timer = setInterval(async () => {
         if (closed) return;
@@ -447,18 +432,8 @@ async function stream(
           heartbeatMs: relayHeartbeatMs,
         })}\n\n`,
       );
-      // The backlog first, oldest first; then what arrived while it was read
-      // (a message in both is sent once); then live.
-      // One chunk: the backlog must not trip the slow-reader guard in send.
-      const missed = backlog.map(frame).join("");
-      if (missed) send(missed);
-      if (truncated)
-        // More than one stream's worth was missed: end here, and the client
-        // reconnects from the last id it received to read the rest. Sending
-        // newer live messages now would move its cursor past the gap.
-        return abort();
-      for (const id of buffered.splice(0)) enqueue(id);
-      live = (event) => enqueue(event.id);
+      deliver(initial);
+      if (!closed) schedule();
     },
     cancel() {
       cleanup();

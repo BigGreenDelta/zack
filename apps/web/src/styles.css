@@ -709,12 +709,14 @@
   background-color: var(--look-chrome-face-background-color, #e4eaf7);
   background-image: var(
     --look-chrome-face-background-image,
+    /* Polished nearly flat: the texture only breathes at the edges, so
+       small dark text (a label, a count) never sits on a streak. */
     linear-gradient(
-      180deg,
-      rgb(from var(--color-contrast) r g b / 0.8),
-      rgb(232 238 250 / 0.62) 55%,
-      rgb(from var(--color-contrast) r g b / 0.78)
-    ),
+        180deg,
+        rgb(from var(--color-contrast) r g b / 0.95),
+        rgb(232 238 250 / 0.88) 55%,
+        rgb(from var(--color-contrast) r g b / 0.93)
+      ),
     var(--chrome-texture)
   );
   background-size:
@@ -1228,13 +1230,12 @@
   .day-blocks.fit i {
     flex-shrink: 1;
   }
+  /* Finished is solid silver: at 13 px a texture only reads as a smear. */
   .day-blocks i[data-state="done"] {
-    background:
-      var(--chrome-texture) var(--bx, 40%) var(--by, 40%) / 1100% auto;
+    background: linear-gradient(180deg, #f4f7fd, #d3dcef);
     box-shadow:
-      inset 0 1px 0 rgb(from var(--color-contrast) r g b / 0.95),
-      inset 0 -1.5px 1.5px rgb(0 0 12 / 0.6),
-      0 0 10px rgb(130 165 255 / 0.45);
+      inset 0 1px 0 rgb(255 255 255 / 0.9),
+      0 0 8px rgb(130 165 255 / 0.35);
   }
   .day-blocks i[data-state="doing"] {
     background: #6289ea;
@@ -1675,4 +1676,19 @@
 :root[data-tiers-closed~="produkt"] [data-tier-toggle="produkt"] svg,
 :root[data-tiers-closed~="beratung"] [data-tier-toggle="beratung"] svg {
   rotate: 0deg;
+}
+
+/*
+ * The phone dock is almost opaque: rows scroll under it and must never show
+ * through its labels. Unlayered, so it wins over the glass it is made of.
+ */
+.dock-pane {
+  background-color: rgb(20 24 42 / 0.94);
+  -webkit-backdrop-filter: blur(28px) saturate(160%);
+  backdrop-filter: blur(28px) saturate(160%);
+}
+
+/* The peek sits over the very rows it describes: dense enough that none show through. */
+.peek-sheet {
+  background-color: rgb(14 17 31 / 0.96);
 }

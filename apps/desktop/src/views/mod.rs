@@ -690,7 +690,9 @@ pub fn root(state: &State, cx: &mut Cx<State>) -> El {
         _ => body,
     });
     // The pill floats over task lists only; the board, Wiki, Team and Verlauf use the rail's entry.
+    // Heute keeps one way in, the rail's: a second "Neue Aufgabe" there only repeats it.
     if state.model.data.is_some() && state.model.floats_pill() && !state.graph_active()
+        && state.model.screen != Screen::Today
         && (state.model.screen != Screen::Project || state.projects.tab == projects::Tab::Tasks)
     {
         main = main.child(pill(state, look));
@@ -1007,7 +1009,8 @@ fn rail(state: &State, look: Look, insets: rune::ChromeInsets) -> El {
     let mut more = col()
         .w_full().min_h(0.0).shrink()
         .px(12.0).pt(6.0).pb(6.0).gap(2.0)
-        .scroll(rune::ScrollSpec { stick_bottom: false });
+        .scroll(rune::ScrollSpec { stick_bottom: false })
+        .scroll_edge_fade(16.0);
     for item in Screen::MORE.into_iter().filter(|item| *item != Screen::Projects && state.screen_visible(*item)) {
         more = more.child(nav_item(state, item, screen == item, None));
     }
@@ -1017,7 +1020,9 @@ fn rail(state: &State, look: Look, insets: rune::ChromeInsets) -> El {
         .key("rail-projects")
         .w_full()
         .grow(1.0)
-        .min_h(0.0)
+        // Never squeezed to a sliver that shows half a heading: a short window keeps the
+        // heading and a few projects, and the lower group scrolls instead.
+        .min_h(if data.is_some_and(|d| !d.projects.is_empty()) { 96.0 } else { 0.0 })
         .shrink()
         .px(12.0)
         .pb(6.0)

@@ -41,7 +41,7 @@ function SideSplit({
             {t(sideKey[side])}
             <span
               className={cx(
-                "font-semibold",
+                "inline-block min-w-[2ch] text-right font-semibold tabular-nums",
                 focus === side || !focus ? "text-text" : "text-text-2",
               )}
             >
@@ -126,7 +126,7 @@ export const ProjectRow = memo(function ProjectRow({
         </div>
         <StandInline project={project} tabIndex={selected ? 0 : -1} />
       </div>
-      <div className="flex shrink-0 items-center gap-1">
+      <div className="flex shrink-0 items-center gap-1 self-start pt-1">
         <span className="mr-3 flex max-sm:mr-1.5">
           <ProjectHealthPill project={project} />
         </span>
@@ -135,7 +135,8 @@ export const ProjectRow = memo(function ProjectRow({
         ) : (
           <span
             className={cx(
-              "text-meta tabular whitespace-nowrap",
+              // One fixed column, right-aligned: the counts line up row by row.
+              "min-w-[6.5rem] text-right text-meta tabular-nums whitespace-nowrap max-sm:min-w-0",
               count.total ? "text-text-2" : "text-text-3",
             )}
           >

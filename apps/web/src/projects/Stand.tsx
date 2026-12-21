@@ -45,12 +45,13 @@ export function StandSnippet({
   return (
     <span
       className={cx(
-        "flex min-w-0 items-center gap-1.5 text-meta max-sm:line-clamp-2",
+        // Up to two lines of the update; its age stays on the first.
+        "flex min-w-0 items-baseline gap-1.5 text-meta",
         fade[state],
         className,
       )}
     >
-      <span className="min-w-0 truncate max-sm:whitespace-normal">
+      <span className="line-clamp-2 min-w-0 [overflow-wrap:break-word]">
         {project.statusText}
       </span>
       <span aria-hidden="true" className="shrink-0 text-text-3 max-sm:px-1">

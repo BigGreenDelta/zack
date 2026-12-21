@@ -1039,7 +1039,7 @@ it("replays a receipt only while the caller may still run the write", async () =
   expect(await ideas()).toHaveLength(1);
 });
 
-it("never stores a secret-bearing apply result as a workspace file", async () => {
+it("keeps oversized apply results inline even for mixed private batches", async () => {
   const ctx = {
     db: database.db,
     actor: areaOwner,
@@ -1056,11 +1056,11 @@ it("never stores a secret-bearing apply result as a workspace file", async () =>
     op: "task.create",
     input: { title: `Bulky ${n}`, body: "y".repeat(1500) },
   }));
-  // Control: the same size without a secret is kept as a file.
+  // No result belongs in a workspace-public file.
   const before = await files();
   const plain = await apply({ writes: bulky });
   expect(plain.failed).toBeUndefined();
-  expect(await files()).toBe(before + 1);
+  expect(await files()).toBe(before);
   // With token.create in the batch: a bounded inline preview, no file.
   const secret = await apply({
     writes: [
@@ -1069,7 +1069,7 @@ it("never stores a secret-bearing apply result as a workspace file", async () =>
     ],
   });
   expect(secret.failed).toBeUndefined();
-  expect(await files()).toBe(before + 1);
+  expect(await files()).toBe(before);
   const json = JSON.stringify(secret.results);
   expect(json).not.toContain("/api/v1/files/");
   expect(Buffer.byteLength(json)).toBeLessThan(16 * 1024);
@@ -1095,9 +1095,12 @@ it("previews oversized Code Mode results and grouped lists as valid JSON", async
   });
   expect(readOnly.result).not.toHaveProperty("file");
   expect(Buffer.byteLength(JSON.stringify(readOnly))).toBeLessThan(8192);
-  // A run that may write keeps the full JSON as a file.
-  const stored = (await run({ code })).result as { file: string };
-  expect(stored.file).toMatch(/^\/api\/v1\/files\/[0-9a-f-]{36}$/);
+  expect((await run({ code })).result).toEqual(readOnly.result);
+  expect(
+    (await database.db.select().from(schema.file)).filter(
+      (row) => row.name === "code-result.json",
+    ),
+  ).toHaveLength(0);
 
   const rows = Array.from({ length: 300 }, (_, num) => ({
     num,
@@ -1121,4 +1124,196 @@ it("previews oversized Code Mode results and grouped lists as valid JSON", async
   });
   expect(JSON.parse(result.content[0].text)).toMatchObject({ count: 300 });
   expect(Buffer.byteLength(result.content[0].text)).toBeLessThan(8192);
+});
+
+const receiptTable = schema.idempotencyKey;
+const receipt = async (key: string) =>
+  (
+    await database.db
+      .select()
+      .from(receiptTable)
+      .where(eq(receiptTable.key, key))
+  )[0];
+const applyAsOwner = async (clock?: () => Date) => {
+  const { prepareApply } = await import("./code.server");
+  return prepareApply(areaOwner.id, async () => ({
+    db: database.db,
+    actor: areaOwner,
+    now: new Date(),
+    clock,
+    via: "ui",
+    origin: "https://zack.example.test",
+  }));
+};
+
+it("refuses legacy step-only retries before running or binding a different batch", async () => {
+  const apply = await applyAsOwner();
+  const key = "legacy:_%";
+  const step = { op: "task.create", input: { title: "Legacy" } };
+  const batch = { idempotencyKey: key, writes: [step] };
+  expect((await apply(batch)).failed).toBeUndefined();
+  await database.db.delete(receiptTable).where(eq(receiptTable.key, key));
+  const retry = await apply({
+    ...batch,
+    writes: [step, { op: "task.create", input: { title: "Extra" } }],
+  });
+  expect(retry.failed?.error.code).toBe("conflict");
+  expect(retry.results).toEqual([]);
+  expect(await receipt(key)).toBeUndefined();
+  expect(await receipt(`${key}:2`)).toBeUndefined();
+  // Even a later surviving step outside the new write list must block it.
+  await database.db
+    .update(receiptTable)
+    .set({ key: `${key}:7` })
+    .where(eq(receiptTable.key, `${key}:1`));
+  expect((await apply(batch)).failed?.error.code).toBe("conflict");
+  expect(await receipt(`${key}:1`)).toBeUndefined();
+});
+
+it("shares the original batch expiry across writes completed on a later retry", async () => {
+  let time = Date.now();
+  const apply = await applyAsOwner(() => {
+    time += 1000;
+    return new Date(time);
+  });
+  const key = "same-window";
+  const batch = {
+    idempotencyKey: key,
+    writes: [
+      { op: "task.create", input: { title: "One" } },
+      { op: "task.create", input: { title: "Two" } },
+    ],
+  };
+  expect((await apply(batch)).failed).toBeUndefined();
+  await database.db
+    .delete(receiptTable)
+    .where(eq(receiptTable.key, `${key}:2`));
+  time += 3600000;
+  expect((await apply(batch)).failed).toBeUndefined();
+  const rows = await Promise.all([key, `${key}:1`, `${key}:2`].map(receipt));
+  expect(new Set(rows.map((r) => r.createdAt)).size).toBe(1);
+});
+
+it("keeps the pairing code and prompt out of receipts and oversized results out of files", async () => {
+  const apply = await applyAsOwner();
+  const key = "pair-check";
+  const batch = {
+    idempotencyKey: key,
+    writes: [
+      { op: "connection.pair" },
+      { op: "task.create", input: { title: "Large", body: "x".repeat(9000) } },
+    ],
+  };
+  const first = await apply(batch);
+  expect(first.failed).toBeUndefined();
+  expect(first.results[0].data).toMatchObject({
+    code: expect.stringMatching(/^zp_/),
+    prompt: expect.stringContaining("zp_"),
+  });
+  const kept = await receipt(`${key}:1`);
+  expect(kept.result).toMatchObject({ data: { secretOmitted: true } });
+  expect(JSON.stringify(kept.result)).not.toContain("zp_");
+  expect(JSON.stringify((await apply(batch)).results)).not.toContain("zp_");
+  expect(
+    await database.db
+      .select()
+      .from(schema.file)
+      .where(eq(schema.file.name, "apply-result.json")),
+  ).toHaveLength(0);
+});
+
+it("sanitizes and repairs pre-upgrade plaintext receipts on replay", async () => {
+  const apply = await applyAsOwner();
+  const key = "old-secret";
+  const batch = {
+    idempotencyKey: key,
+    writes: [{ op: "token.create", input: { name: "legacy receipt" } }],
+  };
+  expect((await apply(batch)).failed).toBeUndefined();
+  await database.db
+    .update(receiptTable)
+    .set({
+      result: {
+        data: {
+          id: "old",
+          token: "plaintext",
+          nested: { secret: "plaintext" },
+        },
+      },
+    })
+    .where(eq(receiptTable.key, `${key}:1`));
+  const retry = await apply(batch);
+  expect(retry.results[0].data).toEqual({
+    id: "old",
+    nested: {},
+    secretOmitted: true,
+  });
+  expect((await receipt(`${key}:1`)).result).toEqual({
+    data: retry.results[0].data,
+  });
+});
+
+it("never publishes private request and handoff results as a file", async () => {
+  const { prepareApply } = await import("./code.server");
+  const { db } = database;
+  const [actor] = await db
+    .insert(schema.actor)
+    .values({
+      kind: "agent",
+      handle: "private-helper",
+      ownerId: areaOwner.id,
+      name: "Helper",
+    })
+    .returning();
+  const now = new Date();
+  const apply = prepareApply(actor.id, async () => ({
+    db,
+    actor,
+    now,
+    via: "api",
+  }));
+  const deadline = new Date(now.getTime() + 3600000).toISOString();
+  const result = await apply({
+    writes: [
+      {
+        op: "request.ask",
+        input: {
+          activity: "Review",
+          blocker: "Choose a date",
+          question: "When?",
+          options: ["Today", "Tomorrow"],
+          recommended: "Today",
+          reason: "Ready",
+          fallback: "Wait",
+          deadline,
+        },
+      },
+      {
+        op: "request.handoff",
+        input: {
+          need: "Review a private draft",
+          why: "Check clarity",
+          done: "Review posted",
+          form: "text",
+          capability: "review",
+          deadline,
+        },
+      },
+      ...Array.from({ length: 18 }, (_, i) => ({
+        op: "task.create",
+        input: { title: `Private ${i}`, body: "x".repeat(780) },
+      })),
+    ],
+  });
+  expect(result.failed).toBeUndefined();
+  expect(Buffer.byteLength(JSON.stringify(result.results))).toBeLessThan(
+    16 * 1024,
+  );
+  expect(JSON.stringify(result.results)).not.toContain("/api/v1/files/");
+  expect(
+    await db
+      .select()
+      .from(schema.file)
+      .where(eq(schema.file.name, "apply-result.json")),
+  ).toHaveLength(0);
 });

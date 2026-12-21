@@ -182,5 +182,9 @@
   "webShell.helpEveryKey": {
     "en": "Every other key is shown next to its command: in menus, tooltips and under {key}.",
     "de": "Alle anderen Tasten stehen neben ihrem Befehl: in Menüs, Tooltips und unter {key}."
+  },
+  "webShell.chat": {
+    "en": "Chat",
+    "de": "Chat"
   }
 }

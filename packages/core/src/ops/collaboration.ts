@@ -916,7 +916,28 @@ const inboxClear = defineOp({
       const snoozedUntil = snoozeUntil ? new Date(snoozeUntil) : null;
       if (snoozedUntil && snoozedUntil <= ctx.now)
         validation("Choose a future timestamp or null to wake the item.");
+      if (item.clearedAt) return item;
       ctx.audit.restrictTo([ctx.actor.id]);
+      // The write dispatcher holds the transaction across the entire card.
+      const card = or(
+        item.taskId ? eq(s.inboxItem.taskId, item.taskId) : undefined,
+        item.requestId ? eq(s.inboxItem.requestId, item.requestId) : undefined,
+      );
+      if (card) {
+        const siblings = await ctx.db
+          .select()
+          .from(s.inboxItem)
+          .where(
+            and(
+              eq(s.inboxItem.actorId, ctx.actor.id),
+              isNull(s.inboxItem.clearedAt),
+              card,
+            ),
+          );
+        for (const sibling of siblings)
+          if (sibling.id !== id)
+            await ctx.audit.update("inbox_item", sibling, { snoozedUntil });
+      }
       return ctx.audit.update("inbox_item", item, { snoozedUntil });
     }
     if (item.kind === "expiry" && !item.clearedAt)

@@ -25,7 +25,7 @@ import {
 import { AiExtractor, type ExtractionInput } from "../src/ai/index.ts";
 import { type AiJob, aiJobs } from "../src/ai/jobs.ts";
 import { newestModel, workspaceSettings } from "../src/ai/models.ts";
-import { AnthropicProvider } from "../src/ai/provider.ts";
+import { AnthropicProvider, anthropicUrl } from "../src/ai/provider.ts";
 import { type AiContext, runJob } from "../src/ai/run.ts";
 import * as s from "../src/db/schema.ts";
 import { createTestDb } from "../src/db/testing.ts";
@@ -63,7 +63,10 @@ if (!key) {
   console.log("Übersprungen: ANTHROPIC_API_KEY ist nicht gesetzt.");
   process.exit(0);
 }
-const provider = new AnthropicProvider(key, { timeout: 600_000 });
+const provider = new AnthropicProvider(key, {
+  timeout: 600_000,
+  baseURL: anthropicUrl,
+});
 const database = await createTestDb();
 const { db } = database;
 const now = new Date();

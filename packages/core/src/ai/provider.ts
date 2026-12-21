@@ -1,7 +1,31 @@
 import Anthropic from "@anthropic-ai/sdk";
-import { OpenAiCompatibleProvider } from "./openai-compatible.ts";
+import {
+  OpenAiCompatibleProvider as ChatAdapter,
+  type OpenAiCompatibleOptions,
+} from "./openai-compatible.ts";
 
-export { OpenAiCompatibleProvider };
+// Even a same-origin redirect can lead to another redirect. Never let the
+// transport replay a credential-bearing request at a different destination.
+function noRedirects(send = globalThis.fetch): typeof globalThis.fetch {
+  return ((input, init) =>
+    send(input, { ...init, redirect: "error" })) as typeof globalThis.fetch;
+}
+
+/** Keep the wire adapter behind the same transport policy as the SDK. */
+export class OpenAiCompatibleProvider implements AiProvider {
+  readonly family;
+  readonly listModels;
+  readonly create;
+  constructor(options: OpenAiCompatibleOptions) {
+    const client = new ChatAdapter({
+      ...options,
+      fetch: noRedirects(options.fetch),
+    });
+    this.family = client.family;
+    this.listModels = client.listModels.bind(client);
+    this.create = client.create.bind(client);
+  }
+}
 
 export type ModelInfo = Pick<
   Anthropic.ModelInfo,
@@ -132,6 +156,17 @@ export function toProviderError(error: unknown): ProviderError {
   });
 }
 
+function anthropicBaseURL(value: string) {
+  const url = new URL(value);
+  if (
+    !["http:", "https:"].includes(url.protocol) ||
+    url.username ||
+    url.password
+  )
+    throw new TypeError("Invalid Anthropic API URL");
+  return url.href.replace(/\/+$/u, "");
+}
+
 export class AnthropicProvider implements AiProvider {
   readonly family = "anthropic";
   private client: Anthropic;
@@ -142,10 +177,10 @@ export class AnthropicProvider implements AiProvider {
   ) {
     this.client = new Anthropic({
       apiKey,
-      baseURL: options.baseURL,
+      baseURL: anthropicBaseURL(options.baseURL ?? anthropicUrl),
       timeout: options.timeout ?? 120_000,
       logLevel: "off",
-      fetch,
+      fetch: noRedirects(fetch),
     });
   }
 
@@ -279,7 +314,8 @@ export function providerConfig(
   if (anthropic) {
     // The SDK would read ANTHROPIC_BASE_URL itself: resolved here instead,
     // so the key is chosen for the URL the request really goes to.
-    const url = baseUrl ?? trim(value("ANTHROPIC_BASE_URL"));
+    const configured = baseUrl ?? trim(value("ANTHROPIC_BASE_URL"));
+    const url = configured && anthropicBaseURL(configured);
     const apiKey =
       explicit ??
       (!url || at(url, anthropicUrl) ? value("ANTHROPIC_API_KEY") : undefined);

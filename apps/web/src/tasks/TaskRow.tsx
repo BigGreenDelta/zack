@@ -242,10 +242,6 @@ export const TaskRow = memo(function TaskRow({
           onBacklog && "[touch-action:pan-y_pinch-zoom]",
           // The row gives under the press; never while it follows a swipe.
           swipe.offset === 0 && !leaving && "active:scale-[0.99]",
-          // Urgency lights the row from its edge.
-          urgent &&
-            !selected &&
-            "bg-[linear-gradient(90deg,rgb(255_111_74/0.13),transparent_34%)]",
           (multi?.ids.size ? marked : selected)
             ? "glass-lit"
             : "hover-fine:bg-fill-1 active:bg-fill-1",
@@ -303,7 +299,7 @@ export const TaskRow = memo(function TaskRow({
                 onOpen(task);
             }}
             className={cx(
-              "block max-w-full truncate text-left text-title outline-none after:absolute after:inset-0 after:rounded-[inherit] focus-visible:after:outline-2 focus-visible:after:outline-strom max-sm:line-clamp-3 max-sm:text-[17px] max-sm:leading-[22px] max-sm:hyphens-auto max-sm:[overflow-wrap:anywhere] max-sm:whitespace-normal max-sm:text-pretty",
+              "block max-w-full text-left text-title outline-none line-clamp-2 [overflow-wrap:break-word] hyphens-none text-pretty after:absolute after:inset-0 after:rounded-[inherit] focus-visible:after:outline-2 focus-visible:after:outline-strom max-sm:line-clamp-3 max-sm:text-[17px] max-sm:leading-[22px]",
               done
                 ? "strike w-fit text-text-3"
                 : draft
@@ -496,8 +492,7 @@ export const TaskRow = memo(function TaskRow({
                 "tabular whitespace-nowrap max-sm:hidden",
                 overdue
                   ? "font-medium text-glut"
-                  : dueIsToday &&
-                      "rounded-full bg-fill-3 px-[9px] py-[3px] font-semibold text-text shadow-[inset_0_1px_0_rgb(255_255_255/0.14)]",
+                  : dueIsToday && "font-semibold text-text",
               )}
             >
               {planned && !dueIsToday

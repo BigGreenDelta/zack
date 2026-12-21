@@ -1,4 +1,5 @@
 import { performance } from "node:perf_hooks";
+import { isDeepStrictEqual } from "node:util";
 import {
   fromJsonSchema,
   type JsonSchemaType,
@@ -19,7 +20,7 @@ import {
   type OpContext,
   OpError,
   readAreas,
-  storeFile,
+  schema as tables,
   visibleManifest,
   writeTransaction,
 } from "@zack/core";
@@ -33,6 +34,7 @@ import { zackProvider } from "@zack/core/code/zack";
 import { mcpThread, resultText } from "@zack/core/mcp";
 import { compactPayload, previewAt } from "@zack/core/output";
 import { zackLine } from "@zack/core/rules";
+import { and, eq, sql } from "drizzle-orm";
 import { z } from "zod";
 import declarations from "../../../../packages/client/src/api.ts?raw";
 // Not a public entry point of @zack/core: the same receipts invokeOp keeps.
@@ -137,11 +139,18 @@ const secretOps = new Set([
   "key.reveal",
   "key.rotate",
   "connection.decide",
+  "connection.pair",
 ]);
 /** Field names that carry a secret in any result. */
 const revealing = new Set(["token", "secret", "privateKey", "raw"]);
 /** What a secret-bearing result loses before it is stored. */
-const secretFields = new Set([...revealing, "value", "values"]);
+const secretFields = new Set([
+  ...revealing,
+  "value",
+  "values",
+  "code",
+  "prompt",
+]);
 
 const hasField = (value: unknown, names: Set<string>): boolean =>
   Array.isArray(value)
@@ -178,31 +187,22 @@ function withoutSecrets(data: unknown) {
     : { secretOmitted: true };
 }
 
-/**
- * Logs and result past 8 KiB come back as a preview. A run that may write
- * also keeps the full JSON as a file; a read-only run changes nothing.
- */
-async function fitResult(
-  result: CodeResult,
-  store?: (json: string) => Promise<string>,
-): Promise<CodeResult> {
-  const json = JSON.stringify({ output: result.output, result: result.result });
-  if (Buffer.byteLength(json) <= previewAt) return result;
-  const file = await store?.(json).catch(() => undefined);
-  const hint = file
-    ? // i18n-ignore: stable agent or HTTP protocol text
-      `Preview only. The full JSON is at ${file}. Return only the rows and fields you need.`
-    : // i18n-ignore: stable agent or HTTP protocol text
-      "Preview only. Return only the rows and fields you need, or count in code.";
+/** Programs can combine private data in arbitrary ways. Keep previews inline. */
+function fitResult(result: CodeResult): CodeResult {
+  if (bytes({ output: result.output, result: result.result }) <= previewAt)
+    return result;
+  // i18n-ignore: stable agent or HTTP protocol text
+  const hint =
+    "Preview only. Return only the rows and fields you need, or count in code.";
   const large = (value: unknown) => bytes(value) > previewAt / 2;
   return {
     ...result,
     output: large(result.output)
-      ? [compactPayload(result.output, hint, file)]
+      ? [compactPayload(result.output, hint)]
       : result.output,
     ...("result" in result &&
       large(result.result) && {
-        result: compactPayload(result.result, hint, file),
+        result: compactPayload(result.result, hint),
       }),
   };
 }
@@ -224,20 +224,7 @@ export function prepareExecution(
       const ctx = await currentContext(dryRun);
       return thread ? { ...ctx, harnessSession: thread } : ctx;
     };
-    // A program that ran a secret-bearing write keeps its result inline only.
-    let secret = false;
     const provider = zackProvider(actorId, context, dryRun, manifest, readOnly);
-    provider.methods = provider.methods.map((method) =>
-      secretOps.has(method.name)
-        ? {
-            ...method,
-            invoke: (input, deadline) => {
-              secret = true;
-              return method.invoke(input, deadline);
-            },
-          }
-        : method,
-    );
     let result = await executeInWorker(code, [provider], dryRun);
     if (result.nextWrite) {
       const area = namespaceArea(
@@ -259,22 +246,7 @@ export function prepareExecution(
         };
       }
     }
-    return fitResult(
-      result,
-      dryRun ||
-        readOnly ||
-        secret ||
-        hasField([result.output, result.result], revealing)
-        ? undefined
-        : async (json) => {
-            const file = await storeFile(await currentContext(false), {
-              name: "code-result.json",
-              mime: "application/json",
-              data: Buffer.from(json),
-            });
-            return `/api/v1/files/${file.id}`;
-          },
-    );
+    return fitResult(result);
   };
 }
 
@@ -322,6 +294,12 @@ async function stillAllowed(
   }
 }
 
+const receipts = tables.idempotencyKey;
+const receiptFor = (actorId: string, key: string) =>
+  and(eq(receipts.actorId, actorId), eq(receipts.key, key));
+const receiptData = (op: string, data: unknown) =>
+  carriesSecret(op, data) ? withoutSecrets(data) : data;
+
 /**
  * Binds a keyed batch to its whole ordered list of writes before any of them
  * runs: the receipt `(actor, "code.apply.batch", key)` holds a hash of every
@@ -336,7 +314,7 @@ async function bindBatch(
   deadline: DispatchDeadline,
 ) {
   const print = fingerprint(z.array(applyStep), writes) ?? "";
-  await writeTransaction(
+  return writeTransaction(
     base.db,
     async (tx) => {
       const now = base.clock?.() ?? base.now;
@@ -348,14 +326,39 @@ async function bindBatch(
         print,
         now,
       );
-      if (first)
+      if (first) {
         await stillAllowed(
           base,
           tx,
           writes.map(({ op }) => op),
         );
-      else
-        await remember(tx, actorId, "code.apply.batch", key, print, null, now);
+        const [batch] = await tx
+          .select({ createdAt: receipts.createdAt })
+          .from(receipts)
+          .where(receiptFor(actorId, key));
+        return { key, createdAt: new Date(batch.createdAt) };
+      }
+      // replay has already pruned expired rows. Match literal keys (including
+      // any colons or SQL wildcards) and all positive step numbers.
+      const [legacy] = await tx
+        .select({ key: receipts.key })
+        .from(receipts)
+        .where(
+          and(
+            eq(receipts.actorId, actorId),
+            eq(receipts.op, "code.apply"),
+            sql`regexp_replace(${receipts.key}, ':[1-9][0-9]*$', '') = ${key} and ${receipts.key} <> ${key}`,
+          ),
+        )
+        .limit(1);
+      if (legacy)
+        // i18n-ignore: stable agent or HTTP protocol text
+        throw new OpError(
+          "conflict",
+          "This key has step receipts without a matching batch.",
+        );
+      await remember(tx, actorId, "code.apply.batch", key, print, null, now);
+      return { key, createdAt: now };
     },
     deadline,
   );
@@ -373,6 +376,7 @@ async function bindBatch(
 async function once(
   base: OpContext,
   actorId: string,
+  batch: Awaited<ReturnType<typeof bindBatch>>,
   key: string,
   step: z.infer<typeof applyStep>,
   deadline: DispatchDeadline,
@@ -385,9 +389,30 @@ async function once(
     async (tx): Promise<{ data: unknown } | { error: unknown }> => {
       const now = base.clock?.() ?? base.now;
       const first = await replay(tx, actorId, "code.apply", key, print, now);
+      // Each step holds its own transaction. Do not execute if the batch
+      // expired or was replaced between admission and this step.
+      const [bound] = await tx
+        .select({ key: receipts.key })
+        .from(receipts)
+        .where(
+          and(
+            receiptFor(actorId, batch.key),
+            eq(receipts.op, "code.apply.batch"),
+            eq(receipts.createdAt, batch.createdAt.toISOString()),
+          ),
+        );
+      if (!bound)
+        // i18n-ignore: stable agent or HTTP protocol text
+        throw new OpError("conflict", "The batch expired before this write.");
       if (first) {
         await stillAllowed(base, tx, [step.op]);
-        return first;
+        const data = receiptData(step.op, first.data);
+        if (!isDeepStrictEqual(data, first.data))
+          await tx
+            .update(receipts)
+            .set({ result: { data } })
+            .where(receiptFor(actorId, key));
+        return { data };
       }
       let data: unknown;
       try {
@@ -398,8 +423,17 @@ async function once(
         // what its operation committed on refusal.
         return { error };
       }
-      const kept = carriesSecret(step.op, data) ? withoutSecrets(data) : data;
-      await remember(tx, actorId, "code.apply", key, print, kept, now);
+      // replay expires receipts by createdAt. Even steps first completed on
+      // a retry must expire at the same instant as the batch.
+      await remember(
+        tx,
+        actorId,
+        "code.apply",
+        key,
+        print,
+        receiptData(step.op, data),
+        batch.createdAt,
+      );
       return { data };
     },
     deadline,
@@ -411,8 +445,7 @@ async function once(
 
 /**
  * Typed writes in order. The batch stops at the first failure. Each write's
- * full result comes back; past 8 KiB, large results are previews and the
- * full JSON is kept as a file.
+ * result comes back inline, with previews for large results.
  */
 export function prepareApply(
   actorId: string,
@@ -435,9 +468,16 @@ export function prepareApply(
     const lines: string[] = [];
     let failed: Failed | undefined;
     const steps = writes.map(({ op, input = {} }) => ({ op, input }));
+    let batch: Awaited<ReturnType<typeof bindBatch>> | undefined;
     if (idempotencyKey)
       try {
-        await bindBatch(first, actorId, idempotencyKey, steps, deadline);
+        batch = await bindBatch(
+          first,
+          actorId,
+          idempotencyKey,
+          steps,
+          deadline,
+        );
       } catch (error) {
         const [{ op, input }] = steps;
         const { code, message } = normalizeOpError(error, op);
@@ -478,11 +518,12 @@ export function prepareApply(
         return (await method.invoke(input, deadline)).data;
       };
       try {
-        const data = idempotencyKey
+        const data = batch
           ? await once(
               await currentContext(),
               actorId,
-              `${idempotencyKey}:${index + 1}`,
+              batch,
+              `${batch.key}:${index + 1}`,
               { op, input },
               deadline,
               run,
@@ -511,7 +552,7 @@ export function prepareApply(
     // i18n-ignore: stable agent or HTTP protocol text
     if (skipped.length) lines.push(`Not run: ${skipped.join(", ")}.`);
     return {
-      results: await fitApplied(applied, currentContext),
+      results: fitApplied(applied),
       ...(failed && { failed }),
       ...(skipped.length && { skipped }),
       text: lines.join("\n"),
@@ -519,32 +560,15 @@ export function prepareApply(
   };
 }
 
-/** Results past 8 KiB: large ones become previews of a stored full JSON. */
-async function fitApplied(
-  applied: Applied[],
-  currentContext: () => Promise<OpContext>,
-): Promise<Applied[]> {
-  const json = JSON.stringify(applied);
-  if (Buffer.byteLength(json) <= previewAt) return applied;
-  // A secret never goes into a file other workspace members can download.
-  const file = applied.some(({ op, data }) => carriesSecret(op, data))
-    ? undefined
-    : await storeFile(await currentContext(), {
-        name: "apply-result.json",
-        mime: "application/json",
-        data: Buffer.from(json),
-      })
-        .then(({ id }) => `/api/v1/files/${id}`)
-        .catch(() => undefined);
-  const hint = file
-    ? // i18n-ignore: stable agent or HTTP protocol text
-      `Preview only. The full JSON is at ${file}.`
-    : // i18n-ignore: stable agent or HTTP protocol text
-      "Preview only. Read the full record with execute.";
+/** Writes may return participant-only data. Never publish their JSON. */
+function fitApplied(applied: Applied[]): Applied[] {
+  if (bytes(applied) <= previewAt) return applied;
+  // i18n-ignore: stable agent or HTTP protocol text
+  const hint = "Preview only. Read the full record with execute.";
   const share = previewAt / 2 / applied.length;
   return applied.map((item) =>
     bytes(item.data) > share
-      ? { ...item, data: compactPayload(item.data, hint, file, share) }
+      ? { ...item, data: compactPayload(item.data, hint, undefined, share) }
       : item,
   );
 }
