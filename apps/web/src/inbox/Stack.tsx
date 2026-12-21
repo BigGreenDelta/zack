@@ -887,7 +887,7 @@ export function Stack({
 
       <nav
         aria-label={t("webInbox.viewStack")}
-        className="mt-11 flex h-11 w-full items-center justify-between gap-1 text-meta"
+        className="mt-11 flex min-h-11 w-full flex-wrap items-center justify-center gap-x-1 gap-y-0 text-meta sm:justify-between"
       >
         <FooterButton
           label={opened ? t("webInbox.toList") : t("webInbox.back")}
@@ -1031,10 +1031,11 @@ function FooterButton({
     <button
       type="button"
       {...rest}
-      className="press flex min-h-11 min-w-11 flex-1 touch-manipulation items-center justify-center gap-2 rounded-control px-2 max-sm:px-0 font-medium text-text-2 outline-none transition-opacity hover-fine:text-text focus-visible:outline-2 focus-visible:outline-strom disabled:opacity-30"
+      className="press flex min-h-11 min-w-11 flex-auto shrink-0 touch-manipulation items-center justify-center gap-2 rounded-control px-2 font-medium whitespace-nowrap text-text-2 outline-none transition-opacity hover-fine:text-text focus-visible:outline-2 focus-visible:outline-strom disabled:opacity-40 max-sm:px-1.5"
     >
-      <Kbd keys={keys} />
-      <span className="truncate">{label}</span>
+      {/* Keys mean nothing under a thumb: the phone shows the words alone. */}
+      <Kbd keys={keys} className="max-sm:hidden pointer-coarse:hidden" />
+      <span>{label}</span>
     </button>
   );
 }

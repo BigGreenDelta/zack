@@ -490,7 +490,7 @@ function Drawer({
       />
       <aside
         aria-label={t.title}
-        className="phone-sheet glass-sheet rim fixed z-30 flex overflow-hidden bg-sheet drawer-in max-md:inset-x-0 max-md:top-[calc(var(--safe-top,0px)+10px)] max-md:bottom-[var(--keyboard,0px)] max-md:rounded-t-[30px] md:top-3 md:right-3 md:bottom-3 md:w-[min(760px,calc(100vw-24px))] md:rounded-window"
+        className="phone-sheet glass-sheet rim fixed z-30 flex overflow-hidden bg-sheet drawer-in max-md:inset-x-0 max-md:top-[calc(var(--safe-top,0px)+10px)] max-md:bottom-[var(--keyboard,0px)] max-md:rounded-t-[30px] md:inset-y-0 md:right-0 md:w-[min(760px,100vw)] md:rounded-l-[18px]"
       >
         <nav className="flex w-56 shrink-0 flex-col gap-4 overflow-y-auto overscroll-contain border-r border-line p-3 no-scrollbar max-md:hidden">
           <Section title={t.rooms}>

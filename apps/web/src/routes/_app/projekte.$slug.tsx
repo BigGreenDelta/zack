@@ -2,6 +2,7 @@ import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { t as translate } from "@zack/i18n";
 import { useMemo } from "react";
 import { ProjectAssets } from "../../asse/Overview";
+import { ProjectCrm } from "../../crm/ProjectCrm";
 import { TaskGraph } from "../../graph/TaskGraph";
 import { type PlainKey, useT } from "../../i18n";
 import { useShortcut } from "../../keyboard/registry";
@@ -18,11 +19,13 @@ import { Timeline } from "../../timeline/Timeline";
 import { EmptyState } from "../../ui/EmptyState";
 import { docsQuery } from "../../wiki/actions";
 
-const viewKey: Record<ProjectView, PlainKey> = {
+const viewKey: Record<Exclude<ProjectView, "crm">, PlainKey> = {
   aufgaben: "webRoutes.projectViewTasks",
   timeline: "webRoutes.projectViewTimeline",
   graph: "webRoutes.projectViewGraph",
 };
+// i18n-ignore: product term, identical in German and English
+const CRM_LABEL = "CRM";
 /** Keys 1, 2, 3 follow the tabs, then the menu's views. */
 const viewOrder = [...areaViews.projekt.tabs, ...areaViews.projekt.more];
 type Tab = ProjectView;
@@ -30,7 +33,7 @@ type ProjectSearch = { tab?: Exclude<Tab, "aufgaben"> };
 
 export const Route = createFileRoute("/_app/projekte/$slug")({
   validateSearch: (search: Record<string, unknown>): ProjectSearch =>
-    search.tab === "timeline" || search.tab === "graph"
+    search.tab === "crm" || search.tab === "timeline" || search.tab === "graph"
       ? { tab: search.tab }
       : {},
   loader: async ({ context, params }) => {
@@ -80,6 +83,9 @@ function ProjectPage() {
     [list, project],
   );
   const parent = project?.parentId ? byId.get(project.parentId) : undefined;
+  // "CRM" is the same word in every language the app speaks.
+  const viewLabel = (view: Tab) =>
+    view === "crm" ? CRM_LABEL : t(viewKey[view]);
   const show = (next: Tab) =>
     void navigate({
       search: (previous) => ({
@@ -129,7 +135,7 @@ function ProjectPage() {
         }
         hue={hue(project.slug)}
         views={{
-          describe: (view) => ({ label: t(viewKey[view]) }),
+          describe: (view) => ({ label: viewLabel(view) }),
           value: tab,
           onChange: show,
         }}
@@ -142,7 +148,7 @@ function ProjectPage() {
           {ideas && <ProjectOrigin slug={slug} />}
         </div>
       )}
-      <div role="tabpanel" aria-label={t(viewKey[tab])}>
+      <div role="tabpanel" aria-label={viewLabel(tab)}>
         {tab === "aufgaben" && (
           <>
             <ProjectTasks project={project} subprojects={children} />
@@ -156,6 +162,7 @@ function ProjectPage() {
         {tab === "timeline" && (
           <Timeline project={project} subprojects={children} />
         )}
+        {tab === "crm" && <ProjectCrm project={project} />}
         {tab === "graph" && <TaskGraph project={project.slug} />}
       </div>
     </PageColumn>

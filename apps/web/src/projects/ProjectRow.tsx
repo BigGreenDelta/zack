@@ -124,7 +124,11 @@ export const ProjectRow = memo(function ProjectRow({
             </span>
           )}
         </div>
-        <StandInline project={project} tabIndex={selected ? 0 : -1} />
+        {/* The age flows inline after the update, inside its two lines,
+            instead of standing beside the whole block. */}
+        <div className="[&_button>span]:line-clamp-2 [&_button>span>*]:inline [&_button>span>*+*]:ml-1.5">
+          <StandInline project={project} tabIndex={selected ? 0 : -1} />
+        </div>
       </div>
       <div className="flex shrink-0 items-center gap-1 self-start pt-1">
         <span className="mr-3 flex max-sm:mr-1.5">

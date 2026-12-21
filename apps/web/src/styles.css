@@ -734,39 +734,33 @@
     0 10px 26px -8px rgb(70 120 255 / 0.6)
   );
 }
-/* A drop of chrome: "new" and the voice memo. */
+/* A drop of chrome: "new" and the voice memo. The same soft pearl as
+   `chrome-face` (the primary "Annehmen"), domed by one highlight from above;
+   no foil texture, so no dark smear sits under the glyph. */
 @utility chrome-orb {
   color: var(--color-on-chrome);
-  background-color: var(--look-chrome-orb-background-color, #dfe6f5);
+  background-color: var(--look-chrome-orb-background-color, #e4eaf7);
   background-image: var(
     --look-chrome-orb-background-image,
     radial-gradient(
       120% 70% at 50% 0%,
-      rgb(from var(--color-contrast) r g b / 0.95) 0 30%,
-      rgb(from var(--color-contrast) r g b / 0) 62%
+      rgb(from var(--color-contrast) r g b / 0.9) 0 28%,
+      rgb(from var(--color-contrast) r g b / 0) 64%
     ),
     linear-gradient(
       180deg,
-      rgb(from var(--color-contrast) r g b / 0.55),
-      rgb(226 233 248 / 0.5)
-    ),
-    var(--chrome-texture)
+      rgb(from var(--color-contrast) r g b / 0.95),
+      rgb(232 238 250 / 0.9) 55%,
+      rgb(214 223 242 / 0.96)
+    )
   );
-  background-size:
-    auto,
-    auto,
-    520% auto;
-  background-position:
-    0 0,
-    0 0,
-    62% 30%;
   box-shadow: var(
     --look-chrome-orb-box-shadow,
     inset 0 1px 0 #fff,
-    inset 0 0 0 1px rgb(from var(--color-contrast) r g b / 0.55),
-    inset 0 -3px 5px rgb(12 20 60 / 0.5),
-    0 1px 1px rgb(0 0 10 / 0.6),
-    0 10px 26px -6px rgb(70 120 255 / 0.75)
+    inset 0 0 0 1px rgb(from var(--color-contrast) r g b / 0.5),
+    inset 0 -2px 3px rgb(20 30 70 / 0.28),
+    0 1px 1px rgb(0 0 10 / 0.5),
+    0 10px 26px -8px rgb(70 120 255 / 0.55)
   );
 }
 
@@ -811,6 +805,30 @@
   mask-image: linear-gradient(
     #000 calc(100% - var(--fade, 96px)),
     transparent calc(100% - 12px)
+  );
+}
+
+/*
+ * The phone's page above the dock: rows are fully gone a few pixels before
+ * they would touch the floating pill, so nothing bleeds under its edge.
+ */
+@utility fade-dock {
+  -webkit-mask-image: linear-gradient(
+    #000 calc(100% - var(--dock) - 56px),
+    transparent calc(100% - var(--dock) + 6px)
+  );
+  mask-image: linear-gradient(
+    #000 calc(100% - var(--dock) - 56px),
+    transparent calc(100% - var(--dock) + 6px)
+  );
+}
+/* Behind the dock on a phone: a soft fall-off of the page's own ground. */
+@utility dock-scrim {
+  background: linear-gradient(
+    to top,
+    rgb(from var(--color-ink) r g b / 0.78) 0,
+    rgb(from var(--color-ink) r g b / 0.5) 45%,
+    rgb(from var(--color-ink) r g b / 0) 100%
   );
 }
 

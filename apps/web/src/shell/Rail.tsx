@@ -368,45 +368,76 @@ function RailNewTask() {
 }
 
 /**
- * The collapsed rail keeps five icons (`compact` in `nav.ts`); every other
- * place the full rail shows is one tap away here.
+ * The quiet "Mehr" at the foot of the rail. Expanded, it holds the places
+ * kept out of the list (Ideen, Asse, Schlüssel, only those switched on) and
+ * a jump to Agents. Collapsed, the rail keeps five icons (`compact` in
+ * `nav.ts`) and every other place is one tap away here.
  */
-function CompactMore() {
+function RailMore({ collapsed }: { collapsed: boolean }) {
   const t = useT();
   const visible = usePlaceVisible();
   const navigate = useNavigate();
   const path = useLocation({ select: (location) => location.pathname });
   const rest = navGroups
     .flatMap((group) => group.items)
-    .filter((item) => inRail(item) && !item.compact && visible(item.to));
+    .filter(
+      (item) =>
+        visible(item.to) &&
+        (item.secondary ||
+          (collapsed ? inRail(item) && !item.compact : item.to === "/agents")),
+    )
+    // Agents last: a jump into Team, not a place of its own.
+    .sort((a, b) => Number(a.to === "/agents") - Number(b.to === "/agents"));
   if (!rest.length) return null;
-  const current = rest.some((item) => railPlace(path) === item.to);
+  const current = rest.some(
+    (item) => item.secondary && railPlace(path) === item.to,
+  );
+  const items = rest.map((item) => ({
+    id: item.to,
+    label: t(item.label),
+    icon: <item.icon size={15} />,
+    shortcut: item.shortcut,
+    onSelect: () => void navigate({ to: item.to }),
+  }));
   return (
-    <div className="mt-3 hidden shrink-0 border-t border-line pt-3 rail-collapsed:flex">
-      <Menu
-        align="start"
-        label={t("shell.more")}
-        items={rest.map((item) => ({
-          id: item.to,
-          label: t(item.label),
-          icon: <item.icon size={15} />,
-          shortcut: item.shortcut,
-          onSelect: () => void navigate({ to: item.to }),
-        }))}
-        trigger={
-          <button
-            type="button"
-            className={cx(
-              itemClass,
-              "text-text-2 data-[popup-open]:bg-fill-2",
-              current && "glass-lit text-contrast",
-            )}
-          >
-            <IconMore size={17} className="shrink-0" />
-          </button>
-        }
-      />
-    </div>
+    <Menu
+      align="start"
+      label={t("shell.more")}
+      items={items}
+      trigger={
+        <button
+          type="button"
+          aria-label={collapsed ? t("shell.more") : undefined}
+          className={cx(
+            itemClass,
+            "w-full text-left text-text-2 data-[popup-open]:bg-fill-2 data-[popup-open]:text-contrast",
+            current && "glass-lit text-contrast",
+          )}
+        >
+          <IconMore size={17} className="shrink-0 opacity-85" />
+          {!collapsed && (
+            <span className="flex-1 truncate">{t("shell.more")}</span>
+          )}
+        </button>
+      }
+    />
+  );
+}
+
+/** Settings, one quiet icon beside the account. */
+function RailSettings() {
+  const t = useT();
+  return (
+    <Tooltip content={t("shell.settings")} side="right">
+      <button
+        type="button"
+        onClick={openSettings}
+        aria-label={t("shell.settings")}
+        className="press flex size-9 shrink-0 items-center justify-center rounded-[10px] text-text-2 outline-none transition-[background-color,color] duration-150 hover-fine:bg-fill-2 hover-fine:text-text focus-visible:outline-solid pointer-coarse:size-11 rail-collapsed:hidden"
+      >
+        <IconSettings size={17} />
+      </button>
+    </Tooltip>
   );
 }
 
@@ -558,8 +589,14 @@ export function Rail({
               group.items.some((item) => item.tree)
                 ? "min-h-[min(150px,100%)] shrink rail-collapsed:min-h-0"
                 : "shrink-0",
-              index > 0 &&
-                "mt-4 short:mt-1.5 short:border-t short:border-line short:pt-1.5 rail-collapsed:mt-3 rail-collapsed:border-t rail-collapsed:border-line rail-collapsed:pt-3",
+              // The workspace group sits at the foot, under one hairline.
+              group.footer
+                ? cx(
+                    "border-t border-line pt-2 short:pt-1.5 rail-collapsed:hidden",
+                    inDrawer ? "mt-4" : "mt-auto",
+                  )
+                : index > 0 &&
+                    "mt-4 short:mt-1.5 short:border-t short:border-line short:pt-1.5 rail-collapsed:mt-3 rail-collapsed:border-t rail-collapsed:border-line rail-collapsed:pt-3",
             )}
           >
             {group.label && (
@@ -587,10 +624,19 @@ export function Rail({
                     {item.tree && <ProjectTree inDrawer={inDrawer} />}
                   </li>
                 ))}
+              {group.footer && (
+                <li className="shrink-0 rail-collapsed:hidden">
+                  <RailMore collapsed={false} />
+                </li>
+              )}
             </ul>
           </section>
         ))}
-        {!inDrawer && <CompactMore />}
+        {!inDrawer && (
+          <div className="mt-auto hidden shrink-0 border-t border-line pt-3 rail-collapsed:flex">
+            <RailMore collapsed />
+          </div>
+        )}
       </div>
 
       <div className="mt-2 rail-collapsed:hidden">
@@ -602,8 +648,16 @@ export function Rail({
         </div>
       )}
       {!inDrawer && <RailNewTask />}
-      <div className={inDrawer ? "mt-3" : "mt-2"}>
-        <CurrentUser />
+      <div
+        className={cx(
+          "flex items-center gap-1 rail-collapsed:flex-col",
+          inDrawer ? "mt-3" : "mt-2",
+        )}
+      >
+        <div className="min-w-0 flex-1 rail-collapsed:flex-none">
+          <CurrentUser />
+        </div>
+        <RailSettings />
       </div>
     </nav>
   );

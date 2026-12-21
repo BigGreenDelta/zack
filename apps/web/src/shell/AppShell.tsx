@@ -317,11 +317,15 @@ export function AppShell({ children }: { children: ReactNode }) {
           <main
             id="main"
             data-file-drop="page"
-            className="md:glass-smoke max-md:fade-bottom relative min-w-0 flex-1 overflow-y-auto overscroll-contain [scrollbar-gutter:stable] [--fade:150px] max-md:pt-[var(--safe-top)] max-md:pb-[calc(var(--dock)+4rem)] md:shadow-[inset_1px_0_0_var(--color-line),var(--pane-depth)]"
+            className="md:glass-smoke max-md:fade-dock relative min-w-0 flex-1 overflow-y-auto overscroll-contain [scrollbar-gutter:stable] max-md:pt-[var(--safe-top)] max-md:pb-[calc(var(--dock)+4rem)] md:shadow-[inset_1px_0_0_var(--color-line),var(--pane-depth)]"
           >
             {children}
           </main>
         </div>
+        <div
+          aria-hidden="true"
+          className="dock-scrim pointer-events-none fixed inset-x-0 bottom-0 z-10 h-[calc(var(--dock)+28px)] md:hidden"
+        />
         <ShellTimer mobile />
         <Dock onMore={() => setMore(true)} more={more} />
         <MoreSheet open={more} onOpenChange={setMore} />

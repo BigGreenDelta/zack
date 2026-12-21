@@ -1266,9 +1266,11 @@ pub fn view(state: &State, _look: Look) -> El {
         },
     )));
     recent = recent.child(super::handoffs::view(state));
+    // As wide as Team and Verlauf, so the tabs stay put when switching between them.
     col().key("agents").w_full().grow(1.0).min_h(0.0).px(28.0).items_center()
-        .child(col().w_full().max_w(COLUMN).grow(1.0).min_h(0.0)
-            .child(header(messages::labels_agents(), Some(messages::desktop_agents_agents_intro().into()), Some(browser_button())))
+        .child(col().w_full().max_w(900.0).grow(1.0).min_h(0.0)
+            .child(super::pages::team_bar(Screen::Agents, vec![browser_button()]))
+            .child(label(messages::desktop_agents_agents_intro(), META, text_2()).wrap().px(8.0).pb(16.0))
             .child(col().key("agents-list").w_full().grow(1.0).min_h(0.0).gap(24.0).pb(24.0)
                 .scroll(rune::ScrollSpec { stick_bottom: false })
                 .child(hero)

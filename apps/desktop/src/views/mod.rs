@@ -65,6 +65,10 @@ const COMPACT_RAIL: f32 = 64.0;
 const RAIL_HEADING: f32 = 33.0;
 const RAIL_PROJECT: f32 = 31.0;
 const RAIL_DIVIDER: f32 = 9.0;
+/// The rail's daily places, above the project tree.
+const RAIL_PRIMARY: [Screen; 7] = [Screen::Today, Screen::Inbox, Screen::Pinnwand, Screen::Alle, Screen::Backlog, Screen::Zeit, Screen::Wiki];
+/// Folded under "Mehr" at the rail's foot. Agents and Verlauf are also Team's tabs.
+const RAIL_TOOLS: [Screen; 5] = [Screen::Ideen, Screen::Asse, Screen::Keys, Screen::Agents, Screen::Verlauf];
 pub const COLUMN: f32 = 760.0;
 
 pub fn icon(glyph: &'static Icon, size: f32, color: Color) -> El {
@@ -852,7 +856,8 @@ fn error_toast(message: &str, look: Look, upload_exit: bool) -> El {
 }
 
 fn nav_item(state: &State, screen: Screen, active: bool, badge: Option<usize>) -> El {
-    let caption = screen.label();
+    // The rail names the place for what is there, as on the web: "Aufgaben", not "Alle".
+    let caption = if screen == Screen::Alle { messages::nav_tasks() } else { screen.label() };
     let mut item = row()
         .key(format!("nav-{}", screen.key()))
         .role("button")
@@ -975,39 +980,35 @@ fn rail(state: &State, look: Look, insets: rune::ChromeInsets, win_h: f32) -> El
         .child(theme::orb(art, 22.0).child(icon(&icons::PLUS, 12.0, on_chrome())))
         .child(label(crate::i18n::messages::shell_new_task(), BODY, text_1()).grow(1.0))
         .child(keycap("C"));
+    // The places opened every day. Projekte comes last so its tree hangs under it.
+    let primary: Vec<Screen> = RAIL_PRIMARY.into_iter().filter(|item| state.screen_visible(*item)).collect();
     let mut nav = col().w_full().gap(2.0).child(new_task);
-    for item in Screen::NAV.into_iter().filter(|item| state.screen_visible(*item)) {
+    for item in primary.iter().copied() {
         let badge = (item == Screen::Inbox).then(|| state.model.waiting());
         nav = nav.child(nav_item(state, item, screen == item, badge));
     }
     nav = nav.child(row().w_full().center_y()
         .child(nav_item(state, Screen::Projects, screen == Screen::Projects, None).grow(1.0).min_w(0.0))
         .children(data.map(|_| round("rail-new-project", crate::i18n::messages::shell_new_project(), &icons::PLUS, State::new_project_from_rail))));
-    let more_items: Vec<Screen> = Screen::MORE
-        .into_iter()
-        .filter(|item| *item != Screen::Projects && state.screen_visible(*item))
-        .collect();
-    // The tree gets what the fixed rows leave, and holds only whole groups or a heading with at
-    // least one project under it: never a heading cut off empty under the bottom fade.
-    let nav_rows = 2 + Screen::NAV.into_iter().filter(|item| state.screen_visible(*item)).count();
+    // The quiet footer: Team, then the tools folded under "Mehr". Their `g` keys and palette
+    // entries reach them while folded.
+    let tools: Vec<Screen> = RAIL_TOOLS.into_iter().filter(|item| state.screen_visible(*item)).collect();
+    let tools_open = state.shell.tools_open && !tools.is_empty();
     let stack = |n: usize, h: f32, gap: f32| if n == 0 { 0.0 } else { n as f32 * h + (n - 1) as f32 * gap };
+    let footer_h = RAIL_DIVIDER
+        + stack(1 + usize::from(!tools.is_empty()), 32.0, 2.0)
+        + if tools_open { 2.0 + stack(tools.len(), 28.0, 0.0) } else { 0.0 }
+        + 12.0
+        + if state.time_on() { 46.0 } else { 0.0 }
+        + if data.is_some() { 60.0 } else { 0.0 };
     let fixed = (if band > 0.0 { band.max(TITLEBAR) } else { 64.0 })
         + 44.0
-        + stack(nav_rows, 32.0, 2.0)
-        + RAIL_DIVIDER
-        + 12.0 + stack(more_items.len(), 32.0, 2.0)
-        + if state.time_on() { 46.0 } else { 0.0 }
-        + if data.is_some() { 60.0 } else { 0.0 }
-        + 6.0;
-    // Before the first layout the window has no size yet: show the whole tree.
-    // A short window still keeps two group headings with a project under each; the lower nav
-    // group scrolls instead.
-    let mut room = if win_h > 0.0 {
-        (win_h - fixed - 8.0).max(2.0 * (RAIL_HEADING + RAIL_PROJECT))
-    } else {
-        f32::INFINITY
-    };
-    let budget = room;
+        + stack(primary.len() + 2, 32.0, 2.0)
+        + footer_h;
+    // The tree gets what is left and holds only whole rows: a group heading never stands
+    // alone, and nothing is cut off by the window's edge. Before the first layout the window
+    // has no size yet: show the whole tree.
+    let mut room = if win_h > 0.0 { (win_h - fixed - 14.0).max(0.0) } else { f32::INFINITY };
     let mut projects = col().w_full().gap(1.0);
     if let Some(data) = data {
         'tiers: for (tier, title) in [("firma", crate::i18n::messages::labels_tier_company()), ("produkt", crate::i18n::messages::labels_tier_products()), ("beratung", crate::i18n::messages::labels_tier_consulting())] {
@@ -1051,40 +1052,63 @@ fn rail(state: &State, look: Look, insets: rune::ChromeInsets, win_h: f32) -> El
             }
         }
     }
-    let mut more = col()
-        .w_full().min_h(0.0).shrink()
-        .px(12.0).pt(6.0).pb(6.0).gap(2.0)
-        .scroll(rune::ScrollSpec { stick_bottom: false })
-        .scroll_edge_fade(16.0);
-    for item in more_items.iter().copied() {
-        more = more.child(nav_item(state, item, screen == item, None));
-    }
-    // The project tree scrolls between the nav groups. In a short window the lower group can
-    // also scroll, keeping the timer and account controls within reach.
-    let mut used = if budget.is_finite() { budget - room } else { 0.0 };
-    // When the lower group must scroll, end its viewport between two rows rather than through
-    // one: the tree takes the slack.
-    let more_h = 12.0 + stack(more_items.len(), 32.0, 2.0);
-    if used > 0.0 && win_h > 0.0 {
-        let space = win_h - (fixed - RAIL_DIVIDER - more_h) - RAIL_DIVIDER - (used + 6.0) - 12.0;
-        if space < more_h - 12.0 && space > 0.0 {
-            used += (space + 2.0) % 34.0;
-        }
-    }
     let tree = col()
         .key("rail-projects")
         .w_full()
         .grow(1.0)
-        // Never squeezed to a sliver that shows half a heading: a short window keeps the
-        // heading and a few projects, and the lower group scrolls instead.
-        // Exactly the rows chosen above: never squeezed, so no heading is cut off empty.
-        .min_h(if used > 0.0 { used + 6.0 } else { 0.0 })
+        .min_h(0.0)
         .shrink()
         .px(12.0)
         .pb(6.0)
         .scroll(rune::ScrollSpec { stick_bottom: false })
         .scroll_edge_fade(24.0)
         .child(projects);
+    let team_lit = matches!(screen, Screen::Team | Screen::Agents | Screen::Verlauf);
+    let mut footer = col()
+        .key("rail-footer")
+        .w_full()
+        .px(12.0)
+        .gap(2.0)
+        // One hairline sets the workspace apart from the places above.
+        .child(col().key("rail-divider").w_full().px(10.0).pt(4.0).pb(4.0).child(el().w_full().h(1.0).fill(line())))
+        .child(nav_item(state, Screen::Team, team_lit, None));
+    if !tools.is_empty() {
+        // Agents and Verlauf light Team, their tab's place; only Ideen, Asse and Schlüssel light "Mehr".
+        let lit_tool = tools.contains(&screen) && !team_lit && !tools_open;
+        let mut toggle = row()
+            .key("rail-tools")
+            .role("button")
+            .label(crate::i18n::messages::shell_more())
+            .expanded(tools_open)
+            .focusable(true)
+            .press_on_return()
+            .w_full()
+            .h(32.0)
+            .px(10.0)
+            .gap(10.0)
+            .center_y()
+            .radius(12.0)
+            .hover_fill(fill_1())
+            .press_scale(0.98)
+            .motion(rune::tok::motion::SNAPPY)
+            .focus_ring(2.0, 1.0, strom().alpha(0.7))
+            .on_press_tx(|state: &mut State, _| state.shell.tools_open = !state.shell.tools_open)
+            .child(icon(&icons::MORE, 16.0, text_2()))
+            .child(label(crate::i18n::messages::shell_more(), BODY, if lit_tool { text_1() } else { text_2() }).grow(1.0))
+            .child(icon(&icons::CHEVRON, 12.0, text_2()).rotate(if tools_open { std::f32::consts::FRAC_PI_2 } else { 0.0 }));
+        if lit_tool {
+            toggle = toggle.fill(contrast().alpha(0.04));
+        }
+        footer = footer.child(toggle);
+        if tools_open {
+            // Tighter than the places above: a folded drawer, not a second nav.
+            let mut list = col().key("rail-tools-list").w_full().pl(12.0);
+            for item in tools {
+                list = list.child(nav_item(state, item, screen == item, None).h(28.0));
+            }
+            footer = footer.child(list);
+        }
+    }
     let mut rail = clear(
         col().key("rail").w(RAIL).min_w(RAIL).h_full(),
         look.vibrancy,
@@ -1093,9 +1117,7 @@ fn rail(state: &State, look: Look, insets: rune::ChromeInsets, win_h: f32) -> El
     .child(col().key("rail-search").w_full().px(12.0).pb(10.0).child(search))
     .child(col().key("rail-nav").w_full().px(12.0).child(nav))
     .child(tree)
-    // A hairline closes the project tree, so Alle Aufgaben never reads as one of its projects.
-    .child(col().key("rail-divider").w_full().px(22.0).py(4.0).child(el().w_full().h(1.0).fill(line_strong())))
-    .child(more.key("rail-more"))
+    .child(footer.pb(6.0))
     .children(state.time_on().then(|| col().key("rail-timer").w_full().px(12.0).pb(6.0).child(time::shell_timer(state))));
     if let Some(user) = data.map(|d| &d.me) {
         let account = row().key("settings-open").role("button").label(crate::i18n::messages::shell_settings())

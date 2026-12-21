@@ -13,14 +13,17 @@ use rune::{Align, DragPayload, KeyEvent, ScrollSpec, Side, TextStyle};
 /// Below 1140 px window width the Seitenbaum becomes a left drawer (adapted from the web's
 /// 1200 px breakpoint so Zack Desktop's 1180 px default window opens with the tree visible).
 const WIDE: f32 = 1140.0;
-const TREE: f32 = 264.0;
+const TREE: f32 = 240.0;
 const TOC_W: f32 = 216.0;
-const READING_W: f32 = 680.0;
-const ROW: f32 = 32.0;
+const READING_W: f32 = 720.0;
+const ROW: f32 = 30.0;
+/// The page title: Notion-sized, bold and tight, smaller than a list page's title.
+const DOC_TITLE: TextStyle = TextStyle::new(32.0, 700.0).lh(40.0).tracking(-0.9);
 
 static MORE: Icon = Icon { name: "zack-more", view: 16.0, body: r#"<g fill="currentColor"><circle cx="3.6" cy="8" r="1.2"/><circle cx="8" cy="8" r="1.2"/><circle cx="12.4" cy="8" r="1.2"/></g>"# }; // i18n-ignore: SVG artwork
 static LIST_TOC: Icon = Icon { name: "zack-toc", view: 16.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><path d="M2.6 4h10.8M4.6 8h8.8M4.6 12h6.8"/></g>"# }; // i18n-ignore: SVG artwork
 static DOWNLOAD: Icon = Icon { name: "zack-download", view: 16.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M8 2.6v7.6M5.2 7.4 8 10.2l2.8-2.8M2.8 12.8h10.4"/></g>"# }; // i18n-ignore: SVG artwork
+static DOC: Icon = Icon { name: "zack-doc", view: 16.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"><path d="M4.2 2.4h5.1l2.9 2.9v8.3H4.2z"/><path d="M9.2 2.5v2.9h2.9M6.2 8.2h3.8M6.2 10.6h2.8"/></g>"# }; // i18n-ignore: SVG artwork
 static COPY: Icon = Icon { name: "zack-copy-doc", view: 16.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><rect x="5.4" y="5.4" width="8.2" height="8.2" rx="1.6"/><path d="M10.6 5.4V3.8A1.4 1.4 0 0 0 9.2 2.4H3.8A1.4 1.4 0 0 0 2.4 3.8v5.4a1.4 1.4 0 0 0 1.4 1.4h1.6"/></g>"# }; // i18n-ignore: SVG artwork
 
 fn wide(cx: &Cx<State>) -> bool {
@@ -468,7 +471,7 @@ pub fn tree(state: &State, _look: Look, docked: bool) -> El {
         .gap(6.0)
         .center_y()
         .child(
-            well(row().h(34.0).grow(1.0).min_w(0.0).px(10.0).gap(7.0).center_y().radius(999.0))
+            well(row().h(30.0).grow(1.0).min_w(0.0).px(10.0).gap(7.0).center_y().radius(8.0))
                 .child(icon(&icons::SEARCH, 13.0, text_2()))
                 .child(
                     text_input(&state.wiki.search, META)
@@ -481,7 +484,23 @@ pub fn tree(state: &State, _look: Look, docked: bool) -> El {
                         .placeholder(messages::desktop_wiki_search_pages(), text_3())
                         .on_edit(|s: &mut State| &mut s.wiki.search),
                 )
-                .children(state.wiki.search.text.is_empty().then(|| keycap("/"))),
+                .help(messages::desktop_wiki_search_pages()),
+        )
+        // A new page is one quiet "+" beside the search, as in Notion's sidebar.
+        .child(
+            el().key("wiki-tree-new")
+                .role("button")
+                .label(messages::desktop_wiki_new_page())
+                .help(messages::desktop_wiki_new_page_shortcut(crate::keys::hint("wiki.new")))
+                .focusable(true)
+                .press_on_return()
+                .size(30.0, 30.0)
+                .center()
+                .radius(8.0)
+                .hover_fill(fill_1())
+                .focus_ring(2.0, 1.0, strom().alpha(0.7))
+                .on_press_tx(|s: &mut State, tx| s.wiki_new(tx))
+                .child(icon(&icons::PLUS, 15.0, text_2())),
         )
         .children(docked.then(|| {
             el().key("wiki-tree-hide")
@@ -496,39 +515,12 @@ pub fn tree(state: &State, _look: Look, docked: bool) -> El {
                 .child(icon(&icons::SIDEBAR, 14.0, text_3()))
         }));
 
-    let new_row = row()
-        .w_full()
-        .px(10.0)
-        .pb(10.0)
-        .child(
-            row()
-                .key("wiki-tree-new")
-                .role("button")
-                .label(messages::desktop_wiki_new_page())
-                .help(messages::desktop_wiki_new_page_shortcut(crate::keys::hint("wiki.new")))
-                .focusable(true)
-                .press_on_return()
-                .w_full()
-                .h(32.0)
-                .px(10.0)
-                .gap(8.0)
-                .center_y()
-                .radius(10.0)
-                .fill(fill_1())
-                .border(1.0, line())
-                .hover_fill(fill_2())
-                .on_press_tx(|s: &mut State, tx| s.wiki_new(tx))
-                .child(icon(&icons::PLUS, 13.0, text_2()))
-                .child(label(messages::desktop_wiki_new_page(), META_STRONG, text_1()).grow(1.0))
-                .child(keycap("N")),
-        );
-
     let body = if state.wiki.search.text.trim().is_empty() {
         rows(state)
     } else {
         hits(state)
     };
-    col().key("wiki-tree").w_full().grow(1.0).min_h(0.0).child(search_bar).child(new_row).child(body)
+    col().key("wiki-tree").w_full().grow(1.0).min_h(0.0).child(search_bar.pb(10.0)).child(body)
 }
 
 fn search_hit_row(state: &State, slug: &str, title: &str, snippet: Option<&str>, index: usize) -> El {
@@ -624,9 +616,9 @@ fn rows(state: &State) -> El {
         .w_full()
         .grow(1.0)
         .min_h(0.0)
-        .px(10.0)
+        .px(8.0)
         .pb(24.0)
-        .gap(14.0)
+        .gap(12.0)
         .scroll(ScrollSpec { stick_bottom: false });
     if state.wiki.docs.is_none() {
         return list.child(label(messages::desktop_wiki_loading(), META, text_3()).pl(10.0));
@@ -652,7 +644,7 @@ fn rows(state: &State) -> El {
                 .radius(10.0)
                 .hover_fill(fill_1())
                 .on_press_tx(move |s: &mut State, tx| s.wiki_open(&open, tx))
-                .child(icon(&icons::PIN, 12.0, strom()))
+                .child(icon(&icons::PIN, 12.0, text_2()))
                 .child(label(&doc.title, if active { META_STRONG } else { META }, if active { text_1() } else { text_2() }).truncate().grow(1.0).min_w(0.0));
             if active {
                 r = lit(r);
@@ -683,7 +675,7 @@ fn rows(state: &State) -> El {
                 s.wiki.drop = None;
                 s.wiki_move(&dragged.0, model::Target::Section(drop_project.clone()), tx);
             })
-            .child(label(&section.label, EYEBROW, text_3()).truncate().grow(1.0).min_w(0.0))
+            .child(label(&section.label, EYEBROW, text_2()).truncate().grow(1.0).min_w(0.0))
             .child(
                 el().key(format!("wiki-section-new-{section_key}"))
                     .role("button")
@@ -771,7 +763,7 @@ fn tree_row(state: &State, row_: &model::Row<'_>, current: Option<&str>, focused
         .pr(6.0)
         .gap(2.0)
         .center_y()
-        .radius(10.0)
+        .radius(7.0)
         .hover_fill(fill_1())
         .hover_group()
         .focus_ring(2.0, 0.0, strom().alpha(0.7))
@@ -859,6 +851,7 @@ fn tree_row(state: &State, row_: &model::Row<'_>, current: Option<&str>, focused
 
     item = item
         .child(chevron)
+        .child(icon(&DOC, 14.0, if active { text_1() } else { text_2() }).ml(1.0).mr(3.0))
         .child(
             label(&doc.title, if active { META_STRONG } else { META }, if active { text_1() } else { text_2() })
                 .truncate()
@@ -1089,20 +1082,20 @@ fn top_bar(state: &State, page: &Page, is_wide: bool, show_tree: bool, show_toc_
         .help(if is_pinned { messages::desktop_wiki_unpin_from_pinned() } else { messages::desktop_wiki_pin() })
         .focusable(true)
         .press_on_return()
-        .size(34.0, 34.0)
+        .size(32.0, 32.0)
         .center()
         .radius(999.0)
-        .fill(if is_pinned { strom().alpha(0.16) } else { Color::TRANSPARENT })
-        .hover_fill(if is_pinned { strom().alpha(0.24) } else { fill_1() })
+        .fill(if is_pinned { fill_2() } else { Color::TRANSPARENT })
+        .hover_fill(fill_2())
         .focus_ring(2.0, 2.0, strom().alpha(0.7))
         .on_press_tx(move |s: &mut State, tx| s.wiki_toggle_pin(&pin_slug, tx))
-        .child(icon(&icons::PIN, 15.0, if is_pinned { strom() } else { text_2() }));
+        .child(icon(&icons::PIN, 15.0, if is_pinned { text_1() } else { text_2() }));
 
     let page_actions = row()
-        .gap(4.0)
+        .gap(2.0)
         .center_y()
         .children(show_toc_button.then(|| {
-            ghost("wiki-toc-btn", messages::desktop_wiki_contents(), Some(&LIST_TOC), |s: &mut State, _| {
+            round("wiki-toc-btn", messages::desktop_wiki_contents(), &LIST_TOC, |s: &mut State, _| {
                 if let Some(p) = &mut s.wiki.page {
                     p.toc_menu = !p.toc_menu;
                 }
@@ -1124,7 +1117,7 @@ fn top_bar(state: &State, page: &Page, is_wide: bool, show_tree: bool, show_toc_
     row()
         .key("wiki-bar")
         .w_full()
-        .h(52.0)
+        .h(48.0)
         .pt(4.0)
         .gap(6.0)
         .center_y()
@@ -1370,10 +1363,15 @@ fn page_view(state: &State, page: &Page, look: Look, cx: &Cx<State>) -> El {
     // Title + meta line (`"Geändert von <name> · vor 3 Min."` per `wiki-design.md:16`).
     let author = actor_name(state, page.doc.updated_by.as_deref(), page.doc.editor.as_deref().or(page.doc.updated_by.as_deref()));
     let rel = ago(Some(&page.doc.updated_at)).unwrap_or_else(|| model::edited_at(&page.doc.updated_at));
-    let mut meta = match author {
+    let project_name = page.doc.project_id.as_ref()
+        .and_then(|id| state.model.data.as_ref().and_then(|d| d.projects.iter().find(|p| &p.id == id)))
+        .map_or(messages::desktop_wiki_general(), |p| p.name.as_str());
+    // One quiet line: where the page lives, who changed it and when.
+    let mut meta = format!("{project_name} · ");
+    meta.push_str(&match author {
         Some(who) => messages::desktop_wiki_edited_by(who),
         None => messages::desktop_wiki_edited().to_string(),
-    };
+    });
     if !rel.is_empty() {
         meta.push_str(&format!(" · {rel}"));
     }
@@ -1381,13 +1379,13 @@ fn page_view(state: &State, page: &Page, look: Look, cx: &Cx<State>) -> El {
     content = content.child(
         col()
             .w_full()
-            .pt(18.0)
-            .pb(18.0)
-            .gap(8.0)
+            .pt(36.0)
+            .pb(20.0)
+            .gap(10.0)
             .child(if state.wiki.locked {
-                label(if page.title.text.is_empty() { messages::desktop_wiki_untitled() } else { &page.title.text }, PAGE, text_1()).key("wiki-title").wrap().w_full()
+                label(if page.title.text.is_empty() { messages::desktop_wiki_untitled() } else { &page.title.text }, DOC_TITLE, text_1()).key("wiki-title").wrap().w_full()
             } else {
-                text_input(&page.title, PAGE)
+                text_input(&page.title, DOC_TITLE)
                     .key("wiki-title")
                     .label(messages::errors_field_timeline_title())
                     .w_full()
@@ -1418,8 +1416,9 @@ fn page_view(state: &State, page: &Page, look: Look, cx: &Cx<State>) -> El {
                     .w_full()
                     .gap(8.0)
                     .center_y()
-                    .child(label(meta, META, text_3()).help(model::edited_at(&page.doc.updated_at)).truncate().shrink().min_w(0.0))
-                    .child(status(page)),
+                    .child(label(meta, META, text_2()).help(model::edited_at(&page.doc.updated_at)).truncate().shrink().min_w(0.0))
+                    .child(status(page))
+                    .child(super::wiki_memory::chips(page).grow(1.0).min_w(0.0)),
             ),
     );
 

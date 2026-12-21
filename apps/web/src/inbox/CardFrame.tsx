@@ -121,22 +121,9 @@ export function CardFrame({
         />
       )}
 
-      {(ribbon || project) && (
-        <div className="relative flex shrink-0 items-center justify-between gap-2">
-          {ribbon ? <SourceRibbon source={source} label={ribbon} /> : <span />}
-          {project && (
-            <span
-              className="flex min-w-0 items-center gap-1.5 rounded-full py-1 pr-2.5 pl-2 text-meta font-semibold text-text shadow-[inset_0_0_0_1px_rgb(255_255_255/0.14)]"
-              style={{
-                background: `color-mix(in oklab, ${hue ?? "var(--color-silber)"} 26%, transparent)`,
-              }}
-            >
-              <Bead hue={hue} />
-              <span className="truncate" title={project.name}>
-                {project.name}
-              </span>
-            </span>
-          )}
+      {ribbon && (
+        <div className="relative flex shrink-0 items-center gap-2">
+          <SourceRibbon source={source} label={ribbon} />
         </div>
       )}
 
@@ -171,7 +158,16 @@ export function CardFrame({
             <Sub card={card} />
           </span>
         )}
-        <span className="ml-auto flex max-w-[45%] shrink-0 items-center gap-2 self-start pt-1.5">
+        {/* The project sits in the header line itself: no empty corner above. */}
+        <span className="ml-auto flex max-w-[55%] min-w-0 items-center gap-2.5 self-start pt-1.5">
+          {project && (
+            <span className="flex min-w-0 items-center gap-1.5 text-meta font-semibold text-text-2">
+              <Bead hue={hue} />
+              <span className="truncate" title={project.name}>
+                {project.name}
+              </span>
+            </span>
+          )}
           <Chip
             tone={
               card.chip === "draft"
@@ -180,6 +176,7 @@ export function CardFrame({
                   ? "gold"
                   : "default"
             }
+            className="shrink-0"
           >
             {card.eyebrow}
           </Chip>
@@ -254,7 +251,7 @@ export function CardFrame({
               tabIndex={active ? 0 : -1}
               onClick={onToggleDetail}
               aria-expanded={detailOpen}
-              className="press -my-2 flex min-h-11 shrink-0 items-center gap-1.5 rounded-control px-2 text-meta font-semibold text-strom outline-none focus-visible:outline-2 focus-visible:outline-strom"
+              className="press -my-2 flex min-h-11 shrink-0 items-center gap-1.5 rounded-control px-2 text-meta font-semibold text-strom-ink outline-none focus-visible:outline-2 focus-visible:outline-strom"
             >
               {detailOpen ? t("webInbox.less") : t("webInbox.details")}
               <Kbd keys={["D"]} />

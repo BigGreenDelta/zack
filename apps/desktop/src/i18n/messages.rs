@@ -12547,6 +12547,8 @@ pub fn web_history_after_prefix() -> &'static str { web_history_after_prefix_in(
 #[allow(unused_variables)]
 pub fn web_history_agent_create_in<T0: std::fmt::Display>(l: Lang, v_handle: T0) -> String { match l { Lang::En => ["created agent ".to_string(), v_handle.to_string()].concat(), Lang::De => ["hat den Agent ".to_string(), v_handle.to_string(), " angelegt".to_string()].concat() } }
 pub fn web_history_agent_create<T0: std::fmt::Display>(v_handle: T0) -> String { web_history_agent_create_in(lang(), v_handle) }
+pub fn web_history_agent_tag_in(l: Lang) -> &'static str { match l { Lang::En => "Agent", Lang::De => "Agent" } }
+pub fn web_history_agent_tag() -> &'static str { web_history_agent_tag_in(lang()) }
 pub fn web_history_agents_only_in(l: Lang) -> &'static str { match l { Lang::En => "Agents only", Lang::De => "Nur Agents" } }
 pub fn web_history_agents_only() -> &'static str { web_history_agents_only_in(lang()) }
 pub fn web_history_all_people_in(l: Lang) -> &'static str { match l { Lang::En => "Everyone", Lang::De => "Alle Personen" } }
@@ -12681,6 +12683,8 @@ pub fn web_history_entity_timeline_in(l: Lang) -> &'static str { match l { Lang:
 pub fn web_history_entity_timeline() -> &'static str { web_history_entity_timeline_in(lang()) }
 pub fn web_history_entity_win_in(l: Lang) -> &'static str { match l { Lang::En => "a win", Lang::De => "einen Erfolg" } }
 pub fn web_history_entity_win() -> &'static str { web_history_entity_win_in(lang()) }
+pub fn web_history_everything_in(l: Lang) -> &'static str { match l { Lang::En => "All", Lang::De => "Alle" } }
+pub fn web_history_everything() -> &'static str { web_history_everything_in(lang()) }
 #[allow(unused_variables)]
 pub fn web_history_evidence_add_in<T0: std::fmt::Display>(l: Lang, v_strength: T0) -> String { match l { Lang::En => ["recorded evidence (".to_string(), v_strength.to_string(), ")".to_string()].concat(), Lang::De => ["hat einen Beleg (".to_string(), v_strength.to_string(), ") festgehalten".to_string()].concat() } }
 pub fn web_history_evidence_add<T0: std::fmt::Display>(v_strength: T0) -> String { web_history_evidence_add_in(lang(), v_strength) }
@@ -12723,6 +12727,9 @@ pub fn web_history_field_nobody_in(l: Lang) -> &'static str { match l { Lang::En
 pub fn web_history_field_nobody() -> &'static str { web_history_field_nobody_in(lang()) }
 pub fn web_history_filter_by_person_in(l: Lang) -> &'static str { match l { Lang::En => "Filter by person", Lang::De => "Nach Person filtern" } }
 pub fn web_history_filter_by_person() -> &'static str { web_history_filter_by_person_in(lang()) }
+#[allow(unused_variables)]
+pub fn web_history_from_actor_in<T0: std::fmt::Display>(l: Lang, v_name: T0) -> String { match l { Lang::En => ["From ".to_string(), v_name.to_string()].concat(), Lang::De => ["Von ".to_string(), v_name.to_string()].concat() } }
+pub fn web_history_from_actor<T0: std::fmt::Display>(v_name: T0) -> String { web_history_from_actor_in(lang(), v_name) }
 pub fn web_history_hide_change_in(l: Lang) -> &'static str { match l { Lang::En => "Hide change", Lang::De => "Änderung ausblenden" } }
 pub fn web_history_hide_change() -> &'static str { web_history_hide_change_in(lang()) }
 pub fn web_history_history_revert_in(l: Lang) -> &'static str { match l { Lang::En => "undid a change", Lang::De => "hat eine Änderung rückgängig gemacht" } }
@@ -16061,8 +16068,17 @@ pub fn web_routes_task_count(v_count: i64) -> String { web_routes_task_count_in(
 pub fn web_routes_team_agent_in(l: Lang) -> &'static str { match l { Lang::En => "Agent", Lang::De => "Agent" } }
 pub fn web_routes_team_agent() -> &'static str { web_routes_team_agent_in(lang()) }
 #[allow(unused_variables)]
+pub fn web_routes_team_agent_count_in(l: Lang, v_count: i64) -> String { match l { Lang::En => [{ if v_count.abs() == 1 { [int(l, v_count), " agent".to_string()].concat() } else { [int(l, v_count), " agents".to_string()].concat() } }].concat(), Lang::De => [{ if v_count.abs() == 1 { [int(l, v_count), " Agent".to_string()].concat() } else { [int(l, v_count), " Agents".to_string()].concat() } }].concat() } }
+pub fn web_routes_team_agent_count(v_count: i64) -> String { web_routes_team_agent_count_in(lang(), v_count) }
+#[allow(unused_variables)]
+pub fn web_routes_team_all_tasks_in<T0: std::fmt::Display>(l: Lang, v_name: T0) -> String { match l { Lang::En => ["All tasks of ".to_string(), v_name.to_string()].concat(), Lang::De => ["Alle Aufgaben von ".to_string(), v_name.to_string()].concat() } }
+pub fn web_routes_team_all_tasks<T0: std::fmt::Display>(v_name: T0) -> String { web_routes_team_all_tasks_in(lang(), v_name) }
+#[allow(unused_variables)]
 pub fn web_routes_team_backlog_count_in<T0: std::fmt::Display>(l: Lang, v_count: T0) -> String { match l { Lang::En => [v_count.to_string(), " in Backlog".to_string()].concat(), Lang::De => [v_count.to_string(), " im Backlog".to_string()].concat() } }
 pub fn web_routes_team_backlog_count<T0: std::fmt::Display>(v_count: T0) -> String { web_routes_team_backlog_count_in(lang(), v_count) }
+#[allow(unused_variables)]
+pub fn web_routes_team_blocked_count_in<T0: std::fmt::Display>(l: Lang, v_count: T0) -> String { match l { Lang::En => [v_count.to_string(), " blocked".to_string()].concat(), Lang::De => [v_count.to_string(), " blockiert".to_string()].concat() } }
+pub fn web_routes_team_blocked_count<T0: std::fmt::Display>(v_count: T0) -> String { web_routes_team_blocked_count_in(lang(), v_count) }
 #[allow(unused_variables)]
 pub fn web_routes_team_doing_count_in<T0: std::fmt::Display>(l: Lang, v_count: T0) -> String { match l { Lang::En => [v_count.to_string(), " in progress".to_string()].concat(), Lang::De => [v_count.to_string(), " in Arbeit".to_string()].concat() } }
 pub fn web_routes_team_doing_count<T0: std::fmt::Display>(v_count: T0) -> String { web_routes_team_doing_count_in(lang(), v_count) }
@@ -16080,11 +16096,15 @@ pub fn web_routes_team_nothing_in_progress_in(l: Lang) -> &'static str { match l
 pub fn web_routes_team_nothing_in_progress() -> &'static str { web_routes_team_nothing_in_progress_in(lang()) }
 pub fn web_routes_team_now_in(l: Lang) -> &'static str { match l { Lang::En => "Now", Lang::De => "Jetzt" } }
 pub fn web_routes_team_now() -> &'static str { web_routes_team_now_in(lang()) }
+pub fn web_routes_team_owner_in(l: Lang) -> &'static str { match l { Lang::En => "Owner", Lang::De => "Inhaber" } }
+pub fn web_routes_team_owner() -> &'static str { web_routes_team_owner_in(lang()) }
 pub fn web_routes_team_page_title_in(l: Lang) -> &'static str { match l { Lang::En => "Team · Zack", Lang::De => "Team · Zack" } }
 pub fn web_routes_team_page_title() -> &'static str { web_routes_team_page_title_in(lang()) }
 #[allow(unused_variables)]
 pub fn web_routes_team_review_count_in(l: Lang, v_count: i64) -> String { match l { Lang::En => [{ if v_count.abs() == 1 { [int(l, v_count), " awaiting approval".to_string()].concat() } else { [int(l, v_count), " awaiting approval".to_string()].concat() } }].concat(), Lang::De => [{ if v_count.abs() == 1 { [int(l, v_count), " wartet auf Freigabe".to_string()].concat() } else { [int(l, v_count), " warten auf Freigabe".to_string()].concat() } }].concat() } }
 pub fn web_routes_team_review_count(v_count: i64) -> String { web_routes_team_review_count_in(lang(), v_count) }
+pub fn web_routes_team_unassigned_in(l: Lang) -> &'static str { match l { Lang::En => "Unassigned", Lang::De => "Ohne Zuweisung" } }
+pub fn web_routes_team_unassigned() -> &'static str { web_routes_team_unassigned_in(lang()) }
 #[allow(unused_variables)]
 pub fn web_routes_team_unassigned_count_in<T0: std::fmt::Display>(l: Lang, v_count: T0) -> String { match l { Lang::En => [v_count.to_string(), " unassigned".to_string()].concat(), Lang::De => [v_count.to_string(), " ohne Zuständige".to_string()].concat() } }
 pub fn web_routes_team_unassigned_count<T0: std::fmt::Display>(v_count: T0) -> String { web_routes_team_unassigned_count_in(lang(), v_count) }

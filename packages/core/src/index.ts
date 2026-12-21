@@ -52,6 +52,7 @@ export type {
   ManifestEntry,
   OpKind,
 } from "./contract.ts";
+export * from "./crm.ts";
 export type { Db } from "./db/index.ts";
 export {
   createDb,
@@ -60,6 +61,12 @@ export {
 } from "./db/index.ts";
 export { requestArea } from "./db/record-areas.ts";
 export * as schema from "./db/schema.ts";
+export {
+  type CrmInteractionKind,
+  type CrmStage,
+  crmInteractionKinds,
+  crmStages,
+} from "./db/schema.ts";
 export type {
   PromptBundleEntry,
   SkillBundleEntry,

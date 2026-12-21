@@ -187,7 +187,7 @@ export function SnoozeMenu({
             )}
           >
             <span className="flex-1 truncate text-left">{t(preset.label)}</span>
-            <span className="tabular text-[12.5px] font-normal text-text-3">
+            <span className="tabular text-[12.5px] font-normal text-text-2">
               {preset.id === "hour"
                 ? formatDate(language, preset.at, {
                     hour: "2-digit",

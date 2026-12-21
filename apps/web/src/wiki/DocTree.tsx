@@ -18,7 +18,6 @@ import { useProjects } from "../shell/data";
 import { cx } from "../ui/cx";
 import {
   IconChevron,
-  IconFolder,
   IconForward,
   IconLink,
   IconMore,
@@ -89,9 +88,9 @@ export function useSections() {
 }
 
 const rowBase =
-  "group/row relative flex h-[34px] items-center rounded-[10px] text-[14px] font-medium outline-none transition-colors duration-150 pointer-coarse:h-11 pointer-coarse:text-body";
+  "group/row relative flex h-[30px] items-center rounded-[6px] text-[14px] outline-none transition-colors duration-100 pointer-coarse:h-11 pointer-coarse:text-body";
 const rowAction =
-  "press flex size-6 items-center justify-center rounded-control text-text-3 outline-none hover-fine:bg-contrast/[0.08] hover-fine:text-text focus-visible:outline-solid pointer-coarse:size-9";
+  "press flex size-6 items-center justify-center rounded-[5px] text-text-2 outline-none hover-fine:bg-fill-3 hover-fine:text-text focus-visible:outline-solid pointer-coarse:size-9";
 
 /**
  * The page tree (Seitenbaum): search, "Neue Seite", Angeheftet, then one
@@ -332,7 +331,7 @@ export function DocTree({
         className={cx(
           rowBase,
           active
-            ? "glass-lit text-text"
+            ? "bg-fill-2 font-medium text-text"
             : "text-text-2 hover-fine:bg-fill-1 hover-fine:text-text",
           indicator === "inside" &&
             "bg-strom/15 shadow-[inset_0_0_0_1.5px_rgb(111_157_255/0.6)]",
@@ -370,7 +369,7 @@ export function DocTree({
               "pointer-events-none absolute right-1 h-0.5 rounded-full bg-strom",
               indicator === "before" ? "-top-px" : "-bottom-px",
             )}
-            style={{ left: 10 + depth * 14 }}
+            style={{ left: 10 + depth * 16 }}
           />
         )}
         {node.children.length > 0 && (
@@ -381,11 +380,11 @@ export function DocTree({
               expanded ? t("webWiki.zuklappen") : t("webWiki.aufklappen")
             }
             onClick={() => toggle(node)}
-            className="absolute z-[1] flex size-5 items-center justify-center rounded-[5px] text-text-3 outline-none hover-fine:bg-contrast/[0.08] hover-fine:text-text pointer-coarse:size-8"
-            style={{ left: 4 + depth * 14 }}
+            className="absolute z-[1] flex size-5 items-center justify-center rounded-[4px] text-text-3 outline-none hover-fine:bg-fill-3 hover-fine:text-text pointer-coarse:size-8"
+            style={{ left: 4 + depth * 16 }}
           >
             <IconChevron
-              size={12}
+              size={10}
               className={cx(
                 "transition-transform duration-150 ease-[var(--ease-out)] motion-reduce:transition-none",
                 expanded && "rotate-90",
@@ -415,11 +414,14 @@ export function DocTree({
             "flex h-full min-w-0 flex-1 items-center rounded-control pr-2 outline-none group-hover/row:pr-14 group-focus-within/row:pr-14 focus-visible:outline-solid",
             active && "pointer-coarse:pr-20",
           )}
-          style={{ paddingLeft: 26 + depth * 14 }}
+          style={{ paddingLeft: 26 + depth * 16 }}
         >
-          <span className={cx("truncate", active && "font-semibold")}>
-            {node.title}
-          </span>
+          <IconWiki
+            size={14}
+            aria-hidden="true"
+            className="mr-2 shrink-0 text-text-3"
+          />
+          <span className="truncate">{node.title}</span>
         </Link>
         <div
           className={cx(
@@ -463,7 +465,7 @@ export function DocTree({
         {/* biome-ignore lint/a11y/noStaticElementInteractions: drop zone for dragging a page to the top level of a section */}
         <div
           className={cx(
-            "group/section flex h-8 items-center justify-between rounded-[10px] pr-1 pl-2.5",
+            "group/section flex h-7 items-center justify-between rounded-[6px] pr-1 pl-2",
             sectionDrop === section.project && "bg-strom/15",
           )}
           onDragOver={(event) => {
@@ -485,9 +487,8 @@ export function DocTree({
             endDrag();
           }}
         >
-          <span className="flex min-w-0 items-center gap-1.5 truncate text-eyebrow font-semibold text-text-3">
-            {section.project && <IconFolder size={12} className="shrink-0" />}
-            <span className="truncate">{section.label}</span>
+          <span className="min-w-0 truncate text-[12px] font-medium text-text-3">
+            {section.label}
           </span>
           <Tooltip
             content={t("webWiki.newPageInSection", { label: section.label })}
@@ -518,9 +519,28 @@ export function DocTree({
   const trimmed = query.trim();
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      <div className="flex items-center gap-1.5 px-3 pb-3">
-        <label className="well group/search flex h-9 min-w-0 flex-1 items-center gap-2 rounded-full px-3 text-text-2 transition-shadow duration-150 focus-within:shadow-[inset_0_0_0_1.5px_var(--color-strom),0_0_0_4px_rgb(111_157_255/0.2)] pointer-coarse:h-11">
-          <IconSearch size={14} className="shrink-0" />
+      <div className="flex h-8 items-center justify-between pr-2 pl-3">
+        <Link
+          to="/wiki"
+          onClick={onNavigate}
+          className="rounded-[6px] px-1.5 py-1 text-[13px] font-semibold text-text-2 outline-none transition-colors duration-150 hover-fine:bg-fill-1 hover-fine:text-text focus-visible:outline-solid"
+        >
+          {t("nav.wiki")}
+        </Link>
+        <Tooltip content={t("webWiki.neueSeite")} shortcut="wiki.new">
+          <button
+            type="button"
+            aria-label={t("webWiki.neueSeite")}
+            onClick={() => newPage()}
+            className="press flex size-7 shrink-0 items-center justify-center rounded-[6px] text-text-2 outline-none transition-colors duration-150 hover-fine:bg-fill-2 hover-fine:text-text focus-visible:outline-solid pointer-coarse:size-11"
+          >
+            <IconPlus size={15} />
+          </button>
+        </Tooltip>
+      </div>
+      <div className="px-3 pt-1 pb-3">
+        <label className="group/search flex h-8 min-w-0 items-center gap-2 rounded-[6px] bg-fill-1 px-2.5 text-text-2 shadow-[inset_0_0_0_1px_var(--color-line)] transition-shadow duration-150 focus-within:shadow-[inset_0_0_0_1.5px_var(--color-strom)] pointer-coarse:h-11">
+          <IconSearch size={13} className="shrink-0" />
           <input
             ref={searchField}
             value={query}
@@ -552,19 +572,6 @@ export function DocTree({
           />
           <Kbd shortcut="search" className="group-focus-within/search:hidden" />
         </label>
-        {/* The start page has its own "Neue Seite": one way there, not two. */}
-        {current !== undefined && (
-          <Tooltip content={t("webWiki.neueSeite")} shortcut="wiki.new">
-            <button
-              type="button"
-              aria-label={t("webWiki.neueSeite")}
-              onClick={() => newPage()}
-              className="press flex size-9 shrink-0 items-center justify-center rounded-full text-text-2 outline-none transition-colors duration-150 hover-fine:bg-fill-2 hover-fine:text-text focus-visible:outline-solid pointer-coarse:size-11"
-            >
-              <IconPlus />
-            </button>
-          </Tooltip>
-        )}
       </div>
 
       <div data-doc-tree className="flex min-h-0 flex-1 flex-col">
@@ -584,15 +591,14 @@ export function DocTree({
             aria-label={t("webWiki.seitenbaum")}
             tabIndex={-1}
             onKeyDown={onKeyDown}
-            className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto overscroll-contain px-3 pb-6"
+            className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto overscroll-contain px-2 pb-6"
           >
             {pinned.length > 0 && (
               <section
                 className="flex flex-col gap-px"
                 aria-label={t("webWiki.angeheftet")}
               >
-                <div className="flex h-8 items-center gap-1.5 pl-2.5 text-eyebrow font-semibold text-text-3">
-                  <IconPin size={12} />
+                <div className="flex h-7 items-center pl-2 text-[12px] font-medium text-text-3">
                   {t("webWiki.angeheftet")}
                 </div>
                 {pinned.map((doc) => (
@@ -605,10 +611,15 @@ export function DocTree({
                       rowBase,
                       "pr-2 pl-[26px] focus-visible:outline-solid",
                       doc.slug === current
-                        ? "text-text"
+                        ? "bg-fill-2 font-medium text-text"
                         : "text-text-2 hover-fine:bg-fill-1 hover-fine:text-text",
                     )}
                   >
+                    <IconPin
+                      size={13}
+                      aria-hidden="true"
+                      className="mr-2 shrink-0 text-text-3"
+                    />
                     <span className="truncate">{doc.title}</span>
                   </Link>
                 ))}
@@ -632,7 +643,7 @@ export function DocTree({
       </div>
       {/* Quiet links at the end of the tree (Archiv, Ruhend & Verblasst,
           Import-Prüfung), never tabs. The docked tree adds its hide button here. */}
-      <div className="flex min-h-12 flex-wrap items-center gap-1 border-t border-line px-3 py-2">
+      <div className="flex min-h-11 flex-wrap items-center gap-1 border-t border-line px-2 py-1.5">
         {archived.length > 0 && <ArchiveLink count={archived.length} />}
         <MemoryViewLinks />
         <span className="flex-1" />
@@ -708,9 +719,9 @@ export function SearchResults({
         }
       }}
       className={cx(
-        "flex flex-col gap-0.5 rounded-[10px] px-2.5 py-2 text-[14px] font-medium outline-none transition-colors duration-150 focus-visible:outline-solid",
+        "flex flex-col gap-0.5 rounded-[6px] px-2 py-1.5 text-[14px] outline-none transition-colors duration-150 focus-visible:outline-solid",
         slug === current
-          ? "glass-lit text-text"
+          ? "bg-fill-2 text-text"
           : "text-text-2 hover-fine:bg-fill-1 hover-fine:text-text focus-visible:bg-fill-1",
       )}
     >

@@ -871,6 +871,11 @@ impl State {
         // Heute opens on the day's tasks; its routines are one link away.
         self.asse.heute_routines = false;
         self.model.show(screen);
+        // A folded tool opened by its key or the palette unfolds "Mehr", so the rail shows
+        // where you are. Agents and Verlauf light Team instead.
+        if matches!(screen, Screen::Ideen | Screen::Asse | Screen::Keys) {
+            self.shell.tools_open = true;
+        }
         self.inbox_check();
         self.close_overlays(tx);
         self.drag.snap([0.0, 0.0]);

@@ -990,5 +990,17 @@
   "webHistory.keyOther": {
     "en": "changed {keys}",
     "de": "hat {keys} geändert"
+  },
+  "webHistory.everything": {
+    "en": "All",
+    "de": "Alle"
+  },
+  "webHistory.fromActor": {
+    "en": "From {name}",
+    "de": "Von {name}"
+  },
+  "webHistory.agentTag": {
+    "en": "Agent",
+    "de": "Agent"
   }
 }

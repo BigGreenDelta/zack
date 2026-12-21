@@ -1,0 +1,206 @@
+import { parseArgs } from "node:util";
+import {
+  fetchApi,
+  getCredentials,
+  RemoteError,
+  responseData,
+} from "./client.ts";
+import { Usage } from "./commands.ts";
+
+export const crmUsage = `Usage:
+  zack crm list [--project <slug>] [--stage <stage>] [--q <text>] [--json]
+  zack crm add --project <slug> --name <name> [--company <company>] [--role <role>]
+               [--email <email>] [--phone <phone>] [--stage <stage>] [--value <eur>]
+               [--next <text>] [--next-on <YYYY-MM-DD>] [--notes <notes>] [--json]
+  zack crm stage <contactId> <stage> [--next <text>] [--json]
+  zack crm log <contactId> --title <title> [--kind meeting|call|email|note]
+               [--summary <text>] [--follow-up <taskTitle>] [--json]
+  zack crm show <contactId> [--json]
+Stages: lead, contacted, meeting, proposal, won, lost.`;
+
+const flags: Record<string, string[]> = {
+  list: ["project", "stage", "q"],
+  add: [
+    "project",
+    "name",
+    "company",
+    "role",
+    "email",
+    "phone",
+    "stage",
+    "value",
+    "next",
+    "next-on",
+    "notes",
+  ],
+  stage: ["next"],
+  log: ["title", "kind", "summary", "follow-up"],
+  show: [],
+};
+function parse(action: string, args: string[]) {
+  if (!Object.hasOwn(flags, action)) throw new Usage(crmUsage);
+  const options: Record<string, { type: "string" }> = {};
+  for (const name of flags[action]) options[name] = { type: "string" };
+  try {
+    const { positionals, values } = parseArgs({
+      args,
+      options: { ...options, json: { type: "boolean" } },
+      allowPositionals: true,
+    });
+    const { json: _, ...fields } = values;
+    return {
+      positionals,
+      fields: fields as Record<string, string | undefined>,
+    };
+  } catch {
+    throw new Usage(crmUsage);
+  }
+}
+
+function cents(value: string) {
+  const match = /^(\d+)(?:[.,](\d{1,2}))?$/.exec(value);
+  if (!match)
+    throw new Usage(
+      "Use a non-negative euro amount with at most two decimal places.",
+    );
+  const amount =
+    Number(match[1]) * 100 + Number((match[2] ?? "").padEnd(2, "0"));
+  if (amount > 2147483647)
+    throw new Usage("The maximum value is 21474836.47 EUR.");
+  return amount;
+}
+
+async function api<T>(path: string, body?: unknown) {
+  const credentials = await getCredentials();
+  if (!credentials)
+    throw new RemoteError(
+      "unauthorized",
+      "Run zack login or zack connect first.",
+    );
+  const response = await fetchApi(
+    credentials.url,
+    `/api/v1/crm/${path}`,
+    {
+      method: body === undefined ? "GET" : "POST",
+      headers: { "content-type": "application/json", "x-zack-via": "cli" },
+      body: body === undefined ? undefined : JSON.stringify(body),
+      signal: credentials.signal,
+    },
+    credentials,
+  );
+  return responseData<T>(response);
+}
+
+type Contact = {
+  id: string;
+  name: string;
+  company: string | null;
+  stage: string;
+  project: { slug: string };
+  nextStep: string | null;
+  nextStepOn: string | null;
+  valueCents: number | null;
+  role: string | null;
+  phone: string | null;
+  email: string | null;
+  notes: string | null;
+  owner: { handle: string } | null;
+};
+type Entry = {
+  kind: string;
+  title: string;
+  summary: string | null;
+  occurredAt: string;
+  taskNum?: number | null;
+};
+const line = (row: Contact) =>
+  [
+    row.id,
+    row.name,
+    row.company,
+    row.project.slug,
+    row.stage,
+    row.valueCents === null ? null : `${(row.valueCents / 100).toFixed(2)} EUR`,
+    row.nextStep,
+    row.nextStepOn,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+
+export async function runCrmCommand([action, ...args]: string[]) {
+  const { positionals, fields } = parse(action, args);
+  const [id, stage] = positionals;
+  const expected =
+    action === "stage" ? 2 : action === "show" || action === "log" ? 1 : 0;
+  if (positionals.length !== expected || positionals.some((v) => !v.trim()))
+    throw new Usage(crmUsage);
+  if (action === "list") {
+    const query = new URLSearchParams();
+    for (const [key, value] of Object.entries(fields))
+      if (value !== undefined) query.set(key, value);
+    const data = await api<{ contacts: Contact[] }>(
+      `contacts${query.size ? `?${query}` : ""}`,
+    );
+    return {
+      data,
+      summary: `${data.contacts.length} contacts`,
+      text: data.contacts.map(line).join("\n") || "No contacts.",
+    };
+  }
+  if (action === "show") {
+    const data = await api<{ contact: Contact; interactions: Entry[] }>(
+      `contact?${new URLSearchParams({ id })}`,
+    );
+    const c = data.contact;
+    const text = [
+      line(c),
+      c.role,
+      c.email,
+      c.phone,
+      c.owner && `@${c.owner.handle}`,
+      c.notes,
+      ...data.interactions.map((e) =>
+        [
+          `${e.occurredAt} · ${e.kind} · ${e.title}`,
+          e.taskNum && `Z-${e.taskNum}`,
+          e.summary,
+        ]
+          .filter(Boolean)
+          .join(" · "),
+      ),
+    ]
+      .filter(Boolean)
+      .join("\n");
+    return { data, summary: c.name, text };
+  }
+  if (action === "log") {
+    if (!fields.title) throw new Usage(crmUsage);
+    const { title, kind, summary, "follow-up": follow } = fields;
+    const data = await api<{ interaction: Entry; task?: { num: number } }>(
+      "interaction",
+      {
+        contactId: id,
+        title,
+        kind,
+        summary,
+        createFollowUpTask:
+          follow === undefined ? undefined : { title: follow },
+      },
+    );
+    const text = `${data.interaction.kind} · ${data.interaction.title}${data.task ? ` · Z-${data.task.num}` : ""}`;
+    return { data, summary: text, text };
+  }
+  if (action === "add" && (!fields.name || !fields.project))
+    throw new Usage(crmUsage);
+  const { value, next: nextStep, "next-on": nextStepOn, ...rest } = fields;
+  const data =
+    action === "add"
+      ? await api<Contact>("contacts", {
+          ...rest,
+          nextStep,
+          nextStepOn,
+          valueCents: value === undefined ? undefined : cents(value),
+        })
+      : await api<Contact>("contact-update", { id, stage, nextStep });
+  return { data, summary: data.name, text: line(data) };
+}

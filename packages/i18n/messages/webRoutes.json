@@ -278,5 +278,25 @@
   "webRoutes.notFoundPageTitle": {
     "en": "Not found · Zack",
     "de": "Nicht gefunden · Zack"
+  },
+  "webRoutes.teamBlockedCount": {
+    "en": "{count} blocked",
+    "de": "{count} blockiert"
+  },
+  "webRoutes.teamAgentCount": {
+    "en": "{count, plural, one {# agent} other {# agents}}",
+    "de": "{count, plural, one {# Agent} other {# Agents}}"
+  },
+  "webRoutes.teamOwner": {
+    "en": "Owner",
+    "de": "Inhaber"
+  },
+  "webRoutes.teamUnassigned": {
+    "en": "Unassigned",
+    "de": "Ohne Zuweisung"
+  },
+  "webRoutes.teamAllTasks": {
+    "en": "All tasks of {name}",
+    "de": "Alle Aufgaben von {name}"
   }
 }

@@ -8,8 +8,8 @@
  * menu is not counted.
  */
 
-/** A project's page: tasks and timeline; the graph is in the menu. */
-export const projectTabs = ["aufgaben", "timeline"] as const;
+/** A project's page: tasks, its CRM and timeline; the graph is in the menu. */
+export const projectTabs = ["aufgaben", "crm", "timeline"] as const;
 export const projectMoreViews = ["graph"] as const;
 export type ProjectView =
   | (typeof projectTabs)[number]

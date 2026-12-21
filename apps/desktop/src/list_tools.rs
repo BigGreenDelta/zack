@@ -112,6 +112,8 @@ pub fn compare(
 #[derive(Default)]
 pub struct Lists {
     pub team_owner: Option<String>,
+    /// People on the Team roster folded the other way from their default (you open, others closed).
+    pub team_toggled: std::collections::HashSet<String>,
     pub trash_focused: bool,
     pub selection: crate::task_selection::Selection,
     pub trash_open: bool,

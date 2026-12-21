@@ -52,6 +52,7 @@ import {
   removeConnection,
   updateStandingBlocks,
 } from "./connect-install.ts";
+import { crmUsage, runCrmCommand } from "./crm-command.ts";
 import { doctor, wakeLines } from "./doctor.ts";
 import {
   embeddedManifest,
@@ -440,6 +441,15 @@ async function main(argv: string[]) {
         "Run zack login before fetching a credential.",
       );
     await getCredential(credential, rest.slice(1));
+    return;
+  }
+  if (first === "crm") {
+    if (help) {
+      console.log(crmUsage);
+      return;
+    }
+    const result = await runCrmCommand(rest);
+    print(result.data, result.summary, [], json, result.text);
     return;
   }
   const discovery =
