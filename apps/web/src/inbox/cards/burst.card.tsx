@@ -74,11 +74,12 @@ function useCards(items: InboxItem[]): Card[] {
       .find(
         (candidate): candidate is string => !!candidate && !used.has(candidate),
       );
-    const key = prior
-      ? prior
-      : !used.has(serverKey)
-        ? serverKey
-        : `${serverKey}:${rows[0].id}`;
+    let key =
+      prior ??
+      (!used.has(serverKey) ? serverKey : `${serverKey}:${rows[0].id}`);
+    for (let suffix = 1; used.has(key); suffix++) {
+      key = `${serverKey}:${rows[0].id}:${suffix}`;
+    }
     used.add(key);
     for (const row of rows) keys.current.set(row.id, key);
     const [first] = rows;

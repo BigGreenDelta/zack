@@ -684,10 +684,7 @@ async function inboxReader(
    * the one order of the pile (`compareCards`, as the apps draw it), so the
    * earliest deadline is never the card past a limit.
    */
-  const waitingCards = async () => {
-    const rows = stampRows(await queryRows(waitingSql));
-    // A burst can span arbitrarily many drafts. Split before sorting and
-    // pagination so every displayed group fits one atomic snooze or wake.
+  const splitOversized = <T extends { card: string }>(rows: T[]) => {
     const sizes = new Map<string, number>();
     for (const row of rows) {
       const size = sizes.get(row.card) ?? 0;
@@ -695,6 +692,12 @@ async function inboxReader(
       if (size >= inboxCardSize)
         row.card += `:${Math.floor(size / inboxCardSize)}`;
     }
+    return rows;
+  };
+  const waitingCards = async () => {
+    // A burst can span arbitrarily many drafts. Split before sorting and
+    // pagination so every displayed group fits one atomic snooze or wake.
+    const rows = splitOversized(stampRows(await queryRows(waitingSql)));
     return inboxCards(rows).toSorted((a, b) =>
       compareCards(cardOrder(a), cardOrder(b)),
     );
@@ -708,7 +711,9 @@ async function inboxReader(
   const recordCards = async (waiting: readonly Card[]) => {
     const keys = new Set(waiting.map((card) => card.key));
     return inboxCards(
-      stampRows(await queryRows(sql`not (${waitingSql})`, inboxRecordRows)),
+      splitOversized(
+        stampRows(await queryRows(sql`not (${waitingSql})`, inboxRecordRows)),
+      ),
     ).filter((card) => !keys.has(card.key));
   };
   /**
