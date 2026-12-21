@@ -16,6 +16,7 @@ import {
   AnthropicProvider,
   aiProvider,
   type CreateParams,
+  openAiUrl,
   openRouterUrl,
   ProviderError,
   providerConfig,
@@ -280,6 +281,38 @@ describe("requests", () => {
     expect(second.content).toEqual([
       { type: "text", text: "Z-12 ist offen.", citations: null },
     ]);
+  });
+
+  it("keeps missing or malformed token counts unknown instead of zero", async () => {
+    const usages: unknown[] = [
+      undefined,
+      {},
+      { prompt_tokens: 10 },
+      { prompt_tokens: "10", completion_tokens: 5 },
+      { prompt_tokens: 10, completion_tokens: -1 },
+      { prompt_tokens: Number.POSITIVE_INFINITY, completion_tokens: 5 },
+    ];
+    const { fetch } = fakeFetch((_, call) =>
+      json({
+        id: "chatcmpl-1",
+        choices: [
+          { index: 0, finish_reason: "stop", message: { content: "x" } },
+        ],
+        ...(usages[call] !== undefined && { usage: usages[call] }),
+      }),
+    );
+    const ai = provider(fetch);
+    for (const _ of usages) {
+      const reply = await ai.create({
+        model: "x/y",
+        max_tokens: 30,
+        messages: [{ role: "user", content: "x" }],
+      });
+      const { input_tokens, output_tokens } = reply.usage;
+      expect(
+        Number.isFinite(input_tokens) && Number.isFinite(output_tokens),
+      ).toBe(false);
+    }
   });
 
   it("maps forced tool choices", async () => {
@@ -673,6 +706,67 @@ describe("provider from the environment", () => {
         ANTHROPIC_API_KEY: "sk-ant-1",
       }),
     ).toBeUndefined();
+  });
+
+  it("sends each key only to the host it was issued for", () => {
+    // OpenRouter never gets OPENAI_API_KEY (or ANTHROPIC_API_KEY).
+    expect(
+      providerConfig({
+        ZACK_AI_PROVIDER: "openrouter",
+        OPENAI_API_KEY: "sk-proj-secret",
+        ANTHROPIC_API_KEY: "sk-ant-secret",
+      }),
+    ).toBeUndefined();
+    expect(
+      providerConfig({
+        ZACK_AI_BASE_URL: openRouterUrl,
+        OPENAI_API_KEY: "sk-proj-secret",
+      }),
+    ).toBeUndefined();
+    expect(
+      providerConfig({
+        ZACK_AI_PROVIDER: "openrouter",
+        OPENAI_API_KEY: "sk-proj-secret",
+        OPENROUTER_API_KEY: "or-key",
+      }),
+    ).toEqual({
+      family: "openrouter",
+      apiKey: "or-key",
+      baseUrl: openRouterUrl,
+    });
+    // OpenAI never gets OPENROUTER_API_KEY.
+    expect(
+      providerConfig({
+        ZACK_AI_BASE_URL: openAiUrl,
+        OPENROUTER_API_KEY: "or-secret",
+      }),
+    ).toBeUndefined();
+    expect(
+      providerConfig({
+        ZACK_AI_BASE_URL: openAiUrl,
+        OPENROUTER_API_KEY: "or-secret",
+        OPENAI_API_KEY: "sk-proj-1",
+      }),
+    ).toEqual({ family: "openai", apiKey: "sk-proj-1", baseUrl: openAiUrl });
+    // A custom URL takes only the explicit ZACK_AI_API_KEY.
+    const custom = "https://llm.example.com/v1";
+    for (const provider of [undefined, "openai", "openrouter", "anthropic"])
+      expect(
+        providerConfig({
+          ...(provider && { ZACK_AI_PROVIDER: provider }),
+          ZACK_AI_BASE_URL: custom,
+          OPENAI_API_KEY: "sk-proj-secret",
+          OPENROUTER_API_KEY: "sk-or-secret",
+          ANTHROPIC_API_KEY: "sk-ant-secret",
+        }),
+      ).toBeUndefined();
+    expect(
+      providerConfig({
+        ZACK_AI_BASE_URL: custom,
+        ZACK_AI_API_KEY: "mine",
+        OPENAI_API_KEY: "sk-proj-secret",
+      }),
+    ).toEqual({ family: "compatible", apiKey: "mine", baseUrl: custom });
   });
 
   it("builds the matching provider once per configuration", () => {

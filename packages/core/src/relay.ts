@@ -72,6 +72,7 @@ export type RelayMessage = {
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const slug = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 const handlePattern = /^[a-z0-9][a-z0-9_.-]{0,63}$/i;
+const taskRef = /^(?:z-|task:)\d{1,9}$/i;
 const mention = /(?<![\w@.+-])@([a-z0-9][a-z0-9-]*)\b/gi;
 // Credentials in chat are replaced, not refused: a pasted log stays sendable.
 const credential =
@@ -200,8 +201,12 @@ export async function resolveRelayTarget(
     input.task !== undefined && input.task !== ""
       ? await taskByNum(ctx, input.task)
       : null;
+  // A bare word is a handle (jp → @jp), unless it names a task: Z-12 is
+  // the task's thread, never a DM to someone called z-12.
   const raw = input.to
-    ? /^[a-z0-9]/i.test(input.to) && handlePattern.test(input.to)
+    ? /^[a-z0-9]/i.test(input.to) &&
+      handlePattern.test(input.to) &&
+      !taskRef.test(input.to)
       ? `@${input.to}`
       : input.to
     : input.channel;
@@ -362,33 +367,42 @@ export async function sendRelayMessage(
       validation("Reply to a message of the same conversation.");
   }
   const limit = relayRate[ctx.actor.kind];
-  const [{ recent }] = await ctx.db
-    .select({ recent: sql<number>`count(*)::int` })
-    .from(s.relayMessage)
-    .where(
-      and(
-        eq(s.relayMessage.senderId, ctx.actor.id),
-        sql`${s.relayMessage.createdAt} > now() - interval '1 minute'`,
-      ),
+  // Count and insert under one lock per sender: concurrent sends from the
+  // same agent queue here instead of all passing the same count. The two-key
+  // lock is a space of its own, apart from the shared write lock.
+  const stored = await ctx.db.transaction(async (tx) => {
+    await tx.execute(
+      sql`select pg_advisory_xact_lock(hashtext('zack.relay'), hashtext(${ctx.actor.id}))`,
     );
-  if (recent >= limit)
-    throw new OpError(
-      "conflict",
-      `Slow down: at most ${limit} messages a minute.`,
-      "Wait a minute, or put the rest in one message.",
-    );
-  const [stored] = await ctx.db
-    .insert(s.relayMessage)
-    .values({
-      channel: target.channel,
-      senderId: ctx.actor.id,
-      recipientId: target.recipient?.id ?? null,
-      taskId: target.taskId,
-      body,
-      replyToId: input.replyToId ?? null,
-      metadata: cleanMetadata(input.metadata, ctx.via),
-    })
-    .returning({ id: s.relayMessage.id });
+    const [{ recent }] = await tx
+      .select({ recent: sql<number>`count(*)::int` })
+      .from(s.relayMessage)
+      .where(
+        and(
+          eq(s.relayMessage.senderId, ctx.actor.id),
+          sql`${s.relayMessage.createdAt} > now() - interval '1 minute'`,
+        ),
+      );
+    if (recent >= limit)
+      throw new OpError(
+        "conflict",
+        `Slow down: at most ${limit} messages a minute.`,
+        "Wait a minute, or put the rest in one message.",
+      );
+    const [row] = await tx
+      .insert(s.relayMessage)
+      .values({
+        channel: target.channel,
+        senderId: ctx.actor.id,
+        recipientId: target.recipient?.id ?? null,
+        taskId: target.taskId,
+        body,
+        replyToId: input.replyToId ?? null,
+        metadata: cleanMetadata(input.metadata, ctx.via),
+      })
+      .returning({ id: s.relayMessage.id });
+    return row;
+  });
   const message = found(
     await readRelayMessage(ctx, ctx.actor.id, stored.id),
     "Message",
@@ -582,15 +596,7 @@ export async function listRelayMessages(
     eq(s.relayMessage.channel, target.channel),
     visibleTo(ctx.actor.id),
     after ? afterCursor(after) : undefined,
-    before
-      ? or(
-          lt(s.relayMessage.createdAt, before.at),
-          and(
-            eq(s.relayMessage.createdAt, before.at),
-            lt(s.relayMessage.id, before.id ?? ""),
-          ),
-        )
-      : undefined,
+    before ? beforeCursor(before) : undefined,
   );
   const messages = after
     ? await loadMessages(ctx, where, "asc", limit)
@@ -630,10 +636,31 @@ function afterCursor(cursor: Cursor) {
     : gt(s.relayMessage.createdAt, cursor.at);
 }
 
+/**
+ * The id tie-break only applies to a cursor read from a message: an ISO
+ * time has no id to compare (and "" is no uuid to Postgres).
+ */
+function beforeCursor(cursor: Cursor) {
+  return cursor.id
+    ? or(
+        lt(s.relayMessage.createdAt, cursor.at),
+        and(
+          eq(s.relayMessage.createdAt, cursor.at),
+          lt(s.relayMessage.id, cursor.id),
+        ),
+      )
+    : lt(s.relayMessage.createdAt, cursor.at);
+}
+
 /** What a reconnecting listener missed, across every channel it can see. */
 export async function relayBacklog(
   ctx: Pick<RelayContext, "db" | "actor">,
-  input: { since: string; channel?: string | null; limit?: number },
+  input: {
+    since: string;
+    channel?: string | null;
+    senderId?: string | null;
+    limit?: number;
+  },
 ) {
   const cursor = await relayCursor(ctx, input.since);
   return loadMessages(
@@ -642,6 +669,7 @@ export async function relayBacklog(
       visibleTo(ctx.actor.id),
       afterCursor(cursor),
       input.channel ? eq(s.relayMessage.channel, input.channel) : undefined,
+      input.senderId ? eq(s.relayMessage.senderId, input.senderId) : undefined,
     ),
     "asc",
     Math.max(1, Math.min(relayPageLimit, input.limit ?? relayPageLimit)),

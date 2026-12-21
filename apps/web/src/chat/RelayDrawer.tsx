@@ -1,4 +1,5 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { fieldLimits } from "@zack/core/text-limits";
 import {
   type FormEvent,
   type KeyboardEvent,
@@ -596,7 +597,12 @@ function Composer({
   failed: string;
   onSent: (message: Message) => void;
 }) {
-  const [text, setText] = useState("");
+  // One draft per conversation: what was typed in a DM stays with that DM
+  // when the reader switches to a room, and can only ever be sent there.
+  const [drafts, setDrafts] = useState<Record<string, string>>({});
+  const text = drafts[channel] ?? "";
+  const setText = (value: string) =>
+    setDrafts((previous) => ({ ...previous, [channel]: value }));
   const [busy, setBusy] = useState(false);
   const field = useRef<HTMLTextAreaElement>(null);
   useEffect(() => {
@@ -605,7 +611,10 @@ function Composer({
 
   async function submit(event?: FormEvent) {
     event?.preventDefault();
-    const body = text.trim();
+    // Captured now: switching conversations mid-send changes neither.
+    const target = channel;
+    const draft = drafts[target] ?? "";
+    const body = draft.trim();
     if (!body || busy) return;
     setBusy(true);
     try {
@@ -613,14 +622,19 @@ function Composer({
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({
-          ...(channel.startsWith("@") ? { to: channel } : { channel }),
+          ...(target.startsWith("@") ? { to: target } : { channel: target }),
           body,
           metadata: { harness: "web" },
         }),
       });
       const result = await response.json().catch(() => null);
       if (!result?.ok) throw new Error(result?.error?.message ?? failed);
-      setText("");
+      // Clear only the sent draft, and keep it if it was edited meanwhile.
+      setDrafts((previous) => {
+        if (previous[target] !== draft) return previous;
+        const { [target]: _sent, ...rest } = previous;
+        return rest;
+      });
       onSent(result.data as Message);
     } catch (error) {
       toast(error instanceof Error ? error.message : failed);
@@ -650,7 +664,7 @@ function Composer({
         ref={field}
         rows={1}
         value={text}
-        maxLength={4000}
+        maxLength={fieldLimits.relayBody}
         onChange={(event) => setText(event.target.value)}
         onKeyDown={onKeyDown}
         placeholder={placeholder}

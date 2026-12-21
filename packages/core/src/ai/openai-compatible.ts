@@ -271,11 +271,14 @@ export function fromChatResponse(
     : message.tool_calls?.length
       ? "tool_use"
       : (stopReasons[choice.finish_reason ?? "stop"] ?? "end_turn");
-  // prompt_tokens includes the cached part; Anthropic counts it apart.
-  const prompt = response.usage?.prompt_tokens ?? 0;
+  // prompt_tokens includes the cached part; Anthropic counts it apart. A
+  // missing or malformed count stays unknown (NaN), never 0: the call was
+  // billed, and runModel then keeps the full reservation booked.
+  const prompt = tokenCount(response.usage?.prompt_tokens);
+  const completion = tokenCount(response.usage?.completion_tokens);
   const cached = Math.min(
     prompt,
-    response.usage?.prompt_tokens_details?.cached_tokens ?? 0,
+    tokenCount(response.usage?.prompt_tokens_details?.cached_tokens) || 0,
   );
   return {
     id: response.id ?? "msg_openai",
@@ -287,11 +290,18 @@ export function fromChatResponse(
     stop_sequence: null,
     usage: {
       input_tokens: prompt - cached,
-      output_tokens: response.usage?.completion_tokens ?? 0,
+      output_tokens: completion,
       cache_creation_input_tokens: 0,
       cache_read_input_tokens: cached,
     },
   } as Anthropic.Message;
+}
+
+/** A reported token count, or NaN when it is missing or not a count. */
+function tokenCount(value: unknown) {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0
+    ? value
+    : Number.NaN;
 }
 
 /**

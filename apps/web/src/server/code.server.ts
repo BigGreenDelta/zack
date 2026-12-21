@@ -18,6 +18,7 @@ import {
   readAreas,
   storeFile,
   visibleManifest,
+  writeTransaction,
 } from "@zack/core";
 import {
   applyInput,
@@ -31,6 +32,12 @@ import { compactPayload, previewAt } from "@zack/core/output";
 import { zackLine } from "@zack/core/rules";
 import { z } from "zod";
 import declarations from "../../../../packages/client/src/api.ts?raw";
+// Not a public entry point of @zack/core: the same receipts invokeOp keeps.
+import {
+  fingerprint,
+  remember,
+  replay,
+} from "../../../../packages/core/src/ops/idempotency.ts";
 
 export function typesResponse(areas: AreaState) {
   // The generator emits one top-level block per namespace and one method per line.
@@ -204,14 +211,70 @@ export function prepareExecution(
   };
 }
 
-type Applied = { op: string; summary: string; result: string };
+type Applied = { op: string; summary: string; ok: true; data: unknown };
 type Failed = {
   op: string;
   summary: string;
   error: { code: string; message: string };
 };
+export type ApplyResult = {
+  results: Applied[];
+  failed?: Failed;
+  skipped?: string[];
+  /** One plain line per write, for the person reading along. */
+  text: string;
+};
 
-/** Typed writes in order. The batch stops at the first failure. */
+type DispatchDeadline = NonNullable<OpContext["deadline"]>;
+const applyStep = z.object({ op: z.string(), input: z.unknown() });
+
+/**
+ * Runs one write of a keyed batch exactly once: its receipt, scoped by
+ * `(actor, "code.apply", "<key>:<n>")`, commits in the same transaction as
+ * the write, so a retry after a lost answer replays the first result instead
+ * of running the write again. This covers every operation, also those
+ * without an `idempotencyKey` input (token.create, task.status).
+ */
+async function once(
+  base: OpContext,
+  actorId: string,
+  key: string,
+  step: z.infer<typeof applyStep>,
+  deadline: DispatchDeadline,
+  run: (scope: Partial<OpContext>) => Promise<unknown>,
+) {
+  const print = fingerprint(applyStep, step) ?? "";
+  const deferred: NonNullable<OpContext["deferred"]> = [];
+  const outcome = await writeTransaction(
+    base.db,
+    async (tx): Promise<{ data: unknown } | { error: unknown }> => {
+      const now = base.clock?.() ?? base.now;
+      const first = await replay(tx, actorId, "code.apply", key, print, now);
+      if (first) return first;
+      let data: unknown;
+      try {
+        // The operation's own key is not used: this receipt replaces it.
+        data = await run({ db: tx, deferred, idempotencyKey: undefined });
+      } catch (error) {
+        // A refused write leaves no receipt (a retry runs it again) but keeps
+        // what its operation committed on refusal.
+        return { error };
+      }
+      await remember(tx, actorId, "code.apply", key, print, data, now);
+      return { data };
+    },
+    deadline,
+  );
+  for (const settle of deferred) settle(base.db);
+  if ("error" in outcome) throw outcome.error;
+  return outcome.data;
+}
+
+/**
+ * Typed writes in order. The batch stops at the first failure. Each write's
+ * full result comes back; past 8 KiB, large results are previews and the
+ * full JSON is kept as a file.
+ */
 export function prepareApply(
   actorId: string,
   currentContext: () => Promise<OpContext>,
@@ -219,7 +282,7 @@ export function prepareApply(
   return async (
     { writes, idempotencyKey }: z.infer<typeof applyInput>,
     thread?: string,
-  ) => {
+  ): Promise<ApplyResult> => {
     const [{ describeOp }, first] = await Promise.all([
       import("@zack/core/agent"),
       currentContext(),
@@ -230,6 +293,7 @@ export function prepareApply(
       expiresAt: performance.now() + codeLimits.wall,
     };
     const applied: Applied[] = [];
+    const lines: string[] = [];
     let failed: Failed | undefined;
     for (const [index, { op, input = {} }] of writes.entries()) {
       const summary = describeOp(op, input, language);
@@ -252,18 +316,34 @@ export function prepareApply(
         };
         break;
       }
-      const context = async () => ({
-        ...(await currentContext()),
-        ...(thread && { harnessSession: thread }),
-        // Each write gets its own replay key, so a retried batch repeats none.
-        ...(idempotencyKey && {
-          idempotencyKey: `${idempotencyKey}:${index + 1}`,
-        }),
-      });
-      const [method] = zackProvider(actorId, context, false, [entry]).methods;
+      const run = async (scope: Partial<OpContext>) => {
+        const context = async () => ({
+          ...(await currentContext()),
+          ...(thread && { harnessSession: thread }),
+          ...scope,
+        });
+        const [method] = zackProvider(actorId, context, false, [entry]).methods;
+        return (await method.invoke(input, deadline)).data;
+      };
       try {
-        const { data } = await method.invoke(input, deadline);
-        applied.push({ op, summary, result: resultText(data, summary, op) });
+        const data = idempotencyKey
+          ? await once(
+              await currentContext(),
+              actorId,
+              `${idempotencyKey}:${index + 1}`,
+              { op, input },
+              deadline,
+              run,
+            )
+          : await run({});
+        applied.push({ op, summary, ok: true, data });
+        const result = resultText(data, summary, op);
+        // i18n-ignore: stable agent or HTTP protocol text
+        lines.push(
+          result === summary
+            ? `Done: ${summary}.`
+            : `Done: ${summary}. ${result}`,
+        );
       } catch (error) {
         const { code, message } = normalizeOpError(error, op);
         failed = { op, summary, error: { code, message } };
@@ -273,32 +353,45 @@ export function prepareApply(
     const skipped = writes
       .slice(applied.length + (failed ? 1 : 0))
       .map(({ op }) => op);
+    // i18n-ignore: stable agent or HTTP protocol text
+    if (failed)
+      lines.push(`Failed: ${failed.summary}. ${failed.error.message}`);
+    // i18n-ignore: stable agent or HTTP protocol text
+    if (skipped.length) lines.push(`Not run: ${skipped.join(", ")}.`);
     return {
-      applied,
+      results: await fitApplied(applied, currentContext),
       ...(failed && { failed }),
       ...(skipped.length && { skipped }),
+      text: lines.join("\n"),
     };
   };
 }
 
-/** One plain line per write, for the person reading along. */
-function applyText({
-  applied,
-  failed,
-  skipped,
-}: Awaited<ReturnType<ReturnType<typeof prepareApply>>>) {
-  return [
-    // i18n-ignore: stable agent or HTTP protocol text
-    ...applied.map(({ summary, result }) =>
-      result === summary ? `Done: ${summary}.` : `Done: ${summary}. ${result}`,
-    ),
-    ...(failed
-      ? // i18n-ignore: stable agent or HTTP protocol text
-        [`Failed: ${failed.summary}. ${failed.error.message}`]
-      : []),
-    // i18n-ignore: stable agent or HTTP protocol text
-    ...(skipped?.length ? [`Not run: ${skipped.join(", ")}.`] : []),
-  ].join("\n");
+/** Results past 8 KiB: large ones become previews of a stored full JSON. */
+async function fitApplied(
+  applied: Applied[],
+  currentContext: () => Promise<OpContext>,
+): Promise<Applied[]> {
+  const json = JSON.stringify(applied);
+  if (Buffer.byteLength(json) <= previewAt) return applied;
+  const file = await storeFile(await currentContext(), {
+    name: "apply-result.json",
+    mime: "application/json",
+    data: Buffer.from(json),
+  })
+    .then(({ id }) => `/api/v1/files/${id}`)
+    .catch(() => undefined);
+  const hint = file
+    ? // i18n-ignore: stable agent or HTTP protocol text
+      `Preview only. The full JSON is at ${file}.`
+    : // i18n-ignore: stable agent or HTTP protocol text
+      "Preview only. Read the full record with execute.";
+  const share = previewAt / 2 / applied.length;
+  return applied.map((item) =>
+    bytes(item.data) > share
+      ? { ...item, data: compactPayload(item.data, hint, file, share) }
+      : item,
+  );
 }
 
 // Plain JSON Schema keeps the up-front tool list small; zod validates after.
@@ -417,11 +510,15 @@ export function createCodeMcp(
         // i18n-ignore: stable agent or HTTP protocol text
         return invalid("apply is unavailable on this connection.");
       await recordUse();
-      const data = await apply(parsed.data, mcpThread(mcpReq._meta));
+      const { text, ...data } = await apply(
+        parsed.data,
+        mcpThread(mcpReq._meta),
+      );
       return {
         isError: data.failed ? true : undefined,
+        // The full per-write results: ids and links a client continues with.
         structuredContent: data,
-        content: [{ type: "text", text: applyText(data) }],
+        content: [{ type: "text", text }],
       };
     },
   );

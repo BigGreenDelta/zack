@@ -5,11 +5,11 @@
   },
   "serverErrors.aiNoKey": {
     "en": "No AI key configured: set ZACK_AI_API_KEY (or ANTHROPIC_API_KEY or OPENROUTER_API_KEY) on the Zack server.",
-    "de": "Kein KI-Schlüssel hinterlegt: Setze ZACK_AI_API_KEY (oder ANTHROPIC_API_KEY bzw. OPENROUTER_API_KEY) auf dem Zack-Server."
+    "de": "Kein KI-Schlüssel hinterlegt: Setze ZACK_AI_API_KEY (oder ANTHROPIC_API_KEY oder OPENROUTER_API_KEY) auf dem Zack-Server."
   },
   "serverErrors.aiInvalidKey": {
     "en": "The AI provider rejected the key. Configure a valid ZACK_AI_API_KEY (or ANTHROPIC_API_KEY or OPENROUTER_API_KEY).",
-    "de": "Der KI-Anbieter lehnt den Schlüssel ab. Hinterlege einen gültigen ZACK_AI_API_KEY (oder ANTHROPIC_API_KEY bzw. OPENROUTER_API_KEY)."
+    "de": "Der KI-Anbieter lehnt den Schlüssel ab. Hinterlege einen gültigen ZACK_AI_API_KEY (oder ANTHROPIC_API_KEY oder OPENROUTER_API_KEY)."
   },
   "serverErrors.aiNoCredit": {
     "en": "The credit at the AI provider is used up. Top it up in the provider’s console.",

@@ -13,6 +13,7 @@ import {
   or,
   sql,
 } from "drizzle-orm";
+import { alias } from "drizzle-orm/pg-core";
 import type { Db } from "./db/index.ts";
 import {
   actor,
@@ -573,25 +574,45 @@ export async function addressAgentChanges(
         before &&
         before.status !== row.status &&
         (row.status === "done" || row.status === "trash");
-      if (closed) {
-        // Everyone whose open task this one blocks hears it, once.
-        const waiting = await db
-          .select({ id: task.id, num: task.num, assigneeId: task.assigneeId })
+      if (closed && before.status !== "done" && before.status !== "trash") {
+        // Match notifyCompletion: no manual blocker or open dependency left.
+        const blocker = alias(task, "blocker");
+        const link = alias(taskLink, "incoming");
+        const ready = await db
+          .select({
+            id: task.id,
+            num: task.num,
+            assigneeId: task.assigneeId,
+            creatorId: task.creatorId,
+          })
           .from(taskLink)
           .innerJoin(task, eq(task.id, taskLink.toId))
           .where(
             and(
+              isNull(task.blocker),
               eq(taskLink.fromId, change.id),
               eq(taskLink.kind, "blocks"),
               notInArray(task.status, ["done", "trash"]),
+              notExists(
+                db
+                  .select({ id: link.id })
+                  .from(link)
+                  .innerJoin(blocker, eq(blocker.id, link.fromId))
+                  .where(
+                    and(
+                      eq(link.toId, task.id),
+                      eq(link.kind, "blocks"),
+                      notInArray(blocker.status, ["done", "trash"]),
+                    ),
+                  ),
+              ),
             ),
           )
           .orderBy(asc(task.num));
-        // About the blocked task only: the reader looks there for what is
-        // left, and learns nothing of the blocker itself.
-        for (const item of waiting)
+        // Name only the dependent task, never the blocker.
+        for (const item of ready)
           add(
-            item.assigneeId,
+            item.assigneeId ?? item.creatorId,
             item.id,
             null,
             "blocker",

@@ -1180,6 +1180,24 @@ describe("OpenAI-compatible providers", () => {
     expect((await runJob(ai, "source.voice", job)).model).toBe("acme/unpriced");
   });
 
+  it("keeps the full reservation when a billed answer reports no usable usage", async () => {
+    const { provider } = openRouter(() =>
+      Response.json({
+        id: "gen-1",
+        choices: [
+          { finish_reason: "stop", message: { content: '{"ok":true}' } },
+        ],
+      }),
+    );
+    const ai = { db: database.db, provider, now: () => now };
+    const { value } = await runJob(ai, "source.voice", job);
+    expect(value).toEqual({ ok: true });
+    const [row] = await rows();
+    // The upper bound stays booked, not a cost from made-up zero tokens.
+    expect(row.status).toBe("estimated");
+    expect(row.costMicros).toBeGreaterThan(0);
+  });
+
   it("releases what the API refused, retries a rate limit once and keeps the bound when it may have run", async () => {
     let status = 401;
     const { provider, posts } = openRouter(() =>

@@ -9827,13 +9827,13 @@ pub fn server_errors_ai_budget_in(l: Lang) -> &'static str { match l { Lang::En 
 pub fn server_errors_ai_budget() -> &'static str { server_errors_ai_budget_in(lang()) }
 pub fn server_errors_ai_failed_in(l: Lang) -> &'static str { match l { Lang::En => "The AI request failed. Try again later.", Lang::De => "Die KI-Anfrage ist fehlgeschlagen. Versuch es später noch einmal." } }
 pub fn server_errors_ai_failed() -> &'static str { server_errors_ai_failed_in(lang()) }
-pub fn server_errors_ai_invalid_key_in(l: Lang) -> &'static str { match l { Lang::En => "The AI provider rejected the key. Configure a valid ZACK_AI_API_KEY (or ANTHROPIC_API_KEY or OPENROUTER_API_KEY).", Lang::De => "Der KI-Anbieter lehnt den Schlüssel ab. Hinterlege einen gültigen ZACK_AI_API_KEY (oder ANTHROPIC_API_KEY bzw. OPENROUTER_API_KEY)." } }
+pub fn server_errors_ai_invalid_key_in(l: Lang) -> &'static str { match l { Lang::En => "The AI provider rejected the key. Configure a valid ZACK_AI_API_KEY (or ANTHROPIC_API_KEY or OPENROUTER_API_KEY).", Lang::De => "Der KI-Anbieter lehnt den Schlüssel ab. Hinterlege einen gültigen ZACK_AI_API_KEY (oder ANTHROPIC_API_KEY oder OPENROUTER_API_KEY)." } }
 pub fn server_errors_ai_invalid_key() -> &'static str { server_errors_ai_invalid_key_in(lang()) }
 pub fn server_errors_ai_invalid_output_in(l: Lang) -> &'static str { match l { Lang::En => "The AI did not return a valid result.", Lang::De => "Die KI hat kein gültiges Ergebnis geliefert." } }
 pub fn server_errors_ai_invalid_output() -> &'static str { server_errors_ai_invalid_output_in(lang()) }
 pub fn server_errors_ai_no_credit_in(l: Lang) -> &'static str { match l { Lang::En => "The credit at the AI provider is used up. Top it up in the provider’s console.", Lang::De => "Das Guthaben beim KI-Anbieter ist aufgebraucht. Lade es in dessen Konsole auf." } }
 pub fn server_errors_ai_no_credit() -> &'static str { server_errors_ai_no_credit_in(lang()) }
-pub fn server_errors_ai_no_key_in(l: Lang) -> &'static str { match l { Lang::En => "No AI key configured: set ZACK_AI_API_KEY (or ANTHROPIC_API_KEY or OPENROUTER_API_KEY) on the Zack server.", Lang::De => "Kein KI-Schlüssel hinterlegt: Setze ZACK_AI_API_KEY (oder ANTHROPIC_API_KEY bzw. OPENROUTER_API_KEY) auf dem Zack-Server." } }
+pub fn server_errors_ai_no_key_in(l: Lang) -> &'static str { match l { Lang::En => "No AI key configured: set ZACK_AI_API_KEY (or ANTHROPIC_API_KEY or OPENROUTER_API_KEY) on the Zack server.", Lang::De => "Kein KI-Schlüssel hinterlegt: Setze ZACK_AI_API_KEY (oder ANTHROPIC_API_KEY oder OPENROUTER_API_KEY) auf dem Zack-Server." } }
 pub fn server_errors_ai_no_key() -> &'static str { server_errors_ai_no_key_in(lang()) }
 pub fn server_errors_ai_no_model_in(l: Lang) -> &'static str { match l { Lang::En => "The AI provider does not currently offer a model with a known price that Zack can safely use. Set ZACK_AI_MODEL_FAST, ZACK_AI_MODEL_BALANCED and ZACK_AI_MODEL_DEEP, or update Zack.", Lang::De => "Der KI-Anbieter bietet gerade kein Modell mit bekanntem Preis an, das Zack sicher nutzen kann. Setze ZACK_AI_MODEL_FAST, ZACK_AI_MODEL_BALANCED und ZACK_AI_MODEL_DEEP oder aktualisiere Zack." } }
 pub fn server_errors_ai_no_model() -> &'static str { server_errors_ai_no_model_in(lang()) }
@@ -10746,7 +10746,7 @@ pub fn server_slack_accepted_label_in<T0: std::fmt::Display>(l: Lang, v_num: T0)
 pub fn server_slack_accepted_label<T0: std::fmt::Display>(v_num: T0) -> String { server_slack_accepted_label_in(lang(), v_num) }
 pub fn server_slack_action_done_in(l: Lang) -> &'static str { match l { Lang::En => "Done", Lang::De => "Erledigt" } }
 pub fn server_slack_action_done() -> &'static str { server_slack_action_done_in(lang()) }
-pub fn server_slack_ai_missing_in(l: Lang) -> &'static str { match l { Lang::En => "The AI isn’t set up: set ZACK_AI_API_KEY (or ANTHROPIC_API_KEY or OPENROUTER_API_KEY) on the Zack server.", Lang::De => "Die KI ist nicht eingerichtet: Setze ZACK_AI_API_KEY (oder ANTHROPIC_API_KEY bzw. OPENROUTER_API_KEY) auf dem Zack-Server." } }
+pub fn server_slack_ai_missing_in(l: Lang) -> &'static str { match l { Lang::En => "The AI isn’t set up: set ZACK_AI_API_KEY (or ANTHROPIC_API_KEY or OPENROUTER_API_KEY) on the Zack server.", Lang::De => "Die KI ist nicht eingerichtet: Setze ZACK_AI_API_KEY (oder ANTHROPIC_API_KEY oder OPENROUTER_API_KEY) auf dem Zack-Server." } }
 pub fn server_slack_ai_missing() -> &'static str { server_slack_ai_missing_in(lang()) }
 pub fn server_slack_allow_once_in(l: Lang) -> &'static str { match l { Lang::En => "Allow once", Lang::De => "Einmal erlauben" } }
 pub fn server_slack_allow_once() -> &'static str { server_slack_allow_once_in(lang()) }
@@ -15445,13 +15445,13 @@ pub fn web_meetings_ai_budget_in(l: Lang) -> &'static str { match l { Lang::En =
 pub fn web_meetings_ai_budget() -> &'static str { web_meetings_ai_budget_in(lang()) }
 pub fn web_meetings_ai_failed_in(l: Lang) -> &'static str { match l { Lang::En => "The AI request failed. Try again later.", Lang::De => "Die KI-Anfrage ist fehlgeschlagen. Versuch es später noch einmal." } }
 pub fn web_meetings_ai_failed() -> &'static str { web_meetings_ai_failed_in(lang()) }
-pub fn web_meetings_ai_invalid_key_in(l: Lang) -> &'static str { match l { Lang::En => "The AI provider rejected the key. Set a valid ZACK_AI_API_KEY (or ANTHROPIC_API_KEY or OPENROUTER_API_KEY).", Lang::De => "Der KI-Anbieter lehnt den Schlüssel ab. Hinterlege einen gültigen ZACK_AI_API_KEY (oder ANTHROPIC_API_KEY bzw. OPENROUTER_API_KEY)." } }
+pub fn web_meetings_ai_invalid_key_in(l: Lang) -> &'static str { match l { Lang::En => "The AI provider rejected the key. Set a valid ZACK_AI_API_KEY (or ANTHROPIC_API_KEY or OPENROUTER_API_KEY).", Lang::De => "Der KI-Anbieter lehnt den Schlüssel ab. Hinterlege einen gültigen ZACK_AI_API_KEY (oder ANTHROPIC_API_KEY oder OPENROUTER_API_KEY)." } }
 pub fn web_meetings_ai_invalid_key() -> &'static str { web_meetings_ai_invalid_key_in(lang()) }
 pub fn web_meetings_ai_invalid_output_in(l: Lang) -> &'static str { match l { Lang::En => "AI returned an invalid result.", Lang::De => "Die KI hat kein gültiges Ergebnis geliefert." } }
 pub fn web_meetings_ai_invalid_output() -> &'static str { web_meetings_ai_invalid_output_in(lang()) }
 pub fn web_meetings_ai_no_credit_in(l: Lang) -> &'static str { match l { Lang::En => "AI provider credit ran out. Add credit in the provider’s console.", Lang::De => "Das Guthaben beim KI-Anbieter ist aufgebraucht. Lade es in dessen Konsole auf." } }
 pub fn web_meetings_ai_no_credit() -> &'static str { web_meetings_ai_no_credit_in(lang()) }
-pub fn web_meetings_ai_no_key_in(l: Lang) -> &'static str { match l { Lang::En => "No AI key configured. Set ZACK_AI_API_KEY (or ANTHROPIC_API_KEY or OPENROUTER_API_KEY) on the Zack server.", Lang::De => "Kein KI-Schlüssel hinterlegt: Setze ZACK_AI_API_KEY (oder ANTHROPIC_API_KEY bzw. OPENROUTER_API_KEY) auf dem Zack-Server." } }
+pub fn web_meetings_ai_no_key_in(l: Lang) -> &'static str { match l { Lang::En => "No AI key configured. Set ZACK_AI_API_KEY (or ANTHROPIC_API_KEY or OPENROUTER_API_KEY) on the Zack server.", Lang::De => "Kein KI-Schlüssel hinterlegt: Setze ZACK_AI_API_KEY (oder ANTHROPIC_API_KEY oder OPENROUTER_API_KEY) auf dem Zack-Server." } }
 pub fn web_meetings_ai_no_key() -> &'static str { web_meetings_ai_no_key_in(lang()) }
 pub fn web_meetings_ai_no_model_in(l: Lang) -> &'static str { match l { Lang::En => "The AI provider has no compatible model. Set ZACK_AI_MODEL_FAST, ZACK_AI_MODEL_BALANCED and ZACK_AI_MODEL_DEEP, or update Zack.", Lang::De => "Der KI-Anbieter bietet gerade kein Modell mit bekanntem Preis an, das Zack sicher nutzen kann. Setze ZACK_AI_MODEL_FAST, ZACK_AI_MODEL_BALANCED und ZACK_AI_MODEL_DEEP oder aktualisiere Zack." } }
 pub fn web_meetings_ai_no_model() -> &'static str { web_meetings_ai_no_model_in(lang()) }
@@ -16182,7 +16182,7 @@ pub fn web_sources_kein_projekt_in(l: Lang) -> &'static str { match l { Lang::En
 pub fn web_sources_kein_projekt() -> &'static str { web_sources_kein_projekt_in(lang()) }
 pub fn web_sources_keine_neuen_aufgaben_gefunden_in(l: Lang) -> &'static str { match l { Lang::En => "No new tasks found. The meeting is on the timeline.", Lang::De => "Keine neuen Aufgaben gefunden. Das Treffen steht in der Timeline." } }
 pub fn web_sources_keine_neuen_aufgaben_gefunden() -> &'static str { web_sources_keine_neuen_aufgaben_gefunden_in(lang()) }
-pub fn web_sources_ki_ist_noch_nicht_in(l: Lang) -> &'static str { match l { Lang::En => "Set ZACK_AI_API_KEY (or ANTHROPIC_API_KEY or OPENROUTER_API_KEY) on the server to enable AI.", Lang::De => "KI ist noch nicht eingerichtet: auf dem Server fehlt ZACK_AI_API_KEY (oder ANTHROPIC_API_KEY bzw. OPENROUTER_API_KEY)." } }
+pub fn web_sources_ki_ist_noch_nicht_in(l: Lang) -> &'static str { match l { Lang::En => "Set ZACK_AI_API_KEY (or ANTHROPIC_API_KEY or OPENROUTER_API_KEY) on the server to enable AI.", Lang::De => "KI ist noch nicht eingerichtet: auf dem Server fehlt ZACK_AI_API_KEY (oder ANTHROPIC_API_KEY oder OPENROUTER_API_KEY)." } }
 pub fn web_sources_ki_ist_noch_nicht() -> &'static str { web_sources_ki_ist_noch_nicht_in(lang()) }
 pub fn web_sources_ki_ist_noch_nicht2_in(l: Lang) -> &'static str { match l { Lang::En => "AI isn’t set up yet.", Lang::De => "KI ist noch nicht eingerichtet." } }
 pub fn web_sources_ki_ist_noch_nicht2() -> &'static str { web_sources_ki_ist_noch_nicht2_in(lang()) }

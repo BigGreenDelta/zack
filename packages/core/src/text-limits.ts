@@ -71,6 +71,7 @@ export const fieldLimits = {
   /** Words to find in meetings' transcripts, notes and summaries. */
   meetingQuery: 200,
   sourceInstruction: 4000,
+  relayBody: 4000,
 } as const;
 
 export type TextField = keyof typeof textLimits;

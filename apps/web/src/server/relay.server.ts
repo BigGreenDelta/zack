@@ -22,6 +22,7 @@ import {
   type RelayMessage,
   readRelayMessage,
   relayBacklog,
+  relayPageLimit,
   resolveRelayTarget,
   sendRelayMessage,
 } from "../../../../packages/core/src/relay";
@@ -344,14 +345,35 @@ async function stream(
       );
     fromId = row.id;
   }
-  const backlog = filter.since
-    ? await relayBacklog(ctx, { since: filter.since, channel })
-    : [];
   const me = ctx.actor.id;
   const wanted = (message: RelayMessage) =>
     canSeeChannel(me, message.channel) &&
     (!channel || message.channel === channel) &&
     (!fromId || message.sender.id === fromId);
+
+  // Subscribe before reading the backlog: a message committed between the
+  // backlog query and the subscription would otherwise be skipped for good
+  // once a later message moves the client's cursor past it. Events arriving
+  // meanwhile wait in `buffered` until the backlog is out.
+  let live: ((event: LiveEvent) => void) | null = null;
+  const buffered: string[] = [];
+  const unsubscribe = deps.bus?.subscribe((event: LiveEvent) => {
+    if (event.entity !== "relay") return;
+    if (live) live(event);
+    else buffered.push(event.id);
+  });
+  let backlog: RelayMessage[] = [];
+  let truncated = false;
+  try {
+    if (filter.since)
+      ({ backlog, truncated } = await readBacklog(ctx, filter.since, {
+        channel,
+        senderId: fromId,
+      }));
+  } catch (error) {
+    unsubscribe?.();
+    throw error;
+  }
 
   const encoder = new TextEncoder();
   let cleanup = () => {};
@@ -366,23 +388,28 @@ async function stream(
           return abort();
         controller.enqueue(encoder.encode(chunk));
       };
-      const deliver = (message: RelayMessage) => {
-        if (delivered.has(message.id) || !wanted(message)) return;
+      /** The message's SSE frame, once per message and listener; else "". */
+      const frame = (message: RelayMessage) => {
+        if (delivered.has(message.id) || !wanted(message)) return "";
         delivered.add(message.id);
         if (delivered.size > 1000)
           delivered.delete(delivered.values().next().value as string);
-        send(`id: ${message.id}\ndata: ${JSON.stringify(message)}\n\n`);
+        return `id: ${message.id}\ndata: ${JSON.stringify(message)}\n\n`;
+      };
+      const deliver = (message: RelayMessage) => {
+        const chunk = frame(message);
+        if (chunk) send(chunk);
       };
       // Messages are read in order, so a burst arrives in the order it was written.
       let queue = Promise.resolve();
-      const unsubscribe = deps.bus?.subscribe((event: LiveEvent) => {
-        if (event.entity !== "relay" || closed) return;
+      const enqueue = (id: string) => {
+        if (closed) return;
         queue = queue
-          .then(() => lookup(deps.db, event.id))
+          .then(() => lookup(deps.db, id))
           .then((message) => {
             if (message) deliver(message);
           });
-      });
+      };
       const unlisten = listen(me);
       const timer = setInterval(async () => {
         if (closed) return;
@@ -420,7 +447,18 @@ async function stream(
           heartbeatMs: relayHeartbeatMs,
         })}\n\n`,
       );
-      for (const message of backlog) deliver(message);
+      // The backlog first, oldest first; then what arrived while it was read
+      // (a message in both is sent once); then live.
+      // One chunk: the backlog must not trip the slow-reader guard in send.
+      const missed = backlog.map(frame).join("");
+      if (missed) send(missed);
+      if (truncated)
+        // More than one stream's worth was missed: end here, and the client
+        // reconnects from the last id it received to read the rest. Sending
+        // newer live messages now would move its cursor past the gap.
+        return abort();
+      for (const id of buffered.splice(0)) enqueue(id);
+      live = (event) => enqueue(event.id);
     },
     cancel() {
       cleanup();
@@ -433,6 +471,29 @@ async function stream(
       "x-accel-buffering": "no",
     },
   });
+}
+
+/** At most this many missed messages replay on one connection. */
+export const relayBacklogCap = 500;
+
+/** Every message after `since`, oldest first, paged up to the cap. */
+async function readBacklog(
+  ctx: RelayContext,
+  since: string,
+  filter: { channel: string | null; senderId: string | null },
+) {
+  const backlog: RelayMessage[] = [];
+  let cursor = since;
+  for (;;) {
+    const limit = Math.min(relayPageLimit, relayBacklogCap - backlog.length);
+    // The filters are in the query, so the last row is the last one sent:
+    // a client that reconnects from it resumes exactly there.
+    const page = await relayBacklog(ctx, { since: cursor, ...filter, limit });
+    backlog.push(...page);
+    if (page.length < limit) return { backlog, truncated: false };
+    if (backlog.length >= relayBacklogCap) return { backlog, truncated: true };
+    cursor = page[page.length - 1].id;
+  }
 }
 
 export const relay = createRelayHandler(getRuntime);

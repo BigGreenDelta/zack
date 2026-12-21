@@ -1,4 +1,4 @@
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import { generateVAPIDKeys } from "web-push";
 import { createTestDb, enableTestAreas } from "../src/db/testing.ts";
@@ -179,6 +179,39 @@ it("only announces the last dependency and signals each affected agent once", as
     signals.filter((s) => s.taskId === last.id && s.kind === "task"),
   ).toHaveLength(1);
 });
+
+it.each(["assignee", "creator"])(
+  "wakes the agent %s only after the last blocker closes",
+  async (recipient) => {
+    const first = await callOp(as(leo), "task.create", { title: "Build" });
+    const last = await callOp(as(leo), "task.create", { title: "Test" });
+    const assigned = recipient === "assignee";
+    const dependent = await callOp(as(assigned ? leo : agent), "task.create", {
+      title: "Deploy",
+      assignee: assigned ? agent.handle : null,
+    });
+    for (const blocker of [first, last])
+      await callOp(as(leo), "task.link", {
+        id: blocker.num,
+        to: dependent.num,
+        kind: "blocks",
+      });
+    const wakes = () =>
+      database.db
+        .select({ agentId: schema.agentSignal.agentId })
+        .from(schema.agentSignal)
+        .where(
+          and(
+            eq(schema.agentSignal.taskId, dependent.id),
+            eq(schema.agentSignal.kind, "blocker"),
+          ),
+        );
+    await callOp(as(leo), "task.status", { id: first.num, status: "done" });
+    expect(await wakes()).toEqual([]);
+    await callOp(as(leo), "task.status", { id: last.num, status: "done" });
+    expect(await wakes()).toEqual([{ agentId: agent.id }]);
+  },
+);
 
 it("routes comments once per participant, excluding self, mentions already sent and agent logs", async () => {
   const task = await callOp(as(jp), "task.create", {

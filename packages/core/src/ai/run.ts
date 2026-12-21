@@ -222,13 +222,33 @@ export async function callModel(
       }
       throw await fail(problem);
     }
-    const micros = await settle(ai.db, reservation, {
-      model,
-      usage: reply.usage,
-    });
+    // A reply without usable token counts was still billed: the upper bound
+    // stays booked instead of a cost computed from made-up zeros.
+    const micros = await settle(
+      ai.db,
+      reservation,
+      knownUsage(reply.usage)
+        ? { model, usage: reply.usage }
+        : { status: "estimated" },
+    );
     await setProblem(ai.db, null, now(ai));
     return { reply, model, micros };
   }
+}
+
+/** Whether a reply reports real token counts (finite, non-negative). */
+function knownUsage(usage: Anthropic.Usage | undefined): boolean {
+  const count = (n: unknown) =>
+    typeof n === "number" && Number.isFinite(n) && n >= 0;
+  return (
+    !!usage &&
+    count(usage.input_tokens) &&
+    count(usage.output_tokens) &&
+    (usage.cache_read_input_tokens == null ||
+      count(usage.cache_read_input_tokens)) &&
+    (usage.cache_creation_input_tokens == null ||
+      count(usage.cache_creation_input_tokens))
+  );
 }
 
 /**

@@ -1,4 +1,4 @@
-import { and, eq } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { LiveEvent } from "../src/contract.ts";
 import * as schema from "../src/db/schema.ts";
@@ -290,5 +290,95 @@ describe("agent to agent", () => {
     await expect(
       sendRelayMessage(ctx(loud), { channel: "room:noise", body: "again" }),
     ).rejects.toMatchObject({ code: "conflict" });
+  });
+});
+
+describe("Sol-Loop round 1 regressions", () => {
+  it("sends `to: Z-12` to the task's thread, not a DM to @z-12 (S7)", async () => {
+    const created = (await callOp(ctx(leo), "task.create", {
+      title: "Relay Ziel",
+    })) as { num: number };
+    const byRef = await sendRelayMessage(ctx(jp), {
+      to: `Z-${created.num}`,
+      body: "Zum Task",
+    });
+    expect(byRef.channel).toBe(`task:${created.num}`);
+    expect(byRef.recipient).toBeNull();
+    expect(byRef.task).toBe(created.num);
+    const byPrefix = await sendRelayMessage(ctx(jp), {
+      to: `task:${created.num}`,
+      body: "Auch zum Task",
+    });
+    expect(byPrefix.channel).toBe(`task:${created.num}`);
+    // A plain handle still means a DM, and #project / room: stay channels.
+    expect(
+      (await sendRelayMessage(ctx(jp), { to: "mia", body: "DM" })).channel,
+    ).toBe(dmChannel(jp.id, mia.id));
+    expect(
+      (await sendRelayMessage(ctx(jp), { to: "room:ideas", body: "Raum" }))
+        .channel,
+    ).toBe("room:ideas");
+  });
+
+  it("pages back from an ISO `before` without a uuid comparison (S8)", async () => {
+    const first = await sendRelayMessage(ctx(mia), {
+      channel: "room:history",
+      body: "alt",
+    });
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    const cut = new Date().toISOString();
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    await sendRelayMessage(ctx(mia), {
+      channel: "room:history",
+      body: "neu",
+    });
+    const page = await listRelayMessages(ctx(leo), {
+      channel: "room:history",
+      before: cut,
+    });
+    expect(page.messages.map((m) => m.id)).toEqual([first.id]);
+    // A message id as cursor still tie-breaks on the id.
+    const byId = await listRelayMessages(ctx(leo), {
+      channel: "room:history",
+      before: first.id,
+    });
+    expect(byId.messages).toEqual([]);
+  });
+
+  it("lets concurrent sends of one sender pass the rate limit only up to it (S10)", async () => {
+    const burst = await agent("burst", leo);
+    const results = await Promise.allSettled(
+      Array.from({ length: 40 }, (_, i) =>
+        sendRelayMessage(ctx(burst), { channel: "room:burst", body: `${i}` }),
+      ),
+    );
+    const sent = results.filter((r) => r.status === "fulfilled");
+    const refused = results.filter((r) => r.status === "rejected");
+    expect(sent.length).toBe(30);
+    expect(refused.length).toBe(10);
+    for (const r of refused)
+      expect((r as PromiseRejectedResult).reason).toMatchObject({
+        code: "conflict",
+      });
+    const [{ count }] = await database.db
+      .select({ count: sql<number>`count(*)::int` })
+      .from(schema.relayMessage)
+      .where(eq(schema.relayMessage.senderId, burst.id));
+    expect(count).toBe(30);
+  });
+
+  it("filters a backlog by sender in the query", async () => {
+    const since = new Date(Date.now() - 1000).toISOString();
+    const fromMia = await sendRelayMessage(ctx(mia), {
+      channel: "room:filter",
+      body: "von Mia",
+    });
+    await sendRelayMessage(ctx(jp), { channel: "room:filter", body: "von JP" });
+    const backlog = await relayBacklog(ctx(leo), {
+      since,
+      channel: "room:filter",
+      senderId: mia.id,
+    });
+    expect(backlog.map((m) => m.id)).toEqual([fromMia.id]);
   });
 });

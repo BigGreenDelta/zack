@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
-import { and, desc, eq, isNull, sql } from "drizzle-orm";
+import { and, desc, eq, gt, isNull, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { z } from "zod";
 import { type Db, writeTransaction } from "../db/index.ts";
@@ -324,6 +324,7 @@ export async function invited(db: Db, address: string) {
 export async function redeemInvitation(
   db: Db,
   token: string,
+  now = new Date(),
 ): Promise<
   | { status: "ok"; email: string; name: string }
   | { status: "expired"; email: string }
@@ -337,7 +338,7 @@ export async function redeemInvitation(
     .where(
       and(
         eq(s.invitation.tokenHash, tokenHash),
-        sql`${s.invitation.expiresAt} > now()`,
+        gt(s.invitation.expiresAt, now.toISOString()),
       ),
     )
     .returning({ email: s.invitation.email, actorId: s.invitation.actorId });
@@ -357,7 +358,7 @@ export async function redeemInvitation(
 }
 
 /** Reads an invitation link without using it, for the welcome page. */
-export async function peekInvitation(db: Db, token: string) {
+export async function peekInvitation(db: Db, token: string, now = new Date()) {
   if (!/^[A-Za-z0-9_-]{43}$/.test(token)) return null;
   const [row] = await db
     .select({
@@ -369,7 +370,5 @@ export async function peekInvitation(db: Db, token: string) {
     .from(s.invitation)
     .innerJoin(s.actor, eq(s.actor.id, s.invitation.invitedBy))
     .where(eq(s.invitation.tokenHash, hash(token)));
-  return row
-    ? { ...row, expired: new Date(row.expiresAt) <= new Date() }
-    : null;
+  return row ? { ...row, expired: new Date(row.expiresAt) <= now } : null;
 }

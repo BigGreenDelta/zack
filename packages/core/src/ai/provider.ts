@@ -241,13 +241,18 @@ export type ProviderConfig =
 /**
  * Which provider the environment configures.
  *
- * `ZACK_AI_PROVIDER` (`anthropic` or `openai`) decides when set; otherwise the
- * key's prefix does (`sk-ant-` Anthropic, `sk-or-` OpenRouter), then
- * `ZACK_AI_BASE_URL` (an OpenAI-compatible API), then the variable the key
- * came from. The key is `ZACK_AI_API_KEY`, else `ANTHROPIC_API_KEY`, else
- * `OPENROUTER_API_KEY`. `OPENAI_API_KEY` counts only when OpenAI-compatible
- * mode is asked for (`ZACK_AI_PROVIDER=openai` or `ZACK_AI_BASE_URL`): other
- * tools on the same machine set it too.
+ * The destination is decided first, then only its own credential is read, so
+ * a key never travels to a host it was not issued for. `ZACK_AI_PROVIDER`
+ * (`anthropic`, `openai` or `openrouter`) decides when set; otherwise the
+ * prefix of `ZACK_AI_API_KEY` does (`sk-ant-` Anthropic, `sk-or-`
+ * OpenRouter), then `ZACK_AI_BASE_URL` (an OpenAI-compatible API), then
+ * whichever of `ANTHROPIC_API_KEY` / `OPENROUTER_API_KEY` is set.
+ *
+ * `ZACK_AI_API_KEY` is the explicit key and goes wherever Zack is pointed.
+ * Otherwise Anthropic takes `ANTHROPIC_API_KEY`, openrouter.ai takes
+ * `OPENROUTER_API_KEY`, api.openai.com takes `OPENAI_API_KEY` (only when
+ * asked for: other tools on the same machine set it too), and any other
+ * `ZACK_AI_BASE_URL` takes nothing but `ZACK_AI_API_KEY`.
  */
 export function providerConfig(
   env: NodeJS.ProcessEnv = process.env,
@@ -257,47 +262,42 @@ export function providerConfig(
   if (asked && !["anthropic", "openai", "openrouter"].includes(asked))
     return undefined;
   const baseUrl = value("ZACK_AI_BASE_URL")?.replace(/\/+$/u, "");
-  const compatibleAsked = asked === "openai" || asked === "openrouter";
-  const sources =
-    asked === "anthropic"
-      ? ["ZACK_AI_API_KEY", "ANTHROPIC_API_KEY"]
-      : compatibleAsked
-        ? ["ZACK_AI_API_KEY", "OPENROUTER_API_KEY", "OPENAI_API_KEY"]
-        : [
-            "ZACK_AI_API_KEY",
-            "ANTHROPIC_API_KEY",
-            "OPENROUTER_API_KEY",
-            ...(baseUrl ? ["OPENAI_API_KEY"] : []),
-          ];
-  const source = sources.find((name) => value(name));
-  if (!source) return undefined;
-  const apiKey = value(source) as string;
-  const anthropic =
-    asked === "anthropic" ||
-    (!compatibleAsked &&
-      (apiKey.startsWith("sk-ant-") ||
-        (!apiKey.startsWith("sk-or-") &&
-          !baseUrl &&
-          source !== "OPENROUTER_API_KEY")));
-  if (anthropic) return { family: "anthropic", apiKey, baseUrl };
-  const url =
-    baseUrl ??
-    (apiKey.startsWith("sk-or-") ||
-    source === "OPENROUTER_API_KEY" ||
-    asked === "openrouter"
-      ? openRouterUrl
-      : openAiUrl);
+  const explicit = value("ZACK_AI_API_KEY");
+  const anthropic = asked
+    ? asked === "anthropic"
+    : explicit
+      ? explicit.startsWith("sk-ant-") ||
+        (!explicit.startsWith("sk-or-") && !baseUrl)
+      : !baseUrl && Boolean(value("ANTHROPIC_API_KEY"));
+  if (anthropic) {
+    const apiKey =
+      explicit ??
+      (!baseUrl || new URL(baseUrl).hostname === "api.anthropic.com"
+        ? value("ANTHROPIC_API_KEY")
+        : undefined);
+    return apiKey ? { family: "anthropic", apiKey, baseUrl } : undefined;
+  }
+  const openRouter =
+    asked === "openrouter" ||
+    (explicit
+      ? explicit.startsWith("sk-or-")
+      : asked !== "openai" || Boolean(value("OPENROUTER_API_KEY")));
+  const url = baseUrl ?? (openRouter ? openRouterUrl : openAiUrl);
   const host = new URL(url).hostname;
-  return {
-    family:
-      host === "openrouter.ai"
-        ? "openrouter"
-        : host === "api.openai.com"
-          ? "openai"
-          : "compatible",
-    apiKey,
-    baseUrl: url,
-  };
+  const family =
+    host === "openrouter.ai"
+      ? "openrouter"
+      : host === "api.openai.com"
+        ? "openai"
+        : "compatible";
+  const apiKey =
+    explicit ??
+    (family === "openrouter"
+      ? value("OPENROUTER_API_KEY")
+      : family === "openai"
+        ? value("OPENAI_API_KEY")
+        : undefined);
+  return apiKey ? { family, apiKey, baseUrl: url } : undefined;
 }
 
 const cache = new Map<string, AiProvider>();

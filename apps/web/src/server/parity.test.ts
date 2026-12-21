@@ -856,9 +856,9 @@ it("splits Code Mode into read-only execute and typed apply writes", async () =>
 
   const title = "Check the apply split";
   const created = async () =>
-    ((await callOp(ctx, "task.list", {})) as { title: string }[]).filter(
-      (task) => task.title === title,
-    );
+    (
+      (await callOp(ctx, "task.list", {})) as { id: string; title: string }[]
+    ).filter((task) => task.title === title);
   // A write inside execute changes nothing and names the apply call to send.
   const refused = await rpc("tools/call", {
     name: "execute",
@@ -886,6 +886,46 @@ it("splits Code Mode into read-only execute and typed apply writes", async () =>
   const again = await rpc("tools/call", { name: "apply", arguments: args });
   expect(again.structuredContent).toEqual(first.structuredContent);
   expect(await created()).toHaveLength(1);
+  // The text is the plain summary; the structured content keeps each write's
+  // full result, with the ids a client continues with.
+  const [task] = await created();
+  expect(first.structuredContent).toEqual({
+    results: [
+      {
+        op: "task.create",
+        summary: expect.any(String),
+        ok: true,
+        data: expect.objectContaining({ id: task.id }),
+      },
+    ],
+  });
+
+  // Every write of a keyed batch replays, also one without its own
+  // idempotencyKey field: token.create mints once.
+  const tokens = async () =>
+    (await callOp(ctx, "token.list", {})) as { name: string }[];
+  const before = (await tokens()).length;
+  const mint = {
+    writes: [{ op: "token.create", input: { name: "apply-replay" } }],
+    idempotencyKey: "apply-token-check",
+  };
+  const minted = await rpc("tools/call", { name: "apply", arguments: mint });
+  expect(minted.isError).toBeUndefined();
+  const retried = await rpc("tools/call", { name: "apply", arguments: mint });
+  expect(retried.isError).toBeUndefined();
+  expect(retried.structuredContent).toEqual(minted.structuredContent);
+  expect(await tokens()).toHaveLength(before + 1);
+  // The same key with a different write is refused, not run.
+  const changed = await rpc("tools/call", {
+    name: "apply",
+    arguments: {
+      ...mint,
+      writes: [{ op: "token.create", input: { name: "other" } }],
+    },
+  });
+  expect(changed.isError).toBe(true);
+  expect(changed.structuredContent.failed.error.code).toBe("conflict");
+  expect(await tokens()).toHaveLength(before + 1);
 
   // The batch stops at the first failure and names what did not run.
   const stopped = await rpc("tools/call", {
@@ -899,7 +939,7 @@ it("splits Code Mode into read-only execute and typed apply writes", async () =>
   });
   expect(stopped.isError).toBe(true);
   expect(stopped.structuredContent).toEqual({
-    applied: [],
+    results: [],
     failed: {
       op: "task.list",
       summary: expect.any(String),

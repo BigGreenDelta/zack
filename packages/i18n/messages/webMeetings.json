@@ -496,11 +496,11 @@
     "en": "The AI budget for this month is spent. The owner can raise it on the Agents page."
   },
   "webMeetings.aiNoKey": {
-    "de": "Kein KI-Schlüssel hinterlegt: Setze ZACK_AI_API_KEY (oder ANTHROPIC_API_KEY bzw. OPENROUTER_API_KEY) auf dem Zack-Server.",
+    "de": "Kein KI-Schlüssel hinterlegt: Setze ZACK_AI_API_KEY (oder ANTHROPIC_API_KEY oder OPENROUTER_API_KEY) auf dem Zack-Server.",
     "en": "No AI key configured. Set ZACK_AI_API_KEY (or ANTHROPIC_API_KEY or OPENROUTER_API_KEY) on the Zack server."
   },
   "webMeetings.aiInvalidKey": {
-    "de": "Der KI-Anbieter lehnt den Schlüssel ab. Hinterlege einen gültigen ZACK_AI_API_KEY (oder ANTHROPIC_API_KEY bzw. OPENROUTER_API_KEY).",
+    "de": "Der KI-Anbieter lehnt den Schlüssel ab. Hinterlege einen gültigen ZACK_AI_API_KEY (oder ANTHROPIC_API_KEY oder OPENROUTER_API_KEY).",
     "en": "The AI provider rejected the key. Set a valid ZACK_AI_API_KEY (or ANTHROPIC_API_KEY or OPENROUTER_API_KEY)."
   },
   "webMeetings.aiNoCredit": {

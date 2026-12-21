@@ -1,4 +1,4 @@
-import { eq, sql } from "drizzle-orm";
+import { eq } from "drizzle-orm";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { createTestDb } from "../src/db/testing.ts";
 import {
@@ -136,25 +136,25 @@ it("sends in the language the owner chose", async () => {
 it("uses the link once, and a resend ends the previous link", async () => {
   await op("invite.create", { email: "once@example.test" });
   const first = lastToken();
-  expect(await peekInvitation(database.db, first)).toMatchObject({
+  expect(await peekInvitation(database.db, first, now)).toMatchObject({
     email: "once@example.test",
     inviter: "Owner",
     expired: false,
   });
   // Reading the page (a scanner's GET) changes nothing.
-  expect(await peekInvitation(database.db, first)).not.toBeNull();
+  expect(await peekInvitation(database.db, first, now)).not.toBeNull();
   await op("invite.resend", { email: "once@example.test" });
   const second = lastToken();
   expect(second).not.toBe(first);
-  expect(await redeemInvitation(database.db, first)).toEqual({
+  expect(await redeemInvitation(database.db, first, now)).toEqual({
     status: "invalid",
   });
-  expect(await redeemInvitation(database.db, second)).toEqual({
+  expect(await redeemInvitation(database.db, second, now)).toEqual({
     status: "ok",
     email: "once@example.test",
     name: "once",
   });
-  expect(await redeemInvitation(database.db, second)).toEqual({
+  expect(await redeemInvitation(database.db, second, now)).toEqual({
     status: "invalid",
   });
   // The address stays allowed after the link is used.
@@ -167,14 +167,11 @@ it("uses the link once, and a resend ends the previous link", async () => {
 it("expires the link after seven days but keeps the address allowed", async () => {
   await op("invite.create", { email: "late@example.test" });
   const token = lastToken();
-  await database.db
-    .update(s.invitation)
-    .set({ expiresAt: sql`now() - interval '1 minute'` })
-    .where(eq(s.invitation.email, "late@example.test"));
-  expect(await peekInvitation(database.db, token)).toMatchObject({
+  const expiresAt = new Date(now.getTime() + 7 * 86_400_000);
+  expect(await peekInvitation(database.db, token, expiresAt)).toMatchObject({
     expired: true,
   });
-  expect(await redeemInvitation(database.db, token)).toEqual({
+  expect(await redeemInvitation(database.db, token, expiresAt)).toEqual({
     status: "expired",
     email: "late@example.test",
   });

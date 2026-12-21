@@ -327,3 +327,166 @@ describe("the live stream", () => {
     expect(resumed).not.toContain(`id: ${first.id}`);
   });
 });
+
+/** Reads one stream's raw SSE text until `enough` says so or it ends. */
+async function readStream(
+  response: Response,
+  enough: (text: string) => boolean,
+  ms = 5000,
+) {
+  const reader = response.body?.getReader();
+  const decoder = new TextDecoder();
+  let text = "";
+  let ended = false;
+  const deadline = Date.now() + ms;
+  while (reader && !enough(text) && Date.now() < deadline) {
+    const { value, done } = await reader.read();
+    if (done) {
+      ended = true;
+      break;
+    }
+    text += decoder.decode(value, { stream: true });
+  }
+  return {
+    text,
+    ended,
+    ids: [...text.matchAll(/^id: (\S+)$/gm)].map((m) => m[1]),
+  };
+}
+
+/**
+ * A db whose relay backlog read answers with a snapshot taken before
+ * `after()` runs: what `after` commits lands between the backlog query and
+ * whatever the stream does next.
+ */
+function racyDb(db: typeof database.db, after: () => Promise<void>) {
+  let armed = true;
+  const wrap = <T extends object>(builder: T): T =>
+    new Proxy(builder, {
+      get(target, prop) {
+        const value = Reflect.get(target, prop, target);
+        if (typeof value !== "function") return value;
+        if (prop === "then")
+          return (
+            resolve: (rows: unknown) => unknown,
+            reject: (error: unknown) => unknown,
+          ) =>
+            (target as unknown as Promise<unknown[]>)
+              .then(async (rows) => {
+                const backlog =
+                  Array.isArray(rows) &&
+                  rows.length > 0 &&
+                  typeof rows[0] === "object" &&
+                  rows[0] !== null &&
+                  "message" in rows[0];
+                if (armed && backlog) {
+                  armed = false;
+                  await after();
+                }
+                return rows;
+              })
+              .then(resolve, reject);
+        return (...args: unknown[]) => {
+          const out = value.apply(target, args);
+          return out && typeof out === "object" && "then" in out
+            ? wrap(out)
+            : out;
+        };
+      },
+    });
+  return new Proxy(db, {
+    get(target, prop) {
+      const value = Reflect.get(target, prop, target);
+      return prop === "select" && typeof value === "function"
+        ? (...args: unknown[]) => wrap(value.apply(target, args))
+        : value;
+    },
+  });
+}
+
+describe("reconnect backlog (S5)", () => {
+  it("delivers a message committed between the backlog read and live delivery", async () => {
+    const first = await sendAs("leo", { channel: "room:race", body: "eins" });
+    const second = await sendAs("leo", { channel: "room:race", body: "zwei" });
+    let third: { id: string } | undefined;
+    const racy = createRelayHandler(async () => ({
+      db: racyDb(database.db, async () => {
+        third = await sendAs("jp", { channel: "room:race", body: "drei" });
+      }),
+      bus,
+    }));
+    const controller = new AbortController();
+    const response = await racy(
+      new Request(`${origin}/api/v1/relay/stream?channel=room:race`, {
+        headers: {
+          authorization: `Bearer ${tokens.builder}`,
+          "last-event-id": first.id,
+        },
+        signal: controller.signal,
+      }),
+      "stream",
+    );
+    expect(response.status).toBe(200);
+    expect(third).toBeDefined();
+    const { ids } = await readStream(response, (text) =>
+      text.includes(`id: ${third?.id}`),
+    );
+    controller.abort();
+    expect(ids).toEqual([second.id, third?.id]);
+  });
+
+  async function bulk(channel: string, count: number) {
+    const base = Date.now() - 60_000;
+    const rows = await database.db
+      .insert(schema.relayMessage)
+      .values(
+        Array.from({ length: count }, (_, i) => ({
+          channel,
+          senderId: actors.mia.id,
+          body: `#${i}`,
+          createdAt: new Date(base + i).toISOString(),
+        })),
+      )
+      .returning({ id: schema.relayMessage.id });
+    return {
+      since: new Date(base - 1).toISOString(),
+      ids: rows.map((r) => r.id),
+    };
+  }
+
+  function open(query: string, since: string) {
+    const controller = new AbortController();
+    return {
+      controller,
+      response: call("leo", `stream?${query}`, {
+        signal: controller.signal,
+        headers: { "last-event-id": since },
+      }),
+    };
+  }
+
+  it("replays more than one page of missed messages in order", async () => {
+    const { since, ids } = await bulk("room:pages", 250);
+    const { controller, response } = open("channel=room:pages", since);
+    const got = await readStream(await response, (text) =>
+      text.includes(`id: ${ids.at(-1)}`),
+    );
+    controller.abort();
+    expect(got.ids).toEqual(ids);
+  });
+
+  it("ends a capped replay so the client resumes from its last id", async () => {
+    const { since, ids } = await bulk("room:flood", 520);
+    const first = open("channel=room:flood", since);
+    const capped = await readStream(await first.response, () => false);
+    expect(capped.ended).toBe(true);
+    expect(capped.ids).toEqual(ids.slice(0, 500));
+
+    const second = open("channel=room:flood", capped.ids.at(-1) as string);
+    const rest = await readStream(await second.response, (text) =>
+      text.includes(`id: ${ids.at(-1)}`),
+    );
+    second.controller.abort();
+    expect(rest.ids).toEqual(ids.slice(500));
+  });
+});
