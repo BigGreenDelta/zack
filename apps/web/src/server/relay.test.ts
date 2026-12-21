@@ -267,7 +267,9 @@ describe("the live stream", () => {
     const ids = jp.messages().map((m) => m.id);
     expect(ids).toContain(toJp.id);
     expect(ids).not.toContain(toMia.id);
-    expect(jp.frames.find((f) => f.id === toJp.id)?.data).toMatchObject({
+    expect(
+      jp.frames.find((f) => f.id?.endsWith(`|${toJp.id}`))?.data,
+    ).toMatchObject({
       body: "live für jp",
       sender: { handle: "leo" },
     });
@@ -323,8 +325,8 @@ describe("the live stream", () => {
       controller.abort();
       return text;
     })();
-    expect(resumed).toContain(`id: ${second.id}`);
-    expect(resumed).not.toContain(`id: ${first.id}`);
+    expect(resumed).toContain(`|${second.id}`);
+    expect(resumed).not.toContain(`|${first.id}`);
   });
 });
 
@@ -347,10 +349,12 @@ async function readStream(
     }
     text += decoder.decode(value, { stream: true });
   }
+  const cursors = [...text.matchAll(/^id: (\S+)$/gm)].map((m) => m[1]);
   return {
     text,
     ended,
-    ids: [...text.matchAll(/^id: (\S+)$/gm)].map((m) => m[1]),
+    cursors,
+    ids: cursors.map((cursor) => cursor.split("|")[1]),
   };
 }
 
@@ -429,7 +433,7 @@ describe("reconnect backlog (S5)", () => {
     expect(response.status).toBe(200);
     expect(third).toBeDefined();
     const { ids } = await readStream(response, (text) =>
-      text.includes(`id: ${third?.id}`),
+      text.includes(`|${third?.id}`),
     );
     controller.abort();
     expect(ids).toEqual([second.id, third?.id]);
@@ -465,6 +469,35 @@ describe("reconnect backlog (S5)", () => {
     };
   }
 
+  it("replays the entire disconnect gap after the cursor row is deleted", async () => {
+    const channel = "room:resume";
+    const query = `channel=${channel}`;
+    const initial = open(query);
+    const response = await initial.response;
+    const first = await sendAs("jp", { channel, body: "before" });
+    const { cursors } = await readStream(response, (text) =>
+      text.includes(first.id),
+    );
+    initial.controller.abort();
+    expect(cursors).toEqual([
+      expect.stringMatching(new RegExp(`^.+Z[|]${first.id}$`)),
+    ]);
+    await database.db
+      .delete(schema.relayMessage)
+      .where(eq(schema.relayMessage.id, first.id));
+    const second = await sendAs("mia", { channel, body: "during" });
+    const third = await sendAs("jp", { channel, body: "still away" });
+    const resumed = open(query, cursors[0]);
+    try {
+      const result = await readStream(await resumed.response, (text) =>
+        text.includes(third.id),
+      );
+      expect(result.ids).toEqual([second.id, third.id]);
+    } finally {
+      resumed.controller.abort();
+    }
+  });
+
   it("keeps live and reconnected listeners open after deleting the delivered row", async () => {
     const channel = "room:deleted";
     const query = `channel=${channel}`;
@@ -498,7 +531,7 @@ describe("reconnect backlog (S5)", () => {
     const { since, ids } = await bulk("room:pages", 250);
     const { controller, response } = open("channel=room:pages", since);
     const got = await readStream(await response, (text) =>
-      text.includes(`id: ${ids.at(-1)}`),
+      text.includes(`|${ids.at(-1)}`),
     );
     controller.abort();
     expect(got.ids).toEqual(ids);
@@ -512,9 +545,9 @@ describe("reconnect backlog (S5)", () => {
     expect(capped.ended).toBe(true);
     expect(capped.ids).toEqual(ids.slice(0, 500));
 
-    const second = open(query, capped.ids.at(-1));
+    const second = open(query, capped.cursors.at(-1));
     const rest = await readStream(await second.response, (text) =>
-      text.includes(`id: ${ids.at(-1)}`),
+      text.includes(`|${ids.at(-1)}`),
     );
     second.controller.abort();
     expect(rest.ids).toEqual(ids.slice(500));

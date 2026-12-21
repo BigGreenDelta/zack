@@ -425,6 +425,45 @@ it("snoozes and wakes a complete draft burst in a single call each", async () =>
   expect(await inbox()).toEqual(rows);
 });
 
+it("pages large bursts into cards that can each snooze and wake atomically", async () => {
+  await callOp(ctx(), "agent.autonomy", { preset: "approval" });
+  const { db } = database;
+  const drafts = await db
+    .insert(schema.task)
+    .values(
+      Array.from({ length: 560 }, (_, i) => ({
+        creatorId: agent.id,
+        assigneeId: owner.id,
+        status: "draft" as const,
+        title: `Draft ${i}`,
+      })),
+    )
+    .returning({ id: schema.task.id });
+  await db.insert(schema.inboxItem).values(
+    drafts.map(({ id }) => ({
+      actorId: owner.id,
+      taskId: id,
+      kind: "draft" as const,
+      createdAt: at(0).toISOString(),
+    })),
+  );
+  const page = (cursor?: string) =>
+    callOp(ctx(), "inbox.list", { limit: 1, cursor });
+  const first = await page();
+  const second = await page(first[0].card);
+  expect([first.length, second.length]).toEqual([500, 60]);
+  expect(new Set([...first, ...second].map((row) => row.id)).size).toBe(560);
+  const [id, ...ids] = second.map((row) => row.id);
+  await callOp(ctx(), "inbox.clear", {
+    id,
+    ids,
+    snoozeUntil: at(6).toISOString(),
+  });
+  expect(await callOp(ctx(), "inbox.list", {})).toHaveLength(500);
+  await callOp(ctx(), "inbox.clear", { id, ids, snoozeUntil: null });
+  expect(await page(first[0].card)).toEqual(second);
+});
+
 it("updates only named rows and rolls back the full card on failure", async () => {
   const { task, id } = await assigned();
   const { db } = database;

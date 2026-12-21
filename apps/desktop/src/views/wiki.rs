@@ -39,6 +39,25 @@ fn layout_metrics(state: &State, cx: &Cx<State>) -> (f32, f32, f32) {
     (rail_w, tree_w, page_area_w)
 }
 
+/// The body without its first heading when that heading (`#` or `##`) only repeats `title`;
+/// `None` when there is nothing to drop.
+fn without_title_heading(body: &str, title: &str) -> Option<String> {
+    let title = title.trim();
+    if title.is_empty() {
+        return None;
+    }
+    let start = body.len() - body.trim_start().len();
+    let rest = &body[start..];
+    let line_end = rest.find('\n').unwrap_or(rest.len());
+    let line = rest[..line_end].trim_end();
+    let text = line.strip_prefix("## ").or_else(|| line.strip_prefix("# "))?;
+    let text = text.trim().trim_end_matches('#').trim();
+    if text.to_lowercase() != title.to_lowercase() {
+        return None;
+    }
+    Some(rest[line_end..].trim_start_matches(['\n', '\r']).to_string())
+}
+
 fn title_edit(s: &mut State) -> &mut TextEdit {
     match &mut s.wiki.page {
         Some(page) => &mut page.title,
@@ -1356,7 +1375,14 @@ fn page_view(state: &State, page: &Page, look: Look, cx: &Cx<State>) -> El {
                 false,
             ))
             .child(label(if version.title.is_empty() { messages::desktop_wiki_untitled() } else { &version.title }, PAGE, text_1()).w_full().wrap().pt(20.0).pb(20.0))
-            .child(super::wiki_editor::preview_body(state, &page.preview_parts));
+            .child({
+                // A first heading that repeats the version's title is not shown twice (as on the web).
+                // Only when the parts still line up, since image presses address them by index.
+                let stripped = without_title_heading(page.preview.as_ref().map_or("", |(_, body)| body.as_str()), &version.title)
+                    .map(|body| crate::wiki::doc::RichDoc::from_markdown(&body).shown())
+                    .filter(|parts| parts.len() == page.preview_parts.len());
+                super::wiki_editor::preview_body(state, stripped.as_deref().unwrap_or(&page.preview_parts))
+            });
         return column("wiki-page", READING_W + 56.0, content);
     }
 
@@ -1430,7 +1456,10 @@ fn page_view(state: &State, page: &Page, look: Look, cx: &Cx<State>) -> El {
             })
             .on_drop_hover(|s: &mut State, over: bool, _: &mut Tx| s.wiki.file_hover = over)
     } else {
-        super::markdown::render(state, &page.markdown(), false).min_h(240.0)
+        // A first heading that repeats the title right above it is not shown twice (as on the web).
+        let source = page.markdown();
+        let body = without_title_heading(&source, &page.title.text).unwrap_or(source);
+        super::markdown::render(state, &body, false).min_h(240.0)
     };
 
     content = content
@@ -2156,5 +2185,21 @@ pub mod scenes {
         let mut tx = Tx::default();
         state.show(Screen::Wiki, &mut tx);
         state.memory_show(crate::wiki::memory::View::Import, &mut tx);
+    }
+}
+
+#[cfg(test)]
+mod title_heading_tests {
+    use super::without_title_heading;
+
+    #[test]
+    fn drops_only_a_leading_heading_that_repeats_the_title() {
+        assert_eq!(without_title_heading("# Architektur\n\nText", "Architektur").as_deref(), Some("Text"));
+        assert_eq!(without_title_heading("\n## architektur\nText", "Architektur").as_deref(), Some("Text"));
+        assert_eq!(without_title_heading("# Überblick", "Überblick").as_deref(), Some(""));
+        assert!(without_title_heading("# Architektur\nText", "Planung").is_none());
+        assert!(without_title_heading("### Architektur\nText", "Architektur").is_none());
+        assert!(without_title_heading("Text\n# Architektur", "Architektur").is_none());
+        assert!(without_title_heading("# Architektur", "").is_none());
     }
 }

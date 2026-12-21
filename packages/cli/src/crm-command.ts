@@ -1,4 +1,4 @@
-import { parseArgs } from "node:util";
+import { parseArgs, stripVTControlCharacters } from "node:util";
 import {
   fetchApi,
   getCredentials,
@@ -113,6 +113,15 @@ type Entry = {
   occurredAt: string;
   taskNum?: number | null;
 };
+// Normalize eight-bit OSC for Node's VT parser. Retain tabs and line breaks
+// in notes, but never let stored values move the terminal cursor.
+function terminalText(value: string) {
+  return stripVTControlCharacters(value.replaceAll("\x9d", "\x1b]")).replace(
+    /\p{Cc}/gu,
+    (character) => (character === "\n" || character === "\t" ? character : ""),
+  );
+}
+
 const line = (row: Contact) =>
   [
     row.id,
@@ -127,7 +136,31 @@ const line = (row: Contact) =>
     .filter(Boolean)
     .join(" · ");
 
-export async function runCrmCommand([action, ...args]: string[]) {
+function terminalData(value: unknown): unknown {
+  if (typeof value === "string") return terminalText(value);
+  if (Array.isArray(value)) return value.map(terminalData);
+  if (value && typeof value === "object")
+    return Object.fromEntries(
+      Object.entries(value).map(([key, field]) => [key, terminalData(field)]),
+    );
+  return value;
+}
+
+export async function runCrmCommand(args: string[]) {
+  const result = await crmCommand(args);
+  // Global --select is consumed before dispatch and prints data directly.
+  const selected = process.argv.some(
+    (arg) => arg === "--select" || arg.startsWith("--select="),
+  );
+  const json = process.argv.includes("--json") || args.includes("--json");
+  return {
+    ...result,
+    text: terminalText(result.text),
+    data: selected && !json ? terminalData(result.data) : result.data,
+  };
+}
+
+async function crmCommand([action, ...args]: string[]) {
   const { positionals, fields } = parse(action, args);
   const [id, stage] = positionals;
   const expected =

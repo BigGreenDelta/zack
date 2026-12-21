@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { and, eq, lt } from "drizzle-orm";
+import { and, eq, lt, sql } from "drizzle-orm";
 import { z } from "zod";
 import type { Db } from "../db/index.ts";
 import { idempotencyKey as keys } from "../db/schema.ts";
@@ -72,6 +72,17 @@ export async function replay(
   now: Date,
 ) {
   const since = new Date(now.getTime() - window).toISOString();
+  // Older versions stamped each step at completion. Repair all bound
+  // steps before replay prunes this actor's expired batches, even when
+  // the first retry arrives after expiry. Unbound legacy steps stay put.
+  await db.execute(sql`
+    update ${keys} step set created_at = batch.created_at
+    from ${keys} batch
+    where batch.actor_id = ${actorId} and batch.op = 'code.apply.batch'
+      and step.actor_id = batch.actor_id and (step.op = 'code.apply' or step.op like 'code.apply:%')
+      and step.created_at <> batch.created_at
+      and regexp_replace(step.key, ':[1-9][0-9]*$', '') = batch.key
+  `);
   // Expired keys of this actor are free to use again.
   await db
     .delete(keys)

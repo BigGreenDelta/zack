@@ -200,7 +200,13 @@ const Entry = memo(function Entry({
             <ChangeDetail change={change} className="mt-2 mb-0.5" />
           )}
         </div>
-        <span className="flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity duration-150 group-hover:opacity-100 group-focus-within:opacity-100 pointer-coarse:opacity-100 max-sm:opacity-100 motion-reduce:transition-none">
+        {/* An undoable row shows its arrow at rest, as the subtitle promises. */}
+        <span
+          className={cx(
+            "flex shrink-0 items-center gap-0.5 transition-opacity duration-150 group-hover:opacity-100 group-focus-within:opacity-100 pointer-coarse:opacity-100 max-sm:opacity-100 motion-reduce:transition-none",
+            canRevert ? "opacity-65" : "opacity-0",
+          )}
+        >
           {change && (
             <button
               type="button"
@@ -434,7 +440,7 @@ export function HistoryFeed(filters: HistoryFilters) {
             aria-label={dayLabel(day, now, language)}
             className="[content-visibility:auto] [contain-intrinsic-size:auto_400px]"
           >
-            <h2 className="sticky top-0 z-[1] -mx-2 border-b border-line bg-[color-mix(in_oklab,var(--color-ink)_62%,transparent)] px-2 pt-2 pb-1.5 text-[12.5px] font-semibold text-text-2 backdrop-blur-md max-md:top-[var(--safe-top)]">
+            <h2 className="sticky top-0 z-[1] -mx-2 border-b border-line bg-[color-mix(in_oklab,var(--color-ink)_22%,transparent)] px-2 pt-2 pb-1.5 text-[12.5px] font-semibold text-text-2 backdrop-blur-md backdrop-saturate-150 [:root[data-look]_&]:bg-[color-mix(in_oklab,var(--color-ink)_62%,transparent)] max-md:top-[var(--safe-top)]">
               {dayLabel(day, now, language)}
             </h2>
             <ul className="flex flex-col">

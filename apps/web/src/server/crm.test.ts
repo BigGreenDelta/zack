@@ -3,7 +3,7 @@ import { createTestDb } from "@zack/core/testing";
 import { afterAll, afterEach, beforeAll, expect, it, vi } from "vitest";
 import { sessionIdentity } from "./auth.server";
 import { createCrmHandler } from "./crm.server";
-import { oauthActor } from "./oauth.server";
+import { connectedAgent, oauthActor } from "./oauth.server";
 
 let database: Awaited<ReturnType<typeof createTestDb>>;
 let actor: Actor;
@@ -20,6 +20,7 @@ vi.mock("./auth.server", () => ({
 vi.mock("./oauth.server", () => ({
   isApiToken: (value: string) => value.startsWith("zk_"),
   oauthActor: vi.fn(async () => null),
+  connectedAgent: vi.fn(async () => null),
 }));
 
 beforeAll(async () => {
@@ -201,4 +202,44 @@ it("runs the contact lifecycle and follow-up through literal endpoints", async (
     (await (await request("contacts?includeArchived=true")).json()).data
       .contacts,
   ).toHaveLength(1);
+});
+
+it("requires admin to archive a contact but allows work to restore it", async () => {
+  const {
+    data: { id },
+  } = await (
+    await request("contacts", { project: "sales", name: "Scopes" })
+  ).json();
+  const auth = { authorization: "DPoP connected" };
+  const connectionId = crypto.randomUUID();
+  const change = async (scope: string, archived: boolean) => {
+    const scopes = [scope];
+    const connection = { actor, connectionId, scopes };
+    vi.mocked(oauthActor).mockResolvedValueOnce(connection);
+    if (!archived || scope === "zack:admin") {
+      vi.mocked(oauthActor).mockResolvedValueOnce(connection);
+      vi.mocked(connectedAgent).mockResolvedValueOnce({ agent: actor, scopes });
+    }
+    return request("contact-archive", { id, archived }, auth);
+  };
+  expect((await change("zack:work", true)).status).toBe(403);
+  expect(connectedAgent).not.toHaveBeenCalled();
+  expect(
+    (await (await change("zack:admin", true)).json()).data.archivedAt,
+  ).toBeTruthy();
+  expect(
+    (await (await change("zack:work", false)).json()).data.archivedAt,
+  ).toBeNull();
+});
+
+it("returns 422 for interaction timestamps outside the supported UTC range", async () => {
+  expect(
+    (
+      await request("interaction", {
+        contactId: actor.id,
+        title: "Range",
+        occurredAt: "9999-12-31T23:59:59-01:00",
+      })
+    ).status,
+  ).toBe(422);
 });

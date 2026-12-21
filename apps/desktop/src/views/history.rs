@@ -767,6 +767,16 @@ fn filters(state: &State, data: &Snapshot) -> El {
 
 /// A small neutral mark for who changed something: an initial in a ring for a person, the
 /// spark in a rounded square for an agent. The log stays monochrome.
+/// Whether `text` names `reference` as a whole ref: `Z-5` is not found in `Z-53`.
+fn mentions_ref(text: &str, reference: &str) -> bool {
+    text.match_indices(reference).any(|(at, _)| {
+        let before = text[..at].chars().next_back();
+        let after = text[at + reference.len()..].chars().next();
+        !before.is_some_and(|c| c.is_alphanumeric() || c == '-')
+            && !after.is_some_and(|c| c.is_ascii_digit())
+    })
+}
+
 fn quiet_avatar(actor: Option<&crate::api::Actor>, agent: bool) -> El {
     let mark = el().size(20.0, 20.0).center().fill(fill_2()).border(1.0, line());
     if agent {
@@ -923,8 +933,11 @@ pub fn verlauf(state: &State, _look: Look) -> El {
                 });
         }
         let mut controls = row().gap(2.0).center_y();
-        if let (Some(num), Some(target)) = (description.num, menu_target.clone()) {
-            let reference = format!("Z-{num}");
+        let shown_ref = description.num.map(|num| format!("Z-{num}")).filter(|reference| {
+            // The sentence already names the task (`… Z-53 …`): a second badge would only squeeze it.
+            !mentions_ref(&description.text, reference) && !mentions_ref(&detail, reference)
+        });
+        if let (Some(reference), Some(target)) = (shown_ref, menu_target.clone()) {
             controls = controls.child(
                 row()
                     .key(format!("history-ref-{}", event.id))
@@ -1176,6 +1189,15 @@ mod tests {
             after,
             ..HistoryEvent::default()
         }
+    }
+
+    #[test]
+    fn mentions_ref_matches_whole_refs_only() {
+        assert!(mentions_ref("hat Z-53 erledigt", "Z-53"));
+        assert!(mentions_ref("Z-53: Tonregler", "Z-53"));
+        assert!(!mentions_ref("hat Z-530 erledigt", "Z-53"));
+        assert!(!mentions_ref("hat AZ-53 erledigt", "Z-53"));
+        assert!(!mentions_ref("hat Tonregler erledigt", "Z-53"));
     }
 
     #[test]

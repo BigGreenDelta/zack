@@ -1031,7 +1031,7 @@ function FooterButton({
     <button
       type="button"
       {...rest}
-      className="press flex min-h-11 min-w-11 flex-auto shrink-0 touch-manipulation items-center justify-center gap-2 rounded-control px-2 font-medium whitespace-nowrap text-text-2 outline-none transition-opacity hover-fine:text-text focus-visible:outline-2 focus-visible:outline-strom disabled:opacity-40 max-sm:px-1.5"
+      className="press flex min-h-11 min-w-11 flex-auto shrink-0 touch-manipulation items-center justify-center gap-2 rounded-control px-2 font-medium whitespace-nowrap text-text-2 outline-none transition-opacity hover-fine:text-text focus-visible:outline-2 focus-visible:outline-strom disabled:opacity-60 max-sm:px-1.5"
     >
       {/* Keys mean nothing under a thumb: the phone shows the words alone. */}
       <Kbd keys={keys} className="max-sm:hidden pointer-coarse:hidden" />

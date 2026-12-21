@@ -323,7 +323,11 @@ function PersonRow({
             onClick={onToggle}
             className={cx(rowButton, "rounded-[12px]")}
           >
-            <Avatar actor={person} size="md" me={me} />
+            {person.kind === "agent" ? (
+              <AgentMark size="md" />
+            ) : (
+              <Avatar actor={person} size="md" me={me} />
+            )}
             <span className="flex min-w-0 flex-1 flex-col gap-0.5 sm:flex-row sm:items-center sm:gap-2">
               <span className="flex min-w-0 items-center gap-2">
                 <span
@@ -422,6 +426,24 @@ function PersonRow({
 }
 
 /** An agent under its owner: what it works on now, or what comes next. */
+/**
+ * An agent's mark on this page: the same calm, monochrome spark plate the
+ * Verlauf shows, instead of a colourful ring that competes with people.
+ */
+function AgentMark({ size }: { size: "xs" | "md" }) {
+  return (
+    <span
+      aria-hidden="true"
+      className={cx(
+        "flex shrink-0 items-center justify-center bg-fill-2 text-text-2 shadow-[inset_0_0_0_1px_var(--color-line)]",
+        size === "md" ? "size-[30px] rounded-[9px]" : "size-5 rounded-[6px]",
+      )}
+    >
+      <IconSpark size={size === "md" ? 15 : 11} />
+    </span>
+  );
+}
+
 function AgentLine({ agent, work }: { agent: Actor; work: Work }) {
   const t = useT();
   const now = work.doing[0] ?? work.blocked[0] ?? work.next[0];
@@ -435,7 +457,7 @@ function AgentLine({ agent, work }: { agent: Actor; work: Work }) {
       )}
     >
       <div className="flex min-h-7 items-center gap-2.5">
-        <Avatar actor={agent} size="xs" />
+        <AgentMark size="xs" />
         <Link
           to="/alle"
           search={{ wer: agent.handle }}

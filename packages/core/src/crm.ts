@@ -370,7 +370,9 @@ export async function archiveCrmContact(
   archived: boolean,
 ) {
   z.boolean().parse(archived);
-  return write(ctx, async ({ db, now }) => {
+  return write(ctx, async (tx) => {
+    if (archived) requireAccess(tx, "crm.archive", "destructive");
+    const { db, now } = tx;
     const row = await one(db, id);
     await db
       .update(contact)
@@ -391,6 +393,12 @@ export async function logCrmInteraction(
     advanceStage,
     ...values
   } = log.parse(input);
+  const occurred = occurredAt ? new Date(occurredAt) : undefined;
+  if (occurred) {
+    const year = occurred.getUTCFullYear();
+    if (!(year >= 1 && year <= 9999))
+      validation("occurredAt must fall within UTC years 0001 through 9999.");
+  }
   return write(ctx, async (tx) => {
     const { db, now } = tx;
     const row = await one(db, contactId);
@@ -425,7 +433,7 @@ export async function logCrmInteraction(
         projectId: row.projectId,
         taskId: task?.id,
         actorId: tx.actor.id,
-        occurredAt: occurredAt ? new Date(occurredAt) : now,
+        occurredAt: occurred ?? now,
         createdAt: now,
       })
       .returning();

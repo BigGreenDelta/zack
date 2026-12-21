@@ -12,6 +12,7 @@ import {
 import * as s from "../src/db/schema.ts";
 import { createTestDb, enableTestAreas } from "../src/db/testing.ts";
 import type { Actor, OpContext } from "../src/ops/define.ts";
+import { callOp } from "../src/ops/index.ts";
 
 let database: Awaited<ReturnType<typeof createTestDb>>;
 let leo: Actor, jp: Actor, disabled: Actor;
@@ -263,4 +264,99 @@ it("limits meeting links and metadata to live, visible meetings in this project"
     ),
   ).toBe(true);
   expect(view.meetings).toEqual(theirs.meetings);
+});
+
+it.each(["move", "delete"] as const)(
+  "plans and applies %s for a CRM-only project",
+  async (content) => {
+    const slug = `crm-${content}`;
+    await database.db
+      .insert(s.project)
+      .values({ slug, name: slug, tier: "produkt" });
+    const contact = await createCrmContact(ctx(), {
+      project: slug,
+      name: "Client",
+    });
+    const { interaction } = await logCrmInteraction(ctx(), {
+      contactId: contact.id,
+      title: "Intake",
+    });
+    const records = expect.arrayContaining([
+      { kind: "crm_contact", count: 1, examples: [contact.id] },
+      { kind: "crm_interaction", count: 1, examples: [interaction.id] },
+    ]);
+    await expect(
+      callOp(ctx(), "project.delete", { slug, dryRun: true }),
+    ).rejects.toMatchObject({
+      code: "conflict",
+      details: { blockers: records },
+    });
+    const input = {
+      slug,
+      content,
+      target: content === "move" ? "second" : undefined,
+    };
+    const effect = content === "move" ? "moved" : "deleted";
+    const preview = await callOp(ctx(), "project.delete", {
+      ...input,
+      dryRun: true,
+    });
+    expect(preview[effect]).toEqual(records);
+    expect(preview.irreversible).toContainEqual(
+      expect.stringContaining("CRM contacts and interactions"),
+    );
+    expect((await getCrmContact(ctx(), contact.id)).contact.project.slug).toBe(
+      slug,
+    );
+    const applied = await callOp(ctx(), "project.delete", input);
+    expect(applied[effect]).toEqual(preview[effect]);
+    if (content === "move") {
+      expect(await getCrmContact(ctx(), contact.id)).toMatchObject({
+        contact: { id: contact.id, projectId: otherId },
+        interactions: [
+          { id: interaction.id, contactId: contact.id, projectId: otherId },
+        ],
+      });
+    } else {
+      await expect(getCrmContact(ctx(), contact.id)).rejects.toMatchObject({
+        code: "not_found",
+      });
+      expect(
+        await database.db.query.crmInteraction.findFirst({
+          where: eq(s.crmInteraction.id, interaction.id),
+        }),
+      ).toBeUndefined();
+    }
+  },
+);
+
+it("checks archive access again after the write lock", async () => {
+  const { id } = await add("Access");
+  for (const grant of [
+    { scopes: ["zack:work"] },
+    { scopes: ["zack:admin"], currentScopes: async () => ["zack:work"] },
+  ]) {
+    await expect(
+      archiveCrmContact({ ...ctx(), ...grant }, id, true),
+    ).rejects.toMatchObject({ code: "forbidden" });
+  }
+  expect((await getCrmContact(ctx(), id)).contact.archivedAt).toBeNull();
+});
+
+it("rejects interaction times outside four-digit positive UTC years", async () => {
+  const { id: contactId } = await add("UTC");
+  for (const occurredAt of [
+    "0000-01-01T00:00:00Z",
+    "0001-01-01T00:00:00+01:00",
+    "9999-12-31T23:59:59-01:00",
+  ]) {
+    await expect(
+      logCrmInteraction(ctx(), {
+        contactId,
+        occurredAt,
+        title: "Out of range",
+      }),
+    ).rejects.toMatchObject({ code: "validation" });
+  }
+  expect((await getCrmContact(ctx(), contactId)).interactions).toEqual([]);
 });

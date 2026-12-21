@@ -684,10 +684,21 @@ async function inboxReader(
    * the one order of the pile (`compareCards`, as the apps draw it), so the
    * earliest deadline is never the card past a limit.
    */
-  const waitingCards = async () =>
-    inboxCards(stampRows(await queryRows(waitingSql))).toSorted((a, b) =>
+  const waitingCards = async () => {
+    const rows = stampRows(await queryRows(waitingSql));
+    // A burst can span arbitrarily many drafts. Split before sorting and
+    // pagination so every displayed group fits one atomic snooze or wake.
+    const sizes = new Map<string, number>();
+    for (const row of rows) {
+      const size = sizes.get(row.card) ?? 0;
+      sizes.set(row.card, size + 1);
+      if (size >= inboxCardSize)
+        row.card += `:${Math.floor(size / inboxCardSize)}`;
+    }
+    return inboxCards(rows).toSorted((a, b) =>
       compareCards(cardOrder(a), cardOrder(b)),
     );
+  };
   type Card = Awaited<ReturnType<typeof waitingCards>>[number];
   /**
    * The record cards of the first `inboxRecordRows` record rows in the
@@ -841,6 +852,7 @@ export async function countWaitingInbox(
   return (await reader.waitingCards()).length;
 }
 
+const inboxCardSize = 500;
 const inboxLimit = z
   .number()
   .int()
@@ -891,7 +903,7 @@ const inboxClear = defineOp({
   positional: ["id"],
   input: z.strictObject({
     id: recordId,
-    ids: z.array(recordId).min(1).max(50).optional(),
+    ids: z.array(recordId).min(1).max(inboxCardSize).optional(),
     action: z.string().max(80).optional(),
     snoozeUntil: datetime
       .nullable()

@@ -232,6 +232,10 @@
 }
 
 @layer utilities {
+  /* The light mint badge: a deeper green on the mint fill reads at ≥ 4.8:1. */
+  :root[data-look="light"] .wiki-verified {
+    color: #156a43;
+  }
   /* A suggestion waits quietly for its person: a neutral box, not an alarm. */
   :root[data-look] .wiki-suggestion {
     background: var(--color-surface);

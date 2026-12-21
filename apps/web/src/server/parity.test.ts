@@ -5,6 +5,7 @@ import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
+import { promisify } from "node:util";
 import { createMcpHandler } from "@modelcontextprotocol/server";
 import {
   type AreaState,
@@ -1194,12 +1195,12 @@ it("shares the original batch expiry across writes completed on a later retry", 
   expect(new Set(rows.map((r) => r.createdAt)).size).toBe(1);
 });
 
-it.each([true, false])(
-  "expires late pre-upgrade steps with their batch (early replay: %s)",
-  async (early) => {
+it.each(["early", "direct", "ordinary write"])(
+  "expires late pre-upgrade steps with their batch (%s)",
+  async (path) => {
     let time = Date.now();
     const apply = await applyAsOwner(() => new Date(time));
-    const key = `late:_%:${early}`;
+    const key = `late:_%:${path}`;
     const batch = {
       idempotencyKey: key,
       writes: [{ op: "task.create", input: { title: "Original" } }],
@@ -1210,13 +1211,22 @@ it.each([true, false])(
       .update(receiptTable)
       .set({ createdAt: new Date(time).toISOString() })
       .where(eq(receiptTable.key, `${key}:1`));
-    if (early) {
+    if (path === "early") {
       expect((await apply(batch)).failed).toBeUndefined();
       expect((await receipt(`${key}:1`)).createdAt).toBe(
         (await receipt(key)).createdAt,
       );
     }
     time += 23 * 3600000 + 1;
+    if (path === "ordinary write") {
+      await callOp(
+        { db: database.db, actor: areaOwner, now: new Date(time), via: "api" },
+        "task.create",
+        { title: "Unrelated", idempotencyKey: "ordinary-prune" },
+      );
+      expect(await receipt(key)).toBeUndefined();
+      expect(await receipt(`${key}:1`)).toBeUndefined();
+    }
     const fresh = await apply({
       idempotencyKey: key,
       writes: [{ op: "task.create", input: { title: "Fresh" } }],
@@ -1348,4 +1358,63 @@ it("never publishes private request and handoff results as a file", async () => 
       .from(schema.file)
       .where(eq(schema.file.name, "apply-result.json")),
   ).toHaveLength(0);
+});
+
+it("strips terminal controls from CRM text and preserves raw JSON", async () => {
+  const data = {
+    contact: {
+      id: "c1",
+      name: "\x1b[31mMae\x1b[0m",
+      company: "Labs\r\x07",
+      stage: "lead",
+      project: { slug: "sales" },
+      valueCents: null,
+      owner: { handle: "a\x7fb" },
+      notes: "Line\n\tNext\x1b]0;title\x07",
+    },
+    interactions: [
+      {
+        occurredAt: "2026-12-21",
+        kind: "call",
+        title:
+          "\x9b2JHello\x1b]8;;https://example.test\x1b\\link\x1b]8;;\x1b\\",
+        summary: "ok\x9d0;secret\x9c\x85",
+      },
+    ],
+  };
+  const server = createServer((_, res) => {
+    res.writeHead(200, { "content-type": "application/json" });
+    res.end(JSON.stringify({ ok: true, data }));
+  });
+  server.listen(0, "127.0.0.1");
+  try {
+    await once(server, "listening");
+    const address = server.address();
+    if (!address || typeof address === "string")
+      throw new Error("Missing test HTTP port.");
+    const run = async (...flags: string[]) =>
+      (
+        await promisify(execFile)(
+          "bun",
+          ["run", "zack", "crm", "show", "c1", ...flags],
+          {
+            env: {
+              ...process.env,
+              ZACK_URL: `http://127.0.0.1:${address.port}`,
+              ZACK_TOKEN: "test-token",
+            },
+          },
+        )
+      ).stdout;
+    expect(await run()).toBe(
+      "c1 · Mae · Labs · sales · lead\n@ab\nLine\n\tNext\n2026-12-21 · call · Hellolink · ok\n",
+    );
+    expect(JSON.parse(await run("--json")).data).toEqual(data);
+    expect(await run("--select", "contact.name")).toBe("Mae\n");
+    expect(
+      JSON.parse(await run("--select", "contact.name", "--json")).data,
+    ).toBe(data.contact.name);
+  } finally {
+    server.close();
+  }
 });

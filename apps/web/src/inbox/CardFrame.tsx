@@ -150,18 +150,19 @@ export function CardFrame({
               >
                 {sender?.kind === "human" ? sender.name : card.from.handle}
               </span>
-              <Sub card={card} />
+              <Sub card={card} project={project?.name} hue={hue} />
             </span>
           </span>
         ) : (
           <span className="min-w-0">
-            <Sub card={card} />
+            <Sub card={card} project={project?.name} hue={hue} />
           </span>
         )}
-        {/* The project sits in the header line itself: no empty corner above. */}
-        <span className="ml-auto flex max-w-[55%] min-w-0 items-center gap-2.5 self-start pt-1.5">
+        {/* The project sits in the header line itself: no empty corner above.
+            A phone moves it down onto the time line, where it never clips. */}
+        <span className="ml-auto flex max-w-[55%] min-w-0 items-center max-sm:shrink-0 gap-2.5 self-start pt-1.5">
           {project && (
-            <span className="flex min-w-0 items-center gap-1.5 text-meta font-semibold text-text-2">
+            <span className="flex min-w-0 items-center gap-1.5 text-meta font-semibold text-text-2 max-sm:hidden">
               <Bead hue={hue} />
               <span className="truncate" title={project.name}>
                 {project.name}
@@ -332,7 +333,16 @@ export function CardFrame({
   );
 }
 
-function Sub({ card }: { card: Card }) {
+function Sub({
+  card,
+  project,
+  hue,
+}: {
+  card: Card;
+  /** Shown on a phone only, where the header line has no room for it. */
+  project?: string;
+  hue?: string | null;
+}) {
   const t = useT();
   const language = useLanguage();
   return (
@@ -342,7 +352,7 @@ function Sub({ card }: { card: Card }) {
           {t("taskHandover.viaAgent", { agent: card.from.viaAgent })} ·
         </span>
       )}
-      <span className="max-w-full truncate">
+      <span className="max-w-full truncate whitespace-nowrap">
         {timeAgo(card.at, undefined, language)}
       </span>
       {card.meta?.map((piece, index) => (
@@ -359,6 +369,13 @@ function Sub({ card }: { card: Card }) {
           {piece}
         </span>
       ))}
+      {project && (
+        <span className="flex min-w-0 items-center gap-1.5 font-semibold sm:hidden">
+          <span aria-hidden="true">·</span>
+          <Bead hue={hue} />
+          <span className="whitespace-nowrap">{project}</span>
+        </span>
+      )}
     </span>
   );
 }

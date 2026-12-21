@@ -381,7 +381,7 @@ async function stream(
         let chunk = "";
         for (const message of backlog) {
           if (!wanted(message)) continue;
-          chunk += `id: ${message.id}\ndata: ${JSON.stringify(message)}\n\n`;
+          chunk += `id: ${message.createdAt}|${message.id}\ndata: ${JSON.stringify(message)}\n\n`;
           cursor = { createdAt: message.createdAt, id: message.id };
         }
         if (chunk) send(chunk);

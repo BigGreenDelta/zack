@@ -14,6 +14,7 @@ import {
   type SQL,
   sql,
 } from "drizzle-orm";
+import { z } from "zod";
 import { queueSignal } from "./agent-signals.ts";
 import type { LiveEvent } from "./contract.ts";
 import { resultRows } from "./db/index.ts";
@@ -641,11 +642,26 @@ export async function listRelayMessages(
 // Keep the database timestamp as a string for sub-millisecond precision.
 export type RelayCursor = { createdAt: string; id: string | null };
 
-/** A position in a channel: a message id (exclusive) or an ISO time. */
+const resumeTime = z.iso.datetime();
+
+/** A composite event id survives deletion. Legacy ids still need a lookup. */
 async function resolveCursor(
   ctx: Pick<RelayContext, "db">,
   value: string,
 ): Promise<RelayCursor | undefined> {
+  const separator = value.indexOf("|");
+  if (separator !== -1) {
+    const createdAt = value.slice(0, separator);
+    const id = value.slice(separator + 1);
+    if (
+      !uuid.test(id) ||
+      !resumeTime.safeParse(createdAt).success ||
+      createdAt.startsWith("0000-")
+    )
+      validation("Invalid relay resume cursor.");
+    // Preserve the microseconds emitted in the SSE frame.
+    return { createdAt, id };
+  }
   if (uuid.test(value)) {
     const [row] = await ctx.db
       .select({ createdAt: s.relayMessage.createdAt, id: s.relayMessage.id })
@@ -703,7 +719,7 @@ export async function relayTail(
   lastEventId?: string,
   since?: string,
 ): Promise<RelayCursor> {
-  // A removed sender takes their messages with them. A stale event id
+  // A removed sender takes their messages with them. A stale legacy id
   // can still resume from an explicit since, or join the live tail.
   for (const value of [lastEventId, since]) {
     if (!value) continue;

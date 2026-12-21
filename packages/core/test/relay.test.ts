@@ -450,6 +450,10 @@ it("continues from an exact timestamp and id after the cursor disappears", async
       (row) => row.id,
     ),
   ).toEqual([next.id]);
+  const since = `${first.createdAt}|${first.id}`;
+  expect(
+    (await relayBacklog(ctx(leo), { channel, since })).map((row) => row.id),
+  ).toEqual([next.id]);
   expect(await relayBacklog(ctx(leo), { channel, since: first.id })).toEqual(
     [],
   );

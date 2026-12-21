@@ -33,7 +33,6 @@ import {
   dayText,
   money,
   parseDay,
-  relative,
   StageDot,
   StageSelect,
   today,
@@ -82,7 +81,7 @@ export function ProjectCrm({ project }: { project: Project }) {
 
   const empty = query.data && contacts.length === 0 && !archived;
   return (
-    <section aria-label="CRM" className="pb-28">
+    <section aria-label="CRM" className="min-w-0 max-w-full pb-28">
       {empty ? (
         <EmptyCrm
           project={project}
@@ -99,10 +98,10 @@ export function ProjectCrm({ project }: { project: Project }) {
               total={contacts.length}
               copy={copy}
             />
-            <div className="ml-auto flex min-w-0 items-center gap-2 max-sm:w-full">
+            <div className="ml-auto flex min-w-0 items-center gap-2 max-sm:w-full max-sm:flex-wrap">
               {pipeline && pipeline.totalValueCents > 0 && (
                 <p
-                  className="mr-1 flex shrink-0 items-baseline gap-1.5 text-meta whitespace-nowrap text-text-3 max-sm:hidden"
+                  className="mr-1 flex shrink-0 items-baseline gap-1.5 text-meta whitespace-nowrap text-text-2 max-sm:order-last max-sm:mr-0 max-sm:ml-auto"
                   title={copy.open(pipeline.openCount)}
                 >
                   {copy.pipeline}
@@ -139,13 +138,13 @@ export function ProjectCrm({ project }: { project: Project }) {
             }
           />
           {query.data && (
-            <div className="mt-4 flex justify-center">
+            <div className="mt-4 flex justify-start">
               <Button
                 variant="ghost"
                 size="sm"
                 aria-pressed={archived}
                 onClick={() => setArchived((v) => !v)}
-                className="text-text-3"
+                className="text-text-2"
               >
                 {archived ? copy.hideArchived : copy.showArchived}
               </Button>
@@ -217,7 +216,7 @@ function StageFilter({
       <span
         className={cx(
           "tabular-nums",
-          count === 0 ? "text-text-3/70" : "text-text-3",
+          count === 0 ? "text-text-2" : "text-text-3",
         )}
       >
         {count}
@@ -229,7 +228,7 @@ function StageFilter({
     <div
       role="group"
       aria-label={copy.filter}
-      className="-mx-1 flex min-w-0 items-center gap-0.5 overflow-x-auto px-1 no-scrollbar max-sm:w-full"
+      className="-mx-1 flex min-w-0 items-center gap-0.5 px-1 max-sm:w-full max-sm:flex-wrap max-sm:gap-y-1 sm:overflow-x-auto sm:no-scrollbar"
     >
       {pill("all", copy.all, total)}
       {crmStages.map((stage) =>
@@ -277,7 +276,7 @@ function SearchField({
 /* --------------------------------------------------------------- table -- */
 
 const columns =
-  "md:grid md:grid-cols-[minmax(0,1.45fr)_7.75rem_minmax(0,1.2fr)_minmax(0,1fr)_4.75rem_1.5rem] md:items-center md:gap-x-3";
+  "md:grid md:grid-cols-[minmax(0,1.3fr)_7.75rem_minmax(0,1.7fr)_5.5rem_1.5rem] md:items-center md:gap-x-3";
 
 function ContactTable({
   rows,
@@ -296,10 +295,9 @@ function ContactTable({
 }) {
   const { byHandle } = useActors();
   const update = useUpdateContact();
-  const now = Date.now();
   const due = today();
   return (
-    <div>
+    <div className="w-full min-w-0 max-w-full overflow-x-clip">
       <div
         aria-hidden="true"
         className={cx(
@@ -310,8 +308,7 @@ function ContactTable({
         <span>{copy.person}</span>
         <span>{copy.stage}</span>
         <span>{copy.next}</span>
-        <span>{copy.last}</span>
-        <span className="text-right">{copy.value}</span>
+        <span className="justify-self-end text-right">{copy.value}</span>
         <span />
       </div>
       {loading ? (
@@ -395,16 +392,16 @@ function ContactTable({
                 </div>
                 <div className="min-w-0 text-meta">
                   {contact.nextStep || contact.nextStepOn ? (
-                    <p className="flex min-w-0 items-baseline gap-2">
+                    <p className="flex min-w-0 flex-col gap-0.5">
                       {contact.nextStep && (
-                        <span className="truncate text-text">
+                        <span className="line-clamp-2 text-text">
                           {contact.nextStep}
                         </span>
                       )}
                       {contact.nextStepOn && (
                         <span
                           className={cx(
-                            "shrink-0 tabular-nums",
+                            "text-[12.5px] tabular-nums",
                             overdue ? "text-glut-ink" : "text-text-3",
                           )}
                         >
@@ -416,29 +413,7 @@ function ContactTable({
                     <span className="text-text-3 max-md:hidden">–</span>
                   )}
                 </div>
-                <div className="min-w-0 text-meta">
-                  {contact.lastInteractionAt ? (
-                    <p className="flex min-w-0 items-baseline gap-2">
-                      <span className="truncate text-text-2">
-                        {contact.lastInteractionTitle}
-                      </span>
-                      <span className="shrink-0 text-text-3 tabular-nums">
-                        {relative(contact.lastInteractionAt, language, now)}
-                      </span>
-                    </p>
-                  ) : (
-                    <span className="text-text-3 max-md:hidden">
-                      {copy.noActivity}
-                    </span>
-                  )}
-                  {contact.meetingCount > 0 && (
-                    <span className="mt-0.5 inline-flex items-center gap-1.5 text-[12.5px] text-text-3 tabular-nums">
-                      <StageDot stage="meeting" className="size-1.5" />
-                      {copy.meetings(contact.meetingCount)}
-                    </span>
-                  )}
-                </div>
-                <span className="text-right text-meta text-text tabular-nums max-md:hidden">
+                <span className="justify-self-end text-right text-meta text-text tabular-nums max-md:hidden">
                   {contact.valueCents !== null
                     ? money(language, contact.valueCents)
                     : ""}

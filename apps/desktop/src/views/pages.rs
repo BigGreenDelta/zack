@@ -92,7 +92,8 @@ pub fn team(state: &State, look: Look) -> El {
         roster = roster.child(person_row(state, person, look));
     }
     let right = vec![
-        label(summary, META, text_2()).truncate().min_w(0.0).shrink(),
+        // Kept apart from the tabs and capped, so a long summary truncates instead of crowding them.
+        label(summary, META, text_2()).truncate().min_w(0.0).max_w(320.0).shrink().pl(8.0),
     ]
     .into_iter()
     .chain(super::invites::button(state))
@@ -315,7 +316,8 @@ fn person_row(state: &State, person: &Actor, _look: Look) -> El {
                     .child(icon(&icons::SPARK, 12.0, text_2()))
                     .child(label(&agent.handle, MONO.lh(18.0), text_1()))
                     .child(el().grow(1.0))
-                    .child(label(messages::desktop_lists_open_count(work.len()), META, text_2())),
+                    // Count and word as two labels with a fixed gap, so it never reads "1offen".
+                    .child(tally(work.len(), crate::i18n::messages::shell_open(), 76.0)),
             );
             line = match current {
                 Some(task) => line.child(col().w_full().pl(20.0).child(task_line(state, person, task, None))),

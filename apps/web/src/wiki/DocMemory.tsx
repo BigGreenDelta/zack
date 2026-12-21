@@ -142,7 +142,11 @@ export function DocMemoryTop({ doc }: { doc: DocDetail }) {
           <Chip tone="warn">{t("webWiki.pruefen")}</Chip>
         )}
         {doc.verifiedAt && !doc.stale && !doc.faded && (
-          <Chip tone="ok" icon={<IconCheck size={12} />}>
+          <Chip
+            tone="ok"
+            icon={<IconCheck size={12} />}
+            className="wiki-verified"
+          >
             {t("webWiki.geprueftAm")} {shortDate(doc.verifiedAt, language)}
           </Chip>
         )}

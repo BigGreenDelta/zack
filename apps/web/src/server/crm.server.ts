@@ -166,6 +166,7 @@ export function createCrmHandler(runtime: () => Promise<RelayRuntime>) {
         }
         case "POST contact-archive": {
           const { id, archived } = archive.parse(await body(request));
+          if (archived) requireAccess(identity, "crm.archive", "destructive");
           return ok(await archiveCrmContact(ctx, id, archived));
         }
         case "POST interaction":
