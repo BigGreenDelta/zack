@@ -27,6 +27,11 @@ mod compose_fields;
 mod task_detail;
 mod list_tools;
 mod shell;
+mod popup;
+mod snooze;
+mod peek;
+mod pulse;
+pub(crate) mod health;
 mod wiki;
 pub(crate) mod ideas;
 mod idea_detail;
@@ -66,9 +71,9 @@ const RAIL_HEADING: f32 = 33.0;
 const RAIL_PROJECT: f32 = 31.0;
 const RAIL_DIVIDER: f32 = 9.0;
 /// The rail's daily places, above the project tree.
-const RAIL_PRIMARY: [Screen; 7] = [Screen::Today, Screen::Inbox, Screen::Pinnwand, Screen::Alle, Screen::Backlog, Screen::Zeit, Screen::Wiki];
-/// Folded under "Mehr" at the rail's foot. Agents and Verlauf are also Team's tabs.
-const RAIL_TOOLS: [Screen; 5] = [Screen::Ideen, Screen::Asse, Screen::Keys, Screen::Agents, Screen::Verlauf];
+const RAIL_PRIMARY: [Screen; 6] = [Screen::Today, Screen::Inbox, Screen::Alle, Screen::Wiki, Screen::Pinnwand, Screen::Zeit];
+/// Folded under "Mehr" at the rail's foot, as on the web. Agents is a jump into Team.
+const RAIL_TOOLS: [Screen; 4] = [Screen::Ideen, Screen::Asse, Screen::Keys, Screen::Agents];
 pub const COLUMN: f32 = 760.0;
 
 pub fn icon(glyph: &'static Icon, size: f32, color: Color) -> El {
@@ -608,6 +613,10 @@ pub const SCENES: &[(&str, fn(&mut State))] = &[
     ("settings-meetings", meetings::scenes::settings),
     ("transcript-meeting", meetings::scenes::transcript),
     ("agents-uebergaben", meetings::scenes::handoffs),
+    ("inbox-snooze", snooze::scene),
+    ("alle-peek", peek::scene),
+    ("project-health", health::scene),
+    ("today-pulse", |s| { today(s); s.pulse.open = true; }),
 ];
 
 /// The window's backdrop: system material where the OS draws one, otherwise painted light.
@@ -732,6 +741,9 @@ pub fn root(state: &State, cx: &mut Cx<State>) -> El {
         overlays.push(panel::view(state, panel, look, insets, cx.window_size().0));
         overlays.extend(panel::discard_dialog(panel, look));
     }
+    overlays.extend(snooze::menu(state));
+    overlays.extend(health::menu(state));
+    overlays.extend(peek::view(state, cx.window_size()));
     if state.composer {
         overlays.push(sheets::composer(state, look));
     }
@@ -954,8 +966,8 @@ fn rail(state: &State, look: Look, insets: rune::ChromeInsets, win_h: f32) -> El
         .child(shortcut_keys());
     let data = state.model.data.as_ref();
     let screen = state.model.screen;
-    // "Neue Aufgabe" lives in the rail on every screen, as on the web; list screens add the
-    // floating pill over their rows.
+    // "Neue Aufgabe" stands at the rail's foot on every screen, as on the web; list screens add
+    // the floating pill over their rows.
     let new_task = row()
         .key("rail-new-task")
         .role("button")
@@ -982,10 +994,10 @@ fn rail(state: &State, look: Look, insets: rune::ChromeInsets, win_h: f32) -> El
         .child(keycap("C"));
     // The places opened every day. Projekte comes last so its tree hangs under it.
     let primary: Vec<Screen> = RAIL_PRIMARY.into_iter().filter(|item| state.screen_visible(*item)).collect();
-    let mut nav = col().w_full().gap(2.0).child(new_task);
+    let mut nav = col().w_full().gap(2.0);
     for item in primary.iter().copied() {
         let badge = (item == Screen::Inbox).then(|| state.model.waiting());
-        nav = nav.child(nav_item(state, item, screen == item, badge));
+        nav = nav.child(nav_item(state, item, screen.rail_place() == item, badge));
     }
     nav = nav.child(row().w_full().center_y()
         .child(nav_item(state, Screen::Projects, screen == Screen::Projects, None).grow(1.0).min_w(0.0))
@@ -1000,10 +1012,11 @@ fn rail(state: &State, look: Look, insets: rune::ChromeInsets, win_h: f32) -> El
         + if tools_open { 2.0 + stack(tools.len(), 28.0, 0.0) } else { 0.0 }
         + 12.0
         + if state.time_on() { 46.0 } else { 0.0 }
+        + 38.0
         + if data.is_some() { 60.0 } else { 0.0 };
     let fixed = (if band > 0.0 { band.max(TITLEBAR) } else { 64.0 })
         + 44.0
-        + stack(primary.len() + 2, 32.0, 2.0)
+        + stack(primary.len() + 1, 32.0, 2.0)
         + footer_h;
     // The tree gets what is left and holds only whole rows: a group heading never stands
     // alone, and nothing is cut off by the window's edge. Before the first layout the window
@@ -1063,7 +1076,7 @@ fn rail(state: &State, look: Look, insets: rune::ChromeInsets, win_h: f32) -> El
         .scroll(rune::ScrollSpec { stick_bottom: false })
         .scroll_edge_fade(24.0)
         .child(projects);
-    let team_lit = matches!(screen, Screen::Team | Screen::Agents | Screen::Verlauf);
+    let team_lit = screen.rail_place() == Screen::Team;
     let mut footer = col()
         .key("rail-footer")
         .w_full()
@@ -1073,7 +1086,7 @@ fn rail(state: &State, look: Look, insets: rune::ChromeInsets, win_h: f32) -> El
         .child(col().key("rail-divider").w_full().px(10.0).pt(4.0).pb(4.0).child(el().w_full().h(1.0).fill(line())))
         .child(nav_item(state, Screen::Team, team_lit, None));
     if !tools.is_empty() {
-        // Agents and Verlauf light Team, their tab's place; only Ideen, Asse and Schlüssel light "Mehr".
+        // Agents lights Team, its tab's place; only Ideen, Asse and Schlüssel light "Mehr".
         let lit_tool = tools.contains(&screen) && !team_lit && !tools_open;
         let mut toggle = row()
             .key("rail-tools")
@@ -1118,7 +1131,8 @@ fn rail(state: &State, look: Look, insets: rune::ChromeInsets, win_h: f32) -> El
     .child(col().key("rail-nav").w_full().px(12.0).child(nav))
     .child(tree)
     .child(footer.pb(6.0))
-    .children(state.time_on().then(|| col().key("rail-timer").w_full().px(12.0).pb(6.0).child(time::shell_timer(state))));
+    .children(state.time_on().then(|| col().key("rail-timer").w_full().px(12.0).pb(6.0).child(time::shell_timer(state))))
+    .child(col().key("rail-compose").w_full().px(12.0).pb(6.0).child(new_task));
     if let Some(user) = data.map(|d| &d.me) {
         let account = row().key("settings-open").role("button").label(crate::i18n::messages::shell_settings())
             .help(crate::i18n::messages::shell_settings()).focusable(true).press_on_return()
@@ -1212,14 +1226,17 @@ fn project_item(state: &State, project: &crate::api::Project, child: bool) -> El
 
 /// The header every page shares: a large title, a line under it and what sits on the right.
 pub fn header(title: &str, lede: Option<String>, right: Option<El>) -> El {
-    let mut left = col()
+    header_with(title, lede.map(|lede| label(lede, LEDE, text_2()).w_full().wrap()), right)
+}
+
+/// [`header`] with a line under the title that holds more than words.
+fn header_with(title: &str, under: Option<El>, right: Option<El>) -> El {
+    let left = col()
         .grow(1.0)
         .min_w(0.0)
         .gap(6.0)
-        .child(label(title, PAGE, text_1()).truncate());
-    if let Some(lede) = lede {
-        left = left.child(label(lede, LEDE, text_2()).w_full().wrap());
-    }
+        .child(label(title, PAGE, text_1()).truncate())
+        .children(under);
     row()
         .w_full()
         .px(16.0)

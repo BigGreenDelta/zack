@@ -133,6 +133,8 @@ pub const KEYS: &[Binding] = &[
     Binding { id: "list.down", keys: &["j", "ArrowDown"], label: messages::desktop_shortcuts_next_task, group: Group::Liste, scope: Scope::Keys },
     Binding { id: "list.up", keys: &["k", "ArrowUp"], label: messages::desktop_shortcuts_previous_task, group: Group::Liste, scope: Scope::Keys },
     Binding { id: "list.open", keys: &["Enter"], label: messages::desktop_shortcuts_open, group: Group::Liste, scope: Scope::Keys }, // i18n-ignore: shortcut notation
+    // The web's lists take Space themselves (`tasks/useTaskSelection.tsx`), so its table has no row.
+    Binding { id: "list.peek", keys: &["Space"], label: messages::desktop_peek_peek, group: Group::Liste, scope: Scope::Keys }, // i18n-ignore: shortcut notation
     Binding { id: "list.left", keys: &["ArrowLeft"], label: messages::desktop_shortcuts_previous_column, group: Group::Liste, scope: Scope::Keys },
     Binding { id: "list.right", keys: &["ArrowRight"], label: messages::desktop_shortcuts_next_column, group: Group::Liste, scope: Scope::Keys },
     Binding { id: "project.tab", keys: &["1", "2", "3"], label: messages::desktop_shortcuts_project_tabs, group: Group::Liste, scope: Scope::On(Screen::Project) },
@@ -169,6 +171,7 @@ pub const KEYS: &[Binding] = &[
         group: Group::Inbox,
         scope: Scope::On(Screen::Inbox),
     },
+    Binding { id: "inbox.snooze", keys: &["h"], label: messages::web_keyboard_inbox_snooze, group: Group::Inbox, scope: Scope::On(Screen::Inbox) },
     // Wiki
     Binding { id: "wiki.new", keys: &["n"], label: messages::desktop_shortcuts_new_document, group: Group::Wiki, scope: Scope::On(Screen::Wiki) },
     Binding { id: "wiki.save", keys: &["$mod+s"], label: messages::desktop_shortcuts_save_now, group: Group::Wiki, scope: Scope::OnAlways(Screen::Wiki) },
@@ -296,6 +299,7 @@ fn named(key: &str) -> Option<Key> {
         "ArrowRight" => Key::Right,
         "Backspace" => Key::Backspace, // i18n-ignore: key name
         "Delete" => Key::Delete, // i18n-ignore: key name
+        "Space" => Key::Text(" ".into()), // i18n-ignore: key name
         _ => return None,
     })
 }
@@ -341,6 +345,13 @@ pub fn hit(state: &State, event: &KeyEvent, tx: &Tx, id: &str) -> bool {
     rows(id).any(|b| in_scope(b.scope, state, tx) && b.keys.iter().any(|k| matches(k, event)))
 }
 
+/// Whether `event` is one of `id`'s keys, wherever its row fires: for a surface that has the
+/// keyboard to itself and borrows the lists' keys.
+pub fn pressed(event: &KeyEvent, id: &str) -> bool {
+    known(id);
+    rows(id).any(|b| b.keys.iter().any(|k| matches(k, event)))
+}
+
 /// Which of `id`'s keys was pressed (for rows like `1 2 3` or `← →` that carry a value).
 pub fn which(state: &State, event: &KeyEvent, tx: &Tx, id: &str) -> Option<usize> {
     known(id);
@@ -375,6 +386,7 @@ fn cap(press: &str, mac: bool) -> String {
         "ArrowLeft" => "←".into(),
         "ArrowRight" => "→".into(),
         "Escape" => messages::desktop_shortcuts_escape().into(), // i18n-ignore: key name
+        "Space" => messages::desktop_peek_space().into(), // i18n-ignore: key name
         "Enter" | "Tab" | "Delete" => p.key.into(), // i18n-ignore: key name
         key => key.to_uppercase(),
     });

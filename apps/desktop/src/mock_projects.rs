@@ -84,6 +84,10 @@ impl Mock {
                 project.status_at = Some(Utc::now().to_rfc3339());
                 project.status_by = Some(by);
             }
+            ProjectEdit::Health(edit) => {
+                let by = self.data.me.id.clone();
+                edit.apply(self.find_project(&edit.slug)?, &by);
+            }
             ProjectEdit::Focus { slug, focus } => self.find_project(&slug)?.focus = focus,
             ProjectEdit::Move { slug, patch } => {
                 let undo = apply_move(&mut self.data, &slug, &patch)?;

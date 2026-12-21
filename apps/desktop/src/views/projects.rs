@@ -115,6 +115,8 @@ pub enum Action {
     Focus,
     Moved,
     Archive(String),
+    /// The health or its line, with what the notice says.
+    Health(String),
     Updated(DetailsRevision),
     Restored(String),
     TimelineAdded(u8),
@@ -314,7 +316,7 @@ impl State {
                     tx.focus("project-stand-edit", true);
                 }
             }
-            Action::Focus | Action::Moved => {}
+            Action::Focus | Action::Moved | Action::Health(_) => {}
             Action::Updated(sent) => {
                 if let Some(editor) = self
                     .projects
@@ -736,7 +738,9 @@ fn project_row(state: &State, data: &Snapshot, project: &Project, nested: bool) 
                     .max_lines(2),
                 ),
         )
-        .child(label(
+        .children(super::health::pill(project))
+        // One column, right-aligned: the counts line up row by row.
+        .child(row().min_w(84.0).justify_end().child(label(
             if count == 0 {
                 messages::desktop_projects_nothing_open().into()
             } else {
@@ -744,7 +748,7 @@ fn project_row(state: &State, data: &Snapshot, project: &Project, nested: bool) 
             },
             META,
             text_2(),
-        ));
+        )));
     if selected {
         button = lit(button);
     }
@@ -1275,8 +1279,8 @@ pub fn view(state: &State, look: Look, window_width: f32) -> El {
         surface
             .gap(12.0)
             .child(crumbs)
-            .child(context_menu(header(
-                &project.name, Some(caption),
+            .child(context_menu(header_with(
+                &project.name, Some(super::health::meta(state, project, &caption)),
                 Some(row().gap(7.0).child(ghost("project-header-edit", messages::desktop_projects_edit(), None, {
                     project_actions(project).handler("project-edit")
                 })).child(browser_button())),

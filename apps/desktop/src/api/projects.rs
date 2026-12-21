@@ -69,6 +69,7 @@ pub enum ProjectEdit {
         slug: String,
         text: String,
     },
+    Health(health::HealthEdit),
     Focus {
         slug: String,
         focus: Option<String>,
@@ -170,6 +171,9 @@ impl Http {
             }
             ProjectEdit::Status { slug, text } => {
                 self.write("project.status", json!({"slug": slug, "text": text}))?;
+            }
+            ProjectEdit::Health(edit) => {
+                self.write("project.status", edit.payload())?;
             }
             ProjectEdit::Focus { slug, focus } => {
                 self.write("project.update", json!({"slug": slug, "focus": focus}))?;

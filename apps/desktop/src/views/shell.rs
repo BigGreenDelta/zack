@@ -100,6 +100,10 @@ pub fn help(state: &State, look: Look, (width, height): (f32, f32)) -> El {
     )
 }
 
+/// The narrow rail keeps the five daily places, as on the web; "Mehr" unfolds the others.
+const DAILY: [Screen; 5] = [Screen::Today, Screen::Inbox, Screen::Alle, Screen::Wiki, Screen::Projects];
+const REST: [Screen; 7] = [Screen::Pinnwand, Screen::Zeit, Screen::Team, Screen::Ideen, Screen::Asse, Screen::Keys, Screen::Agents];
+
 pub fn compact_rail(state: &State, look: Look, insets: rune::ChromeInsets) -> El {
     let mut top = col()
         .w_full()
@@ -117,17 +121,8 @@ pub fn compact_rail(state: &State, look: Look, insets: rune::ChromeInsets) -> El
             crate::i18n::messages::shell_search(),
             &icons::SEARCH,
             State::open_palette,
-        ))
-        .child(round(
-            "rail-new-task",
-            crate::i18n::messages::shell_new_task(),
-            &icons::PLUS,
-            |state: &mut State, tx: &mut Tx| {
-                state.play_user_sound(crate::preferences::Sound::Press);
-                state.open_composer(tx);
-            },
         ));
-    for screen in Screen::NAV.into_iter().chain(Screen::MORE).filter(|screen| state.screen_visible(*screen)) {
+    let place = |screen: Screen| {
         let caption = if screen == Screen::Inbox {
             let count = state.model.waiting();
             if count > 0 {
@@ -144,9 +139,18 @@ pub fn compact_rail(state: &State, look: Look, insets: rune::ChromeInsets) -> El
             label_for(screen),
             move |state, tx| state.show(screen, tx),
         );
-        let button = if state.model.screen == screen { lit(button) } else { button };
-        top = top.child(task_drag::nav_target(button, state, screen));
-    }
+        let button = if state.model.screen.rail_place() == screen { lit(button) } else { button };
+        task_drag::nav_target(button, state, screen)
+    };
+    let shown = |screens: &[Screen]| screens.iter().copied().filter(|screen| state.screen_visible(*screen)).collect::<Vec<_>>();
+    top = top.children(shown(&DAILY).into_iter().map(place));
+    let rest = shown(&REST);
+    let open = state.shell.tools_open;
+    let more = round("rail-tools", crate::i18n::messages::shell_more(), &icons::MORE, |state, _| {
+        state.shell.tools_open = !state.shell.tools_open;
+    })
+    .expanded(open);
+    let more = if !open && rest.contains(&state.model.screen.rail_place()) { lit(more) } else { more };
     let mut projects = col()
         .key("rail-projects")
         .grow(1.0)
@@ -158,6 +162,9 @@ pub fn compact_rail(state: &State, look: Look, insets: rune::ChromeInsets) -> El
             stick_bottom: false,
         })
         .gap(2.0);
+    if open {
+        projects = projects.children(rest.into_iter().map(place));
+    }
     if let Some(data) = &state.model.data {
         projects = projects.child(round("rail-new-project", crate::i18n::messages::shell_new_project(), &icons::PLUS, State::new_project_from_rail));
         for project in &data.projects {
@@ -185,9 +192,13 @@ pub fn compact_rail(state: &State, look: Look, insets: rune::ChromeInsets) -> El
             .pb(8.0),
         look.vibrancy,
     )
-    .child(top)
+    .child(top.child(more))
     .child(projects)
     .children(super::time::compact_timer(state))
+    .child(round("rail-new-task", crate::i18n::messages::shell_new_task(), &icons::PLUS, |state: &mut State, tx: &mut Tx| {
+        state.play_user_sound(crate::preferences::Sound::Press);
+        state.open_composer(tx);
+    }))
     .child(round("settings-open", crate::i18n::messages::shell_settings(), &icons::SETTINGS, State::open_settings))
     .children(
         state

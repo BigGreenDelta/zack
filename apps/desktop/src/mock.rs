@@ -22,6 +22,8 @@ pub mod keys;
 pub mod meetings;
 #[path = "mock_handoffs.rs"]
 pub mod handoffs;
+#[path = "mock_daily.rs"]
+mod daily;
 
 pub const MOCK_VERSION: &str = "1.4.0";
 
@@ -51,6 +53,8 @@ pub struct Mock {
     pub keys: keys::MockKeys,
     pub meetings: meetings::MockMeetings,
     pub handoffs: handoffs::MockHandoffs,
+    /// Inbox rows put away with H, until they are woken.
+    snoozed: Vec<InboxItem>,
 }
 
 impl Mock {
@@ -375,6 +379,7 @@ impl Mock {
             waiting_left: 0,
             linked: None,
         };
+        daily::seed(&mut data);
         let time = time::MockTime::seed(&mut data);
         let keys = keys::MockKeys::seed(&data.me);
         let mut agents = agents::MockAgents::seed();
@@ -387,6 +392,7 @@ impl Mock {
             keys,
             meetings: meetings::MockMeetings::default(),
             handoffs: handoffs::MockHandoffs::default(),
+            snoozed: Vec::new(),
             data,
             comments,
             docs,
@@ -496,6 +502,7 @@ impl Api for Mock {
         data.tasks.retain(|task| !matches!(task.status, Status::Trash | Status::Done));
         data.done.retain(|task| self.data.mine(task));
         data.projects.retain(|project| project.archived_at.is_none() && project.dormant_at.is_none());
+        daily::read_health(&mut data);
         for task in &mut data.tasks {
             task.body = None;
         }
@@ -522,6 +529,8 @@ impl Api for Mock {
         Ok(match page {
             Page::History(query) => Loaded::History(self.load_history(query)),
             Page::DateWords(_, text) => Loaded::DateWords(date_words(text)),
+            Page::Moment(text) => Loaded::DateWords(daily::moment(text)),
+            Page::Pulse => Loaded::Pulse(self.pulse()),
             Page::Search(query, language) => {
                 let needle = query.to_lowercase();
                 let hit = |text: &str| text.to_lowercase().contains(&needle);
@@ -1007,6 +1016,8 @@ impl Api for Mock {
                 }
                 self.data.inbox.retain(|card| card.id != edit.item.id);
             }
+            Edit::Snooze(item, _) => return Ok(self.snooze(item)),
+            Edit::Undo(Undo::Wake(item)) => return Ok(self.wake(&item)),
             Edit::Clear(item, _) | Edit::RevertChange(item, _) => {
                 let rows = item.row_ids();
                 self.data.inbox.retain(|row| !rows.contains(&row.id));
@@ -1047,7 +1058,7 @@ impl Api for Mock {
                                 (task.assignee_id.as_ref() == Some(me) && task.creator_id.as_ref() != Some(me))
                                     .then(|| Utc::now().to_rfc3339())
                             });
-                        task.stand = Some(Stand { goal, done, next, where_, open, current: true, taken_over_at });
+                        task.stand = Some(Stand { goal, done, next, where_, open, current: true, taken_over_at, at: Some(Utc::now().to_rfc3339()) });
                     }
                     Write::Update(num, patch) => {
                         let task = self.data.tasks.iter_mut().chain(&mut self.data.done)
@@ -1156,16 +1167,16 @@ fn mock_date(text: &str, language: crate::i18n::Lang) -> Option<DateParse> {
     let day = |offset: i64| (today + Duration::days(offset)).format("%Y-%m-%d").to_string();
     let lower = text.trim().to_lowercase();
     let found = if let Some(raw) = ["übermorgen", "day after tomorrow"].into_iter().find(|raw| lower.contains(raw)) { // i18n-ignore: phrases recognised by the demo parser
-        DateMatch { raw: raw.into(), label: messages::desktop_mock_base_day_after_tomorrow_in(language).into(), date: Some(day(2)), range: None }
+        DateMatch { raw: raw.into(), label: messages::desktop_mock_base_day_after_tomorrow_in(language).into(), date: Some(day(2)), ..Default::default() }
     } else if let Some(raw) = ["in einer woche", "in a week"].into_iter().find(|raw| lower.contains(raw)) { // i18n-ignore: phrases recognised by the demo parser
-        DateMatch { raw: raw.into(), label: messages::desktop_mock_base_in_aweek_in(language).into(), date: Some(day(7)), range: None }
+        DateMatch { raw: raw.into(), label: messages::desktop_mock_base_in_aweek_in(language).into(), date: Some(day(7)), ..Default::default() }
     } else if let Some(raw) = ["letzte woche", "last week"].into_iter().find(|raw| lower.contains(raw)) { // i18n-ignore: phrases recognised by the demo parser
         let monday = -(i64::from(today.weekday().num_days_from_monday())) - 7;
         DateMatch {
             raw: raw.into(),
             label: messages::desktop_mock_base_last_week_in(language).into(),
-            date: None,
             range: Some(DateRange { from: day(monday), to: day(monday + 6) }),
+            ..Default::default()
         }
     } else {
         return Some(DateParse { today: day(0), found: None });

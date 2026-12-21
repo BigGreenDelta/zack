@@ -142,6 +142,9 @@ impl Edit {
             Self::Restore(task, ..) => (task.num, messages::desktop_activity_restored().into()),
             Self::Idea(edit) => return edit.caption.clone(),
             Self::Request(edit) if edit.reply.undoable() => return Some(edit.caption()),
+            Self::Snooze(_, until) => {
+                return Some(messages::web_inbox_snoozed(crate::snooze::moment(until.with_timezone(&chrono::Local))));
+            }
             Self::Clear(..) => return Some(messages::desktop_activity_seen().into()),
             Self::Drafts { approve, rows, .. } => {
                 let count = rows.len();
@@ -245,7 +248,7 @@ impl State {
                 !events.is_empty() || inverse.is_some()
             }
             Undo::Wiki(action) => action.forget_event(id),
-            Undo::Mock | Undo::ProjectMock(_) | Undo::GraphMock(_) | Undo::IdeasMock | Undo::AsseMock | Undo::TimeMock => true,
+            Undo::Mock | Undo::Wake(_) | Undo::ProjectMock(_) | Undo::GraphMock(_) | Undo::IdeasMock | Undo::AsseMock | Undo::TimeMock => true,
         });
         self.sync_undo();
     }

@@ -340,19 +340,25 @@ impl State {
         let Some(first) = order.first().copied() else {
             return false;
         };
-        let cursor = if (self.model.screen == Screen::Alle && self.model.board)
+        let current = if (self.model.screen == Screen::Alle && self.model.board)
             || self.model.screen == Screen::Team
             || self.trash_list_focused()
         {
             self.lists.board_selected
         } else {
             self.model.selected_task().map(|t| t.num)
+        };
+        use crate::keys::hit;
+        if hit(self, event, tx, "list.peek") {
+            let task = current.and_then(|num| self.selection_rows().into_iter().find(|t| t.num == num).cloned());
+            let Some(task) = task.filter(|_| crate::peek::on_list(tx.focused())) else { return false };
+            if !tx.key_repeat() { self.open_peek(task, tx); }
+            return true;
         }
-        .unwrap_or(first);
+        let cursor = current.unwrap_or(first);
         if crate::views::context::selection_shortcut(self, event, tx) {
             return true;
         }
-        use crate::keys::hit;
         let all = hit(self, event, tx, "list.selectAll");
         let delta = if hit(self, event, tx, "list.extendDown") {
             1
