@@ -146,13 +146,24 @@ function terminalData(value: unknown): unknown {
   return value;
 }
 
-export async function runCrmCommand(args: string[]) {
+function flagsBeforeDelimiter(argv: readonly string[]) {
+  const stop = argv.indexOf("--");
+  return stop === -1 ? argv : argv.slice(0, stop);
+}
+
+export async function runCrmCommand(
+  args: string[],
+  options?: { json?: boolean },
+) {
   const result = await crmCommand(args);
   // Global --select is consumed before dispatch and prints data directly.
-  const selected = process.argv.some(
+  const rawHead = flagsBeforeDelimiter(process.argv.slice(2));
+  const argHead = flagsBeforeDelimiter(args);
+  const selected = rawHead.some(
     (arg) => arg === "--select" || arg.startsWith("--select="),
   );
-  const json = process.argv.includes("--json") || args.includes("--json");
+  const json =
+    options?.json ?? (rawHead.includes("--json") || argHead.includes("--json"));
   return {
     ...result,
     text: terminalText(result.text),

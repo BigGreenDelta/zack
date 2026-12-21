@@ -448,7 +448,7 @@ async function main(argv: string[]) {
       console.log(crmUsage);
       return;
     }
-    const result = await runCrmCommand(rest);
+    const result = await runCrmCommand(rest, { json });
     print(result.data, result.summary, [], json, result.text);
     return;
   }

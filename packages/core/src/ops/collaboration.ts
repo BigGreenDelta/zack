@@ -733,8 +733,13 @@ async function inboxReader(
     if (!shared.length) return;
     for (const row of stampRows(
       await queryRows(sql`not (${waitingSql}) and ${or(...shared)}`),
-    ))
-      if (!read.has(row.id)) byKey.get(row.card)?.rows.push(row);
+    )) {
+      const target = byKey.get(row.card);
+      if (target && !read.has(row.id) && target.rows.length < inboxCardSize) {
+        target.rows.push(row);
+        read.add(row.id);
+      }
+    }
   };
   return { waitingCards, recordCards, complete };
 }
@@ -903,7 +908,11 @@ const inboxClear = defineOp({
   positional: ["id"],
   input: z.strictObject({
     id: recordId,
-    ids: z.array(recordId).min(1).max(inboxCardSize).optional(),
+    ids: z
+      .array(recordId)
+      .min(1)
+      .max(inboxCardSize - 1)
+      .optional(),
     action: z.string().max(80).optional(),
     snoozeUntil: datetime
       .nullable()

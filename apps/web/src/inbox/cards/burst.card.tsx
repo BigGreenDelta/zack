@@ -64,12 +64,22 @@ function useCards(items: InboxItem[]): Card[] {
     queries: sourceIds.map((id) => opQuery("source.get", { id })),
   });
 
+  const used = new Set<string>();
   return [...groups].map(([serverKey, group]) => {
     const rows = [...group].sort((a, b) =>
       a.createdAt < b.createdAt ? -1 : a.createdAt > b.createdAt ? 1 : 0,
     );
-    const key =
-      rows.map((row) => keys.current.get(row.id)).find(Boolean) ?? serverKey;
+    const prior = rows
+      .map((row) => keys.current.get(row.id))
+      .find(
+        (candidate): candidate is string => !!candidate && !used.has(candidate),
+      );
+    const key = prior
+      ? prior
+      : !used.has(serverKey)
+        ? serverKey
+        : `${serverKey}:${rows[0].id}`;
+    used.add(key);
     for (const row of rows) keys.current.set(row.id, key);
     const [first] = rows;
     const who = first.from ?? "";
