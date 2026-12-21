@@ -21,8 +21,8 @@ import {
 import { Menu, type MenuEntry } from "../ui/Menu";
 import { toast } from "../ui/Toast";
 import { useTaskActions } from "./actions";
+import { requestBlocker } from "./blocker-request";
 import { nextPlanDay, offersStatus, type TaskCard } from "./model";
-import { requestBlocker } from "./TaskPanel";
 import { useListSelection } from "./useTaskSelection";
 
 type RowMenuMode = "menu" | "sheet" | null;

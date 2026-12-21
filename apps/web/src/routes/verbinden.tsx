@@ -7,7 +7,7 @@ import { type FormEvent, useEffect, useId, useState } from "react";
 import { accessLevelKey } from "../access/copy";
 import { type PlainKey, useLanguage, useT } from "../i18n";
 import { ApiError, errorText, op, opQuery } from "../lib/api";
-import { useSignOut } from "../lib/auth-client";
+import { useSignOut } from "../lib/sign-out";
 import { timeAgo } from "../tasks/model";
 import { Button } from "../ui/Button";
 import { FieldMessage, Input } from "../ui/Input";

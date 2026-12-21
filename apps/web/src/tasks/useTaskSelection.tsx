@@ -10,6 +10,7 @@ import {
 import { type PlainKey, useT } from "../i18n";
 import { pass, useActiveScope, useShortcut } from "../keyboard/registry";
 import { bindTaskCopy } from "../keyboard/shortcuts";
+import { part } from "../lib/part";
 import { useMe, useProjects } from "../shell/data";
 import { useOpenTask } from "../shell/shell-state";
 import { cx } from "../ui/cx";
@@ -22,10 +23,12 @@ import { type ChainStep, useTaskActions } from "./actions";
 import { BatchRefusal, currentJob } from "./batch";
 import type { Side, TaskCard } from "./model";
 import { agentRefusal, offersStatus } from "./model";
+import { ownsSpace } from "./peek";
 import { PickerCommand } from "./pickers";
 import { emptySelection, selectTask } from "./selection";
-import { ownsSpace, TaskPeek } from "./TaskPeek";
 import { TaskRowMenu } from "./TaskRowMenu";
+
+const TaskPeek = part(() => import("./TaskPeek").then((m) => m.TaskPeek));
 
 type Field = "plan" | "assignee" | "side" | "project";
 

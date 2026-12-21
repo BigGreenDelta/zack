@@ -3,14 +3,14 @@ import { Link, useLocation, useNavigate } from "@tanstack/react-router";
 import { useEffect, useRef, useState } from "react";
 import { ChatButton } from "../chat/ChatButton";
 import { useLanguage, useT } from "../i18n";
-import { useSignOut } from "../lib/auth-client";
 import { buildLabel } from "../lib/build-info";
 import {
   desktopDownloadLabel,
   getDesktopRelease,
   useDesktopPlatform,
 } from "../lib/desktop-release";
-import { openSettings } from "../settings/Settings";
+import { useSignOut } from "../lib/sign-out";
+import { openSettings } from "../settings/SettingsDialog";
 import { copyVersion } from "../settings/VersionLine";
 import { tierKey } from "../tasks/labels";
 import { type Project, tiers } from "../tasks/model";

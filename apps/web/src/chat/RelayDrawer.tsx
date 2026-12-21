@@ -5,7 +5,6 @@ import {
   Fragment,
   type KeyboardEvent,
   type ReactNode,
-  useCallback,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -32,7 +31,6 @@ import {
   type Actor,
   channelsQuery,
   type Message,
-  onOpenChat,
   parseRelayResponse,
 } from "./relay";
 
@@ -206,84 +204,18 @@ export function moveDraft(
   return { ...rest, [to]: there ? `${there}\n\n${moving}` : moving };
 }
 
-function useHashChannel(open: (channel: string) => void) {
-  useEffect(() => {
-    const read = () => {
-      const match = /^#chat=(.+)$/.exec(window.location.hash);
-      if (!match) return;
-      open(decodeURIComponent(match[1]));
-      history.replaceState(
-        null,
-        "",
-        window.location.pathname + window.location.search,
-      );
-    };
-    read();
-    window.addEventListener("hashchange", read);
-    return () => window.removeEventListener("hashchange", read);
-  }, [open]);
-}
-
-export function RelayDrawer() {
-  const language = useLanguage() === "de" ? "de" : "en";
-  const t = copy[language];
-  const keys = useChatKeys();
-  const [open, setOpen] = useState(false);
-  const [channel, setChannel] = useState("room:team");
-  const show = useCallback((next?: string) => {
-    if (next) setChannel(next);
-    setOpen(true);
-  }, []);
-  useHashChannel(show);
-  useEffect(() => onOpenChat(() => show()), [show]);
-
-  useEffect(() => {
-    const onKey = (event: globalThis.KeyboardEvent) => {
-      if (
-        (event.metaKey || event.ctrlKey) &&
-        !event.altKey &&
-        !event.shiftKey &&
-        event.key.toLowerCase() === "j"
-      ) {
-        event.preventDefault();
-        setOpen((value) => !value);
-      }
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, []);
-
-  return (
-    <>
-      {open && (
-        <Drawer
-          channel={channel}
-          setChannel={setChannel}
-          close={() => setOpen(false)}
-          t={t}
-          keys={keys}
-          language={language}
-        />
-      )}
-    </>
-  );
-}
-
-function Drawer({
+export function Drawer({
   channel,
   setChannel,
   close,
-  t,
-  keys,
-  language,
 }: {
   channel: string;
   setChannel: (channel: string) => void;
   close: () => void;
-  t: Copy;
-  keys: string[];
-  language: "de" | "en";
 }) {
+  const language = useLanguage() === "de" ? "de" : "en";
+  const t = copy[language];
+  const keys = useChatKeys();
   const queries = useQueryClient();
   // Closing gives the keyboard back to where it was, e.g. the rail's icon.
   const [before] = useState(() => document.activeElement);

@@ -6,15 +6,12 @@ All notable changes to Zack are listed here. The format follows
 
 ## [Unreleased]
 
-<<<<<<< HEAD
 - The web app is calmer: one row of controls per page, the same edges and heights everywhere, fewer colours, and flat avatars, cards and banners.
 - The chat opens from an icon beside your account (or Ctrl+J) and no longer floats over pages.
 - Contacts in a project show the full next step, the last activity and the number of meetings. Stages are one menu.
-=======
 - The desktop app catches up with the web: snooze an Inbox card (H), peek at a task from any list
   (Space), set a project's health, and see on Today what agents finished in the last 24 hours. Its
   sidebar has the web's places in the web's order; Backlog opens from Today, with G B or the palette.
->>>>>>> t3/desktop-web-feature-parity
 
 ## [0.6.1] - 2026-12-12
 

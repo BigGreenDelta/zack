@@ -2,10 +2,10 @@ import { useQuery } from "@tanstack/react-query";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { formatDate, type Translate, t as translate } from "@zack/i18n";
 import { useMemo } from "react";
-import { RoutinesPage } from "../../asse/Routines";
 import { useLanguage, useT } from "../../i18n";
 import { useShortcut } from "../../keyboard/registry";
 import { opQuery } from "../../lib/api";
+import { part } from "../../lib/part";
 import { areasQuery, useAreaOn } from "../../shell/areas";
 import { shellQueries, useInboxCount, useMe } from "../../shell/data";
 import { FirstSteps } from "../../shell/FirstSteps";
@@ -31,6 +31,10 @@ import { IconChevron, IconPlus } from "../../ui/icons";
 import { Kbd } from "../../ui/Kbd";
 import { MetaLine } from "../../ui/MetaLine";
 import { StateRing } from "../../ui/StateRing";
+
+const RoutinesPage = part(() =>
+  import("../../asse/Routines").then((m) => m.RoutinesPage),
+);
 
 const heute: TaskFilter = {
   mine: true,

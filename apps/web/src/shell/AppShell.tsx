@@ -1,13 +1,13 @@
 import { Link, useLocation, useNavigate } from "@tanstack/react-router";
 import { type ReactNode, useEffect, useState } from "react";
 import { WinCapture } from "../asse/Wins";
-import { RelayDrawer } from "../chat/RelayDrawer";
+import { ChatDrawer } from "../chat/ChatDrawer";
 import { openChat } from "../chat/relay";
 import { QuickIdeaDialog } from "../ideas/QuickIdeaDialog";
 import "../asse/asse.css";
 import { useT } from "../i18n";
-import { CommandPalette } from "../keyboard/CommandPalette";
 import { HelpOverlay } from "../keyboard/HelpOverlay";
+import { CommandPalette } from "../keyboard/PaletteDialog";
 import { useActiveScope, useShortcut } from "../keyboard/registry";
 import {
   type AlleView,
@@ -16,13 +16,14 @@ import {
   type ShortcutId,
 } from "../keyboard/shortcuts";
 import { useLiveInvalidation } from "../lib/api";
+import { fetchParts } from "../lib/part";
 import { undoWhileSaving } from "../projects/placement";
-import { SettingsDialog } from "../settings/Settings";
+import { SettingsDialog } from "../settings/SettingsDialog";
 import { TranscriptDrop } from "../sources/TranscriptDrop";
 import { useTaskActions } from "../tasks/actions";
-import { Composer } from "../tasks/Composer";
+import { Composer } from "../tasks/ComposerDialog";
 import { QuickPicker } from "../tasks/pickers";
-import { TaskPanel } from "../tasks/TaskPanel";
+import { TaskPanel } from "../tasks/TaskPanelSheet";
 import { ShellTimer, TimeProvider } from "../time/Timer";
 import { Orb } from "../ui/Button";
 import { BottomSheet } from "../ui/Dialog";
@@ -261,6 +262,7 @@ function useKeyboardInset() {
 export function AppShell({ children }: { children: ReactNode }) {
   useLiveInvalidation();
   useKeyboardInset();
+  useEffect(fetchParts, []);
   // Browsers can restart click counting when navigation replaces the target.
   useEffect(() => {
     let source: { path: string; time: number; x: number; y: number } | null =
@@ -340,7 +342,7 @@ export function AppShell({ children }: { children: ReactNode }) {
         <TranscriptDrop />
         <FileDrops />
         <SettingsDialog />
-        <RelayDrawer />
+        <ChatDrawer />
       </TimeProvider>
     </ShellProvider>
   );

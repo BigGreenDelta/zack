@@ -12,7 +12,7 @@ import { useLanguage, useT } from "../i18n";
 import { pass, useShortcut } from "../keyboard/registry";
 import { errorText, op, opKey, opQuery } from "../lib/api";
 import { usePushDevices } from "../settings/push-device";
-import { openSettings } from "../settings/Settings";
+import { openSettings } from "../settings/SettingsDialog";
 import { playSound } from "../settings/sound";
 import { shellQueries, useMe } from "../shell/data";
 import { useTaskActions } from "../tasks/actions";
