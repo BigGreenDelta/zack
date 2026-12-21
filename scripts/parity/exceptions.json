@@ -78,5 +78,10 @@
     "side": "desktop",
     "reason": "Desktop Find opens the existing task search. On the web the browser handles Mod+F.",
     "items": ["shortcut find @ mod+f"]
+  },
+  {
+    "side": "desktop",
+    "reason": "Both apps peek with Space. The web's lists listen for it themselves (apps/web/src/tasks/useTaskSelection.tsx) and its shortcut table has no row; the desktop dispatches every list key through its table.",
+    "items": ["shortcut list.peek @ space"]
   }
 ]

@@ -147,7 +147,8 @@ fn list(state: &State, tasks: &[&Task], look: Look) -> El {
         .gap(2.0)
         .pb(PILL_CLEARANCE)
         .scroll(ScrollSpec { stick_bottom: false })
-        .scroll_fade(under_pill());
+        .scroll_fade(under_pill())
+        .children((screen == Screen::Today).then(|| super::pulse::strip(state)).flatten());
     if tasks.is_empty() {
         let caption = match screen {
             Screen::Today => messages::web_routes_today_empty(),
@@ -166,7 +167,7 @@ fn list(state: &State, tasks: &[&Task], look: Look) -> El {
         if screen == Screen::Backlog {
             list = list.child(super::list_tools::trash(state));
         }
-        return list;
+        return list.children((screen == Screen::Today).then(to_backlog));
     }
     if screen == Screen::Alle {
         let keys = std::rc::Rc::new(tasks.iter().map(|task| (task.num, task.row_key())).collect::<Vec<_>>());
@@ -202,7 +203,15 @@ fn list(state: &State, tasks: &[&Task], look: Look) -> El {
     if screen == Screen::Backlog {
         list = list.child(super::list_tools::trash(state));
     }
-    list
+    list.children((screen == Screen::Today).then(to_backlog))
+}
+
+/// The foot of today's list, as on the web: what was put off is one link away.
+fn to_backlog() -> El {
+    col().key("today-foot").w_full().pt(16.0).gap(8.0)
+        .child(el().w_full().h(1.0).fill(line()))
+        .child(row().w_full().justify_end()
+            .child(super::asse::text_link("today-backlog", messages::nav_later_open_backlog(), |s, tx| s.show(Screen::Backlog, tx))))
 }
 
 fn meta_line(state: &State, task: &Task, board: bool) -> El {

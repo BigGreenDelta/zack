@@ -4333,6 +4333,22 @@ pub fn desktop_mock_base_waiting_file() -> &'static str { desktop_mock_base_wait
 #[allow(unused_variables)]
 pub fn desktop_mock_base_weekday_in(l: Lang, v_index: &str) -> String { match l { Lang::En => [match v_index { "d0" => ["Mon".to_string()].concat(), "d1" => ["Tue".to_string()].concat(), "d2" => ["Wed".to_string()].concat(), "d3" => ["Thu".to_string()].concat(), "d4" => ["Fri".to_string()].concat(), "d5" => ["Sat".to_string()].concat(), _ => ["Sun".to_string()].concat() }].concat(), Lang::De => [match v_index { "d0" => ["Mo".to_string()].concat(), "d1" => ["Di".to_string()].concat(), "d2" => ["Mi".to_string()].concat(), "d3" => ["Do".to_string()].concat(), "d4" => ["Fr".to_string()].concat(), "d5" => ["Sa".to_string()].concat(), _ => ["So".to_string()].concat() }].concat() } }
 pub fn desktop_mock_base_weekday(v_index: &str) -> String { desktop_mock_base_weekday_in(lang(), v_index) }
+pub fn desktop_mock_daily_programme_rights_in(l: Lang) -> &'static str { match l { Lang::En => "Collect the image rights for the programme booklet", Lang::De => "Bildrechte für das Programmheft zusammenstellen" } }
+pub fn desktop_mock_daily_programme_rights() -> &'static str { desktop_mock_daily_programme_rights_in(lang()) }
+pub fn desktop_mock_daily_rehearsal_plan_in(l: Lang) -> &'static str { match l { Lang::En => "Move the rehearsal plan into the calendar", Lang::De => "Probenplan in den Kalender übertragen" } }
+pub fn desktop_mock_daily_rehearsal_plan() -> &'static str { desktop_mock_daily_rehearsal_plan_in(lang()) }
+pub fn desktop_mock_daily_stand_done_in(l: Lang) -> &'static str { match l { Lang::En => "Checklist written and both test accounts set up.", Lang::De => "Checkliste geschrieben und beide Testzugänge angelegt." } }
+pub fn desktop_mock_daily_stand_done() -> &'static str { desktop_mock_daily_stand_done_in(lang()) }
+pub fn desktop_mock_daily_stand_goal_in(l: Lang) -> &'static str { match l { Lang::En => "The stage can use the lighting plan on its own.", Lang::De => "Die Bühne kann den Lichtplan selbst benutzen." } }
+pub fn desktop_mock_daily_stand_goal() -> &'static str { desktop_mock_daily_stand_goal_in(lang()) }
+pub fn desktop_mock_daily_stand_next_in(l: Lang) -> &'static str { match l { Lang::En => "Walk through the checklist with Mara and release the access.", Lang::De => "Checkliste mit Mara durchgehen, dann den Zugang freigeben." } }
+pub fn desktop_mock_daily_stand_next() -> &'static str { desktop_mock_daily_stand_next_in(lang()) }
+pub fn desktop_mock_daily_stand_open_in(l: Lang) -> &'static str { match l { Lang::En => "Who looks after the access during the summer break?", Lang::De => "Wer betreut den Zugang in der Sommerpause?" } }
+pub fn desktop_mock_daily_stand_open() -> &'static str { desktop_mock_daily_stand_open_in(lang()) }
+pub fn desktop_mock_daily_stand_where_in(l: Lang) -> &'static str { match l { Lang::En => "Project folder “Flimmerhut”, sheet “Access”", Lang::De => "Projektordner „Flimmerhut“, Blatt „Zugänge“" } }
+pub fn desktop_mock_daily_stand_where() -> &'static str { desktop_mock_daily_stand_where_in(lang()) }
+pub fn desktop_mock_daily_status_tonregal_in(l: Lang) -> &'static str { match l { Lang::En => "The supplier is two weeks late; a second quote is on its way.", Lang::De => "Der Lieferant ist zwei Wochen zu spät, ein zweites Angebot ist angefragt." } }
+pub fn desktop_mock_daily_status_tonregal() -> &'static str { desktop_mock_daily_status_tonregal_in(lang()) }
 pub fn desktop_mock_handoffs_export_in(l: Lang) -> &'static str { match l { Lang::En => "Export the workshop inventory to CSV", Lang::De => "Export der Werkstatt-Inventur nach CSV" } }
 pub fn desktop_mock_handoffs_export() -> &'static str { desktop_mock_handoffs_export_in(lang()) }
 pub fn desktop_mock_handoffs_grid_in(l: Lang) -> &'static str { match l { Lang::En => "Should the Lichtpunkt grid stay at 8 points?", Lang::De => "Soll das Raster für lichtpunkt bei 8 Punkten bleiben?" } }
@@ -5387,6 +5403,10 @@ pub fn desktop_palette_unassigned_pinboard_in(l: Lang) -> &'static str { match l
 pub fn desktop_palette_unassigned_pinboard() -> &'static str { desktop_palette_unassigned_pinboard_in(lang()) }
 pub fn desktop_palette_uploading_in(l: Lang) -> &'static str { match l { Lang::En => "Uploading …", Lang::De => "Wird hochgeladen …" } }
 pub fn desktop_palette_uploading() -> &'static str { desktop_palette_uploading_in(lang()) }
+pub fn desktop_peek_peek_in(l: Lang) -> &'static str { match l { Lang::En => "Look at the task", Lang::De => "Aufgabe ansehen" } }
+pub fn desktop_peek_peek() -> &'static str { desktop_peek_peek_in(lang()) }
+pub fn desktop_peek_space_in(l: Lang) -> &'static str { match l { Lang::En => "Space", Lang::De => "Leertaste" } }
+pub fn desktop_peek_space() -> &'static str { desktop_peek_space_in(lang()) }
 pub fn desktop_projects_active_projects_in(l: Lang) -> &'static str { match l { Lang::En => "Active projects", Lang::De => "Aktive Projekte" } }
 pub fn desktop_projects_active_projects() -> &'static str { desktop_projects_active_projects_in(lang()) }
 pub fn desktop_projects_add_child_in(l: Lang) -> &'static str { match l { Lang::En => "Create a subproject", Lang::De => "Unterprojekt anlegen" } }
@@ -6104,6 +6124,12 @@ pub fn desktop_shortcuts_transcript_in(l: Lang) -> &'static str { match l { Lang
 pub fn desktop_shortcuts_transcript() -> &'static str { desktop_shortcuts_transcript_in(lang()) }
 pub fn desktop_shortcuts_undo_in(l: Lang) -> &'static str { match l { Lang::En => "Undo", Lang::De => "Rückgängig" } }
 pub fn desktop_shortcuts_undo() -> &'static str { desktop_shortcuts_undo_in(lang()) }
+#[allow(unused_variables)]
+pub fn desktop_snooze_at_in<T0: std::fmt::Display, T1: std::fmt::Display>(l: Lang, v_day: T0, v_time: T1) -> String { match l { Lang::En => [v_day.to_string(), ", ".to_string(), v_time.to_string()].concat(), Lang::De => [v_day.to_string(), ", ".to_string(), v_time.to_string()].concat() } }
+pub fn desktop_snooze_at<T0: std::fmt::Display, T1: std::fmt::Display>(v_day: T0, v_time: T1) -> String { desktop_snooze_at_in(lang(), v_day, v_time) }
+#[allow(unused_variables)]
+pub fn desktop_snooze_day_in<T0: std::fmt::Display, T1: std::fmt::Display, T2: std::fmt::Display>(l: Lang, v_day: T0, v_month: T1, v_weekday: T2) -> String { match l { Lang::En => [v_weekday.to_string(), " ".to_string(), v_day.to_string(), " ".to_string(), v_month.to_string()].concat(), Lang::De => [v_weekday.to_string(), "., ".to_string(), v_day.to_string(), ". ".to_string(), v_month.to_string()].concat() } }
+pub fn desktop_snooze_day<T0: std::fmt::Display, T1: std::fmt::Display, T2: std::fmt::Display>(v_day: T0, v_month: T1, v_weekday: T2) -> String { desktop_snooze_day_in(lang(), v_day, v_month, v_weekday) }
 pub fn desktop_task_detail_accept_in(l: Lang) -> &'static str { match l { Lang::En => "Accept", Lang::De => "Übernehmen" } }
 pub fn desktop_task_detail_accept() -> &'static str { desktop_task_detail_accept_in(lang()) }
 pub fn desktop_task_detail_active_runs_in(l: Lang) -> &'static str { match l { Lang::En => "Active agent runs", Lang::De => "Aktive Agent-Läufe" } }

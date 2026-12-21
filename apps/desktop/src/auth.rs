@@ -343,6 +343,10 @@ impl State {
                 self.undo = None;
                 self.activity = crate::activity::Activity::default();
                 self.lists = crate::list_tools::Lists::default();
+                self.snooze = None;
+                self.peek = None;
+                self.pulse = crate::pulse::Strip::default();
+                self.health.close();
                 self.active_runs = None;
                 self.run_target = None;
                 self.flight = None;

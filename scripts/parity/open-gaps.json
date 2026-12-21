@@ -1,8 +1,1 @@
-[
-  {
-    "side": "web",
-    "branch": "feat/zack-100x-harness-deslop",
-    "reason": "Wave 4 ships Inbox snooze (H) on the web first; desktop Inbox follows.",
-    "items": ["shortcut inbox.snooze @ h"]
-  }
-]
+[]

@@ -9,15 +9,25 @@ with SSE for live refresh.
 
 ## What is native
 
-The rail matches the web app: **Heute**, **Pinnwand**, **Inbox**, **Backlog**, the project tree
-grouped by tier, **Projekte**, **Alle Aufgaben** with list, sortable table, board, graph and filters, **Team**,
-**Verlauf**, **Wiki** and **Agents**. **Neue Aufgabe** sits in the rail on every screen; task lists
-(not the board) also float it over their rows, which fade out beneath it. On a short window only the project tree
+The rail has the web's places in the web's order: **Heute**, **Inbox**, **Aufgaben** (list, sortable
+table, board, graph and filters), **Wiki**, **Pinnwand**, **Zeit**, **Projekte** with the project tree
+grouped by tier, and **Team** at its foot above **Mehr** (**Ideen**, **Asse**, **Schlüssel**, **Agents**).
+Backlog belongs to Heute: its link stands under the day's list, and `g b` and the palette open it.
+Verlauf and Agents are tabs of Team. The narrow rail keeps five places and unfolds the others under
+**Mehr**. **Neue Aufgabe** stands above the account on every screen; task lists (not the board) also float it over their rows, which fade out beneath it. On a short window only the project tree
 scrolls, so the navigation is never cut off.
 
 - **Bereiche.** Owners can switch workspace areas in settings. Navigation follows the workspace snapshot.
 - **Heute** shows your work through today, including reviews. Later plans appear on their day.
   Drafts stay in **Inbox** and **Alle**. Click the ring or use the keyboard to finish a task.
+  When agents finished or unblocked work of yours in the last 24 hours, one line above the list says
+  so (`GET /api/v1/pulse`) and unfolds to the tasks. × hides it until an agent does something new.
+- **Peek:** Space on the selected task of any task list shows it over the list: status, project,
+  person, date, blocker, Stand, description and the last three comments. Space or Esc closes it, Enter
+  opens the panel, X, H and B act.
+- **Project health** (**Im Plan**, **Gefährdet**, **Im Verzug**) stands beside the open count on a
+  project's page. One click sets it by hand, optionally with a line that becomes the Stand, or hands it
+  back to **Automatisch**. The project list names only what is not on track, and why.
 - **Neue Aufgabe** accepts multiline details, inline token suggestions, field pickers and answer options.
   The project and assignee start from the current screen.
 - **Transkript / Audio** on Heute (T) opens a native picker or a pasted-text form. Drop a transcript or
@@ -30,8 +40,8 @@ scrolls, so the navigation is never cut off.
 - **Alle Aufgaben** supports status and tier filters, sortable columns, and board moves by drag or keyboard.
 - **Team** shows active agent runs with cancellation and links to their tasks.
 - **Drag tasks** from a list, board, or Team onto a project in either sidebar layout to file them.
-  Drop on **Heute** to schedule work for today and claim it if it is unassigned, **Backlog** to defer
-  it, or **Pinnwand** to make it available. On **Team**, drop onto a person or agent to reassign it.
+  Drop on **Heute** to schedule work for today and claim it if it is unassigned, or on **Pinnwand** to
+  make it available. On **Team**, drop onto a person or agent to reassign it.
   The destination highlights while you hold a task it can accept. Escape cancels the drag.
   After a drop, use the toast’s Undo button or Ctrl/Cmd+Z.
   [See a held task over a project](docs/task-drop.png).
@@ -354,10 +364,10 @@ Ctrl means Cmd on macOS.
 
 - **Everywhere:** Ctrl+K or / opens the palette, C or Ctrl+N/Ctrl+T a new task, T the transcript form,
   Z undoes the last action, ? shows shortcuts, [ toggles the rail, and Esc closes the topmost overlay.
-  Use G then a letter or Ctrl+1–9 to navigate. Ctrl+Shift+O opens the current page in the browser.
+  Use G then a letter to navigate, or Ctrl+1–8 for the rail's places from the top (Ctrl+9: Backlog). Ctrl+Shift+O opens the current page in the browser.
 - **Context menus:** Right-click a row or card, or press the context-menu key or Shift+F10 on the
   focused item. Use arrows or type the beginning of a command to select it. Esc closes the menu.
-- **Lists:** Up/Down or J/K select, Enter opens details. X completes, S starts, B moves to Backlog. For a
+- **Lists:** Up/Down or J/K select, Space peeks, Enter opens details. X completes, S starts, B moves to Backlog. For a
   draft, A approves and X rejects; for a task in review, A approves.
 - **Pinnwand:** N claims the selected task. **Backlog:** H pulls it to Heute, V extends it, and W moves
   it to trash. **Alle:** G L opens the list, G O the board, and G E the table. On the board, use
@@ -367,7 +377,8 @@ Ctrl means Cmd on macOS.
   before (on a clarification the question before). Drag the card left or right for the same. Enter
   sends a question's recommended answer and opens every other card in place; D (or a click on the
   card) opens any card and closes it again, R opens the free answer (or the decline note), O opens
-  its task, Z undoes the last card action. What cannot be taken back (an approval, discarding a burst)
+  its task, H puts the whole card away until a time you pick (1 to 3) or type ("Freitag 14 Uhr"), Z
+  undoes the last card action. What cannot be taken back (an approval, discarding a burst)
   is armed by the first arrow or swipe and done by the second, or by its number or a click. A held key
   acts once, and a focused button takes Enter itself. Every control acts only on the card it was
   drawn for. N switches between the pile and **Notiert**.

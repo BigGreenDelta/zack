@@ -23,10 +23,22 @@ pub enum Screen {
 }
 
 impl Screen {
-    pub const NAV: [Screen; 5] = [Screen::Today, Screen::Pinnwand, Screen::Inbox, Screen::Backlog, Screen::Zeit];
-    pub const MORE: [Screen; 9] = [Screen::Alle, Screen::Team, Screen::Verlauf, Screen::Wiki, Screen::Agents, Screen::Keys, Screen::Projects, Screen::Ideen, Screen::Asse];
+    /// The rail's own places, top to bottom, as the web's `shell/nav.ts`. Mod+1 to 9 count them.
+    pub const NAV: [Screen; 8] = [Screen::Today, Screen::Inbox, Screen::Alle, Screen::Wiki, Screen::Pinnwand, Screen::Zeit, Screen::Projects, Screen::Team];
+    /// Reached through one of those (Backlog through Heute, Agents and Verlauf through Team) or
+    /// the rail's "Mehr".
+    pub const MORE: [Screen; 6] = [Screen::Backlog, Screen::Agents, Screen::Verlauf, Screen::Ideen, Screen::Asse, Screen::Keys];
     // Meetings has no rail entry and no palette command, as on the web: it opens from Settings
     // (Workspace, for owners), a meeting's Inbox card, a link and a pasted transcript.
+
+    /// The rail's place that is lit while this screen shows.
+    pub fn rail_place(self) -> Screen {
+        match self {
+            Self::Backlog => Self::Today,
+            Self::Agents | Self::Verlauf => Self::Team,
+            screen => screen,
+        }
+    }
 
     pub fn area(self) -> Option<&'static str> {
         match self {

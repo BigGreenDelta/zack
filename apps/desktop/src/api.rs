@@ -3,11 +3,13 @@ pub mod profile;
 pub mod history;
 pub mod projects;
 pub mod graph;
+pub mod health;
 pub mod ideas;
 pub mod asse;
 pub mod time;
 pub mod keys;
 pub mod meetings;
+pub mod pulse;
 mod requests;
 
 use crate::i18n::messages;
@@ -370,6 +372,7 @@ pub struct Stand {
     pub open: String,
     pub current: bool,
     pub taken_over_at: Option<String>,
+    pub at: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -667,6 +670,8 @@ pub struct Project {
     pub status_at: Option<String>,
     pub status_by: Option<String>,
     pub open: Option<projects::ProjectCounts>,
+    #[serde(flatten)]
+    pub standing: health::Standing,
     #[serde(default)]
     pub billable: bool,
     #[serde(default)]
@@ -766,6 +771,8 @@ pub struct DateMatch {
     pub raw: String,
     pub label: String,
     pub date: Option<String>,
+    /// "14:00" when the words name a time.
+    pub time: Option<String>,
     pub range: Option<DateRange>,
 }
 
@@ -998,6 +1005,8 @@ pub enum Edit {
     Request(Box<crate::requests::RequestEdit>),
     /// "Alle festschreiben": keep every listed record (approve the drafts, read the rest).
     Records(Vec<InboxItem>),
+    /// Put a card away until a time: `inbox.clear` with `snoozeUntil` on every row it stands for.
+    Snooze(InboxItem, DateTime<Utc>),
     /// Only take note of a card: `inbox.clear` with this action on every row it stands for.
     Clear(InboxItem, &'static str),
     /// "Zurücknehmen" on an agent's applied wiki change: `history.revert` on its event, then the
@@ -1077,6 +1086,8 @@ pub enum Undo {
     Mock,
     ProjectMock(projects::ProjectUndo),
     GraphMock(graph::GraphEdit),
+    /// A snoozed card comes back now.
+    Wake(Box<InboxItem>),
     /// A wiki move, archive or version restore; the wiki takes it back itself.
     Wiki(crate::wiki::UndoAction),
     IdeasMock,
@@ -1171,6 +1182,10 @@ pub enum Page {
     Request(String),
     /// A date typed in plain words, read by the server (`time.parse`) for one date field.
     DateWords(DateTarget, String),
+    /// When a snoozed card comes back, in the person's words (`time.parse`, on this device's clock).
+    Moment(String),
+    /// What agents finished or unblocked in the last 24 hours.
+    Pulse,
 }
 
 #[derive(Clone, Debug)]
@@ -1199,6 +1214,7 @@ pub enum Loaded {
     /// The requests and the cursor of the next, older page.
     Requests(Vec<crate::requests::Request>, Option<String>),
     DateWords(Option<DateMatch>),
+    Pulse(pulse::Pulse),
 }
 
 pub trait Api {
@@ -1252,14 +1268,6 @@ impl Http {
 
     /// The op's data and the ids of the audit events its write created (the envelope's `events`).
     fn send<T: DeserializeOwned>(&self, op: &str, body: impl Serialize) -> Result<(T, Vec<String>)> {
-        #[derive(Deserialize)]
-        struct Response<T> {
-            ok: bool,
-            data: Option<T>,
-            error: Option<ApiError>,
-            #[serde(default)]
-            events: Option<Vec<String>>,
-        }
         let mut request = self.client.post(format!("{}/api/v1/op/{op}", self.config.url));
         if op == "inbox.list" {
             request = request.header(reqwest::header::ACCEPT_LANGUAGE, crate::i18n::lang().code());
@@ -1272,6 +1280,19 @@ impl Http {
             .json(&body)
             .send()
             .map_err(|_| ApiError::offline())?;
+        Self::read_reply(op, response)
+    }
+
+    /// The envelope every endpoint answers with: its data and the audit events it wrote.
+    fn read_reply<T: DeserializeOwned>(op: &str, response: reqwest::blocking::Response) -> Result<(T, Vec<String>)> {
+        #[derive(Deserialize)]
+        struct Response<T> {
+            ok: bool,
+            data: Option<T>,
+            error: Option<ApiError>,
+            #[serde(default)]
+            events: Option<Vec<String>>,
+        }
         let status = response.status();
         if status == reqwest::StatusCode::UNAUTHORIZED {
             return Err(ApiError { code: "unauthorized".into(), ..ApiError::local(messages::login_device_expired()) });
@@ -1620,6 +1641,11 @@ impl Api for Http {
                 let parsed: DateWords = self.call("time.parse", json!({ "text": text, "locale": crate::i18n::lang().code() }))?;
                 Loaded::DateWords(parsed.found.filter(|found| found.date.is_some()))
             }
+            Page::Moment(text) => {
+                let parsed: DateWords = self.call("time.parse", crate::snooze::words(text, crate::i18n::lang()))?;
+                Loaded::DateWords(parsed.found)
+            }
+            Page::Pulse => Loaded::Pulse(self.load_pulse()?),
             Page::HistoryIndex => Loaded::HistoryIndex(self.load_history_index()?),
             Page::Timeline(projects) => Loaded::Timeline(self.load_timeline(projects)?),
             Page::TimelineSource(id) => Loaded::TimelineSource(self.load_source_title(id)?),
@@ -1711,6 +1737,14 @@ impl Api for Http {
             }
             Edit::Inbox(item, action) => return self.clear_card(item, action),
             Edit::Clear(item, action) => return self.take_note(item, action),
+            Edit::Snooze(item, until) => {
+                self.write("inbox.clear", crate::snooze::payload(&item, Some(until)))?;
+                return Ok(Outcome { undo: Some(Undo::Wake(Box::new(item))), ..Outcome::default() });
+            }
+            Edit::Undo(Undo::Wake(item)) => {
+                self.write("inbox.clear", crate::snooze::payload(&item, None))?;
+                return Ok(Outcome::default());
+            }
             Edit::RevertChange(item, event) => return self.revert_change(item, &event),
             Edit::Drafts { card, approve, rows } => return self.decide_drafts(&card, approve, &rows),
             Edit::DigestLine { line, .. } => return self.settle_digest_line(&line),

@@ -159,7 +159,7 @@ pub(super) fn discard_dialog(panel: &Panel, look: Look) -> Option<El> {
     ))
 }
 
-fn status_capsule(task: &Task, finishing: bool) -> El {
+pub(super) fn status_capsule(task: &Task, finishing: bool) -> El {
     let caption = if task.blocked() { messages::desktop_task_detail_blocked() } else { task.status.label() };
     row()
         .h(32.0)
