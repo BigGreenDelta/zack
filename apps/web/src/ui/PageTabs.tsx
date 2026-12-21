@@ -56,7 +56,7 @@ export function PageTabs<Id extends string>({
   return (
     <div
       className={cx(
-        "no-scrollbar -mx-1 overflow-x-auto px-1 py-0.5",
+        "no-scrollbar -mx-1 overflow-x-auto px-1 py-0.5 max-sm:-mx-[22px] max-sm:px-[22px]",
         className,
       )}
     >

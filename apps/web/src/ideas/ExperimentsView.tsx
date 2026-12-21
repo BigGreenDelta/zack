@@ -48,7 +48,7 @@ export function ExperimentsView({
   return (
     <div className="flex flex-col gap-7">
       <section className="flex flex-col gap-3">
-        <h2 className="text-eyebrow font-semibold tracking-wide text-text-3 uppercase">
+        <h2 className="text-meta font-medium text-text-2">
           {t("webIdeas.laeuftGerade", { length: running.length })}
         </h2>
         {running.length === 0 ? (
@@ -199,7 +199,7 @@ export function ExperimentsView({
 
       {finished.length > 0 && (
         <section className="flex flex-col gap-3">
-          <h2 className="text-eyebrow font-semibold tracking-wide text-text-3 uppercase">
+          <h2 className="text-meta font-medium text-text-2">
             {t("webIdeas.kuerzlichBeendet", { length: finished.length })}
           </h2>
           <div className="flex flex-col gap-2.5">

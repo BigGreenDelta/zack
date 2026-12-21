@@ -37,7 +37,7 @@
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  min-height: 36px;
+  min-height: var(--spacing-bar);
   flex: none;
   color: var(--color-text-2);
   font-size: 13.5px;
@@ -92,15 +92,7 @@
   overflow-wrap: anywhere;
 }
 .asse-win-hero {
-  min-height: 235px;
   padding: clamp(22px, 3vw, 36px);
-  background-image: linear-gradient(
-    155deg,
-    var(--color-fill-2),
-    var(--color-fill-1) 60%,
-    transparent
-  );
-  border-radius: 26px;
 }
 .asse-win-kicker {
   display: flex;
@@ -130,17 +122,17 @@
 }
 .asse-win-hero blockquote,
 .asse-win-hero .asse-fact {
-  margin: auto 0 20px;
+  margin: 0 0 20px;
   max-width: 25ch;
   text-wrap: balance;
   padding-top: 13px;
-  font-size: clamp(29px, 3.2vw, 46px);
+  font-size: clamp(24px, 2.2vw, 30px);
   font-weight: 550;
-  line-height: 1.07;
-  letter-spacing: -0.055em;
+  line-height: 1.2;
+  letter-spacing: -0.025em;
 }
 .asse-win-hero[data-long] :is(blockquote, .asse-fact) {
-  font-size: clamp(24px, 2.45vw, 35px);
+  font-size: clamp(20px, 1.8vw, 25px);
   max-width: 39ch;
   line-height: 1.18;
   letter-spacing: -0.035em;
@@ -150,8 +142,10 @@
   display: flex;
   align-items: baseline;
   flex-wrap: wrap;
-  column-gap: 9px;
   row-gap: 1px;
+  /* As in ui/MetaLine: the dot of whatever starts a line is outside the box. */
+  margin-left: -17px;
+  clip-path: inset(-6px -6px -6px 12px);
   margin-top: auto;
   color: var(--color-text-3);
   font-size: 13.5px;
@@ -160,9 +154,14 @@
   color: var(--color-text-2);
   font-weight: 550;
 }
-.asse-byline > :not(:first-child)::before {
+.asse-byline > * {
+  position: relative;
+  padding-left: 17px;
+}
+.asse-byline > ::before {
   content: "·";
-  padding-right: 8px;
+  position: absolute;
+  left: 7px;
   color: var(--color-text-3);
 }
 .asse-byline > .asse-agent::before {
@@ -1139,7 +1138,7 @@
   }
   .asse-win-hero blockquote,
   .asse-win-hero .asse-fact {
-    font-size: clamp(29px, 9vw, 39px);
+    font-size: 23px;
   }
   .asse-inline {
     flex-wrap: wrap;

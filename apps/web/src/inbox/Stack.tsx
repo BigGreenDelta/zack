@@ -683,7 +683,7 @@ export function Stack({
     { enabled: !!opened || detailOpen },
   );
 
-  // Progress of this sitting: every card decided turns a block to chrome.
+  // How many were decided in this sitting: the last one settles into "done".
   const most = useRef(0);
   most.current = Math.max(most.current, queue.length);
   const decided = Math.max(0, most.current - queue.length);
@@ -770,26 +770,12 @@ export function Stack({
       tabIndex={-1}
       className="flex w-full min-w-0 flex-col items-center tabular-nums outline-none"
     >
-      <div className="mb-3 flex w-full items-center justify-between gap-3">
+      <div className="mb-4 flex w-full pt-0.5">
         <ViewSwitch view={view} onChange={setView} />
-        <div
-          className="day-blocks fit ml-auto max-md:hidden"
-          style={{ ["--blocks" as string]: Math.min(most.current, 24) }}
-          aria-hidden="true"
-        >
-          {Array.from({ length: Math.min(most.current, 24) }, (_, index) => (
-            <i
-              // biome-ignore lint/suspicious/noArrayIndexKey: blocks have no identity, only an order
-              key={index}
-              data-state={index < decided ? "done" : undefined}
-              style={{
-                ["--bx" as string]: `${(index * 37 + 12) % 100}%`,
-                ["--by" as string]: `${(index * 53 + 30) % 100}%`,
-              }}
-            />
-          ))}
-        </div>
-        <Remaining count={queue.length} />
+        {/* The page names the count; a screen reader hears each new one. */}
+        <span role="status" className="sr-only">
+          {t("inbox.waiting", { count: queue.length })}
+        </span>
       </div>
 
       {behind && (
@@ -975,47 +961,19 @@ function ViewSwitch({
 }) {
   const t = useT();
   return (
-    <div className="flex shrink-0 items-center rounded-full bg-fill-1 p-0.5 text-meta font-medium shadow-[inset_0_0_0_1px_var(--color-line)]">
+    <div className="segmented">
       {(["stack", "list"] as const).map((entry) => (
         <button
           key={entry}
           type="button"
           aria-pressed={view === entry}
           onClick={() => onChange(entry)}
-          className={cx(
-            "press min-h-11 touch-manipulation rounded-full px-4 outline-none transition-[background-color,color] duration-150 focus-visible:outline-2 focus-visible:outline-strom",
-            view === entry
-              ? "bg-fill-3 text-text"
-              : "text-text-2 hover-fine:text-text",
-          )}
+          className="segment touch-manipulation outline-none focus-visible:outline-solid"
         >
           {entry === "stack" ? t("webInbox.viewStack") : t("webInbox.viewList")}
         </button>
       ))}
     </div>
-  );
-}
-
-/**
- * What is left in the pile, as the rail's chrome count badge: it drops the
- * moment a card is decided, and a screen reader hears the new count.
- */
-function Remaining({ count }: { count: number }) {
-  const t = useT();
-  return (
-    <span role="status" className="flex shrink-0 items-center">
-      <span className="sr-only">{t("inbox.waiting", { count })}</span>
-      <span
-        aria-hidden="true"
-        title={t("inbox.waiting", { count })}
-        className={cx(
-          "tabular flex h-7 min-w-7 items-center justify-center rounded-full px-2 text-[13px] font-bold transition-opacity duration-150",
-          count ? "chrome-face" : "bg-fill-2 text-text-3 opacity-0",
-        )}
-      >
-        {count}
-      </span>
-    </span>
   );
 }
 

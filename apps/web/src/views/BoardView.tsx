@@ -11,7 +11,7 @@ import { useShortcut } from "../keyboard/registry";
 import { useActors, useMe, useProjects } from "../shell/data";
 import { useOpenTask } from "../shell/shell-state";
 import { statusShortKey } from "../tasks/labels";
-import { dueLabel, isoDate, type TaskCard } from "../tasks/model";
+import { dueLabel, dueWord, isoDate, type TaskCard } from "../tasks/model";
 import { usePanelStep } from "../tasks/panel-step";
 import { useTasks } from "../tasks/queries";
 import {
@@ -511,9 +511,9 @@ const BoardCard = memo(function BoardCard({
   const today = isoDate(new Date());
   const dateText = task.dueOn
     ? dueLabel(task.dueOn, undefined, language)
-    : task.plannedOn && task.plannedOn !== today && !done
+    : task.plannedOn && task.plannedOn > today && !done
       ? t("webViews.planned", {
-          date: dueLabel(task.plannedOn, undefined, language),
+          date: dueWord(task.plannedOn, undefined, language),
         })
       : null;
 

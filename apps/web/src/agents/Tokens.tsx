@@ -93,7 +93,7 @@ export function Tokens({ actor }: { actor?: string }) {
         <button
           type="button"
           onClick={() => setAdding(true)}
-          className="press flex h-9 items-center gap-2.5 self-start rounded-full px-2 pr-3 text-meta font-medium text-text-2 outline-none transition-colors duration-150 hover-fine:bg-fill-1 hover-fine:text-text focus-visible:outline-solid"
+          className="press flex h-bar items-center gap-2.5 self-start rounded-full px-2 pr-3 text-meta font-medium text-text-2 outline-none transition-colors duration-150 hover-fine:bg-fill-1 hover-fine:text-text focus-visible:outline-solid"
         >
           <IconPlus size={14} />
           {t("webAgents.createToken")}

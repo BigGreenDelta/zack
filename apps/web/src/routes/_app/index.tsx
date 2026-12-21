@@ -6,7 +6,7 @@ import { RoutinesPage } from "../../asse/Routines";
 import { useLanguage, useT } from "../../i18n";
 import { useShortcut } from "../../keyboard/registry";
 import { opQuery } from "../../lib/api";
-import { areasQuery } from "../../shell/areas";
+import { areasQuery, useAreaOn } from "../../shell/areas";
 import { shellQueries, useInboxCount, useMe } from "../../shell/data";
 import { FirstSteps } from "../../shell/FirstSteps";
 import { useNewTask } from "../../shell/new-task";
@@ -14,20 +14,22 @@ import { PageColumn, PageHeader } from "../../shell/PageHeader";
 import { useOpenTask, useShell } from "../../shell/shell-state";
 import { useTranscriptPage } from "../../sources/TranscriptDrop";
 import { useTaskActions } from "../../tasks/actions";
-import { DayBar } from "../../tasks/DayBar";
+import { DayProgress } from "../../tasks/DayProgress";
 import {
   isoDate,
   plannedLater,
   type TaskCard,
   type TaskFilter,
 } from "../../tasks/model";
-import { PulseStrip } from "../../tasks/PulseStrip";
+import { PulseFact } from "../../tasks/PulseFact";
 import { doneTodayQuery, useTasks } from "../../tasks/queries";
 import { TaskList, type TaskSection } from "../../tasks/TaskList";
 import { localDate, monday } from "../../time/model";
+import { TodayTime } from "../../time/Timer";
 import { cx } from "../../ui/cx";
 import { IconChevron, IconPlus } from "../../ui/icons";
 import { Kbd } from "../../ui/Kbd";
+import { MetaLine } from "../../ui/MetaLine";
 import { StateRing } from "../../ui/StateRing";
 
 const heute: TaskFilter = {
@@ -148,6 +150,7 @@ function Heute() {
     });
   useLaterKeys(spaeter === true);
   const waiting = useInboxCount();
+  const time = useAreaOn("time");
   // Everything of today finished, not simply nothing planned: say so.
   const { data: finished } = useQuery(doneTodayQuery);
   const caughtUp =
@@ -172,16 +175,20 @@ function Heute() {
           </Link>
         }
         meta={
-          // Server and browser may sit in different time zones around midnight.
-          <time suppressHydrationWarning>
-            {formatDate(language, new Date(), {
-              weekday: "long",
-              day: "numeric",
-              month: "long",
-            })}
-          </time>
+          <MetaLine>
+            {/* Server and browser may sit in different time zones around midnight. */}
+            <time suppressHydrationWarning>
+              {formatDate(language, new Date(), {
+                weekday: "long",
+                day: "numeric",
+                month: "long",
+              })}
+            </time>
+            <DayProgress open={tasks.length} />
+            <PulseFact />
+            {time && <TodayTime />}
+          </MetaLine>
         }
-        aside={<DayBar open={tasks} />}
       />
       {routinen ? (
         <div className="asse">
@@ -190,7 +197,6 @@ function Heute() {
       ) : (
         <>
           <FirstSteps />
-          <PulseStrip />
           <TaskList
             sections={sections}
             hideAssignee

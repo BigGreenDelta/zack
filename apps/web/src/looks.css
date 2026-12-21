@@ -91,16 +91,16 @@
   --color-strom-solid: #1759a8;
 
   --color-strom: #2383e2;
-  --color-glut: #d44c47;
-  /* Deep enough to be text on white (4.6:1), still unmistakably amber. */
-  --color-bernstein: #a8660a;
+  --color-glut: #c5403b;
+  /* Deep enough to be text on white and on a tile, still unmistakably amber. */
+  --color-bernstein: #985b08;
   --color-minze: #2f8a68;
   --color-silber: #5f5e5b;
   --color-ok: #2f8a68;
-  --color-warn: #a8660a;
-  --color-danger: #d44c47;
+  --color-warn: #985b08;
+  --color-danger: #c5403b;
   --color-chrome: #5f5e5b;
-  --color-gold: #d44c47;
+  --color-gold: #c5403b;
   --color-rose: #c14c8a;
   --color-gunmetal: #787774;
 
@@ -117,7 +117,7 @@
   --color-well-focus: #fff;
   --color-lane: rgb(55 53 47 / 0.03);
   --color-deep: #f7f7f5;
-  --color-glut-deep: rgb(212 76 71 / 0.1);
+  --color-glut-deep: rgb(197 64 59 / 0.1);
 
   /* Paper on a desk: a hairline, a contact shadow, a soft lift. */
   --shadow-float:
@@ -183,7 +183,6 @@
   --look-glass-lit-box-shadow: var(--look-top-edge);
   --look-well-box-shadow: inset 0 0 0 1px var(--color-line);
   --look-glass-chip-box-shadow: inset 0 0 0 1px var(--color-line);
-  --look-tone-sheen: 0 0 #0000;
   --look-segmented-background-color: var(--color-fill-1);
   --look-segment-background-image: linear-gradient(
     var(--color-raised),
@@ -285,10 +284,6 @@
   :root[data-look] .live-dot {
     box-shadow: none;
   }
-  :root[data-look] .day-blocks i[data-state="done"] {
-    background: var(--color-strom);
-    box-shadow: none;
-  }
   :root[data-look] .bead {
     background: var(--h);
     box-shadow: none;
@@ -320,17 +315,6 @@
   }
   :root[data-look] .edge-bernstein {
     background: var(--color-bernstein);
-  }
-  /* No light on paper: no aura behind a card, no lit wash behind a hero. */
-  :root[data-look] .card-aura {
-    display: none;
-  }
-  :root[data-look] .prompt-hero {
-    background: var(--color-surface);
-    box-shadow: inset 0 0 0 1px var(--color-line);
-  }
-  :root[data-look] .prompt-hero::before {
-    content: none;
   }
   :root[data-look] .metal-sheen::after {
     content: none;

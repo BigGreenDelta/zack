@@ -16130,6 +16130,8 @@ pub fn web_shell_asse_tab_wins_in(l: Lang) -> &'static str { match l { Lang::En 
 pub fn web_shell_asse_tab_wins() -> &'static str { web_shell_asse_tab_wins_in(lang()) }
 pub fn web_shell_chat_in(l: Lang) -> &'static str { match l { Lang::En => "Chat", Lang::De => "Chat" } }
 pub fn web_shell_chat() -> &'static str { web_shell_chat_in(lang()) }
+pub fn web_shell_chat_listening_in(l: Lang) -> &'static str { match l { Lang::En => "Chat, agents are listening", Lang::De => "Chat, Agents hören zu" } }
+pub fn web_shell_chat_listening() -> &'static str { web_shell_chat_listening_in(lang()) }
 pub fn web_shell_customize_areas_in(l: Lang) -> &'static str { match l { Lang::En => "Choose areas", Lang::De => "Bereiche anpassen" } }
 pub fn web_shell_customize_areas() -> &'static str { web_shell_customize_areas_in(lang()) }
 pub fn web_shell_dismiss_in(l: Lang) -> &'static str { match l { Lang::En => "Hide", Lang::De => "Ausblenden" } }
@@ -16660,8 +16662,6 @@ pub fn web_tasks_pulse_done_in<T0: std::fmt::Display>(l: Lang, v_count: T0) -> S
 pub fn web_tasks_pulse_done<T0: std::fmt::Display>(v_count: T0) -> String { web_tasks_pulse_done_in(lang(), v_count) }
 pub fn web_tasks_pulse_done_group_in(l: Lang) -> &'static str { match l { Lang::En => "Done", Lang::De => "Erledigt" } }
 pub fn web_tasks_pulse_done_group() -> &'static str { web_tasks_pulse_done_group_in(lang()) }
-pub fn web_tasks_pulse_hide_in(l: Lang) -> &'static str { match l { Lang::En => "Hide", Lang::De => "Ausblenden" } }
-pub fn web_tasks_pulse_hide() -> &'static str { web_tasks_pulse_hide_in(lang()) }
 pub fn web_tasks_pulse_label_in(l: Lang) -> &'static str { match l { Lang::En => "Worked for you in the last 24 hours", Lang::De => "In den letzten 24 Stunden für dich erledigt" } }
 pub fn web_tasks_pulse_label() -> &'static str { web_tasks_pulse_label_in(lang()) }
 #[allow(unused_variables)]

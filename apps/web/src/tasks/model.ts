@@ -60,6 +60,13 @@ export function dueLabel(due: string, now = new Date(), language: Language) {
   return formatDayMonth(language, date);
 }
 
+/** `dueLabel` after another word: "Geplant gestern", "Fällig morgen", "Fällig 4. Dez.". */
+export function dueWord(due: string, now = new Date(), language: Language) {
+  const label = dueLabel(due, now, language);
+  const near = Math.abs(Date.parse(due) - Date.parse(isoDate(now)));
+  return near <= 86_400_000 ? label.toLocaleLowerCase(language) : label;
+}
+
 /** Local calendar days until expiry. A negative value means it already expired. */
 export function daysLeft(at: string, now = new Date()) {
   const end = new Date(at);

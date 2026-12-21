@@ -125,7 +125,7 @@ function ItemRow({
       className={cx(
         // Selection follows the keys instantly: no transition on a surface
         // that is driven a hundred times a day.
-        "group/item flex h-[42px] min-w-0 touch-manipulation items-center gap-3 rounded-[12px] px-3 text-[14.5px] font-medium text-text outline-none select-none data-[selected=true]:tone-strom pointer-coarse:h-12",
+        "group/item flex h-[42px] min-w-0 touch-manipulation items-center gap-3 rounded-[12px] px-3 text-[14.5px] font-medium text-text outline-none select-none data-[selected=true]:bg-fill-3 pointer-coarse:h-12",
         entry.indent && "pl-9 text-[13.5px] font-normal text-text-2",
       )}
     >

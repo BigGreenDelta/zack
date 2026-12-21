@@ -24,6 +24,7 @@ import { useTaskActions } from "./actions";
 import { statusShortKey } from "./labels";
 import {
   dueLabel,
+  dueWord,
   isoDate,
   offersStatus,
   type TaskCard,
@@ -145,7 +146,7 @@ export function TaskPeek({
   const overdue = !!task.dueOn && task.dueOn < isoDate(new Date()) && !closed;
   const when = task.dueOn
     ? t("webTasks.dueOnShort", {
-        date: dueLabel(task.dueOn, undefined, language),
+        date: dueWord(task.dueOn, undefined, language),
       })
     : task.plannedOn && !closed
       ? dueLabel(task.plannedOn, undefined, language)

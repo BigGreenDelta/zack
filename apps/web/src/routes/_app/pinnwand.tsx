@@ -11,7 +11,7 @@ import { useOpenTask } from "../../shell/shell-state";
 import { useTaskActions } from "../../tasks/actions";
 import { weightKey } from "../../tasks/labels";
 import {
-  dueLabel,
+  dueWord,
   pinboardFilter,
   type TaskCard,
   taskId,
@@ -231,7 +231,7 @@ function Card({
           {t(weightKey[task.weight])}
           {task.dueOn &&
             t("webRoutes.pinboardDue", {
-              date: dueLabel(task.dueOn, undefined, language),
+              date: dueWord(task.dueOn, undefined, language),
             })}
         </span>
         <div className="relative z-10 flex items-center">

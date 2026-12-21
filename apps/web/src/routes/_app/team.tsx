@@ -413,7 +413,7 @@ function PersonRow({
             <Link
               to="/alle"
               search={{ wer: person.handle }}
-              className="-ml-2 self-start rounded-control px-2 py-1 text-meta font-medium text-text-2 outline-none transition-colors duration-150 hover-fine:text-text focus-visible:outline-solid"
+              className="touch-hit -ml-2 self-start rounded-control px-2 py-1 text-meta font-medium text-text-2 outline-none transition-colors duration-150 hover-fine:text-text focus-visible:outline-solid"
             >
               {t("webRoutes.teamAllTasks", { name })}
             </Link>
@@ -461,7 +461,7 @@ function AgentLine({ agent, work }: { agent: Actor; work: Work }) {
         <Link
           to="/alle"
           search={{ wer: agent.handle }}
-          className="min-w-0 flex-1 truncate rounded-[6px] font-mono text-[13.5px] font-medium text-text outline-none hover-fine:underline focus-visible:outline-solid"
+          className="min-w-0 flex-1 truncate rounded-[6px] font-mono text-[13.5px] font-medium text-text outline-none pointer-coarse:-my-3 pointer-coarse:py-3 hover-fine:underline focus-visible:outline-solid"
         >
           {agent.handle}
         </Link>
@@ -586,7 +586,7 @@ function TaskGroup({
         <Link
           to="/alle"
           search={{ wer: more.handle, status: "todo" }}
-          className="-ml-2 inline-block rounded-control px-2 py-1 text-meta font-medium text-text-2 outline-none hover-fine:text-text focus-visible:outline-solid"
+          className="touch-hit -ml-2 inline-block rounded-control px-2 py-1 text-meta font-medium text-text-2 outline-none hover-fine:text-text focus-visible:outline-solid"
         >
           {t("webRoutes.teamMore", { count: more.count })}
         </Link>

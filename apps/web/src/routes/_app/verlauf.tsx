@@ -125,7 +125,7 @@ function SearchField({
     return () => clearTimeout(timer);
   }, [text, value]);
   return (
-    <label className="flex h-9 min-w-0 flex-[1_1_200px] items-center gap-2 rounded-[10px] bg-fill-1 px-3 shadow-[inset_0_0_0_1px_var(--color-line)] transition-shadow duration-150 focus-within:shadow-[inset_0_0_0_1.5px_var(--color-strom)] max-sm:basis-full pointer-coarse:h-11">
+    <label className="flex h-bar min-w-0 flex-[1_1_200px] items-center gap-2 rounded-full bg-fill-1 px-3.5 shadow-[inset_0_0_0_1px_var(--color-line)] transition-shadow duration-150 focus-within:shadow-[inset_0_0_0_1.5px_var(--color-strom)] max-sm:basis-full">
       <IconSearch size={14} className="shrink-0 text-text-2" />
       <input
         type="search"
@@ -214,13 +214,13 @@ function Verlauf() {
         meta={t("webRoutes.historyMeta")}
         tabs={<TeamTabs value="verlauf" />}
       />
-      <div className="mb-4 flex flex-wrap items-center gap-2">
+      <div className="mb-4 flex flex-wrap items-center gap-2 max-sm:justify-between">
         <SearchField value={suche} onChange={setSearch} />
         {/* biome-ignore lint/a11y/useSemanticElements: a segmented control of buttons. */}
         <div
           role="group"
           aria-label={t("webHistory.filterByPerson")}
-          className="segmented h-9 pointer-coarse:h-11"
+          className="segmented"
         >
           <button
             type="button"
@@ -242,7 +242,7 @@ function Verlauf() {
         <select
           aria-label={t("webRoutes.historyProjectFilterAria")}
           value={projekt ?? ""}
-          className="select-capsule h-9 max-w-full rounded-[10px] pointer-coarse:h-11"
+          className="select-capsule min-w-0 max-w-[11rem] flex-initial truncate"
           onChange={(event) =>
             clear({ projekt: event.currentTarget.value || undefined })
           }
@@ -265,7 +265,7 @@ function Verlauf() {
               key={chip.key}
               type="button"
               onClick={chip.clear}
-              className="press flex h-7 items-center gap-1.5 rounded-full bg-fill-1 px-2.5 text-meta font-medium text-text shadow-[inset_0_0_0_1px_var(--color-line)] outline-none transition-colors duration-150 hover-fine:bg-fill-2 focus-visible:outline-solid pointer-coarse:h-11"
+              className="press flex h-8 items-center gap-1.5 rounded-full bg-fill-1 px-2.5 text-meta font-medium text-text shadow-[inset_0_0_0_1px_var(--color-line)] outline-none transition-colors duration-150 hover-fine:bg-fill-2 focus-visible:outline-solid pointer-coarse:h-11"
             >
               {chip.label}
               <IconClose size={11} className="text-text-2" />

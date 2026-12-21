@@ -33,40 +33,37 @@ export function PromptHero() {
   return (
     <section
       aria-labelledby="connect"
-      className="prompt-hero schimmer-ring relative flex flex-col items-center gap-5 rounded-[24px] bg-[radial-gradient(90%_70%_at_50%_0%,color-mix(in_oklab,var(--color-strom)_20%,transparent),color-mix(in_oklab,var(--color-strom)_7%,transparent)_55%,transparent_80%),linear-gradient(180deg,var(--color-fill-1),transparent)] px-6 pt-10 pb-4 text-center [--schimmer-width:1px] max-sm:px-4 max-sm:pt-8"
+      className="glass-tile flex flex-col gap-3 rounded-panel p-4"
     >
-      <div className="relative flex flex-col gap-2">
-        <h2
-          id="connect"
-          className="text-[26px] leading-[31px] font-semibold tracking-[-0.02em] text-text"
+      <div className="flex flex-wrap items-center gap-x-6 gap-y-4">
+        <div className="min-w-0 flex-1 basis-72">
+          <h2 id="connect" className="text-title font-semibold text-text">
+            {t("agentsConnect.title")}
+          </h2>
+          <p className="mt-0.5 text-meta text-text-2">
+            {t("agentsConnect.instructions")}
+          </p>
+        </div>
+        <Button
+          variant="primary"
+          disabled={!data}
+          icon={copied ? <IconCheck /> : <IconCopy />}
+          onClick={copy}
+          className="h-bar min-w-[168px] max-sm:w-full"
         >
-          {t("agentsConnect.title")}
-        </h2>
-        <p className="mx-auto max-w-[460px] text-body text-text-2">
-          {t("agentsConnect.instructions")}
-        </p>
+          {t(copied ? "agentsConnect.copied" : "agentsConnect.copy")}
+        </Button>
       </div>
-      <Button
-        variant="primary"
-        size="lg"
-        animateMetal
-        disabled={!data}
-        icon={copied ? <IconCheck /> : <IconCopy />}
-        onClick={copy}
-        className="relative min-w-[200px] max-sm:w-full"
-      >
-        {t(copied ? "agentsConnect.copied" : "agentsConnect.copy")}
-      </Button>
-      <p className="relative max-w-[min(100%,460px)] text-meta text-text-2">
+      <p className="text-meta text-text-2">
         {t("agentsConnect.shareLink")}{" "}
-        <code className="font-mono text-text wrap-anywhere select-all">
+        <code className="font-mono text-[12.5px] text-text wrap-anywhere select-all">
           {data?.link}
         </code>
         <br />
         {t("agentsConnect.codeQuestion")}{" "}
         <Link
           to="/verbinden"
-          className="-my-3 inline-block rounded-control px-1 py-3 font-medium text-text underline decoration-contrast/35 underline-offset-4 outline-none focus-visible:outline-2 focus-visible:outline-strom hover-fine:decoration-contrast/70"
+          className="-my-3 inline-block rounded-control py-3 font-medium text-text underline decoration-contrast/35 underline-offset-4 outline-none focus-visible:outline-solid hover-fine:decoration-contrast/70"
         >
           {t("agentsConnect.enterCode")}
         </Link>

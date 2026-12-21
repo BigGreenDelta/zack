@@ -66,6 +66,9 @@ anything that scrolls.
 - **Menu, Popover, Tooltip**, and `listItem` / `listHeading` for rows inside a cmdk list.
 - **Toast**: `toast(...)`, `undoToast(message, undo)`; `Z` does the same.
 - **Wordmark**: the block letters as vector; `mark` for the Z alone.
+- **MetaLine**, `metaLink`: short facts with middots between them, for a page's meta line;
+  no dot hangs at a line's end when it wraps.
+- **Toolbar**, `barChip`: the one row of controls above a list, everything `h-bar` high.
 - **EmptyState** (line, `hint`, `action`), **PageTabs** (the page-level view switch), **ViewSwitcher** (the same with the rare views behind one **Mehr** (More) segment), **Fold** (a quiet "show more" line), **Kbd** (reads keys from the registry, hidden on touch).
 - `MetalFill` and `metal-budget` are from the previous design; they still draw the Sales and
   Produkt dots. Use `Bead` in new code.

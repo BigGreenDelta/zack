@@ -14,7 +14,7 @@ export function useTasks(filter: TaskFilter) {
   return { ...query, tasks: query.data ?? [] };
 }
 
-/** What I finished today, for the day bar. */
+/** What I finished today, for the day’s progress. */
 export const doneTodayQuery = opQuery("task.list", {
   mine: true,
   statuses: ["done"],

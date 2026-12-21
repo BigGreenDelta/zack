@@ -44,7 +44,7 @@ function Section({
 }) {
   return (
     <section aria-labelledby={id} className="flex flex-col gap-3">
-      <div className="px-1">
+      <div>
         <h2 id={id} className="text-title font-semibold text-text">
           {title}
         </h2>
@@ -80,7 +80,7 @@ function Agents() {
           <Connections />
           <Autonomy />
           <AgentList requested={neu === true} />
-          <Fold summary={t("webAgents.recentAgents")} className="px-1">
+          <Fold summary={t("webAgents.recentAgents")}>
             <RecentAgentWork />
             <HandoffLog />
           </Fold>

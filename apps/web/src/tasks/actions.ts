@@ -7,7 +7,7 @@ import { completeTick, playSound } from "../settings/sound";
 import { useMe } from "../shell/data";
 import { toast, undoToast } from "../ui/Toast";
 import { applyBatch, BatchRefusal, type TaskJob } from "./batch";
-import { dueLabel, type Status, type TaskCard, taskId } from "./model";
+import { dueWord, type Status, type TaskCard, taskId } from "./model";
 import { patchTaskCache, type TaskPatch } from "./queries";
 
 type TaskRef = Pick<TaskCard, "num" | "title"> &
@@ -300,7 +300,7 @@ export function useTaskActions() {
             },
             undoLabel: on
               ? t("webTasks.plannedFor", {
-                  date: dueLabel(on, undefined, language),
+                  date: dueWord(on, undefined, language),
                 })
               : t("webTasks.planCleared"),
           }),

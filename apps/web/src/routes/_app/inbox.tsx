@@ -39,7 +39,7 @@ function Inbox() {
         title={t("inbox.title")}
         meta={count > 0 ? t("inbox.waiting", { count }) : t("inbox.none")}
       />
-      <div className="mx-auto flex w-full max-w-[560px] flex-1 flex-col">
+      <div className="flex w-full max-w-[600px] flex-1 flex-col">
         {/* One Stack for the visit: a new link changes its card, not the session. */}
         <Stack items={items} focus={r} />
       </div>

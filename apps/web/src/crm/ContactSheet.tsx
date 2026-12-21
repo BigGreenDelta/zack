@@ -65,7 +65,7 @@ export const crmCopy = {
       email: "E-Mail",
       note: "Notiz",
     } satisfies Record<CrmKind, string>,
-    all: "Alle",
+    all: "Alle Phasen",
     stage: "Phase",
     filter: "Nach Phase filtern",
     search: "Kontakte suchen",
@@ -77,9 +77,9 @@ export const crmCopy = {
     clearFilter: "Filter zurücksetzen",
     pipeline: "Pipeline",
     open: (n: number) => `${n} offen`,
-    person: "Person & Firma",
+    person: "Kontakt",
     next: "Nächster Schritt",
-    last: "Letzte Aktivität",
+    last: "Zuletzt",
     value: "Wert",
     owner: "Zuständig",
     meetings: (n: number) => (n === 1 ? "1 Meeting" : `${n} Meetings`),
@@ -156,7 +156,7 @@ export const crmCopy = {
       email: "Email",
       note: "Note",
     } satisfies Record<CrmKind, string>,
-    all: "All",
+    all: "All stages",
     stage: "Stage",
     filter: "Filter by stage",
     search: "Search contacts",
@@ -169,7 +169,7 @@ export const crmCopy = {
     clearFilter: "Clear filter",
     pipeline: "Pipeline",
     open: (n: number) => `${n} open`,
-    person: "Person & company",
+    person: "Contact",
     next: "Next step",
     last: "Last activity",
     value: "Value",
@@ -341,12 +341,15 @@ export function StageSelect({
   onChange,
   label,
   size = "sm",
+  plain = false,
   className,
 }: {
   value: CrmStage;
   onChange: (stage: CrmStage) => void;
   label: string;
   size?: "sm" | "md";
+  /** In a table: dot and word on the column's edge, a field once it is used. */
+  plain?: boolean;
   className?: string;
 }) {
   const copy = useCrmCopy();
@@ -364,7 +367,10 @@ export function StageSelect({
         onChange={(event) => onChange(event.target.value as CrmStage)}
         onClick={(event) => event.stopPropagation()}
         className={cx(
-          "select-field w-full min-w-0 cursor-pointer appearance-none truncate rounded-full bg-fill-1 pl-6 text-text shadow-[inset_0_0_0_1px_var(--color-line)] outline-none transition-[background-color,box-shadow] duration-150 ease-out [background-position:right_9px_center] hover-fine:bg-fill-2 focus-visible:shadow-[inset_0_0_0_1.5px_var(--color-strom)]",
+          plain
+            ? "bg-transparent hover-fine:shadow-[inset_0_0_0_1px_var(--color-line)] pointer-fine:not-group-hover:not-focus-visible:[background-size:0_0]"
+            : "bg-fill-1 shadow-[inset_0_0_0_1px_var(--color-line)]",
+          "select-field w-full min-w-0 cursor-pointer appearance-none truncate rounded-full pl-6 text-text outline-none transition-[background-color,box-shadow] duration-150 ease-out [background-position:right_9px_center] hover-fine:bg-fill-2 focus-visible:shadow-[inset_0_0_0_1.5px_var(--color-strom)]",
           size === "sm"
             ? "h-[28px] pr-7 text-meta pointer-coarse:h-10"
             : "h-9 pr-8 text-[14.5px]",
@@ -594,7 +600,7 @@ function Dossier({
         >
           <h3
             id={`${id}-activity`}
-            className="mb-3 text-[12.5px] font-semibold tracking-[0.04em] text-text-3 uppercase"
+            className="mb-3 text-meta font-medium text-text-2"
           >
             {copy.activity}
           </h3>

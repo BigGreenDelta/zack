@@ -186,5 +186,9 @@
   "webShell.chat": {
     "en": "Chat",
     "de": "Chat"
+  },
+  "webShell.chatListening": {
+    "en": "Chat, agents are listening",
+    "de": "Chat, Agents hören zu"
   }
 }
