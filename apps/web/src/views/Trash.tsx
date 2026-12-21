@@ -6,8 +6,9 @@ import { opQuery } from "../lib/api";
 import { useProjects } from "../shell/data";
 import { useOpenTask } from "../shell/shell-state";
 import { useTaskActions } from "../tasks/actions";
-import { type TaskCard, type TaskFilter, timeAgo } from "../tasks/model";
+import { type TaskCard, timeAgo } from "../tasks/model";
 import { usePanelStep } from "../tasks/panel-step";
+import { trashFilter } from "../tasks/queries";
 import {
   SelectionContext,
   useListSelection,
@@ -17,8 +18,6 @@ import { Button } from "../ui/Button";
 import { cx } from "../ui/cx";
 import { EmptyState } from "../ui/EmptyState";
 import { IconChevron, IconTrash, IconUndo } from "../ui/icons";
-
-export const trashFilter: TaskFilter = { statuses: ["trash"], limit: 200 };
 
 /** Full, directly visible trash list for /backlog?tab=papierkorb. */
 export function TrashList({ tasks: raw }: { tasks?: TaskCard[] }) {

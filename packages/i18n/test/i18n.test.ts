@@ -36,6 +36,17 @@ describe("the catalogue", () => {
     t("en", "settings.signedInAs", { nickname: "toni" });
   });
 
+  it("gives the browser one language at a time, and both where stored text is compared", async () => {
+    const browser = await import("../src/tables.browser.ts");
+    expect(browser.tables.de["login.title"]).toBeUndefined();
+    expect(browser.tables.en["serverInbox.recoveryTakeOverSelf"]).toBe(
+      t("en", "serverInbox.recoveryTakeOverSelf"),
+    );
+    await browser.loadLanguage("de");
+    expect(browser.tables.de["login.title"]).toBe("Bei Zack anmelden");
+    expect(browser.tables.en["login.title"]).toBeUndefined();
+  });
+
   it("keeps built-in playbook copy out of the retired webIdeas template namespace", () => {
     const dir = resolve(import.meta.dirname, "../messages");
     const messages = (file: string) =>
@@ -79,7 +90,7 @@ describe("message syntax", () => {
         },
       },
     });
-    const source = emitTypeScript(messages);
+    const source = emitTypeScript(messages)["en.ts"];
     expect(source).toContain("count: number; name: string | number");
     expect(source).toContain("kind: string");
     const rust = emitRust(messages);
@@ -122,7 +133,7 @@ describe("message syntax", () => {
     const messages = compile({
       demo: { "demo.keys": { en: "Press \\{Enter\\} and \\#", de: "Taste" } },
     });
-    expect(emitTypeScript(messages)).toContain(
+    expect(emitTypeScript(messages)["en.ts"]).toContain(
       '"demo.keys": "Press {Enter} and #"',
     );
     expect(emitRust(messages)).toContain('"Press {Enter} and #"');

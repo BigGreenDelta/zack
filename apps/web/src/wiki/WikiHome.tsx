@@ -2,6 +2,7 @@ import { Link, useNavigate } from "@tanstack/react-router";
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { useLanguage, useT } from "../i18n";
 import { useActors, useProjects } from "../shell/data";
+import type { MemoryView } from "../shell/views";
 import { timeAgo } from "../tasks/model";
 import { Button } from "../ui/Button";
 import { cx } from "../ui/cx";
@@ -9,7 +10,7 @@ import { EmptyState } from "../ui/EmptyState";
 import { IconPin, IconPlus, IconSearch, IconWiki } from "../ui/icons";
 import { useWikiActions } from "./actions";
 import { SearchResults, useSections } from "./DocTree";
-import { type MemoryView, MemoryViewPage } from "./MemoryViews";
+import { MemoryViewPage } from "./MemoryViews";
 import { type DocItem, parseTime } from "./model";
 
 const sectionTitle =

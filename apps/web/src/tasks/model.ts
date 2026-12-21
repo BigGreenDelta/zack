@@ -7,7 +7,6 @@ import {
   type PlainKey,
   t,
 } from "@zack/i18n";
-import { sideKey, statusKey } from "./labels";
 
 export type TaskCard = OpOutput<"task.list">[number];
 export type TaskDetail = OpOutput<"task.get">;
@@ -34,13 +33,6 @@ export const openStatuses: Status[] = [
   "review",
 ];
 
-const legacyMap = <K extends string>(keys: Record<K, PlainKey>) =>
-  Object.fromEntries(
-    Object.entries(keys).map(([k, key]) => [k, t("de", key as PlainKey)]),
-  ) as Record<K, string>;
-
-export const statusLabel: Record<Status, string> = legacyMap(statusKey);
-export const sideLabel: Record<Side, string> = legacyMap(sideKey);
 export const tiers: Tier[] = ["firma", "produkt", "beratung"];
 
 export const taskId = (num: number) => `Z-${num}`;

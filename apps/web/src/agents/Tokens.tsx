@@ -2,7 +2,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { fieldLimits } from "@zack/core/text-limits";
 import { type FormEvent, useEffect, useState } from "react";
 import { type Language, slot, useLanguage, useT } from "../i18n";
-import { errorText, op, opKey, opQuery } from "../lib/api";
+import { errorText, op, opKey } from "../lib/api";
 import { timeAgo } from "../tasks/model";
 import { Button } from "../ui/Button";
 import { FieldMessage, Input } from "../ui/Input";
@@ -10,14 +10,12 @@ import { IconCheck, IconCopy, IconKey, IconPlus } from "../ui/icons";
 import { toast } from "../ui/Toast";
 import { parseTime } from "../wiki/model";
 import { useCopy } from "./copy";
+import { tokensQuery } from "./queries";
 
 const ago = (value: string, language: Language) =>
   timeAgo(new Date(parseTime(value)).toISOString(), undefined, language);
 
 const tokenVariable = "ZACK_TOKEN";
-
-export const tokensQuery = (actor?: string) =>
-  opQuery("token.list", actor ? { actor } : {});
 
 /**
  * The API tokens of one actor (an agent, or me with no `actor`): prefix,

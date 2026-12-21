@@ -13,7 +13,7 @@ import {
 
 const usage = `bun run i18n <command>
 
-  generate                          Rebuild generated.ts and messages.rs from messages/*.json.
+  generate                          Rebuild src/generated/ and messages.rs from messages/*.json.
   check                             The catalogue, the generated files and the converted areas.
   extract <path...> [--desktop] [--json]
                                     List user-facing text in web folders (or, with --desktop,

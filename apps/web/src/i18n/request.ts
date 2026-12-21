@@ -7,7 +7,13 @@ import {
   setCookie,
 } from "@tanstack/react-start/server";
 import { workspaceLanguage } from "@zack/core";
-import { isLanguage, type Language, resolveLanguage } from "@zack/i18n";
+import {
+  isLanguage,
+  type Language,
+  loadAllLanguages,
+  loadLanguage,
+  resolveLanguage,
+} from "@zack/i18n";
 import { sessionIdentity } from "../server/auth.server";
 import { getRuntime } from "../server/runtime.server";
 import { documentLanguage } from "./index";
@@ -41,9 +47,37 @@ const resolveOnServer = createServerOnlyFn(async (): Promise<Language> => {
   return readLanguage(own, workspace, asked);
 });
 
+// Pages that compare stored text with its original in either language:
+// built-in playbooks and next steps, and why a meeting could not be read.
+const comparesLanguages = /^\/(?:ideen|meetings)(?:\/|$)/;
+
+/**
+ * The page's language. In the browser it also waits for the messages: only
+ * one language is downloaded, or both where a page compares them.
+ */
 export const requestLanguage = createIsomorphicFn()
-  .server(() => resolveOnServer())
-  .client(() => documentLanguage());
+  .server((_pathname?: string) => resolveOnServer())
+  .client(async (pathname = "") => {
+    const language = documentLanguage();
+    await (comparesLanguages.test(pathname)
+      ? loadAllLanguages()
+      : loadLanguage(language));
+    return language;
+  });
+
+/** Built file of each language's messages, filled in by the build (vite.config.ts). */
+declare const __ZACK_LANGUAGE_CHUNKS__: Partial<Record<Language, string>>;
+
+/** Lets the browser fetch the page's messages together with the app itself. */
+export const languagePreload = createIsomorphicFn()
+  .server((language: Language): Record<string, string> => {
+    const file =
+      typeof __ZACK_LANGUAGE_CHUNKS__ === "undefined"
+        ? undefined
+        : __ZACK_LANGUAGE_CHUNKS__[language];
+    return file ? { Link: `<${file}>; rel=modulepreload` } : {};
+  })
+  .client((): Record<string, string> => ({}));
 
 export const readLanguage = createServerOnlyFn(
   (

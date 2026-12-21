@@ -2,13 +2,9 @@ import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { useT } from "../i18n";
 import { opQuery } from "../lib/api";
+import type { MemoryView } from "../shell/views";
 import { ImportReview } from "./ImportReview";
 import { MemoryArchive } from "./MemoryArchive";
-
-/** The two quiet views behind the page tree: what rests or fades, and import review. */
-export type MemoryView = "archiv" | "import";
-
-export const memoryViews: readonly MemoryView[] = ["archiv", "import"];
 
 /** Quiet links at the foot of the page tree; the import link shows only when a batch exists. */
 export function MemoryViewLinks() {

@@ -23,6 +23,9 @@ function buildCommit() {
   }
 }
 
+/** The browser build's file for each language, read by the server build after it. */
+const languageChunks: Record<string, string> = {};
+
 export default defineConfig({
   define: { __ZACK_COMMIT__: JSON.stringify(buildCommit()) },
   plugins: [
@@ -45,8 +48,47 @@ export default defineConfig({
         return `export default ${JSON.stringify(stdout)};`;
       },
     },
+    {
+      name: "zack-language-chunks",
+      apply: "build",
+      transform(code, id) {
+        if (
+          this.environment.name === "client" ||
+          !id.endsWith("i18n/request.ts")
+        )
+          return;
+        return code.replaceAll(
+          "__ZACK_LANGUAGE_CHUNKS__",
+          JSON.stringify(languageChunks),
+        );
+      },
+      generateBundle(_options, bundle) {
+        if (this.environment.name !== "client") return;
+        for (const chunk of Object.values(bundle)) {
+          const language =
+            chunk.type === "chunk" &&
+            /i18n\/src\/generated\/(en|de)\.ts$/.exec(
+              chunk.facadeModuleId ?? "",
+            );
+          if (language) languageChunks[language[1]] = `/${chunk.fileName}`;
+        }
+      },
+    },
     nitro({
       plugins: [resolve(import.meta.dirname, "src/server/startup.server.ts")],
+      // The host in front of Zack sends what it gets: files are compressed at
+      // build time, pages and operations as they leave.
+      compressPublicAssets: { brotli: true, gzip: true },
+      handlers: [
+        {
+          route: "/**",
+          middleware: true,
+          handler: resolve(
+            import.meta.dirname,
+            "src/server/compress.server.ts",
+          ),
+        },
+      ],
       // Mails load their chrome and fonts from here, from any mail client.
       routeRules: {
         "/mail/**": {
@@ -92,5 +134,25 @@ export default defineConfig({
     react(),
     tailwindcss(),
   ],
+  environments: {
+    client: {
+      build: {
+        rolldownOptions: {
+          output: {
+            // What most pages share travels as one file, not as a hundred.
+            codeSplitting: {
+              groups: [
+                {
+                  name: "common",
+                  test: /apps\/web\/src\/(?!wiki\/|graph\/)|packages\/|node_modules\/(?:@base-ui|@floating-ui|@tanstack|react|react-dom|scheduler)\//,
+                  minShareCount: 8,
+                },
+              ],
+            },
+          },
+        },
+      },
+    },
+  },
   server: { port: 4310, strictPort: true },
 });

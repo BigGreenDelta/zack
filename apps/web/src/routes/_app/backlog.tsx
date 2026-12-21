@@ -11,10 +11,10 @@ import { useShell } from "../../shell/shell-state";
 import { type BacklogTab, backlogTabs } from "../../shell/views";
 import { useTaskActions } from "../../tasks/actions";
 import type { TaskCard, TaskFilter } from "../../tasks/model";
-import { useTasks } from "../../tasks/queries";
+import { trashFilter, useTasks } from "../../tasks/queries";
 import { TaskList, type TaskSection } from "../../tasks/TaskList";
 import { PageTabs } from "../../ui/PageTabs";
-import { TrashList, trashFilter } from "../../views/Trash";
+import { TrashList } from "../../views/Trash";
 
 const backlog: TaskFilter = { statuses: ["backlog"], limit: 500 };
 

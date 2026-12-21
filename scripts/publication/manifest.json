@@ -163,19 +163,13 @@
         "why": "An i18n message key (namespace.key), not a host."
       },
       {
-        "path": "packages/i18n/src/generated.ts",
+        "path": "packages/i18n/src/generated/en.ts",
         "checks": ["hosts"],
-        "match": "desktopmeetings.ai",
+        "match": "webinbox.no",
         "why": "An i18n message key (namespace.key), not a host."
       },
       {
-        "path": "packages/i18n/src/generated.ts",
-        "checks": ["hosts"],
-        "match": "desktoprequests.no",
-        "why": "An i18n message key (namespace.key), not a host."
-      },
-      {
-        "path": "packages/i18n/src/generated.ts",
+        "path": "packages/i18n/src/generated/de.ts",
         "checks": ["hosts"],
         "match": "webinbox.no",
         "why": "An i18n message key (namespace.key), not a host."
@@ -389,8 +383,7 @@
     "maxBytes": 1000000,
     "allowed": [
       "apps/desktop/THIRD_PARTY_NOTICES.txt",
-      "apps/desktop/src/i18n/messages.rs",
-      "packages/i18n/src/generated.ts"
+      "apps/desktop/src/i18n/messages.rs"
     ]
   },
   "assets": {

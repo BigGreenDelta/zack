@@ -14,6 +14,15 @@ export function useTasks(filter: TaskFilter) {
   return { ...query, tasks: query.data ?? [] };
 }
 
+/** What I finished today, for the day bar. */
+export const doneTodayQuery = opQuery("task.list", {
+  mine: true,
+  statuses: ["done"],
+  limit: 100,
+});
+
+export const trashFilter: TaskFilter = { statuses: ["trash"], limit: 200 };
+
 export const taskQuery = (num: number) => opQuery("task.get", { id: num });
 
 export function useTask(num: number | undefined) {

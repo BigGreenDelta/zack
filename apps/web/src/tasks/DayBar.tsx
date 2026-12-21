@@ -1,17 +1,12 @@
 import { useQuery } from "@tanstack/react-query";
 import { type CSSProperties, useEffect, useRef, useState } from "react";
 import { slot, useT } from "../i18n";
-import { opQuery } from "../lib/api";
 import { useAreaOn } from "../shell/areas";
 import { TodayTime } from "../time/Timer";
 import { type RingState, ringState } from "../ui/StateRing";
 import { isoDate, type TaskCard } from "./model";
+import { doneTodayQuery } from "./queries";
 
-export const doneTodayQuery = opQuery("task.list", {
-  mine: true,
-  statuses: ["done"],
-  limit: 100,
-});
 const order: RingState[] = [
   "done",
   "doing",

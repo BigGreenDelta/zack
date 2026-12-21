@@ -14,7 +14,7 @@ import { PageColumn, PageHeader } from "../../shell/PageHeader";
 import { useOpenTask, useShell } from "../../shell/shell-state";
 import { useTranscriptPage } from "../../sources/TranscriptDrop";
 import { useTaskActions } from "../../tasks/actions";
-import { DayBar, doneTodayQuery } from "../../tasks/DayBar";
+import { DayBar } from "../../tasks/DayBar";
 import {
   isoDate,
   plannedLater,
@@ -22,7 +22,7 @@ import {
   type TaskFilter,
 } from "../../tasks/model";
 import { PulseStrip } from "../../tasks/PulseStrip";
-import { useTasks } from "../../tasks/queries";
+import { doneTodayQuery, useTasks } from "../../tasks/queries";
 import { TaskList, type TaskSection } from "../../tasks/TaskList";
 import { localDate, monday } from "../../time/model";
 import { cx } from "../../ui/cx";

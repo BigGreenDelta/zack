@@ -6,7 +6,7 @@ import {
 import { useId, useRef, useState } from "react";
 import { useT } from "../i18n";
 import { useShortcut } from "../keyboard/registry";
-import { opKey, opQuery } from "../lib/api";
+import { opKey } from "../lib/api";
 import { playSound } from "../settings/sound";
 import { useMe } from "../shell/data";
 import { useShell } from "../shell/shell-state";
@@ -21,17 +21,10 @@ import { Kbd } from "../ui/Kbd";
 import { useMediaQuery } from "../ui/media";
 import { toast } from "../ui/Toast";
 import { FilterBar } from "../views/FilterBar";
-import { type AlleSearch, toTaskFilter } from "../views/filters";
+import type { AlleSearch } from "../views/filters";
 import { useRememberedFilters } from "../views/remember";
+import { projectTasksQuery } from "./queries";
 import { useTaskSideDrag } from "./task-side-drag";
-
-export const projectTasksQuery = (slug: string, filters: AlleSearch = {}) =>
-  opQuery("task.list", {
-    ...toTaskFilter(filters),
-    project: slug,
-    subprojects: true,
-    limit: 500,
-  });
 
 type TaskGroup = { project: Project; tasks: TaskCard[] };
 

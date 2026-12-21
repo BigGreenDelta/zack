@@ -1,42 +1,13 @@
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { createIsomorphicFn } from "@tanstack/react-start";
 import { useEffect, useRef, useState } from "react";
-import { type Language, useLanguage, useT } from "../i18n";
-import { onboardingPrompt } from "../server/http.server";
+import { useLanguage, useT } from "../i18n";
 import { copyTick, playSound } from "../settings/sound";
 import { Button } from "../ui/Button";
 import { IconCheck, IconCopy } from "../ui/icons";
 import { toast } from "../ui/Toast";
 import { OtherWays } from "./Connect";
-
-/**
- * `GET /api/v1/onboarding.prompt`: the generic link (approval in the
- * browser), for prompts that get forwarded. Rendered with the page.
- */
-const loadLink = createIsomorphicFn()
-  .server(async (language: Language) => {
-    const response = onboardingPrompt(
-      new Request("http://localhost/", {
-        headers: { "accept-language": language },
-      }),
-    );
-    const result = await response.json();
-    return result.data as { link: string; prompt: string };
-  })
-  .client(async (language: Language) => {
-    const response = await fetch("/api/v1/onboarding.prompt", {
-      headers: { "accept-language": language },
-    });
-    const result = await response.json();
-    if (!response.ok || !result?.ok) throw new Error("prompt");
-    return result.data as { link: string; prompt: string };
-  });
-export const promptQuery = (language: Language) => ({
-  queryKey: ["onboarding.link", language] as const,
-  queryFn: () => loadLink(language),
-  staleTime: Number.POSITIVE_INFINITY,
-});
+import { promptQuery } from "./queries";
 
 export function PromptHero() {
   const t = useT();

@@ -16,7 +16,7 @@ import { timeAgo } from "../tasks/model";
 import { Button } from "../ui/Button";
 import { Chip } from "../ui/Chip";
 import { toast } from "../ui/Toast";
-import { tokensQuery } from "./Tokens";
+import { tokensQuery } from "./queries";
 
 type Connection = {
   id: string;

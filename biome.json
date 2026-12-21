@@ -14,7 +14,7 @@
       "!**/.output",
       "!**/.tanstack",
       "!bun.lock",
-      "!packages/i18n/src/generated.ts"
+      "!packages/i18n/src/generated"
     ]
   },
   "formatter": {
