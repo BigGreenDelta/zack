@@ -13,6 +13,16 @@ import { toast } from "../../ui/Toast";
 import { DictateButton } from "../Dictate";
 import { type TaskDetail, timeAgo } from "../model";
 
+/** Comments by one author closer together than this read as one turn. */
+const GROUP_MS = 5 * 60_000;
+
+/** The exact moment, for the hover title of a relative time. */
+const exact = (at: string, language: string) =>
+  new Intl.DateTimeFormat(language, {
+    dateStyle: "medium",
+    timeStyle: "short",
+  }).format(new Date(at));
+
 export const commentsQuery = (num: number) =>
   opQuery("comment.list", { id: num });
 type Comment = OpOutput<"comment.list">[number];
@@ -183,45 +193,76 @@ export function Comments({ task }: { task: TaskDetail }) {
           </fieldset>
         )}
       </div>
-      <ol className="flex flex-col gap-4">
-        {shown.map((comment) => {
+      <ol className="flex flex-col">
+        {shown.map((comment, index) => {
           const author = actors.byHandle.get(comment.author);
           const agent = comment.actorKind === "agent";
           const kindLabelKey = kindKey[comment.kind];
+          const previous = shown[index - 1];
+          // Follow-ups by the same author within a few minutes read as one turn.
+          const grouped =
+            !!previous &&
+            previous.author === comment.author &&
+            !kindLabelKey &&
+            Date.parse(comment.createdAt) - Date.parse(previous.createdAt) <
+              GROUP_MS;
+          const stamp = (
+            <time
+              dateTime={comment.createdAt}
+              title={exact(comment.createdAt, language)}
+              className="text-[12px] text-text-3 tabular-nums"
+            >
+              {timeAgo(comment.createdAt, undefined, language)}
+            </time>
+          );
           return (
-            <li key={comment.id} className="flex gap-3">
-              {author && <Avatar actor={author} size="md" className="mt-0.5" />}
-              <div className="min-w-0 flex-1">
-                <p className="flex items-baseline gap-2 text-meta">
-                  {author ? (
-                    <ActorName
-                      actor={author}
-                      className="font-semibold text-text"
-                    />
-                  ) : (
-                    <span>{comment.author}</span>
-                  )}
-                  {kindLabelKey && (
-                    <span
-                      className={
-                        comment.kind === "blocker" ? "text-warn" : "text-text-2"
-                      }
-                    >
-                      {t(kindLabelKey)}
-                    </span>
-                  )}
-                  <time
-                    dateTime={comment.createdAt}
-                    className="text-[12px] text-text-3"
-                  >
-                    {timeAgo(comment.createdAt, undefined, language)}
-                  </time>
-                </p>
+            <li
+              key={comment.id}
+              className={cx(
+                "group/comment grid grid-cols-[32px_minmax(0,1fr)] gap-x-3",
+                index > 0 && (grouped ? "mt-1.5" : "mt-4"),
+              )}
+            >
+              <span className="mt-0.5">
+                {author && !grouped && <Avatar actor={author} size="md" />}
+              </span>
+              <div className="min-w-0">
+                {grouped ? (
+                  <p className="sr-only">{stamp}</p>
+                ) : (
+                  <p className="flex items-baseline gap-2 text-meta">
+                    {author ? (
+                      <ActorName
+                        actor={author}
+                        className="font-semibold text-text"
+                      />
+                    ) : (
+                      <span className="font-semibold text-text">
+                        {comment.author}
+                      </span>
+                    )}
+                    {kindLabelKey && (
+                      <span
+                        className={cx(
+                          "rounded-full px-2 py-px text-[12px] font-medium",
+                          comment.kind === "blocker"
+                            ? "tone-bernstein text-bernstein"
+                            : "glass-chip text-text-2",
+                        )}
+                      >
+                        {t(kindLabelKey)}
+                      </span>
+                    )}
+                    {stamp}
+                  </p>
+                )}
                 <p
                   className={cx(
-                    "mt-0.5 text-body break-words whitespace-pre-wrap text-text",
+                    "text-body break-words whitespace-pre-wrap text-text",
+                    grouped ? "mt-0" : "mt-1",
+                    // An agent speaks from a quiet outlined tile, never a person's bare line.
                     agent &&
-                      "relative mt-1.5 rounded-[12px] bg-fill-1 py-2.5 pr-3.5 pl-4 before:absolute before:inset-y-0 before:left-0 before:w-0.5 before:rounded-full before:[background:var(--schimmer-line)]",
+                      "rounded-[12px] bg-fill-1 px-3.5 py-2.5 shadow-[inset_0_0_0_1px_var(--color-line-strong)]",
                   )}
                 >
                   {comment.body}

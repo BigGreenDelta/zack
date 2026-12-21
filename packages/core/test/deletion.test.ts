@@ -412,8 +412,9 @@ it("protects client detachment, supports undo, and forbids project and client de
   await op("request.answer", { id: approval.id, verdict: "yes" });
   const otherDraft = await callOp(ctx(agent), "task.create", {
     title: draft.title,
-    notDuplicateOf: [draft.num],
+    project: "client-project",
   });
+  expect(otherDraft.num).not.toBe(draft.num);
   for (const input of [
     { id: otherDraft.num },
     { id: draft.num, time: "detach" as const },

@@ -1,0 +1,450 @@
+import {
+  and,
+  desc,
+  eq,
+  getTableColumns,
+  isNull,
+  type SQL,
+  sql,
+} from "drizzle-orm";
+import { z } from "zod";
+import { requireAccess } from "./access.ts";
+import { isAreaOn } from "./areas.ts";
+import { type Db, deferredTransaction } from "./db/index.ts";
+import {
+  actor,
+  crmContact as contact,
+  crmInteractionKinds,
+  crmStages,
+  crmInteraction as interaction,
+  meeting,
+  project,
+  task,
+} from "./db/schema.ts";
+import { forbidden, found, validation } from "./errors.ts";
+import { liveMeeting, meetingVisible } from "./meetings/visibility.ts";
+import type { OpContext } from "./ops/define.ts";
+import {
+  date,
+  datetime,
+  projectRef,
+  recordId,
+  searchLike,
+  slug,
+} from "./ops/fields.ts";
+import { callOp } from "./ops/index.ts";
+import { currentWriter } from "./ops/people.ts";
+import { scrubSecrets } from "./relay.ts";
+
+const clean = (max: number) =>
+  z
+    .string()
+    .trim()
+    .max(max)
+    .refine((v) => !v.includes("\0"))
+    .transform(scrubSecrets);
+const required = (max: number) => clean(max).pipe(z.string().min(1));
+const optional = (max: number) =>
+  clean(max)
+    .transform((v) => v || null)
+    .nullish();
+const person = z
+  .string()
+  .trim()
+  .transform((v) => v.replace(/^@/, "").toLowerCase())
+  .pipe(slug);
+const projectKey = z.string().trim().pipe(projectRef);
+const day = date.refine((v) => !v.startsWith("0000-"));
+const fields = z.strictObject({
+  name: required(160),
+  company: optional(160),
+  role: optional(120),
+  email: optional(200),
+  phone: optional(60),
+  stage: z.enum(crmStages).optional(),
+  valueCents: z.int().nonnegative().max(2147483647).nullish(),
+  nextStep: optional(300),
+  nextStepOn: day.nullish(),
+  owner: person.nullish(),
+  notes: optional(8000),
+});
+const create = fields.extend({ project: projectKey });
+const update = fields
+  .partial()
+  .refine(
+    (v) => Object.values(v).some((value) => value !== undefined),
+    "Supply at least one field.",
+  );
+const filters = z.strictObject({
+  project: projectKey.optional(),
+  stage: z.enum(crmStages).optional(),
+  q: clean(300).optional(),
+  includeArchived: z.boolean().optional(),
+});
+const log = z.strictObject({
+  contactId: recordId,
+  kind: z.enum(crmInteractionKinds).default("meeting"),
+  title: required(200),
+  summary: optional(8000),
+  occurredAt: datetime.optional(),
+  meetingId: recordId.nullish(),
+  advanceStage: z.boolean().optional(),
+  createFollowUpTask: z
+    .strictObject({
+      title: required(200),
+      dueOn: day.optional(),
+      assignee: person.optional(),
+    })
+    .optional(),
+});
+
+function checkReader(ctx: OpContext) {
+  if (ctx.actor.disabledAt || ctx.actor.removedAt)
+    forbidden("This actor is disabled.");
+  requireAccess(ctx, "crm", "read");
+}
+
+function write<T>(ctx: OpContext, run: (tx: OpContext) => Promise<T>) {
+  return deferredTransaction(ctx.db, async (db, deferred) => {
+    const current = await currentWriter(ctx, db, "crm", "write");
+    if (current.actor.removedAt) forbidden("This actor is disabled.");
+    return run({
+      ...ctx,
+      ...current,
+      db,
+      deferred,
+      now: ctx.clock?.() ?? ctx.now,
+    });
+  });
+}
+
+async function resolveProject(db: Db, key: string) {
+  const [row] = await db
+    .select({ id: project.id, slug: project.slug })
+    .from(project)
+    .where(
+      and(
+        recordId.safeParse(key).success
+          ? eq(project.id, key)
+          : eq(project.slug, key),
+        isNull(project.archivedAt),
+      ),
+    );
+  return found(row, "Project");
+}
+async function resolvePerson(db: Db, key: string) {
+  const [row] = await db
+    .select({ id: actor.id, handle: actor.handle })
+    .from(actor)
+    .where(
+      and(
+        recordId.safeParse(key).success
+          ? eq(actor.id, key)
+          : eq(actor.handle, key),
+        isNull(actor.disabledAt),
+        isNull(actor.removedAt),
+      ),
+    );
+  return found(row, "Actor");
+}
+
+function contacts(db: Db, where: SQL | undefined) {
+  // One indexed scan per matching contact for both counts and the latest entry.
+  const latest = db
+    .select({
+      occurredAt: interaction.occurredAt,
+      title: interaction.title,
+      total: sql<number>`count(*) over ()::int`.as("total"),
+      meetings:
+        sql<number>`(count(*) filter (where ${interaction.kind} = 'meeting') over ())::int`.as(
+          "meetings",
+        ),
+    })
+    .from(interaction)
+    .where(
+      and(
+        eq(interaction.contactId, contact.id),
+        eq(interaction.projectId, contact.projectId),
+      ),
+    )
+    .orderBy(desc(interaction.occurredAt), desc(interaction.id))
+    .limit(1)
+    .as("latest");
+  return db
+    .select({
+      ...getTableColumns(contact),
+      owner: { handle: actor.handle, name: actor.name },
+      project: { slug: project.slug, name: project.name, color: project.color },
+      interactionCount: sql<number>`coalesce(${latest.total},0)`,
+      meetingCount: sql<number>`coalesce(${latest.meetings},0)`,
+      lastInteractionAt: latest.occurredAt,
+      lastInteractionTitle: latest.title,
+    })
+    .from(contact)
+    .innerJoin(project, eq(project.id, contact.projectId))
+    .leftJoin(actor, eq(actor.id, contact.ownerId))
+    .leftJoinLateral(latest, sql`true`)
+    .where(and(isNull(project.archivedAt), where))
+    .orderBy(desc(contact.updatedAt), desc(contact.id));
+}
+
+export async function listCrmContacts(
+  ctx: OpContext,
+  input: z.input<typeof filters> = {},
+) {
+  checkReader(ctx);
+  const { project: key, stage, q, includeArchived } = filters.parse(input);
+  const rows = await contacts(
+    ctx.db,
+    and(
+      key
+        ? eq(contact.projectId, (await resolveProject(ctx.db, key)).id)
+        : undefined,
+      stage ? eq(contact.stage, stage) : undefined,
+      includeArchived ? undefined : isNull(contact.archivedAt),
+      q
+        ? searchLike(
+            sql`concat_ws(' ', ${contact.name}, ${contact.company}, ${contact.role}, ${contact.email}, ${contact.phone}, ${contact.nextStep}, ${contact.notes})`,
+            q,
+          )
+        : undefined,
+    ),
+  );
+  const pipeline = {
+    byStage: {
+      lead: 0,
+      contacted: 0,
+      meeting: 0,
+      proposal: 0,
+      won: 0,
+      lost: 0,
+    },
+    totalValueCents: 0,
+    openCount: 0,
+    meetingCount: 0,
+  };
+  for (const row of rows) {
+    pipeline.byStage[row.stage]++;
+    pipeline.totalValueCents += row.valueCents ?? 0;
+    if (row.stage !== "won" && row.stage !== "lost") pipeline.openCount++;
+    pipeline.meetingCount += row.meetingCount;
+  }
+  return { contacts: rows, pipeline };
+}
+
+async function one(db: Db, id: string) {
+  const [row] = await contacts(db, eq(contact.id, recordId.parse(id)));
+  return found(row, "Contact");
+}
+
+async function visibleMeetings(ctx: OpContext, projectId: string) {
+  return (await isAreaOn(ctx.db, "meetings"))
+    ? and(
+        eq(meeting.projectId, projectId),
+        liveMeeting,
+        meetingVisible(ctx.actor.ownerId ?? ctx.actor.id),
+      )
+    : sql`false`;
+}
+
+function recentMeetings(db: Db, where: SQL | undefined) {
+  return db
+    .select({
+      id: meeting.id,
+      title: meeting.title,
+      startedAt: meeting.startedAt,
+      endedAt: meeting.endedAt,
+      provider: meeting.provider,
+    })
+    .from(meeting)
+    .where(where)
+    .orderBy(desc(meeting.startedAt), desc(meeting.id))
+    .limit(50);
+}
+
+function history(db: Db, visible: SQL | undefined, where: SQL | undefined) {
+  // Select links through the joins. A meeting can later be moved, hidden or deleted.
+  return db
+    .select({
+      ...getTableColumns(interaction),
+      contactName: contact.name,
+      meetingId: meeting.id,
+      meetingTitle: meeting.title,
+      taskId: task.id,
+      taskNum: task.num,
+      author: { handle: actor.handle, name: actor.name, kind: actor.kind },
+    })
+    .from(interaction)
+    .innerJoin(
+      contact,
+      and(
+        eq(contact.id, interaction.contactId),
+        eq(contact.projectId, interaction.projectId),
+      ),
+    )
+    .leftJoin(meeting, and(eq(meeting.id, interaction.meetingId), visible))
+    .leftJoin(
+      task,
+      and(
+        eq(task.id, interaction.taskId),
+        eq(task.projectId, interaction.projectId),
+        isNull(task.trashedAt),
+      ),
+    )
+    .leftJoin(actor, eq(actor.id, interaction.actorId))
+    .where(where)
+    .orderBy(desc(interaction.occurredAt), desc(interaction.id));
+}
+
+export async function getCrmContact(ctx: OpContext, id: string) {
+  checkReader(ctx);
+  const row = await one(ctx.db, id);
+  const visible = await visibleMeetings(ctx, row.projectId);
+  const [interactions, meetings] = await Promise.all([
+    history(ctx.db, visible, eq(interaction.contactId, row.id)),
+    recentMeetings(ctx.db, visible),
+  ]);
+  return { contact: row, interactions, meetings };
+}
+
+export async function listProjectMeetingsForCrm(
+  ctx: OpContext,
+  projectSlug: string,
+) {
+  checkReader(ctx);
+  const { id } = await resolveProject(ctx.db, projectKey.parse(projectSlug));
+  const visible = await visibleMeetings(ctx, id);
+  const [interactions, meetings] = await Promise.all([
+    history(
+      ctx.db,
+      visible,
+      and(eq(interaction.projectId, id), eq(interaction.kind, "meeting")),
+    ).limit(50),
+    recentMeetings(ctx.db, visible),
+  ]);
+  return { interactions, meetings };
+}
+
+export async function createCrmContact(
+  ctx: OpContext,
+  input: z.input<typeof create>,
+) {
+  const { project: key, owner, ...values } = create.parse(input);
+  return write(ctx, async ({ db, actor, now }) => {
+    const project = await resolveProject(db, key);
+    const [row] = await db
+      .insert(contact)
+      .values({
+        ...values,
+        projectId: project.id,
+        ownerId: owner ? (await resolvePerson(db, owner)).id : null,
+        createdBy: actor.id,
+        createdAt: now,
+        updatedAt: now,
+      })
+      .returning({ id: contact.id });
+    return one(db, row.id);
+  });
+}
+
+export async function updateCrmContact(
+  ctx: OpContext,
+  id: string,
+  patch: z.input<typeof update>,
+) {
+  const { owner, ...values } = update.parse(patch);
+  return write(ctx, async ({ db, now }) => {
+    const row = await one(db, id);
+    const ownerId = owner ? (await resolvePerson(db, owner)).id : owner;
+    await db
+      .update(contact)
+      .set({ ...values, ownerId, updatedAt: now })
+      .where(eq(contact.id, row.id));
+    return one(db, row.id);
+  });
+}
+
+export async function archiveCrmContact(
+  ctx: OpContext,
+  id: string,
+  archived: boolean,
+) {
+  z.boolean().parse(archived);
+  return write(ctx, async (tx) => {
+    if (archived) requireAccess(tx, "crm.archive", "destructive");
+    const { db, now } = tx;
+    const row = await one(db, id);
+    await db
+      .update(contact)
+      .set({ archivedAt: archived ? now : null, updatedAt: now })
+      .where(eq(contact.id, row.id));
+    return one(db, row.id);
+  });
+}
+
+export async function logCrmInteraction(
+  ctx: OpContext,
+  input: z.input<typeof log>,
+) {
+  const {
+    contactId,
+    occurredAt,
+    createFollowUpTask: follow,
+    advanceStage,
+    ...values
+  } = log.parse(input);
+  const occurred = occurredAt ? new Date(occurredAt) : undefined;
+  if (occurred) {
+    const year = occurred.getUTCFullYear();
+    if (!(year >= 1 && year <= 9999))
+      validation("occurredAt must fall within UTC years 0001 through 9999.");
+  }
+  return write(ctx, async (tx) => {
+    const { db, now } = tx;
+    const row = await one(db, contactId);
+    if (row.archivedAt)
+      validation("Restore the contact before logging an interaction.");
+    if (values.meetingId) {
+      const [linked] = await db
+        .select({ id: meeting.id })
+        .from(meeting)
+        .where(
+          and(
+            eq(meeting.id, values.meetingId),
+            await visibleMeetings(tx, row.projectId),
+          ),
+        );
+      found(linked, "Meeting");
+    }
+    const task = follow
+      ? await callOp(tx, "task.create", {
+          ...follow,
+          project: row.project.slug,
+          assignee: follow.assignee
+            ? (await resolvePerson(db, follow.assignee)).handle
+            : undefined,
+        })
+      : undefined;
+    const [entry] = await db
+      .insert(interaction)
+      .values({
+        ...values,
+        contactId,
+        projectId: row.projectId,
+        taskId: task?.id,
+        actorId: tx.actor.id,
+        occurredAt: occurred ?? now,
+        createdAt: now,
+      })
+      .returning();
+    const advance =
+      values.kind === "meeting" &&
+      advanceStage !== false &&
+      (row.stage === "lead" || row.stage === "contacted");
+    await db
+      .update(contact)
+      .set({ updatedAt: now, stage: advance ? "meeting" : undefined })
+      .where(eq(contact.id, contactId));
+    return { interaction: entry, ...(task && { task }) };
+  });
+}

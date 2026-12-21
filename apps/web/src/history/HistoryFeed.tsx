@@ -14,13 +14,13 @@ import { clockTime, toDate } from "../projects/time";
 import { useActors, useMe, useProjects } from "../shell/data";
 import { useOpenTask } from "../shell/shell-state";
 import { isoDate } from "../tasks/model";
-import { ActorName, Avatar } from "../ui/Avatar";
+import { Avatar } from "../ui/Avatar";
 import { Button } from "../ui/Button";
 import { cx } from "../ui/cx";
 import { Dialog } from "../ui/Dialog";
 import { EmptyState } from "../ui/EmptyState";
 import { FieldMessage } from "../ui/Input";
-import { IconChevron, IconHistory, IconUndo } from "../ui/icons";
+import { IconChevron, IconHistory, IconSpark, IconUndo } from "../ui/icons";
 import { toast } from "../ui/Toast";
 import { ChangeDetail } from "./ChangeDetail";
 import {
@@ -52,8 +52,8 @@ function dayLabel(day: string, now: Date, language: Language) {
     language,
     date,
     date.getFullYear() === now.getFullYear()
-      ? { weekday: "long", day: "numeric", month: "long" }
-      : { weekday: "long", day: "numeric", month: "long", year: "numeric" },
+      ? { weekday: "short", day: "numeric", month: "short" }
+      : { day: "numeric", month: "short", year: "numeric" },
   );
 }
 
@@ -113,112 +113,137 @@ const Entry = memo(function Entry({
     (owner
       ? t("taskHandover.forOwner", { owner })
       : t("taskHandover.forOwnPerson"));
-  const line = (
-    <>
-      <span className={reverted ? "text-text-2" : "text-text"}>
-        {!automatic && actor && (
-          <ActorName
-            actor={actor}
-            className="mr-1 align-baseline font-medium"
-          />
-        )}
-        {!automatic && !actor && (
-          <span className="mr-1 font-medium">
-            {event.actor ?? t("webHistory.someone")}
-          </span>
-        )}
-        {event.forOwnerId && event.op === "task.stand"
-          ? t("taskHandover.updatedStand")
-          : description.text}
-        {delegation && ` · ${delegation}`}
-      </span>
-      {(description.detail || via || reverted) && (
-        <span className="mt-0.5 block line-clamp-2 text-meta text-text-3">
-          {reverted && (
-            <span className="text-text-2">
-              {t("webHistory.revertedBadge")} ·{" "}
-            </span>
-          )}
-          {description.detail}
-          {description.detail && via && " · "}
-          {via}
-        </span>
+  const name = automatic ? null : actor ? (
+    <span
+      className={cx(
+        "font-medium",
+        reverted ? "text-text-2" : "text-text",
+        agent && "font-mono text-[13.5px]",
       )}
-    </>
+    >
+      {actor.kind === "agent" ? actor.handle : actor.name}
+    </span>
+  ) : (
+    <span className="font-medium text-text">
+      {event.actor ?? t("webHistory.someone")}
+    </span>
+  );
+  const meta = [
+    reverted && t("webHistory.revertedBadge"),
+    description.detail,
+    via,
+  ].filter(Boolean);
+  const showChange = t(
+    open ? "webHistory.hideChange" : "webHistory.showChange",
   );
   return (
     <li
       className={cx(
-        "group relative flex items-start gap-3 rounded-[14px] py-2.5 pr-2 pl-3.5 transition-colors duration-150 hover-fine:bg-fill-1",
-        agent &&
-          "before:absolute before:top-3 before:bottom-3 before:left-0 before:w-0.5 before:rounded-full before:[background:var(--schimmer-line)]",
+        "group relative border-b border-line last:border-b-0",
         reverted && "opacity-[0.85]",
       )}
     >
-      <span className="mt-0.5 shrink-0">
-        {automatic || !actor ? (
-          <span className="flex size-[26px] items-center justify-center rounded-full bg-fill-2 text-text-2">
-            <IconHistory size={13} />
-          </span>
-        ) : (
-          <Avatar actor={actor} size="sm" me={actor.id === me.id} />
-        )}
-      </span>
-      <div className="min-w-0 flex-1">
-        {target ? (
-          <button
-            type="button"
-            onClick={() => onOpen(target)}
-            className="w-full text-left text-body outline-none after:absolute after:inset-0 after:rounded-card focus-visible:after:outline-2 focus-visible:after:outline-strom"
-          >
-            {line}
-          </button>
-        ) : (
-          <div className="text-body">{line}</div>
-        )}
-        {change && open && <ChangeDetail change={change} className="mt-1.5" />}
-      </div>
-      {change && (
-        <button
-          type="button"
-          aria-expanded={open}
-          aria-label={
-            open ? t("webHistory.hideChange") : t("webHistory.showChange")
-          }
-          title={open ? t("webHistory.hideChange") : t("webHistory.showChange")}
-          onClick={() => setOpen(!open)}
-          className="press relative z-10 -my-0.5 flex size-7 shrink-0 items-center justify-center rounded-full text-text-2 outline-none transition-colors duration-150 hover-fine:bg-fill-3 hover-fine:text-text focus-visible:outline-solid max-sm:size-11 pointer-coarse:size-11"
+      <div className="relative -mx-2 flex min-h-11 items-start gap-3 rounded-[8px] px-2 py-2.5 transition-colors duration-150 hover-fine:bg-fill-1">
+        <time
+          dateTime={toDate(event.at).toISOString()}
+          suppressHydrationWarning
+          className="w-11 shrink-0 pt-px text-meta tabular text-text-3"
         >
-          <IconChevron
-            size={12}
-            className={cx(
-              "transition-transform duration-150",
-              open && "rotate-90",
+          {clockTime(event.at, language)}
+        </time>
+        <span className="mt-px shrink-0">
+          {automatic || !actor ? (
+            <span className="flex size-5 items-center justify-center rounded-full bg-fill-2 text-text-2">
+              <IconHistory size={11} />
+            </span>
+          ) : agent ? (
+            <span className="flex size-5 items-center justify-center rounded-[6px] bg-fill-2 text-text-2 shadow-[inset_0_0_0_1px_var(--color-line)]">
+              <IconSpark size={11} />
+            </span>
+          ) : (
+            <Avatar actor={actor} size="xs" me={actor.id === me.id} />
+          )}
+        </span>
+        <div className="min-w-0 flex-1 text-[14.5px] leading-5">
+          <p className="min-w-0 text-text-2">
+            {name}
+            {agent && !automatic && (
+              <span className="ml-1.5 align-[1px] font-mono text-[11px] tracking-wide text-text-3 uppercase">
+                {t("webHistory.agentTag")}
+              </span>
+            )}{" "}
+            {target ? (
+              <button
+                type="button"
+                onClick={() => onOpen(target)}
+                className="rounded-[4px] text-left text-text-2 underline decoration-line-strong decoration-1 underline-offset-[3px] outline-none transition-colors duration-150 hover-fine:text-text hover-fine:decoration-current focus-visible:outline-solid"
+              >
+                {event.forOwnerId && event.op === "task.stand"
+                  ? t("taskHandover.updatedStand")
+                  : description.text}
+              </button>
+            ) : (
+              <span>
+                {event.forOwnerId && event.op === "task.stand"
+                  ? t("taskHandover.updatedStand")
+                  : description.text}
+              </span>
             )}
-          />
-        </button>
-      )}
-      <time
-        dateTime={toDate(event.at).toISOString()}
-        suppressHydrationWarning
-        className="mt-0.5 shrink-0 text-meta tabular text-text-3"
-      >
-        {clockTime(event.at, language)}
-      </time>
-      <span className="flex w-7 shrink-0 justify-center max-sm:w-11 pointer-coarse:w-11">
-        {canRevert && (
-          <Button
-            variant="ghost"
-            size="sm"
-            square
-            aria-label={t("webHistory.undoAction")}
-            title={t("webHistory.undoAction")}
-            icon={<IconUndo size={14} />}
-            onClick={() => onRevert(event)}
-            className="relative z-10 -my-0.5 max-sm:min-h-11 pointer-coarse:min-h-11"
-          />
-        )}
-      </span>
+            {delegation && <span className="text-text-3"> · {delegation}</span>}
+          </p>
+          {meta.length > 0 && (
+            <p className="mt-0.5 line-clamp-2 text-meta text-text-3">
+              {meta.join(" · ")}
+            </p>
+          )}
+          {change && open && (
+            <ChangeDetail change={change} className="mt-2 mb-0.5" />
+          )}
+        </div>
+        {/* An undoable row shows its arrow at rest, as the subtitle promises. */}
+        <span
+          className={cx(
+            "flex shrink-0 items-center gap-0.5 transition-opacity duration-150 group-hover:opacity-100 group-focus-within:opacity-100 pointer-coarse:opacity-100 max-sm:opacity-100 motion-reduce:transition-none",
+            canRevert ? "opacity-65" : "opacity-0",
+          )}
+        >
+          {change && (
+            <button
+              type="button"
+              aria-expanded={open}
+              aria-label={showChange}
+              onClick={() => setOpen(!open)}
+              className={cx(
+                "press flex h-7 items-center gap-1 rounded-[8px] px-2 text-meta font-medium text-text-2 outline-none transition-colors duration-150 hover-fine:bg-fill-2 hover-fine:text-text focus-visible:outline-solid max-sm:size-11 max-sm:justify-center max-sm:px-0 pointer-coarse:h-11",
+                open && "text-text",
+              )}
+            >
+              <span className="max-sm:hidden">{t("webInbox.details")}</span>
+              <IconChevron
+                size={11}
+                className={cx(
+                  "transition-transform duration-150 motion-reduce:transition-none",
+                  open && "rotate-90",
+                )}
+              />
+            </button>
+          )}
+          {canRevert && (
+            <button
+              type="button"
+              aria-label={t("webHistory.undoAction")}
+              title={t("webHistory.undoAction")}
+              onClick={() => onRevert(event)}
+              className="press flex h-7 items-center gap-1.5 rounded-[8px] px-2 text-meta font-medium text-text-2 outline-none transition-colors duration-150 hover-fine:bg-fill-2 hover-fine:text-text focus-visible:outline-solid max-sm:size-11 max-sm:justify-center max-sm:px-0 pointer-coarse:h-11"
+            >
+              <IconUndo size={13} />
+              <span className="max-sm:hidden">
+                {t("webHistory.undoAction")}
+              </span>
+            </button>
+          )}
+        </span>
+      </div>
     </li>
   );
 });
@@ -408,17 +433,17 @@ export function HistoryFeed(filters: HistoryFilters) {
 
   return (
     <>
-      <div className="flex flex-col gap-6">
+      <div className="flex flex-col gap-5">
         {days.map(([day, list]) => (
           <section
             key={day}
             aria-label={dayLabel(day, now, language)}
             className="[content-visibility:auto] [contain-intrinsic-size:auto_400px]"
           >
-            <h2 className="px-3.5 pb-1.5 text-eyebrow font-semibold text-text-2">
+            <h2 className="sticky top-0 z-[1] -mx-2 border-b border-line bg-[color-mix(in_oklab,var(--color-ink)_22%,transparent)] px-2 pt-2 pb-1.5 text-[12.5px] font-semibold text-text-2 backdrop-blur-md backdrop-saturate-150 [:root[data-look]_&]:bg-[color-mix(in_oklab,var(--color-ink)_62%,transparent)] max-md:top-[var(--safe-top)]">
               {dayLabel(day, now, language)}
             </h2>
-            <ul className="flex flex-col gap-0.5">
+            <ul className="flex flex-col">
               {list.map((event) => (
                 <Entry
                   key={event.id}
@@ -452,56 +477,5 @@ export function HistoryFeed(filters: HistoryFilters) {
         onClose={() => setReverting(null)}
       />
     </>
-  );
-}
-
-const agentsValue = "__agents";
-
-/**
- * One select for "whose changes": everyone, only agents, one person or one
- * agent. Agents are listed by their handle, never by a shared glyph.
- */
-export function HistoryFilter({
-  actor,
-  agentsOnly,
-  onChange,
-}: {
-  actor?: string;
-  agentsOnly: boolean;
-  onChange: (next: { actor?: string; agentsOnly: boolean }) => void;
-}) {
-  const t = useT();
-  const actors = useActors();
-  const value = actor ?? (agentsOnly ? agentsValue : "");
-  return (
-    <select
-      aria-label={t("webHistory.filterByPerson")}
-      value={value}
-      className="select-capsule max-w-full"
-      onChange={(event) => {
-        const next = event.currentTarget.value;
-        if (next === agentsValue) onChange({ agentsOnly: true });
-        else onChange({ actor: next || undefined, agentsOnly: false });
-      }}
-    >
-      <option value="">{t("webHistory.allPeople")}</option>
-      <option value={agentsValue}>{t("webHistory.agentsOnly")}</option>
-      <optgroup label={t("labels.people")}>
-        {actors.humans.map((person) => (
-          <option key={person.id} value={person.handle}>
-            {person.name}
-          </option>
-        ))}
-      </optgroup>
-      {actors.agents.length > 0 && (
-        <optgroup label={t("labels.agents")}>
-          {actors.agents.map((agent) => (
-            <option key={agent.id} value={agent.handle}>
-              {agent.handle}
-            </option>
-          ))}
-        </optgroup>
-      )}
-    </select>
   );
 }

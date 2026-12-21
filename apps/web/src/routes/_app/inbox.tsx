@@ -4,7 +4,7 @@ import { t as translate } from "@zack/i18n";
 import { useT } from "../../i18n";
 import { Stack } from "../../inbox/Stack";
 import { opQuery } from "../../lib/api";
-import { shellQueries, useInboxCount } from "../../shell/data";
+import { inboxWhileOpen, shellQueries, useInboxCount } from "../../shell/data";
 import { PageColumn, PageHeader } from "../../shell/PageHeader";
 
 export const Route = createFileRoute("/_app/inbox")({
@@ -29,7 +29,7 @@ export const Route = createFileRoute("/_app/inbox")({
 
 function Inbox() {
   const { r } = Route.useSearch();
-  const items = useQuery(shellQueries.inbox).data ?? [];
+  const items = useQuery(inboxWhileOpen).data ?? [];
   const count = useInboxCount();
   const t = useT();
   return (

@@ -21,7 +21,7 @@ import ts from "typescript";
 import { defaultInboxKinds } from "../../../../packages/core/src/ops/collaboration";
 import { groupedAddress } from "../../../../packages/core/src/tools";
 import { shortcuts } from "../keyboard/shortcuts";
-import { allNav, type NavItem } from "../shell/nav";
+import { allNav, inRail, type NavItem } from "../shell/nav";
 import { createCodeMcp } from "./code.server";
 import { setup } from "./http.server";
 
@@ -135,17 +135,27 @@ function railDestinations(destinations: readonly NavItem[]) {
       tag(element) === "NavLink" ? "item" : "to",
     )?.getText(),
   );
+  const text = compactSource(source.text);
   if (
     entries.join("|") !== '{item.to}|"/projekte/$slug"|"/"|{item}' ||
     !source.text.includes("navGroups.map(") ||
-    !compactSource(source.text).includes(
-      "group.items.filter((item)=>visible(item.to)).map(",
+    !text.includes(
+      "group.items.filter((item)=>inRail(item)&&visible(item.to)).map(",
     )
   )
     throw new Error(
       "Count new Rail links through navGroups or update the rail counter.",
     );
-  return count(destinations.map(({ to }) => to));
+  // A place `under` another is a tab or section there, not a rail link.
+  const shown = destinations.filter(inRail);
+  // Collapsed, the rail hides every link that is not `compact`; the rest is
+  // one "Mehr" menu, which is not counted.
+  if (!text.includes('!item.compact&&"rail-collapsed:hidden"'))
+    throw new Error("Update the compact rail counter for the collapsed rail.");
+  return {
+    rail: count(shown.map(({ to }) => to)),
+    compact: count(shown.filter((item) => item.compact).map(({ to }) => to)),
+  };
 }
 
 function jsxName(element: ts.JsxOpeningLikeElement) {
@@ -302,7 +312,17 @@ function pageTabs() {
   // The other areas render their tabs from `areaViews` (the menu behind
   // "Mehr Ansichten" is not a tab), so the counter reads the same arrays.
   const views = parse("shell/views.ts");
+  // Team, Agents and Verlauf share one tab row; each tab is its own route.
+  const team = ids(array(parse("agents/TeamTabs.tsx"), "teamTabs"));
+  for (const page of ["team.tsx", "agents.tsx"]) {
+    const found = jsx(parse(`routes/_app/${page}`)).filter(
+      (element) => tag(element) === "TeamTabs",
+    );
+    if (found.length !== 1)
+      throw new Error(`Update the simplicity tab sources for ${page}.`);
+  }
   const pages = {
+    "team.tsx": team,
     "alle.tsx": array(views, "alleTabs").map(literal),
     "backlog.tsx": array(views, "backlogTabs").map(literal),
     "asse.tsx": array(views, "asseTabs").map(literal),
@@ -390,8 +410,12 @@ function pageTabs() {
 function helpShortcuts() {
   const source = parse("keyboard/HelpOverlay.tsx");
   const groups = array(source, "groups").map(literal);
+  if (!compactSource(source.text).includes('(id)=>"help"inshortcuts[id]'))
+    throw new Error("Update the help counter for the keys `?` lists.");
   const registry = Object.entries(shortcuts)
-    .filter(([, shortcut]) => groups.includes(shortcut.group))
+    .filter(
+      ([, shortcut]) => "help" in shortcut && groups.includes(shortcut.group),
+    )
     .map(([id]) => id);
   const inMarkup = jsx(componentMarkup(source, "HelpOverlay"))
     .filter(
@@ -399,13 +423,14 @@ function helpShortcuts() {
         tag(element) === "Kbd" &&
         jsxAttribute(element, "shortcut")?.getText() !== "{id}",
     )
-    .map(
-      (element) =>
-        jsxAttribute(element, "keys")?.getText() ??
-        jsxAttribute(element, "shortcut")?.getText() ??
-        "Kbd",
-    );
-  return count([...registry, ...inMarkup]);
+    .map((element) => {
+      // A registry key shown again (a footer naming the approve key) is
+      // still one key to learn.
+      const id = jsxAttribute(element, "shortcut");
+      if (id && ts.isStringLiteral(id)) return id.text;
+      return jsxAttribute(element, "keys")?.getText() ?? "Kbd";
+    });
+  return count([...new Set([...registry, ...inMarkup])]);
 }
 
 const origin = "https://zack.example.test";
@@ -579,11 +604,10 @@ export async function measureSimplicity(
     freshAgentBrief(),
   ]);
   const tabs = pageTabs();
-  // Main renders the same destination links in both rail widths.
   const links = railDestinations(destinations);
   const measures: Record<string, Measure> = {
-    "Rail destinations": links,
-    "Compact rail icons": links,
+    "Rail destinations": links.rail,
+    "Compact rail icons": links.compact,
     "Page tabs (member)": tabs(false),
     "Page tabs (owner)": tabs(true),
     "Capture meta controls": composerControls(),

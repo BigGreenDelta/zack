@@ -239,7 +239,7 @@ shared the CLI credential. Sign in again on first launch of this release to crea
 | `ZACK_URL` | Override the default origin at runtime, useful for local development. |
 | `--mock` or `ZACK_MOCK=1` | Use an in-memory demo with German sample tasks, inbox cards and comments. |
 | `ZACK_PLAIN=1` | Select Rune’s CPU rendering path for the native window. Zack also selects it when GPU initialization fails. |
-| `ZACK_GLASS=0` | Turn off the system material (macOS glass, Windows Mica) and paint the backdrop instead. |
+| `ZACK_GLASS=0` | Turn off the system material (macOS glass, Windows Mica, Linux Wayland blur) and paint the backdrop instead. |
 | `ZACK_DESKTOP_VERSION` | Version override for local update tests. Release builds use the shared product version. |
 | `ZACK_DOWNLOADS_URL` | Build-time release feed, matching the web server's public release base. |
 | `ZACK_UPDATE_PUBLIC_KEY` | Build-time 32-byte Ed25519 public key in lowercase hexadecimal. |
@@ -251,7 +251,7 @@ shared the CLI credential. Sign in again on first launch of this release to crea
 | --- | --- |
 | macOS | System glass (`NSGlassEffectView` on macOS 26, vibrancy before) behind a transparent window, with a unified 52 pt title bar and native traffic lights. |
 | Windows 11 | Mica behind a transparent window with Rune’s drawn caption buttons. Where DWM refuses Mica, the app paints its own backdrop. |
-| Linux | The painted backdrop (blurred colour light under smoked glass). |
+| Linux | Wayland compositor blur behind a transparent window where the compositor offers it (KDE Plasma, GNOME 51+, Hyprland, niri, COSMIC); otherwise the painted backdrop. |
 | No GPU | Rune’s CPU path with an opaque, unblurred version of the same backdrop. |
 
 With *Reduce transparency* on, the system material is turned off; with *Reduce motion* on, springs

@@ -2,8 +2,11 @@ import { performance } from "node:perf_hooks";
 import { QuickJSRuntime } from "quickjs-emscripten-core";
 import { expect, it, vi } from "vitest";
 import { OpError } from "../errors.ts";
+import { manifest } from "../ops/index.ts";
+import { compactPayload, previewAt } from "../output.ts";
 import { type CodeMethod, type CodeProvider, codeLimits } from "./contract.ts";
 import { executeCode } from "./sandbox.ts";
+import { zackProvider } from "./zack.ts";
 
 function provider(...methods: CodeMethod[]): CodeProvider {
   return { namespace: "zack", methods };
@@ -94,8 +97,12 @@ it.each([
     "return new ArrayBuffer(16 * 1024 * 1024).byteLength;",
     "program",
   ],
-  ["huge output", "console.log('x'.repeat(20000)); return 'hidden';", "limit"],
-  ["huge result", "return 'x'.repeat(20000);", "limit"],
+  [
+    "huge output",
+    `console.log('x'.repeat(${codeLimits.output})); return 'hidden';`,
+    "limit",
+  ],
+  ["huge result", `return 'x'.repeat(${codeLimits.output});`, "limit"],
 ])("stops %s", async (_, source, reason) => {
   const report = await executeCode(source, []);
   expect(report.error?.code).toBe(reason);
@@ -283,4 +290,60 @@ it("names the call that exists when a program calls one that does not", async ()
       )
     ).result,
   ).toEqual(["function", "{}"]);
+});
+
+it("returns results past the context budget whole for the caller to preview", async () => {
+  const report = await executeCode(
+    `console.log("x".repeat(${previewAt})); return Array.from({ length: 500 }, (_, n) => ({ n }));`,
+    [],
+  );
+  expect(report.error).toBeUndefined();
+  expect(report.result).toHaveLength(500);
+});
+
+it.each([
+  [
+    "rows",
+    Array.from({ length: 500 }, (_, n) => ({ n, text: "x".repeat(40) })),
+  ],
+  ["record", { title: "Long page", body: "x".repeat(20_000), tags: ["a"] }],
+  ["text", "x".repeat(20_000)],
+])("previews oversized %s as valid, bounded JSON", (_, value) => {
+  const preview = compactPayload(value, "Narrow the query.", "/api/v1/files/f");
+  const json = JSON.stringify(preview);
+  expect(JSON.parse(json)).toMatchObject({
+    truncated: true,
+    totalBytes: Buffer.byteLength(JSON.stringify(value)),
+    hint: "Narrow the query.",
+    file: "/api/v1/files/f",
+  });
+  expect(Buffer.byteLength(json)).toBeLessThan(previewAt);
+});
+
+it("summarizes rows by count, field names and leading rows", () => {
+  const rows = Array.from({ length: 500 }, (_, n) => ({ n, text: "x" }));
+  const preview = compactPayload(rows, "Narrow the query.");
+  expect(preview).toMatchObject({ count: 500, fields: ["n", "text"] });
+  expect((preview.preview as unknown[])[0]).toEqual({ n: 0, text: "x" });
+  expect(preview).not.toHaveProperty("file");
+});
+
+it("refuses a write in a read-only run and names the apply call", async () => {
+  const entries = manifest.filter(({ name }) =>
+    ["task.get", "task.claim"].includes(name),
+  );
+  const context = vi.fn(async () => {
+    throw new Error("A refused write never loads a context.");
+  });
+  const report = await executeCode(
+    'return await zack.task.claim({ id: "Z-12" })',
+    [zackProvider("agent", context, false, entries, true)],
+  );
+  expect(report.error).toEqual({
+    code: "forbidden",
+    message:
+      'zack.task.claim writes, and execute only reads. Send it with apply: {"writes":[{"op":"task.claim","input":{"id":"Z-12"}}]}',
+    operation: "zack.task.claim",
+  });
+  expect(context).not.toHaveBeenCalled();
 });

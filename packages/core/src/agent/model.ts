@@ -1,5 +1,5 @@
 import type Anthropic from "@anthropic-ai/sdk";
-import { acceptsThinking } from "../ai/models.ts";
+import { acceptsThinking, configuredTiers } from "../ai/models.ts";
 import { aiProvider } from "../ai/provider.ts";
 import { type AiContext, callModel } from "../ai/run.ts";
 import type { Db } from "../db/index.ts";
@@ -51,9 +51,19 @@ export class AiAgentModel implements AgentModel {
 
   async respond(request: AgentModelRequest, signal?: AbortSignal) {
     const messages = structuredClone(request.messages);
+    // Cache breakpoints and thinking modes are Anthropic's own; an
+    // OpenAI-compatible API caches prefixes by itself.
+    const provider =
+      this.ai.provider === undefined ? aiProvider() : this.ai.provider;
+    const anthropic = !configuredTiers(provider ?? undefined);
     // Second breakpoint: the growing conversation is reused across loop steps.
     const last = messages.at(-1);
-    if (last && Array.isArray(last.content) && last.content.length) {
+    if (
+      anthropic &&
+      last &&
+      Array.isArray(last.content) &&
+      last.content.length
+    ) {
       const block = last.content.at(-1) as { cache_control?: unknown };
       block.cache_control = { type: "ephemeral" };
     }
@@ -67,7 +77,7 @@ export class AiAgentModel implements AgentModel {
           {
             type: "text",
             text: request.system,
-            cache_control: { type: "ephemeral" },
+            ...(anthropic && { cache_control: { type: "ephemeral" as const } }),
           },
         ],
         tools: request.tools as Anthropic.Tool[],
@@ -75,7 +85,7 @@ export class AiAgentModel implements AgentModel {
           request.toolChoice === "none" ? { type: "none" } : { type: "auto" },
         // Chat answers from tool results need no extended thinking where the
         // model can turn it off; other models keep their default.
-        ...(acceptsThinking(model, "between_tools")
+        ...(anthropic && acceptsThinking(model, "between_tools")
           ? { thinking: { type: "between_tools" as const } }
           : {}),
         ...(request.outputFormat && {

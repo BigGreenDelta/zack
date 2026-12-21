@@ -2,18 +2,17 @@ import { createFileRoute } from "@tanstack/react-router";
 import { t as translate } from "@zack/i18n";
 import type { ReactNode } from "react";
 import { AgentList, allAgentsQuery } from "../../agents/AgentList";
+import { AgentSettings } from "../../agents/AgentSettings";
 import { Autonomy } from "../../agents/Autonomy";
-import { BackgroundAi } from "../../agents/BackgroundAi";
-import { ConnectionSnippets, RecentAgentWork } from "../../agents/Connect";
+import { RecentAgentWork } from "../../agents/Connect";
 import { Connections } from "../../agents/Connections";
 import { PromptHero, promptQuery } from "../../agents/PromptHero";
-import { Tokens, tokensQuery } from "../../agents/Tokens";
-import { WorkerList } from "../../agents/Workers";
+import { TeamTabs } from "../../agents/TeamTabs";
+import { tokensQuery } from "../../agents/Tokens";
 import { useT } from "../../i18n";
 import { HandoffLog } from "../../inbox/RequestCards";
-import { useAreaOn } from "../../shell/areas";
-import { useMe } from "../../shell/data";
 import { PageColumn, PageHeader } from "../../shell/PageHeader";
+import { Fold } from "../../ui/Fold";
 
 export const Route = createFileRoute("/_app/agents")({
   validateSearch: (search: Record<string, unknown>): { neu?: true } =>
@@ -56,15 +55,21 @@ function Section({
   );
 }
 
-/** `/agents`: the onboarding handshake, agents and their tokens, recent agent work. */
+/**
+ * `/agents`, Team's second tab: connect an agent (the prompt, other ways
+ * inside it), your agents with what they did lately, and the settings that
+ * are set once.
+ */
 function Agents() {
   const t = useT();
   const { neu } = Route.useSearch();
-  const runner = useAreaOn("runner");
-  const me = useMe();
   return (
     <PageColumn>
-      <PageHeader title={t("nav.agents")} meta={t("webAgents.intro")} />
+      <PageHeader
+        title={t("nav.agents")}
+        meta={t("webAgents.intro")}
+        tabs={<TeamTabs value="agents" />}
+      />
       <div className="flex flex-col gap-10">
         <PromptHero />
         <Section
@@ -75,45 +80,18 @@ function Agents() {
           <Connections />
           <Autonomy />
           <AgentList requested={neu === true} />
+          <Fold summary={t("webAgents.recentAgents")} className="px-1">
+            <RecentAgentWork />
+            <HandoffLog />
+          </Fold>
         </Section>
-        <Section id="agent-work" title={t("webAgents.recentAgents")}>
-          <RecentAgentWork />
-          <HandoffLog />
+        <Section
+          id="agent-settings"
+          title={t("webAgents.settings")}
+          hint={t("webAgents.settingsHint")}
+        >
+          <AgentSettings />
         </Section>
-        <details className="group flex flex-col gap-3">
-          <summary className="cursor-pointer rounded-control px-1 py-2 text-title font-semibold text-text outline-none focus-visible:outline-2 focus-visible:outline-strom">
-            {t("webAgents.advanced")}
-            <span className="ml-2 text-meta font-normal text-text-2">
-              {t("webAgents.advancedHint")}
-            </span>
-          </summary>
-          <div className="mt-3 flex flex-col gap-10">
-            <Section
-              id="my-tokens"
-              title={t("webAgents.yourTokens")}
-              hint={t("webAgents.yourTokensHint")}
-            >
-              <div className="glass-tile rounded-[18px] px-4 py-2">
-                <Tokens />
-              </div>
-            </Section>
-            {runner && (
-              <Section id="runner" title={t("webAgents.machines")}>
-                <WorkerList />
-              </Section>
-            )}
-            {me.role === "owner" && (
-              <Section
-                id="background-ai"
-                title={t("webAgents.backgroundAi")}
-                hint={t("webAgents.backgroundAiHelp")}
-              >
-                <BackgroundAi />
-              </Section>
-            )}
-            <ConnectionSnippets />
-          </div>
-        </details>
       </div>
     </PageColumn>
   );

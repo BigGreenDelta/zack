@@ -8,7 +8,7 @@ Use this when looking up wiki content or patching a page.
 | Read by slug | `zack doc get team-notes` | `zack_doc` with `{"action":"get","slug":"team-notes"}` |
 | Replace text | `zack doc edit team-notes --old "Original content" --new "Revised content"` | `zack_doc` with `{"action":"edit","slug":"team-notes","old":"Original content","new":"Revised content"}` |
 | Pages linking here | `zack doc backlinks team-notes` | Code Mode: `zack.doc.backlinks({ slug: "team-notes" })` |
-| Place after a sibling | `zack doc move team-notes --after onboarding` | `zack_doc` with `{"action":"move","slug":"team-notes","after":"onboarding"}` |
+| Place after a sibling | `zack doc move team-notes --after onboarding` | Code Mode: `apply` `doc.move` (`{"slug":"team-notes","after":"onboarding"}`) |
 | Pin for yourself | `zack doc pin team-notes` | Code Mode: `zack.doc.pin({ slug: "team-notes" })` |
 | Read an old version | `zack doc version team-notes 0f8e7d6c-5b4a-4321-9876-543210fedcba` | Code Mode: `zack.doc.version({ slug: "team-notes", version: "0f8e7d6c-5b4a-4321-9876-543210fedcba" })` |
 

@@ -26,7 +26,11 @@ export type { MemoryModel } from "./ai/memory.ts";
 export type { AiProvider, ModelInfo } from "./ai/provider.ts";
 export {
   AnthropicProvider,
+  aiProvider,
   FakeAiProvider,
+  OpenAiCompatibleProvider,
+  ProviderError,
+  providerConfig,
   registerAiProvider,
   textReply,
 } from "./ai/provider.ts";
@@ -48,6 +52,7 @@ export type {
   ManifestEntry,
   OpKind,
 } from "./contract.ts";
+export * from "./crm.ts";
 export type { Db } from "./db/index.ts";
 export {
   createDb,
@@ -56,6 +61,12 @@ export {
 } from "./db/index.ts";
 export { requestArea } from "./db/record-areas.ts";
 export * as schema from "./db/schema.ts";
+export {
+  type CrmInteractionKind,
+  type CrmStage,
+  crmInteractionKinds,
+  crmStages,
+} from "./db/schema.ts";
 export type {
   PromptBundleEntry,
   SkillBundleEntry,
@@ -146,6 +157,7 @@ export {
 } from "./ops/requests.ts";
 export { sendWorkNotices, type WorkNotice } from "./ops/runner-delivery.ts";
 export { resumeSources, startJobs } from "./ops/sources.ts";
+export { readPulse } from "./ops/system.ts";
 export type { SlackReceipt } from "./slack-health.ts";
 export {
   GERMAN_STATE_NAMES,

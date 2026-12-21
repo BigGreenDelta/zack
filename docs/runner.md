@@ -255,9 +255,9 @@ desktop control, local previews or SSH would need a separate connection into the
 
 ## API
 
-Read workers with `zack worker list`, `zack_worker` with `{"action":"list"}` or
+Read workers with `zack worker list`, Code Mode (`zack.worker.list({})`) or
 POST `/api/v1/op/worker.list` with `{}`. Assign your default with
-`zack worker assign Z-12`, `zack_worker` with `{"action":"assign","task":"Z-12"}` or
+`zack worker assign Z-12`, Code Mode `apply` (`worker.assign`) or
 POST `/api/v1/op/worker.assign` with `{"task":"Z-12"}`. Call
 `zack docs get operations --operation worker` and
 `zack docs get operations --operation run` for exact schemas.

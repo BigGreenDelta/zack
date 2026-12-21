@@ -9,6 +9,7 @@ import {
 import { type AiJob, aiJobs } from "../ai/jobs.ts";
 import {
   allTiers,
+  configuredTierModel,
   displayName,
   pinnedModels,
   refreshTiers,
@@ -60,7 +61,11 @@ async function usage(ctx: RunContext) {
     tiers: allTiers.map((tier) => {
       const row = rows.find((item) => item.tier === tier);
       const override = settings.aiTierModels[tier] ?? null;
-      const model = override ?? row?.model ?? pinnedModels[tier];
+      const model =
+        override ??
+        row?.model ??
+        configuredTierModel(tier) ??
+        pinnedModels[tier];
       return {
         tier,
         label: tierLabels[tier],
@@ -94,8 +99,8 @@ const modelId = () =>
     .string()
     .trim()
     .regex(
-      /^[a-z0-9][a-z0-9.-]{2,80}$/u,
-      "Use a model id such as claude-haiku-5-5.",
+      /^[a-z0-9][a-z0-9./:_-]{2,120}$/u,
+      "Use a model id such as claude-haiku-5-5 or google/gemini-2.5-flash.",
     )
     .nullable();
 

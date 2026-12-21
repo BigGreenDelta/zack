@@ -214,7 +214,7 @@ fn meta_line(state: &State, task: &Task, board: bool) -> El {
     }
     if let Some(run) = state.active_runs.as_ref().and_then(|runs| runs.as_ref().ok())
         .and_then(|runs| runs.iter().find(|run| run.task == task.num && run.active)) {
-        let agent = label(messages::desktop_lists_working_on_it(&run.handle), META, hex(SCHIMMER[0]));
+        let agent = label(messages::desktop_lists_working_on_it(&run.handle), META, agent_ink());
         meta = meta.child(if board { agent.w_full().wrap_anywhere() } else { agent.truncate() });
     }
     if let Some(project) = data.and_then(|d| d.project(task)) {
@@ -275,14 +275,20 @@ pub fn task_row(state: &State, task: &Task, index: usize, look: Look) -> El {
         .radius(14.0)
         .fill(if selected { contrast().alpha(0.06) } else { Color::TRANSPARENT })
         .hover_fill(fill_1())
+        // The row answers on pointer-down, before the panel opens: a fill, never a shrink, as
+        // rows are pressed dozens of times a day.
+        .press_fill(fill_2())
         .motion(rune::tok::motion::SNAPPY);
     if selected {
         item = lit(item);
     }
     if urgent {
-        // The ember edge and a warm wash mark what burns.
-        item = item
-            .linear_gradient(
+        // The ember edge and a warm wash mark what burns. The plain looks keep it flat: one even
+        // tint and a crisp bar, no gradient.
+        item = if plain() {
+            item.fill(if selected { contrast().alpha(0.06) } else { glut().alpha(0.06) })
+        } else {
+            item.linear_gradient(
                 PI / 2.0,
                 [
                     (0.0, glut().alpha(0.13)),
@@ -290,6 +296,8 @@ pub fn task_row(state: &State, task: &Task, index: usize, look: Look) -> El {
                     (1.0, Color::TRANSPARENT),
                 ],
             )
+        };
+        item = item
             .child(
                 el().absolute(-1.0, 13.0)
                     .size(3.0, 30.0)

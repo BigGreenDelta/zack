@@ -8,7 +8,7 @@ import type { AiTier } from "./jobs.ts";
 import { noticeOwners, systemAudit } from "./notice.ts";
 import { priceOf } from "./prices.ts";
 import { AiUnavailable, problemText } from "./problem.ts";
-import type { AiProvider, ModelInfo } from "./provider.ts";
+import type { AiProvider, ModelInfo, ProviderFamily } from "./provider.ts";
 
 /**
  * Each tier follows one model line of the Models API (`line`, which the API
@@ -27,6 +27,43 @@ export const pinnedModels: Record<AiTier, string> = {
   balanced: "claude-sonnet-5-5",
   deep: "claude-opus-5-5",
 };
+
+/**
+ * Default model per tier behind an OpenAI-compatible API, where tiers do not
+ * follow Anthropic's model lines. `ZACK_AI_MODEL_<TIER>` (or `ZACK_AI_MODEL`
+ * for every tier) replaces them; any other API (a custom ZACK_AI_BASE_URL)
+ * has no defaults and needs them set.
+ */
+export const compatibleTierModels: Partial<
+  Record<ProviderFamily, Record<AiTier, string>>
+> = {
+  openrouter: {
+    fast: "google/gemini-2.5-flash",
+    balanced: "openai/gpt-5-mini",
+    deep: "openai/gpt-5",
+  },
+  openai: {
+    fast: "gpt-4.1-mini",
+    balanced: "gpt-5-mini",
+    deep: "gpt-5",
+  },
+};
+
+/** The model the environment sets for a tier, if any. */
+export function configuredTierModel(
+  tier: AiTier,
+  env: NodeJS.ProcessEnv = process.env,
+) {
+  return (
+    env[`ZACK_AI_MODEL_${tier.toUpperCase()}`]?.trim() ||
+    env.ZACK_AI_MODEL?.trim() ||
+    undefined
+  );
+}
+
+/** Whether a provider's tiers use configured ids instead of model lines. */
+export const configuredTiers = (provider: AiProvider | undefined) =>
+  !!provider?.family && provider.family !== "anthropic";
 
 export const tierLabels: Record<AiTier, string> = {
   fast: "Fast jobs",
@@ -132,8 +169,38 @@ const displayName = (id: string) => {
 };
 
 /**
- * The model a tier uses now. The owner's override wins; otherwise the stored
- * choice is used for a day, then the Models API is asked again (outside any
+ * The catalogue of a provider whose tiers use configured ids, asked once a
+ * day (sooner after a failure). Listing also registers the provider's own
+ * prices (OpenRouter). Undefined when the catalogue cannot be read.
+ */
+const catalogues = new WeakMap<
+  AiProvider,
+  { at: number; ids: Set<string> | undefined }
+>();
+async function catalogue(provider: AiProvider, now: Date) {
+  const known = catalogues.get(provider);
+  if (
+    known &&
+    now.getTime() - known.at < (known.ids ? resolveEvery : retryAfterFailure)
+  )
+    return known.ids;
+  let ids: Set<string> | undefined;
+  try {
+    const models = await provider.listModels();
+    for (const model of models) names.set(model.id, model.display_name);
+    ids = new Set(models.map((model) => model.id));
+  } catch {
+    ids = undefined;
+  }
+  catalogues.set(provider, { at: now.getTime(), ids });
+  return ids;
+}
+
+/**
+ * The model a tier uses now. The owner's override wins; then a model the
+ * environment sets (`ZACK_AI_MODEL_<TIER>`). Behind an OpenAI-compatible API
+ * the tier otherwise uses its default, if the provider's catalogue offers it
+ * (or cannot be read). With Anthropic the stored choice is used for a day, then the Models API is asked again (outside any
  * lock; the lock only applies the answer). When the newest drop-in model of
  * the line changes, the change is audited and the owners get one sentence in
  * their Inbox. Without an answer the tier keeps its last model, or uses the
@@ -157,6 +224,26 @@ export async function resolveTier(
       resolvedAt: row?.resolvedAt ?? null,
       checkedAt: row?.checkedAt ?? null,
     };
+  const configured = configuredTierModel(tier);
+  if (configured || configuredTiers(provider)) {
+    const ids =
+      provider && configuredTiers(provider)
+        ? await catalogue(provider, now)
+        : undefined;
+    const fallback = provider?.family
+      ? compatibleTierModels[provider.family]?.[tier]
+      : undefined;
+    const model =
+      configured ?? (fallback && (!ids || ids.has(fallback)) ? fallback : null);
+    if (!model) throw new AiUnavailable("no_model", problemText.no_model);
+    return {
+      tier,
+      model,
+      origin: configured ? "override" : "pinned",
+      resolvedAt: null,
+      checkedAt: null,
+    };
+  }
   const fresh = (checkedAt: string) =>
     now.getTime() - Date.parse(checkedAt) < resolveEvery;
   const usable = (resolved: Resolved) => {

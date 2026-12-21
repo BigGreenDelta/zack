@@ -16,7 +16,7 @@ const groups = {
   task: "Tasks",
   comment: "Comments",
   inbox: "Inbox cards",
-  project: "Projects, timelines and Zack feedback",
+  project: "Projects and timeline",
   doc: "Wiki",
   source: "Sources",
   file: "Attachments",

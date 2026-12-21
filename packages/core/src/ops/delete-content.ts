@@ -344,25 +344,34 @@ const projectDelete = defineOp({
       projectIds,
       tree.map(({ slug }) => `project:${slug}`),
     );
-    const [tasks, docs, sources, timeline] = await Promise.all([
-      ctx.db.query.task.findMany({
-        where: inArray(s.task.projectId, projectIds),
-      }),
-      ctx.db.query.doc.findMany({
-        where: inArray(s.doc.projectId, projectIds),
-      }),
-      // A meeting's source goes only with the meeting (meeting.delete); a
-      // project move or delete re-files it with its meeting.
-      ctx.db.query.source.findMany({
-        where: and(
-          inArray(s.source.projectId, projectIds),
-          sql`${s.source.meta}->>'meetingId' is null`,
-        ),
-      }),
-      ctx.db.query.timelineEntry.findMany({
-        where: inArray(s.timelineEntry.projectId, projectIds),
-      }),
-    ]);
+    const [tasks, docs, sources, timeline, contacts, interactions] =
+      await Promise.all([
+        ctx.db.query.task.findMany({
+          where: inArray(s.task.projectId, projectIds),
+        }),
+        ctx.db.query.doc.findMany({
+          where: inArray(s.doc.projectId, projectIds),
+        }),
+        // A meeting's source goes only with the meeting (meeting.delete); a
+        // project move or delete re-files it with its meeting.
+        ctx.db.query.source.findMany({
+          where: and(
+            inArray(s.source.projectId, projectIds),
+            sql`${s.source.meta}->>'meetingId' is null`,
+          ),
+        }),
+        ctx.db.query.timelineEntry.findMany({
+          where: inArray(s.timelineEntry.projectId, projectIds),
+        }),
+        ctx.db.query.crmContact.findMany({
+          columns: { id: true },
+          where: inArray(s.crmContact.projectId, projectIds),
+        }),
+        ctx.db.query.crmInteraction.findMany({
+          columns: { id: true },
+          where: inArray(s.crmInteraction.projectId, projectIds),
+        }),
+      ]);
     const time = await ctx.db.query.timeEntry.findMany({
       where: or(
         inArray(s.timeEntry.projectId, projectIds),
@@ -417,6 +426,8 @@ const projectDelete = defineOp({
       counted("documents", docs.map(slugLabel)),
       counted("sources", ids(sources)),
       counted("timeline entries", ids(timeline)),
+      counted("crm_contact", ids(contacts)),
+      counted("crm_interaction", ids(interactions)),
       counted("time entries", ids(time)),
       counted("timesheet template rows", templateRefs),
       ...(await projectDependencyCounts(ctx, portfolio)),
@@ -433,6 +444,13 @@ const projectDelete = defineOp({
     checkRuns(deps.runs);
     const plan = new Deletion(ctx, root.id, input.dryRun);
     await planProjectReferences(ctx, plan, tree, portfolio, target);
+    // CRM rows are outside the history snapshot model.
+    if (contacts.length || interactions.length)
+      plan.irreversible(
+        target
+          ? "Undo leaves CRM contacts and interactions in the destination project."
+          : "CRM contacts and interactions cannot be restored.",
+      );
     if (target) {
       // Preserve approved and invoiced values. Changing the billing client requires reopening first.
       await protectTime(
@@ -447,6 +465,18 @@ const projectDelete = defineOp({
         ),
         [archive],
       );
+      plan.add("moved", "crm_contact", ids(contacts), () =>
+        ctx.db
+          .update(s.crmContact)
+          .set({ projectId: target.id })
+          .where(eq(s.crmContact.projectId, root.id)),
+      );
+      plan.add("moved", "crm_interaction", ids(interactions), () =>
+        ctx.db
+          .update(s.crmInteraction)
+          .set({ projectId: target.id })
+          .where(eq(s.crmInteraction.projectId, root.id)),
+      );
       projectMovePlan(ctx, plan, root, target, {
         children,
         tasks,
@@ -457,6 +487,9 @@ const projectDelete = defineOp({
         deps,
       });
     } else {
+      // Both CRM foreign keys cascade when the project is deleted.
+      plan.add("deleted", "crm_interaction", ids(interactions));
+      plan.add("deleted", "crm_contact", ids(contacts));
       await protectTime(ctx, time, [...move, archive]);
       checkSources(sources);
       const sourceTasks = await ctx.db.query.task.findMany({

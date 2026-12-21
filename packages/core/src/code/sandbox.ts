@@ -22,6 +22,7 @@ type Pending = {
 };
 
 const engine = newQuickJSWASMModuleFromVariant(variant);
+const outputLimit = `Program output exceeds ${codeLimits.output / 1024} KiB of JSON. Return only the rows and fields you need.`;
 
 // Script time is this thread's CPU time, in milliseconds. Time the process
 // spends waiting for a core on a busy machine is not the program's work and
@@ -172,7 +173,7 @@ export async function executeCode(
           reply.output.push(data);
         }
       } catch {
-        fail("limit", "Program output exceeds 16 KiB of JSON.");
+        fail("limit", outputLimit);
       }
     });
     vm.setProp(vm.global, "__zackCall", bridge);
@@ -283,7 +284,7 @@ export async function executeCode(
           reply.result = decode(value, codeLimits.output - bytes).data;
           return reply;
         } catch {
-          return fail("limit", "Program result exceeds 16 KiB of JSON.");
+          return fail("limit", outputLimit);
         }
       }
       const pending = queue.shift();

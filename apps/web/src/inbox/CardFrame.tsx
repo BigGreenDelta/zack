@@ -14,8 +14,8 @@ import type { Card, CardOption, CardReply } from "./contract";
 /**
  * What every card looks like, whatever it is. The same regions in the same
  * places: sender and label on top, the headline, a body that gives way, the
- * question, up to four options, and the free-text answers. The card never
- * changes its size to fit; only the body does.
+ * question, up to four options, and the free-text answers. The card hugs
+ * its content; only the body gives way when there is more than fits.
  */
 export function CardFrame({
   card,
@@ -50,6 +50,23 @@ export function CardFrame({
   const project = card.project ? projects.bySlug.get(card.project) : undefined;
   const hue = card.project ? projects.hue(card.project) : undefined;
   const hasDetail = !!card.detail;
+  // The fade only when the body is cut: a short body ends crisp.
+  const body = useRef<HTMLDivElement | null>(null);
+  const [clipped, setClipped] = useState(false);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: measure again when the card or the open detail swaps the body's content
+  useEffect(() => {
+    const element = body.current;
+    if (!element || typeof ResizeObserver === "undefined") return;
+    const measure = () =>
+      setClipped(element.scrollHeight > element.clientHeight + 1);
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(element);
+    if (element.firstElementChild) observer.observe(element.firstElementChild);
+    return () => observer.disconnect();
+  }, [card, detailOpen]);
+  /** A blocker, not a note: an agent's question, or someone stopped until you act. */
+  const waitsOnYou = !!card.question || !!card.waiting;
   const owner = sender?.ownerId ? actors.byId.get(sender.ownerId) : undefined;
   const source: Source = !card.from
     ? "system"
@@ -58,13 +75,11 @@ export function CardFrame({
       : !owner || owner.id === me.id
         ? "own"
         : "other";
+  // A person is named right below with their face: only an agent's or the
+  // system's origin needs a ribbon of its own.
   const ribbon =
     source === "person"
-      ? card.from?.handle === me.handle
-        ? t("webInbox.fromYou")
-        : t("webInbox.fromPerson", {
-            name: sender?.name ?? card.from?.handle ?? "",
-          })
+      ? null
       : source === "own"
         ? t("webInbox.yourAgent")
         : source === "other"
@@ -74,9 +89,9 @@ export function CardFrame({
   const factList = card.facts && (
     <dl className="grid gap-2.5 pt-1 pb-3 text-[15px] leading-[22px]">
       {card.facts.map(({ name, value }) => (
-        <div key={name} className="grid gap-0.5">
+        <div key={name} className="grid min-w-0 gap-0.5">
           <dt className="text-meta font-semibold text-text-2">{name}</dt>
-          <dd className="font-mono text-[13.5px] break-words whitespace-pre-wrap text-text">
+          <dd className="font-mono text-[13.5px] whitespace-pre-wrap text-text">
             {value}
           </dd>
         </div>
@@ -86,43 +101,43 @@ export function CardFrame({
 
   return (
     <div
-      className="relative flex h-full flex-col gap-3 overflow-y-auto px-[22px] pt-4 pb-[18px] max-md:gap-2 max-md:px-4"
+      className="relative flex max-h-[max(360px,calc(100dvh-220px-var(--dock,0px)))] min-w-0 flex-col gap-3 overflow-y-auto overscroll-contain tabular-nums wrap-anywhere [scrollbar-gutter:stable] [&_button]:touch-manipulation px-[22px] pt-4 pb-[18px] max-md:gap-2 max-md:px-4"
       data-form={card.question ? "question" : undefined}
     >
       <span
         aria-hidden="true"
-        className="pointer-events-none absolute inset-x-0 top-0 h-[200px] bg-[radial-gradient(90%_100%_at_85%_-20%,color-mix(in_oklab,var(--h)_44%,transparent),transparent_70%)]"
+        className="card-aura pointer-events-none absolute inset-x-0 top-0 h-[200px] bg-[radial-gradient(90%_100%_at_85%_-20%,color-mix(in_oklab,var(--h)_44%,transparent),transparent_70%)]"
         style={{
-          ["--h" as string]: card.question
+          ["--h" as string]: waitsOnYou
             ? "var(--color-glut)"
             : (hue ?? "var(--color-silber)"),
         }}
       />
+      {/* Someone is stopped until you act: the card is lit from its top edge. */}
+      {waitsOnYou && (
+        <span
+          aria-hidden="true"
+          className="edge-glut pointer-events-none absolute top-0 left-1/2 h-[3px] w-28 -translate-x-1/2 rounded-b-full"
+        />
+      )}
 
-      <div className="relative flex shrink-0 items-center justify-between gap-2">
-        <SourceRibbon source={source} label={ribbon} />
-        {project && (
-          <span
-            className="flex min-w-0 items-center gap-1.5 rounded-full py-1 pr-2.5 pl-2 text-meta font-semibold text-text shadow-[inset_0_0_0_1px_rgb(255_255_255/0.14)]"
-            style={{
-              background: `color-mix(in oklab, ${hue ?? "var(--color-silber)"} 26%, transparent)`,
-            }}
-          >
-            <Bead hue={hue} />
-            <span className="truncate">{project.name}</span>
-          </span>
-        )}
-      </div>
+      {ribbon && (
+        <div className="relative flex shrink-0 items-center gap-2">
+          <SourceRibbon source={source} label={ribbon} />
+        </div>
+      )}
 
       <div className="relative flex min-h-[38px] shrink-0 items-center gap-2.5 text-[14.5px]">
         {card.from ? (
           <span className="flex min-w-0 items-center gap-2.5">
-            {sender && (
+            {sender ? (
               <Avatar
                 actor={sender}
                 size="lg"
                 me={card.from.handle === me.handle}
               />
+            ) : (
+              <span aria-hidden="true" className="size-[38px] shrink-0" />
             )}
             <span className="min-w-0 leading-tight">
               <span
@@ -135,15 +150,25 @@ export function CardFrame({
               >
                 {sender?.kind === "human" ? sender.name : card.from.handle}
               </span>
-              <Sub card={card} />
+              <Sub card={card} project={project?.name} hue={hue} />
             </span>
           </span>
         ) : (
           <span className="min-w-0">
-            <Sub card={card} />
+            <Sub card={card} project={project?.name} hue={hue} />
           </span>
         )}
-        <span className="ml-auto flex shrink-0 items-center gap-2 self-start pt-1.5">
+        {/* The project sits in the header line itself: no empty corner above.
+            A phone moves it down onto the time line, where it never clips. */}
+        <span className="ml-auto flex max-w-[55%] min-w-0 items-center max-sm:shrink-0 gap-2.5 self-start pt-1.5">
+          {project && (
+            <span className="flex min-w-0 items-center gap-1.5 text-meta font-semibold text-text-2 max-sm:hidden">
+              <Bead hue={hue} />
+              <span className="truncate" title={project.name}>
+                {project.name}
+              </span>
+            </span>
+          )}
           <Chip
             tone={
               card.chip === "draft"
@@ -152,13 +177,14 @@ export function CardFrame({
                   ? "gold"
                   : "default"
             }
+            className="shrink-0"
           >
             {card.eyebrow}
           </Chip>
         </span>
       </div>
 
-      <h2 className="relative shrink-0 line-clamp-3 text-[25px] leading-[29px] font-semibold tracking-[-0.024em] text-balance break-words text-text">
+      <h2 className="relative shrink-0 line-clamp-3 text-[25px] leading-[29px] font-semibold tracking-[-0.024em] text-balance text-text">
         {card.title}
       </h2>
 
@@ -180,11 +206,16 @@ export function CardFrame({
           // Arrows scroll the text here, they do not move the stack.
           if (event.key.startsWith("Arrow")) event.stopPropagation();
         }}
+        ref={body}
         className={cx(
-          "relative min-h-0 flex-1 overscroll-contain rounded-[10px] outline-none focus-visible:outline-2 focus-visible:outline-strom",
+          "relative min-h-0 shrink overscroll-contain rounded-[10px] outline-none focus-visible:outline-2 focus-visible:outline-strom",
           detailOpen || card.facts
-            ? "min-h-24 touch-pan-y overflow-y-auto"
-            : "overflow-hidden [mask-image:linear-gradient(to_bottom,#000_calc(100%-28px),transparent)]",
+            ? "max-h-[clamp(160px,calc(100dvh-440px),440px)] min-h-24 touch-pan-y overflow-y-auto"
+            : "max-h-[clamp(96px,calc(100dvh-560px),300px)] overflow-hidden",
+          !detailOpen &&
+            !card.facts &&
+            clipped &&
+            "[mask-image:linear-gradient(to_bottom,#000_calc(100%-28px),transparent)]",
         )}
       >
         {detailOpen && card.detail ? (
@@ -195,7 +226,7 @@ export function CardFrame({
         ) : (
           <>
             {card.body && (
-              <p className="text-[16.5px] leading-6 whitespace-pre-line break-words text-contrast/90">
+              <p className="text-[16.5px] leading-6 whitespace-pre-line text-contrast/90">
                 {card.body}
               </p>
             )}
@@ -221,7 +252,7 @@ export function CardFrame({
               tabIndex={active ? 0 : -1}
               onClick={onToggleDetail}
               aria-expanded={detailOpen}
-              className="press -my-2 flex min-h-11 shrink-0 items-center gap-1.5 rounded-control px-2 text-meta font-semibold text-strom outline-none focus-visible:outline-2 focus-visible:outline-strom"
+              className="press -my-2 flex min-h-11 shrink-0 items-center gap-1.5 rounded-control px-2 text-meta font-semibold text-strom-ink outline-none focus-visible:outline-2 focus-visible:outline-strom"
             >
               {detailOpen ? t("webInbox.less") : t("webInbox.details")}
               <Kbd keys={["D"]} />
@@ -232,7 +263,7 @@ export function CardFrame({
 
       <div className="relative flex shrink-0 flex-col gap-2">
         {card.selection && (
-          <fieldset disabled={!active} className="grid gap-1">
+          <fieldset disabled={!active} className="grid min-w-0 gap-1">
             <legend className="text-meta text-text-2">
               {card.selection.legend ?? t("webUi.multipleAnswers")}
             </legend>
@@ -302,7 +333,16 @@ export function CardFrame({
   );
 }
 
-function Sub({ card }: { card: Card }) {
+function Sub({
+  card,
+  project,
+  hue,
+}: {
+  card: Card;
+  /** Shown on a phone only, where the header line has no room for it. */
+  project?: string;
+  hue?: string | null;
+}) {
   const t = useT();
   const language = useLanguage();
   return (
@@ -312,7 +352,9 @@ function Sub({ card }: { card: Card }) {
           {t("taskHandover.viaAgent", { agent: card.from.viaAgent })} ·
         </span>
       )}
-      <span className="shrink-0">{timeAgo(card.at, undefined, language)}</span>
+      <span className="max-w-full truncate whitespace-nowrap">
+        {timeAgo(card.at, undefined, language)}
+      </span>
       {card.meta?.map((piece, index) => (
         <span
           key={piece}
@@ -327,6 +369,13 @@ function Sub({ card }: { card: Card }) {
           {piece}
         </span>
       ))}
+      {project && (
+        <span className="flex min-w-0 items-center gap-1.5 font-semibold sm:hidden">
+          <span aria-hidden="true">·</span>
+          <Bead hue={hue} />
+          <span className="whitespace-nowrap">{project}</span>
+        </span>
+      )}
     </span>
   );
 }
@@ -334,9 +383,9 @@ function Sub({ card }: { card: Card }) {
 type Source = "person" | "own" | "other" | "system";
 
 /**
- * Who it comes from, as a form and not a line of grey text: a person is a
- * solid silver plate, your own agent a blue one with the spark, another
- * person's agent the same spark on a dashed outline.
+ * Where it comes from when the header cannot say it: your own agent is a
+ * blue plate with the spark, another person's agent the same spark on a
+ * dashed outline. A person needs none; their face and name sit right below.
  */
 function SourceRibbon({ source, label }: { source: Source; label: string }) {
   return (
@@ -344,8 +393,6 @@ function SourceRibbon({ source, label }: { source: Source; label: string }) {
       data-source={source}
       className={cx(
         "flex min-w-0 shrink items-center gap-1.5 rounded-full py-1 pr-3 pl-2.5 text-meta font-semibold",
-        source === "person" &&
-          "bg-silber/90 text-[#0b0e1a] shadow-[inset_0_1px_0_rgb(255_255_255/0.6)]",
         source === "own" &&
           "bg-strom/25 text-strom-ink shadow-[inset_0_0_0_1px_rgb(111_157_255/0.55)]",
         source === "other" &&
@@ -403,14 +450,19 @@ function OptionRow({
       )}
     >
       <Kbd keys={[String(index + 1)]} />
-      <span className="min-w-0 flex-1 truncate">{option.label}</span>
+      <span className="min-w-0 flex-1 truncate" title={option.label}>
+        {option.label}
+      </span>
       {armed ? (
         <span className="shrink-0 text-meta font-semibold">
           {t("webInbox.again")}
         </span>
       ) : (
         option.hint && (
-          <span className="shrink-0 text-meta font-normal opacity-75">
+          <span
+            className="max-w-2/5 truncate text-meta font-medium opacity-90"
+            title={option.hint}
+          >
             {option.hint}
           </span>
         )
@@ -470,7 +522,7 @@ function ReplyRow({
           inputRef?.(button);
         }}
         disabled={disabled}
-        className="well h-12 w-full rounded-[15px] px-4 text-left text-text"
+        className="well h-12 w-full truncate rounded-[15px] px-4 text-left text-text"
         onClick={() => {
           focusOnOpen.current = true;
           setClosed(false);
@@ -557,7 +609,7 @@ function ReplyRow({
           disabled={
             disabled || (secret ? !filled : !value.trim() && !reply.optional)
           }
-          className="press h-12 shrink-0 rounded-[15px] bg-fill-2 px-4 text-[14.5px] font-semibold text-text shadow-[inset_0_0_0_1px_var(--color-line)] outline-none hover-fine:bg-fill-3 focus-visible:outline-2 focus-visible:outline-strom disabled:opacity-40"
+          className="press h-12 max-w-1/2 shrink-0 truncate rounded-[15px] bg-fill-2 px-4 text-[14.5px] font-semibold text-text shadow-[inset_0_0_0_1px_var(--color-line)] outline-none hover-fine:bg-fill-3 focus-visible:outline-2 focus-visible:outline-strom disabled:opacity-40"
         >
           {reply.label}
         </button>

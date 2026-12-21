@@ -126,7 +126,10 @@ export function DigestBody({ item }: { item: InboxItem }) {
 
   const lines = item.digestLines ?? [];
   return (
-    <div data-memory-digest="">
+    <div
+      data-memory-digest=""
+      className="min-w-0 tabular-nums wrap-anywhere [&_button]:touch-manipulation"
+    >
       <div className="flex flex-wrap items-start gap-3">
         <span className="mt-0.5 text-strom">
           <IconWiki size={18} />
@@ -188,7 +191,7 @@ export function DigestBody({ item }: { item: InboxItem }) {
                         onClick={() =>
                           openTask(Number(line.ref.replace(/^Z-/, "")))
                         }
-                        className="text-left hover-fine:underline"
+                        className="text-left hover-fine:underline pointer-coarse:min-h-10"
                       >
                         {line.label}
                       </button>
@@ -278,7 +281,7 @@ export function DigestBody({ item }: { item: InboxItem }) {
                             ? "vorschlaege"
                             : undefined
                         }
-                        className="inline-flex h-8 items-center rounded-full px-2.5 text-meta font-medium text-strom hover-fine:bg-fill-2"
+                        className="inline-flex h-8 items-center pointer-coarse:h-10 rounded-full px-2.5 text-meta font-medium text-strom hover-fine:bg-fill-2"
                       >
                         {line.kind === "lint" || line.kind === "fact_flag"
                           ? t("webInbox.review")

@@ -827,7 +827,17 @@ pub fn run_section(
                 .flex_wrap()
                 .center_y()
                 .child(bead(tone, 7.0))
-                .child(label(caption, META, tone))
+                // The bead carries the light; the words use the ink of their tone, which
+                // holds 4.5:1 on every look (Schimmer cyan and Bernstein do not on white).
+                .child(label(caption, META, if tone == hex(SCHIMMER[0]) {
+                    agent_ink()
+                } else if tone == glut() {
+                    glut_ink()
+                } else if tone == bernstein() {
+                    text_1()
+                } else {
+                    tone
+                }))
                 .child(label(&run.handle, MONO, text_2()))
                 .children(ago(Some(&run.started_at)).map(|when| label(when, META, text_3())))
                 .child(el().grow(1.0))

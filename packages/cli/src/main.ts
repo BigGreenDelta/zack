@@ -52,6 +52,7 @@ import {
   removeConnection,
   updateStandingBlocks,
 } from "./connect-install.ts";
+import { crmUsage, runCrmCommand } from "./crm-command.ts";
 import { doctor, wakeLines } from "./doctor.ts";
 import {
   embeddedManifest,
@@ -82,6 +83,7 @@ import {
 } from "./local.ts";
 import { runManaged } from "./managed-runner.ts";
 import { importOutline } from "./outline.ts";
+import { chatUsage, runChatCommand } from "./relay-command.ts";
 import { manageRunner } from "./runner-service.ts";
 import { getCredential } from "./secrets.ts";
 import { signalReference, wakeMessage } from "./session-wake.ts";
@@ -441,6 +443,15 @@ async function main(argv: string[]) {
     await getCredential(credential, rest.slice(1));
     return;
   }
+  if (first === "crm") {
+    if (help) {
+      console.log(crmUsage);
+      return;
+    }
+    const result = await runCrmCommand(rest, { json });
+    print(result.data, result.summary, [], json, result.text);
+    return;
+  }
   const discovery =
     help ||
     first === "commands" ||
@@ -530,6 +541,18 @@ Example: ${builtin.example}`);
       return;
     }
     await connectCommand(first, connectFlags(input), json);
+    return;
+  }
+  if (first === "chat" || first === "relay") {
+    if (help) {
+      console.log(chatUsage);
+      return;
+    }
+    const result = await runChatCommand(
+      json && !rest.includes("--json") ? [...rest, "--json"] : rest,
+    );
+    if (result)
+      print(result.data, result.summary, result.next, json, result.text);
     return;
   }
   if (first === "skills") {

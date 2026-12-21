@@ -153,22 +153,29 @@ fn form(state: &State, form: &InviteForm) -> El {
         )
 }
 
-/// "Einladungen" on the team page; the owner only.
+/// "Einladen" in Team's top bar; the owner only.
+pub fn button(state: &State) -> Option<El> {
+    owner(state).then(|| {
+        ghost("invite-open", messages::desktop_invites_invite(), Some(&icons::PLUS), State::open_invite)
+            .disabled(state.agents.invites.form.is_some())
+    })
+}
+
+/// The invite form and the open invitations above the roster; the owner only. Nothing shows
+/// while there is neither.
 pub fn section(state: &State) -> Option<El> {
     if !owner(state) {
         return None;
     }
     let invites = &state.agents.invites;
-    let mut section = col().key("invitations").w_full().gap(8.0).px(8.0).child(
-        row()
-            .w_full()
-            .center_y()
-            .child(label(messages::desktop_invites_invites(), TITLE, text_1()).grow(1.0))
-            .child(
-                ghost("invite-open", messages::desktop_invites_invite(), Some(&icons::PLUS), State::open_invite)
-                    .disabled(invites.form.is_some()),
-            ),
-    );
+    let pending = matches!(&invites.list, Some(Ok(list)) if !list.invitations.is_empty());
+    if invites.form.is_none() && !pending && !matches!(invites.list, Some(Err(_))) {
+        return None;
+    }
+    let mut section = col().key("invitations").w_full().gap(8.0).px(8.0);
+    if pending {
+        section = section.child(label(messages::desktop_invites_invites(), EYEBROW, text_2()).pl(2.0));
+    }
     if let Some(open) = &invites.form {
         section = section.child(form(state, open));
     }

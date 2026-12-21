@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { Link, useNavigate } from "@tanstack/react-router";
+import { Link, useLocation, useNavigate } from "@tanstack/react-router";
 import { useEffect, useRef, useState } from "react";
 import { useLanguage, useT } from "../i18n";
 import { useSignOut } from "../lib/auth-client";
@@ -41,7 +41,7 @@ import { Tooltip } from "../ui/Tooltip";
 import { Wordmark } from "../ui/Wordmark";
 import { usePlaceVisible } from "./areas";
 import { shellQueries, useInboxCount, useMe, useProjects } from "./data";
-import { type NavItem, navGroups } from "./nav";
+import { inRail, type NavItem, navGroups, railPlace } from "./nav";
 import { useNewTask } from "./new-task";
 import { tiersScript, useClosedTiers } from "./rail-tiers";
 import { useShell } from "./shell-state";
@@ -60,7 +60,7 @@ export function toggleRail() {
 
 /** A destination. The current one is a lit strip of glass. */
 const itemClass =
-  "group/item relative flex h-8 shrink-0 items-center short:h-7 gap-[11px] rounded-[10px] px-2.5 text-[14.5px] font-medium text-contrast/90 outline-none transition-[background-color] duration-150 ease-out hover-fine:bg-fill-2 active:bg-fill-1 focus-visible:outline-solid data-[status=active]:text-contrast data-[status=active]:glass-lit rail-collapsed:w-10 rail-collapsed:justify-center rail-collapsed:px-0 pointer-coarse:h-11 pointer-coarse:text-lede";
+  "group/item relative flex h-8 shrink-0 items-center short:h-7 gap-[11px] rounded-[10px] px-2.5 text-[14.5px] font-medium text-contrast/90 outline-none transition-[background-color,color] duration-150 ease-out hover-fine:bg-fill-2 hover-fine:text-contrast active:bg-fill-1 active:duration-0 focus-visible:outline-solid data-[status=active]:text-contrast data-[status=active]:glass-lit rail-collapsed:w-10 rail-collapsed:justify-center rail-collapsed:px-0 pointer-coarse:h-11 pointer-coarse:text-lede";
 
 /** Destinations a task can be dropped on: the same as P, B and the pinboard. */
 const taskDrops: Partial<Record<NavItem["to"], TaskDrop>> = {
@@ -73,12 +73,23 @@ function NavLink({ item, count }: { item: NavItem; count?: number }) {
   const t = useT();
   const Icon = item.icon;
   const drop = useTaskDrop<HTMLAnchorElement>(taskDrops[item.to] ?? null);
+  // Backlog lives under Heute, Agents and Verlauf under Team: there the
+  // place they belong to stays lit.
+  const lit = useLocation({
+    select: (location) =>
+      location.pathname !== item.to && railPlace(location.pathname) === item.to,
+  });
   const link = (
     <Link
       ref={drop.ref}
       to={item.to}
       activeOptions={{ exact: item.to === "/" }}
-      className={cx(itemClass, dropClass[drop.phase])}
+      aria-current={lit ? "page" : undefined}
+      className={cx(
+        itemClass,
+        lit && "glass-lit text-contrast",
+        dropClass[drop.phase],
+      )}
     >
       <Icon
         size={17}
@@ -88,7 +99,7 @@ function NavLink({ item, count }: { item: NavItem; count?: number }) {
         {t(item.label)}
       </span>
       {count ? (
-        <span className="chrome-face tabular flex h-5 min-w-[22px] items-center justify-center rounded-full px-1.5 text-[12px] font-bold rail-collapsed:absolute rail-collapsed:-top-0.5 rail-collapsed:-right-0.5 rail-collapsed:h-4 rail-collapsed:min-w-4 rail-collapsed:px-1 rail-collapsed:text-[10px]">
+        <span className="chrome-face tabular flex h-5 min-w-[22px] shrink-0 items-center justify-center rounded-full px-1.5 text-[12px] leading-none font-bold rail-collapsed:absolute rail-collapsed:-top-0.5 rail-collapsed:-right-0.5 rail-collapsed:h-4 rail-collapsed:min-w-4 rail-collapsed:px-1 rail-collapsed:text-[10px]">
           {count}
           <span className="sr-only"> {t("shell.unread")}</span>
         </span>
@@ -342,7 +353,7 @@ function RailNewTask() {
         data-sound="press"
         onClick={newTask}
         aria-label={t("shell.newTask")}
-        className="press group mt-2 flex h-[46px] short:h-10 w-full shrink-0 items-center gap-2.5 rounded-full bg-control pr-3 pl-[5px] text-left shadow-[inset_0_1px_0_rgb(255_255_255/0.14),inset_0_0_0_1px_rgb(255_255_255/0.07)] outline-none transition-[background-color] duration-150 hover-fine:bg-control-hover focus-visible:outline-solid rail-collapsed:size-[46px] rail-collapsed:justify-center rail-collapsed:px-0"
+        className="press group mt-2 flex h-[46px] short:h-10 w-full shrink-0 items-center gap-2.5 rounded-full bg-control pr-3 pl-[5px] text-left shadow-[var(--specular),inset_0_0_0_1px_var(--color-line)] outline-none transition-[background-color] duration-150 hover-fine:bg-control-hover focus-visible:outline-solid rail-collapsed:size-[46px] rail-collapsed:justify-center rail-collapsed:px-0"
       >
         <span className="chrome-orb grid size-9 shrink-0 place-items-center rounded-full transition-[filter] duration-150 group-hover:brightness-[1.08]">
           <IconPlus size={17} strokeWidth={1.8} />
@@ -351,6 +362,80 @@ function RailNewTask() {
           {t("shell.newTask")}
         </span>
         <Kbd shortcut="newTask" className="rail-collapsed:hidden" />
+      </button>
+    </Tooltip>
+  );
+}
+
+/**
+ * The quiet "Mehr" at the foot of the rail. Expanded, it holds the places
+ * kept out of the list (Ideen, Asse, Schlüssel, only those switched on) and
+ * a jump to Agents. Collapsed, the rail keeps five icons (`compact` in
+ * `nav.ts`) and every other place is one tap away here.
+ */
+function RailMore({ collapsed }: { collapsed: boolean }) {
+  const t = useT();
+  const visible = usePlaceVisible();
+  const navigate = useNavigate();
+  const path = useLocation({ select: (location) => location.pathname });
+  const rest = navGroups
+    .flatMap((group) => group.items)
+    .filter(
+      (item) =>
+        visible(item.to) &&
+        (item.secondary ||
+          (collapsed ? inRail(item) && !item.compact : item.to === "/agents")),
+    )
+    // Agents last: a jump into Team, not a place of its own.
+    .sort((a, b) => Number(a.to === "/agents") - Number(b.to === "/agents"));
+  if (!rest.length) return null;
+  const current = rest.some(
+    (item) => item.secondary && railPlace(path) === item.to,
+  );
+  const items = rest.map((item) => ({
+    id: item.to,
+    label: t(item.label),
+    icon: <item.icon size={15} />,
+    shortcut: item.shortcut,
+    onSelect: () => void navigate({ to: item.to }),
+  }));
+  return (
+    <Menu
+      align="start"
+      label={t("shell.more")}
+      items={items}
+      trigger={
+        <button
+          type="button"
+          aria-label={collapsed ? t("shell.more") : undefined}
+          className={cx(
+            itemClass,
+            "w-full text-left text-text-2 data-[popup-open]:bg-fill-2 data-[popup-open]:text-contrast",
+            current && "glass-lit text-contrast",
+          )}
+        >
+          <IconMore size={17} className="shrink-0 opacity-85" />
+          {!collapsed && (
+            <span className="flex-1 truncate">{t("shell.more")}</span>
+          )}
+        </button>
+      }
+    />
+  );
+}
+
+/** Settings, one quiet icon beside the account. */
+function RailSettings() {
+  const t = useT();
+  return (
+    <Tooltip content={t("shell.settings")} side="right">
+      <button
+        type="button"
+        onClick={openSettings}
+        aria-label={t("shell.settings")}
+        className="press flex size-9 shrink-0 items-center justify-center rounded-[10px] text-text-2 outline-none transition-[background-color,color] duration-150 hover-fine:bg-fill-2 hover-fine:text-text focus-visible:outline-solid pointer-coarse:size-11 rail-collapsed:hidden"
+      >
+        <IconSettings size={17} />
       </button>
     </Tooltip>
   );
@@ -387,7 +472,7 @@ function keepRoom(tree: HTMLElement) {
 
 /**
  * Whether a scroll area hides content below its bottom edge. The rail hides
- * its scrollbar, so a fade says that Verlauf and Agents are further down
+ * its scrollbar, so a fade says that Wiki and Team are further down
  * when the project tree pushes them out of view.
  */
 function useMoreBelow(onMeasure?: (element: HTMLElement) => void) {
@@ -460,7 +545,7 @@ export function Rail({
               type="button"
               onClick={toggleRail}
               aria-label={t("shell.sidebarToggle")}
-              className="flex size-8 items-center justify-center rounded-[10px] text-text-2 outline-none transition-colors duration-150 hover-fine:bg-fill-2 hover-fine:text-text focus-visible:outline-solid active:scale-[0.92]"
+              className="press flex size-8 items-center justify-center rounded-[10px] text-text-2 outline-none transition-[background-color,color,transform] duration-150 hover-fine:bg-fill-2 hover-fine:text-text focus-visible:outline-solid pointer-coarse:size-11"
             >
               <IconSidebar />
             </button>
@@ -495,14 +580,23 @@ export function Rail({
         {navGroups.map((group, index) => (
           <section
             key={group.label ?? group.items[0]?.to}
+            hidden={
+              !group.items.some((item) => inRail(item) && visible(item.to))
+            }
             aria-label={group.label && t(group.label)}
             className={cx(
               "flex flex-col",
               group.items.some((item) => item.tree)
                 ? "min-h-[min(150px,100%)] shrink rail-collapsed:min-h-0"
                 : "shrink-0",
-              index > 0 &&
-                "mt-4 short:mt-1.5 short:border-t short:border-line short:pt-1.5 rail-collapsed:mt-3 rail-collapsed:border-t rail-collapsed:border-line rail-collapsed:pt-3",
+              // The workspace group sits at the foot, under one hairline.
+              group.footer
+                ? cx(
+                    "border-t border-line pt-2 short:pt-1.5 rail-collapsed:hidden",
+                    inDrawer ? "mt-4" : "mt-auto",
+                  )
+                : index > 0 &&
+                    "mt-4 short:mt-1.5 short:border-t short:border-line short:pt-1.5 rail-collapsed:mt-3 rail-collapsed:border-t rail-collapsed:border-line rail-collapsed:pt-3",
             )}
           >
             {group.label && (
@@ -512,13 +606,15 @@ export function Rail({
             )}
             <ul className="flex min-h-0 flex-col rail-collapsed:items-center">
               {group.items
-                .filter((item) => visible(item.to))
+                .filter((item) => inRail(item) && visible(item.to))
                 .map((item) => (
                   <li
                     key={item.to}
                     className={cx(
                       "relative",
                       item.tree ? "flex min-h-0 flex-col" : "shrink-0",
+                      // Collapsed, the rail keeps the five daily places; the rest is under "Mehr".
+                      !item.compact && "rail-collapsed:hidden",
                     )}
                   >
                     <NavLink
@@ -528,9 +624,19 @@ export function Rail({
                     {item.tree && <ProjectTree inDrawer={inDrawer} />}
                   </li>
                 ))}
+              {group.footer && (
+                <li className="shrink-0 rail-collapsed:hidden">
+                  <RailMore collapsed={false} />
+                </li>
+              )}
             </ul>
           </section>
         ))}
+        {!inDrawer && (
+          <div className="mt-auto hidden shrink-0 border-t border-line pt-3 rail-collapsed:flex">
+            <RailMore collapsed />
+          </div>
+        )}
       </div>
 
       <div className="mt-2 rail-collapsed:hidden">
@@ -542,8 +648,16 @@ export function Rail({
         </div>
       )}
       {!inDrawer && <RailNewTask />}
-      <div className={inDrawer ? "mt-3" : "mt-2"}>
-        <CurrentUser />
+      <div
+        className={cx(
+          "flex items-center gap-1 rail-collapsed:flex-col",
+          inDrawer ? "mt-3" : "mt-2",
+        )}
+      >
+        <div className="min-w-0 flex-1 rail-collapsed:flex-none">
+          <CurrentUser />
+        </div>
+        <RailSettings />
       </div>
     </nav>
   );

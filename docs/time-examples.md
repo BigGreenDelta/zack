@@ -266,19 +266,19 @@ First read the figures and their `revision` with `zack time invoice_draft --ids 
 
 - CLI `zack project create consulting Consulting --tier beratung --client "Example Client" --billable`
 - REST `POST /api/v1/op/project.create` with `{"slug":"consulting","name":"Consulting","tier":"beratung","client":"Example Client","billable":true}`
-- MCP `zack_project` with `{"action":"create","slug":"consulting","name":"Consulting","tier":"beratung","client":"Example Client","billable":true}`
+- Code Mode `apply` `project.create` with `{"slug":"consulting","name":"Consulting","tier":"beratung","client":"Example Client","billable":true}`
 
 ### `project.update`
 
 - CLI `zack project update consulting --hourly-rate-cents 12000 --budget-minutes 4800`
 - REST `POST /api/v1/op/project.update` with `{"slug":"consulting","hourlyRateCents":12000,"budgetMinutes":4800}`
-- MCP `zack_project` with `{"action":"update","slug":"consulting","hourlyRateCents":12000,"budgetMinutes":4800}`
+- Code Mode `apply` `project.update` with `{"slug":"consulting","hourlyRateCents":12000,"budgetMinutes":4800}`
 
 ### `project.get`
 
 - CLI `zack project get consulting`
 - REST `POST /api/v1/op/project.get` with `{"slug":"consulting"}`
-- MCP `zack_project` with `{"action":"get","slug":"consulting"}`
+- Code Mode `zack.project.get({ slug: "consulting" })`
 
 ### `project.list`
 

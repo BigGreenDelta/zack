@@ -1,4 +1,5 @@
 import { and, desc, eq, isNull, ne, sql } from "drizzle-orm";
+import { resultRows } from "../db/index.ts";
 import * as s from "../db/schema.ts";
 import { sourceVisible } from "../meetings/visibility.ts";
 import type { OpContext } from "./define.ts";
@@ -9,27 +10,24 @@ export const passageLimit = 5;
 const passageChars = 420;
 const candidates = 12;
 
-// Question words and fillers that say nothing about where an answer is.
-const stopwords = new Set(
-  "aber alle als also am an auch auf aus bei bin bis bitte das dass dem den der des die dies diese doch du ein eine einen einem einer eigentlich er es für hat hatte ich ihr im in ist ja jetzt kann man mit nach nicht noch nur ob oder schon sein sich sie sind so über um und uns von vor war was wann warum welche welcher wer wie wieder wir wird wo zu zum zur and are can did does for from has have how into not that the their them they this was were what when where which who why will with you".split(
-    " ",
-  ),
-);
-
-/** The query's words worth matching, lowercase, at most eight. */
-export function passageTerms(query: string) {
-  return [
-    ...new Set(
-      query
-        .toLowerCase()
-        .split(/[^\p{L}\p{N}]+/u)
-        .filter((word) => word.length >= 3 && !stopwords.has(word)),
-    ),
-  ].slice(0, 8);
+/** Keep the original words for compound prefixes and PostgreSQL's lexemes for snippets. */
+async function passageTerms(ctx: OpContext, query: string) {
+  const words = query
+    .toLowerCase()
+    .split(/[^\p{L}\p{N}]+/u)
+    .filter((word) => word.length >= 3);
+  if (!words.length) return [];
+  return resultRows<{ word: string; lexeme: string }>(
+    await ctx.db.execute(sql`
+      select word, lexeme
+      from unnest(string_to_array(${words.join(" ")}, ' ')) with ordinality as terms(word, pos)
+      cross join lateral unnest(tsvector_to_array(to_tsvector('german', word))) as stems(lexeme)
+      group by word, lexeme
+      order by min(pos)
+      limit 8
+    `),
+  );
 }
-
-// German inflection and compounds: a word matches by its first letters.
-const stem = (term: string) => term.slice(0, Math.max(4, term.length - 3));
 
 export type Passage = {
   type: "page" | "entry" | "timeline" | "source";
@@ -67,24 +65,23 @@ function plain(text: string) {
     .trim();
 }
 
-/**
- * The paragraph of `text` that holds most of the terms, and how many. A term
- * in the record's title counts for each of its paragraphs: a page found by
- * its name answers with its first paragraph.
- */
-export function bestParagraph(text: string, terms: string[], title = "") {
-  const named = title.toLowerCase();
-  const stems = terms.map(stem);
+// Locate PostgreSQL's lexemes in the original spelling, including accents.
+const fold = (value: string) =>
+  value.toUpperCase().normalize("NFD").replace(/\p{M}/gu, "");
+
+/** Prefer the paragraph covering most terms, then the first for title-only hits. */
+function bestParagraph(text: string, lexemes: Set<string>, title = "") {
+  const named = fold(title);
   let best = { passage: "", score: 0, at: -1 };
   for (const block of text.split(/\n\s*\n|\n(?=\s*[-*] )/)) {
     const paragraph = plain(block);
     if (!paragraph) continue;
-    const lower = paragraph.toLowerCase();
+    const folded = fold(paragraph);
     let score = 0;
     let titleHit = false;
     let at = -1;
-    for (const part of stems) {
-      const found = lower.indexOf(part);
+    for (const part of lexemes) {
+      const found = folded.indexOf(part);
       if (found < 0) {
         if (named.includes(part)) titleHit = true;
         continue;
@@ -123,15 +120,16 @@ export async function searchPassages(
     wiki: boolean;
   },
 ): Promise<Passage[]> {
-  const terms = passageTerms(input.query);
+  const terms = await passageTerms(ctx, input.query);
   if (!terms.length) return [];
   const vis = memoryVisibility(ctx.actor);
   // A meeting's content stays with its owner (and the owner's agents) until
   // it is shared: its source, and anything that points at that source.
   const reader = ctx.actor.ownerId ?? ctx.actor.id;
   const meetingOpen = sql`not exists (select 1 from meeting m where m.source_id = ${s.timelineEntry.sourceId} and not (m.owner_id = ${reader} or m.shared_at is not null))`;
-  const de = sql`to_tsquery('german', ${terms.join(" | ")})`;
-  const simple = sql`to_tsquery('simple', ${terms.map((t) => `${t}:*`).join(" | ")})`;
+  const lexemes = new Set(terms.map((term) => fold(term.lexeme)));
+  const de = sql`to_tsquery('german', ${terms.map((t) => t.word).join(" | ")})`;
+  const simple = sql`to_tsquery('simple', ${terms.map((t) => `${t.word}:*`).join(" | ")})`;
   const matches = (text: unknown) =>
     sql`(to_tsvector('german', ${text}) @@ ${de} or to_tsvector('simple', ${text}) @@ ${simple})`;
   const rank = (text: unknown) =>
@@ -336,7 +334,7 @@ export async function searchPassages(
       if (!text?.trim()) return [];
       const best = bestParagraph(
         text,
-        terms,
+        lexemes,
         [rest.title, ...(aliases ?? [])].join(" "),
       );
       const time = new Date(at).getTime();

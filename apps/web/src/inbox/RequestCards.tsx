@@ -56,7 +56,7 @@ export function RequestLog({ task }: { task?: number }) {
         {rows.map((row) => (
           <li
             key={row.id}
-            className="glass-tile rounded-[14px] p-3 wrap-anywhere"
+            className="glass-tile min-w-0 rounded-[14px] p-3 tabular-nums wrap-anywhere"
           >
             <Link to="/inbox" search={{ r: row.id }} className="font-semibold">
               {row.question.question}
@@ -135,7 +135,7 @@ export function HandoffLog() {
   });
   return (
     <>
-      <div className="flex flex-wrap gap-2">
+      <div className="flex flex-wrap gap-2 [&_button]:touch-manipulation pointer-coarse:[&_button]:min-h-10">
         {(
           [
             ["webInbox.handovers", false],
@@ -182,7 +182,7 @@ export function HandoffLog() {
           return (
             <li
               key={row.id}
-              className="glass-tile grid gap-1 rounded-[14px] p-3 wrap-anywhere"
+              className="glass-tile grid min-w-0 gap-1 rounded-[14px] p-3 tabular-nums wrap-anywhere [&_button]:touch-manipulation pointer-coarse:[&_button]:min-h-10"
             >
               {outgoing ? (
                 <span className="font-semibold">{row.question.question}</span>
@@ -254,10 +254,10 @@ export function HandoffLog() {
                         maxLength={fieldLimits.requestStopReason}
                         value={reason}
                         onChange={(event) => setReason(event.target.value)}
-                        className="rounded-control bg-fill-1 px-3 py-2"
+                        className="min-w-0 rounded-control bg-fill-1 px-3 py-2 pointer-coarse:min-h-10"
                       />
                     </label>
-                    <div className="flex gap-2">
+                    <div className="flex flex-wrap gap-2 [&_button]:touch-manipulation pointer-coarse:[&_button]:min-h-10">
                       <Button
                         type="submit"
                         disabled={!reason.trim() || stop.isPending}
@@ -299,7 +299,7 @@ export function HandoffLog() {
         })}
       </ul>
       {(before || data?.before) && (
-        <div className="flex gap-2">
+        <div className="flex flex-wrap gap-2 [&_button]:touch-manipulation pointer-coarse:[&_button]:min-h-10">
           {before && (
             <Button onClick={() => setCursors(cursors.slice(0, -1))}>
               {t("webInbox.newer")}

@@ -18,12 +18,13 @@ description: Zack CLI, MCP and Code Mode reference. Start with prime.
 ## Session start
 
 - **CLI:** `zack prime --since last` (`zack commands --json` for inputs).
-- **MCP:** `zack_prime` with `{"action":"prime","since":"last"}`. Guides via `zack_docs`: `{"action":"list"}` and `{"action":"get","name":"skill/tasks"}`; exact schemas with `{"action":"get","name":"operations","operation":"task.claim"}`.
+- **Code Mode** (`/mcp/code`, any MCP client): `search` finds signatures, `execute` reads and computes (`return await zack.prime({ since: "last" })`), `apply` writes `{"writes":[{"op":"task.claim","input":{"id":"Z-12"}}],"idempotencyKey":"<uuid>"}`.
+- **Grouped MCP** (`/mcp`): `zack_prime` with `{"action":"prime","since":"last"}`; guides and schemas via `zack_docs` (`{"action":"get","name":"operations","operation":"task.claim"}`).
 - **REST:** bearer token to `POST /api/v1/op/<name>` (schemas: `GET /api/v1/ops?name=task.claim`). Keep full names (`task.claim`, `me`, `sweep`); for `inbox.clear`, rename `resolution` to `action`.
 
 If unclear scope blocks progress, send one `request.clarify` card (≤3 questions), noting what you searched and found.
 
-Use plain `zack wait` for listener-only connections. Direct resume needs a Work connection and a registered local session. See [requests](references/requests.md).
+Direct resume needs a Work connection and a registered local session. See [requests](references/requests.md).
 
 ## Writing to people
 
@@ -41,7 +42,7 @@ Reply in the person's language, action and facts first; the manual holds the wri
 - [Administration](references/admin.md) — projects, actors, tokens, history, deletion; [connecting](references/connect.md).
 - [Meetings](references/meetings.md).
 - [Background AI](references/ai.md) — sources the model could not process.
-- [Code Mode](references/code-mode.md) — batch operations and filtered programs.
+- [Code Mode](references/code-mode.md) — read and filter in `execute`, write with `apply`.
 
 ## Workflow skills and starter prompts
 

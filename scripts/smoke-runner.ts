@@ -98,8 +98,8 @@ async function authorize() {
   ownerToken = (await api("token.create", { name: profile })).token;
 }
 
-async function mcp(name: string, args: Record<string, unknown>) {
-  const response = await fetch(`${origin}/mcp`, {
+async function mcp(name: "execute" | "apply", args: Record<string, unknown>) {
+  const response = await fetch(`${origin}/mcp/code`, {
     method: "POST",
     headers: {
       authorization: `Bearer ${ownerToken}`,
@@ -118,8 +118,10 @@ async function mcp(name: string, args: Record<string, unknown>) {
   const reply = JSON.parse(
     body.startsWith("{") ? body : (/^data: (.*)$/m.exec(body)?.[1] ?? "{}"),
   );
-  assert.equal(reply.result?.isError, undefined);
-  return reply.result?.structuredContent?.data;
+  assert.equal(reply.result?.isError, undefined, body);
+  if (name === "apply")
+    return reply.result?.structuredContent?.results?.[0]?.data;
+  return JSON.parse(reply.result?.content?.[0]?.text ?? "{}").result;
 }
 
 await authorize();
@@ -278,7 +280,9 @@ try {
   const selected = { agent, harness: "fixture" };
   await api("worker.set-default", { scope: "personal", selection: selected });
   const task = await create("Fixture ohne Repo");
-  await mcp("zack_worker", { action: "assign", task });
+  await mcp("apply", {
+    writes: [{ op: "worker.assign", input: { task } }],
+  });
   const successful = await until(() => run(task, "succeeded"));
   assert.equal(successful.evidence, "Testausgabe geprüft");
   assert(
@@ -288,7 +292,11 @@ try {
   );
   assert.equal((await api("task.get", { id: task })).status, "review");
   assert(
-    (await mcp("zack_run", { action: "list", task }))[0].id === successful.id,
+    (
+      await mcp("execute", {
+        code: `return await zack.run.list({ task: ${task} });`,
+      })
+    )[0].id === successful.id,
   );
   if (!container) {
     const status = await command("runner", "status");

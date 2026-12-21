@@ -33,7 +33,7 @@ export function Autonomy() {
         <span className="font-semibold">{t("webAgents.whatCanAgentsDo")}</span>
         <select
           aria-describedby={explanation}
-          className="well min-h-10 min-w-0 w-full rounded-xl px-2 text-base"
+          className="select-field well min-h-10 min-w-0 w-full rounded-xl pr-9 pl-3 text-base"
           value={current}
           disabled={save.isPending}
           onChange={(event) => {

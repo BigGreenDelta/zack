@@ -5,8 +5,8 @@ import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
+import { promisify } from "node:util";
 import { createMcpHandler } from "@modelcontextprotocol/server";
-
 import {
   type AreaState,
   browserOnly,
@@ -16,6 +16,7 @@ import {
   invokeOpWithEvents,
   type ManifestEntry,
   manifest,
+  type OpContext,
   operations,
   readAreas,
   schema,
@@ -23,6 +24,7 @@ import {
 import { zackProvider } from "@zack/core/code/zack";
 import { createZackMcp, groupedMcpManifest } from "@zack/core/mcp";
 import { createTestDb, enableTestAreas } from "@zack/core/testing";
+import { eq } from "drizzle-orm";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import { commandTree } from "../../../../packages/cli/src/commands.ts";
 import { getOpenApi, getOps, getTypes, postOp } from "./http.server";
@@ -88,10 +90,7 @@ it("keeps REST, CLI and Code Mode complete and groups the default MCP actions", 
     "zack_project",
     "zack_doc",
     "zack_source",
-    "zack_history",
     "zack_people",
-    "zack_worker",
-    "zack_run",
     "zack_time",
     "zack_docs",
     "zack_idea",
@@ -101,7 +100,6 @@ it("keeps REST, CLI and Code Mode complete and groups the default MCP actions", 
     "zack_win",
     "zack_request",
     "zack_key",
-    "zack_routine",
     "zack_meeting",
   ];
   expect(list.result.tools.map((tool: Tool) => tool.name)).toEqual(order);
@@ -266,7 +264,7 @@ it("validates the selected action and rejects readonly writes", async () => {
     expect(result.isError).toBe(true);
     expect(result.content[0].text).toMatch(message);
   };
-  await expectError(rpc, { action: "link", id: 42 }, /^Missing: to\./);
+  await expectError(rpc, { action: "assign", id: 42 }, /^Missing: assignee\./);
   await expectError(rpc, { action: "get", id: "invalid" }, /id/);
   await expectError(
     rpc,
@@ -274,15 +272,15 @@ it("validates the selected action and rejects readonly writes", async () => {
     /unavailable.*title/,
   );
   await expectError(rpc, { action: "unknown" }, /action: Choose.*claim/);
-  const declined = await rpc("tools/call", {
+  const blocked = await rpc("tools/call", {
     name: "zack_task",
     arguments: {
-      action: "decline",
+      action: "block",
       id: "Z-42",
-      reason: `  ${"x".repeat(200)}  `,
+      text: `  ${"x".repeat(200)}  `,
     },
   });
-  expect(declined.result.structuredContent).toEqual({ data: "task.decline" });
+  expect(blocked.result.structuredContent).toEqual({ data: "task.block" });
 
   const readonly = mcpClient(true);
   const { result } = await readonly("tools/list");
@@ -295,7 +293,7 @@ it("validates the selected action and rejects readonly writes", async () => {
   await expectError(
     readonly,
     { action: "create", title: "Write" },
-    /^action: Choose get, links, list, next, tags\.$/,
+    /^action: Choose get, list, next\.$/,
   );
 });
 
@@ -405,10 +403,26 @@ it("omits administrative fields and actions from grouped schemas", async () => {
     items: { type: "string" },
   });
   expect(time.inputSchema.properties).not.toHaveProperty("entries");
-  const worker = result.tools.find((tool: Tool) => tool.name === "zack_worker");
-  expect(worker.inputSchema.properties.action.enum).toEqual(["assign", "list"]);
-  const run = result.tools.find((tool: Tool) => tool.name === "zack_run");
-  expect(run.inputSchema.properties.action.enum).toEqual(["list", "output"]);
+  const names = result.tools.map((tool: Tool) => tool.name);
+  for (const group of [
+    "zack_routine",
+    "zack_worker",
+    "zack_run",
+    "zack_history",
+  ])
+    expect(names).not.toContain(group);
+  const task = result.tools.find((tool: Tool) => tool.name === "zack_task");
+  expect(task.inputSchema.properties.action.enum).toContain("claim");
+  for (const action of ["delete", "approve", "extend", "links", "tags"])
+    expect(task.inputSchema.properties.action.enum).not.toContain(action);
+  const doc = result.tools.find((tool: Tool) => tool.name === "zack_doc");
+  expect(doc.inputSchema.properties.action.enum).toEqual([
+    "create",
+    "edit",
+    "get",
+    "list",
+    "remember",
+  ]);
 });
 
 it("redirects hidden actions and removed namespaces without invoking them", async () => {
@@ -526,7 +540,8 @@ it("enforces grouped visibility for legacy bridge requests only", async () => {
 
 it("documents grouped availability from the full operations catalog", async () => {
   for (const [operation, guidance] of [
-    ["task.delete", 'Grouped MCP: zack_task with action "delete".'],
+    ["task.claim", 'Grouped MCP: zack_task with action "claim".'],
+    ["task.delete", "Use Code Mode (/mcp/code) or the CLI."],
     ["sweep", "Use Code Mode (/mcp/code) or the CLI."],
   ]) {
     const response = await postOp(
@@ -785,5 +800,621 @@ it("returns the disabled-area error for Code Mode reads and preview writes", asy
     }
   } finally {
     await callOp(ctx, "area.set", { area: "time", enabled: true });
+  }
+});
+
+function codeClient(factory: Parameters<typeof createMcpHandler>[0]) {
+  const handler = createMcpHandler(factory);
+  return async (method: string, params?: unknown) => {
+    const response = await handler.fetch(
+      new Request("http://localhost:4310/mcp/code", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          accept: "application/json, text/event-stream",
+          "mcp-protocol-version": "2025-11-25",
+        },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
+      }),
+    );
+    const payload = (await response.text())
+      .replace(/^event:.*\n/m, "")
+      .replace(/^data: /m, "");
+    return JSON.parse(payload).result;
+  };
+}
+
+it("splits Code Mode into read-only execute and typed apply writes", async () => {
+  const ctx = {
+    db: database.db,
+    actor: areaOwner,
+    now: new Date(),
+    via: "api",
+  } as const;
+  const { createCodeMcp, prepareApply, prepareExecution } = await import(
+    "./code.server"
+  );
+  const rpc = codeClient(() =>
+    createCodeMcp(
+      prepareExecution(areaOwner.id, async () => ctx),
+      "test",
+      async () => undefined,
+      () => readAreas(database.db),
+      () => true,
+      prepareApply(areaOwner.id, async () => ctx),
+    ),
+  );
+  const list = await rpc("tools/list");
+  expect(
+    list.tools.map((tool: { name: string; annotations: object }) => [
+      tool.name,
+      tool.annotations,
+    ]),
+  ).toEqual([
+    ["search", { readOnlyHint: true }],
+    ["execute", { readOnlyHint: true }],
+    ["apply", { destructiveHint: true }],
+  ]);
+
+  const title = "Check the apply split";
+  const created = async () =>
+    (
+      (await callOp(ctx, "task.list", {})) as { id: string; title: string }[]
+    ).filter((task) => task.title === title);
+  // A write inside execute changes nothing and names the apply call to send.
+  const refused = await rpc("tools/call", {
+    name: "execute",
+    arguments: { code: `return await zack.task.create({ title: "${title}" })` },
+  });
+  expect(refused.isError).toBe(true);
+  const report = JSON.parse(refused.content[0].text);
+  expect(report.error).toMatchObject({
+    code: "forbidden",
+    operation: "zack.task.create",
+  });
+  expect(report.error.message).toContain(
+    `Send it with apply: {"writes":[{"op":"task.create","input":{"title":"${title}"}}]}`,
+  );
+  expect(await created()).toEqual([]);
+
+  // apply runs it; a retry with the same key replays instead of duplicating.
+  const args = {
+    writes: [{ op: "task.create", input: { title } }],
+    idempotencyKey: "apply-split-check",
+  };
+  const first = await rpc("tools/call", { name: "apply", arguments: args });
+  expect(first.isError).toBeUndefined();
+  expect(first.content[0].text).toMatch(/^Done: /);
+  const again = await rpc("tools/call", { name: "apply", arguments: args });
+  expect(again.structuredContent).toEqual(first.structuredContent);
+  expect(await created()).toHaveLength(1);
+  // The text is the plain summary; the structured content keeps each write's
+  // full result, with the ids a client continues with.
+  const [task] = await created();
+  expect(first.structuredContent).toEqual({
+    results: [
+      {
+        op: "task.create",
+        summary: expect.any(String),
+        ok: true,
+        data: expect.objectContaining({ id: task.id }),
+      },
+    ],
+  });
+
+  // Every write of a keyed batch replays, also one without its own
+  // idempotencyKey field: token.create mints once.
+  const tokens = async () =>
+    (await callOp(ctx, "token.list", {})) as { name: string }[];
+  const before = (await tokens()).length;
+  const mint = {
+    writes: [{ op: "token.create", input: { name: "apply-replay" } }],
+    idempotencyKey: "apply-token-check",
+  };
+  const minted = await rpc("tools/call", { name: "apply", arguments: mint });
+  expect(minted.isError).toBeUndefined();
+  const retried = await rpc("tools/call", { name: "apply", arguments: mint });
+  expect(retried.isError).toBeUndefined();
+  expect(await tokens()).toHaveLength(before + 1);
+  // The bearer token is shown once: the receipt keeps only its metadata.
+  const token = minted.structuredContent.results[0].data;
+  expect(token.token).toMatch(/^zk_/);
+  const { token: _secret, ...metadata } = token;
+  expect(retried.structuredContent.results[0].data).toEqual({
+    ...metadata,
+    secretOmitted: true,
+  });
+  const receipts = await database.db
+    .select()
+    .from(schema.idempotencyKey)
+    .where(eq(schema.idempotencyKey.actorId, areaOwner.id));
+  expect(receipts.map(({ key }) => key)).toContain("apply-token-check:1");
+  expect(JSON.stringify(receipts)).not.toContain(token.token);
+  // The same key with a different write is refused, not run.
+  const changed = await rpc("tools/call", {
+    name: "apply",
+    arguments: {
+      ...mint,
+      writes: [{ op: "token.create", input: { name: "other" } }],
+    },
+  });
+  expect(changed.isError).toBe(true);
+  expect(changed.structuredContent.failed.error.code).toBe("conflict");
+  expect(await tokens()).toHaveLength(before + 1);
+
+  // The key binds the whole ordered batch: an appended write is a conflict
+  // and runs nothing, not even the new write.
+  const appended = await rpc("tools/call", {
+    name: "apply",
+    arguments: {
+      writes: [
+        { op: "task.create", input: { title } },
+        { op: "task.create", input: { title: "Appended later" } },
+      ],
+      idempotencyKey: "apply-split-check",
+    },
+  });
+  expect(appended.isError).toBe(true);
+  expect(appended.structuredContent.failed.error.code).toBe("conflict");
+  expect(appended.structuredContent.results).toEqual([]);
+  expect(appended.structuredContent.skipped).toEqual(["task.create"]);
+  expect(await created()).toHaveLength(1);
+  expect(
+    ((await callOp(ctx, "task.list", {})) as { title: string }[]).filter(
+      (task) => task.title === "Appended later",
+    ),
+  ).toEqual([]);
+
+  // The batch stops at the first failure and names what did not run.
+  const stopped = await rpc("tools/call", {
+    name: "apply",
+    arguments: {
+      writes: [
+        { op: "task.list" },
+        { op: "task.create", input: { title: "Never created" } },
+      ],
+    },
+  });
+  expect(stopped.isError).toBe(true);
+  expect(stopped.structuredContent).toEqual({
+    results: [],
+    failed: {
+      op: "task.list",
+      summary: expect.any(String),
+      error: {
+        code: "validation",
+        message: "task.list only reads. Run it with execute.",
+      },
+    },
+    skipped: ["task.create"],
+  });
+  const tooMany = await rpc("tools/call", {
+    name: "apply",
+    arguments: {
+      writes: Array.from({ length: 21 }, () => ({ op: "task.create" })),
+    },
+  });
+  expect(tooMany.isError).toBe(true);
+  expect(tooMany.content[0].text).toMatch(/^writes: Send 1 to 20 entries/);
+});
+
+it("replays a receipt only while the caller may still run the write", async () => {
+  let ctx: OpContext = {
+    db: database.db,
+    actor: areaOwner,
+    now: new Date(),
+    via: "mcp",
+    scopes: ["zack:work"],
+  };
+  const { prepareApply } = await import("./code.server");
+  const apply = prepareApply(areaOwner.id, async () => ctx);
+  const ideas = async () =>
+    (
+      (await callOp(
+        { ...ctx, scopes: undefined, via: "api" },
+        "idea.list",
+        {},
+      )) as { title: string }[]
+    ).filter((idea) => idea.title === "Replay guard");
+  const batch = {
+    writes: [{ op: "idea.create", input: { title: "Replay guard" } }],
+    idempotencyKey: "apply-revalidate-check",
+  };
+  const first = await apply(batch);
+  expect(first.failed).toBeUndefined();
+  expect(await ideas()).toHaveLength(1);
+  // A connection downgraded to read since the first call gets no replay.
+  ctx = { ...ctx, scopes: ["zack:read"] };
+  expect((await apply(batch)).failed?.error.code).toBe("forbidden");
+  // Nor once the area is switched off.
+  ctx = { ...ctx, scopes: ["zack:work"] };
+  const owner = { ...ctx, scopes: undefined, via: "api" } as const;
+  await callOp(owner, "area.set", { area: "ideas", enabled: false });
+  try {
+    expect((await apply(batch)).failed?.error.code).toBe("area_disabled");
+  } finally {
+    await callOp(owner, "area.set", { area: "ideas", enabled: true });
+  }
+  // Restored access replays the first result; nothing ran twice.
+  expect((await apply(batch)).results).toEqual(first.results);
+  expect(await ideas()).toHaveLength(1);
+});
+
+it("keeps oversized apply results inline even for mixed private batches", async () => {
+  const ctx = {
+    db: database.db,
+    actor: areaOwner,
+    now: new Date(),
+    via: "api",
+  } as const;
+  const { prepareApply } = await import("./code.server");
+  const apply = prepareApply(areaOwner.id, async () => ctx);
+  const files = async () =>
+    (await database.db.select().from(schema.file)).filter(
+      ({ name }) => name === "apply-result.json",
+    ).length;
+  const bulky = Array.from({ length: 12 }, (_, n) => ({
+    op: "task.create",
+    input: { title: `Bulky ${n}`, body: "y".repeat(1500) },
+  }));
+  // No result belongs in a workspace-public file.
+  const before = await files();
+  const plain = await apply({ writes: bulky });
+  expect(plain.failed).toBeUndefined();
+  expect(await files()).toBe(before);
+  // With token.create in the batch: a bounded inline preview, no file.
+  const secret = await apply({
+    writes: [
+      { op: "token.create", input: { name: "apply-no-file" } },
+      ...bulky,
+    ],
+  });
+  expect(secret.failed).toBeUndefined();
+  expect(await files()).toBe(before);
+  const json = JSON.stringify(secret.results);
+  expect(json).not.toContain("/api/v1/files/");
+  expect(Buffer.byteLength(json)).toBeLessThan(16 * 1024);
+});
+
+it("previews oversized Code Mode results and grouped lists as valid JSON", async () => {
+  const ctx = {
+    db: database.db,
+    actor: areaOwner,
+    now: new Date(),
+    via: "api",
+  } as const;
+  const { prepareExecution } = await import("./code.server");
+  const run = prepareExecution(areaOwner.id, async () => ctx);
+  const code =
+    'return Array.from({ length: 400 }, (_, n) => ({ n, text: "x".repeat(40) }))';
+  const readOnly = await run({ code, readOnly: true });
+  expect(readOnly.error).toBeUndefined();
+  expect(readOnly.result).toMatchObject({
+    truncated: true,
+    count: 400,
+    fields: ["n", "text"],
+  });
+  expect(readOnly.result).not.toHaveProperty("file");
+  expect(Buffer.byteLength(JSON.stringify(readOnly))).toBeLessThan(8192);
+  expect((await run({ code })).result).toEqual(readOnly.result);
+  expect(
+    (await database.db.select().from(schema.file)).filter(
+      (row) => row.name === "code-result.json",
+    ),
+  ).toHaveLength(0);
+
+  const rows = Array.from({ length: 300 }, (_, num) => ({
+    num,
+    status: "todo",
+    title: "x".repeat(60),
+  }));
+  const rpc = mcpClient(
+    false,
+    [],
+    undefined,
+    (async () => rows) as unknown as typeof invokeOp,
+  );
+  const { result } = await rpc("tools/call", {
+    name: "zack_task",
+    arguments: { action: "list" },
+  });
+  expect(result.structuredContent.data).toMatchObject({
+    truncated: true,
+    count: 300,
+    fields: ["num", "status", "title"],
+  });
+  expect(JSON.parse(result.content[0].text)).toMatchObject({ count: 300 });
+  expect(Buffer.byteLength(result.content[0].text)).toBeLessThan(8192);
+});
+
+const receiptTable = schema.idempotencyKey;
+const receipt = async (key: string) =>
+  (
+    await database.db
+      .select()
+      .from(receiptTable)
+      .where(eq(receiptTable.key, key))
+  )[0];
+const applyAsOwner = async (clock?: () => Date) => {
+  const { prepareApply } = await import("./code.server");
+  return prepareApply(areaOwner.id, async () => ({
+    db: database.db,
+    actor: areaOwner,
+    now: new Date(),
+    clock,
+    via: "ui",
+    origin: "https://zack.example.test",
+  }));
+};
+
+it("refuses legacy step-only retries before running or binding a different batch", async () => {
+  const apply = await applyAsOwner();
+  const key = "legacy:_%";
+  const step = { op: "task.create", input: { title: "Legacy" } };
+  const batch = { idempotencyKey: key, writes: [step] };
+  expect((await apply(batch)).failed).toBeUndefined();
+  await database.db.delete(receiptTable).where(eq(receiptTable.key, key));
+  const retry = await apply({
+    ...batch,
+    writes: [step, { op: "task.create", input: { title: "Extra" } }],
+  });
+  expect(retry.failed?.error.code).toBe("conflict");
+  expect(retry.results).toEqual([]);
+  expect(await receipt(key)).toBeUndefined();
+  expect(await receipt(`${key}:2`)).toBeUndefined();
+  // Even a later surviving step outside the new write list must block it.
+  await database.db
+    .update(receiptTable)
+    .set({ key: `${key}:7` })
+    .where(eq(receiptTable.key, `${key}:1`));
+  expect((await apply(batch)).failed?.error.code).toBe("conflict");
+  expect(await receipt(`${key}:1`)).toBeUndefined();
+});
+
+it("shares the original batch expiry across writes completed on a later retry", async () => {
+  let time = Date.now();
+  const apply = await applyAsOwner(() => {
+    time += 1000;
+    return new Date(time);
+  });
+  const key = "same-window";
+  const batch = {
+    idempotencyKey: key,
+    writes: [
+      { op: "task.create", input: { title: "One" } },
+      { op: "task.create", input: { title: "Two" } },
+    ],
+  };
+  expect((await apply(batch)).failed).toBeUndefined();
+  await database.db
+    .delete(receiptTable)
+    .where(eq(receiptTable.key, `${key}:2`));
+  time += 3600000;
+  expect((await apply(batch)).failed).toBeUndefined();
+  const rows = await Promise.all([key, `${key}:1`, `${key}:2`].map(receipt));
+  expect(new Set(rows.map((r) => r.createdAt)).size).toBe(1);
+});
+
+it.each(["early", "direct", "ordinary write"])(
+  "expires late pre-upgrade steps with their batch (%s)",
+  async (path) => {
+    let time = Date.now();
+    const apply = await applyAsOwner(() => new Date(time));
+    const key = `late:_%:${path}`;
+    const batch = {
+      idempotencyKey: key,
+      writes: [{ op: "task.create", input: { title: "Original" } }],
+    };
+    expect((await apply(batch)).failed).toBeUndefined();
+    time += 3600000;
+    await database.db
+      .update(receiptTable)
+      .set({ createdAt: new Date(time).toISOString() })
+      .where(eq(receiptTable.key, `${key}:1`));
+    if (path === "early") {
+      expect((await apply(batch)).failed).toBeUndefined();
+      expect((await receipt(`${key}:1`)).createdAt).toBe(
+        (await receipt(key)).createdAt,
+      );
+    }
+    time += 23 * 3600000 + 1;
+    if (path === "ordinary write") {
+      await callOp(
+        { db: database.db, actor: areaOwner, now: new Date(time), via: "api" },
+        "task.create",
+        { title: "Unrelated", idempotencyKey: "ordinary-prune" },
+      );
+      expect(await receipt(key)).toBeUndefined();
+      expect(await receipt(`${key}:1`)).toBeUndefined();
+    }
+    const fresh = await apply({
+      idempotencyKey: key,
+      writes: [{ op: "task.create", input: { title: "Fresh" } }],
+    });
+    expect(fresh.failed).toBeUndefined();
+    expect(fresh.results[0].data).toMatchObject({ title: "Fresh" });
+  },
+);
+
+it("keeps the pairing code and prompt out of receipts and oversized results out of files", async () => {
+  const apply = await applyAsOwner();
+  const key = "pair-check";
+  const batch = {
+    idempotencyKey: key,
+    writes: [
+      { op: "connection.pair" },
+      { op: "task.create", input: { title: "Large", body: "x".repeat(9000) } },
+    ],
+  };
+  const first = await apply(batch);
+  expect(first.failed).toBeUndefined();
+  expect(first.results[0].data).toMatchObject({
+    code: expect.stringMatching(/^zp_/),
+    prompt: expect.stringContaining("zp_"),
+  });
+  const kept = await receipt(`${key}:1`);
+  expect(kept.result).toMatchObject({ data: { secretOmitted: true } });
+  expect(JSON.stringify(kept.result)).not.toContain("zp_");
+  expect(JSON.stringify((await apply(batch)).results)).not.toContain("zp_");
+  expect(
+    await database.db
+      .select()
+      .from(schema.file)
+      .where(eq(schema.file.name, "apply-result.json")),
+  ).toHaveLength(0);
+});
+
+it("sanitizes and repairs pre-upgrade plaintext receipts on replay", async () => {
+  const apply = await applyAsOwner();
+  const key = "old-secret";
+  const batch = {
+    idempotencyKey: key,
+    writes: [{ op: "token.create", input: { name: "legacy receipt" } }],
+  };
+  expect((await apply(batch)).failed).toBeUndefined();
+  await database.db
+    .update(receiptTable)
+    .set({
+      result: {
+        data: {
+          id: "old",
+          token: "plaintext",
+          nested: { secret: "plaintext" },
+        },
+      },
+    })
+    .where(eq(receiptTable.key, `${key}:1`));
+  const retry = await apply(batch);
+  expect(retry.results[0].data).toEqual({
+    id: "old",
+    nested: {},
+    secretOmitted: true,
+  });
+  expect((await receipt(`${key}:1`)).result).toEqual({
+    data: retry.results[0].data,
+  });
+});
+
+it("never publishes private request and handoff results as a file", async () => {
+  const { prepareApply } = await import("./code.server");
+  const { db } = database;
+  const [actor] = await db
+    .insert(schema.actor)
+    .values({
+      kind: "agent",
+      handle: "private-helper",
+      ownerId: areaOwner.id,
+      name: "Helper",
+    })
+    .returning();
+  const now = new Date();
+  const apply = prepareApply(actor.id, async () => ({
+    db,
+    actor,
+    now,
+    via: "api",
+  }));
+  const deadline = new Date(now.getTime() + 3600000).toISOString();
+  const result = await apply({
+    writes: [
+      {
+        op: "request.ask",
+        input: {
+          activity: "Review",
+          blocker: "Choose a date",
+          question: "When?",
+          options: ["Today", "Tomorrow"],
+          recommended: "Today",
+          reason: "Ready",
+          fallback: "Wait",
+          deadline,
+        },
+      },
+      {
+        op: "request.handoff",
+        input: {
+          need: "Review a private draft",
+          why: "Check clarity",
+          done: "Review posted",
+          form: "text",
+          capability: "review",
+          deadline,
+        },
+      },
+      ...Array.from({ length: 18 }, (_, i) => ({
+        op: "task.create",
+        input: { title: `Private ${i}`, body: "x".repeat(780) },
+      })),
+    ],
+  });
+  expect(result.failed).toBeUndefined();
+  expect(Buffer.byteLength(JSON.stringify(result.results))).toBeLessThan(
+    16 * 1024,
+  );
+  expect(JSON.stringify(result.results)).not.toContain("/api/v1/files/");
+  expect(
+    await db
+      .select()
+      .from(schema.file)
+      .where(eq(schema.file.name, "apply-result.json")),
+  ).toHaveLength(0);
+});
+
+it("strips terminal controls from CRM text and preserves raw JSON", async () => {
+  const data = {
+    contact: {
+      id: "c1",
+      name: "\x1b[31mMae\x1b[0m",
+      company: "Labs\r\x07",
+      stage: "lead",
+      project: { slug: "sales" },
+      valueCents: null,
+      owner: { handle: "a\x7fb" },
+      notes: "Line\n\tNext\x1b]0;title\x07",
+    },
+    interactions: [
+      {
+        occurredAt: "2026-12-21",
+        kind: "call",
+        title:
+          "\x9b2JHello\x1b]8;;https://example.test\x1b\\link\x1b]8;;\x1b\\",
+        summary: "ok\x9d0;secret\x9c\x85",
+      },
+    ],
+  };
+  const server = createServer((_, res) => {
+    res.writeHead(200, { "content-type": "application/json" });
+    res.end(JSON.stringify({ ok: true, data }));
+  });
+  server.listen(0, "127.0.0.1");
+  try {
+    await once(server, "listening");
+    const address = server.address();
+    if (!address || typeof address === "string")
+      throw new Error("Missing test HTTP port.");
+    const run = async (...flags: string[]) =>
+      (
+        await promisify(execFile)(
+          "bun",
+          ["run", "zack", "crm", "show", "c1", ...flags],
+          {
+            env: {
+              ...process.env,
+              ZACK_URL: `http://127.0.0.1:${address.port}`,
+              ZACK_TOKEN: "test-token",
+            },
+          },
+        )
+      ).stdout;
+    expect(await run()).toBe(
+      "c1 · Mae · Labs · sales · lead\n@ab\nLine\n\tNext\n2026-12-21 · call · Hellolink · ok\n",
+    );
+    expect(JSON.parse(await run("--json")).data).toEqual(data);
+    expect(await run("--select", "contact.name")).toBe("Mae\n");
+    expect(
+      JSON.parse(await run("--select", "contact.name", "--json")).data,
+    ).toBe(data.contact.name);
+  } finally {
+    server.close();
   }
 });

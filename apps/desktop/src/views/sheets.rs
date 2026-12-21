@@ -4,7 +4,7 @@ use crate::{
     Palette, Pick, Picker,
     api::{Status, TaskHit},
 };
-use rune::{Curve, Easing, ScrollSpec};
+use rune::ScrollSpec;
 
 pub(super) fn dismissible_scrim(
     key: &str,
@@ -22,18 +22,20 @@ pub(super) fn rise(sheet: El, look: Look, distance: f32) -> El {
     overlay_motion(sheet, look, Transition::offset(0.0, distance).combined(Transition::scale(0.98)))
 }
 
+const SHEET_ENTER: rune::Spring = rune::Spring::new(0.42, 0.0);
+const SHEET_EXIT: rune::Spring = rune::Spring::new(0.32, 0.0);
+
 pub(super) fn overlay_motion(surface: El, look: Look, travel: Transition) -> El {
     if look.reduced {
         overlay_fade(surface)
     } else {
-        let ease_out = Easing::cubic(0.22, 1.0, 0.36, 1.0);
         let mut transition = travel.combined(Transition::opacity());
         // Finish the fade early so the surface is solid through the final part of its travel.
         transition.insertion.opacity_window = (0.0, 0.7);
-        surface.transition(transition).transition_motion(
-            Curve::tween_proportional(0.28, ease_out),
-            Curve::tween_proportional(0.20, ease_out),
-        )
+        // A critically damped spring, as Apple's sheets: it arrives without overshoot, and a
+        // close halfway through turns back from where the sheet is, at the speed it has. The
+        // exit runs a quarter shorter, so leaving never feels slower than arriving.
+        surface.transition(transition).transition_motion(SHEET_ENTER, SHEET_EXIT)
     }
 }
 

@@ -1418,9 +1418,9 @@ it("binds MCP writes to the Codex thread that called the tool", async () => {
     };
     const tool = codeMode
       ? {
-          name: "execute",
+          name: "apply",
           arguments: {
-            code: `return await zack.request.takeover(${JSON.stringify(input)})`,
+            writes: [{ op: "request.takeover", input }],
           },
         }
       : { name: "zack_request", arguments: { action: "takeover", ...input } };

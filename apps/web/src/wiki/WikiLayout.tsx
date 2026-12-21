@@ -69,7 +69,7 @@ export function WikiLayout({
       {docked && (
         <aside
           aria-label={t("webWiki.seitenbaum")}
-          className="sticky top-0 flex h-dvh w-[264px] shrink-0 flex-col border-r border-line bg-lane pt-4 max-[1199px]:hidden"
+          className="sticky top-0 flex h-dvh w-[240px] shrink-0 flex-col border-r border-line bg-lane pt-3 max-[1199px]:hidden"
         >
           <DocTree
             current={current}
@@ -80,7 +80,7 @@ export function WikiLayout({
                   type="button"
                   aria-label={t("webWiki.seitenbaumAusblenden")}
                   onClick={() => setTreeHidden(true)}
-                  className="press flex size-8 items-center justify-center rounded-full text-text-3 outline-none transition-colors duration-150 hover-fine:bg-fill-2 hover-fine:text-text focus-visible:outline-solid"
+                  className="press flex size-7 items-center justify-center rounded-[6px] text-text-2 outline-none transition-colors duration-150 hover-fine:bg-fill-2 hover-fine:text-text focus-visible:outline-solid pointer-coarse:size-11"
                 >
                   <IconSidebar size={16} />
                 </button>

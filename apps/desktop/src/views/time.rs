@@ -27,12 +27,13 @@ pub fn shell_timer(state: &State) -> El {
         let what = entry_label(&last).to_string();
         let last_id = last.id.clone();
         let reminder = messages::desktop_time_timer_idle_since(&since);
+        // One line, never wrapped: the last entry's name lives in the play button's label.
         return tile(
             row()
                 .key("shell-timer-reminder")
                 .w_full()
-                .min_h(44.0)
-                .pl(10.0)
+                .h(40.0)
+                .pl(12.0)
                 .pr(6.0)
                 .gap(8.0)
                 .center_y()
@@ -40,19 +41,14 @@ pub fn shell_timer(state: &State) -> El {
         )
         .child(bead(bernstein(), 6.0))
         .child(
-            col()
+            label(reminder, META, text_1())
                 .grow(1.0)
                 .min_w(0.0)
-                .child(
-                    label(reminder, META, text_1())
-                        .w_full()
-                        .wrap()
-                        .role("button")
-                        .focusable(true)
-                        .press_on_return()
-                        .on_press_tx(State::time_open_quick_start),
-                )
-                .child(label(&what, KEY, text_3()).truncate()),
+                .truncate()
+                .role("button")
+                .focusable(true)
+                .press_on_return()
+                .on_press_tx(State::time_open_quick_start),
         )
         .child(round(
             "shell-timer-resume",

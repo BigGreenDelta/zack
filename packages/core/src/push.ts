@@ -7,6 +7,7 @@ import * as s from "./db/schema.ts";
 import { languageOfActor } from "./language.ts";
 
 type Subscription = typeof s.pushSubscription.$inferSelect;
+type Urgency = "normal" | "high";
 type Message = { title: string; body: string; path: string; tag: string };
 
 export type PushService = {
@@ -16,6 +17,7 @@ export type PushService = {
     subscription: Subscription,
     payload: string,
     topic: string,
+    urgency: Urgency,
   ) => Promise<number>;
 };
 
@@ -62,7 +64,7 @@ function configurePush(): PushService | undefined {
     return {
       publicKey,
       origin,
-      async send(subscription, payload, topic) {
+      async send(subscription, payload, topic, urgency) {
         try {
           const result = await sendNotification(
             {
@@ -73,7 +75,7 @@ function configurePush(): PushService | undefined {
             {
               vapidDetails,
               TTL: 86_400,
-              urgency: "normal",
+              urgency,
               topic,
               timeout: 5000,
             },
@@ -90,7 +92,33 @@ function configurePush(): PushService | undefined {
   }
 }
 
-export const configuredPush = configurePush();
+// Keep the live binding for consumers that read it at operation time.
+let lastConfig: (string | undefined)[] = [];
+export let configuredPush: PushService | undefined;
+export function getConfiguredPush() {
+  const values = [
+    process.env.VAPID_PUBLIC_KEY,
+    process.env.VAPID_PRIVATE_KEY,
+    process.env.VAPID_SUBJECT,
+    process.env.BETTER_AUTH_URL,
+  ];
+  if (values.some((value, i) => value !== lastConfig[i])) {
+    lastConfig = values;
+    configuredPush = configurePush();
+  }
+  return configuredPush;
+}
+getConfiguredPush();
+
+const health = {
+  sentCount: 0,
+  failedCount: 0,
+  lastErrorAt: null as string | null,
+  lastStatus: null as number | null,
+};
+export function getPushHealth() {
+  return { configured: !!getConfiguredPush(), ...health };
+}
 
 async function deliver(
   db: Db,
@@ -98,10 +126,31 @@ async function deliver(
   subscription: Subscription,
   payload: string,
   topic: string,
+  urgency: Urgency,
 ) {
+  if (!isPushEndpoint(subscription.endpoint)) return;
+  // Count final device deliveries, not attempts. Never log the exception:
+  // web-push errors can contain signed headers and subscription credentials.
+  const attempt = async () => {
+    try {
+      return await push.send(subscription, payload, topic, urgency);
+    } catch {
+      return null;
+    }
+  };
+  let status = await attempt();
+  if (status === null || (status >= 500 && status < 600)) {
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    status = await attempt();
+  }
+  health.lastStatus = status;
+  if (status !== null && status >= 200 && status < 300) {
+    health.sentCount++;
+    return;
+  }
+  health.failedCount++;
+  health.lastErrorAt = new Date().toISOString();
   try {
-    if (!isPushEndpoint(subscription.endpoint)) return;
-    const status = await push.send(subscription, payload, topic);
     if (status === 404 || status === 410) {
       // A stale response must not delete a replacement registered while sending.
       await db
@@ -113,12 +162,11 @@ async function deliver(
             eq(s.pushSubscription.auth, subscription.auth),
           ),
         );
-    } else if (status < 200 || status >= 300) {
+    } else {
       console.warn("Zack push relay rejected a notification.", status);
     }
   } catch {
-    // Relay errors may contain signed request details. Keep them out of logs.
-    console.warn("Zack could not deliver a push notification.");
+    console.warn("Zack could not remove a stale push subscription.");
   }
 }
 
@@ -137,7 +185,9 @@ export async function sendPush(
     .where(
       and(
         eq(s.actor.id, actorId),
+        eq(s.actor.kind, "human"),
         isNull(s.actor.disabledAt),
+        isNull(s.actor.removedAt),
         deviceId ? eq(s.pushSubscription.id, deviceId) : undefined,
       ),
     );
@@ -171,13 +221,16 @@ export async function sendPush(
       app_badge: String(unread),
     },
   });
+  const urgency = /^(zack-task-|zack-request-|zack-relay-)/.test(text.tag)
+    ? "high"
+    : "normal";
   const topic = createHash("sha256")
     .update(text.tag)
     .digest("base64url")
     .slice(0, 32);
   await Promise.all(
     devices.map(({ subscription }) =>
-      deliver(db, push, subscription, payload, topic),
+      deliver(db, push, subscription, payload, topic, urgency),
     ),
   );
 }

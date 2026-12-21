@@ -7,7 +7,7 @@
 use crate::i18n::messages;
 use super::*;
 use crate::wiki::Page;
-use crate::wiki::memory::{self, Batch, Memory, View};
+use crate::wiki::memory::{self, Batch, View};
 
 // ── Small pieces ─────────────────────────────────────────────────────────────────────────────
 
@@ -190,7 +190,8 @@ fn counter(text: &str) -> El {
 /// Kind, banners, suggestions, Stand, agent notes and playbook (`DocMemoryTop`).
 pub fn top(state: &State, page: &Page) -> El {
     let m = &page.mem.data;
-    let mut out = col().key("wiki-memory").w_full().gap(12.0).pb(20.0).child(chips(page, m));
+    // The kind, its state and "Festhalten" sit in the title's metadata line (`chips`).
+    let mut out = col().key("wiki-memory").w_full().gap(12.0).pb(8.0);
     if m.draft {
         out = out.child(
             row()
@@ -273,8 +274,13 @@ pub fn top(state: &State, page: &Page) -> El {
     out
 }
 
-fn chips(page: &Page, m: &Memory) -> El {
-    let mut row_ = row().key("wiki-memory-chips").w_full().gap(8.0).center_y().flex_wrap().child(pill(memory::doc_kind_label(m.kind()), Tone::Plain));
+/// The page's kind and memory state, in the title's metadata line. A plain note says nothing:
+/// only a knowledge page, a playbook or a state worth knowing gets a pill.
+pub(super) fn chips(page: &Page) -> El {
+    let m = &page.mem.data;
+    // One line: the metadata beside it truncates first.
+    let mut row_ = row().key("wiki-memory-chips").gap(8.0).center_y()
+        .children((m.kind() != "note").then(|| pill(memory::doc_kind_label(m.kind()), Tone::Plain)));
     if let Some(entity) = m.entity_type.as_deref().filter(|e| !e.is_empty()) {
         row_ = row_.child(pill(entity, Tone::Plain));
     }

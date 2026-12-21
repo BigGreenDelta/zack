@@ -1,6 +1,7 @@
 import { Link, useLocation, useNavigate } from "@tanstack/react-router";
 import { type ReactNode, useEffect, useState } from "react";
 import { WinCapture } from "../asse/Wins";
+import { openChat, RelayDrawer } from "../chat/RelayDrawer";
 import { QuickIdeaDialog } from "../ideas/QuickIdeaDialog";
 import "../asse/asse.css";
 import { useT } from "../i18n";
@@ -26,6 +27,7 @@ import { Orb } from "../ui/Button";
 import { BottomSheet } from "../ui/Dialog";
 import {
   IconBacklog,
+  IconComment,
   IconInbox,
   IconMore,
   IconPlus,
@@ -138,7 +140,7 @@ function Dock({ onMore, more }: { onMore: () => void; more: boolean }) {
       aria-label={t("shell.navigation")}
       className="fixed inset-x-3.5 bottom-[var(--dock-bottom)] z-20 flex items-center gap-2.5 md:hidden"
     >
-      <div className="glass-float relative grid h-16 flex-1 grid-cols-4 rounded-full bg-popover p-[5px]">
+      <div className="glass-float dock-pane relative grid h-16 flex-1 grid-cols-4 rounded-full p-[5px]">
         <span
           aria-hidden="true"
           className="glass-lit absolute top-[5px] bottom-[5px] left-[5px] w-[calc((100%-10px)/4)] rounded-full transition-transform duration-[280ms] ease-[var(--ease-out)] motion-reduce:transition-none"
@@ -208,6 +210,18 @@ function MoreSheet({
           if ((event.target as HTMLElement).closest("a")) onOpenChange(false);
         }}
       >
+        {/* The chat lives here on a phone, so nothing floats over the rows. */}
+        <button
+          type="button"
+          onClick={() => {
+            onOpenChange(false);
+            openChat();
+          }}
+          className="press mx-3 mt-1 mb-2 flex min-h-12 w-[calc(100%-24px)] items-center gap-3 rounded-[14px] bg-fill-1 px-3.5 text-body font-semibold text-text outline-none shadow-[inset_0_0_0_1px_var(--color-line)] transition-colors duration-150 active:bg-fill-2 focus-visible:outline-solid"
+        >
+          <IconComment size={20} className="text-text-2" />
+          {t("webShell.chat")}
+        </button>
         <Rail inDrawer onTimer={() => onOpenChange(false)} />
       </div>
     </BottomSheet>
@@ -303,11 +317,15 @@ export function AppShell({ children }: { children: ReactNode }) {
           <main
             id="main"
             data-file-drop="page"
-            className="md:glass-smoke max-md:fade-bottom relative min-w-0 flex-1 overflow-y-auto overscroll-contain [scrollbar-gutter:stable] [--fade:150px] max-md:pt-[var(--safe-top)] max-md:pb-[var(--dock)] md:shadow-[inset_1px_0_0_var(--color-line),var(--pane-depth)]"
+            className="md:glass-smoke max-md:fade-dock relative min-w-0 flex-1 overflow-y-auto overscroll-contain [scrollbar-gutter:stable] max-md:pt-[var(--safe-top)] max-md:pb-[calc(var(--dock)+4rem)] md:shadow-[inset_1px_0_0_var(--color-line),var(--pane-depth)]"
           >
             {children}
           </main>
         </div>
+        <div
+          aria-hidden="true"
+          className="dock-scrim pointer-events-none fixed inset-x-0 bottom-0 z-10 h-[calc(var(--dock)+28px)] md:hidden"
+        />
         <ShellTimer mobile />
         <Dock onMore={() => setMore(true)} more={more} />
         <MoreSheet open={more} onOpenChange={setMore} />
@@ -321,6 +339,7 @@ export function AppShell({ children }: { children: ReactNode }) {
         <TranscriptDrop />
         <FileDrops />
         <SettingsDialog />
+        <RelayDrawer />
       </TimeProvider>
     </ShellProvider>
   );

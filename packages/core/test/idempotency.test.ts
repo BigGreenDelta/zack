@@ -157,15 +157,10 @@ describe("duplicate check for agents", () => {
     expect(again).toMatchObject({
       num: first.num,
       duplicate: true,
-      notice: expect.stringContaining(`notDuplicateOf: [${first.num}]`),
+      notice: expect.stringContaining(
+        `Z-${first.num} is open with the same title`,
+      ),
     });
-    // Without a project, open work in every project is compared: the agent
-    // names what it checked to file the same title elsewhere.
-    await expect(
-      callOp(context(agent), "task.create", {
-        title: "Fix the login redirect",
-      }),
-    ).rejects.toMatchObject({ code: "conflict" });
     const elsewhere = await callOp(context(agent), "task.create", {
       title: "Fix the login redirect",
       notDuplicateOf: [first.num],
@@ -178,14 +173,13 @@ describe("duplicate check for agents", () => {
       notDuplicateOf: [first.num, `Z-${elsewhere.num}`],
     });
     expect(loose.num).not.toBe(elsewhere.num);
-    // Named as checked, an agent gets another one.
+    // The legacy acknowledgement does not override an exact match.
     const another = await callOp(context(agent), "task.create", {
       title: "Fix the login redirect",
       project: "retry",
       notDuplicateOf: [first.num, elsewhere.num, loose.num],
     });
-    expect(another.num).not.toBe(first.num);
-    expect("duplicate" in another).toBe(false);
+    expect(another).toMatchObject({ num: first.num, duplicate: true });
   });
 
   it("ignores closed tasks and never stops a person", async () => {

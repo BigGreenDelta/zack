@@ -1018,5 +1018,29 @@
   "webTasks.discardAndLeave": {
     "en": "Discard changes and leave",
     "de": "Änderungen verwerfen und gehen"
+  },
+  "webTasks.pulseLabel": {
+    "en": "Worked for you in the last 24 hours",
+    "de": "In den letzten 24 Stunden für dich erledigt"
+  },
+  "webTasks.pulseDone": {
+    "en": "{count} done by agents",
+    "de": "{count} von Agents erledigt"
+  },
+  "webTasks.pulseUnblocked": {
+    "en": "{count} unblocked",
+    "de": "{count} entblockt"
+  },
+  "webTasks.pulseDoneGroup": {
+    "en": "Done",
+    "de": "Erledigt"
+  },
+  "webTasks.pulseUnblockedGroup": {
+    "en": "Ready again",
+    "de": "Wieder frei"
+  },
+  "webTasks.pulseHide": {
+    "en": "Hide",
+    "de": "Ausblenden"
   }
 }

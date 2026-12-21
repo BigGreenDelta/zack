@@ -4,10 +4,10 @@ Use this when organizing projects, administering agents and their tokens, or und
 
 | Job | CLI | MCP |
 | --- | --- | --- |
-| Create a project | `zack project create consulting Consulting --tier beratung` | `zack_project` with `{"action":"create","slug":"consulting","name":"Consulting","tier":"beratung"}` |
-| Restore an archived project (a taken name or slug points here) | `zack project restore consulting` | `zack_project` with `{"action":"restore","slug":"consulting"}` |
+| Create a project | `zack project create consulting Consulting --tier beratung` | Code Mode: `apply` `project.create` |
+| Restore an archived project (a taken name or slug points here) | `zack project restore consulting` | Code Mode: `apply` `project.restore` |
 | Move a task | `zack task update Z-12 --project consulting` | `zack_task` with `{"action":"update","id":"Z-12","project":"consulting"}` |
-| Read task history | `zack history list --task Z-12 --limit 10` | `zack_history` with `{"action":"list","task":"Z-12","limit":10}` |
+| Read task history | `zack history list --task Z-12 --limit 10` | Code Mode: `zack.history.list({ task: "Z-12", limit: 10 })` |
 
 A project name is unique among its siblings: creating a project with an existing name returns that project's slug instead of a second one. Subprojects live in their parent's area; moving a parent moves them too.
 

@@ -4,14 +4,26 @@ use super::{Lang, int, lang};
 
 pub fn agents_connect_agent_wakes_in(l: Lang) -> &'static str { match l { Lang::En => "Wake this agent", Lang::De => "Diesen Agent wecken" } }
 pub fn agents_connect_agent_wakes() -> &'static str { agents_connect_agent_wakes_in(lang()) }
+pub fn agents_connect_claude_code_in(l: Lang) -> &'static str { match l { Lang::En => "Claude Code", Lang::De => "Claude Code" } }
+pub fn agents_connect_claude_code() -> &'static str { agents_connect_claude_code_in(lang()) }
+pub fn agents_connect_claude_code_action_in(l: Lang) -> &'static str { match l { Lang::En => "Copy the command for Claude Code", Lang::De => "Befehl für Claude Code kopieren" } }
+pub fn agents_connect_claude_code_action() -> &'static str { agents_connect_claude_code_action_in(lang()) }
 pub fn agents_connect_code_question_in(l: Lang) -> &'static str { match l { Lang::En => "Did your agent show you a code?", Lang::De => "Dein Agent zeigt dir einen Code?" } }
 pub fn agents_connect_code_question() -> &'static str { agents_connect_code_question_in(lang()) }
+pub fn agents_connect_connector_url_in(l: Lang) -> &'static str { match l { Lang::En => "Connector address", Lang::De => "Connector-Adresse" } }
+pub fn agents_connect_connector_url() -> &'static str { agents_connect_connector_url_in(lang()) }
+pub fn agents_connect_connector_url_action_in(l: Lang) -> &'static str { match l { Lang::En => "Copy the connector address for Claude or ChatGPT", Lang::De => "Connector-Adresse für Claude oder ChatGPT kopieren" } }
+pub fn agents_connect_connector_url_action() -> &'static str { agents_connect_connector_url_action_in(lang()) }
 pub fn agents_connect_copied_in(l: Lang) -> &'static str { match l { Lang::En => "Copied", Lang::De => "Kopiert" } }
 pub fn agents_connect_copied() -> &'static str { agents_connect_copied_in(lang()) }
 pub fn agents_connect_copy_in(l: Lang) -> &'static str { match l { Lang::En => "Copy prompt", Lang::De => "Prompt kopieren" } }
 pub fn agents_connect_copy() -> &'static str { agents_connect_copy_in(lang()) }
 pub fn agents_connect_copy_error_in(l: Lang) -> &'static str { match l { Lang::En => "Could not copy the prompt. Try again.", Lang::De => "Kopieren nicht möglich. Versuch es noch einmal." } }
 pub fn agents_connect_copy_error() -> &'static str { agents_connect_copy_error_in(lang()) }
+pub fn agents_connect_cursor_in(l: Lang) -> &'static str { match l { Lang::En => "Cursor", Lang::De => "Cursor" } }
+pub fn agents_connect_cursor() -> &'static str { agents_connect_cursor_in(lang()) }
+pub fn agents_connect_cursor_action_in(l: Lang) -> &'static str { match l { Lang::En => "Add Zack to Cursor", Lang::De => "Zack in Cursor hinzufügen" } }
+pub fn agents_connect_cursor_action() -> &'static str { agents_connect_cursor_action_in(lang()) }
 pub fn agents_connect_enter_code_in(l: Lang) -> &'static str { match l { Lang::En => "Enter code", Lang::De => "Code eingeben" } }
 pub fn agents_connect_enter_code() -> &'static str { agents_connect_enter_code_in(lang()) }
 pub fn agents_connect_instructions_in(l: Lang) -> &'static str { match l { Lang::En => "Paste the prompt into your agent and approve it in the browser. The agent finishes setup after you click.", Lang::De => "Füge den Prompt bei deinem Agent ein und bestätige ihn im Browser. Er richtet sich nach deinem Klick selbst ein." } }
@@ -20,9 +32,15 @@ pub fn agents_connect_machine_wakes_in(l: Lang) -> &'static str { match l { Lang
 pub fn agents_connect_machine_wakes() -> &'static str { agents_connect_machine_wakes_in(lang()) }
 pub fn agents_connect_nothing_connected_in(l: Lang) -> &'static str { match l { Lang::En => "Nothing connected yet. Copy the prompt above for your agent.", Lang::De => "Noch nichts verbunden. Kopier oben den Prompt für deinen Agent." } }
 pub fn agents_connect_nothing_connected() -> &'static str { agents_connect_nothing_connected_in(lang()) }
+pub fn agents_connect_other_ways_in(l: Lang) -> &'static str { match l { Lang::En => "Other ways", Lang::De => "Andere Wege" } }
+pub fn agents_connect_other_ways() -> &'static str { agents_connect_other_ways_in(lang()) }
 #[allow(unused_variables)]
 pub fn agents_connect_prompt_in<T0: std::fmt::Display>(l: Lang, v_origin: T0) -> String { match l { Lang::En => ["Connect to Zack (".to_string(), v_origin.to_string(), "). I’ll approve once in my browser.\nWith a Unix shell, run `curl -fsS ".to_string(), v_origin.to_string(), "/install.sh | sh && ~/.local/bin/zack connect --url ".to_string(), v_origin.to_string(), " --begin --wait 0`.\nIf Zack prints an approval link, show it to me immediately in a progress message. Stay in the same turn and run the continuation Zack prints using `~/.local/bin/zack`. Keep its profile, URL and approval code. Follow each new command Zack prints. For short shell timeouts, add `--wait 0` to the approval check and leave five seconds between checks. After I click, run the printed setup command.\nOn Windows or without a shell, read ".to_string(), v_origin.to_string(), "/setup.md. On my computer, set up the runner too. Never ask me for a password, token or code. Tell me whether you connected. If the link expires, tell me once how to get a new link and stop.".to_string()].concat(), Lang::De => ["Verbinde dich mit Zack (".to_string(), v_origin.to_string(), "). Ich bestätige dich einmal im Browser.\nMit einer Unix-Shell führ `curl -fsS ".to_string(), v_origin.to_string(), "/install.sh | sh && ~/.local/bin/zack connect --url ".to_string(), v_origin.to_string(), " --begin --wait 0` aus.\nWenn Zack einen Bestätigungslink ausgibt, zeig ihn mir sofort in einer Fortschrittsnachricht. Bleib im selben Turn und führ den ausgegebenen Folgebefehl mit `~/.local/bin/zack` aus. Übernimm Profil, URL und Bestätigungscode. Führ jeden neuen Folgebefehl aus, den Zack ausgibt. Bei kurzen Shell-Zeitlimits ergänze `--wait 0` bei der Bestätigungsabfrage und lass fünf Sekunden zwischen Abfragen. Führ nach meinem Klick den ausgegebenen Einrichtungsbefehl aus.\nUnter Windows oder ohne Shell lies ".to_string(), v_origin.to_string(), "/setup.md. Richte auf meinem Rechner auch den Runner ein. Frag nie nach einem Passwort, Token oder Code. Sag mir am Ende, ob die Verbindung steht. Wenn der Link abläuft, sag mir einmal, wie ich einen neuen bekomme, und hör auf.".to_string()].concat() } }
 pub fn agents_connect_prompt<T0: std::fmt::Display>(v_origin: T0) -> String { agents_connect_prompt_in(lang(), v_origin) }
+pub fn agents_connect_quick_hint_in(l: Lang) -> &'static str { match l { Lang::En => "Then sign in once in the browser. In Claude Code: run /mcp and choose zack.", Lang::De => "Danach meldest du dich einmal im Browser an. In Claude Code: /mcp, dann zack wählen." } }
+pub fn agents_connect_quick_hint() -> &'static str { agents_connect_quick_hint_in(lang()) }
+pub fn agents_connect_quick_title_in(l: Lang) -> &'static str { match l { Lang::En => "Connect directly", Lang::De => "Direkt verbinden" } }
+pub fn agents_connect_quick_title() -> &'static str { agents_connect_quick_title_in(lang()) }
 pub fn agents_connect_replaces_connection_in(l: Lang) -> &'static str { match l { Lang::En => "This replaces the agent’s existing connection when it finishes connecting.", Lang::De => "Diese Freigabe ersetzt die bestehende Verbindung, sobald der Agent sich verbindet." } }
 pub fn agents_connect_replaces_connection() -> &'static str { agents_connect_replaces_connection_in(lang()) }
 pub fn agents_connect_restart_wrong_account_in(l: Lang) -> &'static str { match l { Lang::En => "This link belongs to the account that opened it first. Ask your agent for a new approval link and open it in a browser signed in as you.", Lang::De => "Dieser Link gehört dem Konto, das ihn zuerst geöffnet hat. Bitte deinen Agent um einen neuen Bestätigungslink und öffne ihn in einem Browser, in dem du angemeldet bist." } }
@@ -36,6 +54,10 @@ pub fn agents_connect_sign_in_again_in(l: Lang) -> &'static str { match l { Lang
 pub fn agents_connect_sign_in_again() -> &'static str { agents_connect_sign_in_again_in(lang()) }
 pub fn agents_connect_title_in(l: Lang) -> &'static str { match l { Lang::En => "Connect an agent", Lang::De => "Einen Agent verbinden" } }
 pub fn agents_connect_title() -> &'static str { agents_connect_title_in(lang()) }
+pub fn agents_connect_vscode_in(l: Lang) -> &'static str { match l { Lang::En => "VS Code", Lang::De => "VS Code" } }
+pub fn agents_connect_vscode() -> &'static str { agents_connect_vscode_in(lang()) }
+pub fn agents_connect_vscode_action_in(l: Lang) -> &'static str { match l { Lang::En => "Add Zack to VS Code", Lang::De => "Zack in VS Code hinzufügen" } }
+pub fn agents_connect_vscode_action() -> &'static str { agents_connect_vscode_action_in(lang()) }
 #[allow(unused_variables)]
 pub fn agents_connect_wake_in<T0: std::fmt::Display>(l: Lang, v_at: T0, v_kind: &str, v_status: &str) -> String { match l { Lang::En => [v_at.to_string(), " · ".to_string(), match v_kind { "outcome" => ["answer".to_string()].concat(), "handoff" => ["handover".to_string()].concat(), "assignment" => ["assignment".to_string()].concat(), "request_follow_up" => ["follow-up".to_string()].concat(), "withdrawn" => ["withdrawal".to_string()].concat(), "task" => ["task update".to_string()].concat(), "takeover" => ["takeover".to_string()].concat(), "mention" => ["mention".to_string()].concat(), "blocker" => ["blocker resolved".to_string()].concat(), "key" => ["key stored".to_string()].concat(), "settled" => ["thread settled".to_string()].concat(), "update" => ["update".to_string()].concat(), _ => [v_kind.to_string()].concat() }, " · ".to_string(), match v_status { "disabled" => ["waking paused".to_string()].concat(), "daily" => ["daily wake limit".to_string()].concat(), "interval" => ["one wake per minute".to_string()].concat(), "closed" => ["closed without a wake".to_string()].concat(), "released" => ["reservation released".to_string()].concat(), "recovered" => ["recovery started".to_string()].concat(), "queueing" => ["queue submission unconfirmed".to_string()].concat(), "claimed" => ["reserved".to_string()].concat(), "handed" => ["awaiting harness acceptance".to_string()].concat(), "queued" => ["queued".to_string()].concat(), "uncertain" => ["possibly seen".to_string()].concat(), "delivered" => ["delivered".to_string()].concat(), "deferred" => ["deferred".to_string()].concat(), "failed_before_input" => ["failed before input".to_string()].concat(), _ => ["failed".to_string()].concat() }].concat(), Lang::De => [v_at.to_string(), " · ".to_string(), match v_kind { "outcome" => ["Antwort".to_string()].concat(), "handoff" => ["Übergabe".to_string()].concat(), "assignment" => ["Zuweisung".to_string()].concat(), "request_follow_up" => ["Rückfrage".to_string()].concat(), "withdrawn" => ["Rücknahme".to_string()].concat(), "task" => ["Aufgabenänderung".to_string()].concat(), "takeover" => ["Übernahme".to_string()].concat(), "mention" => ["Erwähnung".to_string()].concat(), "blocker" => ["Blockierung aufgehoben".to_string()].concat(), "key" => ["Schlüssel gespeichert".to_string()].concat(), "settled" => ["Gespräch abgeschlossen".to_string()].concat(), "update" => ["Aktualisierung".to_string()].concat(), _ => [v_kind.to_string()].concat() }, " · ".to_string(), match v_status { "disabled" => ["Wecken pausiert".to_string()].concat(), "daily" => ["Tageslimit erreicht".to_string()].concat(), "interval" => ["eine Aktivierung pro Minute".to_string()].concat(), "closed" => ["ohne Wecken abgeschlossen".to_string()].concat(), "released" => ["Reservierung freigegeben".to_string()].concat(), "recovered" => ["Wiederaufnahme begonnen".to_string()].concat(), "queueing" => ["Einreihung unbestätigt".to_string()].concat(), "claimed" => ["reserviert".to_string()].concat(), "handed" => ["Annahme durch Sitzung ausstehend".to_string()].concat(), "queued" => ["eingereiht".to_string()].concat(), "uncertain" => ["möglicherweise gesehen".to_string()].concat(), "delivered" => ["zugestellt".to_string()].concat(), "deferred" => ["zurückgestellt".to_string()].concat(), "failed_before_input" => ["vor der Übergabe fehlgeschlagen".to_string()].concat(), _ => ["fehlgeschlagen".to_string()].concat() }].concat() } }
 pub fn agents_connect_wake<T0: std::fmt::Display>(v_at: T0, v_kind: &str, v_status: &str) -> String { agents_connect_wake_in(lang(), v_at, v_kind, v_status) }
@@ -9393,8 +9415,16 @@ pub fn nav_keys_in(l: Lang) -> &'static str { match l { Lang::En => "Keys", Lang
 pub fn nav_keys() -> &'static str { nav_keys_in(lang()) }
 pub fn nav_keys_hint_in(l: Lang) -> &'static str { match l { Lang::En => "The team’s encrypted API keys. Agents ask for access and a person approves.", Lang::De => "API-Schlüssel des Teams, verschlüsselt. Agents fragen danach, eine Person gibt frei." } }
 pub fn nav_keys_hint() -> &'static str { nav_keys_hint_in(lang()) }
+pub fn nav_later_in(l: Lang) -> &'static str { match l { Lang::En => "Later", Lang::De => "Später" } }
+pub fn nav_later() -> &'static str { nav_later_in(lang()) }
+pub fn nav_later_hide_in(l: Lang) -> &'static str { match l { Lang::En => "Hide later", Lang::De => "Später ausblenden" } }
+pub fn nav_later_hide() -> &'static str { nav_later_hide_in(lang()) }
+pub fn nav_later_open_backlog_in(l: Lang) -> &'static str { match l { Lang::En => "Open backlog", Lang::De => "Backlog öffnen" } }
+pub fn nav_later_open_backlog() -> &'static str { nav_later_open_backlog_in(lang()) }
 pub fn nav_meetings_in(l: Lang) -> &'static str { match l { Lang::En => "Meetings", Lang::De => "Meetings" } }
 pub fn nav_meetings() -> &'static str { nav_meetings_in(lang()) }
+pub fn nav_people_in(l: Lang) -> &'static str { match l { Lang::En => "People", Lang::De => "Leute" } }
+pub fn nav_people() -> &'static str { nav_people_in(lang()) }
 pub fn nav_pinboard_in(l: Lang) -> &'static str { match l { Lang::En => "Pinboard", Lang::De => "Pinnwand" } }
 pub fn nav_pinboard() -> &'static str { nav_pinboard_in(lang()) }
 pub fn nav_pinboard_hint_in(l: Lang) -> &'static str { match l { Lang::En => "Tasks nobody has yet. Whoever has time takes one.", Lang::De => "Aufgaben, die noch niemand hat. Wer Zeit hat, nimmt sie." } }
@@ -9403,6 +9433,8 @@ pub fn nav_projects_in(l: Lang) -> &'static str { match l { Lang::En => "Project
 pub fn nav_projects() -> &'static str { nav_projects_in(lang()) }
 pub fn nav_projects_hint_in(l: Lang) -> &'static str { match l { Lang::En => "Every task, sorted by company, products and consulting.", Lang::De => "Alle Aufgaben nach Firma, Produkten und Beratung geordnet." } }
 pub fn nav_projects_hint() -> &'static str { nav_projects_hint_in(lang()) }
+pub fn nav_tasks_in(l: Lang) -> &'static str { match l { Lang::En => "Tasks", Lang::De => "Aufgaben" } }
+pub fn nav_tasks() -> &'static str { nav_tasks_in(lang()) }
 pub fn nav_team_in(l: Lang) -> &'static str { match l { Lang::En => "Team", Lang::De => "Team" } }
 pub fn nav_team() -> &'static str { nav_team_in(lang()) }
 pub fn nav_team_hint_in(l: Lang) -> &'static str { match l { Lang::En => "Who is working on what, people and agents.", Lang::De => "Wer gerade woran arbeitet, Menschen und Agents." } }
@@ -9795,17 +9827,17 @@ pub fn server_errors_ai_budget_in(l: Lang) -> &'static str { match l { Lang::En 
 pub fn server_errors_ai_budget() -> &'static str { server_errors_ai_budget_in(lang()) }
 pub fn server_errors_ai_failed_in(l: Lang) -> &'static str { match l { Lang::En => "The AI request failed. Try again later.", Lang::De => "Die KI-Anfrage ist fehlgeschlagen. Versuch es später noch einmal." } }
 pub fn server_errors_ai_failed() -> &'static str { server_errors_ai_failed_in(lang()) }
-pub fn server_errors_ai_invalid_key_in(l: Lang) -> &'static str { match l { Lang::En => "The AI key was rejected by Anthropic. Configure a valid ANTHROPIC_API_KEY.", Lang::De => "Der KI-Schlüssel wird von Anthropic abgelehnt. Hinterlege einen gültigen ANTHROPIC_API_KEY." } }
+pub fn server_errors_ai_invalid_key_in(l: Lang) -> &'static str { match l { Lang::En => "The AI provider rejected the key. Configure a valid ZACK_AI_API_KEY (or ANTHROPIC_API_KEY or OPENROUTER_API_KEY).", Lang::De => "Der KI-Anbieter lehnt den Schlüssel ab. Hinterlege einen gültigen ZACK_AI_API_KEY (oder ANTHROPIC_API_KEY oder OPENROUTER_API_KEY)." } }
 pub fn server_errors_ai_invalid_key() -> &'static str { server_errors_ai_invalid_key_in(lang()) }
 pub fn server_errors_ai_invalid_output_in(l: Lang) -> &'static str { match l { Lang::En => "The AI did not return a valid result.", Lang::De => "Die KI hat kein gültiges Ergebnis geliefert." } }
 pub fn server_errors_ai_invalid_output() -> &'static str { server_errors_ai_invalid_output_in(lang()) }
-pub fn server_errors_ai_no_credit_in(l: Lang) -> &'static str { match l { Lang::En => "Anthropic credit is used up. Top it up in the Anthropic Console.", Lang::De => "Das Anthropic-Guthaben ist aufgebraucht. Lade es in der Anthropic Console auf." } }
+pub fn server_errors_ai_no_credit_in(l: Lang) -> &'static str { match l { Lang::En => "The credit at the AI provider is used up. Top it up in the provider’s console.", Lang::De => "Das Guthaben beim KI-Anbieter ist aufgebraucht. Lade es in dessen Konsole auf." } }
 pub fn server_errors_ai_no_credit() -> &'static str { server_errors_ai_no_credit_in(lang()) }
-pub fn server_errors_ai_no_key_in(l: Lang) -> &'static str { match l { Lang::En => "No AI key configured: ANTHROPIC_API_KEY is missing on the Zack server.", Lang::De => "Kein KI-Schlüssel hinterlegt: ANTHROPIC_API_KEY fehlt auf dem Zack-Server." } }
+pub fn server_errors_ai_no_key_in(l: Lang) -> &'static str { match l { Lang::En => "No AI key configured: set ZACK_AI_API_KEY (or ANTHROPIC_API_KEY or OPENROUTER_API_KEY) on the Zack server.", Lang::De => "Kein KI-Schlüssel hinterlegt: Setze ZACK_AI_API_KEY (oder ANTHROPIC_API_KEY oder OPENROUTER_API_KEY) auf dem Zack-Server." } }
 pub fn server_errors_ai_no_key() -> &'static str { server_errors_ai_no_key_in(lang()) }
-pub fn server_errors_ai_no_model_in(l: Lang) -> &'static str { match l { Lang::En => "Anthropic does not currently offer a model Zack can safely use. Updating Zack fixes this.", Lang::De => "Anthropic bietet gerade kein Modell an, das Zack sicher nutzen kann. Ein Update von Zack behebt das." } }
+pub fn server_errors_ai_no_model_in(l: Lang) -> &'static str { match l { Lang::En => "The AI provider does not currently offer a model with a known price that Zack can safely use. Set ZACK_AI_MODEL_FAST, ZACK_AI_MODEL_BALANCED and ZACK_AI_MODEL_DEEP, or update Zack.", Lang::De => "Der KI-Anbieter bietet gerade kein Modell mit bekanntem Preis an, das Zack sicher nutzen kann. Setze ZACK_AI_MODEL_FAST, ZACK_AI_MODEL_BALANCED und ZACK_AI_MODEL_DEEP oder aktualisiere Zack." } }
 pub fn server_errors_ai_no_model() -> &'static str { server_errors_ai_no_model_in(lang()) }
-pub fn server_errors_ai_outage_in(l: Lang) -> &'static str { match l { Lang::En => "Anthropic is unreachable right now. Try again later.", Lang::De => "Anthropic ist gerade nicht erreichbar. Versuch es später noch einmal." } }
+pub fn server_errors_ai_outage_in(l: Lang) -> &'static str { match l { Lang::En => "The AI provider is unreachable right now. Try again later.", Lang::De => "Der KI-Anbieter ist gerade nicht erreichbar. Versuch es später noch einmal." } }
 pub fn server_errors_ai_outage() -> &'static str { server_errors_ai_outage_in(lang()) }
 pub fn server_errors_ai_refused_in(l: Lang) -> &'static str { match l { Lang::En => "The AI declined this analysis.", Lang::De => "Die KI hat diese Auswertung abgelehnt." } }
 pub fn server_errors_ai_refused() -> &'static str { server_errors_ai_refused_in(lang()) }
@@ -10714,7 +10746,7 @@ pub fn server_slack_accepted_label_in<T0: std::fmt::Display>(l: Lang, v_num: T0)
 pub fn server_slack_accepted_label<T0: std::fmt::Display>(v_num: T0) -> String { server_slack_accepted_label_in(lang(), v_num) }
 pub fn server_slack_action_done_in(l: Lang) -> &'static str { match l { Lang::En => "Done", Lang::De => "Erledigt" } }
 pub fn server_slack_action_done() -> &'static str { server_slack_action_done_in(lang()) }
-pub fn server_slack_ai_missing_in(l: Lang) -> &'static str { match l { Lang::En => "The AI isn’t set up: ANTHROPIC_API_KEY is missing on the Zack server.", Lang::De => "Die KI ist nicht eingerichtet: ANTHROPIC_API_KEY fehlt auf dem Zack-Server." } }
+pub fn server_slack_ai_missing_in(l: Lang) -> &'static str { match l { Lang::En => "The AI isn’t set up: set ZACK_AI_API_KEY (or ANTHROPIC_API_KEY or OPENROUTER_API_KEY) on the Zack server.", Lang::De => "Die KI ist nicht eingerichtet: Setze ZACK_AI_API_KEY (oder ANTHROPIC_API_KEY oder OPENROUTER_API_KEY) auf dem Zack-Server." } }
 pub fn server_slack_ai_missing() -> &'static str { server_slack_ai_missing_in(lang()) }
 pub fn server_slack_allow_once_in(l: Lang) -> &'static str { match l { Lang::En => "Allow once", Lang::De => "Einmal erlauben" } }
 pub fn server_slack_allow_once() -> &'static str { server_slack_allow_once_in(lang()) }
@@ -11711,6 +11743,8 @@ pub fn web_agents_advanced_hint() -> &'static str { web_agents_advanced_hint_in(
 #[allow(unused_variables)]
 pub fn web_agents_agent_disconnected_in<T0: std::fmt::Display>(l: Lang, v_agent: T0) -> String { match l { Lang::En => ["Disconnected @".to_string(), v_agent.to_string()].concat(), Lang::De => ["@".to_string(), v_agent.to_string(), " getrennt".to_string()].concat() } }
 pub fn web_agents_agent_disconnected<T0: std::fmt::Display>(v_agent: T0) -> String { web_agents_agent_disconnected_in(lang(), v_agent) }
+pub fn web_agents_agent_history_in(l: Lang) -> &'static str { match l { Lang::En => "Show history", Lang::De => "Verlauf ansehen" } }
+pub fn web_agents_agent_history() -> &'static str { web_agents_agent_history_in(lang()) }
 #[allow(unused_variables)]
 pub fn web_agents_agent_off_in<T0: std::fmt::Display>(l: Lang, v_handle: T0) -> String { match l { Lang::En => [v_handle.to_string(), " is off".to_string()].concat(), Lang::De => [v_handle.to_string(), " ist aus".to_string()].concat() } }
 pub fn web_agents_agent_off<T0: std::fmt::Display>(v_handle: T0) -> String { web_agents_agent_off_in(lang(), v_handle) }
@@ -11993,6 +12027,14 @@ pub fn web_agents_scheduled_on_in<T0: std::fmt::Display>(l: Lang, v_name: T0) ->
 pub fn web_agents_scheduled_on<T0: std::fmt::Display>(v_name: T0) -> String { web_agents_scheduled_on_in(lang(), v_name) }
 pub fn web_agents_send_external_in(l: Lang) -> &'static str { match l { Lang::En => "Send externally", Lang::De => "Extern senden" } }
 pub fn web_agents_send_external() -> &'static str { web_agents_send_external_in(lang()) }
+pub fn web_agents_settings_in(l: Lang) -> &'static str { match l { Lang::En => "Settings", Lang::De => "Einstellungen" } }
+pub fn web_agents_settings() -> &'static str { web_agents_settings_in(lang()) }
+pub fn web_agents_settings_hint_in(l: Lang) -> &'static str { match l { Lang::En => "Set up once, rarely touched again.", Lang::De => "Einmal eingerichtet, selten wieder angefasst." } }
+pub fn web_agents_settings_hint() -> &'static str { web_agents_settings_hint_in(lang()) }
+pub fn web_agents_settings_machines_in(l: Lang) -> &'static str { match l { Lang::En => "Machines", Lang::De => "Rechner" } }
+pub fn web_agents_settings_machines() -> &'static str { web_agents_settings_machines_in(lang()) }
+pub fn web_agents_settings_tokens_in(l: Lang) -> &'static str { match l { Lang::En => "Tokens", Lang::De => "Tokens" } }
+pub fn web_agents_settings_tokens() -> &'static str { web_agents_settings_tokens_in(lang()) }
 pub fn web_agents_should_agent_do_this_in(l: Lang) -> &'static str { match l { Lang::En => "Should an agent take this on?", Lang::De => "Soll es ein Agent lösen?" } }
 pub fn web_agents_should_agent_do_this() -> &'static str { web_agents_should_agent_do_this_in(lang()) }
 pub fn web_agents_skill_update_failed_in(l: Lang) -> &'static str { match l { Lang::En => "Skill update failed.", Lang::De => "Skill-Update fehlgeschlagen." } }
@@ -12505,6 +12547,8 @@ pub fn web_history_after_prefix() -> &'static str { web_history_after_prefix_in(
 #[allow(unused_variables)]
 pub fn web_history_agent_create_in<T0: std::fmt::Display>(l: Lang, v_handle: T0) -> String { match l { Lang::En => ["created agent ".to_string(), v_handle.to_string()].concat(), Lang::De => ["hat den Agent ".to_string(), v_handle.to_string(), " angelegt".to_string()].concat() } }
 pub fn web_history_agent_create<T0: std::fmt::Display>(v_handle: T0) -> String { web_history_agent_create_in(lang(), v_handle) }
+pub fn web_history_agent_tag_in(l: Lang) -> &'static str { match l { Lang::En => "Agent", Lang::De => "Agent" } }
+pub fn web_history_agent_tag() -> &'static str { web_history_agent_tag_in(lang()) }
 pub fn web_history_agents_only_in(l: Lang) -> &'static str { match l { Lang::En => "Agents only", Lang::De => "Nur Agents" } }
 pub fn web_history_agents_only() -> &'static str { web_history_agents_only_in(lang()) }
 pub fn web_history_all_people_in(l: Lang) -> &'static str { match l { Lang::En => "Everyone", Lang::De => "Alle Personen" } }
@@ -12639,6 +12683,8 @@ pub fn web_history_entity_timeline_in(l: Lang) -> &'static str { match l { Lang:
 pub fn web_history_entity_timeline() -> &'static str { web_history_entity_timeline_in(lang()) }
 pub fn web_history_entity_win_in(l: Lang) -> &'static str { match l { Lang::En => "a win", Lang::De => "einen Erfolg" } }
 pub fn web_history_entity_win() -> &'static str { web_history_entity_win_in(lang()) }
+pub fn web_history_everything_in(l: Lang) -> &'static str { match l { Lang::En => "All", Lang::De => "Alle" } }
+pub fn web_history_everything() -> &'static str { web_history_everything_in(lang()) }
 #[allow(unused_variables)]
 pub fn web_history_evidence_add_in<T0: std::fmt::Display>(l: Lang, v_strength: T0) -> String { match l { Lang::En => ["recorded evidence (".to_string(), v_strength.to_string(), ")".to_string()].concat(), Lang::De => ["hat einen Beleg (".to_string(), v_strength.to_string(), ") festgehalten".to_string()].concat() } }
 pub fn web_history_evidence_add<T0: std::fmt::Display>(v_strength: T0) -> String { web_history_evidence_add_in(lang(), v_strength) }
@@ -12681,6 +12727,9 @@ pub fn web_history_field_nobody_in(l: Lang) -> &'static str { match l { Lang::En
 pub fn web_history_field_nobody() -> &'static str { web_history_field_nobody_in(lang()) }
 pub fn web_history_filter_by_person_in(l: Lang) -> &'static str { match l { Lang::En => "Filter by person", Lang::De => "Nach Person filtern" } }
 pub fn web_history_filter_by_person() -> &'static str { web_history_filter_by_person_in(lang()) }
+#[allow(unused_variables)]
+pub fn web_history_from_actor_in<T0: std::fmt::Display>(l: Lang, v_name: T0) -> String { match l { Lang::En => ["From ".to_string(), v_name.to_string()].concat(), Lang::De => ["Von ".to_string(), v_name.to_string()].concat() } }
+pub fn web_history_from_actor<T0: std::fmt::Display>(v_name: T0) -> String { web_history_from_actor_in(lang(), v_name) }
 pub fn web_history_hide_change_in(l: Lang) -> &'static str { match l { Lang::En => "Hide change", Lang::De => "Änderung ausblenden" } }
 pub fn web_history_hide_change() -> &'static str { web_history_hide_change_in(lang()) }
 pub fn web_history_history_revert_in(l: Lang) -> &'static str { match l { Lang::En => "undid a change", Lang::De => "hat eine Änderung rückgängig gemacht" } }
@@ -14624,6 +14673,29 @@ pub fn web_inbox_session_in<T0: std::fmt::Display>(l: Lang, v_session: T0) -> St
 pub fn web_inbox_session<T0: std::fmt::Display>(v_session: T0) -> String { web_inbox_session_in(lang(), v_session) }
 pub fn web_inbox_set_up_push_in(l: Lang) -> &'static str { match l { Lang::En => "Set up notifications", Lang::De => "Benachrichtigungen einrichten" } }
 pub fn web_inbox_set_up_push() -> &'static str { web_inbox_set_up_push_in(lang()) }
+pub fn web_inbox_snooze_in(l: Lang) -> &'static str { match l { Lang::En => "Snooze", Lang::De => "Später" } }
+pub fn web_inbox_snooze() -> &'static str { web_inbox_snooze_in(lang()) }
+pub fn web_inbox_snooze_early_in(l: Lang) -> &'static str { match l { Lang::En => "Comes back earlier when something changes", Lang::De => "Kommt früher, wenn sich etwas tut" } }
+pub fn web_inbox_snooze_early() -> &'static str { web_inbox_snooze_early_in(lang()) }
+pub fn web_inbox_snooze_hour_in(l: Lang) -> &'static str { match l { Lang::En => "In 1 hour", Lang::De => "In 1 Std." } }
+pub fn web_inbox_snooze_hour() -> &'static str { web_inbox_snooze_hour_in(lang()) }
+pub fn web_inbox_snooze_monday_in(l: Lang) -> &'static str { match l { Lang::En => "Monday 9:00", Lang::De => "Montag 9:00" } }
+pub fn web_inbox_snooze_monday() -> &'static str { web_inbox_snooze_monday_in(lang()) }
+pub fn web_inbox_snooze_past_in(l: Lang) -> &'static str { match l { Lang::En => "That time has passed", Lang::De => "Der Zeitpunkt ist vorbei" } }
+pub fn web_inbox_snooze_past() -> &'static str { web_inbox_snooze_past_in(lang()) }
+pub fn web_inbox_snooze_placeholder_in(l: Lang) -> &'static str { match l { Lang::En => "Friday 14:00", Lang::De => "Freitag 14 Uhr" } }
+pub fn web_inbox_snooze_placeholder() -> &'static str { web_inbox_snooze_placeholder_in(lang()) }
+pub fn web_inbox_snooze_title_in(l: Lang) -> &'static str { match l { Lang::En => "Back in the Inbox", Lang::De => "Zurück in die Inbox" } }
+pub fn web_inbox_snooze_title() -> &'static str { web_inbox_snooze_title_in(lang()) }
+pub fn web_inbox_snooze_tomorrow_in(l: Lang) -> &'static str { match l { Lang::En => "Tomorrow 9:00", Lang::De => "Morgen 9:00" } }
+pub fn web_inbox_snooze_tomorrow() -> &'static str { web_inbox_snooze_tomorrow_in(lang()) }
+pub fn web_inbox_snooze_typed_in(l: Lang) -> &'static str { match l { Lang::En => "When?", Lang::De => "Wann?" } }
+pub fn web_inbox_snooze_typed() -> &'static str { web_inbox_snooze_typed_in(lang()) }
+pub fn web_inbox_snooze_unknown_in(l: Lang) -> &'static str { match l { Lang::En => "Not a date yet", Lang::De => "Noch kein Datum" } }
+pub fn web_inbox_snooze_unknown() -> &'static str { web_inbox_snooze_unknown_in(lang()) }
+#[allow(unused_variables)]
+pub fn web_inbox_snoozed_in<T0: std::fmt::Display>(l: Lang, v_when: T0) -> String { match l { Lang::En => ["Back on ".to_string(), v_when.to_string()].concat(), Lang::De => ["Kommt wieder: ".to_string(), v_when.to_string()].concat() } }
+pub fn web_inbox_snoozed<T0: std::fmt::Display>(v_when: T0) -> String { web_inbox_snoozed_in(lang(), v_when) }
 pub fn web_inbox_something_else_in(l: Lang) -> &'static str { match l { Lang::En => "Something else …", Lang::De => "Etwas anderes …" } }
 pub fn web_inbox_something_else() -> &'static str { web_inbox_something_else_in(lang()) }
 pub fn web_inbox_spark_in(l: Lang) -> &'static str { match l { Lang::En => "Spark", Lang::De => "Funke" } }
@@ -14922,6 +14994,8 @@ pub fn web_keyboard_inbox_decide_in(l: Lang) -> &'static str { match l { Lang::E
 pub fn web_keyboard_inbox_decide() -> &'static str { web_keyboard_inbox_decide_in(lang()) }
 pub fn web_keyboard_inbox_move_in(l: Lang) -> &'static str { match l { Lang::En => "Next / previous card", Lang::De => "Nächste / vorige Karte" } }
 pub fn web_keyboard_inbox_move() -> &'static str { web_keyboard_inbox_move_in(lang()) }
+pub fn web_keyboard_inbox_snooze_in(l: Lang) -> &'static str { match l { Lang::En => "Snooze the card", Lang::De => "Karte auf später legen" } }
+pub fn web_keyboard_inbox_snooze() -> &'static str { web_keyboard_inbox_snooze_in(lang()) }
 pub fn web_keyboard_include_archive_in(l: Lang) -> &'static str { match l { Lang::En => "+ Archive", Lang::De => "+ Archiv" } }
 pub fn web_keyboard_include_archive() -> &'static str { web_keyboard_include_archive_in(lang()) }
 pub fn web_keyboard_move_next_column_in(l: Lang) -> &'static str { match l { Lang::En => "Move to next column", Lang::De => "In nächste Spalte" } }
@@ -15403,17 +15477,17 @@ pub fn web_meetings_ai_budget_in(l: Lang) -> &'static str { match l { Lang::En =
 pub fn web_meetings_ai_budget() -> &'static str { web_meetings_ai_budget_in(lang()) }
 pub fn web_meetings_ai_failed_in(l: Lang) -> &'static str { match l { Lang::En => "The AI request failed. Try again later.", Lang::De => "Die KI-Anfrage ist fehlgeschlagen. Versuch es später noch einmal." } }
 pub fn web_meetings_ai_failed() -> &'static str { web_meetings_ai_failed_in(lang()) }
-pub fn web_meetings_ai_invalid_key_in(l: Lang) -> &'static str { match l { Lang::En => "Anthropic rejected the AI key. Set a valid ANTHROPIC_API_KEY.", Lang::De => "Der KI-Schlüssel wird von Anthropic abgelehnt. Hinterlege einen gültigen ANTHROPIC_API_KEY." } }
+pub fn web_meetings_ai_invalid_key_in(l: Lang) -> &'static str { match l { Lang::En => "The AI provider rejected the key. Set a valid ZACK_AI_API_KEY (or ANTHROPIC_API_KEY or OPENROUTER_API_KEY).", Lang::De => "Der KI-Anbieter lehnt den Schlüssel ab. Hinterlege einen gültigen ZACK_AI_API_KEY (oder ANTHROPIC_API_KEY oder OPENROUTER_API_KEY)." } }
 pub fn web_meetings_ai_invalid_key() -> &'static str { web_meetings_ai_invalid_key_in(lang()) }
 pub fn web_meetings_ai_invalid_output_in(l: Lang) -> &'static str { match l { Lang::En => "AI returned an invalid result.", Lang::De => "Die KI hat kein gültiges Ergebnis geliefert." } }
 pub fn web_meetings_ai_invalid_output() -> &'static str { web_meetings_ai_invalid_output_in(lang()) }
-pub fn web_meetings_ai_no_credit_in(l: Lang) -> &'static str { match l { Lang::En => "Anthropic credits ran out. Add credit in the Anthropic Console.", Lang::De => "Das Anthropic-Guthaben ist aufgebraucht. Lade es in der Anthropic Console auf." } }
+pub fn web_meetings_ai_no_credit_in(l: Lang) -> &'static str { match l { Lang::En => "AI provider credit ran out. Add credit in the provider’s console.", Lang::De => "Das Guthaben beim KI-Anbieter ist aufgebraucht. Lade es in dessen Konsole auf." } }
 pub fn web_meetings_ai_no_credit() -> &'static str { web_meetings_ai_no_credit_in(lang()) }
-pub fn web_meetings_ai_no_key_in(l: Lang) -> &'static str { match l { Lang::En => "No AI key configured. Set ANTHROPIC_API_KEY on the Zack server.", Lang::De => "Kein KI-Schlüssel hinterlegt: ANTHROPIC_API_KEY fehlt auf dem Zack-Server." } }
+pub fn web_meetings_ai_no_key_in(l: Lang) -> &'static str { match l { Lang::En => "No AI key configured. Set ZACK_AI_API_KEY (or ANTHROPIC_API_KEY or OPENROUTER_API_KEY) on the Zack server.", Lang::De => "Kein KI-Schlüssel hinterlegt: Setze ZACK_AI_API_KEY (oder ANTHROPIC_API_KEY oder OPENROUTER_API_KEY) auf dem Zack-Server." } }
 pub fn web_meetings_ai_no_key() -> &'static str { web_meetings_ai_no_key_in(lang()) }
-pub fn web_meetings_ai_no_model_in(l: Lang) -> &'static str { match l { Lang::En => "Anthropic has no compatible model. Update Zack.", Lang::De => "Anthropic bietet gerade kein Modell an, das Zack sicher nutzen kann. Ein Update von Zack behebt das." } }
+pub fn web_meetings_ai_no_model_in(l: Lang) -> &'static str { match l { Lang::En => "The AI provider has no compatible model. Set ZACK_AI_MODEL_FAST, ZACK_AI_MODEL_BALANCED and ZACK_AI_MODEL_DEEP, or update Zack.", Lang::De => "Der KI-Anbieter bietet gerade kein Modell mit bekanntem Preis an, das Zack sicher nutzen kann. Setze ZACK_AI_MODEL_FAST, ZACK_AI_MODEL_BALANCED und ZACK_AI_MODEL_DEEP oder aktualisiere Zack." } }
 pub fn web_meetings_ai_no_model() -> &'static str { web_meetings_ai_no_model_in(lang()) }
-pub fn web_meetings_ai_outage_in(l: Lang) -> &'static str { match l { Lang::En => "Anthropic is unavailable. Try again later.", Lang::De => "Anthropic ist gerade nicht erreichbar. Versuch es später noch einmal." } }
+pub fn web_meetings_ai_outage_in(l: Lang) -> &'static str { match l { Lang::En => "The AI provider is unavailable. Try again later.", Lang::De => "Der KI-Anbieter ist gerade nicht erreichbar. Versuch es später noch einmal." } }
 pub fn web_meetings_ai_outage() -> &'static str { web_meetings_ai_outage_in(lang()) }
 pub fn web_meetings_ai_refused_in(l: Lang) -> &'static str { match l { Lang::En => "AI declined to analyse this meeting.", Lang::De => "Die KI hat diese Auswertung abgelehnt." } }
 pub fn web_meetings_ai_refused() -> &'static str { web_meetings_ai_refused_in(lang()) }
@@ -15755,6 +15829,32 @@ pub fn web_projects_focus_side_in<T0: std::fmt::Display>(l: Lang, v_side: T0) ->
 pub fn web_projects_focus_side<T0: std::fmt::Display>(v_side: T0) -> String { web_projects_focus_side_in(lang(), v_side) }
 pub fn web_projects_from_idea_in(l: Lang) -> &'static str { match l { Lang::En => "From idea", Lang::De => "Aus Idee" } }
 pub fn web_projects_from_idea() -> &'static str { web_projects_from_idea_in(lang()) }
+pub fn web_projects_health_at_risk_in(l: Lang) -> &'static str { match l { Lang::En => "At risk", Lang::De => "Gefährdet" } }
+pub fn web_projects_health_at_risk() -> &'static str { web_projects_health_at_risk_in(lang()) }
+pub fn web_projects_health_auto_in(l: Lang) -> &'static str { match l { Lang::En => "Automatic", Lang::De => "Automatisch" } }
+pub fn web_projects_health_auto() -> &'static str { web_projects_health_auto_in(lang()) }
+pub fn web_projects_health_auto_hint_in(l: Lang) -> &'static str { match l { Lang::En => "From blocked and overdue tasks", Lang::De => "Aus blockierten und überfälligen Aufgaben" } }
+pub fn web_projects_health_auto_hint() -> &'static str { web_projects_health_auto_hint_in(lang()) }
+#[allow(unused_variables)]
+pub fn web_projects_health_blocked_in<T0: std::fmt::Display>(l: Lang, v_count: T0) -> String { match l { Lang::En => [v_count.to_string(), " blocked".to_string()].concat(), Lang::De => [v_count.to_string(), " blockiert".to_string()].concat() } }
+pub fn web_projects_health_blocked<T0: std::fmt::Display>(v_count: T0) -> String { web_projects_health_blocked_in(lang(), v_count) }
+#[allow(unused_variables)]
+pub fn web_projects_health_change_in<T0: std::fmt::Display, T1: std::fmt::Display>(l: Lang, v_health: T0, v_name: T1) -> String { match l { Lang::En => [v_health.to_string(), ". Change health of ".to_string(), v_name.to_string()].concat(), Lang::De => [v_health.to_string(), ". Zustand von ".to_string(), v_name.to_string(), " ändern".to_string()].concat() } }
+pub fn web_projects_health_change<T0: std::fmt::Display, T1: std::fmt::Display>(v_health: T0, v_name: T1) -> String { web_projects_health_change_in(lang(), v_health, v_name) }
+pub fn web_projects_health_note_placeholder_in(l: Lang) -> &'static str { match l { Lang::En => "What changed? Optional", Lang::De => "Was hat sich geändert? Optional" } }
+pub fn web_projects_health_note_placeholder() -> &'static str { web_projects_health_note_placeholder_in(lang()) }
+pub fn web_projects_health_off_track_in(l: Lang) -> &'static str { match l { Lang::En => "Off track", Lang::De => "Im Verzug" } }
+pub fn web_projects_health_off_track() -> &'static str { web_projects_health_off_track_in(lang()) }
+pub fn web_projects_health_on_track_in(l: Lang) -> &'static str { match l { Lang::En => "On track", Lang::De => "Im Plan" } }
+pub fn web_projects_health_on_track() -> &'static str { web_projects_health_on_track_in(lang()) }
+#[allow(unused_variables)]
+pub fn web_projects_health_overdue_in<T0: std::fmt::Display>(l: Lang, v_count: T0) -> String { match l { Lang::En => [v_count.to_string(), " overdue".to_string()].concat(), Lang::De => [v_count.to_string(), " überfällig".to_string()].concat() } }
+pub fn web_projects_health_overdue<T0: std::fmt::Display>(v_count: T0) -> String { web_projects_health_overdue_in(lang(), v_count) }
+#[allow(unused_variables)]
+pub fn web_projects_health_saved_in<T0: std::fmt::Display, T1: std::fmt::Display>(l: Lang, v_health: T0, v_name: T1) -> String { match l { Lang::En => [v_name.to_string(), ": ".to_string(), v_health.to_string()].concat(), Lang::De => [v_name.to_string(), ": ".to_string(), v_health.to_string()].concat() } }
+pub fn web_projects_health_saved<T0: std::fmt::Display, T1: std::fmt::Display>(v_health: T0, v_name: T1) -> String { web_projects_health_saved_in(lang(), v_health, v_name) }
+pub fn web_projects_health_title_in(l: Lang) -> &'static str { match l { Lang::En => "Health", Lang::De => "Zustand" } }
+pub fn web_projects_health_title() -> &'static str { web_projects_health_title_in(lang()) }
 pub fn web_projects_inside_in(l: Lang) -> &'static str { match l { Lang::En => "Inside", Lang::De => "Unter" } }
 pub fn web_projects_inside() -> &'static str { web_projects_inside_in(lang()) }
 pub fn web_projects_move_in(l: Lang) -> &'static str { match l { Lang::En => "Move project", Lang::De => "Projekt verschieben" } }
@@ -15968,8 +16068,17 @@ pub fn web_routes_task_count(v_count: i64) -> String { web_routes_task_count_in(
 pub fn web_routes_team_agent_in(l: Lang) -> &'static str { match l { Lang::En => "Agent", Lang::De => "Agent" } }
 pub fn web_routes_team_agent() -> &'static str { web_routes_team_agent_in(lang()) }
 #[allow(unused_variables)]
+pub fn web_routes_team_agent_count_in(l: Lang, v_count: i64) -> String { match l { Lang::En => [{ if v_count.abs() == 1 { [int(l, v_count), " agent".to_string()].concat() } else { [int(l, v_count), " agents".to_string()].concat() } }].concat(), Lang::De => [{ if v_count.abs() == 1 { [int(l, v_count), " Agent".to_string()].concat() } else { [int(l, v_count), " Agents".to_string()].concat() } }].concat() } }
+pub fn web_routes_team_agent_count(v_count: i64) -> String { web_routes_team_agent_count_in(lang(), v_count) }
+#[allow(unused_variables)]
+pub fn web_routes_team_all_tasks_in<T0: std::fmt::Display>(l: Lang, v_name: T0) -> String { match l { Lang::En => ["All tasks of ".to_string(), v_name.to_string()].concat(), Lang::De => ["Alle Aufgaben von ".to_string(), v_name.to_string()].concat() } }
+pub fn web_routes_team_all_tasks<T0: std::fmt::Display>(v_name: T0) -> String { web_routes_team_all_tasks_in(lang(), v_name) }
+#[allow(unused_variables)]
 pub fn web_routes_team_backlog_count_in<T0: std::fmt::Display>(l: Lang, v_count: T0) -> String { match l { Lang::En => [v_count.to_string(), " in Backlog".to_string()].concat(), Lang::De => [v_count.to_string(), " im Backlog".to_string()].concat() } }
 pub fn web_routes_team_backlog_count<T0: std::fmt::Display>(v_count: T0) -> String { web_routes_team_backlog_count_in(lang(), v_count) }
+#[allow(unused_variables)]
+pub fn web_routes_team_blocked_count_in<T0: std::fmt::Display>(l: Lang, v_count: T0) -> String { match l { Lang::En => [v_count.to_string(), " blocked".to_string()].concat(), Lang::De => [v_count.to_string(), " blockiert".to_string()].concat() } }
+pub fn web_routes_team_blocked_count<T0: std::fmt::Display>(v_count: T0) -> String { web_routes_team_blocked_count_in(lang(), v_count) }
 #[allow(unused_variables)]
 pub fn web_routes_team_doing_count_in<T0: std::fmt::Display>(l: Lang, v_count: T0) -> String { match l { Lang::En => [v_count.to_string(), " in progress".to_string()].concat(), Lang::De => [v_count.to_string(), " in Arbeit".to_string()].concat() } }
 pub fn web_routes_team_doing_count<T0: std::fmt::Display>(v_count: T0) -> String { web_routes_team_doing_count_in(lang(), v_count) }
@@ -15987,11 +16096,15 @@ pub fn web_routes_team_nothing_in_progress_in(l: Lang) -> &'static str { match l
 pub fn web_routes_team_nothing_in_progress() -> &'static str { web_routes_team_nothing_in_progress_in(lang()) }
 pub fn web_routes_team_now_in(l: Lang) -> &'static str { match l { Lang::En => "Now", Lang::De => "Jetzt" } }
 pub fn web_routes_team_now() -> &'static str { web_routes_team_now_in(lang()) }
+pub fn web_routes_team_owner_in(l: Lang) -> &'static str { match l { Lang::En => "Owner", Lang::De => "Inhaber" } }
+pub fn web_routes_team_owner() -> &'static str { web_routes_team_owner_in(lang()) }
 pub fn web_routes_team_page_title_in(l: Lang) -> &'static str { match l { Lang::En => "Team · Zack", Lang::De => "Team · Zack" } }
 pub fn web_routes_team_page_title() -> &'static str { web_routes_team_page_title_in(lang()) }
 #[allow(unused_variables)]
 pub fn web_routes_team_review_count_in(l: Lang, v_count: i64) -> String { match l { Lang::En => [{ if v_count.abs() == 1 { [int(l, v_count), " awaiting approval".to_string()].concat() } else { [int(l, v_count), " awaiting approval".to_string()].concat() } }].concat(), Lang::De => [{ if v_count.abs() == 1 { [int(l, v_count), " wartet auf Freigabe".to_string()].concat() } else { [int(l, v_count), " warten auf Freigabe".to_string()].concat() } }].concat() } }
 pub fn web_routes_team_review_count(v_count: i64) -> String { web_routes_team_review_count_in(lang(), v_count) }
+pub fn web_routes_team_unassigned_in(l: Lang) -> &'static str { match l { Lang::En => "Unassigned", Lang::De => "Ohne Zuweisung" } }
+pub fn web_routes_team_unassigned() -> &'static str { web_routes_team_unassigned_in(lang()) }
 #[allow(unused_variables)]
 pub fn web_routes_team_unassigned_count_in<T0: std::fmt::Display>(l: Lang, v_count: T0) -> String { match l { Lang::En => [v_count.to_string(), " unassigned".to_string()].concat(), Lang::De => [v_count.to_string(), " ohne Zuständige".to_string()].concat() } }
 pub fn web_routes_team_unassigned_count<T0: std::fmt::Display>(v_count: T0) -> String { web_routes_team_unassigned_count_in(lang(), v_count) }
@@ -16015,10 +16128,18 @@ pub fn web_shell_asse_tab_products_in(l: Lang) -> &'static str { match l { Lang:
 pub fn web_shell_asse_tab_products() -> &'static str { web_shell_asse_tab_products_in(lang()) }
 pub fn web_shell_asse_tab_wins_in(l: Lang) -> &'static str { match l { Lang::En => "Proof that something works: customers, commitments, numbers, praise.", Lang::De => "Belege, dass etwas funktioniert: Kunden, Zusagen, Zahlen, Lob." } }
 pub fn web_shell_asse_tab_wins() -> &'static str { web_shell_asse_tab_wins_in(lang()) }
+pub fn web_shell_chat_in(l: Lang) -> &'static str { match l { Lang::En => "Chat", Lang::De => "Chat" } }
+pub fn web_shell_chat() -> &'static str { web_shell_chat_in(lang()) }
 pub fn web_shell_customize_areas_in(l: Lang) -> &'static str { match l { Lang::En => "Choose areas", Lang::De => "Bereiche anpassen" } }
 pub fn web_shell_customize_areas() -> &'static str { web_shell_customize_areas_in(lang()) }
 pub fn web_shell_dismiss_in(l: Lang) -> &'static str { match l { Lang::En => "Hide", Lang::De => "Ausblenden" } }
 pub fn web_shell_dismiss() -> &'static str { web_shell_dismiss_in(lang()) }
+pub fn web_shell_drop_action_in(l: Lang) -> &'static str { match l { Lang::En => "Choose a file or paste text", Lang::De => "Datei wählen oder Text einfügen" } }
+pub fn web_shell_drop_action() -> &'static str { web_shell_drop_action_in(lang()) }
+pub fn web_shell_drop_body_in(l: Lang) -> &'static str { match l { Lang::En => "Zack turns text into drafts in your Inbox and a voice note into a task.", Lang::De => "Aus Text macht Zack Entwürfe in deiner Inbox, aus einer Sprachnotiz eine Aufgabe." } }
+pub fn web_shell_drop_body() -> &'static str { web_shell_drop_body_in(lang()) }
+pub fn web_shell_drop_title_in(l: Lang) -> &'static str { match l { Lang::En => "Drop notes, a transcript or a voice note here", Lang::De => "Notizen, Transkript oder Sprachnotiz hier ablegen" } }
+pub fn web_shell_drop_title() -> &'static str { web_shell_drop_title_in(lang()) }
 #[allow(unused_variables)]
 pub fn web_shell_footer_desktop_and_wiki_in<T0: std::fmt::Display, T1: std::fmt::Display>(l: Lang, v_desktop: T0, v_wiki: T1) -> String { match l { Lang::En => ["There is also a ".to_string(), v_desktop.to_string(), " for your computer, and ".to_string(), v_wiki.to_string(), " already holds what the team knows.".to_string()].concat(), Lang::De => ["Für den Schreibtisch gibt es die ".to_string(), v_desktop.to_string(), ", und im ".to_string(), v_wiki.to_string(), " steht schon, was das Team weiß.".to_string()].concat() } }
 pub fn web_shell_footer_desktop_and_wiki<T0: std::fmt::Display, T1: std::fmt::Display>(v_desktop: T0, v_wiki: T1) -> String { web_shell_footer_desktop_and_wiki_in(lang(), v_desktop, v_wiki) }
@@ -16028,6 +16149,13 @@ pub fn web_shell_footer_desktop_only<T0: std::fmt::Display>(v_desktop: T0) -> St
 #[allow(unused_variables)]
 pub fn web_shell_footer_shortcuts_in<T0: std::fmt::Display>(l: Lang, v_key: T0) -> String { match l { Lang::En => ["Press ".to_string(), v_key.to_string(), " for all shortcuts.".to_string()].concat(), Lang::De => ["Alle Tasten zeigt ".to_string(), v_key.to_string(), ".".to_string()].concat() } }
 pub fn web_shell_footer_shortcuts<T0: std::fmt::Display>(v_key: T0) -> String { web_shell_footer_shortcuts_in(lang(), v_key) }
+#[allow(unused_variables)]
+pub fn web_shell_help_every_key_in<T0: std::fmt::Display>(l: Lang, v_key: T0) -> String { match l { Lang::En => ["Every other key is shown next to its command: in menus, tooltips and under ".to_string(), v_key.to_string(), ".".to_string()].concat(), Lang::De => ["Alle anderen Tasten stehen neben ihrem Befehl: in Menüs, Tooltips und unter ".to_string(), v_key.to_string(), ".".to_string()].concat() } }
+pub fn web_shell_help_every_key<T0: std::fmt::Display>(v_key: T0) -> String { web_shell_help_every_key_in(lang(), v_key) }
+pub fn web_shell_help_jump_in(l: Lang) -> &'static str { match l { Lang::En => "Go to a place", Lang::De => "Zu einem Bereich" } }
+pub fn web_shell_help_jump() -> &'static str { web_shell_help_jump_in(lang()) }
+pub fn web_shell_help_jump_letter_in(l: Lang) -> &'static str { match l { Lang::En => "then its letter", Lang::De => "dann sein Buchstabe" } }
+pub fn web_shell_help_jump_letter() -> &'static str { web_shell_help_jump_letter_in(lang()) }
 pub fn web_shell_idea_view_archive_in(l: Lang) -> &'static str { match l { Lang::En => "Parked and dropped ideas, with reasons.", Lang::De => "Geparkte und verworfene Ideen, mit Grund." } }
 pub fn web_shell_idea_view_archive() -> &'static str { web_shell_idea_view_archive_in(lang()) }
 pub fn web_shell_idea_view_experiments_in(l: Lang) -> &'static str { match l { Lang::En => "Running tests of an assumption. Only real commitment counts (money, dates, real data), not opinions.", Lang::De => "Laufende Tests einer Annahme. Zählt nur Einsatz (Geld, Termin, echte Daten), keine bloße Meinung." } }
@@ -16042,6 +16170,9 @@ pub fn web_shell_idea_view_wall_in(l: Lang) -> &'static str { match l { Lang::En
 pub fn web_shell_idea_view_wall() -> &'static str { web_shell_idea_view_wall_in(lang()) }
 pub fn web_shell_intro_in(l: Lang) -> &'static str { match l { Lang::En => "This is where the team’s tasks and knowledge live, for people and agents. A task is a headline and a couple of sentences. Whatever you plan to do today is on this page.", Lang::De => "Hier liegen die Aufgaben und das Wissen des Teams, für Menschen und Agents. Eine Aufgabe ist eine Überschrift und zwei Sätze. Was du für heute vorhast, steht auf dieser Seite." } }
 pub fn web_shell_intro() -> &'static str { web_shell_intro_in(lang()) }
+#[allow(unused_variables)]
+pub fn web_shell_setup_progress_in<T0: std::fmt::Display, T1: std::fmt::Display>(l: Lang, v_done: T0, v_total: T1) -> String { match l { Lang::En => ["Set up Zack · ".to_string(), v_done.to_string(), " of ".to_string(), v_total.to_string()].concat(), Lang::De => ["Zack einrichten · ".to_string(), v_done.to_string(), " von ".to_string(), v_total.to_string()].concat() } }
+pub fn web_shell_setup_progress<T0: std::fmt::Display, T1: std::fmt::Display>(v_done: T0, v_total: T1) -> String { web_shell_setup_progress_in(lang(), v_done, v_total) }
 pub fn web_shell_side_hint_product_in(l: Lang) -> &'static str { match l { Lang::En => "Product development", Lang::De => "Entwicklung des Produkts" } }
 pub fn web_shell_side_hint_product() -> &'static str { web_shell_side_hint_product_in(lang()) }
 pub fn web_shell_side_hint_sales_in(l: Lang) -> &'static str { match l { Lang::En => "Sales and marketing", Lang::De => "Verkauf und Marketing" } }
@@ -16124,7 +16255,7 @@ pub fn web_sources_kein_projekt_in(l: Lang) -> &'static str { match l { Lang::En
 pub fn web_sources_kein_projekt() -> &'static str { web_sources_kein_projekt_in(lang()) }
 pub fn web_sources_keine_neuen_aufgaben_gefunden_in(l: Lang) -> &'static str { match l { Lang::En => "No new tasks found. The meeting is on the timeline.", Lang::De => "Keine neuen Aufgaben gefunden. Das Treffen steht in der Timeline." } }
 pub fn web_sources_keine_neuen_aufgaben_gefunden() -> &'static str { web_sources_keine_neuen_aufgaben_gefunden_in(lang()) }
-pub fn web_sources_ki_ist_noch_nicht_in(l: Lang) -> &'static str { match l { Lang::En => "Set ANTHROPIC_API_KEY on the server to enable AI.", Lang::De => "KI ist noch nicht eingerichtet: auf dem Server fehlt ANTHROPIC_API_KEY." } }
+pub fn web_sources_ki_ist_noch_nicht_in(l: Lang) -> &'static str { match l { Lang::En => "Set ZACK_AI_API_KEY (or ANTHROPIC_API_KEY or OPENROUTER_API_KEY) on the server to enable AI.", Lang::De => "KI ist noch nicht eingerichtet: auf dem Server fehlt ZACK_AI_API_KEY (oder ANTHROPIC_API_KEY oder OPENROUTER_API_KEY)." } }
 pub fn web_sources_ki_ist_noch_nicht() -> &'static str { web_sources_ki_ist_noch_nicht_in(lang()) }
 pub fn web_sources_ki_ist_noch_nicht2_in(l: Lang) -> &'static str { match l { Lang::En => "AI isn’t set up yet.", Lang::De => "KI ist noch nicht eingerichtet." } }
 pub fn web_sources_ki_ist_noch_nicht2() -> &'static str { web_sources_ki_ist_noch_nicht2_in(lang()) }
@@ -16524,6 +16655,20 @@ pub fn web_tasks_project_ellipsis_in(l: Lang) -> &'static str { match l { Lang::
 pub fn web_tasks_project_ellipsis() -> &'static str { web_tasks_project_ellipsis_in(lang()) }
 pub fn web_tasks_pull_request_in(l: Lang) -> &'static str { match l { Lang::En => "Pull request", Lang::De => "Pull Request" } }
 pub fn web_tasks_pull_request() -> &'static str { web_tasks_pull_request_in(lang()) }
+#[allow(unused_variables)]
+pub fn web_tasks_pulse_done_in<T0: std::fmt::Display>(l: Lang, v_count: T0) -> String { match l { Lang::En => [v_count.to_string(), " done by agents".to_string()].concat(), Lang::De => [v_count.to_string(), " von Agents erledigt".to_string()].concat() } }
+pub fn web_tasks_pulse_done<T0: std::fmt::Display>(v_count: T0) -> String { web_tasks_pulse_done_in(lang(), v_count) }
+pub fn web_tasks_pulse_done_group_in(l: Lang) -> &'static str { match l { Lang::En => "Done", Lang::De => "Erledigt" } }
+pub fn web_tasks_pulse_done_group() -> &'static str { web_tasks_pulse_done_group_in(lang()) }
+pub fn web_tasks_pulse_hide_in(l: Lang) -> &'static str { match l { Lang::En => "Hide", Lang::De => "Ausblenden" } }
+pub fn web_tasks_pulse_hide() -> &'static str { web_tasks_pulse_hide_in(lang()) }
+pub fn web_tasks_pulse_label_in(l: Lang) -> &'static str { match l { Lang::En => "Worked for you in the last 24 hours", Lang::De => "In den letzten 24 Stunden für dich erledigt" } }
+pub fn web_tasks_pulse_label() -> &'static str { web_tasks_pulse_label_in(lang()) }
+#[allow(unused_variables)]
+pub fn web_tasks_pulse_unblocked_in<T0: std::fmt::Display>(l: Lang, v_count: T0) -> String { match l { Lang::En => [v_count.to_string(), " unblocked".to_string()].concat(), Lang::De => [v_count.to_string(), " entblockt".to_string()].concat() } }
+pub fn web_tasks_pulse_unblocked<T0: std::fmt::Display>(v_count: T0) -> String { web_tasks_pulse_unblocked_in(lang(), v_count) }
+pub fn web_tasks_pulse_unblocked_group_in(l: Lang) -> &'static str { match l { Lang::En => "Ready again", Lang::De => "Wieder frei" } }
+pub fn web_tasks_pulse_unblocked_group() -> &'static str { web_tasks_pulse_unblocked_group_in(lang()) }
 pub fn web_tasks_remove_blocker_in(l: Lang) -> &'static str { match l { Lang::En => "Clear blocker", Lang::De => "Blocker aufheben" } }
 pub fn web_tasks_remove_blocker() -> &'static str { web_tasks_remove_blocker_in(lang()) }
 pub fn web_tasks_remove_link_in(l: Lang) -> &'static str { match l { Lang::En => "Remove link", Lang::De => "Verknüpfung entfernen" } }

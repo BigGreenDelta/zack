@@ -8,6 +8,7 @@ import { copyTick, playSound } from "../settings/sound";
 import { Button } from "../ui/Button";
 import { IconCheck, IconCopy } from "../ui/icons";
 import { toast } from "../ui/Toast";
+import { OtherWays } from "./Connect";
 
 /**
  * `GET /api/v1/onboarding.prompt`: the generic link (approval in the
@@ -61,7 +62,7 @@ export function PromptHero() {
   return (
     <section
       aria-labelledby="connect"
-      className="schimmer-ring relative flex flex-col items-center gap-5 rounded-[24px] bg-[radial-gradient(90%_70%_at_50%_0%,rgb(167_139_250/0.22),rgb(111_157_255/0.08)_55%,transparent_80%),linear-gradient(180deg,rgb(255_255_255/0.06),rgb(255_255_255/0.03))] px-6 pt-10 pb-6 text-center [--schimmer-width:1px] max-sm:px-4 max-sm:pt-8"
+      className="prompt-hero schimmer-ring relative flex flex-col items-center gap-5 rounded-[24px] bg-[radial-gradient(90%_70%_at_50%_0%,color-mix(in_oklab,var(--color-strom)_20%,transparent),color-mix(in_oklab,var(--color-strom)_7%,transparent)_55%,transparent_80%),linear-gradient(180deg,var(--color-fill-1),transparent)] px-6 pt-10 pb-4 text-center [--schimmer-width:1px] max-sm:px-4 max-sm:pt-8"
     >
       <div className="relative flex flex-col gap-2">
         <h2
@@ -81,7 +82,7 @@ export function PromptHero() {
         disabled={!data}
         icon={copied ? <IconCheck /> : <IconCopy />}
         onClick={copy}
-        className="relative min-w-[200px]"
+        className="relative min-w-[200px] max-sm:w-full"
       >
         {t(copied ? "agentsConnect.copied" : "agentsConnect.copy")}
       </Button>
@@ -99,6 +100,7 @@ export function PromptHero() {
           {t("agentsConnect.enterCode")}
         </Link>
       </p>
+      <OtherWays />
     </section>
   );
 }

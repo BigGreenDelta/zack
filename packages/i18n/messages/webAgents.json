@@ -686,5 +686,25 @@
   "webAgents.noMachineOnline": {
     "en": "No machine is online. Set a default in Agents.",
     "de": "Kein Rechner online. Lege unter Agents einen Standard fest."
+  },
+  "webAgents.settings": {
+    "en": "Settings",
+    "de": "Einstellungen"
+  },
+  "webAgents.settingsHint": {
+    "en": "Set up once, rarely touched again.",
+    "de": "Einmal eingerichtet, selten wieder angefasst."
+  },
+  "webAgents.settingsTokens": {
+    "en": "Tokens",
+    "de": "Tokens"
+  },
+  "webAgents.settingsMachines": {
+    "en": "Machines",
+    "de": "Rechner"
+  },
+  "webAgents.agentHistory": {
+    "en": "Show history",
+    "de": "Verlauf ansehen"
   }
 }

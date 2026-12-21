@@ -25,12 +25,9 @@ choice, use `request.ask` linked to the task instead of a task that only asks
 for a yes, and keep working. A blocker without a mention reaches your person.
 Pass an `idempotencyKey` when you might retry a create, and a new one when the
 request changes. An open task with the same title for the same assignee comes
-back with `duplicate: true`. A task that reads like open work (in its project,
-or anywhere without one) is refused with `conflict` naming it; pass
-`notDuplicateOf: [12]` when you checked Z-12 and yours is different. A stored
-request that still sends the old `allowDuplicate` is refused as `validation`
-(unknown field); send `notDuplicateOf` with the numbers you checked instead. People
-get `similar` instead. Changes to human titles or bodies via `task.update` become
+back with `duplicate: true`. Fuzzy-similar open tasks no longer block creation:
+the new task is created and close matches are returned in `similar` for review.
+`notDuplicateOf` remains accepted as a compatibility no-op. Changes to human titles or bodies via `task.update` become
 suggestions. Humans use `suggestion.apply` and `suggestion.dismiss`.
 
 Use `inbox.list` to see assignments, decisions, suggestions and review items.

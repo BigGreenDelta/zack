@@ -96,6 +96,10 @@ const project = (name: string, tier: Project["tier"]): Project => ({
   externalRef: null,
   budgetMinutes: null,
   budgetMonthly: false,
+  health: "on_track",
+  healthSource: "auto",
+  blockedCount: 0,
+  overdueCount: 0,
   open: { total: 0, sales: 0, produkt: 0 },
   createdAt: "2026-01-01T00:00:00.000Z",
 });

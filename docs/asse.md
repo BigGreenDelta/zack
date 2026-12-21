@@ -22,7 +22,7 @@ An easy routine assigned to an agent can dispatch through the existing runner wh
 ## Operations
 
 Use `zack_asset` for products, contacts and levers, `zack_link` for connections,
-`zack_win` for dated proof, and `zack_routine` for recurring tasks. See the
+`zack_win` for dated proof, and Code Mode or the CLI (`zack routine list`) for recurring tasks. See the
 [Asse skill reference](agents/skill/references/asse.md) for executable examples.
 Get exact inputs from the operations reference and select the asset, link,
 win or routine namespace.

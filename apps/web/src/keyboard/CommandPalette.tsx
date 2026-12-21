@@ -25,6 +25,7 @@ import { openTranscript } from "../sources/TranscriptDrop";
 import { useTaskActions } from "../tasks/actions";
 import { statusKey, tierKey } from "../tasks/labels";
 import { addDays, isoDate, type TaskCard, taskId } from "../tasks/model";
+import { useParsedDate } from "../tasks/pickers";
 import { useTask } from "../tasks/queries";
 import { requestBlocker } from "../tasks/TaskPanel";
 import { useTimer } from "../time/Timer";
@@ -71,7 +72,7 @@ import { type RecentPlace, useRecents, useTrackRecents } from "./recents";
 import type { ShortcutId } from "./shortcuts";
 
 const groupClass =
-  "[&_[cmdk-group-heading]]:px-3.5 [&_[cmdk-group-heading]]:pt-3 [&_[cmdk-group-heading]]:pb-1.5 [&_[cmdk-group-heading]]:text-eyebrow [&_[cmdk-group-heading]]:font-semibold [&_[cmdk-group-heading]]:text-text-3";
+  "[&_[cmdk-group-heading]]:px-3 [&_[cmdk-group-heading]]:pt-3.5 [&_[cmdk-group-heading]]:pb-1.5 [&_[cmdk-group-heading]]:text-eyebrow [&_[cmdk-group-heading]]:font-semibold [&_[cmdk-group-heading]]:text-text-3 [&:first-child_[cmdk-group-heading]]:pt-1.5";
 
 const ideaStageKey: Record<IdeaStage, PlainKey> = {
   funke: "webKeyboard.ideaStageSpark",
@@ -106,6 +107,9 @@ type PaletteEntry = {
   onSelect: () => void;
 };
 
+/** Verbs sit on a small key of glass; places and things show their own glyph. */
+const verbs = new Set<PaletteCategory>(["action", "task-verb"]);
+
 function ItemRow({
   entry,
   value,
@@ -113,34 +117,52 @@ function ItemRow({
   entry: PaletteEntry;
   value: PaletteEntry["id"];
 }) {
+  const verb = verbs.has(entry.category) && !entry.indent;
   return (
     <Command.Item
       value={value}
       onSelect={entry.onSelect}
       className={cx(
-        "group/item flex h-[42px] items-center gap-3 rounded-[12px] px-3.5 text-[14.5px] font-medium text-text outline-none select-none data-[selected=true]:bg-[linear-gradient(180deg,rgb(140_175_255/0.24),rgb(111_157_255/0.12))] data-[selected=true]:shadow-[inset_0_0_0_1px_rgb(150_185_255/0.34),inset_0_1px_0_rgb(255_255_255/0.2)] pointer-coarse:h-12",
+        // Selection follows the keys instantly: no transition on a surface
+        // that is driven a hundred times a day.
+        "group/item flex h-[42px] min-w-0 touch-manipulation items-center gap-3 rounded-[12px] px-3 text-[14.5px] font-medium text-text outline-none select-none data-[selected=true]:tone-strom pointer-coarse:h-12",
         entry.indent && "pl-9 text-[13.5px] font-normal text-text-2",
       )}
     >
-      <span className="flex w-[18px] shrink-0 justify-center text-text-2 group-data-[selected=true]/item:text-text">
+      <span
+        className={cx(
+          "grid size-6 shrink-0 place-items-center text-text-2 group-data-[selected=true]/item:text-text",
+          verb && "glass-chip rounded-[7px]",
+        )}
+      >
         {entry.icon}
       </span>
-      <span className="flex min-w-0 flex-1 items-baseline truncate">
-        {entry.render ?? entry.label}
+      <span className="flex min-w-0 flex-1 items-baseline" title={entry.label}>
+        {entry.render ?? <span className="truncate">{entry.label}</span>}
       </span>
       {entry.hint && (
-        <span className="shrink-0 text-[12.5px] font-normal text-text-2">
+        <span className="max-w-2/5 truncate text-[12.5px] font-normal text-text-2">
           {entry.hint}
         </span>
       )}
-      {entry.shortcut && <Kbd shortcut={entry.shortcut} />}
+      {entry.shortcut ? (
+        <Kbd shortcut={entry.shortcut} />
+      ) : (
+        // Its room is always kept, so moving the selection never shifts a row.
+        <span aria-hidden="true" className="contents">
+          <Kbd
+            keys={["↵"]}
+            className="opacity-0 group-data-[selected=true]/item:opacity-100"
+          />
+        </span>
+      )}
     </Command.Item>
   );
 }
 
 /**
  * ⌘K: go anywhere, act on the focused/open task, find people, tasks, projects,
- * trash, history ranges and wiki pages. Opens without animation (used 100+/day).
+ * trash, history ranges and wiki pages. Keep the results mounted through exit.
  */
 export function CommandPalette() {
   useTrackRecents();
@@ -152,11 +174,15 @@ export function CommandPalette() {
       onOpenChange={setPaletteOpen}
       title={t("webKeyboard.commandsAndSearch")}
       hideTitle
-      animated={false}
       placement="top"
-      className="overflow-hidden sm:w-[min(660px,calc(100vw-32px))] sm:rounded-[26px]"
+      className={cx(
+        "overflow-hidden tabular-nums sm:w-[min(660px,calc(100vw-32px))] sm:rounded-[26px]",
+        // Base UI renders the backdrop before the popup in the same portal.
+        "data-[ending-style]:pointer-events-none [[role=presentation]:has(~&[data-ending-style])]:pointer-events-none",
+        "motion-reduce:data-[starting-style]:translate-y-0 motion-reduce:data-[starting-style]:scale-100 motion-reduce:data-[ending-style]:translate-y-0 motion-reduce:data-[ending-style]:scale-100",
+      )}
     >
-      {paletteOpen && <Palette close={() => setPaletteOpen(false)} />}
+      <Palette close={() => setPaletteOpen(false)} />
     </Dialog>
   );
 }
@@ -198,19 +224,10 @@ function Palette({ close }: { close: () => void }) {
   });
   const results =
     deferred.length > 0 && searchQuery.data ? searchQuery.data : undefined;
+  const seeking = searchQuery.isFetching;
 
-  const dateQuery = useQuery({
-    ...opQuery("time.parse", { text: deferred, locale: language }),
-    enabled: deferred.length >= 2,
-    staleTime: 60_000,
-    retry: false,
-  });
-  // Only a parse of what is in the field right now: a deferred "Freitag" must
-  // not act while the field already says "Montag".
-  const parsedDate =
-    deferred === trimmed && deferred.length >= 2 && dateQuery.data
-      ? dateQuery.data
-      : undefined;
+  // Date actions always use the current input, even while search is deferred.
+  const parsedDate = useParsedDate(trimmed.length >= 2 ? trimmed : "");
 
   const currentProjectSlug = pathname.match(/^\/projekte\/([^/]+)$/)?.[1];
   const currentProject = currentProjectSlug
@@ -654,7 +671,7 @@ function Palette({ close }: { close: () => void }) {
             <>
               <span className="truncate">{displayName}</span>
               {actor.kind !== "agent" && (
-                <span className="ml-2 shrink-0 font-mono text-[12px] font-normal text-text-3">
+                <span className="ml-2 max-w-1/2 truncate font-mono text-[12px] font-normal text-text-3">
                   @{actor.handle}
                 </span>
               )}
@@ -1349,6 +1366,7 @@ function Palette({ close }: { close: () => void }) {
 
   return (
     <Command
+      inert={!shell.paletteOpen}
       label={t("webKeyboard.commandsAndSearch")}
       loop
       shouldFilter={false}
@@ -1364,7 +1382,7 @@ function Palette({ close }: { close: () => void }) {
         setSelectionTick((n) => n + 1);
       }}
     >
-      <div className="flex items-center gap-3.5 border-b border-line px-5">
+      <div className="relative flex items-center gap-3.5 border-b border-line px-5">
         <IconSearch size={19} className="shrink-0 text-text-2" />
         <Command.Input
           autoFocus
@@ -1379,19 +1397,27 @@ function Palette({ close }: { close: () => void }) {
           type="button"
           aria-pressed={includeArchived}
           onClick={() => setIncludeArchived((v) => !v)}
-          className={`press shrink-0 rounded-full px-2.5 py-1 text-[12px] font-medium transition-colors ${
+          className={cx(
+            "press max-w-1/2 shrink-0 touch-manipulation rounded-full px-2.5 py-1 text-[12px] font-medium transition-[color,transform] pointer-coarse:min-h-10",
             includeArchived
-              ? "bg-strom/20 text-text shadow-[inset_0_0_0_1px_rgb(111_157_255/0.5)]"
-              : "bg-fill-1 text-text-3 hover-fine:text-text-2"
-          }`}
+              ? "tone-strom text-text"
+              : "glass-chip text-text-3 hover-fine:text-text-2",
+          )}
         >
           {t("webKeyboard.includeArchive")}
         </button>
         <Kbd keys={["Esc"]} className="max-sm:hidden" />
+        <span
+          aria-hidden="true"
+          className="seek-line"
+          data-on={(trimmed && (seeking || deferred !== trimmed)) || undefined}
+        />
       </div>
+      {/* A fixed height on wide screens: the sheet never resizes while
+          results arrive, so nothing under the pointer moves. */}
       <Command.List
         ref={listRef}
-        className="scroll-fade max-h-[min(460px,58dvh)] scroll-py-2 overflow-y-auto overscroll-contain p-2"
+        className="scroll-fade max-h-[min(460px,58dvh)] scroll-py-2 overflow-y-auto overscroll-contain p-2 sm:h-[min(460px,58dvh)]"
       >
         {visibleIds.length === 0 && (
           <Command.Empty className="px-3 py-8 text-center text-meta text-text-2">

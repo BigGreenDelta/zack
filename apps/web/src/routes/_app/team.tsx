@@ -1,7 +1,9 @@
+import { useQuery } from "@tanstack/react-query";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { compareText, t as translate } from "@zack/i18n";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Invitations } from "../../access/Invitations";
+import { TeamTabs } from "../../agents/TeamTabs";
 import { useLanguage, useT } from "../../i18n";
 import { opQuery } from "../../lib/api";
 import { useAreaOn } from "../../shell/areas";
@@ -26,14 +28,16 @@ import {
 import { PersonTimer } from "../../time/Timer";
 import { Avatar } from "../../ui/Avatar";
 import { Bead } from "../../ui/Bead";
+import { Button } from "../../ui/Button";
 import { cx } from "../../ui/cx";
-import { Fold } from "../../ui/Fold";
+import { Dialog } from "../../ui/Dialog";
+import { IconChevron, IconClock, IconPlus, IconSpark } from "../../ui/icons";
 
 const open: TaskFilter = {
   statuses: ["backlog", "todo", "doing", "review"],
   limit: 500,
 };
-/** "Als Nächstes" shows this many; the rest is a link to Alle. */
+/** An open row lists this many tasks to do next; the rest is a link to Alle. */
 const NEXT = 3;
 
 export const Route = createFileRoute("/_app/team")({
@@ -75,9 +79,23 @@ const personDrop = (actor: Actor): TaskDrop => ({
   agent: actor.kind === "agent",
 });
 
+/** Whose timer runs right now, by handle (only with the time area on). */
+function useRunningTimers() {
+  const on = useAreaOn("time");
+  const { data } = useQuery({
+    ...opQuery("time.active", {}),
+    enabled: on,
+  });
+  return useMemo(
+    () => new Set(on ? (data ?? []).map((row) => row.person.handle) : []),
+    [data, on],
+  );
+}
+
 /**
- * Who is doing what right now: one block per person, their agents inside.
- * A task dropped on a person (or an agent's line) is assigned to them.
+ * Who is doing what right now: one calm row per person. A row opens to
+ * their tasks and their agents. A task dropped on a person (or an agent's
+ * line) is assigned to them.
  */
 function Team() {
   const t = useT();
@@ -85,6 +103,8 @@ function Team() {
   const { tasks } = useTasks(open);
   const actors = useActors();
   const me = useMe();
+  const timers = useRunningTimers();
+  const [inviting, setInviting] = useState(false);
   const byActor = useMemo(() => {
     const map = new Map<string, TaskCard[]>();
     for (const task of tasks)
@@ -93,8 +113,20 @@ function Team() {
     return map;
   }, [tasks]);
   const [active, setActive] = useState<string | null>(null);
+  // Your own row starts open: it is the one you look at most.
+  const [expanded, setExpanded] = useState<ReadonlySet<string>>(
+    () => new Set([me.id]),
+  );
+  const toggle = (id: string) =>
+    setExpanded((current) => {
+      const next = new Set(current);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
   const people = [...actors.humans].sort(
     (a, b) =>
+      Number(b.handle === me.handle) - Number(a.handle === me.handle) ||
       Number(b.role === "owner") - Number(a.role === "owner") ||
       compareText(language, a.name, b.name),
   );
@@ -104,120 +136,148 @@ function Team() {
   const unassigned = tasks.filter(
     (item) => !item.assignee && item.status !== "backlog",
   );
-  const doingCount = tasks.filter((item) => item.status === "doing").length;
+  const doingCount = tasks.filter(
+    (item) => item.status === "doing" && !item.blocker,
+  ).length;
+  const blockedCount = tasks.filter(
+    (item) => item.blocker && item.status !== "backlog",
+  ).length;
   const reviewCount = tasks.filter((item) => item.status === "review").length;
+  const canInvite = me.role === "owner" && me.kind === "human";
+  const summary = [
+    t("webRoutes.teamDoingCount", { count: doingCount }),
+    blockedCount > 0 &&
+      t("webRoutes.teamBlockedCount", { count: blockedCount }),
+    reviewCount > 0 && t("webRoutes.teamReviewCount", { count: reviewCount }),
+  ].filter(Boolean);
+
+  const row = (person: Actor, agents: Actor[]) => (
+    <PersonRow
+      key={person.id}
+      active={active === person.id}
+      activate={() => setActive(person.id)}
+      expanded={expanded.has(person.id)}
+      onToggle={() => toggle(person.id)}
+      person={person}
+      me={person.handle === me.handle}
+      timer={timers.has(person.handle)}
+      work={workOf(byActor.get(person.handle) ?? [])}
+      agents={agents.map((agent) => ({
+        agent,
+        work: workOf(byActor.get(agent.handle) ?? []),
+      }))}
+    />
+  );
 
   return (
-    <PageColumn wide>
+    <PageColumn>
       <PageHeader
         title={t("nav.team")}
-        meta={
-          <span className="tabular">
-            {t("webRoutes.teamDoingCount", { count: doingCount })}
-            {reviewCount > 0 && (
-              <>
-                <span className="px-1.5 text-text-3">·</span>
-                {t("webRoutes.teamReviewCount", { count: reviewCount })}
-              </>
-            )}
-            {unassigned.length > 0 && (
-              <>
-                <span className="px-1.5 text-text-3">·</span>
-                {t("webRoutes.teamUnassignedCount", {
-                  count: unassigned.length,
-                })}
-              </>
-            )}
-          </span>
+        tabs={<TeamTabs value="leute" />}
+        actions={
+          canInvite && (
+            <Button
+              variant="secondary"
+              icon={<IconPlus />}
+              onClick={() => setInviting(true)}
+            >
+              {t("webAccess.inviteButton")}
+            </Button>
+          )
         }
+        meta={<span className="tabular">{summary.join(" · ")}</span>}
       />
       <TeamRuns />
-      <div className="gap-4 lg:columns-2">
-        {people.map((person) => (
-          <PersonBlock
-            active={active === person.id}
-            activate={() => setActive(person.id)}
-            key={person.id}
-            person={person}
-            me={person.handle === me.handle}
-            work={workOf(byActor.get(person.handle) ?? [])}
-            agents={actors.agents
-              .filter((agent) => agent.ownerId === person.id)
-              .map((agent) => ({
-                agent,
-                work: workOf(byActor.get(agent.handle) ?? []),
-              }))}
-          />
-        ))}
-        {ownerless.map((agent) => (
-          <PersonBlock
-            active={active === agent.id}
-            activate={() => setActive(agent.id)}
-            key={agent.id}
-            person={agent}
-            me={false}
-            work={workOf(byActor.get(agent.handle) ?? [])}
-            agents={[]}
-          />
-        ))}
-      </div>
-      <Invitations />
+      <ul
+        aria-label={t("labels.people")}
+        className="flex flex-col border-t border-line"
+      >
+        {people.map((person) =>
+          row(
+            person,
+            actors.agents.filter((agent) => agent.ownerId === person.id),
+          ),
+        )}
+        {ownerless.map((agent) => row(agent, []))}
+      </ul>
+      {unassigned.length > 0 && (
+        <Unassigned
+          tasks={unassigned}
+          expanded={expanded.has("__unassigned")}
+          onToggle={() => toggle("__unassigned")}
+        />
+      )}
+      {canInvite && (
+        <Dialog
+          open={inviting}
+          onOpenChange={setInviting}
+          title={t("webAccess.invitationsHeading")}
+          hideTitle
+          className="w-[min(560px,calc(100vw-32px))]"
+        >
+          {/* The invitations keep their own heading and "Einladen"; here they
+              sit flat in the sheet instead of in a second box. */}
+          <div className="overflow-y-auto p-2 [&_section.glass-tile]:mb-0 [&_section.glass-tile]:[background:none] [&_section.glass-tile]:shadow-none">
+            <Invitations />
+          </div>
+        </Dialog>
+      )}
     </PageColumn>
   );
 }
 
-function Counts({ work, handle }: { work: Work; handle: string }) {
-  const t = useT();
-  return (
-    <Link
-      to="/alle"
-      search={{ wer: handle }}
-      className="tabular shrink-0 rounded-full bg-fill-1 px-3 py-1 text-meta font-medium text-text outline-none transition-colors duration-150 hover-fine:bg-fill-3 focus-visible:outline-solid"
-    >
-      {t("webProjects.openCount", { count: work.open })}
-      {work.backlog > 0 && (
-        <span className="font-normal text-text-2 max-sm:hidden">
-          {" · "}
-          {t("webRoutes.teamBacklogCount", { count: work.backlog })}
-        </span>
-      )}
-    </Link>
-  );
+/** "2 in Arbeit · 1 blockiert · 4 offen": the load, in one muted line. */
+function workload(t: ReturnType<typeof useT>, work: Work) {
+  return [
+    work.doing.length > 0 &&
+      t("webRoutes.teamDoingCount", { count: work.doing.length }),
+    work.blocked.length > 0 &&
+      t("webRoutes.teamBlockedCount", { count: work.blocked.length }),
+    t("webProjects.openCount", { count: work.open }),
+  ]
+    .filter(Boolean)
+    .join(" · ");
 }
 
-function PersonBlock({
+const rowButton =
+  "group/person relative flex min-h-14 w-full items-center gap-3 px-2 py-2 text-left outline-none transition-colors duration-150 hover-fine:bg-fill-1 focus-visible:outline-solid max-sm:min-h-[60px]";
+
+function PersonRow({
   active,
   activate,
+  expanded,
+  onToggle,
   person,
   me,
+  timer,
   work,
   agents,
 }: {
   active: boolean;
   activate: () => void;
+  expanded: boolean;
+  onToggle: () => void;
   person: Actor;
   me: boolean;
+  timer: boolean;
   work: Work;
   agents: { agent: Actor; work: Work }[];
 }) {
   const t = useT();
   const agent = person.kind === "agent";
-  const lead =
-    work.doing.length + work.blocked.length === 0
-      ? work.next.slice(0, NEXT)
-      : [];
-  const rest = work.next.slice(lead.length);
-  const [expanded, setExpanded] = useState(false);
+  const next = work.next.slice(0, NEXT);
+  const rows = expanded
+    ? [
+        ...work.doing,
+        ...work.blocked,
+        ...work.review,
+        ...next,
+        ...agents.flatMap(
+          ({ work }) => work.doing[0] ?? work.blocked[0] ?? work.next[0] ?? [],
+        ),
+      ]
+    : [];
   const [cursor, setCursor] = useState<number | null>(null);
-  const rows = [
-    ...work.doing,
-    ...work.blocked,
-    ...lead,
-    ...(expanded ? [...work.review, ...rest.slice(0, NEXT)] : []),
-    ...agents.flatMap(
-      ({ work }) => work.doing[0] ?? work.blocked[0] ?? work.next[0] ?? [],
-    ),
-  ];
   const multi = useTaskSelection(
     rows,
     cursor,
@@ -233,126 +293,184 @@ function PersonBlock({
     { enabled: active, onStep: setCursor },
   );
   const drop = useTaskDrop(personDrop(person));
-  const content = (
-    <section
-      onFocus={(event) => {
-        activate();
-        const num =
-          event.target.closest<HTMLElement>("[data-team-task]")?.dataset
-            .teamTask;
-        if (num) setCursor(Number(num));
-      }}
-      ref={drop.ref}
-      aria-label={agent ? person.handle : person.name}
-      className={cx(
-        "glass-tile mb-4 break-inside-avoid rounded-[22px] p-5 transition-[background-color,box-shadow] duration-150 max-sm:p-[18px]",
-        dropClass[drop.phase],
-      )}
-    >
-      <header className="flex items-center gap-3 pb-4">
-        <Avatar actor={person} size="lg" me={me} />
-        <div className="min-w-0 flex-1">
-          <h2
-            className={cx(
-              "truncate text-title font-semibold",
-              agent && "font-mono text-[14.5px]",
-            )}
+  const name = agent ? person.handle : person.name;
+  const listId = `team-${person.id}`;
+  const quiet = !agent && !person.signedIn;
+  return (
+    <SelectionContext.Provider value={multi}>
+      <li
+        onFocus={(event) => {
+          activate();
+          const num =
+            event.target.closest<HTMLElement>("[data-team-task]")?.dataset
+              .teamTask;
+          if (num) setCursor(Number(num));
+        }}
+        aria-label={name}
+        className="border-b border-line"
+      >
+        <div
+          ref={drop.ref}
+          className={cx(
+            "-mx-2 rounded-[12px] transition-[background-color,box-shadow] duration-150",
+            dropClass[drop.phase],
+          )}
+        >
+          <button
+            type="button"
+            aria-expanded={expanded}
+            aria-controls={listId}
+            onClick={onToggle}
+            className={cx(rowButton, "rounded-[12px]")}
           >
+            {person.kind === "agent" ? (
+              <AgentMark size="md" />
+            ) : (
+              <Avatar actor={person} size="md" me={me} />
+            )}
+            <span className="flex min-w-0 flex-1 flex-col gap-0.5 sm:flex-row sm:items-center sm:gap-2">
+              <span className="flex min-w-0 items-center gap-2">
+                <span
+                  className={cx(
+                    "truncate text-body font-semibold",
+                    agent && "font-mono text-[14px] font-medium",
+                    quiet ? "text-text-2" : "text-text",
+                  )}
+                >
+                  {name}
+                </span>
+                {person.role === "owner" && !agent && (
+                  <span className="shrink-0 text-meta text-text-3">
+                    {t("webRoutes.teamOwner")}
+                  </span>
+                )}
+                {timer && (
+                  <span
+                    role="img"
+                    aria-label={t("webTime.timerLaeuft")}
+                    title={t("webTime.timerLaeuft")}
+                    className="flex shrink-0 items-center text-strom-ink"
+                  >
+                    <IconClock size={13} />
+                  </span>
+                )}
+              </span>
+              <span className="tabular truncate text-meta text-text-2 sm:ml-auto">
+                {quiet ? t("webRoutes.teamNotSignedIn") : workload(t, work)}
+              </span>
+            </span>
+            {agents.length > 0 && (
+              <span className="tabular flex shrink-0 items-center gap-1 rounded-full bg-fill-1 px-2 py-0.5 text-[12.5px] font-medium text-text-2 shadow-[inset_0_0_0_1px_var(--color-line)] max-sm:hidden">
+                <IconSpark size={11} className="opacity-80" />
+                {t("webRoutes.teamAgentCount", { count: agents.length })}
+              </span>
+            )}
+            <IconChevron
+              size={12}
+              className={cx(
+                "shrink-0 text-text-3 transition-transform duration-150 ease-[var(--ease-out)] motion-reduce:transition-none",
+                expanded && "rotate-90",
+              )}
+            />
+          </button>
+        </div>
+        {expanded && (
+          <div id={listId} className="flex flex-col gap-3 pt-1 pb-4 pl-[42px]">
+            <EnabledPersonTimer handle={person.handle} />
+            <TaskGroup label={t("webRoutes.teamNow")} tasks={work.doing} />
+            <TaskGroup
+              label={t("webViews.blocked")}
+              tasks={work.blocked}
+              tone="warn"
+            />
+            <TaskGroup label={t("labels.statusReview")} tasks={work.review} />
+            <TaskGroup
+              label={t("webRoutes.teamNext")}
+              tasks={next}
+              more={
+                work.next.length > NEXT
+                  ? { count: work.next.length - NEXT, handle: person.handle }
+                  : undefined
+              }
+            />
+            {work.open === 0 && (
+              <p className="text-meta text-text-2">
+                {agent
+                  ? t("webRoutes.teamWaitingForWork")
+                  : t("webProjects.noneOpen")}
+              </p>
+            )}
+            {agents.length > 0 && (
+              <ul
+                aria-label={t("labels.agents")}
+                className="flex flex-col border-t border-line pt-2"
+              >
+                {agents.map(({ agent: bot, work: botWork }) => (
+                  <AgentLine key={bot.id} agent={bot} work={botWork} />
+                ))}
+              </ul>
+            )}
             <Link
               to="/alle"
               search={{ wer: person.handle }}
-              className="rounded-[6px] outline-none hover-fine:underline focus-visible:outline-solid"
+              className="-ml-2 self-start rounded-control px-2 py-1 text-meta font-medium text-text-2 outline-none transition-colors duration-150 hover-fine:text-text focus-visible:outline-solid"
             >
-              {agent ? person.handle : person.name}
+              {t("webRoutes.teamAllTasks", { name })}
             </Link>
-          </h2>
-          <p className="truncate text-meta text-text-2">
-            {!agent && !person.signedIn
-              ? t("webRoutes.teamNotSignedIn")
-              : work.doing.length
-                ? agent
-                  ? t("webRoutes.teamAgent")
-                  : `@${person.handle}`
-                : work.open
-                  ? t("webRoutes.teamNothingInProgress")
-                  : t("webProjects.noneOpen")}
-          </p>
-        </div>
-        <Counts work={work} handle={person.handle} />
-      </header>
-
-      <div className="flex flex-col gap-4">
-        <EnabledPersonTimer handle={person.handle} />
-        <Group label={t("webRoutes.teamNow")} tasks={work.doing} />
-        <Group label={t("webViews.blocked")} tasks={work.blocked} tone="warn" />
-        {/* Nothing running and nothing stuck: what comes next is the answer. */}
-        <Group label={t("webRoutes.teamNext")} tasks={lead} />
-        {rest.length + work.review.length > 0 && (
-          <Fold
-            onOpenChange={setExpanded}
-            summary={t("webRoutes.teamMoreOpen", {
-              count: rest.length + work.review.length,
-            })}
-          >
-            <div className="flex flex-col gap-4 pt-2">
-              <Group
-                label={t("labels.statusReview")}
-                tasks={work.review}
-                tone="gold"
-              />
-              <Group
-                label={t("webRoutes.teamNext")}
-                tasks={rest.slice(0, NEXT)}
-                more={
-                  rest.length > NEXT
-                    ? { count: rest.length - NEXT, handle: person.handle }
-                    : undefined
-                }
-              />
-            </div>
-          </Fold>
+          </div>
         )}
-      </div>
-
-      {agents.length > 0 && (
-        <div className="relative mt-5 flex flex-col gap-3 rounded-[14px] bg-lane p-3.5 before:absolute before:inset-y-3 before:left-0 before:w-0.5 before:rounded-full before:[background:var(--schimmer-line)]">
-          {agents.map(({ agent: bot, work: botWork }) => (
-            <AgentLine key={bot.id} agent={bot} work={botWork} />
-          ))}
-        </div>
-      )}
-    </section>
-  );
-  return (
-    <SelectionContext.Provider value={multi}>
-      {content}
+      </li>
       {active && multi.bar}
     </SelectionContext.Provider>
   );
 }
 
 /** An agent under its owner: what it works on now, or what comes next. */
+/**
+ * An agent's mark on this page: the same calm, monochrome spark plate the
+ * Verlauf shows, instead of a colourful ring that competes with people.
+ */
+function AgentMark({ size }: { size: "xs" | "md" }) {
+  return (
+    <span
+      aria-hidden="true"
+      className={cx(
+        "flex shrink-0 items-center justify-center bg-fill-2 text-text-2 shadow-[inset_0_0_0_1px_var(--color-line)]",
+        size === "md" ? "size-[30px] rounded-[9px]" : "size-5 rounded-[6px]",
+      )}
+    >
+      <IconSpark size={size === "md" ? 15 : 11} />
+    </span>
+  );
+}
+
 function AgentLine({ agent, work }: { agent: Actor; work: Work }) {
   const t = useT();
   const now = work.doing[0] ?? work.blocked[0] ?? work.next[0];
   const drop = useTaskDrop(personDrop(agent));
   return (
-    <div
+    <li
       ref={drop.ref}
       className={cx(
-        "-m-1.5 flex flex-col gap-1.5 rounded-[12px] p-1.5 transition-[background-color,box-shadow] duration-150",
+        "-mx-2 flex flex-col rounded-[10px] px-2 py-1.5 transition-[background-color,box-shadow] duration-150",
         dropClass[drop.phase],
       )}
     >
-      <div className="flex items-center gap-2.5">
-        <Avatar actor={agent} size="sm" />
-        <span className="min-w-0 flex-1 truncate font-mono text-[13.5px] font-medium text-text">
+      <div className="flex min-h-7 items-center gap-2.5">
+        <AgentMark size="xs" />
+        <Link
+          to="/alle"
+          search={{ wer: agent.handle }}
+          className="min-w-0 flex-1 truncate rounded-[6px] font-mono text-[13.5px] font-medium text-text outline-none hover-fine:underline focus-visible:outline-solid"
+        >
           {agent.handle}
+        </Link>
+        <span className="tabular shrink-0 text-meta text-text-2">
+          {workload(t, work)}
         </span>
-        <Counts work={work} handle={agent.handle} />
       </div>
       {now ? (
-        <div className="pl-[36px]">
+        <div className="pl-[30px]">
           <TaskLine
             task={now}
             prefix={
@@ -366,15 +484,75 @@ function AgentLine({ agent, work }: { agent: Actor; work: Work }) {
           />
         </div>
       ) : (
-        <p className="pl-[36px] text-meta text-text-2">
+        <p className="pl-[30px] text-meta text-text-2">
           {t("webRoutes.teamWaitingForWork")}
         </p>
       )}
-    </div>
+    </li>
   );
 }
 
-function Group({
+/** Open work nobody holds: one quiet row at the end that folds open. */
+function Unassigned({
+  tasks,
+  expanded,
+  onToggle,
+}: {
+  tasks: TaskCard[];
+  expanded: boolean;
+  onToggle: () => void;
+}) {
+  const t = useT();
+  const [cursor, setCursor] = useState<number | null>(null);
+  const multi = useTaskSelection(
+    expanded ? tasks : [],
+    cursor,
+    (num) => {
+      setCursor(num);
+      document.querySelector<HTMLElement>(`[data-team-task="${num}"]`)?.focus();
+    },
+    expanded,
+    "__unassigned",
+  );
+  return (
+    <SelectionContext.Provider value={multi}>
+      <section className="mt-6">
+        <button
+          type="button"
+          aria-expanded={expanded}
+          aria-controls="team-unassigned"
+          onClick={onToggle}
+          className="-mx-2 flex h-10 w-[calc(100%+16px)] items-center gap-2 rounded-[10px] px-2 text-left text-meta font-medium text-text-2 outline-none transition-colors duration-150 hover-fine:bg-fill-1 hover-fine:text-text focus-visible:outline-solid pointer-coarse:h-11"
+        >
+          <IconChevron
+            size={11}
+            className={cx(
+              "shrink-0 transition-transform duration-150 ease-[var(--ease-out)] motion-reduce:transition-none",
+              expanded && "rotate-90",
+            )}
+          />
+          {t("webRoutes.teamUnassigned")}
+          <span className="tabular text-text-3">{tasks.length}</span>
+        </button>
+        {expanded && (
+          <ul id="team-unassigned" className="flex flex-col pl-5">
+            {tasks.map((task) => (
+              <li key={task.num}>
+                <TaskLine
+                  task={task}
+                  tone={task.blocker ? "warn" : undefined}
+                />
+              </li>
+            ))}
+          </ul>
+        )}
+      </section>
+      {expanded && multi.bar}
+    </SelectionContext.Provider>
+  );
+}
+
+function TaskGroup({
   label,
   tasks,
   tone,
@@ -382,7 +560,7 @@ function Group({
 }: {
   label: string;
   tasks: TaskCard[];
-  tone?: "warn" | "gold";
+  tone?: "warn";
   more?: { count: number; handle: string };
 }) {
   const t = useT();
@@ -391,12 +569,8 @@ function Group({
     <div>
       <h3
         className={cx(
-          "pb-1 text-eyebrow font-semibold",
-          tone === "warn"
-            ? "text-bernstein"
-            : tone === "gold"
-              ? "text-glut-ink"
-              : "text-text-3",
+          "pb-0.5 text-[12.5px] font-medium",
+          tone === "warn" ? "text-bernstein" : "text-text-3",
         )}
       >
         {label}
@@ -412,7 +586,7 @@ function Group({
         <Link
           to="/alle"
           search={{ wer: more.handle, status: "todo" }}
-          className="mt-0.5 -ml-2 inline-block rounded-control px-2 py-1 text-meta font-medium text-text-2 outline-none hover-fine:text-text focus-visible:outline-solid"
+          className="-ml-2 inline-block rounded-control px-2 py-1 text-meta font-medium text-text-2 outline-none hover-fine:text-text focus-visible:outline-solid"
         >
           {t("webRoutes.teamMore", { count: more.count })}
         </Link>
@@ -427,7 +601,7 @@ function TaskLine({
   prefix,
 }: {
   task: TaskCard;
-  tone?: "warn" | "gold";
+  tone?: "warn";
   prefix?: string;
 }) {
   const t = useT();
@@ -454,7 +628,7 @@ function TaskLine({
       onClick={(event) => {
         if (!multi?.click(event, task.num)) openTask(task.num);
       }}
-      className="press aria-pressed:bg-fill-2 group relative -mx-2 flex w-[calc(100%+16px)] min-w-0 flex-col rounded-[10px] px-2 py-[7px] text-left outline-none transition-colors duration-150 hover-fine:bg-fill-2 focus-visible:outline-solid"
+      className="press aria-pressed:bg-fill-2 group relative -mx-2 flex w-[calc(100%+16px)] min-w-0 flex-col rounded-[8px] px-2 py-[6px] text-left outline-none transition-colors duration-150 hover-fine:bg-fill-1 focus-visible:outline-solid pointer-coarse:py-2.5"
     >
       <span className="flex w-full min-w-0 items-center gap-2">
         {task.priority === "high" && !task.blocker && (
@@ -467,11 +641,11 @@ function TaskLine({
         {prefix && (
           <span className="shrink-0 text-meta text-text-2">{prefix}</span>
         )}
-        <span className="min-w-0 flex-1 truncate text-body font-medium text-text">
+        <span className="min-w-0 flex-1 truncate text-[14.5px] text-text">
           {task.title}
         </span>
         {project && (
-          <span className="flex max-w-[40%] shrink-0 items-center gap-1.5 text-meta text-text-2 max-sm:hidden">
+          <span className="flex max-w-[38%] shrink-0 items-center gap-1.5 text-meta text-text-2 max-sm:hidden">
             <Bead hue={projects.hue(project.slug)} />
             <span className="truncate">{project.name}</span>
           </span>

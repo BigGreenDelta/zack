@@ -55,15 +55,15 @@ export function Noted({
     <section
       aria-label={t("webInbox.noted")}
       data-noted
-      className="mt-10 w-full rounded-[18px] border border-dashed border-line p-4 max-md:mb-24"
+      className="mt-10 w-full min-w-0 rounded-[18px] wrap-anywhere tabular-nums [&_button]:touch-manipulation border border-dashed border-line p-4 max-md:mb-24"
     >
-      <header className="flex items-start justify-between gap-3">
-        <div className="min-w-0">
+      <header className="flex flex-wrap items-start justify-between gap-3">
+        <div className="min-w-0 flex-1 basis-44">
           <h2 className="flex items-center gap-2 text-title font-semibold text-text">
             <span className="font-mono text-[12px] tracking-[0.08em] text-text-2 uppercase">
               {t("webInbox.noted")}
             </span>
-            <span className="rounded-full bg-fill-2 px-2 py-0.5 text-meta text-text-2">
+            <span className="min-w-[4ch] shrink-0 rounded-full bg-fill-2 px-2 py-0.5 text-center text-meta text-text-2">
               {cards.length}
             </span>
           </h2>

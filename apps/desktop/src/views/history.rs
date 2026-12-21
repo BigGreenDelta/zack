@@ -355,6 +355,9 @@ pub struct History {
     error: Option<String>,
     expanded: HashSet<String>,
     projects_open: bool,
+    people_open: bool,
+    /// Narrows the loaded rows by their words, as you type.
+    search: TextEdit,
     revert: Option<(String, String, crate::DraftId)>,
     revert_error: Option<String>,
     index: Vec<Task>,
@@ -379,6 +382,7 @@ impl State {
         self.history.error = None;
         self.history.expanded.clear();
         self.history.projects_open = false;
+        self.history.people_open = false;
         self.history_query(None, None);
         self.load(Page::HistoryIndex);
     }
@@ -571,27 +575,35 @@ fn target(
     }
 }
 
-fn history_chip(
-    key: &str,
-    title: &str,
-    selected: bool,
-    action: impl Fn(&mut State, &mut Tx) + 'static,
-) -> El {
-    ghost(key, title, None, action)
-        .a11y_selected(selected)
-        .fill(if selected {
-            strom().alpha(0.16)
-        } else {
-            fill_1()
-        })
-        .border(
-            1.0,
-            if selected {
-                strom().alpha(0.55)
-            } else {
-                line()
-            },
-        )
+/// A neutral dropdown trigger of the filter bar.
+fn picker_button(key: &str, caption: &str, glyph: &'static rune::Icon, active: bool, press: impl Fn(&mut State, &mut Tx) + 'static) -> El {
+    let mut button = ghost(key, caption, Some(glyph), press).h(30.0).px(11.0);
+    if active {
+        button = button.a11y_selected(true).border(1.0, line_strong());
+    }
+    button
+}
+
+/// One option in an open filter list: a plain row, a check on the chosen one.
+fn pick_row(key: &str, caption: &str, chosen: bool, press: impl Fn(&mut State, &mut Tx) + 'static) -> El {
+    row()
+        .key(key)
+        .role("button")
+        .label(caption)
+        .a11y_selected(chosen)
+        .focusable(true)
+        .press_on_return()
+        .w_full()
+        .h(30.0)
+        .px(10.0)
+        .gap(8.0)
+        .center_y()
+        .radius(8.0)
+        .hover_fill(fill_1())
+        .focus_ring(2.0, 1.0, strom().alpha(0.7))
+        .on_press_tx(press)
+        .child(label(caption, META, text_1()).grow(1.0).truncate().min_w(0.0))
+        .children(chosen.then(|| icon(&icons::CHECK, 13.0, text_2())))
 }
 
 fn filters(state: &State, data: &Snapshot) -> El {
@@ -601,87 +613,26 @@ fn filters(state: &State, data: &Snapshot) -> El {
         .project
         .as_ref()
         .and_then(|slug| data.projects.iter().find(|p| &p.slug == slug));
-    let name = project
+    let project_name = project
         .map(|project| project.name.as_str())
         .unwrap_or(messages::desktop_history_all_projects());
-    let mut bar = col()
-        .w_full()
-        .gap(8.0)
-        .px(12.0)
-        .pb(8.0)
-        .child(row().child(ghost(
-            "history-projects",
-            name,
-            Some(&icons::FOLDER),
-            |s, _| s.history.projects_open = !s.history.projects_open,
-        )));
-    if history.projects_open {
-        let mut options = tile(
-            col()
-                .key("history-project-options")
-                .max_h(180.0)
-                .gap(4.0)
-                .padding(10.0)
-                .radius(14.0)
-                .scroll(rune::ScrollSpec {
-                    stick_bottom: false,
-                }),
-        )
-        .child(row().child(ghost(
-            "history-project-all",
-            messages::desktop_history_all_projects(),
-            None,
-            |s, tx| {
-                s.history.filter.project = None;
-                s.load_history();
-                tx.focus("history-projects", true);
-            },
-        )));
-        for project in &data.projects {
-            let slug = project.slug.clone();
-            options = options.child(row().child(ghost(
-                &format!("history-project-{}", slug),
-                &project.name,
-                None,
-                move |s, tx| {
-                    s.history.filter.project = Some(slug.clone());
-                    s.load_history();
-                    tx.focus("history-projects", true);
-                },
-            )));
-        }
-        bar = bar.child(options);
-    }
-    let mut actors = row()
-        .w_full()
-        .flex_wrap()
-        .gap(6.0)
-        .children(history.filter.from.as_deref().zip(history.filter.to.as_deref()).map(|(from, to)| {
-            let from_label = crate::api::ideas::format_short_date(from);
-            let range = if from == to {
-                from_label
-            } else {
-                let to_label = crate::api::ideas::format_short_date(to);
-                format!("{from_label} – {to_label}")
-            };
-            history_chip("history-range", &format!("{range} ✕"), true, |s, _| {
-                s.history.filter.from = None;
-                s.history.filter.to = None;
-                s.load_history();
-            })
-        }))
-        .child(history_chip(
+    let person = history.filter.actor.as_deref().and_then(|handle| data.actor(None, Some(handle)));
+    let person_name = person.map_or(messages::desktop_time_all_people(), |actor| actor.display());
+    let scope = super::agents_connect::segments(vec![
+        super::agents_connect::segment(
             "history-all",
             messages::nav_all(),
+            messages::nav_history_hint(),
             history.filter.actor.is_none() && !history.filter.agents_only,
             |s, _| {
                 s.history.filter.actor = None;
                 s.history.filter.agents_only = false;
                 s.load_history();
             },
-        ))
-        .child(history_chip(
+        ),
+        super::agents_connect::segment(
             "history-agents",
+            messages::desktop_history_agents_only(),
             messages::desktop_history_agents_only(),
             history.filter.agents_only,
             |s, _| {
@@ -698,29 +649,145 @@ fn filters(state: &State, data: &Snapshot) -> El {
                 s.history.filter.agents_only = next;
                 s.load_history();
             },
-        ));
-    let mut people: Vec<_> = data
-        .actors
-        .iter()
-        .filter(|actor| {
-            actor.disabled_at.is_none() && (!history.filter.agents_only || actor.agent())
-        })
-        .collect();
-    people.sort_by_key(|actor| (actor.agent(), &actor.handle));
-    for actor in people {
-        let id = actor.handle.clone();
-        let selected = Some(&id) == history.filter.actor.as_ref();
-        actors = actors.child(history_chip(
-            &format!("history-actor-{id}"),
-            actor.display(),
-            selected,
-            move |s, _| {
-                s.history.filter.actor = (!selected).then(|| id.clone());
+        ),
+    ]);
+    let search = well(
+        text_input(&history.search, META)
+            .key("history-search")
+            .label(crate::i18n::messages::shell_search())
+            .single_line()
+            .w(200.0)
+            .h(30.0)
+            .px(10.0)
+            .py(6.0)
+            .radius(999.0)
+            .color(text_1()),
+    )
+    .placeholder(crate::i18n::messages::shell_search(), text_3())
+    .on_edit(|s: &mut State| &mut s.history.search);
+    let bar = row()
+        .key("history-filters")
+        .w_full()
+        .gap(8.0)
+        .center_y()
+        .child(scope)
+        .child(picker_button("history-projects", project_name, &icons::FOLDER, project.is_some(), |s, _| {
+            s.history.projects_open = !s.history.projects_open;
+            s.history.people_open = false;
+        }))
+        .child(picker_button("history-people", person_name, &icons::USER, person.is_some(), |s, _| {
+            s.history.people_open = !s.history.people_open;
+            s.history.projects_open = false;
+        }))
+        .children(history.filter.from.as_deref().zip(history.filter.to.as_deref()).map(|(from, to)| {
+            let from_label = crate::api::ideas::format_short_date(from);
+            let range = if from == to {
+                from_label
+            } else {
+                let to_label = crate::api::ideas::format_short_date(to);
+                format!("{from_label} – {to_label}")
+            };
+            ghost("history-range", &range, Some(&icons::CALENDAR), |s, _| {
+                s.history.filter.from = None;
+                s.history.filter.to = None;
                 s.load_history();
+            })
+            .h(30.0)
+            .border(1.0, line_strong())
+            .child(icon(&icons::CLOSE, 11.0, text_2()))
+        }))
+        .child(el().grow(1.0))
+        .child(search);
+    let mut column = col().w_full().px(8.0).pb(6.0).gap(8.0).child(bar);
+    let list = |key: &str| {
+        tile(
+            col()
+                .key(key)
+                .w(280.0)
+                .max_h(240.0)
+                .gap(1.0)
+                .padding(6.0)
+                .radius(12.0)
+                .scroll(rune::ScrollSpec { stick_bottom: false }),
+        )
+    };
+    if history.projects_open {
+        let mut options = list("history-project-options").child(pick_row(
+            "history-project-all",
+            messages::desktop_history_all_projects(),
+            project.is_none(),
+            |s, tx| {
+                s.history.filter.project = None;
+                s.load_history();
+                tx.focus("history-projects", true);
             },
         ));
+        for project in &data.projects {
+            let slug = project.slug.clone();
+            let chosen = history.filter.project.as_deref() == Some(slug.as_str());
+            options = options.child(pick_row(&format!("history-project-{slug}"), &project.name, chosen, move |s, tx| {
+                s.history.filter.project = Some(slug.clone());
+                s.load_history();
+                tx.focus("history-projects", true);
+            }));
+        }
+        column = column.child(options);
     }
-    bar.child(actors)
+    if history.people_open {
+        let mut options = list("history-people-options").child(pick_row(
+            "history-actor-all",
+            messages::desktop_time_all_people(),
+            person.is_none(),
+            |s, tx| {
+                s.history.filter.actor = None;
+                s.load_history();
+                tx.focus("history-people", true);
+            },
+        ));
+        let mut people: Vec<_> = data
+            .actors
+            .iter()
+            .filter(|actor| actor.disabled_at.is_none() && (!history.filter.agents_only || actor.agent()))
+            .collect();
+        people.sort_by_key(|actor| (actor.agent(), &actor.handle));
+        for actor in people {
+            let id = actor.handle.clone();
+            let selected = Some(&id) == history.filter.actor.as_ref();
+            options = options.child(pick_row(&format!("history-actor-{id}"), actor.display(), selected, move |s, tx| {
+                s.history.filter.actor = (!selected).then(|| id.clone());
+                s.history.people_open = false;
+                s.load_history();
+                tx.focus("history-people", true);
+            }));
+        }
+        column = column.child(options);
+    }
+    column
+}
+
+/// A small neutral mark for who changed something: an initial in a ring for a person, the
+/// spark in a rounded square for an agent. The log stays monochrome.
+/// Whether `text` names `reference` as a whole ref: `Z-5` is not found in `Z-53`.
+fn mentions_ref(text: &str, reference: &str) -> bool {
+    text.match_indices(reference).any(|(at, _)| {
+        let before = text[..at].chars().next_back();
+        let after = text[at + reference.len()..].chars().next();
+        !before.is_some_and(|c| c.is_alphanumeric() || c == '-')
+            && !after.is_some_and(|c| c.is_ascii_digit())
+    })
+}
+
+fn quiet_avatar(actor: Option<&crate::api::Actor>, agent: bool) -> El {
+    let mark = el().size(20.0, 20.0).center().fill(fill_2()).border(1.0, line());
+    if agent {
+        return mark.radius(6.0).child(icon(&icons::SPARK, 11.0, text_2()));
+    }
+    let initial: String = actor
+        .and_then(|actor| actor.name.chars().next())
+        .unwrap_or('?')
+        .to_uppercase()
+        .collect();
+    mark.radius(999.0).child(label(initial, rune::TextStyle::new(10.5, 650.0).lh(12.0), text_1()))
 }
 
 pub fn verlauf(state: &State, _look: Look) -> El {
@@ -733,7 +800,8 @@ pub fn verlauf(state: &State, _look: Look) -> El {
         .iter()
         .filter_map(|event| event.reverts_id.as_deref())
         .collect();
-    let mut list = scroller("verlauf-list").gap(3.0);
+    let query = history.search.text.trim().to_lowercase();
+    let mut list = scroller("verlauf-list").px(8.0);
     if history.events.is_empty() && history.query.is_none() && history.error.is_none() {
         list = list.child(empty(
             if history.filter.agents_only {
@@ -745,27 +813,12 @@ pub fn verlauf(state: &State, _look: Look) -> El {
         ));
     }
     let mut day = None;
+    let mut first_day = true;
     let today = today_date();
+    // i18n-ignore: OpenType tabular numerals feature
+    let tnum = META.features("'tnum' 1");
     for event in &history.events {
         let at = crate::api::parse_time(&event.at).map(|time| time.with_timezone(&chrono::Local));
-        let date = at.map(|time| time.date_naive());
-        if let Some(date) = date.filter(|date| Some(*date) != day) {
-            day = Some(date);
-            let heading = if date == today {
-                messages::nav_today().into()
-            } else if (today - date).num_days() == 1 {
-                messages::dates_yesterday().into()
-            } else {
-                long_date(date)
-            };
-            list = list.child(
-                label(heading, META_STRONG, text_2())
-                    .key(format!("history-day-{date}"))
-                    .pl(14.0)
-                    .pt(14.0)
-                    .pb(6.0),
-            );
-        }
         let actor = data.actor(event.actor_id.as_deref(), event.actor.as_deref());
         let mut description = describe(event, Some(data), &history.index);
         let original = event
@@ -787,10 +840,11 @@ pub fn verlauf(state: &State, _look: Look) -> El {
             .map(|a| a.display())
             .or(event.actor.as_deref())
             .unwrap_or(messages::desktop_history_somebody());
-        let text = if event.op == "sweep" {
-            description.text.clone()
-        } else {
+        let named = event.op != "sweep";
+        let text = if named {
             format!("{name} {}", description.text)
+        } else {
+            description.text.clone()
         };
         let undone = reverted.contains(event.id.as_str());
         let mut details = vec![];
@@ -803,28 +857,63 @@ pub fn verlauf(state: &State, _look: Look) -> El {
         if let Some(via) = via(event.via.as_deref()) {
             details.push(via);
         }
+        let detail = details.join(" · ");
+        if !query.is_empty() && !format!("{text} {detail}").to_lowercase().contains(&query) {
+            continue;
+        }
+        let date = at.map(|time| time.date_naive());
+        if let Some(date) = date.filter(|date| Some(*date) != day) {
+            day = Some(date);
+            let heading = if date == today {
+                messages::nav_today().into()
+            } else if (today - date).num_days() == 1 {
+                messages::dates_yesterday().into()
+            } else {
+                long_date(date)
+            };
+            list = list.child(
+                row()
+                    .key(format!("history-day-{date}"))
+                    .w_full()
+                    // The first heading sits close under the filter bar; later ones leave air.
+                    .pt(if std::mem::take(&mut first_day) { 6.0 } else { 18.0 })
+                    .pb(6.0)
+                    .gap(10.0)
+                    .center_y()
+                    .child(label(heading, META_STRONG, text_1()))
+                    .child(el().grow(1.0).h(1.0).fill(line())),
+            );
+        }
+        let agent = event.actor_kind.as_deref() == Some("agent") || actor.is_some_and(|a| a.agent());
         let diff = change(event, data);
         let expanded = history.expanded.contains(&event.id);
         let mut summary = row()
             .key(format!("event-{}", event.id))
             .grow(1.0)
             .min_w(0.0)
-            .gap(8.0)
-            .py(6.0)
-            .radius(10.0)
+            .h(36.0)
+            .px(6.0)
+            .gap(10.0)
+            .radius(8.0)
             .center_y()
-            .child(avatar(actor, 30.0))
-            .child(
-                col()
-                    .grow(1.0)
-                    .min_w(0.0)
-                    .gap(2.0)
-                    .child(label(&text, BODY, if undone { text_2() } else { text_1() }).wrap())
-                    .children(
-                        (!details.is_empty())
-                            .then(|| label(details.join(" · "), META, text_3()).truncate()),
-                    ),
-            );
+            .child(label(at.map(|time| time.format("%H:%M").to_string()).unwrap_or_default(), tnum, text_2()).w(38.0))
+            .child(quiet_avatar(actor, agent));
+        if named {
+            // Agent names are mono and never look like people's. The detail gives way first,
+            // then the sentence; the name last.
+            let style = if agent { MONO.lh(18.0) } else { META_STRONG };
+            summary = summary.child(label(name, style, if undone { text_2() } else { text_1() }).truncate().max_w(170.0).shrink_by(0.15));
+            if agent {
+                summary = summary.child(
+                    el().h(18.0).px(5.0).center().radius(5.0).border(1.0, line_strong())
+                        .child(label(crate::i18n::messages::web_routes_team_agent(), KEY, text_2())),
+                );
+            }
+        }
+        summary = summary
+            .child(label(&description.text, META, if undone { text_2() } else { text_1() }).truncate().min_w(0.0).shrink())
+            .children((!detail.is_empty()).then(|| label(format!("· {detail}"), META, text_2()).truncate().min_w(0.0).shrink_by(400.0)))
+            .child(el().grow(1.0));
         let target_event = original.unwrap_or(event);
         let menu_target = target(target_event, &description, data);
         let timeline = target_event.entity == "timeline";
@@ -834,7 +923,7 @@ pub fn verlauf(state: &State, _look: Look) -> El {
                 .label(&text)
                 .focusable(true)
                 .press_on_return()
-                .focus_ring(2.0, 2.0, strom().alpha(0.7))
+                .focus_ring(2.0, 1.0, strom().alpha(0.7))
                 .hover_fill(fill_1())
                 .on_press_tx(move |s: &mut State, tx| {
                     s.go_to(target.clone(), tx);
@@ -843,64 +932,86 @@ pub fn verlauf(state: &State, _look: Look) -> El {
                     }
                 });
         }
-        let mut controls = row().gap(3.0).center_y().child(label(
-            at.map(|time| time.format("%H:%M").to_string())
-                .unwrap_or_default(),
-            META,
-            text_3(),
-        ));
-        if diff.is_some() {
+        let mut controls = row().gap(2.0).center_y();
+        let shown_ref = description.num.map(|num| format!("Z-{num}")).filter(|reference| {
+            // The sentence already names the task (`… Z-53 …`): a second badge would only squeeze it.
+            !mentions_ref(&description.text, reference) && !mentions_ref(&detail, reference)
+        });
+        if let (Some(reference), Some(target)) = (shown_ref, menu_target.clone()) {
+            controls = controls.child(
+                row()
+                    .key(format!("history-ref-{}", event.id))
+                    .role("button")
+                    .label(&reference)
+                    .help(messages::desktop_history_open())
+                    .focusable(true)
+                    .press_on_return()
+                    .h(24.0)
+                    .px(6.0)
+                    .center_y()
+                    .radius(6.0)
+                    .hover_fill(fill_2())
+                    .focus_ring(2.0, 1.0, strom().alpha(0.7))
+                    .on_press_tx(move |s: &mut State, tx| s.go_to(target.clone(), tx))
+                    .child(label(reference, MONO, text_2())),
+            );
+        }
+        if diff.is_none() {
+            // Keep the column of refs and undo buttons aligned when a row has no change to show.
+            controls = controls.child(el().size(28.0, 28.0));
+        } else {
             let id = event.id.clone();
-            controls = controls.child(round(
-                &format!("history-diff-{id}"),
-                if expanded {
-                    messages::desktop_history_hide_change()
-                } else {
-                    messages::desktop_history_show_change()
-                },
-                &icons::CHEVRON,
-                move |s, _| {
-                    if !s.history.expanded.remove(&id) {
-                        s.history.expanded.insert(id.clone());
-                    }
-                },
-            ));
+            controls = controls.child(
+                round(
+                    &format!("history-diff-{id}"),
+                    if expanded {
+                        messages::desktop_history_hide_change()
+                    } else {
+                        messages::desktop_history_show_change()
+                    },
+                    &icons::CHEVRON,
+                    move |s, _| {
+                        if !s.history.expanded.remove(&id) {
+                            s.history.expanded.insert(id.clone());
+                        }
+                    },
+                )
+                .size(28.0, 28.0),
+            );
         }
         let may_revert = !undone && event.op != "actor.provision" && event.entity != "push_subscription";
         let event_text = text.clone();
         if may_revert {
             let id = event.id.clone();
-            controls = controls.child(round(
-                &format!("history-revert-{id}"),
-                messages::desktop_history_undo(),
-                &icons::HISTORY,
-                move |s, tx| {
-                    s.history.revert = Some((id.clone(), text.clone(), crate::DraftId::default()));
-                    s.history.revert_error = None;
-                    tx.focus("history-revert-cancel", true);
-                },
-            ));
+            controls = controls.child(
+                round(
+                    &format!("history-revert-{id}"),
+                    messages::desktop_history_undo(),
+                    &icons::HISTORY,
+                    move |s, tx| {
+                        s.history.revert = Some((id.clone(), text.clone(), crate::DraftId::default()));
+                        s.history.revert_error = None;
+                        tx.focus("history-revert-cancel", true);
+                    },
+                )
+                .size(28.0, 28.0),
+            );
         }
         let mut entry = col()
             .key(format!("history-row-{}", event.id))
             .w_full()
-            .px(9.0)
-            .radius(14.0)
-            .child(
-                row()
-                    .w_full()
-                    .gap(8.0)
-                    .center_y()
-                    .child(summary)
-                    .child(controls),
-            );
-        if event.actor_kind.as_deref() == Some("agent") {
-            entry = entry.border_sides([0.0, 0.0, 0.0, 2.0], hex(SCHIMMER[1]));
-        }
+            .child(row().w_full().gap(6.0).center_y().child(summary).child(controls));
         let has_diff = diff.is_some();
         if let Some((before, after, long)) = diff.filter(|_| expanded) {
             entry = entry.child(
-                tile(col().w_full().padding(10.0).ml(38.0).gap(4.0).radius(12.0))
+                col()
+                    .w_full()
+                    .ml(60.0)
+                    .mb(8.0)
+                    .pl(12.0)
+                    .py(2.0)
+                    .gap(4.0)
+                    .border_sides([0.0, 0.0, 0.0, 1.0], line_strong())
                     .child(
                         label(messages::desktop_history_before(before), META, text_2())
                             .wrap()
@@ -974,13 +1085,13 @@ pub fn verlauf(state: &State, _look: Look) -> El {
         ));
     }
     if let Some(error) = &history.error {
-        list = list.child(label(error, META, glut()).wrap().role("status"));
+        list = list.child(label(error, META, glut_ink()).wrap().role("status").pt(12.0));
     }
     if history.query.is_some() {
         list = list.child(label(messages::desktop_history_loading(), META, text_2()).padding(14.0));
     } else if let Some(cursor) = &history.next {
         let cursor = cursor.clone();
-        list = list.child(row().w_full().justify_center().child(ghost(
+        list = list.child(row().w_full().pt(12.0).justify_center().child(ghost(
             "history-older",
             messages::desktop_history_load_older(),
             None,
@@ -989,16 +1100,12 @@ pub fn verlauf(state: &State, _look: Look) -> El {
     }
     page(
         "verlauf",
-        COLUMN + 32.0,
+        900.0,
         col()
             .w_full()
             .grow(1.0)
             .min_h(0.0)
-            .child(header(
-                messages::nav_history(),
-                Some(messages::desktop_history_history_intro().into()),
-                Some(browser_button()),
-            ))
+            .child(super::pages::team_bar(Screen::Verlauf, vec![browser_button()]))
             .child(filters(state, data))
             .child(list),
     )
@@ -1082,6 +1189,15 @@ mod tests {
             after,
             ..HistoryEvent::default()
         }
+    }
+
+    #[test]
+    fn mentions_ref_matches_whole_refs_only() {
+        assert!(mentions_ref("hat Z-53 erledigt", "Z-53"));
+        assert!(mentions_ref("Z-53: Tonregler", "Z-53"));
+        assert!(!mentions_ref("hat Z-530 erledigt", "Z-53"));
+        assert!(!mentions_ref("hat AZ-53 erledigt", "Z-53"));
+        assert!(!mentions_ref("hat Tonregler erledigt", "Z-53"));
     }
 
     #[test]

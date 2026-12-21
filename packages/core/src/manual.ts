@@ -170,7 +170,7 @@ function builtIn(input: ManualInput) {
 
   const page = wiki ? "its page" : "its task or timeline";
   const judge: string[] = [
-    "- Search before answering about the team or creating work. Retry distinct matches with `notDuplicateOf`.",
+    "- Search before answering about the team or creating work. Check `similar` when a create returns close open matches.",
     `- ${taskRule}`,
     `- ${questionRule}`,
     "- Record only what the next person needs:",

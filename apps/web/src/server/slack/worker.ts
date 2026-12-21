@@ -1,4 +1,10 @@
-import { type Db, type Extractor, isAreaOn, schema } from "@zack/core";
+import {
+  aiProvider,
+  type Db,
+  type Extractor,
+  isAreaOn,
+  schema,
+} from "@zack/core";
 import { createAgentModel, createAuthorizer } from "@zack/core/agent";
 import { t } from "@zack/i18n";
 import { and, eq, lte, sql } from "drizzle-orm";
@@ -108,8 +114,7 @@ export function slackDeps(config: SlackConfig, db: Db): SlackDeps {
   // Replay runs use the real model when a key is present, else a scripted one.
   deps = {
     model: createAgentModel(db) ?? (replay ? replayModel() : undefined),
-    extractor:
-      replay && !process.env.ANTHROPIC_API_KEY ? replayExtractor() : undefined,
+    extractor: replay && !aiProvider() ? replayExtractor() : undefined,
     authorizer:
       createAuthorizer(db) ?? (replay ? replayAuthorizer() : undefined),
   };

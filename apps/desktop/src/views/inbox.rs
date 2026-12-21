@@ -130,7 +130,8 @@ pub fn view(state: &State, look: Look, window: (f32, f32)) -> El {
     if !options_inside(state, item) {
         body.push(option_bar(state, item, &options));
     }
-    body.push(hints(state, item, &options, cards.len()));
+    let on_buttons = !options_inside(state, item);
+    body.push(hints(state, item, &options, cards.len(), on_buttons));
     wrap(column.children(body))
 }
 
@@ -203,7 +204,8 @@ pub(super) fn option_button(state: &State, item: &InboxItem, index: usize, optio
         .child(keycap(&(index + 1).to_string()))
         .child(label(caption, STRONG, color).max_w(220.0).truncate());
     if let Some(hint) = option.hint.as_deref().filter(|_| !armed) {
-        button = button.child(label(hint, META, text_3()).max_w(140.0).truncate());
+        // The hint sits on a tinted button, so it takes the secondary ink (≥ 5.2:1 there).
+        button = button.child(label(hint, META, text_2()).max_w(140.0).truncate());
     }
     if let Some(dir) = option.swipe {
         button = button.child(keycap(arrow(dir)));
@@ -224,16 +226,18 @@ pub(super) fn option_button(state: &State, item: &InboxItem, index: usize, optio
 }
 
 /// The keys of the pile, as the web lists them under its card.
-fn hints(state: &State, item: &InboxItem, options: &[CardOption], cards: usize) -> El {
+/// Keys the option buttons already carry (their numbers and arrows) are not repeated here.
+fn hints(state: &State, item: &InboxItem, options: &[CardOption], cards: usize, on_buttons: bool) -> El {
     let mut hints = row().w_full().pt(16.0).gap(14.0).justify_center().flex_wrap();
-    if options.len() > 1 {
+    if options.len() > 1 && !on_buttons {
         hints = hints.child(shortcut(&format!("1 – {}", options.len()), m::desktop_inbox_option_hint()));
     }
-    if let Some(right) = options.iter().find(|o| o.swipe == Some(Dir::Right)) {
+    if let Some(right) = options.iter().find(|o| o.swipe == Some(Dir::Right)).filter(|_| !on_buttons) {
         hints = hints.child(shortcut(&crate::keys::hint_at("inbox.decide", 0), &right.label));
     }
     match options.iter().find(|o| o.swipe == Some(Dir::Left)) {
-        Some(left) => hints = hints.child(shortcut(&crate::keys::hint_at("inbox.decide", 1), &left.label)),
+        Some(left) if !on_buttons => hints = hints.child(shortcut(&crate::keys::hint_at("inbox.decide", 1), &left.label)),
+        Some(_) => {}
         None if cards > 1 => hints = hints.child(shortcut(&crate::keys::hint_at("inbox.decide", 1), m::desktop_inbox_to_back())),
         None => {}
     }
@@ -376,9 +380,11 @@ fn card_face(state: &State, item: &InboxItem, interactive: bool, look: Look, win
     if matches!(item.kind, InboxKind::Expiry | InboxKind::ExperimentDue) {
         card = card.border(1.0, glut().alpha(0.5));
     }
+    // The badge's words stay in plain ink: an expiring card is marked red by its border, an
+    // agent's by its shimmering edge.
     let eyebrow_color = match item.kind {
-        InboxKind::Expiry => glut(),
-        _ if sender.agent() => hex(SCHIMMER[0]),
+        InboxKind::Expiry => text_1(),
+        _ if sender.agent() => agent_ink(),
         _ => text_2(),
     };
     let caption = if item.is_burst() {

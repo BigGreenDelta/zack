@@ -115,7 +115,7 @@ it("scopes devices to humans, redacts subscription credentials, and removes expi
     queued: true,
   });
   const test = await notifications();
-  expect(test.map((message) => message.device)).toEqual(["phone"]);
+  expect(test.map((message) => message.device)).toEqual(["phone", "phone"]);
   expect(test[0].payload.notification.navigate).toBe(
     "https://zack.example.test/inbox",
   );
@@ -333,6 +333,12 @@ it("notifies the colleague who re-asked with identical options when the creator 
     id: task.num,
     options: ["Alpha", "Beta"],
   });
+  expect(await notifications()).toMatchObject([
+    {
+      actorId: toni.id,
+      payload: { notification: { title: "Question for you" } },
+    },
+  ]);
   await callOp(creator, "task.update", { id: task.num, priority: "low" });
   expect(await notifications()).toEqual([]);
   await callOp(creator, "task.answer", { id: task.num, answer: "Alpha" });

@@ -113,8 +113,6 @@ export async function extractBatches(
     if (end === text.length) break;
     start = safeBoundary(text, end - overlap);
   }
-  tasks.sort((a, b) => (b.confidence ?? 0) - (a.confidence ?? 0));
-  ideas.sort((a, b) => (b.confidence ?? 0) - (a.confidence ?? 0));
   const seen = new Set<string>();
   const seenIdeas = new Set<string>();
   return {

@@ -103,9 +103,16 @@ export function TaskPanel() {
           ? t("webTasks.taskTitle", { taskId: taskId(shown) })
           : t("webTasks.task")
       }
-      onClosed={() => setShown(undefined)}
+      onClosed={() => {
+        if (search.t === undefined) setShown(undefined);
+      }}
     >
-      {shown !== undefined && <PanelBody key={shown} num={shown} />}
+      <div
+        inert={search.t === undefined}
+        className="contents tabular-nums wrap-anywhere [&_button]:touch-manipulation"
+      >
+        {shown !== undefined && <PanelBody key={shown} num={shown} />}
+      </div>
     </Sheet>
   );
 }
@@ -118,6 +125,20 @@ function PanelBody({ num }: { num: number }) {
     return (
       <>
         <PanelHeader num={num} />
+        {!error && (
+          <div
+            aria-hidden="true"
+            className="flex flex-col gap-3 px-6 pt-1 max-sm:px-5"
+          >
+            <span className="h-7 w-3/4 rounded-control bg-fill-2 motion-safe:animate-pulse" />
+            <span className="mt-1 flex gap-1.5">
+              <span className="h-[30px] w-28 rounded-full bg-fill-1" />
+              <span className="h-[30px] w-20 rounded-full bg-fill-1" />
+            </span>
+            <span className="h-5 rounded-control bg-fill-1" />
+            <span className="h-5 w-2/3 rounded-control bg-fill-1" />
+          </div>
+        )}
         {error && (
           <p className="px-5 py-10 text-center text-body text-text-2">
             {error instanceof ApiError && error.code === "not_found"
@@ -179,10 +200,8 @@ function Banner({
         "flex flex-wrap items-center gap-x-3 gap-y-2 rounded-[16px] py-3 pr-3 pl-4 text-body",
         tone === "draft" &&
           "border border-dashed border-contrast/35 text-text-2",
-        tone === "gold" &&
-          "bg-[linear-gradient(180deg,rgb(255_111_74/0.14),rgb(255_111_74/0.05))] text-text shadow-[inset_0_0_0_1px_rgb(255_111_74/0.4)]",
-        tone === "warn" &&
-          "items-start bg-[linear-gradient(180deg,rgb(255_196_90/0.13),rgb(255_196_90/0.04))] text-text shadow-[inset_0_0_0_1px_rgb(255_196_90/0.38)]",
+        tone === "gold" && "tone-glut text-text",
+        tone === "warn" && "items-start tone-bernstein text-text",
       )}
     >
       {children}
@@ -520,10 +539,10 @@ function PanelContent({ task }: { task: TaskDetail }) {
       {/* The project's light falls in from the top corner. */}
       <span
         aria-hidden="true"
-        className="pointer-events-none absolute inset-x-0 top-0 h-72 bg-[radial-gradient(80%_100%_at_85%_-20%,color-mix(in_oklab,var(--h)_30%,transparent),transparent_72%)]"
+        className="pointer-events-none absolute inset-x-0 top-0 h-72 bg-[radial-gradient(80%_100%_at_85%_-20%,color-mix(in_oklab,var(--h)_30%,transparent),transparent_72%)] [:root[data-look]_&]:hidden"
         style={
           {
-            "--h": project ? projects.hue(project.slug) : "#6f9dff",
+            "--h": project ? projects.hue(project.slug) : "var(--color-strom)",
           } as CSSProperties
         }
       />
@@ -586,12 +605,12 @@ function PanelContent({ task }: { task: TaskDetail }) {
                 type="button"
                 aria-label={t("webTasks.statusAria", { status: statusText })}
                 className={cx(
-                  "press flex h-8 shrink-0 items-center gap-1.5 rounded-full bg-fill-2 pr-2.5 pl-3 text-meta font-semibold shadow-[inset_0_0_0_1px_var(--color-line),inset_0_1px_0_rgb(255_255_255/0.12)] outline-none transition-[background-color,transform] duration-150 ease-out focus-visible:outline-solid hover-fine:bg-fill-3 max-sm:h-11 max-sm:pr-3 max-sm:pl-3 pointer-coarse:h-11",
+                  "press flex h-8 min-w-0 items-center gap-1.5 glass-chip rounded-full pr-2.5 pl-3 text-meta font-semibold outline-none transition-[background-color,transform] duration-150 ease-out focus-visible:outline-solid hover-fine:bg-fill-3 data-[popup-open]:tone-strom max-sm:h-11 max-sm:pr-3 max-sm:pl-3 pointer-coarse:h-11",
                   task.blocker && !closed && "text-bernstein",
                   review && !task.blocker && "text-glut-ink-soft",
                 )}
               >
-                <span className="whitespace-nowrap">{statusText}</span>
+                <span className="truncate">{statusText}</span>
                 <IconChevron
                   size={12}
                   className="shrink-0 rotate-90 opacity-65"
@@ -617,12 +636,14 @@ function PanelContent({ task }: { task: TaskDetail }) {
                   <IconPlay size={14} />
                 )
               }
-              className="max-sm:h-11 pointer-coarse:h-11"
+              className="min-w-20 max-sm:h-11 pointer-coarse:h-11 max-[380px]:size-11 max-[380px]:min-w-0 max-[380px]:px-0"
               onClick={() => actions.toggleStart(task)}
             >
-              {task.status === "doing"
-                ? t("webTasks.pause")
-                : t("webTasks.start")}
+              <span className="max-[380px]:sr-only">
+                {task.status === "doing"
+                  ? t("webTasks.pause")
+                  : t("webTasks.start")}
+              </span>
             </Button>
           )}
           <span className="shrink-0 pl-1 font-mono whitespace-nowrap text-meta text-text-3 max-sm:hidden">
@@ -631,7 +652,7 @@ function PanelContent({ task }: { task: TaskDetail }) {
         </div>
       </PanelHeader>
 
-      <div className="scroll-fade relative flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto overscroll-contain px-6 pt-1 pb-8 max-sm:px-5">
+      <div className="scroll-fade relative flex min-h-0 min-w-0 flex-1 flex-col gap-5 overflow-y-auto overscroll-contain [scrollbar-gutter:stable] px-6 pt-1 pb-8 max-sm:px-5">
         <div
           className={cx(
             "flex items-center gap-2",
@@ -645,7 +666,7 @@ function PanelContent({ task }: { task: TaskDetail }) {
             <Link
               to="/"
               search={{ routinen: true, t: undefined }}
-              className="truncate text-meta text-text-2 underline decoration-line-strong underline-offset-4"
+              className="truncate text-meta text-text-2 pointer-coarse:content-center pointer-coarse:min-h-10 underline decoration-line-strong underline-offset-4"
             >
               {t("webTasks.fromRoutine", { title: task.routine.title })}
             </Link>
@@ -819,13 +840,11 @@ function PanelContent({ task }: { task: TaskDetail }) {
         <Suggestions task={task} />
         <TaskDispatch task={task} />
         <RunAcknowledgement task={task.num} uncertain={task.uncertainRunId} />
-        <TaskRunHistory task={task.num} />
         {task.decision && !closed && (
           <p className="text-meta font-medium text-bernstein break-words">
             {decisionLabel(t, task.decision)}
           </p>
         )}
-        <RequestLog task={task.num} />
 
         {task.blocker && !blocking && (
           <Banner tone="warn">
@@ -880,7 +899,7 @@ function PanelContent({ task }: { task: TaskDetail }) {
                         })
                       : t("labels.fieldAssignee")
                   }
-                  className="press inline-flex h-[30px] max-w-full shrink-0 items-center gap-1.5 rounded-full bg-fill-1 pr-3 pl-1.5 text-meta font-medium text-text shadow-[inset_0_0_0_1px_var(--color-line),inset_0_1px_0_rgb(255_255_255/0.08)] outline-none transition-[background-color,box-shadow,transform] duration-150 ease-out hover-fine:bg-fill-3 focus-visible:outline-solid data-[popup-open]:bg-strom/20 data-[popup-open]:shadow-[inset_0_0_0_1px_rgb(111_157_255/0.6)] max-sm:h-11 max-sm:pr-4 max-sm:pl-2 max-sm:text-body pointer-coarse:h-11"
+                  className="press inline-flex h-[30px] max-w-full shrink-0 items-center gap-1.5 glass-chip rounded-full pr-3 pl-1.5 text-meta font-medium text-text outline-none transition-[background-color,box-shadow,transform] duration-150 ease-out hover-fine:bg-fill-3 focus-visible:outline-solid data-[popup-open]:tone-strom max-sm:h-11 max-sm:pr-4 max-sm:pl-2 max-sm:text-body pointer-coarse:h-11"
                 >
                   {assignee ? (
                     <Avatar
@@ -938,7 +957,7 @@ function PanelContent({ task }: { task: TaskDetail }) {
                     })
                   : null,
                 <IconToday size={14} />,
-                "bg-strom/14 text-text shadow-[inset_0_0_0_1px_rgb(111_157_255/0.35)]",
+                "bg-strom/14 text-text shadow-[inset_0_0_0_1px_color-mix(in_oklab,var(--color-strom)_35%,transparent)]",
               )}
             {showDue &&
               chip(
@@ -956,7 +975,7 @@ function PanelContent({ task }: { task: TaskDetail }) {
                 t(priorityKey[task.priority]),
                 <IconFlag size={14} />,
                 task.priority === "high"
-                  ? "bg-glut/15 text-glut-ink-soft shadow-[inset_0_0_0_1px_rgb(255_111_74/0.45)] [&>span:first-child]:text-glut"
+                  ? "bg-glut/15 text-glut-ink-soft shadow-[inset_0_0_0_1px_color-mix(in_oklab,var(--color-glut)_45%,transparent)] [&>span:first-child]:text-glut"
                   : undefined,
               )}
             {showWeight && chip("weight", t(weightKey[task.weight]), null)}
@@ -988,7 +1007,7 @@ function PanelContent({ task }: { task: TaskDetail }) {
                   type="button"
                   aria-label={t("webTasks.add")}
                   title={t("webTasks.addFieldHint")}
-                  className="press inline-flex size-[30px] shrink-0 items-center justify-center rounded-full bg-fill-1 text-text-2 shadow-[inset_0_0_0_1px_var(--color-line)] outline-none transition-[background-color,color,transform] duration-150 ease-out hover-fine:bg-fill-3 hover-fine:text-text focus-visible:outline-solid data-[popup-open]:bg-strom/20 data-[popup-open]:text-text data-[popup-open]:shadow-[inset_0_0_0_1px_rgb(111_157_255/0.6)] max-sm:size-11 pointer-coarse:size-11"
+                  className="press inline-flex size-[30px] shrink-0 items-center justify-center glass-chip rounded-full text-text-2 outline-none transition-[background-color,color,transform] duration-150 ease-out hover-fine:bg-fill-3 hover-fine:text-text focus-visible:outline-solid data-[popup-open]:tone-strom data-[popup-open]:text-text max-sm:size-11 pointer-coarse:size-11"
                 >
                   <IconPlus size={14} />
                 </button>
@@ -1136,6 +1155,9 @@ function PanelContent({ task }: { task: TaskDetail }) {
           hideEmptyButton
         />
         {!hasStand(task) && !draft && !trash && <TaskStand task={task} />}
+        {/* These logs load independently. Keep them below the editing controls. */}
+        <RequestLog task={task.num} />
+        <TaskRunHistory task={task.num} />
         <History num={task.num} />
       </div>
       <CommentComposer
@@ -1487,14 +1509,20 @@ function Choice({
                   className={cx(
                     "press flex min-h-12 items-center gap-3 rounded-[16px] px-4 py-2.5 text-left text-body font-medium outline-none transition-[background-color,box-shadow,opacity] duration-150 focus-visible:outline-solid disabled:cursor-not-allowed",
                     chosen
-                      ? "bg-strom/18 text-text shadow-[inset_0_0_0_1.5px_rgb(111_157_255/0.7)]"
-                      : "bg-fill-1 text-text shadow-[inset_0_0_0_1px_var(--color-line),inset_0_1px_0_rgb(255_255_255/0.08)] hover-fine:bg-fill-3 disabled:opacity-60",
+                      ? "bg-strom/18 text-text shadow-[inset_0_0_0_1.5px_color-mix(in_oklab,var(--color-strom)_70%,transparent)]"
+                      : "glass-chip text-text hover-fine:bg-fill-3 disabled:opacity-60",
                     sent && !chosen && "opacity-40",
                   )}
                 >
                   <Kbd keys={[String(index + 1)]} />
-                  <span className="flex-1">{option}</span>
-                  {chosen && <IconCheck size={16} className="text-strom" />}
+                  <span className="min-w-0 flex-1">{option}</span>
+                  <IconCheck
+                    size={16}
+                    className={cx(
+                      "shrink-0 text-strom",
+                      !chosen && "invisible",
+                    )}
+                  />
                 </button>
               );
             })}

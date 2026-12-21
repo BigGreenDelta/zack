@@ -59,6 +59,12 @@ fn languages() -> [(&'static str, &'static str); 13] {
     ]
 }
 
+/// A block inside the page (diagram, image, toggle): a faint ground and one hairline, no card,
+/// so the page reads as one sheet as in Notion.
+fn block_frame(e: El) -> El {
+    e.fill(contrast().alpha(0.025)).border(1.0, line())
+}
+
 pub fn block_icon(block: edit::Block) -> &'static Icon {
     match block {
         edit::Block::Text => &TEXT,
@@ -1081,7 +1087,7 @@ fn render_image(state: &State, page: &Page, eid: u64, alt: &str, src: &str, widt
         });
 
     let total_h = 26.0 + pic_h + 26.0 + 36.0;
-    let card = tile(col().key(format!("wiki-emb-img-{eid}")).w_full().padding(10.0).gap(8.0).radius(14.0))
+    let card = block_frame(col().key(format!("wiki-emb-img-{eid}")).w_full().padding(10.0).gap(8.0).radius(14.0))
         .child(controls)
         .child(media)
         .child(caption);
@@ -1263,7 +1269,7 @@ fn render_toggle(page: &Page, eid: u64, summary: &str, body: &str, open: bool) -
         )
         .child(embed_delete_btn(eid));
 
-    let mut card = tile(col().key(format!("wiki-toggle-{eid}")).w_full().px(12.0).py(6.0).gap(6.0).radius(12.0))
+    let mut card = block_frame(col().key(format!("wiki-toggle-{eid}")).w_full().px(12.0).py(6.0).gap(6.0).radius(12.0))
         .child(header_row);
     if open {
         let body_fallback = TextEdit::new(body);
@@ -1382,7 +1388,7 @@ fn render_mermaid(page: &Page, eid: u64, code: &str) -> (f32, El) {
 
     // Header, gap, body, the card's padding and the slot's own: exactly what is drawn.
     let total_h = 28.0 + 8.0 + body_h + 12.0 * 2.0 + 5.0 * 2.0;
-    let card = tile(col().key(format!("wiki-emb-mmd-{eid}")).w_full().padding(12.0).gap(8.0).radius(14.0))
+    let card = block_frame(col().key(format!("wiki-emb-mmd-{eid}")).w_full().padding(12.0).gap(8.0).radius(14.0))
         .child(header)
         .child(content);
     (total_h, col().w_full().py(5.0).child(card))
@@ -1423,7 +1429,7 @@ fn render_artifact(page: &Page, eid: u64, code: &str) -> (f32, El) {
         .child(ghost("doc-open-browser", messages::desktop_wiki_editor_open_browser(), Some(&icons::EXTERNAL), State::open_in_browser))
         .child(embed_delete_btn(eid));
 
-    let mut card = tile(col().key("wiki-artifact").w_full().padding(12.0).gap(10.0).radius(14.0)).child(top);
+    let mut card = block_frame(col().key("wiki-artifact").w_full().padding(12.0).gap(10.0).radius(14.0)).child(top);
     let extra_h = if show_src {
         let lines = code.split('\n').count().clamp(4, 16);
         let h = lines as f32 * 20.0 + 24.0;

@@ -4,24 +4,24 @@
     "de": "Das KI-Budget für diesen Monat ist aufgebraucht. Der Inhaber kann es auf der Agents-Seite erhöhen."
   },
   "serverErrors.aiNoKey": {
-    "en": "No AI key configured: ANTHROPIC_API_KEY is missing on the Zack server.",
-    "de": "Kein KI-Schlüssel hinterlegt: ANTHROPIC_API_KEY fehlt auf dem Zack-Server."
+    "en": "No AI key configured: set ZACK_AI_API_KEY (or ANTHROPIC_API_KEY or OPENROUTER_API_KEY) on the Zack server.",
+    "de": "Kein KI-Schlüssel hinterlegt: Setze ZACK_AI_API_KEY (oder ANTHROPIC_API_KEY oder OPENROUTER_API_KEY) auf dem Zack-Server."
   },
   "serverErrors.aiInvalidKey": {
-    "en": "The AI key was rejected by Anthropic. Configure a valid ANTHROPIC_API_KEY.",
-    "de": "Der KI-Schlüssel wird von Anthropic abgelehnt. Hinterlege einen gültigen ANTHROPIC_API_KEY."
+    "en": "The AI provider rejected the key. Configure a valid ZACK_AI_API_KEY (or ANTHROPIC_API_KEY or OPENROUTER_API_KEY).",
+    "de": "Der KI-Anbieter lehnt den Schlüssel ab. Hinterlege einen gültigen ZACK_AI_API_KEY (oder ANTHROPIC_API_KEY oder OPENROUTER_API_KEY)."
   },
   "serverErrors.aiNoCredit": {
-    "en": "Anthropic credit is used up. Top it up in the Anthropic Console.",
-    "de": "Das Anthropic-Guthaben ist aufgebraucht. Lade es in der Anthropic Console auf."
+    "en": "The credit at the AI provider is used up. Top it up in the provider’s console.",
+    "de": "Das Guthaben beim KI-Anbieter ist aufgebraucht. Lade es in dessen Konsole auf."
   },
   "serverErrors.aiOutage": {
-    "en": "Anthropic is unreachable right now. Try again later.",
-    "de": "Anthropic ist gerade nicht erreichbar. Versuch es später noch einmal."
+    "en": "The AI provider is unreachable right now. Try again later.",
+    "de": "Der KI-Anbieter ist gerade nicht erreichbar. Versuch es später noch einmal."
   },
   "serverErrors.aiNoModel": {
-    "en": "Anthropic does not currently offer a model Zack can safely use. Updating Zack fixes this.",
-    "de": "Anthropic bietet gerade kein Modell an, das Zack sicher nutzen kann. Ein Update von Zack behebt das."
+    "en": "The AI provider does not currently offer a model with a known price that Zack can safely use. Set ZACK_AI_MODEL_FAST, ZACK_AI_MODEL_BALANCED and ZACK_AI_MODEL_DEEP, or update Zack.",
+    "de": "Der KI-Anbieter bietet gerade kein Modell mit bekanntem Preis an, das Zack sicher nutzen kann. Setze ZACK_AI_MODEL_FAST, ZACK_AI_MODEL_BALANCED und ZACK_AI_MODEL_DEEP oder aktualisiere Zack."
   },
   "serverErrors.aiRefused": {
     "en": "The AI declined this analysis.",

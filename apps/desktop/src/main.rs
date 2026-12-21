@@ -871,6 +871,11 @@ impl State {
         // Heute opens on the day's tasks; its routines are one link away.
         self.asse.heute_routines = false;
         self.model.show(screen);
+        // A folded tool opened by its key or the palette unfolds "Mehr", so the rail shows
+        // where you are. Agents and Verlauf light Team instead.
+        if matches!(screen, Screen::Ideen | Screen::Asse | Screen::Keys) {
+            self.shell.tools_open = true;
+        }
         self.inbox_check();
         self.close_overlays(tx);
         self.drag.snap([0.0, 0.0]);
@@ -2492,20 +2497,33 @@ fn enabled(name: &str) -> bool {
     std::env::var(name).as_deref() == Ok("1")
 }
 
+/// The operating system may draw material behind the window: the GPU path is on and
+/// `ZACK_GLASS=0` has not opted out.
+fn system_glass() -> bool {
+    !PLAIN.get().copied().unwrap_or(true) && std::env::var("ZACK_GLASS").as_deref() != Ok("0")
+}
+
 /// macOS draws the window on the system's glass material (NSGlassEffectView on macOS 26,
 /// vibrancy before). Needs the GPU path; `ZACK_GLASS=0` opts out.
 fn glass() -> bool {
-    cfg!(target_os = "macos")
-        && !PLAIN.get().copied().unwrap_or(true)
-        && std::env::var("ZACK_GLASS").as_deref() != Ok("0")
+    cfg!(target_os = "macos") && system_glass()
 }
 
 /// Windows 11 draws Mica behind a transparent window. Rune falls back to an opaque clear where
 /// DWM refuses, and the view paints its own backdrop whenever Mica is not live.
 fn mica() -> bool {
-    cfg!(target_os = "windows")
-        && !PLAIN.get().copied().unwrap_or(true)
-        && std::env::var("ZACK_GLASS").as_deref() != Ok("0")
+    cfg!(target_os = "windows") && system_glass()
+}
+
+/// On Linux under Wayland the compositor blurs what is behind a transparent window, the
+/// same frosted desktop macOS glass shows (`ext_background_effect_v1` on KWin 6.7+, Mutter 51+,
+/// Hyprland, niri and COSMIC; `org_kde_kwin_blur_manager` on older Plasma). Where the
+/// compositor offers no blur, and on X11, Rune clears the window opaque and the view paints its
+/// own backdrop, exactly as when Mica is refused.
+fn wayland_blur() -> bool {
+    cfg!(all(unix, not(target_os = "macos")))
+        && std::env::var_os("WAYLAND_DISPLAY").is_some_and(|display| !display.is_empty())
+        && system_glass()
 }
 
 fn tooling() -> bool {
@@ -2552,7 +2570,7 @@ fn main() {
     spec.families = theme::FAMILIES;
     let mut app = App::new(spec)
         .window_options(rune::WindowOptions {
-            transparent: glass() || mica(),
+            transparent: glass() || mica() || wayland_blur(),
             ..Default::default()
         })
         .titlebar(rune::Titlebar::new(views::TITLEBAR))
@@ -2578,6 +2596,8 @@ fn main() {
     }
     if mica() {
         app = app.window_backdrop(rune::WindowBackdrop::Mica);
+    } else if wayland_blur() {
+        app = app.window_backdrop(rune::WindowBackdrop::Blur);
     }
     app = desktop::menus(app);
     if !tooling {

@@ -1,4 +1,4 @@
-import Anthropic from "@anthropic-ai/sdk";
+import type Anthropic from "@anthropic-ai/sdk";
 import { zodOutputFormat } from "@anthropic-ai/sdk/helpers/zod";
 import { eq, isNotNull } from "drizzle-orm";
 import type { z } from "zod";
@@ -9,7 +9,12 @@ import { type AiJob, aiJobs } from "./jobs.ts";
 import { resolveTier } from "./models.ts";
 import { maxCostMicros, priceOf } from "./prices.ts";
 import { AiUnavailable, problemText } from "./problem.ts";
-import { type AiProvider, aiProvider, type CreateParams } from "./provider.ts";
+import {
+  type AiProvider,
+  aiProvider,
+  type CreateParams,
+  toProviderError,
+} from "./provider.ts";
 
 export {
   type AiProblem,
@@ -43,64 +48,39 @@ const bytes = (value: unknown) =>
     "utf8",
   );
 
-/** Error types in the provider's own format that mean "not run". */
-const rejected = new Set([
-  "invalid_request_error",
-  "authentication_error",
-  "permission_error",
-  "not_found_error",
-  "request_too_large",
-  "billing_error",
-  "rate_limit_error",
-  "overloaded_error",
-]);
-
 /**
- * What a failed call means. Only an answer in Anthropic's own error format
+ * What a failed call means. Only an answer in the provider's own error format
  * that says the request was not run (rejected, unauthorised, no credit,
  * rate-limited, overloaded) releases the reservation; only rate limits and
  * overload are retried. Everything else (a gateway 502 or 504, a 500, a
  * timeout, a lost connection, a cancellation) is unknown: the request may
  * have run, so its upper bound stays booked. Every path ends in one German
- * sentence; raw provider errors never reach a caller.
+ * sentence; raw provider errors never reach a caller. Providers throw
+ * ProviderError; a raw Anthropic SDK error (from a fake) is read the same way.
  */
 function classify(error: unknown): {
   outcome: "released" | "estimated";
   problem: AiUnavailable;
   retry: boolean;
 } {
-  const type =
-    error instanceof Anthropic.APIError && typeof error.status === "number"
-      ? error.type
-      : null;
-  if (type && rejected.has(type)) {
-    const problem =
-      type === "authentication_error" || type === "permission_error"
-        ? new AiUnavailable("invalid_key", problemText.invalid_key)
-        : type === "billing_error"
-          ? new AiUnavailable("no_credit", problemText.no_credit)
-          : type === "rate_limit_error" || type === "overloaded_error"
-            ? new AiUnavailable("outage", problemText.outage)
-            : new AiUnavailable("failed", problemText.failed);
+  const failure = toProviderError(error);
+  if (failure.kind === "unknown")
     return {
-      outcome: "released",
-      problem,
-      retry: problem.problem === "outage",
+      outcome: "estimated",
+      problem: failure.unreachable
+        ? new AiUnavailable("outage", problemText.outage)
+        : new AiUnavailable("failed", problemText.failed),
+      retry: false,
     };
-  }
-  const unreachable =
-    (error instanceof Anthropic.APIConnectionError &&
-      !(error instanceof Anthropic.APIUserAbortError)) ||
-    (error instanceof Anthropic.APIError &&
-      typeof error.status === "number" &&
-      error.status >= 500);
-  return {
-    outcome: "estimated",
-    problem: unreachable
-      ? new AiUnavailable("outage", problemText.outage)
-      : new AiUnavailable("failed", problemText.failed),
-    retry: false,
-  };
+  const problem =
+    failure.kind === "auth"
+      ? new AiUnavailable("invalid_key", problemText.invalid_key)
+      : failure.kind === "billing"
+        ? new AiUnavailable("no_credit", problemText.no_credit)
+        : failure.kind === "rate" || failure.kind === "overloaded"
+          ? new AiUnavailable("outage", problemText.outage)
+          : new AiUnavailable("failed", problemText.failed);
+  return { outcome: "released", problem, retry: failure.retryable };
 }
 
 async function setProblem(db: Db, text: string | null, at: Date) {

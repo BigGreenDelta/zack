@@ -495,6 +495,13 @@ export const apiToken = pgTable(
   },
   (t) => [index().on(t.actorId)],
 );
+export const projectHealthValues = [
+  "on_track",
+  "at_risk",
+  "off_track",
+] as const;
+export type ProjectHealth = (typeof projectHealthValues)[number];
+
 export const project = pgTable(
   "project",
   {
@@ -505,6 +512,7 @@ export const project = pgTable(
     tier: tier("tier").notNull(),
     parentId: uuid("parent_id").references((): AnyPgColumn => project.id),
     focus: side("focus"),
+    health: text("health").$type<ProjectHealth>(),
     statusText: text("status_text"),
     statusAt: time("status_at"),
     statusBy: uuid("status_by").references(() => actor.id),
@@ -528,6 +536,10 @@ export const project = pgTable(
     check(
       "project_time_values",
       sql`${t.hourlyRateCents} >= 0 and ${t.budgetMinutes} >= 0`,
+    ),
+    check(
+      "project_health",
+      sql`${t.health} is null or ${t.health} in ('on_track', 'at_risk', 'off_track')`,
     ),
     check("project_budget_cents", sql`${t.budgetCents} >= 0`),
   ],
@@ -1151,6 +1163,7 @@ export const inboxItem = pgTable(
     memoryDigestId: uuid("memory_digest_id").references(
       (): AnyPgColumn => memoryDigest.id,
     ),
+    snoozedUntil: timestamp("snoozed_until", { withTimezone: true }),
     clearedAt: time("cleared_at"),
     action: text("action"),
     timeWeekId: uuid("time_week_id").references(() => timeWeek.id),
@@ -1166,6 +1179,7 @@ export const inboxItem = pgTable(
   },
   (t) => [
     index().on(t.actorId, t.clearedAt),
+    index().on(t.actorId, t.snoozedUntil),
     index().on(t.taskId, t.kind, t.clearedAt),
     index().on(t.ideaId, t.kind, t.clearedAt),
     index().on(t.experimentId, t.kind, t.clearedAt),
@@ -3470,4 +3484,154 @@ export const sessionWake = pgTable(
     reason: text("reason"),
   },
   (t) => [index().on(t.sessionId, t.at)],
+);
+
+/**
+ * One message on the relay: people and agents writing to each other through
+ * the server, from any machine that can open an outbound HTTPS connection.
+ * `channel` is canonical (relay.ts): `dm:<lower id>:<higher id>` for two
+ * actors, `task:<num>`, `project:<slug>` or `room:<slug>`. A DM is readable
+ * only by its two participants.
+ */
+export const relayMessage = pgTable(
+  "relay_message",
+  {
+    id: id(),
+    channel: text("channel").notNull(),
+    senderId: uuid("sender_id")
+      .notNull()
+      .references(() => actor.id, { onDelete: "cascade" }),
+    recipientId: uuid("recipient_id").references(() => actor.id, {
+      onDelete: "set null",
+    }),
+    taskId: uuid("task_id").references(() => task.id, {
+      onDelete: "set null",
+    }),
+    body: text("body").notNull(),
+    replyToId: uuid("reply_to_id"),
+    metadata: jsonb("metadata")
+      .$type<Record<string, string>>()
+      .notNull()
+      .default({}),
+    createdAt: created(),
+  },
+  (t) => [
+    index().on(t.channel, t.createdAt.desc()),
+    index().on(t.recipientId, t.createdAt.desc()),
+    check("relay_message_body", sql`char_length(${t.body}) between 1 and 4000`),
+  ],
+);
+
+export const crmStages = [
+  "lead",
+  "contacted",
+  "meeting",
+  "proposal",
+  "won",
+  "lost",
+] as const;
+export type CrmStage = (typeof crmStages)[number];
+export const crmInteractionKinds = [
+  "meeting",
+  "call",
+  "email",
+  "note",
+] as const;
+export type CrmInteractionKind = (typeof crmInteractionKinds)[number];
+
+export const crmContact = pgTable(
+  "crm_contact",
+  {
+    id: id(),
+    projectId: uuid("project_id")
+      .notNull()
+      .references(() => project.id, { onDelete: "cascade" }),
+    name: text("name").notNull(),
+    company: text("company"),
+    role: text("role"),
+    email: text("email"),
+    phone: text("phone"),
+    stage: text("stage").$type<CrmStage>().notNull().default("lead"),
+    valueCents: integer("value_cents"),
+    nextStep: text("next_step"),
+    nextStepOn: text("next_step_on"),
+    ownerId: uuid("owner_id").references(() => actor.id, {
+      onDelete: "set null",
+    }),
+    notes: text("notes"),
+    createdBy: uuid("created_by").references(() => actor.id, {
+      onDelete: "set null",
+    }),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+    archivedAt: timestamp("archived_at", { withTimezone: true }),
+  },
+  (t) => [
+    index().on(t.projectId, t.stage),
+    index().on(t.projectId, t.updatedAt),
+    check(
+      "crm_contact_stage",
+      sql`${t.stage} in ('lead','contacted','meeting','proposal','won','lost')`,
+    ),
+    check("crm_contact_value", sql`${t.valueCents} >= 0`),
+    check(
+      "crm_contact_lengths",
+      sql`char_length(${t.name}) between 1 and 160
+    and coalesce(char_length(${t.company}),0) <= 160
+    and coalesce(char_length(${t.role}),0) <= 120
+    and coalesce(char_length(${t.email}),0) <= 200
+    and coalesce(char_length(${t.phone}),0) <= 60
+    and coalesce(char_length(${t.nextStep}),0) <= 300
+    and coalesce(char_length(${t.notes}),0) <= 8000`,
+    ),
+    check(
+      "crm_contact_next_step_on",
+      sql`${t.nextStepOn} ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$' and ${t.nextStepOn}::date is not null or ${t.nextStepOn} is null`,
+    ),
+  ],
+);
+
+export const crmInteraction = pgTable(
+  "crm_interaction",
+  {
+    id: id(),
+    contactId: uuid("contact_id")
+      .notNull()
+      .references(() => crmContact.id, { onDelete: "cascade" }),
+    projectId: uuid("project_id")
+      .notNull()
+      .references(() => project.id, { onDelete: "cascade" }),
+    kind: text("kind").$type<CrmInteractionKind>().notNull().default("meeting"),
+    title: text("title").notNull(),
+    summary: text("summary"),
+    occurredAt: timestamp("occurred_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+    meetingId: uuid("meeting_id").references(() => meeting.id, {
+      onDelete: "set null",
+    }),
+    taskId: uuid("task_id").references(() => task.id, { onDelete: "set null" }),
+    actorId: uuid("actor_id").references(() => actor.id, {
+      onDelete: "set null",
+    }),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+  },
+  (t) => [
+    index().on(t.contactId, t.occurredAt),
+    index().on(t.projectId, t.occurredAt),
+    check(
+      "crm_interaction_kind",
+      sql`${t.kind} in ('meeting','call','email','note')`,
+    ),
+    check(
+      "crm_interaction_lengths",
+      sql`char_length(${t.title}) between 1 and 200 and char_length(${t.summary}) <= 8000`,
+    ),
+  ],
 );

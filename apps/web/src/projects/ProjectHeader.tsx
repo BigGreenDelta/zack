@@ -24,6 +24,7 @@ import { ViewSwitcher } from "../ui/ViewSwitcher";
 import { docsQuery } from "../wiki/actions";
 import { useProjectActions } from "./data";
 import { ProjectTimeDialog } from "./ProjectGlance";
+import { ProjectHealthPicker } from "./ProjectHealth";
 import { ProjectSettings } from "./ProjectSettings";
 import { fade } from "./Stand";
 import { ago, freshness } from "./time";
@@ -232,6 +233,8 @@ export function ProjectHeader({
                 ? t("webProjects.noneOpen")
                 : t("webProjects.openCount", { count: open })}
             </span>
+            <span className="px-1 text-text-3">·</span>
+            <ProjectHealthPicker project={project} />
             <ProjectDocs project={project} />
           </span>
         }
@@ -273,29 +276,38 @@ function ProjectDocs({ project }: { project: Project }) {
   const link =
     "rounded-[4px] outline-none hover-fine:text-text hover-fine:underline underline-offset-4 focus-visible:outline-solid";
   const [first] = docs;
+  // A phone puts the document on its own line, so no middot dangles at the
+  // end of the line above it.
   return (
     <>
-      <span className="px-1 text-text-3">·</span>
-      {docs.length === 1 && first ? (
-        <Link to="/wiki/$slug" params={{ slug: first.slug }} className={link}>
-          {t("webProjects.documentPrefix")} {first.title}
-        </Link>
-      ) : (
-        <Menu
-          align="start"
-          label={t("webProjects.documentsFor", { name: project.name })}
-          trigger={
-            <button type="button" className={cx("tabular", link)}>
-              {t("webProjects.documentsCount", { count: docs.length })}
-            </button>
-          }
-          items={docs.map((doc) => ({
-            label: doc.title,
-            onSelect: () =>
-              void navigate({ to: "/wiki/$slug", params: { slug: doc.slug } }),
-          }))}
-        />
-      )}
+      <span aria-hidden="true" className="px-1 text-text-3 max-sm:hidden">
+        ·
+      </span>
+      <span className="min-w-0 max-sm:basis-full">
+        {docs.length === 1 && first ? (
+          <Link to="/wiki/$slug" params={{ slug: first.slug }} className={link}>
+            {t("webProjects.documentPrefix")} {first.title}
+          </Link>
+        ) : (
+          <Menu
+            align="start"
+            label={t("webProjects.documentsFor", { name: project.name })}
+            trigger={
+              <button type="button" className={cx("tabular", link)}>
+                {t("webProjects.documentsCount", { count: docs.length })}
+              </button>
+            }
+            items={docs.map((doc) => ({
+              label: doc.title,
+              onSelect: () =>
+                void navigate({
+                  to: "/wiki/$slug",
+                  params: { slug: doc.slug },
+                }),
+            }))}
+          />
+        )}
+      </span>
     </>
   );
 }

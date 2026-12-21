@@ -1,9 +1,16 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { waitingCount } from "@zack/core/inbox-cards";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useT } from "../i18n";
+import {
+  type ComponentProps,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
+import { useLanguage, useT } from "../i18n";
 import { pass, useShortcut } from "../keyboard/registry";
-import { opKey, opQuery } from "../lib/api";
+import { errorText, op, opKey, opQuery } from "../lib/api";
 import { usePushDevices } from "../settings/push-device";
 import { openSettings } from "../settings/Settings";
 import { playSound } from "../settings/sound";
@@ -16,7 +23,7 @@ import { EmptyState } from "../ui/EmptyState";
 import { Kbd } from "../ui/Kbd";
 import { useReducedMotion } from "../ui/metal-budget";
 import { StateRing } from "../ui/StateRing";
-import { toast, undoVisibleToast } from "../ui/Toast";
+import { toast, undoToast, undoVisibleToast } from "../ui/Toast";
 import { CardFrame } from "./CardFrame";
 import type { Card, CardEnv, CardOption, CardReply } from "./contract";
 import { List } from "./List";
@@ -25,6 +32,7 @@ import { keepOf, Noted } from "./Noted";
 import { pile, rearrange, type Session, waitingBehind } from "./order";
 import { useAllCards } from "./registry";
 import { useInboxCache } from "./resolve";
+import { SnoozeMenu, snoozeLabel } from "./Snooze";
 import { type Leave, StackCard, type StampLabel } from "./StackCard";
 import type { Swipe, Velocity } from "./useInboxSwipe";
 
@@ -42,6 +50,14 @@ type Step = {
   settled: Promise<boolean>;
   /** Only some rows of a card that stays: undo does not move the card. */
   part?: boolean;
+  /**
+   * Takes the write back itself instead of through the task history (a
+   * snooze wakes the card); true when it did.
+   */
+  revert?: () => Promise<boolean>;
+  /** The toast that offers this step's undo, closed once it is undone. */
+  toastId?: string | number;
+  reverted?: boolean;
 };
 type View = "stack" | "list";
 type Armed = { key: string; label: string };
@@ -73,6 +89,7 @@ export function Stack({
   focus?: string;
 }) {
   const t = useT();
+  const language = useLanguage();
   const reduced = useReducedMotion();
   const actions = useTaskActions();
   const cache = useInboxCache();
@@ -279,7 +296,7 @@ export function Stack({
 
   const rollback = async (step: Step) => {
     history.current = history.current.filter((entry) => entry !== step);
-    await actions.undoTag(step.tag);
+    if (!step.revert) await actions.undoTag(step.tag);
     cache(step.card.items, "show");
   };
 
@@ -288,11 +305,14 @@ export function Stack({
     option: Pick<CardOption, "undo" | "swipe" | "rows">,
     run: () => Promise<unknown>,
     velocity?: Velocity,
-  ) => {
+    revert?: Step["revert"],
+  ): Step | undefined => {
     // One decision per card until its write has settled.
     if (pendingRef.current.has(card.key)) return;
-    if (option.rows?.length && option.rows.length < card.items.length)
-      return decidePart(card, option.rows, option.undo, run);
+    if (option.rows?.length && option.rows.length < card.items.length) {
+      decidePart(card, option.rows, option.undo, run);
+      return;
+    }
     playSound("clear");
     if (option.swipe && !inList) leave(card, option.swipe, velocity);
     const rest = queueRef.current.filter((c) => c.key !== card.key);
@@ -317,6 +337,7 @@ export function Stack({
       undoable: option.undo !== "none",
       tag,
       settled,
+      revert,
     };
     history.current.push(step);
     void write
@@ -350,6 +371,7 @@ export function Stack({
           .catch(() => undefined)
           .finally(() => setPendingKey(card.key, false)),
       );
+    return step;
   };
 
   /**
@@ -502,11 +524,20 @@ export function Stack({
       history.current = [];
       return;
     }
+    revertStep(step);
+  };
+
+  /** Takes back one decision of this sitting, by Z or its toast. */
+  const revertStep = (step: Step) => {
+    if (step.reverted) return;
+    step.reverted = true;
+    history.current = history.current.filter((entry) => entry !== step);
+    if (step.toastId !== undefined) toast.dismiss(step.toastId);
     // Exactly this card's own write, waited for if it is still on its way;
     // the card comes back only once the server has taken it back.
     void step.settled.then(async (written) => {
       if (!written) return;
-      if (!(await actions.undoTag(step.tag))) {
+      if (!(await (step.revert?.() ?? actions.undoTag(step.tag)))) {
         toast(t("webInbox.noUndo"));
         return;
       }
@@ -514,7 +545,67 @@ export function Stack({
       if (!step.part)
         arrange([step.card.key, ...queueRef.current.map((c) => c.key)]);
       cache(step.card.items, "show");
+      if (step.revert) {
+        toast(t("webTasks.undone"));
+        void client.invalidateQueries({
+          queryKey: shellQueries.inbox.queryKey,
+        });
+      }
     });
+  };
+
+  /**
+   * Puts the card away until `until`: it leaves the pile at once and comes
+   * back then, or earlier when something on it changes (a comment, a task
+   * update, an unblock: the server wakes it). The toast and Z wake it now.
+   */
+  const [snoozeOpen, setSnoozeOpen] = useState(false);
+  const snoozeKey = useRef<string | undefined>(undefined);
+  const snoozable = (card: Card | undefined) =>
+    !!card && card.items.length > 0 && !readOnlyLink;
+  const openSnooze = () => {
+    const card = current();
+    if (!snoozable(card)) return false;
+    snoozeKey.current = card?.key;
+    setSnoozeOpen(true);
+    return true;
+  };
+  const snooze = (until: Date) => {
+    const card = queueRef.current.find((c) => c.key === snoozeKey.current);
+    snoozeKey.current = undefined;
+    if (!card || !snoozable(card)) return;
+    const rowIds = card.items.map((row) => row.id);
+    const set = (snoozeUntil: string | null) =>
+      op("inbox.clear", {
+        id: rowIds[0],
+        ...(rowIds.length > 1 ? { ids: rowIds.slice(1) } : {}),
+        snoozeUntil,
+      });
+    const step = decide(
+      card,
+      { undo: "history", swipe: "left" },
+      () =>
+        set(until.toISOString()).catch((error) => {
+          if (step?.toastId !== undefined) toast.dismiss(step.toastId);
+          playSound("error");
+          toast.error(errorText(error, language));
+          throw error;
+        }),
+      undefined,
+      () =>
+        set(null).then(
+          () => true,
+          (error) => {
+            toast.error(errorText(error, language));
+            return false;
+          },
+        ),
+    );
+    if (!step) return;
+    step.toastId = undoToast(
+      t("webInbox.snoozed", { when: snoozeLabel(language, until) }),
+      () => revertStep(step),
+    );
   };
 
   /** A row of the Notiert list: one click, optimistic, Z takes it back. */
@@ -547,6 +638,7 @@ export function Stack({
     event.key === "ArrowDown" || event.key === "j" ? goNext() : goBack(),
   );
   useShortcut("undo", undo);
+  useShortcut("inbox.snooze", () => (openSnooze() ? undefined : pass));
   useShortcut("inbox.card", (event) => {
     const card = current();
     if (event.key === "r") {
@@ -625,7 +717,8 @@ export function Stack({
     return (
       <div data-inbox>
         <EmptyState
-          className="min-h-[50vh]"
+          // Cleared in this sitting: the last card's place settles into "done".
+          className={cx("min-h-[50dvh]", decided > 0 && "rise-in")}
           hint={t("webInbox.emptyHint")}
           action={
             canSetUpPush ? (
@@ -675,12 +768,13 @@ export function Stack({
       ref={root}
       data-inbox
       tabIndex={-1}
-      className="flex w-full flex-col items-center outline-none"
+      className="flex w-full min-w-0 flex-col items-center tabular-nums outline-none"
     >
       <div className="mb-3 flex w-full items-center justify-between gap-3">
         <ViewSwitch view={view} onChange={setView} />
         <div
-          className="day-blocks [--block:13px] max-md:hidden"
+          className="day-blocks fit ml-auto max-md:hidden"
+          style={{ ["--blocks" as string]: Math.min(most.current, 24) }}
           aria-hidden="true"
         >
           {Array.from({ length: Math.min(most.current, 24) }, (_, index) => (
@@ -695,6 +789,7 @@ export function Stack({
             />
           ))}
         </div>
+        <Remaining count={queue.length} />
       </div>
 
       {behind && (
@@ -723,6 +818,7 @@ export function Stack({
       {inList ? (
         <List
           cards={queue}
+          reduced={reduced}
           selected={selectedCard?.key}
           armed={armed}
           onSwipe={(card, dir, velocity) => direct(dir, velocity, card)}
@@ -734,8 +830,9 @@ export function Stack({
           }}
         />
       ) : (
-        // One size for every card, so nothing moves between kinds.
-        <div className="relative h-[clamp(360px,calc(100dvh-180px-var(--safe-top)-var(--dock)),660px)] max-md:portrait:[@media(max-height:640px)]:h-[max(360px,calc(100dvh-70px-var(--safe-top)-var(--dock)))] md:h-[clamp(440px,calc(100dvh-230px),660px)] w-full">
+        // The top card sets the height and hugs its content; the two behind
+        // take the same size, so the pile reads as one stack.
+        <div className="relative min-h-[300px] w-full">
           {[
             ...leaving.map((entry) => ({
               card: entry.card,
@@ -763,9 +860,7 @@ export function Stack({
               onSwipe={(dir, velocity) => direct(dir, velocity, card)}
               onTap={() => toggleDetail(card)}
               onGone={() =>
-                setLeaving((l) =>
-                  l.filter((entry) => entry.card.key !== card.key),
-                )
+                setLeaving((l) => l.filter((entry) => entry.leave !== leave))
               }
             >
               <CardFrame
@@ -792,7 +887,7 @@ export function Stack({
 
       <nav
         aria-label={t("webInbox.viewStack")}
-        className="mt-11 flex h-11 w-full items-center justify-between gap-1 text-meta"
+        className="mt-11 flex min-h-11 w-full flex-wrap items-center justify-center gap-x-1 gap-y-0 text-meta sm:justify-between"
       >
         <FooterButton
           label={opened ? t("webInbox.toList") : t("webInbox.back")}
@@ -816,6 +911,21 @@ export function Stack({
             else toggleDetail(active);
           }}
         />
+        <SnoozeMenu
+          open={snoozeOpen}
+          onOpenChange={(next) => {
+            if (next) openSnooze();
+            else setSnoozeOpen(false);
+          }}
+          onPick={snooze}
+          trigger={
+            <FooterButton
+              label={t("webInbox.snooze")}
+              keys={["H"]}
+              disabled={!snoozable(active)}
+            />
+          }
+        />
         <FooterButton
           label={t("webInbox.next")}
           keys={["↓"]}
@@ -836,7 +946,7 @@ export function Stack({
         hideTitle
         animated={false}
         placement="top"
-        className="w-[min(480px,calc(100vw-32px))] overflow-hidden"
+        className="w-[min(480px,calc(100vw-32px))] overflow-hidden max-sm:pb-[var(--safe-bottom)]"
       >
         {picker && (
           <PickerCommand
@@ -865,7 +975,7 @@ function ViewSwitch({
 }) {
   const t = useT();
   return (
-    <div className="flex items-center rounded-full bg-fill-1 p-0.5 text-meta font-medium shadow-[inset_0_0_0_1px_var(--color-line)]">
+    <div className="flex shrink-0 items-center rounded-full bg-fill-1 p-0.5 text-meta font-medium shadow-[inset_0_0_0_1px_var(--color-line)]">
       {(["stack", "list"] as const).map((entry) => (
         <button
           key={entry}
@@ -873,7 +983,7 @@ function ViewSwitch({
           aria-pressed={view === entry}
           onClick={() => onChange(entry)}
           className={cx(
-            "press min-h-11 rounded-full px-4 outline-none transition-[background-color,color] duration-150 focus-visible:outline-2 focus-visible:outline-strom",
+            "press min-h-11 touch-manipulation rounded-full px-4 outline-none transition-[background-color,color] duration-150 focus-visible:outline-2 focus-visible:outline-strom",
             view === entry
               ? "bg-fill-3 text-text"
               : "text-text-2 hover-fine:text-text",
@@ -886,26 +996,46 @@ function ViewSwitch({
   );
 }
 
+/**
+ * What is left in the pile, as the rail's chrome count badge: it drops the
+ * moment a card is decided, and a screen reader hears the new count.
+ */
+function Remaining({ count }: { count: number }) {
+  const t = useT();
+  return (
+    <span role="status" className="flex shrink-0 items-center">
+      <span className="sr-only">{t("inbox.waiting", { count })}</span>
+      <span
+        aria-hidden="true"
+        title={t("inbox.waiting", { count })}
+        className={cx(
+          "tabular flex h-7 min-w-7 items-center justify-center rounded-full px-2 text-[13px] font-bold transition-opacity duration-150",
+          count ? "chrome-face" : "bg-fill-2 text-text-3 opacity-0",
+        )}
+      >
+        {count}
+      </span>
+    </span>
+  );
+}
+
 function FooterButton({
   label,
   keys,
-  disabled,
-  onClick,
+  ...rest
 }: {
   label: string;
   keys: string[];
-  disabled?: boolean;
-  onClick: () => void;
-}) {
+} & ComponentProps<"button">) {
   return (
     <button
       type="button"
-      disabled={disabled}
-      onClick={onClick}
-      className="press flex min-h-11 min-w-11 flex-1 items-center justify-center gap-2 rounded-control px-2 font-medium text-text-2 outline-none transition-opacity hover-fine:text-text focus-visible:outline-2 focus-visible:outline-strom disabled:opacity-30"
+      {...rest}
+      className="press flex min-h-11 min-w-11 flex-auto shrink-0 touch-manipulation items-center justify-center gap-2 rounded-control px-2 font-medium whitespace-nowrap text-text-2 outline-none transition-opacity hover-fine:text-text focus-visible:outline-2 focus-visible:outline-strom disabled:opacity-60 max-sm:px-1.5"
     >
-      <Kbd keys={keys} />
-      {label}
+      {/* Keys mean nothing under a thumb: the phone shows the words alone. */}
+      <Kbd keys={keys} className="max-sm:hidden pointer-coarse:hidden" />
+      <span>{label}</span>
     </button>
   );
 }

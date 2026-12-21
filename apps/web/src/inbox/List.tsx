@@ -23,6 +23,7 @@ import {
  */
 export function List({
   cards,
+  reduced,
   selected,
   onOpen,
   onSwipe,
@@ -31,6 +32,7 @@ export function List({
   labelOf,
 }: {
   cards: Card[];
+  reduced: boolean;
   /** The key of the selected card. */
   selected: string | undefined;
   onOpen: (key: string) => void;
@@ -54,6 +56,7 @@ export function List({
         <Row
           key={card.key}
           card={card}
+          reduced={reduced}
           selected={card.key === selected}
           liRef={(element) => {
             if (element) refs.current.set(card.key, element);
@@ -75,6 +78,7 @@ export function List({
 
 function Row({
   card,
+  reduced,
   selected,
   liRef,
   onClick,
@@ -85,6 +89,7 @@ function Row({
   armed,
 }: {
   card: Card;
+  reduced: boolean;
   selected: boolean;
   liRef: (element: HTMLLIElement | null) => void;
   onClick: () => void;
@@ -104,6 +109,7 @@ function Row({
   const showLeft = useTransform(x, [-24, -COMMIT_X], [0, 1]);
   const swipe = useInboxSwipe({
     x,
+    reduced,
     enabled: (dir) => !!(dir === "right" ? right : left),
     onSwipe,
   });
@@ -113,7 +119,7 @@ function Row({
         <motion.span
           aria-hidden="true"
           style={{ opacity: showRight }}
-          className="pointer-events-none absolute inset-y-0 left-0 flex items-center pl-2 text-meta font-medium text-minze"
+          className="pointer-events-none absolute inset-y-0 left-0 flex max-w-full items-center wrap-anywhere pl-2 text-meta font-medium text-minze"
         >
           {right.label}
         </motion.span>
@@ -123,7 +129,7 @@ function Row({
           aria-hidden="true"
           style={{ opacity: showLeft }}
           className={cx(
-            "pointer-events-none absolute inset-y-0 right-0 flex items-center pr-2 text-meta font-medium",
+            "pointer-events-none absolute inset-y-0 right-0 flex max-w-full items-center wrap-anywhere pr-2 text-meta font-medium",
             left.tone === "danger" ? "text-glut" : "text-text-2",
           )}
         >
@@ -178,17 +184,21 @@ function Row({
           )}
         </span>
         {selected && (right || left) && (
-          <span className="hidden shrink-0 items-center gap-3 text-meta text-text-2 sm:flex">
+          <span className="hidden max-w-2/5 shrink-0 items-center gap-3 text-meta text-text-2 sm:flex">
             {left && !left.skip && (
-              <span className="flex items-center gap-1.5">
+              <span className="flex min-w-0 items-center gap-1.5">
                 <Kbd keys={["←"]} />
-                {left.label.replace(" …", "")}
+                <span className="truncate" title={left.label}>
+                  {left.label.replace(" …", "")}
+                </span>
               </span>
             )}
             {right && (
-              <span className="flex items-center gap-1.5">
+              <span className="flex min-w-0 items-center gap-1.5">
                 <Kbd keys={["→"]} />
-                {right.label.replace(" …", "")}
+                <span className="truncate" title={right.label}>
+                  {right.label.replace(" …", "")}
+                </span>
               </span>
             )}
           </span>
@@ -201,7 +211,7 @@ function Row({
                 ? "gold"
                 : "default"
           }
-          className="max-sm:hidden"
+          className="max-w-1/4! max-sm:hidden"
         >
           {card.eyebrow}
         </Chip>

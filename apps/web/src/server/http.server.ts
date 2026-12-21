@@ -629,10 +629,13 @@ export function mcp(request: Request, readonly = false, code = false) {
       readOnlyAuth: code,
     });
     if (code) {
-      const { createCodeMcp, prepareExecution } = await import("./code.server");
+      const { createCodeMcp, prepareApply, prepareExecution } = await import(
+        "./code.server"
+      );
       const current = (readOnlyAuth: boolean) =>
         context(request, { bearerOnly: true, readOnlyAuth });
       const execute = prepareExecution(ctx.actor.id, () => current(true));
+      const apply = prepareApply(ctx.actor.id, () => current(true));
       const handler = createMcpHandler(() =>
         createCodeMcp(
           execute,
@@ -640,6 +643,7 @@ export function mcp(request: Request, readonly = false, code = false) {
           () => current(false),
           () => readAreas(ctx.db),
           (op) => permits(ctx.scopes, op) && !browserOnly.has(op.name),
+          apply,
         ),
       );
       const bounded =
@@ -735,7 +739,7 @@ It installs the skill, registers the \`zack\` MCP server in Code Mode for Claude
 
 ## You only have MCP
 
-If you can run code, add ${origin}/mcp/code (Streamable HTTP; two tools in under 1 KB; your client signs in with OAuth and your human approves) and call \`execute\` with \`return await zack.prime({ since: "last" })\`. A chat connector that cannot run code adds ${origin}/mcp (up to about 60 KB of tools) and calls \`zack_prime\` with \`{"action":"prime","since":"last"}\`${start ? `, then ${start.mcp}` : ""}.
+Add ${origin}/mcp/code (Streamable HTTP; three tools in under 1 KB; your client signs in with OAuth and your human approves). Zack runs the code on its server, so any MCP client, chat connectors included, can use it. Call \`execute\` with \`return await zack.prime({ since: "last" })\`${start ? `, then \`return await ${start.code}\`` : ""}. \`execute\` reads and computes; \`apply\` sends writes as typed entries your human can read. A client that wants one tool per area adds ${origin}/mcp (up to about 40 KB of tools) and calls \`zack_prime\` with \`{"action":"prime","since":"last"}\`${start ? `, then ${start.mcp}` : ""}.
 
 ## You only have HTTP, or something fails
 

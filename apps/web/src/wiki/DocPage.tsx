@@ -17,7 +17,6 @@ import {
   IconArchive,
   IconCopy,
   IconDownload,
-  IconFolder,
   IconForward,
   IconHistory,
   IconLink,
@@ -738,26 +737,37 @@ function DocView({
   };
 
   return (
-    <div className="flex justify-center gap-10 px-[22px] sm:px-8">
+    <div className="flex justify-center gap-10 px-6 sm:px-12">
       <article
         aria-label={title || t("webWiki.ohneTitel")}
-        className="w-full max-w-[680px] min-w-0 pb-36"
+        className="w-full max-w-[740px] min-w-0 pb-28"
       >
-        {/* Top bar: where the page sits, and what you can do with it. */}
-        <div className="flex min-h-[52px] items-center gap-2 pt-3 max-md:pt-2">
+        {/* One quiet line: where the page sits, and what you can do with it. */}
+        <div className="flex min-h-11 items-center gap-2 pt-2.5">
           <nav
             aria-label={t("webWiki.pfad")}
-            className="-ml-2.5 flex min-w-0 flex-1 items-center gap-1 overflow-hidden text-meta font-medium text-text-2"
+            className="-ml-1.5 flex min-w-0 flex-1 items-center gap-0.5 overflow-hidden text-[13.5px] text-text-2"
           >
+            <Link
+              to="/wiki"
+              className="shrink-0 rounded-[6px] px-1.5 py-1 outline-none transition-colors duration-150 hover-fine:bg-fill-1 hover-fine:text-text focus-visible:outline-solid max-sm:hidden"
+            >
+              {t("nav.wiki")}
+            </Link>
+            <span
+              aria-hidden="true"
+              className="shrink-0 text-text-3 max-sm:hidden"
+            >
+              /
+            </span>
             <Menu
               label={t("webWiki.projektDerSeiteAendern")}
               align="start"
               trigger={
                 <button
                   type="button"
-                  className="press flex h-8 max-w-full min-w-0 shrink items-center gap-1.5 rounded-full px-2.5 text-text-2 outline-none transition-colors duration-150 hover-fine:bg-fill-2 hover-fine:text-text focus-visible:outline-solid"
+                  className="flex h-7 max-w-full min-w-0 shrink items-center gap-1.5 rounded-[6px] px-1.5 text-text-2 outline-none transition-colors duration-150 hover-fine:bg-fill-1 hover-fine:text-text focus-visible:outline-solid data-[popup-open]:bg-fill-2"
                 >
-                  <IconFolder size={14} className="shrink-0" />
                   <span className="truncate">
                     {project?.name ?? t("webWiki.allgemein")}
                   </span>
@@ -794,17 +804,29 @@ function DocView({
                 )}
               >
                 <span aria-hidden="true" className="shrink-0 text-text-3">
-                  ›
+                  /
                 </span>
                 <Link
                   to="/wiki/$slug"
                   params={{ slug: parent.slug }}
-                  className="truncate rounded-[6px] px-1 outline-none hover-fine:text-text focus-visible:outline-solid"
+                  className="truncate rounded-[6px] px-1.5 py-1 outline-none transition-colors duration-150 hover-fine:bg-fill-1 hover-fine:text-text focus-visible:outline-solid"
                 >
                   {parent.title}
                 </Link>
               </span>
             ))}
+            <span
+              aria-hidden="true"
+              className="shrink-0 text-text-3 max-md:hidden"
+            >
+              /
+            </span>
+            <span
+              aria-current="page"
+              className="min-w-0 truncate px-1.5 text-text max-md:hidden"
+            >
+              {title || t("webWiki.ohneTitel")}
+            </span>
           </nav>
           <div className="flex shrink-0 items-center gap-0.5">
             {showToc && (
@@ -835,25 +857,15 @@ function DocView({
                 aria-pressed={pinned}
                 icon={<IconPin />}
                 onClick={() => void actions.setPinned(doc, !pinned)}
-                className={cx("max-sm:hidden", pinned && "text-strom")}
-              />
-            </Tooltip>
-            <Tooltip content={t("webWiki.linkKopieren")}>
-              <Button
-                variant="ghost"
-                square
-                aria-label={t("webWiki.linkKopieren")}
-                icon={<IconLink />}
-                onClick={() =>
-                  void copyText(pageUrl(slug), t("webWiki.linkCopied"), t)
-                }
-                className="max-sm:hidden"
+                size="sm"
+                className={cx("max-sm:hidden", pinned && "text-strom-ink")}
               />
             </Tooltip>
             <Tooltip content={t("webWiki.versionen")}>
               <Button
                 variant="ghost"
                 square
+                size="sm"
                 aria-label={t("webWiki.versionen")}
                 icon={<IconHistory />}
                 onClick={async () => {
@@ -869,6 +881,7 @@ function DocView({
                 <Button
                   variant="ghost"
                   square
+                  size="sm"
                   aria-label={t("webWiki.mehrZurSeite")}
                   icon={<IconMore />}
                 />
@@ -933,9 +946,9 @@ function DocView({
           </div>
         </div>
 
-        <header className="pt-6 pb-4 max-md:pt-3">
+        <header className="pt-8 pb-5 sm:pt-12">
           {preview ? (
-            <h1 className="text-page font-semibold break-words text-text max-md:text-[34px] max-md:leading-[40px]">
+            <h1 className="text-[30px] leading-[1.15] font-bold tracking-[-0.025em] break-words text-text sm:text-[36px]">
               {preview.title || t("webWiki.ohneTitel")}
             </h1>
           ) : (
@@ -969,10 +982,10 @@ function DocView({
               }}
               onBlur={() => void save()}
               data-own-size
-              className="-mb-[3px] w-full resize-none pb-[3px] text-page font-semibold text-text [field-sizing:content] max-md:text-[34px] max-md:leading-[40px]"
+              className="-mb-[3px] w-full resize-none pb-[3px] text-[30px] leading-[1.15] font-bold tracking-[-0.025em] text-text [field-sizing:content] placeholder:text-text-3 sm:text-[36px]"
             />
           )}
-          <p className="mt-2 flex flex-wrap items-center gap-x-1 text-meta text-text-3">
+          <p className="mt-3 flex flex-wrap items-center gap-x-1.5 gap-y-1 text-meta text-text-3">
             {preview ? (
               <>
                 {t("webWiki.fassungVom")}{" "}
@@ -989,6 +1002,26 @@ function DocView({
               </>
             ) : (
               <>
+                {project && (
+                  <>
+                    <Link
+                      to="/projekte/$slug"
+                      params={{ slug: project.slug }}
+                      className="rounded-[4px] font-medium text-text-2 outline-none hover-fine:text-text hover-fine:underline focus-visible:outline-solid"
+                    >
+                      {project.name}
+                    </Link>
+                    <span aria-hidden="true">·</span>
+                  </>
+                )}
+                {doc.kind === "playbook" && (
+                  <>
+                    <span className="font-medium text-text-2">
+                      {t("webWiki.playbook")}
+                    </span>
+                    <span aria-hidden="true">·</span>
+                  </>
+                )}
                 {t("webWiki.geaendert")}
                 {editorActor && (
                   <>

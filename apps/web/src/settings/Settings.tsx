@@ -116,8 +116,6 @@ function SettingsForm({ close }: { close: () => void }) {
   const me = useMe();
   const client = useQueryClient();
   const signOut = useSignOut();
-  const prefs = usePrefs();
-  const look = useLook();
   const [name, setName] = useState(me.name);
   const [handle, setHandle] = useState(me.handle);
   const [error, setError] = useState<string | null>(null);
@@ -153,14 +151,6 @@ function SettingsForm({ close }: { close: () => void }) {
       setError(errorText(failure));
     } finally {
       setBusy(false);
-    }
-  };
-
-  const toggleSounds = (value: boolean, event?: Event) => {
-    setPref("sounds", value);
-    if (value) {
-      if (event) unlockSoundFromGesture(event);
-      playSound("toggle");
     }
   };
 
@@ -219,36 +209,7 @@ function SettingsForm({ close }: { close: () => void }) {
 
       <LanguageSettings />
 
-      <section aria-labelledby="device" className="flex flex-col gap-3">
-        <h3 id="device" className="text-eyebrow font-semibold text-text-3">
-          {t("settings.thisDevice")}
-        </h3>
-        <div className="flex flex-col gap-1.5">
-          <span className="text-meta font-medium text-text-2">
-            {t("settings.look")}
-          </span>
-          <Choice
-            disabled={false}
-            label={t("settings.look")}
-            value={look}
-            onChange={(value) => setLook(value)}
-            options={looks.map((value) => ({
-              value,
-              label: t(lookLabels[value]),
-            }))}
-          />
-          <p className="text-[12px] text-text-3">{t("settings.lookHint")}</p>
-        </div>
-        <Toggle
-          label={t("sounds.interface")}
-          hint={t("sounds.interfaceHint")}
-          checked={prefs.sounds}
-          masterSound
-          onChange={toggleSounds}
-        />
-      </section>
-
-      <PushSettings />
+      <DeviceSettings />
 
       {me.role === "owner" && (
         <section aria-labelledby="workspace" className="flex flex-col gap-1">
@@ -293,6 +254,57 @@ function SettingsForm({ close }: { close: () => void }) {
       </div>
       <VersionLine />
     </div>
+  );
+}
+
+/**
+ * Everything that belongs to this browser, not the account: the look, the
+ * sounds and push messages. One section, so device settings are found in one
+ * place.
+ */
+function DeviceSettings() {
+  const t = useT();
+  const prefs = usePrefs();
+  const look = useLook();
+  const toggleSounds = (value: boolean, event?: Event) => {
+    setPref("sounds", value);
+    if (value) {
+      if (event) unlockSoundFromGesture(event);
+      playSound("toggle");
+    }
+  };
+  return (
+    <section aria-labelledby="device" className="flex flex-col gap-3">
+      <h3 id="device" className="text-eyebrow font-semibold text-text-3">
+        {t("settings.thisDevice")}
+      </h3>
+      <div className="flex flex-col gap-1.5">
+        <span className="text-meta font-medium text-text-2">
+          {t("settings.look")}
+        </span>
+        <Choice
+          disabled={false}
+          label={t("settings.look")}
+          value={look}
+          onChange={(value) => setLook(value)}
+          options={looks.map((value) => ({
+            value,
+            label: t(lookLabels[value]),
+          }))}
+        />
+        <p className="text-[12px] text-text-3">{t("settings.lookHint")}</p>
+      </div>
+      <Toggle
+        label={t("sounds.interface")}
+        hint={t("sounds.interfaceHint")}
+        checked={prefs.sounds}
+        masterSound
+        onChange={toggleSounds}
+      />
+      <div className="mt-2 border-t border-line pt-4">
+        <PushSettings />
+      </div>
+    </section>
   );
 }
 

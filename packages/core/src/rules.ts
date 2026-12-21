@@ -17,7 +17,6 @@ export function docImportExample() {
         doc: "<existing page slug>",
         text: "<one fact or preference>",
         source: "<notes file>",
-        confidence: 0.9,
       },
     ],
   });

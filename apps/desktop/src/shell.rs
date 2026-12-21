@@ -9,6 +9,8 @@ use rune::{TextEdit, Tx};
 pub struct Shell {
     pub help: bool,
     pub compact: bool,
+    /// The rail's "Mehr" group (Ideen, Asse, Schlüssel, Agents, Verlauf) is unfolded.
+    pub tools_open: bool,
     navigate_until: Option<f64>,
     pub clock: f64,
 }

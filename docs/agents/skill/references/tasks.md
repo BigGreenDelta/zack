@@ -13,7 +13,7 @@ Use this when working from an assignment, filing follow-ups, or suggesting edits
 
 Finish work you can do now without a task. Create one for an explicit tracking request, a handoff or a commitment that stays open. For “a task for me”, use your person’s handle as `assignee`. Use `plannedOn` for a day and `dueOn` for a deadline. Update existing tasks in place. Facts, decisions and meeting notes belong on their page or timeline.
 
-Search first. An exact match can return `duplicate: true`. For genuinely different work, pass the task numbers you checked in `notDuplicateOf`. Reuse the same `idempotencyKey` on retries.
+Search first. An exact open twin returns `duplicate: true`; close matches are returned in `similar` as context. Reuse the same `idempotencyKey` on retries.
 
 - Claim an unassigned easy task before starting. You can act on eligible assigned work directly.
 - A blocker keeps the status and notifies your person unless you mention another handle. Check `actor.list` and the response for unresolved mentions.
@@ -24,7 +24,7 @@ Search first. An exact match can return `duplicate: true`. For genuinely differe
 Read `zack docs get tasks` or call `zack_docs` with `{"action":"get","name":"tasks"}`.
 
 Preview removal of your own eligible draft with `zack task delete Z-12 --dry-run`
-or `zack_task` with `{"action":"delete","id":"Z-12","dryRun":true}`.
+or Code Mode `apply` with `{"writes":[{"op":"task.delete","input":{"id":"Z-12","dryRun":true}}]}`.
 Ask a human to remove a trashed task. Use the deletion guide
 when linked hours need a decision.
 

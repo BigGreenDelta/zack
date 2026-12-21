@@ -6,6 +6,7 @@ import {
   inArray,
   isNotNull,
   isNull,
+  not,
   notInArray,
   or,
   sql,
@@ -13,25 +14,19 @@ import {
 import { alias } from "drizzle-orm/pg-core";
 import { z } from "zod";
 import { requireAccess } from "../access.ts";
+import { queueSignal } from "../agent-signals.ts";
 import { isAreaOn, readAreas, requireEnabled } from "../areas.ts";
-import { resultRows } from "../db/index.ts";
 import * as s from "../db/schema.ts";
 import { conflict, forbidden, found, OpError, validation } from "../errors.ts";
 import { resolvedWorkspaceLanguage } from "../language.ts";
 import { fromMeeting, meetingReference } from "../meetings/visibility.ts";
 import { agentCommentRule } from "../rules.ts";
-import {
-  bodySample,
-  differentLabels,
-  nearDuplicateSql,
-  trigramFloor,
-  withoutSharedSource,
-  workThresholds,
-} from "../similar.ts";
+import { nearDuplicateSql, trigramFloor, workThresholds } from "../similar.ts";
 import { fieldLimits } from "../text-limits.ts";
 import { elapsed, iso, spanEnd } from "../time/calendar.ts";
 import { queryEntries } from "../time/entries.ts";
 import { stopTaskTimer } from "../time/mutations.ts";
+import { unsnoozeInboxForTarget } from "./collaboration.ts";
 import {
   defineOp,
   idempotencyKey,
@@ -59,13 +54,13 @@ import {
   offset,
   options,
   projectRef,
+  pushTaskUpdate,
   recordId,
   reviewers,
   selectedOptions,
   selectionList,
   stamp,
   type Task,
-  taskNo,
   taskRef,
   title,
   today,
@@ -261,7 +256,7 @@ export async function createTask(
       fromPlaybook?: boolean;
     },
   source?: { id: string; draft: boolean; extractorId?: string },
-  look?: { checked?: ReadonlySet<number>; similar?: SimilarTask[] },
+  look?: { similar?: SimilarTask[] },
 ) {
   if (!input.fromPlaybook) {
     checkText(ctx, "title", input.title, !!source?.draft);
@@ -298,26 +293,24 @@ export async function createTask(
     validation(
       "plannedOn requires an assigned, accepted task. For drafts, use todo.plan after approval.",
     );
-  // Look before creating, for task.create and always for a draft from a
-  // source (extraction, import): an agent's or a source's near-duplicate is
-  // refused with the task it repeats; a person sees what looks similar.
-  if (look || source?.draft) {
-    const checked = look?.checked ?? new Set<number>();
-    const refuse = ctx.actor.kind === "agent" || !!source?.draft;
-    const twin = refuse
-      ? await openTwin(ctx, input.title, project?.id, assignee?.id, arrives)
-      : undefined;
-    if (twin && !checked.has(twin.num)) throw new AlreadyThere(twin, twin);
-    const similar = await similarOpenTasks(
+  if ((look && ctx.actor.kind === "agent") || source?.draft) {
+    const twin = await openTwin(
+      ctx,
+      input.title,
+      project?.id,
+      assignee?.id,
+      arrives,
+      source?.id,
+    );
+    if (twin) throw new AlreadyThere(twin);
+  }
+  if (look && !source?.draft)
+    look.similar = await similarOpenTasks(
       ctx,
       input,
-      checked,
       project?.id,
       arrives === "record",
     );
-    if (refuse && similar[0]) throw new AlreadyThere(similar[0]);
-    if (look) look.similar = similar;
-  }
   // Before anything is written, so a caller that catches DraftCeiling can
   // keep the item elsewhere and go on.
   if (arrives === "blocker")
@@ -415,7 +408,7 @@ export function notFiledNote(items: readonly { title: string; for: string }[]) {
 
 /** What an import or extraction says for an item whose work is already open. */
 export const alreadyThereNote = (title: string, error: AlreadyThere) =>
-  `${title.replace(/\s+/gu, " ")}: already there: Z-${error.match.num}`;
+  `${title.replace(/\s+/gu, " ")}: already there: Z-${error.twin.num}`;
 
 /**
  * One agent may keep at most `draftLimit` drafts waiting in one person's
@@ -459,29 +452,14 @@ async function draftCeiling(ctx: RunContext, recipientId: string | null) {
   );
 }
 
-/**
- * The refusal when an agent's drafts for one person reach draftLimit. Bulk
- * paths (extraction, import, a run's follow-ups) catch it and keep the
- * remaining items where they came from instead of failing half-way.
- */
 export type SimilarTask = Awaited<ReturnType<typeof similarOpenTasks>>[number];
 
-/**
- * What createTask throws when the work is already there: an exact twin
- * (task.create answers with it) or a near-duplicate (refused, named).
- */
 export class AlreadyThere extends OpError {
-  constructor(
-    public match: Pick<SimilarTask, "num" | "title"> &
-      Partial<Pick<SimilarTask, "status" | "assignee">>,
-    public twin?: Task,
-  ) {
+  constructor(public twin: Task) {
     super(
       "conflict",
-      twin
-        ? `Nothing created: Z-${match.num} is open with the same title. Work on it, or pass notDuplicateOf: [${match.num}] to create another.`
-        : `Z-${match.num} "${match.title}" (${match.status}${match.assignee ? `, @${match.assignee}` : ""}) looks like the same work. Nothing created.`,
-      `Comment on Z-${match.num} or update its Stand instead. If yours is different work, create it again with notDuplicateOf: [${match.num}].`,
+      `Nothing created: Z-${twin.num} is open with the same title.`,
+      `Comment on Z-${twin.num} or update its Stand instead.`,
     );
   }
 }
@@ -617,8 +595,7 @@ export async function settleDraft(ctx: RunContext, id: string) {
   const expiresAt = record
     ? task.expiresAt || daysAfter(ctx.now, recordDays).toISOString()
     : null;
-  if (expiresAt !== task.expiresAt)
-    await ctx.audit.update("task", task, { expiresAt });
+  if (expiresAt !== task.expiresAt) await updateTask(ctx, task, { expiresAt });
 }
 
 /** The acting agent created or holds this record. */
@@ -639,6 +616,7 @@ async function notifyAssignment(
     });
   if (task.options?.length && !task.answer)
     await notify(ctx, task, "answer", task.assigneeId, undefined, {
+      pairedAssignment: true,
       forOwnerId,
     });
 }
@@ -792,6 +770,92 @@ export async function listTasks(
   }));
 }
 
+async function updateTask(
+  ctx: RunContext,
+  task: Task,
+  values: Partial<typeof s.task.$inferInsert>,
+) {
+  const changed = await ctx.audit.update("task", task, values);
+  await unsnoozeInboxForTarget(ctx.db, { taskId: task.id });
+  return changed;
+}
+
+/** One manual blocker or any unfinished incoming dependency keeps the task blocked. */
+export function taskBlocked() {
+  return sql<boolean>`(${s.task.blocker} is not null or exists (
+    select 1 from ${s.taskLink} incoming join ${s.task} blocker on blocker.id = incoming.from_id
+    where incoming.to_id = ${s.task.id} and incoming.kind = 'blocks'
+      and blocker.status not in ('done', 'trash')
+  ))`;
+}
+
+async function wakeDependents(
+  ctx: RunContext,
+  blocker: Task,
+  reason: "done" | "removed",
+  unlinkedId?: string,
+) {
+  // After unlink the edge is gone. Check only its former target, otherwise
+  // check every outgoing edge of the newly closed blocker.
+  const targets = unlinkedId
+    ? eq(s.task.id, unlinkedId)
+    : inArray(
+        s.task.id,
+        ctx.db
+          .select({ id: s.taskLink.toId })
+          .from(s.taskLink)
+          .where(
+            and(
+              eq(s.taskLink.fromId, blocker.id),
+              eq(s.taskLink.kind, "blocks"),
+            ),
+          ),
+      );
+  const ready = await ctx.db
+    .select({
+      id: s.task.id,
+      num: s.task.num,
+      title: s.task.title,
+      assigneeId: s.task.assigneeId,
+      creatorId: s.task.creatorId,
+    })
+    .from(s.task)
+    .where(
+      and(
+        targets,
+        not(taskBlocked()),
+        notInArray(s.task.status, ["done", "trash"]),
+      ),
+    );
+  if (ready.length)
+    await unsnoozeInboxForTarget(ctx.db, {
+      taskId: ready.map((row) => row.id),
+    });
+  for (const task of ready) {
+    const recipient = task.assigneeId ?? task.creatorId;
+    pushTaskUpdate(ctx, task, recipient, {
+      kind: "unblocked",
+      reason,
+      blocker: blocker.num,
+    });
+    // The audit projection signals on status changes. Removing a link
+    // changes neither task, so it needs its own wake in this transaction.
+    if (unlinkedId && recipient && recipient !== ctx.actor.id)
+      await queueSignal(
+        ctx.db,
+        {
+          agentId: recipient,
+          actorId: ctx.actor.id,
+          taskId: task.id,
+          kind: "blocker",
+          at: stamp(ctx),
+          message: `Z-${task.num} is no longer blocked · read task.get Z-${task.num}`,
+        },
+        ctx.actor.kind === "agent" ? { chain: { taskId: task.id } } : {},
+      );
+  }
+}
+
 export async function transition(
   ctx: RunContext,
   task: Task,
@@ -799,7 +863,9 @@ export async function transition(
   {
     action,
     assigneeId,
+    completionNote,
   }: {
+    completionNote?: string;
     action?: "approve" | "restore" | "sweep" | "reject";
     assigneeId?: string | null;
   } = {},
@@ -881,7 +947,7 @@ export async function transition(
   }
   if (next === "done" && (await isAreaOn(ctx.db, "time")))
     await stopTaskTimer(ctx, task);
-  const changed = await ctx.audit.update("task", task, {
+  const changed = await updateTask(ctx, task, {
     assigneeId,
     runPreference:
       assigneeId !== undefined && assigneeId !== task.assigneeId
@@ -928,6 +994,17 @@ export async function transition(
       );
     await notify(ctx, changed, "approval", owner?.id ?? null);
   }
+  if (next === "done" && task.status !== "done")
+    pushTaskUpdate(ctx, changed, changed.creatorId, {
+      kind: "done",
+      note: completionNote,
+    });
+  if (
+    (next === "done" || next === "trash") &&
+    task.status !== "done" &&
+    task.status !== "trash"
+  )
+    await wakeDependents(ctx, changed, next === "done" ? "done" : "removed");
   if (next === "done" && changed.projectId) {
     await ctx.audit.insert("timeline", {
       projectId: changed.projectId,
@@ -989,45 +1066,35 @@ const create = defineOp({
       .array(taskRef)
       .max(20)
       .optional()
-      .describe("Checked similar tasks that are different work."),
+      .describe("Legacy acknowledgement. Does not change duplicate detection."),
   }),
-  async handler(ctx, { notDuplicateOf, ...input }) {
-    const checked = new Set((notDuplicateOf ?? []).map(taskNo));
+  async handler(ctx, { notDuplicateOf: _notDuplicateOf, ...input }) {
     const agent = ctx.actor.kind === "agent";
     const ownerStrict =
       agent && ctx.actor.ownerId
         ? (await ownerAutonomy(ctx, ctx.actor.ownerId)) === "approval"
         : false;
-    const hints = (task: Task) =>
-      agent
-        ? [
-            task.status === "draft" && ownerStrict
-              ? "Arrives as a draft: your person's autonomy setting requires approval before tasks go onto their list."
-              : input.confirmed && task.status === "draft"
-                ? "Arrives as a draft the receiver accepts: confirmed counts only for you, your person and their agents."
-                : undefined,
-            onlyAChoice(input.title, input.body)
-              ? "If you need a person to choose, use request.ask linked to this task."
-              : undefined,
-          ].filter((note) => note !== undefined)
-        : [];
-    const hint = (task: Task) => {
-      const notes = hints(task);
-      return {
-        ...(agent && ownerStrict && task.status === "draft"
-          ? { code: "approval_required" as const }
-          : {}),
-        ...(notes.length ? { hint: notes.join(" ") } : {}),
-      };
+    const hint = (
+      task: Task,
+    ): { code?: "approval_required"; hint?: string } => {
+      if (!agent || task.status !== "draft") return {};
+      if (ownerStrict)
+        return {
+          code: "approval_required",
+          hint: "Arrives as a draft: your person's autonomy setting requires approval before tasks go onto their list.",
+        };
+      return input.confirmed
+        ? {
+            hint: "Arrives as a draft the receiver accepts: confirmed counts only for you, your person and their agents.",
+          }
+        : {};
     };
-    // createTask looks first: an agent's exact twin comes back as it is,
-    // its near-duplicate is refused; a person sees what looks similar.
-    const look: { checked: Set<number>; similar?: SimilarTask[] } = { checked };
+    const look: { similar?: SimilarTask[] } = {};
     let task: Task;
     try {
       task = await createTask(ctx, input, undefined, look);
     } catch (error) {
-      if (!(error instanceof AlreadyThere) || !error.twin) throw error;
+      if (!(error instanceof AlreadyThere)) throw error;
       const twin = error.twin;
       return {
         ...twin,
@@ -1046,43 +1113,10 @@ const create = defineOp({
   },
 });
 
-const choiceLine =
-  /^\s*(?:[-*•]\s*)?(?:(?:weg|option|variante|möglichkeit|way)\s*[1-9a-d]\b|[A-D]\s*[:)])/i;
-// "Choose option A or B" asks as plainly as a question mark does.
-const choiceVerb =
-  /^\s*(?:choose|pick|decide|select|wähle|wählen|entscheide|entscheiden|auswählen)\b/i;
-const choiceTitle =
-  /\b(?:weg|option|variante|möglichkeit|way)\s*[1-9a-d]\s*(?:\/|,|oder|or)\s*(?:(?:weg|option|variante|möglichkeit|way)\s*)?[1-9a-d]\b/i;
-
-/**
- * The text reads like a choice between ways and little else: at least two
- * option lines (or a question like "Weg 1/2/3?") and at most one sentence
- * around them. A guess from wording, so it only adds a hint to the result.
- */
-export function onlyAChoice(title: string, body?: string | null) {
-  const lines = (body ?? "").split(/\r?\n/).filter((line) => line.trim());
-  const choices = lines.filter((line) => choiceLine.test(line)).length;
-  // A title alone counts only when it asks: "Option A or B under load" is work.
-  const asks = title.includes("?") || choiceVerb.test(title);
-  if (choices < 2 && !(choiceTitle.test(title) && asks)) return false;
-  const rest = lines
-    .filter((line) => !choiceLine.test(line))
-    .join(" ")
-    .split(/[.!?]+(?:\s+|$)/)
-    .filter((part) => part.trim()).length;
-  return rest <= 1;
-}
-
-/**
- * Open work (a draft, backlog, todo, doing or review task) that reads like
- * the new task: in its project, or in every project when none is given.
- * The closest first, at most three; tasks the caller named as checked are
- * left out. Trigram similarity on title and body (similar.ts).
- */
+/** Up to three open matches, across projects when none was given. */
 async function similarOpenTasks(
   ctx: RunContext,
   input: { title: string; body?: string | null },
-  checked: ReadonlySet<number>,
   projectId: string | undefined,
   record: boolean,
 ) {
@@ -1095,7 +1129,7 @@ async function similarOpenTasks(
     input,
     workThresholds,
   );
-  const rows = await ctx.db
+  return ctx.db
     .select({
       num: s.task.num,
       title: s.task.title,
@@ -1103,8 +1137,6 @@ async function similarOpenTasks(
       assignee: assignee.handle,
       project: s.project.slug,
       score: sql<number>`round((${near.score})::numeric, 2)::float8`,
-      titleScore: near.titleScore,
-      body: s.task.body,
     })
     .from(s.task)
     .innerJoin(creator, eq(creator.id, s.task.creatorId))
@@ -1114,7 +1146,6 @@ async function similarOpenTasks(
       and(
         inArray(s.task.status, [...open]),
         projectId ? eq(s.task.projectId, projectId) : undefined,
-        checked.size ? notInArray(s.task.num, [...checked]) : undefined,
         record
           ? recordSql(s.task, creator, assignee)
           : sql`not ${recordSql(s.task, creator, assignee)}`,
@@ -1126,43 +1157,7 @@ async function similarOpenTasks(
       desc(near.score),
       desc(s.task.num),
     )
-    .limit(20);
-  const alike: SimilarRow[] = [];
-  for (const { titleScore, body, ...row } of rows) {
-    if (differentLabels(input.title, row.title)) continue;
-    if (
-      titleScore >= workThresholds.title ||
-      (await sameBody(ctx, input.body ?? "", body ?? ""))
-    )
-      alike.push(row);
-    if (alike.length === 3) break;
-  }
-  return alike;
-}
-type SimilarRow = {
-  num: number;
-  title: string;
-  status: Task["status"];
-  assignee: string | null;
-  project: string | null;
-  score: number;
-};
-
-/**
- * A body that matched says the same once the source both tasks cite is left
- * out (withoutSharedSource): different work from one meeting is not a twin.
- */
-async function sameBody(ctx: RunContext, mine: string, theirs: string) {
-  const stripped = withoutSharedSource(mine, theirs);
-  if (!stripped) return true; // The indexed body score already matched.
-  const [left, right] = stripped;
-  if (left.length < workThresholds.minBody) return false;
-  const [row] = resultRows<{ score: number }>(
-    await ctx.db.execute(
-      sql`select similarity(lower(${right}), lower(${left.slice(0, bodySample)})) as score`,
-    ),
-  );
-  return Number(row?.score ?? 0) >= workThresholds.body;
+    .limit(3);
 }
 
 /** Case, accents' composition, punctuation and spacing do not make a new title. */
@@ -1186,16 +1181,29 @@ async function openTwin(
   projectId: string | undefined,
   assigneeId: string | undefined,
   arrives: ReturnType<typeof arrival>,
+  sourceId?: string,
 ) {
   const draft = arrives !== "open";
+  const accepted = inArray(s.task.status, [
+    "backlog",
+    "todo",
+    "doing",
+    "review",
+  ]);
   const candidates = await ctx.db
     .select()
     .from(s.task)
     .where(
       and(
         draft
-          ? eq(s.task.status, "draft")
-          : inArray(s.task.status, ["backlog", "todo", "doing", "review"]),
+          ? // A replay of the same source also sees its already approved drafts.
+            or(
+              eq(s.task.status, "draft"),
+              sourceId
+                ? and(eq(s.task.sourceId, sourceId), accepted)
+                : undefined,
+            )
+          : accepted,
         projectId ? eq(s.task.projectId, projectId) : isNull(s.task.projectId),
         assigneeId
           ? eq(s.task.assigneeId, assigneeId)
@@ -1522,7 +1530,7 @@ const update = defineOp({
       change.expiresAt = expiry(ctx, fields.dueOn);
     }
     if (!Object.keys(change).length) return { ...task, suggestion, ...receipt };
-    const result = await ctx.audit.update("task", task, {
+    const result = await updateTask(ctx, task, {
       ...change,
       updatedAt: stamp(ctx),
     });
@@ -1581,7 +1589,9 @@ const setStatus = defineOp({
     const routed = note
       ? await recordTaskRunText(ctx, task.id, note)
       : undefined;
-    const result = await transition(ctx, task, status);
+    const result = await transition(ctx, task, status, {
+      completionNote: routed?.status ?? note,
+    });
     if (note) await addComment(ctx, result, { body: routed?.status ?? note });
     if (note && !routed?.status && result.playbookDocId)
       await recordPlaybookLearning(ctx, result, note);
@@ -1676,7 +1686,7 @@ export const assignTask = defineOp({
     // Claiming an unassigned task begins work. Any other agent reassignment leaves work behind.
     if (task.assigneeId || assigneeId !== ctx.actor.id)
       requireStand(ctx, task, { forOwnerId });
-    const changed = await ctx.audit.update("task", task, {
+    const changed = await updateTask(ctx, task, {
       assigneeId,
       expiresAt: role.expiresAt,
       runPreference: null,
@@ -1764,7 +1774,7 @@ const decline = defineOp({
     const changed =
       task.status === "doing"
         ? await transition(ctx, task, "todo", { assigneeId })
-        : await ctx.audit.update("task", task, {
+        : await updateTask(ctx, task, {
             assigneeId,
             runPreference: null,
             stand: inheritedStand(task),
@@ -1828,7 +1838,7 @@ const block = defineOp({
       },
     );
     const blocker = status ?? text;
-    const changed = await ctx.audit.update("task", task, {
+    const changed = await updateTask(ctx, task, {
       blocker,
       updatedAt: stamp(ctx),
     });
@@ -1882,7 +1892,7 @@ const unblock = defineOp({
   async handler(ctx, { id }) {
     const task = await getTask(ctx, id);
     if (!task.blocker) return task;
-    const changed = await ctx.audit.update("task", task, {
+    const changed = await updateTask(ctx, task, {
       blocker: null,
       updatedAt: stamp(ctx),
     });
@@ -1930,7 +1940,7 @@ const answer = defineOp({
       ctx.actor.kind === "human" &&
       asker?.kind === "agent" &&
       (!task.assigneeId || task.assigneeId === ctx.actor.id);
-    const changed = await ctx.audit.update("task", task, {
+    const changed = await updateTask(ctx, task, {
       answer,
       selections,
       answerBy: ctx.actor.id,
@@ -2006,7 +2016,7 @@ const extend = defineOp({
         task.expiresAt ? new Date(task.expiresAt).getTime() : 0,
       ),
     );
-    const result = await ctx.audit.update("task", task, {
+    const result = await updateTask(ctx, task, {
       expiresAt: daysAfter(from, 7).toISOString(),
       updatedAt: stamp(ctx),
     });
@@ -2078,7 +2088,7 @@ async function linkTarget(
         eq(s.taskLink.kind, kind),
       ),
     );
-  return { fromId, toId, kind, existing };
+  return { first, values: { fromId, toId, kind }, existing };
 }
 const link = defineOp({
   name: "task.link",
@@ -2087,7 +2097,7 @@ const link = defineOp({
   positional: ["id", "to"],
   input: linkInput,
   async handler(ctx, input) {
-    const { existing, ...values } = await linkTarget(ctx, input);
+    const { existing, values } = await linkTarget(ctx, input);
     return (
       existing ??
       ctx.audit.insert("task_link", { ...values, createdBy: ctx.actor.id })
@@ -2101,10 +2111,16 @@ const unlink = defineOp({
   positional: ["id", "to"],
   input: linkInput.extend({ dryRun }),
   async handler(ctx, { dryRun, ...input }) {
-    const { existing } = await linkTarget(ctx, input);
+    const { existing, first } = await linkTarget(ctx, input);
     const link = found(existing, "Task link");
     const plan = new Deletion(ctx, link.id, dryRun);
     plan.remove("task_link", [link]);
+    if (
+      link.kind === "blocks" &&
+      first.status !== "done" &&
+      first.status !== "trash"
+    )
+      plan.quietly(() => wakeDependents(ctx, first, "removed", link.toId));
     return plan.finish("Removed task link.");
   },
 });

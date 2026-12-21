@@ -154,5 +154,37 @@
   "webShell.asseTabWins": {
     "en": "Proof that something works: customers, commitments, numbers, praise.",
     "de": "Belege, dass etwas funktioniert: Kunden, Zusagen, Zahlen, Lob."
+  },
+  "webShell.dropTitle": {
+    "en": "Drop notes, a transcript or a voice note here",
+    "de": "Notizen, Transkript oder Sprachnotiz hier ablegen"
+  },
+  "webShell.dropBody": {
+    "en": "Zack turns text into drafts in your Inbox and a voice note into a task.",
+    "de": "Aus Text macht Zack Entwürfe in deiner Inbox, aus einer Sprachnotiz eine Aufgabe."
+  },
+  "webShell.dropAction": {
+    "en": "Choose a file or paste text",
+    "de": "Datei wählen oder Text einfügen"
+  },
+  "webShell.setupProgress": {
+    "en": "Set up Zack · {done} of {total}",
+    "de": "Zack einrichten · {done} von {total}"
+  },
+  "webShell.helpJump": {
+    "en": "Go to a place",
+    "de": "Zu einem Bereich"
+  },
+  "webShell.helpJumpLetter": {
+    "en": "then its letter",
+    "de": "dann sein Buchstabe"
+  },
+  "webShell.helpEveryKey": {
+    "en": "Every other key is shown next to its command: in menus, tooltips and under {key}.",
+    "de": "Alle anderen Tasten stehen neben ihrem Befehl: in Menüs, Tooltips und unter {key}."
+  },
+  "webShell.chat": {
+    "en": "Chat",
+    "de": "Chat"
   }
 }

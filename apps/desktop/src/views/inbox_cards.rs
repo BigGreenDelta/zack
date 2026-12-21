@@ -42,7 +42,7 @@ pub fn sender_head(state: &State, item: &InboxItem, eyebrow: &str, eyebrow_color
     .truncate();
     let mut sub = row().gap(6.0).center_y().min_w(0.0);
     if let Some(relation) = sender.relation() {
-        sub = sub.child(label(relation, META_STRONG, hex(theme::SCHIMMER[0]).alpha(0.9)).truncate());
+        sub = sub.child(label(relation, META_STRONG, theme::agent_ink()).truncate());
     }
     if let Some(agent) = &item.assignment_agent {
         let via = crate::i18n::messages::task_handover_via_agent(agent);

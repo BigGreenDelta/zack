@@ -504,21 +504,32 @@ export function cardOrder(card: {
 }
 
 /** The cards that wait for the person: the pile, and every count of it. */
-export function waitingCards<T extends { card: string; role: InboxRole }>(
+type WaitingRow = {
+  card: string;
+  role: InboxRole;
+  snoozedUntil?: string | null;
+};
+export function waitingCards<T extends WaitingRow>(
   rows: readonly T[],
+  now = new Date(),
 ) {
-  return inboxCards(rows).filter((card) => card.role === "blocker");
+  return inboxCards(
+    rows.filter(
+      (row) => !row.snoozedUntil || Date.parse(row.snoozedUntil) <= +now,
+    ),
+  ).filter((card) => card.role === "blocker");
 }
 
 /**
  * How many cards wait for the person: those in these rows, plus the waiting
  * cards `inbox.list` left out past its `limit` (`waitingLeft`, on every row).
  */
-export function waitingCount<
-  T extends { card: string; role: InboxRole; waitingLeft?: number },
->(rows: readonly T[]) {
+export function waitingCount<T extends WaitingRow & { waitingLeft?: number }>(
+  rows: readonly T[],
+  now = new Date(),
+) {
   return (
-    waitingCards(rows).length +
+    waitingCards(rows, now).length +
     rows.reduce((left, row) => Math.max(left, row.waitingLeft ?? 0), 0)
   );
 }

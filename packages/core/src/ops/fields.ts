@@ -3,7 +3,7 @@ import { and, eq, isNull, like, type SQLWrapper, sql } from "drizzle-orm";
 import { z } from "zod";
 import * as s from "../db/schema.ts";
 import { forbidden, found, OpError, validation } from "../errors.ts";
-import { configuredPush, sendPush } from "../push.ts";
+import { getConfiguredPush, sendPush } from "../push.ts";
 import { agentBodyRule } from "../rules.ts";
 import { fieldLimits, type TextField, textLimit } from "../text-limits.ts";
 import type { OpContext, RunContext } from "./define.ts";
@@ -240,6 +240,7 @@ const pushTitles = {
   declined: "push.declined",
   unblocked: "push.unblocked",
   answered: "push.answered",
+  answer: "serverPush.requestQuestionTitle",
   experiment_due: "push.experimentDue",
   idea_revisit: "push.ideaRevisit",
   idea_draft: "push.ideaDraft",
@@ -273,18 +274,20 @@ export async function notify(
   {
     initiatorId = ctx.actor.id,
     forOwnerId,
+    pairedAssignment = false,
   }: {
     initiatorId?: string;
     forOwnerId?: string;
+    pairedAssignment?: boolean;
   } = {},
 ) {
   if (!actorId) return;
-  const push = ctx.push ?? configuredPush;
+  const push = ctx.push ?? getConfiguredPush();
   if (
     push &&
     actorId !== (forOwnerId ?? initiatorId) &&
     kind !== "expiry" &&
-    kind !== "answer" &&
+    !pairedAssignment &&
     // A record is listed for its person but never pushed: nobody waits.
     !(
       kind === "draft" &&
@@ -292,19 +295,31 @@ export async function notify(
         (await ownAgentDraftFor(ctx.db, task, actorId)))
     )
   ) {
-    ctx.afterCommit.push((db) =>
-      sendPush(db, push, actorId, (language) => ({
+    ctx.afterCommit.push(async (db) => {
+      // A completion note can also name the creator. Keep the mention card
+      // but send only the completion push, which already includes the note.
+      if (
+        kind === "mention" &&
+        task.status === "done" &&
+        actorId === task.creatorId &&
+        ctx.audit.events.some((event) => event.op === "task.status")
+      )
+        return;
+      await sendPush(db, push, actorId, (language) => ({
         title: t(language, pushTitles[kind]),
         body: [
-          `Z-${task.num} · ${task.title}`,
+          `Z-${task.num} · ${task.title.slice(0, 200)}`,
+          ...(kind === "answered" && task.answer
+            ? [task.answer.slice(0, 300)]
+            : []),
           ...(kind === "assigned" && task.stand
             ? [task.stand.next, task.stand.open]
             : []),
         ].join(" · "),
         path: `/inbox?t=${task.num}`,
         tag: `zack-task-${task.num}`,
-      })),
-    );
+      }));
+    });
   }
   if (kind === "unblocked" || kind === "answered") return;
   return ctx.audit.insert("inbox_item", {
@@ -317,6 +332,83 @@ export async function notify(
       : undefined,
   });
 }
+/** Informational updates never create a waiting inbox card. */
+export function pushTaskUpdate(
+  ctx: RunContext,
+  task: Pick<Task, "num" | "title">,
+  actorId: string | null,
+  update:
+    | { kind: "done"; note?: string }
+    | { kind: "unblocked"; reason: "done" | "removed"; blocker: number }
+    | {
+        kind: "comment";
+        id: string;
+        body: string;
+        taskId: string;
+        createdAt: string;
+      },
+) {
+  if (!actorId || actorId === ctx.actor.id) return;
+  const push = ctx.push ?? getConfiguredPush();
+  if (!push) return;
+  ctx.afterCommit.push(async (db) => {
+    // addComment also records status notes, declines and run receipts. Only
+    // a standalone comment has its own comment.add event after audit.flush.
+    if (
+      update.kind === "comment" &&
+      !ctx.audit.events.some(
+        (event) => event.op === "comment.add" && event.id === update.id,
+      )
+    )
+      return;
+    if (update.kind === "comment" && ctx.actor.kind === "agent") {
+      // Only a reply to the participant whose last comment actually signalled
+      // this agent. A second progress update has no such preceding signal.
+      const reply = await db.query.agentSignal.findFirst({
+        columns: { cursor: true },
+        where: and(
+          eq(s.agentSignal.agentId, ctx.actor.id),
+          eq(s.agentSignal.taskId, update.taskId),
+          eq(s.agentSignal.actorId, actorId),
+          sql`${s.agentSignal.sourceEventId} = (
+            select e.id from ${s.event} e where e.op = 'comment.add' and e.entity_id = (
+              select c.id from ${s.comment} c where c.task_id = ${update.taskId}
+                and c.created_at < ${update.createdAt} order by c.created_at desc limit 1
+            )
+          )`,
+        ),
+      });
+      if (!reply) return;
+    }
+    await sendPush(db, push, actorId, (language) => {
+      const ref = `Z-${task.num}`;
+      const label = `${ref} · ${task.title.slice(0, 200)}`;
+      const by = `@${ctx.actor.handle}`;
+      const path = `/inbox?t=${task.num}`;
+      const tag = `zack-task-${task.num}`;
+      if (update.kind === "unblocked") {
+        const blocker = `${t(language, "webTasks.commentBlocker")} Z-${update.blocker}`;
+        return {
+          title: t(language, "push.unblocked"),
+          body:
+            update.reason === "done"
+              ? `${label} — ${by} ${t(language, "webHistory.taskStatusDone", { ref: blocker })}`
+              : label,
+          path,
+          tag,
+        };
+      }
+      const excerpt = update.kind === "comment" ? update.body : update.note;
+      return {
+        title: `${by} ${t(language, update.kind === "comment" ? "webHistory.commentAdd" : "webHistory.taskStatusDone", { ref })}`,
+        body: excerpt ? `${label} — ${excerpt.slice(0, 300)}` : label,
+        path,
+        tag,
+      };
+    });
+  });
+}
+
 export async function clearTaskInbox(
   ctx: RunContext,
   task: Task,
@@ -368,6 +460,11 @@ export async function addComment(
     authorId: ctx.actor.id,
     ...values,
   });
+  const readers = new Set(
+    comment.kind === "comment" && task.status !== "trash"
+      ? [task.assigneeId, task.creatorId]
+      : [],
+  );
   const handles = new Set(
     Array.from(
       values.body.matchAll(/(?<![\w@.+-])@([a-z0-9][a-z0-9-]*)\b/gi),
@@ -391,9 +488,18 @@ export async function addComment(
         validation(
           `@${handle} cannot see Z-${task.num}, so a mention would not reach it. Ask it without the task: request.handoff with form question and target ${handle}.`,
         );
+      readers.delete(recipient.id);
       await notify(ctx, task, "mention", recipient.id, comment.id);
       mentions?.notified.push(handle);
     }
   }
+  for (const id of readers)
+    pushTaskUpdate(ctx, task, id, {
+      kind: "comment",
+      id: comment.id,
+      taskId: task.id,
+      createdAt: comment.createdAt,
+      body: comment.body,
+    });
   return comment;
 }

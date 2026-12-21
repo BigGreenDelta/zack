@@ -1,4 +1,14 @@
-import { and, desc, eq, inArray, isNull, or, sql } from "drizzle-orm";
+import {
+  and,
+  desc,
+  eq,
+  inArray,
+  isNotNull,
+  isNull,
+  lte,
+  or,
+  sql,
+} from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { z } from "zod";
 import { areaReviewAction } from "../area-definitions.ts";
@@ -6,7 +16,7 @@ import { readAreas } from "../areas.ts";
 import { visibleInboxAreas, visibleInboxItems } from "../db/inbox.ts";
 import { requireRecordChange } from "../db/record-areas.ts";
 import * as s from "../db/schema.ts";
-import { conflict, forbidden, found } from "../errors.ts";
+import { conflict, forbidden, found, validation } from "../errors.ts";
 import {
   cardOrder,
   compareCards,
@@ -28,6 +38,7 @@ import {
   addComment,
   checkText,
   clearTaskInbox,
+  datetime,
   getActor,
   getTask,
   human,
@@ -52,6 +63,24 @@ import {
   routineUpdate,
 } from "./routines.ts";
 
+/** New activity wakes existing rows without creating another notification. */
+export async function unsnoozeInboxForTarget(
+  db: OpContext["db"],
+  { taskId, requestId }: { taskId?: string | string[]; requestId?: string },
+) {
+  const target = or(
+    taskId
+      ? inArray(s.inboxItem.taskId, Array.isArray(taskId) ? taskId : [taskId])
+      : undefined,
+    requestId ? eq(s.inboxItem.requestId, requestId) : undefined,
+  );
+  if (!target) return;
+  await db
+    .update(s.inboxItem)
+    .set({ snoozedUntil: null })
+    .where(and(isNotNull(s.inboxItem.snoozedUntil), target));
+}
+
 const commentAdd = defineOp({
   name: "comment.add",
   summary: "Comment on a task; @handle signals that agent.",
@@ -71,6 +100,7 @@ const commentAdd = defineOp({
       text,
     );
     const created = await addComment(ctx, task, { body: status ?? text });
+    await unsnoozeInboxForTarget(ctx.db, { taskId: task.id });
     return { ...created, ...(recordedPrivately && { recordedPrivately }) };
   },
 });
@@ -249,6 +279,7 @@ function resolveSuggestion<N extends "suggestion.apply" | "suggestion.dismiss">(
           side,
           updatedAt: stamp(ctx),
         });
+        await unsnoozeInboxForTarget(ctx.db, { taskId: task.id });
       }
       const result = await ctx.audit.update("comment", suggestion, {
         resolvedAt: stamp(ctx),
@@ -289,6 +320,7 @@ export const defaultInboxKinds = [
 export type InboxListing = {
   cleared?: boolean;
   includeAllKinds?: boolean;
+  includeSnoozed?: boolean;
   limit?: number;
   cursor?: string;
 };
@@ -299,7 +331,7 @@ export type InboxListing = {
  */
 async function inboxReader(
   ctx: Pick<OpContext, "db" | "actor" | "now" | "readerLanguage">,
-  { cleared, includeAllKinds }: InboxListing,
+  { cleared, includeAllKinds, includeSnoozed }: InboxListing,
 ) {
   const nowIso = ctx.now.toISOString();
   const viewerId = ctx.actor.id;
@@ -372,6 +404,12 @@ async function inboxReader(
   const areas = await readAreas(ctx.db);
   const baseWhere = and(
     eq(s.inboxItem.actorId, viewerId),
+    includeSnoozed
+      ? undefined
+      : or(
+          isNull(s.inboxItem.snoozedUntil),
+          lte(s.inboxItem.snoozedUntil, ctx.now),
+        ),
     ctx.actor.role === "owner"
       ? undefined
       : sql`${s.inboxItem.action} is distinct from ${areaReviewAction}`,
@@ -476,6 +514,7 @@ async function inboxReader(
         digestSummary: s.memoryDigest.summaryText,
         createdAt: s.inboxItem.createdAt,
         clearedAt: s.inboxItem.clearedAt,
+        snoozedUntil: s.inboxItem.snoozedUntil,
         action: s.inboxItem.action,
         // Facts the card's role depends on (inbox-cards.ts); not listed.
         creatorKind: creator.kind,
@@ -645,10 +684,24 @@ async function inboxReader(
    * the one order of the pile (`compareCards`, as the apps draw it), so the
    * earliest deadline is never the card past a limit.
    */
-  const waitingCards = async () =>
-    inboxCards(stampRows(await queryRows(waitingSql))).toSorted((a, b) =>
+  const splitOversized = <T extends { card: string }>(rows: T[]) => {
+    const sizes = new Map<string, number>();
+    for (const row of rows) {
+      const size = sizes.get(row.card) ?? 0;
+      sizes.set(row.card, size + 1);
+      if (size >= inboxCardSize)
+        row.card += `:${Math.floor(size / inboxCardSize)}`;
+    }
+    return rows;
+  };
+  const waitingCards = async () => {
+    // A burst can span arbitrarily many drafts. Split before sorting and
+    // pagination so every displayed group fits one atomic snooze or wake.
+    const rows = splitOversized(stampRows(await queryRows(waitingSql)));
+    return inboxCards(rows).toSorted((a, b) =>
       compareCards(cardOrder(a), cardOrder(b)),
     );
+  };
   type Card = Awaited<ReturnType<typeof waitingCards>>[number];
   /**
    * The record cards of the first `inboxRecordRows` record rows in the
@@ -658,7 +711,9 @@ async function inboxReader(
   const recordCards = async (waiting: readonly Card[]) => {
     const keys = new Set(waiting.map((card) => card.key));
     return inboxCards(
-      stampRows(await queryRows(sql`not (${waitingSql})`, inboxRecordRows)),
+      splitOversized(
+        stampRows(await queryRows(sql`not (${waitingSql})`, inboxRecordRows)),
+      ),
     ).filter((card) => !keys.has(card.key));
   };
   /**
@@ -683,8 +738,13 @@ async function inboxReader(
     if (!shared.length) return;
     for (const row of stampRows(
       await queryRows(sql`not (${waitingSql}) and ${or(...shared)}`),
-    ))
-      if (!read.has(row.id)) byKey.get(row.card)?.rows.push(row);
+    )) {
+      const target = byKey.get(row.card);
+      if (target && !read.has(row.id) && target.rows.length < inboxCardSize) {
+        target.rows.push(row);
+        read.add(row.id);
+      }
+    }
   };
   return { waitingCards, recordCards, complete };
 }
@@ -709,10 +769,20 @@ export const inboxRecordRows = 1000;
  */
 export async function listInbox(
   ctx: Pick<OpContext, "db" | "actor" | "now" | "readerLanguage">,
-  { cleared, includeAllKinds, limit, cursor }: InboxListing = {},
+  {
+    cleared,
+    includeAllKinds,
+    includeSnoozed,
+    limit,
+    cursor,
+  }: InboxListing = {},
 ) {
   const cardLimit = limit ?? 200;
-  const reader = await inboxReader(ctx, { cleared, includeAllKinds });
+  const reader = await inboxReader(ctx, {
+    cleared,
+    includeAllKinds,
+    includeSnoozed,
+  });
   // 1. All waiting cards first, bundled before `limit` counts cards.
   const waitingCardsList = await reader.waitingCards();
   const waitingCursorIndex = cursor
@@ -741,7 +811,15 @@ export async function listInbox(
   const hasMore = allRemaining.length > cardLimit;
   // Waiting cards past `limit`: every count of the pile adds them
   // (inbox-cards.ts waitingCount), so a pile of 300 is not reported as 200.
-  const waitingLeft = Math.max(0, remainingWaiting.length - cardLimit);
+  const waitingLeft = includeSnoozed
+    ? remainingWaiting
+        .slice(cardLimit)
+        .filter((card) =>
+          card.rows.some(
+            (row) => !row.snoozedUntil || row.snoozedUntil <= ctx.now,
+          ),
+        ).length
+    : Math.max(0, remainingWaiting.length - cardLimit);
   const selectedCards = allRemaining.slice(0, cardLimit);
   // 3. Each card on the page whole, whichever read found it.
   await reader.complete(selectedCards);
@@ -758,7 +836,9 @@ export async function listInbox(
         ...row
       }) => ({
         ...row,
-        role: card.role,
+        snoozedUntil: row.snoozedUntil?.toISOString() ?? null,
+        // An included sleeping blocker must not promote a visible record.
+        role: includeSnoozed ? row.role : card.role,
         ...(waitingLeft ? { waitingLeft } : {}),
         ...(undefined as { hasMore?: boolean } | undefined),
       }),
@@ -782,6 +862,7 @@ export async function countWaitingInbox(
   return (await reader.waitingCards()).length;
 }
 
+const inboxCardSize = 500;
 const inboxLimit = z
   .number()
   .int()
@@ -795,13 +876,9 @@ const inboxList = defineOp({
   summary: "Unread Inbox, all kinds, waiting first.",
   kind: "read",
   input: z.strictObject({
-    cleared: z.boolean().optional().describe("Include cleared."),
-    includeAllKinds: z
-      .boolean()
-      .optional()
-      .describe(
-        "Default true. false: tasks only. A person's REST call of exactly {limit: 500} (old desktop) gets false unless it sends true.",
-      ),
+    cleared: z.boolean().optional(),
+    includeSnoozed: z.boolean().optional(),
+    includeAllKinds: z.boolean().optional(),
     limit: inboxLimit,
     cursor: z
       .string()
@@ -831,37 +908,75 @@ const inboxList = defineOp({
 });
 const inboxClear = defineOp({
   name: "inbox.clear",
-  summary: "Clear an inbox item.",
+  summary: "Clear or snooze an inbox item.",
   kind: "write",
   positional: ["id"],
   input: z.strictObject({
-    id: recordId.describe("Inbox item ID."),
-    action: z.string().max(80).optional().describe("Recorded action."),
+    id: recordId,
+    ids: z
+      .array(recordId)
+      .min(1)
+      .max(inboxCardSize - 1)
+      .optional(),
+    action: z.string().max(80).optional(),
+    snoozeUntil: datetime
+      .nullable()
+      .optional()
+      .describe("ISO or null to wake."),
   }),
-  async handler(ctx, { id, action }) {
-    const [row] = await ctx.db
+  async handler(
+    ctx,
+    { id, ids, action, snoozeUntil },
+  ): Promise<typeof s.inboxItem.$inferSelect> {
+    if (ids && snoozeUntil === undefined)
+      validation("Use ids with snoozeUntil to snooze or wake a card.");
+    // The dispatcher holds one write transaction through validation and
+    // audit. Only the displayed rows belong to this card.
+    const targets = [
+      ...new Set([id, ...(ids ?? [])].map((key) => key.toLowerCase())),
+    ];
+    const rows = await ctx.db
       .select()
       .from(s.inboxItem)
       .where(
-        and(eq(s.inboxItem.id, id), eq(s.inboxItem.actorId, ctx.actor.id)),
+        and(
+          inArray(s.inboxItem.id, targets),
+          eq(s.inboxItem.actorId, ctx.actor.id),
+        ),
       );
-    const item = found(row, "Inbox item");
-    await requireRecordChange(
-      ctx.db,
-      () => readAreas(ctx.db),
-      "inbox_item",
-      item,
-      item,
-    );
+    const byId = new Map(rows.map((row) => [row.id, row]));
+    const items = targets.map((key) => found(byId.get(key), "Inbox item"));
+    const [item, ...others] = items;
+    for (const row of items)
+      await requireRecordChange(
+        ctx.db,
+        () => readAreas(ctx.db),
+        "inbox_item",
+        row,
+        row,
+      );
+    if (snoozeUntil !== undefined) {
+      const snoozedUntil = snoozeUntil ? new Date(snoozeUntil) : null;
+      if (snoozedUntil && snoozedUntil <= ctx.now)
+        validation("Choose a future timestamp or null to wake the item.");
+      ctx.audit.restrictTo([ctx.actor.id]);
+      for (const row of others)
+        if (!row.clearedAt)
+          await ctx.audit.update("inbox_item", row, { snoozedUntil });
+      return item.clearedAt
+        ? item
+        : ctx.audit.update("inbox_item", item, { snoozedUntil });
+    }
     if (item.kind === "expiry" && !item.clearedAt)
       conflict(
         "Use task.extend or task.status trash to answer an expiry notice.",
       );
-    return item.clearedAt
+    return item.clearedAt && !item.snoozedUntil
       ? item
       : ctx.audit.update("inbox_item", item, {
-          clearedAt: stamp(ctx),
-          action: action ?? "cleared",
+          clearedAt: item.clearedAt ?? stamp(ctx),
+          snoozedUntil: null,
+          action: item.clearedAt ? item.action : (action ?? "cleared"),
         });
   },
 });

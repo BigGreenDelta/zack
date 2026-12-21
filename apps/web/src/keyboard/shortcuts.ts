@@ -25,6 +25,11 @@ export type ShortcutDef = {
   inInputs?: boolean;
   /** Fires repeatedly while the key is held. */
   repeat?: boolean;
+  /**
+   * One of the few keys `?` lists. Every other key still works and shows
+   * where its action is: in menus, tooltips and the command palette.
+   */
+  help?: true;
 };
 
 export const shortcuts = {
@@ -33,22 +38,44 @@ export const shortcuts = {
     label: "webKeyboard.commandsAndSearch",
     group: "general",
     inInputs: true,
+    help: true,
   },
-  newTask: { keys: ["c"], label: "shell.newTask", group: "general" },
+  newTask: {
+    keys: ["c"],
+    label: "shell.newTask",
+    group: "general",
+    help: true,
+  },
   "idea.new": {
     keys: ["i"],
     label: "webKeyboard.captureIdea",
     group: "general",
   },
-  search: { keys: ["[Shift]+/"], label: "shell.search", group: "general" },
-  help: { keys: ["[Shift]+?"], label: "shell.shortcuts", group: "general" },
-  undo: { keys: ["$mod+z", "z"], label: "webUi.undo", group: "general" },
+  search: {
+    keys: ["[Shift]+/"],
+    label: "shell.search",
+    group: "general",
+    help: true,
+  },
+  help: {
+    keys: ["[Shift]+?"],
+    label: "shell.shortcuts",
+    group: "general",
+    help: true,
+  },
+  undo: {
+    keys: ["$mod+z", "z"],
+    label: "webUi.undo",
+    group: "general",
+    help: true,
+  },
   rail: { keys: ["["], label: "webKeyboard.railShort", group: "general" },
   close: {
     keys: ["Escape"],
     label: "common.close",
     group: "general",
     inInputs: true,
+    help: true,
   },
 
   "time.toggle": {
@@ -63,7 +90,7 @@ export const shortcuts = {
   "nav.backlog": { keys: ["g b"], label: "nav.backlog", group: "navigation" },
   "nav.projekte": { keys: ["g p"], label: "nav.projects", group: "navigation" },
   "nav.asse": { keys: ["g s"], label: "nav.aces", group: "navigation" },
-  "nav.alle": { keys: ["g a"], label: "nav.all", group: "navigation" },
+  "nav.alle": { keys: ["g a"], label: "nav.tasks", group: "navigation" },
   "nav.ideen": { keys: ["g d"], label: "nav.ideas", group: "navigation" },
   "nav.team": { keys: ["g t"], label: "nav.team", group: "navigation" },
   "nav.wiki": { keys: ["g w"], label: "nav.wiki", group: "navigation" },
@@ -102,14 +129,21 @@ export const shortcuts = {
     label: "webKeyboard.nextTask",
     group: "list",
     repeat: true,
+    help: true,
   },
   "list.up": {
     keys: ["k", "ArrowUp"],
     label: "webKeyboard.prevTask",
     group: "list",
     repeat: true,
+    help: true,
   },
-  "list.open": { keys: ["Enter"], label: "webKeyboard.open", group: "list" },
+  "list.open": {
+    keys: ["Enter"],
+    label: "webKeyboard.open",
+    group: "list",
+    help: true,
+  },
   "list.left": {
     keys: ["ArrowLeft"],
     label: "webKeyboard.prevColumn",
@@ -121,10 +155,30 @@ export const shortcuts = {
     group: "list",
   },
 
-  "task.done": { keys: ["x"], label: "labels.statusDone", group: "task" },
-  "task.start": { keys: ["s"], label: "webTasks.start", group: "task" },
-  "task.backlog": { keys: ["b"], label: "webTasks.toBacklog", group: "task" },
-  "task.assign": { keys: ["a"], label: "webKeyboard.assign", group: "task" },
+  "task.done": {
+    keys: ["x"],
+    label: "labels.statusDone",
+    group: "task",
+    help: true,
+  },
+  "task.start": {
+    keys: ["s"],
+    label: "webTasks.start",
+    group: "task",
+    help: true,
+  },
+  "task.backlog": {
+    keys: ["b"],
+    label: "webTasks.toBacklog",
+    group: "task",
+    help: true,
+  },
+  "task.assign": {
+    keys: ["a"],
+    label: "webKeyboard.assign",
+    group: "task",
+    help: true,
+  },
   "task.priority": { keys: ["p"], label: "webViews.priority", group: "task" },
   "task.project": {
     keys: ["[Shift]+#"],
@@ -164,6 +218,7 @@ export const shortcuts = {
     keys: ["ArrowRight", "ArrowLeft"],
     label: "webKeyboard.inboxDecide",
     group: "inbox",
+    help: true,
   },
   "inbox.move": {
     keys: ["ArrowDown", "j", "ArrowUp", "k"],
@@ -173,6 +228,11 @@ export const shortcuts = {
   "inbox.card": {
     keys: ["Enter", "d", "r", "o", "f"],
     label: "webKeyboard.inboxCard",
+    group: "inbox",
+  },
+  "inbox.snooze": {
+    keys: ["h"],
+    label: "webKeyboard.inboxSnooze",
     group: "inbox",
   },
 

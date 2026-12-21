@@ -593,20 +593,18 @@ describe("writing for a person outside the session", () => {
     }
   });
 
-  it("creates a task that reads like a choice and adds a hint", async () => {
+  it("does not infer a choice from task wording", async () => {
     for (const input of [
       { title: "Weg 1/2/3 für den Export?" },
       {
         title: "Wie machen wir den Export?",
         body: "Welchen Weg nehmen wir?\n- Weg 1: CSV\n- Weg 2: Excel\n- Weg 3: beides",
       },
-    ])
-      await expect(
-        callOp(context(helper), "task.create", input),
-      ).resolves.toMatchObject({
-        status: "draft",
-        hint: "If you need a person to choose, use request.ask linked to this task.",
-      });
+    ]) {
+      const task = await callOp(context(helper), "task.create", input);
+      expect(task.status).toBe("draft");
+      expect(task).not.toHaveProperty("hint");
+    }
     const work = await callOp(context(helper), "task.create", {
       title: "Test option A or B under load",
     });

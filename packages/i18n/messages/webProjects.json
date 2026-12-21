@@ -279,5 +279,49 @@
   "webProjects.moved": {
     "en": "Moved {name}",
     "de": "{name} verschoben"
+  },
+  "webProjects.healthOnTrack": {
+    "en": "On track",
+    "de": "Im Plan"
+  },
+  "webProjects.healthAtRisk": {
+    "en": "At risk",
+    "de": "Gefährdet"
+  },
+  "webProjects.healthOffTrack": {
+    "en": "Off track",
+    "de": "Im Verzug"
+  },
+  "webProjects.healthAuto": {
+    "en": "Automatic",
+    "de": "Automatisch"
+  },
+  "webProjects.healthAutoHint": {
+    "en": "From blocked and overdue tasks",
+    "de": "Aus blockierten und überfälligen Aufgaben"
+  },
+  "webProjects.healthChange": {
+    "en": "{health}. Change health of {name}",
+    "de": "{health}. Zustand von {name} ändern"
+  },
+  "webProjects.healthTitle": {
+    "en": "Health",
+    "de": "Zustand"
+  },
+  "webProjects.healthNotePlaceholder": {
+    "en": "What changed? Optional",
+    "de": "Was hat sich geändert? Optional"
+  },
+  "webProjects.healthSaved": {
+    "en": "{name}: {health}",
+    "de": "{name}: {health}"
+  },
+  "webProjects.healthBlocked": {
+    "en": "{count} blocked",
+    "de": "{count} blockiert"
+  },
+  "webProjects.healthOverdue": {
+    "en": "{count} overdue",
+    "de": "{count} überfällig"
   }
 }
