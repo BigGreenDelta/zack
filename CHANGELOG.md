@@ -6,6 +6,10 @@ All notable changes to Zack are listed here. The format follows
 
 ## [Unreleased]
 
+- The web app is calmer: one row of controls per page, the same edges and heights everywhere, fewer colours, and flat avatars, cards and banners.
+- The chat opens from an icon beside your account (or Ctrl+J) and no longer floats over pages.
+- Contacts in a project show the full next step, the last activity and the number of meetings. Stages are one menu.
+
 ## [0.6.1] - 2026-12-12
 
 - The Mac installer refreshes itself, waits for Zack to quit and checks the new process before reporting success. It can restore the previous app if the new one fails to start.
