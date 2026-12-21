@@ -26,8 +26,8 @@ function tint(handle: string) {
 }
 
 /**
- * Humans are glass pearls in their colour with an initial. Agents are never a
- * circle and always carry the Schimmer. The current user gets a silver ring.
+ * Humans are a flat disc in their colour with an initial. Agents are never a
+ * circle and always carry the Schimmer. The current user gets a thin ring.
  */
 export function Avatar({
   actor,
@@ -55,11 +55,10 @@ export function Avatar({
         sizes[size],
         agent
           ? "schimmer-ring rounded-[32%] bg-deep text-contrast"
-          : "rounded-full text-white bg-[radial-gradient(circle_at_30%_22%,color-mix(in_oklab,var(--c)_70%,#fff),var(--c)_55%,color-mix(in_oklab,var(--c)_70%,#000))]",
+          : "rounded-full text-white bg-[color-mix(in_oklab,var(--c)_82%,#000)]",
         !agent &&
-          (me
-            ? "shadow-[inset_0_1px_0_rgb(255_255_255/0.35),0_0_0_1.5px_var(--color-bg),0_0_0_3px_var(--color-silber)]"
-            : "shadow-[inset_0_1px_0_rgb(255_255_255/0.35),0_0_0_1px_rgb(0_0_10/0.3)]"),
+          me &&
+          "shadow-[0_0_0_1.5px_var(--color-bg),0_0_0_2.5px_var(--color-text-3)]",
         className,
       )}
       style={
@@ -71,10 +70,7 @@ export function Avatar({
       {agent ? (
         <IconSpark className="relative size-[52%]" />
       ) : (
-        <span
-          aria-hidden="true"
-          className="relative leading-none [text-shadow:0_1px_1px_rgb(0_0_10/0.35)]"
-        >
+        <span aria-hidden="true" className="relative leading-none">
           {(actor.name || actor.handle).charAt(0).toUpperCase()}
         </span>
       )}

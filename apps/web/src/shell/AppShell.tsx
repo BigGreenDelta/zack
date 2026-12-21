@@ -1,7 +1,8 @@
 import { Link, useLocation, useNavigate } from "@tanstack/react-router";
 import { type ReactNode, useEffect, useState } from "react";
 import { WinCapture } from "../asse/Wins";
-import { openChat, RelayDrawer } from "../chat/RelayDrawer";
+import { RelayDrawer } from "../chat/RelayDrawer";
+import { openChat } from "../chat/relay";
 import { QuickIdeaDialog } from "../ideas/QuickIdeaDialog";
 import "../asse/asse.css";
 import { useT } from "../i18n";

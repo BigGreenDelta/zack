@@ -1038,9 +1038,5 @@
   "webTasks.pulseUnblockedGroup": {
     "en": "Ready again",
     "de": "Wieder frei"
-  },
-  "webTasks.pulseHide": {
-    "en": "Hide",
-    "de": "Ausblenden"
   }
 }

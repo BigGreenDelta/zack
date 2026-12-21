@@ -1,9 +1,10 @@
 import { type KeyboardEvent, useId, useRef } from "react";
 import { useT } from "../i18n";
 import { cx } from "./cx";
-import { IconChevron, IconMore } from "./icons";
+import { IconCheck, IconChevron, IconMore } from "./icons";
 import { Menu, type MenuEntry } from "./Menu";
 import type { PageTab } from "./PageTabs";
+import { barChip, barChipIdle } from "./Toolbar";
 
 /** An area's views: the tabs, in order, and the ones behind the menu. */
 export type ViewList<Id extends string> = {
@@ -87,12 +88,21 @@ export function ViewSwitcher<Id extends string>({
     document.getElementById(`${base}-${tab.id}`)?.focus();
   };
 
+  // Every view in the menu: one control, so it looks like its neighbours in
+  // the toolbar instead of a switch with a single segment.
+  const lone = primary.length === 0;
   return (
-    <div className="no-scrollbar -mx-1 overflow-x-auto px-1 py-0.5">
+    <div
+      className={cx(
+        lone
+          ? "shrink-0"
+          : "no-scrollbar -mx-1 overflow-x-auto px-1 py-0.5 max-sm:-mx-[22px] max-sm:px-[22px]",
+      )}
+    >
       <div
         role="tablist"
         aria-label={label}
-        className="segmented"
+        className={lone ? "flex" : "segmented"}
         onKeyDown={onKeyDown}
       >
         {primary.map((tab) => (
@@ -121,7 +131,7 @@ export function ViewSwitcher<Id extends string>({
         ))}
         {hasMenu && (
           <Menu
-            align="end"
+            align={lone ? "start" : "end"}
             trigger={
               <button
                 ref={more}
@@ -131,10 +141,14 @@ export function ViewSwitcher<Id extends string>({
                 aria-label={active ? undefined : (resolvedMore ?? defaultMore)}
                 title={active ? undefined : (resolvedMore ?? defaultMore)}
                 tabIndex={active ? 0 : -1}
-                className={cx(
-                  "segment outline-none focus-visible:outline-solid",
-                  !active && resolvedMore === null && "px-3",
-                )}
+                className={
+                  lone
+                    ? cx(barChip, barChipIdle, "pr-3 text-text")
+                    : cx(
+                        "segment outline-none focus-visible:outline-solid",
+                        !active && resolvedMore === null && "px-3",
+                      )
+                }
               >
                 {active ? (
                   active.label
@@ -151,6 +165,7 @@ export function ViewSwitcher<Id extends string>({
             items={[
               ...extra.map((tab) => ({
                 label: String(tab.label),
+                icon: tab.id === value ? <IconCheck size={14} /> : undefined,
                 onSelect: () => onChange(tab.id),
               })),
               ...(extra.length && extraItems?.length
