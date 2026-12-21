@@ -5,12 +5,12 @@ import { inputLimit } from "../lib/limits";
 import { useActors, useMe } from "../shell/data";
 import { Avatar } from "../ui/Avatar";
 import { Button } from "../ui/Button";
-import { Chip } from "../ui/Chip";
 import { cx } from "../ui/cx";
 import { EmptyState } from "../ui/EmptyState";
 import { Fold } from "../ui/Fold";
 import { Input } from "../ui/Input";
 import { IconArrowUp, IconSpark } from "../ui/icons";
+import { barChip, barChipIdle, barChipOn } from "../ui/Toolbar";
 import {
   findSimilarIdeas,
   type IdeaListItem,
@@ -99,10 +99,7 @@ export function WandView({
   return (
     <div className="flex flex-col gap-5">
       {/* Fast capture bar: stays focused, Enter adds immediately */}
-      <form
-        onSubmit={capture}
-        className="glass-tile flex flex-col gap-2.5 rounded-[20px] p-3.5 sm:p-4"
-      >
+      <form onSubmit={capture} className="flex flex-col gap-2.5">
         <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
           <Input
             ref={inputRef}
@@ -110,7 +107,7 @@ export function WandView({
             value={title}
             onChange={(e) => setTitle(e.target.value)}
             placeholder={t("webIdeas.neueIdeeFesthalten")}
-            className="h-11 flex-1 text-[15.5px]"
+            className="h-11 text-[15.5px] sm:flex-1"
           />
           <div className="flex items-center gap-2">
             <Button
@@ -187,10 +184,8 @@ export function WandView({
                 aria-pressed={stageFilter === key}
                 onClick={() => setStageFilter(key)}
                 className={cx(
-                  "press h-8 rounded-full px-3 text-meta font-medium transition-colors",
-                  stageFilter === key
-                    ? "glass-lit text-text"
-                    : "bg-fill-1 text-text-2 hover-fine:bg-fill-2 hover-fine:text-text",
+                  barChip,
+                  stageFilter === key ? barChipOn : barChipIdle,
                 )}
               >
                 {label}
@@ -229,9 +224,7 @@ export function WandView({
               <article
                 key={item.id}
                 className={cx(
-                  "glass-tile group relative flex flex-col gap-3 rounded-[18px] p-4 transition-[filter,box-shadow] duration-150 hover-fine:brightness-110",
-                  item.overdueExperiments > 0 &&
-                    "shadow-[inset_0_0_0_1px_rgb(255_111_74/0.35)]",
+                  "glass-tile group relative flex flex-col gap-3 rounded-panel p-4 transition-colors duration-150 hover-fine:bg-fill-2",
                 )}
               >
                 {item.overdueExperiments > 0 && (
@@ -245,18 +238,9 @@ export function WandView({
                     <span className="font-mono text-[12px] text-text-3">
                       {ideaId(item.num)}
                     </span>
-                    <Chip
-                      tone={
-                        item.stage === "validierung"
-                          ? "ok"
-                          : item.stage === "auswahl"
-                            ? "default"
-                            : "draft"
-                      }
-                      className="h-5 px-2 text-[11.5px]"
-                    >
+                    <span className="text-[12.5px] font-medium text-text-2">
                       {t(stageLabel[item.stage])}
-                    </Chip>
+                    </span>
                     {item.creatorKind === "agent" && (
                       <span
                         title={t("webIdeas.vonAgent", {
@@ -279,9 +263,9 @@ export function WandView({
                         : t("webIdeas.ideeUnterstuetzen")
                     }
                     className={cx(
-                      "press inline-flex h-7 shrink-0 items-center gap-1 rounded-full px-2.5 text-[12.5px] font-semibold transition-colors outline-none focus-visible:outline-solid disabled:pointer-events-none disabled:opacity-45",
+                      "press touch-hit inline-flex h-7 shrink-0 items-center gap-1 rounded-full px-2.5 text-[12.5px] font-semibold transition-colors outline-none focus-visible:outline-solid disabled:pointer-events-none disabled:opacity-45",
                       item.myVote
-                        ? "bg-strom/25 text-text shadow-[inset_0_0_0_1px_rgb(111_157_255/0.55)]"
+                        ? "bg-fill-3 text-text"
                         : "bg-fill-1 text-text-2 shadow-[inset_0_0_0_1px_var(--color-line)] hover-fine:bg-fill-2 hover-fine:text-text",
                     )}
                   >
@@ -307,7 +291,7 @@ export function WandView({
 
                 {/* Riskiest assumption hint if present */}
                 {item.riskiestAssumption && (
-                  <p className="line-clamp-1 rounded-[10px] bg-fill-1 px-2.5 py-1.5 text-[12px] text-text-2">
+                  <p className="line-clamp-1 text-[12.5px] text-text-2">
                     <span className="text-text-3">
                       {t("webIdeas.riskant")}{" "}
                     </span>
@@ -317,7 +301,7 @@ export function WandView({
 
                 <div className="mt-auto flex flex-wrap items-center gap-2 pt-1 text-[12px] text-text-3">
                   {item.evidence.einsatz > 0 ? (
-                    <span className="font-medium text-minze">
+                    <span className="font-medium text-text-2">
                       {t("webIdeas.einsatz", {
                         einsatz: item.evidence.einsatz,
                       })}
@@ -334,7 +318,7 @@ export function WandView({
                       className={
                         item.overdueExperiments > 0
                           ? "font-medium text-glut-ink"
-                          : "text-strom"
+                          : "text-text-2"
                       }
                     >
                       {item.runningExperiments}{" "}

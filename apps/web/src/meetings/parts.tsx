@@ -55,7 +55,7 @@ export function Section({
 }) {
   return (
     <section aria-labelledby={id} className="flex flex-col gap-2.5">
-      <div className="px-1">
+      <div>
         <h2 id={id} className="text-title font-semibold text-text">
           {title}
         </h2>

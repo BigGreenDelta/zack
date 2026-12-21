@@ -59,7 +59,7 @@ export function AgentSettings() {
         id={`${base}-panel`}
         className="flex flex-col gap-3"
       >
-        <p className="px-1 text-meta text-text-2">{t(tab.hint)}</p>
+        <p className="text-meta text-text-2">{t(tab.hint)}</p>
         {tab.id === "tokens" && (
           <div className="glass-tile rounded-[18px] px-4 py-2">
             <Tokens />

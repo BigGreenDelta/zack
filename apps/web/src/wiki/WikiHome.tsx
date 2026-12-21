@@ -2,6 +2,7 @@ import { Link, useNavigate } from "@tanstack/react-router";
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { useLanguage, useT } from "../i18n";
 import { useActors, useProjects } from "../shell/data";
+import { PageColumn, PageHeader } from "../shell/PageHeader";
 import { timeAgo } from "../tasks/model";
 import { Button } from "../ui/Button";
 import { cx } from "../ui/cx";
@@ -12,8 +13,7 @@ import { SearchResults, useSections } from "./DocTree";
 import { type MemoryView, MemoryViewPage } from "./MemoryViews";
 import { type DocItem, parseTime } from "./model";
 
-const sectionTitle =
-  "mb-1 border-b border-line pb-2 text-[12.5px] font-medium text-text-3";
+const sectionTitle = "pb-1 text-meta font-medium text-text-2";
 
 function Edited({ doc }: { doc: DocItem }) {
   const language = useLanguage();
@@ -96,31 +96,28 @@ export function WikiHome({
     "group -mx-2 flex min-h-10 items-center gap-3 rounded-[6px] px-2 py-1.5 outline-none transition-colors duration-100 hover-fine:bg-fill-1 focus-visible:outline-solid max-sm:min-h-12";
 
   return (
-    <div className="mx-auto w-full max-w-[836px] px-6 pt-8 pb-28 sm:px-12 sm:pt-12">
-      <header className="flex flex-wrap items-center gap-x-4 gap-y-3 pb-2">
-        <h1 className="min-w-0 flex-1 text-[30px] leading-[1.15] font-bold tracking-[-0.025em] text-text sm:text-[36px]">
-          {t("areas.wikiName")}
-        </h1>
-        <div className="flex shrink-0 items-center gap-1.5">
-          {/* An empty wiki offers "Erste Seite anlegen" instead. */}
-          {docs.length > 0 && (
-            <Button
-              variant="primary"
-              icon={<IconPlus />}
-              shortcut="wiki.new"
-              onClick={() => void actions.create()}
-              className="max-sm:[&_kbd]:hidden"
-            >
-              {t("webWiki.neueSeite")}
-            </Button>
-          )}
-          {treeButton}
-        </div>
-      </header>
-      <p className="pb-8 text-meta text-text-3">
-        {t("webWiki.pageCount", { count: docs.length })}
-      </p>
-      <label className="group/search mb-8 flex h-10 items-center gap-2.5 rounded-[8px] bg-fill-1 px-3 text-text-2 shadow-[inset_0_0_0_1px_var(--color-line)] transition-shadow duration-150 focus-within:shadow-[inset_0_0_0_1.5px_var(--color-strom)] min-[1200px]:hidden">
+    <PageColumn>
+      <PageHeader
+        title={t("areas.wikiName")}
+        meta={t("webWiki.pageCount", { count: docs.length })}
+        actions={
+          <>
+            {/* An empty wiki offers "Erste Seite anlegen" instead. */}
+            {docs.length > 0 && (
+              <Button
+                variant="primary"
+                icon={<IconPlus />}
+                shortcut="wiki.new"
+                onClick={() => void actions.create()}
+              >
+                {t("webWiki.neueSeite")}
+              </Button>
+            )}
+            {treeButton}
+          </>
+        }
+      />
+      <label className="group/search mb-6 flex h-bar items-center gap-2.5 rounded-full bg-fill-1 px-3.5 text-text-2 shadow-[inset_0_0_0_1px_var(--color-line)] transition-shadow duration-150 focus-within:shadow-[inset_0_0_0_1.5px_var(--color-strom)] min-[1200px]:hidden">
         <IconSearch size={15} className="shrink-0" />
         <input
           value={query}
@@ -156,7 +153,7 @@ export function WikiHome({
           {t("webWiki.hierSammeltIhrWas")}
         </EmptyState>
       ) : (
-        <div className="flex flex-col gap-10">
+        <div className="flex flex-col gap-8 pt-2">
           {pinned.length > 0 && (
             <section aria-labelledby="wiki-pinned">
               <h2 id="wiki-pinned" className={sectionTitle}>
@@ -234,6 +231,6 @@ export function WikiHome({
           </section>
         </div>
       )}
-    </div>
+    </PageColumn>
   );
 }

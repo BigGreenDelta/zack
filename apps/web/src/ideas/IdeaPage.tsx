@@ -593,7 +593,7 @@ export function IdeaPage({ idea }: { idea: IdeaDetail }) {
           <div className="flex flex-col gap-3 pl-2 sm:flex-row sm:items-center sm:justify-between">
             <div className="min-w-0 flex-1">
               <div className="flex flex-wrap items-center gap-2">
-                <span className="text-eyebrow font-semibold tracking-wide text-text-3 uppercase">
+                <span className="text-eyebrow font-medium text-text-3">
                   {riskiest
                     ? t("webIdeas.riskantesteAnnahme")
                     : t("webIdeas.naechsterSchritt")}

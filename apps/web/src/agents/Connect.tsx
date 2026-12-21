@@ -234,7 +234,7 @@ export function OtherWays() {
   const t = useT();
   return (
     <details className="group w-full text-left">
-      <summary className="press mx-auto flex min-h-10 w-fit cursor-default list-none items-center gap-2 rounded-full px-3 text-meta font-medium text-text-2 outline-none transition-colors duration-150 ease-[var(--ease-out)] select-none hover-fine:text-text focus-visible:outline-solid pointer-coarse:min-h-11 [&::-webkit-details-marker]:hidden">
+      <summary className="press -mx-2 -my-1 flex min-h-9 w-fit cursor-default list-none items-center gap-2 rounded-full px-2 text-meta font-medium text-text-2 outline-none transition-colors duration-150 ease-[var(--ease-out)] select-none hover-fine:text-text focus-visible:outline-solid pointer-coarse:min-h-11 [&::-webkit-details-marker]:hidden">
         <IconChevron
           size={12}
           className="transition-transform duration-150 ease-[var(--ease-out)] group-open:rotate-90"
@@ -283,7 +283,7 @@ export function RecentAgentWork() {
           return (
             <li
               key={event.id}
-              className="relative flex min-h-10 items-center gap-3 py-1.5 pl-3.5 before:absolute before:inset-y-1.5 before:left-0 before:w-0.5 before:rounded-full before:[background:var(--schimmer-line)]"
+              className="flex min-h-10 items-center gap-3 py-1.5"
             >
               <span className="min-w-0 flex-1 truncate text-meta text-text">
                 {actor ? (

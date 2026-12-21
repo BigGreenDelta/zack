@@ -5,7 +5,6 @@ import { timeAgo } from "../tasks/model";
 import { Avatar } from "../ui/Avatar";
 import { Bead } from "../ui/Bead";
 import { kbdOnChrome } from "../ui/Button";
-import { Chip } from "../ui/Chip";
 import { cx } from "../ui/cx";
 import { IconSpark } from "../ui/icons";
 import { Kbd } from "../ui/Kbd";
@@ -101,18 +100,9 @@ export function CardFrame({
 
   return (
     <div
-      className="relative flex max-h-[max(360px,calc(100dvh-220px-var(--dock,0px)))] min-w-0 flex-col gap-3 overflow-y-auto overscroll-contain tabular-nums wrap-anywhere [scrollbar-gutter:stable] [&_button]:touch-manipulation px-[22px] pt-4 pb-[18px] max-md:gap-2 max-md:px-4"
+      className="relative flex max-h-[max(360px,calc(100dvh-220px-var(--dock,0px)))] min-w-0 flex-col gap-3 overflow-y-auto overscroll-contain tabular-nums wrap-anywhere [scrollbar-gutter:stable_both-edges] [&_button]:touch-manipulation px-4 pt-4 pb-[18px] max-md:gap-2"
       data-form={card.question ? "question" : undefined}
     >
-      <span
-        aria-hidden="true"
-        className="card-aura pointer-events-none absolute inset-x-0 top-0 h-[200px] bg-[radial-gradient(90%_100%_at_85%_-20%,color-mix(in_oklab,var(--h)_44%,transparent),transparent_70%)]"
-        style={{
-          ["--h" as string]: waitsOnYou
-            ? "var(--color-glut)"
-            : (hue ?? "var(--color-silber)"),
-        }}
-      />
       {/* Someone is stopped until you act: the card is lit from its top edge. */}
       {waitsOnYou && (
         <span
@@ -127,61 +117,45 @@ export function CardFrame({
         </div>
       )}
 
-      <div className="relative flex min-h-[38px] shrink-0 items-center gap-2.5 text-[14.5px]">
-        {card.from ? (
-          <span className="flex min-w-0 items-center gap-2.5">
-            {sender ? (
-              <Avatar
-                actor={sender}
-                size="lg"
-                me={card.from.handle === me.handle}
-              />
-            ) : (
-              <span aria-hidden="true" className="size-[38px] shrink-0" />
-            )}
-            <span className="min-w-0 leading-tight">
-              <span
-                className={cx(
-                  "block truncate text-text",
-                  agent
-                    ? "font-mono text-[13.5px] font-medium"
-                    : "font-semibold",
-                )}
-              >
-                {sender?.kind === "human" ? sender.name : card.from.handle}
-              </span>
-              <Sub card={card} project={project?.name} hue={hue} />
-            </span>
-          </span>
-        ) : (
-          <span className="min-w-0">
-            <Sub card={card} project={project?.name} hue={hue} />
-          </span>
-        )}
-        {/* The project sits in the header line itself: no empty corner above.
-            A phone moves it down onto the time line, where it never clips. */}
-        <span className="ml-auto flex max-w-[55%] min-w-0 items-center max-sm:shrink-0 gap-2.5 self-start pt-1.5">
-          {project && (
-            <span className="flex min-w-0 items-center gap-1.5 text-meta font-semibold text-text-2 max-sm:hidden">
-              <Bead hue={hue} />
-              <span className="truncate" title={project.name}>
-                {project.name}
-              </span>
+      {/* Who and what kind on the first line, where and when on the second:
+          one line each on every screen, however long the names are. */}
+      <div className="relative flex min-h-[38px] shrink-0 items-center gap-2.5 text-[14.5px] leading-5">
+        {card.from &&
+          (sender ? (
+            <Avatar
+              actor={sender}
+              size="lg"
+              me={card.from.handle === me.handle}
+            />
+          ) : (
+            <span aria-hidden="true" className="size-[38px] shrink-0" />
+          ))}
+        <div className="grid min-w-0 flex-1 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-2.5">
+          {card.from && (
+            <span
+              className={cx(
+                "truncate text-text",
+                agent ? "font-mono text-[13.5px] font-medium" : "font-semibold",
+              )}
+            >
+              {sender?.kind === "human" ? sender.name : card.from.handle}
             </span>
           )}
-          <Chip
-            tone={
-              card.chip === "draft"
-                ? "draft"
-                : card.chip === "gold"
-                  ? "gold"
-                  : "default"
-            }
-            className="shrink-0"
+          <span
+            className={cx(
+              "col-start-2 row-start-1 text-meta font-medium",
+              card.chip === "gold" ? "text-glut-ink" : "text-text-2",
+            )}
           >
             {card.eyebrow}
-          </Chip>
-        </span>
+          </span>
+          <Sub
+            card={card}
+            project={project?.name}
+            hue={hue}
+            className={card.from ? "col-span-2" : "col-start-1 row-start-1"}
+          />
+        </div>
       </div>
 
       <h2 className="relative shrink-0 line-clamp-3 text-[25px] leading-[29px] font-semibold tracking-[-0.024em] text-balance text-text">
@@ -252,7 +226,7 @@ export function CardFrame({
               tabIndex={active ? 0 : -1}
               onClick={onToggleDetail}
               aria-expanded={detailOpen}
-              className="press -my-2 flex min-h-11 shrink-0 items-center gap-1.5 rounded-control px-2 text-meta font-semibold text-strom-ink outline-none focus-visible:outline-2 focus-visible:outline-strom"
+              className="press -my-[11px] -mr-2 flex min-h-11 shrink-0 items-center gap-1.5 rounded-control px-2 text-meta font-medium text-strom-ink outline-none focus-visible:outline-2 focus-visible:outline-strom"
             >
               {detailOpen ? t("webInbox.less") : t("webInbox.details")}
               <Kbd keys={["D"]} />
@@ -333,49 +307,55 @@ export function CardFrame({
   );
 }
 
+/** Project, time, number. What is too long gives way to an ellipsis; the line never wraps. */
 function Sub({
   card,
   project,
   hue,
+  className,
 }: {
   card: Card;
-  /** Shown on a phone only, where the header line has no room for it. */
   project?: string;
   hue?: string | null;
+  className?: string;
 }) {
   const t = useT();
   const language = useLanguage();
+  const facts = [
+    card.from?.viaAgent &&
+      t("taskHandover.viaAgent", { agent: card.from.viaAgent }),
+    timeAgo(card.at, undefined, language),
+    ...(card.meta ?? []),
+  ].filter((fact): fact is string => !!fact);
   return (
-    <span className="flex min-w-0 flex-wrap items-center gap-x-1.5 text-meta text-text-2">
-      {card.from?.viaAgent && (
-        <span className="truncate">
-          {t("taskHandover.viaAgent", { agent: card.from.viaAgent })} ·
+    <span
+      className={cx(
+        "flex min-w-0 items-center text-meta text-text-2",
+        className,
+      )}
+    >
+      {project && (
+        <span className="flex min-w-[4ch] items-center gap-1.5" title={project}>
+          <Bead hue={hue} />
+          <span className="truncate">{project}</span>
         </span>
       )}
-      <span className="max-w-full truncate whitespace-nowrap">
-        {timeAgo(card.at, undefined, language)}
-      </span>
-      {card.meta?.map((piece, index) => (
+      {facts.map((fact, index) => (
         <span
-          key={piece}
+          key={fact}
           className={cx(
-            "min-w-0 truncate",
-            index === (card.meta?.length ?? 0) - 1 &&
-              /^[A-Z]+-\d+$/.test(piece) &&
-              "font-mono text-[12.5px]",
+            "whitespace-pre",
+            fact.length > 16 ? "min-w-[6ch] truncate" : "shrink-0",
           )}
         >
-          <span aria-hidden="true">· </span>
-          {piece}
+          {(project || index > 0) && (
+            <span aria-hidden="true" className="text-text-3">
+              {" · "}
+            </span>
+          )}
+          {fact}
         </span>
       ))}
-      {project && (
-        <span className="flex min-w-0 items-center gap-1.5 font-semibold sm:hidden">
-          <span aria-hidden="true">·</span>
-          <Bead hue={hue} />
-          <span className="whitespace-nowrap">{project}</span>
-        </span>
-      )}
     </span>
   );
 }

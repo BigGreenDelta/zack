@@ -148,7 +148,7 @@ function RunList({
             </time>
             {run.task && run.taskStatus ? (
               <button
-                className="asse-task-link"
+                className="asse-task-link touch-hit"
                 type="button"
                 onClick={() => run.task && openTask(run.task)}
               >
