@@ -339,7 +339,7 @@ export function pushTaskUpdate(
   actorId: string | null,
   update:
     | { kind: "done"; note?: string }
-    | { kind: "unblocked"; blocker: number }
+    | { kind: "unblocked"; reason: "done" | "removed"; blocker: number }
     | {
         kind: "comment";
         id: string;
@@ -390,7 +390,10 @@ export function pushTaskUpdate(
         const blocker = `${t(language, "webTasks.commentBlocker")} Z-${update.blocker}`;
         return {
           title: t(language, "push.unblocked"),
-          body: `${label} — ${by} ${t(language, "webHistory.taskStatusDone", { ref: blocker })}`,
+          body:
+            update.reason === "done"
+              ? `${label} — ${by} ${t(language, "webHistory.taskStatusDone", { ref: blocker })}`
+              : label,
           path,
           tag,
         };

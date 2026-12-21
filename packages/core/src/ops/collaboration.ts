@@ -854,9 +854,9 @@ const inboxList = defineOp({
   summary: "Unread Inbox, all kinds, waiting first.",
   kind: "read",
   input: z.strictObject({
-    cleared: z.boolean().optional().describe("Include cleared."),
+    cleared: z.boolean().optional(),
     includeSnoozed: z.boolean().optional(),
-    includeAllKinds: z.boolean().optional().describe("All kinds by default."),
+    includeAllKinds: z.boolean().optional(),
     limit: inboxLimit,
     cursor: z
       .string()
@@ -891,54 +891,55 @@ const inboxClear = defineOp({
   positional: ["id"],
   input: z.strictObject({
     id: recordId,
+    ids: z.array(recordId).min(1).max(50).optional(),
     action: z.string().max(80).optional(),
     snoozeUntil: datetime
       .nullable()
       .optional()
       .describe("ISO or null to wake."),
   }),
-  async handler(ctx, { id, action, snoozeUntil }) {
-    const [row] = await ctx.db
+  async handler(
+    ctx,
+    { id, ids, action, snoozeUntil },
+  ): Promise<typeof s.inboxItem.$inferSelect> {
+    if (ids && snoozeUntil === undefined)
+      validation("Use ids with snoozeUntil to snooze or wake a card.");
+    // The dispatcher holds one write transaction through validation and
+    // audit. Only the displayed rows belong to this card.
+    const targets = [
+      ...new Set([id, ...(ids ?? [])].map((key) => key.toLowerCase())),
+    ];
+    const rows = await ctx.db
       .select()
       .from(s.inboxItem)
       .where(
-        and(eq(s.inboxItem.id, id), eq(s.inboxItem.actorId, ctx.actor.id)),
+        and(
+          inArray(s.inboxItem.id, targets),
+          eq(s.inboxItem.actorId, ctx.actor.id),
+        ),
       );
-    const item = found(row, "Inbox item");
-    await requireRecordChange(
-      ctx.db,
-      () => readAreas(ctx.db),
-      "inbox_item",
-      item,
-      item,
-    );
+    const byId = new Map(rows.map((row) => [row.id, row]));
+    const items = targets.map((key) => found(byId.get(key), "Inbox item"));
+    const [item, ...others] = items;
+    for (const row of items)
+      await requireRecordChange(
+        ctx.db,
+        () => readAreas(ctx.db),
+        "inbox_item",
+        row,
+        row,
+      );
     if (snoozeUntil !== undefined) {
       const snoozedUntil = snoozeUntil ? new Date(snoozeUntil) : null;
       if (snoozedUntil && snoozedUntil <= ctx.now)
         validation("Choose a future timestamp or null to wake the item.");
-      if (item.clearedAt) return item;
       ctx.audit.restrictTo([ctx.actor.id]);
-      // The write dispatcher holds the transaction across the entire card.
-      const card = or(
-        item.taskId ? eq(s.inboxItem.taskId, item.taskId) : undefined,
-        item.requestId ? eq(s.inboxItem.requestId, item.requestId) : undefined,
-      );
-      if (card) {
-        const siblings = await ctx.db
-          .select()
-          .from(s.inboxItem)
-          .where(
-            and(
-              eq(s.inboxItem.actorId, ctx.actor.id),
-              isNull(s.inboxItem.clearedAt),
-              card,
-            ),
-          );
-        for (const sibling of siblings)
-          if (sibling.id !== id)
-            await ctx.audit.update("inbox_item", sibling, { snoozedUntil });
-      }
-      return ctx.audit.update("inbox_item", item, { snoozedUntil });
+      for (const row of others)
+        if (!row.clearedAt)
+          await ctx.audit.update("inbox_item", row, { snoozedUntil });
+      return item.clearedAt
+        ? item
+        : ctx.audit.update("inbox_item", item, { snoozedUntil });
     }
     if (item.kind === "expiry" && !item.clearedAt)
       conflict(

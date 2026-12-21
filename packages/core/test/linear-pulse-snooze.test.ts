@@ -401,12 +401,38 @@ it("omits a private projectless dependency's completion from my pulse", async ()
   );
 });
 
-it("snoozes and wakes active siblings in one private card update", async () => {
+it("snoozes and wakes a complete draft burst in a single call each", async () => {
+  await callOp(ctx(), "agent.autonomy", { preset: "approval" });
+  for (const title of ["Book train tickets", "Confirm the venue"])
+    await callOp(ctx(agent), "task.create", {
+      title,
+      assignee: owner.handle,
+      confirmed: true,
+    });
+  const inbox = () => callOp(ctx(), "inbox.list", {});
+  const rows = await inbox();
+  expect(rows).toHaveLength(2);
+  expect(rows[0].card).toMatch(/^burst:/);
+  expect(rows[1].card).toBe(rows[0].card);
+  expect(rows[1].taskId).not.toBe(rows[0].taskId);
+  const card = { id: rows[0].id, ids: [rows[1].id] };
+  await callOp(ctx(), "inbox.clear", {
+    ...card,
+    snoozeUntil: at(6).toISOString(),
+  });
+  expect(await inbox()).toEqual([]);
+  await callOp(ctx(), "inbox.clear", { ...card, snoozeUntil: null });
+  expect(await inbox()).toEqual(rows);
+});
+
+it("updates only named rows and rolls back the full card on failure", async () => {
   const { task, id } = await assigned();
   const { db } = database;
-  const [sibling, history, foreign] = await db
+  const second = await callOp(ctx(), "task.create", { title: "Second task" });
+  const [sibling, mention, history, foreign] = await db
     .insert(schema.inboxItem)
     .values([
+      { kind: "mention", taskId: second.id, actorId: owner.id },
       { kind: "mention", taskId: task.id, actorId: owner.id },
       {
         kind: "mention",
@@ -424,19 +450,40 @@ it("snoozes and wakes active siblings in one private card update", async () => {
         row.snoozedUntil,
       ]),
     );
-  await snooze(id);
+  const set = (snoozeUntil: string | null, extra: string[] = []) =>
+    callOp(ctx(), "inbox.clear", {
+      id,
+      ids: [id, sibling.id, sibling.id, history.id, ...extra],
+      snoozeUntil,
+    });
+  const until = at(6).toISOString();
+  await expect(set(until, [foreign.id])).rejects.toMatchObject({
+    code: "not_found",
+  });
+  expect(await state()).toMatchObject({ [id]: null, [sibling.id]: null });
+  await set(until);
   expect(await state()).toMatchObject({
     [id]: at(6),
     [sibling.id]: at(6),
+    [mention.id]: null,
     [history.id]: null,
     [foreign.id]: null,
   });
-  await callOp(ctx(), "inbox.clear", { id: sibling.id, snoozeUntil: null });
-  expect(await state()).toMatchObject({ [id]: null, [sibling.id]: null });
+  await snooze(mention.id);
+  await expect(set(null, [foreign.id])).rejects.toMatchObject({
+    code: "not_found",
+  });
+  expect(await state()).toMatchObject({ [id]: at(6), [sibling.id]: at(6) });
+  await set(null);
+  expect(await state()).toMatchObject({
+    [id]: null,
+    [sibling.id]: null,
+    [mention.id]: at(6),
+  });
   // Reject the assignment after its sibling has been updated.
   await db.execute(sql`alter table inbox_item add constraint reject_snooze
     check (kind <> 'assigned' or snoozed_until is null)`);
-  await expect(snooze(id)).rejects.toThrow();
+  await expect(set(until)).rejects.toThrow();
   expect(await state()).toMatchObject({ [id]: null, [sibling.id]: null });
 });
 
@@ -444,20 +491,41 @@ it.each(["trash", "unlink"])(
   "wakes only when the last open blocker goes away by %s",
   async (action) => {
     const { task, id } = await assigned();
+    const bodies: string[] = [];
+    const jobs: Promise<void>[] = [];
+    const sender: OpContext = {
+      ...ctx(other),
+      background: (job) => jobs.push(job),
+      push: {
+        publicKey: "test",
+        origin: "https://zack.example.test",
+        send: async (_, payload) => {
+          bodies.push(JSON.parse(payload).notification.body);
+          return 201;
+        },
+      },
+    };
+    await database.db.insert(schema.pushSubscription).values({
+      actorId: owner.id,
+      endpoint: "https://fcm.googleapis.com/test",
+      device: "phone",
+      auth: "test",
+      p256dh: "test",
+    });
     const remove = async (title: string) => {
-      const blocker = await callOp(ctx(), "task.create", { title });
+      const blocker = await callOp(sender, "task.create", { title });
       const link = { id: blocker.num, to: task.num, kind: "blocks" as const };
-      await callOp(ctx(), "task.link", link);
+      await callOp(sender, "task.link", link);
       return async () => {
         if (action === "trash")
-          await callOp(ctx(), "task.status", {
+          await callOp(sender, "task.status", {
             id: blocker.num,
             status: "trash",
           });
         else {
-          await callOp(ctx(), "task.unlink", { ...link, dryRun: true });
+          await callOp(sender, "task.unlink", { ...link, dryRun: true });
           expect(await callOp(ctx(), "inbox.list", {})).toEqual([]);
-          await callOp(ctx(), "task.unlink", link);
+          await callOp(sender, "task.unlink", link);
         }
       };
     };
@@ -466,9 +534,38 @@ it.each(["trash", "unlink"])(
     await snooze(id);
     await first();
     expect(await callOp(ctx(), "inbox.list", {})).toEqual([]);
+    await Promise.all(jobs);
+    expect(bodies).toEqual([]);
     await last();
+    await Promise.all(jobs);
+    expect(bodies).toEqual([`Z-${task.num} · ${task.title}`]);
     expect(await callOp(ctx(), "inbox.list", {})).toContainEqual(
       expect.objectContaining({ id, snoozedUntil: null }),
     );
+  },
+);
+
+it.each(["trash", "unlink"])(
+  "signals the waiting agent once after %s",
+  async (action) => {
+    const task = await callOp(ctx(), "task.create", {
+      title: "Waiting",
+      assignee: agent.handle,
+    });
+    const blocker = await callOp(ctx(), "task.create", { title: "Blocker" });
+    const link = { id: blocker.num, to: task.num, kind: "blocks" as const };
+    await callOp(ctx(), "task.link", link);
+    if (action === "trash")
+      await callOp(ctx(), "task.status", { id: blocker.num, status: "trash" });
+    else await callOp(ctx(), "task.unlink", link);
+    const signals = await database.db.select().from(schema.agentSignal);
+    expect(
+      signals.filter(
+        (s) =>
+          s.kind === "blocker" &&
+          s.taskId === task.id &&
+          s.agentId === agent.id,
+      ),
+    ).toHaveLength(1);
   },
 );

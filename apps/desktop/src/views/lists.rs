@@ -283,9 +283,12 @@ pub fn task_row(state: &State, task: &Task, index: usize, look: Look) -> El {
         item = lit(item);
     }
     if urgent {
-        // The ember edge and a warm wash mark what burns.
-        item = item
-            .linear_gradient(
+        // The ember edge and a warm wash mark what burns. The plain looks keep it flat: one even
+        // tint and a crisp bar, no gradient.
+        item = if plain() {
+            item.fill(if selected { contrast().alpha(0.06) } else { glut().alpha(0.06) })
+        } else {
+            item.linear_gradient(
                 PI / 2.0,
                 [
                     (0.0, glut().alpha(0.13)),
@@ -293,6 +296,8 @@ pub fn task_row(state: &State, task: &Task, index: usize, look: Look) -> El {
                     (1.0, Color::TRANSPARENT),
                 ],
             )
+        };
+        item = item
             .child(
                 el().absolute(-1.0, 13.0)
                     .size(3.0, 30.0)

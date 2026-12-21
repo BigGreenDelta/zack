@@ -32,7 +32,7 @@ import { keepOf, Noted } from "./Noted";
 import { pile, rearrange, type Session, waitingBehind } from "./order";
 import { useAllCards } from "./registry";
 import { useInboxCache } from "./resolve";
-import { SnoozeMenu, snoozeLabel, snoozeTargets } from "./Snooze";
+import { SnoozeMenu, snoozeLabel } from "./Snooze";
 import { type Leave, StackCard, type StampLabel } from "./StackCard";
 import type { Swipe, Velocity } from "./useInboxSwipe";
 
@@ -574,12 +574,13 @@ export function Stack({
     const card = queueRef.current.find((c) => c.key === snoozeKey.current);
     snoozeKey.current = undefined;
     if (!card || !snoozable(card)) return;
-    // One atomic call per group of siblings, not one write per row.
-    const rows = snoozeTargets(card.items);
+    const rowIds = card.items.map((row) => row.id);
     const set = (snoozeUntil: string | null) =>
-      Promise.all(
-        rows.map((row) => op("inbox.clear", { id: row.id, snoozeUntil })),
-      );
+      op("inbox.clear", {
+        id: rowIds[0],
+        ...(rowIds.length > 1 ? { ids: rowIds.slice(1) } : {}),
+        snoozeUntil,
+      });
     const step = decide(
       card,
       { undo: "history", swipe: "left" },

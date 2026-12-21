@@ -125,12 +125,15 @@ pub fn text_3() -> Color {
 pub fn agent_ink() -> Color {
     hex(pick("#7fe7ff", "#7fd8f0", "#0a5a78"))
 }
-/// Text on the primary action: dark on chrome, white on the plain looks' flat Strom.
+/// Text on the primary action: dark on chrome and on the dark look's light Strom (≈ 7.4:1),
+/// white on the light look's deep Strom (≈ 6.9:1), as the web's solid accent tokens.
 pub fn on_chrome() -> Color {
-    hex(pick("#090b13", "#ffffff", "#ffffff"))
+    hex(pick("#090b13", "#0b111a", "#ffffff"))
 }
+/// The accent. On the plain looks it is the web's solid primary, so a white or dark numeral on
+/// a badge, the `+` orb and a primary button clears 4.5:1.
 pub fn strom() -> Color {
-    hex(pick("#6f9dff", "#529cca", "#2383e2"))
+    hex(pick("#6f9dff", "#60a8e8", "#1759a8"))
 }
 pub fn glut() -> Color {
     hex(pick("#ff6f4a", "#e5534b", "#d44c47"))
@@ -721,13 +724,14 @@ pub fn avatar(actor: Option<&Actor>, size: f32) -> El {
     }
     let hue = actor_hue(actor);
     let initial: String = actor.name.chars().next().unwrap_or('?').to_uppercase().collect();
+    let initial_ink = ink_on(hue);
     if plain() {
         return el()
             .size(size, size)
             .radius(size / 2.0)
             .center()
             .fill(hue)
-            .child(label(initial, TextStyle::new(size * 0.42, 650.0), Color::WHITE));
+            .child(label(initial, TextStyle::new(size * 0.42, 650.0), initial_ink));
     }
     el().size(size, size)
         .radius(size / 2.0)
@@ -740,7 +744,22 @@ pub fn avatar(actor: Option<&Actor>, size: f32) -> El {
         )
         .border(1.5, hue.mix(Color::WHITE, 0.45))
         .shadow(0.0, 10.0, hue.alpha(0.35))
-        .child(label(initial, TextStyle::new(size * 0.42, 650.0), Color::WHITE))
+        .child(label(initial, TextStyle::new(size * 0.42, 650.0), initial_ink))
+}
+
+/// WCAG relative luminance of an opaque colour (`Color` is already linear).
+pub fn luminance(color: Color) -> f32 {
+    0.2126 * color.r + 0.7152 * color.g + 0.0722 * color.b
+}
+
+/// Ink for text on a coloured fill: white or `#111318`, whichever contrasts more. Light fills
+/// (lime, yellow, pale cyan) get the dark ink, at ≥ 8:1 from luminance 0.35 up.
+pub fn ink_on(fill: Color) -> Color {
+    let l = luminance(fill);
+    let dark = hex("#111318");
+    let on_dark = (l + 0.05) / (luminance(dark) + 0.05);
+    let on_white = 1.05 / (l + 0.05);
+    if on_dark > on_white { dark } else { Color::WHITE }
 }
 
 /// The state ring before a task: its status at a glance.

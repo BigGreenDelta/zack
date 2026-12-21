@@ -318,6 +318,17 @@ async function bindBatch(
     base.db,
     async (tx) => {
       const now = base.clock?.() ?? base.now;
+      // Older versions stamped each step at completion. Repair all bound
+      // steps before replay prunes this actor's expired batches, even when
+      // the first retry arrives after expiry. Unbound legacy steps stay put.
+      await tx.execute(sql`
+        update ${receipts} step set created_at = batch.created_at
+        from ${receipts} batch
+        where batch.actor_id = ${actorId} and batch.op = 'code.apply.batch'
+          and step.actor_id = batch.actor_id and step.op = 'code.apply'
+          and step.created_at <> batch.created_at
+          and regexp_replace(step.key, ':[1-9][0-9]*$', '') = batch.key
+      `);
       const first = await replay(
         tx,
         actorId,

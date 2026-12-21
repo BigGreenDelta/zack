@@ -1194,6 +1194,38 @@ it("shares the original batch expiry across writes completed on a later retry", 
   expect(new Set(rows.map((r) => r.createdAt)).size).toBe(1);
 });
 
+it.each([true, false])(
+  "expires late pre-upgrade steps with their batch (early replay: %s)",
+  async (early) => {
+    let time = Date.now();
+    const apply = await applyAsOwner(() => new Date(time));
+    const key = `late:_%:${early}`;
+    const batch = {
+      idempotencyKey: key,
+      writes: [{ op: "task.create", input: { title: "Original" } }],
+    };
+    expect((await apply(batch)).failed).toBeUndefined();
+    time += 3600000;
+    await database.db
+      .update(receiptTable)
+      .set({ createdAt: new Date(time).toISOString() })
+      .where(eq(receiptTable.key, `${key}:1`));
+    if (early) {
+      expect((await apply(batch)).failed).toBeUndefined();
+      expect((await receipt(`${key}:1`)).createdAt).toBe(
+        (await receipt(key)).createdAt,
+      );
+    }
+    time += 23 * 3600000 + 1;
+    const fresh = await apply({
+      idempotencyKey: key,
+      writes: [{ op: "task.create", input: { title: "Fresh" } }],
+    });
+    expect(fresh.failed).toBeUndefined();
+    expect(fresh.results[0].data).toMatchObject({ title: "Fresh" });
+  },
+);
+
 it("keeps the pairing code and prompt out of receipts and oversized results out of files", async () => {
   const apply = await applyAsOwner();
   const key = "pair-check";

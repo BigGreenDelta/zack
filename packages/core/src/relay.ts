@@ -16,6 +16,7 @@ import {
 } from "drizzle-orm";
 import { queueSignal } from "./agent-signals.ts";
 import type { LiveEvent } from "./contract.ts";
+import { resultRows } from "./db/index.ts";
 import * as s from "./db/schema.ts";
 import { forbidden, found, OpError, validation } from "./errors.ts";
 import type { Actor, OpContext } from "./ops/define.ts";
@@ -284,6 +285,9 @@ async function loadMessages(
   const rows = await ctx.db
     .select({
       message: s.relayMessage,
+      // Preserve the microseconds that order consecutive sends. A JS Date
+      // would round the delivered cursor down and replay the same message.
+      createdAt: sql<string>`to_char(${s.relayMessage.createdAt} at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`,
       sender,
       recipient,
       task: s.task.num,
@@ -300,11 +304,11 @@ async function loadMessages(
     )
     .limit(limit);
   return rows.map(
-    ({ message, sender, recipient, task }): RelayMessage => ({
+    ({ message, createdAt, sender, recipient, task }): RelayMessage => ({
       id: message.id,
       channel: message.channel,
       body: message.body,
-      createdAt: new Date(message.createdAt).toISOString(),
+      createdAt,
       replyToId: message.replyToId,
       metadata: message.metadata,
       sender,
@@ -342,6 +346,10 @@ function shortText(body: string, length = 140) {
 export const relayPath = (channel: string) =>
   `/#chat=${encodeURIComponent(channel)}`;
 
+// If a cascade deletes the newest row during a clock rollback, keep this
+// server's next send ahead of the timestamp already delivered to listeners.
+const lastSent = new WeakMap<RelayContext["db"], string>();
+
 export async function sendRelayMessage(
   ctx: RelayContext,
   input: {
@@ -373,13 +381,35 @@ export async function sendRelayMessage(
     await tx.execute(
       sql`select pg_advisory_xact_lock(hashtext('zack.relay'), 0)`,
     );
-    const [{ recent, latest }] = await tx
-      .select({
-        recent: sql<number>`(count(*) filter (where ${s.relayMessage.senderId} = ${ctx.actor.id}
-          and ${s.relayMessage.createdAt} > clock_timestamp() - interval '1 minute'))::int`,
-        latest: sql<string | null>`max(${s.relayMessage.createdAt})::text`,
-      })
-      .from(s.relayMessage);
+    // The time index starts with recipient_id. Probe its null range
+    // (shared channels) and one range per actor (DMs). Keep the lateral
+    // lookup bounded so Postgres needn't join against the full history.
+    // Only future timestamps can move the next insert past the DB clock.
+    const ranges = (predicate: SQL, cap: number) => sql`
+      (select created_at from ${s.relayMessage}
+        where recipient_id is null and ${predicate}
+        order by created_at desc nulls last limit ${cap})
+      union all
+      select recent.created_at from ${s.actor} a cross join lateral (
+        select created_at from ${s.relayMessage}
+        where recipient_id = a.id and ${predicate}
+        order by created_at desc nulls last limit ${cap}
+      ) recent`;
+    const recentRows = ranges(
+      sql`sender_id = ${ctx.actor.id}
+      and created_at >= statement_timestamp() - interval '1 minute'`,
+      limit,
+    );
+    const future = ranges(sql`created_at >= statement_timestamp()`, 1);
+    const [{ recent, latest }] = resultRows<{
+      recent: number;
+      latest: string | null;
+    }>(
+      await tx.execute(sql`
+        select (select count(*)::int from (${recentRows}) hits) as recent,
+               (select max(created_at)::text from (${future}) ahead) as latest
+      `),
+    );
     if (recent >= limit)
       throw new OpError(
         "conflict",
@@ -389,7 +419,9 @@ export async function sendRelayMessage(
     const [row] = await tx
       .insert(s.relayMessage)
       .values({
-        createdAt: sql`greatest(clock_timestamp(), ${latest}::timestamptz + interval '1 microsecond')`,
+        createdAt: sql`greatest(clock_timestamp(),
+          greatest(${latest}::timestamptz, ${lastSent.get(ctx.db) ?? null}::timestamptz)
+          + interval '1 microsecond')`,
         channel: target.channel,
         senderId: ctx.actor.id,
         recipientId: target.recipient?.id ?? null,
@@ -398,7 +430,11 @@ export async function sendRelayMessage(
         replyToId: input.replyToId ?? null,
         metadata: cleanMetadata(input.metadata, ctx.via),
       })
-      .returning({ id: s.relayMessage.id });
+      .returning({
+        id: s.relayMessage.id,
+        createdAt: s.relayMessage.createdAt,
+      });
+    lastSent.set(ctx.db, row.createdAt);
     return row;
   });
   const message = found(
@@ -602,76 +638,101 @@ export async function listRelayMessages(
   return { channel: target.channel, messages };
 }
 
-type Cursor = { at: string; id: string | null };
+// Keep the database timestamp as a string for sub-millisecond precision.
+export type RelayCursor = { createdAt: string; id: string | null };
 
 /** A position in a channel: a message id (exclusive) or an ISO time. */
-export async function relayCursor(
+async function resolveCursor(
   ctx: Pick<RelayContext, "db">,
   value: string,
-): Promise<Cursor> {
+): Promise<RelayCursor | undefined> {
   if (uuid.test(value)) {
     const [row] = await ctx.db
-      .select({ at: s.relayMessage.createdAt, id: s.relayMessage.id })
+      .select({ createdAt: s.relayMessage.createdAt, id: s.relayMessage.id })
       .from(s.relayMessage)
       .where(eq(s.relayMessage.id, value));
-    if (row) return { at: row.at, id: row.id };
+    return row;
   }
   const time = Date.parse(value);
   if (Number.isNaN(time))
     validation("Use an ISO time or a message id for since.");
-  return { at: new Date(time).toISOString(), id: null };
+  const createdAt = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{6}Z$/.test(value)
+    ? value
+    : new Date(time).toISOString();
+  return { createdAt, id: null };
 }
 
-function afterCursor(cursor: Cursor) {
+export async function relayCursor(
+  ctx: Pick<RelayContext, "db">,
+  value: string,
+) {
+  return found(await resolveCursor(ctx, value), "Message");
+}
+
+function afterCursor(cursor: RelayCursor) {
   return cursor.id
     ? or(
-        gt(s.relayMessage.createdAt, cursor.at),
+        gt(s.relayMessage.createdAt, cursor.createdAt),
         and(
-          eq(s.relayMessage.createdAt, cursor.at),
+          eq(s.relayMessage.createdAt, cursor.createdAt),
           gt(s.relayMessage.id, cursor.id),
         ),
       )
-    : gt(s.relayMessage.createdAt, cursor.at);
+    : gt(s.relayMessage.createdAt, cursor.createdAt);
 }
 
 /**
  * The id tie-break only applies to a cursor read from a message: an ISO
  * time has no id to compare (and "" is no uuid to Postgres).
  */
-function beforeCursor(cursor: Cursor) {
+function beforeCursor(cursor: RelayCursor) {
   return cursor.id
     ? or(
-        lt(s.relayMessage.createdAt, cursor.at),
+        lt(s.relayMessage.createdAt, cursor.createdAt),
         and(
-          eq(s.relayMessage.createdAt, cursor.at),
+          eq(s.relayMessage.createdAt, cursor.createdAt),
           lt(s.relayMessage.id, cursor.id),
         ),
       )
-    : lt(s.relayMessage.createdAt, cursor.at);
+    : lt(s.relayMessage.createdAt, cursor.createdAt);
 }
 
 /** Start a fresh listener at the committed tail, without replaying history. */
-export async function relayTail(ctx: Pick<RelayContext, "db" | "actor">) {
+export async function relayTail(
+  ctx: Pick<RelayContext, "db" | "actor">,
+  lastEventId?: string,
+  since?: string,
+): Promise<RelayCursor> {
+  // A removed sender takes their messages with them. A stale event id
+  // can still resume from an explicit since, or join the live tail.
+  for (const value of [lastEventId, since]) {
+    if (!value) continue;
+    const cursor = await resolveCursor(ctx, value);
+    if (cursor) return cursor;
+  }
   const [last] = await ctx.db
-    .select({ id: s.relayMessage.id })
+    .select({ id: s.relayMessage.id, createdAt: s.relayMessage.createdAt })
     .from(s.relayMessage)
     .where(visibleTo(ctx.actor.id))
     .orderBy(desc(s.relayMessage.createdAt), desc(s.relayMessage.id))
     .limit(1);
-  return last?.id ?? new Date(0).toISOString();
+  return last ?? { createdAt: new Date(0).toISOString(), id: null };
 }
 
 /** What a reconnecting listener missed, across every channel it can see. */
 export async function relayBacklog(
   ctx: Pick<RelayContext, "db" | "actor">,
   input: {
-    since: string;
+    since: string | RelayCursor;
     channel?: string | null;
     senderId?: string | null;
     limit?: number;
   },
 ) {
-  const cursor = await relayCursor(ctx, input.since);
+  const cursor =
+    typeof input.since === "string"
+      ? await relayTail(ctx, input.since)
+      : input.since;
   return loadMessages(
     ctx,
     and(

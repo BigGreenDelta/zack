@@ -18,6 +18,7 @@ import {
   listRelayChannels,
   listRelayMessages,
   type RelayContext,
+  type RelayCursor,
   type RelayMessage,
   relayBacklog,
   relayPageLimit,
@@ -276,7 +277,7 @@ export function createRelayHandler(runtime: () => Promise<RelayRuntime>) {
             channel: query("channel"),
             with: query("with"),
             from: query("from"),
-            since: text(request.headers.get("last-event-id")) ?? query("since"),
+            since: query("since"),
           });
         }
         default:
@@ -341,7 +342,11 @@ async function stream(
   // Establish the starting cursor before subscribing, then catch up from
   // it after subscribing. Commits in either gap are included. Bus events
   // are wakeups only: their publication order is independent of commit order.
-  let cursor = filter.since ?? (await relayTail(ctx));
+  let cursor = await relayTail(
+    ctx,
+    text(request.headers.get("last-event-id")),
+    filter.since,
+  );
   const filters = { channel, senderId: fromId };
   let pending = false;
   let wake: (() => void) | undefined;
@@ -377,7 +382,7 @@ async function stream(
         for (const message of backlog) {
           if (!wanted(message)) continue;
           chunk += `id: ${message.id}\ndata: ${JSON.stringify(message)}\n\n`;
-          cursor = message.id;
+          cursor = { createdAt: message.createdAt, id: message.id };
         }
         if (chunk) send(chunk);
         if (truncated) abort();
@@ -454,7 +459,7 @@ export const relayBacklogCap = 500;
 /** Every message after `since`, oldest first, paged up to the cap. */
 async function readBacklog(
   ctx: RelayContext,
-  since: string,
+  since: RelayCursor,
   filter: { channel: string | null; senderId: string | null },
 ) {
   const backlog: RelayMessage[] = [];
@@ -467,7 +472,7 @@ async function readBacklog(
     backlog.push(...page);
     if (page.length < limit) return { backlog, truncated: false };
     if (backlog.length >= relayBacklogCap) return { backlog, truncated: true };
-    cursor = page[page.length - 1].id;
+    cursor = page[page.length - 1];
   }
 }
 

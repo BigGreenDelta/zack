@@ -15,6 +15,7 @@ import {
   parseChannel,
   readRelayMessage,
   relayBacklog,
+  relayTail,
   scrubSecrets,
   sendRelayMessage,
 } from "../src/relay.ts";
@@ -367,6 +368,32 @@ describe("Sol-Loop round 1 regressions", () => {
     expect(count).toBe(30);
   });
 
+  it("counts just the sender's last minute across rooms and DMs", async () => {
+    const sender = await agent("mixed", leo);
+    const channel = "room:mixed";
+    await database.db.insert(schema.relayMessage).values([
+      ...Array.from({ length: 29 }, (_, i) => ({
+        senderId: sender.id,
+        channel: i % 2 ? channel : dmChannel(sender.id, leo.id),
+        recipientId: i % 2 ? null : leo.id,
+        body: "recent",
+      })),
+      {
+        senderId: sender.id,
+        channel,
+        body: "old",
+        createdAt: sql`clock_timestamp() - interval '2 minutes'`,
+      },
+      { senderId: mia.id, channel, body: "another sender" },
+    ]);
+    await expect(
+      sendRelayMessage(ctx(sender), { to: "mia", body: "last" }),
+    ).resolves.toMatchObject({ body: "last" });
+    await expect(
+      sendRelayMessage(ctx(sender), { channel, body: "over" }),
+    ).rejects.toMatchObject({ code: "conflict" });
+  });
+
   it("filters a backlog by sender in the query", async () => {
     const since = new Date(Date.now() - 1000).toISOString();
     const fromMia = await sendRelayMessage(ctx(mia), {
@@ -400,4 +427,31 @@ it("keeps the next commit after the last cursor even when the database clock mov
       (row) => row.id,
     ),
   ).toEqual([next.id]);
+});
+
+it("continues from an exact timestamp and id after the cursor disappears", async () => {
+  const channel = "room:deleted";
+  // Force consecutive sends into the same millisecond even on a slow CI host.
+  await database.db.insert(schema.relayMessage).values({
+    channel,
+    senderId: jp.id,
+    body: "before rollback",
+    createdAt: sql`date_trunc('second',clock_timestamp()) + interval '2 minutes'`,
+  });
+  const first = await sendRelayMessage(ctx(jp), { channel, body: "first" });
+  const cursor = await relayTail(ctx(leo), first.id);
+  expect(await relayBacklog(ctx(leo), { channel, since: first })).toEqual([]);
+  await database.db
+    .delete(schema.relayMessage)
+    .where(eq(schema.relayMessage.id, first.id));
+  const next = await sendRelayMessage(ctx(mia), { channel, body: "next" });
+  expect(
+    (await relayBacklog(ctx(leo), { channel, since: cursor })).map(
+      (row) => row.id,
+    ),
+  ).toEqual([next.id]);
+  expect(await relayBacklog(ctx(leo), { channel, since: first.id })).toEqual(
+    [],
+  );
+  expect((await relayTail(ctx(leo), first.id, first.createdAt)).id).toBeNull();
 });

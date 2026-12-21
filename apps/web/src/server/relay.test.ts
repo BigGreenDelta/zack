@@ -465,6 +465,35 @@ describe("reconnect backlog (S5)", () => {
     };
   }
 
+  it("keeps live and reconnected listeners open after deleting the delivered row", async () => {
+    const channel = "room:deleted";
+    const query = `channel=${channel}`;
+    const live = listen("leo", `?${query}`);
+    try {
+      await live.until(() => live.frames.some((f) => f.event === "ready"));
+      const first = await sendAs("jp", { channel, body: "first" });
+      await live.until(() => live.messages().some((m) => m.id === first.id));
+      await database.db
+        .delete(schema.relayMessage)
+        .where(eq(schema.relayMessage.id, first.id));
+      const resumed = open(query, first.id);
+      try {
+        const response = await resumed.response;
+        expect(response.status).toBe(200);
+        const next = await sendAs("mia", { channel, body: "next" });
+        await live.until(() => live.messages().some((m) => m.id === next.id));
+        expect(live.messages().map((m) => m.id)).toEqual([first.id, next.id]);
+        expect(
+          (await readStream(response, (text) => text.includes(next.id))).ids,
+        ).toEqual([next.id]);
+      } finally {
+        resumed.controller.abort();
+      }
+    } finally {
+      await live.close();
+    }
+  });
+
   it("replays more than one page of missed messages in order", async () => {
     const { since, ids } = await bulk("room:pages", 250);
     const { controller, response } = open("channel=room:pages", since);

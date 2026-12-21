@@ -204,7 +204,8 @@ pub(super) fn option_button(state: &State, item: &InboxItem, index: usize, optio
         .child(keycap(&(index + 1).to_string()))
         .child(label(caption, STRONG, color).max_w(220.0).truncate());
     if let Some(hint) = option.hint.as_deref().filter(|_| !armed) {
-        button = button.child(label(hint, META, text_3()).max_w(140.0).truncate());
+        // The hint sits on a tinted button, so it takes the secondary ink (≥ 5.2:1 there).
+        button = button.child(label(hint, META, text_2()).max_w(140.0).truncate());
     }
     if let Some(dir) = option.swipe {
         button = button.child(keycap(arrow(dir)));

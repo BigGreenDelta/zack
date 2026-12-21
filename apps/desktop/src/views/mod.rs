@@ -61,6 +61,10 @@ use rune::{Color, Cx, El, Icon, TextEdit, Transition, Tx, col, el, row, text_inp
 pub const TITLEBAR: f32 = 52.0;
 pub const RAIL: f32 = 240.0;
 const COMPACT_RAIL: f32 = 64.0;
+/// The rail's project tree: a group heading (pt 12 + line 16 + pb 4 + gap) and one project row.
+const RAIL_HEADING: f32 = 33.0;
+const RAIL_PROJECT: f32 = 31.0;
+const RAIL_DIVIDER: f32 = 9.0;
 pub const COLUMN: f32 = 760.0;
 
 pub fn icon(glyph: &'static Icon, size: f32, color: Color) -> El {
@@ -710,7 +714,7 @@ pub fn root(state: &State, cx: &mut Cx<State>) -> El {
         row()
             .w_full()
             .h_full()
-            .child(rail(state, look, insets))
+            .child(rail(state, look, insets, cx.window_size().1))
             .child(main),
     );
     let mut overlays = Vec::new();
@@ -879,6 +883,8 @@ fn nav_item(state: &State, screen: Screen, active: bool, badge: Option<usize>) -
                 .px(6.0)
                 .center()
                 .radius(999.0)
+                // The plain looks' solid Strom: white on deep blue (light), dark ink on light blue
+                // (dark), each ≥ 6.9:1.
                 .apply(|e| theme::chrome_drop(e, "#c3ccdc", 8.0, 0.45))
                 .child(label(count.to_string(), TextStyle::new(11.5, 650.0).mono(), on_chrome())),
         );
@@ -891,7 +897,7 @@ fn nav_item(state: &State, screen: Screen, active: bool, badge: Option<usize>) -
 
 use rune::TextStyle;
 
-fn rail(state: &State, look: Look, insets: rune::ChromeInsets) -> El {
+fn rail(state: &State, look: Look, insets: rune::ChromeInsets, win_h: f32) -> El {
     if state.shell.compact {
         return shell::compact_rail(state, look, insets);
     }
@@ -977,9 +983,34 @@ fn rail(state: &State, look: Look, insets: rune::ChromeInsets) -> El {
     nav = nav.child(row().w_full().center_y()
         .child(nav_item(state, Screen::Projects, screen == Screen::Projects, None).grow(1.0).min_w(0.0))
         .children(data.map(|_| round("rail-new-project", crate::i18n::messages::shell_new_project(), &icons::PLUS, State::new_project_from_rail))));
+    let more_items: Vec<Screen> = Screen::MORE
+        .into_iter()
+        .filter(|item| *item != Screen::Projects && state.screen_visible(*item))
+        .collect();
+    // The tree gets what the fixed rows leave, and holds only whole groups or a heading with at
+    // least one project under it: never a heading cut off empty under the bottom fade.
+    let nav_rows = 2 + Screen::NAV.into_iter().filter(|item| state.screen_visible(*item)).count();
+    let stack = |n: usize, h: f32, gap: f32| if n == 0 { 0.0 } else { n as f32 * h + (n - 1) as f32 * gap };
+    let fixed = (if band > 0.0 { band.max(TITLEBAR) } else { 64.0 })
+        + 44.0
+        + stack(nav_rows, 32.0, 2.0)
+        + RAIL_DIVIDER
+        + 12.0 + stack(more_items.len(), 32.0, 2.0)
+        + if state.time_on() { 46.0 } else { 0.0 }
+        + if data.is_some() { 60.0 } else { 0.0 }
+        + 6.0;
+    // Before the first layout the window has no size yet: show the whole tree.
+    // A short window still keeps two group headings with a project under each; the lower nav
+    // group scrolls instead.
+    let mut room = if win_h > 0.0 {
+        (win_h - fixed - 8.0).max(2.0 * (RAIL_HEADING + RAIL_PROJECT))
+    } else {
+        f32::INFINITY
+    };
+    let budget = room;
     let mut projects = col().w_full().gap(1.0);
     if let Some(data) = data {
-        for (tier, title) in [("firma", crate::i18n::messages::labels_tier_company()), ("produkt", crate::i18n::messages::labels_tier_products()), ("beratung", crate::i18n::messages::labels_tier_consulting())] {
+        'tiers: for (tier, title) in [("firma", crate::i18n::messages::labels_tier_company()), ("produkt", crate::i18n::messages::labels_tier_products()), ("beratung", crate::i18n::messages::labels_tier_consulting())] {
             let roots: Vec<_> = data
                 .projects
                 .iter()
@@ -988,21 +1019,35 @@ fn rail(state: &State, look: Look, insets: rune::ChromeInsets) -> El {
             if roots.is_empty() {
                 continue;
             }
+            let rows: Vec<(&crate::api::Project, bool)> = roots
+                .into_iter()
+                .flat_map(|project| {
+                    std::iter::once((project, false)).chain(
+                        data.projects
+                            .iter()
+                            .filter(move |p| p.parent_id.as_deref() == Some(project.id.as_str()))
+                            .map(|child| (child, true)),
+                    )
+                })
+                .collect();
+            if room < RAIL_HEADING + RAIL_PROJECT {
+                break 'tiers;
+            }
+            room -= RAIL_HEADING;
+            // Group headings read as labels, not hints: the secondary ink keeps them above
+            // 4.6:1 on every look.
             projects = projects.child(
-                label(title, EYEBROW, text_3())
+                label(title, EYEBROW, text_2())
                     .pl(10.0)
                     .pt(12.0)
                     .pb(4.0),
             );
-            for project in roots {
-                projects = projects.child(project_item(state, project, false));
-                for child in data
-                    .projects
-                    .iter()
-                    .filter(|p| p.parent_id.as_deref() == Some(project.id.as_str()))
-                {
-                    projects = projects.child(project_item(state, child, true));
+            for (project, child) in rows {
+                if room < RAIL_PROJECT {
+                    break 'tiers;
                 }
+                room -= RAIL_PROJECT;
+                projects = projects.child(project_item(state, project, child));
             }
         }
     }
@@ -1011,18 +1056,29 @@ fn rail(state: &State, look: Look, insets: rune::ChromeInsets) -> El {
         .px(12.0).pt(6.0).pb(6.0).gap(2.0)
         .scroll(rune::ScrollSpec { stick_bottom: false })
         .scroll_edge_fade(16.0);
-    for item in Screen::MORE.into_iter().filter(|item| *item != Screen::Projects && state.screen_visible(*item)) {
+    for item in more_items.iter().copied() {
         more = more.child(nav_item(state, item, screen == item, None));
     }
     // The project tree scrolls between the nav groups. In a short window the lower group can
     // also scroll, keeping the timer and account controls within reach.
+    let mut used = if budget.is_finite() { budget - room } else { 0.0 };
+    // When the lower group must scroll, end its viewport between two rows rather than through
+    // one: the tree takes the slack.
+    let more_h = 12.0 + stack(more_items.len(), 32.0, 2.0);
+    if used > 0.0 && win_h > 0.0 {
+        let space = win_h - (fixed - RAIL_DIVIDER - more_h) - RAIL_DIVIDER - (used + 6.0) - 12.0;
+        if space < more_h - 12.0 && space > 0.0 {
+            used += (space + 2.0) % 34.0;
+        }
+    }
     let tree = col()
         .key("rail-projects")
         .w_full()
         .grow(1.0)
         // Never squeezed to a sliver that shows half a heading: a short window keeps the
         // heading and a few projects, and the lower group scrolls instead.
-        .min_h(if data.is_some_and(|d| !d.projects.is_empty()) { 96.0 } else { 0.0 })
+        // Exactly the rows chosen above: never squeezed, so no heading is cut off empty.
+        .min_h(if used > 0.0 { used + 6.0 } else { 0.0 })
         .shrink()
         .px(12.0)
         .pb(6.0)
@@ -1037,6 +1093,8 @@ fn rail(state: &State, look: Look, insets: rune::ChromeInsets) -> El {
     .child(col().key("rail-search").w_full().px(12.0).pb(10.0).child(search))
     .child(col().key("rail-nav").w_full().px(12.0).child(nav))
     .child(tree)
+    // A hairline closes the project tree, so Alle Aufgaben never reads as one of its projects.
+    .child(col().key("rail-divider").w_full().px(22.0).py(4.0).child(el().w_full().h(1.0).fill(line_strong())))
     .child(more.key("rail-more"))
     .children(state.time_on().then(|| col().key("rail-timer").w_full().px(12.0).pb(6.0).child(time::shell_timer(state))));
     if let Some(user) = data.map(|d| &d.me) {

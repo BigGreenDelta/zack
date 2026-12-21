@@ -14,6 +14,7 @@ import {
 import { alias } from "drizzle-orm/pg-core";
 import { z } from "zod";
 import { requireAccess } from "../access.ts";
+import { queueSignal } from "../agent-signals.ts";
 import { isAreaOn, readAreas, requireEnabled } from "../areas.ts";
 import * as s from "../db/schema.ts";
 import { conflict, forbidden, found, OpError, validation } from "../errors.ts";
@@ -791,6 +792,7 @@ export function taskBlocked() {
 async function wakeDependents(
   ctx: RunContext,
   blocker: Task,
+  reason: "done" | "removed",
   unlinkedId?: string,
 ) {
   // After unlink the edge is gone. Check only its former target, otherwise
@@ -829,11 +831,29 @@ async function wakeDependents(
     await unsnoozeInboxForTarget(ctx.db, {
       taskId: ready.map((row) => row.id),
     });
-  for (const task of ready)
-    pushTaskUpdate(ctx, task, task.assigneeId ?? task.creatorId, {
+  for (const task of ready) {
+    const recipient = task.assigneeId ?? task.creatorId;
+    pushTaskUpdate(ctx, task, recipient, {
       kind: "unblocked",
+      reason,
       blocker: blocker.num,
     });
+    // The audit projection signals on status changes. Removing a link
+    // changes neither task, so it needs its own wake in this transaction.
+    if (unlinkedId && recipient && recipient !== ctx.actor.id)
+      await queueSignal(
+        ctx.db,
+        {
+          agentId: recipient,
+          actorId: ctx.actor.id,
+          taskId: task.id,
+          kind: "blocker",
+          at: stamp(ctx),
+          message: `Z-${task.num} is no longer blocked · read task.get Z-${task.num}`,
+        },
+        ctx.actor.kind === "agent" ? { chain: { taskId: task.id } } : {},
+      );
+  }
 }
 
 export async function transition(
@@ -984,7 +1004,7 @@ export async function transition(
     task.status !== "done" &&
     task.status !== "trash"
   )
-    await wakeDependents(ctx, changed);
+    await wakeDependents(ctx, changed, next === "done" ? "done" : "removed");
   if (next === "done" && changed.projectId) {
     await ctx.audit.insert("timeline", {
       projectId: changed.projectId,
@@ -2100,7 +2120,7 @@ const unlink = defineOp({
       first.status !== "done" &&
       first.status !== "trash"
     )
-      plan.quietly(() => wakeDependents(ctx, first, link.toId));
+      plan.quietly(() => wakeDependents(ctx, first, "removed", link.toId));
     return plan.finish("Removed task link.");
   },
 });
