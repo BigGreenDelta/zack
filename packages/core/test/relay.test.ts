@@ -151,7 +151,12 @@ describe("direct messages", () => {
       ).rejects.toMatchObject({ code: "forbidden" });
     }
 
-    const { channels } = await listRelayChannels(ctx(jp));
+    const { channels, actors } = await listRelayChannels(ctx(jp));
+    // Writing is being seen; who never did anything stays unknown.
+    expect(actors.find((a) => a.id === leo.id)?.lastSeenAt).toBe(
+      new Date(sent.createdAt).toISOString(),
+    );
+    expect(actors.find((a) => a.id === scout.id)?.lastSeenAt).toBeNull();
     const dm = channels.find((c) => c.channel === sent.channel);
     expect(dm?.with?.handle).toBe("leo");
     expect(dm?.latest?.body).toBe("Kannst du kurz auf Z-1 schauen?");

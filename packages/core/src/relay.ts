@@ -273,6 +273,17 @@ const sender = {
   kind: s.actor.kind,
 };
 
+// Both relay indexes store created_at descending, nulls last. The column is
+// never null, but Postgres walks an index only for the order it is stored in.
+const newestFirst = [
+  sql`${s.relayMessage.createdAt} desc nulls last`,
+  sql`${s.relayMessage.id} desc nulls last`,
+];
+const oldestFirst = [
+  sql`${s.relayMessage.createdAt} asc nulls first`,
+  sql`${s.relayMessage.id} asc nulls first`,
+];
+
 async function loadMessages(
   ctx: Pick<RelayContext, "db">,
   where: SQL | undefined,
@@ -297,12 +308,7 @@ async function loadMessages(
     .innerJoin(s.actor, eq(s.actor.id, s.relayMessage.senderId))
     .leftJoin(s.task, eq(s.task.id, s.relayMessage.taskId))
     .where(where)
-    .orderBy(
-      order === "asc"
-        ? asc(s.relayMessage.createdAt)
-        : desc(s.relayMessage.createdAt),
-      order === "asc" ? asc(s.relayMessage.id) : desc(s.relayMessage.id),
-    )
+    .orderBy(...(order === "asc" ? oldestFirst : newestFirst))
     .limit(limit);
   return rows.map(
     ({ message, createdAt, sender, recipient, task }): RelayMessage => ({
@@ -382,33 +388,19 @@ export async function sendRelayMessage(
     await tx.execute(
       sql`select pg_advisory_xact_lock(hashtext('zack.relay'), 0)`,
     );
-    // The time index starts with recipient_id. Probe its null range
-    // (shared channels) and one range per actor (DMs). Keep the lateral
-    // lookup bounded so Postgres needn't join against the full history.
-    // Only future timestamps can move the next insert past the DB clock.
-    const ranges = (predicate: SQL, cap: number) => sql`
-      (select created_at from ${s.relayMessage}
-        where recipient_id is null and ${predicate}
-        order by created_at desc nulls last limit ${cap})
-      union all
-      select recent.created_at from ${s.actor} a cross join lateral (
-        select created_at from ${s.relayMessage}
-        where recipient_id = a.id and ${predicate}
-        order by created_at desc nulls last limit ${cap}
-      ) recent`;
-    const recentRows = ranges(
-      sql`sender_id = ${ctx.actor.id}
-      and created_at >= statement_timestamp() - interval '1 minute'`,
-      limit,
-    );
-    const future = ranges(sql`created_at >= statement_timestamp()`, 1);
+    // Only a future timestamp can move the next insert past the DB clock.
     const [{ recent, latest }] = resultRows<{
       recent: number;
       latest: string | null;
     }>(
       await tx.execute(sql`
-        select (select count(*)::int from (${recentRows}) hits) as recent,
-               (select max(created_at)::text from (${future}) ahead) as latest
+        select (select count(*)::int from (
+                 select 1 from ${s.relayMessage}
+                 where sender_id = ${ctx.actor.id}
+                   and created_at >= statement_timestamp() - interval '1 minute'
+                 limit ${limit}) hits) as recent,
+               (select max(created_at)::text from ${s.relayMessage}
+                 where created_at >= statement_timestamp()) as latest
       `),
     );
     if (recent >= limit)
@@ -546,13 +538,15 @@ export async function listRelayChannels(
   const latest = counts.length
     ? await loadMessages(
         ctx,
+        // One index probe per channel instead of a sort of every message.
         sql`${s.relayMessage.id} in (
-          select distinct on (m.channel) m.id from ${s.relayMessage} m
-          where m.channel in (${sql.join(
-            counts.map((c) => sql`${c.channel}`),
+          select (
+            select m.id from ${s.relayMessage} m where m.channel = c.channel
+            order by m.created_at desc nulls last, m.id desc limit 1
+          ) from (values ${sql.join(
+            counts.map((c) => sql`(${c.channel})`),
             sql`, `,
-          )})
-          order by m.channel, m.created_at desc, m.id desc
+          )}) c(channel)
         )`,
         "desc",
         counts.length,
@@ -560,10 +554,12 @@ export async function listRelayChannels(
     : [];
   const byChannel = new Map(latest.map((m) => [m.channel, m]));
 
+  // `${s.actor}.id`, not `${s.actor.id}`: a select from one table drops the table
+  // name, and the subquery would then compare with its own id.
   const seen = sql<string | null>`greatest(
-    (select max(t.last_used_at) from ${s.apiToken} t where t.actor_id = ${s.actor.id} and t.revoked_at is null),
-    (select max(c.last_used_at) from ${s.agentConnection} c where c.agent_id = ${s.actor.id} and c.revoked_at is null),
-    (select max(m.created_at) from ${s.relayMessage} m where m.sender_id = ${s.actor.id})
+    (select max(t.last_used_at) from ${s.apiToken} t where t.actor_id = ${s.actor}.id and t.revoked_at is null),
+    (select max(c.last_used_at) from ${s.agentConnection} c where c.agent_id = ${s.actor}.id and c.revoked_at is null),
+    (select max(m.created_at) from ${s.relayMessage} m where m.sender_id = ${s.actor}.id)
   )`;
   const people = await ctx.db
     .select({ ...sender, color: s.actor.color, lastSeenAt: seen })
@@ -685,32 +681,21 @@ export async function relayCursor(
   return found(await resolveCursor(ctx, value), "Message");
 }
 
-function afterCursor(cursor: RelayCursor) {
-  return cursor.id
-    ? or(
-        gt(s.relayMessage.createdAt, cursor.createdAt),
-        and(
-          eq(s.relayMessage.createdAt, cursor.createdAt),
-          gt(s.relayMessage.id, cursor.id),
-        ),
-      )
-    : gt(s.relayMessage.createdAt, cursor.createdAt);
+// Row comparisons, so the index finds the page instead of filtering for it.
+function afterCursor({ createdAt, id }: RelayCursor) {
+  return id
+    ? sql`(${s.relayMessage.createdAt}, ${s.relayMessage.id}) > (${createdAt}::timestamptz, ${id}::uuid)`
+    : gt(s.relayMessage.createdAt, createdAt);
 }
 
 /**
  * The id tie-break only applies to a cursor read from a message: an ISO
  * time has no id to compare (and "" is no uuid to Postgres).
  */
-function beforeCursor(cursor: RelayCursor) {
-  return cursor.id
-    ? or(
-        lt(s.relayMessage.createdAt, cursor.createdAt),
-        and(
-          eq(s.relayMessage.createdAt, cursor.createdAt),
-          lt(s.relayMessage.id, cursor.id),
-        ),
-      )
-    : lt(s.relayMessage.createdAt, cursor.createdAt);
+function beforeCursor({ createdAt, id }: RelayCursor) {
+  return id
+    ? sql`(${s.relayMessage.createdAt}, ${s.relayMessage.id}) < (${createdAt}::timestamptz, ${id}::uuid)`
+    : lt(s.relayMessage.createdAt, createdAt);
 }
 
 /** Start a fresh listener at the committed tail, without replaying history. */
@@ -730,7 +715,7 @@ export async function relayTail(
     .select({ id: s.relayMessage.id, createdAt: s.relayMessage.createdAt })
     .from(s.relayMessage)
     .where(visibleTo(ctx.actor.id))
-    .orderBy(desc(s.relayMessage.createdAt), desc(s.relayMessage.id))
+    .orderBy(...newestFirst)
     .limit(1);
   return last ?? { createdAt: new Date(0).toISOString(), id: null };
 }

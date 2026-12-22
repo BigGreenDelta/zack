@@ -5,7 +5,6 @@ import {
   createCrmContact,
   getCrmContact,
   listCrmContacts,
-  listProjectMeetingsForCrm,
   logCrmInteraction,
   updateCrmContact,
 } from "../src/crm.ts";
@@ -257,13 +256,6 @@ it("limits meeting links and metadata to live, visible meetings in this project"
     meetingTitle: null,
   });
   expect(theirs.meetings.map((m) => m.id)).toEqual([shared.id]);
-  const view = await listProjectMeetingsForCrm(ctx(jp), "sales");
-  expect(
-    view.interactions.every(
-      (row) => row.kind === "meeting" && row.projectId === projectId,
-    ),
-  ).toBe(true);
-  expect(view.meetings).toEqual(theirs.meetings);
 });
 
 it.each(["move", "delete"] as const)(

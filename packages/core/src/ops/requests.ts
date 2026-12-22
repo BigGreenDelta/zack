@@ -287,10 +287,6 @@ function questionWithCopy(row: Request, copy: RequestCopy) {
   return { ...question, generatedCopy: { ...question.generatedCopy, ...copy } };
 }
 
-/** The person's card for a request: the link to pass on as it is. */
-export const requestCardUrl = (ctx: Pick<OpContext, "origin">, id: string) =>
-  workspaceUrl(ctx, `/inbox?r=${id}`);
-
 /**
  * What an agent gets back when it asks a person: the request, its card's
  * link and what to do with it. The person answers on the card; the agent
@@ -871,34 +867,6 @@ const needOf = (row: Request) => ({
 });
 
 /**
- * Rule G: would this agent get the need without its owner's release? The
- * same handoffRoute that routes it decides; list, prime and claim ask here.
- */
-async function releasedToMe(ctx: RunContext, row: Request) {
-  if (ctx.actor.kind !== "agent" || !row.handoff) return false;
-  // As stored now, as routing reads them: a profile may have changed, and
-  // a disabled asker's need reaches nobody.
-  const people = await ctx.db
-    .select()
-    .from(actor)
-    .where(
-      and(
-        inArray(actor.id, [row.ownerId, ctx.actor.id, row.requesterId]),
-        activeActor(),
-      ),
-    );
-  const owner = people.find((item) => item.id === row.ownerId);
-  const self = people.find((item) => item.id === ctx.actor.id);
-  if (!owner || !self || !people.some((item) => item.id === row.requesterId))
-    return false;
-  const { tag, sharedText, question } = needOf(row);
-  return handoffRoute(ctx, owner, self, tag, sharedText, question).then(
-    (route) => !!route.decision,
-    () => false,
-  );
-}
-
-/**
  * Rule G: all that someone not yet a participant sees of a pending need,
  * built here only. Its text only when the need would reach this agent
  * without a release; never its thread, task or run.
@@ -919,6 +887,62 @@ function pendingNeed(
       ? { why: row.question.activity, done: row.handoff?.evidenceNeeded }
       : {}),
   };
+}
+
+/**
+ * Rule G for a page of needs: would this agent get each one without its
+ * owner's release? The same rule that routes it decides (routeTo);
+ * list and prime ask here, with one read of everyone it depends on.
+ */
+async function pendingNeeds(
+  ctx: RunContext,
+  rows: { row: Request; from: string }[],
+) {
+  const ids = rows.flatMap(({ row }) => [row.ownerId, row.requesterId]);
+  // As stored now, as routing reads them: a profile may have changed, and
+  // a disabled asker's need reaches nobody.
+  const people = new Map(
+    ctx.actor.kind === "agent" && rows.length
+      ? (
+          await ctx.db
+            .select()
+            .from(actor)
+            .where(
+              inArray(actor.id, [
+                ...new Set([
+                  ...ids,
+                  ctx.actor.id,
+                  ...(ctx.actor.ownerId ? [ctx.actor.ownerId] : []),
+                ]),
+              ]),
+            )
+        ).map((person) => [person.id, person])
+      : [],
+  );
+  const active = (id: string | null) => {
+    const person = id ? people.get(id) : undefined;
+    return person && !person.disabledAt && !person.removedAt
+      ? person
+      : undefined;
+  };
+  const self = active(ctx.actor.id);
+  return rows.map(({ row, from }) => {
+    const owner = active(row.ownerId);
+    if (!row.handoff || !owner || !self?.ownerId || !active(row.requesterId))
+      return pendingNeed(row, from, false);
+    const person = people.get(self.ownerId);
+    const reviewer = samePerson(owner, self)
+      ? owner
+      : person?.kind === "human" && !person.disabledAt && person;
+    const { tag, sharedText, question } = needOf(row);
+    return pendingNeed(
+      row,
+      from,
+      !!reviewer &&
+        !!routeTo(ctx, owner, self, reviewer, tag, sharedText, question)
+          .decision,
+    );
+  });
 }
 
 const list = defineOp({
@@ -1022,11 +1046,7 @@ const list = defineOp({
     if (input.available)
       return {
         requests: [],
-        available: await Promise.all(
-          page.map(async ({ row, from }) =>
-            pendingNeed(row, from, await releasedToMe(ctx, row)),
-          ),
-        ),
+        available: await pendingNeeds(ctx, page),
         before: rows.length > limit ? rows[limit - 1].row.id : null,
       };
     const origins = await answerOrigins(
@@ -2195,6 +2215,20 @@ async function handoffRoute(
         )
     : [owner];
   if (!recipient) forbidden("This agent needs an active owner.");
+  return routeTo(ctx, owner, target, recipient, tag, sharedText, question);
+}
+
+/** The route itself, once the receiving agent's person is known. */
+function routeTo(
+  ctx: OpContext,
+  owner: OpContext["actor"],
+  target: OpContext["actor"],
+  recipient: OpContext["actor"],
+  tag: string | null,
+  sharedText: boolean,
+  question: boolean,
+) {
+  const cross = !samePerson(owner, target);
   const grant =
     cross &&
     sharedText &&
@@ -3438,11 +3472,7 @@ export async function availableHandoffs(ctx: RunContext) {
     .where(and(claimableNeeds(ctx), requestTaskVisibility(ctx, request.taskId)))
     .orderBy(asc(request.deadline), asc(request.createdAt), asc(request.id))
     .limit(11);
-  return Promise.all(
-    rows.map(async ({ row, from }) =>
-      pendingNeed(row, from, await releasedToMe(ctx, row)),
-    ),
-  );
+  return pendingNeeds(ctx, rows);
 }
 
 function deadlineFor(ctx: OpContext, deadline: string) {

@@ -16,7 +16,7 @@ import {
   isPersonal,
   keyRef,
   personOf,
-  standing,
+  standingPaths,
   storedName,
   visibleBundle,
 } from "./key-bundles.ts";
@@ -231,80 +231,82 @@ const overview = defineOp({
         name: g.name,
         members: g.members.map((id) => who(id).handle).filter(Boolean),
       })),
-      bundles: await Promise.all(
-        bundles.map(async (b) => {
-          const mine = b.ownerId === me;
-          const usable =
-            !!self &&
-            (await standing(ctx, b, { ...self } as typeof actor.$inferSelect));
-          return {
-            name: b.name,
-            personal: isPersonal(b),
-            purpose: b.purpose,
-            owner: who(b.ownerId),
-            mine,
-            // You can reveal and copy here without a request.
-            usable: usable && (!b.alwaysAsk || mine),
-            alwaysAsk: b.alwaysAsk,
-            lowRisk: b.lowRisk,
-            rotationUrl: b.rotationUrl,
-            access: {
-              people: b.standing.map(who),
-              roles: b.roles,
-              groups: b.groups.map(
-                (id) => groups.find((g) => g.id === id)?.name ?? "",
+      bundles: bundles.map((b) => {
+        const mine = b.ownerId === me;
+        const usable =
+          !!self &&
+          standingPaths(
+            b,
+            self,
+            groups.filter((g) => b.groups.includes(g.id)),
+          ).length > 0;
+        return {
+          name: b.name,
+          personal: isPersonal(b),
+          purpose: b.purpose,
+          owner: who(b.ownerId),
+          mine,
+          // You can reveal and copy here without a request.
+          usable: usable && (!b.alwaysAsk || mine),
+          alwaysAsk: b.alwaysAsk,
+          lowRisk: b.lowRisk,
+          rotationUrl: b.rotationUrl,
+          access: {
+            people: b.standing.map(who),
+            roles: b.roles,
+            groups: b.groups.map(
+              (id) => groups.find((g) => g.id === id)?.name ?? "",
+            ),
+          },
+          keys: b.variables.map((name) => {
+            const latest = versions.find(
+              (v) => v.bundleId === b.id && v.name === name,
+            );
+            return {
+              name,
+              services: Object.keys(b.aliases).filter(
+                (alias) => b.aliases[alias] === name,
               ),
-            },
-            keys: b.variables.map((name) => {
-              const latest = versions.find(
-                (v) => v.bundleId === b.id && v.name === name,
-              );
+              version: latest?.version ?? 0,
+              changedAt: latest?.createdAt ?? null,
+            };
+          }),
+          grants: grants
+            .filter(
+              (g) =>
+                g.bundleId === b.id &&
+                g.revision === b.revision &&
+                (mine || g.personId === me || g.requesterId === ctx.actor.id),
+            )
+            .map((g) => {
+              const extendable =
+                g.personId === ctx.actor.id &&
+                ctx.actor.kind === "human" &&
+                canExtend(g);
               return {
-                name,
-                services: Object.keys(b.aliases).filter(
-                  (alias) => b.aliases[alias] === name,
-                ),
-                version: latest?.version ?? 0,
-                changedAt: latest?.createdAt ?? null,
+                id: g.id,
+                batch: g.batchId,
+                to: who(g.requesterId),
+                person: who(g.personId),
+                names: g.selected,
+                fetched: g.fetched,
+                until: g.expiresAt,
+                automatic: g.automatic,
+                machine: g.machine,
+                connectionId: g.connectionId,
+                canExtend: extendable,
+                extensionTargetIds: extendable
+                  ? targets
+                      .filter(
+                        ({ agentId, machine, id }) =>
+                          !sameDestination(g, agentId, machine, id),
+                      )
+                      .map(({ id }) => id)
+                  : [],
               };
             }),
-            grants: grants
-              .filter(
-                (g) =>
-                  g.bundleId === b.id &&
-                  g.revision === b.revision &&
-                  (mine || g.personId === me || g.requesterId === ctx.actor.id),
-              )
-              .map((g) => {
-                const extendable =
-                  g.personId === ctx.actor.id &&
-                  ctx.actor.kind === "human" &&
-                  canExtend(g);
-                return {
-                  id: g.id,
-                  batch: g.batchId,
-                  to: who(g.requesterId),
-                  person: who(g.personId),
-                  names: g.selected,
-                  fetched: g.fetched,
-                  until: g.expiresAt,
-                  automatic: g.automatic,
-                  machine: g.machine,
-                  connectionId: g.connectionId,
-                  canExtend: extendable,
-                  extensionTargetIds: extendable
-                    ? targets
-                        .filter(
-                          ({ agentId, machine, id }) =>
-                            !sameDestination(g, agentId, machine, id),
-                        )
-                        .map(({ id }) => id)
-                    : [],
-                };
-              }),
-          };
-        }),
-      ),
+        };
+      }),
     };
   },
 });

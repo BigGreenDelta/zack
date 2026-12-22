@@ -450,3 +450,28 @@ it("keeps the welcome page's lookup out of caches and referrers", async () => {
   expect(pageHeaders.at(-1)?.get("cache-control")).toBe("no-store");
   expect(pageHeaders.at(-1)?.get("referrer-policy")).toBe("same-origin");
 });
+
+it("looks a session up once per page request, and again for the next request or a check", async () => {
+  await api("/email-otp/send-verification-otp", {
+    email: "allowed@example.test",
+    type: "sign-in",
+  });
+  const cookie = cookies(
+    await api("/sign-in/email-otp", {
+      email: "allowed@example.test",
+      otp: mails.at(-1)?.code,
+    }),
+  );
+  const request = new Headers({ cookie });
+  const identify = () =>
+    Promise.all([1, 2, 3].map(() => auth.sessionIdentity(request)));
+  const once = await database.statements(() => auth.sessionIdentity(request));
+  expect(once.length).toBeGreaterThan(0);
+  // The other operations of the same page reuse it.
+  expect(await database.statements(identify)).toEqual([]);
+  expect((await identify())[0]?.actor.userId).toBeTruthy();
+
+  await database.db.delete(s.session);
+  expect(await auth.sessionIdentity(request, true)).toBeNull();
+  expect(await auth.sessionIdentity(new Headers({ cookie }))).toBeNull();
+});

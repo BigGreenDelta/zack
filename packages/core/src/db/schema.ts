@@ -567,7 +567,15 @@ export const source = pgTable(
       .unique()
       .references(() => file.id),
   },
-  (t) => [index().on(t.projectId)],
+  (t) => [
+    index().on(t.projectId),
+    index("source_search_de")
+      .using("gin", sql`to_tsvector('german', ${sourceSearchText(t)})`)
+      .where(indexableText(t.title, t.text)),
+    index("source_search_simple")
+      .using("gin", sql`to_tsvector('simple', ${sourceSearchText(t)})`)
+      .where(indexableText(t.title, t.text)),
+  ],
 );
 export type RunPreference = {
   agentId: string;
@@ -843,7 +851,10 @@ export const comment = pgTable(
     resolvedAt: time("resolved_at"),
     resolvedBy: uuid("resolved_by").references(() => actor.id),
   },
-  (t) => [index().on(t.taskId, t.createdAt)],
+  (t) => [
+    index().on(t.taskId, t.createdAt),
+    index("comment_body_trgm").using("gin", sql`lower(${t.body}) gin_trgm_ops`),
+  ],
 );
 export const timeWeek = pgTable(
   "time_week",
@@ -1302,6 +1313,10 @@ export const event = pgTable(
     index().on(t.entity, t.entityId, t.at),
     index().on(t.actorId, t.at),
     index().on(t.at),
+    // Whether a run ever worked on a task, asked each time an agent closes one.
+    index("event_run_start_task")
+      .on(sql`(${t.after}->>'taskId')`)
+      .where(sql`${t.op} = 'run.start'`),
   ],
 );
 // Search expressions shared by the GIN indexes and the queries that use them;
@@ -1316,6 +1331,17 @@ export function docSearchText(t: {
 }
 export function taskSearchText(t: { title: AnyPgColumn; body: AnyPgColumn }) {
   return sql`(${t.title} || ' ' || coalesce(${t.body}, ''))`;
+}
+export function sourceSearchText(t: { title: AnyPgColumn; text: AnyPgColumn }) {
+  return sql`(${t.title} || ' ' || ${t.text})`;
+}
+/**
+ * A tsvector holds at most 1 MB; a transcript has up to 2,000,000 characters.
+ * Longer texts stay out of the index, or filing them would fail; search
+ * reads those one by one.
+ */
+export function indexableText(title: AnyPgColumn, text: AnyPgColumn) {
+  return sql`octet_length(${title}) + coalesce(octet_length(${text}), 0) <= 250000`;
 }
 export const doc = pgTable(
   "doc",
@@ -1443,6 +1469,12 @@ export const timelineEntry = pgTable(
   (t) => [
     index().on(t.projectId, t.at),
     index().on(t.taskId),
+    index("timeline_entry_search_de")
+      .using("gin", sql`to_tsvector('german', ${taskSearchText(t)})`)
+      .where(indexableText(t.title, t.body)),
+    index("timeline_entry_search_simple")
+      .using("gin", sql`to_tsvector('simple', ${taskSearchText(t)})`)
+      .where(indexableText(t.title, t.body)),
     check("timeline_level", sql`${t.level} between 1 and 3`),
   ],
 );
@@ -3517,7 +3549,8 @@ export const relayMessage = pgTable(
   },
   (t) => [
     index().on(t.channel, t.createdAt.desc()),
-    index().on(t.recipientId, t.createdAt.desc()),
+    // Every open stream reads the newest messages across its channels.
+    index().on(t.createdAt.desc(), t.id.desc()),
     check("relay_message_body", sql`char_length(${t.body}) between 1 and 4000`),
   ],
 );

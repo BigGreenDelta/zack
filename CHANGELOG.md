@@ -12,6 +12,7 @@ All notable changes to Zack are listed here. The format follows
 - The desktop app catches up with the web: snooze an Inbox card (H), peek at a task from any list
   (Space), set a project's health, and see on Today what agents finished in the last 24 hours. Its
   sidebar has the web's places in the web's order; Backlog opens from Today, with G B or the palette.
+- Search, `prime`, the 24-hour pulse, chat and page loads answer faster in larger workspaces. `prime` holds the workspace write lock only while it saves its checkpoint, and an agent with hundreds of waiting signals reads them at once. The update adds database indexes and turns Postgres JIT compilation off for Zack's database; see [Deploy](docs/deploy.md#deploy).
 
 ## [0.6.1] - 2026-12-12
 

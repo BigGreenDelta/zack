@@ -385,3 +385,38 @@ it("builds the project outlook from open work, actual deadlines, milestones and 
     scheduled.title,
   ]);
 });
+
+it("files a text too long for the search index and still finds it", async () => {
+  // One just inside the index's limit, all distinct words, and one past it.
+  const long = `Der Zinnoberton kommt aus Lüttich.\n\n${Array.from({ length: 24_000 }, (_, i) => `w${(i * 7919).toString(36)}q`).join(" ")}`;
+  expect(Buffer.byteLength(long)).toBeLessThan(250_000);
+  const longer = `Der Kobaltton kommt aus Namur.\n\n${"weiter so ".repeat(30_000)}`;
+  expect(Buffer.byteLength(longer)).toBeGreaterThan(250_000);
+  await database.db.insert(schema.source).values(
+    [long, longer].map((text, i) => ({
+      kind: "transcript" as const,
+      title: `Tonprobe ${i}`,
+      text,
+      occurredAt: daysAgo(1),
+      createdBy: owner.id,
+      status: "ready" as const,
+    })),
+  );
+  await database.db.insert(schema.timelineEntry).values({
+    at: daysAgo(1),
+    kind: "note",
+    title: "Nachtrag",
+    body: longer.replace("Kobaltton", "Umbraton"),
+    actorId: owner.id,
+  });
+  for (const [query, type] of [
+    ["Zinnoberton", "source"],
+    ["Kobaltton", "source"],
+    ["Umbraton", "timeline"],
+  ]) {
+    const { passages } = await callOp(ctx(owner), "search", { query });
+    expect(passages).toMatchObject([
+      { type, passage: expect.stringContaining(query) },
+    ]);
+  }
+});

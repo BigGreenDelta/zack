@@ -533,10 +533,6 @@ export function registerSignalProvider(provider: DaySignalProvider) {
   else providers.push(provider);
 }
 
-export function listSignalProviders(): readonly DaySignalProvider[] {
-  return providers;
-}
-
 function mergeSignals(signals: DaySignal[]): DaySignal[] {
   const sorted = [...signals].sort(
     (a, b) => Date.parse(a.startedAt) - Date.parse(b.startedAt),
