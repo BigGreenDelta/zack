@@ -791,7 +791,7 @@ pub fn root(state: &State, cx: &mut Cx<State>) -> El {
     } else {
         error.map(|message| toast(message, look))
     };
-    let toasts = [Some(top_toasts), activity_toast(state, cx), error]
+    let toasts = [Some(top_toasts), activity_toast(state, cx, !overlays.is_empty()), error]
         .into_iter().flatten();
     if let Some(top) = overlays.last_mut().filter(|top| top.key_ref().is_none()) {
         top.set_key("context-modal-scope");
@@ -1262,9 +1262,19 @@ pub fn browser_button() -> El {
     round("open-browser", messages::desktop_app_open_in_browser(), &icons::EXTERNAL, State::open_in_browser)
 }
 
-/// Anchor action feedback at the lower right, clear of page headings and their actions.
-fn activity_toast(state: &State, cx: &Cx<State>) -> Option<El> {
+/// Anchor action feedback at the lower right, clear of page headings and their actions. Every
+/// sheet has its buttons there, so over one the notice sits at the lower left, beside a sheet
+/// at the right edge.
+fn activity_toast(state: &State, cx: &Cx<State>, sheet: bool) -> Option<El> {
     let (caption, undo) = state.activity.notice.as_ref()?;
+    let mut width = 440.0_f32;
+    if sheet {
+        for side in ["task-panel", "asse-detail-sheet", "crm-contact"] {
+            if let Some(left) = cx.layout_with(side, |[x, _, _, _]| x) {
+                width = width.min((left - 26.0).max(160.0));
+            }
+        }
+    }
     let mut bottom = 18.0_f32;
     let toast_left = cx.layout_with("activity-toast", |[x, _, _, _]| x);
     for control in ["new-task", "selection-bar"] {
@@ -1276,9 +1286,9 @@ fn activity_toast(state: &State, cx: &Cx<State>) -> Option<El> {
     }
     Some(
         row()
-            .pin(None, None, Some(18.0), Some(bottom))
+            .pin(sheet.then_some(18.0), None, (!sheet).then_some(18.0), Some(if sheet { 18.0 } else { bottom }))
             .child(floating_overlay(
-                row().key("activity-toast").role("status").max_w(440.0)
+                row().key("activity-toast").role("status").max_w(width)
                     .padding(10.0).gap(8.0).center_y().radius(16.0)
                     .child(label(caption, META_STRONG, text_1()).wrap())
                     .children((*undo).then(|| ghost("activity-undo", messages::desktop_app_undo(), None, State::undo_last))),

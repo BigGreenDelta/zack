@@ -62,6 +62,10 @@ pub fn view(state: &State, panel: &Panel, look: Look, insets: rune::ChromeInsets
     if let Some(decision) = &task.decision {
         body = body.child(label(&decision.label(), META_STRONG, bernstein()).w_full().wrap_anywhere());
     }
+    // What it waits for; the links themselves are further down.
+    if let Some(reason) = task.blocker_text().filter(|_| task.blocker.is_none()) {
+        body = body.child(label(&reason, META_STRONG, bernstein()).w_full().wrap_anywhere());
+    }
     if let Some(blocker) = &task.blocker {
         let unblock = task.clone();
         body = body.child(

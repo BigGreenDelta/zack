@@ -244,10 +244,10 @@ fn meta_line(state: &State, task: &Task, board: bool) -> El {
         meta = meta.child(label(&decision.label(), META, bernstein()).min_w(0.0).truncate());
     }
     if board { return meta; }
-    let note = task
-        .blocker
-        .as_ref()
-        .map(|b| (b.as_str(), bernstein()))
+    let reason = task.blocker_text();
+    let note = reason
+        .as_deref()
+        .map(|b| (b, bernstein()))
         .or_else(|| {
             (state.model.screen == Screen::Backlog || state.model.screen == Screen::Pinnwand)
                 .then(|| task.preview.as_deref().filter(|p| !p.trim().is_empty()))
@@ -612,7 +612,7 @@ fn board(state: &State, tasks: &[&Task], look: Look) -> El {
                         20.0,
                     )),
             );
-            if let Some(reason) = task.blocker.as_deref() {
+            if let Some(reason) = task.blocker_text() {
                 card = card.child(label(reason, META, bernstein()).w_full().wrap());
             }
             if state.lists.selection.marked(task.num, state.lists.board_selected == Some(task.num)) {

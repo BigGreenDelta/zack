@@ -24,6 +24,84 @@ struct Described {
     num: Option<u32>,
 }
 
+/// What an entity is called after "changed", as the web's `entityKey`. `None` is bookkeeping:
+/// it means nothing to a person and stays out of the list.
+fn noun(entity: &str) -> Option<&'static str> {
+    Some(match entity {
+        "task" => messages::desktop_history_a_task(),
+        "comment" => messages::desktop_history_a_comment(),
+        "project" => messages::desktop_history_a_project(),
+        "doc" => messages::desktop_history_a_document(),
+        "timeline" => messages::desktop_history_a_timeline_entry(),
+        "actor" => messages::desktop_history_a_profile(),
+        "source" => messages::desktop_history_a_source(),
+        "task_link" => messages::desktop_history_a_link(),
+        "api_token" => messages::desktop_history_a_token(),
+        "agent_run" => messages::web_history_entity_agent_run(),
+        "file" => messages::desktop_history_a_file(),
+        "idea" => messages::web_history_entity_idea(),
+        "assumption" => messages::web_history_entity_assumption(),
+        "experiment" => messages::web_history_entity_experiment(),
+        "evidence" => messages::web_history_entity_evidence(),
+        "playbook" => messages::web_history_entity_playbook(),
+        "idea_vote" => messages::web_history_entity_idea_vote(),
+        "idea_rating" => messages::web_history_entity_idea_rating(),
+        "idea_round" => messages::web_history_entity_idea_round(),
+        "idea_round_vote" => messages::web_history_entity_idea_round_vote(),
+        "idea_comment" => messages::web_history_entity_idea_comment(),
+        "asset" => messages::web_history_entity_asset(),
+        "asset_metric" => messages::web_history_entity_asset_metric(),
+        "portfolio_link" => messages::web_history_entity_portfolio_link(),
+        "portfolio_suggestion" => messages::web_history_entity_portfolio_suggestion(),
+        "win" => messages::web_history_entity_win(),
+        "routine" => messages::web_history_entity_routine(),
+        "routine_run" => messages::web_history_entity_routine_run(),
+        "invitation" => messages::web_history_entity_invitation(),
+        "meeting" => messages::web_history_entity_meeting(),
+        "meeting_proposal" => messages::web_history_entity_meeting_proposal(),
+        "meeting_series" => messages::web_history_entity_meeting_series(),
+        "meeting_connection" => messages::web_history_entity_meeting_connection(),
+        "meeting_setting" => messages::web_history_entity_meeting_setting(),
+        "client" => messages::web_history_entity_client(),
+        "time_entry" => messages::web_history_entity_time_entry(),
+        "time_week" => messages::web_history_entity_time_week(),
+        "time_settings" => messages::web_history_entity_time_settings(),
+        "time_preference" => messages::web_history_entity_time_preference(),
+        "time_favourite" => messages::web_history_entity_time_favourite(),
+        "time_absence" => messages::web_history_entity_time_absence(),
+        "worker" => messages::web_history_entity_worker(),
+        "request" => messages::web_history_entity_request(),
+        "request_secret" => messages::web_history_entity_request_secret(),
+        "doc_entry" => messages::web_history_entity_doc_entry(),
+        "doc_suggestion" => messages::web_history_entity_doc_suggestion(),
+        "memory_settings" => messages::web_history_entity_memory_settings(),
+        "memory_import" => messages::web_history_entity_memory_import(),
+        "workspace_area" | "workspace_settings" => messages::web_history_entity_settings(),
+        "workspace_setting" | "ai_tier" => messages::web_history_entity_ai_settings(),
+        "agent_connection" => messages::web_history_entity_agent_connection(),
+        "push_subscription" => messages::web_history_entity_push_device(),
+        "removed_login" => messages::web_history_entity_login(),
+        "key_access" | "key_version" | "key_group" | "key_bundle" | "key_lease" | "ssh_registration" => messages::web_history_key_akey(),
+        // Added on the server since this app was built: say the least that is true.
+        entity if !matches!(entity, "time_runaway_alert" | "time_suggestion_dismissal" | "doc_link" | "doc_pin" | "memory_digest" | "memory_upkeep_run" | "inbox_item") => messages::web_history_entity_settings(),
+        _ => return None,
+    })
+}
+
+/// Whether an event tells a person anything (the web's `worthShowing`).
+fn worth_showing(event: &HistoryEvent) -> bool {
+    if event.keys.is_some() || matches!(event.op.as_str(), "inbox.clear" | "doc.pin") {
+        return true;
+    }
+    match event.op.as_str() {
+        // Cards and alerts the nightly sweep moves along with its tasks.
+        "sweep" => event.entity == "task",
+        // Reading a source is one entry: that it was added, not each step after.
+        "source.ingest" | "source.voice" => event.entity != "source" || !event.before.is_object(),
+        _ => noun(&event.entity).is_some(),
+    }
+}
+
 fn describe(
     event: &HistoryEvent,
     data: Option<&crate::api::Snapshot>,
@@ -293,6 +371,7 @@ fn describe(
         "doc.move" => plain(messages::desktop_history_moved_doc(quoted)),
         "doc.archive" => plain(messages::desktop_history_archived_doc(quoted)),
         "doc.restore" => plain(messages::desktop_history_restored_doc_version(quoted)),
+        "source.ingest" if event.entity == "task" => task(messages::desktop_history_created_task(r)),
         "source.ingest" => plain(messages::desktop_history_filed_source(quoted)),
         "source.retry" => plain(messages::desktop_history_retried_source(quoted)),
         "actor.provision" => plain(messages::desktop_history_joined().into()),
@@ -304,25 +383,40 @@ fn describe(
         }),
         "token.revoke" => plain(messages::desktop_history_revoked_token(get("name").unwrap_or_default())),
         "history.revert" => plain(messages::desktop_history_undid_change().into()),
+        "task.stand" => task(messages::web_history_task_stand(r)),
+        "language.set" => plain(messages::web_history_language_changed().into()),
+        "time.start" | "time.stop" => Described {
+            text: messages::web_history_timer(event.op.trim_start_matches("time.")),
+            ..via_task(&|_| String::new(), get("description"))
+        },
+        "time.submit" | "time.approve" | "time.reject" | "time.reopen" => Described {
+            detail: actor_name(get("actorId")),
+            ..plain(messages::web_history_time_week(
+                event.op.trim_start_matches("time."),
+                get("week").and_then(|day| chrono::NaiveDate::parse_from_str(&day, "%Y-%m-%d").ok()).map(long_date).unwrap_or_default(),
+            ))
+        },
+        _ if event.entity == "task" && event.before.is_object() && event.after.is_object() => {
+            task(messages::desktop_history_edited_task(r))
+        }
         _ => {
-            let what = match event.entity.as_str() {
-                "task" => messages::desktop_history_a_task(),
-                "comment" => messages::desktop_history_a_comment(),
-                "project" => messages::desktop_history_a_project(),
-                "doc" => messages::desktop_history_a_document(),
-                "timeline" => messages::desktop_history_a_timeline_entry(),
-                "actor" => messages::desktop_history_a_profile(),
-                "source" => messages::desktop_history_a_source(),
-                "task_link" => messages::desktop_history_a_link(),
-                "inbox_item" => messages::desktop_history_an_inbox_item(),
-                "api_token" => messages::desktop_history_a_token(),
-                "file" => messages::desktop_history_a_file(),
-                _ => messages::desktop_history_something(),
+            let what = noun(&event.entity).unwrap_or(messages::web_history_entity_settings());
+            let text = if !event.before.is_object() {
+                messages::web_history_entity_created(what)
+            } else if !event.after.is_object() {
+                messages::web_history_entity_removed(what)
+            } else {
+                messages::desktop_history_changed(what)
             };
+            let name = ["title", "name", "label", "handle", "sentence", "text", "body", "description", "note"]
+                .into_iter().find_map(get);
+            let linked = task_by_id(get("taskId"));
+            let detail: Vec<_> = [name, linked.as_ref().map(|(num, title)| format!("Z-{num} {title}")), project_name(get("projectId"))]
+                .into_iter().flatten().collect();
             Described {
-                text: messages::desktop_history_changed(what),
-                detail: None,
-                num: own_num,
+                text,
+                detail: (!detail.is_empty()).then(|| detail.join(" · ")),
+                num: linked.map(|(num, _)| num),
             }
         }
     };
@@ -476,7 +570,7 @@ fn via(value: Option<&str>) -> Option<&'static str> {
         Some("mcp") => Some(messages::desktop_history_via_mcp()),
         Some("api") => Some(messages::desktop_history_via_api()),
         Some("slack") => Some(messages::desktop_history_via_slack()),
-        Some("system") => Some("automatisch"),
+        Some("system") => Some(messages::web_history_via_system()),
         _ => None,
     }
 }
@@ -817,7 +911,7 @@ pub fn verlauf(state: &State, _look: Look) -> El {
     let today = today_date();
     // i18n-ignore: OpenType tabular numerals feature
     let tnum = META.features("'tnum' 1");
-    for event in &history.events {
+    for event in history.events.iter().filter(|event| worth_showing(event)) {
         let at = crate::api::parse_time(&event.at).map(|time| time.with_timezone(&chrono::Local));
         let actor = data.actor(event.actor_id.as_deref(), event.actor.as_deref());
         let mut description = describe(event, Some(data), &history.index);
@@ -854,7 +948,8 @@ pub fn verlauf(state: &State, _look: Look) -> El {
         if let Some(detail) = &description.detail {
             details.push(detail);
         }
-        if let Some(via) = via(event.via.as_deref()) {
+        // An automatic entry says so itself.
+        if let Some(via) = via(event.via.as_deref()).filter(|_| named) {
             details.push(via);
         }
         let detail = details.join(" · ");
@@ -1264,7 +1359,22 @@ mod tests {
         assert_eq!(token.text, "hat einen Token für Jonas Weber erstellt");
         assert_eq!(
             describe(&event("file.upload", "file", json!({})), None, &[]).text,
-            "hat eine Datei geändert"
+            "hat eine Datei angelegt"
         );
+    }
+
+    #[test]
+    fn rows_name_what_changed_and_leave_out_bookkeeping() {
+        let mut client = event("client.create", "client", json!({ "name": "Töpferei Flockentakt" }));
+        let say = |event: &HistoryEvent| { let said = describe(event, None, &[]); (said.text, said.detail) };
+        assert_eq!(say(&client), (messages::web_history_entity_created(messages::web_history_entity_client()), Some("Töpferei Flockentakt".into())));
+        client.before = std::mem::replace(&mut client.after, Value::Null);
+        assert_eq!(say(&client).0, messages::web_history_entity_removed(messages::web_history_entity_client()));
+        assert!(worth_showing(&client));
+        for (op, entity) in [("sweep", "inbox_item"), ("sweep", "time_runaway_alert"), ("time.stop", "time_runaway_alert")] {
+            assert!(!worth_showing(&event(op, entity, json!({}))), "{op} {entity}");
+        }
+        assert!(worth_showing(&event("sweep", "task", json!({ "num": 12 }))));
+        assert!(worth_showing(&event("inbox.clear", "inbox_item", json!({}))));
     }
 }

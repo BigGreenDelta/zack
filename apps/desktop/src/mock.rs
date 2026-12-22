@@ -534,6 +534,7 @@ impl Api for Mock {
             Page::History(query) => Loaded::History(self.load_history(query)),
             Page::DateWords(_, text) => Loaded::DateWords(date_words(text)),
             Page::Moment(text) => Loaded::DateWords(daily::moment(text)),
+            Page::TitleDate(text) => Loaded::TitleDate(title_date(text)),
             Page::Pulse => Loaded::Pulse(self.pulse()),
             Page::Search(query, language) => {
                 let needle = query.to_lowercase();
@@ -1088,6 +1089,10 @@ impl Api for Mock {
                                 } else {
                                     links.push(Link { from: task, to: other, kind: kind.clone() });
                                 }
+                                if kind == "blocks" && num == other {
+                                    record.blocked_by.retain(|num| *num != task);
+                                    if !remove { record.blocked_by.push(task); }
+                                }
                             }
                         }
                     }
@@ -1208,6 +1213,17 @@ pub fn plan(task: &mut crate::api::Task, on: Option<String>, me: Option<&Actor>)
     }
     if on.is_none() { task.expires_at = task.due_on.is_none().then(|| Utc::now() + TimeDelta::days(7)); }
     task.planned_on = on;
+}
+
+/// The date a title names in the demo: its last word or its first.
+fn title_date(text: &str) -> DateParse {
+    let found = text.split_whitespace().next_back().into_iter().chain(text.split_whitespace().next()).find_map(|word| {
+        let start = if text.trim_end().ends_with(word) { text.rfind(word)? } else { text.find(word)? };
+        Some(crate::api::DateMatch {
+            raw: word.into(), start: text[..start].encode_utf16().count(), ..date_words(word)?
+        })
+    });
+    DateParse { today: crate::views::today_date().to_string(), found }
 }
 
 /// The demo's reading of a few plain words; the server's `time.parse` knows many more.

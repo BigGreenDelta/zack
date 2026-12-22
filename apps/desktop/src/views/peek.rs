@@ -26,7 +26,7 @@ pub(super) fn view(state: &State, (width, height): (f32, f32)) -> Option<El> {
         .gap(14.0)
         .scroll(ScrollSpec { stick_bottom: false })
         .scroll_edge_fade(20.0)
-        .children(full.and_then(|full| full.blocker.as_ref()).or(task.blocker.as_ref()).map(|reason| blocker(reason)))
+        .children(full.unwrap_or(task).blocker_text().map(|reason| blocker(&reason)))
         .children(full.and_then(stand));
     if let Some(text) = full.or(Some(task)).and_then(|task| task.body.as_deref()).map(str::trim).filter(|text| !text.is_empty()) {
         body = body.child(
