@@ -1059,6 +1059,7 @@ pub fn switch(state: &State) -> El {
     let noted = state.model.records().len() + state.model.harvests().len() + usize::from(review);
     let tab = |key: &'static str, caption: String, active: bool| {
         bar::segment(key, &caption, &caption, active, move |state: &mut State, tx| {
+            state.inbox_ui.close_link();
             if state.inbox_ui.notiert != (key == "inbox-tab-notiert") {
                 state.toggle_records(tx);
             }
@@ -1071,7 +1072,7 @@ pub fn switch(state: &State) -> El {
 }
 
 /// A request a link opened that no longer waits (`zack://inbox/<id>`): the asking agent's
-/// words, how it ended, its task, and the way back to the pile, above the pile as on the web.
+/// words, how it ended, its task, and the way back to the pile.
 pub fn linked(state: &State) -> Option<El> {
     let (_, loaded) = state.inbox_ui.linked.as_ref()?;
     let eyebrow = match loaded { Some(Ok(r)) if r.handoff.is_some() => r.handoff_badge(crate::i18n::lang()), _ => m::inbox_link_eyebrow() };
@@ -1119,9 +1120,7 @@ pub fn linked(state: &State) -> Option<El> {
         }
     }
     let close = super::ghost("inbox-linked-close", m::inbox_link_close(), None, |state, _| {
-        state.inbox_ui.linked = None;
-        state.inbox_ui.linked_detail = None;
-        state.inbox_ui.linked_history = None;
+        state.inbox_ui.close_link();
     });
     Some(col().w_full().px(16.0).pb(12.0).child(card.child(buttons.child(close))))
 }
@@ -1470,7 +1469,7 @@ pub mod scenes {
             reviewer_id: Some(mock.data.me.id.clone()),
             created_at: created.clone(),
             deadline: (chrono::Utc::now() + chrono::TimeDelta::hours(5)).to_rfc3339(),
-            asks_you: true,
+            asks_you: Some(true),
             question: Question {
                 question: m::desktop_inbox_mock_share_question().into(),
                 activity: m::desktop_inbox_mock_share_reason().into(),

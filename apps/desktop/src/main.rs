@@ -2454,8 +2454,8 @@ fn capture(state: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
         if state.inbox_ui.notiert {
             return false;
         }
-        if let Some(request) = state.inbox_ui.linked_handoff() {
-            if card_key == Some(1) && request.has_link_details() {
+        if state.inbox_ui.linked.is_some() {
+            if card_key == Some(1) && state.inbox_ui.linked_handoff().is_some_and(|request| request.has_link_details()) {
                 state.inbox_ui.linked_collapsed = !state.inbox_ui.linked_collapsed;
             }
             return card_key.is_some() && card_key != Some(0) || step.is_some() || option.is_some() || decide.is_some();

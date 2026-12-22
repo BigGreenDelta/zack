@@ -316,7 +316,8 @@ pub struct Request {
     pub answered_via: Option<String>,
     /// Whether it asks this reader now (`asksYou`, the server's Inbox role): only then is a link
     /// its card to answer; anyone else in its audience reads it.
-    pub asks_you: bool,
+    /// Older servers omit this field, leaving the Inbox row's role in force.
+    pub asks_you: Option<bool>,
 }
 
 /// Where an answered request went, as the web's settled card says it: "Beantwortet von @mara ·
@@ -577,7 +578,7 @@ impl Request {
                 || (h.capability.as_deref().is_some_and(|tag| !tag.is_empty()) && h.owner_notified_at.is_none())
         });
         self.expired()
-            && !self.asks_you
+            && self.asks_you != Some(true)
             && self.stopped_at.is_none()
             && self.closed_at.is_none()
             && self.reviewer_id.as_deref().unwrap_or(&self.owner_id) == me
@@ -990,6 +991,18 @@ pub fn key_release_lines(card: &KeyCard, until: impl Fn(&str) -> String) -> Vec<
     lines
 }
 
+/// The people who still have to decide on the selection, in collection order.
+pub fn next_key_approvers(card: &KeyCard, selected: &[String]) -> Vec<String> {
+    let mut names = Vec::new();
+    for part in &card.items {
+        let Some(next) = &part.next else { continue };
+        if !names.contains(&next.name) && part.keys.iter().any(|key| offered(part, key, selected).is_some()) {
+            names.push(next.name.clone());
+        }
+    }
+    names
+}
+
 /// When each ticked key starts to apply (the web's `keyTiming`): at this approval for keys
 /// this person decides alone, after the collection owner's for the others. `ticked` holds the
 /// values as offered (`collection/NAME`, or bare names on cards from before collections).
@@ -1201,13 +1214,14 @@ pub fn choices(request: &Request, me: &str, picked: &[String], off: &[String], m
             } else {
                 messages::desktop_requests_approve_count(values.len(), review.keys.len())
             };
+            let next = next_key_approvers(card, &values);
             let mut yes = Choice::new(label, Reply::Keys(values));
             yes.side = Some(Side::Right);
             yes.arm = true;
-            yes.hint_text = Some(match card.items.iter().find_map(|part| part.next.as_ref()) {
-                Some(next) => messages::desktop_requests_next_approver(&next.name),
-                None if extension => messages::key_extensions_expiry_unchanged().into(),
-                None => minutes_text(card.minutes),
+            yes.hint_text = Some(match next.as_slice() {
+                [] if extension => messages::key_extensions_expiry_unchanged().into(),
+                [] => minutes_text(card.minutes),
+                names => messages::desktop_requests_next_approver(list_names(names)),
             });
             out.push(yes);
         }

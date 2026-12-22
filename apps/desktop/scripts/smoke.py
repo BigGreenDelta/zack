@@ -210,6 +210,7 @@ def inbox_link_scenes(capture, keys, texts):
         # An answered approval's link says what happened; declined, it says so.
         settled = capture(f"inbox-annahme-erledigt-{lang}", scene="inbox-annahme-erledigt", extra_env=env)
         assert {"inbox-linked", "inbox-linked-close"} <= keys(settled).keys(), lang
+        assert {"inbox-stack", "inbox-option-1", "key-review"}.isdisjoint(keys(settled)), lang
         newsletter = "Newsletter an die Liste B senden" if lang == "de" else "Send the newsletter to list B"
         assert newsletter in texts(settled), lang
         assert ("Abgelehnt" if lang == "de" else "Declined") in texts(settled), lang
@@ -1317,6 +1318,10 @@ def main():
     some = capture("inbox-schluessel-teil", scene="inbox-schluessel",
                    events=[tap(0.1, "key-tick-lantern-webhooks/LANTERN_WEBHOOK_SECRET")])
     assert "1 von 2 freigeben" in texts(some)
+    empty = capture("inbox-schluessel-leer", scene="inbox-schluessel", events=[
+        tap(0.1, "key-tick-lantern-webhooks/LANTERN_WEBHOOK_SECRET"),
+        tap(0.5, "key-tick-lantern-test/LANTERN_TEST_TOKEN"), key(0.9, "1")])
+    assert {"card-in-k1", "inbox-option-2"} <= keys(empty).keys() and "inbox-option-1" not in keys(empty)
     declined = capture("inbox-schluessel-nein", scene="inbox-schluessel", events=[
         key(0.1, "r"), typing(0.3, "Bitte erst morgen"), key(0.9, "Enter")])
     assert "card-in-k1" not in keys(declined) and "7 Karten warten auf dich" in texts(declined)

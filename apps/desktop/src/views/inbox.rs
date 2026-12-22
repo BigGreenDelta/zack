@@ -36,7 +36,7 @@ pub fn view(state: &State, look: Look, window: (f32, f32)) -> El {
     // An agent waits on a card behind the pile: one quiet line beside the tabs (it takes no
     // height from the card), F or a click brings it forward.
     let mut switch = cards::switch(state);
-    if let Some(waiting) = state.model.waiting_behind().filter(|_| !state.inbox_ui.notiert && state.inbox_ui.linked_handoff().is_none()) {
+    if let Some(waiting) = state.model.waiting_behind().filter(|_| !state.inbox_ui.notiert && state.inbox_ui.linked.is_none()) {
         let id = waiting.id.clone();
         let who = waiting.request.as_ref().map(|r| r.who()).or(waiting.from.as_deref())
             .map_or(crate::i18n::messages::inbox_waiting_an_agent().to_string(), |who| format!("@{who}"));
@@ -62,12 +62,11 @@ pub fn view(state: &State, look: Look, window: (f32, f32)) -> El {
     if state.inbox_ui.notiert {
         return wrap(look, column.child(cards::records(state, look)));
     }
-    if state.inbox_ui.linked_handoff().is_some() {
+    if state.inbox_ui.linked.is_some() {
         return wrap(look, column.child(col().key("inbox-linked-scroll").w_full().grow(1.0).min_h(0.0)
             .scroll(ScrollSpec { stick_bottom: false }).scroll_edge_fade(16.0).children(cards::linked(state))));
     }
-    let mut body: Vec<_> = cards::linked(state).into_iter().collect();
-    body.extend(cards::receipt(state));
+    let mut body: Vec<_> = cards::receipt(state).into_iter().collect();
     body.extend(super::time::inbox_time(state));
     let Some(item) = cards.first().copied() else {
         let mut empty = super::empty(m::web_inbox_all_done(), "inbox-empty");
@@ -184,8 +183,9 @@ pub(super) fn option_button(state: &State, item: &InboxItem, index: usize, optio
         Some(dir) => m::desktop_inbox_again_arrow(arrow(dir)),
         None => option.label.clone(),
     };
+    let number = option.shortcut_number(item, index);
     let mut button = row()
-        .key(format!("inbox-option-{}", index + 1))
+        .key(format!("inbox-option-{number}"))
         .h(44.0)
         .px(14.0)
         .gap(9.0)
@@ -193,7 +193,7 @@ pub(super) fn option_button(state: &State, item: &InboxItem, index: usize, optio
         .radius(999.0)
         .fill(fill)
         .border(if armed { 1.6 } else { 1.0 }, if armed { strom() } else { border })
-        .child(keycap(&(index + 1).to_string()))
+        .child(keycap(&number.to_string()))
         .child(label(caption, STRONG, color).max_w(220.0).truncate());
     if let Some(hint) = option.hint.as_deref().filter(|_| !armed) {
         // The hint sits on a tinted button, so it takes the secondary ink (≥ 5.2:1 there).
