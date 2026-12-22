@@ -12,6 +12,12 @@ All notable changes to Zack are listed here. The format follows
 - The desktop app catches up with the web: snooze an Inbox card (H), peek at a task from any list
   (Space), set a project's health, and see on Today what agents finished in the last 24 hours. Its
   sidebar has the web's places in the web's order; Backlog opens from Today, with G B or the palette.
+- A step only you can do stays one open card until you do it, decline it or the agent withdraws it. The agent is told to wait and sees its earlier open requests before it asks again.
+- A question whose deadline passed moves to Noted, where you can still answer it. The late answer reaches the agent.
+- A terminal waiting for permission says which folder and machine, and since when. No card appears if you answer it there within a minute.
+- A blocker that names you comes first in the Inbox and has a Resolved button. Several tasks from one sender are one card with Accept all.
+- Today also shows what colleagues finished for you and whose blocker somebody resolved, with their name.
+- Agents get their answers listed with the command to confirm each, and `zack request wait --until-answered` prints the answer.
 - Search, `prime`, the 24-hour pulse, chat and page loads answer faster in larger workspaces. `prime` holds the workspace write lock only while it saves its checkpoint, and an agent with hundreds of waiting signals reads them at once. The update adds database indexes and turns Postgres JIT compilation off for Zack's database; see [Deploy](docs/deploy.md#deploy).
 
 ## [0.6.1] - 2026-12-12
