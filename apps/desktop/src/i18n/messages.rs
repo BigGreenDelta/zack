@@ -10456,6 +10456,8 @@ pub fn server_inbox_key_someone() -> &'static str { server_inbox_key_someone_in(
 #[allow(unused_variables)]
 pub fn server_inbox_meeting_addendum_in<T0: std::fmt::Display>(l: Lang, v_title: T0) -> String { match l { Lang::En => ["Addendum: ".to_string(), v_title.to_string()].concat(), Lang::De => ["Nachtrag: ".to_string(), v_title.to_string()].concat() } }
 pub fn server_inbox_meeting_addendum<T0: std::fmt::Display>(v_title: T0) -> String { server_inbox_meeting_addendum_in(lang(), v_title) }
+pub fn server_inbox_meeting_unread_retry_in(l: Lang) -> &'static str { match l { Lang::En => "Open the meeting in the current app or in the browser and have it read again.", Lang::De => "Öffne es in der aktuellen App oder im Browser und lass es noch einmal auswerten." } }
+pub fn server_inbox_meeting_unread_retry() -> &'static str { server_inbox_meeting_unread_retry_in(lang()) }
 #[allow(unused_variables)]
 pub fn server_inbox_off_in<T0: std::fmt::Display>(l: Lang, v_name: T0) -> String { match l { Lang::En => [v_name.to_string(), " was switched off.".to_string()].concat(), Lang::De => [v_name.to_string(), " wurde abgeschaltet.".to_string()].concat() } }
 pub fn server_inbox_off<T0: std::fmt::Display>(v_name: T0) -> String { server_inbox_off_in(lang(), v_name) }

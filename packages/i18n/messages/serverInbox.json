@@ -494,5 +494,9 @@
   "serverInbox.offList": {
     "en": "{more, plural, =0 {{items}} other {{items} and # more}}",
     "de": "{more, plural, =0 {{items}} other {{items} und # weitere}}"
+  },
+  "serverInbox.meetingUnreadRetry": {
+    "en": "Open the meeting in the current app or in the browser and have it read again.",
+    "de": "Öffne es in der aktuellen App oder im Browser und lass es noch einmal auswerten."
   }
 }

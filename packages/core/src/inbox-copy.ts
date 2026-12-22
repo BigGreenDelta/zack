@@ -6,6 +6,7 @@ import type {
   Question,
   request,
 } from "./db/schema.ts";
+import { unreadMeeting } from "./inbox-cards.ts";
 import {
   googleMeetNotice,
   translateGoogleProblem,
@@ -693,6 +694,35 @@ export function localizeInboxRow<
   }
 
   return { ...row, meetingLate };
+}
+
+/**
+ * The card of a meeting nobody has read, as every app can show it. An app that
+ * does not know it would call such a meeting settled, so it is listed as a
+ * notice whose title says what is asked. The web and the desktop know it by
+ * its `action` and take the meeting's own name from `meta.meetingTitle`.
+ */
+export function explainUnreadMeeting<
+  Row extends Parameters<typeof unreadMeeting>[0] & {
+    kind: string;
+    title: string | null;
+    meta: Record<string, unknown> | null;
+    meetingProposals: number;
+  },
+>(row: Row, language: Language): Row | (Row & { kind: "notice" }) {
+  if (row.meetingProposals || !unreadMeeting(row)) return row;
+  const meetingTitle = row.title ?? t(language, "webInbox.meetingEyebrow");
+  return {
+    ...row,
+    kind: "notice",
+    title: `${t(language, "webInbox.meetingUnread", { meeting: meetingTitle })}. ${t(
+      language,
+      row.action === "connect-agent"
+        ? "webInbox.meetingUnreadConnect"
+        : "serverInbox.meetingUnreadRetry",
+    )}`,
+    meta: { ...row.meta, meetingTitle },
+  };
 }
 
 export type RequestCopy = {

@@ -197,6 +197,9 @@ A meeting no model could read goes to its owner's agent: it stands in the agent'
 it, without a card. An owner without a working agent gets the meeting's one card, whose `action` names what helps
 (`unreadMeetingActions`): `retry` for a failure that may pass, `connect-agent` for one that will
 not. Another try or an agent's answer clears it; proposals still open keep the card for themselves.
+`inbox.list` lists it as a `notice` whose title says what is asked, because an app from before
+(desktop 0.7.0 and older) would call the meeting settled; the web and the desktop know it by its
+`action` and `meetingId`, and take the meeting's name from `meta.meetingTitle`.
 
 Google Meet that stops is one `notice` with `action: "reconnect"` per outage, for the workspace
 owner who connected it: after two refusals in a row (key, admin, permission), or after a day of
