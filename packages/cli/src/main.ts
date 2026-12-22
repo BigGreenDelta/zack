@@ -33,6 +33,7 @@ import {
   normalizeUrl,
   profile,
   RemoteError,
+  recheckSignIn,
   request,
   saveCredentials,
 } from "./client.ts";
@@ -81,7 +82,7 @@ import {
   upload,
   watch,
 } from "./local.ts";
-import { runManaged } from "./managed-runner.ts";
+import { runConnected } from "./managed-runner.ts";
 import { importOutline } from "./outline.ts";
 import { chatUsage, runChatCommand } from "./relay-command.ts";
 import { manageRunner } from "./runner-service.ts";
@@ -797,16 +798,8 @@ Example: ${builtin.example}`);
   if (first === "runner") {
     const [action, ...flags] = inputArgs;
     if (action === "start" && (!flags.length || flags.join(" ") === "--once")) {
-      const credentials = await getCredentials();
-      if (!credentials)
-        throw new Usage("Sign in as the agent before starting the runner.");
       const data = await untilStopped((signal) =>
-        runManaged(
-          credentials,
-          signal,
-          flags.includes("--once"),
-          bridgeCredentials(credentials, getCredentials),
-        ),
+        runConnected(signal, flags.includes("--once")),
       );
       print(data, `Runner ${data.state}.`, [], json);
       if (data.state === "updated") process.exitCode = 75;
@@ -1048,16 +1041,30 @@ Example: ${builtin.example}`);
         (changed) => {
           const controller = new AbortController();
           const watch = async () => {
+            let delay = 2000;
             while (!controller.signal.aborted) {
-              await streamEvents(
-                await current(),
-                controller.signal,
-                (event) => {
-                  if (event.entity === "workspace_area") changed();
-                },
-              ).catch(() => undefined);
+              // Without a usable sign-in this fails before any call.
+              const credentials = await current().catch(() => null);
+              if (credentials)
+                await streamEvents(
+                  credentials,
+                  controller.signal,
+                  (event) => {
+                    if (event.entity === "workspace_area") changed();
+                  },
+                  () => {
+                    delay = 2000;
+                  },
+                ).catch(async (error) => {
+                  delay = Math.min(delay * 2, 5 * 60_000);
+                  if (
+                    error instanceof RemoteError &&
+                    error.code === "unauthorized"
+                  )
+                    await recheckSignIn().catch(() => undefined);
+                });
               if (!controller.signal.aborted) {
-                await sleep(2000, undefined, {
+                await sleep(delay, undefined, {
                   signal: controller.signal,
                 }).catch(() => undefined);
                 if (!controller.signal.aborted) changed();

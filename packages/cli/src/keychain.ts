@@ -8,17 +8,30 @@ import { spawn } from "node:child_process";
  */
 const service = "zack-cli";
 
+/** The store is there and did not answer (locked, no session bus): not "no entry". */
+export class KeychainUnavailable extends Error {
+  constructor() {
+    super(
+      "The system keychain did not hand out Zack's sign-in. Unlock it and try again, or run zack connect for a new one.",
+    );
+  }
+}
+
 function run(
   command: string,
   args: string[],
   input?: string,
   signal?: AbortSignal,
 ) {
-  return new Promise<{ code: number; out: string } | null>((resolve) => {
+  return new Promise<{
+    code: number;
+    out: string;
+    complained: boolean;
+  } | null>((resolve) => {
     let child: ReturnType<typeof spawn>;
     try {
       child = spawn(command, args, {
-        stdio: ["pipe", "pipe", "ignore"],
+        stdio: ["pipe", "pipe", "pipe"],
         signal,
       });
     } catch {
@@ -29,9 +42,15 @@ function run(
     child.stdout?.on("data", (chunk) => {
       out += chunk;
     });
+    // Only whether it complained: its words can name the account.
+    let complained = false;
+    child.stderr?.on("data", () => {
+      complained = true;
+    });
     child.on("error", () => resolve(null));
-    child.on("close", (code) => resolve({ code: code ?? 1, out }));
-    child.stdin?.on("error", () => resolve(null));
+    child.on("close", (code) => resolve({ code: code ?? 1, out, complained }));
+    // A lookup reads no input, so its pipe may close first; that says nothing.
+    child.stdin?.on("error", () => input && resolve(null));
     child.stdin?.end(input ?? "");
   });
 }
@@ -74,7 +93,10 @@ export async function keychainGet(account: string, signal?: AbortSignal) {
       undefined,
       signal,
     );
-    return result?.code === 0 ? result.out.replace(/\n$/, "") : null;
+    if (result?.code === 0) return result.out.replace(/\n$/, "");
+    // 44 is errSecItemNotFound; a locked keychain has other codes.
+    if (result?.code !== 44) throw new KeychainUnavailable();
+    return null;
   }
   if (process.platform === "linux") {
     const result = await run(
@@ -83,7 +105,10 @@ export async function keychainGet(account: string, signal?: AbortSignal) {
       undefined,
       signal,
     );
-    return result?.code === 0 && result.out ? result.out : null;
+    if (result?.code === 0 && result.out) return result.out;
+    // A missing entry is silent; no session bus or a locked store is not.
+    if (!result || result.complained) throw new KeychainUnavailable();
+    return null;
   }
   return null;
 }
