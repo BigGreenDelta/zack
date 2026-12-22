@@ -34,6 +34,7 @@ import {
   profile,
   RemoteError,
   recheckSignIn,
+  renewCommand,
   request,
   saveCredentials,
 } from "./client.ts";
@@ -69,7 +70,7 @@ import {
   hookEvents,
   shouldSilence,
 } from "./hook-events.ts";
-import { deactivateHooks, runHook } from "./hook-runtime.ts";
+import { deactivateHooks, noteFailure, runHook } from "./hook-runtime.ts";
 import {
   changeHooks,
   isHarness,
@@ -335,6 +336,12 @@ async function main(argv: string[]) {
       );
     return;
   }
+  if (argv[0] === renewCommand) {
+    globals(argv.slice(1));
+    // What went wrong shows in the hook that waits for this, and in doctor.
+    await getCredentials().catch(() => undefined);
+    return;
+  }
   if (argv[0] === "__zack-refresh-blocks") {
     const flags = globals(argv.slice(1));
     await updateStandingBlocks(flags.includes("--if-outdated"));
@@ -385,6 +392,7 @@ async function main(argv: string[]) {
     if (argv[3] === "unanswered") {
       await stdin()
         .then((raw) => reportUnanswered(JSON.parse(raw)))
+        .catch((error) => noteFailure(harness, "terminal prompt", error))
         .catch(() => undefined);
       return;
     }
@@ -1091,7 +1099,9 @@ Example: ${builtin.example}`);
                     error instanceof RemoteError &&
                     error.code === "unauthorized"
                   )
-                    await recheckSignIn().catch(() => undefined);
+                    await recheckSignIn(credentials.token).catch(
+                      () => undefined,
+                    );
                 });
               if (!controller.signal.aborted) {
                 await sleep(delay, undefined, {

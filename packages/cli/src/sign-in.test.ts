@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import {
   chmod,
   mkdir,
@@ -25,7 +25,29 @@ let origin: string;
 let calls: string[] = [];
 let current = "refresh-1";
 let rotations = 1;
-let onToken: ((spent: string) => Promise<Answer | undefined>) | undefined;
+let onToken:
+  | ((spent: string, attempt?: string) => Promise<Answer | undefined>)
+  | undefined;
+/** An access token as Zack issues them: it names its client. */
+const jwt = (client: string, name: string) =>
+  `e30.${Buffer.from(JSON.stringify({ azp: client })).toString("base64url")}.${name}`;
+/** A keychain that keeps every account in a file of its own. */
+async function fakeKeychain(store = "") {
+  const bin = join(home, "bin");
+  await mkdir(bin, { recursive: true });
+  await writeFile(
+    join(bin, "secret-tool"),
+    `#!/bin/sh
+for last; do :; done
+file="${home}/chain-$(printf %s "$last" | tr -c 'a-z0-9' _)"
+if [ "$1" = store ]; then ${store} cat > "$file"; elif [ -f "$file" ]; then cat "$file"; else exit 1; fi
+`,
+  );
+  await chmod(join(bin, "secret-tool"), 0o755);
+  vi.stubEnv("PATH", `${bin}:${process.env.PATH}`);
+  vi.stubEnv("ZACK_KEYCHAIN", undefined);
+  vi.stubEnv("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent");
+}
 
 const rotate = (): Answer => {
   current = `refresh-${++rotations}`;
@@ -58,7 +80,10 @@ beforeEach(async () => {
           "refresh_token",
         ) ?? "";
       answer =
-        (await onToken?.(spent)) ?? (spent === current ? rotate() : refused);
+        (await onToken?.(
+          spent,
+          request.headers["x-zack-refresh-attempt"]?.toString(),
+        )) ?? (spent === current ? rotate() : refused);
     } else if (request.headers.authorization !== `Bearer access-${rotations}`)
       answer = {
         status: 401,
@@ -187,28 +212,19 @@ it("stores a rotated token even when the command is stopped before the answer ar
 
 it("keeps the keychain as the store when the caller's budget ends while it writes", async () => {
   if (process.platform !== "linux") return;
-  const bin = join(home, "bin");
-  await mkdir(bin);
   // A keychain slower than a hook or the setup allows for.
-  await writeFile(
-    join(bin, "secret-tool"),
-    `#!/bin/sh
-if [ "$1" = store ]; then sleep 1; cat > "${home}/chain"; else cat "${home}/chain"; fi
-`,
-  );
-  await chmod(join(bin, "secret-tool"), 0o755);
+  await fakeKeychain("sleep 1;");
+  const { keychainSet } = await import("./keychain.ts");
   await signIn({}, { clientId: "client-1", store: "keychain" });
-  await writeFile(
-    join(home, "chain"),
+  // An entry of an older version: only its token says whose it is.
+  await keychainSet(
+    "default",
     JSON.stringify({
-      accessToken: "access-1",
+      accessToken: jwt("client-1", "old"),
       refreshToken: "refresh-1",
       expiresAt: 0,
     }),
   );
-  vi.stubEnv("PATH", `${bin}:${process.env.PATH}`);
-  vi.stubEnv("ZACK_KEYCHAIN", undefined);
-  vi.stubEnv("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent");
   const { getCredentials } = await import("./client.ts");
   const budget = new AbortController();
   onToken = async () => {
@@ -216,14 +232,143 @@ if [ "$1" = store ]; then sleep 1; cat > "${home}/chain"; else cat "${home}/chai
     return rotate();
   };
   await getCredentials(budget.signal, null, Date.now() + 20_000);
-  expect(JSON.parse(await readFile(join(home, "chain"), "utf8"))).toMatchObject(
-    { refreshToken: "refresh-2" },
-  );
+  const { oauthTokens, readProfile } = await import("./client.ts");
+  expect(await oauthTokens(await readProfile())).toMatchObject({
+    refreshToken: "refresh-2",
+  });
   expect((await saved()).oauth).toEqual({
     clientId: "client-1",
     store: "keychain",
   });
 }, 30_000);
+
+it("proves with a saved id that it asks again for the answer it lost", async () => {
+  await signIn();
+  const { getCredentials } = await import("./client.ts");
+  const seen: (string | undefined)[] = [];
+  let kept: Answer | undefined;
+  onToken = async (spent, attempt) => {
+    // It is on disk before the server can have spent the token.
+    if (spent === "refresh-1")
+      expect((await saved()).oauth.attempt).toBe(attempt);
+    seen.push(attempt);
+    if (spent !== "refresh-1") return;
+    if (kept) {
+      // Days later: the repeated access token is over.
+      const body = { ...(kept.body as object), expires_in: 0 };
+      return { ...kept, body };
+    }
+    kept = rotate();
+    return { status: 502, body: "lost on the way" };
+  };
+  await expect(getCredentials()).rejects.toThrow(/could not refresh/);
+  expect(await getCredentials()).toMatchObject({ token: "access-3" });
+  expect(seen[0]).toMatch(/^[\w-]{43}$/);
+  expect(seen[1]).toBe(seen[0]);
+  expect(seen[2]).not.toBe(seen[0]);
+  const { oauth } = await saved();
+  expect(oauth.attempt).toBeUndefined();
+  expect(oauth.tokens.refreshToken).toBe("refresh-3");
+}, 30_000);
+
+it.skipIf(process.platform !== "linux")(
+  "never pairs one server with the token of another while the sign-in switches",
+  async () => {
+    await fakeKeychain();
+    const { getCredentials, storeTokens, withProfileLock, writeProfile } =
+      await import("./client.ts");
+    const hour = Date.now() + 3_600_000;
+    const tokens = (name: string) => ({
+      accessToken: `token-${name}`,
+      refreshToken: name,
+      expiresAt: hour,
+    });
+    const a = { url: "https://a.example.test" };
+    const b = { url: "https://b.example.test" };
+    await storeTokens(a, "client-a", tokens("a"));
+    expect(await getCredentials()).toMatchObject({
+      ...a,
+      token: "token-a",
+    });
+    // The switch as storeTokens makes it, stopped between its two writes.
+    const half = Promise.withResolvers<void>();
+    const go = Promise.withResolvers<void>();
+    const switching = withProfileLock(async () => {
+      const next = await storeTokens(b, "client-b", tokens("b"));
+      await writeProfile({
+        ...a,
+        oauth: { clientId: "client-a", store: "keychain" },
+      });
+      half.resolve();
+      await go.promise;
+      await writeProfile(next);
+    });
+    await half.promise;
+    const reading = getCredentials();
+    setTimeout(go.resolve, 300);
+    expect(await reading).toMatchObject({ ...b, token: "token-b" });
+    await switching;
+  },
+  30_000,
+);
+
+it("never marks a new approval as lost because the old token was refused", async () => {
+  await signIn({ accessToken: "old", expiresAt: Date.now() + 600_000 });
+  const { loseSignIn, readProfile, recheckSignIn, storeTokens } = await import(
+    "./client.ts"
+  );
+  // Approved again while a loop still held the refused token.
+  await storeTokens(await readProfile(), "client-2", {
+    accessToken: "access-1",
+    refreshToken: "refresh-1",
+    expiresAt: Date.now() + 900_000,
+  });
+  expect(await loseSignIn("old")).toBe(false);
+  expect(await loseSignIn(null)).toBe(false);
+  expect(await recheckSignIn("old")).toBe(true);
+  expect(calls).toEqual([]);
+  expect((await saved()).oauth.lostAt).toBeUndefined();
+  expect(await loseSignIn("access-1")).toBe(true);
+}, 30_000);
+
+it("cards an unanswered prompt and reports a session although the access token ran out", async () => {
+  await signIn();
+  const { reportHook, reportUnanswered } = await import("./hooks.ts");
+  const { hookCredentials } = await import("./client.ts");
+  const prompts: Parameters<typeof reportUnanswered>[0][] = [];
+  const input = {
+    hook_event_name: "PermissionRequest",
+    session_id: "s-1",
+    cwd: home,
+    tool_name: "Bash",
+  };
+  await reportHook("claude", JSON.stringify(input), (_harness, prompt) =>
+    prompts.push(prompt),
+  );
+  // The hook itself returns at once, without a call.
+  expect(prompts).toHaveLength(1);
+  expect(calls).toEqual([]);
+  await reportUnanswered(prompts[0], { settle: 1, wait: 10, poll: 5 });
+  expect(calls.at(-1)).toBe("/api/v1/op/request.prompt");
+
+  // Any other hook has a process of its own renew the token, and waits.
+  await signIn();
+  const { execPath, argv } = process;
+  const [, script] = argv;
+  // From source the CLI runs in Bun, as in the tests above.
+  process.execPath = execFileSync("sh", ["-c", "command -v bun"])
+    .toString()
+    .trim();
+  process.argv[1] = join(__dirname, "main.ts");
+  try {
+    expect(await hookCredentials(AbortSignal.timeout(20_000))).toMatchObject({
+      token: "access-3",
+    });
+  } finally {
+    process.execPath = execPath;
+    process.argv[1] = script;
+  }
+}, 60_000);
 
 it("does not take a locked keychain, a rate limit or a proxy's page for a lost sign-in", async () => {
   await signIn();
@@ -253,7 +398,7 @@ it("does not take a locked keychain, a rate limit or a proxy's page for a lost s
 
   if (process.platform !== "linux") return;
   const bin = join(home, "bin");
-  await mkdir(bin);
+  await mkdir(bin, { recursive: true });
   await writeFile(
     join(bin, "secret-tool"),
     "#!/bin/sh\necho 'Cannot unlock the collection' >&2\nexit 1\n",

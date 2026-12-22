@@ -11,7 +11,7 @@ import {
 import { homedir, hostname, tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import type { Harness, HookEvent } from "./hook-events.ts";
 
 let home: string;
@@ -492,6 +492,12 @@ it("uses the dated cache for expired access without exchanging a refresh token",
   config.oauth.tokens.expiresAt = Date.now() - 1;
   await writeFile(path, JSON.stringify(config));
   fetcher.mockClear();
+  // The process that would renew it cannot, as when the laptop is offline.
+  const [, script] = process.argv;
+  process.argv[1] = join(home, "missing.mjs");
+  onTestFinished(() => {
+    process.argv[1] = script;
+  });
   expect(await run("session-start", "codex", session)).toMatchObject({
     hookSpecificOutput: { additionalContext: expect.stringContaining(manual) },
   });

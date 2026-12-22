@@ -16,6 +16,7 @@ import {
   ProfileBusy,
   RemoteError,
   readJson,
+  readProfile,
   recheckSignIn,
   saveJson,
   signInReturned,
@@ -252,24 +253,24 @@ export async function runConnected(
       used = await getCredentials();
       if (!used) {
         // Never signed in, or the saved tokens are gone from the keychain.
-        const connection = await loseSignIn();
-        if (once || (!connection && !(await runnerInstalled())))
+        await loseSignIn(null);
+        const { oauth } = await readProfile();
+        if (once || (!oauth && !(await runnerInstalled())))
           throw new Usage("Sign in as the agent before starting the runner.");
         throw disconnected();
       }
-      return await runManaged(
-        used,
-        signal,
-        once,
-        bridgeCredentials(used, getCredentials),
-      );
+      const latest = bridgeCredentials(used, getCredentials);
+      return await runManaged(used, signal, once, async () => {
+        used = await latest();
+        return used;
+      });
     } catch (error) {
       if (once) throw error;
       const refused =
         error instanceof RemoteError && error.code === "unauthorized";
       if (refused && used) {
         // The token was refused, perhaps not the sign-in.
-        if (await recheckSignIn().catch(() => true)) {
+        if (await recheckSignIn(used.token).catch(() => true)) {
           await sleep(backoff, undefined, { signal }).catch(() => undefined);
           backoff = Math.min(30_000, backoff * 2);
           continue;

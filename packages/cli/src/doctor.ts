@@ -172,7 +172,7 @@ export async function doctor() {
       name: "session hooks",
       advisory: true,
       ok: false,
-      detail: `The last ${failure.harness} ${failure.event} could not report its session (${failure.at.slice(0, 16).replace("T", " ")} UTC): ${failure.message}`,
+      detail: `The last ${failure.harness} ${failure.event} could not report to Zack (${failure.at.slice(0, 16).replace("T", " ")} UTC): ${failure.message}`,
     });
   let credentials: Credentials | null = null;
   let refused: unknown;

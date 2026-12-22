@@ -10,7 +10,7 @@ import {
   directory as configDirectory,
   disconnected,
   fetchApi,
-  getCredentials,
+  hookCredentials,
   NetworkError,
   profile,
   RemoteError,
@@ -109,8 +109,8 @@ const isInactive = (error: unknown) =>
 
 type HookFailure = {
   at: string;
-  harness: Harness;
-  event: HookEvent;
+  harness: string;
+  event: string;
   message: string;
 };
 const failurePath = () => join(hookCache(), "touch-failure.json");
@@ -121,7 +121,11 @@ export async function lastHookFailure() {
   );
   return typeof saved?.message === "string" ? saved : null;
 }
-async function noteFailure(harness: Harness, event: HookEvent, error: unknown) {
+export async function noteFailure(
+  harness: string,
+  event: string,
+  error: unknown,
+) {
   // Zack's own words only: another error's text can hold anything.
   const message =
     error instanceof RemoteError ||
@@ -140,7 +144,7 @@ async function noteFailure(harness: Harness, event: HookEvent, error: unknown) {
 }
 
 async function call<T>(op: string, args: object, signal: AbortSignal) {
-  const credential = await getCredentials(signal);
+  const credential = await hookCredentials(signal);
   if (!credential) throw new RemoteError("unauthorized", "Disconnected.");
   const response = await fetchApi(
     credential.url,
