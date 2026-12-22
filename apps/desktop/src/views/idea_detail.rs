@@ -81,8 +81,8 @@ pub fn view(state: &State, look: Look, content_w: f32) -> El {
 
     let is_decided = matches!(idea.stage.as_str(), "bauen" | "geparkt" | "verworfen");
     let riskiest = idea.assumptions.iter().find(|a| a.is_riskiest);
-    let two_col = content_w >= 860.0;
-    let left_w = if two_col { (max_w - 356.0).max(460.0) } else { max_w };
+    let two_col = content_w >= 780.0;
+    let left_w = if two_col { (max_w - 356.0).max(420.0) } else { max_w };
 
     let mut page = col().key(format!("idea-detail-{}", idea.num)).w_full().gap(16.0);
 

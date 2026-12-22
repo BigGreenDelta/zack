@@ -319,7 +319,8 @@ pub fn task_row(state: &State, task: &Task, index: usize, look: Look) -> El {
     // How heavy it is and what can be done with it show on hover and keyboard focus, before the
     // facts at the end, so those keep one edge.
     let mut tools = row().gap(4.0).center_y()
-        .children(super::time::tracked(state, task))
+        // A product's columns are narrow: there the title needs the room more than the hours do.
+        .children(super::time::tracked(state, task).filter(|_| screen != Screen::Project))
         .child(weight_bars(task.weight.as_deref(), text_2()).mr(4.0));
     if !finishing {
         tools = tools.children(super::time::task_row_timer_button(state, task));

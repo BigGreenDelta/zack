@@ -1595,7 +1595,7 @@ pub(super) fn node_title(map: Option<&Result<PortfolioMap>>, target: Option<&str
 // ============================================================================
 
 pub fn view(state: &State, look: Look) -> El {
-    let wide = bar::room(look, 1120.0) >= 780.0;
+    let wide = bar::room(look, 1120.0) >= 860.0;
     let show_capture = matches!(state.asse.tab, Tab::Overview | Tab::Erfolge);
     let header_action = show_capture.then(|| {
         primary(state, "asse-capture-win", messages::desktop_asse_record_win(), 164.0, |s, tx| {

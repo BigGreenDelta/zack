@@ -510,7 +510,7 @@ pub fn links(state: &State, panel: &Panel) -> El {
         let caption = format!("Z-{other} {title}");
         let open = move |s: &mut State, tx: &mut Tx| s.open_task(other, tx);
         let button = bar::link_frame(&format!("link-{other}"), &caption, open)
-        .ml(0.0)
+        .mx(0.0)
         .grow(1.0)
         .shrink()
         .child(label(&caption, META_STRONG, text_1()).min_w(0.0).shrink().truncate());

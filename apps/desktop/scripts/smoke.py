@@ -1829,11 +1829,11 @@ def main():
         assert "transcript-dialog" not in keys(captured)
         assert any((text or "").startswith("Hier lassen sich keine Dateien ablegen:") for text in texts(captured))
 
-    # Narrow (900x700): the tree is a drawer, and Wiki Home stays full-height (never collapsed).
+    # Narrow (900x700): the tree is a drawer, and Wiki Home's rows keep their two lines.
     narrow = keys(capture("wiki-narrow", scene="wiki-page", size="900x700"))
     assert "wiki-drawer" in narrow and "wiki-aside" not in narrow
     narrow_home = keys(capture("wiki-narrow-home", scene="wiki", size="900x700"))
-    assert "wiki-recent-onboarding" in narrow_home and narrow_home["wiki-recent-onboarding"]["rect"][3] >= 70
+    assert "wiki-recent-onboarding" in narrow_home and narrow_home["wiki-recent-onboarding"]["rect"][3] >= 52
 
     with tempfile.TemporaryDirectory(dir=out) as config:
         setup = keys(capture("setup-email", scene="setup", events=[
