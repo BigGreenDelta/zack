@@ -41,6 +41,7 @@ import { takeBottom, toast } from "../ui/Toast";
 import { Tooltip } from "../ui/Tooltip";
 import {
   beginSend,
+  type CutDate,
   charCount,
   clearComposerDraft,
   endSend,
@@ -266,6 +267,13 @@ export function ComposerForm({
         dueOn: draft?.dueOn ?? null,
       } satisfies Fields,
       ignoredDates: draft?.ignoredDates ?? [],
+      cutDate:
+        draft?.dueTime || draft?.recurrence
+          ? {
+              time: draft.dueTime ?? null,
+              recurrence: draft.recurrence ?? null,
+            }
+          : null,
       later: seed.backlog ? true : (draft?.later ?? false),
       multiple: draft?.multiple ?? false,
       withOptions: draft?.withOptions ?? false,
@@ -308,6 +316,8 @@ export function ComposerForm({
   const [fields, setFields] = useState<Fields>(initial.fields);
   /** Date words the person said are no date; they stay in the title. */
   const [ignoredDates, setIgnoredDates] = useState(initial.ignoredDates);
+  /** From an older draft; it goes with its date (see CutDate). */
+  const [cutDate, setCutDate] = useState<CutDate | null>(initial.cutDate);
   /** Fields set through their chip picker; a typed token does not override them. */
   const [picked, setPicked] = useState<ReadonlySet<ComposerField>>(
     () => new Set(),
@@ -360,6 +370,8 @@ export function ComposerForm({
     priority: fields.priority,
     dueOn: fields.dueOn,
     ignoredDates,
+    dueTime: cutDate?.time,
+    recurrence: cutDate?.recurrence,
     later,
     withOptions,
     multiple,
@@ -378,6 +390,8 @@ export function ComposerForm({
       priority: fields.priority,
       dueOn: fields.dueOn,
       ignoredDates,
+      dueTime: cutDate?.time,
+      recurrence: cutDate?.recurrence,
       later,
       withOptions,
       multiple,
@@ -389,6 +403,7 @@ export function ComposerForm({
     body,
     fields,
     ignoredDates,
+    cutDate,
     later,
     withOptions,
     multiple,
@@ -430,10 +445,12 @@ export function ComposerForm({
     !fields.dueOn && title.trim().length >= 2 ? title.slice(0, 400) : "",
   );
   const typed = read ? dateInTitle(title, read, known, ignoredDates) : null;
-  const dueTime = typed?.time ?? null;
+  const dueTime = (typed ?? cutDate)?.time ?? null;
   const recurrence = typed?.recurrence
     ? { ...typed.recurrence, label: typed.label }
-    : null;
+    : typed
+      ? null
+      : (cutDate?.recurrence ?? null);
 
   const tokens = extractTokens(title, known);
   const parsed = { ...tokens, title: typed?.title ?? tokens.title };
@@ -501,7 +518,10 @@ export function ComposerForm({
 
   const pick = (field: ComposerField, value: string | null) => {
     set(field, value);
-    if (field === "due" && !value) clearDue();
+    if (field === "due") {
+      setCutDate(null);
+      if (!value) clearDue();
+    }
     setPicked((current) => new Set(current).add(field));
   };
 
@@ -527,6 +547,7 @@ export function ComposerForm({
   /** No date: also not the one the title names, whose words stay. */
   const clearDue = () => {
     const raw = typed?.raw ?? read?.match?.raw;
+    setCutDate(null);
     setFields((current) => ({ ...current, dueOn: null }));
     if (raw) setIgnoredDates((current) => [...current, raw.toLowerCase()]);
   };
@@ -546,6 +567,7 @@ export function ComposerForm({
       dueOn: null,
     });
     setIgnoredDates([]);
+    setCutDate(null);
     setLater(!!seed.backlog);
     setWithOptions(false);
     setAnswers(["", ""]);
@@ -810,6 +832,7 @@ export function ComposerForm({
           weight: "easy",
         }));
         setIgnoredDates([]);
+        setCutDate(null);
       }
       titleRef.current?.focus();
     } catch (failure) {

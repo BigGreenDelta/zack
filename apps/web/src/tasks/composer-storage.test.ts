@@ -114,6 +114,24 @@ describe("a send in flight", () => {
     answers: ["", ""],
   });
 
+  it("keeps the time and repetition an older composer had cut out of the title", () => {
+    const recurrence = {
+      weekdays: [1],
+      everyWeeks: 1,
+      time: "09:00",
+      label: "Jeden Montag",
+    };
+    const old = { ...draft("Blumen gießen"), dueOn: "2026-12-28" };
+    saveComposerDraft("me", { ...old, dueTime: "09:00", recurrence });
+    const loaded = loadComposerDraft("me");
+    expect(loaded).toMatchObject({ dueTime: "09:00", recurrence });
+    // The composer saves again as soon as it opens.
+    if (loaded) saveComposerDraft("me", loaded);
+    expect(loadComposerDraft("me")).toMatchObject({ recurrence });
+    saveComposerDraft("me", old);
+    expect(loadComposerDraft("me")).not.toHaveProperty("recurrence");
+  });
+
   it("runs once at a time and clears only what was sent", () => {
     const heard: string[] = [];
     const stop = onSent((sent) => heard.push(sent.title));
