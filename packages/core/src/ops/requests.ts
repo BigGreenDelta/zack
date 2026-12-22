@@ -33,6 +33,7 @@ import {
 } from "../db/record-areas.ts";
 import {
   actor,
+  agentConnection,
   agentRun,
   event,
   type HandoffTurn,
@@ -90,6 +91,7 @@ import {
   workRequestFor,
 } from "./handoff-work.ts";
 import { personOf } from "./key-bundles.ts";
+import { liveConnection } from "./key-destinations.ts";
 import { relatedKeyActivity } from "./key-related.ts";
 import { redactKeyReview } from "./key-review-privacy.ts";
 import {
@@ -2042,12 +2044,18 @@ export async function filedElsewhere(ctx: OpContext, ids: string[]) {
     .select({ id: sessionSubject.subject })
     .from(sessionSubject)
     .innerJoin(harnessSession, eq(harnessSession.id, sessionSubject.sessionId))
+    .innerJoin(
+      agentConnection,
+      eq(agentConnection.id, harnessSession.connectionId),
+    )
     .where(
       and(
         eq(sessionSubject.agentId, ctx.actor.id),
         eq(sessionSubject.condition, "filed"),
         inArray(sessionSubject.subject, ids),
-        ne(harnessSession.state, "ended"),
+        // Delivery skips ended, retired and replaced sessions, too.
+        inArray(harnessSession.state, ["idle", "busy"]),
+        liveConnection(ctx.now),
         gt(
           harnessSession.lastSeen,
           new Date(+ctx.now - 86_400_000).toISOString(),
