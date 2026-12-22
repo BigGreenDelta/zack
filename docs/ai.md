@@ -203,11 +203,11 @@ work (recorded on the source, so editing or finishing that task never causes
 a second one). It goes to the uploader's working agent, titled **Quelle ohne KI auswerten** (Review source without AI), or for a voice
 note **Sprachnotiz ohne KI auswerten** (Review voice memo
 without AI), pointing to the voice note's task; its body names the source ID and the command to read
-the text. A person without such an agent gets it themselves, with what helps: trying again, or
+the text. A person without such an agent gets it themselves, on Today at once, with what helps: trying again, or
 connecting an agent. Not for a voice note, whose own task says so with a retry, and not where a
 Slack thread already offers one that can work. A retry that works takes the task back.
 
-An agent works if it can write to Zack and was used in the last 30 days (`workingAgent` in
+An agent works if a credential of it that can write was used in the last 30 days (`workingAgent` in
 `ops/person-agent.ts`); the one used last is chosen. Notes to file (`source.ingest` with
 `extract: "agent"`) and the checks of a manual `doc.upkeep` find their agent or person the same way. The Slack agent finishes its turn with the sentence and keeps the
 cards it already made.

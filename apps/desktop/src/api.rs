@@ -1570,8 +1570,15 @@ impl Api for Http {
             .into_iter()
             .filter(|row| !row.review_areas)
             .map(|row| {
-                let kind = InboxKind::parse(&row.kind);
-                let row_title = row.title.clone();
+                let mut kind = InboxKind::parse(&row.kind);
+                let mut row_title = row.title.clone();
+                // A meeting nobody has read is listed as a notice for apps that do not know its
+                // card (`explainUnreadMeeting`); here it is the meeting's.
+                if kind == InboxKind::Notice && row.meeting_id.is_some() {
+                    kind = InboxKind::Meeting;
+                    let own = row.meta.as_ref().and_then(|meta| meta["meetingTitle"].as_str());
+                    row_title = own.map(str::to_owned).or(row_title);
+                }
                 let task = row.task_id.zip(row.task).map(|(id, num)| {
                     let mut task =
                         tasks

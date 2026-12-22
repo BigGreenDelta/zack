@@ -89,7 +89,9 @@ export function reviewOptions(
 }
 
 function groupKey(item: InboxItem) {
-  return item.kind === "meeting" && item.meetingId ? item.card : null;
+  return (item.kind === "meeting" || unreadMeeting(item)) && item.meetingId
+    ? item.card
+    : null;
 }
 
 function useCards(items: InboxItem[]): Card[] {
@@ -106,7 +108,7 @@ function useCards(items: InboxItem[]): Card[] {
   const meetingIds = [
     ...new Set(
       [...groups.values()].flatMap(([row]) =>
-        row.kind === "meeting" && row.meetingId ? [row.meetingId] : [],
+        row.meetingId ? [row.meetingId] : [],
       ),
     ),
   ];
@@ -119,21 +121,28 @@ function useCards(items: InboxItem[]): Card[] {
     const seen: CardOption = {
       label: t("webInbox.seen"),
       swipe: "right",
+      // A meeting's records are never undone through history.
+      undo: "none",
       run: () =>
-        actions.run({
-          name: "inbox.clear",
-          input: { id: first.id, action: "seen" },
-          chain: rows.slice(1).map((row) => ({
-            name: "inbox.clear" as const,
-            input: { id: row.id, action: "seen" },
-          })),
-          undoLabel: t("webInbox.seen"),
-        }),
+        actions
+          .run({
+            name: "inbox.clear",
+            input: { id: first.id, action: "seen" },
+            chain: rows.slice(1).map((row) => ({
+              name: "inbox.clear" as const,
+              input: { id: row.id, action: "seen" },
+            })),
+          })
+          .then(() => toast(t("webInbox.markedRead"))),
     };
     if (!first.meetingId) throw new Error("A meeting card needs its meeting.");
     const id = first.meetingId;
     const data = meetings[meetingIds.indexOf(id)]?.data;
-    const name = data?.title ?? first.title ?? t("webInbox.meetingEyebrow");
+    const own = first.meta?.meetingTitle;
+    const name =
+      data?.title ??
+      (typeof own === "string" ? own : first.title) ??
+      t("webInbox.meetingEyebrow");
     const open = () => void navigate({ to: "/meetings/$id", params: { id } });
     const late = rows.some((row) => row.meetingLate);
     const why = data

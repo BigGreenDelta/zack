@@ -30,7 +30,7 @@ import {
   unreadMeetingActions,
   waitingActions,
 } from "../inbox-cards.ts";
-import { localizeInboxRow } from "../inbox-copy.ts";
+import { explainUnreadMeeting, localizeInboxRow } from "../inbox-copy.ts";
 import { languageOfActor } from "../language.ts";
 import { meetingReference, meetingVisible } from "../meetings/visibility.ts";
 import { agentCommentRule } from "../rules.ts";
@@ -671,10 +671,13 @@ async function inboxReader(
               }
             : undefined;
         return {
-          ...localizeInboxRow(row, viewerLanguage, {
-            week: row.week,
-            name: weekActorName,
-          }),
+          ...explainUnreadMeeting(
+            localizeInboxRow(row, viewerLanguage, {
+              week: row.week,
+              name: weekActorName,
+            }),
+            viewerLanguage,
+          ),
           portfolioPreview:
             portfolioInput && portfolioBase && row.portfolioOp
               ? portfolioChangePreview(
@@ -1023,6 +1026,13 @@ const inboxClear = defineOp({
       conflict(
         "Use task.extend or task.status trash to answer an expiry notice.",
       );
+    // What only its person was told stays theirs when they put it away: a
+    // meeting's card, and the one about Google Meet.
+    if (
+      item.meetingId ||
+      (item.kind === "notice" && waitingActions.includes(item.action ?? ""))
+    )
+      ctx.audit.restrictTo([ctx.actor.id]);
     return item.clearedAt && !item.snoozedUntil
       ? item
       : ctx.audit.update("inbox_item", item, {

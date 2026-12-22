@@ -13,14 +13,14 @@ export const quietAgentDays = 30;
 
 /**
  * When this agent last used a credential that still lets it write (a token,
- * or a connection above read only); a new one counts from its first day. Null
- * without one: an agent that was only created, or is built into the server.
+ * or a connection above read only). Null without one that was ever used: an
+ * agent that was only created or paired, or is built into the server.
  */
 const lastWorked = (now: Date) => sql<string | null>`greatest(
-  (select max(coalesce(${s.apiToken.lastUsedAt}, ${s.apiToken.createdAt}))
+  (select max(${s.apiToken.lastUsedAt})
     from ${s.apiToken}
     where ${s.apiToken.actorId} = ${s.actor.id} and ${s.apiToken.revokedAt} is null),
-  (select max(coalesce(${s.agentConnection.lastUsedAt}, ${s.agentConnection.issuedAt}))
+  (select max(${s.agentConnection.lastUsedAt})
     from ${s.agentConnection}
     where ${s.agentConnection.agentId} = ${s.actor.id}
       and ${s.agentConnection.issuedAt} is not null
@@ -84,7 +84,8 @@ const leftoverDays = 14;
  * What this agent has to pick up without anybody asking (its manual lists
  * it): its person's meetings no model could read, and the notes it stored to
  * file itself (`source.ingest` with extract "agent") before its session
- * ended. Notes count as filed once an import or a fact names the source;
+ * ended. Notes count as filed once an import or a fact that was not taken
+ * back names the source;
  * without the wiki, once the agent put something on a timeline after them.
  */
 export async function leftUndone(
@@ -94,6 +95,7 @@ export async function leftUndone(
   const since = new Date(+ctx.now - leftoverDays * 86_400_000).toISOString();
   const cited = sql`exists (select 1 from ${s.docEntry}
     where ${s.docEntry.createdAt} >= ${s.source.createdAt}
+      and ${s.docEntry.reviewState} in ('accepted', 'pending')
       and strpos(concat_ws(' ', ${s.docEntry.source}, ${s.docEntry.sourceRef}), ${s.source.id}::text) > 0)`;
   const filed = areas.wiki
     ? cited

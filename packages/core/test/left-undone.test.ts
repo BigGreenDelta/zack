@@ -96,10 +96,18 @@ beforeAll(async () => {
       })),
     )
     .returning();
-  // Created first and never connected: it would never see the work.
-  await db
+  // Has a token nobody ever used: it would never see the work.
+  const [alt] = await db
     .insert(s.actor)
-    .values({ kind: "agent", name: "Alt", handle: "alt", ownerId: toni.id });
+    .values({ kind: "agent", name: "Alt", handle: "alt", ownerId: mara.id })
+    .returning();
+  await db.insert(s.apiToken).values({
+    actorId: alt.id,
+    name: "Unused",
+    prefix: "unused",
+    tokenHash: "unused",
+    createdAt: now.toISOString(),
+  });
   [takt, leas] = await db
     .insert(s.actor)
     .values([
@@ -204,6 +212,34 @@ describe("an extraction that fails", () => {
     ).toEqual([]);
   });
 
+  it("is on the Today of a person without an agent at once, with what helps, until a retry works", async () => {
+    const { id } = await callOp(
+      as(mara, {
+        extractor: failing(new AiUnavailable("outage", problemText.outage)),
+        clock: () => now,
+      }),
+      "source.ingest",
+      { kind: "transcript", title: "Ziegelei", text: "Montag." },
+    );
+    await drain();
+    const [task] = await tasksOf(id);
+    expect(task).toMatchObject({
+      assigneeId: mara.id,
+      status: "todo",
+      plannedOn: "2026-12-08",
+    });
+    expect(task.title).toContain("Ziegelei");
+    expect(task.body).toMatch(/choose Retry|wähle daneben/);
+    expect((await pile(mara)).filter((row) => row.taskId)).toEqual([]);
+    await callOp(
+      as(mara, { extractor: new FakeExtractor({ tasks: [], timeline: [] }) }),
+      "source.retry",
+      { id },
+    );
+    await drain();
+    expect((await tasksOf(id)).map((row) => row.status)).toEqual(["trash"]);
+  });
+
   it("stays quiet about a voice note of a person without an agent: its own task says so", async () => {
     const [file] = await database.db
       .insert(s.file)
@@ -265,9 +301,7 @@ describe("a meeting no model could read", () => {
 
   it("goes to the owner's agent without a card, and nobody else learns of it", async () => {
     const meeting = await receive(toni, "m1");
-    expect((await pile(toni)).filter((row) => row.kind === "meeting")).toEqual(
-      [],
-    );
+    expect((await pile(toni)).filter((row) => row.meetingId)).toEqual([]);
     const text = await manual(takt);
     expect(text).toContain(`"${meeting.title}" ${meeting.id}`);
     expect(text).toContain("zack meeting submit");
@@ -295,8 +329,7 @@ describe("a meeting no model could read", () => {
   });
 
   it("asks an owner without an agent once, for what helps, until somebody has read it", async () => {
-    const cards = async () =>
-      (await pile(mara)).filter((row) => row.kind === "meeting");
+    const cards = async () => (await pile(mara)).filter((row) => row.meetingId);
     const { id } = await receive(mara, "m2");
     // No key: trying again is no use, an agent is.
     expect(await cards()).toMatchObject([
@@ -332,11 +365,28 @@ describe("a meeting no model could read", () => {
     ]);
   });
 
+  it("tells an app that does not know the card what is asked, and is put away for its owner only", async () => {
+    const { id } = await receive(mara, "m4");
+    const card = async () =>
+      (await pile(mara)).filter((row) => row.meetingId === id);
+    const [row] = await card();
+    expect(row).toMatchObject({
+      kind: "notice",
+      card: `meeting:${id}`,
+      meta: { meetingTitle: "Gehaltsrunde m4" },
+    });
+    expect(row.title).toMatch(/m4.*(Connect an agent|Verbinde einen Agent)/);
+    await callOp(as(mara), "inbox.clear", { id: row.id, action: "seen" });
+    expect(await card()).toEqual([]);
+    for (const other of [toni, lea])
+      expect(
+        JSON.stringify(await callOp(as(other), "history.list", { limit: 100 })),
+      ).not.toContain("Gehaltsrunde m4");
+  });
+
   it("keeps the card's proposals when a later document cannot be read, and asks after them", async () => {
     const card = async () =>
-      (await pile(mara)).filter(
-        (row) => row.kind === "meeting" && row.meetingId === id,
-      );
+      (await pile(mara)).filter((row) => row.meetingId === id);
     const { id } = await receive(
       mara,
       "m3",
@@ -514,6 +564,26 @@ describe("notes an agent stored to file itself", () => {
     expect(
       (await callOp(as(toni), "doc.import_list", {})).map((row) => row.id),
     ).not.toContain(importId);
+  });
+
+  it("are back when the import that filed them is taken back", async () => {
+    const id = await store("Glasurliste");
+    await callOp(as(takt), "doc.import", {
+      label: "Glasurliste",
+      sourceId: id,
+      items: [
+        {
+          title: "Glasurliste",
+          text: "Seladon ist leer.",
+          source: `source:${id}`,
+          confidence: 1,
+        },
+      ],
+    });
+    expect(await manual(takt)).not.toContain(id);
+    const [batch] = await callOp(as(toni), "doc.import_list", {});
+    await callOp(as(toni), "history.revert", { id: batch.eventId ?? "" });
+    expect(await manual(takt)).toContain(id);
   });
 
   it("count as filed by a timeline entry where there is no wiki", async () => {

@@ -2445,7 +2445,10 @@ async function applyMemoryImport(ctx: RunContext, input: ImportInput) {
       await ctx.audit.update("source", source, {
         meta: {
           ...meta,
-          awaitingIntake: false,
+          // Only what waited can wait again when the batch is taken back.
+          ...(meta.awaitingIntake === undefined
+            ? {}
+            : { awaitingIntake: false }),
           importId: batch.id,
           ...(held ? { heldBack: held } : {}),
         },
@@ -2892,6 +2895,22 @@ export async function revertImportBatch(ctx: RunContext, importId: string) {
     .where(and(eq(s.doc.importId, importId), isNull(s.doc.archivedAt)))) {
     await ctx.audit.update("doc", doc, { archivedAt: now });
     archivedDocs++;
+  }
+  // Nothing of it is filed any more: whoever stored the notes files them again.
+  const [source] = batch.sourceId
+    ? await ctx.db
+        .select()
+        .from(s.source)
+        .where(eq(s.source.id, batch.sourceId))
+    : [];
+  if (source?.meta?.importId === importId) {
+    const { importId: _, ...meta } = source.meta;
+    await ctx.audit.update("source", source, {
+      meta: {
+        ...meta,
+        ...(meta.awaitingIntake === false ? { awaitingIntake: true } : {}),
+      },
+    });
   }
   await ctx.audit.update("memory_import", batch, {
     revertedAt: now,
