@@ -466,9 +466,13 @@ it("replaces the step when something was logged, also from an older app", async 
   const extra = await logCrmInteraction(ctx(), {
     contactId,
     title: "Call",
-    createFollowUpTask: { title: "Sign the quote", dueOn: "2099-02-01" },
+    createFollowUpTask: { title: "Sign the quote" },
+    nextStepOn: "2099-02-02",
   });
   expect(extra.task?.num).not.toBe(logged.task?.num);
+  expect(await tasks("Sign the quote")).toMatchObject([
+    { dueOn: "2099-02-02" },
+  ]);
   // The same words as the step are the step.
   const same = await logCrmInteraction(ctx(), {
     contactId,

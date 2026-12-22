@@ -512,6 +512,8 @@ export async function logCrmInteraction(
     nextStepOn,
     ...values
   } = log.parse(input);
+  const followOn =
+    follow?.dueOn ?? (nextStep === undefined ? nextStepOn : undefined);
   const occurred = occurredAt ? new Date(occurredAt) : undefined;
   if (occurred) {
     const year = occurred.getUTCFullYear();
@@ -535,7 +537,7 @@ export async function logCrmInteraction(
         );
       found(linked, "Meeting");
     }
-    if (nextStepOn && !nextStep && !row.nextStep)
+    if (nextStepOn && !nextStep && !follow && !row.nextStep)
       validation("Name the next step for that day.");
     let task: { id: string; num: number; title: string } | undefined;
     if (
@@ -543,8 +545,9 @@ export async function logCrmInteraction(
       (nextStep !== undefined ||
         (row.nextStep && row.nextStep !== follow.title))
     )
-      task = await callOp(tx, "task.create", {
+      task = await callOp({ ...tx, contactStep: true }, "task.create", {
         ...follow,
+        dueOn: followOn,
         project: row.project.slug,
         assignee: follow.assignee
           ? (await resolvePerson(db, follow.assignee)).handle
@@ -554,7 +557,7 @@ export async function logCrmInteraction(
       task = await setNextStep(
         tx,
         row.id,
-        { nextStep: follow.title, nextStepOn: follow.dueOn ?? nextStepOn },
+        { nextStep: follow.title, nextStepOn: followOn },
         { assignee: follow.assignee },
       );
     if (nextStep !== undefined || !follow)
