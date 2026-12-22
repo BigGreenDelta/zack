@@ -2,7 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { compareText, t as translate } from "@zack/i18n";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Invitations } from "../../access/Invitations";
+import { InvitationsDialog } from "../../access/Invitations";
 import { TeamTabs } from "../../agents/TeamTabs";
 import { useLanguage, useT } from "../../i18n";
 import { opQuery } from "../../lib/api";
@@ -11,6 +11,7 @@ import { useActors, useMe, useProjects } from "../../shell/data";
 import { PageColumn, PageHeader } from "../../shell/PageHeader";
 import { useOpenTask } from "../../shell/shell-state";
 import { TeamRuns } from "../../tasks/AgentRuns";
+import { blockerText } from "../../tasks/labels";
 import type { Actor, TaskCard, TaskFilter } from "../../tasks/model";
 import { usePanelStep } from "../../tasks/panel-step";
 import { useTasks } from "../../tasks/queries";
@@ -30,7 +31,6 @@ import { Avatar } from "../../ui/Avatar";
 import { Bead } from "../../ui/Bead";
 import { Button } from "../../ui/Button";
 import { cx } from "../../ui/cx";
-import { Dialog } from "../../ui/Dialog";
 import { IconChevron, IconClock, IconPlus, IconSpark } from "../../ui/icons";
 
 const open: TaskFilter = {
@@ -60,13 +60,16 @@ type Work = {
   backlog: number;
 };
 
+const isBlocked = (task: TaskCard) =>
+  !!task.blocker || !!task.blockedBy?.length;
+
 function workOf(tasks: TaskCard[]): Work {
   const active = tasks.filter((t) => t.status !== "backlog");
   return {
-    doing: active.filter((t) => t.status === "doing" && !t.blocker),
-    next: active.filter((t) => t.status === "todo" && !t.blocker),
-    blocked: active.filter((t) => t.blocker),
-    review: active.filter((t) => t.status === "review" && !t.blocker),
+    doing: active.filter((t) => t.status === "doing" && !isBlocked(t)),
+    next: active.filter((t) => t.status === "todo" && !isBlocked(t)),
+    blocked: active.filter(isBlocked),
+    review: active.filter((t) => t.status === "review" && !isBlocked(t)),
     open: active.length,
     backlog: tasks.length - active.length,
   };
@@ -137,10 +140,10 @@ function Team() {
     (item) => !item.assignee && item.status !== "backlog",
   );
   const doingCount = tasks.filter(
-    (item) => item.status === "doing" && !item.blocker,
+    (item) => item.status === "doing" && !isBlocked(item),
   ).length;
   const blockedCount = tasks.filter(
-    (item) => item.blocker && item.status !== "backlog",
+    (item) => isBlocked(item) && item.status !== "backlog",
   ).length;
   const reviewCount = tasks.filter((item) => item.status === "review").length;
   const canInvite = me.role === "owner" && me.kind === "human";
@@ -208,19 +211,7 @@ function Team() {
         />
       )}
       {canInvite && (
-        <Dialog
-          open={inviting}
-          onOpenChange={setInviting}
-          title={t("webAccess.invitationsHeading")}
-          hideTitle
-          className="w-[min(560px,calc(100vw-32px))]"
-        >
-          {/* The invitations keep their own heading and "Einladen"; here they
-              sit flat in the sheet instead of in a second box. */}
-          <div className="overflow-y-auto p-2 [&_section.glass-tile]:mb-0 [&_section.glass-tile]:[background:none] [&_section.glass-tile]:shadow-none">
-            <Invitations />
-          </div>
-        </Dialog>
+        <InvitationsDialog open={inviting} onOpenChange={setInviting} />
       )}
     </PageColumn>
   );
@@ -480,7 +471,7 @@ function AgentLine({ agent, work }: { agent: Actor; work: Work }) {
                   ? t("webViews.blocked")
                   : t("webRoutes.teamNext")
             }
-            tone={now.blocker ? "warn" : undefined}
+            tone={isBlocked(now) ? "warn" : undefined}
           />
         </div>
       ) : (
@@ -540,7 +531,7 @@ function Unassigned({
               <li key={task.num}>
                 <TaskLine
                   task={task}
-                  tone={task.blocker ? "warn" : undefined}
+                  tone={isBlocked(task) ? "warn" : undefined}
                 />
               </li>
             ))}
@@ -618,6 +609,7 @@ function TaskLine({
       });
   }, [task, me.kind, multi]);
   const project = task.project ? projects.bySlug.get(task.project) : undefined;
+  const blocker = blockerText(t, task);
   return (
     <button
       ref={ref}
@@ -631,7 +623,7 @@ function TaskLine({
       className="press aria-pressed:bg-fill-2 group relative -mx-2 flex w-[calc(100%+16px)] min-w-0 flex-col rounded-[8px] px-2 py-[6px] text-left outline-none transition-colors duration-150 hover-fine:bg-fill-1 focus-visible:outline-solid pointer-coarse:py-2.5"
     >
       <span className="flex w-full min-w-0 items-center gap-2">
-        {task.priority === "high" && !task.blocker && (
+        {task.priority === "high" && !blocker && (
           <span
             role="img"
             aria-label={t("webViews.highPriority")}
@@ -651,10 +643,8 @@ function TaskLine({
           </span>
         )}
       </span>
-      {task.blocker && tone === "warn" && (
-        <span className="truncate text-meta text-bernstein">
-          {task.blocker}
-        </span>
+      {blocker && tone === "warn" && (
+        <span className="truncate text-meta text-bernstein">{blocker}</span>
       )}
     </button>
   );

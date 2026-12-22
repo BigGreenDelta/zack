@@ -3,7 +3,7 @@ import type { OpOutput } from "@zack/core";
 import { formatDate, type Language, translator } from "@zack/i18n";
 import { useState } from "react";
 import { ChangeDetail } from "../../history/ChangeDetail";
-import { excerpt, fieldChange } from "../../history/describe";
+import { excerpt, fieldChange, worthShowing } from "../../history/describe";
 import { useLanguage, useT } from "../../i18n";
 import { errorText, op, opQuery } from "../../lib/api";
 import { useActors, useProjects } from "../../shell/data";
@@ -197,8 +197,10 @@ export function describeTaskEvent(
       return { text: t("webTasks.historyReverted") };
     case "sweep":
       return { text: t("webTasks.historySweep") };
+    case "task.stand":
+      return { text: t("taskHandover.updatedStand") };
     default:
-      return { text: event.op };
+      return { text: t("webTasks.historyDetailsChanged") };
   }
 }
 
@@ -239,7 +241,7 @@ export function History({
     onError: (error) => toast.error(errorText(error, language)),
     onSettled: () => client.invalidateQueries({ queryKey: ["op"] }),
   });
-  const events = data ?? [];
+  const events = (data ?? []).filter(worthShowing);
   const reverted = new Set(events.map((e) => e.revertsId).filter(Boolean));
   return (
     <section aria-label={t("nav.history")}>

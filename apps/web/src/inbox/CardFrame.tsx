@@ -278,17 +278,20 @@ export function CardFrame({
             ))}
           </fieldset>
         )}
-        {card.options.map((option, index) => (
-          <OptionRow
-            key={option.label}
-            option={option}
-            index={index}
-            tall={!!card.question}
-            armed={armed === option.label}
-            disabled={!active || !!option.disabled}
-            onChoose={() => onChoose(option)}
-          />
-        ))}
+        {card.options.map((option, index) =>
+          // Open already: the way to the details has done its job.
+          option.details && detailOpen ? null : (
+            <OptionRow
+              key={option.label}
+              option={option}
+              index={index}
+              tall={!!card.question}
+              armed={armed === option.label}
+              disabled={!active || !!option.disabled}
+              onChoose={() => onChoose(option)}
+            />
+          ),
+        )}
         {card.replies?.map((reply, index) => (
           <ReplyRow
             key={reply.label}

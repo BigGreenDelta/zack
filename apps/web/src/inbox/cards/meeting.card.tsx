@@ -1,6 +1,6 @@
 import { useQueries } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
-import { useFormat, useT } from "../../i18n";
+import { type Translate, useFormat, useT } from "../../i18n";
 import { opQuery } from "../../lib/api";
 import {
   decision,
@@ -17,8 +17,8 @@ import type { InboxItem } from "../model";
  * A meeting: one card for its owner however many proposals it carries. The
  * proposals live on the meeting entry (meeting.get), never as one draft task
  * each. Accepting happens only next to the full, editable list: in the
- * details (ProposalReview, the same as on the meeting page). Collapsed, the
- * card can only discard, which publishes nothing. When Zack asks first
+ * details (ProposalReview, the same as on the meeting page). Collapsed, its
+ * first option opens them; the other discards, which publishes nothing. When Zack asks first
  * (external guests, private) the card asks whether to read the meeting at
  * all. A meeting with nothing left is a record (inbox-cards.ts decides).
  * Accepting publishes, so it is never undone from here: the meeting page and
@@ -32,6 +32,31 @@ const day: Intl.DateTimeFormatOptions = {
   timeZone: "Europe/Berlin",
 };
 const PREVIEW = 3;
+
+/** The collapsed card: to the proposals first, discarding only second. */
+export function reviewOptions(
+  t: Translate,
+  count: number,
+  discardAll: () => Promise<unknown>,
+): CardOption[] {
+  return [
+    {
+      label: t("webInbox.reviewProposals"),
+      hint: t("webInbox.proposals", { count }),
+      tone: "primary",
+      swipe: "right",
+      details: true,
+      run: async () => {},
+    },
+    {
+      label: t("webInbox.discardAll"),
+      tone: "danger",
+      swipe: "left",
+      arm: true,
+      run: discardAll,
+    },
+  ];
+}
 
 function groupKey(item: InboxItem) {
   return item.kind === "meeting" && item.meetingId ? item.card : null;
@@ -187,22 +212,13 @@ function useCards(items: InboxItem[]): Card[] {
       ]
         .filter(Boolean)
         .join("\n"),
-      ask: t("webInbox.meetingAsk"),
+      ask: t("webInbox.meetingAskTeam"),
       project: data?.project?.slug,
       open,
       // Accepting only in the details, next to everything it publishes.
       options: !mine.length
         ? []
-        : [
-            {
-              label: t("webInbox.discardAll"),
-              hint: t("webInbox.proposals", { count }),
-              tone: "danger",
-              swipe: "left",
-              arm: true,
-              run: () => decide(false, mine),
-            },
-          ],
+        : reviewOptions(t, count, () => decide(false, mine)),
       detail,
       items: rows,
     };

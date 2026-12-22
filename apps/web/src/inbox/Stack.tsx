@@ -415,6 +415,10 @@ export function Stack({
   /** Chooses an option for a card; false when the card stays. */
   const choose = (card: Card, option: CardOption, velocity?: Velocity) => {
     if (option.disabled) return false;
+    if (option.details) {
+      setDetail(card.key);
+      return false;
+    }
     if (option.step) {
       void option.run();
       return false;
@@ -452,7 +456,8 @@ export function Stack({
     !card.question &&
     !card.selection &&
     card.options.some(
-      (option) => option.swipe && !option.step && !option.disabled,
+      (option) =>
+        option.swipe && !option.step && !option.details && !option.disabled,
     );
 
   /** A swipe or an arrow key: right is yes, left is no or not now. */
@@ -470,7 +475,7 @@ export function Stack({
       setArmed({ key: `${card.key}:${option.label}`, label: option.label });
       return false;
     }
-    if (rowSwipe && option.step) {
+    if (rowSwipe && (option.step || option.details)) {
       setSelectedKey(card.key);
       setOpened(card.key);
     }

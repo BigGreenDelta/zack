@@ -94,7 +94,7 @@ Everything the model (or an agent, see below) reads from a meeting is a proposal
   `doc.remember` does. Without a project or page it stays on the meeting.
 
 The owner gets one card per meeting, never one per proposal and never a draft task per item ("3
-Vorschläge aus „Weekly“"). The collapsed card only opens the details (and can discard them all);
+Vorschläge aus „Weekly“"). The collapsed card's first option opens the details, the second discards them all;
 accepting happens next to the full, editable list, in the card's details and on the meeting page,
 through the same component: title and text (or note) as the team will read them, editable in
 place, with the quote underneath. "Alle annehmen" and "Annehmen" send exactly the proposal IDs

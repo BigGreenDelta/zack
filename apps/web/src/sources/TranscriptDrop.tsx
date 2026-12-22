@@ -22,7 +22,7 @@ import { errorText, op, opKey, opQuery } from "../lib/api";
 import { translateError } from "../lib/errors";
 import { playSound } from "../settings/sound";
 import { useAreaOn } from "../shell/areas";
-import { useMe, useProjects } from "../shell/data";
+import { useAi, useMe, useProjects } from "../shell/data";
 import { readDropped, useFileTaker } from "../shell/file-places";
 import { useShell } from "../shell/shell-state";
 import { Button } from "../ui/Button";
@@ -125,6 +125,8 @@ export function TranscriptDrop() {
   const dialog = useDropState();
   const { open, file } = dialog;
   const { openComposer } = useShell();
+  const navigate = useNavigate();
+  const ai = useAi();
   const [watching, setWatching] = useState<string[]>([]);
   useShortcut("transcript", openTranscript);
 
@@ -136,7 +138,11 @@ export function TranscriptDrop() {
           setState({ open: next, file: next ? file : null })
         }
         title={t("webSources.transkriptOderAudioAblegen")}
-        description={t("webSources.transkripteLiefernEntwuerfeUnd")}
+        description={t(
+          ai
+            ? "webSources.transkripteLiefernEntwuerfeUnd"
+            : "webSources.withoutAi",
+        )}
         className="max-h-[calc(100dvh-var(--keyboard)-24px)] w-[min(520px,calc(100vw-32px))] overflow-y-auto"
       >
         {open && (
@@ -149,7 +155,15 @@ export function TranscriptDrop() {
             onFile={(picked) => setState({ open: true, file: picked })}
             onStarted={(id) => {
               if (state === dialog) setState({ open: false, file: null });
-              setWatching((ids) => [...ids, id]);
+              if (ai) return setWatching((ids) => [...ids, id]);
+              // Nothing to wait for: say where the text went.
+              toast.success(t("webSources.waitsForAgent"), {
+                duration: 12_000,
+                action: {
+                  label: t("nav.pinboard"),
+                  onClick: () => void navigate({ to: "/pinnwand" }),
+                },
+              });
             }}
             onWatch={(id) => setWatching((ids) => [...ids, id])}
           />
@@ -184,6 +198,7 @@ function TranscriptForm({
   // With Meetings on, a transcript is a meeting: one intake, one card.
   const asMeeting = useAreaOn("meetings");
   const { list: projects } = useProjects();
+  const ai = useAi();
   const [pasting, setPasting] = useState(false);
   const [transcript, setTranscript] = useState("");
   const paste = pasting && !file;
@@ -433,7 +448,7 @@ function TranscriptForm({
               />
             </div>
           </div>
-          {!asMeeting && (
+          {!asMeeting && ai && (
             <div className="flex flex-col gap-1.5">
               <label
                 htmlFor={ids.note}
@@ -460,7 +475,13 @@ function TranscriptForm({
       {(file || paste) && (
         <div className="flex justify-end">
           <Button type="submit" variant="primary" disabled={busy}>
-            {busy ? t("webSources.wirdGesendet") : t("webSources.auswerten")}
+            {t(
+              busy
+                ? "webSources.wirdGesendet"
+                : ai || asMeeting
+                  ? "webSources.auswerten"
+                  : "webSources.saveText",
+            )}
           </Button>
         </div>
       )}
@@ -506,6 +527,7 @@ function RecentSources({ onWatch }: { onWatch: (id: string) => void }) {
       query.state.data?.some((s) => s.status === "processing") ? 2000 : false,
   });
   const retry = useRetry();
+  const ai = useAi();
   if (!sources?.length) return null;
   return (
     <section
@@ -555,7 +577,8 @@ function RecentSources({ onWatch }: { onWatch: (id: string) => void }) {
                 </span>
               </p>
             </div>
-            {source.status === "failed" && (
+            {/* Without a key a text fails again; a voice note has its own. */}
+            {source.status === "failed" && (ai || source.kind === "voice") && (
               <Button
                 size="sm"
                 variant="ghost"
