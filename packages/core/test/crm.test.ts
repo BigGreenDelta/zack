@@ -546,7 +546,7 @@ it("lets an agent set a step and never lets it replace a person's", async () => 
     { num: nextStepTask, status: "draft", dueOn: null },
   ]);
 
-  await callOp(ctx(jp), "task.approve", { id: nextStepTask });
+  await callOp(ctx(jp), "task.approve", { id: Number(nextStepTask) });
   const before = await getCrmContact(ctx(), id);
   for (const refused of [
     updateCrmContact(bot, id, { stage: "won", nextStep: "Something else" }),
