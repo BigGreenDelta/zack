@@ -6,6 +6,8 @@ All notable changes to Zack are listed here. The format follows
 
 ## [Unreleased]
 
+- Search, `prime`, the 24-hour pulse, chat and page loads answer faster in larger workspaces. `prime` holds the workspace write lock only while it saves its checkpoint, and an agent with hundreds of waiting signals reads them at once. The update adds database indexes and turns Postgres JIT compilation off for Zack's database; see [Deploy](docs/deploy.md#deploy).
+
 ## [0.6.1] - 2026-12-12
 
 - The Mac installer refreshes itself, waits for Zack to quit and checks the new process before reporting success. It can restore the previous app if the new one fails to start.

@@ -34,6 +34,8 @@ building from a Git worktree or a source export.
 | `ZACK_GOOGLE_API_BASE`                                   | Local runs only: send Google API calls to a fake (`bun scripts/fake-google.ts`)                |
 | `ZACK_MEETING_REHEARSAL`                                 | Local runs only: `1` uses a scripted stand-in for the meeting model when no key is set         |
 
+Migrations set `jit = off` on Zack's database: Postgres otherwise spends 100 ms and more compiling a query that runs in 10. If the `DATABASE_URL` role does not own the database, run `ALTER DATABASE <name> SET jit = off` as its owner.
+
 Run a single instance: live updates and the periodic clean-up run in-process. Put it behind a proxy that appends the caller's address to `X-Forwarded-For`; the pairing exchange limits each address by that entry, and a direct deployment relies only on its overall cap of 600 tries a minute.
 
 

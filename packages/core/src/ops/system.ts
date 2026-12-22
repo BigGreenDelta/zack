@@ -41,7 +41,6 @@ import * as s from "../db/schema.ts";
 import { remainingTime } from "../deadline.ts";
 import { conflict, forbidden, found, OpError, validation } from "../errors.ts";
 import { meetingRecord, publicSnapshot } from "../events.ts";
-import { waitingCards, waitingCount } from "../inbox-cards.ts";
 import {
   languageOfActor,
   resolvedActorLanguage,
@@ -65,7 +64,7 @@ import { protectTime } from "../time/deletion.ts";
 import { assertCurrencyChangeSafe } from "../time/master.ts";
 import { sweepTimeGuardrails } from "../time/preferences.ts";
 import { searchPortfolio } from "./assets.ts";
-import { listInbox } from "./collaboration.ts";
+import { countWaitingInbox, inboxPage, waitingInbox } from "./collaboration.ts";
 import { defineOp, type OpContext, type RunContext } from "./define.ts";
 import { portfolioDependencies } from "./delete-portfolio.ts";
 import {
@@ -202,6 +201,9 @@ async function taskPulse(ctx: OpContext, areas: AreaState, from?: string) {
           eq(s.task.status, "done"),
           gte(s.event.at, since),
           lte(s.event.at, through),
+          // Implied by the join; Postgres does not derive the range itself.
+          gte(s.task.doneAt, since),
+          lte(s.task.doneAt, through),
         ),
       )
       .orderBy(desc(s.event.at), desc(s.task.num))
@@ -259,14 +261,14 @@ export async function readPulse(
 ) {
   const full = { ...ctx, via: "ui" as const } as OpContext;
   const areas = await readAreas(ctx.db);
-  const [pulse, projects, inboxRows] = await Promise.all([
+  const [pulse, projects, waitingOnYou] = await Promise.all([
     taskPulse(full, areas, since),
     activeProjectHealth(full),
-    listInbox(full, { includeAllKinds: true }),
+    countWaitingInbox(full),
   ]);
   return {
     ...pulse,
-    waitingOnYou: waitingCount(inboxRows, ctx.now),
+    waitingOnYou,
     projectHealth: {
       onTrack: projects.filter((p) => p.health === "on_track").length,
       atRisk: projects.filter((p) => p.health === "at_risk").length,
@@ -302,14 +304,115 @@ const prime = (getManifest: () => readonly ManifestEntry[]) =>
         .describe("List project, person, agent, asset, page names too."),
     }),
     async handler(ctx, { since, project, topic, task, maxTokens, names }) {
-      // The brief only reads, so it is built outside the workspace write lock.
-      const brief =
-        (project || topic || task !== undefined) &&
-        (await readAreas(ctx.db)).wiki
-          ? await buildPrimeBrief(ctx, { project, topic, task, maxTokens })
-          : undefined;
-      const snapshot = async (db: RunContext["db"]) => {
-        const areas = await readAreas(db);
+      const now = ctx.clock?.() ?? ctx.now;
+      const view = { ...ctx, now };
+      const areas = await readAreas(ctx.db);
+      const agent = ctx.actor.kind === "agent";
+      // The briefing only reads, so it is built outside the workspace write
+      // lock and in parallel; the lock below covers just the checkpoint.
+      const read = async () => {
+        const [
+          brief,
+          tasks,
+          waiting,
+          projects,
+          pulse,
+          openIdeas,
+          runningExps,
+          takeovers,
+          requests,
+          handoffs,
+          availableNeeds,
+          actionPolicy,
+          recipientLanguage,
+          money,
+          known,
+        ] = await Promise.all([
+          areas.wiki && (project || topic || task !== undefined)
+            ? buildPrimeBrief(ctx, { project, topic, task, maxTokens })
+            : undefined,
+          listTasks(ctx, { mine: true, limit: 21 }),
+          // The same cards the person's pile shows; records never count.
+          waitingInbox(view),
+          activeProjectHealth(view),
+          taskPulse(view, areas, since),
+          areas.ideas
+            ? ctx.db
+                .select({ stage: s.idea.stage })
+                .from(s.idea)
+                .where(
+                  and(
+                    isNull(s.idea.archivedAt),
+                    eq(s.idea.draft, false),
+                    inArray(s.idea.stage, ["funke", "auswahl", "validierung"]),
+                  ),
+                )
+            : [],
+          areas.ideas
+            ? ctx.db
+                .select({ dueOn: s.experiment.dueOn })
+                .from(s.experiment)
+                .where(eq(s.experiment.state, "laeuft"))
+            : [],
+          ctx.db
+            .select({
+              task: s.task.num,
+              by: s.task.assigneeId,
+              at: s.task.assignmentTakenAt,
+            })
+            .from(s.task)
+            .where(
+              and(
+                ne(s.task.status, "trash"),
+                isNotNull(s.task.assignmentTakenAt),
+                eq(s.task.assignedBy, ctx.actor.id),
+              ),
+            )
+            .orderBy(desc(s.task.assignmentTakenAt))
+            .limit(10),
+          agent ? requestBriefing(view) : [],
+          agent ? assignedHandoffs(view) : [],
+          agent ? availableHandoffs(view) : [],
+          agent ? effectiveActionPolicy(view) : undefined,
+          languageOfActor(ctx.db, ctx.actor.ownerId ?? ctx.actor),
+          areas.time && isTimeOwner(ctx),
+          names ? knownNames(ctx, areas) : undefined,
+        ]);
+        const manual =
+          agent && !brief
+            ? await agentManual(view, {
+                areas,
+                getManifest,
+                tasks,
+                waiting: waiting.length,
+                answers: requests.length,
+                handoffs: handoffs.length,
+                projects,
+              })
+            : undefined;
+        return {
+          brief,
+          tasks,
+          waiting,
+          projects,
+          pulse,
+          openIdeas,
+          runningExps,
+          takeovers,
+          requests,
+          handoffs,
+          availableNeeds,
+          actionPolicy,
+          recipientLanguage,
+          money,
+          known,
+          manual,
+        };
+      };
+      const [briefing] = await Promise.allSettled([read()]);
+      const checkpointed = async (db: RunContext["db"]) => {
+        // Writers stamp their events under the same lock, so every event up
+        // to this moment is committed and none is skipped next time.
         const now = ctx.clock?.() ?? ctx.now;
         const at = now.toISOString();
         const [checkpoint] = await db
@@ -335,6 +438,9 @@ const prime = (getManifest: () => readonly ManifestEntry[]) =>
           if (!current || current.disabledAt)
             forbidden("This actor is disabled or no longer exists.");
         }
+        // Only now: a caller who lost access hears that first, and a
+        // briefing nobody received does not move the checkpoint.
+        if (briefing.status === "rejected") throw briefing.reason;
         const from = since === "last" ? checkpoint?.at : since;
         const seen = checkpoint?.after?.seen;
         const recent =
@@ -350,89 +456,54 @@ const prime = (getManifest: () => readonly ManifestEntry[]) =>
                 )
               : undefined,
           );
-        const taskChanges = db
-          .select({
-            at: s.event.at,
-            op: s.event.op,
-            entity: s.event.entity,
-            ref: sql<string>`coalesce(
+        const mayRead = [
+          visibleBallotEvent,
+          visiblePinEvent(ctx.actor.id),
+          visibleRequestEvent(ctx),
+          eventVisible(ctx.actor.ownerId ?? ctx.actor.id),
+        ];
+        const changes = from
+          ? await db
+              .select({
+                at: s.event.at,
+                op: s.event.op,
+                entity: s.event.entity,
+                ref: sql<string>`coalesce(
           case when ${s.event.entity} = 'idea' then 'I-' || coalesce(${s.event.after}->>'num', ${s.event.before}->>'num') else null end,
           'Z-' || coalesce(${s.event.after}->>'num', ${s.event.before}->>'num'),
           ${s.event.after}->>'slug', ${s.event.before}->>'slug', ${s.event.entityId}::text
         )`,
-          })
-          .from(s.event)
-          .where(
-            and(
-              recent || undefined,
-              lte(s.event.at, at),
-              ne(s.event.op, primeCheckpoint),
-              visibleBallotEvent,
-              visibleAreaEvents(areas),
-              visiblePinEvent(ctx.actor.id),
-              visibleRequestEvent(ctx),
-              eventVisible(ctx.actor.ownerId ?? ctx.actor.id),
-            ),
-          )
-          .orderBy(desc(s.event.at), desc(s.event.createdAt))
-          .limit(21);
-        const todayDate = today(ctx);
-        const [
-          tasks,
-          inbox,
-          projects,
-          pulse,
-          changes,
-          atBoundary,
-          openIdeas,
-          runningExps,
-        ] = await Promise.all([
-          listTasks({ ...ctx, db }, { mine: true, limit: 21 }),
-          // The same cards the person's pile shows; records never count.
-          listInbox({ ...ctx, db, now }, { includeAllKinds: true }).then(
-            (rows) => ({
-              cards: waitingCards(rows, now),
-              count: waitingCount(rows, now),
-            }),
-          ),
-          activeProjectHealth({ ...ctx, db, now }),
-          taskPulse({ ...ctx, db, now }, areas, since),
-          from ? taskChanges : [],
-          db
-            .select({ id: s.event.id })
-            .from(s.event)
-            .where(
-              and(
-                eq(s.event.at, at),
-                ne(s.event.op, primeCheckpoint),
-                visibleBallotEvent,
-                visiblePinEvent(ctx.actor.id),
-                visibleRequestEvent(ctx),
-                eventVisible(ctx.actor.ownerId ?? ctx.actor.id),
-              ),
-            ),
-          areas.ideas
-            ? db
-                .select({ stage: s.idea.stage })
-                .from(s.idea)
-                .where(
-                  and(
-                    isNull(s.idea.archivedAt),
-                    eq(s.idea.draft, false),
-                    inArray(s.idea.stage, ["funke", "auswahl", "validierung"]),
-                  ),
-                )
-            : [],
-          areas.ideas
-            ? db
-                .select({ dueOn: s.experiment.dueOn })
-                .from(s.experiment)
-                .where(eq(s.experiment.state, "laeuft"))
-            : [],
-        ]);
+              })
+              .from(s.event)
+              .where(
+                and(
+                  recent || undefined,
+                  lte(s.event.at, at),
+                  ne(s.event.op, primeCheckpoint),
+                  visibleAreaEvents(areas),
+                  ...mayRead,
+                ),
+              )
+              .orderBy(desc(s.event.at), desc(s.event.createdAt))
+              .limit(21)
+          : [];
         // A checkpoint is private reading metadata. It has no audit changes or SSE notification.
-        const after = { seen: atBoundary.map(({ id }) => id) };
         if (persists) {
+          const boundary = and(
+            eq(s.event.at, at),
+            ne(s.event.op, primeCheckpoint),
+          );
+          const thisMoment = (rules: typeof mayRead = []) =>
+            db
+              .select({ id: s.event.id })
+              .from(s.event)
+              .where(and(boundary, ...rules));
+          // Rarely anything happened in this very millisecond. Only then ask
+          // the visibility rules, which take longer to plan than to run.
+          const seen = (await thisMoment()).length
+            ? await thisMoment(mayRead)
+            : [];
+          const after = { seen: seen.map(({ id }) => id) };
           if (ctx.deadline) {
             remainingTime(ctx.deadline);
             ctx.deadline.onWriteStart?.();
@@ -455,166 +526,142 @@ const prime = (getManifest: () => readonly ManifestEntry[]) =>
             });
           }
         }
-        const takeovers = await db
-          .select({
-            task: s.task.num,
-            by: s.task.assigneeId,
-            at: s.task.assignmentTakenAt,
-          })
-          .from(s.task)
-          .where(
-            and(
-              ne(s.task.status, "trash"),
-              and(
-                isNotNull(s.task.assignmentTakenAt),
-                eq(s.task.assignedBy, ctx.actor.id),
-              ),
-            ),
-          )
-          .orderBy(desc(s.task.assignmentTakenAt))
-          .limit(10);
-        const [requests, handoffs, availableNeeds, actionPolicy] =
-          ctx.actor.kind === "agent"
-            ? await Promise.all([
-                requestBriefing({ ...ctx, now, db }),
-                assignedHandoffs({ ...ctx, now, db }),
-                availableHandoffs({ ...ctx, now, db }),
-                effectiveActionPolicy({ ...ctx, now, db }),
-              ])
-            : [[], [], []];
-        const { "run-task": runPolicy, ...humanActionPolicy } =
-          actionPolicy ?? {};
-        return {
-          ...(takeovers.length ? { takeovers } : {}),
-          ...(actionPolicy
-            ? {
-                actionPolicy: {
-                  ...humanActionPolicy,
-                  ...(areas.runner ? { "run-task": runPolicy } : {}),
-                },
-                wait: "After request.ask, start zack request wait <id> --until-answered in the background. For all addressed changes, use zack wait --since last.",
-              }
-            : {}),
-          ...(requests.length ? { requests: requests.slice(0, 20) } : {}),
-          ...(requests.length > 20 ? { moreRequests: true } : {}),
-          ...(handoffs.length ? { handoffs: handoffs.slice(0, 20) } : {}),
-          ...(handoffs.length > 20 ? { moreHandoffs: true } : {}),
-          ...(availableNeeds.length
-            ? { availableNeeds: availableNeeds.slice(0, 10) }
-            : {}),
-          ...(availableNeeds.length > 10 ? { moreAvailableNeeds: true } : {}),
-          recipientLanguage: await languageOfActor(
-            db,
-            ctx.actor.ownerId ?? ctx.actor,
-          ),
-          areas: areaIds.filter((area) => areas[area]),
-          actor: publicActor(
-            ctx.actor,
-            areas.time && (await isTimeOwner({ ...ctx, db })),
-          ),
-          tasks: tasks
-            .slice(0, 20)
-            .map(
-              ({
-                num,
-                title,
-                status,
-                project,
-                priority,
-                blocker,
-                stand,
-                clarifications,
-              }) => ({
-                num,
-                title,
-                status,
-                project,
-                priority,
-                blocker,
-                stand,
-                clarifications,
-              }),
-            ),
-          ...(tasks.length > 20 ? { moreTasks: true } : {}),
-          inbox: inbox.cards.reduce<Record<string, number>>(
-            (counts, card) => {
-              const { kind } = card.rows[0];
-              counts[kind] = (counts[kind] ?? 0) + 1;
-              return counts;
-            },
-            // Waiting cards past the listing's limit, of any kind.
-            inbox.count > inbox.cards.length
-              ? { more: inbox.count - inbox.cards.length }
-              : {},
-          ),
-          projects,
-          pulse: {
-            ...pulse,
-            waitingOnYou: inbox.count,
-            projectHealth: {
-              onTrack: projects.filter((p) => p.health === "on_track").length,
-              atRisk: projects.filter((p) => p.health === "at_risk").length,
-              offTrack: projects.filter((p) => p.health === "off_track").length,
-            },
-          },
-          ...(brief ? { brief } : {}),
-          ...(areas.ideas
-            ? {
-                ideen: {
-                  active: openIdeas.length,
-                  validating: openIdeas.filter((i) => i.stage === "validierung")
-                    .length,
-                  runningExperiments: runningExps.length,
-                  overdueExperiments: runningExps.filter(
-                    (e) => e.dueOn !== null && e.dueOn < todayDate,
-                  ).length,
-                  note: "Ideenbörse operations: idea.list, experiment.list and playbook.list.",
-                },
-              }
-            : {}),
-          ...(since
-            ? {
-                changes: changes.slice(0, 20).map((change) => ({
-                  ...change,
-                  at: new Date(change.at).toISOString(),
-                })),
-                changesSince: from ? new Date(from).toISOString() : null,
-                moreChanges: changes.length > 20,
-              }
-            : {}),
-          // A scoped prime comes mid-session, after the manual: it returns
-          // the brief asked for and where the manual is, so every client,
-          // including one built before this, prints the brief.
-          ...(ctx.actor.kind === "agent" && brief
-            ? { manualFrom: "prime without project, topic or task" }
-            : ctx.actor.kind === "agent"
-              ? {
-                  manual: await agentManual(
-                    { ...ctx, now, db },
-                    {
-                      areas,
-                      getManifest,
-                      tasks,
-                      waiting: inbox.count,
-                      answers: requests.length,
-                      handoffs: handoffs.length,
-                      projects,
-                    },
-                  ),
-                }
-              : {}),
-          ...(names ? { names: await knownNames({ ...ctx, db }, areas) } : {}),
-          writingRules,
-          ...(areas.asse
-            ? {
-                portfolio:
-                  "Portfolio operations: asset.overview and asset.map.",
-              }
-            : {}),
-          skill: { name: "skill", path: "/skills/zack/SKILL.md" },
-        };
+        return { ...briefing.value, from, changes };
       };
-      return writeTransaction(ctx.db, snapshot, ctx.deadline);
+      const {
+        brief,
+        tasks,
+        waiting,
+        projects,
+        pulse,
+        openIdeas,
+        runningExps,
+        takeovers,
+        requests,
+        handoffs,
+        availableNeeds,
+        actionPolicy,
+        recipientLanguage,
+        money,
+        known,
+        manual,
+        from,
+        changes,
+      } = ctx.readonly
+        ? await checkpointed(ctx.db)
+        : await writeTransaction(ctx.db, checkpointed, ctx.deadline);
+      const todayDate = today(ctx);
+      const { "run-task": runPolicy, ...humanActionPolicy } =
+        actionPolicy ?? {};
+      return {
+        ...(takeovers.length ? { takeovers } : {}),
+        ...(actionPolicy
+          ? {
+              actionPolicy: {
+                ...humanActionPolicy,
+                ...(areas.runner ? { "run-task": runPolicy } : {}),
+              },
+              wait: "After request.ask, start zack request wait <id> --until-answered in the background. For all addressed changes, use zack wait --since last.",
+            }
+          : {}),
+        ...(requests.length ? { requests: requests.slice(0, 20) } : {}),
+        ...(requests.length > 20 ? { moreRequests: true } : {}),
+        ...(handoffs.length ? { handoffs: handoffs.slice(0, 20) } : {}),
+        ...(handoffs.length > 20 ? { moreHandoffs: true } : {}),
+        ...(availableNeeds.length
+          ? { availableNeeds: availableNeeds.slice(0, 10) }
+          : {}),
+        ...(availableNeeds.length > 10 ? { moreAvailableNeeds: true } : {}),
+        recipientLanguage,
+        areas: areaIds.filter((area) => areas[area]),
+        actor: publicActor(ctx.actor, money),
+        tasks: tasks
+          .slice(0, 20)
+          .map(
+            ({
+              num,
+              title,
+              status,
+              project,
+              priority,
+              blocker,
+              stand,
+              clarifications,
+            }) => ({
+              num,
+              title,
+              status,
+              project,
+              priority,
+              blocker,
+              stand,
+              clarifications,
+            }),
+          ),
+        ...(tasks.length > 20 ? { moreTasks: true } : {}),
+        inbox: waiting.slice(0, inboxPage).reduce<Record<string, number>>(
+          (counts, card) => {
+            const { kind } = card.rows[0];
+            counts[kind] = (counts[kind] ?? 0) + 1;
+            return counts;
+          },
+          // Waiting cards past the listing's limit, of any kind.
+          waiting.length > inboxPage
+            ? { more: waiting.length - inboxPage }
+            : {},
+        ),
+        projects,
+        pulse: {
+          ...pulse,
+          waitingOnYou: waiting.length,
+          projectHealth: {
+            onTrack: projects.filter((p) => p.health === "on_track").length,
+            atRisk: projects.filter((p) => p.health === "at_risk").length,
+            offTrack: projects.filter((p) => p.health === "off_track").length,
+          },
+        },
+        ...(brief ? { brief } : {}),
+        ...(areas.ideas
+          ? {
+              ideen: {
+                active: openIdeas.length,
+                validating: openIdeas.filter((i) => i.stage === "validierung")
+                  .length,
+                runningExperiments: runningExps.length,
+                overdueExperiments: runningExps.filter(
+                  (e) => e.dueOn !== null && e.dueOn < todayDate,
+                ).length,
+                note: "Ideenbörse operations: idea.list, experiment.list and playbook.list.",
+              },
+            }
+          : {}),
+        ...(since
+          ? {
+              changes: changes.slice(0, 20).map((change) => ({
+                ...change,
+                at: new Date(change.at).toISOString(),
+              })),
+              changesSince: from ? new Date(from).toISOString() : null,
+              moreChanges: changes.length > 20,
+            }
+          : {}),
+        // A scoped prime comes mid-session, after the manual: it returns
+        // the brief asked for and where the manual is, so every client,
+        // including one built before this, prints the brief.
+        ...(agent && brief
+          ? { manualFrom: "prime without project, topic or task" }
+          : manual
+            ? { manual }
+            : {}),
+        ...(known ? { names: known } : {}),
+        writingRules,
+        ...(areas.asse
+          ? {
+              portfolio: "Portfolio operations: asset.overview and asset.map.",
+            }
+          : {}),
+        skill: { name: "skill", path: "/skills/zack/SKILL.md" },
+      };
     },
   });
 
@@ -663,24 +710,33 @@ async function agentManual(
 ) {
   const visible = visibleManifest([...live.getManifest()], live.areas);
   const names = new Set(visible.map(({ name }) => name));
-  const [person] = ctx.actor.ownerId
-    ? await ctx.db
-        .select({
-          name: s.actor.name,
-          handle: s.actor.handle,
-          language: s.actor.language,
-        })
-        .from(s.actor)
-        .where(eq(s.actor.id, ctx.actor.ownerId))
-    : [];
+  const [[person], workspace, maintenance, recorded, team] = await Promise.all([
+    ctx.actor.ownerId
+      ? ctx.db
+          .select({
+            name: s.actor.name,
+            handle: s.actor.handle,
+            language: s.actor.language,
+          })
+          .from(s.actor)
+          .where(eq(s.actor.id, ctx.actor.ownerId))
+      : [],
+    workspaceLanguage(ctx.db),
+    wakeGuidance(ctx),
+    live.areas.meetings ? recordedBy(ctx) : [],
+    live.areas.wiki ? readAgentPage(ctx.db, ctx.actor) : null,
+  ]);
   return renderManual({
-    maintenance: await wakeGuidance(ctx),
+    maintenance,
     handle: ctx.actor.handle,
     name: ctx.actor.name,
     person: person
-      ? { ...person, language: await languageOfActor(ctx.db, person) }
+      ? {
+          ...person,
+          language: resolvedActorLanguage(person.language, workspace),
+        }
       : null,
-    recordedBy: live.areas.meetings ? await recordedBy(ctx) : [],
+    recordedBy: recorded,
     now: ctx.now,
     tz: timezone(ctx),
     has: (operation) => names.has(operation),
@@ -689,7 +745,7 @@ async function agentManual(
         field
       ],
     areas: new Set(areaIds.filter((area) => live.areas[area])),
-    team: live.areas.wiki ? await readAgentPage(ctx.db, ctx.actor) : null,
+    team,
     tasks: live.tasks.slice(0, 20),
     moreTasks: live.tasks.length > 20,
     waiting: live.waiting,

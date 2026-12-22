@@ -1,4 +1,5 @@
-import { and, desc, eq, isNull, ne, sql } from "drizzle-orm";
+import { and, desc, eq, isNull, ne, type SQL, sql } from "drizzle-orm";
+import type { AnyPgColumn, PgTable } from "drizzle-orm/pg-core";
 import { resultRows } from "../db/index.ts";
 import * as s from "../db/schema.ts";
 import { sourceVisible } from "../meetings/visibility.ts";
@@ -132,6 +133,12 @@ export async function searchPassages(
   const simple = sql`to_tsquery('simple', ${terms.map((t) => `${t.word}:*`).join(" | ")})`;
   const matches = (text: unknown) =>
     sql`(to_tsvector('german', ${text}) @@ ${de} or to_tsvector('simple', ${text}) @@ ${simple})`;
+  // Matching rows by id. Next to a condition no index serves, Postgres would
+  // parse every row's text: it does not know what a to_tsvector costs. Texts
+  // too long for the index are read one by one.
+  const hits = (table: PgTable, id: AnyPgColumn, text: SQL, indexed: SQL) =>
+    sql`select ${id} from ${table} where ${indexed} and ${matches(text)}
+      union select ${id} from ${table} where not (${indexed}) and ${matches(text)}`;
   const rank = (text: unknown) =>
     sql`ts_rank(to_tsvector('german', ${text}), ${de}) + ts_rank(to_tsvector('simple', ${text}), ${simple})`;
   const inProject = input.project
@@ -144,10 +151,10 @@ export async function searchPassages(
     ? and(vis.canSeeDoc(), eq(s.doc.draft, false))
     : discoverableDoc(vis);
   const docText = s.docSearchText(s.doc);
-  const aliasMatch = sql`${input.query.trim().toLowerCase()} = any(${s.doc.aliases})`;
+  const aliasMatch = sql`${s.doc.aliases} @> array[${input.query.trim().toLowerCase()}]::text[]`;
   const entryText = s.docEntry.text;
-  const timelineText = sql`(${s.timelineEntry.title} || ' ' || coalesce(${s.timelineEntry.body}, ''))`;
-  const sourceText = sql`(${s.source.title} || ' ' || ${s.source.text})`;
+  const timelineText = s.taskSearchText(s.timelineEntry);
+  const sourceText = s.sourceSearchText(s.source);
 
   const [pages, entries, timeline, sources] = await Promise.all([
     input.wiki
@@ -171,7 +178,10 @@ export async function searchPassages(
             and(
               pageScope,
               inProject,
-              sql`(${matches(docText)} or ${aliasMatch})`,
+              sql`${s.doc.id} in (
+                select ${s.doc.id} from ${s.doc} where ${matches(docText)}
+                union select ${s.doc.id} from ${s.doc} where ${aliasMatch}
+              )`,
             ),
           )
           .orderBy(desc(aliasMatch), desc(rank(docText)), desc(s.doc.updatedAt))
@@ -224,7 +234,12 @@ export async function searchPassages(
           meetingOpen,
           inProject,
           liveProject,
-          matches(timelineText),
+          sql`${s.timelineEntry.id} in (${hits(
+            s.timelineEntry,
+            s.timelineEntry.id,
+            timelineText,
+            s.indexableText(s.timelineEntry.title, s.timelineEntry.body),
+          )})`,
         ),
       )
       .orderBy(desc(rank(timelineText)), desc(s.timelineEntry.at))
@@ -247,7 +262,12 @@ export async function searchPassages(
           sourceVisible(reader),
           inProject,
           liveProject,
-          matches(sourceText),
+          sql`${s.source.id} in (${hits(
+            s.source,
+            s.source.id,
+            sourceText,
+            s.indexableText(s.source.title, s.source.text),
+          )})`,
         ),
       )
       .orderBy(desc(rank(sourceText)), desc(s.source.occurredAt))

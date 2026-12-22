@@ -10,7 +10,13 @@ import {
 import { isAreaOn, readAreas } from "../areas.ts";
 import type { Db } from "../db/index.ts";
 import { visibleRequest } from "../db/record-areas.ts";
-import { actor, agentConnection, apiToken, request } from "../db/schema.ts";
+import {
+  actor,
+  agentConnection,
+  apiToken,
+  request,
+  task,
+} from "../db/schema.ts";
 import type { Actor, OpContext } from "./define.ts";
 import { readyWorker } from "./handoff-work.ts";
 import { keyCatalog, personalName, personOf } from "./key-bundles.ts";
@@ -103,6 +109,16 @@ export function keyRefFor(
     : `${collection}/${name}`;
 }
 
+type KeyAbout = { collection: string | null; writer: string | null };
+
+function keyVisible(recipient: Actor, { collection, writer }: KeyAbout) {
+  const own = personOf(recipient);
+  return collection === null
+    ? !!own && own === writer
+    : !collection.startsWith("personal-") ||
+        (!!own && collection === personalName(own));
+}
+
 /**
  * May this recipient learn about this key or task? A key needs Keys on and
  * a collection the recipient sees (another person's personal one never; a
@@ -113,21 +129,14 @@ export async function mayLearn(
   db: Db,
   recipient: Actor,
   about: {
-    key?: { collection: string | null; writer: string | null };
+    key?: KeyAbout;
     taskId?: string | null;
     run?: boolean;
   },
 ) {
   if (about.key) {
     if (!(await isAreaOn(db, "keys"))) return false;
-    const own = personOf(recipient);
-    const { collection, writer } = about.key;
-    const visible =
-      collection === null
-        ? !!own && own === writer
-        : !collection.startsWith("personal-") ||
-          (!!own && collection === personalName(own));
-    if (!visible) return false;
+    if (!keyVisible(recipient, about.key)) return false;
   }
   if (about.run && !(await isAreaOn(db, "runner"))) return false;
   if (about.taskId)
@@ -156,21 +165,43 @@ export async function readableSignals<T extends SignalRow>(
   ctx: OpContext,
   rows: T[],
 ) {
-  const ids = [
-    ...new Set(rows.flatMap((row) => (row.requestId ? [row.requestId] : []))),
+  const distinct = (field: "requestId" | "taskId") => [
+    ...new Set(rows.flatMap((row) => (row[field] ? [row[field]] : []))),
   ];
+  const requestIds = distinct("requestId");
+  const taskIds = distinct("taskId");
+  const keyed = rows.some((row) => row.key);
+  // One read per kind of subject, however many signals wait: an agent that
+  // was away for a week has hundreds, and session.receive holds the write lock.
+  const areas =
+    requestIds.length || keyed ? await readAreas(ctx.db) : undefined;
   const readable = new Set(
-    ids.length
+    requestIds.length && areas
       ? (
           await ctx.db
             .select({ id: request.id })
             .from(request)
             .where(
               and(
-                inArray(request.id, ids),
+                inArray(request.id, requestIds),
                 requestParticipant(ctx),
                 requestTaskVisibility(ctx, request.taskId),
-                visibleRequest(await readAreas(ctx.db)),
+                visibleRequest(areas),
+              ),
+            )
+        ).map((row) => row.id)
+      : [],
+  );
+  const tasks = new Set(
+    taskIds.length
+      ? (
+          await ctx.db
+            .select({ id: task.id })
+            .from(task)
+            .where(
+              and(
+                inArray(task.id, taskIds),
+                requestTaskVisibility(ctx, task.id),
               ),
             )
         ).map((row) => row.id)
@@ -178,25 +209,19 @@ export async function readableSignals<T extends SignalRow>(
   );
   // A key signal points at a stored key: it must still be in the catalogue
   // key.get reads for this reader (not erased, collection visible).
-  const catalog = rows.some((row) => row.key) ? await keyCatalog(ctx) : [];
-  const stored = (key: string | null) => {
-    if (!key) return true;
+  const catalog = keyed && areas?.keys ? await keyCatalog(ctx) : [];
+  const stored = (key: string) => {
     const { collection, name } = storedKeyRef(key, null);
-    return catalog.some(
-      (b) => b.name === collection && b.variables.includes(name),
+    return (
+      keyVisible(ctx.actor, { collection, writer: null }) &&
+      catalog.some((b) => b.name === collection && b.variables.includes(name))
     );
   };
-  const kept: T[] = [];
-  for (const row of rows)
-    if (
+  return rows.filter(
+    (row) =>
       (!row.connectionId || row.connectionId === ctx.connectionId) &&
       (!row.requestId || readable.has(row.requestId)) &&
-      stored(row.key) &&
-      (await mayLearn(ctx.db, ctx.actor, {
-        key: storedKey(row.key),
-        taskId: row.taskId,
-      }))
-    )
-      kept.push(row);
-  return kept;
+      (!row.key || stored(row.key)) &&
+      (!row.taskId || tasks.has(row.taskId)),
+  );
 }

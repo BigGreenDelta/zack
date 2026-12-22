@@ -773,5 +773,3 @@ export async function settleCards(
       action: accepted ? "accepted" : "discarded",
     });
 }
-
-export const openTaskStates = notInArray(s.task.status, ["done", "trash"]);

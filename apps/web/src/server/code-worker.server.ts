@@ -3,6 +3,7 @@ import workerSource from "virtual:zack-code-worker";
 import { normalizeOpError, OpError } from "@zack/core";
 import {
   type CodeCallReply,
+  type CodeJob,
   type CodeMethod,
   type CodeProvider,
   type CodeResult,
@@ -11,6 +12,54 @@ import {
 } from "@zack/core/code";
 
 let active = 0;
+
+function startWorker() {
+  return new Worker(workerSource, {
+    eval: true,
+    env: {},
+    argv: [],
+    execArgv: [],
+    resourceLimits: {
+      maxOldGenerationSizeMb: 48,
+      maxYoungGenerationSizeMb: 16,
+    },
+  });
+}
+
+/** How long a started sandbox waits for the next program. */
+const spareMs = 60_000;
+let spare: Worker | undefined;
+let spareTimer: ReturnType<typeof setTimeout> | undefined;
+
+/**
+ * Loading the sandbox's two WebAssembly modules takes longer than most
+ * programs run. Agents send programs in bursts, so after one the next
+ * sandbox already starts. Each still runs one program and is thrown away.
+ */
+function startSpare() {
+  if (spare) return;
+  const worker = startWorker();
+  const forget = () => {
+    if (spare === worker) spare = undefined;
+  };
+  worker.once("error", forget);
+  worker.once("exit", forget);
+  worker.unref();
+  spare = worker;
+  spareTimer = setTimeout(() => {
+    forget();
+    void worker.terminate();
+  }, spareMs);
+  spareTimer.unref();
+}
+
+function takeWorker() {
+  const worker = spare ?? startWorker();
+  clearTimeout(spareTimer);
+  spare = undefined;
+  worker.ref();
+  return worker;
+}
 
 export async function executeInWorker(
   code: string,
@@ -45,17 +94,7 @@ export async function executeInWorker(
     }),
   }));
   const expiresAt = performance.now() + codeLimits.wall;
-  const worker = new Worker(workerSource, {
-    eval: true,
-    workerData: { code, dryRun, catalog },
-    env: {},
-    argv: [],
-    execArgv: [],
-    resourceLimits: {
-      maxOldGenerationSizeMb: 48,
-      maxYoungGenerationSizeMb: 16,
-    },
-  });
+  const worker = takeWorker();
   active++;
   const controller = new AbortController();
   const completed: NonNullable<CodeResult["completed"]> = [];
@@ -159,6 +198,7 @@ export async function executeInWorker(
           });
         },
       );
+      worker.postMessage({ code, dryRun, catalog } satisfies CodeJob);
     });
   } finally {
     controller.abort();
@@ -167,6 +207,7 @@ export async function executeInWorker(
     // an already-started write whose effects may still be settling.
     const unsettledWrite = writeStarted ? inFlight : undefined;
     await Promise.allSettled([worker.terminate()]);
+    startSpare();
     if (unsettledWrite) void unsettledWrite.finally(() => active--);
     else active--;
   }

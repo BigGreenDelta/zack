@@ -745,23 +745,27 @@ export async function listTasks(
     )
     .limit(input.limit ?? 100)
     .offset(input.offset ?? 0);
-  const entries = areas.time
-    ? await queryEntries(ctx, {
-        taskIds: cards.map((card) => card.id),
-      })
-    : [];
-  const time = new Map<string, { trackedSeconds: number; timing: string[] }>();
-  for (const { entry, person } of entries) {
-    if (!entry.taskId) continue;
-    const total = time.get(entry.taskId) ?? { trackedSeconds: 0, timing: [] };
-    if (entry.endedAt)
-      total.trackedSeconds += elapsed(
-        Date.parse(entry.startedAt),
-        Date.parse(entry.endedAt),
-      );
-    else total.timing.push(person.handle);
-    time.set(entry.taskId, total);
-  }
+  const ids = cards.map((card) => card.id);
+  const tracked =
+    areas.time && ids.length
+      ? await ctx.db
+          .select({
+            taskId: s.timeEntry.taskId,
+            // Whole seconds per entry, as elapsed() counts them.
+            trackedSeconds:
+              sql<number>`coalesce(sum(greatest(0, floor(extract(epoch from ${s.timeEntry.endedAt})) - floor(extract(epoch from ${s.timeEntry.startedAt})))), 0)`.mapWith(
+                Number,
+              ),
+            timing: sql<
+              string[]
+            >`coalesce(json_agg(${s.actor.handle} order by ${s.timeEntry.startedAt} desc, ${s.timeEntry.id} desc) filter (where ${s.timeEntry.endedAt} is null), '[]')`,
+          })
+          .from(s.timeEntry)
+          .innerJoin(s.actor, eq(s.actor.id, s.timeEntry.actorId))
+          .where(inArray(s.timeEntry.taskId, ids))
+          .groupBy(s.timeEntry.taskId)
+      : [];
+  const time = new Map(tracked.map(({ taskId, ...row }) => [taskId, row]));
   return cards.map(({ decision, ...card }) => ({
     ...card,
     ...(decision ? { decision } : {}),

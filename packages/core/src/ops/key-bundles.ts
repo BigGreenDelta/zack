@@ -333,13 +333,13 @@ function validateAliases(aliases: Record<string, string>, variables: string[]) {
   if (Object.values(aliases).some((name) => !variables.includes(name)))
     validation("A service alias must identify a variable in this bundle.");
 }
-type Person = typeof actor.$inferSelect;
+type Person = Pick<typeof actor.$inferSelect, "id" | "role" | "disabledAt">;
 async function grantedGroups(ctx: RunContext, bundle: Bundle) {
   return bundle.groups.length
     ? ctx.db.select().from(keyGroup).where(inArray(keyGroup.id, bundle.groups))
     : [];
 }
-function standingPaths(
+export function standingPaths(
   bundle: Bundle,
   person: Person,
   groups: (typeof keyGroup.$inferSelect)[],

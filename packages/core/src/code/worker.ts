@@ -1,20 +1,9 @@
-import { parentPort, workerData } from "node:worker_threads";
+import { type MessagePort, parentPort } from "node:worker_threads";
 import { OpError } from "../errors.ts";
-import type { CodeCallReply, CodeCatalog } from "./contract.ts";
+import type { CodeCallReply, CodeJob } from "./contract.ts";
 import { executeCode } from "./sandbox.ts";
 
-async function main() {
-  const port = parentPort;
-  if (!port) throw new Error("Missing execution port.");
-  const {
-    code,
-    dryRun,
-    catalog,
-  }: {
-    code: string;
-    dryRun: boolean;
-    catalog: CodeCatalog;
-  } = workerData;
+async function run(port: MessagePort, { code, dryRun, catalog }: CodeJob) {
   const result = await executeCode(
     code,
     catalog.map(({ namespace, methods }) => ({
@@ -37,4 +26,6 @@ async function main() {
   );
   port.postMessage({ result });
 }
-void main();
+if (!parentPort) throw new Error("Missing execution port.");
+const port = parentPort;
+port.once("message", (job: CodeJob) => void run(port, job));
