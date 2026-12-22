@@ -514,24 +514,28 @@ it("shows a step from before as text and makes it a task once somebody saves it"
   expect(await tasks("Old step")).toHaveLength(2);
 });
 
-it("lets an agent propose a step and never lets it replace a person's", async () => {
+it("lets an agent set a step and never lets it replace a person's", async () => {
   const bot = { ...ctx(agent), scopes: ["zack:read", "zack:work"] };
-  // The same words for two contacts are two steps, drafts for its person.
+  // The same words for two contacts are two steps on its person's list: a draft would
+  // lapse unseen and take the step with it.
   for (const name of ["First", "Second"])
     await createCrmContact(bot, {
       project: "sales",
       name,
       nextStep: "Call back",
     });
-  const drafts = await tasks("Call back");
-  expect(drafts).toMatchObject([
-    { status: "draft", assigneeId: leo.id },
-    { status: "draft", assigneeId: leo.id },
+  const steps = await tasks("Call back");
+  expect(steps).toMatchObject([
+    { status: "todo", assigneeId: leo.id },
+    { status: "todo", assigneeId: leo.id },
   ]);
-  const [{ id }] = (await listCrmContacts(ctx(), { q: "First" })).contacts;
-  expect(
-    await updateCrmContact(bot, id, { nextStep: "Call back twice" }),
-  ).toMatchObject({ nextStepTask: drafts[0].num });
+  // For a colleague it stays a draft, which the agent may still reword.
+  const { id, nextStepTask } = await createCrmContact(bot, {
+    project: "sales",
+    name: "Third",
+    owner: "jp",
+    nextStep: "Ask jp",
+  });
   await updateCrmContact(bot, id, { nextStepOn: "2099-04-01" });
   await logCrmInteraction(bot, {
     contactId: id,
@@ -539,10 +543,10 @@ it("lets an agent propose a step and never lets it replace a person's", async ()
     nextStep: "Send the papers",
   });
   expect(await tasks("Send the papers")).toMatchObject([
-    { num: drafts[0].num, status: "draft", dueOn: null },
+    { num: nextStepTask, status: "draft", dueOn: null },
   ]);
 
-  await callOp(ctx(), "task.approve", { id: drafts[0].num });
+  await callOp(ctx(jp), "task.approve", { id: nextStepTask });
   const before = await getCrmContact(ctx(), id);
   for (const refused of [
     updateCrmContact(bot, id, { stage: "won", nextStep: "Something else" }),
@@ -555,7 +559,7 @@ it("lets an agent propose a step and never lets it replace a person's", async ()
   ])
     await expect(refused).rejects.toMatchObject({
       code: "forbidden",
-      message: expect.stringContaining(`Z-${drafts[0].num}`),
+      message: expect.stringContaining(`Z-${nextStepTask}`),
     });
   expect(await getCrmContact(ctx(), id)).toEqual(before);
   expect(await tasks("Something else")).toEqual([]);

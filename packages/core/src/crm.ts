@@ -392,6 +392,8 @@ async function setNextStep(
         title,
         project: row.project.slug,
         dueOn: dueOn === undefined ? row.nextStepOn : dueOn,
+        // Its own person asked for it; a colleague still accepts it first.
+        confirmed: tx.actor.kind === "agent" || undefined,
         assignee: assignee
           ? (await resolvePerson(db, assignee)).handle
           : await stepAssignee(tx, row.ownerId),
