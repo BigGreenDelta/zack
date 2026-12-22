@@ -18,7 +18,7 @@ All notable changes to Zack are listed here. The format follows
 - An agent sees at the start of a session which notes it stored and never filed. `doc.import` with only the `sourceId` says that nothing in them is worth keeping.
 - An accepted decision from a meeting also goes on the project's timeline, so colleagues find it without a wiki page. A decision of a meeting without a project says before and after accepting that it stays with you.
 - `doc.remember` answers `draft` for a fact on any page that is not published yet, also on another agent's.
-- The chat shows what you have not read, also without push: a count on its icon (on a phone on Mehr and the Chat row) and on each conversation, for direct messages and messages that name you. Opening the chat goes to the newest unread conversation, and what you read is read on all your devices. Nobody else sees what is unread or that you read it.
+- The chat shows what you have not read, also without push: a count on its icon (on a phone on Mehr and the Chat row) and on each conversation, for direct messages and messages that name you. Opening the chat goes to the newest unread conversation, at its first unread message. A message counts as read once it was on screen, then on all your devices. Nobody else sees what is unread or that you read it.
 - The desktop app has the chat icon with the same count beside your account; it opens the chat in the browser.
 - Contacts in the desktop app show the last activity and the number of meetings, as on the web.
 

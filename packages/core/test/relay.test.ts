@@ -233,19 +233,21 @@ describe("unread", () => {
     // An agent hears through its signals, as before, and carries no mark.
     expect(await unreadOf(scout)).toEqual({});
 
-    // Seen up to the first: the second came in after that and stays.
+    // Only the second was in view: the first, further up, stays.
     events.length = 0;
-    await markRelayRead(ctx(mia), first.id);
+    await markRelayRead(ctx(mia), [second.id]);
+    expect((await listRelayMessages(ctx(mia), { with: "leo" })).unread).toEqual(
+      [first.id],
+    );
     expect(await unreadOf(mia)).toEqual({ [dm]: 1, "room:umzug": 1 });
     // Her other devices hear it. Leo must not learn that she read.
     expect(events).toHaveLength(1);
     expect(events[0]).toMatchObject({ audience: [mia.id], op: "relay.read" });
-    await markRelayRead(ctx(mia), second.id);
-    await markRelayRead(ctx(mia), called.id);
+    await markRelayRead(ctx(mia), [first.id, called.id]);
     expect(await unreadOf(mia)).toEqual({});
     // Nothing left to read: no event, so no device refetches for nothing.
     events.length = 0;
-    await markRelayRead(ctx(mia), second.id);
+    await markRelayRead(ctx(mia), [second.id]);
     expect(events).toEqual([]);
   });
 
@@ -259,15 +261,43 @@ describe("unread", () => {
       const { channels } = await listRelayChannels(ctx(other));
       const row = channels.find((c) => c.channel === sent.channel);
       expect(row?.unread).toBeUndefined();
-      if (other !== leo)
-        await expect(markRelayRead(ctx(other), sent.id)).rejects.toMatchObject({
-          code: "not_found",
-        });
+      // Nobody reads on her behalf, the sender included.
+      expect(await markRelayRead(ctx(other), [sent.id])).toEqual({ read: 0 });
     }
-    // The sender opening the thread reads nothing on her behalf.
-    await markRelayRead(ctx(leo), sent.id);
+    const thread = await listRelayMessages(ctx(leo), { with: "mia" });
+    expect(thread).not.toHaveProperty("unread");
     expect(await unreadOf(mia)).toEqual({ [sent.channel]: 1 });
-    await markRelayRead(ctx(mia), sent.id);
+    await markRelayRead(ctx(mia), [sent.id]);
+  });
+
+  it("counts only conversations that can be opened, and a renamed project keeps its own", async () => {
+    const { num } = await callOp(ctx(leo), "task.create", {
+      title: "Plakat drucken",
+      assignee: "leo",
+    });
+    await sendRelayMessage(ctx(leo), { to: `Z-${num}`, body: "@mia Farbe?" });
+    await callOp(ctx(leo), "project.create", { slug: "alt", name: "Umbau" });
+    await sendRelayMessage(ctx(leo), {
+      channel: "project:alt",
+      body: "@mia Maße?",
+    });
+    const task = `task:${num}`;
+    expect(await unreadOf(mia)).toEqual({ [task]: 1, "project:alt": 1 });
+
+    await callOp(ctx(leo), "task.status", { id: num, status: "trash" });
+    await callOp(ctx(leo), "project.update", { slug: "alt", newSlug: "neu" });
+    expect(await unreadOf(mia)).toEqual({ "project:neu": 1 });
+    // Everything counted opens.
+    const { messages, unread } = await listRelayMessages(ctx(mia), {
+      channel: "project:neu",
+    });
+    expect(messages.map((m) => m.id)).toEqual(unread);
+
+    await callOp(ctx(leo), "task.restore", { id: num });
+    expect(await unreadOf(mia)).toEqual({ [task]: 1, "project:neu": 1 });
+    await database.db
+      .delete(schema.relayUnread)
+      .where(eq(schema.relayUnread.actorId, mia.id));
   });
 
   it("lists an unread conversation behind a hundred newer ones", async () => {
@@ -287,7 +317,7 @@ describe("unread", () => {
         (c) => c.channel === old.channel,
       );
     expect(await buried()).toMatchObject([{ unread: 1 }]);
-    await markRelayRead(ctx(mia), old.id);
+    await markRelayRead(ctx(mia), [old.id]);
     expect(await buried()).toEqual([]);
     await database.db
       .delete(schema.relayMessage)

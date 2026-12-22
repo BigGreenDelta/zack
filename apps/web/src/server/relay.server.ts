@@ -280,7 +280,7 @@ export function createRelayHandler(runtime: () => Promise<RelayRuntime>) {
         case "POST read": {
           requireAccess(who, "relay read", "write");
           const input = await jsonBody(request);
-          return ok(await markRelayRead(ctx, input.messageId));
+          return ok(await markRelayRead(ctx, input.messageIds));
         }
         case "GET stream": {
           requireAccess(who, "relay stream", "read");

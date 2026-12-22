@@ -29,6 +29,12 @@ export type Message = {
   recipient: Actor | null;
   task: number | null;
 };
+export type Thread = {
+  channel: string;
+  messages: Message[];
+  /** Every message here I have not seen, oldest first, loaded or not. */
+  unread?: string[];
+};
 export type Channels = {
   me: string;
   channels: {
@@ -79,20 +85,50 @@ export const useChatUnread = () => unreadCount(useChatDirectory());
 export const newestUnread = (directory: Channels | undefined) =>
   directory?.channels.find((c) => c.unread)?.channel;
 
+/** A thread counts only while it can be opened: work can take that away. */
+export const threadUnread = (directory: Channels | undefined) =>
+  !!directory?.channels.some(
+    (c) => c.unread && /^(?:task|project):/.test(c.channel),
+  );
+
 /**
- * This message and what came before it in its conversation is read, on every
- * device of mine. A failure leaves the mark, and the next opening tries again.
+ * A page of the newest messages, joined to what was loaded further up, then
+ * older pages until the oldest unread message is there: what counts as
+ * unread can always be reached by scrolling.
  */
-export async function markRead(queries: QueryClient, messageId: string) {
-  const { read } = await fetch("/api/v1/relay/read", {
+export async function loadThread(
+  previous: Thread | undefined,
+  fetchPage: (before?: string) => Promise<Thread>,
+): Promise<Thread> {
+  const page = await fetchPage();
+  let { messages } = page;
+  const joint = previous?.messages.findIndex((m) => m.id === messages[0]?.id);
+  if (previous && joint && joint > 0)
+    messages = [...previous.messages.slice(0, joint), ...messages];
+  const oldest = page.unread?.[0];
+  while (oldest && !messages.some((m) => m.id === oldest)) {
+    const older = (await fetchPage(messages[0]?.id)).messages;
+    if (!older.length) break;
+    messages = [...older, ...messages];
+  }
+  return { ...page, messages };
+}
+
+/**
+ * These messages were in view: they are read on every device of mine.
+ * False when it was not stored; the marks then stay.
+ */
+export async function markRead(queries: QueryClient, messageIds: string[]) {
+  const read = await fetch("/api/v1/relay/read", {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ messageId }),
+    body: JSON.stringify({ messageIds }),
   })
     .then((response) => parseRelayResponse<{ read: number }>(response))
-    .catch(() => ({ read: 0 }));
-  if (read)
-    await queries.invalidateQueries({ queryKey: channelsQuery.queryKey });
+    .catch(() => null);
+  if (read?.read)
+    void queries.invalidateQueries({ queryKey: channelsQuery.queryKey });
+  return !!read;
 }
 
 const OPEN = "zack:chat";

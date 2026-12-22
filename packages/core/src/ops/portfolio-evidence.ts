@@ -114,6 +114,12 @@ export async function renamePortfolioProject(
     });
   const wins = await ctx.db.select().from(s.win).where(eq(s.win.of, from));
   for (const win of wins) await ctx.audit.update("win", win, { of: to });
+  // Its chat moves along, or nobody could open it again. Not in the history:
+  // who writes there is nobody's record.
+  await ctx.db
+    .update(s.relayMessage)
+    .set({ channel: to })
+    .where(eq(s.relayMessage.channel, from));
 }
 const linkList = defineOp({
   name: "link.list",

@@ -1344,6 +1344,16 @@ impl Http {
         self.send(op, body).map(|(data, _)| data)
     }
 
+    /// My conversations with unread chat messages, the newest first.
+    pub fn unread_chat(&self) -> Result<Vec<UnreadChat>> {
+        #[derive(Deserialize)]
+        struct Unread {
+            unread: Vec<UnreadChat>,
+        }
+        let request = self.client.get(format!("{}/api/v1/relay/unread", self.config.url));
+        Ok(self.reply::<Unread>("relay.unread", request)?.0.unread)
+    }
+
     /// The words of an uploaded recording (`source.transcribe`); the server keeps no audio.
     pub fn transcribe(&self, file: &str) -> Result<String> {
         #[derive(Deserialize)]
@@ -1696,14 +1706,7 @@ impl Api for Http {
             "project.list", self.call("project.list", json!({ "archived": false, "limit": 500 })),
         ).unwrap_or_default();
         // Not worth failing over, and older servers do not have it.
-        #[derive(Deserialize)]
-        struct Unread {
-            unread: Vec<UnreadChat>,
-        }
-        let chat = self
-            .reply::<Unread>("relay.unread", self.client.get(format!("{}/api/v1/relay/unread", self.config.url)))
-            .map(|(data, _)| data.unread)
-            .unwrap_or_default();
+        let chat = self.unread_chat().unwrap_or_default();
         Ok(Snapshot {
             areas,
             area_review,

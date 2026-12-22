@@ -14,6 +14,7 @@ import type {
 } from "@zack/core";
 import { t } from "@zack/i18n";
 import { useEffect } from "react";
+import { channelsQuery, threadUnread } from "../chat/relay";
 import { documentLanguage } from "../i18n";
 import { translateError } from "./errors";
 import { serverOp } from "./server-op";
@@ -151,7 +152,12 @@ export function useLiveInvalidation() {
         return;
       }
       timer = undefined;
-      if (chat) void queries.invalidateQueries({ queryKey: ["relay"] });
+      // A trashed task takes its unread chat along.
+      if (
+        chat ||
+        (work && threadUnread(queries.getQueryData(channelsQuery.queryKey)))
+      )
+        void queries.invalidateQueries({ queryKey: ["relay"] });
       if (work) {
         void queries.invalidateQueries({ queryKey: ["op"] });
         // The 24h pulse is a plain GET, not an op: a finished agent task or a

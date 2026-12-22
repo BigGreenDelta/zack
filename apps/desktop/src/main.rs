@@ -587,6 +587,11 @@ impl State {
                     }
                 }
                 Response::Snapshot(_) => continue,
+                Response::Chat(unread) => {
+                    if let Some(data) = &mut state.model.data {
+                        data.chat = unread;
+                    }
+                }
                 Response::Detail(id, result) => state.receive_detail(&id, result),
                 Response::Edited(outcome, snapshot) => state.finish(outcome, snapshot, tx),
                 Response::Loaded(api::Page::DateWords(target, text), result) => state.date_words(target, text, result, tx),
