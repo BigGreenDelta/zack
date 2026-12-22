@@ -8962,6 +8962,9 @@ pub fn errors_key_undo() -> &'static str { errors_key_undo_in(lang()) }
 pub fn errors_key_value_limit_in(l: Lang) -> &'static str { match l { Lang::En => "A value can be at most 8192 bytes.", Lang::De => "Ein Wert darf höchstens 8192 Bytes lang sein." } }
 pub fn errors_key_value_limit() -> &'static str { errors_key_value_limit_in(lang()) }
 #[allow(unused_variables)]
+pub fn errors_keys_not_set_up_in<T0: std::fmt::Display>(l: Lang, v_setting: T0) -> String { match l { Lang::En => ["This server can't store keys yet. Whoever runs it sets ".to_string(), v_setting.to_string(), " and restarts it.".to_string()].concat(), Lang::De => ["Dieser Server kann noch keine Schlüssel speichern. Wer ihn betreibt, setzt ".to_string(), v_setting.to_string(), " und startet ihn neu.".to_string()].concat() } }
+pub fn errors_keys_not_set_up<T0: std::fmt::Display>(v_setting: T0) -> String { errors_keys_not_set_up_in(lang(), v_setting) }
+#[allow(unused_variables)]
 pub fn errors_link_circle_in<T0: std::fmt::Display>(l: Lang, v_chain: T0) -> String { match l { Lang::En => ["The tasks would wait for each other: ".to_string(), v_chain.to_string(), ". Remove one of these links first.".to_string()].concat(), Lang::De => ["Die Aufgaben würden aufeinander warten: ".to_string(), v_chain.to_string(), ". Entferne zuerst eine dieser Verknüpfungen.".to_string()].concat() } }
 pub fn errors_link_circle<T0: std::fmt::Display>(v_chain: T0) -> String { errors_link_circle_in(lang(), v_chain) }
 pub fn errors_link_self_in(l: Lang) -> &'static str { match l { Lang::En => "A task cannot be linked to itself.", Lang::De => "Eine Aufgabe kann nicht mit sich selbst verknüpft werden." } }
@@ -15368,8 +15371,6 @@ pub fn web_keys_den_zugriff_entziehen_in<T0: std::fmt::Display>(l: Lang, v_label
 pub fn web_keys_den_zugriff_entziehen<T0: std::fmt::Display>(v_label: T0) -> String { web_keys_den_zugriff_entziehen_in(lang(), v_label) }
 pub fn web_keys_der_wert_und_in(l: Lang) -> &'static str { match l { Lang::En => "The value and", Lang::De => "Der Wert und" } }
 pub fn web_keys_der_wert_und() -> &'static str { web_keys_der_wert_und_in(lang()) }
-pub fn web_keys_die_schluessel_konnten_nicht_in(l: Lang) -> &'static str { match l { Lang::En => "Couldn’t load keys. Reload the page.", Lang::De => "Die Schlüssel konnten nicht geladen werden. Lade die Seite neu." } }
-pub fn web_keys_die_schluessel_konnten_nicht() -> &'static str { web_keys_die_schluessel_konnten_nicht_in(lang()) }
 pub fn web_keys_doch_nur_einen_schluessel_in(l: Lang) -> &'static str { match l { Lang::En => "Add one key instead", Lang::De => "Doch nur einen Schlüssel" } }
 pub fn web_keys_doch_nur_einen_schluessel() -> &'static str { web_keys_doch_nur_einen_schluessel_in(lang()) }
 #[allow(unused_variables)]

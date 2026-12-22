@@ -6,6 +6,9 @@ All notable changes to Zack are listed here. The format follows
 
 ## [Unreleased]
 
+- Facts an agent brings along when it connects (`doc.import`) count at once on pages that exist, as with `doc.remember`. They used to wait, unseen by search and other agents, in a review nobody was told about. A new page still waits for a person, and a batch can still be taken back as a whole.
+- The keys page says what is missing when the server cannot store keys yet.
+
 ## [0.7.0] - 2026-12-22
 
 - A date typed in a new task's title is set right away, and work due on a later day waits for that day instead of filling Today.

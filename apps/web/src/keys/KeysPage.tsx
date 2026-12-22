@@ -3,6 +3,7 @@ import { fieldLimits } from "@zack/core/text-limits";
 import { Fragment, useEffect, useRef, useState } from "react";
 import { useLanguage, useT } from "../i18n";
 import { useShortcut } from "../keyboard/registry";
+import { errorText } from "../lib/api";
 import { useMe } from "../shell/data";
 import { useFileTaker } from "../shell/file-places";
 import { PageColumn, PageHeader } from "../shell/PageHeader";
@@ -52,7 +53,7 @@ type Open =
 export function KeysPage() {
   const t = useT();
   const me = useMe();
-  const { data, isError } = useQuery(overviewQuery);
+  const { data, error } = useQuery(overviewQuery);
   // A dropped .env file opens the add dialog as if its text had been pasted.
   // A Save closes the dialog and shows where the keys went.
   const keys = useAddKeys(({ name, bundle }) => {
@@ -157,9 +158,9 @@ export function KeysPage() {
         }
       />
       <WaitingKeys />
-      {isError && (
+      {error && (
         <p role="alert" className="text-body text-text-2">
-          {t("webKeys.dieSchluesselKonntenNicht")}
+          {errorText(error)}
         </p>
       )}
       {data && !count && (

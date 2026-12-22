@@ -10,7 +10,7 @@ Write when you learn something the next session would otherwise have to ask agai
 | Search incl. archived | `zack search "Rechnung" --include-archived` | `zack_search` with `{"action":"search","query":"Rechnung","includeArchived":true}` |
 | Remember a fact | `zack doc remember --doc tonregal-notes --kind note --text "Die Bühne probt montags." --source "Telefonat mit der Technik"` | `zack_doc` with `{"action":"remember","doc":"tonregal-notes","kind":"note","text":"Die Bühne probt montags.","source":"Telefonat mit der Technik"}` |
 | Run a playbook | `zack doc playbook onboarding --project tonregal` | Code Mode: `await zack.doc.playbook({ slug: "onboarding", project: "tonregal" })` |
-| Import old knowledge for review | `zack doc import --input '{"label":"Ordner Bühnen","items":[{"title":"Bühne Flimmerhut","text":"Probt montags.","source":"Ordner Bühnen","confidence":0.9}]}'` | Code Mode: `await zack.doc.import({ label: "Ordner Bühnen", items })` |
+| Import many facts at once; a new page waits for review | `zack doc import --input '{"label":"Ordner Bühnen","items":[{"title":"Bühne Flimmerhut","text":"Probt montags.","source":"Ordner Bühnen","confidence":0.9}]}'` | Code Mode: `await zack.doc.import({ label: "Ordner Bühnen", items })` |
 
 A search returns the matching paragraphs first, each with its source, date and the ref to cite it by (`wiki:slug`, `entry:<id>`, `source:<id>`); answer from them and open the record only when you need more.
 

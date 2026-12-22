@@ -623,7 +623,7 @@ describe("playbooks", () => {
 });
 
 describe("import batches", () => {
-  it("previews possible matches and files unscored and low-scored facts for review", async () => {
+  it("previews possible matches, files facts on existing pages and holds those of a new one", async () => {
     const existing = { slug: "glaserei", title: "Glaserei Lieferungen" };
     await callOp(ctx(), "doc.create", { ...existing, aliases: ["glashandel"] });
     const input = {
@@ -674,11 +674,16 @@ describe("import batches", () => {
         }),
         expect.objectContaining({
           docId: (await pageRow("glaserei")).id,
-          reviewState: "pending",
+          reviewState: "accepted",
           confidence: null,
         }),
       ]),
     );
+    // Whoever looks next finds it, without anybody's click.
+    const found = await callOp(ctx(agent, atDays(2)), "doc.get", {
+      slug: "glaserei",
+    });
+    expect(JSON.stringify(found)).toContain("Freitags um neun.");
   });
 
   it("reviews page by page and never publishes a page by a single fact", async () => {

@@ -1,4 +1,8 @@
 {
+  "errors.keysNotSetUp": {
+    "en": "This server can't store keys yet. Whoever runs it sets {setting} and restarts it.",
+    "de": "Dieser Server kann noch keine Schlüssel speichern. Wer ihn betreibt, setzt {setting} und startet ihn neu."
+  },
   "errors.tooMuchProseParagraphs": {
     "en": "Too much prose: {count}/{limit} paragraphs. Write bullet points.",
     "de": "Zu viel Fließtext: {count}/{limit} Absätze. Als Stichpunkte schreiben."

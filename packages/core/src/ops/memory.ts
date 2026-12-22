@@ -2371,7 +2371,9 @@ async function applyMemoryImport(ctx: RunContext, input: ImportInput) {
       quote: item.quote ?? null,
       saidBy: item.saidBy ?? null,
       confidence: item.confidence,
-      reviewState: "pending",
+      // On a page that exists it counts at once, as with doc.remember. A page
+      // this batch made is a draft: its facts wait with it.
+      reviewState: doc.importId === batch.id ? "pending" : "accepted",
       importId: batch.id,
       actorId: ctx.actor.id,
     });
@@ -2462,7 +2464,8 @@ async function applyMemoryImport(ctx: RunContext, input: ImportInput) {
 
 const docImport = defineOp({
   name: "doc.import",
-  summary: "Import facts for review, as one revertable batch.",
+  summary:
+    "Import facts as one revertable batch; those for a new page wait for review.",
   kind: "write",
   mcp: "code-only",
   input: z.strictObject({
@@ -2474,7 +2477,7 @@ const docImport = defineOp({
       .min(0)
       .max(1)
       .optional()
-      .describe("Accepted for compatibility. All facts go to review."),
+      .describe("Accepted for compatibility, without effect."),
     items: z.array(importFactSchema).max(1000).default([]),
     standSuggestions: z.array(importStandSchema).max(50).optional(),
     tasks: z.array(importTaskSchema).max(50).optional(),
