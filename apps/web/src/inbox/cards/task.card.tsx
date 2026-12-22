@@ -374,7 +374,7 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
       }));
     } else if (own) {
       const steps = clears(["assigned", "answer"], "accepted");
-      // Accepted work goes on its due day when that is still ahead.
+      // The server puts accepted work on its due day when that is still ahead.
       const later =
         lead.dueOn && lead.dueOn > isoDate(new Date()) ? lead.dueOn : null;
       const accept = later
@@ -388,25 +388,14 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
           run: () =>
             // A note only needs seeing; the task stays as the agent made it.
             lead.status === "backlog" && !noted
-              ? actions.run(
-                  later
-                    ? {
-                        task,
-                        name: "todo.plan",
-                        input: { id, on: later },
-                        patch: { status: "todo", plannedOn: later },
-                        chain: steps,
-                        undoLabel: text.undo.accepted,
-                      }
-                    : {
-                        task,
-                        name: "task.status",
-                        input: { id, status: "todo" },
-                        patch: { status: "todo" },
-                        chain: steps,
-                        undoLabel: text.undo.today,
-                      },
-                )
+              ? actions.run({
+                  task,
+                  name: "task.approve",
+                  input: { id },
+                  patch: { status: "todo", ...(later && { plannedOn: later }) },
+                  chain: steps,
+                  undoLabel: later ? text.undo.accepted : text.undo.today,
+                })
               : clearOnly(steps, noted ? text.undo.seen : text.undo.accepted),
         }),
         option(text.option.backlog, {

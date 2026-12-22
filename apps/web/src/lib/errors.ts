@@ -270,6 +270,10 @@ const known: Known[] = [
   [/^Agents may only revert/, "errors.agentsRevertAgents"],
   [/^Source processing cannot be reverted/, "errors.sourceNotRevertible"],
   [/^Link two different tasks/, "errors.linkSelf"],
+  [
+    /^This link would close a circle: ([Z\d→ -]+)\./,
+    (m, t) => t("errors.linkCircle", { chain: m[1] }),
+  ],
   [/^The task belongs to another project/, "errors.otherProject"],
   [/^A timeline entry needs a project/, "errors.timelineNeedsProject"],
   [/^Remove emoji from the title/, "errors.noEmoji"],

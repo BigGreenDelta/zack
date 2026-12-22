@@ -75,7 +75,13 @@ export function describeTaskEvent(
       };
     }
     case "task.approve":
-      return { text: t("webTasks.historyApproved") };
+      return {
+        text: t(
+          before.status === "backlog"
+            ? "webTasks.historyAccepted"
+            : "webTasks.historyApproved",
+        ),
+      };
     case "task.reject":
       return { text: t("webTasks.historyRejected") };
     case "task.decline":

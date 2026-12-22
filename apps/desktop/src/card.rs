@@ -323,11 +323,17 @@ impl State {
                         .right(),
                 ];
             }
+            let today = crate::views::today_date().to_string();
+            let later = item.rows.iter().filter(|row| chosen.contains(&row.id))
+                .any(|row| row.task.as_ref().and_then(|task| task.due_on.as_ref()).is_some_and(|due| *due > today));
             let mut untick = CardOption::new(m::web_inbox_clear_selection(), Run::Untick);
             untick.step = true;
             return vec![
-                CardOption::new(m::web_inbox_assignments_accept(chosen.len()), Run::Drafts(true, chosen.clone()))
-                    .hint(if rest.is_empty() { m::dates_today() } else { m::web_inbox_rest_stays() })
+                CardOption {
+                    // Work due later goes on its own day.
+                    hint: if rest.is_empty() { (!later).then(|| m::dates_today().into()) } else { Some(m::web_inbox_rest_stays().into()) },
+                    ..CardOption::new(m::web_inbox_assignments_accept(chosen.len()), Run::Drafts(true, chosen.clone()))
+                }
                     .primary()
                     .right(),
                 CardOption::new(m::web_inbox_assignments_hand_back(chosen.len()), Run::Drafts(false, chosen))

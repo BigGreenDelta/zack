@@ -4,6 +4,7 @@ import {
   type Actor,
   callOp,
   type OpContext,
+  type OpOutput,
   provisionActor,
   schema,
 } from "../src/index.ts";
@@ -14,6 +15,7 @@ let database: Awaited<ReturnType<typeof createTestDb>>;
 let toni: Actor;
 let jonas: Actor;
 let agent: Actor;
+type Task = OpOutput<"task.create">;
 const as = (actor: Actor): OpContext => ({
   db: database.db,
   actor,
@@ -146,4 +148,58 @@ it("tells a person, not an agent, whether the server can read notes with AI", as
   expect(await callOp(as(toni), "me", {})).toMatchObject({ ai: true });
   expect(await callOp(as(agent), "me", {})).not.toHaveProperty("ai");
   vi.unstubAllEnvs();
+});
+
+it("refuses a link that closes a circle, and a circle from before hides nothing", async () => {
+  const [a, b, c, after] = await Promise.all(
+    ["Lights", "Sound", "Stage", "Rehearsal"].map((title) =>
+      callOp(as(toni), "task.create", { title: `Circle: ${title}` }),
+    ),
+  );
+  const link = (from: Task, to: Task) =>
+    callOp(as(toni), "task.link", { id: from.num, to: to.num, kind: "blocks" });
+  await link(a, b);
+  await link(b, c);
+  await link(c, after);
+  await expect(link(c, a)).rejects.toMatchObject({
+    code: "conflict",
+    message: expect.stringContaining(
+      `Z-${c.num} → Z-${a.num} → Z-${b.num} → Z-${c.num}`,
+    ),
+    hint: expect.stringContaining("task.unlink"),
+  });
+  // A live workspace can hold one from before the check, or from an undo.
+  await database.db
+    .insert(schema.taskLink)
+    .values({ fromId: c.id, toId: a.id, kind: "blocks", createdBy: toni.id });
+  const free = async () =>
+    (await callOp(as(toni), "task.list", { mine: true, blocked: false })).map(
+      (row) => row.num,
+    );
+  expect(await free()).toEqual(expect.arrayContaining([a.num, b.num, c.num]));
+  // What waits outside the circle still waits.
+  expect(await free()).not.toContain(after.num);
+  // A finished task closes no circle.
+  await callOp(as(toni), "task.status", { id: a.num, status: "done" });
+  await callOp(as(toni), "task.unlink", {
+    id: b.num,
+    to: c.num,
+    kind: "blocks",
+  });
+  await expect(link(b, a)).resolves.toBeDefined();
+});
+
+it("puts an accepted backlog task on its due day, by the server's own rule", async () => {
+  const task = await callOp(as(jonas), "task.create", {
+    title: "Call the venue",
+    assignee: toni.handle,
+    dueOn: friday,
+    status: "backlog",
+  });
+  await expect(
+    callOp(as(jonas), "task.approve", { id: task.num }),
+  ).rejects.toMatchObject({ code: "conflict" });
+  expect(
+    await callOp(as(toni), "task.approve", { id: task.num }),
+  ).toMatchObject({ status: "todo", plannedOn: friday });
 });

@@ -277,6 +277,9 @@ fn describe(
             detail: after("answer").or(title.clone()),
             ..task(messages::desktop_history_answered_task(r))
         },
+        "task.approve" if event.before.get("status").and_then(Value::as_str) == Some("backlog") => {
+            task(messages::web_history_task_accepted(r))
+        }
         "task.approve" => task(messages::desktop_history_approved_task(r)),
         "task.reject" if event.before.get("status").and_then(Value::as_str) == Some("draft") => {
             task(messages::desktop_history_discarded_draft(r))

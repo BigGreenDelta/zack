@@ -196,7 +196,7 @@ impl Http {
         let Some(task) = &row.task else { return Ok(()) };
         let id = json!({ "id": task.num });
         if card.is_assignments() && approve && task.status == Status::Backlog {
-            let moved = self.audited("task.status", json!({ "id": task.num, "status": Status::Todo }))?;
+            let moved = self.audited("task.approve", id.clone())?;
             events.splice(0..0, moved);
         }
         let done = match (card.is_assignments(), approve) {

@@ -8990,6 +8990,9 @@ pub fn errors_key_undo_in(l: Lang) -> &'static str { match l { Lang::En => "Key 
 pub fn errors_key_undo() -> &'static str { errors_key_undo_in(lang()) }
 pub fn errors_key_value_limit_in(l: Lang) -> &'static str { match l { Lang::En => "A value can be at most 8192 bytes.", Lang::De => "Ein Wert darf höchstens 8192 Bytes lang sein." } }
 pub fn errors_key_value_limit() -> &'static str { errors_key_value_limit_in(lang()) }
+#[allow(unused_variables)]
+pub fn errors_link_circle_in<T0: std::fmt::Display>(l: Lang, v_chain: T0) -> String { match l { Lang::En => ["The tasks would wait for each other: ".to_string(), v_chain.to_string(), ". Remove one of these links first.".to_string()].concat(), Lang::De => ["Die Aufgaben würden aufeinander warten: ".to_string(), v_chain.to_string(), ". Entferne zuerst eine dieser Verknüpfungen.".to_string()].concat() } }
+pub fn errors_link_circle<T0: std::fmt::Display>(v_chain: T0) -> String { errors_link_circle_in(lang(), v_chain) }
 pub fn errors_link_self_in(l: Lang) -> &'static str { match l { Lang::En => "A task cannot be linked to itself.", Lang::De => "Eine Aufgabe kann nicht mit sich selbst verknüpft werden." } }
 pub fn errors_link_self() -> &'static str { errors_link_self_in(lang()) }
 pub fn errors_login_codes_only_in(l: Lang) -> &'static str { match l { Lang::En => "Only sign-in codes are available.", Lang::De => "Nur Anmeldecodes sind verfügbar." } }
@@ -13219,6 +13222,9 @@ pub fn web_history_sweep_todo<T0: std::fmt::Display>(v_ref: T0) -> String { web_
 pub fn web_history_sweep_trash_in<T0: std::fmt::Display>(l: Lang, v_ref: T0) -> String { match l { Lang::En => [v_ref.to_string(), " moved to trash automatically".to_string()].concat(), Lang::De => [v_ref.to_string(), " ist von selbst im Papierkorb gelandet".to_string()].concat() } }
 pub fn web_history_sweep_trash<T0: std::fmt::Display>(v_ref: T0) -> String { web_history_sweep_trash_in(lang(), v_ref) }
 #[allow(unused_variables)]
+pub fn web_history_task_accepted_in<T0: std::fmt::Display>(l: Lang, v_ref: T0) -> String { match l { Lang::En => ["accepted ".to_string(), v_ref.to_string()].concat(), Lang::De => ["hat ".to_string(), v_ref.to_string(), " angenommen".to_string()].concat() } }
+pub fn web_history_task_accepted<T0: std::fmt::Display>(v_ref: T0) -> String { web_history_task_accepted_in(lang(), v_ref) }
+#[allow(unused_variables)]
 pub fn web_history_task_answer_in<T0: std::fmt::Display>(l: Lang, v_ref: T0) -> String { match l { Lang::En => ["answered ".to_string(), v_ref.to_string()].concat(), Lang::De => ["hat ".to_string(), v_ref.to_string(), " beantwortet".to_string()].concat() } }
 pub fn web_history_task_answer<T0: std::fmt::Display>(v_ref: T0) -> String { web_history_task_answer_in(lang(), v_ref) }
 #[allow(unused_variables)]
@@ -16690,6 +16696,8 @@ pub fn web_tasks_hand_back_in(l: Lang) -> &'static str { match l { Lang::En => "
 pub fn web_tasks_hand_back() -> &'static str { web_tasks_hand_back_in(lang()) }
 pub fn web_tasks_handed_back_in(l: Lang) -> &'static str { match l { Lang::En => "Handed back", Lang::De => "Zurückgegeben" } }
 pub fn web_tasks_handed_back() -> &'static str { web_tasks_handed_back_in(lang()) }
+pub fn web_tasks_history_accepted_in(l: Lang) -> &'static str { match l { Lang::En => "accepted it", Lang::De => "hat sie angenommen" } }
+pub fn web_tasks_history_accepted() -> &'static str { web_tasks_history_accepted_in(lang()) }
 pub fn web_tasks_history_answered_in(l: Lang) -> &'static str { match l { Lang::En => "answered", Lang::De => "hat geantwortet" } }
 pub fn web_tasks_history_answered() -> &'static str { web_tasks_history_answered_in(lang()) }
 pub fn web_tasks_history_approved_in(l: Lang) -> &'static str { match l { Lang::En => "approved", Lang::De => "hat freigegeben" } }

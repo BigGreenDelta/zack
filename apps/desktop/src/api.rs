@@ -2018,7 +2018,12 @@ impl Http {
                     return Ok(receipt);
                 }
                 receipt.inverse = Some((task.clone(), status));
-                ("task.status", json!({ "id": task.num, "status": status }))
+                if *action == Accept {
+                    // The server puts accepted work on its day.
+                    ("task.approve", task_ref)
+                } else {
+                    ("task.status", json!({ "id": task.num, "status": status }))
+                }
             }
             (Draft | Approval, Accept) => ("task.approve", task_ref),
             (Draft | Approval, Drop) => ("task.reject", task_ref),

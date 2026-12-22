@@ -452,7 +452,14 @@ export function describe(
         joinDetail(excerpt(after?.answer, 96, language), str(row.title)),
       );
     case "task.approve":
-      return task(t("webHistory.taskApprove", { ref }));
+      return task(
+        t(
+          before?.status === "backlog"
+            ? "webHistory.taskAccepted"
+            : "webHistory.taskApprove",
+          { ref },
+        ),
+      );
     case "task.reject":
       return task(
         str(before?.status) === "draft"

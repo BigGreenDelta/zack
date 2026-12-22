@@ -1098,5 +1098,9 @@
   "webHistory.ideaRated": {
     "en": "rated {ref}",
     "de": "hat {ref} bewertet"
+  },
+  "webHistory.taskAccepted": {
+    "en": "accepted {ref}",
+    "de": "hat {ref} angenommen"
   }
 }

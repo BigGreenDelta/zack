@@ -86,7 +86,7 @@ import {
 } from "./memory-core.ts";
 import { memoryVisibility } from "./memory-visibility.ts";
 import { taskDecision } from "./task-decisions.ts";
-import { taskBlocked } from "./tasks.ts";
+import { openBlockers, taskBlocked } from "./tasks.ts";
 
 type Project = typeof s.project.$inferSelect;
 function publicProject<T extends Project>(project: T, money: boolean) {
@@ -315,8 +315,7 @@ async function roadmap(ctx: RunContext, projectId: string) {
         >`case when ${s.task.stand}->>'current' = 'true' then ${s.task.stand}->>'next' end`,
         dependency: sql<
           number | null
-        >`(select dep.num from task_link l join task dep on dep.id=l.from_id
-        where l.to_id=${s.task.id} and l.kind='blocks' and dep.status not in ('done','trash') order by dep.num limit 1)`,
+        >`(select blocker.num ${openBlockers} order by blocker.num limit 1)`,
       })
       .from(s.task)
       .leftJoin(s.actor, eq(s.actor.id, s.task.assigneeId))

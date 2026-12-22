@@ -1042,5 +1042,9 @@
   "webTasks.waitsFor": {
     "en": "Waiting for {tasks}",
     "de": "Wartet auf {tasks}"
+  },
+  "webTasks.historyAccepted": {
+    "en": "accepted it",
+    "de": "hat sie angenommen"
   }
 }

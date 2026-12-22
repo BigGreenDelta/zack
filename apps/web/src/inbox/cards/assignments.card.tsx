@@ -3,7 +3,7 @@ import { useState } from "react";
 import { useLanguage, useT } from "../../i18n";
 import { useActors } from "../../shell/data";
 import { useTaskActions } from "../../tasks/actions";
-import { dueLabel } from "../../tasks/model";
+import { dueLabel, isoDate } from "../../tasks/model";
 import type { Card, CardOption, CardType } from "../contract";
 import type { InboxItem } from "../model";
 import { PickList } from "../PickList";
@@ -28,6 +28,7 @@ function useCards(items: InboxItem[]): Card[] {
   const language = useLanguage();
   const actions = useTaskActions();
   const actors = useActors();
+  const today = isoDate(new Date());
   // The ticked tasks of each sender's card, by row id.
   const [picked, setPicked] = useState<Record<string, string[]>>({});
 
@@ -58,8 +59,8 @@ function useCards(items: InboxItem[]): Card[] {
           ...part
             .filter((row) => row.status === "backlog")
             .map((row) => ({
-              name: "task.status" as const,
-              input: { id: row.task as number, status: "todo" as const },
+              name: "task.approve" as const,
+              input: { id: row.task as number },
             })),
           ...others.map((row) => ({
             name: "inbox.clear" as const,
@@ -89,7 +90,10 @@ function useCards(items: InboxItem[]): Card[] {
             hint:
               chosen.length < rows.length
                 ? t("webInbox.restStays")
-                : t("dates.today"),
+                : // Work due later goes on its own day.
+                  chosen.some((row) => row.dueOn && row.dueOn > today)
+                  ? undefined
+                  : t("dates.today"),
             tone: "primary",
             swipe: "right",
             rows: chosen,
