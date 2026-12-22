@@ -1595,6 +1595,8 @@ pub fn desktop_crm_kind_meeting_in(l: Lang) -> &'static str { match l { Lang::En
 pub fn desktop_crm_kind_meeting() -> &'static str { desktop_crm_kind_meeting_in(lang()) }
 pub fn desktop_crm_kind_note_in(l: Lang) -> &'static str { match l { Lang::En => "Note", Lang::De => "Notiz" } }
 pub fn desktop_crm_kind_note() -> &'static str { desktop_crm_kind_note_in(lang()) }
+pub fn desktop_crm_last_in(l: Lang) -> &'static str { match l { Lang::En => "Last activity", Lang::De => "Zuletzt" } }
+pub fn desktop_crm_last() -> &'static str { desktop_crm_last_in(lang()) }
 pub fn desktop_crm_link_meeting_in(l: Lang) -> &'static str { match l { Lang::En => "Link a meeting", Lang::De => "Mit Meeting verknüpfen" } }
 pub fn desktop_crm_link_meeting() -> &'static str { desktop_crm_link_meeting_in(lang()) }
 pub fn desktop_crm_load_failed_in(l: Lang) -> &'static str { match l { Lang::En => "Contacts didn't load.", Lang::De => "Kontakte nicht geladen." } }
@@ -1618,6 +1620,9 @@ pub fn desktop_crm_logged() -> &'static str { desktop_crm_logged_in(lang()) }
 #[allow(unused_variables)]
 pub fn desktop_crm_logged_task_in<T0: std::fmt::Display>(l: Lang, v_num: T0) -> String { match l { Lang::En => ["Logged, task Z-".to_string(), v_num.to_string(), " created.".to_string()].concat(), Lang::De => ["Eingetragen, Aufgabe Z-".to_string(), v_num.to_string(), " erstellt.".to_string()].concat() } }
 pub fn desktop_crm_logged_task<T0: std::fmt::Display>(v_num: T0) -> String { desktop_crm_logged_task_in(lang(), v_num) }
+#[allow(unused_variables)]
+pub fn desktop_crm_meetings_in(l: Lang, v_count: i64) -> String { match l { Lang::En => [{ if v_count.abs() == 1 { [int(l, v_count), " meeting".to_string()].concat() } else { [int(l, v_count), " meetings".to_string()].concat() } }].concat(), Lang::De => [{ if v_count.abs() == 1 { [int(l, v_count), " Meeting".to_string()].concat() } else { [int(l, v_count), " Meetings".to_string()].concat() } }].concat() } }
+pub fn desktop_crm_meetings(v_count: i64) -> String { desktop_crm_meetings_in(lang(), v_count) }
 pub fn desktop_crm_name_in(l: Lang) -> &'static str { match l { Lang::En => "Name", Lang::De => "Name" } }
 pub fn desktop_crm_name() -> &'static str { desktop_crm_name_in(lang()) }
 pub fn desktop_crm_name_required_in(l: Lang) -> &'static str { match l { Lang::En => "Enter a name.", Lang::De => "Gib einen Namen ein." } }
@@ -1761,6 +1766,9 @@ pub fn desktop_dates_mon_short() -> &'static str { desktop_dates_mon_short_in(la
 pub fn desktop_dates_monday_in(l: Lang) -> &'static str { match l { Lang::En => "Monday", Lang::De => "Montag" } }
 pub fn desktop_dates_monday() -> &'static str { desktop_dates_monday_in(lang()) }
 #[allow(unused_variables)]
+pub fn desktop_dates_months_ago_in(l: Lang, v_count: i64) -> String { match l { Lang::En => [{ if v_count.abs() == 1 { [int(l, v_count), " month".to_string()].concat() } else { [int(l, v_count), " months".to_string()].concat() } }, " ago".to_string()].concat(), Lang::De => ["vor ".to_string(), { if v_count.abs() == 1 { [int(l, v_count), " Monat".to_string()].concat() } else { [int(l, v_count), " Monaten".to_string()].concat() } }].concat() } }
+pub fn desktop_dates_months_ago(v_count: i64) -> String { desktop_dates_months_ago_in(lang(), v_count) }
+#[allow(unused_variables)]
 pub fn desktop_dates_named_date_in<T0: std::fmt::Display, T1: std::fmt::Display, T2: std::fmt::Display>(l: Lang, v_day: T0, v_month: T1, v_year: T2) -> String { match l { Lang::En => [v_day.to_string(), " ".to_string(), v_month.to_string(), " ".to_string(), v_year.to_string()].concat(), Lang::De => [v_day.to_string(), ". ".to_string(), v_month.to_string(), " ".to_string(), v_year.to_string()].concat() } }
 pub fn desktop_dates_named_date<T0: std::fmt::Display, T1: std::fmt::Display, T2: std::fmt::Display>(v_day: T0, v_month: T1, v_year: T2) -> String { desktop_dates_named_date_in(lang(), v_day, v_month, v_year) }
 pub fn desktop_dates_nov_short_in(l: Lang) -> &'static str { match l { Lang::En => "Nov", Lang::De => "Nov." } }
@@ -1800,6 +1808,9 @@ pub fn desktop_dates_wed_short_in(l: Lang) -> &'static str { match l { Lang::En 
 pub fn desktop_dates_wed_short() -> &'static str { desktop_dates_wed_short_in(lang()) }
 pub fn desktop_dates_wednesday_in(l: Lang) -> &'static str { match l { Lang::En => "Wednesday", Lang::De => "Mittwoch" } }
 pub fn desktop_dates_wednesday() -> &'static str { desktop_dates_wednesday_in(lang()) }
+#[allow(unused_variables)]
+pub fn desktop_dates_years_ago_in(l: Lang, v_count: i64) -> String { match l { Lang::En => [{ if v_count.abs() == 1 { [int(l, v_count), " year".to_string()].concat() } else { [int(l, v_count), " years".to_string()].concat() } }, " ago".to_string()].concat(), Lang::De => ["vor ".to_string(), { if v_count.abs() == 1 { [int(l, v_count), " Jahr".to_string()].concat() } else { [int(l, v_count), " Jahren".to_string()].concat() } }].concat() } }
+pub fn desktop_dates_years_ago(v_count: i64) -> String { desktop_dates_years_ago_in(lang(), v_count) }
 pub fn desktop_dates_yesterday_lower_in(l: Lang) -> &'static str { match l { Lang::En => "yesterday", Lang::De => "gestern" } }
 pub fn desktop_dates_yesterday_lower() -> &'static str { desktop_dates_yesterday_lower_in(lang()) }
 pub fn desktop_graph_blocked_in(l: Lang) -> &'static str { match l { Lang::En => "Blocked", Lang::De => "Blockiert" } }
@@ -16376,6 +16387,9 @@ pub fn web_shell_chat_in(l: Lang) -> &'static str { match l { Lang::En => "Chat"
 pub fn web_shell_chat() -> &'static str { web_shell_chat_in(lang()) }
 pub fn web_shell_chat_listening_in(l: Lang) -> &'static str { match l { Lang::En => "Chat, agents are listening", Lang::De => "Chat, Agents hören zu" } }
 pub fn web_shell_chat_listening() -> &'static str { web_shell_chat_listening_in(lang()) }
+#[allow(unused_variables)]
+pub fn web_shell_chat_unread_in<T0: std::fmt::Display>(l: Lang, v_count: T0) -> String { match l { Lang::En => ["Chat, ".to_string(), v_count.to_string(), " unread".to_string()].concat(), Lang::De => ["Chat, ".to_string(), v_count.to_string(), " ungelesen".to_string()].concat() } }
+pub fn web_shell_chat_unread<T0: std::fmt::Display>(v_count: T0) -> String { web_shell_chat_unread_in(lang(), v_count) }
 pub fn web_shell_customize_areas_in(l: Lang) -> &'static str { match l { Lang::En => "Choose areas", Lang::De => "Bereiche anpassen" } }
 pub fn web_shell_customize_areas() -> &'static str { web_shell_customize_areas_in(lang()) }
 pub fn web_shell_dismiss_in(l: Lang) -> &'static str { match l { Lang::En => "Hide", Lang::De => "Ausblenden" } }

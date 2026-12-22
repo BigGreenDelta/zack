@@ -23,6 +23,7 @@ import {
 import { ShellTimer } from "../time/Timer";
 import { ActorName, Avatar } from "../ui/Avatar";
 import { Bead } from "../ui/Bead";
+import { CountBadge, countInRow } from "../ui/CountBadge";
 import { cx } from "../ui/cx";
 import {
   IconChevron,
@@ -108,12 +109,13 @@ function NavLink({ item, count }: { item: NavItem; count?: number }) {
       <span className="flex-1 truncate rail-collapsed:sr-only">
         {t(item.label)}
       </span>
-      {count ? (
-        <span className="chrome-face tabular flex h-5 min-w-[22px] shrink-0 items-center justify-center rounded-full px-1.5 text-[12px] leading-none font-bold rail-collapsed:absolute rail-collapsed:-top-0.5 rail-collapsed:-right-0.5 rail-collapsed:h-4 rail-collapsed:min-w-4 rail-collapsed:px-1 rail-collapsed:text-[10px]">
-          {count}
-          <span className="sr-only"> {t("shell.unread")}</span>
-        </span>
-      ) : null}
+      <CountBadge
+        count={count ?? 0}
+        className={cx(
+          countInRow,
+          "rail-collapsed:absolute rail-collapsed:-top-0.5 rail-collapsed:-right-0.5 rail-collapsed:h-4 rail-collapsed:min-w-4 rail-collapsed:px-1 rail-collapsed:text-[10px]",
+        )}
+      />
     </Link>
   );
   return (

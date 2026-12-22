@@ -1,6 +1,7 @@
+import { useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useState } from "react";
 import { part } from "../lib/part";
-import { onOpenChat } from "./relay";
+import { channelsQuery, newestUnread, onOpenChat } from "./relay";
 
 const Drawer = part(() => import("./RelayDrawer").then((m) => m.Drawer));
 
@@ -25,10 +26,16 @@ function useHashChannel(open: (channel: string) => void) {
 export function ChatDrawer() {
   const [open, setOpen] = useState(false);
   const [channel, setChannel] = useState("room:team");
-  const show = useCallback((next?: string) => {
-    if (next) setChannel(next);
-    setOpen(true);
-  }, []);
+  const queries = useQueryClient();
+  const show = useCallback(
+    (asked?: string) => {
+      const next =
+        asked ?? newestUnread(queries.getQueryData(channelsQuery.queryKey));
+      if (next) setChannel(next);
+      setOpen(true);
+    },
+    [queries],
+  );
   useHashChannel(show);
   useEffect(() => onOpenChat(() => show()), [show]);
 
@@ -41,12 +48,13 @@ export function ChatDrawer() {
         event.key.toLowerCase() === "j"
       ) {
         event.preventDefault();
-        setOpen((value) => !value);
+        if (open) setOpen(false);
+        else show();
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, []);
+  }, [open, show]);
 
   return (
     <>

@@ -127,6 +127,10 @@
     "en": "Note",
     "de": "Notiz"
   },
+  "desktopCrm.last": {
+    "en": "Last activity",
+    "de": "Zuletzt"
+  },
   "desktopCrm.linkMeeting": {
     "en": "Link a meeting",
     "de": "Mit Meeting verknüpfen"
@@ -170,6 +174,10 @@
   "desktopCrm.loggedTask": {
     "en": "Logged, task Z-{num} created.",
     "de": "Eingetragen, Aufgabe Z-{num} erstellt."
+  },
+  "desktopCrm.meetings": {
+    "en": "{count, plural, one {# meeting} other {# meetings}}",
+    "de": "{count, plural, one {# Meeting} other {# Meetings}}"
   },
   "desktopCrm.name": {
     "en": "Name",
