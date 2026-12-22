@@ -10462,6 +10462,9 @@ pub fn server_inbox_meeting_unread_retry() -> &'static str { server_inbox_meetin
 pub fn server_inbox_off_in<T0: std::fmt::Display>(l: Lang, v_name: T0) -> String { match l { Lang::En => [v_name.to_string(), " was switched off.".to_string()].concat(), Lang::De => [v_name.to_string(), " wurde abgeschaltet.".to_string()].concat() } }
 pub fn server_inbox_off<T0: std::fmt::Display>(v_name: T0) -> String { server_inbox_off_in(lang(), v_name) }
 #[allow(unused_variables)]
+pub fn server_inbox_off_deleted_in<T0: std::fmt::Display>(l: Lang, v_name: T0) -> String { match l { Lang::En => [v_name.to_string(), " was deleted.".to_string()].concat(), Lang::De => [v_name.to_string(), " wurde gelöscht.".to_string()].concat() } }
+pub fn server_inbox_off_deleted<T0: std::fmt::Display>(v_name: T0) -> String { server_inbox_off_deleted_in(lang(), v_name) }
+#[allow(unused_variables)]
 pub fn server_inbox_off_list_in<T0: std::fmt::Display>(l: Lang, v_items: T0, v_more: i64) -> String { match l { Lang::En => [{ if v_more == 0 { [v_items.to_string()].concat() } else { [v_items.to_string(), " and ".to_string(), int(l, v_more), " more".to_string()].concat() } }].concat(), Lang::De => [{ if v_more == 0 { [v_items.to_string()].concat() } else { [v_items.to_string(), " und ".to_string(), int(l, v_more), " weitere".to_string()].concat() } }].concat() } }
 pub fn server_inbox_off_list<T0: std::fmt::Display>(v_items: T0, v_more: i64) -> String { server_inbox_off_list_in(lang(), v_items, v_more) }
 #[allow(unused_variables)]
