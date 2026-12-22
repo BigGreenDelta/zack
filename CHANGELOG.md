@@ -6,6 +6,7 @@ All notable changes to Zack are listed here. The format follows
 
 ## [Unreleased]
 
+- What your own agent takes from a call or transcript waits for you: one card per conversation, with its title and everything promised in it, to accept or discard one by one or all at once. It used to lie uncounted under Noted and went into the trash after two weeks. The card stays until you answer it, holds more than ten promises, and sends one push and one Slack message. What you accept goes on your own plan, not on the agent's.
 - An agent that guesses a wiki page's name wrong is told which pages exist on that subject.
 - A question's deadline may be at any hour of the seventh day. "In a week, at noon", asked in the morning, was refused.
 - An agent whose comment reaches nobody is told so, and how to ask for an answer. Its manual says plainly that a missing decision is a request, not a comment.

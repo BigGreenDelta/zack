@@ -59,15 +59,15 @@ describe("burst grouping", () => {
     expect(out[0].card).not.toBe(out[2].card);
     expect(out[4].card).toBe(rows[4].card);
   });
-  it("groups the rows of one source however far apart", () => {
+  it("groups the rows of one source however far apart and whoever filed them", () => {
     const rows = [
       draft(0, { sourceId: "s1" }),
-      draft(600, { sourceId: "s1" }),
+      draft(600, { sourceId: "s1", from: "agent-b" }),
       draft(1, { sourceId: "s2" }),
     ];
     const out = groupBursts(rows);
     expect(out[0].card).toBe(out[1].card);
-    expect(out[0].card).toBe("burst:agent-a:source:s1");
+    expect(out[0].card).toBe("burst:source:s1");
     expect(out[2].card).toBe(rows[2].card);
   });
   it("keeps a stream's card key when its latest drafts join", () => {

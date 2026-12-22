@@ -312,6 +312,42 @@ it("pushes an extracted draft to the uploader once the approval card commits", a
   await callOp(author, "push.unsubscribe", { id: device.id });
 });
 
+it("pushes one conversation once, however much an own agent took from it", async () => {
+  const source = await callOp(context(agent), "source.ingest", {
+    kind: "transcript",
+    title: "Call with Hafenblick",
+    text: "Toni sends the offer, the plan and the dates.",
+    extract: "agent",
+  });
+  const file = (titles: string[], dryRun?: boolean) =>
+    callOp(context(agent), "doc.import", {
+      label: "Hafenblick",
+      sourceId: source.id,
+      tasks: titles.map((title) => ({ title })),
+      dryRun,
+    });
+  await notifications();
+  // A preview files nothing and tells nobody.
+  await file(["Send the offer"], true);
+  expect(await notifications()).toEqual([]);
+  await file(["Send the offer", "Send the plan"]);
+  const delivered = await notifications();
+  expect(new Set(delivered.map(({ topic }) => topic)).size).toBe(1);
+  expect(delivered[0]).toMatchObject({
+    actorId: toni.id,
+    payload: {
+      notification: {
+        title: "Call with Hafenblick",
+        body: "2 drafts · Send the offer · Send the plan",
+        navigate: "https://zack.example.test/inbox",
+      },
+    },
+  });
+  // What is added later joins the card that waits already.
+  await file(["Send the dates"]);
+  expect(await notifications()).toEqual([]);
+});
+
 it("notifies the colleague who re-asked with identical options when the creator answers", async () => {
   const creator = context(toni);
   const [questionAuthor] = await database.db

@@ -18,8 +18,8 @@ const dropOf = (card: Card): CardOption | undefined =>
  * Records and notes: things nobody waits for. A different form from the
  * pile on purpose: flat rows, grouped by who wrote them, with a sentence that
  * says what this is, one action for all and one per row. It sits under the
- * pile, never in it, and is not counted. A harvest of many proposals is one
- * row ("44 Vorschläge aus der Ernte") with "Durchsehen", not 44 rows.
+ * pile, never in it, and is not counted. An agent's many drafts are one
+ * row ("44 Entwürfe von @agent") with "Durchsehen", not 44 rows.
  */
 export function Noted({
   cards,
@@ -46,7 +46,7 @@ export function Noted({
     const key = card.from?.handle ?? "";
     groups.set(key, [...(groups.get(key) ?? []), card]);
   }
-  // The header action reaches single rows only; a harvest is reviewed first.
+  // The header action reaches single rows only; an agent's drafts are reviewed first.
   const single = cards.filter((card) => !card.batch && keepOf(card));
   const keepsOnly = single.every(
     (card) => keepOf(card)?.label === t("webInbox.optionKeep"),

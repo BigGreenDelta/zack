@@ -10,6 +10,7 @@ import {
   requestParticipant,
   resolvedWorkspaceLanguage,
   schema,
+  sourceDrafts,
   taskIsRecord,
 } from "@zack/core";
 import { createAction, statusLabel } from "@zack/core/agent";
@@ -57,6 +58,15 @@ const requestDeadline = (language: Language, value: string) =>
 const byWhom = (by: { handle: string } | undefined) =>
   by ? { who: "by", by: by.handle } : { who: "none", by: "" };
 
+/** "3 drafts: <the conversation>", or the way into the Inbox without its title. */
+const draftsLine = (
+  config: SlackConfig,
+  language: Language,
+  count: number,
+  title: string | null | undefined,
+) =>
+  `${t(language, "webInbox.drafts", { count })}: <${config.appUrl}/inbox|${title ? escapeSlack(title) : t(language, "serverSlack.openInZack")}>`;
+
 const queuedCreator = alias(schema.actor, "queued_creator");
 const queuedAssignee = alias(schema.actor, "queued_assignee");
 
@@ -89,6 +99,17 @@ export async function scanNotifications(runtime: Runtime) {
       and i.created_at > now() - interval '2 hours'
       and a.kind = 'human' and a.disabled_at is null
       and i.id not in (${records})
+      -- One conversation is one card (inbox-cards.ts groupBursts): a draft
+      -- that joined others already waiting there is not told of again.
+      and not (i.kind = 'draft' and exists (
+        select 1 from ${schema.task} mine
+        join ${schema.task} other on other.source_id = mine.source_id and other.id <> mine.id
+        join ${schema.inboxItem} earlier on earlier.task_id = other.id
+        where mine.id = i.task_id and earlier.kind = 'draft' and earlier.actor_id = i.actor_id
+          and (earlier.created_at, earlier.id) < (i.created_at, i.id)
+          and (earlier.cleared_at > i.created_at
+            or (earlier.cleared_at is null and other.status = 'draft'))
+      ))
     on conflict do nothing`);
   await runtime.db.execute(sql`
     insert into ${schema.slackJob} (id, payload)
@@ -600,6 +621,27 @@ export async function runNotify(
         case "draft":
           // An agent's own record waits for nobody: listed in Zack, not sent.
           if (await taskIsRecord(db, task)) return true;
+          if (task.sourceId) {
+            const { title, drafts } = await sourceDrafts(
+              db,
+              task.sourceId,
+              recipient.id,
+            );
+            // Each is taken or dropped on the card; a button here would mean one.
+            if (drafts.length > 1) {
+              const shown = drafts.slice(0, 8);
+              const more = drafts.length - shown.length;
+              lines = [
+                draftsLine(config, language, drafts.length, title),
+                ...shown.map((draft) => `• ${escapeSlack(draft.title)}`),
+                ...(more
+                  ? [t(language, "webInbox.andMore", { count: more })]
+                  : []),
+              ];
+              task = undefined;
+              break;
+            }
+          }
           lines = [t(language, "serverSlack.draftFrom", from)];
           buttons = [
             {
@@ -952,6 +994,7 @@ type InboxCard = {
   title: string | null;
   requestId: string | null;
   from?: string | null;
+  sourceTitle?: string | null;
   card: string;
   role: "blocker" | "record";
 };
@@ -1032,6 +1075,8 @@ export function todayBlocks(
             .map(({ rows }) => {
               const [item] = rows;
               // A burst of drafts is one line for the whole batch.
+              if (isBurstCard(item.card) && item.sourceTitle)
+                return `• ${draftsLine(config, language, rows.length, item.sourceTitle)}`;
               if (isBurstCard(item.card))
                 return t(language, "serverSlack.burst", {
                   count: rows.length,

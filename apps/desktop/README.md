@@ -67,7 +67,8 @@ with a row shows on hover and keyboard focus.
   1 to 4 under it (a question's answers as rows inside it), → the yes, ← the no or not now. Each
   action clears only what it covers: **Verlängern** clears the expiry notice and leaves the question
   as the task's next card; answering clears the question and the assignment.
-- **Bursts:** the drafts one agent made in one go are one card, "47 Entwürfe von @agent", with
+- **Bursts:** the drafts one agent made in one go are one card, "47 Entwürfe von @agent", and those
+  taken from one conversation are one card with its title, with
   **Alle übernehmen**, **Alle verwerfen** (armed) and, opened, a box per draft: "k übernehmen", "Rest
   verwerfen", "Auswahl aufheben". Each is one write and one undo (`task.approve` / `task.reject`,
   reverted together). A card keeps its place and key while drafts join or leave it.

@@ -94,8 +94,7 @@ pub fn fragen(mock: &mut Mock) {
         task(79, m::desktop_mock_inbox_sort_notes(), m::desktop_mock_inbox_sort_notes_body(), Status::Draft, "claude-toni", Some("claude-toni"), "hafenblick"),
         task(80, m::desktop_mock_inbox_test_account(), m::desktop_mock_inbox_test_account_body(), Status::Draft, "scout-toni", Some("claude-toni"), "werkstatt"),
     ];
-    // A harvest: two drafts claude-toni pulled from a workshop transcript. Toni's own agent
-    // proposes them, so they wait for nobody: one line under Notiert (`ownAgentDraft`).
+    // Two promises claude-toni took from a conversation: one card, though it is Toni's own agent.
     for (num, title) in [(81, m::desktop_mock_inbox_room_plan()), (82, m::desktop_mock_inbox_send_attendees())] {
         let mut draft = task(num, title, m::desktop_mock_inbox_from_monday(), Status::Draft, "claude-toni", None, "hafenblick");
         draft.source_id = Some("transkript-workshop".into());
@@ -209,8 +208,8 @@ pub fn fragen(mock: &mut Mock) {
         item("in-79", InboxKind::Draft, find(79), "claude-toni", ago(6)),
         item("in-80", InboxKind::Draft, find(80), "scout-toni", ago(5)),
         slot,
-        item("in-81", InboxKind::Draft, find(81), "claude-toni", ago(4)),
-        item("in-82", InboxKind::Draft, find(82), "claude-toni", ago(4)),
+        InboxItem { source_title: Some(m::desktop_mock_inbox_conversation().into()), ..item("in-81", InboxKind::Draft, find(81), "claude-toni", ago(4)) },
+        InboxItem { source_title: Some(m::desktop_mock_inbox_conversation().into()), ..item("in-82", InboxKind::Draft, find(82), "claude-toni", ago(4)) },
         {
             let mut mention = item("in-m1", InboxKind::Mention, find(74), "jonas", ago(15));
             mention.comment = Some(m::desktop_mock_inbox_mention_paragraph().into());
@@ -449,10 +448,10 @@ pub fn stapel(mock: &mut Mock) {
     mock.data.inbox.push(withdrawn);
 }
 
-/// The morning's mix (all invented data, Toni Hartwig @toni): 57 task drafts from one agent's
-/// meeting-note harvest, 3 drafts from a meeting import, 1 colleague mention, 1 colleague
+/// The morning's mix (all invented data, Toni Hartwig @toni): 57 task drafts of Toni's own
+/// agent, 3 promises the same agent took from a conversation, 1 colleague mention, 1 colleague
 /// assignment, the "Bereiche prüfen" recommendation, and 3 clean wiki duplicate merges now
-/// settled quietly under Notiert (each with one-step undo). Wait count: 4 cards, not 62.
+/// settled quietly under Notiert (each with one-step undo). Wait count: 3 cards, not 62.
 pub fn morgen(mock: &mut Mock) {
     fragen(mock);
     let me_id = mock.data.me.id.clone();
@@ -526,7 +525,7 @@ pub fn morgen(mock: &mut Mock) {
     mention.comment = Some(m::desktop_mock_inbox_mention_thursday().into());
     mock.data.inbox.push(mention);
 
-    // 3. 57 harvested drafts from one agent (@claude-toni) -> 1 burst card.
+    // 3. 57 drafts from Toni's own agent -> one line under Notiert.
     let topics = [m::desktop_mock_inbox_topic_room_plan(), m::desktop_mock_inbox_topic_attendees(), m::desktop_mock_inbox_topic_invitation(), m::desktop_mock_inbox_topic_catering(), m::desktop_mock_inbox_topic_tech(), m::desktop_mock_inbox_topic_facilitation(), m::desktop_mock_inbox_topic_minutes(), m::desktop_mock_inbox_topic_follow_up()];
     for n in 0..57u32 {
         let draft = task(
@@ -536,13 +535,13 @@ pub fn morgen(mock: &mut Mock) {
             "claude-toni",
             Some(&me_id),
             "hafenblick",
-            Some("harvest-notizen"),
+            None,
         );
         mock.data.tasks.push(draft.clone());
         mock.data.inbox.push(row(format!("m-h-{n}"), InboxKind::Draft, Some(draft), "claude-toni", ago(180 - i64::from(n % 15))));
     }
 
-    // 4. 3 meeting-import drafts from @claude-toni -> 1 burst card.
+    // 4. 3 promises the same agent took from a conversation -> 1 card.
     for (n, title) in [
         m::desktop_mock_inbox_follow_up_offer(),
         m::desktop_mock_inbox_file_test_data(),
@@ -561,7 +560,9 @@ pub fn morgen(mock: &mut Mock) {
             Some("meeting-import"),
         );
         mock.data.tasks.push(draft.clone());
-        mock.data.inbox.push(row(format!("m-i-{n}"), InboxKind::Draft, Some(draft), "claude-toni", ago(30 - n as i64)));
+        let mut promise = row(format!("m-i-{n}"), InboxKind::Draft, Some(draft), "claude-toni", ago(30 - n as i64));
+        promise.source_title = Some(m::desktop_mock_inbox_conversation().into());
+        mock.data.inbox.push(promise);
     }
 
     // 5. "Bereiche prüfen" (Notiert only, never waits).

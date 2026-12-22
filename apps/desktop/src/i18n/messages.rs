@@ -4777,6 +4777,8 @@ pub fn desktop_mock_inbox_confirm_link_in(l: Lang) -> &'static str { match l { L
 pub fn desktop_mock_inbox_confirm_link() -> &'static str { desktop_mock_inbox_confirm_link_in(lang()) }
 pub fn desktop_mock_inbox_confirm_werkstatt_in(l: Lang) -> &'static str { match l { Lang::En => "Confirm the appointment with Werkstatt", Lang::De => "Termin mit Werkstatt bestätigen" } }
 pub fn desktop_mock_inbox_confirm_werkstatt() -> &'static str { desktop_mock_inbox_confirm_werkstatt_in(lang()) }
+pub fn desktop_mock_inbox_conversation_in(l: Lang) -> &'static str { match l { Lang::En => "Call with Hafenblick", Lang::De => "Telefonat mit Hafenblick" } }
+pub fn desktop_mock_inbox_conversation() -> &'static str { desktop_mock_inbox_conversation_in(lang()) }
 pub fn desktop_mock_inbox_courier_in(l: Lang) -> &'static str { match l { Lang::En => "Courier: Kieselpost.", Lang::De => "Paketdienst Kieselpost." } }
 pub fn desktop_mock_inbox_courier() -> &'static str { desktop_mock_inbox_courier_in(lang()) }
 pub fn desktop_mock_inbox_courier_pickup_in(l: Lang) -> &'static str { match l { Lang::En => "Courier: Kieselpost. Pickup daily at 15:00.", Lang::De => "Paketdienst Kieselpost. Abholung täglich um 15 Uhr." } }
@@ -9161,12 +9163,6 @@ pub fn inbox_for_you<T0: std::fmt::Display>(v_count: T0) -> String { inbox_for_y
 #[allow(unused_variables)]
 pub fn inbox_handover_result_in<T0: std::fmt::Display>(l: Lang, v_answer: T0) -> String { match l { Lang::En => ["Result · ".to_string(), v_answer.to_string()].concat(), Lang::De => ["Ergebnis · ".to_string(), v_answer.to_string()].concat() } }
 pub fn inbox_handover_result<T0: std::fmt::Display>(v_answer: T0) -> String { inbox_handover_result_in(lang(), v_answer) }
-#[allow(unused_variables)]
-pub fn inbox_harvest_bundle_in(l: Lang, v_count: i64) -> String { match l { Lang::En => [{ if v_count.abs() == 1 { [int(l, v_count), " proposal from a harvest".to_string()].concat() } else { [int(l, v_count), " proposals from a harvest".to_string()].concat() } }].concat(), Lang::De => [{ if v_count.abs() == 1 { [int(l, v_count), " Vorschlag aus der Ernte".to_string()].concat() } else { [int(l, v_count), " Vorschläge aus der Ernte".to_string()].concat() } }].concat() } }
-pub fn inbox_harvest_bundle(v_count: i64) -> String { inbox_harvest_bundle_in(lang(), v_count) }
-#[allow(unused_variables)]
-pub fn inbox_harvest_hint_in<T0: std::fmt::Display>(l: Lang, v_agent: T0) -> String { match l { Lang::En => [v_agent.to_string(), " took them from a transcript".to_string()].concat(), Lang::De => [v_agent.to_string(), " hat sie aus einem Transkript gezogen".to_string()].concat() } }
-pub fn inbox_harvest_hint<T0: std::fmt::Display>(v_agent: T0) -> String { inbox_harvest_hint_in(lang(), v_agent) }
 pub fn inbox_link_close_in(l: Lang) -> &'static str { match l { Lang::En => "Back to the stack", Lang::De => "Zurück zum Stapel" } }
 pub fn inbox_link_close() -> &'static str { inbox_link_close_in(lang()) }
 pub fn inbox_link_eyebrow_in(l: Lang) -> &'static str { match l { Lang::En => "Request", Lang::De => "Anfrage" } }
@@ -14579,9 +14575,6 @@ pub fn web_inbox_field_stand_in(l: Lang) -> &'static str { match l { Lang::En =>
 pub fn web_inbox_field_stand() -> &'static str { web_inbox_field_stand_in(lang()) }
 pub fn web_inbox_field_title_in(l: Lang) -> &'static str { match l { Lang::En => "Title", Lang::De => "Titel" } }
 pub fn web_inbox_field_title() -> &'static str { web_inbox_field_title_in(lang()) }
-#[allow(unused_variables)]
-pub fn web_inbox_from_source_in<T0: std::fmt::Display, T1: std::fmt::Display>(l: Lang, v_day: T0, v_title: T1) -> String { match l { Lang::En => ["From “".to_string(), v_title.to_string(), "” on ".to_string(), v_day.to_string(), ".".to_string()].concat(), Lang::De => ["Aus „".to_string(), v_title.to_string(), "“ vom ".to_string(), v_day.to_string(), ".".to_string()].concat() } }
-pub fn web_inbox_from_source<T0: std::fmt::Display, T1: std::fmt::Display>(v_day: T0, v_title: T1) -> String { web_inbox_from_source_in(lang(), v_day, v_title) }
 pub fn web_inbox_full_text_in(l: Lang) -> &'static str { match l { Lang::En => "Full text", Lang::De => "Der ganze Text" } }
 pub fn web_inbox_full_text() -> &'static str { web_inbox_full_text_in(lang()) }
 pub fn web_inbox_google_ask_in(l: Lang) -> &'static str { match l { Lang::En => "Until this works, your team’s meetings are missing in Zack.", Lang::De => "Solange das nicht geht, fehlen die Meetings deines Teams in Zack." } }

@@ -12,7 +12,7 @@ import { afterAll, beforeAll, expect, it } from "vitest";
 import type { SlackConfig } from "./config";
 import type { Runtime } from "./conversation";
 import { type FakeSlack, startFakeSlack } from "./fake-slack";
-import { runNotify, scanNotifications } from "./notify";
+import { runNotify, scanNotifications, today, todayBlocks } from "./notify";
 
 let database: Awaited<ReturnType<typeof createTestDb>>;
 let runtime: Runtime;
@@ -216,4 +216,42 @@ it("delivers an agent's direct reply, excluding subsequent status updates", asyn
     .filter((m) => m.text?.includes("Review results"));
   expect(replies).toHaveLength(1);
   expect(replies[0].text).toContain("Review results are ready.");
+});
+
+it("tells of what an own agent took from one conversation once, by its title", async () => {
+  await callOp(as(jp), "agent.create", { handle: "listener" });
+  const [agent] = await database.db
+    .select()
+    .from(schema.actor)
+    .where(eq(schema.actor.handle, "listener"));
+  const source = await callOp(as(agent), "source.ingest", {
+    kind: "transcript",
+    title: "Telefonat Hafenblick",
+    text: "JP schickt Angebot, Plan und Termine.",
+    extract: "agent",
+  });
+  const file = (titles: string[]) =>
+    callOp(as(agent), "doc.import", {
+      label: "Hafenblick",
+      sourceId: source.id,
+      tasks: titles.map((title) => ({ title })),
+    });
+  await file(["Angebot schicken", "Plan schicken"]);
+  await scanAndDeliver();
+  // What joins the waiting card later is not told of again.
+  await file(["Termine schicken"]);
+  await scanAndDeliver();
+  const notes = slack
+    .replies("UJP")
+    .filter((m) => m.text?.includes("schicken"));
+  expect(notes).toHaveLength(1);
+  const line = (count: number) =>
+    `${count} Entwürfe: <${config.appUrl}/inbox|Telefonat Hafenblick>`;
+  expect(notes[0].text).toBe(`${line(2)}\n• Angebot schicken\n• Plan schicken`);
+
+  const [, waiting] = todayBlocks(config, await today(runtime, jp), "de");
+  const lines = (waiting as { text: { text: string } }).text.text
+    .split("\n")
+    .filter((line) => line.includes("Hafenblick"));
+  expect(lines).toEqual([`• ${line(3)}`]);
 });

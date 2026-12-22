@@ -211,6 +211,10 @@
     "en": "Navigation is done. For the grid I still need the decision.",
     "de": "Navigation steht. Für das Raster brauche ich noch die Entscheidung."
   },
+  "desktopMockInbox.conversation": {
+    "en": "Call with Hafenblick",
+    "de": "Telefonat mit Hafenblick"
+  },
   "desktopMockInbox.fromHafenblick": {
     "en": "From the conversation with Hafenblick.",
     "de": "Aus dem Gespräch mit Hafenblick."

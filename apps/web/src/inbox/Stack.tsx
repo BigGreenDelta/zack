@@ -617,7 +617,7 @@ export function Stack({
   const takeNote = (card: Card, option: CardOption) =>
     decide(card, { undo: option.undo }, () => option.run());
   const keepAll = () => {
-    // A harvest is reviewed first; "alle" never reaches it blind.
+    // An agent's drafts are reviewed first; "alle" never reaches it blind.
     for (const card of noted.filter((entry) => !entry.batch)) {
       const option = keepOf(card);
       if (option) takeNote(card, option);
