@@ -46,8 +46,10 @@ pub enum Run {
     Drafts(bool, Vec<String>),
     /// A step inside a burst card: untick every draft.
     Untick,
-    /// Open the card's task; the card stays.
+    /// Open the card's task, or the list of what stands still; the card stays.
     Open,
+    /// Go where the step is taken (connect an agent, check Google); the card stays.
+    Go(crate::state::Screen),
     /// A meeting card's answer (`meeting.*`).
     Meeting(MeetingRun),
 }
@@ -60,6 +62,8 @@ pub enum MeetingRun {
     Read,
     Skip,
     DiscardAll,
+    /// Nobody could read it: have the model try again (`source.retry`).
+    Retry,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -104,6 +108,10 @@ impl CardOption {
         self.arm = true;
         self
     }
+    fn stays(mut self) -> Self {
+        self.step = true;
+        self
+    }
 }
 
 /// A meeting card (`meeting.card.tsx`): whether to read it at all, or "Alle verwerfen" beside
@@ -118,6 +126,16 @@ fn meeting_options(item: &InboxItem) -> Vec<CardOption> {
         ];
     }
     let open = card.open();
+    if item.unread_meeting() {
+        // As `unreadOptions` in `meeting.card.tsx`: the one thing that helps, first.
+        let mut options = vec![CardOption::new(m::web_inbox_mark_read(), Run::Clear("seen")).left()];
+        if item.action.as_deref() == Some("connect-agent") {
+            options.insert(0, CardOption::new(m::web_inbox_connect_agent(), Run::Go(crate::state::Screen::Agents)).primary().right().stays());
+        } else if card.source_id().is_some() {
+            options.insert(0, CardOption::new(m::web_inbox_try_again(), Run::Meeting(MeetingRun::Retry)).primary().right());
+        }
+        return options;
+    }
     if open == 0 {
         return seen();
     }
@@ -148,6 +166,19 @@ impl State {
                 return vec![CardOption::new(m::web_inbox_done(), Run::Clear("done")).right()];
             }
             InboxKind::Meeting => return meeting_options(item),
+            // As `notice.card.tsx`: Google Meet stopped, the step is on the Meetings page.
+            InboxKind::Notice if item.google_lost() => {
+                return vec![
+                    CardOption::new(m::web_inbox_google_check(), Run::Go(crate::state::Screen::Meetings)).primary().right().stays(),
+                    CardOption::new(m::web_inbox_mark_read(), Run::Clear("read")).left(),
+                ];
+            }
+            // As `agent.card.tsx`: opening leaves the card, which goes when somebody took the work.
+            InboxKind::AgentConnected if item.stands_still() => {
+                let mut open = CardOption::new(m::web_inbox_open(), Run::Open).primary();
+                open.step = true;
+                return vec![open, CardOption::new(m::web_inbox_mark_read(), Run::Clear("read")).right()];
+            }
             InboxKind::KeyEnded | InboxKind::AgentConnected | InboxKind::Notice => {
                 return vec![CardOption::new(m::web_inbox_mark_read(), Run::Clear("read")).right()];
             }
@@ -556,6 +587,36 @@ mod tests {
     }
 
     #[test]
+    fn work_that_stands_still_opens_where_it_can_be_handed_on() {
+        let standing = |tasks: serde_json::Value, agent: bool| InboxItem {
+            id: "off".into(),
+            kind: InboxKind::AgentConnected,
+            card: "agent_connected:off".into(),
+            role: crate::api::Role::Blocker,
+            action: Some("reassign".into()),
+            title: Some("@helper wurde abgeschaltet.".into()),
+            patch: Some(serde_json::json!({ "kind": "off", "handle": "helper", "agent": agent, "tasks": tasks, "routines": [] })),
+            ..Default::default()
+        };
+        let two = serde_json::json!([{ "num": 1 }, { "num": 2 }]);
+        let mut tx = Tx::default();
+        for (item, screen) in [(standing(two.clone(), true), Screen::Pinnwand), (standing(two, false), Screen::Alle)] {
+            let mut data = crate::api::Snapshot::default();
+            data.inbox = crate::api::cards(vec![item.clone()]);
+            let mut state = State::new();
+            state.model.replace(data);
+            state.model.show(Screen::Inbox);
+            assert_eq!(state.model.waiting(), 1);
+            let options = state.card_options(&item);
+            assert_eq!(options.iter().map(|o| o.run.clone()).collect::<Vec<_>>(), [Run::Open, Run::Clear("read")]);
+            assert!(options[0].step);
+            assert!(state.open_card_task(&mut tx));
+            assert_eq!(state.model.screen, screen);
+            assert_eq!(state.model.filter.person.as_deref(), (screen == Screen::Alle).then_some("helper"));
+        }
+    }
+
+    #[test]
     fn fifty_four_rows_are_eight_cards_and_the_count_says_eight() {
         let (state, _) = stapel();
         let pile = state.model.inbox();
@@ -570,6 +631,41 @@ mod tests {
         assert_eq!(burst_title(&first), "25 Entwürfe von @codex-mara");
         assert_eq!(first.id, first.card);
         assert!(first.card.starts_with("burst:codex-mara:"));
+    }
+
+    /// The card on top of a scene, with the labels of its options.
+    fn scene_card(scene: impl FnOnce(&mut State)) -> (State, InboxItem, Vec<String>) {
+        let mut state = State::new();
+        state.mock = Some(Mock::new());
+        scene(&mut state);
+        let item = state.card().cloned().unwrap();
+        let labels = state.card_options(&item).into_iter().map(|o| o.label).collect();
+        (state, item, labels)
+    }
+
+    #[test]
+    fn what_nobody_could_read_and_a_lost_google_wait_with_the_one_step_that_helps() {
+        use crate::views::meetings::scenes::{card_google, card_unread};
+        let first = |state: &mut State, item: &InboxItem| {
+            let option = state.card_options(item).remove(0);
+            state.run_option(item.clone(), option, &mut Tx::default())
+        };
+        let (mut state, item, labels) = scene_card(|s| card_unread(s, "connect-agent"));
+        assert!(!item.is_record());
+        assert_eq!(labels, [m::web_inbox_connect_agent(), m::web_inbox_mark_read()]);
+        // Going there is a step: the card stays until an agent has read the meeting.
+        assert!(!first(&mut state, &item));
+        assert_eq!(state.model.screen, Screen::Agents);
+
+        let (_, item, labels) = scene_card(|s| card_unread(s, "retry"));
+        assert_eq!(labels, [m::web_inbox_try_again(), m::web_inbox_mark_read()]);
+        assert_eq!(state.card_options(&item)[0].run, Run::Meeting(MeetingRun::Retry));
+
+        let (mut state, item, labels) = scene_card(card_google);
+        assert!(!item.is_record());
+        assert_eq!(labels, [m::web_inbox_google_check(), m::web_inbox_mark_read()]);
+        assert!(!first(&mut state, &item));
+        assert_eq!(state.model.screen, Screen::Meetings);
     }
 
     #[test]

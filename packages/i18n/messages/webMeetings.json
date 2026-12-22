@@ -558,5 +558,9 @@
   "webMeetings.connectionProblem": {
     "de": "Ein Problem mit der Verbindung.",
     "en": "There’s a problem with this connection."
+  },
+  "webMeetings.decisionStays": {
+    "en": "Stays with you: the meeting has no project. Choose one on the meeting’s page first, so your colleagues find it.",
+    "de": "Bleibt bei dir: Das Meeting hat kein Projekt. Wähle zuerst eins auf der Seite des Meetings, damit das Team sie findet."
   }
 }

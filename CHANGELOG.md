@@ -6,6 +6,24 @@ All notable changes to Zack are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-22
+
+- Facts an agent brings along when it connects (`doc.import`) count at once on pages that exist, as with `doc.remember`. They used to wait, unseen by search and other agents, in a review nobody was told about. A new page still waits for a person, and a batch can still be taken back as a whole.
+- The keys page says what is missing when the server cannot store keys yet.
+- Whoever gave a task hears when it stops. An agent's run that ends blocked puts one card in their Inbox with the reason; **Resolved** queues the task again. A blocker that names nobody reaches the person whose task it is, else the one who gave it.
+- A task set to review waits for the person who gave it, whatever its weight. Until now only big tasks asked, and only the workspace owner.
+- An agent no longer decides alone whether a task lapses: before a backlog task a person gave it goes into the trash, that person is asked.
+- Switching an agent off gives its open tasks back to the board and tells whoever gave them, in one card. A routine that cannot run because its agent is off tells the person who scheduled it, once. When a person is switched off or removed, the reviews and blockers waiting for them go on to somebody who can decide.
+- Notes or a transcript the AI could not read no longer stop there. Your agent gets the task to read them, whatever went wrong. Without a working agent the task is yours and says what helps. When a retry works, the task goes away. Notes to file and wiki checks started by hand find their agent or person the same way instead of lying on the Pinboard.
+- A meeting the AI could not read goes to its owner's agent, which finds it at the start of its next session. An owner without an agent gets one card: try again, or connect an agent.
+- When Google Meet stops bringing meetings, the workspace owner who connected it gets one card with the reason. It goes away when Google works again.
+- An agent sees at the start of a session which notes it stored and never filed. `doc.import` with only the `sourceId` says that nothing in them is worth keeping.
+- An accepted decision from a meeting also goes on the project's timeline, so colleagues find it without a wiki page. A decision of a meeting without a project says before and after accepting that it stays with you.
+- `doc.remember` answers `draft` for a fact on any page that is not published yet, also on another agent's.
+- The chat shows what you have not read, also without push: a count on its icon (on a phone on Mehr and the Chat row) and on each conversation, for direct messages and messages that name you. Opening the chat goes to the newest unread conversation, at its first unread message. A message counts as read once it was on screen, then on all your devices. Nobody else sees what is unread or that you read it.
+- The desktop app has the chat icon with the same count beside your account; it opens the chat in the browser.
+- Contacts in the desktop app show the last activity and the number of meetings, as on the web.
+
 ## [0.7.0] - 2026-12-22
 
 - A date typed in a new task's title is set right away, and work due on a later day waits for that day instead of filling Today.

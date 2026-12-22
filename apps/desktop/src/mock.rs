@@ -380,6 +380,7 @@ impl Mock {
             done,
             inbox,
             waiting_left: 0,
+            chat: Vec::new(),
             linked: None,
         };
         daily::seed(&mut data);

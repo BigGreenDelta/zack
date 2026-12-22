@@ -3565,6 +3565,27 @@ export const relayMessage = pgTable(
   ],
 );
 
+/**
+ * Relay messages a person was addressed by and has not opened: one row per
+ * message, gone once read. Agents have none; they hear through `agent_signal`.
+ * It says who writes with whom, so it is only ever read for its own actor.
+ */
+export const relayUnread = pgTable(
+  "relay_unread",
+  {
+    actorId: uuid("actor_id")
+      .notNull()
+      .references(() => actor.id, { onDelete: "cascade" }),
+    messageId: uuid("message_id")
+      .notNull()
+      .references(() => relayMessage.id, { onDelete: "cascade" }),
+  },
+  (t) => [
+    primaryKey({ columns: [t.actorId, t.messageId] }),
+    index().on(t.messageId),
+  ],
+);
+
 export const crmStages = [
   "lead",
   "contacted",

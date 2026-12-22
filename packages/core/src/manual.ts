@@ -79,6 +79,10 @@ export type ManualInput = {
   items?: ManualItem[];
   /** Its own asks a person has not answered yet. */
   open?: { id: string; question: string }[];
+  /** Its person's meetings no model could read: this agent does. */
+  meetings?: { id: string; title: string }[];
+  /** Notes it stored to file itself and did not file yet. */
+  notes?: { id: string; title: string }[];
   projects: { slug: string; name: string }[];
 };
 
@@ -320,6 +324,28 @@ function openLine(open: NonNullable<ManualInput["open"]>) {
   return `Still waiting for a person, do not ask again: ${shown.join("; ")}${more ? `; +${more} more (\`zack request list --outgoing\`)` : ""}.`;
 }
 
+/**
+ * What waits for this agent without anybody asking, most important first:
+ * its open asks, then meetings to read, then its own notes to file.
+ */
+function standing(input: ManualInput) {
+  const named = (items: { id: string; title: string }[]) =>
+    `${items
+      .slice(0, 2)
+      .map(({ id, title }) => `"${flat(title, 40)}" ${id}`)
+      .join("; ")}${items.length > 2 ? `; +${items.length - 2} more` : ""}`;
+  const { meetings = [], notes = [], has } = input;
+  return [
+    openLine(input.open ?? []),
+    meetings.length && has("meeting.submit")
+      ? `Read these meetings for your person now, no model could: ${named(meetings)}. \`zack meeting get <id> --text\`, then \`zack meeting submit --help\`.`
+      : "",
+    notes.length && has("source.get")
+      ? `You stored these notes and did not file them: ${named(notes)}. \`zack source get <id> --text\`, then ${has("doc.import") ? "`zack doc import` with sourceId (no items: nothing to keep)" : "`zack timeline add`"}.`
+      : "",
+  ].filter(Boolean);
+}
+
 /** Part 3: the agent's own work and what waits for it, within `room` bytes. */
 function now(input: ManualInput, room: number) {
   const items = input.items ?? [];
@@ -360,7 +386,7 @@ function now(input: ManualInput, room: number) {
     tasks: string[],
     shownProjects: number,
     shownItems: number,
-    open: string,
+    waits: string[],
   ) =>
     [
       "## Now (data from the workspace)",
@@ -374,37 +400,41 @@ function now(input: ManualInput, room: number) {
       ...(shownItems && total > shownItems
         ? [`- ${total - shownItems} more: \`zack request list\``]
         : []),
-      ...(open ? [open] : []),
+      ...waits,
       projects.length
         ? `Projects: ${projects.slice(0, shownProjects).join(", ")}${projects.length > shownProjects ? `${shownProjects ? ", " : ""}+${projects.length - shownProjects} (\`zack search\`)` : ""}.`
         : "Projects: none yet.",
     ].join("\n");
-  const open = openLine(input.open ?? []);
+  const waits = standing(input);
   // An answer is worth more than a headline: tasks and projects give way
-  // first, then answers from the last one on.
-  for (let count = items.length; count >= 0; count--) {
-    for (let shown = input.tasks.length; shown >= 0; shown--)
-      for (const projectCount of [30, 10]) {
+  // first, then answers from the last one on, then what waits for the agent.
+  for (let kept = waits.length; kept >= 0; kept--)
+    for (
+      let count = kept === waits.length ? items.length : 0;
+      count >= 0;
+      count--
+    ) {
+      const fits = (tasks: string[], projectCount: number) => {
         const text = render(
-          forms[0](shown),
+          tasks,
           Math.min(projectCount, projects.length),
           count,
-          open,
+          waits.slice(0, kept),
         );
-        if (bytes(text) <= room) return text;
-      }
-    for (const form of forms.slice(1))
-      for (const projectCount of [10, 0]) {
-        const text = render(
-          form(0),
-          Math.min(projectCount, projects.length),
-          count,
-          open,
-        );
-        if (bytes(text) <= room) return text;
-      }
-  }
-  return render(forms[2](0), 0, 0, "");
+        return bytes(text) <= room ? text : undefined;
+      };
+      for (let shown = input.tasks.length; shown >= 0; shown--)
+        for (const projectCount of [30, 10]) {
+          const text = fits(forms[0](shown), projectCount);
+          if (text) return text;
+        }
+      for (const form of forms.slice(1))
+        for (const projectCount of [10, 0]) {
+          const text = fits(form(0), projectCount);
+          if (text) return text;
+        }
+    }
+  return render(forms[2](0), 0, 0, []);
 }
 
 /** The least the live part needs: its heading, counts and waiting line. */
@@ -418,10 +448,7 @@ export function renderManual(input: ManualInput) {
   const first = builtIn(input);
   // The team's part gets what the live headlines' floor leaves: its page can
   // be read in full with one command, an answer that is not listed is lost.
-  const listed = [
-    ...(input.items ?? []).map(itemLine),
-    openLine(input.open ?? []),
-  ].filter(Boolean);
+  const listed = [...(input.items ?? []).map(itemLine), ...standing(input)];
   const team = teamRules(
     input.team,
     input.areas,

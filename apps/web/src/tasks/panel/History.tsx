@@ -55,10 +55,7 @@ export function describeTaskEvent(
           : typeof after.sourceId === "string" && after.status === "todo";
       return {
         text:
-          handoff &&
-          event.entity === "task" &&
-          event.before == null &&
-          after.assigneeId == null
+          handoff && event.entity === "task" && event.before == null
             ? t("serverErrors.auditAiHandedOff")
             : event.op,
       };

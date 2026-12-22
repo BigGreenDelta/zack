@@ -364,7 +364,9 @@ pub fn ago(at: Option<&str>) -> Option<String> {
         1..=59 => i18n::messages::desktop_dates_minutes_ago(minutes),
         60..=1439 => i18n::messages::desktop_dates_hours_ago(minutes / 60),
         1440..=2879 => i18n::messages::desktop_dates_yesterday_lower().into(),
-        _ => i18n::messages::desktop_dates_days_ago(minutes / 1440),
+        2880..=43_199 => i18n::messages::desktop_dates_days_ago(minutes / 1440),
+        43_200..=525_599 => i18n::messages::desktop_dates_months_ago(minutes / 43_200),
+        _ => i18n::messages::desktop_dates_years_ago(minutes / 525_600),
     })
 }
 
@@ -609,6 +611,9 @@ pub const SCENES: &[(&str, fn(&mut State))] = &[
     ("inbox-meeting", meetings::scenes::card),
     ("inbox-meeting-offen", meetings::scenes::card_opened),
     ("inbox-meeting-fragen", meetings::scenes::card_asking),
+    ("inbox-meeting-ungelesen", |s| meetings::scenes::card_unread(s, "connect-agent")),
+    ("inbox-meeting-nochmal", |s| meetings::scenes::card_unread(s, "retry")),
+    ("inbox-google", meetings::scenes::card_google),
     ("settings-meetings", meetings::scenes::settings),
     ("transcript-meeting", meetings::scenes::transcript),
     ("agents-uebergaben", meetings::scenes::handoffs),
@@ -830,6 +835,30 @@ fn error_toast(message: &str, look: Look, upload_exit: bool) -> El {
         .child(toast)
 }
 
+/// How much waits here: in a row, or smaller on the corner of an icon.
+fn count_badge(count: usize, height: f32, size: f32) -> El {
+    el().min_w(height)
+        .h(height)
+        .px(height * 0.3)
+        .center()
+        .radius(999.0)
+        // Solid Strom in the plain looks: white on deep blue (light), dark ink on light blue
+        // (dark), each ≥ 6.9:1. Flat chrome on the glass.
+        .fill(if theme::plain() { strom() } else { silber() })
+        .child(label(count.to_string(), TextStyle::new(size, 650.0).mono(), on_chrome()))
+}
+
+/// The chat is on the web: its icon counts what is unread and opens it there.
+fn chat_button(state: &State) -> El {
+    let unread = state.model.data.as_ref().map_or(0, |data| data.chat.iter().map(|c| c.count).sum());
+    let caption = if unread > 0 { messages::web_shell_chat_unread(unread) } else { messages::web_shell_chat().into() };
+    let button = round("chat-open", &caption, &icons::CHAT, State::open_chat);
+    if unread == 0 {
+        return button;
+    }
+    button.child(count_badge(unread, 16.0, 10.0).pin(None, Some(-2.0), Some(-2.0), None))
+}
+
 fn nav_item(state: &State, screen: Screen, active: bool, badge: Option<usize>) -> El {
     // The rail names the place for what is there, as on the web: "Aufgaben", not "Alle".
     let caption = if screen == Screen::Alle { messages::nav_tasks() } else { screen.label() };
@@ -857,17 +886,7 @@ fn nav_item(state: &State, screen: Screen, active: bool, badge: Option<usize>) -
         item = lit(item.fill(contrast().alpha(0.06)));
     }
     if let Some(count) = badge.filter(|n| *n > 0) {
-        item = item.child(
-            el().min_w(20.0)
-                .h(20.0)
-                .px(6.0)
-                .center()
-                .radius(999.0)
-                // Solid Strom in the plain looks: white on deep blue (light), dark ink on light blue
-                // (dark), each ≥ 6.9:1. Flat chrome on the glass.
-                .fill(if theme::plain() { strom() } else { silber() })
-                .child(label(count.to_string(), TextStyle::new(11.5, 650.0).mono(), on_chrome())),
-        );
+        item = item.child(count_badge(count, 20.0, 11.5));
     }
     if let Some(id) = crate::keys::nav_id(screen) {
         item = item.help(crate::keys::hint(id));
@@ -1116,7 +1135,7 @@ fn rail(state: &State, look: Look, insets: rune::ChromeInsets, win_h: f32) -> El
             .child(label(&user.name, STRONG, text_1()).truncate().grow(1.0).min_w(0.0))
             .child(icon(&icons::SETTINGS, 15.0, text_2()));
         let mut footer = row().key("rail-account").w_full().h(52.0).px(16.0).gap(8.0)
-            .center_y().child(account);
+            .center_y().child(account).child(chat_button(state));
         if state.config.is_some() {
             footer = if state.auth_busy() {
                 footer.child(label("…", META, text_3()).role("status"))

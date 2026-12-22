@@ -6,6 +6,11 @@ import type {
   Question,
   request,
 } from "./db/schema.ts";
+import { unreadMeeting } from "./inbox-cards.ts";
+import {
+  googleMeetNotice,
+  translateGoogleProblem,
+} from "./meetings/google-problem.ts";
 
 export type KeyEndedData = {
   bundle: string;
@@ -37,7 +42,22 @@ export type AgentConnectedData =
       agentHandle: string;
       /** When it last worked. */
       since: string;
-    };
+    }
+  | SwitchedOffData;
+
+/** Someone was switched off, and this stands still since. */
+export type SwitchedOffData = {
+  kind: "off";
+  actorId: string;
+  handle: string;
+  /** `@handle` of an agent, a person's name. */
+  name: string;
+  agent: boolean;
+  /** Open tasks nobody works on. */
+  tasks: { id: string; num: number; title: string }[];
+  /** Routines that no longer run. */
+  routines: { id: string; title: string }[];
+};
 
 export type TimeBudgetData = {
   projectName: string;
@@ -159,6 +179,35 @@ export function formatAgentConnected(
       handle: data.agentHandle,
       since: formatDayMonthYear(language, data.since),
     });
+  if (data.kind === "off") {
+    const list = (items: string[]) =>
+      t(language, "serverInbox.offList", {
+        items: items
+          .slice(0, 3)
+          .map((item) => (item.length > 60 ? `${item.slice(0, 59)}…` : item))
+          .join(", "),
+        more: Math.max(0, items.length - 3),
+      });
+    return [
+      t(language, "serverInbox.off", { name: data.name }),
+      ...(data.tasks.length
+        ? [
+            t(language, "serverInbox.offTasks", {
+              list: list(
+                data.tasks.map(({ num, title }) => `Z-${num} ${title}`),
+              ),
+            }),
+          ]
+        : []),
+      ...(data.routines.length
+        ? [
+            t(language, "serverInbox.offRoutines", {
+              list: list(data.routines.map(({ title }) => title)),
+            }),
+          ]
+        : []),
+    ].join(" ");
+  }
   return t(language, "serverInbox.agentConnected", {
     actor: data.actorName,
     harness: data.harness,
@@ -344,6 +393,10 @@ export function formatNoticeEntry(entry: NoticeEntry, language: Language) {
   }
 }
 
+/** Google Meet stopped bringing meetings; its cause goes under the title. */
+export const googleMeetLostTitle = (language: Language) =>
+  t(language, "serverInbox.googleMeetLost");
+
 function asObject(value: unknown): Record<string, unknown> | null {
   return value && typeof value === "object" && !Array.isArray(value)
     ? (value as Record<string, unknown>)
@@ -467,6 +520,16 @@ export function localizeInboxRow<
           language,
         ),
       };
+    if (
+      meta.kind === "off" &&
+      Array.isArray(meta.tasks) &&
+      Array.isArray(meta.routines)
+    )
+      return {
+        ...row,
+        meetingLate,
+        title: formatAgentConnected(meta as SwitchedOffData, language),
+      };
     if (meta.kind === "reused_pairing") {
       return {
         ...row,
@@ -560,6 +623,18 @@ export function localizeInboxRow<
     };
   }
 
+  if (
+    row.kind === "notice" &&
+    meta?.kind === googleMeetNotice &&
+    typeof meta.problem === "string"
+  )
+    return {
+      ...row,
+      meetingLate,
+      title: googleMeetLostTitle(language),
+      meta: { ...meta, detail: translateGoogleProblem(meta.problem, language) },
+    };
+
   if (row.kind === "notice" && meta && Array.isArray(meta.notices)) {
     const entries = meta.notices as NoticeEntry[];
     if (entries.length) {
@@ -619,6 +694,35 @@ export function localizeInboxRow<
   }
 
   return { ...row, meetingLate };
+}
+
+/**
+ * The card of a meeting nobody has read, as every app can show it. An app that
+ * does not know it would call such a meeting settled, so it is listed as a
+ * notice whose title says what is asked. The web and the desktop know it by
+ * its `action` and take the meeting's own name from `meta.meetingTitle`.
+ */
+export function explainUnreadMeeting<
+  Row extends Parameters<typeof unreadMeeting>[0] & {
+    kind: string;
+    title: string | null;
+    meta: Record<string, unknown> | null;
+    meetingProposals: number;
+  },
+>(row: Row, language: Language): Row | (Row & { kind: "notice" }) {
+  if (row.meetingProposals || !unreadMeeting(row)) return row;
+  const meetingTitle = row.title ?? t(language, "webInbox.meetingEyebrow");
+  return {
+    ...row,
+    kind: "notice",
+    title: `${t(language, "webInbox.meetingUnread", { meeting: meetingTitle })}. ${t(
+      language,
+      row.action === "connect-agent"
+        ? "webInbox.meetingUnreadConnect"
+        : "serverInbox.meetingUnreadRetry",
+    )}`,
+    meta: { ...row.meta, meetingTitle },
+  };
 }
 
 export type RequestCopy = {

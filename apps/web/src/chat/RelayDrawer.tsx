@@ -15,6 +15,7 @@ import { useLanguage } from "../i18n";
 import { useOpenTask } from "../shell/shell-state";
 import { Avatar } from "../ui/Avatar";
 import { Button } from "../ui/Button";
+import { CountBadge, countInRow, countOnIcon } from "../ui/CountBadge";
 import { cx } from "../ui/cx";
 import {
   IconArrowUp,
@@ -30,8 +31,12 @@ import { useChatKeys } from "./ChatButton";
 import {
   type Actor,
   channelsQuery,
+  loadThread,
   type Message,
+  markRead,
   parseRelayResponse,
+  type Thread,
+  unreadCount,
 } from "./relay";
 
 /**
@@ -93,19 +98,28 @@ const BURST_MS = 5 * 60_000;
 
 async function fetchRelayMessages(
   channel: string,
-): Promise<{ channel: string; messages: Message[] }> {
+  before?: string,
+): Promise<Thread> {
   const response = await fetch("/api/v1/relay/messages", {
     method: "POST",
     headers: {
       accept: "application/json",
       "content-type": "application/json",
     },
-    body: JSON.stringify(
-      channel.startsWith("@") ? { with: channel } : { channel },
-    ),
+    body: JSON.stringify({
+      ...(channel.startsWith("@") ? { with: channel } : { channel }),
+      ...(before && { before, limit: 200 }),
+    }),
   });
-  return parseRelayResponse<{ channel: string; messages: Message[] }>(response);
+  return parseRelayResponse<Thread>(response);
 }
+
+/** A message's row in the thread. */
+const rowOf = (list: HTMLElement, id: string) =>
+  list.querySelector<HTMLElement>(`[data-message="${id}"]`);
+
+const atEnd = (list: HTMLElement) =>
+  list.scrollHeight - list.scrollTop - list.clientHeight < 48;
 
 /** `dm:…` reads as the other person; task and project channels as Z-12 and #slug. */
 function label(channel: string, partner: Actor | null | undefined) {
@@ -228,7 +242,14 @@ export function Drawer({
   const directory = useQuery(channelsQuery);
   const thread = useQuery({
     queryKey: ["relay", "messages", channel],
-    queryFn: () => fetchRelayMessages(channel),
+    queryFn: () =>
+      loadThread(
+        queries.getQueryData<Thread>(["relay", "messages", channel]),
+        (before) => fetchRelayMessages(channel, before),
+      ),
+    // The stream only runs while the chat is open: what came in meanwhile is
+    // fetched on every opening.
+    staleTime: 0,
   });
   // A DM opened by handle (@jp) settles on its canonical name (dm:…).
   const current = thread.data?.channel ?? channel;
@@ -244,19 +265,29 @@ export function Drawer({
     ? actors.find((a) => `@${a.handle}` === channel)
     : partnerOf(current);
 
+  const channels = directory.data?.channels ?? [];
+  const unreadOf = (match: (c: (typeof channels)[number]) => boolean) =>
+    channels.find(match)?.unread ?? 0;
+  const unreadHere = unreadOf((c) => c.channel === current);
   // The live tunnel: one SSE connection while the drawer is open.
   useEffect(() => {
     const stream = new EventSource("/api/v1/relay/stream");
     let timer: ReturnType<typeof setTimeout> | undefined;
     stream.addEventListener("message", (event) => {
       const message = JSON.parse(event.data) as Message;
-      queries.setQueryData<{ channel: string; messages: Message[] }>(
+      queries.setQueryData<Thread>(
         ["relay", "messages", channel],
         (previous) =>
           previous &&
           previous.channel === message.channel &&
           !previous.messages.some((m) => m.id === message.id)
-            ? { ...previous, messages: [...previous.messages, message] }
+            ? {
+                ...previous,
+                messages: [...previous.messages, message],
+                // Read at once if it comes into view, before a count flashes
+                // up; the server knows whether it was for me.
+                unread: [...(previous.unread ?? []), message.id],
+              }
             : previous,
       );
       timer ??= setTimeout(() => {
@@ -288,9 +319,53 @@ export function Drawer({
   const list = useRef<HTMLDivElement>(null);
   const settled = useRef(true);
   const count = messages.length + waiting.length;
+  const fresh = thread.isFetchedAfterMount;
+  const landed = useRef<string | null>(null);
+
+  // Read is what was in view, to its last line, in a tab someone looks at.
+  const reported = useRef(new Set<string>());
+  const outbox = useRef<string[]>([]);
+  const sending = useRef(false);
+  const look = useRef(() => {});
+  look.current = () => {
+    const element = list.current;
+    // Before it has landed, the thread may show a copy from an earlier visit.
+    if (!element || landed.current !== current) return;
+    if (document.visibilityState !== "visible") return;
+    const { top, bottom } = element.getBoundingClientRect();
+    for (const id of thread.data?.unread ?? []) {
+      if (reported.current.has(id)) continue;
+      const end = rowOf(element, id)?.getBoundingClientRect().bottom;
+      if (end === undefined || end <= top || end > bottom + 1) continue;
+      reported.current.add(id);
+      outbox.current.push(id);
+    }
+    void report();
+  };
+  /** One request at a time; what comes into view meanwhile goes together. */
+  async function report() {
+    if (sending.current) return;
+    sending.current = true;
+    while (outbox.current.length) {
+      const ids = outbox.current.splice(0, 200);
+      if (!(await markRead(queries, ids)))
+        for (const id of ids) reported.current.delete(id);
+    }
+    sending.current = false;
+  }
+  useEffect(() => {
+    const read = () => look.current();
+    document.addEventListener("visibilitychange", read);
+    window.addEventListener("resize", read);
+    return () => {
+      document.removeEventListener("visibilitychange", read);
+      window.removeEventListener("resize", read);
+    };
+  }, []);
+
   // Follow the conversation while the reader is at its end; someone who
   // scrolled up to read stays where they are. A newly opened thread lands
-  // at its end at once.
+  // at its first unread message, else at its end.
   // biome-ignore lint/correctness/useExhaustiveDependencies: a new thread starts at its end
   useLayoutEffect(() => {
     settled.current = true;
@@ -300,7 +375,20 @@ export function Drawer({
     const element = list.current;
     if (!element) return;
     if (settled.current) element.scrollTop = element.scrollHeight;
-  }, [count, current]);
+    if (fresh && landed.current !== current) {
+      landed.current = current;
+      const unread = new Set(thread.data?.unread);
+      const first = messages.find((m) => unread.has(m.id));
+      const row = first && rowOf(element, first.id);
+      if (row)
+        element.scrollTop +=
+          row.getBoundingClientRect().top -
+          element.getBoundingClientRect().top -
+          48;
+      settled.current = atEnd(element);
+    }
+    look.current();
+  }, [count, current, fresh, thread.data]);
 
   useEffect(() => {
     const onKey = (event: globalThis.KeyboardEvent) => {
@@ -310,11 +398,14 @@ export function Drawer({
     return () => window.removeEventListener("keydown", onKey);
   }, [close]);
 
-  const rooms = (directory.data?.channels ?? []).filter(
-    (c) => !c.channel.startsWith("dm:"),
-  );
+  const rooms = channels.filter((c) => !c.channel.startsWith("dm:"));
   const people = actors.filter((a) => a.id !== me && a.kind === "human");
   const agents = actors.filter((a) => a.id !== me && a.kind === "agent");
+  const unreadFrom = (a: Actor) => unreadOf((c) => c.with?.id === a.id);
+  const elsewhere = unreadCount(directory.data) - unreadHere;
+  /** The phone's list is a native select: the count follows the name. */
+  const option = (name: string, unread = 0) =>
+    unread ? `${name} (${unread})` : name;
   const handle = byId.get(me ?? "")?.handle;
   const hint = `zack chat listen${handle ? ` --with @${handle}` : ""}`;
 
@@ -345,9 +436,10 @@ export function Drawer({
                 <span className="grid w-5 shrink-0 place-items-center font-mono text-[13px] text-text-3">
                   #
                 </span>
-                <span className="truncate">
+                <span className="min-w-0 flex-1 truncate">
                   {label(c.channel, null).replace(/^# /, "")}
                 </span>
+                <CountBadge count={c.unread ?? 0} className={countInRow} />
               </Entry>
             ))}
           </Section>
@@ -360,7 +452,8 @@ export function Drawer({
                   onClick={() => setChannel(`@${a.handle}`)}
                 >
                   <Avatar actor={a} size="xs" />
-                  <span className="truncate">{a.name}</span>
+                  <span className="min-w-0 flex-1 truncate">{a.name}</span>
+                  <CountBadge count={unreadFrom(a)} className={countInRow} />
                 </Entry>
               ))}
             </Section>
@@ -384,7 +477,9 @@ export function Drawer({
                   <span className="min-w-0 flex-1 truncate font-mono text-meta">
                     @{a.handle}
                   </span>
-                  {a.listening ? (
+                  {unreadFrom(a) > 0 ? (
+                    <CountBadge count={unreadFrom(a)} className={countInRow} />
+                  ) : a.listening ? (
                     <span className="flex shrink-0 items-center pr-1">
                       <span aria-hidden="true" className="live-dot" />
                       <span className="sr-only">{t.listening}</span>
@@ -448,30 +543,33 @@ export function Drawer({
                 </p>
               )}
             </div>
-            <select
-              aria-label={t.title}
-              value={current}
-              onChange={(event) => setChannel(event.target.value)}
-              className="select-field well ml-auto h-10 max-w-40 rounded-control pl-3 text-meta md:hidden"
-            >
-              {rooms.map((c) => (
-                <option key={c.channel} value={c.channel}>
-                  {label(c.channel, null)}
-                </option>
-              ))}
-              {[...people, ...agents].map((a) => (
-                <option key={a.id} value={`@${a.handle}`}>
-                  @{a.handle}
-                </option>
-              ))}
-              {!rooms.some((c) => c.channel === current) &&
-                !current.startsWith("dm:") && (
-                  <option value={current}>{label(current, null)}</option>
+            <div className="relative ml-auto md:hidden">
+              <select
+                aria-label={t.title}
+                value={current}
+                onChange={(event) => setChannel(event.target.value)}
+                className="select-field well h-10 max-w-40 rounded-control pl-3 text-meta"
+              >
+                {rooms.map((c) => (
+                  <option key={c.channel} value={c.channel}>
+                    {option(label(c.channel, null), c.unread)}
+                  </option>
+                ))}
+                {[...people, ...agents].map((a) => (
+                  <option key={a.id} value={`@${a.handle}`}>
+                    {option(`@${a.handle}`, unreadFrom(a))}
+                  </option>
+                ))}
+                {!rooms.some((c) => c.channel === current) &&
+                  !current.startsWith("dm:") && (
+                    <option value={current}>{label(current, null)}</option>
+                  )}
+                {current.startsWith("dm:") && (
+                  <option value={current}>{label(current, partner)}</option>
                 )}
-              {current.startsWith("dm:") && (
-                <option value={current}>{label(current, partner)}</option>
-              )}
-            </select>
+              </select>
+              <CountBadge count={elsewhere} className={countOnIcon} />
+            </div>
             <Kbd keys={keys} className="ml-auto max-md:hidden" />
             <Button
               variant="ghost"
@@ -488,12 +586,8 @@ export function Drawer({
           <div
             ref={list}
             onScroll={(event) => {
-              const element = event.currentTarget;
-              settled.current =
-                element.scrollHeight -
-                  element.scrollTop -
-                  element.clientHeight <
-                48;
+              settled.current = atEnd(event.currentTarget);
+              look.current();
             }}
             aria-live="polite"
             aria-relevant="additions"
@@ -571,7 +665,7 @@ export function Drawer({
               setPending((previous) => previous.filter((p) => p.key !== key))
             }
             onSent={(message) => {
-              queries.setQueryData<{ channel: string; messages: Message[] }>(
+              queries.setQueryData<Thread>(
                 ["relay", "messages", channel],
                 (previous) =>
                   previous &&
@@ -723,6 +817,7 @@ function MessageRow({
   const agent = message.sender.kind === "agent";
   return (
     <div
+      data-message={message.id}
       className={cx(
         "group/msg flex items-end gap-2.5",
         mine && "flex-row-reverse",

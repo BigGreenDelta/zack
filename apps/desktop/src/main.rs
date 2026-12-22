@@ -587,6 +587,11 @@ impl State {
                     }
                 }
                 Response::Snapshot(_) => continue,
+                Response::Chat(unread) => {
+                    if let Some(data) = &mut state.model.data {
+                        data.chat = unread;
+                    }
+                }
                 Response::Detail(id, result) => state.receive_detail(&id, result),
                 Response::Edited(outcome, snapshot) => state.finish(outcome, snapshot, tx),
                 Response::Loaded(api::Page::DateWords(target, text), result) => state.date_words(target, text, result, tx),
@@ -1106,6 +1111,17 @@ impl State {
             }
         };
         self.open_url(&format!("{origin}{path}"), tx);
+    }
+
+    /// The web's chat, on the newest unread conversation.
+    fn open_chat(&mut self, tx: &mut Tx) {
+        let Some(origin) = self.origin() else {
+            self.error = Some(messages::desktop_app_no_server().into());
+            return;
+        };
+        let channel = self.model.data.as_ref().and_then(|data| data.chat.first()).map_or("room:team", |c| c.channel.as_str());
+        let url = format!("{origin}/#chat={channel}");
+        self.open_url(&url, tx);
     }
 
     fn open_url(&mut self, url: &str, tx: &mut Tx) {

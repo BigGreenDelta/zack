@@ -5,7 +5,7 @@ import {
   hasEvidence,
   normalizeEvidence,
 } from "../ai/batches.ts";
-import { handToAgent } from "../ai/handoff.ts";
+import { handToAgent, settleHandoff } from "../ai/handoff.ts";
 import { createExtractor } from "../ai/index.ts";
 import { AiUnavailable } from "../ai/run.ts";
 import { createTranscriber } from "../ai/transcribe.ts";
@@ -83,19 +83,22 @@ export async function processVoice(ctx: OpContext, source: Source) {
           }
         }
       }
+      const meta = { ...current.meta, ...patch.meta };
+      if (patch.status === "ready")
+        await settleHandoff({ ...ctx, db, now, audit, afterCommit }, current);
       if (handoff) {
         const [task] = await db
           .select({ num: s.task.num })
           .from(s.task)
           .where(eq(s.task.sourceId, source.id));
-        await handToAgent(
+        const handed = await handToAgent(
           { ...ctx, db, now, audit, afterCommit },
           current,
           handoff,
           task,
         );
+        if (handed) meta.handoffTask = handed;
       }
-      const meta = { ...current.meta, ...patch.meta };
       if (patch.status && patch.status !== "processing")
         delete meta.processingStartedAt;
       await audit.update("source", current, { ...patch, meta });
@@ -202,7 +205,8 @@ export async function processVoice(ctx: OpContext, source: Source) {
       },
       message,
       undefined,
-      error instanceof AiUnavailable && error.persistent ? message : undefined,
+      // The words are there, only no model made a task text of them.
+      message,
     );
     return;
   }

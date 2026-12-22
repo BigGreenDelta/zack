@@ -178,6 +178,8 @@ pub struct Meeting {
     pub mentioned: Vec<MeetingTask>,
     pub follow_ups: Option<FollowUps>,
     pub agent: Option<AgentWait>,
+    /// Its stored text, for having it read again.
+    pub source_id: Option<String>,
 }
 
 impl Meeting {
@@ -284,6 +286,8 @@ pub struct Proposed {
     pub decided_on: Option<String>,
     /// The existing task an update is about.
     pub task: Option<u32>,
+    /// A decision of a meeting without a project: accepted, it stays with the owner.
+    pub owner_only: bool,
 }
 
 #[derive(Clone, Default, Deserialize)]
@@ -353,6 +357,11 @@ impl MeetingCard {
         self.data.as_ref().map_or(self.open as usize, |m| m.mine().len())
     }
 
+    /// The stored text's id, once the meeting is read.
+    pub fn source_id(&self) -> Option<&str> {
+        self.data.as_ref()?.source_id.as_deref()
+    }
+
     /// The meeting's name: its title once read, else the row's.
     pub fn name<'a>(&'a self, row: Option<&'a str>) -> &'a str {
         self.data.as_ref().map(|m| m.title.as_str()).or(row).unwrap_or(messages::desktop_meetings_meeting())
@@ -418,6 +427,8 @@ pub enum MeetingEdit {
     Read { id: String },
     /// ... or no (`meeting.discard` with `skip`): its text is deleted.
     Skip { id: String },
+    /// Nobody could read it: `source.retry` on its stored text.
+    Retry { source: String },
     /// "Mit dem Team teilen": cannot be taken back.
     Share { id: String },
     /// File under a project, or none; remembered for the series.
@@ -439,6 +450,7 @@ impl fmt::Debug for MeetingEdit {
             Self::Discard { id, .. } => ("Discard", id.as_str()), // i18n-ignore: debug variant name
             Self::Read { id } => ("Read", id.as_str()), // i18n-ignore: debug variant name
             Self::Skip { id } => ("Skip", id.as_str()), // i18n-ignore: debug variant name
+            Self::Retry { source } => ("Retry", source.as_str()), // i18n-ignore: debug variant name
             Self::Share { id } => ("Share", id.as_str()), // i18n-ignore: debug variant name
             Self::File { id, .. } => ("File", id.as_str()), // i18n-ignore: debug variant name
             Self::Delete { id } => ("Delete", id.as_str()), // i18n-ignore: debug variant name
@@ -466,6 +478,7 @@ impl MeetingEdit {
             Self::Discard { id, proposals } => json!({ "id": id, "proposals": proposals }),
             Self::Read { id } => json!({ "id": id, "read": true }),
             Self::Skip { id } => json!({ "id": id, "skip": true }),
+            Self::Retry { source } => json!({ "id": source }),
             Self::Share { id } => json!({ "id": id, "team": true }),
             Self::File { id, project } => json!({ "id": id, "project": project }),
             Self::Delete { id } => json!({ "id": id }),
@@ -515,7 +528,7 @@ impl MeetingEdit {
             Self::Discard { proposals, .. } => {
                 count(proposals.len(), messages::desktop_meetings_proposal_discarded(), messages::desktop_meetings_proposals_discarded())
             }
-            Self::Read { .. } => messages::desktop_meetings_analysing_toast().into(),
+            Self::Read { .. } | Self::Retry { .. } => messages::desktop_meetings_analysing_toast().into(),
             Self::Skip { .. } => messages::desktop_meetings_skip_toast().into(),
             Self::Share { .. } => messages::desktop_meetings_shared_toast().into(),
             Self::File { .. } => messages::desktop_meetings_series_saved().into(),
@@ -564,6 +577,7 @@ impl Http {
         let op = match &edit {
             MeetingEdit::Accept { .. } | MeetingEdit::Read { .. } => "meeting.accept",
             MeetingEdit::Discard { .. } | MeetingEdit::Skip { .. } => "meeting.discard",
+            MeetingEdit::Retry { .. } => "source.retry",
             MeetingEdit::Share { .. } | MeetingEdit::File { .. } => "meeting.file",
             MeetingEdit::Delete { .. } => "meeting.delete",
             MeetingEdit::Add { .. } => "meeting.add",
@@ -626,6 +640,7 @@ mod tests {
     fn an_asking_meeting_is_answered_explicitly_and_sharing_is_its_own_write() {
         assert_eq!(MeetingEdit::Read { id: "m".into() }.input(), json!({ "id": "m", "read": true }));
         assert_eq!(MeetingEdit::Skip { id: "m".into() }.input(), json!({ "id": "m", "skip": true }));
+        assert_eq!(MeetingEdit::Retry { source: "s".into() }.input(), json!({ "id": "s" }));
         assert_eq!(MeetingEdit::Share { id: "m".into() }.input(), json!({ "id": "m", "team": true }));
         assert_eq!(MeetingEdit::File { id: "m".into(), project: None }.input(), json!({ "id": "m", "project": null }));
     }

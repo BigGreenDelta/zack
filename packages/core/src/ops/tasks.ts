@@ -45,10 +45,12 @@ import {
   clearTaskInbox,
   date,
   daysAfter,
+  expiryDecider,
   getActor,
   getIdea,
   getProject,
   getTask,
+  giver,
   human,
   ideaRef,
   limit,
@@ -67,6 +69,7 @@ import {
   title,
   today,
   workDay,
+  workspaceOwner,
   workspaceUrl,
 } from "./fields.ts";
 import { recordPlaybookLearning } from "./memory.ts";
@@ -1018,8 +1021,15 @@ export async function transition(
     return task;
   const recipient = assigneeId === undefined ? task.assigneeId : assigneeId;
   if (recipient && next !== "done" && next !== "trash") {
+    // Nobody left to do it: a former member or a switched-off agent.
     const former = await ctx.db.query.actor.findFirst({
-      where: and(eq(s.actor.id, recipient), isNotNull(s.actor.removedAt)),
+      where: and(
+        eq(s.actor.id, recipient),
+        or(
+          isNotNull(s.actor.removedAt),
+          and(eq(s.actor.kind, "agent"), isNotNull(s.actor.disabledAt)),
+        ),
+      ),
     });
     if (former) assigneeId = null;
   }
@@ -1071,18 +1081,14 @@ export async function transition(
   }
   if (next === "todo" && (task.status === "draft" || task.status === "trash"))
     await notifyAssignment(ctx, changed);
-  if (next === "review" && task.weight === "big") {
-    const [owner] = await ctx.db
-      .select()
-      .from(s.actor)
-      .where(
-        and(
-          eq(s.actor.role, "owner"),
-          eq(s.actor.kind, "human"),
-          isNull(s.actor.disabledAt),
-        ),
-      );
-    await notify(ctx, changed, "approval", owner?.id ?? null);
+  if (next === "review") {
+    // Nobody signs off their own step: work nobody else gave needs no review
+    // unless it is big, which the workspace owner sees.
+    const others = [
+      await giver(ctx, changed),
+      task.weight === "big" ? await workspaceOwner(ctx) : undefined,
+    ].filter((who) => who?.id !== ctx.actor.id);
+    await notify(ctx, changed, "approval", others.find(Boolean)?.id ?? null);
   }
   if (next === "done" && task.status !== "done")
     pushTaskUpdate(ctx, changed, changed.creatorId, {
@@ -1121,9 +1127,9 @@ async function transferExpiryCards(ctx: RunContext, task: Task) {
         isNull(s.inboxItem.clearedAt),
       ),
     );
-  const recipient = task.assigneeId ?? task.creatorId;
+  const recipient = await expiryDecider(ctx, task);
   for (const card of cards)
-    if (card.actorId !== recipient)
+    if (recipient && card.actorId !== recipient)
       await ctx.audit.update("inbox_item", card, { actorId: recipient });
 }
 
@@ -1889,7 +1895,7 @@ const decline = defineOp({
 });
 const block = defineOp({
   name: "task.block",
-  summary: "Block a task; notifies your owner unless you mention someone.",
+  summary: "Block a task; tells whom you mention, else its person.",
   kind: "write",
   positional: ["id", "text"],
   input: z.strictObject({
@@ -1941,33 +1947,6 @@ const block = defineOp({
       { kind: "blocker", body: blocker },
       mentions,
     );
-    // An unattended agent's problem must reach a person: unless a person
-    // was notified (mentioning only another agent reaches nobody), its own
-    // person gets the card.
-    const reachedPerson = mentions.notified.length
-      ? (
-          await ctx.db
-            .select({ id: s.actor.id })
-            .from(s.actor)
-            .where(
-              and(
-                inArray(s.actor.handle, mentions.notified),
-                eq(s.actor.kind, "human"),
-              ),
-            )
-            .limit(1)
-        ).length > 0
-      : false;
-    if (ctx.actor.kind === "agent" && !reachedPerson && ctx.actor.ownerId) {
-      const [owner] = await ctx.db
-        .select()
-        .from(s.actor)
-        .where(eq(s.actor.id, ctx.actor.ownerId));
-      if (owner && !owner.disabledAt) {
-        await notify(ctx, changed, "mention", owner.id, comment.id);
-        mentions.notified.push(owner.handle);
-      }
-    }
     await clearBlockerCards(ctx, task.id, "superseded", comment.id);
     return {
       ...changed,

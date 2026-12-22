@@ -27,9 +27,10 @@ import {
   inboxCardKey,
   inboxCards,
   inboxRowRole,
-  reconnectAction,
+  unreadMeetingActions,
+  waitingActions,
 } from "../inbox-cards.ts";
-import { localizeInboxRow } from "../inbox-copy.ts";
+import { explainUnreadMeeting, localizeInboxRow } from "../inbox-copy.ts";
 import { languageOfActor } from "../language.ts";
 import { meetingReference, meetingVisible } from "../meetings/visibility.ts";
 import { agentCommentRule } from "../rules.ts";
@@ -373,7 +374,7 @@ async function inboxReader(
   // before non-waiting rows and never crowded out by settled/informational rows.
   const waitingSql = sql<boolean>`case
     when ${s.inboxItem.action} in ('withdrawn', ${areaReviewAction}) then false
-    when ${s.inboxItem.kind} = 'agent_connected' and ${s.inboxItem.action} = ${reconnectAction} then true
+    when ${s.inboxItem.kind} in ('agent_connected', 'notice') and ${inArray(s.inboxItem.action, waitingActions)} then true
     when ${s.inboxItem.kind} in ('notice', 'agent_connected', 'key_ended', 'doc_change', 'time_rejected', 'time_runaway', 'time_budget', 'time_reminder') then false
     when ${s.inboxItem.kind} = 'memory_digest' then ${digestWaits}
     when ${s.inboxItem.requestId} is not null then case
@@ -391,7 +392,8 @@ async function inboxReader(
       when ${s.request.prompt} is not null then coalesce((${s.request.prompt}->>'interactive')::boolean, false)
       else true
     end
-    when ${s.inboxItem.kind} = 'meeting' then (${s.meeting.state} = 'asking' or ${meetingOpenProposals})
+    when ${s.inboxItem.kind} = 'meeting' then (${s.meeting.state} = 'asking' or ${meetingOpenProposals}
+      or (${s.meeting.state} = 'agent' and coalesce(${inArray(s.inboxItem.action, [...unreadMeetingActions])}, false)))
     when ${s.inboxItem.portfolioSuggestionId} is not null then true
     when ${s.inboxItem.kind} in ('assigned', 'answer', 'draft', 'approval', 'expiry', 'suggestion', 'mention', 'experiment_due', 'idea_revisit', 'idea_draft', 'idea_suggestion') then case
       when ${s.task.num} is null and ${s.idea.num} is null then false
@@ -409,7 +411,9 @@ async function inboxReader(
   // names both); the sort still puts people's own items first.
   const assignmentOwner = alias(s.actor, "inbox_assignment_owner");
   const assignmentAgent = alias(s.actor, "inbox_assignment_agent");
-  const sortFromKind = sql`coalesce(${portfolioAuthor.kind}, ${author.kind}, ${assigner.kind}, ${creator.kind}, ${ideaCommentAuthor.kind}, ${ideaCreator.kind})`;
+  // A review or an expiry is about whoever holds the task, not who made it.
+  const heldByOther = sql`(${s.inboxItem.kind} in ('approval', 'expiry') and ${assignee.id} <> ${viewerId})`;
+  const sortFromKind = sql`case when ${heldByOther} then ${assignee.kind} else coalesce(${portfolioAuthor.kind}, ${author.kind}, ${assigner.kind}, ${creator.kind}, ${ideaCommentAuthor.kind}, ${ideaCreator.kind}) end`;
   const delegated = sql`${s.inboxItem.meta}->>'assignmentOwnerId' is not null`;
   const [areas, viewerLanguage] = await Promise.all([
     readAreas(ctx.db),
@@ -478,7 +482,7 @@ async function inboxReader(
           then ${s.request.question}->>'blocker' else ${s.task.blocker} end`,
         from: sql<
           string | null
-        >`case when ${delegated} then ${assignmentOwner.handle} else coalesce(${portfolioAuthor.handle}, ${author.handle}, ${assigner.handle}, ${creator.handle}, ${ideaCommentAuthor.handle}, ${ideaCreator.handle}) end`,
+        >`case when ${delegated} then ${assignmentOwner.handle} when ${heldByOther} then ${assignee.handle} else coalesce(${portfolioAuthor.handle}, ${author.handle}, ${assigner.handle}, ${creator.handle}, ${ideaCommentAuthor.handle}, ${ideaCreator.handle}) end`,
         fromKind: sql<
           "human" | "agent" | null
         >`case when ${delegated} then ${assignmentOwner.kind} else ${sortFromKind} end`,
@@ -667,10 +671,13 @@ async function inboxReader(
               }
             : undefined;
         return {
-          ...localizeInboxRow(row, viewerLanguage, {
-            week: row.week,
-            name: weekActorName,
-          }),
+          ...explainUnreadMeeting(
+            localizeInboxRow(row, viewerLanguage, {
+              week: row.week,
+              name: weekActorName,
+            }),
+            viewerLanguage,
+          ),
           portfolioPreview:
             portfolioInput && portfolioBase && row.portfolioOp
               ? portfolioChangePreview(
@@ -1019,6 +1026,10 @@ const inboxClear = defineOp({
       conflict(
         "Use task.extend or task.status trash to answer an expiry notice.",
       );
+    // What only its person was told stays theirs when they put it away: a
+    // meeting's card, and those about a connection, Google Meet or who is off.
+    if (item.meetingId || waitingActions.includes(item.action ?? ""))
+      ctx.audit.restrictTo([ctx.actor.id]);
     return item.clearedAt && !item.snoozedUntil
       ? item
       : ctx.audit.update("inbox_item", item, {

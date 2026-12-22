@@ -2,7 +2,7 @@ import { Link, useLocation, useNavigate } from "@tanstack/react-router";
 import { type ReactNode, useEffect, useState } from "react";
 import { WinCapture } from "../asse/Wins";
 import { ChatDrawer } from "../chat/ChatDrawer";
-import { openChat } from "../chat/relay";
+import { openChat, useChatUnread } from "../chat/relay";
 import { QuickIdeaDialog } from "../ideas/QuickIdeaDialog";
 import "../asse/asse.css";
 import { useT } from "../i18n";
@@ -26,6 +26,7 @@ import { QuickPicker } from "../tasks/pickers";
 import { TaskPanel } from "../tasks/TaskPanelSheet";
 import { ShellTimer, TimeProvider } from "../time/Timer";
 import { Orb } from "../ui/Button";
+import { CountBadge, countInRow, countOnTab } from "../ui/CountBadge";
 import { BottomSheet } from "../ui/Dialog";
 import {
   IconAll,
@@ -134,6 +135,7 @@ function Dock({ onMore, more }: { onMore: () => void; more: boolean }) {
   const t = useT();
   const newTask = useNewTask();
   const inbox = useInboxCount();
+  const chat = useChatUnread();
   const path = useLocation({ select: (location) => location.pathname });
   const found = tabs.findIndex((tab) => tab.to === path);
   const active = more || found < 0 ? 3 : found;
@@ -158,11 +160,12 @@ function Dock({ onMore, more }: { onMore: () => void; more: boolean }) {
           >
             <tab.icon size={22} />
             {t(tab.label)}
-            {tab.to === "/inbox" && inbox > 0 && (
-              <span className="chrome-face tabular absolute top-1 left-[calc(50%+7px)] flex h-[18px] min-w-[18px] items-center justify-center rounded-full px-[5px] text-[11px] font-bold">
-                {inbox}
-                <span className="sr-only"> {t("shell.open")}</span>
-              </span>
+            {tab.to === "/inbox" && (
+              <CountBadge
+                count={inbox}
+                unit="shell.open"
+                className={countOnTab}
+              />
             )}
           </Link>
         ))}
@@ -174,6 +177,8 @@ function Dock({ onMore, more }: { onMore: () => void; more: boolean }) {
         >
           <IconMore size={22} />
           {t("shell.more")}
+          {/* The chat is the first row behind it. */}
+          <CountBadge count={chat} className={countOnTab} />
         </button>
       </div>
       <Orb
@@ -197,6 +202,7 @@ function MoreSheet({
   onOpenChange: (open: boolean) => void;
 }) {
   const t = useT();
+  const chat = useChatUnread();
   return (
     <BottomSheet
       open={open}
@@ -222,7 +228,8 @@ function MoreSheet({
           className="press mx-3 mt-1 mb-2 flex min-h-12 w-[calc(100%-24px)] items-center gap-3 rounded-[14px] bg-fill-1 px-3.5 text-body font-semibold text-text outline-none shadow-[inset_0_0_0_1px_var(--color-line)] transition-colors duration-150 active:bg-fill-2 focus-visible:outline-solid"
         >
           <IconComment size={20} className="text-text-2" />
-          {t("webShell.chat")}
+          <span className="flex-1 text-left">{t("webShell.chat")}</span>
+          <CountBadge count={chat} className={countInRow} />
         </button>
         <Rail inDrawer onTimer={() => onOpenChange(false)} />
       </div>

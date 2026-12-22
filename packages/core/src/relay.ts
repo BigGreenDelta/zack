@@ -380,6 +380,32 @@ export async function sendRelayMessage(
     if (!parent || parent.channel !== target.channel)
       validation("Reply to a message of the same conversation.");
   }
+
+  // Who hears about it: the DM partner, or the actors @mentioned in a shared
+  // channel (never in a DM, which they cannot read).
+  const dm = dmParticipants(target.channel);
+  const notified = new Map<string, Actor>();
+  if (target.recipient) notified.set(target.recipient.id, target.recipient);
+  if (!dm) {
+    const handles = [
+      ...new Set(Array.from(body.matchAll(mention), (m) => m[1].toLowerCase())),
+    ].slice(0, 10);
+    if (handles.length)
+      for (const row of await ctx.db
+        .select()
+        .from(s.actor)
+        .where(
+          and(
+            inArray(s.actor.handle, handles),
+            isNull(s.actor.disabledAt),
+            isNull(s.actor.removedAt),
+          ),
+        ))
+        notified.set(row.id, row);
+  }
+  notified.delete(ctx.actor.id);
+  const people = [...notified.values()].filter((a) => a.kind === "human");
+
   const limit = relayRate[ctx.actor.kind];
   // Every sender shares the same replay cursor. Serialize the rate check
   // and insert until commit and stamp after locking (now() predates the
@@ -427,6 +453,11 @@ export async function sendRelayMessage(
         id: s.relayMessage.id,
         createdAt: s.relayMessage.createdAt,
       });
+    // With the message, so a person without push finds it whatever comes next.
+    if (people.length)
+      await tx
+        .insert(s.relayUnread)
+        .values(people.map(({ id }) => ({ actorId: id, messageId: row.id })));
     lastSent.set(ctx.db, row.createdAt);
     return row;
   });
@@ -434,30 +465,6 @@ export async function sendRelayMessage(
     await readRelayMessage(ctx, ctx.actor.id, stored.id),
     "Message",
   );
-
-  // Who hears about it: the DM partner, or the actors @mentioned in a shared
-  // channel (never in a DM, which they cannot read).
-  const dm = dmParticipants(message.channel);
-  const notified = new Map<string, Actor>();
-  if (target.recipient) notified.set(target.recipient.id, target.recipient);
-  if (!dm) {
-    const handles = [
-      ...new Set(Array.from(body.matchAll(mention), (m) => m[1].toLowerCase())),
-    ].slice(0, 10);
-    if (handles.length)
-      for (const row of await ctx.db
-        .select()
-        .from(s.actor)
-        .where(
-          and(
-            inArray(s.actor.handle, handles),
-            isNull(s.actor.disabledAt),
-            isNull(s.actor.removedAt),
-          ),
-        ))
-        notified.set(row.id, row);
-  }
-  notified.delete(ctx.actor.id);
 
   const where = dm
     ? "you directly"
@@ -492,14 +499,14 @@ export async function sendRelayMessage(
   // The relay stream re-reads each message with the reader's visibility, so
   // the event carries only an id. Its audience keeps chat out of the
   // app-wide invalidation stream (/api/v1/stream): a DM reaches only its two
-  // participants there, a shared channel nobody (it has its own stream).
+  // participants there, a shared channel only the people it mentions.
   ctx.bus?.publish([
     {
       entity: "relay",
       id: message.id,
       op: "relay.message",
       actorId: ctx.actor.id,
-      audience: dm ? [...dm] : [],
+      audience: dm ? [...dm] : people.map(({ id }) => id),
     } satisfies LiveEvent,
   ]);
   return message;
@@ -511,6 +518,8 @@ export type RelayChannelSummary = {
   with: RelayActor | null;
   count: number;
   latest: RelayMessage | null;
+  /** Messages to this person they have not opened. Absent when there are none. */
+  unread?: number;
 };
 
 export type RelayDirectoryActor = RelayActor & {
@@ -519,22 +528,97 @@ export type RelayDirectoryActor = RelayActor & {
   lastSeenAt: string | null;
 };
 
+/**
+ * Whether the conversation can be opened now, as `resolveRelayTarget` decides
+ * it: not a trashed or deleted task's, nor a deleted project's. A task that
+ * comes back brings its marks along.
+ */
+const openable = sql`case
+  when ${s.relayMessage.channel} like 'task:%' then exists (
+    select 1 from ${s.task} t where t.status <> 'trash'
+      and t.num = substr(${s.relayMessage.channel}, 6)::int)
+  when ${s.relayMessage.channel} like 'project:%' then exists (
+    select 1 from ${s.project} p
+      where p.slug = substr(${s.relayMessage.channel}, 9))
+  else true end`;
+
+/** This person's conversations with unread messages, the newest one first. */
+export function listRelayUnread(ctx: Pick<RelayContext, "db" | "actor">) {
+  return ctx.db
+    .select({
+      channel: s.relayMessage.channel,
+      count: sql<number>`count(*)::int`,
+    })
+    .from(s.relayUnread)
+    .innerJoin(s.relayMessage, eq(s.relayMessage.id, s.relayUnread.messageId))
+    .where(and(eq(s.relayUnread.actorId, ctx.actor.id), openable))
+    .groupBy(s.relayMessage.channel)
+    .orderBy(desc(max(s.relayMessage.createdAt)));
+}
+
+/**
+ * The reader has had these messages in view. Only their own marks go; every
+ * other message stays unread. Only the reader's own devices hear about it; a
+ * sender never learns who read what.
+ */
+export async function markRelayRead(ctx: RelayContext, messageIds: unknown) {
+  if (
+    !Array.isArray(messageIds) ||
+    !messageIds.length ||
+    messageIds.length > relayPageLimit ||
+    !messageIds.every((id) => typeof id === "string" && uuid.test(id))
+  )
+    validation(`Send messageIds: 1 to ${relayPageLimit} message ids.`);
+  const read = await ctx.db
+    .delete(s.relayUnread)
+    .where(
+      and(
+        eq(s.relayUnread.actorId, ctx.actor.id),
+        inArray(s.relayUnread.messageId, messageIds),
+      ),
+    )
+    .returning({ id: s.relayUnread.messageId });
+  if (read.length)
+    ctx.bus?.publish([
+      {
+        entity: "relay",
+        id: ctx.actor.id,
+        op: "relay.read",
+        actorId: ctx.actor.id,
+        audience: [ctx.actor.id],
+      } satisfies LiveEvent,
+    ]);
+  return { read: read.length };
+}
+
 /** The channels this reader can see, newest first, and everyone to write to. */
 export async function listRelayChannels(
   ctx: Pick<RelayContext, "db" | "actor">,
 ) {
   const me = ctx.actor.id;
-  const counts = await ctx.db
+  const unread = new Map(
+    (await listRelayUnread(ctx)).map((c) => [c.channel, c.count]),
+  );
+  const last = max(s.relayMessage.createdAt);
+  const page = ctx.db
     .select({
       channel: s.relayMessage.channel,
-      count: sql<number>`count(*)::int`,
-      last: max(s.relayMessage.createdAt),
+      count: sql<number>`count(*)::int`.as("count"),
+      last: last.as("last"),
     })
     .from(s.relayMessage)
     .where(visibleTo(me))
     .groupBy(s.relayMessage.channel)
-    .orderBy(desc(max(s.relayMessage.createdAt)))
-    .limit(100);
+    // An unread conversation keeps its place, however many newer ones exist.
+    .orderBy(
+      ...(unread.size
+        ? [desc(inArray(s.relayMessage.channel, [...unread.keys()]))]
+        : []),
+      desc(last),
+    )
+    .limit(100)
+    .as("page");
+  const counts = await ctx.db.select().from(page).orderBy(desc(page.last));
   const latest = counts.length
     ? await loadMessages(
         ctx,
@@ -588,6 +672,7 @@ export async function listRelayChannels(
         : null,
       count,
       latest: byChannel.get(channel) ?? null,
+      ...(unread.has(channel) && { unread: unread.get(channel) }),
     };
   });
   for (const room of starterRooms)
@@ -599,7 +684,8 @@ export async function listRelayChannels(
 /**
  * A conversation, oldest first: the latest `limit` messages, or those after
  * `since` (an ISO time or a message id). A DM the reader is not part of is
- * refused, never answered empty.
+ * refused, never answered empty. `unread` names every message of the
+ * conversation this person has not seen, oldest first, on the page or not.
  */
 export async function listRelayMessages(
   ctx: RelayContext,
@@ -629,10 +715,33 @@ export async function listRelayMessages(
     after ? afterCursor(after) : undefined,
     before ? beforeCursor(before) : undefined,
   );
+  // Read before the page: a message that lands in between is on the page then,
+  // not an unread one the drawer would look for further back.
+  const unread =
+    ctx.actor.kind === "human" && !after && !before
+      ? await ctx.db
+          .select({ id: s.relayMessage.id })
+          .from(s.relayUnread)
+          .innerJoin(
+            s.relayMessage,
+            eq(s.relayMessage.id, s.relayUnread.messageId),
+          )
+          .where(
+            and(
+              eq(s.relayUnread.actorId, ctx.actor.id),
+              eq(s.relayMessage.channel, target.channel),
+            ),
+          )
+          .orderBy(...oldestFirst)
+      : [];
   const messages = after
     ? await loadMessages(ctx, where, "asc", limit)
     : (await loadMessages(ctx, where, "desc", limit)).reverse();
-  return { channel: target.channel, messages };
+  return {
+    channel: target.channel,
+    messages,
+    ...(unread.length && { unread: unread.map(({ id }) => id) }),
+  };
 }
 
 // Keep the database timestamp as a string for sub-millisecond precision.

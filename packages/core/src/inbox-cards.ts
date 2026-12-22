@@ -25,8 +25,22 @@
 
 export type InboxRole = "blocker" | "record";
 
-/** The `action` of the row that says an agent lost its connection. */
+/**
+ * The `action` of a row that says a connection is gone and only its person
+ * can bring it back: an agent's sign-in, or Google Meet (a `notice`).
+ */
 export const reconnectAction = "reconnect";
+/** The `action` of the row that says what stands still since someone was switched off. */
+export const reassignAction = "reassign";
+/** An `agent_connected` row or a `notice` with one of these waits for its person. */
+export const waitingActions = [reconnectAction, reassignAction];
+
+/**
+ * The `action` of a meeting's row while nobody has read the meeting: the
+ * model could not, and its owner has no agent that would. It names the one
+ * thing that helps: trying again, or connecting an agent.
+ */
+export const unreadMeetingActions = ["retry", "connect-agent"] as const;
 
 /** What a row says about itself; `inbox.list` rows carry all of it. */
 export type InboxRowFacts = {
@@ -332,6 +346,16 @@ export function digestLineWaits(line: { kind: string; resolved?: boolean }) {
   );
 }
 
+/** Nobody has read this meeting, and its owner has to do something about it. */
+export function unreadMeeting(
+  row: Pick<InboxRowFacts, "action" | "meetingState">,
+) {
+  return (
+    row.meetingState === "agent" &&
+    unreadMeetingActions.some((action) => action === row.action)
+  );
+}
+
 /**
  * The role of one row for the person it belongs to. `record` is records.ts'
  * answer for a draft (an agent's own note); `request` the row's request.
@@ -343,8 +367,14 @@ export function inboxRowRole(
   now: Date,
 ): InboxRole {
   if (row.action === "withdrawn") return "record";
-  // An agent that lost its connection stands still until its person reconnects it.
-  if (row.kind === "agent_connected" && row.action === reconnectAction)
+  // An agent that lost its connection stands still until its person reconnects
+  // it; so does the work of someone switched off until another takes it, and
+  // no meeting arrives until someone reconnects Google.
+  if (
+    (row.kind === "agent_connected" || row.kind === "notice") &&
+    row.action &&
+    waitingActions.includes(row.action)
+  )
     return "blocker";
   // A new or ended agent connection is told, not asked: it was approved
   // when the prompt was copied or the consent page was confirmed. So is a
@@ -364,10 +394,13 @@ export function inboxRowRole(
   if (row.kind === "memory_digest")
     return row.digestOpen ? "blocker" : "record";
   if (row.requestId) return requestRole(request, viewerId, now);
-  // A meeting waits while Zack asks whether to read it or while proposals
-  // are open for this person; a settled meeting is a record.
+  // A meeting waits while Zack asks whether to read it, while nobody could
+  // read it or while proposals are open for this person; a settled meeting
+  // is a record.
   if (row.kind === "meeting")
-    return row.meetingState === "asking" || row.meetingProposals
+    return row.meetingState === "asking" ||
+      row.meetingProposals ||
+      unreadMeeting(row)
       ? "blocker"
       : "record";
   if (row.portfolioSuggestionId) return "blocker";
@@ -553,8 +586,8 @@ export function compareCards(a: CardOrder, b: CardOrder) {
 }
 
 /**
- * A colleague (or their agent) named this person in a blocker, and it still
- * stops the task: work stands still until they act.
+ * A blocker on this person's task, on one they gave, or that names them, and
+ * it still stops the task: work stands still until they act.
  */
 export function blockerNamesYou(row: InboxRowFacts) {
   return (

@@ -1,12 +1,21 @@
 import { t } from "@zack/i18n";
-import { and, eq, isNull, like, type SQLWrapper, sql } from "drizzle-orm";
+import {
+  and,
+  eq,
+  inArray,
+  isNull,
+  like,
+  type SQLWrapper,
+  sql,
+} from "drizzle-orm";
+import { alias } from "drizzle-orm/pg-core";
 import { z } from "zod";
 import * as s from "../db/schema.ts";
 import { forbidden, found, OpError, validation } from "../errors.ts";
 import { getConfiguredPush, sendPush } from "../push.ts";
 import { agentBodyRule } from "../rules.ts";
 import { fieldLimits, type TextField, textLimit } from "../text-limits.ts";
-import type { OpContext, RunContext } from "./define.ts";
+import type { Actor, OpContext, RunContext } from "./define.ts";
 import { ownAgentDraftFor, taskIsRecord } from "./records.ts";
 import { rejectCredential } from "./request-text.ts";
 
@@ -242,6 +251,7 @@ const pushTitles = {
   approval: "push.approval",
   suggestion: "push.suggestion",
   mention: "push.mention",
+  blocker: "push.blocker",
   declined: "push.declined",
   unblocked: "push.unblocked",
   answered: "push.answered",
@@ -272,6 +282,7 @@ export async function notify(
         | "meeting"
       >
     | "declined"
+    | "blocker"
     | "unblocked"
     | "answered",
   actorId: string | null,
@@ -317,6 +328,9 @@ export async function notify(
           ...(kind === "answered" && task.answer
             ? [task.answer.slice(0, 300)]
             : []),
+          ...(kind === "blocker" && task.blocker
+            ? [task.blocker.slice(0, 300)]
+            : []),
           ...(kind === "assigned" && task.stand
             ? [task.stand.next, task.stand.open]
             : []),
@@ -329,7 +343,8 @@ export async function notify(
   if (kind === "unblocked" || kind === "answered") return;
   return ctx.audit.insert("inbox_item", {
     actorId,
-    kind: kind === "declined" ? "assigned" : kind,
+    kind:
+      kind === "declined" ? "assigned" : kind === "blocker" ? "mention" : kind,
     taskId: task.id,
     commentId,
     meta: forOwnerId
@@ -468,6 +483,77 @@ export async function clearBlockerCards(
       action,
     });
 }
+/** The workspace owner: who decides when nobody else is left to. */
+export async function workspaceOwner(ctx: RunContext) {
+  const [owner] = await ctx.db
+    .select()
+    .from(s.actor)
+    .where(
+      and(
+        eq(s.actor.role, "owner"),
+        eq(s.actor.kind, "human"),
+        isNull(s.actor.disabledAt),
+        isNull(s.actor.removedAt),
+      ),
+    )
+    .orderBy(s.actor.createdAt, s.actor.id)
+    .limit(1);
+  return owner;
+}
+/** The person an actor works for (or is), or the workspace owner when gone. */
+export async function personFor(ctx: RunContext, who: Actor) {
+  const [person] = await ctx.db
+    .select()
+    .from(s.actor)
+    .where(eq(s.actor.id, who.ownerId ?? who.id));
+  return person?.kind === "human" && !person.disabledAt
+    ? person
+    : workspaceOwner(ctx);
+}
+/**
+ * The person who gave a task and hears how it goes: whoever assigned it, else
+ * who made it (an agent stands for its person). Taking a task is not giving
+ * it, so for work nobody else gave this is the person doing it. When the
+ * giver is gone, the workspace owner. Never someone who may not see the task.
+ */
+export async function giver(ctx: RunContext, task: Task) {
+  // Loaded lazily: request-access reaches back into this module.
+  const { canSeeRequestTask } = await import("./request-access.ts");
+  const person = alias(s.actor, "person");
+  const rows = await ctx.db
+    .select({ id: s.actor.id, person })
+    .from(s.actor)
+    .innerJoin(
+      person,
+      sql`${person.id} = case when ${s.actor.kind} = 'agent' then ${s.actor.ownerId} else ${s.actor.id} end`,
+    )
+    .where(
+      inArray(
+        s.actor.id,
+        [task.assignedBy, task.creatorId, task.assigneeId].flatMap(
+          (id) => id ?? [],
+        ),
+      ),
+    );
+  const personFor = (id: string | null) =>
+    rows.filter((row) => row.id === id).map((row) => row.person);
+  const gave = [
+    ...(task.assignedBy === task.assigneeId ? [] : personFor(task.assignedBy)),
+    ...personFor(task.creatorId),
+  ].filter(({ id }) => id !== task.assigneeId);
+  const last = await workspaceOwner(ctx);
+  for (const who of [
+    ...(gave.length ? gave : personFor(task.assigneeId)),
+    ...(last ? [last] : []),
+  ])
+    if (
+      !who.disabledAt &&
+      !who.removedAt &&
+      (await canSeeRequestTask({ ...ctx, actor: who }, task.id))
+    )
+      return who;
+}
+/** Who decides on a task: the person it is with, else the one who gave it. */
 export async function reviewers(ctx: RunContext, task: Task) {
   if (task.assigneeId) {
     const [assignee] = await ctx.db
@@ -476,13 +562,47 @@ export async function reviewers(ctx: RunContext, task: Task) {
       .where(eq(s.actor.id, task.assigneeId));
     if (assignee?.kind === "human" && !assignee.disabledAt) return assignee.id;
   }
-  const [creator] = await ctx.db
-    .select()
-    .from(s.actor)
-    .where(eq(s.actor.id, task.creatorId));
-  if (!creator || creator.disabledAt) return ctx.actor.id;
-  return creator.ownerId ?? creator.id;
+  return (await giver(ctx, task))?.id ?? null;
 }
+/**
+ * Who decides whether a task that ran out is still wanted. What an agent made
+ * for itself nobody else gave: it stays the agent's, not one card each for
+ * its person.
+ */
+export async function expiryDecider(ctx: RunContext, task: Task) {
+  const own =
+    task.assigneeId === task.creatorId &&
+    (task.assignedBy ?? task.creatorId) === task.creatorId;
+  const [maker] = own
+    ? await ctx.db.select().from(s.actor).where(eq(s.actor.id, task.creatorId))
+    : [];
+  return maker?.kind === "agent" && !maker.disabledAt
+    ? maker.id
+    : reviewers(ctx, task);
+}
+/** Who can act on a blocker that names nobody; never whoever raised it. */
+export async function blockerFor(
+  ctx: RunContext,
+  task: Task,
+  authorId: string | null,
+) {
+  const holder = task.assigneeId
+    ? await ctx.db.query.actor.findFirst({
+        where: and(
+          eq(s.actor.id, task.assigneeId),
+          eq(s.actor.kind, "human"),
+          isNull(s.actor.disabledAt),
+        ),
+      })
+    : undefined;
+  return [holder, await giver(ctx, task)].find(
+    (person) => person && person.id !== authorId,
+  );
+}
+/**
+ * Whoever a comment names gets a card. A blocker that names no person goes to
+ * the one who can act: the person whose task it stops, else whoever gave it.
+ */
 export async function addComment(
   ctx: RunContext,
   task: Task,
@@ -505,6 +625,7 @@ export async function addComment(
       (match) => match[1].toLowerCase(),
     ),
   );
+  let reachedPerson = false;
   for (const handle of handles) {
     const [recipient] = await ctx.db
       .select()
@@ -523,8 +644,22 @@ export async function addComment(
           `@${handle} cannot see Z-${task.num}, so a mention would not reach it. Ask it without the task: request.handoff with form question and target ${handle}.`,
         );
       readers.delete(recipient.id);
-      await notify(ctx, task, "mention", recipient.id, comment.id);
+      reachedPerson ||= recipient.kind === "human";
+      await notify(
+        ctx,
+        task,
+        comment.kind === "blocker" ? "blocker" : "mention",
+        recipient.id,
+        comment.id,
+      );
       mentions?.notified.push(handle);
+    }
+  }
+  if (comment.kind === "blocker" && !reachedPerson) {
+    const who = await blockerFor(ctx, task, ctx.actor.id);
+    if (who) {
+      await notify(ctx, task, "blocker", who.id, comment.id);
+      mentions?.notified.push(who.handle);
     }
   }
   for (const id of readers)

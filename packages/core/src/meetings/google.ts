@@ -96,6 +96,18 @@ export class GoogleError extends Error {
   }
 }
 
+/**
+ * Google refuses this key or admin: no waiting helps, only a person who
+ * fixes it in Google and connects again.
+ */
+export const googleAccessLost = (error: unknown) =>
+  error instanceof GoogleError &&
+  (error.status === 401 ||
+    error.status === 403 ||
+    ["unauthorized_client", "access_denied", "invalid_grant"].includes(
+      error.reason,
+    ));
+
 /** One sentence for the Meetings page, with the step that fixes it. */
 export function googleProblem(error: unknown, language: Language) {
   if (error instanceof GoogleError) {
@@ -113,35 +125,6 @@ export function googleProblem(error: unknown, language: Language) {
     return t(language, "serverErrors.googleStatus", { status: error.status });
   }
   return t(language, "serverErrors.googleUnreachable");
-}
-
-const googleProblemKeys = [
-  "serverErrors.googleDelegation",
-  "serverErrors.googleInvalidGrant",
-  "serverErrors.googleForbidden",
-  "serverErrors.googleRateLimited",
-  "serverErrors.googleUnreachable",
-] as const;
-
-/** Localizes a persisted Google Meet problem string into the reader's language. */
-export function translateGoogleProblem(
-  message: string | null | undefined,
-  language: Language,
-): string | null {
-  if (!message) return null;
-  for (const key of googleProblemKeys) {
-    if (message === t("de", key) || message === t("en", key))
-      return t(language, key);
-  }
-  const statusMatch =
-    /^(?:Google antwortet mit Fehler|Google responded with error) (\d+)\./.exec(
-      message,
-    );
-  if (statusMatch)
-    return t(language, "serverErrors.googleStatus", {
-      status: Number(statusMatch[1]),
-    });
-  return message;
 }
 
 const hosts = {

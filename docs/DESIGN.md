@@ -95,7 +95,8 @@ the top edge.
   is there ("Aufgaben", not "Alle"); Agents and Verlauf are not rail items but tabs of Team
   (`Leute | Agents | Verlauf`). The task panel is a sheet that floats at the right edge.
   "Neue Aufgabe" (`C`) sits at the foot of the rail, the chat (`Ctrl+J`) and the settings are
-  two quiet icons beside the account below it. Nothing floats over a page.
+  two quiet icons beside the account below it. The chat's icon carries the count badge while
+  something is unread (on a phone "Mehr" does). Nothing floats over a page.
 - **Page.** Title, one meta line, at most one row of controls, then content, all on the same
   left edge; a list, a table or a card is 760 px wide like the header above it. Only boards, the
   wide table, the graph and a product's Sales | Produkt columns take more. Everything in a

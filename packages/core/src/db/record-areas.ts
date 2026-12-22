@@ -5,6 +5,7 @@ import {
   namespaceArea,
 } from "../area-definitions.ts";
 import { areaForEntity, requireEnabled } from "../areas.ts";
+import { googleMeetNotice } from "../meetings/google-problem.ts";
 import type { Db } from "./index.ts";
 import * as s from "./schema.ts";
 
@@ -111,7 +112,12 @@ export function visibleInboxRecord(
           and not (${visibleSuggestion}))`
       : undefined,
     areas.keys ? undefined : sql`${field("kind")}::text <> 'key_ended'`,
-    areas.meetings ? undefined : isNull(field("meetingId")),
+    areas.meetings
+      ? undefined
+      : and(
+          isNull(field("meetingId")),
+          sql`(${field("meta")})::jsonb->>'kind' is distinct from ${googleMeetNotice}`,
+        ),
     areas.wiki ? undefined : sql`${field("kind")}::text <> 'doc_change'`,
     areas.runner && areas.keys
       ? undefined

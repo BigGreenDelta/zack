@@ -17,6 +17,8 @@ import {
   canSeeChannel,
   listRelayChannels,
   listRelayMessages,
+  listRelayUnread,
+  markRelayRead,
   type RelayContext,
   type RelayCursor,
   type RelayMessage,
@@ -31,8 +33,8 @@ import { isApiToken, oauthActor } from "./oauth.server";
 import { getRuntime } from "./runtime.server";
 
 /**
- * The relay over HTTPS: `/api/v1/relay/send`, `/channels`, `/messages` and
- * `/stream` (SSE). Every client opens the connection outward, so an agent on
+ * The relay over HTTPS: `/api/v1/relay/send`, `/channels`, `/messages`,
+ * `/unread`, `/read` and `/stream` (SSE). Every client opens the connection outward, so an agent on
  * a laptop, a VPS or in a container reaches the others with no open port.
  * Authentication is Zack's own: a `zk_` token or an agent connection's
  * OAuth token as Bearer, or the browser session.
@@ -271,6 +273,15 @@ export function createRelayHandler(runtime: () => Promise<RelayRuntime>) {
             }),
           );
         }
+        case "GET unread": {
+          requireAccess(who, "relay unread", "read");
+          return ok({ unread: await listRelayUnread(ctx) });
+        }
+        case "POST read": {
+          requireAccess(who, "relay read", "write");
+          const input = await jsonBody(request);
+          return ok(await markRelayRead(ctx, input.messageIds));
+        }
         case "GET stream": {
           requireAccess(who, "relay stream", "read");
           return await stream(request, deps, ctx, who, {
@@ -286,7 +297,7 @@ export function createRelayHandler(runtime: () => Promise<RelayRuntime>) {
             // i18n-ignore: stable agent or HTTP protocol text
             "Unknown relay endpoint.",
             // i18n-ignore: stable agent or HTTP protocol text
-            "Use POST /api/v1/relay/send, GET /channels, /messages or /stream.",
+            "Use POST /api/v1/relay/send or /read, GET /channels, /messages, /unread or /stream.",
           );
       }
     } catch (error) {
@@ -351,7 +362,7 @@ async function stream(
   let pending = false;
   let wake: (() => void) | undefined;
   const unsubscribe = deps.bus?.subscribe((event) => {
-    if (event.entity !== "relay") return;
+    if (event.op !== "relay.message") return;
     pending = true;
     wake?.();
   });

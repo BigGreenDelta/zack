@@ -280,6 +280,10 @@ const known: Known[] = [
   [/^Too many bullets/, "errors.tooManyBullets"],
   [/^Too much prose/, "errors.tooMuchProse"],
   [/^Files must be 10 MB or smaller/, "errors.fileTooLarge"],
+  [
+    /^Configure (\w+) with 32 random bytes/,
+    (m, t) => t("errors.keysNotSetUp", { setting: m[1] }),
+  ],
   [/^Upload failed[.!]?$/, "errors.uploadFailed"],
   [/^Nothing left to undo[.!]?$/, "errors.nothingToUndo"],
   [/^Only the workspace owner can/, "errors.ownerOnly"],

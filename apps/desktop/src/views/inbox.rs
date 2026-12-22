@@ -356,6 +356,10 @@ fn card_face(state: &State, item: &InboxItem, interactive: bool, look: Look, win
         requests::eyebrow(item.request.as_deref())
     } else if item.meeting.as_ref().is_some_and(|m| m.late) {
         m::web_inbox_meeting_late()
+    } else if item.google_lost() {
+        m::web_inbox_google_eyebrow()
+    } else if item.stands_still() {
+        m::web_inbox_off_eyebrow()
     } else {
         eyebrow(item.kind)
     };

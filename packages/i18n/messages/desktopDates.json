@@ -103,6 +103,10 @@
     "en": "Monday",
     "de": "Montag"
   },
+  "desktopDates.monthsAgo": {
+    "en": "{count, plural, one {# month} other {# months}} ago",
+    "de": "vor {count, plural, one {# Monat} other {# Monaten}}"
+  },
   "desktopDates.namedDate": {
     "en": "{day} {month} {year}",
     "de": "{day}. {month} {year}"
@@ -178,6 +182,10 @@
   "desktopDates.wednesday": {
     "en": "Wednesday",
     "de": "Mittwoch"
+  },
+  "desktopDates.yearsAgo": {
+    "en": "{count, plural, one {# year} other {# years}} ago",
+    "de": "vor {count, plural, one {# Jahr} other {# Jahren}}"
   },
   "desktopDates.yesterdayLower": {
     "en": "yesterday",

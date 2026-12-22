@@ -9,7 +9,11 @@ import {
 import { createTestDb, enableTestAreas } from "@zack/core/testing";
 import { eq } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { stream as appStream } from "./http.server";
 import { createRelayHandler } from "./relay.server";
+
+const state = vi.hoisted(() => ({ runtime: null as unknown }));
+vi.mock("./runtime.server", () => ({ getRuntime: async () => state.runtime }));
 
 /**
  * The relay over HTTPS, end to end through the handler: tokens as Bearer,
@@ -238,6 +242,51 @@ describe("direct messages over HTTPS", () => {
     const payload = JSON.parse(pushSend.mock.calls[0][1] as string);
     expect(payload.notification.title).toBe("@leo");
     expect(payload.notification.body).toBe("Bist du da?");
+  });
+
+  it("marks a message read on the person's other devices and tells no agent", async () => {
+    const { id, channel } = await sendAs("leo", { to: "mia", body: "Da?" });
+    const unread = async (who: string) => {
+      const { data } = await (await call(who, "unread")).json();
+      return data.unread.some(
+        (c: { channel: string }) => c.channel === channel,
+      );
+    };
+    expect([await unread("mia"), await unread("leo")]).toEqual([true, false]);
+
+    vi.stubEnv("BETTER_AUTH_URL", origin);
+    vi.stubEnv("BETTER_AUTH_SECRET", "test-secret-test-secret-test-secret");
+    state.runtime = { db: database.db, bus };
+    /** What an app window (`/api/v1/stream`) of this actor hears. */
+    const app = async (who: string) => {
+      const controller = new AbortController();
+      const response = await appStream(
+        new Request(`${origin}/api/v1/stream`, {
+          headers: { authorization: `Bearer ${tokens[who]}` },
+          signal: controller.signal,
+        }),
+      );
+      expect(response.status).toBe(200);
+      return async () => {
+        controller.abort();
+        return response.text();
+      };
+    };
+    // Scout is Leo's agent: it hears of Leo's work, never of his chat.
+    const [mia, leo, scout] = await Promise.all(
+      ["mia", "leo", "scout"].map(app),
+    );
+    expect(
+      (await call("mia", "read", { body: { messageIds: [id] } })).status,
+    ).toBe(200);
+    await sendAs("mia", { to: "leo", body: "Ja" });
+    const heard = await Promise.all([mia(), leo(), scout()]);
+    expect(heard[0]).toContain("relay.read");
+    expect(heard[1]).not.toContain("relay.read");
+    expect(heard[1]).toContain("relay.message");
+    expect(heard[2]).not.toContain("relay");
+    expect([await unread("mia"), await unread("leo")]).toEqual([false, true]);
+    vi.unstubAllEnvs();
   });
 
   it("refuses bad input with the error envelope", async () => {

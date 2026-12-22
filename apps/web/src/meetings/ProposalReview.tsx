@@ -187,6 +187,11 @@ export function ProposalReview({
               <q className="text-[14px] leading-5 break-words text-text-2">
                 {proposal.evidence.quote}
               </q>
+              {onDecide && proposed.ownerOnly && (
+                <span className="text-meta text-text-2">
+                  {t("webMeetings.decisionStays")}
+                </span>
+              )}
               {onDecide && (
                 <span className="flex justify-end gap-2">
                   <Button

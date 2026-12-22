@@ -343,10 +343,6 @@
     "de": "Hinzufügen",
     "en": "Add"
   },
-  "webKeys.dieSchluesselKonntenNicht": {
-    "de": "Die Schlüssel konnten nicht geladen werden. Lade die Seite neu.",
-    "en": "Couldn’t load keys. Reload the page."
-  },
   "webKeys.hierLiegenApiSchluessel": {
     "de": "Hier liegen API-Schlüssel und Tokens, verschlüsselt. Braucht ein Agent einen, fragt er danach, und du gibst ihn in der Inbox frei. Den Wert sieht er dabei nie im Chat.",
     "en": "Keep API keys and tokens encrypted here. Agents request access and you approve it in the Inbox. The value stays hidden in chat."

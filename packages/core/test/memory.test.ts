@@ -623,7 +623,7 @@ describe("playbooks", () => {
 });
 
 describe("import batches", () => {
-  it("previews possible matches and files unscored and low-scored facts for review", async () => {
+  it("previews possible matches, files facts on existing pages and holds those of a new one", async () => {
     const existing = { slug: "glaserei", title: "Glaserei Lieferungen" };
     await callOp(ctx(), "doc.create", { ...existing, aliases: ["glashandel"] });
     const input = {
@@ -674,11 +674,16 @@ describe("import batches", () => {
         }),
         expect.objectContaining({
           docId: (await pageRow("glaserei")).id,
-          reviewState: "pending",
+          reviewState: "accepted",
           confidence: null,
         }),
       ]),
     );
+    // Whoever looks next finds it, without anybody's click.
+    const found = await callOp(ctx(agent, atDays(2)), "doc.get", {
+      slug: "glaserei",
+    });
+    expect(JSON.stringify(found)).toContain("Freitags um neun.");
   });
 
   it("reviews page by page and never publishes a page by a single fact", async () => {
@@ -1103,7 +1108,7 @@ describe("rollout and upkeep", () => {
     expect(suggestion.sg.standSources).toHaveLength(3);
     expect(suggestion.sg.recipientId).toBe(owner.id);
 
-    // Without a model the same work becomes one unassigned task an agent can claim.
+    // Without a model and without a working agent the page's person gets one task.
     await callOp(ctx(owner, atDays(42)), "suggestion.dismiss", {
       id: suggestion.sg.id,
     });
@@ -1116,7 +1121,7 @@ describe("rollout and upkeep", () => {
         eq(schema.task.title, "Stand von „Driftende Seite“ aktualisieren"),
       );
     expect(tasks).toHaveLength(1);
-    expect(tasks[0]).toMatchObject({ assigneeId: null, weight: "easy" });
+    expect(tasks[0]).toMatchObject({ assigneeId: owner.id, weight: "easy" });
     await callOp(ctx(owner, atDays(44), null), "doc.upkeep", { force: true });
     expect(
       await database.db

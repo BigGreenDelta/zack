@@ -16,6 +16,9 @@ pub struct MockMeetings {
     pub meetings: Vec<Meeting>,
     /// Ids of departed people's private meetings (listed for the owner, never readable).
     pub orphans: Vec<String>,
+    /// The person has no agent: a meeting no model could read has a card with this action
+    /// (`unreadMeetingActions`).
+    pub unread: Option<&'static str>,
 }
 
 fn at(days: i64, hour: u32) -> String {
@@ -122,6 +125,7 @@ impl MockMeetings {
             yours: true,
             people: vec![person("Toni Hartwig")], // i18n-ignore: fictional names
             agent: Some(AgentWait { reason: Some(json!(messages::desktop_mock_meetings_ai_unavailable())) }),
+            source_id: Some("s-nachlese".into()),
             ..Meeting::default()
         };
         let mut shared = Meeting {
@@ -164,6 +168,7 @@ impl MockMeetings {
             },
             meetings: vec![guest, weekly, waiting, shared],
             orphans: if owner { vec!["m-verwaist".into()] } else { Vec::new() },
+            unread: None,
         }
     }
 
@@ -176,13 +181,14 @@ impl MockMeetings {
     pub fn cards(&self) -> Vec<InboxItem> {
         self.meetings
             .iter()
-            .filter(|m| m.yours && (m.state == "asking" || !m.mine().is_empty()))
+            .filter(|m| m.yours && (m.state == "asking" || !m.mine().is_empty() || (m.state == "agent" && self.unread.is_some())))
             .map(|m| InboxItem {
                 id: format!("row-{}", m.id),
                 kind: InboxKind::Meeting,
                 kind_name: "meeting".into(),
                 title: Some(m.title.clone()),
                 created_at: Some(m.started_at.clone()),
+                action: self.unread.filter(|_| m.state == "agent").map(Into::into),
                 meeting: Some(Box::new(MeetingCard {
                     id: m.id.clone(),
                     state: Some(m.state.clone()),
@@ -292,6 +298,11 @@ impl Mock {
                     return Err(ApiError::local(messages::desktop_mock_meetings_not_waiting()));
                 }
                 meeting.state = if read { "processing" } else { "skipped" }.into();
+            }
+            MeetingEdit::Retry { source } => {
+                if let Some(meeting) = self.meetings.meetings.iter_mut().find(|m| m.source_id.as_deref() == Some(source.as_str())) {
+                    meeting.state = "processing".into();
+                }
             }
             MeetingEdit::Share { id } => {
                 let meeting = self.meetings.find(&id)?;

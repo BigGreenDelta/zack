@@ -68,12 +68,13 @@ function MeetingPage() {
       client.invalidateQueries({ queryKey: opKey("meeting.get") }),
       client.invalidateQueries({ queryKey: shellQueries.inbox.queryKey }),
     ]);
+  /** `work` may answer with its own sentence, said instead of `done`. */
   const run = async (work: () => Promise<unknown>, done: string) => {
     setBusy(true);
     try {
-      await work();
+      const said = await work();
       await refresh();
-      toast(done);
+      toast(typeof said === "string" ? said : done);
     } catch (failure) {
       toast(errorText(failure));
     } finally {
@@ -89,13 +90,14 @@ function MeetingPage() {
   const decide = (accept: boolean, shown: MeetingProposal[]) =>
     run(
       async () => {
-        await (accept
-          ? op("meeting.accept", decision(id, shown))
-          : op("meeting.discard", {
+        const result = accept
+          ? await op("meeting.accept", decision(id, shown))
+          : await op("meeting.discard", {
               id,
               proposals: shown.map((row) => row.id),
-            }));
+            });
         forget(shown);
+        return "note" in result ? result.note : undefined;
       },
       accept ? t("webMeetings.acceptedToast") : t("webMeetings.discardedToast"),
     );

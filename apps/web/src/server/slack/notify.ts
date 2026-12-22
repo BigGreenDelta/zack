@@ -17,10 +17,12 @@ import {
   isAssignmentsCard,
   isBurstCard,
   requestRole,
+  waitingActions,
   waitingCards,
   waitingCount,
 } from "@zack/core/inbox-cards";
 import {
+  localizeInboxRow,
   renderRequestCopy,
   renderSshApproval,
   requestOptionLabel,
@@ -173,6 +175,18 @@ type Button = {
   label: string;
   style?: "primary" | "danger";
 };
+
+/** The write that made an Inbox row, and who did it. */
+async function causeOf(runtime: Runtime, itemId: string) {
+  const [cause] = await runtime.db
+    .select()
+    .from(schema.event)
+    .where(
+      sql`${schema.event.changes} @> ${JSON.stringify([{ entity: "inbox_item", id: itemId }])}::jsonb`,
+    )
+    .limit(1);
+  return cause;
+}
 
 async function actorById(runtime: Runtime, id: string | null | undefined) {
   if (!id) return undefined;
@@ -482,6 +496,23 @@ export async function runNotify(
         } else options = q.options;
         if (row.recoveryRunId) threadHint = "slackThread.buttons";
       }
+    } else if (
+      recipient &&
+      item.kind === "agent_connected" &&
+      item.action &&
+      waitingActions.includes(item.action)
+    ) {
+      const cause = await causeOf(runtime, item.id);
+      if (cause?.actorId === recipient.id && cause.via !== "system")
+        return true;
+      const language = await languageOf(recipient);
+      const { title } = localizeInboxRow(
+        { ...item, digestLines: null, digestSummary: null },
+        language,
+      );
+      lines = [
+        `${escapeSlack(title ?? "")} · <${config.appUrl}/inbox|${t(language, "serverSlack.openInZack")}>`,
+      ];
     } else {
       [task] = item.taskId
         ? await db
@@ -497,17 +528,13 @@ export async function runNotify(
       )
         return true;
       // Who caused it, and was it the recipient themself (directly or via their Slack session)?
-      const [cause] = await db
-        .select()
-        .from(schema.event)
-        .where(
-          sql`${schema.event.changes} @> ${JSON.stringify([{ entity: "inbox_item", id: item.id }])}::jsonb`,
-        )
-        .limit(1);
+      const cause = await causeOf(runtime, item.id);
       if (task.status === "done" && cause?.op !== "comment.add") return true;
       const by = await actorById(runtime, cause?.actorId);
       if (
         by &&
+        // An expiry comes from the sweep, whoever it runs as.
+        item.kind !== "expiry" &&
         (by.id === recipient.id ||
           (by.ownerId === recipient.id && cause?.via === "slack"))
       )
@@ -664,14 +691,21 @@ export async function runNotify(
                 .from(schema.comment)
                 .where(eq(schema.comment.id, item.commentId))
             : [];
+          // A blocker is for whoever can act, named in it or not.
+          const stuck =
+            comment?.kind === "blocker" && comment.body === task.blocker;
           lines = [
-            t(language, "serverSlack.mentioned", from),
+            t(
+              language,
+              stuck ? "serverSlack.stuck" : "serverSlack.mentioned",
+              from,
+            ),
             ...(comment
               ? [`> ${escapeSlack(comment.body.slice(0, 300))}`]
               : []),
           ];
-          // A blocker that names them is resolved, not only read.
-          if (comment?.kind === "blocker" && comment.body === task.blocker) {
+          // It is resolved, not only read.
+          if (stuck) {
             buttons = [
               {
                 yes: t(language, "serverSlack.resolved"),
@@ -936,6 +970,7 @@ const inboxLabel: Record<string, PlainKey> = {
   suggestion: "serverSlack.kindSuggestion",
   mention: "serverSlack.kindMention",
   memory_digest: "serverSlack.kindWiki",
+  agent_connected: "webInbox.offEyebrow",
 };
 
 export async function today(runtime: Runtime, actor: Actor) {

@@ -488,11 +488,15 @@
     "de": "Meeting ausgewertet."
   },
   "serverErrors.auditAiHandedOff": {
-    "en": "An unassigned task was created for the analysis.",
-    "de": "Für die Auswertung wurde eine Aufgabe ohne Zuständigkeit angelegt."
+    "en": "The AI could not read this, so Zack created a task for it.",
+    "de": "Die KI konnte das nicht auswerten, deshalb hat Zack eine Aufgabe dafür angelegt."
   },
   "serverErrors.sourceAiFailed": {
     "en": "AI analysis failed. Please try again.",
     "de": "KI-Auswertung fehlgeschlagen. Bitte erneut versuchen."
+  },
+  "serverErrors.meetingDecisionStays": {
+    "en": "{count, plural, one {Accepted. The decision stays with you} other {Accepted. The # decisions stay with you}}: the meeting has no project, so no colleague finds {count, plural, one {it} other {them}}.",
+    "de": "{count, plural, one {Angenommen. Die Entscheidung bleibt bei dir} other {Angenommen. Die # Entscheidungen bleiben bei dir}}: Das Meeting hat kein Projekt, deshalb findet sie niemand sonst."
   }
 }

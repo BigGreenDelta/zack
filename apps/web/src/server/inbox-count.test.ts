@@ -265,6 +265,13 @@ it("shows one number for the pile everywhere", async () => {
       kind: "agent_connected",
       title: "Claude Code ist verbunden",
     },
+    // 9. Work that stands still since someone was switched off.
+    {
+      actorId: owner.id,
+      kind: "agent_connected",
+      action: "reassign",
+      title: "@helper wurde abgeschaltet.",
+    },
   ]);
 
   // The web: the rows the Inbox loads, counted as header, rail and badge count.
@@ -273,9 +280,10 @@ it("shows one number for the pile everywhere", async () => {
   });
   const pile = waitingCards(rows);
   // The draft from another person's agent, the task with answers, the
-  // standalone question, the open digest and the key request wait; the rest
-  // is Notiert, also the harvest this person's own agent made (ownAgentDraft).
-  expect(pile).toHaveLength(5);
+  // standalone question, the open digest, the key request and the work that
+  // stands still wait; the rest is Notiert, also the harvest this person's
+  // own agent made (ownAgentDraft).
+  expect(pile).toHaveLength(6);
   const role = (match: (row: (typeof rows)[number]) => boolean) =>
     rows.find(match)?.role;
   expect(role((row) => row.requestId === prompt.id)).toBe("record");
@@ -289,7 +297,10 @@ it("shows one number for the pile everywhere", async () => {
   expect(role((row) => row.memoryDigestId === openDigest.id)).toBe("blocker");
   expect(role((row) => row.memoryDigestId === settledDigest.id)).toBe("record");
   expect(role((row) => row.memoryDigestId === hintDigest.id)).toBe("record");
-  expect(role((row) => row.kind === "agent_connected")).toBe("record");
+  expect(role((row) => row.title === "Claude Code ist verbunden")).toBe(
+    "record",
+  );
+  expect(role((row) => row.action === "reassign")).toBe("blocker");
   expect(role((row) => row.taskId === harvested.id)).toBe("record");
   const answer = rows.filter((row) => row.title === "Pick the export format");
   expect(answer.map((row) => row.kind).sort()).toEqual(["answer", "assigned"]);

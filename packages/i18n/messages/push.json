@@ -66,5 +66,9 @@
   "push.testBody": {
     "en": "Notifications are active on this device.",
     "de": "Benachrichtigungen sind auf diesem Gerät aktiv."
+  },
+  "push.blocker": {
+    "en": "A task is stuck",
+    "de": "Eine Aufgabe steckt fest"
   }
 }

@@ -567,6 +567,23 @@ impl InboxItem {
         self.role == Role::Record
     }
 
+    /// Google Meet has to be connected again (`reconnectAction` on a notice, inbox-cards.ts).
+    pub fn google_lost(&self) -> bool {
+        self.kind == InboxKind::Notice && self.action.as_deref() == Some("reconnect")
+    }
+
+    /// Nobody could read this meeting (`unreadMeeting` in inbox-cards.ts) and nothing of it
+    /// waits for a decision.
+    pub fn unread_meeting(&self) -> bool {
+        self.meeting.as_ref().is_some_and(|m| m.state.as_deref() == Some("agent") && m.open() == 0)
+            && matches!(self.action.as_deref(), Some("retry" | "connect-agent"))
+    }
+
+    /// The card that says what stands still since someone was switched off (`reassignAction`).
+    pub fn stands_still(&self) -> bool {
+        self.kind == InboxKind::AgentConnected && self.action.as_deref() == Some("reassign")
+    }
+
     /// The applied change a `doc_change` row records.
     pub fn doc_change(&self) -> Option<DocChange> {
         (self.kind == InboxKind::DocChange).then(|| self.patch.clone().and_then(|meta| serde_json::from_value(meta).ok()).unwrap_or_default())
@@ -875,6 +892,14 @@ pub struct Snapshot {
     pub linked: Option<InboxItem>,
     pub actors: Vec<Actor>,
     pub projects: Vec<Project>,
+    /// My conversations with unread chat messages, the newest first.
+    pub chat: Vec<UnreadChat>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct UnreadChat {
+    pub channel: String,
+    pub count: usize,
 }
 
 impl Snapshot {
@@ -1319,6 +1344,16 @@ impl Http {
         self.send(op, body).map(|(data, _)| data)
     }
 
+    /// My conversations with unread chat messages, the newest first.
+    pub fn unread_chat(&self) -> Result<Vec<UnreadChat>> {
+        #[derive(Deserialize)]
+        struct Unread {
+            unread: Vec<UnreadChat>,
+        }
+        let request = self.client.get(format!("{}/api/v1/relay/unread", self.config.url));
+        Ok(self.reply::<Unread>("relay.unread", request)?.0.unread)
+    }
+
     /// The words of an uploaded recording (`source.transcribe`); the server keeps no audio.
     pub fn transcribe(&self, file: &str) -> Result<String> {
         #[derive(Deserialize)]
@@ -1553,8 +1588,15 @@ impl Api for Http {
             .into_iter()
             .filter(|row| !row.review_areas)
             .map(|row| {
-                let kind = InboxKind::parse(&row.kind);
-                let row_title = row.title.clone();
+                let mut kind = InboxKind::parse(&row.kind);
+                let mut row_title = row.title.clone();
+                // A meeting nobody has read is listed as a notice for apps that do not know its
+                // card (`explainUnreadMeeting`); here it is the meeting's.
+                if kind == InboxKind::Notice && row.meeting_id.is_some() {
+                    kind = InboxKind::Meeting;
+                    let own = row.meta.as_ref().and_then(|meta| meta["meetingTitle"].as_str());
+                    row_title = own.map(str::to_owned).or(row_title);
+                }
                 let task = row.task_id.zip(row.task).map(|(id, num)| {
                     let mut task =
                         tasks
@@ -1663,6 +1705,8 @@ impl Api for Http {
         let projects = Self::decode_rows(
             "project.list", self.call("project.list", json!({ "archived": false, "limit": 500 })),
         ).unwrap_or_default();
+        // Not worth failing over, and older servers do not have it.
+        let chat = self.unread_chat().unwrap_or_default();
         Ok(Snapshot {
             areas,
             area_review,
@@ -1674,6 +1718,7 @@ impl Api for Http {
             linked: None,
             actors,
             projects,
+            chat,
         })
     }
 
@@ -2266,6 +2311,24 @@ mod tests {
         assert_eq!(snapshot.projects.len(), 1);
     }
 
+    #[test]
+    fn a_snapshot_brings_the_unread_chat_and_does_without_it_on_an_older_server() {
+        let ops = || vec![
+            ("me", json!({"id": "p1", "handle": "reader", "name": "Reader"})),
+            ("area.list", json!([])),
+            ("task.list", json!([])),
+            ("task.list", json!([])),
+            ("inbox.list", json!([])),
+            ("actor.list", json!([])),
+            ("project.list", json!([])),
+        ];
+        let mut replies = ops();
+        replies.push(("relay/unread", json!({"unread": [{"channel": "dm:p1:p2", "count": 2}, {"channel": "room:team", "count": 1}]})));
+        let chat = serve_snapshot(replies).chat;
+        assert_eq!(chat.iter().map(|c| (c.channel.as_str(), c.count)).collect::<Vec<_>>(), [("dm:p1:p2", 2), ("room:team", 1)]);
+        assert!(serve_snapshot(ops()).chat.is_empty());
+    }
+
     /// Serves one snapshot: each operation's reply in the order `snapshot` asks for them.
     fn serve_snapshot(replies: Vec<(&'static str, Value)>) -> Snapshot {
         use std::{io::{BufRead, BufReader, Read, Write}, net::TcpListener, thread};
@@ -2278,7 +2341,8 @@ mod tests {
                 let mut reader = BufReader::new(&stream);
                 let mut line = String::new();
                 reader.read_line(&mut line).unwrap();
-                assert!(line.starts_with(&format!("POST /api/v1/op/{op} ")), "{op}: {line}");
+                let path = if op.contains('/') { format!("GET /api/v1/{op} ") } else { format!("POST /api/v1/op/{op} ") };
+                assert!(line.starts_with(&path), "{op}: {line}");
                 let mut length = 0;
                 loop {
                     line.clear();

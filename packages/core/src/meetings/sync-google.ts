@@ -1,6 +1,7 @@
 import { and, eq, inArray, isNull, sql } from "drizzle-orm";
 import { writeTransaction } from "../db/index.ts";
 import * as s from "../db/schema.ts";
+import { Audit } from "../events.ts";
 import { resolvedWorkspaceLanguage } from "../language.ts";
 import type { MeetingArrival, MeetingDocument, MeetingEnv } from "./arrive.ts";
 import { receiveMeeting } from "./arrive.ts";
@@ -10,10 +11,12 @@ import {
   type GoogleApi,
   GoogleError,
   type GoogleParticipant,
+  googleAccessLost,
   googleApi,
   googleProblem,
   type ServiceAccountKey,
 } from "./google.ts";
+import { clearGoogleNotice, noticeGoogleLost } from "./google-notice.ts";
 
 const lookbackDays = 3;
 const recheckHours = 6;
@@ -35,15 +38,16 @@ function participantName(person: GoogleParticipant) {
   );
 }
 
-export async function googleConnection(env: Pick<MeetingEnv, "db">) {
-  const [connection] = await env.db
-    .select()
-    .from(s.meetingConnection)
-    .where(eq(s.meetingConnection.provider, "google"));
-  if (!connection?.enabled || !connection.secret) return undefined;
-  const key = JSON.parse(unseal(connection.secret)) as ServiceAccountKey;
-  const admin = String(connection.config.admin);
-  return { connection, api: googleApi(key, admin), admin };
+/** The client for the stored key, or the error of a key nobody can read any more. */
+function openGoogle(secret: string, admin: string) {
+  let key: ServiceAccountKey;
+  try {
+    key = JSON.parse(unseal(secret)) as ServiceAccountKey;
+  } catch {
+    // Sealed under another BETTER_AUTH_SECRET: the key has to be given again.
+    throw new GoogleError(401, "invalid_grant");
+  }
+  return googleApi(key, admin);
 }
 
 function eventTitle(event: CalendarEvent | undefined, start: string) {
@@ -63,14 +67,19 @@ function eventTitle(event: CalendarEvent | undefined, start: string) {
  * "retrieve events on a periodic basis" as the alternative to subscriptions.
  */
 export async function syncGoogle(env: MeetingEnv) {
-  const google = await googleConnection(env);
-  if (!google) return { meetings: 0 };
-  const { connection, api, admin } = google;
+  const [connection] = await env.db
+    .select()
+    .from(s.meetingConnection)
+    .where(eq(s.meetingConnection.provider, "google"));
+  if (!connection?.enabled || !connection.secret) return { meetings: 0 };
+  const admin = String(connection.config.admin);
   const generation = String(connection.config.connectedAt ?? "");
   const domain = admin.split("@")[1]?.toLowerCase();
   let problem: string | null = null;
+  let lost = false;
   let meetings = 0;
   try {
+    const api = openGoogle(connection.secret, admin);
     const users = await api.users();
     const byId = new Map(users.map((user) => [`users/${user.id}`, user]));
     const since = new Date(
@@ -227,14 +236,74 @@ export async function syncGoogle(env: MeetingEnv) {
     await syncCalendars(env, api, users, connection.id, generation);
   } catch (error) {
     problem = googleProblem(error, await resolvedWorkspaceLanguage(env.db));
+    lost = googleAccessLost(error);
     console.warn("Zack Google sync failed.", problem);
   }
   // Only the connection this sync read with: a replacement keeps its own state.
-  await env.db
-    .update(s.meetingConnection)
-    .set({ problem, checkedAt: env.now.toISOString() })
-    .where(current(connection.id, generation));
+  if (problem || connection.config.problemSince)
+    await recordOutage(env, connection.id, generation, problem, lost);
+  else
+    await env.db
+      .update(s.meetingConnection)
+      .set({ problem, checkedAt: env.now.toISOString() })
+      .where(current(connection.id, generation));
   return { meetings, problem };
+}
+
+/**
+ * How long Google may fail for reasons that usually pass (rate limits, a
+ * server error, no network) before a person hears of it: a sync looks back
+ * `lookbackDays`, so meetings are lost for good after that.
+ */
+const passingHours = 24;
+
+/**
+ * Keeps since when the sync fails (`config.problemSince`) and tells the one
+ * person who can reconnect it, once per outage: when Google refuses the
+ * access twice in a row, or when nothing worked for a day. The first sync
+ * that works again takes the card back.
+ */
+async function recordOutage(
+  env: MeetingEnv,
+  id: string,
+  generation: string,
+  problem: string | null,
+  lost: boolean,
+) {
+  const at = env.now.toISOString();
+  const events = await writeTransaction(env.db, async (db) => {
+    const [connection] = await db
+      .select()
+      .from(s.meetingConnection)
+      .where(current(id, generation))
+      .for("update");
+    if (!connection) return [];
+    const { problemSince, ...config } = connection.config;
+    const earlier = typeof problemSince === "string" ? problemSince : undefined;
+    const since = earlier ?? at;
+    await db
+      .update(s.meetingConnection)
+      .set({
+        problem,
+        checkedAt: at,
+        config: problem ? { ...config, problemSince: since } : config,
+      })
+      .where(eq(s.meetingConnection.id, id));
+    const audit = new Audit(db, {
+      actorId: null,
+      via: "system",
+      op: "meeting.sync",
+      at,
+    });
+    if (!problem) await clearGoogleNotice(db, audit, at);
+    else if (
+      earlier &&
+      (lost || +env.now - Date.parse(earlier) >= passingHours * 3_600_000)
+    )
+      await noticeGoogleLost(db, audit, connection, problem, since);
+    return audit.events;
+  });
+  env.bus?.publish(events);
 }
 
 /** The connection is still the one a sync started with (not disconnected or replaced). */

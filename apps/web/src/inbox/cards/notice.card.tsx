@@ -1,3 +1,5 @@
+import { useNavigate } from "@tanstack/react-router";
+import { reconnectAction, unreadMeeting } from "@zack/core/inbox-cards";
 import { useT } from "../../i18n";
 import { openSettings } from "../../settings/SettingsDialog";
 import { useTaskActions } from "../../tasks/actions";
@@ -8,28 +10,51 @@ import type { InboxItem } from "../model";
  * A notice from the background AI to the owner: up to three sentences, to be
  * read, nothing to decide. It sits in the Notiert list; its row opens the
  * settings or marks the notice read. Its words are in the webInbox catalogue.
+ * One that Google Meet stopped (`action: "reconnect"`) waits in the pile: the
+ * step is on the Meetings page, and the card goes by itself once it works.
  */
 
+/** A meeting nobody has read is listed as a notice for older apps; its card is the meeting's. */
+const own = (item: InboxItem) => item.kind === "notice" && !unreadMeeting(item);
+
 function groupKey(item: InboxItem) {
-  return item.kind === "notice" ? item.card : null;
+  return own(item) ? item.card : null;
 }
 
 function useCards(items: InboxItem[]): Card[] {
   const t = useT();
   const actions = useTaskActions();
-  return items
-    .filter((item) => item.kind === "notice")
-    .map((item) => ({
+  const navigate = useNavigate();
+  return items.filter(own).map((item) => {
+    const google = item.action === reconnectAction;
+    const toMeetings = () => void navigate({ to: "/meetings" });
+    return {
       key: item.card,
       type: "notice",
       at: item.createdAt,
-      eyebrow: t("webInbox.noticeEyebrow"),
+      eyebrow: t(google ? "webInbox.googleEyebrow" : "webInbox.noticeEyebrow"),
       title: item.title ?? t("webInbox.noticeFallbackTitle"),
-      open: openSettings,
+      body:
+        google && typeof item.meta?.detail === "string"
+          ? item.meta.detail
+          : undefined,
+      ask: google ? t("webInbox.googleAsk") : undefined,
+      open: google ? toMeetings : openSettings,
       options: [
+        ...(google
+          ? [
+              {
+                label: t("webInbox.googleCheck"),
+                tone: "primary" as const,
+                swipe: "right" as const,
+                step: true,
+                run: async () => toMeetings(),
+              },
+            ]
+          : []),
         {
           label: t("webInbox.markRead"),
-          swipe: "right" as const,
+          swipe: google ? ("left" as const) : ("right" as const),
           run: () =>
             actions.run({
               name: "inbox.clear",
@@ -39,7 +64,8 @@ function useCards(items: InboxItem[]): Card[] {
         },
       ],
       items: [item],
-    }));
+    };
+  });
 }
 
 export const cardType: CardType = { id: "notice", groupKey, useCards };

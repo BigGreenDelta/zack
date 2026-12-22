@@ -190,5 +190,9 @@
   "webShell.chatListening": {
     "en": "Chat, agents are listening",
     "de": "Chat, Agents hören zu"
+  },
+  "webShell.chatUnread": {
+    "en": "Chat, {count} unread",
+    "de": "Chat, {count} ungelesen"
   }
 }

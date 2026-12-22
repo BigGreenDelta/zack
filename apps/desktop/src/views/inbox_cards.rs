@@ -155,6 +155,9 @@ pub fn ask_line(state: &State, item: &InboxItem) -> Option<String> {
     }
     if let Some(card) = &item.meeting {
         let external = card.data.as_ref().is_some_and(|m| m.external);
+        if item.unread_meeting() {
+            return Some(if item.action.as_deref() == Some("connect-agent") { m::web_inbox_meeting_unread_connect() } else { m::web_inbox_meeting_unread_retry() }.into());
+        }
         return match card.asking() {
             true if external => Some(m::web_inbox_meeting_ask_external().into()),
             true => Some(m::web_inbox_meeting_ask_private().into()),
@@ -196,6 +199,7 @@ pub fn ask_line(state: &State, item: &InboxItem) -> Option<String> {
             InboxKind::MemoryDigest if item.digest.as_ref().is_some_and(|d| d.open() > 0) => {
                 m::web_inbox_memory_ask().into()
             }
+            InboxKind::Notice if item.google_lost() => m::web_inbox_google_ask().into(),
             _ => return None,
         },
     )
@@ -263,6 +267,7 @@ pub fn title(item: &InboxItem) -> String {
         let name = card.name(item.title.as_deref());
         return match card.open() {
             _ if card.asking() => name.to_string(),
+            _ if item.unread_meeting() => m::web_inbox_meeting_unread(name),
             0 => m::web_inbox_meeting_settled(name),
             n => m::web_inbox_meeting_title(n as i64, name),
         };
@@ -539,6 +544,14 @@ pub fn body(state: &State, item: &InboxItem, interactive: bool, open: bool, room
     }
     if let Some(change) = item.doc_change() {
         return content.child(doc_change_body(&item.id, &change, true));
+    }
+    // Why Google Meet stopped, with the step that fixes it.
+    if let Some(cause) = item.patch.as_ref().filter(|_| item.google_lost()).and_then(|meta| meta["detail"].as_str()) {
+        return content.child(label(cause, BODY, text_2()).wrap());
+    }
+    if let Some(reason) = item.unread_meeting().then(|| item.meeting.as_ref()?.data.as_ref()?.agent.as_ref()?.reason.as_ref()?.as_str()).flatten() {
+        let reason = crate::api::meetings::meeting_reason(reason, crate::i18n::lang(), m::web_meetings_die_ki_ist_gerade());
+        return content.child(label(reason, BODY, text_2()).wrap());
     }
     if let Some(card) = &item.meeting {
         return content.child(meeting_body(state, card, interactive && open, room));

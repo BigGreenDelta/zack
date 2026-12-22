@@ -156,12 +156,12 @@
     "en": "{count, plural, one {# draft} other {# drafts}} in your Inbox"
   },
   "webSources.withoutAi": {
-    "de": "Hier ist noch keine KI eingerichtet. Zack behält den Text und legt eine Aufgabe auf die Pinnwand, damit ein Agent ihn liest. Audiodateien werden als Sprachnotiz an eine Aufgabe gehängt.",
-    "en": "No AI is set up here yet. Zack keeps the text and puts a task on the Pinboard for an agent to read it. Audio files attach to a task as a voice note."
+    "de": "Hier ist noch keine KI eingerichtet. Zack behält den Text und gibt deinem Agent die Aufgabe, ihn zu lesen. Ohne Agent steht sie bei dir. Audiodateien werden als Sprachnotiz an eine Aufgabe gehängt.",
+    "en": "No AI is set up here yet. Zack keeps the text and gives your agent the task to read it. Without an agent, the task is yours. Audio files attach to a task as a voice note."
   },
   "webSources.waitsForAgent": {
-    "de": "Text gespeichert. Eine Aufgabe auf der Pinnwand bittet einen Agent, ihn zu lesen.",
-    "en": "Text saved. A task on the Pinboard asks an agent to read it."
+    "de": "Text gespeichert. Dein Agent bekommt die Aufgabe, ihn zu lesen. Ohne Agent steht sie bei dir auf Heute.",
+    "en": "Text saved. Your agent gets the task to read it. Without an agent, you find it on Today."
   },
   "webSources.saveText": {
     "de": "Ablegen",

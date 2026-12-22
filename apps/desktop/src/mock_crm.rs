@@ -45,6 +45,8 @@ impl MockCrm {
         marlene.phone = text("+49 30 5550 142");
         marlene.notes = text(messages::desktop_mock_crm_notes_proposal());
         marlene.last_interaction_title = text(messages::desktop_mock_crm_log_sent());
+        marlene.last_interaction_at = Some((Utc::now() - TimeDelta::days(1)).to_rfc3339());
+        marlene.meeting_count = 1;
         let mut archived = contact("crm-7", "Ruth Albers", "Lichtverleih Nordhang", "", Stage::Contacted, 0, "", None, mara.clone()); // i18n-ignore: fictional names
         archived.archived_at = Some(Utc::now().to_rfc3339());
         let entry = |id: &str, days: i64, kind, title: &str, author: &Option<Person>| Interaction {
@@ -64,7 +66,7 @@ impl MockCrm {
             entry("log-3", 13, Kind::Call, messages::desktop_mock_crm_log_call(), &mara),
             entry("log-4", 41, Kind::Note, messages::desktop_mock_crm_log_first(), &toni),
         ];
-        let contacts = vec![
+        let mut contacts = vec![
             contact("crm-2", "Henrik Aumann", messages::desktop_mock_crm_company_house(), messages::desktop_mock_crm_role_events(), // i18n-ignore: fictional names
                 Stage::Meeting, 9_600, messages::desktop_mock_crm_step_rehearsal(), on(-1), mara.clone()),
             contact("crm-3", "Aylin Demir", "Studio Zwielicht", messages::desktop_mock_crm_role_light(), // i18n-ignore: fictional names
@@ -75,6 +77,11 @@ impl MockCrm {
             contact("crm-6", "Timo Kessler", "Halbmond Eventtechnik", messages::desktop_mock_crm_role_manager(), Stage::Lost, 7_800, "", None, toni), // i18n-ignore: fictional names
             archived,
         ];
+        // Henrik and Sofia: what the list says about them, without a history of their own.
+        for (at, days, meetings) in [(0, 9, 3), (3, 75, 0)] {
+            contacts[at].last_interaction_at = Some((Utc::now() - TimeDelta::days(days)).to_rfc3339());
+            contacts[at].meeting_count = meetings;
+        }
         let project = || "farnquadrat".to_owned();
         Self {
             contacts: std::iter::once((project(), Dossier { contact: marlene, interactions: history, meetings: Vec::new() }))
@@ -163,6 +170,8 @@ impl Mock {
                     dossier.contact.stage = Stage::Meeting;
                 }
                 dossier.contact.last_interaction_title = Some(entry.title.clone());
+                dossier.contact.last_interaction_at = Some(Utc::now().to_rfc3339());
+                dossier.contact.meeting_count += u32::from(entry.kind == Kind::Meeting);
                 dossier.interactions.insert(0, Interaction {
                     id: format!("log-new-{}", dossier.interactions.len()),
                     kind: entry.kind,

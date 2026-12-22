@@ -87,6 +87,7 @@ import {
   workspaceHour,
 } from "./memory-core.ts";
 import { memoryVisibility } from "./memory-visibility.ts";
+import { whoPicksUp } from "./person-agent.ts";
 import {
   AlreadyThere,
   alreadyThereNote,
@@ -402,6 +403,9 @@ const docRemember = defineOp({
       }
     }
     await syncDocLinks(ctx, target.id);
+    // Nobody finds a fact on a draft, whoever made the page, until a person
+    // publishes it: that is not the Verlauf a colleague reads.
+    if (target.draft && outcome !== "verlauf+suggestion") outcome = "draft";
     return {
       outcome,
       doc: target.slug,
@@ -601,7 +605,10 @@ function memoryModel(ctx: OpContext): MemoryModel | null | undefined {
   return ctx.memoryModel;
 }
 
-/** One small unassigned task an agent can claim; never twice for one issue. */
+/**
+ * One small task for the agent of the page's person, without one for them;
+ * never twice for one issue.
+ */
 async function upkeepTask(
   ctx: RunContext,
   doc: Pick<
@@ -622,13 +629,9 @@ async function upkeepTask(
     )
     .limit(1);
   if (open) return false;
-  const [taskTitle, body] = wording(
-    translator(await resolvedWorkspaceLanguage(ctx.db)),
-  );
-  const [creator] = await ctx.db
-    .select()
-    .from(s.actor)
-    .where(eq(s.actor.id, await docEffectiveOwnerId(ctx, doc)));
+  const translate = translator(await resolvedWorkspaceLanguage(ctx.db));
+  const [taskTitle, body] = wording(translate);
+  const doer = await whoPicksUp(ctx, await docEffectiveOwnerId(ctx, doc));
   const [project] = doc.projectId
     ? await ctx.db
         .select({ slug: s.project.slug })
@@ -636,12 +639,14 @@ async function upkeepTask(
         .where(eq(s.project.id, doc.projectId))
     : [];
   await createTask(
-    { ...ctx, actor: creator ?? ctx.actor },
+    { ...ctx, actor: doer?.person ?? ctx.actor },
     {
       title: taskTitle.slice(0, 100),
-      body,
+      body: doer?.agent
+        ? body
+        : `${translate("sourceHandoff.forPerson")}\n\n${body}`,
       project: project?.slug,
-      assignee: null,
+      assignee: doer?.handle ?? null,
       weight: "easy",
       priority: "low",
       tags: ["upkeep", tag],
@@ -2371,7 +2376,9 @@ async function applyMemoryImport(ctx: RunContext, input: ImportInput) {
       quote: item.quote ?? null,
       saidBy: item.saidBy ?? null,
       confidence: item.confidence,
-      reviewState: "pending",
+      // On a page that exists it counts at once, as with doc.remember. A page
+      // this batch made is a draft: its facts wait with it.
+      reviewState: doc.importId === batch.id ? "pending" : "accepted",
       importId: batch.id,
       actorId: ctx.actor.id,
     });
@@ -2438,7 +2445,10 @@ async function applyMemoryImport(ctx: RunContext, input: ImportInput) {
       await ctx.audit.update("source", source, {
         meta: {
           ...meta,
-          awaitingIntake: false,
+          // Only what waited can wait again when the batch is taken back.
+          ...(meta.awaitingIntake === undefined
+            ? {}
+            : { awaitingIntake: false }),
           importId: batch.id,
           ...(held ? { heldBack: held } : {}),
         },
@@ -2462,7 +2472,8 @@ async function applyMemoryImport(ctx: RunContext, input: ImportInput) {
 
 const docImport = defineOp({
   name: "doc.import",
-  summary: "Import facts for review, as one revertable batch.",
+  summary:
+    "Import facts as one revertable batch; those for a new page wait for review.",
   kind: "write",
   mcp: "code-only",
   input: z.strictObject({
@@ -2474,7 +2485,7 @@ const docImport = defineOp({
       .min(0)
       .max(1)
       .optional()
-      .describe("Accepted for compatibility. All facts go to review."),
+      .describe("Accepted for compatibility, without effect."),
     items: z.array(importFactSchema).max(1000).default([]),
     standSuggestions: z.array(importStandSchema).max(50).optional(),
     tasks: z.array(importTaskSchema).max(50).optional(),
@@ -2492,11 +2503,26 @@ const docImport = defineOp({
       !batch.items.length &&
       !batch.standSuggestions.length &&
       !batch.tasks.length
-    )
-      validation(
-        "Supply items, standSuggestions or tasks.",
-        `Example: ${docImportExample()}`,
-      );
+    ) {
+      // Read, and nothing in it worth keeping: its own source is done all the same.
+      const [read] = batch.sourceId
+        ? await ctx.db
+            .select({ id: s.source.id })
+            .from(s.source)
+            .where(
+              and(
+                eq(s.source.id, batch.sourceId),
+                eq(s.source.createdBy, ctx.actor.id),
+                sql`${s.source.meta}->>'awaitingIntake' = 'true'`,
+              ),
+            )
+        : [];
+      if (!read)
+        validation(
+          "Supply items, standSuggestions or tasks.",
+          `Example: ${docImportExample()}`,
+        );
+    }
     if (input.dryRun) {
       try {
         await ctx.db.transaction(async (db) => {
@@ -2563,6 +2589,9 @@ const docImportList = defineOp({
         and(
           importId ? eq(s.memoryImport.id, importId) : undefined,
           includeReverted ? undefined : isNull(s.memoryImport.revertedAt),
+          // A source read without anything worth keeping is no batch to look at.
+          sql`(${s.memoryImport.stats}->>'total')::int + coalesce((${s.memoryImport.stats}->>'standSuggestions')::int, 0)
+            + coalesce((${s.memoryImport.stats}->>'draftTasks')::int, 0) + coalesce((${s.memoryImport.stats}->>'heldBackTasks')::int, 0) > 0`,
         ),
       )
       .orderBy(desc(s.memoryImport.createdAt))
@@ -2866,6 +2895,22 @@ export async function revertImportBatch(ctx: RunContext, importId: string) {
     .where(and(eq(s.doc.importId, importId), isNull(s.doc.archivedAt)))) {
     await ctx.audit.update("doc", doc, { archivedAt: now });
     archivedDocs++;
+  }
+  // Nothing of it is filed any more: whoever stored the notes files them again.
+  const [source] = batch.sourceId
+    ? await ctx.db
+        .select()
+        .from(s.source)
+        .where(eq(s.source.id, batch.sourceId))
+    : [];
+  if (source?.meta?.importId === importId) {
+    const { importId: _, ...meta } = source.meta;
+    await ctx.audit.update("source", source, {
+      meta: {
+        ...meta,
+        ...(meta.awaitingIntake === false ? { awaitingIntake: true } : {}),
+      },
+    });
   }
   await ctx.audit.update("memory_import", batch, {
     revertedAt: now,

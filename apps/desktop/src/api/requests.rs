@@ -150,15 +150,17 @@ impl Http {
 
     /// Only take note of a card: every row it stands for is cleared with `action`.
     pub(super) fn take_note(&self, item: InboxItem, action: &str) -> Result<Outcome> {
+        // The server takes nothing back about a meeting, so no Z is offered.
+        let undo = |events| if item.kind == InboxKind::Meeting { None } else { Undo::events(events) };
         let mut events = Vec::new();
         for id in item.row_ids() {
             match self.audited("inbox.clear", json!({ "id": id, "action": action })) {
                 Ok(done) => events.splice(0..0, done).for_each(drop),
                 Err(error) if events.is_empty() => return Err(error),
-                Err(error) => return Ok(Outcome { undo: Undo::events(events), warning: Some(error), ..Outcome::default() }),
+                Err(error) => return Ok(Outcome { undo: undo(events), warning: Some(error), ..Outcome::default() }),
             }
         }
-        Ok(Outcome { undo: Undo::events(events), ..Outcome::default() })
+        Ok(Outcome { undo: undo(events), ..Outcome::default() })
     }
 
     /// An agent's applied wiki change taken back in one step, as the web's doc-change card does

@@ -14,6 +14,7 @@ import type {
 } from "@zack/core";
 import { t } from "@zack/i18n";
 import { useEffect } from "react";
+import { channelsQuery, threadUnread } from "../chat/relay";
 import { documentLanguage } from "../i18n";
 import { translateError } from "./errors";
 import { serverOp } from "./server-op";
@@ -143,23 +144,50 @@ export function useLiveInvalidation() {
   const queries = useQueryClient();
   useEffect(() => {
     let timer: ReturnType<typeof setTimeout> | undefined;
+    let work = false;
+    let chat = false;
     const flush = () => {
       if (queries.isMutating() > 0) {
         timer = setTimeout(flush, 150);
         return;
       }
       timer = undefined;
-      void queries.invalidateQueries({ queryKey: ["op"] });
-      // The 24h pulse is a plain GET, not an op: a finished agent task or a
-      // new link shows up there live too.
-      void queries.invalidateQueries({ queryKey: ["pulse"] });
+      // A trashed task takes its unread chat along.
+      if (
+        chat ||
+        (work && threadUnread(queries.getQueryData(channelsQuery.queryKey)))
+      )
+        void queries.invalidateQueries({ queryKey: ["relay"] });
+      if (work) {
+        void queries.invalidateQueries({ queryKey: ["op"] });
+        // The 24h pulse is a plain GET, not an op: a finished agent task or a
+        // new link shows up there live too.
+        void queries.invalidateQueries({ queryKey: ["pulse"] });
+      }
+      work = chat = false;
     };
     const schedule = () => {
       timer ??= setTimeout(flush, 80);
     };
     const stream = new EventSource("/api/v1/stream");
-    stream.addEventListener("message", schedule);
-    stream.addEventListener("open", schedule);
+    stream.addEventListener("message", (event) => {
+      // A chat message changes no work, and work changes no chat, except that
+      // a task or project taken back brings its unread chat back.
+      const { entity, op } = JSON.parse(event.data);
+      if (entity !== "relay") work = true;
+      if (
+        ["relay.", "task.restore", "history.revert"].some((x) =>
+          op.startsWith(x),
+        )
+      )
+        chat = true;
+      schedule();
+    });
+    // Connected (again): anything may have happened before.
+    stream.addEventListener("open", () => {
+      work = chat = true;
+      schedule();
+    });
     return () => {
       stream.close();
       if (timer) clearTimeout(timer);

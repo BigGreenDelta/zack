@@ -19,6 +19,7 @@ import {
   storeFile,
 } from "../src/index.ts";
 import { DraftCeiling, draftLimit } from "../src/ops/tasks.ts";
+import { comesBy } from "./live-agent.ts";
 
 const start = new Date("2026-12-06T23:30:00Z");
 let database: Awaited<ReturnType<typeof createTestDb>>;
@@ -1013,7 +1014,7 @@ describe("policy", () => {
         note: "Tests pass.",
       }),
     ).resolves.toMatchObject({ status: "review", doneAt: null });
-    expect(await callOp(context(), "inbox.list", {})).toContainEqual(
+    expect(await callOp(context(member), "inbox.list", {})).toContainEqual(
       expect.objectContaining({ kind: "approval", task: task.num }),
     );
     await expect(
@@ -1025,7 +1026,7 @@ describe("policy", () => {
     expect(await callOp(context(), "task.list", {})).not.toContainEqual(
       expect.objectContaining({ num: task.num }),
     );
-    expect(await callOp(context(), "inbox.list", {})).not.toContainEqual(
+    expect(await callOp(context(member), "inbox.list", {})).not.toContainEqual(
       expect.objectContaining({ kind: "approval", task: task.num }),
     );
     await expect(
@@ -2031,7 +2032,8 @@ describe("write safeguards", () => {
       id: task.num,
       assignee: agent.handle,
     });
-    expect(await callOp(context(agent), "inbox.list", {})).toContainEqual(
+    // An agent does not decide whether it lapses: whoever gave it does.
+    expect(await callOp(context(), "inbox.list", {})).toContainEqual(
       expect.objectContaining({ id: card.id, kind: "expiry" }),
     );
     await callOp(context(), "task.assign", { id: task.num, assignee: null });
@@ -3099,6 +3101,7 @@ describe("voice memos", () => {
   it("hands a voice note the model cannot read to an agent, pointing at its task", async () => {
     const jobs: Promise<void>[] = [];
     const file = await audio();
+    await comesBy(database.db, agent.id, start);
     const ctx = context(owner, start, {
       transcriber: speech,
       extractor: {
@@ -3118,7 +3121,7 @@ describe("voice memos", () => {
       text: transcript,
     });
     const handoffs = () =>
-      callOp(ctx, "task.list", { assignee: null, status: "todo" }).then(
+      callOp(ctx, "task.list", { assignee: "agent", status: "todo" }).then(
         (tasks) =>
           tasks.filter(
             (item) => item.title === "Sprachnotiz ohne KI auswerten",
