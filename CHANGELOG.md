@@ -11,7 +11,10 @@ All notable changes to Zack are listed here. The format follows
 - A new workspace speaks the first owner's language. Without an AI key it starts with a task or an agent, and says where dropped notes went.
 - The history says what changed and leaves out bookkeeping.
 - Agents stay connected on unreliable networks: a lost answer while renewing the sign-in no longer ends the connection. If an agent does lose it, its person gets one Inbox card with the prompt to connect again, and the background runner waits quietly and continues by itself afterwards.
-- The web app is calmer: one row of controls per page, the same edges and heights everywhere, fewer colours, and flat avatars, cards and banners.
+- The web and desktop apps are calmer: one row of controls per page, the same edges and heights everywhere, fewer colours, and flat avatars, cards and banners.
+- Scripts that run `claude -p` on a machine with Zack installed end when Claude is done; they used to hang.
+- Agents write down decisions and facts themselves instead of asking whether to, and what you promised in a meeting becomes your task.
+- Tasks that would wait for each other in a circle can no longer be linked, and an old circle no longer hides its tasks.
 - The chat opens from an icon beside your account (or Ctrl+J) and no longer floats over pages.
 - Contacts in a project show the full next step, the last activity and the number of meetings. Stages are one menu.
 - The desktop app catches up with the web: snooze an Inbox card (H), peek at a task from any list
