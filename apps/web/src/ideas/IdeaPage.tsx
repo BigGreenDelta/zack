@@ -14,11 +14,11 @@ import { cx } from "../ui/cx";
 import { Fold } from "../ui/Fold";
 import { Input, Textarea } from "../ui/Input";
 import {
+  IconAgent,
   IconArrowUp,
   IconLink,
   IconMore,
   IconPlus,
-  IconSpark,
   IconTrash,
 } from "../ui/icons";
 import { Menu } from "../ui/Menu";
@@ -360,7 +360,7 @@ export function IdeaPage({ idea }: { idea: IdeaDetail }) {
         </Chip>
         {idea.creatorKind === "agent" && (
           <Chip className="font-mono text-[12px]">
-            <IconSpark size={12} className="text-strom" />
+            <IconAgent size={12} className="text-strom" />
             {idea.creator}
           </Chip>
         )}
@@ -405,7 +405,7 @@ export function IdeaPage({ idea }: { idea: IdeaDetail }) {
             className={cx(
               "press inline-flex h-8 items-center gap-1.5 rounded-full px-3 text-meta font-semibold transition-colors",
               idea.votes.myVote
-                ? "bg-strom/25 text-text shadow-[inset_0_0_0_1px_rgb(111_157_255/0.55)]"
+                ? "bg-strom/25 text-text shadow-[inset_0_0_0_1px_rgb(from_var(--color-strom)_r_g_b/0.55)]"
                 : "bg-fill-1 text-text-2 shadow-[inset_0_0_0_1px_var(--color-line)] hover-fine:bg-fill-2 hover-fine:text-text",
             )}
           >
@@ -795,7 +795,7 @@ export function IdeaPage({ idea }: { idea: IdeaDetail }) {
                     className={cx(
                       "relative flex flex-col gap-2 rounded-card bg-fill-1 p-3 shadow-[inset_0_0_0_1px_var(--color-line)]",
                       a.isRiskiest &&
-                        "shadow-[inset_0_0_0_1px_rgb(255_111_74/0.4)]",
+                        "shadow-[inset_0_0_0_1px_rgb(from_var(--color-glut)_r_g_b/0.4)]",
                     )}
                   >
                     {a.isRiskiest && (
@@ -959,7 +959,7 @@ export function IdeaPage({ idea }: { idea: IdeaDetail }) {
                       className={cx(
                         "relative flex flex-col gap-2.5 rounded-card bg-fill-1 p-3.5 shadow-[inset_0_0_0_1px_var(--color-line)]",
                         exp.isOverdue &&
-                          "shadow-[inset_0_0_0_1px_rgb(255_111_74/0.4)]",
+                          "shadow-[inset_0_0_0_1px_rgb(from_var(--color-glut)_r_g_b/0.4)]",
                       )}
                     >
                       {exp.isOverdue && (
@@ -1285,7 +1285,7 @@ export function IdeaPage({ idea }: { idea: IdeaDetail }) {
                         <span className="ml-auto flex items-center gap-2 text-[12px] text-text-3">
                           {ev.creatorKind === "agent" && (
                             <span className="inline-flex items-center gap-1 font-mono text-[11px]">
-                              <IconSpark size={11} className="text-strom" />
+                              <IconAgent size={11} className="text-strom" />
                               {ev.creator}
                             </span>
                           )}
@@ -1373,7 +1373,7 @@ export function IdeaPage({ idea }: { idea: IdeaDetail }) {
                       className={cx(
                         "rounded-card p-3 text-meta",
                         c.authorKind === "agent"
-                          ? "bg-fill-1 shadow-[inset_0_0_0_1px_rgb(111_157_255/0.25)]"
+                          ? "bg-fill-1 shadow-[inset_0_0_0_1px_rgb(from_var(--color-strom)_r_g_b/0.25)]"
                           : "bg-fill-1",
                       )}
                     >
@@ -1474,7 +1474,7 @@ export function IdeaPage({ idea }: { idea: IdeaDetail }) {
             className={cx(
               "mt-1 rounded-card p-3 text-meta",
               highConfidenceWithoutProof
-                ? "bg-bernstein/12 text-bernstein shadow-[inset_0_0_0_1px_rgb(255_196_90/0.35)]"
+                ? "bg-bernstein/12 text-bernstein shadow-[inset_0_0_0_1px_rgb(from_var(--color-bernstein)_r_g_b/0.35)]"
                 : "bg-fill-1 text-text-2",
             )}
           >
@@ -1539,7 +1539,7 @@ export function IdeaPage({ idea }: { idea: IdeaDetail }) {
                           className={cx(
                             "press h-8 rounded-[10px] font-mono text-[13px] font-semibold transition-colors pointer-coarse:h-11",
                             mine === n
-                              ? "bg-strom/25 text-text shadow-[inset_0_0_0_1px_rgb(111_157_255/0.6)]"
+                              ? "bg-strom/25 text-text shadow-[inset_0_0_0_1px_rgb(from_var(--color-strom)_r_g_b/0.6)]"
                               : "bg-fill-1 text-text-2 hover-fine:bg-fill-2 hover-fine:text-text",
                           )}
                         >

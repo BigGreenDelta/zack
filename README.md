@@ -29,9 +29,9 @@ The board and wiki work without an AI provider. Connect your own assistants over
 <details>
 <summary>Explore the web and desktop apps</summary>
 
-| Web app                                                                                      | Desktop app                                                                               |
-| -------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
-| [![Today on the web](apps/web/docs/screens/heute-1440.jpg)](apps/web/docs/screens/README.md) | [![Today on desktop](apps/desktop/docs/today.png)](apps/desktop/README.md#what-is-native) |
+| Web app                                                                                               | Desktop app                                                                               |
+| ----------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
+| [![The start page on the web](apps/web/docs/screens/start-1440.jpg)](apps/web/docs/screens/README.md) | [![Today on desktop](apps/desktop/docs/today.png)](apps/desktop/README.md#what-is-native) |
 
 [Web and mobile gallery](apps/web/docs/screens/README.md) · [Desktop gallery](apps/desktop/README.md#what-is-native) · [Films and subtitles](docs/VIDEO.md)
 

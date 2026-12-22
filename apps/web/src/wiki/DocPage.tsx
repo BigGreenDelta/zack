@@ -1060,7 +1060,7 @@ function DocView({
         {conflict && (
           <div
             role="alert"
-            className="mb-4 flex flex-wrap items-center gap-x-3 gap-y-2 rounded-[16px] bg-bernstein/10 px-4 py-3 text-meta shadow-[inset_0_0_0_1px_rgb(255_196_90/0.38)]"
+            className="mb-4 flex flex-wrap items-center gap-x-3 gap-y-2 rounded-[16px] bg-bernstein/10 px-4 py-3 text-meta shadow-[inset_0_0_0_1px_rgb(from_var(--color-bernstein)_r_g_b/0.38)]"
           >
             <span className="min-w-0 flex-1 text-text">
               {conflictAuthor ? (
@@ -1226,7 +1226,7 @@ function DocView({
       {showToc && (
         <nav
           aria-label={t("webWiki.aufDieserSeite")}
-          className="sticky top-0 hidden max-h-dvh w-[200px] shrink-0 self-start overflow-y-auto pt-[124px] pb-10 @min-[1000px]:block"
+          className="sticky top-0 hidden max-h-[calc(100dvh-60px-var(--desks))] w-[200px] shrink-0 self-start overflow-y-auto pt-[72px] pb-10 @min-[1000px]:block"
         >
           <p className="mb-2 px-2 text-[12.5px] font-semibold text-text-3">
             {t("webWiki.aufDieserSeite")}

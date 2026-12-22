@@ -402,7 +402,7 @@ function ColumnTab({
       className={cx(
         "press inline-flex h-11 shrink-0 items-center gap-2 rounded-full px-3.5 text-meta font-semibold whitespace-nowrap outline-none focus-visible:outline-solid",
         active
-          ? "bg-strom/20 text-text shadow-[inset_0_0_0_1px_rgb(111_157_255/0.55),inset_0_1px_0_rgb(255_255_255/0.16)]"
+          ? "bg-strom/20 text-text shadow-[inset_0_0_0_1px_rgb(from_var(--color-strom)_r_g_b/0.55),inset_0_1px_0_rgb(255_255_255/0.16)]"
           : "bg-fill-1 text-text-2 shadow-[inset_0_0_0_1px_var(--color-line)]",
         dropClass[target.phase],
       )}
@@ -462,7 +462,7 @@ function BoardColumn({
       </h2>
       <div
         ref={list}
-        className="flex max-h-[calc(100dvh-250px)] min-h-[240px] flex-col gap-1.5 overflow-y-auto overscroll-contain pr-0.5 pb-2"
+        className="flex max-h-[calc(100dvh-270px-var(--desks))] max-md:max-h-[calc(100dvh-250px)] min-h-[240px] flex-col gap-1.5 overflow-y-auto overscroll-contain pr-0.5 pb-2"
       >
         {capped.map((task) => (
           <BoardCard

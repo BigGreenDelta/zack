@@ -98,7 +98,7 @@ export function AddEntry({
                 className={cx(
                   "press flex size-8 items-center justify-center rounded-full outline-none transition-colors duration-150 focus-visible:outline-solid pointer-coarse:size-10",
                   kind === value
-                    ? "bg-[rgb(111_157_255/0.22)] text-text shadow-[inset_0_0_0_1px_rgb(111_157_255/0.55)]"
+                    ? "bg-[rgb(from_var(--color-strom)_r_g_b/0.22)] text-text shadow-[inset_0_0_0_1px_rgb(from_var(--color-strom)_r_g_b/0.55)]"
                     : "text-text-3 hover-fine:bg-fill-2 hover-fine:text-text-2",
                 )}
               >

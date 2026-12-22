@@ -362,7 +362,7 @@ export function useTaskSelection(
           <div
             role="toolbar"
             aria-label={t("webTasks.actions")}
-            className="glass-float rim rise-in fixed bottom-[calc(24px+var(--safe-bottom,0px))] left-1/2 z-30 flex -translate-x-1/2 items-center gap-1.5 rounded-full py-1.5 pr-1.5 pl-2 text-meta text-text"
+            className="glass-float rim rise-in fixed bottom-[calc(20px+var(--desks)+var(--dock))] left-1/2 z-30 flex -translate-x-1/2 items-center gap-1.5 rounded-full py-1.5 pr-1.5 pl-2 text-meta text-text"
           >
             <span
               role="status"

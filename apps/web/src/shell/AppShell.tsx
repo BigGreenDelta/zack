@@ -1,11 +1,11 @@
-import { Link, useLocation, useNavigate } from "@tanstack/react-router";
-import { type ReactNode, useEffect, useState } from "react";
+import { useLocation, useNavigate } from "@tanstack/react-router";
+import { type ReactNode, useEffect } from "react";
 import { WinCapture } from "../asse/Wins";
-import { ChatDrawer } from "../chat/ChatDrawer";
-import { openChat, useChatUnread } from "../chat/relay";
+import { MessageLink } from "../chat/MessageLink";
 import { QuickIdeaDialog } from "../ideas/QuickIdeaDialog";
 import "../asse/asse.css";
 import { useT } from "../i18n";
+import { Pile } from "../inbox/Pile";
 import { HelpOverlay } from "../keyboard/HelpOverlay";
 import { CommandPalette } from "../keyboard/PaletteDialog";
 import { useActiveScope, useShortcut } from "../keyboard/registry";
@@ -18,32 +18,28 @@ import {
 import { useLiveInvalidation } from "../lib/api";
 import { fetchParts } from "../lib/part";
 import { undoWhileSaving } from "../projects/placement";
+import { useShownLook } from "../settings/look";
 import { SettingsDialog } from "../settings/SettingsDialog";
 import { TranscriptDrop } from "../sources/TranscriptDrop";
 import { useTaskActions } from "../tasks/actions";
 import { Composer } from "../tasks/ComposerDialog";
 import { QuickPicker } from "../tasks/pickers";
 import { TaskPanel } from "../tasks/TaskPanelSheet";
-import { ShellTimer, TimeProvider } from "../time/Timer";
-import { Orb } from "../ui/Button";
-import { CountBadge, countInRow, countOnTab } from "../ui/CountBadge";
-import { BottomSheet } from "../ui/Dialog";
-import {
-  IconAll,
-  IconComment,
-  IconInbox,
-  IconMore,
-  IconPlus,
-  IconToday,
-} from "../ui/icons";
+import { Desks } from "../team/Desks";
+import { TimeProvider } from "../time/Timer";
+import { cx } from "../ui/cx";
+import { useLens } from "../ui/lens";
+import { useNarrow } from "../ui/media";
 import { toast, undoVisibleToast } from "../ui/Toast";
 import { useAreaOn, usePlaceVisible } from "./areas";
+import { DropTray } from "./DropTray";
 import { useInboxCount } from "./data";
 import { FileDrops } from "./FileDrops";
-import { allNav, type NavItem } from "./nav";
+import { useLastPlace } from "./last-place";
+import { allNav, type NavItem, navId } from "./nav";
 import { useNewTask } from "./new-task";
-import { Rail, toggleRail } from "./Rail";
 import { ShellProvider, useShell } from "./shell-state";
+import { TopBar } from "./TopBar";
 
 function PortfolioCapture() {
   const { winCaptureOpen, setWinCaptureOpen } = useShell();
@@ -71,7 +67,6 @@ function GlobalShortcuts() {
   useShortcut("search", () => shell.setPaletteOpen(true), both);
   useShortcut("newTask", () => newTask({ instant: true }), both);
   useShortcut("help", () => shell.setHelpOpen(true), both);
-  useShortcut("rail", toggleRail, both);
   useShortcut(
     "undo",
     () => {
@@ -90,16 +85,20 @@ function GlobalShortcuts() {
         .filter((item) => visible(item.to))
         .map((item) =>
           item.shortcut ? (
-            <NavShortcut key={item.to} id={item.shortcut} to={item.to} />
+            <NavShortcut key={navId(item)} id={item.shortcut} item={item} />
           ) : null,
         )}
     </>
   );
 }
 
-function NavShortcut({ id, to }: { id: ShortcutId; to: NavItem["to"] }) {
+function NavShortcut({ id, item }: { id: ShortcutId; item: NavItem }) {
   const navigate = useNavigate();
-  useShortcut(id, () => void navigate({ to }), { scope: ["app", "panel"] });
+  useShortcut(
+    id,
+    () => void navigate({ to: item.to, search: item.search ?? {} }),
+    { scope: ["app", "panel"] },
+  );
   return null;
 }
 
@@ -116,125 +115,6 @@ function AlleShortcut({ view }: { view: AlleView }) {
     { scope: ["app", "panel"] },
   );
   return null;
-}
-
-const tabs = [
-  { to: "/", label: "nav.today", icon: IconToday },
-  { to: "/inbox", label: "nav.inbox", icon: IconInbox },
-  { to: "/alle", label: "nav.tasks", icon: IconAll },
-] as const;
-
-const tabItem =
-  "relative z-10 flex flex-col items-center justify-center gap-[3px] rounded-full text-[11px] leading-none font-semibold text-contrast/85 outline-none transition-[color,transform] duration-150 ease-out active:scale-[0.94] focus-visible:outline-solid aria-[current=page]:text-contrast";
-
-/**
- * The phone dock: a lens of glass under the thumb with the three places you
- * live in, "Mehr" for the rest, and the chrome orb for a new task.
- */
-function Dock({ onMore, more }: { onMore: () => void; more: boolean }) {
-  const t = useT();
-  const newTask = useNewTask();
-  const inbox = useInboxCount();
-  const chat = useChatUnread();
-  const path = useLocation({ select: (location) => location.pathname });
-  const found = tabs.findIndex((tab) => tab.to === path);
-  const active = more || found < 0 ? 3 : found;
-  return (
-    <nav
-      aria-label={t("shell.navigation")}
-      className="fixed inset-x-3.5 bottom-[var(--dock-bottom)] z-20 flex items-center gap-2.5 md:hidden"
-    >
-      <div className="glass-float dock-pane relative grid h-16 flex-1 grid-cols-4 rounded-full p-[5px]">
-        <span
-          aria-hidden="true"
-          className="glass-lit absolute top-[5px] bottom-[5px] left-[5px] w-[calc((100%-10px)/4)] rounded-full transition-transform duration-[280ms] ease-[var(--ease-out)] motion-reduce:transition-none"
-          style={{ transform: `translateX(${active * 100}%)` }}
-        />
-        {tabs.map((tab) => (
-          <Link
-            key={tab.to}
-            to={tab.to}
-            activeOptions={{ exact: true }}
-            aria-current={!more && tab.to === path ? "page" : undefined}
-            className={tabItem}
-          >
-            <tab.icon size={22} />
-            {t(tab.label)}
-            {tab.to === "/inbox" && (
-              <CountBadge
-                count={inbox}
-                unit="shell.open"
-                className={countOnTab}
-              />
-            )}
-          </Link>
-        ))}
-        <button
-          type="button"
-          onClick={onMore}
-          aria-current={active === 3 ? "page" : undefined}
-          className={tabItem}
-        >
-          <IconMore size={22} />
-          {t("shell.more")}
-          {/* The chat is the first row behind it. */}
-          <CountBadge count={chat} className={countOnTab} />
-        </button>
-      </div>
-      <Orb
-        size="xl"
-        data-sound="press"
-        onClick={newTask}
-        aria-label={t("shell.newTask")}
-      >
-        <IconPlus size={26} strokeWidth={1.7} />
-      </Orb>
-    </nav>
-  );
-}
-
-/** On a phone everything beyond the three tabs lives in a sheet. */
-function MoreSheet({
-  open,
-  onOpenChange,
-}: {
-  open: boolean;
-  onOpenChange: (open: boolean) => void;
-}) {
-  const t = useT();
-  const chat = useChatUnread();
-  return (
-    <BottomSheet
-      open={open}
-      onOpenChange={onOpenChange}
-      title={t("shell.navigation")}
-    >
-      {/* Navigating closes the sheet. */}
-      {/* biome-ignore lint/a11y/noStaticElementInteractions: delegates link clicks, links stay focusable */}
-      {/* biome-ignore lint/a11y/useKeyWithClickEvents: keyboard activation of links fires click too */}
-      <div
-        className="min-h-0 flex-1 overflow-y-auto overscroll-contain"
-        onClick={(event) => {
-          if ((event.target as HTMLElement).closest("a")) onOpenChange(false);
-        }}
-      >
-        {/* The chat lives here on a phone, so nothing floats over the rows. */}
-        <button
-          type="button"
-          onClick={() => {
-            onOpenChange(false);
-            openChat();
-          }}
-          className="press mx-3 mt-1 mb-2 flex min-h-12 w-[calc(100%-24px)] items-center gap-3 rounded-[14px] bg-fill-1 px-3.5 text-body font-semibold text-text outline-none shadow-[inset_0_0_0_1px_var(--color-line)] transition-colors duration-150 active:bg-fill-2 focus-visible:outline-solid"
-        >
-          <IconComment size={20} className="text-text-2" />
-          <span className="flex-1 text-left">{t("webShell.chat")}</span>
-          <CountBadge count={chat} className={countInRow} />
-        </button>
-        <Rail inDrawer onTimer={() => onOpenChange(false)} />
-      </div>
-    </BottomSheet>
-  );
 }
 
 /** Tells CSS how much of the bottom the on-screen keyboard covers. */
@@ -263,8 +143,9 @@ function useKeyboardInset() {
 }
 
 /**
- * The app frame: rail (or the dock on phones), the scrolling main column,
- * and the global overlays (palette, composer, help, task panel, pickers).
+ * The app frame: the bar, the glass pane the page lies in, what waits for
+ * you beside the tasks, and the desks. Around it the global overlays
+ * (palette, composer, help, task panel, pickers).
  */
 export function AppShell({ children }: { children: ReactNode }) {
   useLiveInvalidation();
@@ -310,35 +191,84 @@ export function AppShell({ children }: { children: ReactNode }) {
     document.addEventListener("click", capture, true);
     return () => document.removeEventListener("click", capture, true);
   }, []);
-  const [more, setMore] = useState(false);
+  // Subscribed here, so the page follows the device between day and night.
+  useShownLook();
+  useLens();
+  useLastPlace();
   const ideas = useAreaOn("ideas");
   const asse = useAreaOn("asse");
+  const path = useLocation({ select: (location) => location.pathname });
+  const phone = useNarrow();
+  // The pile lies beside the tasks, also beside a project's while something
+  // waits. A page that needs its width (a project's timeline) keeps it.
+  const projects = useLocation({
+    select: ({ pathname, search }) =>
+      /^\/projekte(\/[^/]+)?$/.test(pathname) && !("tab" in search),
+  });
+  const waiting = useInboxCount() > 0;
+  // On a phone the pile comes first on the start and nowhere else: my day and
+  // one person's tasks are what was asked for there.
+  const narrowed = useLocation({
+    select: ({ search }) => "heute" in search || "wer" in search,
+  });
+  const pile =
+    path === "/inbox" ||
+    (path === "/" && !(phone && narrowed)) ||
+    (projects && waiting && !phone);
+  // The room is its own floor of glass; every other page lies in one pane.
+  const room = path === "/team";
   return (
     <ShellProvider>
       <TimeProvider>
         <GlobalShortcuts />
-        {/* Two panes of glass: the rail is the clear one, the work surface is
-          smoked so text holds its contrast. On a phone the page lies directly
-          on the (darkened) backdrop. */}
-        <div className="flex h-dvh overflow-hidden">
-          <aside className="glass-clear hidden shrink-0 md:block">
-            <Rail />
-          </aside>
-          <main
-            id="main"
-            data-file-drop="page"
-            className="md:glass-smoke max-md:fade-dock relative min-w-0 flex-1 overflow-y-auto overscroll-contain [scrollbar-gutter:stable] max-md:pt-[var(--safe-top)] max-md:pb-[calc(var(--dock)+4rem)] md:shadow-[inset_1px_0_0_var(--color-line),var(--pane-depth)]"
+        <div className="flex h-dvh flex-col overflow-hidden">
+          <TopBar />
+          <div
+            id="workspace"
+            className={cx(
+              "relative min-h-0 flex-1 md:grid md:grid-rows-[minmax(0,1fr)] md:gap-4 md:px-[18px] md:pb-1",
+              "max-md:overflow-y-auto max-md:overscroll-contain max-md:px-2",
+              // The desks float over the page on a phone; the room has its own.
+              room
+                ? "max-md:pb-[calc(var(--safe-bottom)+12px)]"
+                : "max-md:fade-dock max-md:scroll-pb-[calc(var(--dock)+1rem)] max-md:pb-[calc(var(--dock)+1rem)]",
+              pile
+                ? "md:grid-cols-[minmax(0,1fr)_clamp(340px,33vw,476px)]"
+                : "md:grid-cols-[minmax(0,1fr)]",
+            )}
           >
-            {children}
-          </main>
+            {pile && <Pile />}
+            {/* The glass lies behind the page, not around it: a pane that
+                filters its backdrop would hold every `fixed` child. */}
+            <div
+              className={cx(
+                "relative min-w-0 md:order-first md:min-h-0",
+                path === "/inbox" && "max-md:hidden",
+              )}
+            >
+              {!room && (
+                <div
+                  aria-hidden="true"
+                  data-lens={phone ? undefined : ""}
+                  className="glass-pane absolute inset-0 rounded-window max-md:rounded-[22px] max-md:backdrop-filter-none"
+                />
+              )}
+              <main
+                id="main"
+                data-file-drop="page"
+                className={cx(
+                  "relative md:h-full md:overflow-y-auto md:overscroll-contain",
+                  !room &&
+                    "rounded-window [scrollbar-gutter:stable] max-md:min-h-[60dvh]",
+                )}
+              >
+                {children}
+              </main>
+            </div>
+          </div>
+          <Desks />
         </div>
-        <div
-          aria-hidden="true"
-          className="dock-scrim pointer-events-none fixed inset-x-0 bottom-0 z-10 h-[calc(var(--dock)+28px)] md:hidden"
-        />
-        <ShellTimer mobile />
-        <Dock onMore={() => setMore(true)} more={more} />
-        <MoreSheet open={more} onOpenChange={setMore} />
+        <DropTray />
         <TaskPanel />
         <Composer />
         {ideas && <QuickIdeaDialog />}
@@ -349,7 +279,7 @@ export function AppShell({ children }: { children: ReactNode }) {
         <TranscriptDrop />
         <FileDrops />
         <SettingsDialog />
-        <ChatDrawer />
+        <MessageLink />
       </TimeProvider>
     </ShellProvider>
   );

@@ -25,6 +25,16 @@ let undoQueue = Promise.resolve();
 let activeTag: object | undefined;
 /** Most recent undoable action last. Shared by every list, the panel and `Z`. */
 const undoStack: UndoEntry[] = [];
+/** The newest action that can be undone, from the moment it starts. */
+let latest:
+  | {
+      tag?: object;
+      at: number;
+      settled: Promise<void>;
+      /** Set once the write is through: what `Z` would take back. */
+      done?: { entry?: UndoEntry };
+    }
+  | undefined;
 
 /** One more op that belongs to the same action. */
 export type ChainStep = {
@@ -153,6 +163,20 @@ export function useTaskActions() {
     }) => {
       // Read before the first await: the caller's tag, if it set one.
       const tag = activeTag;
+      let settle = (_entry?: UndoEntry) => {};
+      if (undoLabel) {
+        const action: NonNullable<typeof latest> = {
+          tag,
+          at: performance.now(),
+          settled: new Promise((resolve) => {
+            settle = (entry) => {
+              action.done = { entry };
+              resolve();
+            };
+          }),
+        };
+        latest = action;
+      }
       await client.cancelQueries({ queryKey: opKey("task.list") });
       const restore =
         patch && task
@@ -178,8 +202,10 @@ export function useTaskActions() {
         }
         throw error;
       } finally {
+        let entry: UndoEntry | undefined;
         if (undoLabel && events.length) {
-          const entry: UndoEntry = { num: task?.num, events, tag };
+          entry = { num: task?.num, events, tag };
+          const made = entry;
           undoStack.push(entry);
           // A later step failed: the earlier writes stand and can be undone.
           const baseLabel = failed
@@ -187,9 +213,10 @@ export function useTaskActions() {
             : undoLabel;
           entry.toastId = undoToast(
             `${baseLabel}${task ? ` · ${taskId(task.num)}` : ""}`,
-            () => void undoEntry(entry),
+            () => void undoEntry(made),
           );
         }
+        settle(entry);
         refresh(task?.num);
       }
     };
@@ -238,6 +265,11 @@ export function useTaskActions() {
         if (events.length) {
           const entry: UndoEntry = { events };
           undoStack.push(entry);
+          latest = {
+            at: performance.now(),
+            settled: Promise.resolve(),
+            done: { entry },
+          };
           entry.toastId = undoToast(label, () => void undoEntry(entry));
         } else toast(label);
         refresh();
@@ -252,6 +284,19 @@ export function useTaskActions() {
           activeTag = undefined;
         }
       },
+      /**
+       * An action newer than `at` that does not carry `tag`: `Z` means that
+       * one. Resolves once it can be undone.
+       */
+      newerThan: (at: number, tag: object) =>
+        latest &&
+        latest.tag !== tag &&
+        latest.at > at &&
+        // Taken back already, or failed: there is nothing left of it.
+        (!latest.done ||
+          (latest.done.entry && undoStack.includes(latest.done.entry)))
+          ? latest.settled
+          : undefined,
       /** Undoes exactly the writes made under `tag`; false when nothing was undone. */
       undoTag: async (tag: object) => {
         const entries = undoStack.filter((entry) => entry.tag === tag);

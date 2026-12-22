@@ -158,6 +158,11 @@ export function handoffPresentation(row: Request, t: Translate) {
     t("webInbox.resultForm", { form: h.form }),
   ].filter(Boolean);
   return {
+    // The header names the recipient, the details the routing: the card
+    // itself says why, and what has to come back.
+    facts: [fields[0], fields[3]].flatMap(([name, value]) =>
+      value ? [{ name, value, words: true }] : [],
+    ),
     badge: t(review ? "webInbox.eyebrowHandoff" : "webInbox.handoffLabel"),
     fields,
     meta,
@@ -708,16 +713,8 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
       project: item.project ?? undefined,
       detail: <RequestDetail row={row} why={why} />,
       from: { handle: row.from, kind: "agent" as const },
-      meta: [
-        row.task == null
-          ? ""
-          : row.taskTitle
-            ? t("inbox.linkedTask", {
-                task: taskId(row.task),
-                title: row.taskTitle,
-              })
-            : taskId(row.task),
-      ].filter(Boolean),
+      // Its title is one click away; the headline is the question.
+      meta: row.task == null ? [] : [taskId(row.task)],
       open: row.task == null ? undefined : () => openTask(row.task as number),
       items: [item],
     };
@@ -904,14 +901,27 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
           .then(() => toast(undoLabel));
       add({
         ...base,
+        to: {
+          handle: row.to,
+          kind: actors.byHandle.get(row.to)?.kind ?? null,
+        },
         title: q.question,
-        body: lines(...(handoff?.lines ?? []), expired && expiredHandoff),
+        body: expired ? expiredHandoff : undefined,
+        facts: handoff?.facts,
+        // The header already says who hands over to whom.
+        why: undefined,
+        ask:
+          row.handoff?.form !== "text" || row.handoff.capability
+            ? handoff?.meta.join(" · ")
+            : undefined,
+        askTone: "quiet",
         options:
           expired || row.decision || !handoffMine
             ? [dismiss(item)]
             : [
                 {
-                  label: text.once[0] as string,
+                  label: text.yes[0] as string,
+                  hint: t("desks.releaseHint", { to: row.to }),
                   tone: "primary",
                   swipe: "right",
                   arm: true,

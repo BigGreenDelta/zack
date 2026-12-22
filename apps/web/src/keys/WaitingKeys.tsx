@@ -106,7 +106,8 @@ export function WaitingKeys() {
         <div
           key={card.key}
           aria-busy={busy.has(id)}
-          className="rim relative overflow-hidden rounded-stack [background:var(--card-face)] shadow-[var(--card-shadow)]"
+          // Its decisions stay above the desks, however long the list of keys.
+          className="rim relative overflow-hidden rounded-stack [--card-top:150px] [background:var(--card-face)] shadow-[var(--card-shadow)] md:[&>div]:max-h-[max(380px,calc(100dvh-var(--desks)-250px))]"
         >
           <CardFrame
             card={card}

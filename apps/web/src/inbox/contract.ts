@@ -116,6 +116,8 @@ export type Card = {
     kind: "human" | "agent" | null;
     viaAgent?: string | null;
   } | null;
+  /** Whom it goes to once released: a hand-over from one agent to another. */
+  to?: { handle: string; kind: "human" | "agent" | null };
   /**
    * `pile` (the default) is a blocker: it waits for a person. `noted` is a
    * record: nobody waits for it, it sits in the "Notiert" list under the pile,
@@ -157,9 +159,12 @@ export type Card = {
   body?: string;
   /** Line two of three: what is needed from you. The affirmative option's `hint` is line three. */
   ask?: string;
-  askTone?: "danger";
-  /** Exactly what is approved: shown in full, never cut. */
-  facts?: { name: string; value: string }[];
+  askTone?: "danger" | "quiet";
+  /**
+   * Exactly what is approved: shown in full, never cut. `words` marks a
+   * sentence somebody wrote, as opposed to a value (set in the mono face).
+   */
+  facts?: { name: string; value: string; words?: boolean }[];
   /** Subtitle pieces after the time: project name, "Fällig morgen", "Z-7". */
   meta?: string[];
   project?: string;

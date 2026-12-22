@@ -41,7 +41,7 @@ const agentOf = (run: AgentRun) =>
   ({ kind: "agent", handle: run.handle, name: run.handle }) as const;
 
 /**
- * A live run in one line: the Schimmer bar, who, since when, and the way to
+ * A live run in one line: the live bar, who, since when, and the way to
  * stop it. `bare` is for a task row, which already names the agent and shows
  * the bar.
  */
@@ -172,7 +172,7 @@ function TaskRunHistoryContent({ task }: { task: number }) {
         {data.map((run) => (
           <li
             key={run.id}
-            className="relative pl-3.5 text-meta text-text-2 before:absolute before:inset-y-0.5 before:left-0 before:w-0.5 before:rounded-full before:[background:var(--schimmer-line)]"
+            className="relative pl-3.5 text-meta text-text-2 before:absolute before:inset-y-0.5 before:left-0 before:w-0.5 before:rounded-full before:bg-line-strong"
           >
             {run.active ? (
               <RunStatus run={run} />
@@ -292,7 +292,7 @@ function TeamRunsContent() {
   if (!data?.length) return null;
   return (
     <section
-      className="glass-tile relative mb-4 overflow-hidden rounded-[22px] px-5 pt-4 pb-3 before:absolute before:inset-x-0 before:top-0 before:h-0.5 before:[background:var(--schimmer-line)]"
+      className="glass-tile mb-4 rounded-[18px] px-5 pt-4 pb-3"
       aria-labelledby="team-runs-heading"
     >
       <h2

@@ -53,13 +53,8 @@ async function key(page: Page, combo: string) {
   await page.waitForTimeout(500);
 }
 
-async function search(page: Page, mobile: boolean, query: string) {
-  if (mobile) {
-    await page.getByRole("button", { name: /Mehr/ }).last().click();
-    await page.getByRole("dialog").getByText("Suchen", { exact: true }).click();
-  } else {
-    await page.getByRole("button", { name: "Suchen und Befehle" }).click();
-  }
+async function search(page: Page, query: string) {
+  await page.getByRole("button", { name: "Suchen und Befehle" }).click();
   await page.getByRole("dialog").locator("input:visible").first().fill(query);
 }
 
@@ -67,7 +62,8 @@ const taskPanel = (page: Page) =>
   page.getByRole("button", { name: "Weitere Aktionen", exact: true }).waitFor();
 
 const SCREENS: Screen[] = [
-  { id: "heute", sizes: both, route: () => "/" },
+  { id: "start", sizes: both, route: () => "/" },
+  { id: "heute", sizes: both, route: () => "/?heute=true" },
   { id: "inbox", sizes: both, route: () => "/inbox" },
   {
     id: "panel",
@@ -101,8 +97,8 @@ const SCREENS: Screen[] = [
     id: "palette",
     sizes: both,
     route: () => "/",
-    prepare: async (page, mobile) => {
-      await search(page, mobile, "farn");
+    prepare: async (page) => {
+      await search(page, "farn");
       await page.waitForTimeout(800);
     },
   },
@@ -162,7 +158,13 @@ const SCREENS: Screen[] = [
       await link.first().waitFor();
     },
   },
-  { id: "team", sizes: both, route: () => "/team" },
+  {
+    id: "team",
+    sizes: both,
+    route: () => "/team",
+    // Whoever is stopped on you has walked over by then.
+    prepare: (page) => page.waitForTimeout(3000),
+  },
   { id: "verlauf", sizes: both, route: () => "/verlauf" },
   { id: "wiki-home", sizes: wide, route: () => "/wiki" },
   {
@@ -271,10 +273,10 @@ const SCREENS: Screen[] = [
   },
   {
     id: "more",
-    sizes: ["390"],
+    sizes: both,
     route: () => "/",
     prepare: async (page) => {
-      await page.getByRole("button", { name: /Mehr/ }).last().click();
+      await page.getByRole("button", { name: "Konto", exact: true }).click();
       await page.waitForTimeout(600);
     },
   },

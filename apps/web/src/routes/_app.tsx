@@ -14,6 +14,7 @@ import { AppShell } from "../shell/AppShell";
 import { areasQuery, placeArea, usePlaceVisible } from "../shell/areas";
 import { shellQueries, useMe } from "../shell/data";
 import { taskQuery } from "../tasks/queries";
+import { openRequestsQuery, openWorkQuery } from "../team/use-desks";
 
 type AppSearch = { t?: number; settings?: true };
 
@@ -55,7 +56,17 @@ export const Route = createFileRoute("/_app")({
     await Promise.all([
       queryClient.query(shellQueries.actors),
       queryClient.query(shellQueries.projects),
-      queryClient.query(shellQueries.inbox),
+      // The desks under every page read the open work.
+      queryClient.query(openWorkQuery).catch(() => null),
+      // Every card renders complete on the first paint: what the rows only
+      // point at (the agents' requests) comes with them.
+      queryClient
+        .query(shellQueries.inbox)
+        .then((rows) =>
+          rows.some((row) => row.requestId)
+            ? queryClient.query(openRequestsQuery).catch(() => null)
+            : null,
+        ),
       deps.t ? queryClient.query(taskQuery(deps.t)).catch(() => null) : null,
     ]);
   },

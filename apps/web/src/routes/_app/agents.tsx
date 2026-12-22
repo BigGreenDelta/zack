@@ -8,7 +8,6 @@ import { RecentAgentWork } from "../../agents/Connect";
 import { Connections } from "../../agents/Connections";
 import { PromptHero } from "../../agents/PromptHero";
 import { allAgentsQuery, promptQuery, tokensQuery } from "../../agents/queries";
-import { TeamTabs } from "../../agents/TeamTabs";
 import { useT } from "../../i18n";
 import { HandoffLog } from "../../inbox/RequestCards";
 import { PageColumn, PageHeader } from "../../shell/PageHeader";
@@ -56,7 +55,7 @@ function Section({
 }
 
 /**
- * `/agents`, Team's second tab: connect an agent (the prompt, other ways
+ * `/agents`: connect an agent (the prompt, other ways
  * inside it), your agents with what they did lately, and the settings that
  * are set once.
  */
@@ -65,11 +64,7 @@ function Agents() {
   const { neu } = Route.useSearch();
   return (
     <PageColumn>
-      <PageHeader
-        title={t("nav.agents")}
-        meta={t("webAgents.intro")}
-        tabs={<TeamTabs value="agents" />}
-      />
+      <PageHeader title={t("nav.agents")} meta={t("webAgents.intro")} />
       <div className="flex flex-col gap-10">
         <PromptHero />
         <Section

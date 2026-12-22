@@ -2,63 +2,65 @@
 
 The design system of the web app: tokens and materials in `src/styles.css`, components here.
 The idea and the rules are in `docs/DESIGN.md`. Every piece and state is on `/styleguide` (not
-linked in the rail).
+linked in the app).
 
 ## Idea
 
-Glass is structure, chrome is what you press and what you finished, Schimmer is an agent, and
-colour is light that means something. If a new screen needs a colour that means nothing, it
+Glass is structure, metal is what you press, the lamp burns while someone works, and colour
+always means something. If a new screen needs a colour that means nothing, it
 does not need the colour.
 
 ## Tokens
 
 Tailwind v4 theme variables. The palette is closed (`--color-*: initial`), so only these exist:
 
-| Purpose        | Utilities                                                                                      |
-| -------------- | ---------------------------------------------------------------------------------------------- |
-| Text           | `text-text`, `text-text-2`, `text-text-3`, `text-on-chrome`                                    |
-| Light          | `strom` (progress, focus), `glut` (urgent), `bernstein` (blocked), `minze` (approve), `silber` |
-| Tints on glass | `bg-fill-1`, `bg-fill-2`, `bg-fill-3`, `border-line`, `border-line-strong`, `bg-well`          |
-| Type           | `text-page`, `text-panel`, `text-title`, `text-lede`, `text-body`, `text-meta`, `text-eyebrow` |
-| Weight         | `font-normal` 450, `font-medium` 550, `font-semibold` 650                                      |
-| Radii          | `rounded-key`, `-control`, `-card`, `-panel`, `-window`, `-stack`, `rounded-full`              |
-| Easing         | `ease-[var(--ease-out)]`, `ease-[var(--ease-pop)]`                                             |
+| Purpose        | Utilities                                                                                       |
+| -------------- | ----------------------------------------------------------------------------------------------- |
+| Text           | `text-text`, `text-text-2`, `text-text-3`, `text-on-chrome`                                     |
+| Light          | `strom` (focus), `glut` (needs you), `lamp` (at work), `bernstein` (blocked), `minze` (checked) |
+| Tints on glass | `bg-fill-1`, `bg-fill-2`, `bg-fill-3`, `border-line`, `border-line-strong`, `bg-well`           |
+| Type           | `text-page`, `text-panel`, `text-title`, `text-lede`, `text-body`, `text-meta`, `text-eyebrow`  |
+| Weight         | `font-normal` 450, `font-medium` 550, `font-semibold` 650                                       |
+| Radii          | `rounded-key`, `-control`, `-card`, `-panel`, `-window`, `-stack`, `rounded-full`               |
+| Easing         | `ease-[var(--ease-out)]`, `ease-[var(--ease-pop)]`                                              |
 
 Variants: `hover-fine:` (hover on real pointers only; use it instead of `hover:`),
-`pointer-coarse:` (touch sizes), `rail-collapsed:`, `short:` (window under 780 px high),
-`standalone:` (installed app).
+`pointer-coarse:` (touch sizes), `tall:` (a wide window at least 860 px high), `standalone:`
+(installed app).
 
 ## Materials
 
 | Utility                                           | Use it for                                                                |
 | ------------------------------------------------- | ------------------------------------------------------------------------- |
+| `glass-pane` / `glass-dense`                      | What a page lies in / what lies on top of it (belongs to the shell)       |
 | `glass-sheet` + `rim`                             | Something modal: dialog, panel, menu                                      |
-| `glass-float`                                     | Something that floats over the page: dock, pill, toast                    |
+| `glass-float`                                     | Something that floats over the page: toast, tray, selection bar           |
 | `glass-tile`                                      | A card inside a page                                                      |
 | `glass-lit`                                       | The selected row                                                          |
 | `well`                                            | A field, a code block, anything sunken                                    |
+| `key`                                             | Brushed metal: what you press (use `Button`)                              |
 | `chrome-face`, `chrome-orb`                       | The one primary action (use `Button variant="primary"` and `Orb`)         |
-| `schimmer-ring`                                   | An agent                                                                  |
 | `segmented` + `segment`                           | A small toggle inside content (Fokus); page-level views use `PageTabs`    |
 | `select-capsule`, `select-field`                  | A native select in a toolbar, in a form                                   |
 | `text-lit`                                        | The page title                                                            |
 | `edge-glut`, `edge-bernstein`                     | Urgent and blocked edge light on a row or card                            |
 | `press`, `tabular`, `no-scrollbar`, `fade-bottom` | Press scale, tabular figures, hidden scrollbar, fade under the phone dock |
 
-Panes (`glass-clear`, `glass-smoke`) belong to the shell. Do not add `backdrop-filter` to
-anything that scrolls.
+Mark a pane `data-lens` and its rim bends what lies behind it (`lens.ts`, Chromium only); mark a
+key `data-key` and the pointer lights it. Do not add `backdrop-filter` to anything that scrolls
+or that holds `fixed` children: the glass of the page is a layer of its own behind `main`.
 
 ## Components
 
-- **Button, ButtonLink, Orb**: `primary` is chrome and there is one per view; `secondary`,
-  `ghost`, `danger`. `ButtonLink` is the same on an `<a>` (downloads). `Orb` is the round
+- **Button, ButtonLink, Orb**: `primary` is polished and there is one per view; `secondary` and
+  `danger` are plain keys, `ghost` is text. `ButtonLink` is the same on an `<a>` (downloads). `Orb` is the round
   chrome button (send, play, new task); `<Orb glass>` is the same shape without chrome, for a
   round control next to a primary action (the microphone in the composer).
 - **StateRing** and `ringState(task)`: the state of a task. `TaskCheck` in `tasks/` wraps it
   as the checkbox.
 - **Bead**: a project's light; take the hue from `useProjects().hue(slug)`.
 - **Chip, FieldChip**: a status label; a button that opens a picker.
-- **Avatar, ActorName**: people are circles, agents are rounded squares with a Schimmer ring.
+- **Avatar, ActorName**: people are circles, agents are rounded squares with a small robot.
 - **Input, Textarea, FieldMessage, `field`**: wells with a Strom focus edge. Add
   `data-own-size` to an input that sets its own font size, otherwise phones get 16 px.
 - **Dialog** (`placement` center, top or dock), **Sheet** (the task panel: right edge on
@@ -77,8 +79,8 @@ anything that scrolls.
 
 1. A row is a headline and a ring. Put secondary facts in `text-text-2` next to a bead, not in
    badges.
-2. One chrome action per view. Everything else is glass.
-3. Schimmer only for agents; drafts stay dashed; urgency is an edge light.
+2. One polished key per view.
+3. The lamp only while someone works; drafts stay dashed; urgency is an edge light.
 4. Text and its background must reach 4.5:1 where it actually sits. `text-text-3` is the
    faintest text there is; do not lower its opacity further.
 5. Keep the global focus ring: when a control sets `outline-none`, add
@@ -137,31 +139,22 @@ Every destination looks the same in these places, so the next screen should too:
 | Secondary actions | A ghost `…` button with `Menu` at the row's end (visible on touch, on hover with a mouse). Destructive entries use `tone: "danger"`; archiving is not destructive.                                                                    |
 | Undo              | Every reversible write offers `undoToast`/`useUndo()`; the toast says where the thing went.                                                                                                                                           |
 | Words             | Zack's own terms explain themselves where they appear: a tooltip or a quiet line from `shell/terms.ts`. Add new terms there.                                                                                                          |
-| Navigation        | A destination is one line in `shell/nav.ts` (in the right group) plus its key in `keyboard/shortcuts.ts`. The rail, the phone's **Mehr** (More) sheet and the palette read it.                                                        |
+| Navigation        | A destination is one line in `shell/nav.ts` (`navTabs` for the four places, `navPlaces` for the menu) plus its key in `keyboard/shortcuts.ts`. The bar, the menu and the palette read it.                                             |
 
 - Lists of tasks: `TaskList` (keyboard selection, virtualized, done animation) or `TaskRow`.
 - A block of related things: a `glass-tile rounded-[18px]` card. A filter: the chips in
   `views/FilterBar.tsx`.
-- Creating a task is the shell's job, and "Neue Aufgabe" has one rule a new person can predict:
-  on a wide screen it is always the chrome orb with its label at the foot of the rail, outside
-  the scrolling list; on a phone it is the orb beside the dock. Nothing floats over a list,
-  board or table. It opens the composer at the bottom of the work surface, seeded from the
-  route in `useNewTask()` (a project page seeds the project, the Pinnwand the Pinnwand, the
-  Backlog **Für später** (For later)). Do not add a second "new task" button (the Pinnwand's empty state is
-  the one exception).
-- The rail never pushes a destination out of view. Only the project tree under "Projekte"
-  shrinks: it scrolls in its own region (with a fade when more is below), and each area folds
-  (remembered per person on this browser, applied before first paint by `shell/rail-tiers`).
-  On short windows (`short:`, under 780 px) rows and gaps tighten and group labels become thin
-  dividers. Checked with 13
-  destinations and 13 projects at 1440 x 900 and 1440 x 700: all destinations visible.
-- Toasts sit at the bottom centre of the work surface (right of the rail). While something is
-  docked at the bottom (`takeBottom()` from `ui/Toast`, the composer uses it) they move to the
-  top, so they never cover its controls. While the detail panel (`Sheet`) is open they centre
-  in the space left of it; on a phone, where it fills the screen, they sit just above its
-  comment field (`takePanel()`, the `Sheet` calls it).
-- Leave room at the end of a scroll area (`PageColumn` has `pb-32`) so the last item clears
-  the phone dock.
+- Creating a task is the shell's job: the "+" in the bar, the first line of the start list and
+  `C` open the composer, seeded from the route in `useNewTask()` (a project page seeds the
+  project, the Pinnwand the Pinnwand, the Backlog **Für später** (For later)). Do not add another
+  "new task" button (the Pinnwand's empty state is the one exception).
+- The frame (`shell/AppShell.tsx`) is the bar, the page, the pile beside tasks and projects, and
+  the desks. `--desks` is the height of the desks on a wide screen, `--dock` what they cover on a
+  phone; anything `fixed` at the bottom adds both. `pageScroller()` is the element that scrolls.
+- Toasts sit above the desks on the left, clear of the pile and the panel. On a phone they sit
+  above the desks, and at the top while something is docked at the bottom (`takeBottom()` from
+  `ui/Toast`, the composer uses it) or a dialog is open; over the open detail panel they sit just
+  above its comment field (`takePanel()`, the `Sheet` calls it).
 - Agent runs: `TaskRunStatus`, `TaskRunHistory` and `TeamRuns` in `tasks/AgentRuns.tsx`.
 - Detail goes in a `Sheet`, a short choice in a `Dialog` or `BottomSheet`; never a side column
   on phones (`usePhone()`).

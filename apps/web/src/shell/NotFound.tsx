@@ -17,7 +17,7 @@ export function NotFoundPage() {
     <EmptyState
       className="min-h-[60vh]"
       action={
-        <Link to="/" className={linkClass}>
+        <Link to="/" search={{ heute: true }} className={linkClass}>
           {t("shell.goToday")}
         </Link>
       }
@@ -74,7 +74,7 @@ export function RouteError({ error }: ErrorComponentProps) {
               >
                 {t("shell.reload")}
               </button>
-              <a href="/" className={linkClass}>
+              <a href="/?heute=true" className={linkClass}>
                 {t("shell.goToday")}
               </a>
             </span>

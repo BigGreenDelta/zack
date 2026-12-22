@@ -226,7 +226,7 @@ export function DocMemoryTop({ doc }: { doc: DocDetail }) {
       {(doc.stale || doc.faded) && !doc.draft && (
         <div
           role="status"
-          className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-[16px] bg-bernstein/10 px-4 py-3 text-meta shadow-[inset_0_0_0_1px_rgb(255_196_90/0.36)]"
+          className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-[16px] bg-bernstein/10 px-4 py-3 text-meta shadow-[inset_0_0_0_1px_rgb(from_var(--color-bernstein)_r_g_b/0.36)]"
         >
           <span className="min-w-0 flex-1 text-text">
             {doc.faded
@@ -286,7 +286,7 @@ export function DocMemoryTop({ doc }: { doc: DocDetail }) {
             return (
               <div
                 key={sug.id}
-                className="wiki-suggestion rounded-[16px] bg-glut/10 px-4 py-3 text-meta shadow-[inset_0_0_0_1px_rgb(255_111_74/0.34)]"
+                className="wiki-suggestion rounded-[16px] bg-glut/10 px-4 py-3 text-meta shadow-[inset_0_0_0_1px_rgb(from_var(--color-glut)_r_g_b/0.34)]"
               >
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="min-w-0">

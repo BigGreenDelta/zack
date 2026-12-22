@@ -72,7 +72,7 @@ export function ExperimentsView({
                   className={cx(
                     "glass-tile relative flex flex-col gap-3 rounded-[18px] p-4 sm:p-5",
                     exp.isOverdue &&
-                      "shadow-[inset_0_0_0_1px_rgb(255_111_74/0.4)]",
+                      "shadow-[inset_0_0_0_1px_rgb(from_var(--color-glut)_r_g_b/0.4)]",
                   )}
                 >
                   {exp.isOverdue && (

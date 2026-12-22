@@ -274,7 +274,7 @@ export function VoiceRow({
               aria-pressed={live}
               disabled={busy || stage === "requesting" || stage === "stopping"}
               onClick={stop}
-              className="bg-glut-deep shadow-[inset_0_1px_0_rgb(255_255_255/0.2),0_0_0_2px_var(--color-glut),0_0_22px_rgb(255_111_74/0.6)]"
+              className="bg-glut-deep shadow-[inset_0_1px_0_rgb(255_255_255/0.2),0_0_0_2px_var(--color-glut),0_0_22px_rgb(from_var(--color-glut)_r_g_b/0.6)]"
             >
               <span className="size-[30%] rounded-[3px] bg-glut" />
             </Orb>

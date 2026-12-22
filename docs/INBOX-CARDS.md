@@ -69,7 +69,7 @@ One shared answer, `packages/core/src/inbox-cards.ts` (`@zack/core/inbox-cards`)
 every row which card it belongs to (`inboxCardKey`: an assigned and an answer row of one task
 are one card) and whether that card waits (`inboxRowRole`; the draft decision itself stays in
 `ops/records.ts`). `inbox.list` stamps `card` and the card's `role` on every row, and every
-number a person sees is `waitingCards(rows).length`: the pile, the header, the rail, the app
+number a person sees is `waitingCards(rows).length`: the pile, your desk, the app
 badge, the push badge, `prime` and Slack's digest. Card types do not carry a placement rule:
 the registry puts a card in Notiert when all its rows are records. A mention and a draft
 taken from a source wait for a person, so they are pile cards, also when the person's own agent

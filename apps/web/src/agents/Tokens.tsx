@@ -208,7 +208,7 @@ function SecretOnce({ token, onDone }: { token: string; onDone: () => void }) {
   const t = useT();
   const { copied, copy } = useCopy();
   return (
-    <div className="mb-2 flex flex-col gap-2.5 rounded-[14px] bg-strom/10 p-3.5 shadow-[inset_0_0_0_1px_rgb(111_157_255/0.4)]">
+    <div className="mb-2 flex flex-col gap-2.5 rounded-[14px] bg-strom/10 p-3.5 shadow-[inset_0_0_0_1px_rgb(from_var(--color-strom)_r_g_b/0.4)]">
       <p className="text-meta text-text">
         {t("webAgents.oneTimeToken", { variable: slot })
           .split(slot)

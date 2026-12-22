@@ -1,12 +1,10 @@
-import { useEffect, useRef, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import { useLanguage, useT } from "../i18n";
 import { useActors, useMe, useProjects } from "../shell/data";
-import { timeAgo } from "../tasks/model";
+import { type Actor, timeAgo } from "../tasks/model";
 import { Avatar } from "../ui/Avatar";
-import { Bead } from "../ui/Bead";
-import { kbdOnChrome } from "../ui/Button";
 import { cx } from "../ui/cx";
-import { IconSpark } from "../ui/icons";
+import { IconArrowRight, IconInbox } from "../ui/icons";
 import { Kbd } from "../ui/Kbd";
 import type { Card, CardOption, CardReply } from "./contract";
 
@@ -25,6 +23,9 @@ export function CardFrame({
   onReply,
   onToggleDetail,
   replyRefs,
+  step,
+  footer,
+  numbered = true,
 }: {
   card: Card;
   /** The top card: its controls work. */
@@ -38,6 +39,12 @@ export function CardFrame({
   replyRefs?: (
     index: number,
   ) => (element: HTMLInputElement | HTMLButtonElement | null) => void;
+  /** Where in the pile it lies ("1 von 4"), as the way to all of them. */
+  step?: ReactNode;
+  /** The quiet row at the foot: put away, next, back. */
+  footer?: ReactNode;
+  /** The keys 1 to 4 answer here, so the answers show them. */
+  numbered?: boolean;
 }) {
   const t = useT();
   const actors = useActors();
@@ -47,7 +54,6 @@ export function CardFrame({
   const kind = sender?.kind ?? card.from?.kind ?? null;
   const agent = kind === "agent";
   const project = card.project ? projects.bySlug.get(card.project) : undefined;
-  const hue = card.project ? projects.hue(card.project) : undefined;
   const hasDetail = !!card.detail;
   // Requests can contain whole key collections. Keep the decision buttons
   // together outside a single scrolling region, even on a short phone.
@@ -74,8 +80,6 @@ export function CardFrame({
       element.removeEventListener("scroll", measure);
     };
   }, [card, detailOpen]);
-  /** A blocker, not a note: an agent's question, or someone stopped until you act. */
-  const waitsOnYou = !!card.question || !!card.waiting;
   const owner = sender?.ownerId ? actors.byId.get(sender.ownerId) : undefined;
   const source: Source = !card.from
     ? "system"
@@ -84,16 +88,12 @@ export function CardFrame({
       : !owner || owner.id === me.id
         ? "own"
         : "other";
-  // A person is named right below with their face: only an agent's or the
-  // system's origin needs a ribbon of its own.
-  const ribbon =
-    source === "person"
-      ? null
-      : source === "own"
-        ? t("webInbox.yourAgent")
-        : source === "other"
-          ? t("webInbox.agentOf", { owner: owner?.name ?? "" })
-          : "Zack";
+  const receiver = card.to ? actors.byHandle.get(card.to.handle) : undefined;
+  const name = card.from
+    ? sender?.kind === "human"
+      ? sender.name
+      : card.from.handle
+    : "Zack";
 
   const choices = card.selection && (
     <fieldset disabled={!active} className="grid min-w-0 gap-1">
@@ -148,7 +148,7 @@ export function CardFrame({
         !keyChoices && "pt-1 pb-3",
       )}
     >
-      {card.facts.map(({ name, value }) => (
+      {card.facts.map(({ name, value, words }) => (
         <div
           key={name}
           className={
@@ -161,7 +161,8 @@ export function CardFrame({
           <dd
             className={cx(
               "text-[13.5px] whitespace-pre-wrap text-text",
-              !keyChoices && "font-mono",
+              !keyChoices && !words && "font-mono",
+              words && "text-[15px]",
             )}
           >
             {value}
@@ -171,19 +172,16 @@ export function CardFrame({
     </dl>
   );
 
+  // A row of its own for the answer that is meant and for every answer that
+  // says what it leads to; short refusals share a row.
+  const wide = (option: CardOption) =>
+    option.tone === "primary" || !!card.question || !!option.hint;
+  const short = card.options.filter((option) => !wide(option)).length;
   return (
     <div
-      className="relative flex max-h-[max(360px,calc(100dvh-220px-var(--dock,0px)))] min-w-0 flex-col gap-3 overflow-y-auto overscroll-contain tabular-nums wrap-anywhere [scrollbar-gutter:stable_both-edges] [&_button]:touch-manipulation px-4 pt-4 pb-[18px] max-md:gap-2"
+      className="relative flex h-full min-h-[inherit] min-w-0 flex-col gap-3 overflow-y-auto max-md:max-h-[max(400px,calc(100dvh-118px-var(--dock)-var(--safe-top)-var(--card-top,0px)))] md:overscroll-contain px-[22px] pt-5 pb-3 tabular-nums wrap-anywhere no-scrollbar max-md:gap-2.5 max-md:px-4 max-md:pt-4 [&_button]:touch-manipulation"
       data-form={card.question ? "question" : undefined}
     >
-      {/* Someone is stopped until you act: the card is lit from its top edge. */}
-      {waitsOnYou && (
-        <span
-          aria-hidden="true"
-          className="edge-glut pointer-events-none absolute top-0 left-1/2 h-[3px] w-28 -translate-x-1/2 rounded-b-full"
-        />
-      )}
-
       {/* biome-ignore lint/a11y/noStaticElementInteractions: keyboard users can scroll the request without moving the stack */}
       <div
         ref={request ? body : undefined}
@@ -194,74 +192,63 @@ export function CardFrame({
         className={
           request
             ? cx(
-                "flex min-h-24 flex-col gap-3 overflow-y-auto touch-pan-y outline-none focus-visible:outline-2 focus-visible:outline-strom max-md:gap-2 [&>*]:shrink-0",
+                "no-scrollbar flex min-h-24 flex-col gap-3 overflow-y-auto touch-pan-y rounded-[10px] outline-none focus-visible:outline-2 focus-visible:outline-strom max-md:gap-2.5 [&>*]:shrink-0",
                 clipped &&
                   "[mask-image:linear-gradient(to_bottom,#000_calc(100%-22px),transparent)]",
               )
             : "contents"
         }
       >
-        {ribbon && (
-          <div className="relative flex shrink-0 items-center gap-2">
-            <SourceRibbon source={source} label={ribbon} />
-            {keyChoices && (
-              <span className="ml-auto shrink-0 text-meta font-medium text-glut-ink">
-                {card.eyebrow}
-              </span>
-            )}
-          </div>
-        )}
-
-        {/* A key checklist already names the agent in the heading. */}
-        {(!keyChoices || !ribbon) && (
-          <div className="relative flex min-h-[38px] shrink-0 items-center gap-2.5 text-[14.5px] leading-5">
-            {card.from &&
-              (sender ? (
-                <Avatar
-                  actor={sender}
-                  size="lg"
-                  me={card.from.handle === me.handle}
-                />
-              ) : (
-                <span aria-hidden="true" className="size-[38px] shrink-0" />
-              ))}
-            <div className="grid min-w-0 flex-1 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-2.5">
-              {card.from && (
-                <span
-                  className={cx(
-                    request ? "wrap-anywhere text-text" : "truncate text-text",
-                    agent
-                      ? "font-mono text-[13.5px] font-medium"
-                      : "font-semibold",
-                  )}
-                >
-                  {sender?.kind === "human" ? sender.name : card.from.handle}
-                </span>
-              )}
-              <span
-                className={cx(
-                  "col-start-2 row-start-1 text-meta font-medium",
-                  card.chip === "gold" ? "text-glut-ink" : "text-text-2",
-                )}
-              >
-                {card.eyebrow}
-              </span>
-              <Sub
-                card={card}
-                project={project?.name}
-                hue={hue}
-                className={card.from ? "col-span-2" : "col-start-1 row-start-1"}
+        <div
+          className="relative flex shrink-0 items-center gap-[11px]"
+          data-source={source}
+        >
+          <Face
+            handle={card.from?.handle}
+            actor={sender}
+            me={card.from?.handle === me.handle}
+          />
+          {card.to && (
+            <>
+              <IconArrowRight
+                size={14}
+                aria-hidden="true"
+                className="-mx-1 shrink-0 text-text-2"
               />
-            </div>
+              <Face handle={card.to.handle} actor={receiver} />
+            </>
+          )}
+          <div className="grid min-w-0 flex-1 gap-px">
+            <span className="flex h-5 min-w-0 items-center gap-2 text-body leading-5 text-text">
+              <span className="min-w-0 flex-1 truncate font-semibold">
+                {name}
+                {card.to && (
+                  <span className="font-normal text-text-2">
+                    {" "}
+                    {t("desks.handsShort", { to: card.to.handle })}
+                  </span>
+                )}
+              </span>
+              {step}
+            </span>
+            <Sub
+              card={card}
+              active={active}
+              project={project?.name}
+              owner={source === "other" ? owner?.name : undefined}
+            />
           </div>
-        )}
+        </div>
 
         <h2
           className={cx(
-            "relative shrink-0 font-semibold tracking-[-0.024em] text-balance text-text",
-            !request && "line-clamp-3",
-            request && "max-sm:text-[20px] max-sm:leading-6",
-            keyChoices ? "text-[20px] leading-6" : "text-[25px] leading-[29px]",
+            "relative mt-1 shrink-0 font-semibold tracking-[-0.024em] text-balance hyphens-auto text-text",
+            !request && "line-clamp-4",
+            keyChoices
+              ? "text-[21px] leading-[25px]"
+              : card.title.length > 90
+                ? "text-[21px] leading-[26px] tall:text-[24px] tall:leading-[29px]"
+                : "text-[24px] leading-[28px] tall:text-[29px] tall:leading-[33px]",
           )}
         >
           {card.title}
@@ -295,7 +282,7 @@ export function CardFrame({
           }}
           ref={request ? undefined : body}
           className={cx(
-            "relative min-h-0 shrink overscroll-contain rounded-[10px] outline-none focus-visible:outline-2 focus-visible:outline-strom",
+            "relative min-h-0 shrink md:overscroll-contain rounded-[10px] outline-none focus-visible:outline-2 focus-visible:outline-strom",
             request
               ? "empty:hidden"
               : detailOpen || card.facts
@@ -316,7 +303,7 @@ export function CardFrame({
           ) : (
             <>
               {card.body && (
-                <p className="text-[16.5px] leading-6 whitespace-pre-line text-contrast/90">
+                <p className="text-[16px] leading-6 whitespace-pre-line text-text-2">
                   {card.body}
                 </p>
               )}
@@ -329,8 +316,13 @@ export function CardFrame({
           <div className="relative flex shrink-0 items-start gap-3">
             <p
               className={cx(
-                "min-w-0 flex-1 text-[15.5px] leading-[22px] font-medium",
-                card.askTone === "danger" ? "text-glut-ink" : "text-text",
+                "min-w-0 flex-1",
+                card.askTone === "quiet"
+                  ? "text-meta text-text-2"
+                  : "text-[15px] leading-[22px] font-medium",
+                card.askTone === "danger"
+                  ? "text-glut-ink"
+                  : card.askTone !== "quiet" && "text-text",
                 !card.ask && "invisible",
               )}
             >
@@ -342,7 +334,7 @@ export function CardFrame({
                 tabIndex={active ? 0 : -1}
                 onClick={onToggleDetail}
                 aria-expanded={detailOpen}
-                className="press -my-[8px] flex min-h-11 shrink-0 items-center gap-1.5 rounded-control px-2 text-meta font-medium text-strom-ink outline-none focus-visible:outline-2 focus-visible:outline-strom"
+                className="press touch-hit flex min-h-7 shrink-0 items-center gap-1.5 rounded-control px-2 text-meta font-medium text-text-2 underline decoration-line-strong underline-offset-4 outline-none hover-fine:text-text focus-visible:outline-2 focus-visible:outline-strom"
               >
                 {detailOpen ? t("webInbox.less") : t("webInbox.details")}
                 <Kbd keys={["D"]} />
@@ -354,15 +346,7 @@ export function CardFrame({
         {!keyChoices && choices}
         {keyChoices && detailOpen && card.detail}
       </div>
-      <div
-        className={cx(
-          "relative shrink-0 gap-2",
-          keyChoices
-            ? "grid grid-cols-2 [&>div]:col-span-2 [&:has(>div)>button]:col-span-2 [&>.chrome-face]:col-span-2"
-            : "flex flex-col",
-          request && "border-t border-line pt-2",
-        )}
-      >
+      <div className="relative mt-auto grid shrink-0 grid-cols-2 gap-[9px] pt-1">
         {card.options.map((option, index) =>
           // Open already: the way to the details has done its job.
           option.details && detailOpen ? null : (
@@ -370,6 +354,8 @@ export function CardFrame({
               key={option.label}
               option={option}
               index={index}
+              numbered={numbered}
+              wide={wide(option) || (short % 2 === 1 && lastShort(card, index))}
               tall={!!card.question}
               armed={armed === option.label}
               disabled={!active || !!option.disabled}
@@ -384,65 +370,110 @@ export function CardFrame({
             startClosed={keyChoices}
             disabled={!active}
             first={index === 0}
+            named={!!reply.secret || (card.replies?.length ?? 0) > 1}
             inputRef={active ? replyRefs?.(index) : undefined}
             onSubmit={(value) => onReply(reply, value)}
           />
         ))}
         {!card.selection && !card.options.length && !card.replies?.length && (
-          <p className="text-meta text-text-2">{t("webInbox.noOptions")}</p>
+          <p className="col-span-2 text-meta text-text-2">
+            {t("webInbox.noOptions")}
+          </p>
         )}
+        {footer && <div className="col-span-2">{footer}</div>}
       </div>
     </div>
   );
 }
 
-/** Project, time, number. What is too long gives way to an ellipsis; the line never wraps. */
+/** The last of the short answers: alone in its row, it takes all of it. */
+const lastShort = (card: Card, index: number) =>
+  !card.options
+    .slice(index + 1)
+    .some((option) => option.tone !== "primary" && !option.hint);
+
+/** Who: their disc, or the agent's plate, large and in full contrast. */
+function Face({
+  handle,
+  actor,
+  me,
+}: {
+  handle?: string;
+  actor?: Actor;
+  me?: boolean;
+}) {
+  if (actor) return <Avatar actor={actor} size="lg" me={me} />;
+  return (
+    <span
+      aria-hidden="true"
+      title={handle}
+      className="grid size-9 shrink-0 place-items-center rounded-[11px] bg-fill-2 text-text-2"
+    >
+      <IconInbox size={16} />
+    </span>
+  );
+}
+
+/** What it is, whose agent, project, number (which opens it), time. */
 function Sub({
   card,
+  active,
   project,
-  hue,
-  className,
+  owner,
 }: {
   card: Card;
+  active: boolean;
   project?: string;
-  hue?: string | null;
-  className?: string;
+  /** Whose agent it is, unless it is one of yours. */
+  owner?: string;
 }) {
   const t = useT();
   const language = useLanguage();
   const facts = [
+    // Two faces and an arrow already say that it is a hand-over.
+    !card.to && card.eyebrow,
+    owner && t("webInbox.agentOf", { owner }),
+    project,
     card.from?.viaAgent &&
       t("taskHandover.viaAgent", { agent: card.from.viaAgent }),
-    card.at && timeAgo(card.at, undefined, language),
     ...(card.meta ?? []),
+    card.at && timeAgo(card.at, undefined, language),
   ].filter((fact): fact is string => !!fact);
   return (
-    <span
-      className={cx(
-        "flex min-w-0 items-center text-meta text-text-2",
-        className,
-      )}
-    >
-      {project && (
-        <span className="flex min-w-[4ch] items-center gap-1.5" title={project}>
-          <Bead hue={hue} />
-          <span className="truncate">{project}</span>
-        </span>
-      )}
+    // One line: what does not fit whole is left out, never cut in the middle.
+    <span className="flex h-[18px] min-w-0 flex-wrap overflow-hidden text-meta text-text-2">
       {facts.map((fact, index) => (
-        <span
-          key={fact}
-          className={cx(
-            "whitespace-pre",
-            fact.length > 16 ? "min-w-[6ch] truncate" : "shrink-0",
-          )}
-        >
-          {(project || index > 0) && (
+        <span key={fact} className="flex max-w-full min-w-0 whitespace-pre">
+          {index > 0 && (
             <span aria-hidden="true" className="text-text-3">
               {" · "}
             </span>
           )}
-          {fact}
+          {card.open && /^Z-\d+$/.test(fact) ? (
+            <button
+              type="button"
+              tabIndex={active ? 0 : -1}
+              onClick={card.open}
+              title={t("webInbox.open")}
+              aria-label={`${t("webInbox.open")}: ${fact}`}
+              className="touch-hit rounded-[4px] underline decoration-line-strong underline-offset-3 outline-none hover-fine:text-text focus-visible:outline-solid"
+            >
+              {fact}
+            </button>
+          ) : (
+            <span
+              // "vor 2 Minuten" may be a minute older by the first paint.
+              suppressHydrationWarning
+              className={cx(
+                "truncate",
+                fact === card.eyebrow &&
+                  card.chip === "gold" &&
+                  "font-medium text-glut-ink",
+              )}
+            >
+              {fact}
+            </span>
+          )}
         </span>
       ))}
     </span>
@@ -451,46 +482,18 @@ function Sub({
 
 type Source = "person" | "own" | "other" | "system";
 
-/**
- * Where it comes from when the header cannot say it: your own agent is a
- * blue plate with the spark, another person's agent the same spark on a
- * dashed outline. A person needs none; their face and name sit right below.
- */
-function SourceRibbon({ source, label }: { source: Source; label: string }) {
-  return (
-    <span
-      data-source={source}
-      className={cx(
-        "flex min-w-0 shrink items-center gap-1.5 rounded-full py-1 pr-3 pl-2.5 text-meta font-semibold",
-        source === "own" &&
-          "bg-strom/25 text-strom-ink shadow-[inset_0_0_0_1px_rgb(111_157_255/0.55)]",
-        source === "other" &&
-          "text-strom-ink shadow-[inset_0_0_0_1.5px_rgb(111_157_255/0.55)] [background-image:repeating-linear-gradient(135deg,rgb(111_157_255/0.16)_0_6px,transparent_6px_12px)]",
-        source === "system" && "bg-fill-2 text-text-2",
-      )}
-    >
-      {(source === "own" || source === "other") && (
-        <IconSpark size={13} aria-hidden="true" />
-      )}
-      <span className="truncate">{label}</span>
-    </span>
-  );
-}
-
 const optionTone = {
-  plain:
-    "bg-fill-2 text-text shadow-[inset_0_0_0_1px_var(--color-line),inset_0_1px_0_rgb(255_255_255/0.1)] hover-fine:bg-fill-3 active:bg-fill-3",
-  primary: cx(
-    "chrome-face font-semibold hover-fine:brightness-[1.06] active:brightness-[0.92]",
-    kbdOnChrome,
-  ),
-  danger:
-    "bg-glut/15 text-glut-ink-soft shadow-[inset_0_0_0_1px_rgb(255_111_74/0.42)] hover-fine:bg-glut/25 active:bg-glut/25",
+  plain: "key hover-fine:brightness-[1.08]",
+  primary: "chrome-face hover-fine:brightness-[1.04]",
+  danger: "key hover-fine:brightness-[1.08]",
 };
 
+/** One answer as a key of metal; the one that is meant is polished. */
 function OptionRow({
   option,
   index,
+  numbered,
+  wide,
   tall,
   armed,
   disabled,
@@ -498,45 +501,75 @@ function OptionRow({
 }: {
   option: CardOption;
   index: number;
+  numbered: boolean;
+  /** It has the row to itself. */
+  wide: boolean;
   tall: boolean;
   armed: boolean;
   disabled: boolean;
   onChoose: () => void;
 }) {
   const t = useT();
+  const primary = option.tone === "primary";
+  const hint = armed ? t("webInbox.again") : option.hint;
   return (
     <button
       type="button"
+      data-key
+      data-option={option.tone ?? "plain"}
       disabled={disabled}
       tabIndex={disabled ? -1 : 0}
       onClick={onChoose}
-      aria-keyshortcuts={String(index + 1)}
+      aria-keyshortcuts={numbered ? String(index + 1) : undefined}
       className={cx(
-        "press flex w-full items-center gap-3 rounded-[15px] px-4 text-left text-title font-medium outline-none transition-[background-color,filter,transform] duration-150 ease-out focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-strom",
-        tall ? "min-h-14" : "min-h-12",
+        "press flex w-full min-w-0 items-center gap-3 rounded-[15px] text-left outline-none transition-[filter,transform] duration-150 ease-out focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-strom",
+        wide ? "col-span-2 px-3.5 py-1.5" : "justify-center px-3 py-1.5",
+        primary
+          ? "min-h-[58px] tall:min-h-[66px]"
+          : tall
+            ? "min-h-[52px] tall:min-h-[58px]"
+            : "min-h-[46px]",
         optionTone[option.tone ?? "plain"],
         option.disabled && "opacity-50",
-        armed && "outline-2 outline-offset-2 outline-strom",
+        armed && "outline-2 outline-offset-2 outline-lamp",
       )}
     >
-      <Kbd keys={[String(index + 1)]} />
-      <span className="min-w-0 flex-1 py-1 wrap-anywhere" title={option.label}>
-        {option.label}
-      </span>
-      {armed ? (
-        <span className="shrink-0 text-meta font-semibold">
-          {t("webInbox.again")}
+      {numbered && (
+        <span
+          aria-hidden="true"
+          className="min-w-6 shrink-0 text-center text-[16px] leading-none font-semibold pointer-coarse:hidden"
+        >
+          {index + 1}
         </span>
-      ) : (
-        option.hint && (
-          <span
-            className="max-w-2/5 py-1 text-right wrap-anywhere text-meta font-medium opacity-90"
-            title={option.hint}
-          >
-            {option.hint}
-          </span>
-        )
       )}
+      <span
+        className={cx(
+          "min-w-0",
+          wide && (numbered ? "flex-1 pointer-coarse:pl-1" : "flex-1 pl-1"),
+        )}
+        title={option.label}
+      >
+        <span
+          className={cx(
+            "block font-semibold wrap-anywhere",
+            primary && option.label.length <= 60
+              ? "text-[18px] leading-[22px] tall:text-[19px]"
+              : "text-[15.5px] leading-5",
+          )}
+        >
+          {option.label}
+        </span>
+        {hint && (
+          <span
+            className={cx(
+              "block text-[13.5px] leading-[17px] wrap-anywhere",
+              primary ? "opacity-80" : "text-text-2",
+            )}
+          >
+            {hint}
+          </span>
+        )}
+      </span>
     </button>
   );
 }
@@ -546,6 +579,7 @@ function ReplyRow({
   startClosed,
   disabled,
   first,
+  named,
   inputRef,
   onSubmit,
 }: {
@@ -553,6 +587,8 @@ function ReplyRow({
   startClosed: boolean;
   disabled: boolean;
   first: boolean;
+  /** The button says its name instead of showing an arrow. */
+  named: boolean;
   inputRef?: (element: HTMLInputElement | HTMLButtonElement | null) => void;
   onSubmit: (value: string) => void;
 }) {
@@ -596,8 +632,8 @@ function ReplyRow({
         disabled={disabled}
         className={
           secret
-            ? "well h-12 w-full rounded-[15px] px-4 text-left text-text"
-            : "min-h-11 text-meta font-medium text-strom-ink"
+            ? "well col-span-2 h-12 w-full rounded-[15px] px-4 text-left text-text"
+            : "col-span-2 min-h-11 text-meta font-medium text-text-2"
         }
         onClick={() => {
           focusOnOpen.current = true;
@@ -608,9 +644,9 @@ function ReplyRow({
       </button>
     );
   return (
-    <div>
+    <div className="col-span-2">
       <form
-        className="flex min-h-12 items-center gap-2"
+        className="well relative flex min-h-[46px] items-center rounded-[15px] transition-[box-shadow,background-color] duration-150 ease-out focus-within:bg-well-focus focus-within:shadow-[inset_0_0_0_1.5px_var(--color-strom)]"
         onKeyDownCapture={(event) => {
           if (!secret || event.key !== "Escape") return;
           event.preventDefault();
@@ -671,23 +707,33 @@ function ReplyRow({
               )
                 event.stopPropagation();
             }}
-            className="well h-12 w-full min-w-0 rounded-[15px] pr-12 pl-4 max-md:px-2 text-base text-text outline-none transition-[box-shadow,background-color] duration-150 ease-out placeholder:text-text-3 focus:bg-well-focus focus:shadow-[inset_0_0_0_1.5px_var(--color-strom),0_0_0_4px_rgb(111_157_255/0.22)]"
+            className="h-[46px] w-full min-w-0 rounded-[15px] bg-transparent pr-2 pl-4 text-[15.5px] text-text outline-none placeholder:text-text-3"
           />
           {first && (
             <Kbd
               keys={["R"]}
-              className="pointer-events-none absolute right-3"
+              className={cx(
+                "pointer-events-none absolute right-1",
+                (filled || !!value) && "opacity-0",
+              )}
             />
           )}
         </label>
         <button
           type="submit"
+          aria-label={named ? undefined : reply.label}
+          title={named ? undefined : reply.label}
           disabled={
             disabled || (secret ? !filled : !value.trim() && !reply.optional)
           }
-          className="press min-h-12 max-w-1/2 shrink-0 rounded-[15px] bg-fill-2 px-2 py-1 text-[14.5px] font-semibold text-text shadow-[inset_0_0_0_1px_var(--color-line)] outline-none hover-fine:bg-fill-3 focus-visible:outline-2 focus-visible:outline-strom disabled:opacity-40"
+          className={cx(
+            "press m-1 grid min-h-[38px] shrink-0 place-items-center rounded-[11px] text-text outline-none hover-fine:bg-fill-2 focus-visible:outline-2 focus-visible:outline-strom disabled:text-text-3",
+            named
+              ? "max-w-1/2 px-3 text-[14.5px] font-semibold"
+              : "w-[38px] pointer-coarse:w-11",
+          )}
         >
-          {reply.label}
+          {named ? reply.label : <IconArrowRight size={17} />}
         </button>
       </form>
       {reply.note && (

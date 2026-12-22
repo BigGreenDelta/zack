@@ -214,7 +214,7 @@ export function PipelineView({
   return (
     <div className="flex flex-col gap-4">
       {validatingCount > 3 && (
-        <div className="relative rounded-card bg-bernstein/10 px-4 py-2.5 text-meta text-text shadow-[inset_0_0_0_1px_rgb(255_196_90/0.32)]">
+        <div className="relative rounded-card bg-bernstein/10 px-4 py-2.5 text-meta text-text shadow-[inset_0_0_0_1px_rgb(from_var(--color-bernstein)_r_g_b/0.32)]">
           <span
             aria-hidden="true"
             className="edge-bernstein absolute top-2.5 bottom-2.5 left-0 w-[3px] rounded-full"
@@ -297,7 +297,7 @@ function PipelineColumnBox({
       className={cx(
         "flex min-h-[58vh] flex-col rounded-[20px] p-1.5 transition-[background-color,box-shadow] duration-150",
         over
-          ? "bg-strom/12 shadow-[inset_0_0_0_1.5px_rgb(111_157_255/0.55)]"
+          ? "bg-strom/12 shadow-[inset_0_0_0_1.5px_rgb(from_var(--color-strom)_r_g_b/0.55)]"
           : "bg-lane shadow-[inset_0_0_0_1px_rgb(255_255_255/0.04)]",
       )}
     >

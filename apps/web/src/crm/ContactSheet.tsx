@@ -293,7 +293,8 @@ const dots: Record<CrmStage, string> = {
   lead: "shadow-[inset_0_0_0_1.5px_var(--color-text-3)]",
   contacted: "bg-text-3",
   meeting: "bg-strom/65",
-  proposal: "bg-strom shadow-[0_0_0_2.5px_rgb(111_157_255/0.22)]",
+  proposal:
+    "bg-strom shadow-[0_0_0_2.5px_rgb(from_var(--color-strom)_r_g_b/0.22)]",
   won: "bg-minze",
   lost: "bg-text-3/45",
 };

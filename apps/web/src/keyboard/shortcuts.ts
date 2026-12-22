@@ -69,7 +69,6 @@ export const shortcuts = {
     group: "general",
     help: true,
   },
-  rail: { keys: ["["], label: "webKeyboard.railShort", group: "general" },
   close: {
     keys: ["Escape"],
     label: "common.close",

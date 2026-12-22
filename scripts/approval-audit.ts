@@ -116,11 +116,15 @@ try {
     for (const [w, h, look] of [
       [390, 844, "light"],
       [1440, 900, "dark"],
-      [320, 640, "glut"],
+      [320, 640, "dark"],
       [390, 844, "dark"],
       [1440, 900, "light"],
     ] as const) {
-      const { context, p, open, shot, visible } = await screen(w, h, look);
+      const { context, p, button, open, shot, visible } = await screen(
+        w,
+        h,
+        look,
+      );
       await open(`/inbox?r=${id}`, /Alle freigeben/);
       await p
         .getByText("2 Karten warten auf dich", { exact: true })
@@ -137,12 +141,17 @@ try {
       }
       await visible(/Alle freigeben/);
       await visible(/Ablehnen/);
-      await open(`/inbox?r=${row.id}`, /Einmal erlauben/);
+      await open(`/inbox?r=${row.id}`, /Freigeben/);
       await shot("handoff");
-      await visible(/Einmal erlauben/);
+      await visible(/Freigeben/);
       await visible(/Ablehnen/);
       await open("/schluessel", /Alle freigeben/);
       await shot("collection");
+      // On the smallest phone the card starts below the page's own title.
+      if (w === 320)
+        await button(/Ablehnen/).evaluate((b: HTMLButtonElement) =>
+          b.scrollIntoView({ block: "nearest", behavior: "instant" }),
+        );
       await visible(/Alle freigeben/);
       await visible(/Ablehnen/);
       await context.close();
@@ -160,8 +169,8 @@ try {
       ]);
       assert((await response.json()).ok, `failed ${name}`);
     };
-    await open("/inbox", /Alle freigeben|Einmal erlauben/);
-    await button(/^Liste$/).click();
+    await open("/inbox", /Alle freigeben|Freigeben/);
+    await button(/^1 von \d+$/).click();
     const list = p.getByRole("list", { name: "Karten" });
     await list.getByText(/STAGING_API_KEY/).waitFor();
     const rows = await list.getByRole("listitem").allTextContents();
@@ -172,8 +181,8 @@ try {
     );
     await shot("list");
     await button(/^Stapel$/).click();
-    await open(`/inbox?r=${row.id}`, /Einmal erlauben/);
-    await submit(/Einmal erlauben/, "request.decide");
+    await open(`/inbox?r=${row.id}`, /Freigeben/);
+    await submit(/Freigeben/, "request.decide");
     assert.equal((await get(row.id)).asksYou, false);
     await op(ops, "request.deliver", {
       id: row.id,

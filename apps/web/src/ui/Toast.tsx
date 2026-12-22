@@ -31,8 +31,7 @@ export function takeBottom() {
   };
 }
 /**
- * The detail panel is open: on a wide screen toasts shift left of the 480 px
- * panel; on a phone they sit just above its comment field.
+ * The detail panel is open: on a phone toasts sit just above its comment field.
  */
 export function takePanel() {
   panelOpen += 1;
@@ -72,8 +71,8 @@ function trackTransient(
 }
 
 /**
- * The one toaster: anchored bottom-right on desktop (away from the centred
- * composer and top-right page actions), and above the dock on phones. Clears
+ * The one toaster: above the desks on the left on desktop (away from the
+ * composer, the pile and the panel), and above the desks on phones. Clears
  * transient toasts on route navigation so stale notices never stick across pages.
  */
 export function Toaster() {
@@ -108,26 +107,23 @@ export function Toaster() {
   return (
     <SonnerToaster
       position={
-        topOnPhone ? "top-center" : phone ? "bottom-center" : "bottom-right"
+        topOnPhone ? "top-center" : phone ? "bottom-center" : "bottom-left"
       }
       offset={
         phone
           ? 16
-          : {
-              bottom: 24,
-              right: panel ? 514 : 24,
-            }
+          : pathname === "/team"
+            ? // Clear of my desk and whoever stands there.
+              { bottom: 34, left: "calc(max(18px, 50vw - 680px) + 426px)" }
+            : { bottom: "calc(var(--desks) + 24px)", left: 34 }
       }
       mobileOffset={
-        topOnPhone ? { top: 16 } : { bottom: panel && phone ? 76 : 108 }
+        topOnPhone
+          ? { top: 16 }
+          : { bottom: panel && phone ? 76 : "calc(var(--dock) + 12px)" }
       }
       gap={8}
-      style={
-        {
-          "--width": "344px",
-          "--toast-room": panel ? "490px" : "0px",
-        } as CSSProperties
-      }
+      style={{ "--width": "344px" } as CSSProperties}
       visibleToasts={3}
       toastOptions={{
         unstyled: true,
@@ -141,7 +137,7 @@ export function Toaster() {
           actionButton:
             "press ml-auto inline-flex h-8 shrink-0 items-center gap-2 rounded-full bg-fill-3 px-3 text-meta font-semibold text-text shadow-[inset_0_1px_0_rgb(255_255_255/0.16)] hover-fine:bg-contrast/20",
           error:
-            "!shadow-[inset_0_0_0_1px_rgb(255_111_74/0.5),var(--shadow-float)]",
+            "!shadow-[inset_0_0_0_1px_rgb(from_var(--color-glut)_r_g_b/0.5),var(--shadow-float)]",
         },
       }}
     />

@@ -1128,7 +1128,7 @@ export function ComposerForm({
           className={cx(
             "peer h-8 min-w-0 max-w-full rounded-full px-3 text-meta outline-none pointer-coarse:h-11",
             focused
-              ? "w-40 bg-strom/18 text-text shadow-[inset_0_0_0_1.5px_rgb(111_157_255/0.7)] placeholder:text-text-2"
+              ? "w-40 bg-strom/18 text-text shadow-[inset_0_0_0_1.5px_rgb(from_var(--color-strom)_r_g_b/0.7)] placeholder:text-text-2"
               : "absolute inset-0 w-full cursor-pointer text-transparent caret-transparent opacity-0",
           )}
         />
@@ -1139,9 +1139,9 @@ export function ComposerForm({
               "pointer-events-none flex h-8 min-w-0 items-center gap-1.5 rounded-full px-3 text-meta font-medium whitespace-nowrap transition-colors duration-150 pointer-fine:peer-hover:bg-fill-3 pointer-coarse:h-11 pointer-coarse:px-4 pointer-coarse:text-body",
               hasValue
                 ? field === "due"
-                  ? "bg-strom/14 text-text shadow-[inset_0_0_0_1px_rgb(111_157_255/0.35)]"
+                  ? "bg-strom/14 text-text shadow-[inset_0_0_0_1px_rgb(from_var(--color-strom)_r_g_b/0.35)]"
                   : field === "priority" && effective.priority === "high"
-                    ? "bg-glut/14 text-text shadow-[inset_0_0_0_1px_rgb(255_111_74/0.38)]"
+                    ? "bg-glut/14 text-text shadow-[inset_0_0_0_1px_rgb(from_var(--color-glut)_r_g_b/0.38)]"
                     : "bg-fill-1 text-text shadow-[inset_0_0_0_1px_var(--color-line),inset_0_1px_0_rgb(255_255_255/0.08)]"
                 : "bg-fill-1/70 text-text-2 shadow-[inset_0_0_0_1px_var(--color-line)]",
               field === "due" && dueDisplay && "pr-7 pointer-coarse:pr-11",

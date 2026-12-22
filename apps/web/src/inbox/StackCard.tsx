@@ -22,14 +22,14 @@ const settle = { type: "spring", duration: 0.45, bounce: 0 } as const;
 
 const stampPlace: Record<Swipe, string> = {
   // On the trailing edge, which stays on screen while the card moves.
-  right: "top-6 left-5 -rotate-[7deg]",
-  left: "top-6 right-5 rotate-[7deg]",
+  right: "top-[18px] left-[18px]",
+  left: "top-[18px] right-[18px]",
 };
-/** The light of a stamp: affirmative Minze, destructive Glut, the rest Silber. */
+/** What letting go does: the meant answer in full ink, the rest under the lamp. */
 const stampTone = {
-  primary: "bg-minze text-[#06231a]",
-  plain: "bg-silber text-[#0a0f24]",
-  danger: "bg-glut text-[#2a0b03]",
+  primary: "bg-text text-bg",
+  plain: "bg-lamp text-on-chrome",
+  danger: "bg-lamp text-on-chrome",
 };
 export type StampLabel = {
   label: string;
@@ -55,7 +55,7 @@ function Stamp({
       aria-hidden="true"
       style={{ opacity, scale }}
       className={cx(
-        "pointer-events-none absolute z-20 max-w-[calc(100%-2.5rem)] truncate rounded-control px-3.5 py-[7px] text-[17px] leading-none font-bold shadow-[0_8px_20px_-8px_rgb(0_0_10/0.7)]",
+        "pointer-events-none absolute z-20 max-w-[calc(100%-2.5rem)] truncate rounded-control px-3.5 py-2.5 text-[17px] leading-none font-semibold",
         stampPlace[dir],
         stampTone[tone],
       )}
@@ -176,9 +176,11 @@ export function StackCard({
       ref={frame}
       className={cx(
         "origin-bottom",
+        // As tall as the column it lies in; on a phone as tall as it needs.
         top
-          ? "relative flex min-h-[300px] flex-col"
-          : "absolute inset-x-0 top-0 h-full",
+          ? "relative flex min-h-[inherit] flex-1 flex-col md:min-h-0"
+          : // Only its lower edge looks out; the rest would shine through the glass.
+            "absolute inset-x-0 top-0 h-full [clip-path:inset(calc(100%-36px)_-8px_-8px)]",
         // A card that is leaving must not catch the next press.
         !interactive && "pointer-events-none",
       )}
@@ -188,8 +190,8 @@ export function StackCard({
       }}
       initial={false}
       animate={{
-        scale: 1 - depth * 0.055,
-        y: depth * 20,
+        scale: 1 - depth * 0.035,
+        y: depth * 8,
         opacity: depth > 1 ? 0.7 : 1,
       }}
       // Only a hand's swipe settles the cards behind; a key or a tap is instant.
@@ -210,26 +212,18 @@ export function StackCard({
             return;
           onPointerDown(event);
         }}
+        data-lens={top ? "clear" : undefined}
         className={cx(
-          // No backdrop blur: the card moves under the finger every frame.
-          "rim relative h-full flex-1 touch-pan-y touch-pinch-zoom overflow-hidden rounded-stack [background:var(--card-face)] shadow-[var(--card-shadow)] select-none",
+          "relative min-h-0 flex-1 touch-pan-y touch-pinch-zoom overflow-hidden rounded-stack select-none",
+          top || leave
+            ? "glass-dense"
+            : "h-full bg-(--pane) shadow-[inset_0_1px_0_var(--shine),inset_0_0_0_1px_var(--edge)]",
           // A draft is not real yet: a dashed line runs inside its edge.
           draft &&
             "after:pointer-events-none after:absolute after:inset-[7px] after:rounded-[20px] after:border-[1.2px] after:border-dashed after:border-contrast/40",
           interactive && "cursor-grab active:cursor-grabbing",
         )}
       >
-        <span
-          aria-hidden="true"
-          className={cx(
-            "pointer-events-none absolute inset-0 bg-ink transition-opacity duration-300 motion-reduce:duration-150",
-            depth === 0
-              ? "opacity-0"
-              : depth === 1
-                ? "opacity-20"
-                : "opacity-[0.38]",
-          )}
-        />
         {depth === 0 &&
           !leave &&
           (Object.keys(stamps) as Swipe[]).map((dir) => {
@@ -246,7 +240,7 @@ export function StackCard({
           })}
         <div
           className={cx(
-            "h-full transition-opacity duration-150",
+            "h-full min-h-[inherit] transition-opacity duration-150",
             depth > 0 && "opacity-0",
           )}
         >

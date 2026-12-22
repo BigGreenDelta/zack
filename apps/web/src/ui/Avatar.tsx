@@ -1,7 +1,6 @@
-import type { CSSProperties } from "react";
 import { useT } from "../i18n";
 import { cx } from "./cx";
-import { IconSpark } from "./icons";
+import { IconAgent } from "./icons";
 
 export type AvatarActor = {
   handle: string;
@@ -17,17 +16,10 @@ const sizes = {
   lg: "size-[38px] text-[14px]",
 } as const;
 
-/** A stable hue per handle, used when the actor has no color. */
-function tint(handle: string) {
-  let hash = 2166136261;
-  for (const char of handle)
-    hash = Math.imul(hash ^ char.charCodeAt(0), 16777619) >>> 0;
-  return `hsl(${hash % 360} 42% 40%)`;
-}
-
 /**
- * Humans are a flat disc in their colour with an initial. Agents are never a
- * circle: a quiet tile with the spark. The Schimmer is for one that is at work. The current user gets a thin ring.
+ * People are a disc with an initial, agents a rounded tile with the robot.
+ * Both stay neutral, so colour is left to what needs you. The current user is
+ * the filled one.
  */
 export function Avatar({
   actor,
@@ -53,20 +45,14 @@ export function Avatar({
         sizes[size],
         agent
           ? "rounded-[32%] bg-fill-2 text-text shadow-[inset_0_0_0_1px_var(--color-line)]"
-          : "rounded-full text-white bg-[color-mix(in_oklab,var(--c)_82%,#000)]",
-        !agent &&
-          me &&
-          "shadow-[0_0_0_1.5px_var(--color-bg),0_0_0_2.5px_var(--color-text-3)]",
+          : me
+            ? "rounded-full bg-contrast text-bg"
+            : "rounded-full bg-fill-3 text-text",
         className,
       )}
-      style={
-        agent
-          ? undefined
-          : ({ "--c": actor.color ?? tint(actor.handle) } as CSSProperties)
-      }
     >
       {agent ? (
-        <IconSpark className="relative size-[52%]" />
+        <IconAgent className="relative size-[52%]" />
       ) : (
         <span aria-hidden="true" className="relative leading-none">
           {(actor.name || actor.handle).charAt(0).toUpperCase()}

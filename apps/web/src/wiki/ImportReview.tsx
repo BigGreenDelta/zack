@@ -217,7 +217,7 @@ export function ImportReview() {
               {openSugs.map((sug) => (
                 <div
                   key={sug.id}
-                  className="mb-3 rounded-[12px] bg-glut/10 p-3 text-meta shadow-[inset_0_0_0_1px_rgb(255_111_74/0.3)]"
+                  className="mb-3 rounded-[12px] bg-glut/10 p-3 text-meta shadow-[inset_0_0_0_1px_rgb(from_var(--color-glut)_r_g_b/0.3)]"
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="font-semibold text-text">

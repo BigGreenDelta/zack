@@ -308,7 +308,7 @@
   overflow-wrap: anywhere;
 }
 .asse-agent > span:first-child {
-  background: var(--schimmer);
+  background: var(--color-lamp);
 }
 .asse-agent-dot {
   display: inline-block;

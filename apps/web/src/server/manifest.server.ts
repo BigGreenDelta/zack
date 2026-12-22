@@ -83,7 +83,7 @@ export function buildWebManifest(language: Language) {
     shortcuts: [
       {
         name: t(language, "nav.today"),
-        url: "/",
+        url: "/?heute=true",
         icons: [{ src: "/icons/icon-192.png", sizes: "192x192" }],
       },
       {

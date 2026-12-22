@@ -342,7 +342,7 @@ export function DocTree({
             ? "bg-fill-2 font-medium text-text"
             : "text-text-2 hover-fine:bg-fill-1 hover-fine:text-text",
           indicator === "inside" &&
-            "bg-strom/15 shadow-[inset_0_0_0_1.5px_rgb(111_157_255/0.6)]",
+            "bg-strom/15 shadow-[inset_0_0_0_1.5px_rgb(from_var(--color-strom)_r_g_b/0.6)]",
           dragging?.id === node.id && "opacity-40",
         )}
         onContextMenu={(event) => {

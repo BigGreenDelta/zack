@@ -9,10 +9,13 @@ import {
   useState,
 } from "react";
 import { useT } from "../i18n";
-import { useShortcut } from "../keyboard/registry";
+import { pass, useShortcut } from "../keyboard/registry";
 import { useActors, useMe, useProjects } from "../shell/data";
+import { pageScroller } from "../shell/scroller";
 import { useOpenTask, useShell } from "../shell/shell-state";
+import { cx } from "../ui/cx";
 import { EmptyState } from "../ui/EmptyState";
+import { IconChevron } from "../ui/icons";
 import type { MenuEntry } from "../ui/Menu";
 import { useMediaQuery } from "../ui/media";
 import { useTaskActions } from "./actions";
@@ -23,10 +26,25 @@ import { TaskRowMenu } from "./TaskRowMenu";
 import { bindTaskDrag, useDraggingTask } from "./task-drag";
 import { SelectionContext, useTaskSelection } from "./useTaskSelection";
 
-export type TaskSection = { id: string; label?: string; tasks: TaskCard[] };
+export type TaskSection = {
+  id: string;
+  label?: string;
+  tasks: TaskCard[];
+  /** `needs`: these wait for you, and the heading says so. */
+  tone?: "needs";
+  /** A section that starts closed: how many it holds, and the way to open it. */
+  fold?: { count: number; open: boolean; toggle: () => void };
+};
 
 type Item =
-  | { type: "header"; key: string; label: string; count: number }
+  | {
+      type: "header";
+      key: string;
+      label: string;
+      count: number;
+      tone?: TaskSection["tone"];
+      fold?: TaskSection["fold"];
+    }
   | { type: "task"; key: string; task: TaskCard; leaving: boolean };
 
 /** Lists longer than this render only the visible rows. */
@@ -57,13 +75,15 @@ function flatten(sections: TaskSection[], ghosts: Map<number, Ghost>) {
         leaving: true,
       });
     }
-    if (!rows.length) continue;
+    if (!rows.length && !section.fold?.count) continue;
     if (section.label)
       items.push({
         type: "header",
         key: `h-${section.id}`,
         label: section.label,
-        count: section.tasks.length,
+        count: section.fold?.count ?? section.tasks.length,
+        tone: section.tone,
+        fold: section.fold,
       });
     items.push(...rows);
   }
@@ -77,7 +97,8 @@ type Ghost = { task: TaskCard; section: string; index: number };
  * updates. Long lists are virtualized. Only one list per page should own the
  * keyboard (`keyboard`, default true); with the task panel open, J/K step to
  * the next task in the panel. Every row is a drag source (`task-drag`): onto
- * Heute, Backlog, Pinnwand or a project in the rail, or a target on the page.
+ * a desk, into the tray (my day, backlog, pinboard, a project), or a target on
+ * the page.
  */
 export function TaskList({
   sections,
@@ -95,6 +116,8 @@ export function TaskList({
   selectNum,
   onSelectionFocused,
   onMoveSide,
+  facts,
+  onOpenTask,
 }: {
   sections: TaskSection[];
   selectionKey?: string;
@@ -112,7 +135,7 @@ export function TaskList({
    * Rows are mouse drag sources unless `false`; touch on a row is swipe and
    * the long-press menu. `hideSource` leaves a gap where the page shows a
    * placeholder; a phone-width window drags only when the page has targets
-   * of its own (`phone`), since the rail is not on screen there.
+   * of its own (`phone`), since the tray is not on screen there.
    */
   drag?: false | { hideSource?: boolean; phone?: boolean };
   placeholder?: { num: number; height: number };
@@ -125,6 +148,10 @@ export function TaskList({
     members?: TaskCard[],
     current?: (num: number) => TaskCard | undefined,
   ) => void;
+  /** What only the page knows about a task: whether it waits for you, whom it holds up. */
+  facts?: (task: TaskCard) => { needsYou?: boolean; holds?: number };
+  /** The page opens this task itself (its card in the pile); true when it did. */
+  onOpenTask?: (task: TaskCard) => boolean;
 }) {
   const t = useT();
   const me = useMe();
@@ -181,8 +208,18 @@ export function TaskList({
   const virtual = items.length > VIRTUAL_FROM;
   useLayoutEffect(() => {
     const list = listRef.current;
-    if (virtual && list && (keyboard || list.getClientRects().length))
-      setScrollMargin(list.offsetTop);
+    const scroller = pageScroller();
+    if (
+      virtual &&
+      list &&
+      scroller &&
+      (keyboard || list.getClientRects().length)
+    )
+      setScrollMargin(
+        list.getBoundingClientRect().top -
+          scroller.getBoundingClientRect().top +
+          scroller.scrollTop,
+      );
   }, [keyboard, virtual]);
   const first = taskItems[0];
   const requestedNum =
@@ -199,8 +236,8 @@ export function TaskList({
     );
   const virtualizer = useVirtualizer({
     count: virtual ? items.length : 0,
-    getScrollElement: () => document.getElementById("main"),
-    estimateSize: (index) => (items[index]?.type === "header" ? 40 : 56),
+    getScrollElement: pageScroller,
+    estimateSize: (index) => (items[index]?.type === "header" ? 40 : 44),
     getItemKey: (index) => items[index]?.key ?? index,
     overscan: 12,
     rangeExtractor: (range) => {
@@ -291,9 +328,9 @@ export function TaskList({
   const onOpen = useCallback(
     (task: TaskCard) => {
       setSelectedNum(task.num);
-      openTask(task.num);
+      if (!onOpenTask?.(task)) openTask(task.num);
     },
-    [openTask],
+    [openTask, onOpenTask],
   );
   const onCheck = useCallback(
     (task: TaskCard) => {
@@ -320,10 +357,11 @@ export function TaskList({
   const on = { enabled: keyboard };
   useShortcut("list.down", () => move(1), on);
   useShortcut("list.up", () => move(-1), on);
-  useShortcut("list.open", () => selectedTask && onOpen(selectedTask), on);
-  const act = (run: (task: TaskCard) => void) => () => {
-    if (selectedTask) run(selectedTask);
-  };
+  // Nothing selected: the key is free for whatever else is on the page (the
+  // card in the pile takes Enter and D).
+  const act = (run: (task: TaskCard) => void) => () =>
+    selectedTask ? run(selectedTask) : pass;
+  useShortcut("list.open", act(onOpen), on);
   useShortcut(
     "task.moveLeft",
     act((task) =>
@@ -430,9 +468,36 @@ export function TaskList({
 
   const render = (item: Item) =>
     item.type === "header" ? (
-      <h2 className="flex items-center gap-2 px-4 pt-5 pb-1.5 [div:first-child>&]:pt-2 text-meta font-medium text-text-2 max-sm:px-3.5">
-        {item.label}
-        <span className="tabular font-normal text-text-3">{item.count}</span>
+      <h2
+        data-group={item.key.slice(2)}
+        className={cx(
+          "px-3.5 pt-3.5 pb-1 text-[14px] leading-5 font-semibold [div:first-child>&]:pt-1.5",
+          item.tone === "needs" ? "text-glut-ink" : "text-text-2",
+        )}
+      >
+        {item.fold ? (
+          <button
+            type="button"
+            aria-expanded={item.fold.open}
+            onClick={item.fold.toggle}
+            className="press touch-hit -ml-1.5 flex items-center gap-[7px] rounded-[8px] px-1.5 outline-none hover-fine:text-text focus-visible:outline-solid"
+          >
+            {item.label}
+            <span className="tabular">{item.count}</span>
+            <IconChevron
+              size={11}
+              className={cx(
+                "transition-transform duration-150 ease-[var(--ease-out)] motion-reduce:transition-none",
+                item.fold.open && "rotate-90",
+              )}
+            />
+          </button>
+        ) : (
+          <span className="flex items-center gap-[7px]">
+            {item.label}
+            <span className="tabular">{item.count}</span>
+          </span>
+        )}
       </h2>
     ) : item.task.num === placeholder?.num ? (
       <div
@@ -443,6 +508,7 @@ export function TaskList({
     ) : (
       <TaskRow
         task={item.task}
+        {...facts?.(item.task)}
         leaving={item.leaving}
         selected={!item.leaving && item.task.num === selectedTask?.num}
         hideAssignee={hideAssignee}
@@ -456,7 +522,6 @@ export function TaskList({
         project={
           item.task.project ? projects.bySlug.get(item.task.project) : undefined
         }
-        hue={item.task.project ? projects.hue(item.task.project) : undefined}
         meHandle={me.handle}
         timingActors={item.task.timing.flatMap(
           (handle) => actors.byHandle.get(handle) ?? [],
@@ -486,9 +551,10 @@ export function TaskList({
   const content = (
     <div
       role="listbox"
+      aria-label={t("nav.tasks")}
       aria-multiselectable="true"
       ref={listRef}
-      className="-mx-4 flex flex-col gap-0.5 max-sm:-mx-3.5"
+      className="-mx-3.5 flex flex-col"
       onFocus={
         onMoveSide
           ? (event) => {
@@ -515,7 +581,7 @@ export function TaskList({
                   virtualizer.measureElement(element);
                   return dragRef(item)?.(element);
                 }}
-                className="absolute top-0 left-0 w-full pb-0.5"
+                className="absolute top-0 left-0 w-full"
                 style={{
                   transform: `translateY(${row.start - scrollMargin}px)`,
                 }}

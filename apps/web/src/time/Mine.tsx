@@ -1547,7 +1547,7 @@ function BulkBar({ ids, clear }: { ids: string[]; clear: () => void }) {
     <div
       role="toolbar"
       aria-label={t("webTime.auswahl")}
-      className="glass-float rim fixed left-1/2 z-30 flex max-w-[calc(100vw-24px)] -translate-x-1/2 items-center gap-1 overflow-x-auto rounded-full px-2 py-1.5 md:bottom-6 max-md:[bottom:calc(var(--dock)+52px)]"
+      className="glass-float rim fixed left-1/2 z-30 flex max-w-[calc(100vw-24px)] -translate-x-1/2 items-center gap-1 overflow-x-auto rounded-full px-2 py-1.5 md:bottom-[calc(var(--desks)+20px)] max-md:bottom-[calc(var(--dock)+52px)]"
     >
       <span className="shrink-0 px-2 text-meta font-semibold">
         {t("webTime.ausgewaehlt", { length: ids.length })}

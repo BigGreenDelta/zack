@@ -141,8 +141,8 @@ export function SheetContent({ children }: { children: ReactNode }) {
 }
 
 /**
- * The detail panel: a second sheet of glass. On a wide screen it floats at
- * the right edge and slides in; on a phone it rises from the bottom and is
+ * The detail panel: a second sheet of glass. On a wide screen it slides over
+ * the place of the pile, so the desks stay in reach; on a phone it rises from the bottom and is
  * dragged down to close.
  */
 export function Sheet({
@@ -175,11 +175,11 @@ export function Sheet({
       }}
     >
       <Drawer.Portal>
-        <Drawer.Backdrop className="fixed inset-0 z-30 bg-scrim/35 opacity-[calc(1-var(--drawer-swipe-progress,0))] transition-opacity duration-300 ease-out data-[ending-style]:opacity-0 data-[starting-style]:opacity-0 data-[swiping]:duration-0 max-sm:bg-scrim/60" />
-        <Drawer.Viewport className="fixed inset-0 z-30 flex justify-end p-2.5 max-sm:items-end max-sm:p-0 max-sm:pt-[calc(var(--safe-top)+10px)]">
+        <Drawer.Backdrop className="fixed inset-0 z-30 bg-scrim/35 opacity-[calc(1-var(--drawer-swipe-progress,0))] transition-opacity duration-300 ease-out data-[ending-style]:opacity-0 data-[starting-style]:opacity-0 data-[swiping]:duration-0 max-sm:bg-scrim/60 md:bg-scrim/25" />
+        <Drawer.Viewport className="fixed inset-0 z-30 flex justify-end p-2.5 md:pt-[60px] md:pr-[18px] md:pb-[calc(var(--desks)+8px)] max-sm:items-end max-sm:p-0 max-sm:pt-[calc(var(--safe-top)+10px)]">
           <Drawer.Popup
             className={cx(
-              "phone-sheet glass-sheet rim relative flex h-full w-full max-w-[480px] flex-col overflow-hidden rounded-panel bg-sheet outline-none",
+              "phone-sheet glass-sheet rim relative flex h-full w-full max-w-[480px] flex-col overflow-hidden rounded-stack bg-sheet outline-none md:max-w-[clamp(400px,33vw,476px)]",
               "transition-transform duration-[460ms] ease-[var(--ease-out)] data-[ending-style]:duration-[240ms] data-[swiping]:duration-0 data-[swiping]:select-none",
               "sm:[transform:translateX(var(--drawer-swipe-movement-x,0px))] sm:data-[ending-style]:[transform:translateX(calc(100%+24px))] sm:data-[starting-style]:[transform:translateX(calc(100%+24px))]",
               "max-sm:max-w-none max-sm:rounded-t-[30px] max-sm:rounded-b-none max-sm:[transform:translateY(var(--drawer-swipe-movement-y,0px))] max-sm:data-[ending-style]:[transform:translateY(100%)] max-sm:data-[starting-style]:[transform:translateY(100%)]",

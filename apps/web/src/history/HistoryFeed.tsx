@@ -11,6 +11,7 @@ import { type PlainKey, useLanguage, useT } from "../i18n";
 import { errorText, op, opQuery } from "../lib/api";
 import { useTaskIndex } from "../projects/data";
 import { clockTime, toDate } from "../projects/time";
+import { useAreaOn } from "../shell/areas";
 import { useActors, useMe, useProjects } from "../shell/data";
 import { useOpenTask } from "../shell/shell-state";
 import { isoDate } from "../tasks/model";
@@ -20,7 +21,7 @@ import { cx } from "../ui/cx";
 import { Dialog } from "../ui/Dialog";
 import { EmptyState } from "../ui/EmptyState";
 import { FieldMessage } from "../ui/Input";
-import { IconChevron, IconHistory, IconSpark, IconUndo } from "../ui/icons";
+import { IconAgent, IconChevron, IconHistory, IconUndo } from "../ui/icons";
 import { toast } from "../ui/Toast";
 import { ChangeDetail } from "./ChangeDetail";
 import {
@@ -162,7 +163,7 @@ const Entry = memo(function Entry({
             </span>
           ) : agent ? (
             <span className="flex size-5 items-center justify-center rounded-[6px] bg-fill-2 text-text-2 shadow-[inset_0_0_0_1px_var(--color-line)]">
-              <IconSpark size={11} />
+              <IconAgent size={11} />
             </span>
           ) : (
             <Avatar actor={actor} size="xs" me={actor.id === me.id} />
@@ -338,7 +339,9 @@ export function HistoryFeed(filters: HistoryFilters) {
   const actors = useActors();
   const { byId: projects } = useProjects();
   const tasks = useTaskIndex();
-  const { data: ideaList } = useQuery(ideaIndexQuery);
+  // Switched off, the area refuses the read; the history names it by number.
+  const ideasOn = useAreaOn("ideas");
+  const { data: ideaList } = useQuery({ ...ideaIndexQuery, enabled: ideasOn });
   const ideas = useMemo(
     () =>
       new Map<string, { num: number; title: string }>(

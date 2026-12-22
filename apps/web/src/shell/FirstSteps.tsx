@@ -8,7 +8,7 @@ import { openTranscript } from "../sources/TranscriptDrop";
 import { Button } from "../ui/Button";
 import { Dialog } from "../ui/Dialog";
 import { Fold } from "../ui/Fold";
-import { IconPlus, IconSpark, IconTranscript } from "../ui/icons";
+import { IconAgent, IconPlus, IconTranscript } from "../ui/icons";
 import { StateRing } from "../ui/StateRing";
 import { useAreaOn } from "./areas";
 import { useActors, useAi, useMe, useProjects } from "./data";
@@ -122,7 +122,7 @@ function Beginnings({ task, agent }: { task: boolean; agent: boolean }) {
       {!agent && (
         <Button
           variant="secondary"
-          icon={<IconSpark />}
+          icon={<IconAgent />}
           onClick={() => void navigate({ to: "/agents" })}
         >
           {t("webShell.stepAgentTitle")}

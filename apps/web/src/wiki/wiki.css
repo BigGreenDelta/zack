@@ -241,7 +241,7 @@
     content: "";
     position: absolute;
     inset: 0;
-    background: rgb(111 157 255 / 0.18);
+    background: rgb(from var(--color-strom) r g b / 0.18);
     pointer-events: none;
   }
 
@@ -298,7 +298,7 @@
   }
   .wiki-prose .suggestion {
     border-radius: 4px;
-    background: rgb(111 157 255 / 0.2);
+    background: rgb(from var(--color-strom) r g b / 0.2);
     padding: 0 0.15em;
   }
   .wiki-prose .ProseMirror-gapcursor::after {
@@ -540,7 +540,7 @@
     color: var(--color-text);
     font-weight: 560;
     border-radius: 4px;
-    background: rgb(111 157 255 / 0.12);
+    background: rgb(from var(--color-strom) r g b / 0.12);
     padding: 0 0.15em;
   }
 
@@ -555,10 +555,10 @@
     padding-right: 6px;
   }
   .wiki-prose ::selection {
-    background: rgb(111 157 255 / 0.34);
+    background: rgb(from var(--color-strom) r g b / 0.34);
   }
   .wiki-prose .ProseMirror-selectednode:not(.wiki-figure):not(hr) {
-    outline: 2px solid rgb(111 157 255 / 0.55);
+    outline: 2px solid rgb(from var(--color-strom) r g b / 0.55);
     outline-offset: 3px;
     border-radius: 6px;
   }

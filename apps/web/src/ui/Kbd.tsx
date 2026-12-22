@@ -3,7 +3,7 @@ import { keyCaps, type ShortcutId } from "../keyboard/shortcuts";
 import { cx } from "./cx";
 
 const cap =
-  "inline-flex h-5 min-w-5 items-center justify-center rounded-key bg-fill-2 px-[5px] font-mono text-[11px] leading-none font-medium text-text-2 shadow-[inset_0_1px_0_rgb(255_255_255/0.14),inset_0_-1px_0_rgb(0_0_0/0.3)]";
+  "inline-flex h-5 min-w-5 items-center justify-center rounded-key bg-fill-1 px-[5px] font-sans text-[12px] leading-none font-semibold text-text-2";
 
 /**
  * One or more key caps. Pass `shortcut` to read the keys from the registry.

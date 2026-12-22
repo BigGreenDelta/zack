@@ -98,11 +98,10 @@ function watchTyping() {
 }
 
 /**
- * Enter on a focused control inside the Inbox or a task row belongs to that
- * control (it presses the focused button): it cancels the run, ticks the ring,
- * opens the row's menu, sends the answer. Only the row's own
- * button (`data-row-open`) leaves Enter to the list, which opens the selected
- * row.
+ * Enter on a focused control belongs to that control: a tab of the bar, a
+ * desk, a ring, a menu, an answer. It must never decide the card on top of
+ * the pile. Only a task row's own button (`data-row-open`) leaves Enter to
+ * the list, which opens the selected row.
  */
 function rowControl(event: KeyboardEvent) {
   return (
@@ -110,13 +109,8 @@ function rowControl(event: KeyboardEvent) {
     event.target instanceof Element &&
     event.target.matches(
       [
-        "[data-task] :is(button, a[href]):not([data-row-open])",
-        // A view tab, a menu trigger, or anything marked `data-own-enter`
-        // (or inside something marked so) acts on its own Enter.
+        ":is(button, a[href], summary):not([data-row-open])",
         ":is([role=tab], [aria-haspopup], [data-own-enter])",
-        "[data-own-enter] :is(button, a[href], summary, [role=tab])",
-        // A control inside the Inbox stack or list acts on its own Enter.
-        "[data-inbox] :is(button, a[href], summary)",
       ].join(", "),
     )
   );
@@ -162,13 +156,21 @@ export function useKeyboardRoot() {
     const map = Object.fromEntries(
       [...byKeys].map(([keys, ids]) => [
         keys,
-        (event: KeyboardEvent) => ids.some((id) => dispatch(id, event, keys)),
+        (event: KeyboardEvent) => {
+          // tinykeys keeps the other `g …` sequences waiting after one fired,
+          // and the next `g` would be taken for their second key: start over.
+          if (keys.includes(" ")) queueMicrotask(bind);
+          return ids.some((id) => dispatch(id, event, keys));
+        },
       ]),
     );
     const unwatch = watchTyping();
-    const unbind = tinykeys(window, map, {
-      ignore: (event) => event.isComposing,
-    });
+    let unbind = () => {};
+    const bind = () => {
+      unbind();
+      unbind = tinykeys(window, map, { ignore: (event) => event.isComposing });
+    };
+    bind();
     return () => {
       unwatch();
       unbind();

@@ -167,7 +167,7 @@ export function PlaybooksView({ playbooks }: { playbooks: PlaybookItem[] }) {
                       </p>
                     </div>
                     {pb.notice && (
-                      <p className="rounded-card bg-bernstein/10 px-3 py-2 text-[12.5px] text-text-2 shadow-[inset_0_0_0_1px_rgb(255_196_90/0.28)]">
+                      <p className="rounded-card bg-bernstein/10 px-3 py-2 text-[12.5px] text-text-2 shadow-[inset_0_0_0_1px_rgb(from_var(--color-bernstein)_r_g_b/0.28)]">
                         {pb.notice}
                       </p>
                     )}

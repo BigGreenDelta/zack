@@ -146,7 +146,7 @@ function LinkEdgeView({
           stroke: blocks
             ? "rgb(255 196 90 / 0.7)"
             : selected
-              ? "rgb(111 157 255 / 0.95)"
+              ? "rgb(from var(--color-strom) r g b / 0.95)"
               : "rgb(170 195 255 / 0.34)",
           strokeWidth: selected ? 1.5 : 1,
         }}

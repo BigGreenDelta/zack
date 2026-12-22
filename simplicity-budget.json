@@ -1,28 +1,27 @@
 {
-  "Rail destinations": {
-    "limit": 7,
-    "target": 7,
-    "why": "Keep the first workspace's navigation easy to scan.",
+  "Bar tabs": {
+    "limit": 4,
+    "target": 4,
+    "why": "Four places cover the day; everything else is one menu away.",
     "baseline": {
       "/": 1,
-      "/inbox": 1,
-      "/pinnwand": 1,
-      "/alle": 1,
-      "/projekte": 1,
       "/wiki": 1,
-      "/team": 1
+      "/projekte": 1,
+      "/verlauf": 1
     }
   },
-  "Compact rail icons": {
-    "limit": 5,
-    "target": 5,
-    "why": "Reserve the compact rail for places people use daily.",
+  "Places in the menu": {
+    "limit": 7,
+    "target": 6,
+    "why": "The one menu behind your face stays short enough to scan.",
     "baseline": {
-      "/": 1,
+      "/?heute": 1,
       "/inbox": 1,
-      "/alle": 1,
-      "/projekte": 1,
-      "/wiki": 1
+      "/backlog": 1,
+      "/pinnwand": 1,
+      "/team": 1,
+      "/agents": 1,
+      "/schluessel": 1
     }
   },
   "Page tabs (member)": {
