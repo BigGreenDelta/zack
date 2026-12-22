@@ -15,7 +15,7 @@ import {
 import { z } from "zod";
 import type { Db } from "../db/index.ts";
 import * as s from "../db/schema.ts";
-import { conflict, forbidden, found, validation } from "../errors.ts";
+import { conflict, forbidden, found, OpError, validation } from "../errors.ts";
 import type { Audit } from "../events.ts";
 import { formatDocEdited } from "../inbox-copy.ts";
 import {
@@ -1012,6 +1012,40 @@ export async function resolveDocBySlugOrAlias(ctx: OpContext, ref: string) {
     .orderBy(s.doc.archivedAt)
     .limit(1);
   return byAlias ?? null;
+}
+
+/** The pages a slug may mean that names none: longer slugs, or its project's. */
+export async function pagesOnSubject(ctx: OpContext, slug: string) {
+  return ctx.db
+    .select({ slug: s.doc.slug, title: s.doc.title })
+    .from(s.doc)
+    .leftJoin(s.project, eq(s.project.id, s.doc.projectId))
+    .where(
+      and(
+        memoryVisibility(ctx.actor).canSeeDoc(),
+        isNull(s.doc.archivedAt),
+        or(
+          sql`starts_with(${s.doc.slug}, ${`${slug}-`})`,
+          eq(s.project.slug, slug),
+        ),
+      ),
+    )
+    .orderBy(s.doc.slug)
+    .limit(5);
+}
+
+/** The page of this slug or alias; a wrong guess is answered with the right ones. */
+export async function findDoc(ctx: OpContext, ref: string) {
+  const doc = await resolveDocBySlugOrAlias(ctx, ref);
+  if (doc) return doc;
+  const pages = await pagesOnSubject(ctx, ref.toLowerCase());
+  throw new OpError(
+    "not_found",
+    "Document not found.",
+    pages.length
+      ? `Pages on that subject: ${pages.map((page) => `${page.slug} ("${page.title}")`).join(", ")}.`
+      : undefined,
+  );
 }
 
 export function slugifyTitle(text: string) {

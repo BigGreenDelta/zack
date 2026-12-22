@@ -66,6 +66,7 @@ import {
   docEffectiveOwnerId,
   docFreshnessAnchor,
   docReviewDays,
+  findDoc,
   freeDocSlug,
   getMemorySettings,
   guardMemoryText,
@@ -73,6 +74,7 @@ import {
   markDigestLineResolved,
   memoryWriteRoute,
   ownerAutonomy,
+  pagesOnSubject,
   personApproves,
   recordAppliedChange,
   requireCurrentPage,
@@ -252,7 +254,7 @@ const docRemember = defineOp({
     if (input.newPage && (!input.title || input.doc))
       validation("Use newPage with title and omit doc.");
     if (input.doc) {
-      target = found(await resolveDocBySlugOrAlias(ctx, input.doc), "Document");
+      target = await findDoc(ctx, input.doc);
     } else if (input.title) {
       if (!input.newPage) {
         target = await resolveDocBySlugOrAlias(ctx, input.title);
@@ -2213,20 +2215,7 @@ function matchKey(text: string) {
  * batch is refused with those pages, as doc.create refuses a near-duplicate.
  */
 async function noSubjectTwin(ctx: RunContext, slug: string) {
-  const vis = memoryVisibility(ctx.actor);
-  const pages = await ctx.db
-    .select({ slug: s.doc.slug, title: s.doc.title })
-    .from(s.doc)
-    .leftJoin(s.project, eq(s.project.id, s.doc.projectId))
-    .where(
-      and(
-        vis.canSeeDoc(),
-        isNull(s.doc.archivedAt),
-        or(sql`${s.doc.slug} like ${`${slug}-%`}`, eq(s.project.slug, slug)),
-      ),
-    )
-    .orderBy(s.doc.slug)
-    .limit(5);
+  const pages = await pagesOnSubject(ctx, slug);
   if (pages.length)
     throw new OpError(
       "conflict",

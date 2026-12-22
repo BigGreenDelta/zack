@@ -71,6 +71,7 @@ import {
   createDocSuggestion,
   type DocPatch,
   docPlaybookSchema,
+  findDoc,
   findDuplicateDoc,
   getMemorySettings,
   guardMemoryText,
@@ -1368,7 +1369,7 @@ const docGet = defineOp({
   }),
   async handler(ctx, { slug, allVerlauf }) {
     const vis = memoryVisibility(ctx.actor);
-    const doc = found(await resolveDocBySlugOrAlias(ctx, slug), "Document");
+    const doc = await findDoc(ctx, slug);
     const baseView = await docView(ctx, doc);
     const settings = await getMemorySettings(ctx);
     const [

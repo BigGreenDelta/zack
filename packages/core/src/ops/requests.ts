@@ -3626,7 +3626,8 @@ export async function availableHandoffs(ctx: RunContext) {
 
 function deadlineFor(ctx: OpContext, deadline: string) {
   const end = Date.parse(deadline);
-  if (end <= +ctx.now || end > +ctx.now + 7 * 86_400_000)
+  // The seventh day counts whole: "in a week, at noon" is said at any hour.
+  if (end <= +ctx.now || end >= +ctx.now + 8 * 86_400_000)
     validation("Set a future deadline within seven days.");
   return new Date(end).toISOString();
 }

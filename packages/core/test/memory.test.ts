@@ -622,6 +622,24 @@ describe("playbooks", () => {
   });
 });
 
+it("answers a guessed slug with the pages on that subject", async () => {
+  await callOp(ctx(), "doc.create", {
+    slug: "weberei-absprachen",
+    title: "Weberei · Absprachen",
+  });
+  const hint =
+    'Pages on that subject: weberei-absprachen ("Weberei · Absprachen").';
+  for (const guess of [
+    callOp(ctx(agent), "doc.get", { slug: "weberei" }),
+    callOp(ctx(agent), "doc.remember", {
+      doc: "weberei",
+      text: "Liefert dienstags.",
+      source: "Telefonat",
+    }),
+  ])
+    await expect(guess).rejects.toMatchObject({ code: "not_found", hint });
+});
+
 describe("import batches", () => {
   it("previews possible matches, files facts on existing pages and holds those of a new one", async () => {
     const existing = { slug: "glaserei", title: "Glaserei Lieferungen" };
