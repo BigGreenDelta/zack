@@ -632,6 +632,14 @@ it("tells the agent's person once that it lost its connection, until it is back"
   const human = await humanContext();
   expect(heard.length).toBeGreaterThan(0);
   for (const event of heard) expect(event.audience).toEqual([human.actor.id]);
+  // Another workspace owner lists the connection, without that fact.
+  const [boss] = await database.db
+    .insert(schema.actor)
+    .values({ kind: "human", name: "Chefin", handle: "chefin", role: "owner" })
+    .returning();
+  const theirs = await callOp({ ...human, actor: boss }, "connection.list", {});
+  expect(theirs.length).toBeGreaterThan(0);
+  expect(JSON.stringify(theirs)).not.toContain(lostAt);
 
   // Read once, it does not come back while the old client keeps asking.
   await callOp(await humanContext(), "inbox.clear", { id: cards[0].id });

@@ -647,8 +647,6 @@ function view(
     hooks: harnessHooks(row.hooks),
     createdAt: row.createdAt,
     lastUsedAt: row.lastUsedAt,
-    /** It asked for new access and has none left: its person reconnects it. */
-    lostAt: row.hooks.lostAt ?? null,
     expiresAt: row.expiresAt,
     revokedAt: row.revokedAt,
   };
@@ -725,6 +723,12 @@ const list = defineOp({
         found(owners.get(connection.ownerId), "Owner"),
         client,
       ),
+      // It can no longer renew its access. Only its person reconnects it, so
+      // only they are told, not every workspace owner.
+      lostAt:
+        connection.ownerId === ctx.actor.id
+          ? (connection.hooks.lostAt ?? null)
+          : null,
       // Made by a copied prompt (its `connection.pair` id), else null.
       pairing,
     }));

@@ -161,8 +161,12 @@ def task_drag_scenes(capture, keys, texts):
         ]))
         assert source in restored and "activity-undo" not in restored
 
-    # Drafts are not on Heute, so none can be dropped there (`task_drag` tests the rule itself).
+    # Drafts are not on Heute, so none can be dropped there: their menu puts them away.
     assert "task-53" not in home
+    draft = keys(capture("task-menu-draft-backlog", scene="alle", size="1280x1400", events=[
+        {"t": 0.3, "type": "secondary-click", "key": "task-53"}, tap(0.7, "context-2"),
+    ], at=1.4))
+    assert "activity-undo" in draft
     # Only your own row is unfolded: what went to Jonas shows once his is too.
     team = [*drag("team-48", "person-jonas"), tap(0.85, "person-row-jonas")]
     landed = keys(capture("task-drop-team-person", scene="team", events=team))

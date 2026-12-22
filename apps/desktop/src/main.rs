@@ -1259,7 +1259,7 @@ impl State {
         let edit = match (task.status, next) {
             (Status::Draft, Status::Todo) => Edit::Approve(task),
             (Status::Draft, Status::Done) => Edit::Reject(task),
-            (Status::Draft, _) => return,
+            (Status::Draft, next) if next != Status::Backlog => return,
             (Status::Review, Status::Done) => Edit::Approve(task),
             _ => Edit::Status(task, next, None),
         };

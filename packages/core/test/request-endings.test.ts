@@ -411,12 +411,21 @@ describe("a blocker that was replaced", () => {
     ).rejects.toMatchObject({ code: "conflict" });
     const now = await card(outsider, 3);
     expect(now?.blocker).toContain("Rechnung");
-    await callOp(ctx(outsider, 3), "task.unblock", {
+    // Said again in the same words, it is a new blocker.
+    await block(4, `@${outsider.handle} muss die Rechnung zahlen`);
+    await expect(
+      callOp(ctx(outsider, 5), "task.unblock", {
+        id: task.num,
+        comment: now?.commentId ?? undefined,
+      }),
+    ).rejects.toMatchObject({ code: "conflict" });
+    const latest = await card(outsider, 5);
+    await callOp(ctx(outsider, 5), "task.unblock", {
       id: task.num,
-      comment: now?.commentId ?? undefined,
+      comment: latest?.commentId ?? undefined,
     });
     expect(
-      (await callOp(ctx(owner, 4), "task.get", { id: task.num })).blocker,
+      (await callOp(ctx(owner, 6), "task.get", { id: task.num })).blocker,
     ).toBeNull();
   });
 });

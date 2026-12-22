@@ -671,6 +671,7 @@ pub(super) fn task_menu(state: &State, num: u32, task: Option<&Task>) -> Vec<Ite
         match task.status {
             Status::Draft => {
                 items.push(status(messages::desktop_task_detail_approve(), task, Status::Todo));
+                items.push(status(messages::desktop_task_detail_move_to_backlog(), task, Status::Backlog));
                 destructive = Some(status(messages::desktop_task_detail_discard_draft(), task, Status::Done).danger());
             }
             Status::Trash => {

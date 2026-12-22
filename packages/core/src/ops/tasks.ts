@@ -1990,14 +1990,14 @@ const unblock = defineOp({
     const task = await getTask(ctx, id);
     if (!task.blocker) return task;
     if (comment) {
-      const shown = await ctx.db.query.comment.findFirst({
+      const current = await ctx.db.query.comment.findFirst({
         where: and(
-          eq(s.comment.id, comment),
           eq(s.comment.taskId, task.id),
           eq(s.comment.kind, "blocker"),
         ),
+        orderBy: desc(s.comment.createdAt),
       });
-      if (shown?.body !== task.blocker)
+      if (current?.id !== comment || current.body !== task.blocker)
         conflict("Another blocker stops this task now. Read it first.");
     }
     const changed = await updateTask(ctx, task, {

@@ -2059,6 +2059,7 @@ export async function filedElsewhere(ctx: OpContext, ids: string[]) {
         // Delivery skips ended, retired and replaced sessions, too.
         inArray(harnessSession.state, ["idle", "busy"]),
         liveConnection(ctx.now),
+        sql`${agentConnection.hooks}->>'lostAt' is null`,
         gt(
           harnessSession.lastSeen,
           new Date(+ctx.now - 86_400_000).toISOString(),
