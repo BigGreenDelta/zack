@@ -715,9 +715,8 @@ export async function listRelayMessages(
     after ? afterCursor(after) : undefined,
     before ? beforeCursor(before) : undefined,
   );
-  const messages = after
-    ? await loadMessages(ctx, where, "asc", limit)
-    : (await loadMessages(ctx, where, "desc", limit)).reverse();
+  // Read before the page: a message that lands in between is on the page then,
+  // not an unread one the drawer would look for further back.
   const unread =
     ctx.actor.kind === "human" && !after && !before
       ? await ctx.db
@@ -735,6 +734,9 @@ export async function listRelayMessages(
           )
           .orderBy(...oldestFirst)
       : [];
+  const messages = after
+    ? await loadMessages(ctx, where, "asc", limit)
+    : (await loadMessages(ctx, where, "desc", limit)).reverse();
   return {
     channel: target.channel,
     messages,

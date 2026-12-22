@@ -171,9 +171,16 @@ export function useLiveInvalidation() {
     };
     const stream = new EventSource("/api/v1/stream");
     stream.addEventListener("message", (event) => {
-      // A chat message changes no work, and work changes no chat.
-      if (JSON.parse(event.data).entity === "relay") chat = true;
-      else work = true;
+      // A chat message changes no work, and work changes no chat, except that
+      // a task or project taken back brings its unread chat back.
+      const { entity, op } = JSON.parse(event.data);
+      if (entity !== "relay") work = true;
+      if (
+        ["relay.", "task.restore", "history.revert"].some((x) =>
+          op.startsWith(x),
+        )
+      )
+        chat = true;
       schedule();
     });
     // Connected (again): anything may have happened before.
