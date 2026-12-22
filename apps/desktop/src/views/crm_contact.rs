@@ -291,7 +291,7 @@ fn composer(state: &State, entry: &Log) -> El {
         .child(input(&entry.title, "crm-log-title", messages::desktop_crm_log_title(), hint).h(40.0).py(9.0).px(12.0)
             .max_len(TITLE_MAX).disabled(busy).on_edit(log_edit(|log| &mut log.title)).on_submit(State::crm_log))
         .child(super::compose_fields::multiline(&entry.summary, "crm-log-summary", messages::desktop_crm_summary(), 68.0)
-            .max_len(8000).disabled(busy).on_edit(log_edit(|log| &mut log.summary))
+            .max_len(SUMMARY_MAX).disabled(busy).on_edit(log_edit(|log| &mut log.summary))
             .on_input_key(|s: &mut State, event, tx| {
                 let send = event.key == rune::Key::Enter && (event.mods.ctrl || event.mods.cmd);
                 if send {

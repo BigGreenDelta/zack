@@ -204,6 +204,8 @@ pub struct LogEntry {
 
 /// The longest title the server takes for an entry and for a task made from it.
 pub const TITLE_MAX: usize = 200;
+/// A log entry's summary, as the server's schema caps it (`packages/core/src/crm.ts`).
+pub const SUMMARY_MAX: usize = 8000;
 
 impl LogEntry {
     /// The contact's next step as a task, due on its day. It is logged as a note, so the
