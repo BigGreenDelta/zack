@@ -221,7 +221,8 @@ impl Form {
         for field in Field::ALL {
             let index = field as usize;
             let text = self.text(field).to_owned();
-            if text == self.base[index] || focused == Some(field.key()) || self.sent[index].as_ref() == Some(&text) || self.problem(field).is_some() {
+            // The newest text on its way counts, so going back to the stored one is a change too.
+            if self.sent[index].as_ref().unwrap_or(&self.base[index]) == &text || focused == Some(field.key()) || self.problem(field).is_some() {
                 continue;
             }
             let value = Some(Some(text.clone()).filter(|t| !t.is_empty()));
@@ -237,7 +238,7 @@ impl Form {
             }
             self.sent[index] = Some(text);
         }
-        if focused != Some("when") && self.day.dirty() && let Read::Day(day) = &self.day.read && self.sent_day.as_ref() != Some(day) {
+        if focused != Some("when") && let Read::Day(day) = &self.day.read && self.sent_day.as_ref().unwrap_or(&self.day.base) != day {
             patch.next_step_on = Some(day.clone());
             self.sent_day = Some(day.clone());
         }
@@ -1276,6 +1277,18 @@ mod tests {
         let before = form.text(Field::Company).to_owned();
         form.texts[Field::Company as usize].replace_text("Neue Firma");
         assert_eq!(form.patch(None).company, Some(Some("Neue Firma".into())));
+        form.texts[Field::Company as usize].replace_text(&before);
+        // Closed before the first write came back: the newer text is sent as well.
+        assert_eq!(form.patch(None).company, Some(Some(before.clone())));
+        contact.company = Some("Neue Firma".into());
+        form.refresh(&contact);
+        contact.company = Some(before.clone()).filter(|c| !c.is_empty());
+        form.refresh(&contact);
+        assert_eq!(form.text(Field::Company), before);
+
+        // Typed back but not sent yet when the first write returns: it stays, and goes out next.
+        form.texts[Field::Company as usize].replace_text("Neue Firma");
+        form.patch(None);
         form.texts[Field::Company as usize].replace_text(&before);
         contact.company = Some("Neue Firma".into());
         form.refresh(&contact);

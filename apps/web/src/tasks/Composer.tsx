@@ -14,7 +14,7 @@ import {
 import { useLanguage, useT } from "../i18n";
 import { useMac } from "../keyboard/registry";
 import { ApiError, errorText, op, opKey } from "../lib/api";
-import { forgetTyped, typedEarly } from "../lib/part";
+import { typedEarly } from "../lib/part";
 import { uploadFile } from "../lib/upload";
 import { useActors, useMe, useProjects } from "../shell/data";
 import { useOpenTask } from "../shell/shell-state";
@@ -289,7 +289,6 @@ export function ComposerForm({
   const [restoredBanner, setRestoredBanner] = useState(initial.restored);
   const [title, setTitle] = useState(() => initial.title + typedEarly());
   useEffect(() => {
-    forgetTyped();
     // Go on where a restored or an early typed title ends.
     const end = titleRef.current?.value.length ?? 0;
     titleRef.current?.setSelectionRange(end, end);

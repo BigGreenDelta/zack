@@ -76,7 +76,7 @@ export function Avatar({
   );
 }
 
-/** Actor name; agents are set in mono with the spark glyph. */
+/** Actor name; an agent's is set in mono. */
 export function ActorName({
   actor,
   className,
@@ -86,9 +86,6 @@ export function ActorName({
 }) {
   return (
     <span className={cx("inline-flex items-center gap-1", className)}>
-      {actor.kind === "agent" && (
-        <IconSpark size={11} className="shrink-0 text-text-2" />
-      )}
       <span
         className={
           actor.kind === "agent" ? "font-mono text-[0.9em]" : undefined

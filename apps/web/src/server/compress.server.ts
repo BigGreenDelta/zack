@@ -11,6 +11,15 @@ const paths =
 const types = /^(?:text\/html|application\/json)\b/;
 const smallest = 1024;
 
+/** The path as the router reads it, so `key%2Ereveal` is `key.reveal` here too. */
+function path(url: string) {
+  try {
+    return decodeURIComponent(new URL(url).pathname);
+  } catch {
+    return "/api/";
+  }
+}
+
 /** The best encoding the client accepts; Brotli is a fifth smaller on pages. */
 export function acceptedEncoding(header: string | null) {
   const accepted = new Set(
@@ -35,7 +44,7 @@ export function compressed(request: Request, response: Response): Response {
     request.method === "HEAD" ||
     headers.has("content-encoding") ||
     !types.test(headers.get("content-type") ?? "") ||
-    !paths.test(new URL(request.url).pathname)
+    !paths.test(path(request.url))
   )
     return response;
   const next = new Headers(headers);

@@ -247,9 +247,6 @@ export const TaskRow = memo(function TaskRow({
           (multi?.ids.size ? marked : selected)
             ? "glass-lit"
             : "hover-fine:bg-fill-1 active:bg-fill-1",
-          // A draft is not real yet: dashed and a little quieter.
-          draft &&
-            "before:pointer-events-none before:absolute before:inset-x-0 before:inset-y-0.5 before:rounded-[inherit] before:border before:border-dashed before:border-contrast/40",
         )}
       >
         {urgent && (

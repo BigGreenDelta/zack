@@ -338,14 +338,11 @@ const taskEventsProvider: DaySignalProvider = {
           dayEnd,
         );
         if (!interval) continue;
-        const ops = [...new Set(cluster.map((e) => e.op))].join(", ");
         signals.push({
           fingerprint: `task:${task.id}:${Math.floor(firstMs / (30 * 60_000))}`,
           sourceKind: "task_event",
           title: `Z-${task.num} ${task.title}`,
-          evidence: translator(language)("webTime.signalTaskMoved", {
-            operations: ops,
-          }),
+          evidence: translator(language)("webTime.signalTaskMoved"),
           startedAt: iso(interval[0]),
           endedAt: iso(interval[1]),
           projectId: task.projectId,

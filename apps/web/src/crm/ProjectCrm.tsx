@@ -105,7 +105,7 @@ export function ProjectCrm({ project }: { project: Project }) {
             {/* The total of all contacts; beside a filter it would read as theirs. */}
             {pipeline && pipeline.totalValueCents > 0 && !filtered && (
               <p
-                className="px-1 text-meta whitespace-nowrap text-text-2 max-[400px]:[&>span:first-child]:sr-only"
+                className="px-1 text-meta whitespace-nowrap text-text-2 max-sm:px-0"
                 title={copy.open(pipeline.openCount)}
               >
                 <span>{copy.pipeline} </span>
@@ -122,7 +122,7 @@ export function ProjectCrm({ project }: { project: Project }) {
               icon={<IconPlus />}
               onClick={() => setCreating(true)}
               aria-label={copy.newTitle}
-              className={cx("ml-auto h-bar", searching && "max-sm:px-3.5")}
+              className="ml-auto h-bar max-sm:px-3.5"
             >
               <span className={cx(searching && "max-sm:hidden")}>
                 {copy.add}

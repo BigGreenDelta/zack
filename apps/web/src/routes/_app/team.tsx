@@ -375,7 +375,10 @@ function PersonRow({
           </button>
         </div>
         {expanded && (
-          <div id={listId} className="flex flex-col gap-3 pt-1 pb-4 pl-[42px]">
+          <div
+            id={listId}
+            className="flex flex-col gap-3 pt-1 pb-4 pl-[42px] max-sm:pl-0"
+          >
             <EnabledPersonTimer handle={person.handle} />
             <TaskGroup label={t("webRoutes.teamNow")} tasks={work.doing} />
             <TaskGroup
@@ -641,7 +644,7 @@ function TaskLine({
         {prefix && (
           <span className="shrink-0 text-meta text-text-2">{prefix}</span>
         )}
-        <span className="min-w-0 flex-1 truncate text-[14.5px] text-text">
+        <span className="min-w-0 flex-1 truncate text-[14.5px] text-text max-sm:line-clamp-2 max-sm:whitespace-normal">
           {task.title}
         </span>
         {project && (
@@ -652,7 +655,7 @@ function TaskLine({
         )}
       </span>
       {task.blocker && tone === "warn" && (
-        <span className="truncate text-meta text-bernstein">
+        <span className="truncate text-meta text-bernstein max-sm:whitespace-normal">
           {task.blocker}
         </span>
       )}

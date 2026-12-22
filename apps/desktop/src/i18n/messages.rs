@@ -6554,7 +6554,7 @@ pub fn desktop_task_detail_status_in(l: Lang) -> &'static str { match l { Lang::
 pub fn desktop_task_detail_status() -> &'static str { desktop_task_detail_status_in(lang()) }
 pub fn desktop_task_detail_status_accepted_in(l: Lang) -> &'static str { match l { Lang::En => "Status · accepted", Lang::De => "Stand · übernommen" } }
 pub fn desktop_task_detail_status_accepted() -> &'static str { desktop_task_detail_status_accepted_in(lang()) }
-pub fn desktop_task_detail_status_prompt_in(l: Lang) -> &'static str { match l { Lang::En => "Current status for whoever picks this up", Lang::De => "Wo steht das, für wen weitermacht" } }
+pub fn desktop_task_detail_status_prompt_in(l: Lang) -> &'static str { match l { Lang::En => "Current status for whoever picks this up", Lang::De => "Wo es steht, für alle, die weitermachen" } }
 pub fn desktop_task_detail_status_prompt() -> &'static str { desktop_task_detail_status_prompt_in(lang()) }
 pub fn desktop_task_detail_suggestion_in(l: Lang) -> &'static str { match l { Lang::En => "Suggestion", Lang::De => "Vorschlag" } }
 pub fn desktop_task_detail_suggestion() -> &'static str { desktop_task_detail_suggestion_in(lang()) }
@@ -16841,7 +16841,7 @@ pub fn web_tasks_stand_revise_in(l: Lang) -> &'static str { match l { Lang::En =
 pub fn web_tasks_stand_revise() -> &'static str { web_tasks_stand_revise_in(lang()) }
 pub fn web_tasks_stand_save_in(l: Lang) -> &'static str { match l { Lang::En => "Save handover", Lang::De => "Stand speichern" } }
 pub fn web_tasks_stand_save() -> &'static str { web_tasks_stand_save_in(lang()) }
-pub fn web_tasks_stand_short_hint_in(l: Lang) -> &'static str { match l { Lang::En => "· where it stands, for whoever continues", Lang::De => "· wo steht das, für wen weitermacht" } }
+pub fn web_tasks_stand_short_hint_in(l: Lang) -> &'static str { match l { Lang::En => "· where it stands, for whoever continues", Lang::De => "· wo es steht, für alle, die weitermachen" } }
 pub fn web_tasks_stand_short_hint() -> &'static str { web_tasks_stand_short_hint_in(lang()) }
 pub fn web_tasks_stand_taken_over_in(l: Lang) -> &'static str { match l { Lang::En => " · taken over", Lang::De => " · übernommen" } }
 pub fn web_tasks_stand_taken_over() -> &'static str { web_tasks_stand_taken_over_in(lang()) }
@@ -17664,9 +17664,8 @@ pub fn web_time_signal_meeting_title_in<T0: std::fmt::Display>(l: Lang, v_title:
 pub fn web_time_signal_meeting_title<T0: std::fmt::Display>(v_title: T0) -> String { web_time_signal_meeting_title_in(lang(), v_title) }
 pub fn web_time_signal_meeting_transcript_in(l: Lang) -> &'static str { match l { Lang::En => "Meeting transcript", Lang::De => "Meeting-Transkript" } }
 pub fn web_time_signal_meeting_transcript() -> &'static str { web_time_signal_meeting_transcript_in(lang()) }
-#[allow(unused_variables)]
-pub fn web_time_signal_task_moved_in<T0: std::fmt::Display>(l: Lang, v_operations: T0) -> String { match l { Lang::En => ["Task activity (".to_string(), v_operations.to_string(), ")".to_string()].concat(), Lang::De => ["Aufgabe bewegt (".to_string(), v_operations.to_string(), ")".to_string()].concat() } }
-pub fn web_time_signal_task_moved<T0: std::fmt::Display>(v_operations: T0) -> String { web_time_signal_task_moved_in(lang(), v_operations) }
+pub fn web_time_signal_task_moved_in(l: Lang) -> &'static str { match l { Lang::En => "Worked on the task", Lang::De => "An der Aufgabe gearbeitet" } }
+pub fn web_time_signal_task_moved() -> &'static str { web_time_signal_task_moved_in(lang()) }
 #[allow(unused_variables)]
 pub fn web_time_signal_task_span_in<T0: std::fmt::Display>(l: Lang, v_status: T0) -> String { match l { Lang::En => ["Task in progress until ".to_string(), v_status.to_string()].concat(), Lang::De => ["Aufgabe in Arbeit bis ".to_string(), v_status.to_string()].concat() } }
 pub fn web_time_signal_task_span<T0: std::fmt::Display>(v_status: T0) -> String { web_time_signal_task_span_in(lang(), v_status) }

@@ -2008,8 +2008,8 @@
     "en": "Task in progress until {status}"
   },
   "webTime.signalTaskMoved": {
-    "de": "Aufgabe bewegt ({operations})",
-    "en": "Task activity ({operations})"
+    "de": "An der Aufgabe gearbeitet",
+    "en": "Worked on the task"
   },
   "webTime.signalComments": {
     "de": "{count, plural, one {Kommentar geschrieben} other {# Kommentare geschrieben}}",

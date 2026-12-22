@@ -67,9 +67,7 @@ export function ProjectHealthPill({ project }: { project: Project }) {
       className="flex min-w-0 items-center gap-1.5 text-meta whitespace-nowrap"
     >
       {!quiet && <HealthDot health={project.health} />}
-      <span className={cx("text-text-2", quiet ? "sr-only" : "max-sm:sr-only")}>
-        {label}
-      </span>
+      <span className={cx("text-text-2", quiet && "sr-only")}>{label}</span>
       {hints.length > 0 && (
         <span className="tabular text-text-3 max-md:hidden">
           {hints.join(" · ")}

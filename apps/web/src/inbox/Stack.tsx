@@ -887,18 +887,21 @@ export function Stack({
           disabled={readOnlyLink}
           onClick={undo}
         />
-        <FooterButton
-          label={t(
-            active?.detail || inList ? "webInbox.details" : "webInbox.open",
-          )}
-          keys={active?.detail || inList ? ["D"] : ["O"]}
-          disabled={!active || (!active.open && !active.detail && !inList)}
-          onClick={() => {
-            if (!active) return;
-            if (inList) setOpened(active.key);
-            else toggleDetail(active);
-          }}
-        />
+        {/* The card carries its own "Details"; saying it twice is once too often. */}
+        {(inList || !active?.detail) && (
+          <FooterButton
+            label={t(
+              active?.detail || inList ? "webInbox.details" : "webInbox.open",
+            )}
+            keys={active?.detail || inList ? ["D"] : ["O"]}
+            disabled={!active || (!active.open && !active.detail && !inList)}
+            onClick={() => {
+              if (!active) return;
+              if (inList) setOpened(active.key);
+              else toggleDetail(active);
+            }}
+          />
+        )}
         <SnoozeMenu
           open={snoozeOpen}
           onOpenChange={(next) => {

@@ -820,12 +820,12 @@
  */
 @utility fade-dock {
   -webkit-mask-image: linear-gradient(
-    #000 calc(100% - var(--dock) - 2px),
-    transparent calc(100% - var(--dock) + 8px)
+    #000 calc(100% - var(--dock) - 20px),
+    transparent calc(100% - var(--dock) - 4px)
   );
   mask-image: linear-gradient(
-    #000 calc(100% - var(--dock) - 2px),
-    transparent calc(100% - var(--dock) + 8px)
+    #000 calc(100% - var(--dock) - 20px),
+    transparent calc(100% - var(--dock) - 4px)
   );
 }
 /* Behind the dock on a phone: a soft fall-off of the page's own ground,

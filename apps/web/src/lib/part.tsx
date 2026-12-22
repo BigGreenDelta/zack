@@ -3,6 +3,7 @@ import {
   lazy,
   type ReactNode,
   Suspense,
+  useEffect,
   useState,
 } from "react";
 import { type PlainKey, useT } from "../i18n";
@@ -10,9 +11,6 @@ import { type PlainKey, useT } from "../i18n";
 let typed = "";
 /** What was typed into `EarlyField` before the real field was there. */
 export const typedEarly = () => typed;
-export const forgetTyped = () => {
-  typed = "";
-};
 
 /**
  * Stands in for a dialog's first field while its part is still on the way, so
@@ -26,6 +24,13 @@ export function EarlyField({
   className: string;
 }) {
   const t = useT();
+  // Gone once the real field has it, or once the dialog is closed.
+  useEffect(
+    () => () => {
+      typed = "";
+    },
+    [],
+  );
   return (
     <input
       // biome-ignore lint/a11y/noAutofocus: the dialog's own first field

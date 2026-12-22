@@ -56,7 +56,7 @@ export function TaskTags({
       {tags.map((tag) => (
         <span
           key={tag}
-          className="group/tag inline-flex h-[30px] items-center rounded-full bg-fill-1 pl-2.5 text-meta text-text-2 shadow-[inset_0_0_0_1px_var(--color-line)] max-sm:h-11 max-sm:pl-3.5 max-sm:text-body pointer-coarse:h-11"
+          className="group/tag relative inline-flex h-[30px] items-center rounded-full bg-fill-1 px-2.5 text-meta text-text-2 shadow-[inset_0_0_0_1px_var(--color-line)] max-sm:h-11 max-sm:pr-0 max-sm:pl-3.5 max-sm:text-body pointer-coarse:h-11 pointer-coarse:pr-0"
         >
           <Link
             to="/alle"
@@ -67,13 +67,13 @@ export function TaskTags({
             #{tag}
           </Link>
           {readOnly ? (
-            <span className="w-2.5" />
+            <span className="hidden w-2.5 max-sm:block pointer-coarse:block" />
           ) : (
             <button
               type="button"
               aria-label={t("webTasks.removeTag", { tag })}
               onClick={() => save(tags.filter((t) => t !== tag))}
-              className="grid size-7 place-items-center rounded-full text-text-3 outline-none transition-opacity duration-150 hover-fine:text-text focus-visible:outline-solid focus-visible:opacity-100 pointer-fine:opacity-0 pointer-fine:group-hover/tag:opacity-100 max-sm:size-11 pointer-coarse:size-11"
+              className="grid size-7 place-items-center rounded-full text-text-3 outline-none transition-opacity duration-150 hover-fine:text-text focus-visible:outline-solid focus-visible:opacity-100 sm:pointer-fine:absolute sm:pointer-fine:right-px sm:pointer-fine:bg-raised pointer-fine:opacity-0 pointer-fine:group-hover/tag:opacity-100 max-sm:size-11 pointer-coarse:size-11"
             >
               <IconClose size={12} />
             </button>

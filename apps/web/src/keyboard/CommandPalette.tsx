@@ -14,7 +14,7 @@ import { type PlainKey, type Translate, useLanguage, useT } from "../i18n";
 import { type IdeaStage, ideaId } from "../ideas/model";
 import { openQuickIdea } from "../ideas/QuickIdeaDialog";
 import { opQuery } from "../lib/api";
-import { forgetTyped, typedEarly } from "../lib/part";
+import { typedEarly } from "../lib/part";
 import { useSignOut } from "../lib/sign-out";
 import { openSettings } from "../settings/SettingsDialog";
 import { useAreaOn, usePlaceVisible } from "../shell/areas";
@@ -182,7 +182,6 @@ export function Palette({ close }: { close: () => void }) {
   const recents = useRecents(me.handle);
 
   const [query, setQuery] = useState(typedEarly);
-  useEffect(forgetTyped, []);
   const [includeArchived, setIncludeArchived] = useState(false);
   const trimmed = query.trim();
   const deferred = useDeferredValue(trimmed);
