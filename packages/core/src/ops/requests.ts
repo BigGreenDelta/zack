@@ -274,6 +274,9 @@ const presentation = (
   viewer?: string,
 ) => {
   const rendered = renderRequestCopy(row, "en");
+  // Agents never read a terminal prompt; an installed app shows this text as
+  // it is, so it stays in its person's language.
+  if (row.prompt) rendered.question.question = row.question.question;
   if (row.recoveryRunId) {
     const option = (value: string) =>
       requestOptionLabel(row.recoveryRunId, value, "en");
@@ -3740,6 +3743,27 @@ const takeover = defineOp({
         )
         .limit(1);
       if (prior[0]) return asked(ctx, prior[0]);
+    } else {
+      // The same step again is the card that already waits for it.
+      const owner = await requestOwner(ctx);
+      const [open] = await ctx.db
+        .select()
+        .from(request)
+        .where(
+          and(
+            eq(request.requesterId, ctx.actor.id),
+            eq(request.ownerId, owner.id),
+            linked ? eq(request.taskId, linked.id) : isNull(request.taskId),
+            unanswered,
+            isNull(request.closedAt),
+            isNull(request.fallbackAt),
+            sql`${request.action}->>'where' = ${input.where}`,
+            sql`${request.question}->>'question' = ${input.instruction}`,
+          ),
+        )
+        .orderBy(asc(request.createdAt))
+        .limit(1);
+      if (open) return asked(ctx, open);
     }
     return createHumanPrompt(ctx, {
       title: input.instruction,

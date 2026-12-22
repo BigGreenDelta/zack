@@ -38,7 +38,7 @@ export type InboxRowFacts = {
   task?: number | null;
   requestId?: string | null;
   commentId?: string | null;
-  /** What kind of comment it is: a mention in a `blocker` waits for the person. */
+  /** What kind of comment it is: `blocker` while it is what stops the task now. */
   commentKind?: string | null;
   /** What stops the task now; null once somebody resolved it. */
   blocker?: string | null;
@@ -397,6 +397,8 @@ export const isBurstCard = (card: string) => card.startsWith("burst:");
  * Tasks one sender put on this person's list are one card as well, however
  * long that took: they are open already and accepting only takes note of
  * them. Not a task handed back (it says why) and not one with a question.
+ * Only for a reader that draws them (`inbox.list` `bundles`): an app from
+ * before shows a key it does not know as its first task and clears them all.
  */
 export const isAssignmentsCard = (card: string) => card.startsWith("assigned:");
 
@@ -427,14 +429,15 @@ function assignmentsKey(
  */
 export function groupBursts<
   T extends InboxRowFacts & { card: string; role: InboxRole },
->(rows: readonly T[], now = new Date()): T[] {
+>(rows: readonly T[], now = new Date(), assignments = true): T[] {
   const parties = new Map<string, T[]>();
   const senders = new Map<string, T[]>();
   // A task with another open row (an expiring one, a review) keeps its card.
   const shared = new Map<string, number>();
   for (const row of rows) shared.set(row.card, (shared.get(row.card) ?? 0) + 1);
   for (const row of rows) {
-    const sender = shared.get(row.card) === 1 && assignmentsKey(row, now);
+    const sender =
+      assignments && shared.get(row.card) === 1 && assignmentsKey(row, now);
     if (sender) senders.set(sender, [...(senders.get(sender) ?? []), row]);
     if (
       row.kind !== "draft" ||

@@ -171,10 +171,17 @@ Tasks one sender put on this person's list are **one card**, "5 Aufgaben von Ton
 already, and accepting only clears the card. **Alle annehmen** (Accept all) does for each what its
 own card does. Ticked in the details, some are accepted or handed back; each opens from its row. A
 single assignment, a task handed back with a reason, a task with a question and one that also
-expires or needs review stay their own card. A snoozed row never joins an awake one.
+expires or needs review stay their own card. A snoozed row never joins an awake one. The sender is
+whoever assigned the task, not who made it.
+
+`inbox.list` bundles assignments only with `bundles: true`, as the web and the desktop ask. An app
+from before (desktop 0.6.1) gets one card per task: it would show a key it does not know as the
+first task and clear all of them on "Accept". Give any later card of several rows the same switch.
 
 A mention inside a blocker (`commentKind: "blocker"`, while the task is still blocked) waits:
-**Gelöst** (Resolved) runs `task.unblock`, which clears the card of everyone the blocker named.
+**Gelöst** (Resolved) runs `task.unblock` with the card's `comment`, refused when another blocker
+has replaced it, and clears the card of everyone the blocker named. A new blocker clears all cards
+of the old one.
 Opening the task keeps the card.
 
 ## Undo and optimism

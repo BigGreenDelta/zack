@@ -440,8 +440,8 @@ export async function clearTaskInbox(
     });
 }
 /**
- * A task's blocker is gone, or a newer one names these people: the cards that
- * asked them to act on the old one are done. A plain mention stays.
+ * A task's blocker is gone, or a `newer` one replaced it: every card that
+ * asked somebody to act on the old one is done. A plain mention stays.
  */
 export async function clearBlockerCards(
   ctx: RunContext,
@@ -459,10 +459,7 @@ export async function clearBlockerCards(
         eq(s.inboxItem.kind, "mention"),
         eq(s.comment.kind, "blocker"),
         isNull(s.inboxItem.clearedAt),
-        newer
-          ? sql`${s.comment.id} <> ${newer} and ${s.inboxItem.actorId} in (
-              select renamed.actor_id from ${s.inboxItem} renamed where renamed.comment_id = ${newer})`
-          : undefined,
+        newer ? sql`${s.comment.id} <> ${newer}` : undefined,
       ),
     );
   for (const { item } of items)
