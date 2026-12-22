@@ -133,24 +133,19 @@ pub fn view(state: &State) -> El {
     let busy = state.pending.is_some();
     let data = state.model.data.as_ref();
     let me = data.map(|d| d.me.id.clone()).unwrap_or_default();
-    let mut tabs = row().key("handoff-tabs").gap(6.0);
-    for (key, caption, outgoing) in [("handoffs-in", messages::desktop_handoffs_handoffs(), false), ("handoffs-out", messages::desktop_handoffs_outgoing(), true)] {
+    let tabs = row().child(bar::segments([("handoffs-in", messages::desktop_handoffs_handoffs(), false), ("handoffs-out", messages::desktop_handoffs_outgoing(), true)].into_iter().map(|(key, caption, outgoing)| {
         let on = log.outgoing == outgoing;
-        let mut tab = ghost(key, caption, None, move |s, _| {
+        bar::segment(key, caption, caption, on, move |s, _| {
             if s.handoffs.outgoing != outgoing {
                 s.handoff_list(outgoing);
             }
         })
-        .checked(on);
-        if on {
-            tab = tab.fill(fill_2()).border(1.0, line_strong());
-        }
-        tabs = tabs.child(tab);
-    }
+        .checked(on)
+    }).collect()).key("handoff-tabs"));
     let mut list = col().key("handoff-list").w_full().gap(8.0);
     match &log.page {
         None => list = list.child(label(messages::desktop_handoffs_loading(), META, text_2())),
-        Some(Err(error)) => list = list.child(label(error.one_line(), META, glut()).role("alert").wrap()),
+        Some(Err(error)) => list = list.child(label(error.one_line(), META, glut_ink()).role("alert").wrap()),
         Some(Ok((rows, _))) if rows.is_empty() => {
             list = list.child(label(if log.outgoing { messages::desktop_handoffs_no_outgoing() } else { messages::desktop_handoffs_no_handoffs() }, META, text_2()))
         }
@@ -247,7 +242,7 @@ fn entry(state: &State, request: &Request, me: &str, busy: bool) -> El {
         }).disabled(busy)));
     }
     if let Some((_, message)) = log.error.as_ref().filter(|(rid, _)| *rid == request.id) {
-        tile_body = tile_body.child(label(message, META, glut()).role("alert").wrap());
+        tile_body = tile_body.child(label(message, META, glut_ink()).role("alert").wrap());
     }
     tile(tile_body.padding(12.0).radius(14.0))
 }

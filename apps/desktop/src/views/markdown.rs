@@ -486,8 +486,9 @@ fn artifact() -> El {
             el().size(40.0, 40.0)
                 .radius(12.0)
                 .center()
-                .conic_gradient([0.5, 0.5], 210f32.to_radians(), schimmer_stops())
-                .child(el().size(37.0, 37.0).radius(11.0).fill(ink()).center().child(icon(&icons::BOARD, 18.0, text_1()))),
+                .fill(fill_2())
+                .border(1.0, line())
+                .child(icon(&icons::BOARD, 18.0, text_1())),
         )
         .child(
             col()

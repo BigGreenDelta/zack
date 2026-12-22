@@ -1,5 +1,6 @@
 use crate::i18n::messages;
 use super::*;
+use super::context::Item;
 use crate::{
     Submitted,
     api::{
@@ -1357,25 +1358,6 @@ pub(super) fn heading(title: &str, action: Option<El>) -> El {
         .children(action)
 }
 
-pub(super) fn text_link(key: &str, caption: &str, press: impl Fn(&mut State, &mut Tx) + 'static) -> El {
-    row()
-        .key(key)
-        .role("button")
-        .label(caption)
-        .focusable(true)
-        .press_on_return()
-        .h(32.0)
-        .px(8.0)
-        .gap(4.0)
-        .center_y()
-        .radius(10.0)
-        .hover_fill(fill_1())
-        .focus_ring(2.0, 2.0, strom().alpha(0.7))
-        .on_press_tx(press)
-        .child(label(caption, META_STRONG, text_2()))
-        .child(icon(&icons::CHEVRON, 13.0, text_2()))
-}
-
 trait AssetOpen {
     fn asset_open(self, id: String, project: Option<String>, product: bool) -> El;
 }
@@ -1501,9 +1483,7 @@ pub(super) fn agent_mark(caption: &str) -> El {
         .gap(6.0)
         .center_y()
         .child(
-            el().size(7.0, 7.0)
-                .radius(4.0)
-                .conic_gradient([0.5, 0.5], 210f32.to_radians(), schimmer_stops()),
+            icon(&icons::SPARK, 11.0, text_2()),
         )
         .child(label(caption, MONO, text_2()))
 }
@@ -1614,9 +1594,8 @@ pub(super) fn node_title(map: Option<&Result<PortfolioMap>>, target: Option<&str
 // Main Screen
 // ============================================================================
 
-pub fn view(state: &State, _look: Look, cx: &Cx<State>) -> El {
-    let win_w = cx.window_size().0;
-    let wide = win_w >= 1060.0;
+pub fn view(state: &State, look: Look) -> El {
+    let wide = bar::room(look, 1120.0) >= 780.0;
     let show_capture = matches!(state.asse.tab, Tab::Overview | Tab::Erfolge);
     let header_action = show_capture.then(|| {
         primary(state, "asse-capture-win", messages::desktop_asse_record_win(), 164.0, |s, tx| {
@@ -1633,6 +1612,7 @@ pub fn view(state: &State, _look: Look, cx: &Cx<State>) -> El {
     };
 
     super::pages::page(
+        look,
         "asse-page",
         1120.0,
         col()
@@ -1640,42 +1620,25 @@ pub fn view(state: &State, _look: Look, cx: &Cx<State>) -> El {
             .grow(1.0)
             .min_h(0.0)
             .child(header(messages::nav_aces(), Some(asse_meta().into()), header_action))
-            .child(col().w_full().pb(14.0).child(tabs))
-            .child(super::pages::scroller("asse-scroll").gap(18.0).child(content)),
+            .child(col().w_full().px(16.0).child(tabs))
+            .child(super::pages::scroller("asse-scroll").px(16.0).gap(18.0).child(content)),
     )
 }
 
-/// The web's `ViewSwitcher`: the everyday views as segments, the rare ones (Produkte, Hebel)
-/// behind one "Mehr Ansichten" segment at the end. When one of those is open, that segment
-/// shows its name and is lit, so the person always knows where they are.
+/// The everyday views as tabs, the rare ones (Produkte, Hebel) behind "…".
 fn view_switch(state: &State) -> El {
-    let segment = |tab: Tab, active: bool| {
-        super::projects::selected_button(
-            ghost(&format!("asse-tab-{}", tab.key()), tab.label(), None, move |s, tx| s.show_asse_tab(tab, tx))
-                .role("tab")
-                .help(tab.hint()),
-            active,
-        )
+    let shown = state.asse.tab;
+    let tabs = Tab::TABS.into_iter().map(|tab| {
+        bar::segment(&format!("asse-tab-{}", tab.key()), tab.label(), tab.hint(), shown == tab, move |s, tx| s.show_asse_tab(tab, tx))
+    }).collect();
+    let more = bar::More {
+        key: "asse-tab-more",
+        hint: messages::desktop_asse_more_views(),
+        open: Tab::MORE.into_iter().find(|tab| *tab == shown).map(Tab::label),
     };
-    let mut tabs = row().key("asse-tabs").role("tablist").w_full().gap(5.0).flex_wrap();
-    for tab in Tab::TABS {
-        tabs = tabs.child(segment(tab, state.asse.tab == tab));
-    }
-    let toggle = |s: &mut State, _: &mut Tx| s.asse.more_open = !s.asse.more_open;
-    let more = match Tab::MORE.into_iter().find(|tab| *tab == state.asse.tab) {
-        Some(open) => super::projects::selected_button(
-            ghost("asse-tab-more", open.label(), Some(&icons::MORE), toggle).help(messages::desktop_asse_more_views()),
-            true,
-        ),
-        None => round("asse-tab-more", messages::desktop_asse_more_views(), &icons::MORE, toggle),
-    };
-    tabs = tabs.child(more);
-    if state.asse.more_open {
-        for tab in Tab::MORE.into_iter().filter(|tab| *tab != state.asse.tab) {
-            tabs = tabs.child(segment(tab, false));
-        }
-    }
-    tabs
+    bar::tabs("asse-tabs", tabs, Some((more, Box::new(|state| {
+        Tab::MORE.into_iter().map(|tab| Item::new(tab.label(), move |s, tx| s.show_asse_tab(tab, tx)).checked(state.asse.tab == tab)).collect()
+    }))))
 }
 
 // ============================================================================
@@ -1734,7 +1697,7 @@ fn overview_view(state: &State, wide: bool) -> El {
     let mut wins_sec = col().key("asse-overview-wins").w_full().gap(12.0).child(heading(
         messages::desktop_asse_wins_heading(),
         lead.map(|_| {
-            text_link("asse-ov-all-wins", messages::desktop_asse_all_wins(), |s, tx| {
+            super::bar::text_link("asse-ov-all-wins", messages::desktop_asse_all_wins(), |s, tx| {
                 s.show_asse_tab(Tab::Erfolge, tx);
             })
         }),
@@ -1799,7 +1762,7 @@ fn overview_view(state: &State, wide: bool) -> El {
         .gap(12.0)
         .child(heading(
             messages::desktop_asse_product_heading(),
-            Some(text_link("asse-ov-products", messages::labels_tier_products(), |s, tx| {
+            Some(super::bar::text_link("asse-ov-products", messages::labels_tier_products(), |s, tx| {
                 s.show_asse_tab(Tab::Produkte, tx);
             })),
         ));
@@ -1807,7 +1770,7 @@ fn overview_view(state: &State, wide: bool) -> El {
         prod_sec = prod_sec.child(empty_tile(
             "asse-ov-products-empty",
             messages::desktop_asse_products_description(),
-            Some(text_link(
+            Some(super::bar::text_link(
                 "asse-ov-first-product",
                 messages::desktop_asse_first_product(),
                 |s, tx| s.show_asse_tab(Tab::Produkte, tx),
@@ -1907,13 +1870,13 @@ fn overview_view(state: &State, wide: bool) -> El {
         .gap(12.0)
         .child(heading(
             messages::desktop_asse_regular_work_heading(),
-            Some(text_link("asse-ov-routines", messages::desktop_asse_routines(), |s, tx| s.show_heute_routines(tx))),
+            Some(super::bar::text_link("asse-ov-routines", messages::desktop_asse_routines(), |s, tx| s.show_heute_routines(tx))),
         ));
     if data.routines.is_empty() {
         routines_sec = routines_sec.child(empty_tile(
             "asse-ov-routines-empty",
             messages::desktop_asse_routine_empty(),
-            Some(text_link(
+            Some(super::bar::text_link(
                 "asse-ov-first-routine",
                 messages::desktop_asse_create_routine(),
                 |s, tx| s.show_heute_routines(tx),
@@ -1934,7 +1897,7 @@ fn overview_view(state: &State, wide: bool) -> El {
         .gap(12.0)
         .child(heading(
             messages::desktop_asse_people_heading(),
-            Some(text_link("asse-ov-contacts", messages::desktop_asse_contacts(), |s, tx| {
+            Some(super::bar::text_link("asse-ov-contacts", messages::desktop_asse_contacts(), |s, tx| {
                 s.show_asse_tab(Tab::Kontakte, tx);
             })),
         ));
@@ -1942,7 +1905,7 @@ fn overview_view(state: &State, wide: bool) -> El {
         contacts_sec = contacts_sec.child(empty_tile(
             "asse-ov-contacts-empty",
             messages::desktop_asse_contacts_description(),
-            Some(text_link(
+            Some(super::bar::text_link(
                 "asse-ov-first-contact",
                 messages::desktop_asse_record_contact(),
                 |s, tx| s.show_asse_tab(Tab::Kontakte, tx),
@@ -2064,7 +2027,33 @@ fn assets_list_view(state: &State, kind: &'static str, wide: bool) -> El {
             tx.focus("asse-inline-title", true);
         })
     });
-    root = root.child(heading(title, create_btn));
+    // Tools bar: search + status filter + lever tools
+    let mut tools = bar::toolbar("asse-tools").flex_wrap().pb(0.0).child(
+        bar::search(&state.asse.search, "asse-search", &messages::desktop_asse_search_area(title), 180.0)
+            .placeholder(messages::desktop_asse_search(), text_2())
+            .max_len(crate::text_limits::ASSET_QUERY)
+            .on_edit(|s: &mut State| &mut s.asse.search),
+    );
+    if kind != "kontakt" {
+        let status_caption = state
+            .asse
+            .status_filter
+            .as_deref()
+            .map(asset_state_label)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(messages::desktop_asse_all_states());
+        tools = tools.child(ghost("asse-filter-status", status_caption, None, |s, _| s.asse.pick = Some(AssePick::ListStatus)));
+    }
+    if kind == "hebel" {
+        tools = tools
+            .child(bar::segments(vec![
+                bar::segment("asse-view-list", messages::desktop_asse_list(), messages::desktop_asse_list(), !state.asse.matrix, |s, _| s.asse.matrix = false),
+                bar::segment("asse-view-matrix", messages::desktop_asse_matrix(), messages::desktop_asse_matrix(), state.asse.matrix, |s, _| s.asse.matrix = true),
+            ]))
+            .child(bar::text_link("asse-open-routinen", messages::desktop_asse_routines(), |s, tx| s.show_heute_routines(tx)));
+    }
+    tools = tools.child(el().grow(1.0)).children(create_btn);
+    root = root.child(tools);
 
     if let Some(inline) = &state.asse.inline_add {
         let mut form = tile(
@@ -2109,77 +2098,6 @@ fn assets_list_view(state: &State, kind: &'static str, wide: bool) -> El {
         root = root.child(form);
     }
 
-    // Tools bar: search + status filter + lever tools
-    let mut filters = row().gap(8.0).center_y().flex_wrap().grow(1.0).min_w(0.0);
-    filters = filters.child(
-        row()
-            .w(230.0)
-            .min_w(160.0)
-            .child(
-                input(
-                    &state.asse.search,
-                    "asse-search",
-                    &messages::desktop_asse_search_area(title),
-                    messages::desktop_asse_search(),
-                )
-                .max_len(crate::text_limits::ASSET_QUERY)
-                .on_edit(|s: &mut State| &mut s.asse.search),
-            ),
-    );
-    if kind != "kontakt" {
-        let status_caption = state
-            .asse
-            .status_filter
-            .as_deref()
-            .map(asset_state_label)
-            .filter(|s| !s.is_empty())
-            .unwrap_or(messages::desktop_asse_all_states());
-        filters = filters.child(
-            ghost(
-                "asse-filter-status",
-                status_caption,
-                None,
-                |s, _| s.asse.pick = Some(AssePick::ListStatus),
-            )
-            .h(40.0),
-        );
-    }
-    let mut tools = row()
-        .w_full()
-        .gap(10.0)
-        .center_y()
-        .flex_wrap()
-        .child(filters);
-
-    if kind == "hebel" {
-        let lever_tools = row()
-            .gap(8.0)
-            .center_y()
-            .child(
-                row()
-                    .gap(4.0)
-                    .child(super::projects::selected_button(
-                        ghost("asse-view-list", messages::desktop_asse_list(), None, |s, _| {
-                            s.asse.matrix = false;
-                        }),
-                        !state.asse.matrix,
-                    ))
-                    .child(super::projects::selected_button(
-                        ghost("asse-view-matrix", messages::desktop_asse_matrix(), None, |s, _| {
-                            s.asse.matrix = true;
-                        }),
-                        state.asse.matrix,
-                    )),
-            )
-            .child(ghost(
-                "asse-open-routinen",
-                messages::desktop_asse_routines(),
-                Some(&icons::CLOCK),
-                |s, tx| s.show_heute_routines(tx),
-            ));
-        tools = tools.child(lever_tools);
-    }
-    root = root.child(tools);
 
     let list_res = state.visible_asset_list(kind);
     let assets = match list_res {
@@ -2283,6 +2201,7 @@ fn assets_list_view(state: &State, kind: &'static str, wide: bool) -> El {
             .focusable(true)
             .press_on_return()
             .px(4.0)
+            .ml(-4.0)
             .py(3.0)
             .radius(6.0)
             .hover_fill(fill_1())
@@ -2308,8 +2227,7 @@ fn assets_list_view(state: &State, kind: &'static str, wide: bool) -> El {
     };
     let head = row()
         .w_full()
-        .px(14.0)
-        .py(4.0)
+        .pb(6.0)
         .gap(10.0)
         .center_y()
         .child(
@@ -2345,7 +2263,7 @@ fn assets_list_view(state: &State, kind: &'static str, wide: bool) -> El {
         )
         .child(el().w(16.0));
 
-    let mut table = col().key("asse-table").w_full().gap(6.0).child(head);
+    let mut table = col().key("asse-table").w_full().child(head);
     for asset in rows {
         let id = asset.id.clone();
         let sub = asset
@@ -2390,17 +2308,13 @@ fn assets_list_view(state: &State, kind: &'static str, wide: bool) -> El {
                 .focusable(true)
                 .press_on_return()
                 .w_full()
-                .min_h(64.0)
-                .px(14.0)
+                .min_h(60.0)
                 .py(10.0)
                 .gap(10.0)
                 .center_y()
-                .radius(14.0)
-                .fill(fill_1())
-                .border(1.0, line())
-                .hover_fill(fill_2())
-                .press_scale(0.992)
-                .focus_ring(2.0, 2.0, strom().alpha(0.7))
+                .border_sides([1.0, 0.0, 0.0, 0.0], line())
+                .hover_fill(fill_1())
+                .focus_ring(2.0, -1.0, strom().alpha(0.7))
                 .asset_open(id, None, asset.kind == "produkt")
                 .child(lead)
                 .child(col().w(state_w).min_w(state_w).child(state_cell))
@@ -2450,7 +2364,7 @@ fn lever_matrix_view(state: &State, assets: &[Asset]) -> El {
                 .center()
                 .radius(10.0)
                 .fill(if opportunity {
-                    strom().alpha(0.11)
+                    fill_2()
                 } else {
                     fill_1()
                 })
@@ -3284,7 +3198,7 @@ mod tests {
         // Open task panel, then open WinCapture from palette.
         state.open_panel(task, &mut tx);
         state.open_win_capture(None, None, &mut tx);
-        let look = Look { vibrancy: false, blur: false, reduced: false };
+        let look = Look { vibrancy: false, blur: false, reduced: false, width: 1200.0 };
         assert!(!modal_overlays(&state, look).is_empty());
         assert!(state.panel.is_some());
 

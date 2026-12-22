@@ -30,6 +30,7 @@ mod task_detail;
 mod list_tools;
 mod shell;
 mod popup;
+mod bar;
 mod snooze;
 mod peek;
 mod pulse;
@@ -91,6 +92,8 @@ pub struct Look {
     /// In-window blur and shaders are available.
     pub blur: bool,
     pub reduced: bool,
+    /// What the rail leaves the page.
+    pub width: f32,
 }
 
 impl Look {
@@ -112,6 +115,7 @@ impl Look {
             vibrancy: ((crate::glass() && !reduced_transparency) || mica || wayland) && !theme::plain(),
             blur: !cx.renderer_kind().is_cpu() && !reduced_transparency,
             reduced,
+            width: cx.window_size().0 - if state.shell.compact { COMPACT_RAIL } else { RAIL },
         }
     }
 }
@@ -151,7 +155,7 @@ fn ghost_frame(key: &str, caption: &str, press: impl Fn(&mut State, &mut Tx) + '
         .label(caption)
         .focusable(true)
         .press_on_return()
-        .h(32.0)
+        .h(bar::CONTROL)
         .px(13.0)
         .gap(7.0)
         .center_y()
@@ -229,7 +233,7 @@ pub fn mic(state: &State, spot: crate::dictate::Spot) -> Option<El> {
 
 /// The chrome primary button: the one action that matters on a surface.
 pub fn primary(state: &State, key: &str, caption: &str, width: f32, press: fn(&mut State, &mut Tx)) -> El {
-    let height = 40.0;
+    let height = bar::CONTROL;
     theme::chrome_face(state.art.as_ref(), width, height)
         .key(key)
         .role("button")
@@ -240,7 +244,7 @@ pub fn primary(state: &State, key: &str, caption: &str, width: f32, press: fn(&m
         .motion(rune::tok::motion::SNAPPY)
         .focus_ring(2.0, 3.0, strom().alpha(0.8))
         .on_press_tx(press)
-        .child(label(caption, STRONG, on_chrome()))
+        .child(label(caption, META_STRONG, on_chrome()))
 }
 
 pub fn input(value: &TextEdit, key: &str, caption: &str, hint: &str) -> El {
@@ -290,14 +294,7 @@ pub fn empty(caption: &str, key: &str) -> El {
         .py(56.0)
         .gap(10.0)
         .items_center()
-        .child(
-            el().size(44.0, 44.0)
-                .radius(999.0)
-                .center()
-                .apply(|e| theme::chrome_drop(e, "#aeb8cc", 18.0, 0.55))
-                .child(icon(&icons::CHECK, 20.0, on_chrome())),
-        )
-        .child(label(caption, LEDE, text_2()))
+        .child(label(caption, LEDE, text_2()).wrap().align(rune::Align::Center))
 }
 
 pub fn long_date(date: NaiveDate) -> String {
@@ -685,11 +682,11 @@ pub fn root(state: &State, cx: &mut Cx<State>) -> El {
             Screen::Keys => keys::view(state, look),
             Screen::Meetings => meetings::view(state, look, cx.window_size()),
             Screen::Projects => projects::index(state, look),
-            Screen::Project => projects::view(state, look, cx.window_size().0),
-            Screen::Ideen => ideas::view(state, look, cx.window_size().0),
-            Screen::Asse => asse::view(state, look, cx),
+            Screen::Project => projects::view(state, look),
+            Screen::Ideen => ideas::view(state, look),
+            Screen::Asse => asse::view(state, look),
             Screen::Zeit => time::view(state, look),
-            _ => lists::view(state, look, cx.window_size().0),
+            _ => lists::view(state, look),
         }
     };
     let top = insets.height.max(18.0);
@@ -716,14 +713,6 @@ pub fn root(state: &State, cx: &mut Cx<State>) -> El {
         Screen::Keys if state.model.data.is_some() => file_drop::Place::Keys.target(body),
         _ => body,
     });
-    // The pill floats over task lists only; the board, Wiki, Team and Verlauf use the rail's entry.
-    // Heute keeps one way in, the rail's: a second "Neue Aufgabe" there only repeats it.
-    if state.model.data.is_some() && state.model.floats_pill() && !state.graph_active()
-        && state.model.screen != Screen::Today
-        && (state.model.screen != Screen::Project || state.projects.tab == projects::Tab::Tasks)
-    {
-        main = main.child(pill(state, look));
-    }
     if (state.model.screen.lists_tasks() || state.model.screen == Screen::Team)
         && state.panel.is_none()
         && !state.lists.selection.ids.is_empty()
@@ -810,43 +799,6 @@ pub fn root(state: &State, cx: &mut Cx<State>) -> El {
         .children(menu)
 }
 
-/// The floating "Neue Aufgabe" pill at the bottom of the work surface.
-fn pill(state: &State, look: Look) -> El {
-    let mut pill = float(
-        row()
-            .key("new-task")
-            .role("button")
-            .label(messages::desktop_app_new_task())
-            .focusable(true)
-            .press_on_return()
-            .h(52.0)
-            .pl(8.0)
-            .pr(12.0)
-            .gap(14.0)
-            .center_y()
-            .radius(999.0)
-            .press_scale(0.97)
-            .motion(rune::tok::motion::SNAPPY)
-            .focus_ring(2.0, 3.0, strom().alpha(0.8))
-            .on_press_tx(|state: &mut State, tx: &mut Tx| {
-                state.play_user_sound(crate::preferences::Sound::Press);
-                state.open_composer(tx);
-            }),
-        look.blur,
-    )
-    .child(theme::orb(state.art.as_ref(), 36.0).child(icon(&icons::PLUS, 18.0, on_chrome())))
-    .w(420.0)
-    .child(label(messages::desktop_app_new_task(), LEDE, text_1()).grow(1.0))
-    .child(keycap("C"));
-    if !look.reduced && !state.composer {
-        pill = pill.transition(Transition::offset(0.0, 16.0).combined(Transition::opacity()));
-    }
-    row()
-        .pin(Some(0.0), None, Some(0.0), Some(18.0))
-        .justify_center()
-        .child(pill)
-}
-
 fn toast(message: &str, look: Look) -> El {
     error_toast(message, look, false)
 }
@@ -873,7 +825,7 @@ fn error_toast(message: &str, look: Look, upload_exit: bool) -> El {
         toast = sheets::overlay_motion(toast, look, Transition::offset(0.0, 10.0));
     }
     overlay_fade(row())
-        .pin(Some(0.0), None, Some(0.0), Some(84.0))
+        .pin(Some(0.0), None, Some(0.0), Some(24.0))
         .justify_center()
         .child(toast)
 }
@@ -911,9 +863,9 @@ fn nav_item(state: &State, screen: Screen, active: bool, badge: Option<usize>) -
                 .px(6.0)
                 .center()
                 .radius(999.0)
-                // The plain looks' solid Strom: white on deep blue (light), dark ink on light blue
-                // (dark), each ≥ 6.9:1.
-                .apply(|e| theme::chrome_drop(e, "#c3ccdc", 8.0, 0.45))
+                // Solid Strom in the plain looks: white on deep blue (light), dark ink on light blue
+                // (dark), each ≥ 6.9:1. Flat chrome on the glass.
+                .fill(if theme::plain() { strom() } else { silber() })
                 .child(label(count.to_string(), TextStyle::new(11.5, 650.0).mono(), on_chrome())),
         );
     }
@@ -977,8 +929,7 @@ fn rail(state: &State, look: Look, insets: rune::ChromeInsets, win_h: f32) -> El
         .child(shortcut_keys());
     let data = state.model.data.as_ref();
     let screen = state.model.screen;
-    // "Neue Aufgabe" stands at the rail's foot on every screen, as on the web; list screens add
-    // the floating pill over their rows.
+    // "Neue Aufgabe" stands at the rail's foot on every screen, as on the web: the one way in.
     let new_task = row()
         .key("rail-new-task")
         .role("button")
@@ -986,13 +937,15 @@ fn rail(state: &State, look: Look, insets: rune::ChromeInsets, win_h: f32) -> El
         .focusable(true)
         .press_on_return()
         .w_full()
-        .h(32.0)
-        .pl(5.0)
-        .pr(8.0)
+        .h(40.0)
+        .pl(6.0)
+        .pr(11.0)
         .gap(10.0)
         .center_y()
-        .radius(12.0)
-        .hover_fill(fill_1())
+        .radius(999.0)
+        .fill(fill_1())
+        .border(1.0, line())
+        .hover_fill(fill_2())
         .press_scale(0.98)
         .motion(rune::tok::motion::SNAPPY)
         .focus_ring(2.0, 1.0, strom().alpha(0.7))
@@ -1000,7 +953,7 @@ fn rail(state: &State, look: Look, insets: rune::ChromeInsets, win_h: f32) -> El
             state.play_user_sound(crate::preferences::Sound::Press);
             state.open_composer(tx);
         })
-        .child(theme::orb(art, 22.0).child(icon(&icons::PLUS, 12.0, on_chrome())))
+        .child(theme::orb(art, 28.0).child(icon(&icons::PLUS, 14.0, on_chrome())))
         .child(label(crate::i18n::messages::shell_new_task(), BODY, text_1()).grow(1.0))
         .child(keycap("C"));
     // The places opened every day. Projekte comes last so its tree hangs under it.
@@ -1010,9 +963,11 @@ fn rail(state: &State, look: Look, insets: rune::ChromeInsets, win_h: f32) -> El
         let badge = (item == Screen::Inbox).then(|| state.model.waiting());
         nav = nav.child(nav_item(state, item, screen.rail_place() == item, badge));
     }
-    nav = nav.child(row().w_full().center_y()
+    // The plus shows on the way to it; the project page offers the same button in full.
+    nav = nav.child(row().w_full().center_y().hover_group()
         .child(nav_item(state, Screen::Projects, screen == Screen::Projects, None).grow(1.0).min_w(0.0))
-        .children(data.map(|_| round("rail-new-project", crate::i18n::messages::shell_new_project(), &icons::PLUS, State::new_project_from_rail))));
+        .children(data.map(|_| round("rail-new-project", crate::i18n::messages::shell_new_project(), &icons::PLUS, State::new_project_from_rail)
+            .pin(None, Some(0.0), Some(0.0), None).group_opacity(0.0, 1.0))));
     // The quiet footer: Team, then the tools folded under "Mehr". Their `g` keys and palette
     // entries reach them while folded.
     let tools: Vec<Screen> = RAIL_TOOLS.into_iter().filter(|item| state.screen_visible(*item)).collect();
@@ -1023,8 +978,8 @@ fn rail(state: &State, look: Look, insets: rune::ChromeInsets, win_h: f32) -> El
         + if tools_open { 2.0 + stack(tools.len(), 28.0, 0.0) } else { 0.0 }
         + 12.0
         + if state.time_on() { 46.0 } else { 0.0 }
-        + 38.0
-        + if data.is_some() { 60.0 } else { 0.0 };
+        + 46.0
+        + if data.is_some() { 52.0 } else { 0.0 };
     let fixed = (if band > 0.0 { band.max(TITLEBAR) } else { 64.0 })
         + 44.0
         + stack(primary.len() + 1, 32.0, 2.0)
@@ -1138,10 +1093,17 @@ fn rail(state: &State, look: Look, insets: rune::ChromeInsets, win_h: f32) -> El
         look.vibrancy,
     )
     .child(top.key("rail-top"))
-    .child(col().key("rail-search").w_full().px(12.0).pb(10.0).child(search))
-    .child(col().key("rail-nav").w_full().px(12.0).child(nav))
-    .child(tree)
-    .child(footer.pb(6.0))
+    .child(col().key("rail-search").w_full().px(12.0).pb(10.0).child(search));
+    let nav = col().key("rail-nav").w_full().px(12.0).child(nav);
+    // Too short even without the tree: the places scroll, the timer, the orb and the account stay.
+    rail = if win_h > 0.0 && win_h < fixed {
+        rail.child(col().key("rail-short").w_full().grow(1.0).min_h(0.0).shrink()
+            .scroll(rune::ScrollSpec { stick_bottom: false }).scroll_edge_fade(16.0)
+            .child(nav).child(footer.pb(6.0)))
+    } else {
+        rail.child(nav).child(tree).child(footer.pb(6.0))
+    };
+    rail = rail
     .children(state.time_on().then(|| col().key("rail-timer").w_full().px(12.0).pb(6.0).child(time::shell_timer(state))))
     .child(col().key("rail-compose").w_full().px(12.0).pb(6.0).child(new_task));
     if let Some(user) = data.map(|d| &d.me) {
@@ -1150,12 +1112,10 @@ fn rail(state: &State, look: Look, insets: rune::ChromeInsets, win_h: f32) -> El
             .grow(1.0).min_w(0.0).gap(8.0).center_y().radius(10.0)
             .hover_fill(fill_1()).focus_ring(2.0, 3.0, strom().alpha(0.7))
             .on_press_tx(State::open_settings)
-            .child(theme::avatar(Some(user), 34.0))
-            .child(col().grow(1.0).min_w(0.0)
-                .child(label(&user.name, STRONG, text_1()).truncate())
-                .child(label(format!("@{}", user.handle), META, text_2()).truncate()))
+            .child(theme::avatar(Some(user), 28.0))
+            .child(label(&user.name, STRONG, text_1()).truncate().grow(1.0).min_w(0.0))
             .child(icon(&icons::SETTINGS, 15.0, text_2()));
-        let mut footer = row().key("rail-account").w_full().h(60.0).px(16.0).gap(8.0)
+        let mut footer = row().key("rail-account").w_full().h(52.0).px(16.0).gap(8.0)
             .center_y().child(account);
         if state.config.is_some() {
             footer = if state.auth_busy() {
@@ -1240,26 +1200,18 @@ pub fn header(title: &str, lede: Option<String>, right: Option<El>) -> El {
     header_with(title, lede.map(|lede| label(lede, LEDE, text_2()).w_full().wrap()), right)
 }
 
-/// [`header`] with a line under the title that holds more than words.
+/// [`header`] with a line under the title that holds more than words (`bar::meta`). What sits on
+/// the right stands beside the title, so neither pushes the line under it around.
 fn header_with(title: &str, under: Option<El>, right: Option<El>) -> El {
-    let left = col()
-        .grow(1.0)
-        .min_w(0.0)
-        .gap(6.0)
-        .child(label(title, PAGE, text_1()).truncate())
-        .children(under);
-    row()
+    col()
         .w_full()
         .px(16.0)
         .pb(18.0)
-        .gap(16.0)
-        .items_end()
-        .child(left)
-        .children(right)
-}
-
-pub fn browser_button() -> El {
-    round("open-browser", messages::desktop_app_open_in_browser(), &icons::EXTERNAL, State::open_in_browser)
+        .gap(6.0)
+        .child(row().w_full().gap(16.0).center_y()
+            .child(label(title, PAGE, text_1()).wrap().max_lines(2).grow(1.0).w(0.0).min_w(0.0))
+            .children(right))
+        .children(under)
 }
 
 /// Anchor action feedback at the lower right, clear of page headings and their actions.
@@ -1267,12 +1219,10 @@ fn activity_toast(state: &State, cx: &Cx<State>) -> Option<El> {
     let (caption, undo) = state.activity.notice.as_ref()?;
     let mut bottom = 18.0_f32;
     let toast_left = cx.layout_with("activity-toast", |[x, _, _, _]| x);
-    for control in ["new-task", "selection-bar"] {
-        if let Some([right, top]) = cx.layout_with(control, |[x, y, w, _]| [x + w, y])
-            && toast_left.is_none_or(|left| left < right + 8.0)
-        {
-            bottom = bottom.max(cx.window_size().1 - top + 8.0);
-        }
+    if let Some([right, top]) = cx.layout_with("selection-bar", |[x, y, w, _]| [x + w, y])
+        && toast_left.is_none_or(|left| left < right + 8.0)
+    {
+        bottom = bottom.max(cx.window_size().1 - top + 8.0);
     }
     Some(
         row()

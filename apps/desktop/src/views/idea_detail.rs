@@ -9,11 +9,9 @@ use crate::{
     },
     ideas::{
         AssumptionEditDraft, AssumptionMode, DetailDraft, IdeaAction,
-        stage_tone_color,
     },
     views::ideas::{MatrixPoint, MatrixSpec, clean_math, scatter_matrix},
 };
-use rune::ScrollSpec;
 use serde_json::json;
 
 fn primary_btn(
@@ -23,7 +21,7 @@ fn primary_btn(
     width: f32,
     press: impl Fn(&mut State, &mut Tx) + 'static,
 ) -> El {
-    theme::chrome_face(state.art.as_ref(), width, 36.0)
+    theme::chrome_face(state.art.as_ref(), width, bar::CONTROL)
         .key(key)
         .role("button")
         .label(caption)
@@ -33,10 +31,10 @@ fn primary_btn(
         .motion(rune::tok::motion::SNAPPY)
         .focus_ring(2.0, 3.0, strom().alpha(0.8))
         .on_press_tx(press)
-        .child(label(caption, STRONG, on_chrome()))
+        .child(label(caption, META_STRONG, on_chrome()))
 }
 
-pub fn view(state: &State, _look: Look, content_w: f32) -> El {
+pub fn view(state: &State, look: Look, content_w: f32) -> El {
     let Some(num) = state.ideas.open else {
         return el();
     };
@@ -45,8 +43,8 @@ pub fn view(state: &State, _look: Look, content_w: f32) -> El {
     let bundle: &IdeaDetailBundle = match &state.ideas.detail {
         Some((n, Ok(b))) if *n == num => b,
         Some((n, Err(err))) if *n == num => {
-            return wrap(
-                max_w,
+            return super::ideas::wrap_page(
+                look,
                 col()
                     .w_full()
                     .gap(14.0)
@@ -65,8 +63,8 @@ pub fn view(state: &State, _look: Look, content_w: f32) -> El {
             );
         }
         _ => {
-            return wrap(
-                max_w,
+            return super::ideas::wrap_page(
+                look,
                 col()
                     .w_full()
                     .gap(12.0)
@@ -78,7 +76,7 @@ pub fn view(state: &State, _look: Look, content_w: f32) -> El {
 
     let idea = &bundle.detail;
     let Some(draft) = state.ideas.detail_draft.as_ref().filter(|d| d.num == idea.num) else {
-        return wrap(max_w, label(messages::desktop_idea_detail_loading(), LEDE, text_2()));
+        return super::ideas::wrap_page(look, label(messages::desktop_idea_detail_loading(), LEDE, text_2()));
     };
 
     let is_decided = matches!(idea.stage.as_str(), "bauen" | "geparkt" | "verworfen");
@@ -97,15 +95,17 @@ pub fn view(state: &State, _look: Look, content_w: f32) -> El {
         .items_start()
         .child(
             rune::auto_grow(
-                well(
-                    text_input(&draft.title, PANEL)
+                // The title reads as one; it shows that it can be written in when asked.
+                quiet_field(
+                    text_input(&draft.title, CARD)
                         .key("idea-detail-title")
                         .label(messages::errors_field_idea_title())
                         .max_len(crate::text_limits::IDEA_TITLE)
                         .w_full()
-                        .px(12.0)
-                        .py(8.0)
-                        .radius(14.0)
+                        .px(10.0)
+                        .py(6.0)
+                        .mx(-10.0)
+                        .radius(12.0)
                         .color(text_1())
                         .on_edit(|s: &mut State| &mut s.ideas.detail_draft.as_mut().unwrap().title)
                         .on_input_key(|s: &mut State, event, tx| {
@@ -151,7 +151,7 @@ pub fn view(state: &State, _look: Look, content_w: f32) -> El {
         .child(back_bar())
         .child(label("/", META, text_3()))
         .child(label(format!("I-{idea_num}"), MONO, text_2()))
-        .child(super::lists::capsule(stage_label(&idea.stage), stage_tone_color(&idea.stage)));
+        .child(super::lists::capsule(stage_label(&idea.stage), text_1()));
     if idea.draft {
         meta = meta.child(super::lists::capsule(messages::labels_status_draft(), bernstein()));
     }
@@ -165,7 +165,7 @@ pub fn view(state: &State, _look: Look, content_w: f32) -> El {
                 .radius(999.0)
                 .fill(fill_1())
                 .border(1.0, line())
-                .child(icon(&icons::SPARK, 11.0, strom()))
+                .child(icon(&icons::SPARK, 11.0, text_2()))
                 .child(label(idea.creator.as_deref().unwrap_or("agent"), MONO, text_2())),
         );
     }
@@ -183,11 +183,12 @@ pub fn view(state: &State, _look: Look, content_w: f32) -> El {
                 .gap(6.0)
                 .center_y()
                 .radius(999.0)
-                .fill(minze().alpha(0.14))
-                .border(1.0, minze().alpha(0.35))
+                .fill(fill_1())
+                .border(1.0, line())
+                .hover_fill(fill_2())
                 .on_press_tx(move |s: &mut State, tx| s.show_project(&slug, tx))
-                .child(icon(&icons::LINK, 12.0, minze()))
-                .child(label(messages::desktop_idea_detail_display_project(&proj.name), META_STRONG, minze())),
+                .child(icon(&icons::LINK, 12.0, text_2()))
+                .child(label(messages::desktop_idea_detail_display_project(&proj.name), META_STRONG, text_1())),
         );
     }
 
@@ -315,7 +316,7 @@ pub fn view(state: &State, _look: Look, content_w: f32) -> El {
         col().w_full().gap(16.0).child(left_col).child(right_col)
     };
 
-    wrap(max_w, page.child(body))
+    super::ideas::wrap_page(look, page.child(body))
 }
 
 /// A section's title that opens and closes it, with its count (the web's `FoldCard`). The
@@ -348,17 +349,8 @@ fn fold_title(state: &State, key: &'static str, title: &str, count: Option<usize
     (head, open)
 }
 
-fn wrap(max_w: f32, content: El) -> El {
-    col()
-        .w_full()
-        .grow(1.0)
-        .min_h(0.0)
-        .px(28.0)
-        .pb(36.0)
-        .items_center()
-        .scroll(ScrollSpec { stick_bottom: false })
-        .scroll_edge_fade(20.0)
-        .child(col().w_full().max_w(max_w).child(content))
+fn quiet_field(field: El) -> El {
+    field.hover_fill(fill_1()).focus_ring(2.0, -1.0, strom().alpha(0.7))
 }
 
 fn back_bar() -> El {

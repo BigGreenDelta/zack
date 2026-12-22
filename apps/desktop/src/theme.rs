@@ -136,14 +136,14 @@ pub fn strom() -> Color {
     hex(pick("#6f9dff", "#60a8e8", "#1759a8"))
 }
 pub fn glut() -> Color {
-    hex(pick("#ff6f4a", "#e5534b", "#d44c47"))
+    hex(pick("#ff6f4a", "#e5534b", "#c5403b"))
 }
 /// Glut as text: warnings and destructive captions.
 pub fn glut_ink() -> Color {
     hex(pick("#ffb59e", "#f0877f", "#b8352f"))
 }
 pub fn bernstein() -> Color {
-    hex(pick("#ffc45a", "#dfab45", "#c47e14"))
+    hex(pick("#ffc45a", "#dfab45", "#985b08"))
 }
 pub fn minze() -> Color {
     hex(pick("#62e6b4", "#4dab9a", "#2f8a68"))
@@ -193,7 +193,7 @@ pub fn lane() -> Color {
 }
 /// A deep ember ground under something urgent.
 pub fn glut_deep() -> Color {
-    pick(hex("#3c1816").alpha(0.7), hex("#e5534b").alpha(0.16), hex("#d44c47").alpha(0.1))
+    pick(hex("#3c1816").alpha(0.7), hex("#e5534b").alpha(0.16), hex("#c5403b").alpha(0.1))
 }
 /// Lets a chain hand its element to a look-aware helper (`.apply(|e| chrome_drop(e, …))`).
 pub trait Apply {
@@ -226,13 +226,14 @@ pub fn diagram_style(max_width: f32) -> rune_mermaid::DiagramStyle {
     if plain() {
         style.text = text_1();
         style.muted = text_2();
-        style.surface = fill_1();
+        // Edge labels stand on this colour, on top of the line: it has to be solid.
+        style.surface = over_ground(fill_1());
         style.surface_border = line();
         return style;
     }
     style.text = hex("#f6f8fc");
     style.muted = text_2();
-    style.surface = hex("#0a0d1e").alpha(0.42);
+    style.surface = hex("#0a0d1e");
     style.surface_border = Color::WHITE.alpha(0.07);
     style.node_fill = hex("#1c2242");
     style.node_border = hex("#5f77c4");
@@ -241,6 +242,11 @@ pub fn diagram_style(max_width: f32) -> rune_mermaid::DiagramStyle {
     style.note_fill = hex("#231f45");
     style.note_border = hex("#6d5fc4");
     style
+}
+
+/// A translucent tint as it looks on the page, solid.
+fn over_ground(tint: Color) -> Color {
+    ink().mix(tint.alpha(1.0), tint.a)
 }
 
 /// A chip's ground in its colour: the glass look's own dark tint, a wash of the colour otherwise.
@@ -698,7 +704,8 @@ pub fn bead(color: Color, size: f32) -> El {
     if plain() { bead } else { bead.shadow(0.0, size * 1.2, color.alpha(0.55)) }
 }
 
-/// A person's initial on their hue, or the shimmering spark of an agent.
+/// A person's initial on their hue, flat, or an agent's quiet tile with the spark, as the web's
+/// `Avatar`. The shimmer belongs to an agent at work (`ring`), never to its face.
 pub fn avatar(actor: Option<&Actor>, size: f32) -> El {
     let Some(actor) = actor else {
         return el()
@@ -710,41 +717,20 @@ pub fn avatar(actor: Option<&Actor>, size: f32) -> El {
     if actor.agent() {
         return el()
             .size(size, size)
-            .radius(size * 0.3)
+            .radius(size * 0.32)
             .center()
-            .conic_gradient([0.5, 0.5], 210f32.to_radians(), schimmer_stops())
+            .fill(fill_2())
+            .border(1.0, line())
             .label(actor.display().to_string())
-            .child(
-                el().size(size - 3.0, size - 3.0)
-                    .radius(size * 0.3 - 1.0)
-                    .fill(ink())
-                    .center()
-                    .child(rune::icon(&crate::icons::SPARK, size * 0.55).color(text_1())),
-            );
+            .child(rune::icon(&crate::icons::SPARK, size * 0.52).color(text_1()));
     }
     let hue = actor_hue(actor);
     let initial: String = actor.name.chars().next().unwrap_or('?').to_uppercase().collect();
-    let initial_ink = ink_on(hue);
-    if plain() {
-        return el()
-            .size(size, size)
-            .radius(size / 2.0)
-            .center()
-            .fill(hue)
-            .child(label(initial, TextStyle::new(size * 0.42, 650.0), initial_ink));
-    }
     el().size(size, size)
         .radius(size / 2.0)
         .center()
-        .fill(hue.alpha(0.85))
-        .radial_gradient(
-            [0.35, 0.25],
-            size,
-            [(0.0, Color::WHITE.alpha(0.35)), (1.0, Color::WHITE.alpha(0.0))],
-        )
-        .border(1.5, hue.mix(Color::WHITE, 0.45))
-        .shadow(0.0, 10.0, hue.alpha(0.35))
-        .child(label(initial, TextStyle::new(size * 0.42, 650.0), initial_ink))
+        .fill(hue)
+        .child(label(initial, TextStyle::new(size * 0.42, 650.0), ink_on(hue)))
 }
 
 /// WCAG relative luminance of an opaque colour (`Color` is already linear).
@@ -806,27 +792,6 @@ pub fn ring(task: &Task, size: f32, finishing: bool) -> El {
                 ),
             ),
         _ => base.border(1.6, contrast().alpha(0.5)),
-    }
-}
-
-/// One day block of the "Heute" progress strip.
-pub fn day_block(task: Option<&Task>) -> El {
-    let block = el().size(13.0, 13.0).radius(3.5);
-    let Some(task) = task else {
-        if plain() {
-            return block.fill(strom());
-        }
-        return block
-            .gradient(hex("#ffffff"), hex("#b7c1d4"))
-            .shadow(0.0, 6.0, hex("#9fc0ff").alpha(0.5));
-    };
-    if task.blocked() {
-        return block.fill(bernstein().alpha(0.45));
-    }
-    match task.status {
-        Status::Doing => block.fill(if plain() { strom().alpha(0.7) } else { hex("#6289ea") }),
-        Status::Review => block.fill(glut().alpha(0.4)),
-        _ => block.fill(contrast().alpha(0.08)).border(1.0, contrast().alpha(0.06)),
     }
 }
 

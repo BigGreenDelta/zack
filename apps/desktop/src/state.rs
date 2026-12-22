@@ -144,6 +144,28 @@ impl Filter {
     }
 }
 
+/// What a list of "Aufgaben" puts on top, as the web's `Sort`. By importance it is grouped by
+/// status; the table sorts by its own headings.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Order {
+    #[default]
+    Importance,
+    Due,
+    Changed,
+}
+
+impl Order {
+    pub const ALL: [Self; 3] = [Self::Importance, Self::Due, Self::Changed];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Importance => messages::web_views_sort_priority(),
+            Self::Due => messages::web_views_sort_due(),
+            Self::Changed => messages::web_views_sort_changed(),
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct Model {
     pub data: Option<Snapshot>,
@@ -152,6 +174,7 @@ pub struct Model {
     /// The project whose list `Screen::Project` shows.
     pub project: Option<String>,
     pub filter: Filter,
+    pub order: Order,
     pub board: bool,
     pub graph: bool,
     /// Inbox cards put back with "Später", in the order they were skipped.
@@ -203,8 +226,15 @@ impl Model {
         } else {
             tasks.sort_by_key(|task| (self.group(task), std::cmp::Reverse(task.priority), task.num));
         }
-        if self.screen == Screen::Alle && self.table {
-            if let Some(sort) = self.sort {
+        if self.screen == Screen::Alle {
+            use crate::list_tools::Column;
+            let sort = match self.order {
+                _ if self.table => self.sort,
+                Order::Importance => None,
+                Order::Due => Some((Column::Due, false)),
+                Order::Changed => Some((Column::Updated, true)),
+            };
+            if let Some(sort) = sort {
                 tasks.sort_by(|a, b| crate::list_tools::compare(data, a, b, sort));
             }
         }
@@ -212,13 +242,26 @@ impl Model {
     }
 
     /// Heute lists work first, then what waits for approval. The Backlog lists
-    /// expiring tasks first, then those with a deadline.
+    /// expiring tasks first, then those with a deadline. Aufgaben goes by status, as on the web.
     pub fn group(&self, task: &Task) -> u8 {
         match (self.screen, task.status) {
             (Screen::Backlog, _) if task.due_on.is_some() => 1,
             (Screen::Today, Status::Review) => 1,
+            (Screen::Alle, status) if self.by_status() => match status {
+                Status::Doing => 0,
+                Status::Review => 1,
+                Status::Todo => 2,
+                Status::Draft => 3,
+                Status::Backlog => 4,
+                _ => 5,
+            },
             _ => 0,
         }
+    }
+
+    /// Whether "Aufgaben" shows its list under status headings.
+    pub fn by_status(&self) -> bool {
+        self.screen == Screen::Alle && !self.table && !self.board && self.order == Order::Importance
     }
 
     /// The heading above a group of [`Self::group`].
@@ -278,12 +321,6 @@ impl Model {
 
     pub fn selected_task(&self) -> Option<Task> {
         self.tasks().get(self.selected).map(|t| (*t).clone())
-    }
-
-    /// The inbox in display order: skipped cards wait at the back.
-    /// Whether "Neue Aufgabe" floats over the content: on task lists, not on the board.
-    pub fn floats_pill(&self) -> bool {
-        self.screen.lists_tasks() && !(self.screen == Screen::Alle && self.board)
     }
 
     /// The pile: the cards the server says wait for this person (`role`), in the order a person
@@ -654,6 +691,23 @@ mod tests {
         assert_eq!(model.tasks().iter().map(|t| t.num).collect::<Vec<_>>(), vec![3, 4, 5]);
         model.show(Screen::Alle);
         assert_eq!(model.tasks().len(), 5);
+    }
+
+    #[test]
+    fn aufgaben_go_by_status_until_another_order_is_chosen() {
+        let mut model = Model::default();
+        model.replace(snapshot(vec![
+            Task { due_on: Some("2026-12-02".into()), ..task(1, Status::Todo, Priority::High) },
+            task(2, Status::Backlog, Priority::High),
+            Task { due_on: Some("2026-12-09".into()), ..task(3, Status::Doing, Priority::Low) },
+            task(4, Status::Todo, Priority::High),
+        ]));
+        model.show(Screen::Alle);
+        let order = |model: &Model| model.tasks().iter().map(|t| t.num).collect::<Vec<_>>();
+        assert_eq!(order(&model), [3, 1, 4, 2]);
+        model.order = Order::Due;
+        assert_eq!(order(&model), [1, 3, 2, 4], "no day comes last");
+        assert!(!model.by_status());
     }
 
     #[test]

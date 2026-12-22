@@ -258,7 +258,7 @@ fn recent(state: &State) -> El {
         .data
         .as_ref()
         .is_some_and(|data| data.me.role == "owner");
-    list = list.child(section(messages::desktop_capture_recent_imports(), None));
+    list = list.child(section(messages::desktop_capture_recent_imports(), None).px(0.0));
     for source in sources {
         let id = source.id.clone();
         let watch = source.kind != "voice";

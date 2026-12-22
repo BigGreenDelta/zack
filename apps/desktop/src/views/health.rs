@@ -106,27 +106,14 @@ pub(super) fn pill(project: &Project) -> Option<El> {
     Some(pill)
 }
 
-/// The line under the project's name: what is open, and the health to press.
-pub(super) fn meta(state: &State, project: &Project, open: &str) -> El {
-    let line = row().gap(4.0).center_y().min_h(28.0).child(label(open, LEDE, text_2()));
-    let Some(health) = project.standing.known() else { return line };
-    line.child(label("·", LEDE, text_3()).px(4.0)).child(
-        row()
-            .key(TRIGGER)
-            .role("button")
-            .label(messages::web_projects_health_change(health.label(), &project.name))
+/// The health in the line under the project's name; a press opens the choice.
+pub(super) fn fact(state: &State, project: &Project) -> Option<El> {
+    let health = project.standing.known()?;
+    let caption = messages::web_projects_health_change(health.label(), &project.name);
+    Some(
+        bar::link_frame(TRIGGER, &caption, State::open_health)
             .expanded(state.health.is_open())
-            .focusable(true)
-            .press_on_return()
-            .h(28.0)
-            .px(8.0)
-            .gap(7.0)
-            .center_y()
-            .radius(999.0)
             .fill(if state.health.is_open() { fill_2() } else { Color::TRANSPARENT })
-            .hover_fill(fill_2())
-            .focus_ring(2.0, 1.0, strom().alpha(0.7))
-            .on_press_tx(State::open_health)
             .child(dot(health))
             .child(label(health.label(), LEDE, text_2())),
     )

@@ -16,6 +16,14 @@ pub(super) struct Item {
     alias: Option<&'static str>,
     danger: bool,
     disabled: bool,
+    /// In a menu of choices: whether this is the one that holds.
+    checked: Option<bool>,
+    /// What stands before the caption while it is not the chosen one.
+    mark: Option<Rc<dyn Fn() -> El>>,
+    /// What stands at the end: a count, or what is chosen behind it.
+    detail: Option<String>,
+    /// Starts a new group under a hairline.
+    divided: bool,
     run: Run,
 }
 
@@ -28,8 +36,32 @@ impl Item {
             alias: None,
             danger: false,
             disabled: false,
+            checked: None,
+            mark: None,
+            detail: None,
+            divided: false,
             run: Rc::new(run),
         }
+    }
+
+    pub fn checked(mut self, checked: bool) -> Self {
+        self.checked = Some(checked);
+        self
+    }
+
+    pub fn mark(mut self, mark: impl Fn() -> El + 'static) -> Self {
+        self.mark = Some(Rc::new(mark));
+        self
+    }
+
+    pub fn detail(mut self, detail: impl Into<String>) -> Self {
+        self.detail = Some(detail.into());
+        self
+    }
+
+    pub fn divided(mut self) -> Self {
+        self.divided = true;
+        self
     }
 
     pub fn disabled(mut self, disabled: bool) -> Self {
@@ -122,7 +154,7 @@ impl Actions {
 
 pub struct Context {
     items: Vec<Item>,
-    position: PointerPress,
+    position: [f32; 2],
     anchor: String,
     scope: Option<String>,
     previous_focus: Option<String>,
@@ -141,7 +173,8 @@ pub(super) fn with_menu(element: El, items: impl Fn(&State) -> Vec<Item> + 'stat
         bind.child(el().key(&key).absolute(0., 0.).size(0., 0.));
         *bound.borrow_mut() = key;
     }).on_secondary_press_local(move |state: &mut State, press, tx| {
-        show(state, press.window(), items(state), origin.borrow().clone(), tx);
+        let PointerPress { x, y, .. } = press.window();
+        show(state, [x, y], items(state), origin.borrow().clone(), tx);
     })
 }
 
@@ -191,7 +224,17 @@ pub(super) fn with_checked_menu(
     })
 }
 
-fn show(state: &mut State, position: PointerPress, items: Vec<Item>, anchor: String, tx: &mut Tx) {
+/// The same menu under the control that opened it (`bar::opens`).
+pub(super) fn show_under(state: &mut State, position: [f32; 2], items: Vec<Item>, control: String, tx: &mut Tx) {
+    let chosen = items.iter().position(|item| item.checked == Some(true)).unwrap_or(0);
+    show(state, position, items.into_iter().filter(|item| !item.disabled).collect(), control, tx);
+    if let Some(menu) = &mut state.context {
+        menu.selected = chosen.min(menu.items.len() - 1);
+        tx.focus(format!("context-{}", menu.selected), true);
+    }
+}
+
+fn show(state: &mut State, position: [f32; 2], items: Vec<Item>, anchor: String, tx: &mut Tx) {
     if items.is_empty() {
         return;
     }
@@ -306,17 +349,17 @@ pub(super) fn view(state: &State, cx: &mut Cx<State>, scope: Option<&str>) -> Op
     } else {
         8.0
     };
-    let height_menu = (menu.items.len() as f32 * 33.0 + 14.0).min((height - top - 8.0).max(0.0));
-    let x = menu
-        .position
-        .x
+    let dividers = menu.items.iter().skip(1).filter(|item| item.divided).count();
+    let height_menu = (menu.items.len() as f32 * 33.0 + dividers as f32 * 9.0 + 14.0).min((height - top - 8.0).max(0.0));
+    let x = menu.position[0]
         .clamp(8.0, (width - width_menu - 8.0).max(8.0));
-    let y = if menu.position.y + height_menu > height - 8.0 {
-        menu.position.y - height_menu
+    let y = if menu.position[1] + height_menu > height - 8.0 {
+        menu.position[1] - height_menu
     } else {
-        menu.position.y
+        menu.position[1]
     }
     .clamp(top, (height - height_menu - 8.0).max(top));
+    let choices = menu.items.iter().any(|item| item.checked.is_some() || item.mark.is_some());
     let popup = col()
         .key("context-menu")
         .role("menu")
@@ -327,43 +370,13 @@ pub(super) fn view(state: &State, cx: &mut Cx<State>, scope: Option<&str>) -> Op
         .radius(14.0)
         .fill(popover())
         .border(1.0, line_strong())
-        .shadow(8.0, 24.0, shade(0.65))
+        .shadow(8.0, 24.0, shade(0.5))
         .scroll(rune::ScrollSpec {
             stick_bottom: false,
         })
-        .children(menu.items.iter().enumerate().map(|(index, item)| {
-            row()
-                .key(format!("context-{index}"))
-                .role("menuitem")
-                .label(&item.title)
-                .focusable(true)
-                .w_full()
-                .h(33.0)
-                .min_h(33.0)
-                .center_y()
-                .px(9.0)
-                .radius(7.0)
-                .hover_fill(fill_2())
-                .fill(if menu.selected == index {
-                    fill_2()
-                } else {
-                    Color::TRANSPARENT
-                })
-                .on_press_tx(move |state, _| pick(state, index))
-                .child(
-                    label(
-                        &item.title,
-                        META_STRONG,
-                        if item.danger { glut() } else { text_1() },
-                    )
-                    .truncate()
-                    .grow(1.0),
-                )
-                .children(
-                    item.shortcut
-                        .as_ref()
-                        .map(|hint| label(hint, META, text_3())),
-                )
+        .children(menu.items.iter().enumerate().flat_map(|(index, item)| {
+            let line = (item.divided && index > 0).then(|| el().w_full().h(1.0).min_h(1.0).my(4.0).fill(line()));
+            line.into_iter().chain([entry(menu, index, item, choices)])
         }));
     let layer = el().key("context-layer").anchored_backdrop(&menu.anchor);
     Some(
@@ -378,6 +391,40 @@ pub(super) fn view(state: &State, cx: &mut Cx<State>, scope: Option<&str>) -> Op
             )
             .child(popup),
     )
+}
+
+fn entry(menu: &Context, index: usize, item: &Item, choices: bool) -> El {
+    let lead = match (&item.mark, item.checked) {
+        (_, Some(true)) => Some(icon(&icons::CHECK, 13.0, text_1())),
+        (Some(mark), _) => Some(mark()),
+        _ => None,
+    };
+    row()
+        .key(format!("context-{index}"))
+        .role("menuitem")
+        .label(&item.title)
+        .checked(item.checked == Some(true))
+        .focusable(true)
+        .w_full()
+        .h(33.0)
+        .min_h(33.0)
+        .gap(8.0)
+        .center_y()
+        .px(9.0)
+        .radius(7.0)
+        .hover_fill(fill_2())
+        .fill(if menu.selected == index { fill_2() } else { Color::TRANSPARENT })
+        .focus_ring(1.5, -1.5, strom().alpha(0.7))
+        .on_press_tx(move |state, _| pick(state, index))
+        .children(choices.then(|| row().w(16.0).min_w(16.0).justify_center().children(lead)))
+        .child(
+            label(&item.title, META_STRONG, if item.danger { glut_ink() } else { text_1() })
+                .truncate()
+                .min_w(0.0)
+                .grow(1.0),
+        )
+        .children(item.detail.as_ref().map(|detail| label(detail, META, text_2()).truncate().max_w(110.0)))
+        .children(item.shortcut.as_ref().map(|hint| label(hint, META, text_2())))
 }
 
 pub(super) fn link_items(path: String) -> [Item; 2] {
@@ -585,7 +632,7 @@ pub(super) fn selection_bar(state: &State) -> Option<El> {
                 .press_point()
                 .map(|p| p.window())
                 .unwrap_or(PointerPress { x: 48.0, y: 72.0 });
-            show(s, point, items, "selection-actions".into(), tx);
+            show(s, [point.x, point.y], items, "selection-actions".into(), tx);
         },
     ))
     .child(ghost(

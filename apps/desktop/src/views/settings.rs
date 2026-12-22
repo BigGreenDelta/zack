@@ -263,14 +263,14 @@ fn toggle_raw(
 /// "Darstellung": Glut im Glas or one of the plain looks, for this device (the web's
 /// `settings/look.ts`). It applies at once; the window's own controls follow light or dark.
 fn look_choices(state: &State) -> El {
-    Appearance::ALL.into_iter().fold(row().gap(6.0).wrap(), |controls, look| {
+    row().child(super::bar::segments(Appearance::ALL.into_iter().map(|look| {
         let active = state.preferences.look == look;
         let caption = match look {
             Appearance::Glut => messages::settings_look_glut(),
             Appearance::Dark => messages::settings_look_dark(),
             Appearance::Light => messages::settings_look_light(),
         };
-        let button = ghost_frame(&format!("settings-look-{}", look.name()), caption, move |s, tx| {
+        super::bar::segment(&format!("settings-look-{}", look.name()), caption, caption, active, move |s, tx| {
             if s.preferences.look == look {
                 return;
             }
@@ -281,19 +281,8 @@ fn look_choices(state: &State) -> El {
                 s.play_user_sound(Sound::Toggle);
             }
         })
-        .checked(active);
-        let button = if active {
-            button
-                .fill(strom().alpha(0.27))
-                .hover_fill(strom().alpha(0.27))
-                .border(1.0, strom().alpha(0.75))
-                .hover_border(strom().alpha(0.75))
-                .child(icon(&icons::CHECK, 14.0, text_1()))
-        } else {
-            button
-        };
-        controls.child(button.child(label(caption, META_STRONG, text_1())))
-    })
+        .checked(active)
+    }).collect()))
 }
 
 fn language_choices(state: &State, selected: Option<&str>, workspace: bool) -> El {
@@ -307,31 +296,16 @@ fn language_choices(state: &State, selected: Option<&str>, workspace: bool) -> E
         },
     ];
     let group = if workspace { "workspace-language" } else { "language" };
-    choices.into_iter().fold(row().gap(6.0), |controls, (code, caption)| {
+    row().child(super::bar::segments(choices.into_iter().map(|(code, caption)| {
         let active = selected == code;
-        let button = ghost_frame(
-            &format!("settings-{group}-{}", code.unwrap_or("default")),
-            caption,
-            move |state, tx| {
-                if !active {
-                    state.choose_language(code, workspace, tx);
-                }
-            },
-        )
+        super::bar::segment(&format!("settings-{group}-{}", code.unwrap_or("default")), caption, caption, active, move |state, tx| {
+            if !active {
+                state.choose_language(code, workspace, tx);
+            }
+        })
         .checked(active)
-        .disabled(state.pending.is_some());
-        let button = if active {
-            button
-                .fill(strom().alpha(0.27))
-                .hover_fill(strom().alpha(0.27))
-                .border(1.0, strom().alpha(0.75))
-                .hover_border(strom().alpha(0.75))
-                .child(icon(&icons::CHECK, 14.0, text_1()))
-        } else {
-            button
-        };
-        controls.child(button.child(label(caption, META_STRONG, text_1())))
-    })
+        .disabled(state.pending.is_some())
+    }).collect()))
 }
 
 /// What a scrolling dialog keeps around its fields so their focus rings are not cut.
@@ -381,15 +355,13 @@ pub fn view(state: &State, settings: &Settings, look: Look, height: f32) -> El {
         .min_h(0.0)
         .max_h((height - 150.0).max(0.0))
         .shrink()
-        .gap(16.0)
+        .gap(24.0)
         // Room for a field's focus ring (2 pt out, 2 pt wide) inside the scroll's clip.
         .padding(FOCUS_ROOM)
         .scroll(rune::ScrollSpec {
             stick_bottom: false,
         })
         .scroll_edge_fade(32.0)
-        .child(super::update::version_line(state))
-        .children(super::update::notice(state))
         .child(
             col()
                 .w_full()
@@ -430,7 +402,7 @@ pub fn view(state: &State, settings: &Settings, look: Look, height: f32) -> El {
                     settings
                         .error
                         .as_ref()
-                        .map(|error| label(error, META, glut()).wrap().role("status")),
+                        .map(|error| label(error, META, glut_ink()).wrap().role("status")),
                 )
                 .child(
                     row().w_full().justify_end().child(
@@ -518,7 +490,7 @@ pub fn view(state: &State, settings: &Settings, look: Look, height: f32) -> El {
             settings
                 .device_error
                 .as_ref()
-                .map(|e| label(e, META, glut()).wrap().role("status")),
+                .map(|e| label(e, META, glut_ink()).wrap().role("status")),
         )
         // The workspace's own setup, for its owners; Meetings only while the area is on.
         .children((state.model.data.as_ref().is_some_and(|d| d.me.role == "owner") && state.area_on("meetings")).then(|| {
@@ -560,7 +532,11 @@ pub fn view(state: &State, settings: &Settings, look: Look, height: f32) -> El {
                     )
                     .disabled(state.auth_busy()),
                 ),
-        );
+        )
+        // Which build this is and whether there is a newer one: last, where one looks for it.
+        .child(col().w_full().gap(8.0)
+            .children(super::update::notice(state))
+            .child(super::update::version_line(state)));
 
     let (title, content) = if settings.choose_areas {
         let data = state.model.data.as_ref().unwrap();

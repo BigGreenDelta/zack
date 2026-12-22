@@ -104,7 +104,7 @@ fn form(state: &State, form: &InviteForm) -> El {
     let languages = [("de", messages::settings_german()), ("en", messages::desktop_invites_english())]
         .into_iter()
         .map(|(code, caption)| {
-            super::agents_connect::segment(
+            super::bar::segment(
                 &format!("invite-language-{code}"),
                 caption,
                 messages::desktop_invites_email_language(),
@@ -135,7 +135,7 @@ fn form(state: &State, form: &InviteForm) -> El {
                 .on_submit(State::send_invite),
         )
         .child(label(messages::desktop_invites_email_language(), META_STRONG, text_2()))
-        .child(super::agents_connect::segments(languages))
+        .child(super::bar::segments(languages))
         .children(state.agents.invites.error.as_deref().map(|error| label(error, META, glut()).wrap().role("status")))
         .child(
             row()
@@ -172,9 +172,9 @@ pub fn section(state: &State) -> Option<El> {
     if invites.form.is_none() && !pending && !matches!(invites.list, Some(Err(_))) {
         return None;
     }
-    let mut section = col().key("invitations").w_full().gap(8.0).px(8.0);
+    let mut section = col().key("invitations").w_full().gap(8.0);
     if pending {
-        section = section.child(label(messages::desktop_invites_invites(), EYEBROW, text_2()).pl(2.0));
+        section = section.child(label(messages::desktop_invites_invites(), META_STRONG, text_2()));
     }
     if let Some(open) = &invites.form {
         section = section.child(form(state, open));
@@ -192,7 +192,7 @@ pub fn section(state: &State) -> Option<El> {
             super::agents_connect::short_date(&invitation.issued_at)
         );
         section = section.child(
-            tile(row().w_full().padding(12.0).gap(10.0).center_y().radius(14.0))
+            tile(row().w_full().px(16.0).py(12.0).gap(10.0).center_y().radius(18.0))
                 .key(format!("invitation-{}", invitation.id))
                 .child(
                     col()

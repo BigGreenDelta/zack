@@ -199,7 +199,7 @@ pub fn fields(state: &State) -> El {
             ));
         options = options.child(buttons);
     } else {
-        options = options.child(ghost(
+        options = options.child(row().child(ghost(
             "compose-options",
             messages::desktop_capture_answers(),
             None,
@@ -207,7 +207,7 @@ pub fn fields(state: &State) -> El {
                 state.compose.answers = vec![TextEdit::default(), TextEdit::default()];
                 tx.focus("compose-option-0", true);
             },
-        ));
+        )));
     }
     fields.child(options)
 }

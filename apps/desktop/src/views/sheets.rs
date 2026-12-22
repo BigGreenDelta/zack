@@ -652,7 +652,7 @@ pub fn palette(state: &State, palette: &Palette, look: Look, width: f32) -> El {
             .on_press_tx(move |s: &mut State, tx| run_palette(s, index, tx))
             .child(el().w(18.0).center().child(glyph))
             .child(label(title, BODY, text_1()).grow(1.0).min_w(0.0).truncate())
-            .children(meta.map(|m| label(m, MONO, text_3())));
+            .children(meta.map(|m| label(m, MONO, text_2())));
         if selected {
             item = lit(item.fill(contrast().alpha(0.06)));
         }

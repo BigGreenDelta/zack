@@ -831,10 +831,6 @@
     "en": "{duration} h logged",
     "de": "{duration} Std. gebucht"
   },
-  "desktopTime.hoursOfBudget": {
-    "en": "{used} h / {budget} h",
-    "de": "{used} Std. / {budget} Std."
-  },
   "desktopTime.hoursOutOf": {
     "en": "{used} / {capacity} h",
     "de": "{used} / {capacity} Std."
@@ -1847,10 +1843,6 @@
     "en": "Timer switched",
     "de": "Timer gewechselt"
   },
-  "desktopTime.timerToday": {
-    "en": "Timer · today {duration}",
-    "de": "Timer · heute {duration}"
-  },
   "desktopTime.timesheet": {
     "en": "Weekly timesheet",
     "de": "Stundenzettel"
@@ -2019,10 +2011,6 @@
     "en": "Timesheet",
     "de": "Leistungsnachweis"
   },
-  "desktopTime.workTimeToday": {
-    "en": "Work time today",
-    "de": "Arbeitszeit heute"
-  },
   "desktopTime.workday": {
     "en": "Workday",
     "de": "Arbeitstag"
@@ -2050,5 +2038,9 @@
   "desktopTime.startAndEndUntilNow": {
     "en": "Start and end must be now or earlier.",
     "de": "Start und Ende dürfen nicht nach jetzt liegen."
+  },
+  "desktopTime.trackedToday": {
+    "en": "{duration} h tracked",
+    "de": "{duration} Std. erfasst"
   }
 }

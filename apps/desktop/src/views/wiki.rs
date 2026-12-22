@@ -169,15 +169,16 @@ fn home(state: &State, _look: Look, is_wide: bool, show_tree: bool) -> El {
 
     let mut page = col()
         .w_full()
+        .px(16.0)
         .gap(16.0)
-        .child(header(messages::nav_wiki(), Some(count), Some(right_controls)).px(0.0));
+        .child(header(messages::nav_wiki(), Some(count), Some(right_controls)).px(0.0).pb(2.0));
 
     match &state.wiki.docs {
-        None => return column("wiki-home", 840.0, page.child(label(messages::desktop_wiki_loading(), LEDE, text_3()).pt(16.0))),
+        None => return column("wiki-home", COLUMN + 88.0, page.child(label(messages::desktop_wiki_loading(), LEDE, text_3()).pt(16.0))),
         Some(Err(error)) => {
             return column(
                 "wiki-home",
-                840.0,
+                COLUMN + 88.0,
                 page.child(
                     col()
                         .key("wiki-error")
@@ -202,7 +203,7 @@ fn home(state: &State, _look: Look, is_wide: bool, show_tree: bool) -> El {
                 .child(label(messages::desktop_wiki_wiki_empty_hint(), LEDE, text_2()).wrap().max_w(460.0))
                 .child(primary(state, "wiki-first", messages::desktop_wiki_first_page(), 210.0, |s: &mut State, tx| s.wiki_new(tx))),
         );
-        return column("wiki-home", 840.0, page);
+        return column("wiki-home", COLUMN + 88.0, page);
     }
 
     // Inline search box on Home whenever the Seitenbaum isn't docked beside it (`wiki-design.md:17`).
@@ -215,24 +216,13 @@ fn home(state: &State, _look: Look, is_wide: bool, show_tree: bool) -> El {
     // 1. Angeheftet (shown when any pages are pinned).
     let pinned = state.wiki.pinned_docs();
     if !pinned.is_empty() {
-        let mut grid = col().key("wiki-home-pinned").w_full().gap(10.0);
-        let cols = if is_wide { 2 } else { 1 };
-        for chunk in pinned.chunks(cols) {
-            let mut r = row().w_full().gap(12.0);
-            for doc in chunk {
-                r = r.child(recent_tile(state, doc, data));
-            }
-            if cols == 2 && chunk.len() == 1 {
-                r = r.child(el().grow(1.0).w(0.0));
-            }
-            grid = grid.child(r);
-        }
+        let list = col().key("wiki-home-pinned").w_full().children(pinned.iter().map(|doc| recent_tile(state, doc, data)));
         page = page.child(
             col()
                 .w_full()
                 .gap(8.0)
-                .child(label(messages::desktop_wiki_pinned(), EYEBROW, text_2()))
-                .child(grid),
+                .child(label(messages::desktop_wiki_pinned(), META_STRONG, text_2()))
+                .child(list),
         );
     }
 
@@ -240,29 +230,19 @@ fn home(state: &State, _look: Look, is_wide: bool, show_tree: bool) -> El {
     let mut recent: Vec<&model::DocItem> = docs.iter().collect();
     recent.sort_by_key(|d| std::cmp::Reverse(model::parse_time(&d.updated_at)));
     recent.truncate(8);
-    let mut grid = col().key("wiki-recent").w_full().gap(10.0);
-    let cols = if is_wide { 2 } else { 1 };
-    for chunk in recent.chunks(cols) {
-        let mut r = row().w_full().gap(12.0);
-        for doc in chunk {
-            r = r.child(recent_tile(state, doc, data));
-        }
-        if cols == 2 && chunk.len() == 1 {
-            r = r.child(el().grow(1.0).w(0.0));
-        }
-        grid = grid.child(r);
-    }
+    let list = col().key("wiki-recent").w_full().children(recent.into_iter().map(|doc| recent_tile(state, doc, data)));
     page = page.child(
         col()
             .w_full()
             .gap(8.0)
-            .child(label(messages::desktop_wiki_recently_edited(), EYEBROW, text_2()))
-            .child(grid),
+            .child(label(messages::desktop_wiki_recently_edited(), META_STRONG, text_2()))
+            .child(list),
     );
 
-    // 3. Projekte (each section with its top pages per `wiki-design.md:17`).
+    // 3. Projekte, each with its top pages, where the tree beside it does not list them already.
     let sections = state.wiki.sections(data);
-    if !sections.is_empty() {
+    let cols = if is_wide { 2 } else { 1 };
+    if !show_tree && !sections.is_empty() {
         let mut proj_grid = col().key("wiki-home-projects").w_full().gap(10.0);
         for chunk in sections.chunks(cols) {
             let mut r = row().w_full().gap(12.0).items_stretch();
@@ -279,17 +259,17 @@ fn home(state: &State, _look: Look, is_wide: bool, show_tree: bool) -> El {
                 .w_full()
                 .gap(8.0)
                 .pt(4.0)
-                .child(label(messages::nav_projects(), EYEBROW, text_2()))
+                .child(label(messages::nav_projects(), META_STRONG, text_2()))
                 .child(proj_grid),
         );
     }
 
-    column("wiki-home", 840.0, page)
+    column("wiki-home", COLUMN + 88.0, page)
 }
 
 fn home_search(state: &State) -> El {
     let mut box_ = col().w_full().gap(8.0).child(
-        well(row().h(38.0).w_full().px(12.0).gap(8.0).center_y().radius(999.0))
+        well(row().h(bar::CONTROL).w_full().px(12.0).gap(8.0).center_y().radius(999.0))
             .child(icon(&icons::SEARCH, 14.0, text_2()))
             .child(
                 text_input(&state.wiki.search, META)
@@ -420,46 +400,35 @@ fn recent_tile(state: &State, doc: &model::DocItem, data: Option<&crate::api::Sn
         Some(name) => name,
         None => when,
     };
-    let card = tile(
-        col()
-            .key(format!("wiki-recent-{}", doc.slug))
-            .role("link")
-            .label(&doc.title)
-            .focusable(true)
-            .press_on_return()
-            .grow(1.0)
-            .w(0.0)
-            .min_w(0.0)
-            .min_h(88.0)
-            .px(16.0)
-            .py(14.0)
-            .gap(10.0)
-            .justify_between()
-            .radius(16.0)
-            .hover_fill(fill_1())
-            .press_scale(0.985)
-            .motion(rune::tok::motion::SNAPPY)
-            .focus_ring(2.0, 2.0, strom().alpha(0.7))
-            .on_press_tx(move |s: &mut State, tx| s.wiki_open(&slug, tx)),
-    )
-    .child(label(&doc.title, TITLE, text_1()).w_full().wrap().max_lines(2))
-    .children((doc.kind.as_deref() == Some("playbook") || doc.stale).then(|| {
+    let card = row()
+        .key(format!("wiki-recent-{}", doc.slug))
+        .role("link")
+        .label(&doc.title)
+        .focusable(true)
+        .press_on_return()
+        .w_full()
+        .min_h(52.0)
+        .py(6.0)
+        .gap(12.0)
+        .center_y()
+        .radius(12.0)
+        .hover_fill(fill_1())
+        .press_fill(fill_2())
+        .focus_ring(2.0, 1.0, strom().alpha(0.7))
+        .on_press_tx(move |s: &mut State, tx| s.wiki_open(&slug, tx))
+        .child(col().grow(1.0).w(0.0).min_w(0.0).gap(2.0)
+            .child(label(&doc.title, TITLE, text_1()).w_full().wrap().max_lines(2))
+            .child(row().w_full().gap(7.0).center_y()
+                .child(bead(hue, 6.0))
+                .child(label(project.map_or(messages::desktop_wiki_general(), |p| p.name.as_str()), META, text_2()).truncate().shrink().min_w(0.0))))
+        .children((doc.kind.as_deref() == Some("playbook") || doc.stale).then(|| {
         // The web's chips beside a recent page: a playbook, and one past its review period.
         row()
             .gap(6.0)
             .children((doc.kind.as_deref() == Some("playbook")).then(|| chip_small(messages::desktop_wiki_playbook(), fill_1(), line(), text_2())))
             .children(doc.stale.then(|| chip_small(messages::desktop_wiki_review(), bernstein().alpha(0.14), bernstein().alpha(0.42), text_1())))
     }))
-    .child(
-        row()
-            .w_full()
-            .gap(7.0)
-            .center_y()
-            .child(bead(hue, 7.0))
-            .child(label(project.map_or(messages::desktop_wiki_general(), |p| p.name.as_str()), META, text_2()).truncate().shrink().min_w(0.0))
-            .child(el().grow(1.0))
-            .children((!meta_right.is_empty()).then(|| label(meta_right, META, text_3()).truncate())),
-    );
+    .children((!meta_right.is_empty()).then(|| label(meta_right, META, text_3()).truncate()));
     document_menu(card, &doc.id, &doc.slug, None)
 }
 
@@ -705,7 +674,7 @@ fn rows(state: &State) -> El {
             .gap(1.0)
             .child(head);
         for row_ in visible.iter().filter(|r| r.section == index) {
-            block = block.child(tree_row(state, row_, current, focused, collapsed));
+            block = block.child(tree_row(state, &section.label, row_, current, focused, collapsed));
         }
         list = list.child(block);
     }
@@ -740,7 +709,20 @@ fn rows(state: &State) -> El {
     list.child(super::wiki_memory::links(state))
 }
 
-fn tree_row(state: &State, row_: &model::Row<'_>, current: Option<&str>, focused: Option<&str>, collapsed: &std::collections::HashSet<String>) -> El {
+/// Under "Farnquadrat" a page "Farnquadrat: Architektur" is "Architektur", as on the web.
+fn short_title<'a>(title: &'a str, section: &str) -> &'a str {
+    title.strip_prefix(section).and_then(|rest| rest.strip_prefix(": ")).filter(|rest| !rest.trim().is_empty()).unwrap_or(title)
+}
+
+#[test]
+fn a_page_does_not_repeat_the_project_it_stands_under() {
+    assert_eq!(short_title("Farnquadrat: Architektur", "Farnquadrat"), "Architektur");
+    assert_eq!(short_title("Farnquadrat-Handbuch", "Farnquadrat"), "Farnquadrat-Handbuch");
+    assert_eq!(short_title("Glutbogen: Import", "Farnquadrat"), "Glutbogen: Import");
+    assert_eq!(short_title("Farnquadrat: ", "Farnquadrat"), "Farnquadrat: ");
+}
+
+fn tree_row(state: &State, section: &str, row_: &model::Row<'_>, current: Option<&str>, focused: Option<&str>, collapsed: &std::collections::HashSet<String>) -> El {
     let node = row_.node;
     let doc = &node.doc;
     let slug = doc.slug.clone();
@@ -859,7 +841,7 @@ fn tree_row(state: &State, row_: &model::Row<'_>, current: Option<&str>, focused
         .child(chevron)
         .child(icon(&DOC, 14.0, if active { text_1() } else { text_2() }).ml(1.0).mr(3.0))
         .child(
-            label(&doc.title, if active { META_STRONG } else { META }, if active { text_1() } else { text_2() })
+            label(short_title(&doc.title, section), if active { META_STRONG } else { META }, if active { text_1() } else { text_2() })
                 .truncate()
                 .grow(1.0)
                 .shrink()

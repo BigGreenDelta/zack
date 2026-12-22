@@ -1405,8 +1405,9 @@ fn render_artifact(page: &Page, eid: u64, code: &str) -> (f32, El) {
             el().size(36.0, 36.0)
                 .radius(10.0)
                 .center()
-                .conic_gradient([0.5, 0.5], 210f32.to_radians(), schimmer_stops())
-                .child(el().size(33.0, 33.0).radius(9.0).fill(ink()).center().child(icon(&icons::BOARD, 16.0, text_1()))),
+                .fill(fill_2())
+                .border(1.0, line())
+                .child(icon(&icons::BOARD, 16.0, text_1())),
         )
         .child(
             col()

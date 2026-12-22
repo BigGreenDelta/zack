@@ -58,26 +58,16 @@ pub fn shell_timer(state: &State) -> El {
         ));
     }
     let Some(entry) = state.time.timer.as_ref() else {
-        let today = state.time_today();
-        let today_secs = state
-            .time
-            .today_week
-            .as_ref()
-            .and_then(|s| s.days.iter().position(|d| d == &today).and_then(|i| s.day_totals.get(i).copied()))
-            .unwrap_or(0);
-        let idle_label = if today_secs > 0 {
-            messages::desktop_time_timer_today(format_duration(today_secs, false))
-        } else {
-            messages::desktop_time_start_timer().into()
-        };
+        // What it does, not what was tracked: Heute and Zeit say that.
+        let idle_label = messages::desktop_time_start_timer();
         return row()
             .key("shell-timer-start")
             .role("button")
-            .label(&idle_label)
+            .label(idle_label)
             .focusable(true)
             .press_on_return()
             .w_full()
-            .h(34.0)
+            .h(32.0)
             .px(10.0)
             .gap(10.0)
             .center_y()
@@ -191,7 +181,7 @@ pub fn today_time(state: &State) -> Option<El> {
     let sheet = state.time.today_week.as_ref()?;
     let today = state.time_today();
     let idx = sheet.days.iter().position(|d| d == &today)?;
-    let secs = sheet.day_totals.get(idx).copied().unwrap_or(0);
+    let secs = sheet.day_totals.get(idx).copied().filter(|secs| *secs > 0)?;
     let cap = sheet.capacity_seconds.get(idx).copied().unwrap_or(0);
     let text = if state.time_has_personal_target() && cap > 0 {
         format!("{} / {}", format_duration(secs, false), format_duration(cap, false))
@@ -199,22 +189,8 @@ pub fn today_time(state: &State) -> Option<El> {
         format_duration(secs, false)
     };
     Some(
-        row()
-            .key("today-time")
-            .role("button")
-            .label(messages::desktop_time_work_time_today())
-            .help(messages::desktop_time_open_time_today())
-            .focusable(true)
-            .press_on_return()
-            .h(26.0)
-            .px(8.0)
-            .gap(6.0)
-            .center_y()
-            .radius(999.0)
-            .hover_fill(fill_1())
-            .on_press_tx(|s: &mut State, tx| s.time_open_screen(Tab::MeineZeit, None, None, tx))
-            .child(icon(&icons::CLOCK, 13.0, text_3()))
-            .child(label(text, MONO, text_2())),
+        super::bar::meta_link("today-time", &messages::desktop_time_tracked_today(&text), |s, tx| s.time_open_screen(Tab::MeineZeit, None, None, tx))
+            .help(messages::desktop_time_open_time_today()),
     )
 }
 
@@ -223,9 +199,6 @@ pub fn task_row_meta(state: &State, task: &Task, board: bool) -> Vec<El> {
     let mut items = Vec::new();
     if !state.time_on() {
         return items;
-    }
-    if task.tracked_seconds > 0 {
-        items.push(label(format_duration(task.tracked_seconds, false), MONO, text_3()));
     }
     if !task.timing.is_empty() {
         let data = state.model.data.as_ref();
@@ -249,17 +222,22 @@ pub fn task_row_meta(state: &State, task: &Task, board: bool) -> Vec<El> {
     items
 }
 
+/// What was tracked on a task, beside the timer it belongs to.
+pub fn tracked(state: &State, task: &Task) -> Option<El> {
+    (state.time_on() && task.tracked_seconds > 0).then(|| label(format_duration(task.tracked_seconds, false), META, text_2()).mr(4.0))
+}
+
+/// Whether your timer runs on this task.
+pub fn times(state: &State, task: &Task) -> bool {
+    state.time.timer.as_ref().and_then(|e| e.task.as_ref()).is_some_and(|t| t.num == task.num)
+}
+
 /// Compact start/stop timer button on a task row (`TaskTimerButton compact`).
 pub fn task_row_timer_button(state: &State, task: &Task) -> Option<El> {
     if !state.time_on() {
         return None;
     }
-    let mine = state
-        .time
-        .timer
-        .as_ref()
-        .and_then(|e| e.task.as_ref())
-        .is_some_and(|t| t.num == task.num);
+    let mine = times(state, task);
     if !mine
         && (task.project.is_none()
             || matches!(
@@ -517,46 +495,24 @@ pub fn project_time(state: &State, project: &Project) -> Option<El> {
     if !state.time_on() {
         return None;
     }
-    Some(project_time_on(state, project))
-}
-
-fn project_time_on(state: &State, project: &Project) -> El {
     let report = state.time.project_reports.get(&project.slug);
     let secs = report.map(|r| r.totals.seconds).unwrap_or(0);
-    let hours_text = if let Some(budget) = project.budget_minutes {
-        messages::desktop_time_hours_of_budget(format_duration(budget * 60, false), format_duration(secs, false))
-    } else {
-        messages::desktop_time_hours(format_duration(secs, false))
-    };
-    let slug = project.slug.clone();
-    // One quiet row: hours (of budget), amount, client, settings; the bar only with a budget.
-    let mut inner = col().w_full().gap(6.0).child(
-        row()
-            .w_full()
-            .gap(10.0)
-            .center_y()
-            .child(icon(&icons::CLOCK, 14.0, text_3()))
-            .child(label(hours_text, MONO, text_1()))
-            .children(
-                report
-                    .and_then(|r| r.totals.amount_cents.map(|c| (c, r.totals.currency.as_deref())))
-                    .map(|(cents, curr)| label(format_money(cents, curr), MONO, text_2())),
-            )
-            .children(project.client.as_ref().map(|c| label(&c.name, META, text_3()).truncate()))
-            .child(el().grow(1.0))
-            .child(ghost(
-                "project-time-settings",
-                messages::desktop_time_time_settings(),
-                Some(&icons::SETTINGS),
-                move |s: &mut State, tx| s.time_open_project_modal(&slug, tx),
-            )),
-    );
-    if let Some(budget) = project.budget_minutes {
-        inner = inner.child(capacity_bar(secs, budget * 60));
+    if secs == 0 && project.budget_minutes.is_none() {
+        return None;
     }
-    inner
-        .label(messages::desktop_time_project_time())
-    .key("project-time-card")
+    let over = project.budget_minutes.is_some_and(|budget| secs > budget * 60);
+    let budget = project.budget_minutes.map(|budget| format!(" {}", messages::web_projects_of_budget_hours(format_duration(budget * 60, false))));
+    let money = report.and_then(|r| r.totals.amount_cents.map(|cents| (cents, r.totals.currency.as_deref()))).filter(|(cents, _)| *cents != 0);
+    let slug = project.slug.clone();
+    Some(
+        super::bar::link_frame("project-time-settings", messages::desktop_time_project_time(), move |s: &mut State, tx| s.time_open_project_modal(&slug, tx))
+            .help(messages::desktop_time_time_settings())
+            .gap(5.0)
+            .child(label(messages::nav_time(), META, text_2()))
+            .child(label(format_duration(secs, false), META_STRONG, if over { glut_ink() } else { text_1() }))
+            .children(budget.map(|budget| label(budget.trim(), META, text_2())))
+            .children(money.map(|(cents, currency)| label(format_money(cents, currency), META, text_2()).pl(8.0))),
+    )
 }
 
 /// How time reaches the Inbox (web `inbox/cards/time.card.tsx`): a submitted
@@ -762,7 +718,7 @@ fn time_record(state: &State, item: &crate::api::InboxItem) -> El {
 // ---------------------------------------------------------------------------
 
 pub fn time_section(title: Option<&str>, action: Option<El>, content: El) -> El {
-    let mut card = tile(col().w_full().padding(18.0).gap(12.0).radius(18.0));
+    let mut card = col().w_full().pt(8.0).gap(10.0);
     if title.is_some() || action.is_some() {
         let mut head = row().w_full().gap(10.0).center_y();
         if let Some(t) = title {
@@ -864,20 +820,9 @@ pub fn range_picker(
     edit_to: fn(&mut State) -> &mut TextEdit,
     on_apply_custom: fn(&mut State, &mut Tx),
 ) -> El {
-    let mut presets_row = row().flex_wrap().gap(4.0).center_y();
-    for p in RangePreset::ALL {
-        let active = p == preset;
-        let mut btn = ghost(
-            &format!("{prefix}-preset-{}", p.key()),
-            p.label(),
-            None,
-            move |s: &mut State, _| on_preset(s, p),
-        );
-        if active {
-            btn = lit(btn);
-        }
-        presets_row = presets_row.child(btn);
-    }
+    let mut presets_row = row().flex_wrap().gap(8.0).center_y().child(super::bar::menu(&format!("{prefix}-range"), preset.label(), false, None, move |_| {
+        RangePreset::ALL.into_iter().map(|p| super::context::Item::new(p.label(), move |s, _| on_preset(s, p)).checked(p == preset)).collect()
+    }));
     if preset == RangePreset::Custom {
         presets_row = presets_row
             .child(
@@ -1533,7 +1478,7 @@ pub fn entry_line_on_day(
                 .focusable(true)
                 .press_on_return()
                 .on_press_tx(move |s: &mut State, tx| s.open_task(num, tx))
-                .child(label(format!("Z-{num}"), MONO, strom())),
+                .child(label(format!("Z-{num}"), MONO, text_2())),
         );
     }
     let (shown_start, shown_end) = match clip {
@@ -1682,22 +1627,10 @@ pub fn view(state: &State, look: Look) -> El {
         State::time_open_settings,
     )));
 
-    let mut tabs = row().key("zeit-tabs").role("tablist").gap(6.0).pb(12.0).flex_wrap();
-    for tab in Tab::visible(owner) {
-        let active = state.time.tab == tab;
-        let mut btn = ghost(
-            &format!("zeit-tab-{}", tab.key()),
-            tab.label(),
-            None,
-            move |s: &mut State, _| s.time_set_tab(tab),
-        )
-        .role("tab")
-        .a11y_selected(active);
-        if active {
-            btn = lit(btn);
-        }
-        tabs = tabs.child(btn);
-    }
+    let shown = state.time.tab;
+    let tabs = super::bar::tabs("zeit-tabs", Tab::visible(owner).into_iter().map(|tab| {
+        super::bar::segment(&format!("zeit-tab-{}", tab.key()), tab.label(), tab.label(), shown == tab, move |s: &mut State, _| s.time_set_tab(tab))
+    }).collect(), None);
 
     let (max_w, body) = match state.time.tab {
         Tab::MeineZeit => {
@@ -1713,29 +1646,25 @@ pub fn view(state: &State, look: Look) -> El {
         Tab::Auswertung => (1120.0, super::time_admin::report_view(state)),
     };
 
-    let _ = look;
-    // One page width for every tab, so the title and the tab row never move when
-    // switching; only the content below takes its own width, under the same left edge.
+    // Every tab starts at the same place; what it needs in width it takes to the right.
     super::pages::page(
+        look,
         "zeit-page",
-        ZEIT_PAGE_W,
+        max_w + 32.0,
         col()
             .w_full()
             .grow(1.0)
             .min_h(0.0)
-            .child(header(messages::nav_time(), None, actions))
-            .child(tabs)
+            .child(header(messages::nav_time(), Some(messages::nav_time_hint().into()), actions))
+            .child(col().w_full().px(16.0).child(tabs))
             .child(
-                super::pages::scroller("zeit-scroll")
+                super::pages::scroller("zeit-scroll").px(16.0)
                     .on_layout(|s: &mut State, rect| s.time.page_viewport = rect)
                     .gap(14.0)
-                    .child(col().key("zeit-body").w_full().max_w(max_w).gap(14.0).child(body)),
+                    .child(col().key("zeit-body").w_full().gap(14.0).child(body)),
             ),
     )
 }
-
-/// The Zeit page's width: the widest tab's. The header sits at the same place on all tabs.
-const ZEIT_PAGE_W: f32 = 1120.0;
 
 fn meine_zeit_view(state: &State) -> El {
     let mut content = col().w_full().gap(14.0);
@@ -1868,15 +1797,7 @@ fn die_zeile_block(state: &State) -> El {
     let recent_projects = state.time_recent_projects();
     let switching = state.time.timer.is_some();
 
-    let mut box_el = tile(
-        col()
-            .key("zeit-die-zeile")
-            .w_full()
-            .padding(16.0)
-            .gap(10.0)
-            .radius(18.0),
-    )
-    .child(
+    let mut box_el = col().key("zeit-die-zeile").w_full().gap(12.0).pb(6.0).child(
         input(
             &state.time.line,
             "zeit-line",
@@ -1915,16 +1836,17 @@ fn die_zeile_block(state: &State) -> El {
                 };
                 let mut pill = row()
                     .key(format!("zeit-cap-{idx}"))
-                    .h(28.0)
-                    .pl(8.0)
-                    .pr(6.0)
+                    .h(30.0)
+                    .pl(11.0)
+                    .pr(4.0)
                     .gap(6.0)
                     .center_y()
                     .radius(999.0)
-                    .fill(if active { strom().alpha(0.16) } else { fill_1() })
-                    .border(1.0, if active { strom().alpha(0.45) } else { line() })
-                    .child(label(format!("{}", idx + 1), KEY, text_3()))
-                    .children(cap.pinned.then(|| icon(&icons::PIN, 11.0, strom())))
+                    .hover_group()
+                    .help((idx + 1).to_string())
+                    .fill(fill_1())
+                    .border(1.0, line())
+                    .children(cap.pinned.then(|| icon(&icons::PIN, 11.0, text_2())))
                     .child(
                         row()
                             .role("button")
@@ -1934,7 +1856,7 @@ fn die_zeile_block(state: &State) -> El {
                             .gap(6.0)
                             .center_y()
                             .on_press_tx(move |s: &mut State, tx| s.time_start_capsule(&start_cap, tx))
-                            .child(label(title, META, text_1()).truncate().max_w(210.0)),
+                            .child(label(title, META, text_1()).truncate().max_w(180.0)),
                     )
                     .child(
                         row()
@@ -1942,14 +1864,16 @@ fn die_zeile_block(state: &State) -> El {
                             .role("button")
                             .label(if cap.pinned { messages::desktop_time_unpin() } else { messages::desktop_time_pin() })
                             .help(if cap.pinned { messages::desktop_time_unpin_recent() } else { messages::desktop_time_pin_recent() })
-                            .px(4.0)
+                            .size(20.0, 20.0)
+                            .center()
                             .radius(999.0)
                             .hover_fill(fill_2())
+                            .group_opacity(0.0, 1.0)
                             .on_press_tx(move |s: &mut State, tx| s.time_toggle_pin(pin_cap.clone(), tx))
                             .child(if cap.pinned {
-                                icon(&icons::CLOSE, 10.0, text_3())
+                                icon(&icons::CLOSE, 10.0, text_2())
                             } else {
-                                icon(&icons::PIN, 10.0, text_3())
+                                icon(&icons::PIN, 10.0, text_2())
                             }),
                     );
                 if active {
@@ -1977,19 +1901,14 @@ fn die_zeile_block(state: &State) -> El {
                         .focusable(true)
                         .press_on_return()
                         .h(26.0)
-                        .px(10.0)
-                        .gap(6.0)
+                        .px(6.0)
+                        .gap(7.0)
                         .center_y()
-                        .radius(999.0)
-                        .fill(fill_1())
-                        .border(1.0, line())
-                        .hover_fill(fill_2())
+                        .radius(8.0)
+                        .hover_fill(fill_1())
                         .on_press_tx(move |s: &mut State, tx| s.time_start_project(s_click.clone(), tx))
-                        .child(bead(
-                            if client_name.is_some() { strom() } else { text_3() },
-                            5.0,
-                        ))
-                        .child(label(caption, KEY, text_2()).truncate().max_w(240.0)),
+                        .children(state.model.data.as_ref().and_then(|d| d.projects.iter().find(|p| p.slug == slug).map(|p| bead(project_hue(Some(d), p), 6.0))))
+                        .child(label(caption, META, text_2()).truncate().max_w(240.0)),
                 );
             }
             box_el = box_el.child(proj_row);
@@ -2145,7 +2064,7 @@ fn hand_in_tile(state: &State) -> Option<El> {
         .gap(0.0)
         .center_y()
         .child(label(label_text, STRONG, text_1()))
-        .child(label(messages::desktop_time_hours_suffix(format_duration(sheet.total_seconds, false)), MONO, text_2()));
+        .child(label(messages::desktop_time_hours_suffix(format_duration(sheet.total_seconds, false)), BODY, text_2()));
     if let Some(first) = empty.first().cloned() {
         let caption = if empty.len() == 1 {
             messages::desktop_time_weekday_empty(weekday_name_accusative(&first))
@@ -2154,13 +2073,13 @@ fn hand_in_tile(state: &State) -> Option<El> {
         };
         let show_week = week.clone();
         text_row = text_row.child(
-            ghost("zeit-hand-in-empty", &caption, None, move |s: &mut State, tx| {
+            super::bar::meta_link("zeit-hand-in-empty", &caption, move |s: &mut State, tx| {
                 s.time_set_week(show_week.clone());
                 s.time_select_day(first.clone());
                 s.time.layout = ZeitLayout::Liste;
                 tx.focus("zeit-line", true);
             })
-            .ml(8.0),
+            .ml(12.0),
         );
     }
     Some(
@@ -2234,33 +2153,9 @@ fn week_strip_card(state: &State) -> El {
     );
 
     // Segmented layout switch: Liste · Raster · Kalender
-    let mut seg = row()
-        .key("zeit-layout-switch")
-        .gap(2.0)
-        .padding(3.0)
-        .radius(12.0)
-        .fill(fill_1())
-        .border(1.0, line());
-    for l in ZeitLayout::ALL {
-        let active = state.time.layout == l;
-        let mut btn = row()
-            .key(format!("zeit-layout-{}", l.key()))
-            .role("tab")
-            .label(l.label())
-            .a11y_selected(active)
-            .focusable(true)
-            .press_on_return()
-            .h(26.0)
-            .px(10.0)
-            .center_y()
-            .radius(9.0)
-            .on_press_tx(move |s: &mut State, _| s.time_set_layout(l))
-            .child(label(l.label(), META, if active { text_1() } else { text_2() }));
-        if active {
-            btn = lit(btn.fill(fill_2()));
-        }
-        seg = seg.child(btn);
-    }
+    let seg = super::bar::segments(ZeitLayout::ALL.into_iter().map(|l| {
+        super::bar::segment(&format!("zeit-layout-{}", l.key()), l.label(), l.label(), state.time.layout == l, move |s: &mut State, _| s.time_set_layout(l)).role("tab")
+    }).collect()).key("zeit-layout-switch").role("tablist");
 
     let totals_label = if has_target && cap_secs > 0 {
         messages::desktop_time_budget_used(format_duration(cap_secs, false), format_duration(total_secs, false))
@@ -2275,9 +2170,9 @@ fn week_strip_card(state: &State) -> El {
         .center_y()
         .child(nav)
         .child(el().grow(1.0))
-        .child(label(totals_label, MONO, text_1()))
+        .child(label(totals_label, META_STRONG, text_1()))
         .children(saldo_opt.map(|(text, pos)| {
-            label(text, MONO, if pos { strom() } else { text_2() })
+            label(text, META, if pos { text_2() } else { glut_ink() })
         }))
         .child(ghost(
             "zeit-absence-toggle",
@@ -2323,22 +2218,8 @@ fn week_strip_card(state: &State) -> El {
             .py(8.0)
             .gap(5.0)
             .radius(12.0)
-            .fill(if is_selected {
-                strom().alpha(0.14)
-            } else {
-                fill_1()
-            })
-            .border(
-                1.0,
-                if is_selected {
-                    strom().alpha(0.5)
-                } else if is_missing_past {
-                    glut().alpha(0.45)
-                } else {
-                    line()
-                },
-            )
-            .hover_fill(fill_2())
+            .fill(if is_selected { fill_2() } else { Color::TRANSPARENT })
+            .hover_fill(fill_1())
             .on_press_tx(move |s: &mut State, _| s.time_select_day(click_day.clone()))
             .child(
                 row()
@@ -2354,7 +2235,7 @@ fn week_strip_card(state: &State) -> El {
                     .children(is_missing_past.then(|| bead(glut(), 6.0))),
             );
         if let Some(h) = holiday {
-            cell = cell.child(label(h.display_name(crate::i18n::lang()), KEY, text_3()).wrap().min_w(0.0));
+            cell = cell.child(label(h.display_name(crate::i18n::lang()), EYEBROW, text_3()).truncate().min_w(0.0)).help(h.display_name(crate::i18n::lang()));
         } else if let Some(a) = absence {
             cell = cell.child(label(absence_kind_label(&a.kind), KEY, strom()).truncate());
         } else if has_target && cap > 0 {
@@ -2369,20 +2250,14 @@ fn week_strip_card(state: &State) -> El {
             MONO,
             if logged > 0 { text_1() } else { text_3() },
         ));
-        if is_selected {
-            cell = lit(cell);
-        }
         cells = cells.child(cell);
     }
 
-    let mut card = tile(
-        col()
-            .key("zeit-week-strip")
-            .w_full()
-            .padding(16.0)
-            .gap(12.0)
-            .radius(18.0),
-    )
+    let mut card = col()
+        .key("zeit-week-strip")
+        .w_full()
+        .pt(6.0)
+        .gap(12.0)
     .child(header_row)
     .child(cells);
 
@@ -2678,17 +2553,17 @@ fn der_tag_section(state: &State) -> El {
                         .gap(10.0)
                         .center_y()
                         .radius(12.0)
-                        .fill(strom().alpha(0.06))
-                        .border(1.0, strom().alpha(0.32))
-                        .child(label(span, MONO, text_3()))
+                        .border(1.0, line_strong())
+                        .border_dash(4.0, 4.0)
+                        .child(label(span, MONO, text_2()))
                         .child(
                             col()
                                 .grow(1.0)
                                 .min_w(0.0)
                                 .gap(2.0)
                                 .child(label(messages::desktop_time_suggestion_named(title), META_STRONG, text_1()).truncate())
-                                .children((description != title).then(|| label(description.as_ref(), KEY, text_2()).wrap()))
-                                .child(label(&sug.evidence, KEY, text_3()).truncate()),
+                                .children((description != title && !title.contains(description.as_ref())).then(|| label(description.as_ref(), META, text_2()).wrap()))
+                                .child(label(&sug.evidence, META, text_3()).truncate()),
                         )
                         .child(label(format_duration(sug.seconds, false), MONO, text_2()))
                         .child(ghost(
