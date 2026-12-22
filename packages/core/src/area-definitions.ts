@@ -206,8 +206,18 @@ const byNamespace = new Map(
   ),
 );
 
-export function namespaceArea(name: string) {
+/** The area whose catalogue lists an operation. */
+export function listedArea(name: string) {
   return byNamespace.get(name.split(".", 1)[0]);
+}
+
+/**
+ * The area that must be on for an operation to answer. `time.parse` reads the
+ * dates people type for tasks, snoozing and contacts, so it always answers;
+ * the catalogue still lists it with Zeit only, as agents send ISO dates.
+ */
+export function namespaceArea(name: string) {
+  return name === "time.parse" ? "core" : listedArea(name);
 }
 
 const places: Record<string, Area> = {

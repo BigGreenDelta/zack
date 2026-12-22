@@ -1,21 +1,22 @@
 import { useQuery } from "@tanstack/react-query";
-import { Link } from "@tanstack/react-router";
+import { Link, useNavigate } from "@tanstack/react-router";
 import { type ReactNode, useEffect, useState } from "react";
 import { slot, useT } from "../i18n";
 import { opQuery } from "../lib/api";
 import { Areas } from "../settings/Areas";
 import { openTranscript } from "../sources/TranscriptDrop";
+import { Button } from "../ui/Button";
 import { Dialog } from "../ui/Dialog";
 import { Fold } from "../ui/Fold";
-import { IconTranscript } from "../ui/icons";
+import { IconPlus, IconSpark, IconTranscript } from "../ui/icons";
 import { StateRing } from "../ui/StateRing";
 import { useAreaOn } from "./areas";
-import { useActors, useMe, useProjects } from "./data";
+import { useActors, useAi, useMe, useProjects } from "./data";
 import { useNewTask } from "./new-task";
 
 const anyTask = opQuery("task.list", {
   statuses: ["draft", "backlog", "todo", "doing", "review", "done"],
-  limit: 1,
+  limit: 20,
 });
 const docs = opQuery("doc.list", { limit: 1 });
 /** Per account in this browser: steps once done, and whether it was put away. */
@@ -104,6 +105,34 @@ function Dropzone() {
 }
 
 /**
+ * In the drop zone's place while the server has no AI key, so notes would go
+ * nowhere by themselves: the two things that work at once.
+ */
+function Beginnings({ task, agent }: { task: boolean; agent: boolean }) {
+  const t = useT();
+  const newTask = useNewTask();
+  const navigate = useNavigate();
+  return (
+    <div className="mt-3 flex flex-wrap gap-2">
+      {!task && (
+        <Button variant="primary" icon={<IconPlus />} onClick={newTask}>
+          {t("webShell.stepTaskTitle")}
+        </Button>
+      )}
+      {!agent && (
+        <Button
+          variant="secondary"
+          icon={<IconSpark />}
+          onClick={() => void navigate({ to: "/agents" })}
+        >
+          {t("webShell.stepAgentTitle")}
+        </Button>
+      )}
+    </div>
+  );
+}
+
+/**
  * What a new person sees first on Heute: a place to drop what they already
  * have, then the few things to set up once, folded. Each step ticks itself
  * off from the workspace's real state; the card is gone when all are done
@@ -118,13 +147,15 @@ export function FirstSteps() {
   const wiki = useQuery({ ...docs, enabled: wikiOn });
   const newTask = useNewTask();
   const me = useMe();
+  const ai = useAi();
   // Read after mount: the server render cannot see this browser's storage.
   const [areaChoice, setAreaChoice] = useState(false);
   const [saved, setSaved] = useState<Saved | null>(null);
   useEffect(() => setSaved(load(me.id)), [me.id]);
   const live = {
     project: projects.length > 0,
-    task: (tasks.data?.length ?? 0) > 0,
+    // Work for someone: what Zack left on the board for an agent is not it.
+    task: !!tasks.data?.some((task) => task.assignee),
     team: humans.length > 1,
     agent: agents.length > 0,
   };
@@ -185,7 +216,7 @@ export function FirstSteps() {
           {t("webShell.dismiss")}
         </button>
       </div>
-      <Dropzone />
+      {ai ? <Dropzone /> : <Beginnings task={steps.task} agent={steps.agent} />}
       {chooseAreas && (
         <>
           <button

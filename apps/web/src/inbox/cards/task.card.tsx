@@ -8,7 +8,13 @@ import { inputLimit } from "../../lib/limits";
 import { useActors, useMe } from "../../shell/data";
 import { useOpenTask } from "../../shell/shell-state";
 import { useTaskActions } from "../../tasks/actions";
-import { daysLeft, dueLabel, taskId, timeAgo } from "../../tasks/model";
+import {
+  daysLeft,
+  dueLabel,
+  isoDate,
+  taskId,
+  timeAgo,
+} from "../../tasks/model";
 import { isRecord } from "../classify";
 import type { Card, CardEnv, CardOption, CardType } from "../contract";
 import type { InboxItem, InboxKind } from "../model";
@@ -360,22 +366,39 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
       }));
     } else if (own) {
       const steps = clears(["assigned", "answer"], "accepted");
+      // Accepted work goes on its due day when that is still ahead.
+      const later =
+        lead.dueOn && lead.dueOn > isoDate(new Date()) ? lead.dueOn : null;
+      const accept = later
+        ? [text.option.accept[0], dueLabel(later, undefined, language)]
+        : text.option.accept;
 
       options = [
-        option(noted ? text.option.seen : text.option.accept, {
+        option(noted ? text.option.seen : accept, {
           tone: "primary",
           swipe: "right",
           run: () =>
             // A note only needs seeing; the task stays as the agent made it.
             lead.status === "backlog" && !noted
-              ? actions.run({
-                  task,
-                  name: "task.status",
-                  input: { id, status: "todo" },
-                  patch: { status: "todo" },
-                  chain: steps,
-                  undoLabel: text.undo.today,
-                })
+              ? actions.run(
+                  later
+                    ? {
+                        task,
+                        name: "todo.plan",
+                        input: { id, on: later },
+                        patch: { status: "todo", plannedOn: later },
+                        chain: steps,
+                        undoLabel: text.undo.accepted,
+                      }
+                    : {
+                        task,
+                        name: "task.status",
+                        input: { id, status: "todo" },
+                        patch: { status: "todo" },
+                        chain: steps,
+                        undoLabel: text.undo.today,
+                      },
+                )
               : clearOnly(steps, noted ? text.undo.seen : text.undo.accepted),
         }),
         option(text.option.backlog, {

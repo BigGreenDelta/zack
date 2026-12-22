@@ -6,7 +6,7 @@ import {
   areaIds,
   defaultAreaIds,
   disabledAreaMessage,
-  namespaceArea,
+  listedArea,
 } from "./area-definitions.ts";
 import type { ManifestEntry } from "./contract.ts";
 import type { Db } from "./db/index.ts";
@@ -72,7 +72,7 @@ export function visibleManifest(
   areas: AreaState,
 ) {
   return manifest.filter(({ name }) => {
-    const area = namespaceArea(name);
+    const area = listedArea(name);
     return area === "core" || (area !== undefined && areas[area]);
   });
 }

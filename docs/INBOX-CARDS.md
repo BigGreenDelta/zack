@@ -32,7 +32,7 @@ export const cardType: CardType = {
 | `question?` | a question with options: taller options, the glut glow |
 | `group?` | only for a card without rows; the registry places every other card by its rows' `role` |
 | `facts?` | exactly what is approved (name + value), shown in full, never cut |
-| `options` (0 to 4) | `label`, `hint?`, `tone`, `swipe?`, `arm?`, `ask?`, `run`, `undo?`, `step?` |
+| `options` (0 to 4) | `label`, `hint?`, `tone`, `swipe?`, `arm?`, `ask?`, `run`, `undo?`, `step?`, `details?` (opens the details instead of deciding) |
 | `replies?` | free-text answers (key R); `secret` for credentials; `optional` lets it be sent empty (a reason a person may skip); `note` is said beside the field, in the card and in its details |
 | `detail?` | opens in place on tap, click or Enter (Esc closes); the card keeps its size |
 | `open?` | opens the thing itself (O) |

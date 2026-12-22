@@ -29,6 +29,9 @@ export function useMe() {
   return useSuspenseQuery(shellQueries.me).data;
 }
 
+/** Whether the server can read notes with AI; without a key an agent does. */
+export const useAi = () => useMe().ai === true;
+
 export function useWorkspaceLanguage() {
   return resolveLanguage({ workspace: useMe().workspaceLanguage });
 }

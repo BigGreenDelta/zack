@@ -86,7 +86,11 @@ function joinDetail(...parts: Array<string | undefined | null | false>) {
   return clean.length ? clean.join(" · ") : undefined;
 }
 
-const entityKey: Record<string, PlainKey> = {
+/**
+ * What an entity is called after "changed". `null` is bookkeeping: it means
+ * nothing to a person and stays out of the feed.
+ */
+const entityKey: Record<HistoryEvent["entity"], PlainKey | null> = {
   task: "webHistory.entityTask",
   comment: "webHistory.entityComment",
   project: "webHistory.entityProject",
@@ -121,7 +125,55 @@ const entityKey: Record<string, PlainKey> = {
   meeting_proposal: "webHistory.entityMeetingProposal",
   meeting_series: "webHistory.entityMeetingSeries",
   meeting_connection: "webHistory.entityMeetingConnection",
+  meeting_setting: "webHistory.entityMeetingSetting",
+  client: "webHistory.entityClient",
+  time_entry: "webHistory.entityTimeEntry",
+  time_week: "webHistory.entityTimeWeek",
+  time_settings: "webHistory.entityTimeSettings",
+  time_preference: "webHistory.entityTimePreference",
+  time_favourite: "webHistory.entityTimeFavourite",
+  time_absence: "webHistory.entityTimeAbsence",
+  time_runaway_alert: null,
+  time_suggestion_dismissal: null,
+  worker: "webHistory.entityWorker",
+  request: "webHistory.entityRequest",
+  request_secret: "webHistory.entityRequestSecret",
+  doc_entry: "webHistory.entityDocEntry",
+  doc_suggestion: "webHistory.entityDocSuggestion",
+  doc_link: null,
+  doc_pin: null,
+  memory_settings: "webHistory.entityMemorySettings",
+  memory_import: "webHistory.entityMemoryImport",
+  memory_digest: null,
+  memory_upkeep_run: null,
+  workspace_area: "webHistory.entitySettings",
+  workspace_settings: "webHistory.entitySettings",
+  workspace_setting: "webHistory.entityAiSettings",
+  ai_tier: "webHistory.entityAiSettings",
+  agent_connection: "webHistory.entityAgentConnection",
+  push_subscription: "webHistory.entityPushDevice",
+  removed_login: "webHistory.entityLogin",
+  key_access: "webHistory.keyAKey",
+  key_version: "webHistory.keyAKey",
+  key_group: "webHistory.keyAKey",
+  key_bundle: "webHistory.keyAKey",
+  key_lease: "webHistory.keyAKey",
+  ssh_registration: "webHistory.keyAKey",
 };
+
+/** Operations whose own words below say more than what they touched. */
+const spoken = new Set(["inbox.clear", "doc.pin"]);
+
+/** Whether an event tells a person anything; the rest is Zack's bookkeeping. */
+export function worthShowing(event: HistoryEvent) {
+  if (event.keys || spoken.has(event.op)) return true;
+  // Cards and alerts the nightly sweep moves along with its tasks.
+  if (event.op === "sweep") return event.entity === "task";
+  // Reading a source is one entry: that it was added, not each step after.
+  if (event.op === "source.ingest" || event.op === "source.voice")
+    return event.entity !== "source" || !event.before;
+  return event.entity !== "inbox_item" && entityKey[event.entity] !== null;
+}
 
 function changedKeys(before: Snapshot | null, after: Snapshot | null) {
   if (!before || !after) return [];
@@ -172,6 +224,37 @@ export function describe(
     (typeof row.slug === "string"
       ? ({ slug: row.slug, name: str(row.name) } as Project)
       : undefined);
+
+  /** What the changed thing is called, and where it belongs. */
+  const about = (): Omit<Description, "text"> => {
+    const linked = lookup.task(row.taskId);
+    const project = lookup.project(row.projectId);
+    const idea = lookup.idea?.(row.ideaId);
+    const question = (row.question as Snapshot | null)?.question;
+    const name =
+      str(row.title) ||
+      str((row.payload as Snapshot | null)?.title) ||
+      str(row.name) ||
+      str(row.label) ||
+      str(row.handle) ||
+      lookup.actor(row.agentId)?.name ||
+      [row.sentence, question, row.text, row.body, row.description, row.note]
+        .map((text) => excerpt(text, 96, language))
+        .find(Boolean);
+    return {
+      detail: joinDetail(
+        name,
+        linked && `${taskId(linked.num)} ${linked.title}`,
+        idea && `I-${idea.num} ${idea.title}`,
+        project?.name,
+      ),
+      target: linked
+        ? { to: "task", num: linked.num }
+        : event.entity === "doc" && typeof row.slug === "string" && after
+          ? { to: "doc", slug: row.slug }
+          : undefined,
+    };
+  };
 
   if (event.keys) return describeKey(event, event.keys, lookup, language);
   if (event.entity === "workspace_settings")
@@ -233,6 +316,47 @@ export function describe(
           };
     case "task.claim":
       return task(t("webHistory.taskClaim", { ref }));
+    case "task.release":
+      return task(t("desktopHistory.releasedTask", { task: ref }));
+    case "task.stand":
+      return task(t("webHistory.taskStand", { ref }));
+    case "language.set":
+      return { text: t("webHistory.languageChanged") };
+    case "time.start":
+    case "time.stop":
+      return {
+        text: t("webHistory.timer", {
+          change: event.op === "time.start" ? "start" : "stop",
+        }),
+        ...about(),
+      };
+    case "time.submit":
+    case "time.approve":
+    case "time.reject":
+    case "time.reopen":
+      return {
+        text: t("webHistory.timeWeek", {
+          change: event.op.slice("time.".length),
+          week: longDate(str(row.week), language),
+        }),
+        detail: lookup.actor(row.actorId)?.name,
+      };
+    case "idea.vote":
+    case "idea.rate":
+    case "idea.comment.add": {
+      const idea = lookup.idea?.(row.ideaId);
+      const of = idea ? `I-${idea.num}` : t("webHistory.entityIdea");
+      return {
+        text:
+          event.op === "idea.comment.add"
+            ? t("webHistory.commentAdd", { ref: of })
+            : event.op === "idea.vote"
+              ? t("webHistory.ideaVoted", { ref: of })
+              : t("webHistory.ideaRated", { ref: of }),
+        detail: joinDetail(excerpt(row.body, 96, language), idea?.title),
+        target: idea ? { to: "idea", num: idea.num } : undefined,
+      };
+    }
     case "sweep": {
       const next = str(after?.status);
       const sweepMessages = {
@@ -410,9 +534,7 @@ export function describe(
     case "asset.update":
     case "win.update":
     case "routine.update": {
-      const entity = entityKey[event.entity]
-        ? t(entityKey[event.entity])
-        : t("webHistory.something");
+      const entity = t(entityKey[event.entity] ?? "webHistory.entityAsset");
       return {
         text:
           event.entity === "portfolio_suggestion"
@@ -575,6 +697,8 @@ export function describe(
       };
     }
     case "source.ingest":
+      if (event.entity === "task")
+        return task(t("webHistory.taskCreate", { ref }));
       return {
         text: t("webHistory.sourceIngest", { title: quote(row.title) }),
       };
@@ -735,13 +859,19 @@ export function describe(
       };
     }
     default: {
-      const entity = entityKey[event.entity]
-        ? t(entityKey[event.entity])
-        : t("webHistory.something");
-      const status = statusKey[str(row.status) as keyof typeof statusKey];
+      if (event.entity === "task" && before && after)
+        return task(t("webHistory.taskUpdateOther", { ref }));
+      const entity = t(entityKey[event.entity] ?? "webHistory.entitySettings");
       return {
-        text: t("webHistory.entityChanged", { entity }),
-        detail: status ? t(status) : undefined,
+        text: t(
+          !before
+            ? "webHistory.entityCreated"
+            : !after
+              ? "webHistory.entityRemoved"
+              : "webHistory.entityChanged",
+          { entity },
+        ),
+        ...about(),
       };
     }
   }

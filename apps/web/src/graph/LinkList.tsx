@@ -4,6 +4,7 @@ import { useT } from "../i18n";
 import { openTasksQuery } from "../projects/data";
 import { useActors, useMe } from "../shell/data";
 import { useOpenTask } from "../shell/shell-state";
+import { blockerText } from "../tasks/labels";
 import { type TaskCard, taskId } from "../tasks/model";
 import { Avatar } from "../ui/Avatar";
 import { cx } from "../ui/cx";
@@ -16,6 +17,7 @@ function LinkedTask({ num, task }: { num: number; task?: TaskCard }) {
   const open = useOpenTask();
   const actors = useActors();
   const me = useMe();
+  const blocker = task ? blockerText(t, task) : null;
   const assignee = task?.assignee
     ? actors.byHandle.get(task.assignee)
     : undefined;
@@ -38,10 +40,8 @@ function LinkedTask({ num, task }: { num: number; task?: TaskCard }) {
           <span className="shrink-0 font-mono text-[12.5px] whitespace-nowrap">
             {taskId(num)}
           </span>
-          {task?.blocker && (
-            <span className="min-w-0 truncate text-bernstein">
-              {task.blocker}
-            </span>
+          {blocker && (
+            <span className="min-w-0 truncate text-bernstein">{blocker}</span>
           )}
         </span>
       </span>

@@ -6,6 +6,7 @@ import {
   fieldChange,
   type HistoryEvent,
   type Lookup,
+  worthShowing,
 } from "./describe";
 
 const emptyLookup: Lookup = {
@@ -319,4 +320,69 @@ it("marks an automatic hostname release as unverified in history", () => {
       "en",
     ).detail,
   ).toContain("fern-box (agent-reported, unverified)");
+});
+
+suite("history rows a person can use", () => {
+  const event = (overrides: Partial<HistoryEvent>) =>
+    makeEvent({ actorKind: "human", via: "ui", ...overrides });
+
+  it("names what was added, changed or removed instead of 'something'", () => {
+    const row = { name: "Töpferei Flockentakt" };
+    const say = (before: object | null, after: object | null) =>
+      describeHistory(
+        event({
+          op: "client.update",
+          entity: "client",
+          before: before as HistoryEvent["before"],
+          after: after as HistoryEvent["after"],
+        }),
+        emptyLookup,
+        "de",
+      );
+    expect(say(null, row)).toMatchObject({
+      text: "hat einen Kunden angelegt",
+      detail: "Töpferei Flockentakt",
+    });
+    expect(say(row, { ...row, note: "neu" }).text).toBe(
+      "hat einen Kunden geändert",
+    );
+    expect(say(row, null).text).toBe("hat einen Kunden entfernt");
+  });
+
+  it("says which task's summary changed", () => {
+    expect(
+      describeHistory(
+        event({
+          op: "task.stand",
+          entity: "task",
+          before: { num: 12 },
+          after: { num: 12, title: "Steuer prüfen" },
+        }),
+        emptyLookup,
+        "en",
+      ),
+    ).toMatchObject({
+      text: "updated the summary of Z-12",
+      detail: "Steuer prüfen",
+      target: { to: "task", num: 12 },
+    });
+  });
+
+  it("leaves out bookkeeping and keeps what a person did", () => {
+    const shown = (
+      op: string,
+      entity: HistoryEvent["entity"],
+      before = false,
+    ) =>
+      worthShowing(
+        event({ op, entity, before: before ? {} : null, after: {} }),
+      );
+    expect(shown("sweep", "inbox_item")).toBe(false);
+    expect(shown("sweep", "time_runaway_alert")).toBe(false);
+    expect(shown("source.ingest", "source", true)).toBe(false);
+    expect(shown("sweep", "task", true)).toBe(true);
+    expect(shown("source.ingest", "source")).toBe(true);
+    expect(shown("inbox.clear", "inbox_item", true)).toBe(true);
+    expect(shown("time.add", "time_entry")).toBe(true);
+  });
 });

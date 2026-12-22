@@ -62,6 +62,11 @@ export type CardOption = {
    */
   step?: boolean;
   /**
+   * Opens the card's details, where the decision is made next to everything
+   * it covers; `run` is not called.
+   */
+  details?: boolean;
+  /**
    * The rows this option decides, when that is only some of the card's rows
    * (take these, discard the rest of a batch). The card stays with the rows
    * left; the stack hides just these. Default: all of the card's rows.

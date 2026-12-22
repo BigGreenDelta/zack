@@ -144,12 +144,39 @@ describe("connection ops", () => {
       .from(schema.agentConnection)
       .where(eq(schema.agentConnection.clientId, "client-1"));
     expect(rows.filter((row) => !row.revokedAt)).toHaveLength(1);
-    const inbox = await database.db
-      .select()
-      .from(schema.inboxItem)
-      .where(eq(schema.inboxItem.kind, "agent_connected"));
-    expect(inbox.length).toBeGreaterThan(0);
-    expect(JSON.stringify(inbox)).not.toMatch(/WXYZ|token/i);
+  });
+
+  it("tells the other owners about a new connection, not who just approved it", async () => {
+    const records = () =>
+      database.db
+        .select()
+        .from(schema.inboxItem)
+        .where(eq(schema.inboxItem.kind, "agent_connected"));
+    // Toni approved the connections above on the page.
+    expect(await records()).toEqual([]);
+    await database.db.insert(schema.oauthClient).values({
+      id: "c2",
+      clientId: "client-2",
+      name: "Codex auf jonas-pc",
+      redirectUris: [],
+    });
+    const own: GrantService = {
+      ...grants,
+      deviceRequest: async () => ({
+        ...pending,
+        clientId: "client-2",
+        clientName: "Codex auf jonas-pc",
+      }),
+    };
+    const { connection } = await callOp(
+      context(jonas, { grants: own }),
+      "connection.decide",
+      { code: "JNSX-EFGH", decision: "approve", access: "work", days: 30 },
+    );
+    const inbox = await records();
+    expect(inbox.map((row) => row.actorId)).toEqual([toni.id]);
+    expect(JSON.stringify(inbox)).not.toMatch(/JNSX|token/i);
+    await callOp(context(jonas), "connection.revoke", { id: connection?.id });
   });
 
   async function checkWakeModes(

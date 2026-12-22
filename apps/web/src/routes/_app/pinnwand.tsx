@@ -9,7 +9,7 @@ import { NewTaskButton } from "../../shell/NewTaskButton";
 import { PageColumn, PageHeader } from "../../shell/PageHeader";
 import { useOpenTask } from "../../shell/shell-state";
 import { useTaskActions } from "../../tasks/actions";
-import { weightKey } from "../../tasks/labels";
+import { blockerText, weightKey } from "../../tasks/labels";
 import {
   dueWord,
   pinboardFilter,
@@ -130,6 +130,7 @@ function Card({
   const multi = useListSelection();
   const human = useMe().kind === "human";
   const [menu, setMenu] = useState<"menu" | "sheet" | null>(null);
+  const blocker = blockerText(t, task);
   const projects = useProjects();
   const actors = useActors();
   const openTask = useOpenTask();
@@ -203,9 +204,9 @@ function Card({
       >
         {task.title}
       </a>
-      {task.blocker && (
+      {blocker && (
         <p className="line-clamp-2 text-meta text-bernstein">
-          {t("webRoutes.pinboardBlocked", { blocker: task.blocker })}
+          {t("webRoutes.pinboardBlocked", { blocker })}
         </p>
       )}
       {task.preview && (

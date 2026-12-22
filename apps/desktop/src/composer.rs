@@ -1,7 +1,7 @@
 use crate::i18n::messages;
 use crate::{
     State,
-    api::{NewTask, Priority, Status},
+    api::{DateParse, Loaded, NewTask, Page, Priority, Status},
 };
 use rune::{Key, KeyEvent, TextEdit, Tx};
 
@@ -55,6 +55,12 @@ pub struct Form {
     weight: Option<String>,
     priority: Option<Priority>,
     due_on: Option<String>,
+    /// The title last sent to be read for a date, and what came back.
+    read: Option<(String, Option<DateParse>)>,
+    /// Date words the person said are no date; they stay in the title.
+    ignored_dates: Vec<String>,
+    /// Enter came before the reading: create (and keep going?) once it is there.
+    create_after_read: Option<bool>,
 }
 
 #[derive(PartialEq, Eq)]
@@ -101,7 +107,71 @@ impl Form {
         self.answers.clear();
         self.suggest = 0;
         self.suppress = None;
+        self.read = None;
+        self.ignored_dates.clear();
+        self.create_after_read = None;
     }
+
+    /// The date the title names, while the title still says it.
+    fn typed_date(&self, title: &str) -> Option<TypedDate> {
+        let (read, parsed) = self.read.as_ref()?;
+        if read != title || self.due_on.is_some() || self.custom_due {
+            return None;
+        }
+        date_in_title(title, parsed.as_ref()?, &self.ignored_dates)
+    }
+}
+
+/// A date read from the title: the day, how it is said, where its words end in the title, and
+/// the title without them.
+#[derive(Debug, PartialEq, Eq)]
+struct TypedDate {
+    date: String,
+    raw: String,
+    end: usize,
+    title: String,
+}
+
+/// As the web's `dateInTitle` (apps/web/src/tasks/tokens.ts): a day still ahead, not one the
+/// sentence is about ("Rechnung vom 12.12."), and its words go only from the start or end of
+/// the title. A repeated date stays with the web's composer, which makes a routine of it.
+fn date_in_title(title: &str, parsed: &DateParse, ignored: &[String]) -> Option<TypedDate> {
+    // i18n-ignore: words around a date in a German or English title
+    const NAMES_DATE: [&str; 7] = ["vom", "von", "seit", "from", "since", "guten", "good"];
+    // i18n-ignore: words around a date in a German or English title
+    const NEEDS_DATE: [&str; 31] = ["für", "vor", "nach", "bis", "zum", "zur", "zu", "am", "im", "in", "an", "ab",
+        "um", "und", "oder", "der", "den", "dem", "die", "das", "for", "before", "after", "by", "until", "on", "at",
+        "of", "the", "and", "or"];
+    let found = parsed.found.as_ref()?;
+    let date = found.date.as_ref().filter(|date| **date >= parsed.today)?;
+    if found.repeats.is_some() || ignored.contains(&found.raw.to_lowercase()) {
+        return None;
+    }
+    let mut units = 0;
+    let start = title.char_indices().find(|(_, ch)| {
+        let here = units == found.start;
+        units += ch.len_utf16();
+        here
+    })?.0;
+    let end = start + found.raw.len();
+    let (before, after) = (title.get(..start)?.trim(), title.get(end..)?.trim());
+    let last = |text: &str| text.split_whitespace().next_back().unwrap_or_default().to_lowercase();
+    if NAMES_DATE.contains(&last(before).as_str()) {
+        return None;
+    }
+    // `@jonas` or `#planning` around the date are no words of the title.
+    let words = |text: &str| text.split_whitespace().any(|part| token_field(part).is_none());
+    let cut = match (words(before), words(after)) {
+        (true, true) | (false, false) => false,
+        (true, false) => !NEEDS_DATE.contains(&last(before).as_str()),
+        (false, true) => true,
+    };
+    let title = if cut {
+        format!("{} {after}", before.trim_end_matches([',', ';', ':', '–', '-', ' '])).trim().into()
+    } else {
+        title.into()
+    };
+    Some(TypedDate { date: date.clone(), raw: found.raw.clone(), end, title })
 }
 
 struct Token {
@@ -186,9 +256,8 @@ pub fn effective(state: &State) -> NewTask {
     let mut inline_project = None;
     let mut inline_side = None;
     let mut inline_priority = None;
-    let title: Vec<_> = state
-        .title
-        .text
+    let typed = form.typed_date(&state.title.text);
+    let title: Vec<_> = typed.as_ref().map_or(state.title.text.as_str(), |typed| typed.title.as_str())
         .split_whitespace()
         .filter(|part| {
             let Some((field, word)) = token_field(part) else {
@@ -272,7 +341,7 @@ pub fn effective(state: &State) -> NewTask {
         side,
         priority: Some(form.priority.or(inline_priority).unwrap_or_default()),
         weight: Some(weight.into()),
-        due_on: form.due_on.clone(),
+        due_on: form.due_on.clone().or(typed.map(|typed| typed.date)),
         options: (!answers.is_empty()).then_some(answers),
         status: Status::Todo,
     }
@@ -403,6 +472,10 @@ impl State {
                 return;
             }
             Field::Due => {
+                if value.is_none() {
+                    // No date: also not the one the title names.
+                    form.ignored_dates.extend(form.typed_date(&self.title.text).map(|typed| typed.raw.to_lowercase()));
+                }
                 form.custom_due = false;
                 form.due_on = value;
             }
@@ -413,6 +486,51 @@ impl State {
     pub fn apply_compose_due(&mut self, tx: &mut Tx) {
         let text = self.compose.due.text.clone();
         self.date_field(crate::api::DateTarget::Compose, &text, tx);
+    }
+
+    /// Asks the server which date the title names, once per wording.
+    pub fn read_title_date(&mut self, tx: &mut Tx) {
+        let title = &self.title.text;
+        if !self.composer || title.trim().chars().count() < 2 || title.encode_utf16().count() > crate::plan::DATE_WORDS
+            || self.compose.read.as_ref().is_some_and(|(read, _)| read == title)
+        {
+            return;
+        }
+        let title = title.clone();
+        self.compose.read = Some((title.clone(), None));
+        let page = Page::TitleDate(title.clone());
+        if let Some(mock) = &mut self.mock {
+            let result = crate::api::Api::load(mock, &page);
+            self.title_date_read(title, result, tx);
+        } else if let Some(worker) = &self.worker {
+            worker.send(crate::live::Request::Load(page));
+        }
+    }
+
+    /// The reading came back; without one the title is taken as typed.
+    pub fn title_date_read(&mut self, title: String, result: crate::api::Result<Loaded>, tx: &mut Tx) {
+        let Some((read, parsed)) = &mut self.compose.read else { return };
+        if *read != title {
+            return;
+        }
+        *parsed = Some(match result {
+            Ok(Loaded::TitleDate(found)) => found,
+            _ => DateParse::default(),
+        });
+        if let Some(keep) = self.compose.create_after_read.take() {
+            self.create(keep, tx);
+        }
+    }
+
+    /// Enter was faster than the reading: true when creating has to wait for it.
+    pub fn composer_waits_for_date(&mut self, keep: bool, tx: &mut Tx) -> bool {
+        self.read_title_date(tx);
+        let waits = self.worker.is_some() && self.compose.due_on.is_none()
+            && self.compose.read.as_ref().is_some_and(|(read, parsed)| *read == self.title.text && parsed.is_none());
+        if waits {
+            self.compose.create_after_read = Some(keep);
+        }
+        waits
     }
 
     pub fn accept_compose_token(&mut self, index: usize, tx: &mut Tx) {
@@ -440,6 +558,14 @@ impl State {
     pub fn composer_key(&mut self, event: &KeyEvent, tx: &mut Tx) -> bool {
         if self.picker.is_some() || tx.focused() != Some("composer-input") {
             return false;
+        }
+        // Right behind the date: the first Backspace takes the date back.
+        if event.key == Key::Backspace && self.title.focus == self.title.anchor
+            && let Some(typed) = self.compose.typed_date(&self.title.text)
+            && typed.end == self.title.focus
+        {
+            self.compose.ignored_dates.push(typed.raw.to_lowercase());
+            return true;
         }
         let count = suggestions(self).len();
         if count == 0 {
@@ -491,5 +617,47 @@ mod tests {
         let task = mock.data_mut().tasks.iter().find(|task| task.title == title).unwrap();
         assert_eq!(task.title.chars().count(), 199);
         assert_eq!(task.body.as_deref().map(|body| body.chars().count()), Some(1500));
+    }
+
+    fn reading(title: &str, raw: &str, date: &str) -> Option<(String, String)> {
+        let start = title[..title.find(raw).unwrap()].encode_utf16().count();
+        let parsed = DateParse {
+            today: "2026-12-22".into(),
+            found: Some(crate::api::DateMatch { raw: raw.into(), start, date: Some(date.into()), ..Default::default() }),
+        };
+        date_in_title(title, &parsed, &["samstag".into()]).map(|typed| (typed.date, typed.title))
+    }
+
+    // The same cases as the web's apps/web/src/tasks/tokens.test.ts.
+    #[test]
+    fn a_typed_date_leaves_the_title_only_at_its_ends() {
+        let some = |date: &str, title: &str| Some((date.to_string(), title.to_string()));
+        assert_eq!(reading("Steuerberater anrufen morgen", "morgen", "2026-12-23"), some("2026-12-23", "Steuerberater anrufen"));
+        assert_eq!(reading("🎄 Bäume holen, morgen", "morgen", "2026-12-23"), some("2026-12-23", "🎄 Bäume holen"));
+        assert_eq!(reading("Release am Freitag besprechen", "am Freitag", "2026-12-25"), some("2026-12-25", "Release am Freitag besprechen"));
+        assert_eq!(reading("Folien für morgen", "morgen", "2026-12-23"), some("2026-12-23", "Folien für morgen"));
+        assert_eq!(reading("Montag", "Montag", "2026-12-28"), some("2026-12-28", "Montag"));
+        assert_eq!(reading("Rechnung vom 12.12. prüfen", "12.12.", "2027-12-12"), None);
+        assert_eq!(reading("Protokoll gestern abtippen", "gestern", "2026-12-21"), None);
+        assert_eq!(reading("Einkaufen Samstag", "Samstag", "2026-12-26"), None);
+    }
+
+    #[test]
+    fn a_typed_date_is_taken_and_one_step_takes_it_back() {
+        let mut state = State::new();
+        let mut mock = Mock::new();
+        state.model.data = mock.snapshot().ok();
+        state.mock = Some(mock);
+        state.composer = true;
+        let mut tx = Tx::default();
+        let title = "Steuerberater anrufen morgen";
+        state.title.replace_text(title);
+        state.read_title_date(&mut tx);
+        let tomorrow = (crate::views::today_date() + chrono::Days::new(1)).to_string();
+        let task = effective(&state);
+        assert_eq!((task.title.as_str(), task.due_on.as_deref()), ("Steuerberater anrufen", Some(tomorrow.as_str())));
+        state.choose_compose_field(Field::Due, None, &mut tx);
+        let task = effective(&state);
+        assert_eq!((task.title.as_str(), task.due_on), (title, None));
     }
 }

@@ -5,25 +5,25 @@ import { type FormEvent, useState } from "react";
 import { useLanguage, useT } from "../i18n";
 import { errorText, op, opQuery } from "../lib/api";
 import { playSound } from "../settings/sound";
-import { useMe } from "../shell/data";
 import { Button } from "../ui/Button";
 import { Dialog } from "../ui/Dialog";
 import { FieldMessage, Input } from "../ui/Input";
 import { toast } from "../ui/Toast";
 
 /**
- * The Team page's invitations: invite someone by e-mail and see who has not
- * signed in yet. Owners only; everyone else sees nothing here.
+ * The Team page's invitations, for owners: who has not signed in yet, and the
+ * form to invite someone. With nobody waiting there is no list to look at, so
+ * it opens on the form.
  */
-export function Invitations() {
-  const me = useMe();
-  if (me.role !== "owner" || me.kind !== "human") return null;
-  return <OwnerInvitations />;
-}
-
-function OwnerInvitations() {
+export function InvitationsDialog({
+  open,
+  onOpenChange,
+}: {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+}) {
   const t = useT();
-  const [inviting, setInviting] = useState(false);
+  const [adding, setAdding] = useState(false);
   const { data } = useQuery({
     ...opQuery("invite.list", {}),
     // A mail goes out right after the invitation is saved; watch it land.
@@ -35,44 +35,48 @@ function OwnerInvitations() {
         : false,
   });
   const invitations = data?.invitations ?? [];
+  const form = adding || !invitations.length;
+  /** Out of the form: back to the list, if there is one. */
+  const leave = () => {
+    setAdding(false);
+    if (!invitations.length) onOpenChange(false);
+  };
   return (
-    <section
-      aria-labelledby="invitations-heading"
-      className="glass-tile mb-4 rounded-[22px] p-5 max-sm:p-[18px]"
-    >
-      <header className="flex items-center gap-3">
-        <h2
-          id="invitations-heading"
-          className="min-w-0 flex-1 truncate text-title font-semibold"
-        >
-          {t("webAccess.invitationsHeading")}
-        </h2>
-        <Button variant="secondary" onClick={() => setInviting(true)}>
-          {t("webAccess.inviteButton")}
-        </Button>
-      </header>
-      {invitations.length > 0 && (
-        <ul className="mt-4 flex flex-col divide-y divide-white/[0.07]">
-          {invitations.map((invitation) => (
-            <InvitationLine key={invitation.id} invitation={invitation} />
-          ))}
-        </ul>
+    <Dialog
+      open={open && !!data}
+      onOpenChange={(next) => {
+        if (!next) setAdding(false);
+        onOpenChange(next);
+      }}
+      title={t(
+        form ? "webAccess.inviteDialogTitle" : "webAccess.invitationsHeading",
       )}
-      <Dialog
-        open={inviting}
-        onOpenChange={setInviting}
-        title={t("webAccess.inviteDialogTitle")}
-        description={t("webAccess.inviteDialogHint")}
-        className="sm:w-[min(480px,calc(100vw-32px))]"
-      >
-        {inviting && data && (
-          <InviteForm
-            language={data.language}
-            close={() => setInviting(false)}
-          />
-        )}
-      </Dialog>
-    </section>
+      description={form ? t("webAccess.inviteDialogHint") : undefined}
+      className="sm:w-[min(520px,calc(100vw-32px))]"
+    >
+      {form && data ? (
+        <InviteForm
+          language={data.language}
+          close={leave}
+          sent={() => setAdding(false)}
+        />
+      ) : (
+        <div className="flex flex-col gap-4 px-6 pt-3 pb-6">
+          <ul className="flex flex-col divide-y divide-line">
+            {invitations.map((invitation) => (
+              <InvitationLine key={invitation.id} invitation={invitation} />
+            ))}
+          </ul>
+          <Button
+            variant="secondary"
+            className="self-end"
+            onClick={() => setAdding(true)}
+          >
+            {t("webAccess.inviteButton")}
+          </Button>
+        </div>
+      )}
+    </Dialog>
   );
 }
 
@@ -187,9 +191,12 @@ function InvitationLine({ invitation }: { invitation: Invitation }) {
 function InviteForm({
   language: workspace,
   close,
+  sent,
 }: {
   language: Language;
   close: () => void;
+  /** Saved: the list shows whether the mail went out. */
+  sent: () => void;
 }) {
   const t = useT();
   const uiLanguage = useLanguage();
@@ -217,7 +224,7 @@ function InviteForm({
         onSuccess: (invitation) => {
           playSound("success");
           toast.success(t("webAccess.inviteSent", { email: invitation.email }));
-          close();
+          sent();
         },
         onError: (failure) => {
           playSound("error");

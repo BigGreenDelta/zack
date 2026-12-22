@@ -349,11 +349,17 @@ const request = defineOp({
   },
 });
 
+/**
+ * Tells the workspace owners about a new connection, by record and push. The
+ * person who just approved it on the page knows and gets nothing. A pairing
+ * code can be redeemed without them, so then they get the record too.
+ */
 async function announce(
   ctx: RunContext,
   agent: Actor,
   info: DeviceRequest,
   level: Access,
+  paired: boolean,
 ) {
   const owners = await ctx.db
     .select()
@@ -372,10 +378,8 @@ async function announce(
     agentHandle: agent.handle,
     level,
   };
-  // The approver gets a record too: a phished approval shows up on every
-  // device they use. Workspace owners also get a push.
   const people = [
-    ctx.actor,
+    ...(paired ? [ctx.actor] : []),
     ...owners.filter((person) => person.id !== ctx.actor.id),
   ];
   for (const person of people) {
@@ -403,7 +407,7 @@ async function announce(
  * The one way a connection is made, for the approval page and the pairing
  * code alike: pick or create the agent, replace this client's previous
  * connection (its tokens end), record the new one, let Better Auth mint the
- * chosen scope plus refresh, and tell the approver and the workspace owners.
+ * chosen scope plus refresh, and announce it.
  */
 async function connect<T>(
   ctx: RunContext,
@@ -515,7 +519,7 @@ async function connect<T>(
     .update(s.agentConnection)
     .set({ grantHash: grantDigest(value) })
     .where(eq(s.agentConnection.id, connection.id));
-  if (!pending) await announce(ctx, agent, info, level);
+  if (!pending) await announce(ctx, agent, info, level, false);
   return { agent, connection, result, level };
 }
 
@@ -1222,7 +1226,7 @@ export async function redeemPairing(
             .update(s.agentConnection)
             .set({ issuedAt: now.toISOString() })
             .where(eq(s.agentConnection.id, current.id));
-          await announce(ctx, result.agent, info, result.level);
+          await announce(ctx, result.agent, info, result.level, true);
           await audit.flush(
             "Announced an agent connected with a copied prompt",
           );

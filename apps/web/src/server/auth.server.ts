@@ -20,6 +20,7 @@ import {
   grantDigest,
   invited,
   type LiveEvent,
+  languageHint,
   loginRemoved,
   mintAppSession,
   OpError,
@@ -604,9 +605,13 @@ function createAuth(
           before: async (user) => {
             await checkLogin(user.email);
           },
-          after: async (user) => {
-            await provisionActor(db, user, bus, (tx) =>
-              admitted(tx, user.email),
+          after: async (user, context) => {
+            await provisionActor(
+              db,
+              user,
+              bus,
+              (tx) => admitted(tx, user.email),
+              languageHint(context?.request?.headers ?? context?.headers),
             ).catch(refuse);
           },
         },
@@ -917,8 +922,12 @@ async function readSessionIdentity(
   if (await loginRemoved(db, session.user.email)) return null;
   const actor = readOnly
     ? await actorForUser(db, session.user.id)
-    : await provisionActor(db, session.user, bus, (tx) =>
-        admitted(tx, session.user.email),
+    : await provisionActor(
+        db,
+        session.user,
+        bus,
+        (tx) => admitted(tx, session.user.email),
+        languageHint(headers),
       ).catch((error: unknown) => {
         if (error instanceof OpError && error.code === "forbidden") return null;
         throw error;

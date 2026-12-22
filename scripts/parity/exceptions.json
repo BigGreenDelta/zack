@@ -83,5 +83,10 @@
     "side": "desktop",
     "reason": "Both apps peek with Space. The web's lists listen for it themselves (apps/web/src/tasks/useTaskSelection.tsx) and its shortcut table has no row; the desktop dispatches every list key through its table.",
     "items": ["shortcut list.peek @ space"]
+  },
+  {
+    "side": "desktop",
+    "reason": "Both apps read typed dates. The web does it in the browser with the same parser (@zack/core/parse-date); the desktop asks the server.",
+    "items": ["operation time.parse"]
   }
 ]

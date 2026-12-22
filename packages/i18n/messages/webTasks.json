@@ -883,10 +883,6 @@
     "en": "Link type",
     "de": "Art der Verknüpfung"
   },
-  "webTasks.taskBlocks": {
-    "en": "{taskId} blocks",
-    "de": "{taskId} blockiert"
-  },
   "webTasks.nothingFound": {
     "en": "Nothing found.",
     "de": "Nichts gefunden."
@@ -1038,5 +1034,9 @@
   "webTasks.pulseUnblockedGroup": {
     "en": "Ready again",
     "de": "Wieder frei"
+  },
+  "webTasks.waitsFor": {
+    "en": "Waiting for {tasks}",
+    "de": "Wartet auf {tasks}"
   }
 }

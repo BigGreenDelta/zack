@@ -45,11 +45,13 @@ export function StateRing({
 export function ringState(task: {
   status: string;
   blocker?: string | null;
+  /** Open tasks a link says this one waits for. */
+  blockedBy?: number[];
   assigneeKind?: string | null;
 }): RingState {
   if (task.status === "done") return "done";
   if (task.status === "draft") return "draft";
-  if (task.blocker) return "blocked";
+  if (task.blocker || task.blockedBy?.length) return "blocked";
   if (task.status === "review") return "review";
   if (task.status === "doing")
     return task.assigneeKind === "agent" ? "agent" : "doing";

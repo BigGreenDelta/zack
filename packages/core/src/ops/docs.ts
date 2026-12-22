@@ -1,6 +1,6 @@
 import { and, asc, eq, inArray, isNotNull, or } from "drizzle-orm";
 import { z } from "zod";
-import { namespaceArea } from "../area-definitions.ts";
+import { listedArea } from "../area-definitions.ts";
 import { readAreas, requireEnabled, visibleManifest } from "../areas.ts";
 import type { ManifestEntry } from "../contract.ts";
 import { doc } from "../db/schema.ts";
@@ -130,7 +130,7 @@ const docsGet = (getManifest: () => ManifestEntry[]) =>
       const areas = await readAreas(ctx.db);
       const key = name.replace(/\.md$/, "");
       if (key === "operations") {
-        const area = operation && namespaceArea(operation);
+        const area = operation && listedArea(operation);
         if (area && area !== "core") requireEnabled(areas, area);
         const catalog = visibleManifest(getManifest(), areas);
         const grouped = new Set(

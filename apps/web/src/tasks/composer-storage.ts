@@ -41,13 +41,6 @@ export function lengthProblem(
   return null;
 }
 
-export type ComposerRecurrence = {
-  weekdays: number[];
-  everyWeeks: number;
-  time: string;
-  label: string;
-};
-
 export type SavedComposerDraft = {
   title: string;
   body: string;
@@ -57,8 +50,8 @@ export type SavedComposerDraft = {
   weight: Weight;
   priority: Priority;
   dueOn: string | null;
-  dueTime: string | null;
-  recurrence: ComposerRecurrence | null;
+  /** Date words in the title that are not to be read as a date. */
+  ignoredDates: string[];
   later: boolean;
   multiple?: boolean;
   withOptions: boolean;
@@ -138,16 +131,9 @@ export function loadComposerDraft(handle: string): SavedComposerDraft | null {
           ? parsed.priority
           : "mid",
       dueOn: typeof parsed.dueOn === "string" ? parsed.dueOn : null,
-      dueTime: typeof parsed.dueTime === "string" ? parsed.dueTime : null,
-      recurrence:
-        parsed.recurrence &&
-        typeof parsed.recurrence === "object" &&
-        Array.isArray(parsed.recurrence.weekdays) &&
-        typeof parsed.recurrence.everyWeeks === "number" &&
-        typeof parsed.recurrence.time === "string" &&
-        typeof parsed.recurrence.label === "string"
-          ? parsed.recurrence
-          : null,
+      ignoredDates: Array.isArray(parsed.ignoredDates)
+        ? parsed.ignoredDates.filter((raw) => typeof raw === "string")
+        : [],
       later: Boolean(parsed.later),
       ...(parsed.multiple === true ? { multiple: true } : {}),
       withOptions: Boolean(parsed.withOptions),

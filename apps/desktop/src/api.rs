@@ -162,8 +162,21 @@ impl TaskDecision {
 }
 
 impl Task {
+    /// A blocker of its own, or open tasks a link says it waits for.
+    pub fn stuck(&self) -> bool {
+        self.blocker.is_some() || !self.blocked_by.is_empty()
+    }
+
+    /// Why it cannot move, in words.
+    pub fn blocker_text(&self) -> Option<String> {
+        self.blocker.clone().or_else(|| (!self.blocked_by.is_empty()).then(|| {
+            let tasks: Vec<_> = self.blocked_by.iter().map(|num| format!("Z-{num}")).collect();
+            messages::web_tasks_waits_for(tasks.join(", "))
+        }))
+    }
+
     pub fn blocked(&self) -> bool {
-        self.blocker.is_some() || matches!(self.decision.as_ref().map(|d| &d.stage), Some(DecisionStage::Waiting))
+        self.stuck() || matches!(self.decision.as_ref().map(|d| &d.stage), Some(DecisionStage::Waiting))
     }
 }
 
@@ -189,6 +202,9 @@ pub struct Task {
     pub side: Option<String>,
     pub weight: Option<String>,
     pub blocker: Option<String>,
+    /// The open tasks a link says this one waits for, by number.
+    #[serde(default)]
+    pub blocked_by: Vec<u32>,
     pub due_on: Option<String>,
     pub planned_on: Option<String>,
     pub updated_at: Option<String>,
@@ -770,11 +786,16 @@ pub struct DateParse {
 #[serde(default)]
 pub struct DateMatch {
     pub raw: String,
+    /// Where `raw` starts in the text, in UTF-16 units as the server counts.
+    pub start: usize,
     pub label: String,
     pub date: Option<String>,
     /// "14:00" when the words name a time.
     pub time: Option<String>,
     pub range: Option<DateRange>,
+    /// A repeated date ("jeden Montag").
+    #[serde(rename = "recurrence")]
+    pub repeats: Option<Value>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
@@ -1188,6 +1209,8 @@ pub enum Page {
     Request(String),
     /// A date typed in plain words, read by the server (`time.parse`) for one date field.
     DateWords(DateTarget, String),
+    /// The date the composer's title names (`time.parse`), read while it is typed.
+    TitleDate(String),
     /// When a snoozed card comes back, in the person's words (`time.parse`, on this device's clock).
     Moment(String),
     /// What agents finished or unblocked in the last 24 hours.
@@ -1221,6 +1244,7 @@ pub enum Loaded {
     /// The requests and the cursor of the next, older page.
     Requests(Vec<crate::requests::Request>, Option<String>),
     DateWords(Option<DateMatch>),
+    TitleDate(DateParse),
     Pulse(pulse::Pulse),
 }
 
@@ -1652,6 +1676,9 @@ impl Api for Http {
             Page::DateWords(_, text) => {
                 let parsed: DateWords = self.call("time.parse", json!({ "text": text, "locale": crate::i18n::lang().code() }))?;
                 Loaded::DateWords(parsed.found.filter(|found| found.date.is_some()))
+            }
+            Page::TitleDate(text) => {
+                Loaded::TitleDate(self.call("time.parse", json!({ "text": text, "locale": crate::i18n::lang().code() }))?)
             }
             Page::Moment(text) => {
                 let parsed: DateWords = self.call("time.parse", crate::snooze::words(text, crate::i18n::lang()))?;

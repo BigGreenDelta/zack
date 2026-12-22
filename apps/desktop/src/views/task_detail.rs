@@ -3,7 +3,7 @@ use super::*;
 use crate::{
     Panel, Pick, Picker, Submitted,
     api::{Edit, Page, Status, Task},
-    task_detail::{Run, TextField, Write, stand_fields},
+    task_detail::{LinkKind, Run, TextField, Write, stand_fields},
 };
 
 fn stand_lines(stand: &crate::api::Stand) -> [&str; 5] {
@@ -563,23 +563,21 @@ pub fn links(state: &State, panel: &Panel) -> El {
             )
             .child(
                 row()
+                    .w_full()
+                    .flex_wrap()
                     .gap(6.0)
-                    .child(ghost(
-                        "link-kind",
-                        if search.blocks {
-                            messages::desktop_task_detail_blocked()
-                        } else {
-                            messages::desktop_task_detail_link_related()
-                        },
-                        None,
-                        |state, _| {
-                            if let Some(search) =
-                                state.panel.as_mut().and_then(|p| p.extra.link.as_mut())
-                            {
-                                search.blocks = !search.blocks;
+                    .children([
+                        ("relates", messages::desktop_task_detail_related(), LinkKind::Relates),
+                        ("blocked-by", messages::desktop_task_detail_blocked_by(), LinkKind::BlockedBy),
+                        ("blocks", messages::desktop_task_detail_blocks(), LinkKind::Blocks),
+                    ].map(|(key, caption, kind)| {
+                        let choice = ghost(&format!("link-kind-{key}"), caption, None, move |state: &mut State, _| {
+                            if let Some(search) = state.panel.as_mut().and_then(|p| p.extra.link.as_mut()) {
+                                search.kind = kind;
                             }
-                        },
-                    ))
+                        }).a11y_selected(search.kind == kind);
+                        if search.kind == kind { lit(choice) } else { choice }
+                    }))
                     .child(ghost("link-cancel", messages::desktop_task_detail_cancel(), None, |state, tx| {
                         if let Some(panel) = &mut state.panel {
                             panel.extra.link = None;

@@ -130,25 +130,25 @@ fn team_groups<'a>(tasks: &[&'a Task]) -> [(&'static str, Color, Vec<&'a Task>, 
         (
             messages::desktop_lists_now(),
             text_2(),
-            pick(|t| t.status == Status::Doing && t.blocker.is_none()),
+            pick(|t| t.status == Status::Doing && !t.stuck()),
             4,
         ),
         (
             messages::desktop_lists_up_next(),
             text_2(),
-            pick(|t| t.status == Status::Todo && t.blocker.is_none()),
+            pick(|t| t.status == Status::Todo && !t.stuck()),
             3,
         ),
         (
             messages::desktop_lists_blocked(),
             bernstein(),
-            pick(|t| t.blocker.is_some()),
+            pick(|t| t.stuck()),
             3,
         ),
         (
             messages::labels_status_review(),
             glut(),
-            pick(|t| t.status == Status::Review && t.blocker.is_none()),
+            pick(|t| t.status == Status::Review && !t.stuck()),
             3,
         ),
     ]
@@ -225,8 +225,8 @@ fn person_row(state: &State, person: &Actor, _look: Look) -> El {
     let Some(data) = state.model.data.as_ref() else { return el() };
     let tasks: Vec<&Task> = mine(&data.tasks, person).collect();
     let open = tasks.iter().filter(|t| t.status != Status::Backlog).count();
-    let doing = tasks.iter().filter(|t| t.status == Status::Doing && t.blocker.is_none()).count();
-    let blocked = tasks.iter().filter(|t| t.blocker.is_some()).count();
+    let doing = tasks.iter().filter(|t| t.status == Status::Doing && !t.stuck()).count();
+    let blocked = tasks.iter().filter(|t| t.stuck()).count();
     let agents: Vec<&Actor> = data
         .actors
         .iter()
@@ -290,7 +290,8 @@ fn person_row(state: &State, person: &Actor, _look: Look) -> El {
             any = true;
             body = body.child(label(title, EYEBROW, text_2()).pl(8.0).pt(8.0).pb(2.0));
             for task in list.iter().take(limit) {
-                let note = task.blocker.as_deref().map(|b| (b, text_2()));
+                let reason = task.blocker_text();
+                let note = reason.as_deref().map(|b| (b, text_2()));
                 body = body.child(task_line(state, person, task, note));
             }
             if list.len() > limit {

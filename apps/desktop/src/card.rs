@@ -213,7 +213,10 @@ impl State {
                 if noted {
                     CardOption::new(m::web_inbox_seen(), task_run(Accept)).hint(m::web_inbox_option_stays())
                 } else {
-                    CardOption::new(m::web_inbox_option_accept(), task_run(Accept)).hint(m::dates_today())
+                    // Its due day while that is ahead: the day it is planned for.
+                    let day = task.due_on.as_deref().filter(|due| *due > crate::views::today_date().to_string().as_str())
+                        .and_then(crate::views::due_label).map_or_else(|| m::dates_today().into(), |(day, _)| day);
+                    CardOption::new(m::web_inbox_option_accept(), task_run(Accept)).hint(day)
                 }
                 .primary()
                 .right(),

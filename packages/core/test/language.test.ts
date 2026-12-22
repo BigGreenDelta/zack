@@ -250,3 +250,25 @@ it("words a sign-in e-mail by what the sign-in page showed, before the browser's
   expect(languageHint(headers("zack_lang=fr", null))).toBeNull();
   expect(languageHint(undefined)).toBeNull();
 });
+
+it("gives a new workspace the language its first person signed in with", async () => {
+  const empty = await createTestDb();
+  try {
+    const people = await empty.db
+      .insert(schema.user)
+      .values([
+        { id: "first", name: "Toni", email: "toni@example.test" },
+        { id: "second", name: "Jonas", email: "jonas@example.test" },
+      ])
+      .returning();
+    const sign = (index: number, header: string) =>
+      provisionActor(empty.db, people[index], undefined, undefined, header);
+    await sign(0, "de-DE,de;q=0.9,en;q=0.8");
+    expect(await workspaceLanguage(empty.db)).toBe("de");
+    // The next person's browser changes nothing.
+    await sign(1, "en-GB,en;q=0.9");
+    expect(await workspaceLanguage(empty.db)).toBe("de");
+  } finally {
+    await empty.close();
+  }
+}, 30_000);
