@@ -47,11 +47,34 @@ pub fn version_line(state: &State) -> El {
         .child(label(&text, META, text_3()))
 }
 
+/// Whether the menu with your name has something to say about an update.
+pub fn waits(state: &State) -> bool {
+    !matches!(state.update.status, Status::Idle | Status::Current | Status::Checking) || state.update.error.is_some()
+}
+
 pub fn notice(state: &State) -> Option<El> {
-    let update = &state.update;
-    // In the settings it is a line of the dialog, elsewhere a card of its own.
+    // In the settings it is a line of the dialog, in the menu and before sign-in a card of its own.
     let group = col().key("desktop-update").gap(6.0).items_center();
-    let mut group = if state.settings.is_some() { group.w_full() } else { overlay_sheet(group.padding(10.0).radius(14.0)) };
+    let group = if state.settings.is_some() { group.w_full() } else { tile(group.padding(10.0).radius(14.0)) };
+    content(state, group)
+}
+
+/// Whether the bar has room for what the update says; else it is a dot at your name, and the menu
+/// says it.
+pub fn in_bar(state: &State, window: f32) -> bool {
+    window >= 1080.0 && state.settings.is_none() && state.update.error.is_none() && waits(state)
+}
+
+/// The update in the bar: ready, one press installs it.
+pub fn chip(state: &State, window: f32) -> Option<El> {
+    if !in_bar(state, window) {
+        return None;
+    }
+    content(state, row().key("desktop-update").h(36.0).px(if matches!(state.update.status, Status::Ready | Status::Manual) { 4.0 } else { 14.0 }).mr(8.0).center_y().radius(999.0).fill(fill_2()).border(1.0, line()))
+}
+
+fn content(state: &State, mut group: El) -> Option<El> {
+    let update = &state.update;
     let action = match update.status {
         Status::Idle | Status::Current if state.settings.is_some() => {
             if update.status == Status::Current {

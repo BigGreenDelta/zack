@@ -254,35 +254,37 @@ fn toggle_raw(
             .px(3.0)
             .center_y()
             .radius(999.0)
-            .fill(if on { strom().alpha(0.55) } else { fill_2() })
+            .fill(if on { strom() } else { fill_2() })
             .border(1.0, if on { strom() } else { line_strong() })
-            .child(el().size(19.0, 19.0).radius(999.0).fill(if theme::plain() { Color::WHITE } else { text_1() })),
+            .child(el().size(19.0, 19.0).radius(999.0).fill(if on { on_strom() } else { text_1() })),
         )
 }
 
-/// "Darstellung": Glut im Glas or one of the plain looks, for this device (the web's
-/// `settings/look.ts`). It applies at once; the window's own controls follow light or dark.
+/// "Darstellung" for this device (the web's `settings/look.ts`): like the device, light or dark.
+/// It applies at once; the window's own controls follow.
 fn look_choices(state: &State) -> El {
-    row().child(super::bar::segments(Appearance::ALL.into_iter().map(|look| {
-        let active = state.preferences.look == look;
-        let caption = match look {
-            Appearance::Glut => messages::settings_look_glut(),
-            Appearance::Dark => messages::settings_look_dark(),
-            Appearance::Light => messages::settings_look_light(),
-        };
-        super::bar::segment(&format!("settings-look-{}", look.name()), caption, caption, active, move |s, tx| {
-            if s.preferences.look == look {
-                return;
-            }
-            let next = Preferences { look, ..s.preferences };
-            if s.update_prefs(next) {
-                theme::set_appearance(look);
-                tx.set_color_scheme(look.color_scheme());
-                s.play_user_sound(Sound::Toggle);
-            }
-        })
-        .checked(active)
-    }).collect()))
+    row().child(super::bar::segments(Appearance::ALL.into_iter().map(|look| look_choice(state, look, "settings-look")).collect()))
+}
+
+/// One of the three looks, in the settings and in the menu with your name.
+pub(super) fn look_choice(state: &State, look: Appearance, key: &str) -> El {
+    let active = state.preferences.look == look;
+    let caption = match look {
+        Appearance::Auto => messages::settings_look_auto(),
+        Appearance::Dark => messages::settings_look_dark(),
+        Appearance::Light => messages::settings_look_light(),
+    };
+    super::bar::segment(&format!("{key}-{}", look.name()), caption, caption, active, move |s, tx| {
+        if s.preferences.look == look {
+            return;
+        }
+        let next = Preferences { look, ..s.preferences };
+        if s.update_prefs(next) {
+            tx.set_color_scheme(look.color_scheme());
+            s.play_user_sound(Sound::Toggle);
+        }
+    })
+    .checked(active)
 }
 
 fn language_choices(state: &State, selected: Option<&str>, workspace: bool) -> El {

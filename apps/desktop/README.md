@@ -1,23 +1,50 @@
 # Zack Desktop
 
-Zack’s native Rune app in the "Glut im Glas" look: smoked glass over coloured light on near-black.
-Chrome marks the one primary action, completion and the logo. Ember marks urgency, and the shimmer
-marks agents only. Every read and write goes through Zack’s REST operations (`POST /api/v1/op/<name>`),
-with SSE for live refresh.
+Zack’s native Rune app: liquid glass over the brand's liquid chrome, in a light and a dark look that
+follow the device. The answers on a card are keys of brushed metal, the main one of chrome. Red says
+that somebody waits for you, and colour says nothing else. Every read and write goes through Zack’s REST
+operations (`POST /api/v1/op/<name>`), with SSE for live refresh.
 
-![Heute](docs/today.png)
+![Aufgaben, der Stapel und die Schreibtische](docs/aufgaben-hell.png)
+
+![Dasselbe im dunklen Look](docs/aufgaben.png)
 
 ## What is native
 
-The rail has the web's places in the web's order: **Heute**, **Inbox**, **Aufgaben** (list, sortable
-table, board, graph and filters), **Wiki**, **Pinnwand**, **Zeit**, **Projekte** with the project tree
-grouped by tier, and **Team** at its foot above **Mehr** (**Ideen**, **Asse**, **Schlüssel**, **Agents**).
-Backlog belongs to Heute: its link stands under the day's list, and `g b` and the palette open it.
-Verlauf and Agents are tabs of Team. The narrow rail keeps five places and unfolds the others under
-**Mehr**. **Neue Aufgabe** stands above the account on every screen and nowhere else. On a short window the project tree
-scrolls, on a very short one the places too, so nothing is cut off.
+The bar has four places: **Aufgaben**, **Wiki**, **Projekte** and **Verlauf** (Ctrl/Cmd+1–4). On the right are
+**Neue Aufgabe**, the timer (with the Zeit area), search and the menu with your name. The menu holds
+everything else: **Pinnwand**, **Backlog**, **Zeit**, **Ideen**, **Asse**, **Schlüssel**, **Agents** and **Meetings**
+under the same area rules as before, the look, the settings and the account. An update that is ready stands in the
+bar, in a narrow window as a dot at your name. [See the menu](docs/menue.png).
 
-Every page starts at the same left edge (`views/bar.rs`): the title, one line of facts under it, at most one row of
+- **Aufgaben** is the start. On the left everybody's open tasks: **Braucht dich**, **In Arbeit**, **Wartet auf
+  Freigabe**, **Offen**, **Wartet**, and folded **Backlog**, **Entwürfe** and **Heute erledigt**. "hält 2 auf" says how
+  many desks stand still until you answer. A click on such a task brings its card to the top of the pile.
+  The list goes by status, by project, by due date or by last change. **Alle/Heute** switches to your own day.
+- **The pile** (the Inbox) lies beside the list, beside Projekte and beside a project's tasks in windows from 1280 points.
+  Board, table and graph take the full width. `g i`, links and notifications open the same screen with the pile in
+  front, so the arrows, Enter and D are the pile's too. The question and two lines of its text always stay readable; in
+  a low window the keys scroll before they do. [A narrow window](docs/aufgaben-schmal.png) ·
+  [Nobody waits](docs/aufgaben-leer.png).
+- **The desks** stand at the foot of every screen: you with your pile, the people, the agents and a free desk that starts
+  connecting an agent. Hands type while somebody works, a red question mark says they wait for you, a parcel lies between
+  two desks while a hand-over waits for your release. A click on a desk narrows the list to that person and shows
+  their open tasks and what an agent did lately; a task dropped on a desk is assigned.
+  [One desk](docs/platz.png) · [Connect an agent](docs/agent-verbinden.png). The rule is `src/desks.rs`, held to the
+  web's by the shared cases in `packages/core/test/desks.cases.json`; the figures come from
+  `packages/core/src/desk-figures.json`.
+- **The team room** opens with the **Team** button or `g t` and closes with the same button or Esc. Whoever waits for
+  you walks to the queue at your desk; the first card lies beside it and is answered there. Then they walk back and go
+  on, and a released parcel travels to its receiver. Unassigned tasks, active agent runs with **Abbrechen** and the
+  invitations stand above the desks. With reduced motion nobody walks. An idle or hidden window draws nothing.
+
+![Der Team-Raum](docs/raum-hell.png)
+
+![Dasselbe im dunklen Look](docs/raum.png)
+
+![Nach der Freigabe: das Paket ist unterwegs](docs/raum-danach.png)
+
+Every page stands in one pane of glass (`views/bar.rs`): its title, one line of facts, at most one row of
 controls of one height, then the content. Tabs, menus and choices are the same three parts everywhere. What can be done
 with a row shows on hover and keyboard focus.
 
@@ -51,19 +78,19 @@ with a row shows on hover and keyboard focus.
   `/api/v1/crm/*`, as the web does.
 - **Backlog** supports pulling tasks into Heute, extending their expiry, and moving them to **Papierkorb**.
   Restoring a task requires a reason.
-- **Aufgaben** has one row of controls: the view (list, board, table, graph), **Meine**, the order, and one menu
-  with every filter. The list goes by status; the table sorts by its columns; the board moves by drag or keyboard.
-- **Team** shows active agent runs with cancellation and links to their tasks.
-- **Drag tasks** from a list, board, or Team onto a project in either sidebar layout to file them.
-  Drop on **Heute** to schedule work for today and claim it if it is unassigned, on **Pinnwand** to
-  make it available, or on **Backlog öffnen** under today's list to put it off. On **Team**, drop onto a person or agent to reassign it.
+- **Views:** one row of controls holds the view (list, board, table, graph), **Meine**, the order, and one menu
+  with every filter. The table sorts by its columns; the board moves by drag or keyboard.
+- **Drag tasks** from a list or the board. While you hold one, **Heute**, **Pinnwand**, **Backlog** and every project
+  appear at the right. Drop on **Heute** to schedule work for today and claim it if it is unassigned, on
+  **Pinnwand** to make it available, on **Backlog** to put it off, on a project to file it, and on a desk to give it to
+  that person or agent.
   The destination highlights while you hold a task it can accept. Escape cancels the drag.
   After a drop, use the toast’s Undo button or Ctrl/Cmd+Z.
-  [See a held task over a project](docs/task-drop.png).
+  [See a held task over a desk](docs/task-drop.png).
 - **Inbox** is one pile of cards, as on the web (`docs/INBOX-CARDS.md`). The server decides what a
   card is and whether it waits: every `inbox.list` row carries its `card` and `role`, the desktop
-  groups rows by `card` and counts only blocker cards, so the header, the rail and the Dock badge say
-  what the web header and `prime` say (`waitingCards`). Each card offers up to four options, numbered
+  groups rows by `card` and counts only blocker cards, so your desk and the Dock badge say
+  what the web and `prime` say (`waitingCards`). Each card offers up to four options, numbered
   1 to 4 under it (a question's answers as rows inside it), → the yes, ← the no or not now. Each
   action clears only what it covers: **Verlängern** clears the expiry notice and leaves the question
   as the task's next card; answering clears the question and the assignment.
@@ -85,7 +112,7 @@ with a row shows on hover and keyboard focus.
   happens without an answer, and "Etwas anderes …" for a free answer; an approval with the exact
   bound values (an approval with a parameter missing its name or value says it is incomplete and
   offers no **Freigeben**); a clarification one question at a time; a take-over ("Erledigt"); a
-  handoff decision; and a private credential field that is masked, never logged, and wiped once sent
+  hand-over between two agents (**Freigeben**, this once, with its reason and the proof it expects); and a private credential field that is masked, never logged, and wiped once sent
   and on every way off its card (another screen or project, a modal or the task panel over it,
   a refresh without the request, the window closing). Esc blurs a filled field and keeps its masked draft. Every answer control is keyed and checked by
   card and question, and nothing (key, click, swipe) answers a card and question until Rune reports a
@@ -109,7 +136,7 @@ with a row shows on hover and keyboard focus.
   then the older arrival (the web's `order.ts`). A waiting card that arrives behind the pile is
   named in one quiet line above it; F or a click brings it forward. The Keys screen shows waiting
   key requests on top, with the Inbox card's ticks and choices. An answered request says who
-  answered, when and through which door (its Notiert row, and a notification's notice). Records are under **Notiert** (N),
+  answered, when and through which door (its Notiert row, and a notification's notice). Records are under **Notiert**,
   grouped by sender: an agent's notes for its own work, a task the person's own agent put on their
   list, an ended key grant, a withdrawn or answered request, a settled digest, notices. Each row has
   the card's own right-hand option (Festschreiben, Gesehen, Gelesen) and its left-hand one; the header
@@ -120,7 +147,7 @@ with a row shows on hover and keyboard focus.
   answer options, task links, filterable comments, agent runs and per-task history.
 - **Task actions** show a timed toast. Use **Rückgängig** or Z to revert the latest action.
 - **Ctrl/Cmd+K** opens the command palette with task actions, navigation and search. **?** lists
-  shortcuts, and **[** toggles the rail.
+  shortcuts.
 - **Wiki** is a full client and writes like a document, with no edit or preview mode. One click on a
   page opens it and unfolds its children; the open page and its parents stay unfolded and highlighted.
   The tree has **Angeheftet** and a section per project plus Allgemein; the start page shows pinned,
@@ -144,12 +171,11 @@ with a row shows on hover and keyboard focus.
   Only HTML artifacts stay a card that opens in the browser.
 - **Agents** connects agents with a copyable prompt, creates agents, manages personal and agent
   tokens, and shows recent agent activity. A new token is displayed once and masked by default.
-- **Einstellungen** edits your profile and sets, for this device, the **Darstellung** (Glut, or
-  the flat **Schlicht dunkel** and **Schlicht hell**, as on the web; `ZACK_LOOK=dark|light`
-  overrides it for screenshots), interface sounds and system notifications.
+- **Einstellungen** edits your profile and sets, for this device, the **Darstellung** (**Wie das Gerät**, the default, follows the
+  system while Zack runs; **Hell** and **Dunkel** stay; `ZACK_LOOK=dark|light` overrides it for screenshots), interface sounds and system notifications.
 - **Verlauf** filters the audit trail by project and actor, loads older entries, shows changes
-  and restores the previous state with confirmation.
-- **Projekte** has a **Neues Projekt** button on the page and a plus beside **Projekte** in the rail.
+  and restores the previous state with confirmation. A desk leads to what its agent did.
+- **Projekte** has a **Neues Projekt** button on the page.
   **Bearbeiten** changes the name, area, colour, product focus and parent. **Archiv** lists archived
   projects and restores them through the audit trail. Timeline entries can be added, opened, removed
   and restored.
@@ -165,7 +191,7 @@ with a row shows on hover and keyboard focus.
   ratings folded under it, and folded Annahmen, Experimente, Belege and Notizen. `I` or the palette's
   "Idee festhalten" captures an idea from anywhere; experiment, revisit and draft cards come through
   the Inbox; a project that began as an idea says "Aus Idee I-n"; `zack://ideen/I-<n>` and wiki
-  links to `/ideen/I-<n>` open the idea. With Ideen off, all of it is gone: rail, `g d`, `I`, the
+  links to `/ideen/I-<n>` open the idea. With Ideen off, all of it is gone: the menu entry, `g d`, `I`, the
   palette, search hits, deep links and the help sheet's rows. Anders entscheiden and a template's
   actions unfold inline.
 - **Asse** (`g s`, behind the workspace's Asse switch) follows the web's views: Überblick, Kontakte
@@ -175,7 +201,7 @@ with a row shows on hover and keyboard focus.
   ratings, facts, Markdown notes, metric sparklines, connections (add and remove), wins, routines and
   open tasks. Routines (schedules, pause/resume, manual run, run history) live under **Heute** behind
   **Routinen**, also with Asse off; then a routine has no lever to file it under.
-- **Zeit** (`g z`, in the rail and the palette) follows the merged web time area: one line to type
+- **Zeit** (`g z`, in the menu and the palette) follows the merged web time area: one line to type
   into (`time.phrase` reads it; Enter starts the timer or logs past time, ↑/↓ pick a match), Zuletzt
   capsules and recent projects with client names, the running card, the week with plain sums
   (targets and Saldo only for people who set target hours), day rows with gaps and the suggestions
@@ -189,7 +215,7 @@ with a row shows on hover and keyboard focus.
   entries until **Als abgerechnet markieren** or **Zurückholen**). In the Inbox a submitted week is a
   card (Freigeben / Ablehnen); a returned week, a runaway timer, a reminder and a budget warning are
   Notiert rows that are never counted. Shift+T opens the line or stops the timer. With the time area
-  switched off (Einstellungen → Bereiche) the rail entry, timer, palette commands, menu item and help
+  switched off (Einstellungen → Bereiche) the menu entry, timer, palette commands and help
   rows disappear and no `time.*` call is made. `cargo test live_time -- --ignored` proves every time
   call against a live server.
 - File uploads are
@@ -200,7 +226,7 @@ with a row shows on hover and keyboard focus.
 | ![Inbox](docs/inbox.png) | ![Detail](docs/detail.png) | ![Palette](docs/palette.png) |
 | ![Frage eines Agents](docs/inbox-question.png) | ![Karte geöffnet](docs/inbox-open.png) | ![Notiert](docs/inbox-records.png) |
 | ![Pinnwand](docs/pinnwand.png) | ![Board](docs/board.png) | ![Projekt](docs/project.png) |
-| ![Team](docs/team.png) | ![Verlauf](docs/verlauf.png) | ![Wiki](docs/wiki.png) |
+| ![Heute](docs/today.png) | ![Verlauf](docs/verlauf.png) | ![Wiki](docs/wiki.png) |
 | ![Agents](docs/agents.png) | ![Einstellungen](docs/settings.png) | ![Bereiche](docs/areas.png) |
 | ![Projekte](docs/projects.png) | | |
 | ![Timeline](docs/timeline.png) | ![Graph](docs/graph.png) | |
@@ -221,8 +247,8 @@ with a row shows on hover and keyboard focus.
 [Project archive](docs/project-archived.png)
 
 Context menu captures cover [tasks](docs/context-task.png), [projects](docs/context-project.png),
-the [project rail](docs/context-project-rail.png), [project header](docs/context-project-header.png),
-[wiki](docs/context-wiki.png), [people](docs/context-person.png), [agents](docs/context-agent.png),
+the [project header](docs/context-project-header.png),
+[wiki pages](docs/context-wiki.png) and [sections](docs/context-wiki-collection.png), [people](docs/context-person.png), [agents](docs/context-agent.png),
 [tokens](docs/context-token.png), [timeline](docs/context-timeline.png), [inbox](docs/context-inbox.png)
 and [history](docs/context-history.png).
 
@@ -264,7 +290,7 @@ shared the CLI credential. Sign in again on first launch of this release to crea
 | `ZACK_URL` | Override the default origin at runtime, useful for local development. |
 | `--mock` or `ZACK_MOCK=1` | Use an in-memory demo with German sample tasks, inbox cards and comments. |
 | `ZACK_PLAIN=1` | Select Rune’s CPU rendering path for the native window. Zack also selects it when GPU initialization fails. |
-| `ZACK_GLASS=0` | Turn off the system material (macOS glass, Windows Mica, Linux Wayland blur) and paint the backdrop instead. |
+| `ZACK_GLASS=0` | Draw solid panes instead of glass that bends and blurs what lies behind it. |
 | `ZACK_DESKTOP_VERSION` | Version override for local update tests. Release builds use the shared product version. |
 | `ZACK_DOWNLOADS_URL` | Build-time release feed, matching the web server's public release base. |
 | `ZACK_UPDATE_PUBLIC_KEY` | Build-time 32-byte Ed25519 public key in lowercase hexadecimal. |
@@ -272,15 +298,19 @@ shared the CLI credential. Sign in again on first launch of this release to crea
 
 ## Window and desktop integration
 
-| Platform | Window material |
+| Platform | Window |
 | --- | --- |
-| macOS | System glass (`NSGlassEffectView` on macOS 26, vibrancy before) behind a transparent window, with a unified 52 pt title bar and native traffic lights. |
-| Windows 11 | Mica behind a transparent window with Rune’s drawn caption buttons. Where DWM refuses Mica, the app paints its own backdrop. |
-| Linux | Wayland compositor blur behind a transparent window where the compositor offers it (KDE Plasma, GNOME 51+, Hyprland, niri, COSMIC); otherwise the painted backdrop. |
-| No GPU | Rune’s CPU path with an opaque, unblurred version of the same backdrop. |
+| macOS | A unified title bar with native traffic lights in the bar's 60 points; the bar drags the window. |
+| Windows 11 | Rune’s drawn caption buttons at the bar's end. |
+| Linux | The compositor's or Rune's buttons, the bar drags the window. |
+| No GPU | Rune’s CPU path: the same chrome with solid panes. |
 
-With *Reduce transparency* on, the system material is turned off; with *Reduce motion* on, springs
-become instant. Keyboard actions never animate.
+The window paints its own ground on every platform: the brand's liquid chrome, blurred and tinted for the look
+(`scripts/textures.py` makes the textures). Each pane is one lens over it (`src/gfx.rs`): it blurs, bends the ground at
+its edge and catches light there. The system's own window material is not used, since it would hide the chrome.
+
+With *Reduce transparency* on, the panes are solid; with *Reduce motion* on, springs become instant and nobody walks.
+Keyboard actions never animate.
 
 - **Fonts:** Instrument Sans and Geist Mono are bundled (`assets/fonts`, SIL OFL 1.1).
 - **Notifications** for new inbox items, and an **unread badge** on the Dock or taskbar icon.
@@ -378,8 +408,8 @@ Close Zack before replacing an existing Windows installation.
 Ctrl means Cmd on macOS.
 
 - **Everywhere:** Ctrl+K or / opens the palette, C or Ctrl+N/Ctrl+T a new task, T the transcript form,
-  Z undoes the last action, ? shows shortcuts, [ toggles the rail, and Esc closes the topmost overlay.
-  Use G then a letter to navigate, or Ctrl+1–8 for the rail's places from the top (Ctrl+9: Backlog). Ctrl+Shift+O opens the current page in the browser.
+  Z undoes the last action, ? shows shortcuts, and Esc closes the topmost overlay.
+  Use G then a letter to navigate, Ctrl+1–4 for the bar's places and Ctrl+5–9 for Heute, Inbox, Team, Pinnwand and Zeit. Ctrl+Shift+O opens the current page in the browser.
 - **Context menus:** Right-click a row or card, or press the context-menu key or Shift+F10 on the
   focused item. Use arrows or type the beginning of a command to select it. Esc closes the menu.
 - **Lists:** Up/Down or J/K select, Space peeks, Enter opens details. X completes, S starts, B moves to Backlog. For a
@@ -387,6 +417,8 @@ Ctrl means Cmd on macOS.
 - **Pinnwand:** N claims the selected task. **Backlog:** H pulls it to Heute, V extends it, and W moves
   it to trash. **Alle:** G L opens the list, G O the board, and G E the table. On the board, use
   Left/Right between columns and Shift+Left/Right to move the selected task.
+- **List and pile side by side:** 1–4, ←/→, Z, H and R are the pile's; J/K, ↑/↓, Enter, Space, X, S, A, P and # the
+  list's. On the Inbox screen (`g i`) the pile is in front and has J/K, ↑/↓, Enter and D as well.
 - **Inbox:** the web's keys. 1–4 choose the card's option, → the yes (or the recommended answer), ←
   the no or not now (a card without one goes to the back); ↓ or J the next card, ↑ or K the one
   before (on a clarification the question before). Drag the card left or right for the same. Enter
@@ -396,7 +428,7 @@ Ctrl means Cmd on macOS.
   undoes the last card action. What cannot be taken back (an approval, discarding a burst)
   is armed by the first arrow or swipe and done by the second, or by its number or a click. A held key
   acts once, and a focused button takes Enter itself. Every control acts only on the card it was
-  drawn for. N switches between the pile and **Notiert**.
+  drawn for. **Notiert** is a press at the card's foot.
 - **Details:** X, S and B as in lists. A task's answer options are at the top of the sheet: one click
   answers and closes it. In the comment field Enter sends and Shift+Enter breaks the line.
 - **Administration** uses G P for Projekte, G V for Verlauf and G R for the graph in Alle.

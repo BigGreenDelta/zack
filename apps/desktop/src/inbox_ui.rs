@@ -149,7 +149,7 @@ impl State {
 
     /// The card and question on top of the pile while the pile is on screen.
     pub fn face(&self) -> Option<(String, usize)> {
-        let shown = self.model.screen == crate::state::Screen::Inbox && !self.inbox_ui.notiert && self.inbox_ui.linked.is_none();
+        let shown = self.pile_open() && !self.inbox_ui.notiert && self.inbox_ui.linked.is_none();
         self.card().filter(|_| shown).map(|card| (card.id.clone(), self.inbox_ui.step(card)))
     }
 
@@ -416,6 +416,28 @@ impl State {
         self.inbox_ui.armed = None;
     }
 
+    /// The card of my pile that is about task `num`.
+    pub fn task_card(&self, num: u32) -> Option<String> {
+        self.model
+            .inbox()
+            .into_iter()
+            .filter(|item| !item.is_burst())
+            .find(|item| item.task.as_ref().map(|t| t.num).or_else(|| item.request.as_ref()?.task) == Some(num))
+            .map(|item| item.id.clone())
+    }
+
+    /// The list's selection moved onto a task that needs me: its card comes to the top.
+    pub fn card_of_selection(&mut self) {
+        if !self.model.grouped() || !self.pile_open() || self.covers_inbox() {
+            return;
+        }
+        if let Some(card) = self.model.selected_task().and_then(|task| self.task_card(task.num))
+            && !self.on_card(&card)
+        {
+            self.bring_card(&card);
+        }
+    }
+
     /// A notification's card on top of the pile, if it still waits there.
     pub fn bring_card(&mut self, id: &str) -> bool {
         self.inbox_ui.notiert = false;
@@ -658,6 +680,13 @@ impl State {
     }
 
     fn send_reply(&mut self, item: InboxItem, reply: Reply, tx: &mut Tx) {
+        // The parcel sets off the moment it is released.
+        if matches!(reply, Reply::Decide(verdict) if verdict != "deny")
+            && let Some(request) = &item.request
+            && let (Some(from), Some(to)) = (request.from.clone(), request.release_to(&self.me_id()))
+        {
+            self.team.released = Some((from, to.to_string(), tx.clock() + crate::team::PARCEL));
+        }
         let title = item
             .request
             .as_ref()
@@ -845,6 +874,7 @@ impl State {
             || self.palette.is_some()
             || self.picker.is_some()
             || self.shell.help
+            || self.shell.menu
             || self.capture.visible
             || self.composer
             || self.lists.restore.is_some()
@@ -865,7 +895,7 @@ impl State {
         if back {
             self.inbox_ui.receipt = None;
         }
-        let shown = self.model.screen == crate::state::Screen::Inbox && !self.inbox_ui.notiert && self.inbox_ui.linked.is_none();
+        let shown = self.pile_open() && !self.inbox_ui.notiert && self.inbox_ui.linked.is_none();
         let top = self.card().filter(|_| shown).cloned();
         // The field stays only on the card on screen, only while that card still offers it (a
         // refresh that lost the request's payload takes the field away, and its text), and only

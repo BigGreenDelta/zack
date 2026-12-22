@@ -191,11 +191,6 @@ impl State {
         self.projects.error = None;
     }
 
-    pub fn new_project_from_rail(&mut self, tx: &mut Tx) {
-        self.show(Screen::Projects, tx);
-        self.new_project(tx);
-    }
-
     pub fn new_project(&mut self, tx: &mut Tx) {
         self.projects.archive_open = false;
         let tier = self
@@ -899,8 +894,7 @@ pub fn index(state: &State, look: Look) -> El {
             .w_full()
             .grow(1.0)
             .min_h(0.0)
-            .child(header(
-                messages::nav_projects(),
+            .child(place_head(
                 Some(hint),
                 Some(row().gap(14.0).center_y()
                     .child(bar::text_link("project-archive-view", messages::desktop_projects_archive_title(), State::toggle_archive))
@@ -1015,7 +1009,7 @@ fn stand(state: &State, data: &Snapshot, project: &Project) -> El {
 /// The choice that holds among a few beside it: a step up in tint, no colour.
 pub(super) fn selected_button(button: El, active: bool) -> El {
     let button = button.a11y_selected(active);
-    if active { button.fill(contrast().alpha(theme::pick(0.16, 0.14, 0.1))).border(1.0, line_strong()) } else { button }
+    if active { button.fill(contrast().alpha(theme::pick(0.16, 0.1))).border(1.0, line_strong()) } else { button }
 }
 
 fn project_task_groups(
@@ -1251,7 +1245,10 @@ fn product_sides(state: &State, data: &Snapshot, project: &Project, look: Look) 
             .gap(5.0)
             .radius(14.0)
             .child(col().w_full().px(16.0).child(title).child(el().w_full().h(1.0).fill(line())))
-            .child(project_task_groups(state, data, project, &all, Some(side), look));
+            .child(project_task_groups(state, data, project, &all, Some(side), Look {
+                width: if narrow { look.width } else { look.width / 2.0 },
+                ..look
+            }));
         columns = columns.child(task_drag::target(column, state, task_drag::Target::Side(side)));
     }
     if !narrow {

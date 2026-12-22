@@ -97,8 +97,6 @@ pub struct Actor {
     #[serde(default)]
     pub disabled_at: Option<String>,
     #[serde(default)]
-    pub color: Option<String>,
-    #[serde(default)]
     pub owner_id: Option<String>,
     #[serde(default)]
     pub role: String,
@@ -898,14 +896,6 @@ pub struct Snapshot {
     pub linked: Option<InboxItem>,
     pub actors: Vec<Actor>,
     pub projects: Vec<Project>,
-    /// My conversations with unread chat messages, the newest first.
-    pub chat: Vec<UnreadChat>,
-}
-
-#[derive(Clone, Debug, Deserialize)]
-pub struct UnreadChat {
-    pub channel: String,
-    pub count: usize,
 }
 
 impl Snapshot {
@@ -1350,16 +1340,6 @@ impl Http {
         self.send(op, body).map(|(data, _)| data)
     }
 
-    /// My conversations with unread chat messages, the newest first.
-    pub fn unread_chat(&self) -> Result<Vec<UnreadChat>> {
-        #[derive(Deserialize)]
-        struct Unread {
-            unread: Vec<UnreadChat>,
-        }
-        let request = self.client.get(format!("{}/api/v1/relay/unread", self.config.url));
-        Ok(self.reply::<Unread>("relay.unread", request)?.0.unread)
-    }
-
     /// The words of an uploaded recording (`source.transcribe`); the server keeps no audio.
     pub fn transcribe(&self, file: &str) -> Result<String> {
         #[derive(Deserialize)]
@@ -1713,8 +1693,6 @@ impl Api for Http {
         let projects = Self::decode_rows(
             "project.list", self.call("project.list", json!({ "archived": false, "limit": 500 })),
         ).unwrap_or_default();
-        // Not worth failing over, and older servers do not have it.
-        let chat = self.unread_chat().unwrap_or_default();
         Ok(Snapshot {
             areas,
             area_review,
@@ -1726,7 +1704,6 @@ impl Api for Http {
             linked: None,
             actors,
             projects,
-            chat,
         })
     }
 
@@ -2317,24 +2294,6 @@ mod tests {
         assert_eq!(snapshot.area_review.as_deref(), Some("review"));
         assert_eq!(snapshot.actors.len(), 1);
         assert_eq!(snapshot.projects.len(), 1);
-    }
-
-    #[test]
-    fn a_snapshot_brings_the_unread_chat_and_does_without_it_on_an_older_server() {
-        let ops = || vec![
-            ("me", json!({"id": "p1", "handle": "reader", "name": "Reader"})),
-            ("area.list", json!([])),
-            ("task.list", json!([])),
-            ("task.list", json!([])),
-            ("inbox.list", json!([])),
-            ("actor.list", json!([])),
-            ("project.list", json!([])),
-        ];
-        let mut replies = ops();
-        replies.push(("relay/unread", json!({"unread": [{"channel": "dm:p1:p2", "count": 2}, {"channel": "room:team", "count": 1}]})));
-        let chat = serve_snapshot(replies).chat;
-        assert_eq!(chat.iter().map(|c| (c.channel.as_str(), c.count)).collect::<Vec<_>>(), [("dm:p1:p2", 2), ("room:team", 1)]);
-        assert!(serve_snapshot(ops()).chat.is_empty());
     }
 
     /// Serves one snapshot: each operation's reply in the order `snapshot` asks for them.

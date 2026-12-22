@@ -523,6 +523,12 @@ impl State {
         }
     }
 
+    /// Verlauf narrowed to one person or agent.
+    pub fn history_of(&mut self, handle: &str) {
+        self.history.filter = HistoryFilter { actor: Some(handle.into()), ..Default::default() };
+        self.load_history();
+    }
+
     pub fn history_index(&mut self, tasks: Vec<Task>) {
         self.history.index = tasks;
     }
@@ -638,6 +644,29 @@ pub(super) fn change(event: &HistoryEvent, data: &Snapshot) -> Option<(String, S
         }
     };
     Some((show(&event.before), show(&event.after), field == "body"))
+}
+
+/// One line of what somebody did, for the pane beside the list.
+pub(super) fn brief(state: &State, event: &HistoryEvent) -> Option<El> {
+    if !worth_showing(event) {
+        return None;
+    }
+    let data = state.model.data.as_ref()?;
+    let description = describe(event, Some(data), state.history_index_tasks());
+    let text = match &description.detail {
+        Some(detail) if !detail.is_empty() => format!("{} · {detail}", description.text),
+        _ => description.text.clone(),
+    };
+    let target = target(event, &description, data);
+    let mut line = row().key(format!("lately-{}", event.id)).w_full().py(6.0).px(8.0).mx(-8.0).gap(12.0).radius(10.0)
+        .child(label(ago(Some(&event.at)).unwrap_or_default(), META, text_2()).w(104.0).min_w(104.0).truncate())
+        .child(label(&text, BODY.lh(20.0), text_1()).wrap().max_lines(2).grow(1.0).w(0.0).min_w(0.0));
+    if let Some(target) = target {
+        line = line.role("button").label(&text).focusable(true).press_on_return().hover_fill(fill_1())
+            .focus_ring(2.0, 0.0, strom().alpha(0.7))
+            .on_press_tx(move |state: &mut State, tx| state.go_to(target.clone(), tx));
+    }
+    Some(line)
 }
 
 fn target(
@@ -783,7 +812,7 @@ fn mentions_ref(text: &str, reference: &str) -> bool {
 fn quiet_avatar(actor: Option<&crate::api::Actor>, agent: bool) -> El {
     let mark = el().size(20.0, 20.0).center().fill(fill_2()).border(1.0, line());
     if agent {
-        return mark.radius(6.0).child(icon(&icons::SPARK, 11.0, text_2()));
+        return mark.radius(6.0).child(icon(&icons::BOT, 11.0, text_2()));
     }
     let initial: String = actor
         .and_then(|actor| actor.name.chars().next())
@@ -1103,7 +1132,7 @@ pub fn verlauf(state: &State, look: Look) -> El {
             .w_full()
             .grow(1.0)
             .min_h(0.0)
-            .child(super::pages::team_head(Screen::Verlauf, messages::web_routes_history_meta().into(), None))
+            .child(el().h(12.0))
             .child(filters(state, data))
             .child(list),
     )

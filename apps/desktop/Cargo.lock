@@ -3608,6 +3608,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "rune-fx"
+version = "0.0.1"
+source = "git+https://github.com/anomalyco/rune?rev=e095cfae5b73811791231010e15ba8837a1e2202#e095cfae5b73811791231010e15ba8837a1e2202"
+dependencies = [
+ "bytemuck",
+ "rune-motion",
+ "rune-staging",
+ "wgpu",
+]
+
+[[package]]
 name = "rune-gpu"
 version = "0.0.1"
 source = "git+https://github.com/anomalyco/rune?rev=e095cfae5b73811791231010e15ba8837a1e2202#e095cfae5b73811791231010e15ba8837a1e2202"
@@ -5912,7 +5923,7 @@ dependencies = [
 
 [[package]]
 name = "zack-desktop"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "block2 0.6.2",
  "chrono",
@@ -5925,6 +5936,7 @@ dependencies = [
  "reqwest",
  "ring",
  "rune",
+ "rune-fx",
  "rune-mermaid",
  "rune-notify",
  "serde",

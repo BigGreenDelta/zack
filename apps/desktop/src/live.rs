@@ -20,8 +20,6 @@ const EVENT_BATCH: Duration = Duration::from_millis(100);
 
 pub enum Request {
     Refresh,
-    /// Somebody wrote to me, or I read it elsewhere: only the unread count changed.
-    Chat,
     Detail(Task),
     Edit(Edit, Option<Task>),
     Load(Page),
@@ -29,7 +27,6 @@ pub enum Request {
 
 pub enum Response {
     Snapshot(api::Result<Snapshot>),
-    Chat(Vec<api::UnreadChat>),
     Detail(String, api::Result<(Task, Vec<Comment>)>),
     Edited(api::Result<Outcome>, api::Result<Snapshot>),
     Loaded(Page, api::Result<Loaded>),
@@ -86,10 +83,8 @@ impl Worker {
         let stream_refresh_queued = Arc::clone(&refresh_queued);
         let stream_config = config.clone();
         let _ = rune::task::spawn("zack-sse", move || {
-            stream_loop(&stream_config, &stream_active, &stream_status, |chat| {
-                if chat {
-                    let _ = stream_commands.send(Request::Chat);
-                } else if !stream_refresh_queued.swap(true, Ordering::Relaxed) {
+            stream_loop(&stream_config, &stream_active, &stream_status, || {
+                if !stream_refresh_queued.swap(true, Ordering::Relaxed) {
                     let _ = stream_commands.send(Request::Refresh);
                 }
             });
@@ -163,25 +158,15 @@ impl Worker {
             let period = || if streaming.load(Ordering::Relaxed) { RECONCILE } else { OFFLINE_POLL };
             let mut due = Instant::now();
             let mut event_due = None::<Instant>;
-            let mut chat_due = None::<Instant>;
             while work_active.load(Ordering::Relaxed) {
                 let now = Instant::now();
                 if now >= due || event_due.is_some_and(|deadline| now >= deadline) {
                     event_due = None;
-                    // The snapshot brings the count along.
-                    chat_due = None;
                     refresh_queued.store(false, Ordering::Relaxed);
                     publish(Response::Snapshot(snapshot(&mut http)));
                     due = Instant::now() + period();
-                } else if chat_due.is_some_and(|deadline| now >= deadline) {
-                    chat_due = None;
-                    // Without an answer the last count stays until the next snapshot.
-                    if let Ok(unread) = http.unread_chat() {
-                        publish(Response::Chat(unread));
-                    }
                 }
-                let next = [event_due, chat_due].into_iter().flatten().fold(due, Instant::min);
-                let timeout = next.saturating_duration_since(Instant::now());
+                let timeout = event_due.map_or(due, |at| due.min(at)).saturating_duration_since(Instant::now());
                 match requests.recv_timeout(timeout) {
                     Ok(Request::Detail(task)) => {
                         publish(Response::Detail(task.id.clone(), detail(&mut http, &task)));
@@ -201,9 +186,6 @@ impl Worker {
                     }
                     Ok(Request::Refresh) => {
                         event_due.get_or_insert_with(|| Instant::now() + EVENT_BATCH);
-                    }
-                    Ok(Request::Chat) => {
-                        chat_due.get_or_insert_with(|| Instant::now() + EVENT_BATCH);
                     }
                     Err(mpsc::RecvTimeoutError::Timeout) => {}
                     Err(mpsc::RecvTimeoutError::Disconnected) => break,
@@ -238,7 +220,7 @@ pub fn detail(api: &mut impl Api, task: &Task) -> api::Result<(Task, Vec<Comment
     Ok((task, comments))
 }
 
-/// Whether an event of the stream is about the chat alone.
+/// Whether an event of the stream is about the chat, which the desktop does not have.
 fn is_chat(data: &str) -> bool {
     #[derive(serde::Deserialize)]
     struct Event {
@@ -247,8 +229,8 @@ fn is_chat(data: &str) -> bool {
     serde_json::from_str::<Event>(data).is_ok_and(|event| event.entity == "relay")
 }
 
-/// Calls `refresh` for every event, with whether it is about the chat alone.
-fn stream_loop(config: &Config, active: &AtomicBool, streaming: &AtomicBool, mut refresh: impl FnMut(bool)) {
+/// Calls `refresh` for every event but the chat's.
+fn stream_loop(config: &Config, active: &AtomicBool, streaming: &AtomicBool, mut refresh: impl FnMut()) {
     let Ok(client) = api::client_builder()
         .timeout(Duration::from_secs(300))
         .build()
@@ -265,7 +247,7 @@ fn stream_loop(config: &Config, active: &AtomicBool, streaming: &AtomicBool, mut
         if let Ok(response) = response.and_then(reqwest::blocking::Response::error_for_status) {
             streaming.store(true, Ordering::Relaxed);
             let connected_at = Instant::now();
-            refresh(false);
+            refresh();
             let mut event = None;
             for line in BufReader::new(response).lines() {
                 if !active.load(Ordering::Relaxed) {
@@ -274,12 +256,12 @@ fn stream_loop(config: &Config, active: &AtomicBool, streaming: &AtomicBool, mut
                 let Ok(line) = line else { break };
                 if let Some(data) = line.strip_prefix("data:") {
                     event = Some(is_chat(data));
-                } else if line.is_empty() && let Some(chat) = event.take() {
-                    refresh(chat);
+                } else if line.is_empty() && let Some(false) = event.take() {
+                    refresh();
                 }
             }
             streaming.store(false, Ordering::Relaxed);
-            refresh(false);
+            refresh();
             if connected_at.elapsed() >= OFFLINE_POLL {
                 delay = Duration::from_secs(1);
             }
@@ -293,9 +275,8 @@ fn stream_loop(config: &Config, active: &AtomicBool, streaming: &AtomicBool, mut
 mod tests {
     use super::*;
 
-    /// A chat message reads the unread count, work the whole snapshot.
     #[test]
-    fn a_chat_event_asks_for_the_count_alone() {
+    fn a_chat_event_refreshes_nothing() {
         use std::{io::Write, net::TcpListener};
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
@@ -311,14 +292,14 @@ mod tests {
             ).unwrap();
         });
         let (active, streaming) = (AtomicBool::new(true), AtomicBool::new(false));
-        let mut calls = Vec::new();
+        let mut calls = 0;
         let config = Config { url, token: "mock".into(), id: "p1".into(), app: false };
-        stream_loop(&config, &active, &streaming, |chat| {
-            calls.push(chat);
-            active.store(calls.len() < 4, Ordering::Relaxed);
+        stream_loop(&config, &active, &streaming, || {
+            calls += 1;
+            active.store(calls < 3, Ordering::Relaxed);
         });
         server.join().unwrap();
-        // Connected, the message, the task, and the end of the connection.
-        assert_eq!(calls, [false, true, false, false]);
+        // Connected, the task, and the end of the connection.
+        assert_eq!(calls, 3);
     }
 }

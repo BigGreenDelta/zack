@@ -517,6 +517,15 @@ impl Request {
         }
     }
 
+    /// Who a hand-over goes to, while it waits for `me` to release it.
+    pub fn release_to(&self, me: &str) -> Option<&str> {
+        let mine = self.reviewer_id.as_deref().unwrap_or(&self.owner_id) == me;
+        self.to.as_deref().filter(|_| {
+            self.form() == Form::Handoff && mine && self.decision.is_none() && !self.taken_over() && !self.expired()
+                && self.state == RequestState::Pending
+        })
+    }
+
     pub fn handoff_badge(&self, language: Lang) -> &'static str {
         if self.state == RequestState::Pending && self.to.is_some() && self.decision.is_none() {
             messages::web_inbox_eyebrow_handoff_in(language)
@@ -539,6 +548,13 @@ impl Request {
             (messages::web_inbox_handoff_routing(), routing),
             (messages::web_inbox_handoff_evidence(), h.evidence_needed.clone()),
         ].into_iter().filter(|(_, value)| !value.is_empty()).collect()
+    }
+
+    /// The two fields a hand-over's card shows: why, and what is expected back. Who gives and
+    /// who gets stands in its head, the rest in the details.
+    pub fn handoff_facts(&self) -> Vec<(&'static str, String)> {
+        let kept = [messages::web_inbox_handoff_reason(), messages::web_inbox_handoff_evidence()];
+        self.handoff_fields().into_iter().filter(|(name, _)| kept.contains(name)).collect()
     }
 
     pub fn handoff_meta(&self) -> Vec<String> {
@@ -833,7 +849,11 @@ impl RequestEdit {
                 Some(Some(slot)) => messages::desktop_requests_credentials_to_slot(slot),
                 _ => messages::desktop_requests_credential_delivered_status().into(),
             },
-            Reply::Decide("once" | "always") => messages::desktop_requests_allowed().into(),
+            // Released, it is the receiver who goes on.
+            Reply::Decide("once" | "always") => {
+                let to = self.item.request.as_ref().and_then(|r| r.to.as_deref()).unwrap_or(who);
+                return messages::desktop_requests_working_on(messages::desktop_requests_allowed(), to);
+            }
             Reply::Decide(_) => messages::desktop_requests_declined().into(),
             Reply::Seen => return messages::desktop_requests_seen().into(),
             // A key decision's own sentence comes from `key.status` once it went through.
@@ -1288,7 +1308,8 @@ pub fn choices(request: &Request, me: &str, picked: &[String], off: &[String], m
             if expired || request.decision.is_some() || !mine {
                 return (vec![seen()], vec![]);
             }
-            let mut once = Choice::new(messages::desktop_requests_allow_once(), Reply::Decide("once"));
+            let mut once = Choice::new(messages::web_inbox_approve(), Reply::Decide("once"));
+            once.hint_text = request.to.as_ref().map(messages::desks_release_hint);
             once.side = Some(Side::Right);
             once.arm = true;
             let mut deny = Choice::new(messages::desktop_requests_decline(), Reply::Decide("deny"));

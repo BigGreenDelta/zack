@@ -66,6 +66,10 @@ pub enum Scope {
     Keys,
     /// On one screen, not while typing.
     On(Screen),
+    /// While the pile is on screen, not while typing.
+    Pile,
+    /// While the pile is in front (the Inbox, the team room), not while typing.
+    PileInFront,
     TaskColumns,
     /// On one screen, also while typing.
     OnAlways(Screen),
@@ -92,7 +96,6 @@ pub const KEYS: &[Binding] = &[
     Binding { id: "search", keys: &["[Shift]+/"], label: messages::desktop_shortcuts_search, group: Group::Allgemein, scope: Scope::Keys },
     Binding { id: "help", keys: &["[Shift]+?"], label: messages::desktop_shortcuts_help, group: Group::Allgemein, scope: Scope::Keys },
     Binding { id: "undo", keys: &["$mod+z", "z"], label: messages::desktop_shortcuts_undo, group: Group::Allgemein, scope: Scope::Keys },
-    Binding { id: "rail", keys: &["["], label: messages::desktop_shortcuts_toggle_rail, group: Group::Allgemein, scope: Scope::Keys },
     Binding { id: "close", keys: &["Escape"], label: messages::common_close, group: Group::Allgemein, scope: Scope::Always }, // i18n-ignore: shortcut notation
     Binding { id: "time.toggle", keys: &["Shift+T"], label: messages::desktop_shortcuts_timer, group: Group::Allgemein, scope: Scope::Keys }, // i18n-ignore: shortcut notation
     Binding { id: "transcript", keys: &["t"], label: messages::desktop_shortcuts_transcript, group: Group::Allgemein, scope: Scope::Keys },
@@ -155,23 +158,23 @@ pub const KEYS: &[Binding] = &[
     Binding { id: "task.moveRight", keys: &["Shift+ArrowRight"], label: messages::desktop_shortcuts_move_next_column, group: Group::Aufgabe, scope: Scope::TaskColumns }, // i18n-ignore: shortcut notation
     Binding { id: "task.answer", keys: &["1", "2", "3", "4"], label: messages::desktop_shortcuts_choose_answer, group: Group::Aufgabe, scope: Scope::Keys },
     // Inbox
-    Binding { id: "inbox.option", keys: &["1", "2", "3", "4"], label: messages::desktop_shortcuts_card_choice, group: Group::Inbox, scope: Scope::On(Screen::Inbox) },
+    Binding { id: "inbox.option", keys: &["1", "2", "3", "4"], label: messages::desktop_shortcuts_card_choice, group: Group::Inbox, scope: Scope::Pile },
     Binding {
         id: "inbox.decide",
         keys: &["ArrowRight", "ArrowLeft"],
         label: messages::desktop_shortcuts_card_yes_no,
         group: Group::Inbox,
-        scope: Scope::On(Screen::Inbox),
+        scope: Scope::Pile,
     },
-    Binding { id: "inbox.move", keys: &["ArrowDown", "j", "ArrowUp", "k"], label: messages::desktop_shortcuts_next_previous_card, group: Group::Inbox, scope: Scope::On(Screen::Inbox) },
+    Binding { id: "inbox.move", keys: &["ArrowDown", "j", "ArrowUp", "k"], label: messages::desktop_shortcuts_next_previous_card, group: Group::Inbox, scope: Scope::PileInFront },
     Binding {
         id: "inbox.card",
         keys: &["Enter", "d", "r", "o", "f"], // i18n-ignore: shortcut notation
         label: messages::web_keyboard_inbox_card,
         group: Group::Inbox,
-        scope: Scope::On(Screen::Inbox),
+        scope: Scope::Pile,
     },
-    Binding { id: "inbox.snooze", keys: &["h"], label: messages::web_keyboard_inbox_snooze, group: Group::Inbox, scope: Scope::On(Screen::Inbox) },
+    Binding { id: "inbox.snooze", keys: &["h"], label: messages::web_keyboard_inbox_snooze, group: Group::Inbox, scope: Scope::Pile },
     // Wiki
     Binding { id: "wiki.new", keys: &["n"], label: messages::desktop_shortcuts_new_document, group: Group::Wiki, scope: Scope::On(Screen::Wiki) },
     Binding { id: "wiki.save", keys: &["$mod+s"], label: messages::desktop_shortcuts_save_now, group: Group::Wiki, scope: Scope::OnAlways(Screen::Wiki) },
@@ -228,7 +231,7 @@ pub fn nav_screen(id: &str) -> Option<Screen> {
     })
 }
 
-/// The `nav.*` row that opens `screen`, for the rail's tooltips.
+/// The `nav.*` row that opens `screen`, for tooltips and the menu with your name.
 pub fn nav_id(screen: Screen) -> Option<&'static str> {
     ids().into_iter().find(|id| nav_screen(id) == Some(screen))
 }
@@ -332,6 +335,8 @@ pub fn in_scope(scope: Scope, state: &State, tx: &Tx) -> bool {
         Scope::Always => true,
         Scope::Keys => !tx.text_focused(),
         Scope::On(screen) => state.model.screen == screen && !tx.text_focused(),
+        Scope::Pile => state.pile_open() && !tx.text_focused(),
+        Scope::PileInFront => state.pile_open() && state.pile_focused() && !tx.text_focused(),
         Scope::TaskColumns => !tx.text_focused()
             && matches!(state.model.screen, Screen::Alle | Screen::Ideen | Screen::Project),
         Scope::OnAlways(screen) => state.model.screen == screen,

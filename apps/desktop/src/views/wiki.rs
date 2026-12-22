@@ -30,13 +30,13 @@ fn wide(cx: &Cx<State>) -> bool {
     cx.window_size().0 >= WIDE
 }
 
-/// Computes `(rail_w, tree_w, page_area_w)` from the current window geometry.
+/// Computes `(left, tree_w, page_area_w)` from the current window geometry: where the wiki's
+/// pane begins, how wide its tree is and what the page gets.
 fn layout_metrics(state: &State, cx: &Cx<State>) -> (f32, f32, f32) {
-    let win_w = cx.window_size().0;
-    let rail_w = if state.shell.compact { 64.0 } else { super::RAIL };
+    let left = super::frame::MARGIN;
     let tree_w = if wide(cx) && !state.wiki.tree_hidden { TREE } else { 0.0 };
-    let page_area_w = (win_w - rail_w - tree_w).max(0.0);
-    (rail_w, tree_w, page_area_w)
+    let page_area_w = (cx.window_size().0 - 2.0 * left - tree_w).max(0.0);
+    (left, tree_w, page_area_w)
 }
 
 /// The body without its first heading when that heading (`#` or `##`) only repeats `title`;
@@ -171,7 +171,7 @@ fn home(state: &State, _look: Look, is_wide: bool, show_tree: bool) -> El {
         .w_full()
         .px(16.0)
         .gap(16.0)
-        .child(header(messages::nav_wiki(), Some(count), Some(right_controls)).px(0.0).pb(2.0));
+        .child(place_head(Some(count), Some(right_controls)).px(0.0).mb(0.0));
 
     match &state.wiki.docs {
         None => return column("wiki-home", COLUMN + 88.0, page.child(label(messages::desktop_wiki_loading(), LEDE, text_3()).pt(16.0))),

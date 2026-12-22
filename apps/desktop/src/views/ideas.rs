@@ -547,7 +547,7 @@ fn wand_card(state: &State, item: &IdeaListItem) -> El {
             row()
                 .gap(4.0)
                 .center_y()
-                .child(icon(&icons::SPARK, 11.0, text_3()))
+                .child(icon(&icons::BOT, 11.0, text_3()))
                 .child(label(item.creator.as_deref().unwrap_or("agent"), MONO, text_3())),
         );
     }

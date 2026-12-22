@@ -38,8 +38,10 @@ def menu(target):
 
 
 def drag(source, destination, start=0.25):
+    # The places a task can go to appear once it is in hand: leave the row first.
     return [
         {"t": start, "type": "down", "key": source},
+        {"t": start + 0.08, "type": "move", "key": "nav-alle"},
         {"t": start + 0.2, "type": "move", "key": destination},
     ]
 
@@ -47,6 +49,16 @@ def drag(source, destination, start=0.25):
 # name: (scene, size, events, at)
 SHOTS = {
     "sign-in": ("setup", None, None, None),
+    "aufgaben": ("alle", "1440x900", [], 3.5),
+    "aufgaben-hell": ("alle", "1440x900", [], 3.5),
+    "raum": ("team", "1440x900", [], 3.9),
+    "raum-hell": ("team", "1440x900", [], 3.9),
+    "raum-danach": ("team", "1440x900", [key(4.0, "1")], 4.6),
+    "platz": ("person", "1440x900", [], 1.5),
+    "agent-verbinden": ("connect", "1440x900", [], 1.5),
+    "menue": ("menu", None, None, None),
+    "aufgaben-leer": ("start-calm", None, None, None),
+    "aufgaben-schmal": ("alle", "1000x700", [], 1.5),
     "today": ("today", None, None, None),
     "inbox": ("inbox", None, None, None),
     "inbox-question": ("inbox-fragen", None, None, None),
@@ -60,7 +72,6 @@ SHOTS = {
     "composer": ("composer", None, None, None),
     "palette": ("palette", None, None, None),
     "shortcuts": ("help", None, None, None),
-    "team": ("team", None, None, None),
     "verlauf": ("verlauf", None, None, None),
     "projects": ("projects", None, None, None),
     "project": ("project", None, None, None),
@@ -93,16 +104,12 @@ SHOTS = {
     "zeit": ("zeit-day", None, None, None),
     "zeit-billing": ("zeit-billing", None, None, None),
     "context-task": ("today", None, menu("task-48"), 0.65),
-    "context-project-rail": ("today", "1180x860", menu("project-farnquadrat"), 0.65),
     "context-project": ("projects", None, menu("project-open-farnquadrat"), 0.65),
     "context-project-header": ("project", None, menu("project-header"), 0.65),
-    "context-person": ("team", None, menu("person-toni"), 0.65),
-    "context-inbox": ("inbox", None, menu("card-inbox-37"), 0.65),
+    "context-person": ("alle", None, menu("desk-jonas"), 0.65),
+    "context-inbox": ("inbox", None, menu("card-in-d1"), 0.65),
     "context-agent": ("agents", "1180x940", menu("agent-claude-toni"), 0.65),
-    "context-token": ("agents", "1180x1420", [
-        {"t": 0.1, "type": "wheel", "key": "agents-list", "dy": -280},
-        {"t": 0.5, "type": "secondary-click", "key": "token-row-demo-token"},
-    ], 0.85),
+    "context-token": ("agents", "1280x2600", menu("token-row-demo-token"), 0.65),
     "context-wiki": ("wiki", None, menu("doc-onboarding"), 0.65),
     "context-history": ("verlauf", None, menu("history-row-h-1"), 0.65),
     "context-timeline": ("timeline", None, menu("timeline-entry-demo-timeline-0"), 0.65),
@@ -114,7 +121,7 @@ SHOTS = {
         tap(0.1, "project-menu-farnquadrat"), tap(0.32, "project-archive-farnquadrat"),
         tap(0.55, "project-confirm"), tap(0.8, "project-archive-view"),
     ], 1.5),
-    "task-drop": ("today", "1280x1000", drag("task-48", "project-firma"), 0.6),
+    "task-drop": ("today", "1280x1000", drag("task-48", "desk-jonas"), 0.6),
     "task-stand": ("detail", "1180x1700", [
         tap(0.2, "stand-edit"), typing(0.45, "Pilot prüfen"),
         tap(0.7, "stand-done"), typing(0.9, "Liste erstellt"),
@@ -141,13 +148,15 @@ def main():
     parser.add_argument("names", nargs="*")
     options = parser.parse_args()
     names = options.names or list(SHOTS)
-    env = {**os.environ, "ZACK_LANG": "de"}
+    env = {**os.environ, "ZACK_LANG": "de", "ZACK_LOOK": "dark"}
     for name in ("ZACK_URL", "ZACK_TOKEN", "ZACK_MOCK"):
         env.pop(name, None)
     with tempfile.TemporaryDirectory() as work:
         for name in names:
             scene, size, events, at = SHOTS[name]
             shot_env = {**env, "ZACK_URL": "https://zack.farnquadrat.example"} if scene == "agents" else env
+            if name.endswith("-hell"):
+                shot_env = {**shot_env, "ZACK_LOOK": "light"}
             args = [str(options.binary.resolve()), "--mock", "--scale", "1", "--settle",
                     "--scene", scene, "--snap", str(DOCS / f"{name}.png")]
             if name == "voice":
@@ -166,7 +175,7 @@ def main():
                 args.append("--realtime")
             if size:
                 args += ["--size", size]
-            if events:
+            if events is not None:
                 script = Path(work, f"{name}.json")
                 script.write_text(json.dumps({"events": events}), encoding="utf-8")
                 args += ["--script", str(script), "--at", str(at or 1.5)]

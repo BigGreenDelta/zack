@@ -5,7 +5,6 @@ use crate::{
     State, Submitted,
     api::{self, DateMatch, Edit, InboxItem, Loaded, Page},
     i18n::{self, Lang, messages},
-    state::Screen,
 };
 use chrono::{DateTime, Datelike, Days, Local, NaiveDateTime, NaiveTime, TimeDelta, TimeZone, Utc};
 use rune::{Key, KeyEvent, TextEdit, Tx};
@@ -190,7 +189,7 @@ impl State {
     /// when its card left the pile.
     pub fn poll_snooze(&mut self, tx: &mut Tx) -> bool {
         let Some(menu) = &self.snooze else { return false };
-        let shown = self.model.screen == Screen::Inbox && !self.inbox_ui.notiert && self.on_card(&menu.card);
+        let shown = self.pile_open() && !self.inbox_ui.notiert && self.on_card(&menu.card);
         if !shown || self.covers_inbox() {
             self.snooze = None;
             return true;
@@ -242,6 +241,7 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Screen;
     use crate::{api::Api, mock::Mock};
 
     fn at(day: u32, hour: u32) -> DateTime<Local> {

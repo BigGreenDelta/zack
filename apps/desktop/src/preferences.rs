@@ -21,7 +21,7 @@ static LOADED_PALETTE: OnceLock<Option<LoadedPalette>> = OnceLock::new();
 pub struct Preferences {
     pub sounds: bool,
     pub notifications: bool,
-    /// "Darstellung": Glut im Glas, or plain dark or light.
+    /// "Darstellung": like the device, light or dark.
     pub look: crate::theme::Appearance,
 }
 
@@ -30,7 +30,7 @@ impl Default for Preferences {
         Self {
             sounds: true,
             notifications: true,
-            look: crate::theme::Appearance::Glut,
+            look: crate::theme::Appearance::Auto,
         }
     }
 }

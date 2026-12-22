@@ -373,7 +373,7 @@ pub fn palette_entries(state: &State) -> Vec<Entry> {
     }
     for (id, title) in [
         ("new", messages::desktop_palette_new_task()), ("browser", messages::desktop_palette_browser()),
-        ("help", messages::desktop_palette_show_shortcuts()), ("rail", messages::desktop_palette_toggle_rail()),
+        ("help", messages::desktop_palette_show_shortcuts()),
         ("settings", messages::settings_title()), ("new-agent", messages::desktop_palette_new_agent()), ("new-project", messages::desktop_palette_new_project()),
         ("trash", messages::labels_status_trash()), ("sign-out", messages::settings_sign_out()),
     ] {
@@ -489,6 +489,7 @@ pub fn run_palette(state: &mut State, index: usize, tx: &mut Tx) {
     state.palette = None;
     tx.blur();
     match entry {
+        Entry::Screen(Screen::Team) => state.open_room(tx),
         Entry::Screen(screen) => state.show(screen, tx),
         Entry::Command("new", _) => state.open_composer(tx),
         Entry::Command("settings", _) => state.open_settings(tx),
@@ -502,7 +503,6 @@ pub fn run_palette(state: &mut State, index: usize, tx: &mut Tx) {
         }
         Entry::Command("transcript", _) => state.open_transcripts(tx),
         Entry::Command("help", _) => state.open_help(tx),
-        Entry::Command("rail", _) => state.toggle_rail(tx),
         Entry::Command("new-doc", _) => state.wiki_new(tx),
         Entry::Command("new-idea", _) => state.open_quick_idea(tx),
         Entry::Command("new-win", _) => state.open_win_capture(None, None, tx),

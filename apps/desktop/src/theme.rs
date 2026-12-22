@@ -1,79 +1,89 @@
-//! "Glut im Glas": smoked glass over coloured light on near-black. Tokens follow the web app's
-//! `styles.css`; chrome is reserved for the primary action, completion and the logo.
+//! Liquid glass over the brand's liquid chrome, light or dark. Tokens follow the web app's
+//! `styles.css`; the numbers behind them are the approved "Mix" design's.
 //!
-//! The plain looks ("Schlicht dunkel", "Schlicht hell") are the same app without the glass, as
-//! the web's `looks.css`: flat surfaces, no lights, no chrome texture, the colours toned for the
-//! ground. Every colour below reads the look, so a view never asks which one is on.
+//! Three things carry the look: the liquid chrome under everything (`backdrop`), glass that
+//! refracts it (`pane`, `gfx.rs`), and brushed-metal keys (`key_face`), where the one that is
+//! recommended or releases something wears the chrome itself (`chrome`). The interface has no
+//! colour of its own: amber says that work is going on, the signal red that somebody waits for you.
+//! Every colour below reads the look, so a view never asks which one is on.
 
 use crate::api::{Actor, Project, Snapshot, Status, Task};
 use rune::{Color, Curve, Easing, El, Pixels, PixelsWrap, Shadow, TextStyle, Transition, el, text};
 use serde::{Deserialize, Serialize};
 use std::f32::consts::PI;
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// How the app looks on this device, as on the web (`apps/web/src/settings/look.ts`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Appearance {
-    /// "Glut im Glas", the default.
+    /// Like the device, and with it when it changes.
     #[default]
-    Glut,
-    /// "Schlicht dunkel".
-    Dark,
-    /// "Schlicht hell".
+    Auto,
     Light,
+    Dark,
 }
 
 impl Appearance {
-    pub const ALL: [Self; 3] = [Self::Glut, Self::Dark, Self::Light];
+    pub const ALL: [Self; 3] = [Self::Auto, Self::Light, Self::Dark];
 
+    /// The old "glut" and anything unknown follow the device.
     pub fn parse(value: &str) -> Self {
         match value {
             "dark" => Self::Dark,
             "light" => Self::Light,
-            _ => Self::Glut,
+            _ => Self::Auto,
         }
     }
 
     pub fn name(self) -> &'static str {
         match self {
-            Self::Glut => "glut",
+            Self::Auto => "auto",
             Self::Dark => "dark",
             Self::Light => "light",
         }
     }
 
     pub fn color_scheme(self) -> rune::ColorScheme {
-        if self == Self::Light { rune::ColorScheme::Light } else { rune::ColorScheme::Dark }
+        match self {
+            Self::Auto => rune::ColorScheme::System,
+            Self::Dark => rune::ColorScheme::Dark,
+            Self::Light => rune::ColorScheme::Light,
+        }
+    }
+
+    /// Whether this choice is dark on a device that is (`system_dark`) or is not.
+    pub fn is_dark(self, system_dark: bool) -> bool {
+        match self {
+            Self::Auto => system_dark,
+            Self::Dark => true,
+            Self::Light => false,
+        }
     }
 }
 
-static APPEARANCE: AtomicU8 = AtomicU8::new(0);
+static DARK: AtomicBool = AtomicBool::new(true);
 
-pub fn appearance() -> Appearance {
-    match APPEARANCE.load(Ordering::Relaxed) {
-        1 => Appearance::Dark,
-        2 => Appearance::Light,
-        _ => Appearance::Glut,
-    }
+/// Whether the look on screen is the dark one. `views::root` settles it once per frame.
+pub fn dark() -> bool {
+    DARK.load(Ordering::Relaxed)
 }
 
-pub fn set_appearance(look: Appearance) {
-    APPEARANCE.store(look as u8, Ordering::Relaxed);
+pub fn set_dark(dark: bool) {
+    DARK.store(dark, Ordering::Relaxed);
 }
 
-/// One of the plain looks: no glass, lights or chrome.
-pub fn plain() -> bool {
-    appearance() != Appearance::Glut
+static REFRACTS: AtomicBool = AtomicBool::new(false);
+
+/// Whether the window can draw glass this frame (`views::Look::blur`), for the sheets that are
+/// built without a look at hand.
+pub fn set_refracts(on: bool) {
+    REFRACTS.store(on, Ordering::Relaxed);
 }
 
 /// A value for each look.
-pub fn pick<T>(glut: T, dark: T, light: T) -> T {
-    match appearance() {
-        Appearance::Glut => glut,
-        Appearance::Dark => dark,
-        Appearance::Light => light,
-    }
+pub fn pick<T>(dark: T, light: T) -> T {
+    if self::dark() { dark } else { light }
 }
 
 pub const FONTS: &[&[u8]] = &[
@@ -83,14 +93,17 @@ pub const FONTS: &[&[u8]] = &[
 pub const FAMILIES: (&str, &str) = ("Instrument Sans", "Geist Mono"); // i18n-ignore: font family names
 
 const CHROME_JPG: &[u8] = include_bytes!("../assets/images/chrome.jpg");
-const BACKDROP_JPG: &[u8] = include_bytes!("../assets/images/backdrop-wide.jpg");
+const LIQUID_JPG: &[u8] = include_bytes!("../assets/images/liquid.jpg");
+const BRUSHED_PNG: &[u8] = include_bytes!("../assets/images/brushed.png");
 const WORDMARK_PNG: &[u8] = include_bytes!("../assets/images/wordmark-chrome.png");
 pub const ICON_PNG: &[u8] = include_bytes!("../assets/icon/icon-512.png");
 
 // Type. Sizes and leading follow the web scale; tracking is in points.
-pub const PAGE: TextStyle = TextStyle::new(42.0, 650.0).lh(46.0).tracking(-1.4);
+pub const PAGE: TextStyle = TextStyle::new(21.0, 650.0).lh(27.0).tracking(-0.45);
 pub const PANEL: TextStyle = TextStyle::new(22.5, 650.0).lh(27.0).tracking(-0.5);
-pub const CARD: TextStyle = TextStyle::new(24.0, 650.0).lh(29.0).tracking(-0.55);
+pub const CARD: TextStyle = TextStyle::new(25.0, 650.0).lh(29.0).tracking(-0.6);
+/// A card's question where the window has the height for it.
+pub const CARD_TALL: TextStyle = TextStyle::new(31.0, 650.0).lh(35.5).tracking(-0.75);
 pub const TITLE: TextStyle = TextStyle::new(16.0, 550.0).lh(21.0).tracking(-0.1);
 pub const LEDE: TextStyle = TextStyle::new(16.0, 450.0).lh(24.0);
 pub const BODY: TextStyle = TextStyle::new(15.0, 450.0).lh(22.0);
@@ -105,95 +118,97 @@ pub fn hex(value: &str) -> Color {
     rune::color::hex(value).unwrap_or(Color::WHITE)
 }
 
-/// The window's ground.
+/// What the page looks like behind a glass pane, solid: for anything that has to cover it.
 pub fn ink() -> Color {
-    hex(pick("#04050b", "#191919", "#ffffff"))
+    hex(pick("#1c1f25", "#eef1f5"))
 }
 pub fn text_1() -> Color {
-    hex(pick("#f6f8fc", "#ebebea", "#37352f"))
+    hex(pick("#f1f2f4", "#17181b"))
 }
-// On the light look the quieter inks stay at or above 4.5:1 on white and on the tinted rows and
-// buttons (secondary ≈ 7.6:1, tertiary ≈ 5.6:1 on white).
+// The quieter inks hold 4.5:1 on the glass over the brightest and the darkest chrome.
 pub fn text_2() -> Color {
-    pick(hex("#e6ecff").alpha(0.76), Color::WHITE.alpha(0.66), contrast().alpha(0.86))
+    hex(pick("#b4b8bf", "#41454c"))
 }
 pub fn text_3() -> Color {
-    pick(hex("#e6ecff").alpha(0.62), Color::WHITE.alpha(0.5), contrast().alpha(0.76))
+    hex(pick("#a3a7af", "#565a62"))
 }
-/// An agent at work, as text: the shimmer's cyan on the dark looks, a deep teal on light so it
-/// reads on white and on the tinted urgent row alike.
+/// An agent at work, as text.
 pub fn agent_ink() -> Color {
-    hex(pick("#7fe7ff", "#7fd8f0", "#0a5a78"))
+    text_2()
 }
-/// Text on the primary action: dark on chrome and on the dark look's light Strom (≈ 7.4:1),
-/// white on the light look's deep Strom (≈ 6.9:1), as the web's solid accent tokens.
+/// Text on chrome, which is bright in both looks.
 pub fn on_chrome() -> Color {
-    hex(pick("#090b13", "#0b111a", "#ffffff"))
+    hex("#0d0f14")
 }
-/// The accent. On the plain looks it is the web's solid primary, so a white or dark numeral on
-/// a badge, the `+` orb and a primary button clears 4.5:1.
+/// The accent: ink itself. It marks focus, selection and a ticked box.
 pub fn strom() -> Color {
-    hex(pick("#6f9dff", "#60a8e8", "#1759a8"))
+    text_1()
 }
+/// Text on a surface filled with the accent.
+pub fn on_strom() -> Color {
+    hex(pick("#131417", "#ffffff"))
+}
+/// The signal: it waits for you, or it burns.
 pub fn glut() -> Color {
-    hex(pick("#ff6f4a", "#e5534b", "#c5403b"))
+    hex(pick("#ff8d68", "#b8380c"))
 }
-/// Glut as text: warnings and destructive captions.
+/// The signal as text.
 pub fn glut_ink() -> Color {
-    hex(pick("#ffb59e", "#f0877f", "#b8352f"))
+    hex(pick("#ff8d68", "#a5330a"))
 }
+/// The lamp: work is going on.
+pub fn lamp() -> Color {
+    hex(pick("#ffc04a", "#eea21a"))
+}
+/// The lamp as text: standing still, a warning that is not urgent.
 pub fn bernstein() -> Color {
-    hex(pick("#ffc45a", "#dfab45", "#985b08"))
+    hex(pick("#f0bd62", "#7d4f06"))
 }
 pub fn minze() -> Color {
-    hex(pick("#62e6b4", "#4dab9a", "#2f8a68"))
+    hex(pick("#7fd0ae", "#22694d"))
 }
 pub fn silber() -> Color {
-    hex(pick("#dfe6f5", "#c8c8c6", "#5f5e5b"))
+    hex(pick("#c8cbd1", "#5f636b"))
 }
-/// What tints and hairlines are mixed from: white on the dark looks, ink on the light one.
+/// What tints and hairlines are mixed from: white on the dark look, ink on the light one.
 pub fn contrast() -> Color {
-    pick(Color::WHITE, Color::WHITE, hex("#37352f"))
+    pick(Color::WHITE, hex("#17181b"))
 }
 pub fn fill_1() -> Color {
-    contrast().alpha(pick(0.055, 0.045, 0.04))
+    contrast().alpha(pick(0.065, 0.055))
 }
 pub fn fill_2() -> Color {
-    contrast().alpha(pick(0.09, 0.075, 0.07))
+    contrast().alpha(pick(0.12, 0.1))
 }
 pub fn line() -> Color {
-    contrast().alpha(pick(0.08, 0.09, 0.1))
+    contrast().alpha(pick(0.09, 0.1))
 }
 pub fn line_strong() -> Color {
-    contrast().alpha(pick(0.15, 0.16, 0.18))
+    contrast().alpha(pick(0.17, 0.17))
 }
 /// Shadows and dimming; lighter on the light look.
 pub fn shade(alpha: f32) -> Color {
-    pick(hex("#00000c").alpha(alpha), Color::BLACK.alpha(alpha), hex("#0f0f0f").alpha(alpha * 0.45))
+    pick(Color::BLACK.alpha(alpha), hex("#17181b").alpha(alpha * 0.4))
 }
 /// The scrim under a drawer or a dialog.
 pub fn scrim(alpha: f32) -> Color {
-    pick(hex("#020309").alpha(alpha), Color::BLACK.alpha(alpha), hex("#0f0f0f").alpha(alpha * 0.6))
+    hex("#0a0b0d").alpha(alpha * pick(0.8, 0.5))
 }
 /// Dialogs, the detail panel and the palette.
 pub fn sheet_fill() -> Color {
-    hex(pick("#111422", "#202020", "#ffffff"))
+    hex(pick("#272a30", "#f7f8fa"))
 }
 /// Menus, toasts and things held while dragging.
 pub fn popover() -> Color {
-    hex(pick("#1a1e34", "#2a2a2a", "#ffffff"))
-}
-/// The rail's ground in the plain looks, a shade off the page, like a notebook.
-pub fn deep() -> Color {
-    hex(pick("#04050b", "#202020", "#f7f7f5"))
+    hex(pick("#30333a", "#fbfbfd"))
 }
 /// A quiet lane behind columns of cards.
 pub fn lane() -> Color {
-    pick(hex("#080a18").alpha(0.32), Color::WHITE.alpha(0.025), contrast().alpha(0.03))
+    contrast().alpha(pick(0.035, 0.03))
 }
-/// A deep ember ground under something urgent.
+/// A deep ground under something urgent.
 pub fn glut_deep() -> Color {
-    pick(hex("#3c1816").alpha(0.7), hex("#e5534b").alpha(0.16), hex("#c5403b").alpha(0.1))
+    pick(hex("#48271b"), hex("#fbe2d8"))
 }
 /// Lets a chain hand its element to a look-aware helper (`.apply(|e| chrome_drop(e, …))`).
 pub trait Apply {
@@ -206,41 +221,25 @@ impl Apply for El {
     }
 }
 
-/// A badge or a done mark: a drop of chrome, or flat Strom in the plain looks.
-pub fn chrome_drop(e: El, bottom: &str, glow: f32, glow_alpha: f32) -> El {
-    if plain() {
-        return e.fill(strom());
-    }
-    e.gradient(hex("#ffffff"), hex(bottom)).shadow(0.0, glow, hex("#9fc0ff").alpha(glow_alpha))
+/// A badge or a done mark: a drop of ink.
+pub fn chrome_drop(e: El, _bottom: &str, _glow: f32, _glow_alpha: f32) -> El {
+    e.fill(strom())
 }
 
 /// A ticked checkbox's face.
 pub fn checked_fill() -> Color {
-    if plain() { strom() } else { hex("#d8e0f0") }
+    strom()
 }
 
 /// Mermaid diagrams in the wiki, in the web's colours (`apps/web/src/wiki/editor/mermaid.ts`).
 pub fn diagram_style(max_width: f32) -> rune_mermaid::DiagramStyle {
-    let mut style = rune_mermaid::DiagramStyle::neutral(appearance() != Appearance::Light);
+    let mut style = rune_mermaid::DiagramStyle::neutral(dark());
     style.max_width = max_width;
-    if plain() {
-        style.text = text_1();
-        style.muted = text_2();
-        // Edge labels stand on this colour, on top of the line: it has to be solid.
-        style.surface = over_ground(fill_1());
-        style.surface_border = line();
-        return style;
-    }
-    style.text = hex("#f6f8fc");
+    style.text = text_1();
     style.muted = text_2();
-    style.surface = hex("#0a0d1e");
-    style.surface_border = Color::WHITE.alpha(0.07);
-    style.node_fill = hex("#1c2242");
-    style.node_border = hex("#5f77c4");
-    style.line = hex("#8ea5e8");
-    style.cluster_fill = hex("#10142a");
-    style.note_fill = hex("#231f45");
-    style.note_border = hex("#6d5fc4");
+    // Edge labels stand on this colour, on top of the line: it has to be solid.
+    style.surface = over_ground(fill_1());
+    style.surface_border = line();
     style
 }
 
@@ -249,29 +248,19 @@ fn over_ground(tint: Color) -> Color {
     ink().mix(tint.alpha(1.0), tint.a)
 }
 
-/// A chip's ground in its colour: the glass look's own dark tint, a wash of the colour otherwise.
-pub fn wash(glass: Color, color: Color) -> Color {
-    if plain() { color.alpha(if appearance() == Appearance::Light { 0.1 } else { 0.16 }) } else { glass }
+/// A chip's ground in its colour.
+pub fn wash(_glass: Color, color: Color) -> Color {
+    color.alpha(pick(0.16, 0.1))
 }
 
-pub const SCHIMMER: [&str; 5] = ["#7fe7ff", "#8f8bff", "#ff8fc4", "#ffb86b", "#b6f5c8"];
 const BEADS: [&str; 6] = ["#a78bfa", "#6f9dff", "#ff8fb1", "#c8e870", "#5fd4f5", "#62e6b4"];
-
-pub fn schimmer_stops() -> Vec<(f32, Color)> {
-    let mut stops: Vec<_> = SCHIMMER
-        .iter()
-        .enumerate()
-        .map(|(i, c)| (i as f32 / SCHIMMER.len() as f32, hex(c)))
-        .collect();
-    stops.push((1.0, hex(SCHIMMER[0])));
-    stops
-}
 
 /// Bundled images, decoded once on Rune's image thread.
 pub struct Art {
     _cache: rune::ImageCache,
     chrome: rune::Image,
-    backdrop: rune::Image,
+    liquid: rune::Image,
+    brushed: rune::Image,
     wordmark: rune::Image,
 }
 
@@ -280,14 +269,15 @@ impl Art {
         let cache = rune::ImageCache::new(waker);
         Self {
             chrome: cache.load(CHROME_JPG),
-            backdrop: cache.load(BACKDROP_JPG),
+            liquid: cache.load(LIQUID_JPG),
+            brushed: cache.load(BRUSHED_PNG),
             wordmark: cache.load(WORDMARK_PNG),
             _cache: cache,
         }
     }
     /// How many images have decoded, so the view redraws as each one lands.
     pub fn loaded(&self) -> usize {
-        [&self.chrome, &self.backdrop, &self.wordmark]
+        [&self.chrome, &self.liquid, &self.brushed, &self.wordmark]
             .iter()
             .filter(|image| image.is_ready())
             .count()
@@ -298,8 +288,11 @@ impl Art {
     pub fn chrome(&self) -> Option<&Pixels> {
         Self::ready(&self.chrome)
     }
-    pub fn backdrop(&self) -> Option<&Pixels> {
-        Self::ready(&self.backdrop)
+    pub fn liquid(&self) -> Option<&Pixels> {
+        Self::ready(&self.liquid)
+    }
+    pub fn brushed(&self) -> Option<&Pixels> {
+        Self::ready(&self.brushed)
     }
     pub fn wordmark(&self) -> Option<&Pixels> {
         Self::ready(&self.wordmark)
@@ -315,134 +308,142 @@ pub fn layer() -> El {
     el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
 }
 
-fn inset_top(alpha: f32) -> Shadow {
-    Shadow {
-        y: 1.0,
-        color: Color::WHITE.alpha(if plain() { 0.0 } else { alpha }),
-        inset: true,
-        ..Shadow::default()
-    }
-}
+// Glass, as light meets it. A pane refracts and blurs the liquid chrome behind it (`gfx.rs`)
+// and catches light on its edges:
+// - a crisp line just inside the top edge and fainter ones at the sides and the foot;
+// - a hairline ring, so the edge holds over bright chrome;
+// - two soft inner washes, bright from the top and the bottom, that give the pane thickness;
+// - a wide drop shadow, because it floats.
 
-// Glass, as light meets it. Every pane of "Glut im Glas" is built from the same three things,
-// so the material reads the same on macOS Liquid Glass, Windows Mica, Wayland blur and the
-// painted backdrop:
-// - a specular rim: a hairline that is bright where the light enters (top) and nearly gone
-//   where it leaves (bottom), `border_gradient`;
-// - a catch light: a one-point inset highlight just under the top edge, `inset_top`;
-// - a sheen: a soft wash of white over the upper part of the tint, so the pane has thickness.
-// The plain looks have none of it: a flat surface, one hairline, and a shadow tuned for the
-// ground (see `plain_lift`).
-
-/// A specular rim: `top` and `bottom` are white alphas.
-fn rim(e: El, top: f32, bottom: f32) -> El {
-    e.border_gradient(1.0, Color::WHITE.alpha(top), Color::WHITE.alpha(bottom))
-}
-
-/// The soft white wash over the upper part of a glass pane.
-fn sheen(e: El, strength: f32) -> El {
-    e.linear_gradient(
-        PI,
-        [
-            (0.0, Color::WHITE.alpha(strength)),
-            (0.42, Color::WHITE.alpha(strength * 0.28)),
-            (1.0, Color::TRANSPARENT),
-        ],
-    )
-}
-
-/// How far a plain surface stands off its ground. Dark grounds hide shadows, so the dark look
-/// leans on the hairline and a deep, soft drop; the light look uses the layered, low-alpha
-/// shadows of a paper notebook (a 1 px ring, a close contact shadow, a wide ambient one).
-#[derive(Clone, Copy)]
-enum Lift {
-    /// Menus, toasts, the floating pill.
-    Float,
-    /// Dialogs, the detail panel, the palette.
+/// What a sheet of glass is used for: it decides how much of the chrome comes through.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Glass {
+    /// A pane of the page, the capsule in the bar, the shelf.
+    Pane,
+    /// A card on the pile: more of the glass's own body, so it stands in front.
+    Card,
+    /// A dialog, a menu, a notice: hardly any of the chrome, because it covers a page of text.
     Sheet,
 }
 
-fn plain_lift(e: El, lift: Lift) -> El {
-    let shadow = |y: f32, blur: f32, spread: f32, color: Color| Shadow {
-        y,
-        blur,
-        spread,
-        color,
-        ..Shadow::default()
-    };
-    match (appearance(), lift) {
-        (Appearance::Light, Lift::Float) => e
-            .border(1.0, contrast().alpha(0.09))
-            .box_shadow(shadow(3.0, 6.0, 0.0, hex("#0f0f0f").alpha(0.08)))
-            .box_shadow(shadow(9.0, 24.0, 0.0, hex("#0f0f0f").alpha(0.14))),
-        (Appearance::Light, Lift::Sheet) => e
-            .border(1.0, contrast().alpha(0.09))
-            .box_shadow(shadow(5.0, 10.0, 0.0, hex("#0f0f0f").alpha(0.07)))
-            .box_shadow(shadow(18.0, 48.0, -6.0, hex("#0f0f0f").alpha(0.16))),
-        (_, Lift::Float) => e
-            .border(1.0, line_strong())
-            .box_shadow(shadow(2.0, 6.0, 0.0, Color::BLACK.alpha(0.3)))
-            .box_shadow(shadow(12.0, 32.0, -4.0, Color::BLACK.alpha(0.5))),
-        (_, Lift::Sheet) => e
-            .border(1.0, line_strong())
-            .box_shadow(shadow(2.0, 8.0, 0.0, Color::BLACK.alpha(0.32)))
-            .box_shadow(shadow(24.0, 60.0, -16.0, Color::BLACK.alpha(0.62))),
+impl Glass {
+    /// The glass's body colour and how much of it covers what is behind.
+    pub fn body(self) -> (Color, f32) {
+        match self {
+            Self::Pane => pick((hex("#14171f"), 0.56), (Color::WHITE, 0.52)),
+            Self::Card => pick((hex("#1d212a"), 0.7), (Color::WHITE, 0.68)),
+            Self::Sheet => pick((hex("#22262f"), 0.88), (Color::WHITE, 0.86)),
+        }
     }
+
+    /// The same body for the lens (`gfx.rs`), which mixes light itself: what it veils the chrome
+    /// with, in linear light and a little over white on the light look, and how much of it.
+    pub fn veil(self) -> ([f32; 3], f32) {
+        let (body, amount) = self.body();
+        match (dark(), self) {
+            (true, _) => ([body.r, body.g, body.b], amount),
+            (false, Self::Pane) => ([1.13, 1.16, 1.26], 0.46),
+            (false, Self::Card) => ([1.18, 1.19, 1.22], 0.64),
+            (false, Self::Sheet) => ([1.03, 1.035, 1.05], 0.86),
+        }
+    }
+}
+
+fn inset(x: f32, y: f32, blur: f32, spread: f32, color: Color) -> Shadow {
+    Shadow { x, y, blur, spread, color, inset: true, ..Shadow::default() }
+}
+
+/// How strongly an edge catches the light.
+fn gleam(alpha: f32) -> Color {
+    Color::WHITE.alpha(alpha * pick(0.22, 1.0))
+}
+
+/// The light on a pane's edges, painted over what the pane holds.
+fn edges(radius: f32) -> El {
+    layer()
+        .key("glass-edge")
+        .inert()
+        .radius(radius)
+        .border(1.0, Color::WHITE.alpha(pick(0.1, 0.72)))
+        .box_shadow(inset(0.0, 1.5, 1.0, -0.5, gleam(1.0)))
+        .box_shadow(inset(1.0, 0.0, 1.0, -0.5, gleam(0.8)))
+        .box_shadow(inset(0.0, -1.0, 1.0, -0.5, gleam(0.8)))
+        .box_shadow(inset(0.0, 14.0, 26.0, -18.0, gleam(0.9)))
+        .box_shadow(inset(0.0, -18.0, 30.0, -22.0, gleam(0.9)))
+}
+
+/// A sheet of glass with `content` behind its edges. `blur` is false where the window cannot
+/// refract (the CPU path, *Reduce transparency*): then the pane is solid.
+pub fn pane(e: El, kind: Glass, radius: f32, blur: bool, content: impl IntoIterator<Item = El>) -> El {
+    let (body, amount) = kind.body();
+    let drop = |y: f32, blur: f32, spread: f32, color: Color| Shadow { y, blur, spread, color, ..Shadow::default() };
+    let ground = if blur {
+        layer().effect(crate::gfx::GLASS).effect_data([kind as u8 as f32, 0.0, 0.0, 0.0])
+            .effect_fallback(ink().mix(body, amount))
+            .radius(radius)
+            .inert()
+    } else {
+        layer().radius(radius).fill(ink().mix(body, amount)).inert()
+    };
+    e.radius(radius)
+        .box_shadow(drop(1.0, 1.0, 0.0, shade(0.2)))
+        .box_shadow(drop(18.0, 40.0, -22.0, pick(Color::BLACK.alpha(0.9), hex("#17181b").alpha(0.5))))
+        .child(ground)
+        .children(content)
+        .child(edges(radius))
 }
 
 /// Strong ease-out for anything that enters or leaves: it starts fast, so the surface answers
 /// the moment it is asked for, and lands softly (`cubic-bezier(0.23, 1, 0.32, 1)`).
 pub const EASE_OUT: Easing = Easing::cubic(0.23, 1.0, 0.32, 1.0);
 
-/// Solid surfaces for dialogs, the detail panel and the palette. They sit inside a fading
-/// overlay, where a backdrop blur would only see the scrim, so the glass is solid here and
-/// carries its depth in the rim and the sheen.
+/// Surfaces for dialogs, the detail panel and the palette: the thickest glass. Like every pane it
+/// refracts the chrome, not the page under it, so text on it stays readable and nothing pops
+/// while its overlay fades.
 pub fn overlay_sheet(e: El) -> El {
-    if plain() {
-        return plain_lift(e.fill(sheet_fill()), Lift::Sheet);
-    }
-    sheet_edges(sheen(e.fill(sheet_fill()), 0.05))
+    lifted(thick(e, sheet_fill()), 40.0, 90.0, -24.0)
 }
 
-pub fn sheet(e: El, blur: bool) -> El {
-    if plain() {
-        return plain_lift(e.fill(sheet_fill()), Lift::Sheet);
+fn thick(e: El, solid: Color) -> El {
+    if !REFRACTS.load(Ordering::Relaxed) {
+        return e.fill(solid);
     }
-    let e = sheet_edges(sheen(e.fill(hex("#111422").alpha(if blur { 0.78 } else { 0.95 })), 0.06));
-    if blur { e.backdrop_blur(34.0) } else { e }
+    e.effect(crate::gfx::GLASS)
+        .effect_data([Glass::Sheet as u8 as f32, 0.0, 0.0, 0.0])
+        .effect_fallback(solid)
+        .effect_backdrop(true)
+        .effect_applies_opacity(true)
 }
 
-fn sheet_edges(e: El) -> El {
-    rim(e, 0.24, 0.05)
-        .box_shadow(inset_top(0.16))
-        .box_shadow(Shadow {
-            y: 40.0,
-            blur: 90.0,
-            spread: -24.0,
-            color: shade(0.8),
-            ..Shadow::default()
-        })
-        .shadow(6.0, 18.0, shade(0.35))
+pub fn sheet(e: El, _blur: bool) -> El {
+    overlay_sheet(e)
 }
 
 /// The floating pill and in-page indicators.
-pub fn float(e: El, blur: bool) -> El {
-    if plain() {
-        return plain_lift(e.fill(popover()), Lift::Float);
-    }
-    let e = float_edges(sheen(e.fill(hex("#1a1e34").alpha(if blur { 0.58 } else { 0.94 })), 0.08));
-    if blur { e.backdrop_blur(22.0) } else { e }
+pub fn float(e: El, _blur: bool) -> El {
+    lifted(thick(e, popover()), 18.0, 40.0, -10.0)
+}
+
+/// A solid piece of glass off the page: a rim, a catch light, a sheen and its shadow.
+fn lifted(e: El, y: f32, blur: f32, spread: f32) -> El {
+    e.linear_gradient(
+        PI,
+        [
+            (0.0, Color::WHITE.alpha(pick(0.06, 0.9))),
+            (0.4, Color::WHITE.alpha(pick(0.015, 0.25))),
+            (1.0, Color::TRANSPARENT),
+        ],
+    )
+    .border_gradient(1.0, Color::WHITE.alpha(pick(0.24, 1.0)), pick(Color::WHITE.alpha(0.07), hex("#17181b").alpha(0.14)))
+    .box_shadow(inset(0.0, 1.0, 0.0, 0.0, Color::WHITE.alpha(pick(0.14, 1.0))))
+    .box_shadow(Shadow { blur: 0.0, spread: 1.0, color: pick(Color::BLACK.alpha(0.5), hex("#17181b").alpha(0.07)), ..Shadow::default() })
+    .box_shadow(Shadow { y, blur, spread, color: pick(Color::BLACK.alpha(0.75), hex("#17181b").alpha(0.34)), ..Shadow::default() })
 }
 
 /// Menus and toasts: they materialise, a short fade with a slight grow, even when Rune mounts
 /// them without explicit travel. Under Reduce Motion Rune drops the grow and keeps the fade.
 pub fn floating_overlay(e: El) -> El {
-    let e = if plain() {
-        plain_lift(e.fill(popover()), Lift::Float)
-    } else {
-        float_edges(sheen(e.fill(popover()), 0.06))
-    };
-    e.transition(Transition::scale(0.97)).transition_motion(
+    float(e, false).transition(Transition::scale(0.97)).transition_motion(
         Curve::tween_proportional(0.18, EASE_OUT),
         Curve::tween_proportional(0.13, EASE_OUT),
     )
@@ -457,140 +458,114 @@ pub fn overlay_fade(e: El) -> El {
     )
 }
 
-fn float_edges(e: El) -> El {
-    rim(e, 0.2, 0.06)
-        .box_shadow(inset_top(0.18))
-        .shadow(18.0, 40.0, shade(0.55))
-}
-
-/// Cards on the work surface.
+/// Cards inside a pane: a thinner sheet lying on the glass.
 pub fn tile(e: El) -> El {
-    match appearance() {
-        // A sheet of paper on the page: white, one hairline, a contact shadow you feel more
-        // than see.
-        Appearance::Light => e
-            .fill(hex("#ffffff"))
-            .border(1.0, contrast().alpha(0.09))
-            .shadow(1.0, 3.0, hex("#0f0f0f").alpha(0.05)),
-        Appearance::Dark => e.fill(Color::WHITE.alpha(0.035)).border(1.0, line()),
-        Appearance::Glut => rim(
-            e.fill(hex("#0a0d1e").alpha(0.42))
-                .gradient(Color::WHITE.alpha(0.075), Color::WHITE.alpha(0.035)),
-            0.11,
-            0.04,
-        )
-        .box_shadow(inset_top(0.13)),
-    }
+    e.fill(Color::WHITE.alpha(pick(0.05, 0.46)))
+        .border_gradient(1.0, Color::WHITE.alpha(pick(0.14, 0.95)), pick(Color::WHITE.alpha(0.05), hex("#17181b").alpha(0.08)))
+        .box_shadow(inset(0.0, 1.0, 0.0, 0.0, Color::WHITE.alpha(pick(0.05, 0.8))))
+        .shadow(2.0, 6.0, shade(0.12))
 }
 
 /// The selected row or tab.
 pub fn lit(e: El) -> El {
-    if plain() {
-        // A step up from hover, held by a hairline so the selection has an edge.
-        return e
-            .fill(contrast().alpha(pick(0.0, 0.08, 0.06)))
-            .border(1.0, contrast().alpha(pick(0.0, 0.06, 0.07)));
-    }
-    rim(e.gradient(Color::WHITE.alpha(0.13), Color::WHITE.alpha(0.07)), 0.14, 0.04)
-        .box_shadow(inset_top(0.2))
-        .shadow(10.0, 30.0, shade(0.45))
+    e.fill(contrast().alpha(pick(0.1, 0.07))).border(1.0, contrast().alpha(pick(0.09, 0.08)))
 }
 
 /// Inputs. The focus ring lies inside the field's edge, so a dialog or list that scrolls (and
 /// clips) never cuts it.
 pub fn well(e: El) -> El {
-    if plain() {
-        return e
-            .fill(contrast().alpha(pick(0.0, 0.045, 0.03)))
-            .border(1.0, line_strong())
-            .hover_border(contrast().alpha(pick(0.0, 0.24, 0.26)))
-            .focus_ring(2.0, -2.0, strom().alpha(0.7));
-    }
-    e.fill(shade(0.34))
-        .border(1.0, line_strong())
-        .box_shadow(Shadow {
-            y: 2.0,
-            blur: 6.0,
-            color: shade(0.35),
-            inset: true,
-            ..Shadow::default()
-        })
+    e.fill(contrast().alpha(pick(0.05, 0.05)))
+        .border(1.0, line())
+        .hover_border(line_strong())
+        .box_shadow(inset(0.0, 1.0, 2.0, 0.0, Color::BLACK.alpha(pick(0.3, 0.12))))
         .focus_ring(2.0, -2.0, strom().alpha(0.7))
 }
 
-/// Brushed chrome for the one primary action. `size` places the texture as the web does
-/// (`background-size: 220%`, `background-position: 40% 55%`).
-pub fn chrome(art: Option<&Art>, size: [f32; 2], radius: f32) -> Vec<El> {
-    if plain() {
-        // Chrome is what you press: in the plain looks a flat button in Strom.
-        return vec![layer().radius(radius).fill(strom())];
+// Metal. A key is a brushed plate, milled from one piece: lit along its top edge, two points
+// thick at the foot, and it goes down when pressed.
+
+fn brushed(art: Option<&Art>, radius: f32, strength: f32) -> Option<El> {
+    let grain = art.and_then(Art::brushed)?;
+    Some(layer().inert().radius(radius).pixels_tile(grain, [420.0, 210.0]).opacity(strength))
+}
+
+/// The raised lens of brushed metal under the open place in the bar.
+pub fn metal_lens(art: Option<&Art>, radius: f32) -> Vec<El> {
+    let plate = layer()
+        .inert()
+        .radius(radius)
+        .gradient(hex(pick("#4a4d54", "#ffffff")), hex(pick("#2a2c30", "#dfe2e7")))
+        .border(1.0, hex("#80848c").alpha(pick(0.3, 0.2)))
+        .box_shadow(inset(0.0, 1.0, 0.0, 0.0, Color::WHITE.alpha(pick(0.34, 1.0))))
+        .box_shadow(Shadow { y: 3.0, blur: 9.0, spread: -3.0, color: Color::BLACK.alpha(0.55), ..Shadow::default() });
+    std::iter::once(plate).chain(brushed(art, radius, pick(0.14, 0.12))).collect()
+}
+
+/// A key's face, `chrome` for the recommended one. Put it first in the key; `pressed` takes the
+/// thickness away while the key is down.
+pub fn key_face(art: Option<&Art>, size: [f32; 2], radius: f32, chrome: bool) -> Vec<El> {
+    let foot = hex(if chrome { pick("#8d929c", "#9da2ab") } else { pick("#08090a", "#a9adb5") });
+    let solid = |y: f32| Shadow { y, color: foot, ..Shadow::default() };
+    let plate = layer()
+        .inert()
+        .radius(radius)
+        .box_shadow(Shadow { y: 8.0, blur: 14.0, spread: -8.0, color: Color::BLACK.alpha(0.55), ..Shadow::default() })
+        .box_shadow(solid(2.0))
+        .box_shadow(solid(1.0));
+    let gleam = layer()
+        .inert()
+        .radius(radius)
+        .border(1.0, hex("#80848c").alpha(0.18))
+        .box_shadow(inset(0.0, 1.0, 0.0, 0.0, Color::WHITE.alpha(if chrome { 1.0 } else { pick(0.34, 1.0) })));
+    if chrome {
+        return std::iter::once(plate.fill(hex("#e4eaf7"))).chain(chrome_texture(art, size, radius)).chain([gleam]).collect();
     }
-    let mut layers = vec![layer().radius(radius).fill(hex("#e4eaf7"))];
+    let plate = plate.gradient(hex(pick("#474a50", "#fdfdfe")), hex(pick("#2a2c30", "#dcdfe4")));
+    std::iter::once(plate).chain(brushed(art, radius, pick(0.2, 0.16))).chain([gleam]).collect()
+}
+
+/// The brand's chrome, lit from the top left so a label on it stays readable.
+fn chrome_texture(art: Option<&Art>, size: [f32; 2], radius: f32) -> Vec<El> {
+    let mut layers = Vec::new();
     if let Some(pixels) = art.and_then(Art::chrome) {
-        let width = size[0] * 2.2;
+        let width = size[0] * 3.0;
         let height = width / 2.0;
-        let x = (size[0] - width) * 0.4;
-        let y = (size[1] - height) * 0.55;
-        layers.push(
-            layer()
-                .radius(radius)
-                .pixels_wrap(pixels, [x, y, width, height], PixelsWrap::Mirror),
-        );
+        let place = [(size[0] - width) * 0.32, (size[1] - height) * 0.38, width, height];
+        layers.push(layer().inert().radius(radius).pixels_wrap(pixels, place, PixelsWrap::Mirror));
     }
-    layers.push(layer().radius(radius).linear_gradient(
+    layers.push(layer().inert().radius(radius).linear_gradient(
         PI,
-        [
-            (0.0, Color::WHITE.alpha(0.8)),
-            (0.55, hex("#e8eefa").alpha(0.62)),
-            (1.0, Color::WHITE.alpha(0.78)),
-        ],
+        [(0.0, Color::WHITE.alpha(0.78)), (1.0, Color::WHITE.alpha(0.52))],
     ));
-    layers.push(
-        layer()
-            .radius(radius)
-            .border_gradient(1.0, Color::WHITE, hex("#8e99ad")),
-    );
     layers
 }
 
-/// A chrome button face: the texture, its glow, and room for a label on top.
-pub fn chrome_face(art: Option<&Art>, width: f32, height: f32) -> El {
-    if plain() {
-        return el().size(width, height).radius(height / 2.0).center().children(chrome(art, [width, height], height / 2.0));
-    }
-    el().size(width, height)
-        .radius(height / 2.0)
-        .center()
-        .box_shadow(Shadow {
-            y: 10.0,
-            blur: 26.0,
-            spread: -8.0,
-            color: hex("#4678ff").alpha(0.6),
-            ..Shadow::default()
-        })
-        .children(chrome(art, [width, height], height / 2.0))
+/// Chrome for the one primary action.
+pub fn chrome(art: Option<&Art>, size: [f32; 2], radius: f32) -> Vec<El> {
+    key_face(art, size, radius, true)
 }
 
-/// The round chrome orb with a highlight, as in the "+" of the floating pill.
+/// A chrome button face with room for a label on top.
+pub fn chrome_face(art: Option<&Art>, width: f32, height: f32) -> El {
+    let radius = (height * 0.36).min(15.0);
+    el().size(width, height).radius(radius).center().children(chrome(art, [width, height], radius))
+}
+
+/// The round chrome orb with a highlight.
 pub fn orb(art: Option<&Art>, size: f32) -> El {
-    if plain() {
-        return el().size(size, size).radius(size / 2.0).center().fill(strom());
-    }
-    let mut orb = el()
-        .size(size, size)
+    el().size(size, size)
         .radius(size / 2.0)
         .center()
-        .shadow(4.0, 12.0, shade(0.5));
-    orb = orb.children(chrome(art, [size * 2.4, size * 2.4], size / 2.0));
-    orb.child(layer().radius(size / 2.0).radial_gradient(
-        [0.32, 0.25],
-        size * 0.7,
-        [(0.0, Color::WHITE.alpha(0.9)), (1.0, Color::WHITE.alpha(0.0))],
-    ))
+        .children(chrome(art, [size * 1.6, size * 1.6], size / 2.0))
+        .child(layer().inert().radius(size / 2.0).radial_gradient(
+            [0.32, 0.25],
+            size * 0.7,
+            [(0.0, Color::WHITE.alpha(0.9)), (1.0, Color::WHITE.alpha(0.0))],
+        ))
 }
 
 pub fn wordmark(art: Option<&Art>, width: f32) -> El {
-    if plain() {
+    if !dark() {
         return block_wordmark(width, text_1());
     }
     let height = (width * 656.0 / 2808.0).round();
@@ -691,21 +666,12 @@ pub fn project_hue(data: Option<&Snapshot>, project: &Project) -> Color {
     hex(BEADS[fnv(&project.slug) as usize % BEADS.len()])
 }
 
-pub fn actor_hue(actor: &Actor) -> Color {
-    actor
-        .color
-        .as_deref()
-        .and_then(rune::color::hex)
-        .unwrap_or_else(|| hex(BEADS[fnv(&actor.handle) as usize % BEADS.len()]))
-}
-
 pub fn bead(color: Color, size: f32) -> El {
-    let bead = el().size(size, size).radius(size / 2.0).fill(color);
-    if plain() { bead } else { bead.shadow(0.0, size * 1.2, color.alpha(0.55)) }
+    el().size(size, size).radius(size / 2.0).fill(color)
 }
 
-/// A person's initial on their hue, flat, or an agent's quiet tile with the spark, as the web's
-/// `Avatar`. The shimmer belongs to an agent at work (`ring`), never to its face.
+/// A person's initial in a quiet disc, or an agent's quiet tile with the robot, as the web's
+/// `Avatar`: the shape says person or agent, the desk below says what they do.
 pub fn avatar(actor: Option<&Actor>, size: f32) -> El {
     let Some(actor) = actor else {
         return el()
@@ -714,84 +680,37 @@ pub fn avatar(actor: Option<&Actor>, size: f32) -> El {
             .border(1.0, line_strong())
             .border_dash(2.0, 3.0);
     };
-    if actor.agent() {
-        return el()
-            .size(size, size)
-            .radius(size * 0.32)
-            .center()
-            .fill(fill_2())
-            .border(1.0, line())
-            .label(actor.display().to_string())
-            .child(rune::icon(&crate::icons::SPARK, size * 0.52).color(text_1()));
-    }
-    let hue = actor_hue(actor);
-    let initial: String = actor.name.chars().next().unwrap_or('?').to_uppercase().collect();
-    el().size(size, size)
-        .radius(size / 2.0)
+    let face = el()
+        .size(size, size)
         .center()
-        .fill(hue)
-        .child(label(initial, TextStyle::new(size * 0.42, 650.0), ink_on(hue)))
+        .fill(contrast().alpha(pick(0.13, 0.1)))
+        .label(actor.display().to_string());
+    if actor.agent() {
+        return face.radius(size * 0.3).child(rune::icon(&crate::icons::BOT, size * 0.56).color(text_1()));
+    }
+    let initial: String = actor.name.chars().next().unwrap_or('?').to_uppercase().collect();
+    face.radius(size / 2.0).child(label(initial, TextStyle::new(size * 0.46, 600.0), text_1()))
 }
 
-/// WCAG relative luminance of an opaque colour (`Color` is already linear).
-pub fn luminance(color: Color) -> f32 {
-    0.2126 * color.r + 0.7152 * color.g + 0.0722 * color.b
-}
-
-/// Ink for text on a coloured fill: white or `#111318`, whichever contrasts more. Light fills
-/// (lime, yellow, pale cyan) get the dark ink, at ≥ 8:1 from luminance 0.35 up.
-pub fn ink_on(fill: Color) -> Color {
-    let l = luminance(fill);
-    let dark = hex("#111318");
-    let on_dark = (l + 0.05) / (luminance(dark) + 0.05);
-    let on_white = 1.05 / (l + 0.05);
-    if on_dark > on_white { dark } else { Color::WHITE }
-}
-
-/// The state ring before a task: its status at a glance.
+/// The state ring before a task: its status at a glance. A lamp burns in what is being worked
+/// on, what stands still is dashed, what is done is a filled drop.
 pub fn ring(task: &Task, size: f32, finishing: bool) -> El {
     let base = el().size(size, size).radius(size / 2.0).center();
-    if (finishing || task.status == Status::Done) && plain() {
-        // Done is a filled check, not a drop of chrome.
-        return base.fill(strom()).child(label("✓", TextStyle::new(size * 0.62, 700.0), on_chrome()));
-    }
     if finishing || task.status == Status::Done {
-        return base
-            .gradient(hex("#ffffff"), hex("#aeb8cc"))
-            .border_gradient(1.0, Color::WHITE, hex("#7d889c"))
-            .shadow(0.0, 10.0, hex("#9fc0ff").alpha(0.7))
-            .child(label("✓", TextStyle::new(size * 0.62, 700.0), on_chrome()));
+        return base.fill(strom()).child(rune::icon(&crate::icons::CHECK, size * 0.74).color(on_strom()));
     }
     if task.blocked() {
-        let bar = || el().size(2.0, size * 0.36).radius(1.0).fill(bernstein());
-        return base
-            .border(1.6, bernstein())
-            .child(rune::row().gap(2.5).center().child(bar()).child(bar()));
+        return base.border(1.6, text_2()).border_dash(3.2, 2.6);
     }
     match task.status {
-        Status::Draft => base.border(1.6, contrast().alpha(0.45)).border_dash(2.5, 2.5),
+        Status::Draft => base.border(1.4, text_3().alpha(0.7)).border_dash(1.4, 2.6),
         Status::Review => base
-            .border(1.6, glut())
-            .child(el().size(size * 0.32, size * 0.32).radius(size).fill(glut())),
-        Status::Doing if task.for_agent() => base
-            .conic_gradient([0.5, 0.5], 210f32.to_radians(), schimmer_stops())
-            .child(el().size(size - 3.2, size - 3.2).radius(size).fill(if plain() { ink() } else { hex("#0b0e1c") })),
+            .border(1.8, text_1())
+            .child(el().size(size * 0.34, size * 0.34).radius(size).fill(text_1())),
         Status::Doing => base
-            .border(1.6, strom())
-            .shadow(0.0, 10.0, strom().alpha(if plain() { 0.0 } else { 0.55 }))
-            .child(
-                el().size(size - 6.0, size - 6.0).radius(size).conic_gradient(
-                    [0.5, 0.5],
-                    0.0,
-                    [
-                        (0.0, strom()),
-                        (0.5, strom()),
-                        (0.5, Color::TRANSPARENT),
-                        (1.0, Color::TRANSPARENT),
-                    ],
-                ),
-            ),
-        _ => base.border(1.6, contrast().alpha(0.5)),
+            .border(1.8, text_1())
+            .child(el().size(size * 0.5, size * 0.5).radius(size).fill(lamp())),
+        _ => base.border(1.7, text_2()),
     }
 }
 
@@ -814,74 +733,28 @@ pub fn weight_bars(weight: Option<&str>, color: Color) -> El {
     bars
 }
 
-/// The work surface: "glass-smoke", darker towards the bottom.
-pub fn smoke(e: El, vibrancy: bool) -> El {
-    if plain() {
-        return e.fill(ink());
-    }
-    let alpha = if vibrancy { 0.72 } else { 0.62 };
-    e.fill(hex("#070811").alpha(alpha)).linear_gradient(
-        PI,
-        [
-            (0.0, Color::TRANSPARENT),
-            (0.52, Color::TRANSPARENT),
-            (1.0, hex("#04050e").alpha(0.5)),
-        ],
-    )
-}
-
-/// The rail: "glass-clear", the most transparent pane.
-pub fn clear(e: El, vibrancy: bool) -> El {
-    if plain() {
-        return e.fill(deep()).border_sides([0.0, 1.0, 0.0, 0.0], line());
-    }
-    // The clearest pane: light falls in from the top of the rail and thins out on the way
-    // down, and its trailing edge catches it as a hairline.
-    e.fill(hex("#090b18").alpha(if vibrancy { 0.58 } else { 0.42 }))
-        .gradient(Color::WHITE.alpha(0.035), Color::TRANSPARENT)
-        .border_sides([0.0, 1.0, 0.0, 0.0], Color::WHITE.alpha(0.08))
-}
-
-/// A quiet capsule control (a ghost button, a chip): in the glass look a small pane with its
-/// own rim and catch light, in the plain looks a tint and one hairline.
+/// A quiet capsule control (a ghost button, a chip): a tint, one hairline and a catch light.
 pub fn capsule(e: El) -> El {
-    let e = e.fill(fill_1()).hover_fill(fill_2()).press_fill(contrast().alpha(pick(0.12, 0.11, 0.1)));
-    if plain() {
-        return e.border(1.0, line()).hover_border(line_strong());
-    }
-    rim(e, 0.16, 0.05).hover_border(Color::WHITE.alpha(0.24)).box_shadow(inset_top(0.08))
+    e.fill(Color::WHITE.alpha(pick(0.06, 0.5)))
+        .hover_fill(Color::WHITE.alpha(pick(0.12, 0.85)))
+        .press_fill(contrast().alpha(0.12))
+        .border(1.0, line())
+        .hover_border(line_strong())
+        .box_shadow(inset(0.0, 1.0, 0.0, 0.0, Color::WHITE.alpha(pick(0.07, 0.9))))
 }
 
-/// The light under the glass: the backdrop photo with an ember glow at the bottom left and
-/// cobalt from the top. Over native vibrancy only the lights remain, as tints.
-pub fn backdrop(art: Option<&Art>, photo: bool) -> Vec<El> {
-    let mut layers = Vec::new();
-    if plain() {
-        return layers;
+/// The liquid chrome under the glass: the brand's texture, softly blurred and toned down so
+/// that glass and text rule and the metal only shimmers through.
+pub fn backdrop(art: Option<&Art>) -> Vec<El> {
+    let mut layers = vec![layer().fill(hex(pick("#1b1e25", "#dfe4ec")))];
+    if let Some(pixels) = art.and_then(Art::liquid) {
+        layers.push(layer().pixels_fit(pixels, rune::SurfaceFit::Fill));
     }
-    if photo {
-        if let Some(pixels) = art.and_then(Art::backdrop) {
-            layers.push(layer().pixels_fit(pixels, rune::SurfaceFit::Fill).opacity(0.92));
-        }
-    }
-    let strength = if photo { 1.0 } else { 0.55 };
-    layers.push(layer().radial_gradient(
-        [0.08, 1.05],
-        [760.0, 520.0],
-        [
-            (0.0, glut().alpha(0.42 * strength)),
-            (0.45, hex("#ff3d6e").alpha(0.14 * strength)),
-            (1.0, Color::TRANSPARENT),
-        ],
-    ));
-    layers.push(layer().radial_gradient(
-        [0.62, -0.1],
-        [980.0, 560.0],
-        [
-            (0.0, hex("#2f5bff").alpha(0.34 * strength)),
-            (1.0, Color::TRANSPARENT),
-        ],
-    ));
+    let tint = pick(
+        [hex("#101217").alpha(0.6), hex("#090a0d").alpha(0.8)],
+        [hex("#e9edf2").alpha(0.5), hex("#d6dce4").alpha(0.66)],
+    );
+    layers.push(layer().gradient(tint[0], tint[1]));
     layers
 }
 

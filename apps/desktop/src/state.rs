@@ -3,12 +3,14 @@ use crate::api::{InboxAction, InboxItem, InboxKind, Priority, Project, Snapshot,
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Screen {
-    #[default]
     Today,
     Pinnwand,
+    /// The start screen with the pile in front.
     Inbox,
     Backlog,
     Project,
+    /// The start screen: everybody's open tasks beside the pile.
+    #[default]
     Alle,
     Team,
     Verlauf,
@@ -23,21 +25,34 @@ pub enum Screen {
 }
 
 impl Screen {
-    /// The rail's own places, top to bottom, as the web's `shell/nav.ts`. Mod+1 to 9 count them.
-    pub const NAV: [Screen; 8] = [Screen::Today, Screen::Inbox, Screen::Alle, Screen::Wiki, Screen::Pinnwand, Screen::Zeit, Screen::Projects, Screen::Team];
-    /// Reached through one of those (Backlog through Heute, Agents and Verlauf through Team) or
-    /// the rail's "Mehr".
-    pub const MORE: [Screen; 6] = [Screen::Backlog, Screen::Agents, Screen::Verlauf, Screen::Ideen, Screen::Asse, Screen::Keys];
-    // Meetings has no rail entry and no palette command, as on the web: it opens from Settings
-    // (Workspace, for owners), a meeting's Inbox card, a link and a pasted transcript.
+    /// The four places in the bar, as the web's `shell/nav.ts`. Mod+1 to 4 are these.
+    pub const NAV: [Screen; 4] = [Screen::Alle, Screen::Wiki, Screen::Projects, Screen::Verlauf];
+    /// Reached from the start screen (Heute, Inbox), by the Team button, or from the menu with
+    /// your name. Mod+5 to 9 go on counting here.
+    pub const MORE: [Screen; 10] = [
+        Screen::Today, Screen::Inbox, Screen::Team, Screen::Pinnwand, Screen::Zeit,
+        Screen::Backlog, Screen::Ideen, Screen::Asse, Screen::Keys, Screen::Agents,
+    ];
+    /// What the menu with your name lists. Meetings shows only where its area is on.
+    pub const MENU: [Screen; 8] = [
+        Screen::Pinnwand, Screen::Backlog, Screen::Zeit, Screen::Ideen,
+        Screen::Asse, Screen::Keys, Screen::Agents, Screen::Meetings,
+    ];
 
-    /// The rail's place that is lit while this screen shows.
-    pub fn rail_place(self) -> Screen {
+    /// The place in the bar that is lit while this screen shows. The menu's screens light none.
+    pub fn place(self) -> Option<Screen> {
         match self {
-            Self::Backlog => Self::Today,
-            Self::Agents | Self::Verlauf => Self::Team,
-            screen => screen,
+            Self::Alle | Self::Today | Self::Inbox => Some(Self::Alle),
+            Self::Wiki => Some(Self::Wiki),
+            Self::Projects | Self::Project => Some(Self::Projects),
+            Self::Verlauf => Some(Self::Verlauf),
+            _ => None,
         }
+    }
+
+    /// The start screen: the task list on the left, the pile on the right.
+    pub fn start(self) -> bool {
+        self.place() == Some(Self::Alle)
     }
 
     pub fn area(self) -> Option<&'static str> {
@@ -120,7 +135,7 @@ impl Screen {
     pub fn lists_tasks(self) -> bool {
         matches!(
             self,
-            Self::Today | Self::Pinnwand | Self::Backlog | Self::Project | Self::Alle
+            Self::Today | Self::Pinnwand | Self::Backlog | Self::Project | Self::Alle | Self::Inbox
         )
     }
 }
@@ -150,19 +165,41 @@ impl Filter {
 pub enum Order {
     #[default]
     Importance,
+    Project,
     Due,
     Changed,
 }
 
 impl Order {
-    pub const ALL: [Self; 3] = [Self::Importance, Self::Due, Self::Changed];
+    pub const ALL: [Self; 4] = [Self::Importance, Self::Project, Self::Due, Self::Changed];
 
     pub fn label(self) -> &'static str {
         match self {
             Self::Importance => messages::web_views_sort_priority(),
+            Self::Project => messages::desks_by_project(),
             Self::Due => messages::web_views_sort_due(),
             Self::Changed => messages::web_views_sort_changed(),
         }
+    }
+}
+
+/// How the start screen's list is grouped by status, top to bottom. By project, a group is
+/// `PROJECT` and the project's place among the projects; what has none comes last.
+pub mod group {
+    pub const NEED: u16 = 0;
+    pub const DOING: u16 = 1;
+    pub const REVIEW: u16 = 2;
+    pub const OPEN: u16 = 3;
+    pub const WAITS: u16 = 4;
+    pub const BACKLOG: u16 = 5;
+    pub const DRAFT: u16 = 6;
+    pub const DONE: u16 = 7;
+    pub const PROJECT: u16 = 100;
+    pub const NO_PROJECT: u16 = u16::MAX;
+
+    /// Folded until somebody asks: what is put off, proposed or over.
+    pub fn folds(group: u16) -> bool {
+        (BACKLOG..PROJECT).contains(&group)
     }
 }
 
@@ -186,21 +223,96 @@ pub struct Model {
     pub table: bool,
     pub sort: Option<(crate::list_tools::Column, bool)>,
     pub all_done: Vec<Task>,
+    /// The start screen's list is Heute, not everybody's: what stays beside the pile on Inbox.
+    pub day: bool,
+    /// The folded groups that were opened.
+    pub unfolded: std::collections::BTreeSet<u16>,
 }
 
 impl Model {
+    /// The list on screen: the Inbox keeps the one that was open beside its pile.
+    pub fn list(&self) -> Screen {
+        match self.screen {
+            Screen::Inbox if self.day => Screen::Today,
+            Screen::Inbox => Screen::Alle,
+            screen => screen,
+        }
+    }
+
+    /// "Aufgaben" shows its board, table or graph, which take the window's full width.
+    pub fn full_width(&self) -> bool {
+        self.screen == Screen::Alle && (self.board || self.table || self.graph)
+    }
+
     pub fn tasks(&self) -> Vec<&Task> {
+        let needed = self.needed();
+        self.every_task(&needed).into_iter().filter(|task| !self.folded(self.group_with(task, &needed))).collect()
+    }
+
+    /// The groups of the start screen's list with how many tasks each holds, folded ones too.
+    pub fn groups(&self) -> Vec<(u16, usize)> {
+        let needed = self.needed();
+        let mut groups: Vec<(u16, usize)> = Vec::new();
+        for task in self.every_task(&needed) {
+            let group = self.group_with(task, &needed);
+            match groups.last_mut().filter(|(last, _)| *last == group) {
+                Some((_, count)) => *count += 1,
+                None => groups.push((group, 1)),
+            }
+        }
+        groups
+    }
+
+    pub fn folded(&self, group: u16) -> bool {
+        self.by_status() && group::folds(group) && !self.unfolded.contains(&group) && !self.asked_for(group)
+    }
+
+    /// A status filter shows its group: nobody asks for drafts to see them folded.
+    fn asked_for(&self, group: u16) -> bool {
+        self.filter.show_done && group == group::DONE
+            || matches!(
+                (self.filter.status, group),
+                (Some(Status::Backlog), group::BACKLOG) | (Some(Status::Draft), group::DRAFT) | (Some(Status::Done), group::DONE)
+            )
+    }
+
+    pub fn toggle_group(&mut self, group: u16) {
+        self.keeping_selection(|model| {
+            if !model.unfolded.remove(&group) {
+                model.unfolded.insert(group);
+            }
+        });
+    }
+
+    /// The tasks a card of my pile is about: "Braucht dich". A bundle of drafts stands for
+    /// proposals, not for tasks that wait.
+    pub fn needed(&self) -> Vec<u32> {
+        let Some(data) = self.data.as_ref().filter(|_| self.grouped()) else { return Vec::new() };
+        // In the pile's own order, whatever card was brought to the top since.
+        let mut cards: Vec<_> = data.items().filter(|item| !item.is_record() && !item.kind.is_time_kind() && !item.is_burst()).collect();
+        cards.sort_by(|a, b| crate::requests::compare(a, b, data));
+        cards.into_iter()
+            .filter_map(|item| item.task.as_ref().map(|task| task.num).or_else(|| item.request.as_ref()?.task))
+            .collect()
+    }
+
+    fn every_task(&self, needed: &[u32]) -> Vec<&Task> {
         let Some(data) = &self.data else {
             return Vec::new();
         };
+        let list = self.list();
         let project_ids = self.project_family(data);
-        let today = (self.screen == Screen::Today).then(crate::api::today);
+        let today = (list == Screen::Today).then(crate::api::today);
+        let all_done = list == Screen::Alle && !(self.board && self.full_width())
+            && (self.filter.show_done || self.filter.status == Some(Status::Done));
+        // What I finished today closes the list, unless the filter already lists everything done.
+        let done_today = self.by_status() && !all_done && self.filter.status.is_none();
         let mut tasks: Vec<_> = data
             .tasks
             .iter()
-            .chain(self.all_done.iter().filter(|_| self.screen == Screen::Alle && !self.board
-                && (self.filter.show_done || self.filter.status == Some(Status::Done))))
-            .filter(|task| match self.screen {
+            .chain(self.all_done.iter().filter(|_| all_done))
+            .chain(data.done.iter().filter(|task| done_today && !data.tasks.iter().any(|open| open.num == task.num)))
+            .filter(|task| match list {
                 Screen::Today => {
                     data.mine(task)
                         && matches!(task.status, Status::Todo | Status::Doing | Status::Review)
@@ -216,21 +328,27 @@ impl Model {
                 Screen::Project => data
                     .project(task)
                     .is_some_and(|p| project_ids.contains(&p.id.as_str())),
-                Screen::Alle => self.matches(data, task),
+                // By project, what is put off or only proposed stays out unless it is asked for.
+                Screen::Alle => self.matches(data, task)
+                    && (!self.by_project() || self.filter.status.is_some() || !matches!(task.status, Status::Backlog | Status::Draft)),
                 _ => false,
             })
             .collect();
-        if self.screen == Screen::Backlog {
+        if list == Screen::Backlog {
             // As the web Backlog: soonest to expire first, then tasks with a deadline, by date.
-            tasks.sort_by_key(|task| (self.group(task), task.due_on.clone(), task.expires_at, task.num));
+            tasks.sort_by_key(|task| (self.group_with(task, needed), task.due_on.clone(), task.expires_at, task.num));
         } else {
-            tasks.sort_by_key(|task| (self.group(task), std::cmp::Reverse(task.priority), task.num));
+            tasks.sort_by_key(|task| {
+                let group = self.group_with(task, needed);
+                let card = (group == group::NEED && self.by_status()).then(|| needed.iter().position(|num| *num == task.num));
+                (group, card, std::cmp::Reverse(task.priority), task.num)
+            });
         }
-        if self.screen == Screen::Alle {
+        if list == Screen::Alle {
             use crate::list_tools::Column;
             let sort = match self.order {
-                _ if self.table => self.sort,
-                Order::Importance => None,
+                _ if self.table && self.full_width() => self.sort,
+                Order::Importance | Order::Project => None,
                 Order::Due => Some((Column::Due, false)),
                 Order::Changed => Some((Column::Updated, true)),
             };
@@ -242,31 +360,66 @@ impl Model {
     }
 
     /// Heute lists work first, then what waits for approval. The Backlog lists
-    /// expiring tasks first, then those with a deadline. Aufgaben goes by status, as on the web.
-    pub fn group(&self, task: &Task) -> u8 {
-        match (self.screen, task.status) {
+    /// expiring tasks first, then those with a deadline. Aufgaben goes by status, what needs me first.
+    pub fn group(&self, task: &Task) -> u16 {
+        self.group_with(task, &self.needed())
+    }
+
+    pub fn group_with(&self, task: &Task, needed: &[u32]) -> u16 {
+        match (self.list(), task.status) {
             (Screen::Backlog, _) if task.due_on.is_some() => 1,
             (Screen::Today, Status::Review) => 1,
             (Screen::Alle, status) if self.by_status() => match status {
-                Status::Doing => 0,
-                Status::Review => 1,
-                Status::Todo => 2,
-                Status::Draft => 3,
-                Status::Backlog => 4,
-                _ => 5,
+                Status::Done => group::DONE,
+                _ if needed.contains(&task.num) => group::NEED,
+                Status::Draft => group::DRAFT,
+                Status::Backlog => group::BACKLOG,
+                _ if task.stuck() => group::WAITS,
+                Status::Doing => group::DOING,
+                Status::Review => group::REVIEW,
+                Status::Todo => group::OPEN,
+                _ => group::DONE,
             },
+            (Screen::Alle, _) if self.by_project() => {
+                let data = self.data.as_ref();
+                data.and_then(|data| data.project(task).and_then(|own| data.projects.iter().position(|p| p.id == own.id)))
+                    .and_then(|at| u16::try_from(at).ok()?.checked_add(group::PROJECT))
+                    .unwrap_or(group::NO_PROJECT)
+            }
             _ => 0,
         }
     }
 
-    /// Whether "Aufgaben" shows its list under status headings.
+    /// Whether the list goes under status headings.
     pub fn by_status(&self) -> bool {
-        self.screen == Screen::Alle && !self.table && !self.board && self.order == Order::Importance
+        self.grouped() && self.order == Order::Importance
+    }
+
+    /// Whether the list goes under the projects' names.
+    pub fn by_project(&self) -> bool {
+        self.grouped() && self.order == Order::Project
+    }
+
+    /// Whether the list has headings. Only there does it say what needs me.
+    pub fn grouped(&self) -> bool {
+        self.list() == Screen::Alle && !self.full_width() && matches!(self.order, Order::Importance | Order::Project)
     }
 
     /// The heading above a group of [`Self::group`].
-    pub fn group_title(&self, group: u8) -> &'static str {
-        match (self.screen, group) {
+    pub fn group_title(&self, group: u16) -> &str {
+        if self.by_project() {
+            let project = self.data.as_ref().and_then(|data| data.projects.get(usize::from(group.checked_sub(group::PROJECT)?)));
+            return project.map_or(messages::desks_no_project(), |project| &project.name);
+        }
+        match (self.list(), group) {
+            (Screen::Alle, group::NEED) => messages::desks_needs_you(),
+            (Screen::Alle, group::DOING) => messages::labels_status_doing(),
+            (Screen::Alle, group::OPEN) => messages::labels_status_todo(),
+            (Screen::Alle, group::WAITS) => messages::desks_waiting_group(),
+            (Screen::Alle, group::BACKLOG) => messages::labels_status_backlog(),
+            (Screen::Alle, group::DRAFT) => messages::desks_drafts(),
+            (Screen::Alle, group::DONE) if self.filter.show_done || self.filter.status.is_some() => messages::labels_status_done(),
+            (Screen::Alle, group::DONE) => messages::desks_done_today(),
             (Screen::Backlog, _) => messages::desktop_app_due_group(),
             _ => messages::labels_status_review(),
         }
@@ -274,7 +427,7 @@ impl Model {
 
     fn matches(&self, data: &Snapshot, task: &Task) -> bool {
         let f = &self.filter;
-        (self.board || f.status.is_none_or(|status| task.status == status))
+        ((self.board && self.full_width()) || f.status.is_none_or(|status| task.status == status))
         && f.tier.as_ref().is_none_or(|tier| data.project(task).is_some_and(|p| p.tier.as_ref() == Some(tier)))
         && f.person.as_ref().is_none_or(|handle| {
             if handle == "__none" { return task.assignee_id.is_none() && task.assignee.is_none(); }
@@ -439,7 +592,29 @@ impl Model {
         self.selected = self.selected.min(self.tasks().len().saturating_sub(1));
     }
 
+    /// How many people and agents stand still until this task moves: those waiting on its card,
+    /// and whoever holds a task it blocks.
+    pub fn holds_up(&self, num: u32, cards: &[crate::desks::DeskCard]) -> usize {
+        let Some(data) = &self.data else { return 0 };
+        let mut stopped: Vec<&str> = cards
+            .iter()
+            .filter(|card| card.task == Some(num))
+            .flat_map(|card| [card.from.as_deref(), card.to.as_deref()])
+            .flatten()
+            .chain(data.tasks.iter().filter(|task| task.blocked_by.contains(&num)).filter_map(|task| task.assignee.as_deref()))
+            .filter(|handle| *handle != data.me.handle)
+            .collect();
+        stopped.sort_unstable();
+        stopped.dedup();
+        stopped.len()
+    }
+
     pub fn show(&mut self, screen: Screen) {
+        match screen {
+            Screen::Today => self.day = true,
+            Screen::Alle => self.day = false,
+            _ => {}
+        }
         if self.screen != screen {
             self.screen = screen;
             self.selected = 0;
@@ -689,8 +864,11 @@ mod tests {
             Task { planned_on: Some("2020-01-01".into()), ..task(4, Status::Doing, Priority::Mid) },
             task(5, Status::Review, Priority::Mid),
         ]));
+        model.show(Screen::Today);
         assert_eq!(model.tasks().iter().map(|t| t.num).collect::<Vec<_>>(), vec![3, 4, 5]);
         model.show(Screen::Alle);
+        assert_eq!(model.tasks().len(), 4, "the draft is folded");
+        model.toggle_group(group::DRAFT);
         assert_eq!(model.tasks().len(), 5);
     }
 
@@ -705,10 +883,33 @@ mod tests {
         ]));
         model.show(Screen::Alle);
         let order = |model: &Model| model.tasks().iter().map(|t| t.num).collect::<Vec<_>>();
+        assert_eq!(order(&model), [3, 1, 4], "the backlog is folded");
+        assert_eq!(model.groups(), [(group::DOING, 1), (group::OPEN, 2), (group::BACKLOG, 1)]);
+        model.toggle_group(group::BACKLOG);
         assert_eq!(order(&model), [3, 1, 4, 2]);
         model.order = Order::Due;
         assert_eq!(order(&model), [1, 3, 2, 4], "no day comes last");
         assert!(!model.by_status());
+    }
+
+    #[test]
+    fn by_project_leaves_out_what_is_put_off() {
+        let mut model = Model::default();
+        let mut data = snapshot(vec![
+            task(1, Status::Todo, Priority::Low),
+            Task { project: Some("zwei".into()), ..task(2, Status::Todo, Priority::High) },
+            Task { project: Some("eins".into()), ..task(3, Status::Doing, Priority::Low) },
+            Task { project: Some("eins".into()), ..task(4, Status::Backlog, Priority::High) },
+            Task { project: Some("eins".into()), ..task(5, Status::Draft, Priority::High) },
+            Task { project: Some("eins".into()), ..task(6, Status::Todo, Priority::High) },
+        ]);
+        data.projects = ["eins", "zwei"].map(|slug| crate::api::Project { id: slug.into(), slug: slug.into(), name: slug.to_uppercase(), ..Default::default() }).into();
+        model.replace(data);
+        model.show(Screen::Alle);
+        model.order = Order::Project;
+        assert_eq!(model.tasks().iter().map(|t| t.num).collect::<Vec<_>>(), [6, 3, 2, 1]);
+        let titles: Vec<_> = model.groups().into_iter().map(|(group, count)| (model.group_title(group).to_string(), count)).collect();
+        assert_eq!(titles, [("EINS".to_string(), 2), ("ZWEI".into(), 1), (messages::desks_no_project().into(), 1)]);
     }
 
     #[test]
@@ -720,6 +921,7 @@ mod tests {
             task(4, Status::Todo, Priority::Low),
         ]);
         let mut model = Model::default();
+        model.show(Screen::Today);
         model.replace(snapshot.clone());
         assert_eq!(
             model.tasks().iter().map(|t| t.num).collect::<Vec<_>>(),
@@ -744,6 +946,36 @@ mod tests {
         model.replace(snapshot(vec![free, done, task(7, Status::Todo, Priority::Mid)]));
         model.show(Screen::Pinnwand);
         assert_eq!(model.tasks().iter().map(|t| t.num).collect::<Vec<_>>(), vec![5]);
+    }
+
+    #[test]
+    fn what_needs_me_comes_first_and_what_is_blocked_waits() {
+        let mut model = Model::default();
+        let mut data = snapshot(vec![
+            task(1, Status::Todo, Priority::Mid),
+            Task { blocked_by: vec![1], assignee: Some("lea".into()), ..task(2, Status::Doing, Priority::High) },
+            Task { blocker: Some("Kein Brennholz".into()), assignee: Some("lea".into()), ..task(3, Status::Todo, Priority::High) },
+            task(4, Status::Doing, Priority::Low),
+        ]);
+        let card = |id: &str, num: u32, tasks: &[Task]| InboxItem {
+            id: id.into(),
+            kind: InboxKind::Assigned,
+            task: tasks.iter().find(|task| task.num == num).cloned(),
+            ..Default::default()
+        };
+        data.inbox = vec![card("a", 1, &data.tasks)];
+        data.done = vec![task(9, Status::Done, Priority::Mid)];
+        model.replace(data);
+        assert_eq!(model.groups(), [(group::NEED, 1), (group::DOING, 1), (group::WAITS, 2), (group::DONE, 1)]);
+        assert_eq!(model.tasks().iter().map(|t| t.num).collect::<Vec<_>>(), [1, 4, 2, 3]);
+        assert_eq!(model.holds_up(1, &[]), 1, "one person holds what it blocks");
+        // Beside the pile the list stays the one that was open.
+        model.show(Screen::Today);
+        model.show(Screen::Inbox);
+        assert_eq!(model.list(), Screen::Today);
+        model.show(Screen::Alle);
+        model.show(Screen::Inbox);
+        assert_eq!(model.list(), Screen::Alle);
     }
 
     #[test]

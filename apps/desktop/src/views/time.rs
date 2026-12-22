@@ -19,71 +19,21 @@ use rune::{ScrollSpec, TextEdit, Tx, col, el, row};
 // Team PersonTimer, Project ProjectTime, Inbox InboxTime
 // ---------------------------------------------------------------------------
 
-/// Always-visible timer control in the rail (follows `zeit-design.md`).
-pub fn shell_timer(state: &State) -> El {
-    // Reminder: inside working hours with nothing running, say since when and
-    // offer the last thing tracked as one click.
-    if let (None, Some((since, last))) = (state.time.timer.as_ref(), state.time_idle_since()) {
-        let what = entry_label(&last).to_string();
-        let last_id = last.id.clone();
-        let reminder = messages::desktop_time_timer_idle_since(&since);
-        // One line, never wrapped: the last entry's name lives in the play button's label.
-        return tile(
-            row()
-                .key("shell-timer-reminder")
-                .w_full()
-                .h(40.0)
-                .pl(12.0)
-                .pr(6.0)
-                .gap(8.0)
-                .center_y()
-                .radius(14.0),
-        )
-        .child(bead(bernstein(), 6.0))
-        .child(
-            label(reminder, META, text_1())
-                .grow(1.0)
-                .min_w(0.0)
-                .truncate()
-                .role("button")
-                .focusable(true)
-                .press_on_return()
-                .on_press_tx(State::time_open_quick_start),
-        )
-        .child(round(
-            "shell-timer-resume",
-            &messages::desktop_time_start_named_timer(what),
-            &icons::PLAY,
-            move |s: &mut State, tx: &mut Tx| s.time_continue_entry(last_id.clone(), tx),
-        ));
+/// The timer in the bar: a clock that starts one, or what runs, with its stop button.
+pub fn shell_timer(state: &State, wide: bool) -> Option<El> {
+    if !state.time_on() {
+        return None;
     }
     let Some(entry) = state.time.timer.as_ref() else {
-        // What it does, not what was tracked: Heute and Zeit say that.
-        let idle_label = messages::desktop_time_start_timer();
-        return row()
-            .key("shell-timer-start")
-            .role("button")
-            .label(idle_label)
-            .focusable(true)
-            .press_on_return()
-            .w_full()
-            .h(32.0)
-            .px(10.0)
-            .gap(10.0)
-            .center_y()
-            .radius(12.0)
-            .hover_fill(fill_1())
-            .press_scale(0.98)
-            .motion(rune::tok::motion::SNAPPY)
-            .focus_ring(2.0, 1.0, strom().alpha(0.7))
-            .on_press_tx(State::time_open_quick_start)
-            .child(icon(&icons::CLOCK, 16.0, text_2()))
-            .child(label(idle_label, BODY, text_2()).grow(1.0).truncate())
-            .child(keycap(&crate::keys::hint("time.toggle")));
+        return Some(
+            round("shell-timer-start", messages::desktop_time_start_timer(), &icons::CLOCK, State::time_open_quick_start)
+                .size(36.0, 36.0)
+                .radius(12.0)
+                .help(messages::desktop_time_start_timer_shortcut()),
+        );
     };
-    let secs = state.time_elapsed_seconds();
     let too_long = state.time_is_too_long();
-    let digits = format_duration(secs, true);
+    let digits = format_duration(state.time_elapsed_seconds(), true);
     let title = entry
         .task
         .as_ref()
@@ -98,9 +48,9 @@ pub fn shell_timer(state: &State) -> El {
         .help(&title)
         .focusable(true)
         .press_on_return()
-        .grow(1.0)
         .min_w(0.0)
         .h(28.0)
+        .gap(8.0)
         .center_y()
         .on_press_tx(move |s: &mut State, tx| {
             if too_long {
@@ -111,66 +61,19 @@ pub fn shell_timer(state: &State) -> El {
                 s.time_open_screen(Tab::MeineZeit, None, None, tx);
             }
         })
-        .child(label(&title, META, text_2()).truncate().min_w(0.0));
-    tile(
-        row()
-            .key("shell-timer-running")
-            .w_full()
-            .min_h(44.0)
-            .pl(10.0)
-            .pr(6.0)
-            .gap(8.0)
-            .center_y()
-            .radius(14.0),
-    )
-    .child(bead(if too_long { glut() } else { strom() }, 6.0))
-    .child(label(digits, MONO, strom()))
-    .child(target)
-    .child(
-        round(
-            "shell-timer-stop",
-            if too_long { messages::desktop_time_review_timer() } else { messages::desktop_time_stop_timer() },
-            &icons::PAUSE,
-            if too_long {
-                State::time_open_too_long
-            } else {
-                State::time_stop_timer
-            },
-        )
-        .disabled(state.pending.is_some()),
-    )
-}
-
-/// Compact rail timer button (`ShellTimer collapsed`).
-pub fn compact_timer(state: &State) -> Option<El> {
-    if !state.time_on() {
-        return None;
-    }
-    Some(compact_timer_on(state))
-}
-
-fn compact_timer_on(state: &State) -> El {
-    if let Some(entry) = state.time.timer.as_ref() {
-        let caption = messages::desktop_time_stop_named_timer(entry
-                .task
-                .as_ref()
-                .map(|t| t.title.as_str())
-                .or_else(|| entry.project.as_ref().map(|p| p.name.as_str()))
-                .unwrap_or(messages::desktop_time_timer_running()));
-        lit(round(
-            "shell-timer-stop",
-            &caption,
-            &icons::PAUSE,
-            State::time_stop_timer,
-        ))
+        .child(label(digits, MONO, text_1()))
+        .children(wide.then(|| label(&title, META, text_2()).truncate().max_w(150.0)));
+    let (caption, stop): (_, fn(&mut State, &mut Tx)) = if too_long {
+        (messages::desktop_time_review_timer(), State::time_open_too_long)
     } else {
-        round(
-            "shell-timer-start",
-            messages::desktop_time_start_timer_shortcut(),
-            &icons::CLOCK,
-            State::time_open_quick_start,
-        )
-    }
+        (messages::desktop_time_stop_timer(), State::time_stop_timer)
+    };
+    Some(
+        lit(row().key("shell-timer-running").h(36.0).pl(11.0).pr(4.0).gap(8.0).center_y().radius(12.0))
+            .child(bead(if too_long { glut() } else { lamp() }, 7.0))
+            .child(target)
+            .child(round("shell-timer-stop", caption, &icons::PAUSE, stop).size(28.0, 28.0).disabled(state.pending.is_some())),
+    )
 }
 
 /// Tracked hours today in the Heute header (`TodayTime` in `Timer.tsx`).
@@ -772,8 +675,9 @@ pub fn checkbox(
         .a11y_selected(checked)
         .focusable(true)
         .press_on_return()
-        .h(32.0)
+        .min_h(32.0)
         .px(6.0)
+        .py(4.0)
         .gap(8.0)
         .center_y()
         .radius(8.0)
@@ -781,14 +685,14 @@ pub fn checkbox(
         .focus_ring(2.0, 1.0, strom().alpha(0.7))
         .on_press_tx(on_toggle)
         .child(
-            el().size(18.0, 18.0)
+            el().size(18.0, 18.0).min_w(18.0)
                 .radius(5.0)
                 .center()
                 .fill(if checked { strom() } else { shade(0.35) })
                 .border(1.0, if checked { strom() } else { line_strong() })
-                .children(checked.then(|| icon(&icons::CHECK, 12.0, on_chrome()))),
+                .children(checked.then(|| icon(&icons::CHECK, 12.0, on_strom()))),
         )
-        .child(label(caption, META, text_1()))
+        .child(label(caption, META, text_1()).wrap().min_w(0.0).shrink())
 }
 
 pub fn period_nav(
@@ -1662,6 +1566,11 @@ pub fn view(state: &State, look: Look) -> El {
                     .on_layout(|s: &mut State, rect| s.time.page_viewport = rect)
                     .gap(14.0)
                     .child(col().key("zeit-body").w_full().gap(14.0).child(body)),
+            )
+            // What acts on the picked entries stays in sight, however long the day is.
+            .children(
+                (state.time.tab == Tab::MeineZeit && state.time.layout == ZeitLayout::Liste && !state.time.selected_ids.is_empty())
+                    .then(|| col().w_full().px(16.0).pt(8.0).pb(14.0).child(bulk_float_bar(state))),
             ),
     )
 }
@@ -1691,9 +1600,6 @@ fn meine_zeit_view(state: &State) -> El {
     match state.time.layout {
         ZeitLayout::Liste => {
             content = content.child(der_tag_section(state));
-            if !state.time.selected_ids.is_empty() {
-                content = content.child(bulk_float_bar(state));
-            }
         }
         ZeitLayout::Raster => {
             content = content.child(super::time_grid::week_view(state));

@@ -1263,7 +1263,7 @@ pub fn view(state: &State, look: Look) -> El {
     // As wide as Team and Verlauf, so the tabs stay put when switching between them.
     super::pages::page(look, "agents", COLUMN + 32.0,
         col().w_full().grow(1.0).min_h(0.0)
-            .child(super::pages::team_head(Screen::Agents, messages::desktop_agents_agents_intro().into(), None))
+            .child(header(messages::nav_agents(), Some(messages::desktop_agents_agents_intro().into()), None))
             .child(col().key("agents-list").w_full().grow(1.0).min_h(0.0).px(16.0).gap(28.0).pb(48.0)
                 .scroll(rune::ScrollSpec { stick_bottom: false })
                 .child(hero)

@@ -9,7 +9,7 @@ use rune::{Align, Side};
 const TRIGGER: &str = "snooze-open";
 
 /// The key hint under the card, which is also the button for it.
-pub(super) fn trigger(state: &State, item: &InboxItem) -> Option<El> {
+pub(super) fn trigger(state: &State, item: &InboxItem, keys: bool) -> Option<El> {
     let open = state.snooze.is_some();
     state.snoozable(item).then(|| {
         row()
@@ -30,8 +30,8 @@ pub(super) fn trigger(state: &State, item: &InboxItem) -> Option<El> {
             .on_press_tx(|state: &mut State, tx| {
                 state.open_snooze(false, tx);
             })
-            .child(keycap(&crate::keys::hint("inbox.snooze")))
-            .child(label(messages::web_inbox_snooze(), META, if open { text_2() } else { text_3() }))
+            .children(keys.then(|| keycap(&crate::keys::hint("inbox.snooze"))))
+            .child(label(messages::web_inbox_snooze(), META, text_2()))
     })
 }
 

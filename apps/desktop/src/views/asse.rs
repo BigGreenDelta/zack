@@ -1483,7 +1483,7 @@ pub(super) fn agent_mark(caption: &str) -> El {
         .gap(6.0)
         .center_y()
         .child(
-            icon(&icons::SPARK, 11.0, text_2()),
+            icon(&icons::BOT, 11.0, text_2()),
         )
         .child(label(caption, MONO, text_2()))
 }
@@ -3198,7 +3198,7 @@ mod tests {
         // Open task panel, then open WinCapture from palette.
         state.open_panel(task, &mut tx);
         state.open_win_capture(None, None, &mut tx);
-        let look = Look { vibrancy: false, blur: false, reduced: false, width: 1200.0 };
+        let look = Look { reduced: false, width: 1200.0, ..Look::plain(&state) };
         assert!(!modal_overlays(&state, look).is_empty());
         assert!(state.panel.is_some());
 
