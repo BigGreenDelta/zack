@@ -143,23 +143,38 @@ export function useLiveInvalidation() {
   const queries = useQueryClient();
   useEffect(() => {
     let timer: ReturnType<typeof setTimeout> | undefined;
+    let work = false;
+    let chat = false;
     const flush = () => {
       if (queries.isMutating() > 0) {
         timer = setTimeout(flush, 150);
         return;
       }
       timer = undefined;
-      void queries.invalidateQueries({ queryKey: ["op"] });
-      // The 24h pulse is a plain GET, not an op: a finished agent task or a
-      // new link shows up there live too.
-      void queries.invalidateQueries({ queryKey: ["pulse"] });
+      if (chat) void queries.invalidateQueries({ queryKey: ["relay"] });
+      if (work) {
+        void queries.invalidateQueries({ queryKey: ["op"] });
+        // The 24h pulse is a plain GET, not an op: a finished agent task or a
+        // new link shows up there live too.
+        void queries.invalidateQueries({ queryKey: ["pulse"] });
+      }
+      work = chat = false;
     };
     const schedule = () => {
       timer ??= setTimeout(flush, 80);
     };
     const stream = new EventSource("/api/v1/stream");
-    stream.addEventListener("message", schedule);
-    stream.addEventListener("open", schedule);
+    stream.addEventListener("message", (event) => {
+      // A chat message changes no work, and work changes no chat.
+      if (JSON.parse(event.data).entity === "relay") chat = true;
+      else work = true;
+      schedule();
+    });
+    // Connected (again): anything may have happened before.
+    stream.addEventListener("open", () => {
+      work = chat = true;
+      schedule();
+    });
     return () => {
       stream.close();
       if (timer) clearTimeout(timer);

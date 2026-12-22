@@ -88,7 +88,10 @@ pub struct Contact {
     pub notes: Option<String>,
     pub archived_at: Option<String>,
     pub owner: Option<Person>,
+    pub last_interaction_at: Option<String>,
     pub last_interaction_title: Option<String>,
+    #[serde(default)]
+    pub meeting_count: u32,
 }
 
 /// One meeting, call, mail or note in a contact's history.

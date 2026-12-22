@@ -490,6 +490,8 @@ export function stream(request: Request) {
         const viewer = ctx.actor.ownerId ?? ctx.actor.id;
         function sendEvent(event: LiveEvent) {
           if (event.audience && !event.audience.includes(viewer)) return;
+          // Chat is personal: an agent does not learn that its person writes.
+          if (event.entity === "relay" && viewer !== ctx.actor.id) return;
           send(`data: ${JSON.stringify(streamedEvent(event))}\n\n`);
         }
         async function revalidate() {

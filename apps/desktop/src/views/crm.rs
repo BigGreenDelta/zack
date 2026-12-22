@@ -1020,6 +1020,19 @@ fn when(contact: &Contact) -> Option<El> {
     contact.next_step_on.as_deref().map(|day| label(day_text(day), META, if overdue(contact) { glut_ink() } else { text_2() }))
 }
 
+/// When something last happened with them, what it was on hover, and how many meetings.
+fn last(contact: &Contact) -> (Option<El>, Option<El>) {
+    let at = super::ago(contact.last_interaction_at.as_deref()).map(|text| {
+        let at = label(text, META, text_2()).truncate();
+        match &contact.last_interaction_title {
+            Some(title) => at.help(title),
+            None => at,
+        }
+    });
+    let meetings = (contact.meeting_count > 0).then(|| label(messages::desktop_crm_meetings(i64::from(contact.meeting_count)), META, text_3()).truncate());
+    (at, meetings)
+}
+
 fn contact_row(state: &State, contact: &Contact, table: bool, neighbours: [Option<String>; 2]) -> El {
     let id = contact.id.clone();
     let stage = stage_button(&format!("crm-row-stage-{id}"), contact.stage, &messages::desktop_crm_stage_of(&contact.name), Pick::Stage(id.clone()), true);
@@ -1051,6 +1064,7 @@ fn contact_row(state: &State, contact: &Contact, table: bool, neighbours: [Optio
                 true
             })
     };
+    let (last_at, meetings) = last(contact);
     let archived = || contact.archived_at.as_ref().map(|_| label(messages::desktop_crm_archived_mark(), META, text_3()));
     let item = if table {
         // The role is in the open contact; here the company says who it is.
@@ -1072,6 +1086,9 @@ fn contact_row(state: &State, contact: &Contact, table: bool, neighbours: [Optio
                 .children(sub.map(|sub| label(sub, META, text_2()).truncate())))
             .child(row().w(STAGE_W).child(stage))
             .child(next.children(when(contact)))
+            .child(col().w(LAST_W).gap(1.0)
+                .child(last_at.unwrap_or_else(|| label("–", META, text_3())))
+                .children(meetings))
             .child(col().w(VALUE_W).items_end().gap(4.0).children(value)
                 .children(owner.map(|owner| avatar(Some(owner), 18.0).help(owner.display()))))
     } else {
@@ -1088,12 +1105,16 @@ fn contact_row(state: &State, contact: &Contact, table: bool, neighbours: [Optio
                 .child(label(contact.next_step.as_deref().unwrap_or_default(), META, text_1()).grow(1.0).w(0.0).min_w(0.0).wrap().max_lines(2))
                 .children(when(contact)));
         }
+        if last_at.is_some() {
+            item = item.child(row().w_full().gap(12.0).justify_end().children(meetings).children(last_at));
+        }
         item
     };
     row_actions(&contact.id).menu(item)
 }
 
 const STAGE_W: f32 = 104.0;
+const LAST_W: f32 = 98.0;
 const VALUE_W: f32 = 84.0;
 
 /// The CRM tab of a project's page; `width` is what the page's column leaves it.
@@ -1131,6 +1152,7 @@ pub fn view(state: &State, width: f32) -> El {
             .child(head(messages::desktop_crm_person()).grow(1.3).w(0.0))
             .child(head(messages::desktop_crm_stage()).w(STAGE_W))
             .child(head(messages::desktop_crm_next()).grow(1.7).w(0.0))
+            .child(head(messages::desktop_crm_last()).w(LAST_W))
             .child(row().w(VALUE_W).justify_end().child(head(messages::desktop_crm_value()))));
     }
     for (index, contact) in rows.iter().enumerate() {
@@ -1304,6 +1326,28 @@ mod tests {
         state.projects.crm.archived = true;
         state.load_crm();
         assert_eq!(names(&state).last().map(String::as_str), Some("Ruth Albers"));
+    }
+
+    #[test]
+    fn a_contact_carries_its_last_activity_from_the_server_into_the_list() {
+        // As `/api/v1/crm/contacts` answers (packages/core/src/crm.ts).
+        let row = |at: &str| serde_json::from_str::<Contact>(&format!(
+            r#"{{"id":"c","name":"Ida Holm","stage":"lead","lastInteractionAt":{at},"lastInteractionTitle":null,"meetingCount":2}}"#
+        )).unwrap();
+        let day = (chrono::Utc::now() - chrono::TimeDelta::days(3)).to_rfc3339();
+        let contact = row(&format!("\"{day}\""));
+        assert_eq!((contact.last_interaction_at.as_deref(), contact.meeting_count), (Some(day.as_str()), 2));
+        assert_eq!(super::ago(row("null").last_interaction_at.as_deref()), None);
+
+        // Something logged just now is the last activity, in the list behind the contact too.
+        let (mut state, mut tx) = crm_state();
+        let listed = |state: &State| state.projects.crm.contacts().iter().find(|c| c.id == "crm-3").unwrap().clone();
+        assert!(listed(&state).last_interaction_at.is_none());
+        state.crm_open("crm-3", &mut tx);
+        state.projects.crm.open.as_mut().unwrap().log.title.replace_text("Erstes Treffen");
+        state.crm_log(&mut tx);
+        assert!(listed(&state).last_interaction_at.is_some());
+        assert_eq!(listed(&state).meeting_count, 1);
     }
 
     #[test]

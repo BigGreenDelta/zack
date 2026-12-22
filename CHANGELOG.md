@@ -8,6 +8,9 @@ All notable changes to Zack are listed here. The format follows
 
 - Facts an agent brings along when it connects (`doc.import`) count at once on pages that exist, as with `doc.remember`. They used to wait, unseen by search and other agents, in a review nobody was told about. A new page still waits for a person, and a batch can still be taken back as a whole.
 - The keys page says what is missing when the server cannot store keys yet.
+- The chat shows what you have not read, also without push: a count on its icon (on a phone on Mehr and the Chat row) and on each conversation, for direct messages and messages that name you. Opening the chat goes to the newest unread conversation, and what you read is read on all your devices. Nobody else sees what is unread or that you read it.
+- The desktop app has the chat icon with the same count beside your account; it opens the chat in the browser.
+- Contacts in the desktop app show the last activity and the number of meetings, as on the web.
 
 ## [0.7.0] - 2026-12-22
 

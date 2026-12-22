@@ -221,6 +221,7 @@ pub fn compact_rail(state: &State, look: Look, insets: rune::ChromeInsets) -> El
             })
             .child(icon(&icons::PLUS, 16.0, on_chrome())),
     )
+    .child(super::chat_button(state))
     .child(round("settings-open", crate::i18n::messages::shell_settings(), &icons::SETTINGS, State::open_settings))
     .children(
         state

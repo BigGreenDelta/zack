@@ -1,4 +1,4 @@
-import { and, eq, sql } from "drizzle-orm";
+import { and, eq, like, sql } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { LiveEvent } from "../src/contract.ts";
 import * as schema from "../src/db/schema.ts";
@@ -12,6 +12,8 @@ import {
   dmChannel,
   listRelayChannels,
   listRelayMessages,
+  listRelayUnread,
+  markRelayRead,
   parseChannel,
   readRelayMessage,
   relayBacklog,
@@ -194,6 +196,102 @@ describe("direct messages", () => {
     await expect(
       sendRelayMessage(ctx(leo), { to: "@jp", body: "x".repeat(4001) }),
     ).rejects.toMatchObject({ code: "validation" });
+  });
+});
+
+describe("unread", () => {
+  const unreadOf = async (actor: Actor) =>
+    Object.fromEntries(
+      (await listRelayUnread(ctx(actor))).map((c) => [c.channel, c.count]),
+    );
+
+  it("marks what is addressed to a person until they open it, without push", async () => {
+    const dm = dmChannel(leo.id, mia.id);
+    const first = await sendRelayMessage(ctx(leo), { to: "mia", body: "Eins" });
+    const second = await sendRelayMessage(ctx(leo), {
+      to: "mia",
+      body: "Zwei",
+    });
+    events.length = 0;
+    const called = await sendRelayMessage(ctx(leo), {
+      channel: "room:umzug",
+      body: "@mia @scout wer hat den Schlüssel?",
+    });
+    // A room nobody is named in stays quiet, for everyone.
+    await sendRelayMessage(ctx(leo), {
+      channel: "room:leise",
+      body: "Nur so.",
+    });
+    expect(await unreadOf(mia)).toEqual({ [dm]: 2, "room:umzug": 1 });
+    expect(events.map((e) => e.audience)).toEqual([[mia.id], []]);
+    const { channels } = await listRelayChannels(ctx(mia));
+    expect(channels.find((c) => c.channel === dm)?.unread).toBe(2);
+    expect(channels.find((c) => c.channel === "room:umzug")?.unread).toBe(1);
+    expect(channels.find((c) => c.channel === "room:leise")).not.toHaveProperty(
+      "unread",
+    );
+    // An agent hears through its signals, as before, and carries no mark.
+    expect(await unreadOf(scout)).toEqual({});
+
+    // Seen up to the first: the second came in after that and stays.
+    events.length = 0;
+    await markRelayRead(ctx(mia), first.id);
+    expect(await unreadOf(mia)).toEqual({ [dm]: 1, "room:umzug": 1 });
+    // Her other devices hear it. Leo must not learn that she read.
+    expect(events).toHaveLength(1);
+    expect(events[0]).toMatchObject({ audience: [mia.id], op: "relay.read" });
+    await markRelayRead(ctx(mia), second.id);
+    await markRelayRead(ctx(mia), called.id);
+    expect(await unreadOf(mia)).toEqual({});
+    // Nothing left to read: no event, so no device refetches for nothing.
+    events.length = 0;
+    await markRelayRead(ctx(mia), second.id);
+    expect(events).toEqual([]);
+  });
+
+  it("keeps a person's marks from everyone else", async () => {
+    const sent = await sendRelayMessage(ctx(leo), {
+      to: "mia",
+      body: "Nur für dich",
+    });
+    for (const other of [leo, jp, scout, builder]) {
+      expect(await unreadOf(other)).not.toHaveProperty(sent.channel);
+      const { channels } = await listRelayChannels(ctx(other));
+      const row = channels.find((c) => c.channel === sent.channel);
+      expect(row?.unread).toBeUndefined();
+      if (other !== leo)
+        await expect(markRelayRead(ctx(other), sent.id)).rejects.toMatchObject({
+          code: "not_found",
+        });
+    }
+    // The sender opening the thread reads nothing on her behalf.
+    await markRelayRead(ctx(leo), sent.id);
+    expect(await unreadOf(mia)).toEqual({ [sent.channel]: 1 });
+    await markRelayRead(ctx(mia), sent.id);
+  });
+
+  it("lists an unread conversation behind a hundred newer ones", async () => {
+    const old = await sendRelayMessage(ctx(leo), {
+      channel: "room:vergraben",
+      body: "@mia noch offen?",
+    });
+    await database.db.insert(schema.relayMessage).values(
+      Array.from({ length: 101 }, (_, i) => ({
+        channel: `room:neu-${i}`,
+        senderId: jp.id,
+        body: "neu",
+      })),
+    );
+    const buried = async () =>
+      (await listRelayChannels(ctx(mia))).channels.filter(
+        (c) => c.channel === old.channel,
+      );
+    expect(await buried()).toMatchObject([{ unread: 1 }]);
+    await markRelayRead(ctx(mia), old.id);
+    expect(await buried()).toEqual([]);
+    await database.db
+      .delete(schema.relayMessage)
+      .where(like(schema.relayMessage.channel, "room:neu-%"));
   });
 });
 

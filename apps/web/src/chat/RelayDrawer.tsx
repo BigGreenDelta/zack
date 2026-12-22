@@ -15,6 +15,7 @@ import { useLanguage } from "../i18n";
 import { useOpenTask } from "../shell/shell-state";
 import { Avatar } from "../ui/Avatar";
 import { Button } from "../ui/Button";
+import { CountBadge, countInRow, countOnIcon } from "../ui/CountBadge";
 import { cx } from "../ui/cx";
 import {
   IconArrowUp,
@@ -31,7 +32,9 @@ import {
   type Actor,
   channelsQuery,
   type Message,
+  markRead,
   parseRelayResponse,
+  unreadCount,
 } from "./relay";
 
 /**
@@ -229,6 +232,9 @@ export function Drawer({
   const thread = useQuery({
     queryKey: ["relay", "messages", channel],
     queryFn: () => fetchRelayMessages(channel),
+    // The stream only runs while the chat is open: what came in meanwhile is
+    // fetched on every opening.
+    staleTime: 0,
   });
   // A DM opened by handle (@jp) settles on its canonical name (dm:…).
   const current = thread.data?.channel ?? channel;
@@ -244,21 +250,46 @@ export function Drawer({
     ? actors.find((a) => `@${a.handle}` === channel)
     : partnerOf(current);
 
+  const channels = directory.data?.channels ?? [];
+  const unreadOf = (match: (c: (typeof channels)[number]) => boolean) =>
+    channels.find(match)?.unread ?? 0;
+  const unreadHere = unreadOf((c) => c.channel === current);
+  const lastId = thread.data?.messages.at(-1)?.id;
+  // Read is what is on screen: a tab in the background marks nothing until
+  // someone looks at it again.
+  useEffect(() => {
+    if (!unreadHere || !lastId) return;
+    const read = () => {
+      if (document.visibilityState === "visible")
+        void markRead(queries, lastId);
+    };
+    read();
+    document.addEventListener("visibilitychange", read);
+    return () => document.removeEventListener("visibilitychange", read);
+  }, [unreadHere, lastId, queries]);
+
   // The live tunnel: one SSE connection while the drawer is open.
   useEffect(() => {
     const stream = new EventSource("/api/v1/relay/stream");
     let timer: ReturnType<typeof setTimeout> | undefined;
     stream.addEventListener("message", (event) => {
       const message = JSON.parse(event.data) as Message;
-      queries.setQueryData<{ channel: string; messages: Message[] }>(
-        ["relay", "messages", channel],
-        (previous) =>
-          previous &&
-          previous.channel === message.channel &&
-          !previous.messages.some((m) => m.id === message.id)
-            ? { ...previous, messages: [...previous.messages, message] }
-            : previous,
+      const shown = queries.setQueryData<{
+        channel: string;
+        messages: Message[];
+      }>(["relay", "messages", channel], (previous) =>
+        previous &&
+        previous.channel === message.channel &&
+        !previous.messages.some((m) => m.id === message.id)
+          ? { ...previous, messages: [...previous.messages, message] }
+          : previous,
       );
+      // Read as it arrives in front of me, before a count could flash up.
+      if (
+        shown?.channel === message.channel &&
+        document.visibilityState === "visible"
+      )
+        void markRead(queries, message.id);
       timer ??= setTimeout(() => {
         timer = undefined;
         void queries.invalidateQueries({ queryKey: ["relay", "channels"] });
@@ -310,11 +341,14 @@ export function Drawer({
     return () => window.removeEventListener("keydown", onKey);
   }, [close]);
 
-  const rooms = (directory.data?.channels ?? []).filter(
-    (c) => !c.channel.startsWith("dm:"),
-  );
+  const rooms = channels.filter((c) => !c.channel.startsWith("dm:"));
   const people = actors.filter((a) => a.id !== me && a.kind === "human");
   const agents = actors.filter((a) => a.id !== me && a.kind === "agent");
+  const unreadFrom = (a: Actor) => unreadOf((c) => c.with?.id === a.id);
+  const elsewhere = unreadCount(directory.data) - unreadHere;
+  /** The phone's list is a native select: the count follows the name. */
+  const option = (name: string, unread = 0) =>
+    unread ? `${name} (${unread})` : name;
   const handle = byId.get(me ?? "")?.handle;
   const hint = `zack chat listen${handle ? ` --with @${handle}` : ""}`;
 
@@ -345,9 +379,10 @@ export function Drawer({
                 <span className="grid w-5 shrink-0 place-items-center font-mono text-[13px] text-text-3">
                   #
                 </span>
-                <span className="truncate">
+                <span className="min-w-0 flex-1 truncate">
                   {label(c.channel, null).replace(/^# /, "")}
                 </span>
+                <CountBadge count={c.unread ?? 0} className={countInRow} />
               </Entry>
             ))}
           </Section>
@@ -360,7 +395,8 @@ export function Drawer({
                   onClick={() => setChannel(`@${a.handle}`)}
                 >
                   <Avatar actor={a} size="xs" />
-                  <span className="truncate">{a.name}</span>
+                  <span className="min-w-0 flex-1 truncate">{a.name}</span>
+                  <CountBadge count={unreadFrom(a)} className={countInRow} />
                 </Entry>
               ))}
             </Section>
@@ -384,7 +420,9 @@ export function Drawer({
                   <span className="min-w-0 flex-1 truncate font-mono text-meta">
                     @{a.handle}
                   </span>
-                  {a.listening ? (
+                  {unreadFrom(a) > 0 ? (
+                    <CountBadge count={unreadFrom(a)} className={countInRow} />
+                  ) : a.listening ? (
                     <span className="flex shrink-0 items-center pr-1">
                       <span aria-hidden="true" className="live-dot" />
                       <span className="sr-only">{t.listening}</span>
@@ -448,30 +486,33 @@ export function Drawer({
                 </p>
               )}
             </div>
-            <select
-              aria-label={t.title}
-              value={current}
-              onChange={(event) => setChannel(event.target.value)}
-              className="select-field well ml-auto h-10 max-w-40 rounded-control pl-3 text-meta md:hidden"
-            >
-              {rooms.map((c) => (
-                <option key={c.channel} value={c.channel}>
-                  {label(c.channel, null)}
-                </option>
-              ))}
-              {[...people, ...agents].map((a) => (
-                <option key={a.id} value={`@${a.handle}`}>
-                  @{a.handle}
-                </option>
-              ))}
-              {!rooms.some((c) => c.channel === current) &&
-                !current.startsWith("dm:") && (
-                  <option value={current}>{label(current, null)}</option>
+            <div className="relative ml-auto md:hidden">
+              <select
+                aria-label={t.title}
+                value={current}
+                onChange={(event) => setChannel(event.target.value)}
+                className="select-field well h-10 max-w-40 rounded-control pl-3 text-meta"
+              >
+                {rooms.map((c) => (
+                  <option key={c.channel} value={c.channel}>
+                    {option(label(c.channel, null), c.unread)}
+                  </option>
+                ))}
+                {[...people, ...agents].map((a) => (
+                  <option key={a.id} value={`@${a.handle}`}>
+                    {option(`@${a.handle}`, unreadFrom(a))}
+                  </option>
+                ))}
+                {!rooms.some((c) => c.channel === current) &&
+                  !current.startsWith("dm:") && (
+                    <option value={current}>{label(current, null)}</option>
+                  )}
+                {current.startsWith("dm:") && (
+                  <option value={current}>{label(current, partner)}</option>
                 )}
-              {current.startsWith("dm:") && (
-                <option value={current}>{label(current, partner)}</option>
-              )}
-            </select>
+              </select>
+              <CountBadge count={elsewhere} className={countOnIcon} />
+            </div>
             <Kbd keys={keys} className="ml-auto max-md:hidden" />
             <Button
               variant="ghost"
