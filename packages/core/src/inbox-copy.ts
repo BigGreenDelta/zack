@@ -41,7 +41,22 @@ export type AgentConnectedData =
       agentHandle: string;
       /** When it last worked. */
       since: string;
-    };
+    }
+  | SwitchedOffData;
+
+/** Someone was switched off, and this stands still since. */
+export type SwitchedOffData = {
+  kind: "off";
+  actorId: string;
+  handle: string;
+  /** `@handle` of an agent, a person's name. */
+  name: string;
+  agent: boolean;
+  /** Open tasks nobody works on. */
+  tasks: { id: string; num: number; title: string }[];
+  /** Routines that no longer run. */
+  routines: { id: string; title: string }[];
+};
 
 export type TimeBudgetData = {
   projectName: string;
@@ -163,6 +178,35 @@ export function formatAgentConnected(
       handle: data.agentHandle,
       since: formatDayMonthYear(language, data.since),
     });
+  if (data.kind === "off") {
+    const list = (items: string[]) =>
+      t(language, "serverInbox.offList", {
+        items: items
+          .slice(0, 3)
+          .map((item) => (item.length > 60 ? `${item.slice(0, 59)}…` : item))
+          .join(", "),
+        more: Math.max(0, items.length - 3),
+      });
+    return [
+      t(language, "serverInbox.off", { name: data.name }),
+      ...(data.tasks.length
+        ? [
+            t(language, "serverInbox.offTasks", {
+              list: list(
+                data.tasks.map(({ num, title }) => `Z-${num} ${title}`),
+              ),
+            }),
+          ]
+        : []),
+      ...(data.routines.length
+        ? [
+            t(language, "serverInbox.offRoutines", {
+              list: list(data.routines.map(({ title }) => title)),
+            }),
+          ]
+        : []),
+    ].join(" ");
+  }
   return t(language, "serverInbox.agentConnected", {
     actor: data.actorName,
     harness: data.harness,
@@ -474,6 +518,16 @@ export function localizeInboxRow<
           },
           language,
         ),
+      };
+    if (
+      meta.kind === "off" &&
+      Array.isArray(meta.tasks) &&
+      Array.isArray(meta.routines)
+    )
+      return {
+        ...row,
+        meetingLate,
+        title: formatAgentConnected(meta as SwitchedOffData, language),
       };
     if (meta.kind === "reused_pairing") {
       return {

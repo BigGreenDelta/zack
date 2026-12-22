@@ -43,10 +43,8 @@ import {
   getTask,
   human,
   limit,
-  notify,
   projectRef,
   recordId,
-  reviewers,
   stamp,
   type Task,
   taskRef,
@@ -1050,16 +1048,18 @@ const finish = defineRunOp({
           });
       }
     }
+    // What stopped it is the blocker, said once, below.
+    const stuck = !cancelled && state !== "succeeded";
     const report = handoffId
       ? []
-      : t3 && state === "blocked" && !bullets.length && !branch && !url
-        ? [evidence]
-        : [
-            ...bullets.map((line) => `- ${line}`),
-            `- ${t(language, "runner.reportEvidence", { evidence })}`,
-            ...(branch ? [`- Branch: ${branch}`] : []),
-            ...(url ? [`- PR: ${url}`] : []),
-          ];
+      : [
+          ...bullets.map((line) => `- ${line}`),
+          ...(stuck
+            ? []
+            : [`- ${t(language, "runner.reportEvidence", { evidence })}`]),
+          ...(branch ? [`- Branch: ${branch}`] : []),
+          ...(url ? [`- PR: ${url}`] : []),
+        ];
     // Use several short comments when the report exceeds one comment's limit.
     let body = "";
     for (const line of report) {
@@ -1078,18 +1078,21 @@ const finish = defineRunOp({
       const review = await transition(ctx, task, "review");
       if (task.previousRun)
         await ctx.audit.update("task", review, { previousRun: null });
-      await notify(ctx, review, "approval", await reviewers(ctx, review));
     } else if (current) {
       const queued = await transition(ctx, task, "todo");
-      await ctx.audit.update("task", queued, {
-        blocker: handoffId
-          ? handoffBlocker(language, handoffId, state === "cancelled")
-          : cancelled
-            ? run.workerId
-              ? t(language, "serverErrors.runCancelledCheckState")
-              : t(language, "runner.cancelledEvidence", { evidence })
-            : evidence,
-      });
+      const blocker = handoffId
+        ? handoffBlocker(language, handoffId, state === "cancelled")
+        : cancelled
+          ? run.workerId
+            ? t(language, "serverErrors.runCancelledCheckState")
+            : t(language, "runner.cancelledEvidence", { evidence })
+          : evidence;
+      const blocked = await ctx.audit.update("task", queued, { blocker });
+      // The queue skips the task from here on: its giver has to hear.
+      if (stuck) {
+        checkText(ctx, "comment", blocker);
+        await addComment(ctx, blocked, { kind: "blocker", body: blocker });
+      }
     }
     return ctx.audit.update("agent_run", run, {
       state,

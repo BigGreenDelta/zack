@@ -8,6 +8,10 @@ All notable changes to Zack are listed here. The format follows
 
 - Facts an agent brings along when it connects (`doc.import`) count at once on pages that exist, as with `doc.remember`. They used to wait, unseen by search and other agents, in a review nobody was told about. A new page still waits for a person, and a batch can still be taken back as a whole.
 - The keys page says what is missing when the server cannot store keys yet.
+- Whoever gave a task hears when it stops. An agent's run that ends blocked puts one card in their Inbox with the reason; **Resolved** queues the task again. A blocker that names nobody reaches the person whose task it is, else the one who gave it.
+- A task set to review waits for the person who gave it, whatever its weight. Until now only big tasks asked, and only the workspace owner.
+- An agent no longer decides alone whether a task lapses: before a backlog task a person gave it goes into the trash, that person is asked.
+- Switching an agent off gives its open tasks back to the board and tells whoever gave them, in one card. A routine that cannot run because its agent is off tells the person who scheduled it, once. When a person is switched off or removed, the reviews and blockers waiting for them go on to somebody who can decide.
 
 ## [0.7.0] - 2026-12-22
 

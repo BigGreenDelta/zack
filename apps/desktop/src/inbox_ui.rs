@@ -4,7 +4,7 @@
 
 use crate::i18n::messages;
 use crate::{
-    State, Submitted,
+    Screen, State, Submitted,
     api::{Comment, Edit, InboxItem, InboxKind, Task},
     card::{CardOption, Dir, Run},
     requests::{self, Choice, Field, Reply, RequestEdit, Secret},
@@ -304,7 +304,9 @@ impl State {
                 false
             }
             Run::Open => {
-                if let Some(task) = item.task {
+                if item.stands_still() {
+                    self.open_standstill(&item, tx);
+                } else if let Some(task) = item.task {
                     self.open_panel(task, tx);
                 }
                 false
@@ -746,10 +748,33 @@ impl State {
         }
     }
 
+    /// What stands still since someone was switched off: the one task, else the list the tasks
+    /// are in, else the routines (`openOff` in `agent.card.tsx`).
+    fn open_standstill(&mut self, item: &InboxItem, tx: &mut Tx) {
+        let meta = item.patch.clone().unwrap_or_default();
+        let nums: Vec<u32> = meta["tasks"]
+            .as_array()
+            .map(|tasks| tasks.iter().filter_map(|task| u32::try_from(task["num"].as_u64()?).ok()).collect())
+            .unwrap_or_default();
+        match nums[..] {
+            [] => self.show_heute_routines(tx),
+            [num] => self.open_task(num, tx),
+            _ if meta["agent"].as_bool() == Some(true) => self.show(Screen::Pinnwand, tx),
+            _ => {
+                self.show(Screen::Alle, tx);
+                self.model.filter.person = meta["handle"].as_str().map(str::to_string);
+            }
+        }
+    }
+
     /// O: the task behind the top card in the detail panel.
     pub fn open_card_task(&mut self, tx: &mut Tx) -> bool {
         // A burst stands for many tasks: each opens from its row in the opened card.
         let Some(item) = self.card().cloned().filter(|item| !item.is_burst()) else { return false };
+        if item.stands_still() {
+            self.open_standstill(&item, tx);
+            return true;
+        }
         // A meeting card opens its meeting's page.
         if let Some(card) = &item.meeting {
             let id = card.id.clone();

@@ -4,9 +4,9 @@ import type { AreaState } from "../area-definitions.ts";
 import type { Db } from "../db/index.ts";
 import * as s from "../db/schema.ts";
 import { liveMeeting } from "../meetings/visibility.ts";
-import type { OpContext } from "./define.ts";
+import type { OpContext, RunContext } from "./define.ts";
+import { personFor } from "./fields.ts";
 import { activeActor } from "./recipients.ts";
-import { personOf } from "./records.ts";
 
 /** An agent that has not come back for this long no longer does anybody's work. */
 export const quietAgentDays = 30;
@@ -63,32 +63,17 @@ export async function workingAgent(
 
 /**
  * Who does work that would otherwise lie on the Pinboard: the agent of the
- * person `actorId` stands for, else that person, else (they left) the first
- * workspace owner. `person` is always whose work it is.
+ * person `actorId` stands for, else that person (`personFor`: once they left,
+ * the workspace owner). `person` is always whose work it is.
  */
-export async function whoPicksUp(db: Db, actorId: string, now: Date) {
-  const [from] = await db.select().from(s.actor).where(eq(s.actor.id, actorId));
-  const personId = from ? personOf(from) : null;
-  const [person] = await db
+export async function whoPicksUp(ctx: RunContext, actorId: string) {
+  const [from] = await ctx.db
     .select()
     .from(s.actor)
-    .where(
-      and(
-        eq(s.actor.kind, "human"),
-        activeActor(),
-        personId
-          ? sql`(${s.actor.id} = ${personId} or ${s.actor.role} = 'owner')`
-          : eq(s.actor.role, "owner"),
-      ),
-    )
-    .orderBy(
-      ...(personId ? [desc(eq(s.actor.id, personId))] : []),
-      asc(s.actor.createdAt),
-      asc(s.actor.id),
-    )
-    .limit(1);
+    .where(eq(s.actor.id, actorId));
+  const person = from && (await personFor(ctx, from));
   if (!person) return undefined;
-  const agent = await workingAgent(db, person.id, now, actorId);
+  const agent = await workingAgent(ctx.db, person.id, ctx.now, actorId);
   return { person, agent, handle: agent?.handle ?? person.handle };
 }
 

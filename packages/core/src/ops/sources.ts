@@ -757,7 +757,7 @@ const ingest = defineOp({
       };
     if (agentMode) {
       // One small task to file it: for the person's agent, without one for them.
-      const doer = await whoPicksUp(ctx.db, ctx.actor.id, ctx.now);
+      const doer = await whoPicksUp(ctx, ctx.actor.id);
       const wsLanguage = await resolvedWorkspaceLanguage(ctx.db);
       const instruction = t(wsLanguage, "serverErrors.sourceIntakeBody", {
         id: source.id,

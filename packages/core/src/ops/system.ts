@@ -70,8 +70,10 @@ import { defineOp, type OpContext, type RunContext } from "./define.ts";
 import { portfolioDependencies } from "./delete-portfolio.ts";
 import {
   actorRef,
+  clearTaskInbox,
   datetime,
   daysAfter,
+  expiryDecider,
   getActor,
   getProject,
   getTask,
@@ -126,6 +128,7 @@ import {
 import { sweepRoutines } from "./routines.ts";
 import { expireRuns } from "./runs.ts";
 import { searchPassages } from "./search-passages.ts";
+import { sweepSwitchedOff } from "./switched-off.ts";
 import {
   listTasks,
   moveDraft,
@@ -2122,11 +2125,15 @@ const sweep = defineOp({
         )
         .orderBy(desc(s.inboxItem.createdAt))
         .limit(1);
-      if (!item) {
-        await notify(ctx, task, "expiry", task.assigneeId ?? task.creatorId);
+      // An agent does not decide over a person's task: its giver does, with
+      // the full week, also when the card once went to the agent.
+      const decider = await expiryDecider(ctx, task);
+      if (decider && item?.actorId !== decider) {
+        await clearTaskInbox(ctx, task, "expiry", "reassigned");
+        await notify(ctx, task, "expiry", decider);
         await ctx.audit.flush(`Notified about expired Z-${task.num}.`);
         result.notified++;
-      } else if (new Date(item.createdAt) <= daysAfter(ctx.now, -7)) {
+      } else if (item && new Date(item.createdAt) <= daysAfter(ctx.now, -7)) {
         await transition(ctx, task, "trash", { action: "sweep" });
         await ctx.audit.flush(`Trashed expired Z-${task.num}.`);
         result.trashed++;
@@ -2159,6 +2166,7 @@ const sweep = defineOp({
         ideaSweep.experimentDueNotified + ideaSweep.ideaRevisitNotified;
     }
     await sweepRoutines(ctx);
+    await sweepSwitchedOff(ctx);
     await sweepRequests(ctx);
     await expireCredentials(ctx);
     // The kept answer of a refresh whose time to be asked for again is over,

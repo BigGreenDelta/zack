@@ -8,9 +8,17 @@ import { forbidden, found, validation } from "../errors.ts";
 import { disconnect } from "./connections.ts";
 import { type Actor, defineOp, type RunContext } from "./define.ts";
 import { blocked, counted, Deletion, dryRun } from "./deletion.ts";
-import { actorRef, getActor, human, notify, owner, stamp } from "./fields.ts";
-
+import {
+  actorRef,
+  getActor,
+  human,
+  notify,
+  owner,
+  reviewers,
+  stamp,
+} from "./fields.ts";
 import { rerouteUnavailableHandoffs } from "./requests.ts";
+import { openDecisions, passOnDecisions } from "./switched-off.ts";
 import { draftRecipient, moveDraft } from "./tasks.ts";
 
 const taskRef = (task: { num: number }) => `Z-${task.num}`;
@@ -94,13 +102,15 @@ async function assignmentPlan(
         plannedOn: assignee ? task.plannedOn : null,
         updatedAt: stamp(ctx),
       });
+      // Whoever is being removed decides nothing any more.
+      const staying = (id: string | null) =>
+        id && !ids.includes(id) ? id : ctx.actor.id;
       if (updated.status === "draft") {
-        const recipient = await draftRecipient(ctx, updated);
         await notify(
           ctx,
           updated,
           "draft",
-          ids.includes(recipient) ? ctx.actor.id : recipient,
+          staying(await draftRecipient(ctx, updated)),
         );
       } else if (assignee && updated.status !== "review") {
         await notify(ctx, updated, "assigned", assignee.id);
@@ -114,7 +124,12 @@ async function assignmentPlan(
             kind === "expiry" && taskId === task.id && !clearedAt,
         )
       )
-        await notify(ctx, updated, "expiry", assignee?.id ?? ctx.actor.id);
+        await notify(
+          ctx,
+          updated,
+          "expiry",
+          staying(await reviewers(ctx, updated)),
+        );
     }
   });
   plan.add("kept", "task", retained.map(taskRef));
@@ -789,7 +804,9 @@ const personRemove = defineOp({
     );
     await credentials(ctx, plan, [person.id, ...agents.map(({ id }) => id)]);
     const retainedIntegration = await accessCleanup(ctx, plan, person);
+    const decisions = await openDecisions(ctx, person.id);
     await removeActor(ctx, plan, person, assignments, retainedIntegration);
+    plan.quietly(() => passOnDecisions(ctx, decisions));
     return plan.finish(`Removed @${person.handle}.`, {
       entity: "actor",
       id: person.id,

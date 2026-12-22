@@ -46,7 +46,7 @@ pub enum Run {
     Drafts(bool, Vec<String>),
     /// A step inside a burst card: untick every draft.
     Untick,
-    /// Open the card's task; the card stays.
+    /// Open the card's task, or the list of what stands still; the card stays.
     Open,
     /// Go where the step is taken (connect an agent, check Google); the card stays.
     Go(crate::state::Screen),
@@ -172,6 +172,12 @@ impl State {
                     CardOption::new(m::web_inbox_google_check(), Run::Go(crate::state::Screen::Meetings)).primary().right().stays(),
                     CardOption::new(m::web_inbox_mark_read(), Run::Clear("read")).left(),
                 ];
+            }
+            // As `agent.card.tsx`: opening leaves the card, which goes when somebody took the work.
+            InboxKind::AgentConnected if item.stands_still() => {
+                let mut open = CardOption::new(m::web_inbox_open(), Run::Open).primary();
+                open.step = true;
+                return vec![open, CardOption::new(m::web_inbox_mark_read(), Run::Clear("read")).right()];
             }
             InboxKind::KeyEnded | InboxKind::AgentConnected | InboxKind::Notice => {
                 return vec![CardOption::new(m::web_inbox_mark_read(), Run::Clear("read")).right()];
@@ -578,6 +584,36 @@ mod tests {
         let mention = pile.into_iter().find(|c| c.card == "mention:c1").unwrap();
         assert!(!requests::waiting(mention));
         assert_eq!(state.card_options(mention).len(), 2);
+    }
+
+    #[test]
+    fn work_that_stands_still_opens_where_it_can_be_handed_on() {
+        let standing = |tasks: serde_json::Value, agent: bool| InboxItem {
+            id: "off".into(),
+            kind: InboxKind::AgentConnected,
+            card: "agent_connected:off".into(),
+            role: crate::api::Role::Blocker,
+            action: Some("reassign".into()),
+            title: Some("@helper wurde abgeschaltet.".into()),
+            patch: Some(serde_json::json!({ "kind": "off", "handle": "helper", "agent": agent, "tasks": tasks, "routines": [] })),
+            ..Default::default()
+        };
+        let two = serde_json::json!([{ "num": 1 }, { "num": 2 }]);
+        let mut tx = Tx::default();
+        for (item, screen) in [(standing(two.clone(), true), Screen::Pinnwand), (standing(two, false), Screen::Alle)] {
+            let mut data = crate::api::Snapshot::default();
+            data.inbox = crate::api::cards(vec![item.clone()]);
+            let mut state = State::new();
+            state.model.replace(data);
+            state.model.show(Screen::Inbox);
+            assert_eq!(state.model.waiting(), 1);
+            let options = state.card_options(&item);
+            assert_eq!(options.iter().map(|o| o.run.clone()).collect::<Vec<_>>(), [Run::Open, Run::Clear("read")]);
+            assert!(options[0].step);
+            assert!(state.open_card_task(&mut tx));
+            assert_eq!(state.model.screen, screen);
+            assert_eq!(state.model.filter.person.as_deref(), (screen == Screen::Alle).then_some("helper"));
+        }
     }
 
     #[test]

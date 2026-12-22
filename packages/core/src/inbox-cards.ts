@@ -30,6 +30,10 @@ export type InboxRole = "blocker" | "record";
  * can bring it back: an agent's sign-in, or Google Meet (a `notice`).
  */
 export const reconnectAction = "reconnect";
+/** The `action` of the row that says what stands still since someone was switched off. */
+export const reassignAction = "reassign";
+/** An `agent_connected` row or a `notice` with one of these waits for its person. */
+export const waitingActions = [reconnectAction, reassignAction];
 
 /**
  * The `action` of a meeting's row while nobody has read the meeting: the
@@ -364,10 +368,12 @@ export function inboxRowRole(
 ): InboxRole {
   if (row.action === "withdrawn") return "record";
   // An agent that lost its connection stands still until its person reconnects
-  // it, and no meeting arrives until someone reconnects Google.
+  // it; so does the work of someone switched off until another takes it, and
+  // no meeting arrives until someone reconnects Google.
   if (
     (row.kind === "agent_connected" || row.kind === "notice") &&
-    row.action === reconnectAction
+    row.action &&
+    waitingActions.includes(row.action)
   )
     return "blocker";
   // A new or ended agent connection is told, not asked: it was approved
@@ -580,8 +586,8 @@ export function compareCards(a: CardOrder, b: CardOrder) {
 }
 
 /**
- * A colleague (or their agent) named this person in a blocker, and it still
- * stops the task: work stands still until they act.
+ * A blocker on this person's task, on one they gave, or that names them, and
+ * it still stops the task: work stands still until they act.
  */
 export function blockerNamesYou(row: InboxRowFacts) {
   return (

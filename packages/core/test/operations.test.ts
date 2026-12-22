@@ -1014,7 +1014,7 @@ describe("policy", () => {
         note: "Tests pass.",
       }),
     ).resolves.toMatchObject({ status: "review", doneAt: null });
-    expect(await callOp(context(), "inbox.list", {})).toContainEqual(
+    expect(await callOp(context(member), "inbox.list", {})).toContainEqual(
       expect.objectContaining({ kind: "approval", task: task.num }),
     );
     await expect(
@@ -1026,7 +1026,7 @@ describe("policy", () => {
     expect(await callOp(context(), "task.list", {})).not.toContainEqual(
       expect.objectContaining({ num: task.num }),
     );
-    expect(await callOp(context(), "inbox.list", {})).not.toContainEqual(
+    expect(await callOp(context(member), "inbox.list", {})).not.toContainEqual(
       expect.objectContaining({ kind: "approval", task: task.num }),
     );
     await expect(
@@ -2032,7 +2032,8 @@ describe("write safeguards", () => {
       id: task.num,
       assignee: agent.handle,
     });
-    expect(await callOp(context(agent), "inbox.list", {})).toContainEqual(
+    // An agent does not decide whether it lapses: whoever gave it does.
+    expect(await callOp(context(), "inbox.list", {})).toContainEqual(
       expect.objectContaining({ id: card.id, kind: "expiry" }),
     );
     await callOp(context(), "task.assign", { id: task.num, assignee: null });

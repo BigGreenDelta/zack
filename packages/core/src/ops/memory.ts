@@ -631,11 +631,7 @@ async function upkeepTask(
   if (open) return false;
   const translate = translator(await resolvedWorkspaceLanguage(ctx.db));
   const [taskTitle, body] = wording(translate);
-  const doer = await whoPicksUp(
-    ctx.db,
-    await docEffectiveOwnerId(ctx, doc),
-    ctx.now,
-  );
+  const doer = await whoPicksUp(ctx, await docEffectiveOwnerId(ctx, doc));
   const [project] = doc.projectId
     ? await ctx.db
         .select({ slug: s.project.slug })

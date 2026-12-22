@@ -127,7 +127,7 @@ and scans again on reconnect. A disconnected stream falls back to scans every fi
 with bounded backoff if the API is unreachable. Workers are offline after 40 seconds without
 a pulse. Every claim and resumed turn has a fresh lease ID. The worker charges request latency against the remaining lease on its monotonic clock. A lost claim that never launched can return
 to the queue. An expired launched turn leaves a receipt and a blocker on the task so a person
-can check for side effects before retrying. Moving or unblocking the task does not clear the execution receipt. A human
+can check for side effects before retrying. Moving or unblocking the task does not clear the execution receipt. A run that ends blocked leaves its reason as the task's blocker, and the person who gave the task gets a card; **Gelöst** (Resolved) puts it back in the queue. A human
 checks the effects and acknowledges the receipt in the task sheet. This also applies at the time limit.
 
 When an agent's owner requires approval for `run-task`, use `run.preview` with the

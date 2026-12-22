@@ -43,7 +43,7 @@ export async function handToAgent(
   task?: { num: number },
 ) {
   const voice = source.kind === "voice";
-  const doer = await whoPicksUp(run.db, source.createdBy, run.now);
+  const doer = await whoPicksUp(run, source.createdBy);
   const lasting = persistentProblem(detectAiProblem(reason));
   if (
     !doer ||

@@ -9614,6 +9614,8 @@ pub fn push_approval_in(l: Lang) -> &'static str { match l { Lang::En => "Task a
 pub fn push_approval() -> &'static str { push_approval_in(lang()) }
 pub fn push_assigned_in(l: Lang) -> &'static str { match l { Lang::En => "New task for you", Lang::De => "Neue Aufgabe für dich" } }
 pub fn push_assigned() -> &'static str { push_assigned_in(lang()) }
+pub fn push_blocker_in(l: Lang) -> &'static str { match l { Lang::En => "A task is stuck", Lang::De => "Eine Aufgabe steckt fest" } }
+pub fn push_blocker() -> &'static str { push_blocker_in(lang()) }
 pub fn push_declined_in(l: Lang) -> &'static str { match l { Lang::En => "Task handed back", Lang::De => "Aufgabe zurückgegeben" } }
 pub fn push_declined() -> &'static str { push_declined_in(lang()) }
 pub fn push_draft_in(l: Lang) -> &'static str { match l { Lang::En => "Draft awaiting approval", Lang::De => "Entwurf zur Freigabe" } }
@@ -10443,6 +10445,18 @@ pub fn server_inbox_key_someone() -> &'static str { server_inbox_key_someone_in(
 #[allow(unused_variables)]
 pub fn server_inbox_meeting_addendum_in<T0: std::fmt::Display>(l: Lang, v_title: T0) -> String { match l { Lang::En => ["Addendum: ".to_string(), v_title.to_string()].concat(), Lang::De => ["Nachtrag: ".to_string(), v_title.to_string()].concat() } }
 pub fn server_inbox_meeting_addendum<T0: std::fmt::Display>(v_title: T0) -> String { server_inbox_meeting_addendum_in(lang(), v_title) }
+#[allow(unused_variables)]
+pub fn server_inbox_off_in<T0: std::fmt::Display>(l: Lang, v_name: T0) -> String { match l { Lang::En => [v_name.to_string(), " was switched off.".to_string()].concat(), Lang::De => [v_name.to_string(), " wurde abgeschaltet.".to_string()].concat() } }
+pub fn server_inbox_off<T0: std::fmt::Display>(v_name: T0) -> String { server_inbox_off_in(lang(), v_name) }
+#[allow(unused_variables)]
+pub fn server_inbox_off_list_in<T0: std::fmt::Display>(l: Lang, v_items: T0, v_more: i64) -> String { match l { Lang::En => [{ if v_more == 0 { [v_items.to_string()].concat() } else { [v_items.to_string(), " and ".to_string(), int(l, v_more), " more".to_string()].concat() } }].concat(), Lang::De => [{ if v_more == 0 { [v_items.to_string()].concat() } else { [v_items.to_string(), " und ".to_string(), int(l, v_more), " weitere".to_string()].concat() } }].concat() } }
+pub fn server_inbox_off_list<T0: std::fmt::Display>(v_items: T0, v_more: i64) -> String { server_inbox_off_list_in(lang(), v_items, v_more) }
+#[allow(unused_variables)]
+pub fn server_inbox_off_routines_in<T0: std::fmt::Display>(l: Lang, v_list: T0) -> String { match l { Lang::En => ["These routines no longer run: ".to_string(), v_list.to_string(), ".".to_string()].concat(), Lang::De => ["Diese Routinen laufen nicht mehr: ".to_string(), v_list.to_string(), ".".to_string()].concat() } }
+pub fn server_inbox_off_routines<T0: std::fmt::Display>(v_list: T0) -> String { server_inbox_off_routines_in(lang(), v_list) }
+#[allow(unused_variables)]
+pub fn server_inbox_off_tasks_in<T0: std::fmt::Display>(l: Lang, v_list: T0) -> String { match l { Lang::En => ["Nobody is working on: ".to_string(), v_list.to_string(), ".".to_string()].concat(), Lang::De => ["Daran arbeitet jetzt niemand: ".to_string(), v_list.to_string(), ".".to_string()].concat() } }
+pub fn server_inbox_off_tasks<T0: std::fmt::Display>(v_list: T0) -> String { server_inbox_off_tasks_in(lang(), v_list) }
 pub fn server_inbox_pairing_reused_in(l: Lang) -> &'static str { match l { Lang::En => "A connect prompt was used twice. Copy a new prompt for your agent.", Lang::De => "Ein Verbindungs-Prompt wurde zweimal benutzt. Kopier für deinen Agent einen neuen Prompt." } }
 pub fn server_inbox_pairing_reused() -> &'static str { server_inbox_pairing_reused_in(lang()) }
 #[allow(unused_variables)]
@@ -11164,6 +11178,9 @@ pub fn server_slack_status_todo_in(l: Lang) -> &'static str { match l { Lang::En
 pub fn server_slack_status_todo() -> &'static str { server_slack_status_todo_in(lang()) }
 pub fn server_slack_status_trash_in(l: Lang) -> &'static str { match l { Lang::En => "Trash", Lang::De => "Papierkorb" } }
 pub fn server_slack_status_trash() -> &'static str { server_slack_status_trash_in(lang()) }
+#[allow(unused_variables)]
+pub fn server_slack_stuck_in<T0: std::fmt::Display, T1: std::fmt::Display>(l: Lang, v_by: T0, v_task: T1, v_who: &str) -> String { match l { Lang::En => [match v_who { "none" => ["*Stuck*: ".to_string(), v_task.to_string()].concat(), _ => ["*Stuck*, says @".to_string(), v_by.to_string(), ": ".to_string(), v_task.to_string()].concat() }].concat(), Lang::De => [match v_who { "none" => ["*Steckt fest*: ".to_string(), v_task.to_string()].concat(), _ => ["*Steckt fest*, meldet @".to_string(), v_by.to_string(), ": ".to_string(), v_task.to_string()].concat() }].concat() } }
+pub fn server_slack_stuck<T0: std::fmt::Display, T1: std::fmt::Display>(v_by: T0, v_task: T1, v_who: &str) -> String { server_slack_stuck_in(lang(), v_by, v_task, v_who) }
 #[allow(unused_variables)]
 pub fn server_slack_suggested_in<T0: std::fmt::Display, T1: std::fmt::Display>(l: Lang, v_by: T0, v_task: T1, v_who: &str) -> String { match l { Lang::En => [match v_who { "none" => ["*Suggested change* for ".to_string(), v_task.to_string()].concat(), _ => ["*Suggested change* from @".to_string(), v_by.to_string(), " for ".to_string(), v_task.to_string()].concat() }].concat(), Lang::De => [match v_who { "none" => ["*Änderungsvorschlag* für ".to_string(), v_task.to_string()].concat(), _ => ["*Änderungsvorschlag* von @".to_string(), v_by.to_string(), " für ".to_string(), v_task.to_string()].concat() }].concat() } }
 pub fn server_slack_suggested<T0: std::fmt::Display, T1: std::fmt::Display>(v_by: T0, v_task: T1, v_who: &str) -> String { server_slack_suggested_in(lang(), v_by, v_task, v_who) }
@@ -14773,6 +14790,8 @@ pub fn web_inbox_notice_eyebrow_in(l: Lang) -> &'static str { match l { Lang::En
 pub fn web_inbox_notice_eyebrow() -> &'static str { web_inbox_notice_eyebrow_in(lang()) }
 pub fn web_inbox_notice_fallback_title_in(l: Lang) -> &'static str { match l { Lang::En => "A note about the AI", Lang::De => "Hinweis zur KI" } }
 pub fn web_inbox_notice_fallback_title() -> &'static str { web_inbox_notice_fallback_title_in(lang()) }
+pub fn web_inbox_off_eyebrow_in(l: Lang) -> &'static str { match l { Lang::En => "Work stands still", Lang::De => "Arbeit steht still" } }
+pub fn web_inbox_off_eyebrow() -> &'static str { web_inbox_off_eyebrow_in(lang()) }
 pub fn web_inbox_older_in(l: Lang) -> &'static str { match l { Lang::En => "Older", Lang::De => "Ältere" } }
 pub fn web_inbox_older() -> &'static str { web_inbox_older_in(lang()) }
 pub fn web_inbox_open_in(l: Lang) -> &'static str { match l { Lang::En => "Open", Lang::De => "Öffnen" } }
@@ -15100,7 +15119,7 @@ pub fn web_inbox_why_assigned<T0: std::fmt::Display>(v_who: T0) -> String { web_
 pub fn web_inbox_why_assignments_in<T0: std::fmt::Display>(l: Lang, v_who: T0) -> String { match l { Lang::En => [v_who.to_string(), " gave you these tasks. They are already on your list.".to_string()].concat(), Lang::De => [v_who.to_string(), " hat dir diese Aufgaben gegeben. Sie stehen schon in deiner Liste.".to_string()].concat() } }
 pub fn web_inbox_why_assignments<T0: std::fmt::Display>(v_who: T0) -> String { web_inbox_why_assignments_in(lang(), v_who) }
 #[allow(unused_variables)]
-pub fn web_inbox_why_blocker_in<T0: std::fmt::Display>(l: Lang, v_who: T0) -> String { match l { Lang::En => [v_who.to_string(), " can’t continue without you.".to_string()].concat(), Lang::De => [v_who.to_string(), " kommt ohne dich nicht weiter.".to_string()].concat() } }
+pub fn web_inbox_why_blocker_in<T0: std::fmt::Display>(l: Lang, v_who: T0) -> String { match l { Lang::En => [v_who.to_string(), " says this task is stuck.".to_string()].concat(), Lang::De => [v_who.to_string(), " meldet: Diese Aufgabe steckt fest.".to_string()].concat() } }
 pub fn web_inbox_why_blocker<T0: std::fmt::Display>(v_who: T0) -> String { web_inbox_why_blocker_in(lang(), v_who) }
 #[allow(unused_variables)]
 pub fn web_inbox_why_clarify_in<T0: std::fmt::Display>(l: Lang, v_who: T0) -> String { match l { Lang::En => [v_who.to_string(), " needs a decision to continue.".to_string()].concat(), Lang::De => [v_who.to_string(), " braucht eine Entscheidung, bevor es weitergeht.".to_string()].concat() } }

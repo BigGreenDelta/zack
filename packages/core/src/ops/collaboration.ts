@@ -27,8 +27,8 @@ import {
   inboxCardKey,
   inboxCards,
   inboxRowRole,
-  reconnectAction,
   unreadMeetingActions,
+  waitingActions,
 } from "../inbox-cards.ts";
 import { localizeInboxRow } from "../inbox-copy.ts";
 import { languageOfActor } from "../language.ts";
@@ -374,7 +374,7 @@ async function inboxReader(
   // before non-waiting rows and never crowded out by settled/informational rows.
   const waitingSql = sql<boolean>`case
     when ${s.inboxItem.action} in ('withdrawn', ${areaReviewAction}) then false
-    when ${s.inboxItem.kind} in ('agent_connected', 'notice') and ${s.inboxItem.action} = ${reconnectAction} then true
+    when ${s.inboxItem.kind} in ('agent_connected', 'notice') and ${inArray(s.inboxItem.action, waitingActions)} then true
     when ${s.inboxItem.kind} in ('notice', 'agent_connected', 'key_ended', 'doc_change', 'time_rejected', 'time_runaway', 'time_budget', 'time_reminder') then false
     when ${s.inboxItem.kind} = 'memory_digest' then ${digestWaits}
     when ${s.inboxItem.requestId} is not null then case
@@ -411,7 +411,9 @@ async function inboxReader(
   // names both); the sort still puts people's own items first.
   const assignmentOwner = alias(s.actor, "inbox_assignment_owner");
   const assignmentAgent = alias(s.actor, "inbox_assignment_agent");
-  const sortFromKind = sql`coalesce(${portfolioAuthor.kind}, ${author.kind}, ${assigner.kind}, ${creator.kind}, ${ideaCommentAuthor.kind}, ${ideaCreator.kind})`;
+  // A review or an expiry is about whoever holds the task, not who made it.
+  const heldByOther = sql`(${s.inboxItem.kind} in ('approval', 'expiry') and ${assignee.id} <> ${viewerId})`;
+  const sortFromKind = sql`case when ${heldByOther} then ${assignee.kind} else coalesce(${portfolioAuthor.kind}, ${author.kind}, ${assigner.kind}, ${creator.kind}, ${ideaCommentAuthor.kind}, ${ideaCreator.kind}) end`;
   const delegated = sql`${s.inboxItem.meta}->>'assignmentOwnerId' is not null`;
   const [areas, viewerLanguage] = await Promise.all([
     readAreas(ctx.db),
@@ -480,7 +482,7 @@ async function inboxReader(
           then ${s.request.question}->>'blocker' else ${s.task.blocker} end`,
         from: sql<
           string | null
-        >`case when ${delegated} then ${assignmentOwner.handle} else coalesce(${portfolioAuthor.handle}, ${author.handle}, ${assigner.handle}, ${creator.handle}, ${ideaCommentAuthor.handle}, ${ideaCreator.handle}) end`,
+        >`case when ${delegated} then ${assignmentOwner.handle} when ${heldByOther} then ${assignee.handle} else coalesce(${portfolioAuthor.handle}, ${author.handle}, ${assigner.handle}, ${creator.handle}, ${ideaCommentAuthor.handle}, ${ideaCreator.handle}) end`,
         fromKind: sql<
           "human" | "agent" | null
         >`case when ${delegated} then ${assignmentOwner.kind} else ${sortFromKind} end`,
