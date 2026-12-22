@@ -22,6 +22,7 @@ import {
 import { unseal } from "../src/meetings/credentials.ts";
 import { FakeGoogleWorkspace } from "../src/meetings/fake-google.ts";
 import { createGoogleApi } from "../src/meetings/google.ts";
+import { ruleFor } from "../src/meetings/settings.ts";
 import { syncGoogle } from "../src/meetings/sync-google.ts";
 import { purgeTranscripts } from "../src/meetings/tick.ts";
 
@@ -1360,6 +1361,181 @@ describe("google visibility and disconnects", () => {
       .where(eq(s.meeting.startedAt, "2027-08-03T09:20:00Z"));
     expect(absent).toMatchObject({ private: true, ownerId: jonas.id });
   });
+
+  /** A Meet of the day with one line of text; `event` adds its calendar entry. */
+  const meet = (
+    at: string,
+    code: string,
+    { guest = false, event }: { guest?: boolean; event?: object } = {},
+  ) => {
+    const start = `2027-08-10T${at}:00Z`;
+    if (!event)
+      google.addMeeting({
+        organizer: "jonas@example.test",
+        code,
+        start,
+        end: `2027-08-10T${at.slice(0, 2)}:59:00Z`,
+        people: [
+          "jonas@example.test",
+          "toni@example.test",
+          ...(guest ? ["Kim Gast"] : []),
+        ],
+        lines: [["jonas@example.test", `Wir sprechen über ${code}.`]],
+      });
+    else
+      google.addEvent("jonas@example.test", {
+        id: `evt-${code}`,
+        summary: `Termin ${code}`,
+        start: { dateTime: start },
+        organizer: { email: "jonas@example.test", self: true },
+        attendees: [{ email: "jonas@example.test" }],
+        conferenceData: { conferenceId: code },
+        ...event,
+      });
+    return async () => {
+      const [row] = await database.db
+        .select()
+        .from(s.meeting)
+        .where(eq(s.meeting.startedAt, start));
+      return row;
+    };
+  };
+  const look = async (at: string) => {
+    now = new Date(`2027-08-10T${at}:00Z`);
+    const e = env(new FakeExtractor({ tasks: [], timeline: [] }));
+    await syncGoogle(e);
+    await settleMeetings(e);
+    await drain();
+  };
+  const cards = async (actor: Actor, id: string) =>
+    (await callOp(as(actor), "inbox.list", {})).filter(
+      (row) => row.meetingId === id,
+    );
+
+  it("asks its owner about a meeting without a calendar entry, and holds the text until then", async () => {
+    await callOp(as(toni), "meeting.settings", {
+      privateRule: "skip",
+      externalRule: "ask",
+    });
+    const yes = meet("08:00", "ohne-termin-ja");
+    const no = meet("08:10", "ohne-termin-nein");
+    const silent = meet("08:20", "ohne-termin-still");
+    await look("09:05");
+    for (const row of [await yes(), await no(), await silent()]) {
+      expect(row).toMatchObject({ state: "asking", ownerId: jonas.id });
+      expect(await cards(jonas, row.id)).toMatchObject([
+        { kind: "meeting", role: "blocker" },
+      ]);
+      expect(await cards(toni, row.id)).toEqual([]);
+      expect(
+        await callOp(as(jonas), "meeting.get", { id: row.id }),
+      ).toMatchObject({ noCalendarEntry: true, external: false });
+    }
+    // Looking again asks nothing twice.
+    await look("09:07");
+    expect(await cards(jonas, (await silent()).id)).toHaveLength(1);
+
+    const answers = as(jonas, {
+      extractor: new FakeExtractor({ tasks: [], timeline: [] }),
+      background: (job) => jobs.push(job),
+    });
+    await callOp(answers, "meeting.accept", {
+      id: (await yes()).id,
+      read: true,
+    });
+    await callOp(answers, "meeting.discard", {
+      id: (await no()).id,
+      skip: true,
+    });
+    await drain();
+    await look("09:10");
+    expect((await yes()).state).toBe("ready");
+    expect(await no()).toMatchObject({ state: "skipped", sourceId: null });
+
+    // Never answered: the text goes with the transcript retention.
+    const held = async () =>
+      (
+        await database.db
+          .select()
+          .from(s.source)
+          .where(eq(s.source.id, (await silent()).sourceId ?? ""))
+      )[0];
+    expect(await held()).toMatchObject({
+      status: "held",
+      text: expect.stringContaining("ohne-termin-still"),
+    });
+    await purgeTranscripts({
+      db: database.db,
+      now: new Date("2027-11-30T10:00:00Z"),
+    });
+    expect((await held()).text).toBe("");
+  });
+
+  it("settles the question itself once the calendar entry turns up", async () => {
+    const open = meet("10:00", "termin-offen");
+    const secret = meet("10:10", "termin-privat");
+    const guests = meet("10:20", "termin-gaeste", { guest: true });
+    meet("10:00", "termin-offen", { event: {} });
+    meet("10:10", "termin-privat", { event: { visibility: "private" } });
+    meet("10:20", "termin-gaeste", { event: {} });
+    google.failing = ["/calendar"];
+    try {
+      await look("11:05");
+    } finally {
+      google.failing = [];
+    }
+    for (const row of [await open(), await secret(), await guests()]) {
+      expect(row.state).toBe("asking");
+      expect(await cards(jonas, row.id)).toHaveLength(1);
+    }
+    await look("11:07");
+    // Not private: read like any other, without an answer.
+    expect(await open()).toMatchObject({
+      state: "ready",
+      private: false,
+      title: "Termin termin-offen",
+    });
+    expect(await cards(jonas, (await open()).id)).toEqual([]);
+    // Private: gone, as if the first look had known.
+    expect(await secret()).toMatchObject({ state: "skipped", sourceId: null });
+    expect(await cards(jonas, (await secret()).id)).toEqual([]);
+    // Guests are asked about for their own reason.
+    expect(await cards(jonas, (await guests()).id)).toHaveLength(1);
+    expect(
+      await callOp(as(jonas), "meeting.get", { id: (await guests()).id }),
+    ).toMatchObject({
+      state: "asking",
+      external: true,
+      noCalendarEntry: false,
+    });
+  });
+
+  it.each([
+    // privateRule, externalRule, guests, known private → rule
+    ["skip", "ask", false, true, "skip"],
+    ["skip", "process", true, true, "skip"],
+    ["skip", "ask", false, false, "ask"],
+    ["ask", "ask", false, false, "ask"],
+    ["process", "ask", false, false, "process"],
+    ["skip", "process", true, false, "ask"],
+    ["process", "ask", true, false, "ask"],
+    ["process", "skip", true, false, "skip"],
+    ["skip", "skip", true, false, "skip"],
+  ] as const)(
+    "private %s, guests %s: with guests %s and known private %s it is %s",
+    (privateRule, externalRule, external, known, rule) => {
+      expect(
+        ruleFor(
+          {
+            private: true,
+            external,
+            meta: known ? {} : { privacyUnknown: true },
+          },
+          { privateRule, externalRule },
+        ).rule,
+      ).toBe(rule);
+    },
+  );
 
   it("prepares no space and changes no Meet setting after a disconnect during the sync", async () => {
     now = new Date("2027-08-04T08:00:00Z");

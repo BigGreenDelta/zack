@@ -483,6 +483,10 @@
     "en": "{name} was switched off.",
     "de": "{name} wurde abgeschaltet."
   },
+  "serverInbox.offDeleted": {
+    "en": "{name} was deleted.",
+    "de": "{name} wurde gelöscht."
+  },
   "serverInbox.offTasks": {
     "en": "Nobody is working on: {list}.",
     "de": "Daran arbeitet jetzt niemand: {list}."

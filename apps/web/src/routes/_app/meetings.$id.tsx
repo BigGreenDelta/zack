@@ -115,9 +115,11 @@ function MeetingPage() {
         {meeting.state === "asking" && meeting.yours && (
           <Tile className="flex flex-col gap-3">
             <p className="text-body text-text">
-              {meeting.external
-                ? t("webMeetings.externeWarenDabeiSoll")
-                : t("webMeetings.sollZackDiesesMeeting")}
+              {meeting.noCalendarEntry
+                ? t("webInbox.meetingAskNoCalendar")
+                : meeting.external
+                  ? t("webMeetings.externeWarenDabeiSoll")
+                  : t("webMeetings.sollZackDiesesMeeting")}
             </p>
             <div className="flex flex-wrap gap-2">
               <Button

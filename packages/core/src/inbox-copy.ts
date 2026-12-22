@@ -45,7 +45,7 @@ export type AgentConnectedData =
     }
   | SwitchedOffData;
 
-/** Someone was switched off, and this stands still since. */
+/** Someone was switched off, or an agent deleted, and this stands still since. */
 export type SwitchedOffData = {
   kind: "off";
   actorId: string;
@@ -53,6 +53,8 @@ export type SwitchedOffData = {
   /** `@handle` of an agent, a person's name. */
   name: string;
   agent: boolean;
+  /** Deleted, not switched off: it cannot be switched on again. */
+  deleted?: boolean;
   /** Open tasks nobody works on. */
   tasks: { id: string; num: number; title: string }[];
   /** Routines that no longer run. */
@@ -189,7 +191,9 @@ export function formatAgentConnected(
         more: Math.max(0, items.length - 3),
       });
     return [
-      t(language, "serverInbox.off", { name: data.name }),
+      t(language, data.deleted ? "serverInbox.offDeleted" : "serverInbox.off", {
+        name: data.name,
+      }),
       ...(data.tasks.length
         ? [
             t(language, "serverInbox.offTasks", {

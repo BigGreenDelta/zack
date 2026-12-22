@@ -669,6 +669,27 @@ mod tests {
     }
 
     #[test]
+    fn a_meeting_zack_asks_about_says_why_once_it_is_read() {
+        use crate::api::meetings::{Meeting, MeetingCard};
+        let ask = |meeting: Option<serde_json::Value>| {
+            let item = InboxItem {
+                kind: InboxKind::Meeting,
+                meeting: Some(Box::new(MeetingCard {
+                    state: Some("asking".into()),
+                    data: meeting.map(|m| Box::new(serde_json::from_value::<Meeting>(m).unwrap())),
+                    ..Default::default()
+                })),
+                ..Default::default()
+            };
+            crate::views::inbox_cards::ask_line(&State::new(), &item)
+        };
+        assert_eq!(ask(None), None);
+        assert_eq!(ask(Some(serde_json::json!({ "noCalendarEntry": true }))).as_deref(), Some(m::web_inbox_meeting_ask_no_calendar()));
+        assert_eq!(ask(Some(serde_json::json!({ "external": true }))).as_deref(), Some(m::web_inbox_meeting_ask_external()));
+        assert_eq!(ask(Some(serde_json::json!({}))).as_deref(), Some(m::web_inbox_meeting_ask_private()));
+    }
+
+    #[test]
     fn an_assignment_from_ones_own_agent_is_a_record_not_a_card() {
         let (state, _) = stapel();
         assert!(state.model.inbox().iter().all(|c| c.id != "in-380"));

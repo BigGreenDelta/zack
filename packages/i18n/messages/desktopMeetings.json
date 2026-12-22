@@ -372,8 +372,8 @@
     "de": "Ein Meeting gehört einer Person, meist der, die es angesetzt hat. Bis sie es teilt, bekommt niemand sonst seinen Inhalt: Text, Titel, Personen, Projekt, Vorschläge. Nur was sie annimmt, veröffentlicht Zack daraus."
   },
   "desktopMeetings.privateOnCalendar": {
-    "en": "Marked private in the calendar.",
-    "de": "Im Kalender als privat markiert."
+    "en": "Marked private in the calendar. Without a calendar entry Zack asks instead of skipping.",
+    "de": "Im Kalender als privat markiert. Ohne Kalendereintrag fragt Zack, statt zu überspringen."
   },
   "desktopMeetings.privateVisibility": {
     "en": "Only you can see the meeting itself. The team can see what you accept.",

@@ -421,6 +421,82 @@ describe("an agent that is switched off", () => {
   });
 });
 
+describe("an agent that is deleted", () => {
+  const told = async (actor: Actor) =>
+    (await inbox(actor)).filter(({ action }) => action === "reassign");
+
+  it("tells whoever gave its tasks in one card, which the work ends", async () => {
+    const doing = await give(jonas, helper, "Preise abgleichen");
+    await callOp(ctx(helper), "task.claim", { id: doing.num });
+    const review = await give(jonas, helper, "Lager zählen");
+    await callOp(ctx(helper), "task.stand", { id: review.num, ...stand });
+    await callOp(ctx(helper), "task.status", {
+      id: review.num,
+      status: "review",
+    });
+    await give(toni, helper, "Tonis Auftrag");
+    await callOp(ctx(toni), "agent.delete", { handle: "helper", dryRun: true });
+    expect(await told(jonas)).toEqual([]);
+
+    const { eventId } = await callOp(ctx(toni), "agent.delete", {
+      handle: "helper",
+    });
+    // What it had finished is open again as well: nobody is left to rework it.
+    const [card, ...more] = await told(jonas);
+    expect(more).toEqual([]);
+    expect(card.title).toBe(
+      `@helper was deleted. Nobody is working on: Z-${doing.num} Preise abgleichen, Z-${review.num} Lager zählen.`,
+    );
+    expect(await told(toni)).toEqual([]);
+    expect(await told(owner)).toEqual([]);
+    const seen = await callOp(ctx(owner), "history.list", { limit: 200 });
+    expect(JSON.stringify(seen)).not.toContain("Nobody is working on");
+
+    // Taken back, it has its work again and the card goes.
+    await callOp(ctx(toni), "history.revert", { id: eventId ?? "" });
+    await callOp(ctx(owner), "sweep", {});
+    expect(await told(jonas)).toEqual([]);
+  });
+
+  it("adds no second card when it was switched off before", async () => {
+    const task = await give(jonas, helper, "Preise abgleichen");
+    await callOp(ctx(toni), "actor.update", {
+      handle: "helper",
+      disabled: true,
+    });
+    const before = await told(jonas);
+    await callOp(ctx(toni), "agent.delete", { handle: "helper" });
+    await callOp(ctx(owner), "sweep", {});
+    expect(await told(jonas)).toEqual(before);
+    await callOp(ctx(jonas), "task.claim", { id: task.num });
+    await callOp(ctx(owner), "sweep", {});
+    expect(await told(jonas)).toEqual([]);
+  });
+
+  it.each([
+    ["to the board", {}, 1],
+    ["to a named person", { assignee: "jonas" }, 0],
+    ["on with the agent", { transferAgentsTo: "jonas" }, 0],
+  ])(
+    "is told when its person is removed and the work goes %s",
+    async (_, input, count) => {
+      const task = await give(jonas, helper, "Preise abgleichen");
+      // Its own note: whoever removes the person decides, and knows.
+      await callOp(ctx(helper), "task.create", {
+        title: "Notizen ordnen",
+        confirmed: true,
+      });
+      await callOp(ctx(owner), "person.remove", { handle: "toni", ...input });
+      expect((await told(jonas)).map(({ title }) => title)).toEqual(
+        Array(count).fill(
+          `@helper was deleted. Nobody is working on: Z-${task.num} Preise abgleichen.`,
+        ),
+      );
+      expect(await told(owner)).toEqual([]);
+    },
+  );
+});
+
 describe("a person who is switched off or removed", () => {
   it("leaves the owner one card for their tasks and the decisions that waited", async () => {
     const held = await give(toni, jonas, "Vertrag prüfen");

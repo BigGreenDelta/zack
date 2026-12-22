@@ -178,12 +178,14 @@ Neither ever names someone who may not see the task.
 | A run ended without a result, or somebody set a blocker | `mention` on the `blocker` comment | the people it names; if none, the person whose task it is, else the giver; never the author |
 | A backlog task is about to lapse | `expiry` | `reviewers`; what an agent noted for itself stays the agent's (`expiryDecider`) |
 | Work is ready for review, any weight | `approval` | the giver; for big work nobody else gave, the workspace owner |
-| Someone was switched off | `agent_connected`, `action: "reassign"` | see below |
+| Someone was switched off, or an agent deleted | `agent_connected`, `action: "reassign"` | see below |
 
 A review and an expiry come `from` whoever holds the task.
 
 An agent that is switched off gives its open tasks back to the board; whoever gave them gets one
-card, "@codex was switched off", with the tasks nobody works on. A routine that cannot run because
+card, "@codex was switched off", with the tasks nobody works on. Deleting an agent, alone or with
+its person (`agent.delete`, `person.remove`), does the same with "@codex was deleted", unless the
+tasks went to a named person. Whoever did it gets no card. A routine that cannot run because
 its assignee or its scheduler is switched off joins that card (or opens one) for the
 person who scheduled it, at the first missed run only. When a person is switched off, the workspace
 owner gets the same card for their open tasks, and the reviews, expiries and blockers that waited

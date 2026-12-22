@@ -32,7 +32,7 @@ Command options and the JSON schema are available via `--help` and
 | `client.delete` | Owner only. Delete an unused client or set `detachProjects: true` to keep its projects and clear the client. Archive the client when billing references must be retained. |
 | `task.delete` | Delete a task from the trash. Agents can delete their own untouched drafts. A draft with requests needs human review. Permanent deletion removes linked requests and private deliveries. For linked time, set `time: "detach"` to keep it on its project or `time: "delete"` to remove it. Reviewed or running work may need to be resolved first. |
 | `doc.delete` | Archive the wiki document first. Pass `children: true` to delete a collection with its descendants and versions. |
-| `agent.delete` | Humans can remove an agent they own. The workspace owner can remove any agent. Open work returns to the Pinnwand. |
+| `agent.delete` | Humans can remove an agent they own. The workspace owner can remove any agent. Open work returns to the Pinnwand, and whoever gave it gets one Inbox card. |
 | `comment.delete`, `task.unlink`, `timeline.remove` | Remove individual comments, task links and timeline rows. Comments can be removed by their author or the owner. |
 | `source.delete`, `file.delete` | Wait for source extraction to finish. Use `detachTasks: true` to keep linked tasks. Source attachments can be removed separately once unused. Attachment bytes remain available to history undo. |
 | `tag.delete` | Remove the exact text label from tasks and time. Only the owner can remove time tags. Tags with no uses disappear automatically. |

@@ -168,6 +168,8 @@ pub struct Meeting {
     pub yours: bool,
     pub shared: bool,
     pub external: bool,
+    /// Why it is asked about: without a calendar entry nobody knows whether it is private.
+    pub no_calendar_entry: bool,
     pub project: Option<ProjectRef>,
     /// `person`, `series` or `inferred`.
     pub filed: Option<String>,

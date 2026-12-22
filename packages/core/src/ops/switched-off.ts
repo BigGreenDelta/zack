@@ -18,9 +18,10 @@ import {
 import { transition } from "./tasks.ts";
 
 /**
- * What stands still when an agent or a person is switched off, and who hears.
- * One card per person and switched-off actor: it lists the tasks nobody works
- * on and the routines that no longer run, and goes when none is left.
+ * What stands still when an agent or a person is switched off, or an agent is
+ * deleted, and who hears. One card per person and such actor: it lists the
+ * tasks nobody works on and the routines that no longer run, and goes when
+ * none is left.
  */
 
 /** What of a card's list still stands still. */
@@ -92,12 +93,16 @@ const openCards = (ctx: RunContext) =>
       ),
     );
 
-/** Tells one person what stands still because `who` is switched off. */
+/** Tells one person what stands still because `who` is switched off or deleted. */
 export async function tellSwitchedOff(
   ctx: RunContext,
   person: Actor,
   who: Actor,
-  { tasks = [], routine }: { tasks?: Task[]; routine?: SwitchedOffRoutine },
+  {
+    tasks = [],
+    routine,
+    deleted,
+  }: { tasks?: Task[]; routine?: SwitchedOffRoutine; deleted?: boolean },
 ) {
   const open = (await openCards(ctx)).find(
     (card) =>
@@ -114,6 +119,7 @@ export async function tellSwitchedOff(
     handle: who.handle,
     name: who.kind === "agent" ? `@${who.handle}` : who.name,
     agent: who.kind === "agent",
+    ...(deleted ? { deleted } : {}),
     tasks: [
       ...tasks.map(({ id, num, title }) => ({ id, num, title })),
       ...(before?.tasks ?? []).filter(({ id }) => !added.has(id)),
@@ -285,10 +291,8 @@ export async function letGo(ctx: RunContext, who: Actor) {
       await tellSwitchedOff(ctx, ctx.actor, who, { tasks: open });
     return;
   }
-  const givers = new Map<string, { person: Actor; tasks: Task[] }>();
   for (const task of open) {
-    const person = await giver(ctx, task);
-    const freed = await transition(
+    await transition(
       ctx,
       task,
       task.status === "doing" ? "todo" : task.status,
@@ -296,12 +300,29 @@ export async function letGo(ctx: RunContext, who: Actor) {
     );
     for (const kind of ["assigned", "answer"] as const)
       await clearTaskInbox(ctx, task, kind, "released");
-    // Whoever switched it off knows.
+  }
+  await tellGivers(ctx, who, open);
+}
+
+/**
+ * The agent's open tasks are back on the board: one card each for whoever
+ * gave them, except whoever switched it off or deleted it, who knows.
+ * `tasks` are as the agent held them.
+ */
+export async function tellGivers(
+  ctx: RunContext,
+  who: Actor,
+  tasks: Task[],
+  deleted = false,
+) {
+  const givers = new Map<string, { person: Actor; tasks: Task[] }>();
+  for (const task of tasks) {
+    const person = await giver(ctx, task);
     if (!person || person.id === ctx.actor.id) continue;
     const entry = givers.get(person.id) ?? { person, tasks: [] };
-    entry.tasks.push(freed);
+    entry.tasks.push(task);
     givers.set(person.id, entry);
   }
   for (const { person, tasks } of givers.values())
-    await tellSwitchedOff(ctx, person, who, { tasks });
+    await tellSwitchedOff(ctx, person, who, { tasks, deleted });
 }
