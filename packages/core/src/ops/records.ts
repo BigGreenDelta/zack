@@ -1,6 +1,6 @@
 import { type AnyColumn, eq, inArray, type SQL, sql } from "drizzle-orm";
 import * as s from "../db/schema.ts";
-import { reconnectAction } from "../inbox-cards.ts";
+import { waitingActions } from "../inbox-cards.ts";
 import type { OpContext } from "./define.ts";
 
 type Db = OpContext["db"];
@@ -202,7 +202,7 @@ export function inboxRoleSql(
     : sql``;
   const actionRecord = item.action
     ? sql`when ${item.action} in ('withdrawn', 'review-areas') then 'record'
-    when ${item.kind} = 'agent_connected' and ${item.action} = ${reconnectAction} then 'blocker'`
+    when ${item.kind} = 'agent_connected' and ${inArray(item.action, waitingActions)} then 'blocker'`
     : sql``;
   return sql<"blocker" | "record">`case
     ${actionRecord}

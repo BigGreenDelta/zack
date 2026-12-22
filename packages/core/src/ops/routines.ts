@@ -1,4 +1,13 @@
-import { and, count, desc, eq, isNull, notInArray, sql } from "drizzle-orm";
+import {
+  and,
+  count,
+  desc,
+  eq,
+  isNotNull,
+  isNull,
+  notInArray,
+  sql,
+} from "drizzle-orm";
 import { z } from "zod";
 import { areaDisabled, isAreaOn } from "../areas.ts";
 import * as s from "../db/schema.ts";
@@ -12,6 +21,7 @@ import {
   getActor,
   getDoc,
   getProject,
+  personFor,
   projectRef,
   recordId,
   slug,
@@ -29,6 +39,7 @@ import {
   requireProtectedRemoval,
 } from "./portfolio-fields.ts";
 import { berlinDay, latestSlot } from "./routine-schedule.ts";
+import { tellSwitchedOff } from "./switched-off.ts";
 import { createTask } from "./tasks.ts";
 
 const fields = z.strictObject({
@@ -275,7 +286,7 @@ async function makeRun(
   row: Routine,
   scheduledOn: string | null,
 ) {
-  const [[project], [assignee], [open]] = await Promise.all([
+  const [[project], [assignee], [open], [last]] = await Promise.all([
     ctx.db.select().from(s.project).where(eq(s.project.id, row.projectId)),
     ctx.db.select().from(s.actor).where(eq(s.actor.id, row.assigneeId)),
     ctx.db
@@ -289,18 +300,43 @@ async function makeRun(
         ),
       )
       .limit(1),
+    ctx.db
+      .select({ skipped: s.routineRun.skipped })
+      .from(s.routineRun)
+      .where(
+        and(
+          eq(s.routineRun.routineId, row.id),
+          isNotNull(s.routineRun.scheduledOn),
+        ),
+      )
+      .orderBy(desc(s.routineRun.scheduledOn))
+      .limit(1),
   ]);
   const skipped = open
     ? "previous-open"
     : project.archivedAt || assignee.disabledAt || ctx.actor.disabledAt
       ? "unavailable"
       : null;
-  if (skipped)
+  if (skipped) {
+    // Told once, at the first missed day, not at every one after it. An
+    // archived project ended its routines on purpose.
+    const off = [assignee, ctx.actor].find(({ disabledAt }) => disabledAt);
+    if (
+      skipped === "unavailable" &&
+      scheduledOn &&
+      off &&
+      !project.archivedAt &&
+      last?.skipped !== skipped
+    ) {
+      const person = await personFor(ctx, ctx.actor);
+      if (person) await tellSwitchedOff(ctx, person, off, { routine: row });
+    }
     return ctx.audit.insert("routine_run", {
       routineId: row.id,
       scheduledOn,
       skipped,
     });
+  }
   if (row.agentWritten) ctx.audit.markProposed();
   const task = await createTask(ctx, {
     title: row.title,

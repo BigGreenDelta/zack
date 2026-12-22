@@ -474,5 +474,21 @@
   "serverInbox.sshCheckName": {
     "en": "check",
     "de": "pruefung"
+  },
+  "serverInbox.off": {
+    "en": "{name} was switched off.",
+    "de": "{name} wurde abgeschaltet."
+  },
+  "serverInbox.offTasks": {
+    "en": "Nobody is working on: {list}.",
+    "de": "Daran arbeitet jetzt niemand: {list}."
+  },
+  "serverInbox.offRoutines": {
+    "en": "These routines no longer run: {list}.",
+    "de": "Diese Routinen laufen nicht mehr: {list}."
+  },
+  "serverInbox.offList": {
+    "en": "{more, plural, =0 {{items}} other {{items} and # more}}",
+    "de": "{more, plural, =0 {{items}} other {{items} und # weitere}}"
   }
 }

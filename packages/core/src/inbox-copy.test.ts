@@ -104,6 +104,28 @@ describe("server inbox copy", () => {
     ).toContain("@toni-agent has been disconnected");
   });
 
+  it("says who was switched off and what stands still, in both languages", () => {
+    const off = {
+      kind: "off" as const,
+      actorId: "a",
+      handle: "coder",
+      name: "@coder",
+      agent: true,
+      tasks: [1, 2, 3, 4].map((num) => ({
+        id: String(num),
+        num,
+        title: `Task ${num}`,
+      })),
+      routines: [{ id: "r", title: "Weekly report" }],
+    };
+    expect(formatAgentConnected(off, "en")).toBe(
+      "@coder was switched off. Nobody is working on: Z-1 Task 1, Z-2 Task 2, Z-3 Task 3 and 1 more. These routines no longer run: Weekly report.",
+    );
+    expect(formatAgentConnected({ ...off, routines: [] }, "de")).toBe(
+      "@coder wurde abgeschaltet. Daran arbeitet jetzt niemand: Z-1 Task 1, Z-2 Task 2, Z-3 Task 3 und 1 weitere.",
+    );
+  });
+
   it("renders time budgets and runaway timers in both languages", () => {
     const budget = {
       projectName: "Atlas",

@@ -60,8 +60,10 @@ owner may press it), the one-time "Bereiche prüfen" hint, and a daily digest wh
 only hints or notices (tasks that look alike, broken links, already-dormant projects, or a
 statement the nightly source check found no backing for).
 
-A new agent connection is a record. An agent that lost its connection (`action: "reconnect"`) is a
-blocker: it stands still until its person pastes the prompt again.
+A new agent connection is a record. An `agent_connected` row whose `action` is one of
+`waitingActions` is a blocker: an agent that lost its connection (`reconnect`) stands still until
+its person pastes the prompt again, and so does the work of someone who was switched off
+(`reassign`, below).
 
 One shared answer, `packages/core/src/inbox-cards.ts` (`@zack/core/inbox-cards`), says for
 every row which card it belongs to (`inboxCardKey`: an assigned and an answer row of one task
@@ -164,6 +166,31 @@ for the person (`role: "blocker"`, with a task) take part.
 - **Keys** as in the harvest: 1 to 4 pick an option, ←/→ decide, Enter opens the list, Space
   ticks a draft.
 
+## Who gets the card when work stops
+
+The person who can act, once. `giver` (`ops/fields.ts`) names who gave a task: whoever assigned it,
+else who made it; an agent stands for its person, taking a task is not giving it, and the workspace
+owner steps in when the giver is gone. `reviewers` is the person the task is with, else the giver.
+Neither ever names someone who may not see the task.
+
+| What stopped | Card | For |
+| --- | --- | --- |
+| A run ended without a result, or somebody set a blocker | `mention` on the `blocker` comment | the giver and the person whose task it is, plus whoever it names, except the author |
+| A backlog task is about to lapse | `expiry` | `reviewers`: never an agent |
+| Work is ready for review, any weight | `approval` | the giver; for big work nobody else gave, the workspace owner |
+| Someone was switched off | `agent_connected`, `action: "reassign"` | see below |
+
+A review and an expiry come `from` whoever holds the task.
+
+An agent that is switched off gives its open tasks back to the board; whoever gave them gets one
+card, "@codex was switched off", with the tasks nobody works on. A routine that cannot run because
+its assignee or its scheduler is switched off joins that card (or opens one) for the
+person who scheduled it, at the first missed run only. When a person is switched off, the workspace
+owner gets the same card for their open tasks, and the reviews, expiries and blockers that waited
+for them go to who decides now, as they do on removal. **Öffnen** (Open) leads to the task, the
+board, their list or the routines. The sweep shortens the card as tasks find somebody and clears it
+when nothing is left (`ops/switched-off.ts`).
+
 ## Assignments and blockers
 
 Tasks one sender put on this person's list are **one card**, "5 Aufgaben von Toni", also from
@@ -178,9 +205,9 @@ whoever assigned the task, not who made it.
 from before (desktop 0.6.1) gets one card per task: it would show a key it does not know as the
 first task and clear all of them on "Accept". Give any later card of several rows the same switch.
 
-A mention inside a blocker (`commentKind: "blocker"`, while the task is still blocked) waits:
+A card for a blocker (`commentKind: "blocker"`, while the task is still blocked) waits:
 **Gelöst** (Resolved) runs `task.unblock` with the card's `comment`, refused when another blocker
-has replaced it, and clears the card of everyone the blocker named. A new blocker clears all cards
+has replaced it, and clears everyone's card for it. A new blocker clears all cards
 of the old one.
 Opening the task keeps the card.
 

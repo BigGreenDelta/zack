@@ -207,7 +207,7 @@ it("routes personal task events to the right recipients and suppresses self-noti
     id: task.num,
     text: "Waiting for a reply.",
   });
-  expect(await notifications()).toEqual([]);
+  await expectPush("A task is stuck", jonas);
   await callOp(author, "task.unblock", { id: task.num });
   await expectPush("Blocker cleared", jonas);
   await callOp(author, "task.unblock", { id: task.num });

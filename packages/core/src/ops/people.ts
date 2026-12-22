@@ -34,6 +34,7 @@ import {
   stamp,
 } from "./fields.ts";
 import { rerouteUnavailableHandoffs } from "./requests.ts";
+import { letGo } from "./switched-off.ts";
 
 export function publicActor(actor: Actor, money: boolean) {
   const {
@@ -499,8 +500,11 @@ const update = defineOp({
       disabledAt:
         disabled === undefined ? undefined : disabled ? stamp(ctx) : null,
     });
-    if (disabled && actor.kind === "agent")
-      await rerouteUnavailableHandoffs(ctx, actor.id);
+    if (disabled) {
+      if (actor.kind === "agent")
+        await rerouteUnavailableHandoffs(ctx, actor.id);
+      await letGo(ctx, updated);
+    }
     return publicActor(updated, time && (await isTimeOwner(ctx)));
   },
 });

@@ -3268,6 +3268,73 @@ it("notifies each handoff route revision exactly once after a reroute", async ()
   expect(messages("ULEA")).toHaveLength(1);
 });
 
+it("says in a DM what stopped, for whom it is and not what it is not", async () => {
+  const at = (actor: typeof lea, via: "api" | "system" = "api") => ({
+    ...runtime,
+    actor,
+    via,
+    now: new Date(),
+  });
+  const agent = await callOp(at(jonas), "agent.create", {
+    handle: "standstill",
+  });
+  const deliver = async () => {
+    await scanNotifications(runtime);
+    await drain();
+  };
+  const said = (user: string, words: string) =>
+    slack
+      .replies(user)
+      .filter((message) =>
+        JSON.stringify(message.blocks ?? []).includes(words),
+      );
+  const task = await callOp(at(lea), "task.create", {
+    title: "Stillstand prüfen",
+    assignee: agent.handle,
+  });
+  const taken = await callOp(at(lea), "task.create", {
+    title: "Etikett drucken",
+    assignee: jonas.handle,
+  });
+  // Set by Jonas on his own task, naming nobody: Lea gave it.
+  await callOp(at(jonas), "task.block", {
+    id: taken.num,
+    text: "Der Drucker fehlt.",
+  });
+  await deliver();
+  const [stuck, ...again] = said("ULEA", "Der Drucker fehlt.");
+  expect(again).toEqual([]);
+  expect(JSON.stringify(stuck.blocks)).toContain(
+    "*Steckt fest*, meldet @jonas",
+  );
+  expect(JSON.stringify(stuck.blocks)).toContain("Gelöst");
+  expect(said("UJONAS", "Der Drucker fehlt.")).toEqual([]);
+
+  await callOp(at(jonas), "actor.update", {
+    handle: agent.handle,
+    disabled: true,
+  });
+  await deliver();
+  expect(said("ULEA", "wurde abgeschaltet")).toHaveLength(1);
+  expect(
+    JSON.stringify(said("ULEA", "wurde abgeschaltet")[0].blocks),
+  ).toContain(`Z-${task.num} Stillstand prüfen`);
+  expect(said("UJONAS", "wurde abgeschaltet")).toEqual([]);
+
+  // The sweep runs as some person; that person still hears about an expiry.
+  const old = await callOp(at(lea), "task.create", {
+    title: "Liegt im Backlog",
+    status: "backlog",
+  });
+  await database.db
+    .update(schema.task)
+    .set({ expiresAt: new Date(Date.now() - 1000).toISOString() })
+    .where(eq(schema.task.id, old.id));
+  await callOp(at(lea, "system"), "sweep", {});
+  await deliver();
+  expect(said("ULEA", "Liegt im Backlog")).toHaveLength(1);
+});
+
 it("defers a completed turn while Slack is off and delivers it once when enabled", async () => {
   const payload = {
     kind: "turn",

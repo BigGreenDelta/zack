@@ -566,5 +566,9 @@
   "serverSlack.continueOwnOnly": {
     "de": "Das kann nur die Person fortsetzen, die gefragt hat.",
     "en": "Only the person who asked can continue this."
+  },
+  "serverSlack.stuck": {
+    "en": "{who, select, none {*Stuck*: {task}} other {*Stuck*, says @{by}: {task}}}",
+    "de": "{who, select, none {*Steckt fest*: {task}} other {*Steckt fest*, meldet @{by}: {task}}}"
   }
 }

@@ -27,6 +27,10 @@ export type InboxRole = "blocker" | "record";
 
 /** The `action` of the row that says an agent lost its connection. */
 export const reconnectAction = "reconnect";
+/** The `action` of the row that says what stands still since someone was switched off. */
+export const reassignAction = "reassign";
+/** An `agent_connected` row with one of these waits for its person. */
+export const waitingActions = [reconnectAction, reassignAction];
 
 /** What a row says about itself; `inbox.list` rows carry all of it. */
 export type InboxRowFacts = {
@@ -343,8 +347,13 @@ export function inboxRowRole(
   now: Date,
 ): InboxRole {
   if (row.action === "withdrawn") return "record";
-  // An agent that lost its connection stands still until its person reconnects it.
-  if (row.kind === "agent_connected" && row.action === reconnectAction)
+  // An agent that lost its connection stands still until its person reconnects
+  // it; so does the work of someone switched off until another takes it.
+  if (
+    row.kind === "agent_connected" &&
+    row.action &&
+    waitingActions.includes(row.action)
+  )
     return "blocker";
   // A new or ended agent connection is told, not asked: it was approved
   // when the prompt was copied or the consent page was confirmed. So is a
@@ -553,8 +562,8 @@ export function compareCards(a: CardOrder, b: CardOrder) {
 }
 
 /**
- * A colleague (or their agent) named this person in a blocker, and it still
- * stops the task: work stands still until they act.
+ * A blocker on this person's task, on one they gave, or that names them, and
+ * it still stops the task: work stands still until they act.
  */
 export function blockerNamesYou(row: InboxRowFacts) {
   return (

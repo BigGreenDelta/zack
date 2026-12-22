@@ -281,7 +281,10 @@ it("hard-deletes an unused invite and restores it, while revoking a former membe
     weight: "big",
     title: "Pending approval",
   });
-  await op("task.status", { id: review.num, status: "review" });
+  await callOp(ctx(person), "task.status", {
+    id: review.num,
+    status: "review",
+  });
   expect(await op("inbox.list", { includeAllKinds: true })).toContainEqual(
     expect.objectContaining({ kind: "approval", task: review.num }),
   );

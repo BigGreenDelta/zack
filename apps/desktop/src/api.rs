@@ -567,6 +567,11 @@ impl InboxItem {
         self.role == Role::Record
     }
 
+    /// The card that says what stands still since someone was switched off (`reassignAction`).
+    pub fn stands_still(&self) -> bool {
+        self.kind == InboxKind::AgentConnected && self.action.as_deref() == Some("reassign")
+    }
+
     /// The applied change a `doc_change` row records.
     pub fn doc_change(&self) -> Option<DocChange> {
         (self.kind == InboxKind::DocChange).then(|| self.patch.clone().and_then(|meta| serde_json::from_value(meta).ok()).unwrap_or_default())
