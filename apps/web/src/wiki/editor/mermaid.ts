@@ -94,10 +94,12 @@ function configure(mermaid: Mermaid, look: Look, flow = false) {
     look: "classic",
     fontFamily:
       '"Instrument Sans Variable", ui-sans-serif, system-ui, sans-serif',
-    themeCSS:
+    // Mermaid lets half of the line through its edge labels.
+    themeCSS: `.edgeLabel rect,.edgeLabel .background{opacity:1!important}${
       look === "glut"
         ? ".node rect{rx:10px;ry:10px}.edgeLabel{font-size:12.5px}.cluster rect{rx:14px;ry:14px}"
-        : ".node rect{rx:6px;ry:6px}.edgeLabel{font-size:12.5px}.cluster rect{rx:8px;ry:8px}",
+        : ".node rect{rx:6px;ry:6px}.edgeLabel{font-size:12.5px}.cluster rect{rx:8px;ry:8px}"
+    }`,
     themeVariables: {
       fontSize: "14.5px",
       background: "transparent",

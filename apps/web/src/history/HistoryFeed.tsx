@@ -436,7 +436,7 @@ export function HistoryFeed(filters: HistoryFilters) {
             aria-label={dayLabel(day, now, language)}
             className="[content-visibility:auto] [contain-intrinsic-size:auto_400px]"
           >
-            <h2 className="sticky top-0 z-[1] -mx-2 border-b border-line bg-[color-mix(in_oklab,var(--color-ink)_22%,transparent)] px-2 pt-2 pb-1.5 text-[12.5px] font-semibold text-text-2 backdrop-blur-md backdrop-saturate-150 [:root[data-look]_&]:bg-[color-mix(in_oklab,var(--color-ink)_62%,transparent)] max-md:top-[var(--safe-top)]">
+            <h2 className="border-b border-line pt-2 pb-1.5 text-[12.5px] font-semibold text-text-2">
               {dayLabel(day, now, language)}
             </h2>
             <ul className="flex flex-col">

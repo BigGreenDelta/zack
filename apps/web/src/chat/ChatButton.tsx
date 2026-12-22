@@ -8,7 +8,7 @@ import { channelsQuery, openChat } from "./relay";
 
 /** ⌘J on a Mac, Ctrl J elsewhere. */
 export function useChatKeys() {
-  return [useMac() ? "⌘" : "Ctrl", "J"];
+  return [useMac() ? "⌘J" : "Ctrl+J"];
 }
 
 /**

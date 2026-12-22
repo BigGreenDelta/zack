@@ -102,6 +102,18 @@ export function ProjectCrm({ project }: { project: Project }) {
               total={contacts.length}
               copy={copy}
             />
+            {/* The total of all contacts; beside a filter it would read as theirs. */}
+            {pipeline && pipeline.totalValueCents > 0 && !filtered && (
+              <p
+                className="px-1 text-meta whitespace-nowrap text-text-2 max-[400px]:[&>span:first-child]:sr-only"
+                title={copy.open(pipeline.openCount)}
+              >
+                <span>{copy.pipeline} </span>
+                <span className="font-semibold text-text tabular-nums">
+                  {money(language, pipeline.totalValueCents)}
+                </span>
+              </p>
+            )}
             {searching && (
               <SearchField value={search} onChange={setSearch} copy={copy} />
             )}
@@ -133,7 +145,7 @@ export function ProjectCrm({ project }: { project: Project }) {
             }
           />
           {query.data && (
-            <div className="flex items-center justify-between gap-4 border-t border-line pt-1.5">
+            <div className="border-t border-line pt-1.5">
               <Button
                 variant="ghost"
                 size="sm"
@@ -143,18 +155,6 @@ export function ProjectCrm({ project }: { project: Project }) {
               >
                 {archived ? copy.hideArchived : copy.showArchived}
               </Button>
-              {/* The total of all contacts; under a filtered list it would read as theirs. */}
-              {pipeline && pipeline.totalValueCents > 0 && !filtered && (
-                <p
-                  className="flex items-baseline gap-2 text-meta whitespace-nowrap text-text-3"
-                  title={copy.open(pipeline.openCount)}
-                >
-                  {copy.pipeline}
-                  <span className="font-semibold text-text tabular-nums">
-                    {money(language, pipeline.totalValueCents)}
-                  </span>
-                </p>
-              )}
             </div>
           )}
         </>
@@ -391,9 +391,6 @@ function ContactTable({
                         .join(" · ")}
                     >
                       {contact.company || contact.role}
-                      {contact.company && contact.role && (
-                        <span className="md:hidden"> · {contact.role}</span>
-                      )}
                     </p>
                   )}
                 </div>
