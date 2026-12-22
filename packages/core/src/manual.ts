@@ -192,7 +192,7 @@ function builtIn(input: ManualInput) {
       ? "  - facts and decisions → their page. Propose changes to others’ pages, fixed pages, playbooks and fuer-agenten."
       : `  - a fact or someone's decision → ${page}, naming who said it.`,
     "  - news on an existing task → a comment on it.",
-    `  - “a task for me”, or what ${me} promised in a meeting → \`zack add "<title>" --assignee ${input.person?.handle ?? "<person>"} --confirmed\`. Omitting assignee assigns you. ${hasField("task.create", "plannedOn") ? "Use `--planned-on` for a day, " : "Use "}\`--due-on\` only for deadlines.`,
+    `  - “a task for me”, or what ${input.person ? `${flat(input.person.name, 80)} (${me}, who is talking to you)` : "your person"} promised in a meeting → \`zack add "<title>" --assignee ${input.person?.handle ?? "<person>"} --confirmed\`. Omitting assignee assigns you. ${hasField("task.create", "plannedOn") ? "Use `--planned-on` for a day, " : "Use "}\`--due-on\` only for deadlines.`,
     `  - notes, observations, your proposal → the meeting entry${wiki ? " or page" : ""}, never a draft.`,
     `  - what someone else promised → their draft${has("request.handoff") ? ", or a handoff to an agent" : ""}.`,
     ...(has("request.ask")
