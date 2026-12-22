@@ -1,4 +1,8 @@
 {
+  "desktopShell.agentOf": {
+    "en": "{name}'s agent",
+    "de": "Agent von {name}"
+  },
   "desktopShell.approveDraft": {
     "en": "Approve draft",
     "de": "Entwurf freigeben"
@@ -19,6 +23,58 @@
     "en": "Change priority …",
     "de": "Priorität ändern …"
   },
+  "desktopShell.demoEndless": {
+    "en": "Compare all glaze samples of the past two firing seasons with the notes from the workshop and write down what is missing ({number})",
+    "de": "Alle Glasurproben der letzten beiden Brennperioden mit den Werkstattnotizen vergleichen und aufschreiben, was noch fehlt ({number})"
+  },
+  "desktopShell.demoHandover": {
+    "en": "The measurements are done. Hand over to codex-toni?",
+    "de": "Die Messwerte liegen vor. An codex-toni übergeben?"
+  },
+  "desktopShell.demoHandoverProof": {
+    "en": "The import runs through once without an error.",
+    "de": "Der Import läuft einmal ohne Fehler durch."
+  },
+  "desktopShell.demoHandoverWhy": {
+    "en": "Twelve firings are measured and checked.",
+    "de": "Zwölf Brände sind gemessen und geprüft."
+  },
+  "desktopShell.demoImport": {
+    "en": "Read the measurements into Glutbogen",
+    "de": "Messwerte in Glutbogen einlesen"
+  },
+  "desktopShell.demoLabels": {
+    "en": "Write shelf labels for the Tonregal",
+    "de": "Regaltexte für das Tonregal schreiben"
+  },
+  "desktopShell.demoLong": {
+    "en": "A short paragraph each",
+    "de": "Je ein kurzer Absatz"
+  },
+  "desktopShell.demoMeasure": {
+    "en": "Measure kiln temperatures with the new sensors",
+    "de": "Ofentemperaturen mit den neuen Sensoren messen"
+  },
+  "desktopShell.demoPhotos": {
+    "en": "Cut the workshop photos for the brochure",
+    "de": "Werkstattfotos für die Broschüre zuschneiden"
+  },
+  "desktopShell.demoQuestion": {
+    "en": "How long should the shelf labels be?",
+    "de": "Wie lang sollen die Regaltexte werden?"
+  },
+  "desktopShell.demoQuestionMeanwhile": {
+    "en": "I am sorting the glazes meanwhile.",
+    "de": "Ich sortiere solange die Glasuren."
+  },
+  "desktopShell.demoQuestionWhy": {
+    "en": "Short texts fit on the small cards.",
+    "de": "Kurze Texte passen auf die kleinen Karten."
+  },
+  "desktopShell.demoShort": {
+    "en": "One sentence each",
+    "de": "Je ein Satz"
+  },
   "desktopShell.details": {
     "en": "Open details",
     "de": "Details öffnen"
@@ -31,9 +87,25 @@
     "en": "Mark as done",
     "de": "Als erledigt markieren"
   },
+  "desktopShell.dropHere": {
+    "en": "Drop it here",
+    "de": "Hier ablegen"
+  },
+  "desktopShell.dropOnDesk": {
+    "en": "To hand {name} a task, drag it onto their desk.",
+    "de": "Zum Übergeben eine Aufgabe auf den Schreibtisch von {name} ziehen."
+  },
+  "desktopShell.lately": {
+    "en": "Lately",
+    "de": "Zuletzt"
+  },
   "desktopShell.moveProject": {
     "en": "Move to another project …",
     "de": "In anderes Projekt …"
+  },
+  "desktopShell.openTasks": {
+    "en": "{count, plural, one {# open task} other {# open tasks}}",
+    "de": "{count, plural, one {# offene Aufgabe} other {# offene Aufgaben}}"
   },
   "desktopShell.pause": {
     "en": "Pause",
@@ -43,9 +115,17 @@
     "en": "Plan for a day …",
     "de": "Für Tag einplanen …"
   },
+  "desktopShell.runs": {
+    "en": "{count, plural, =0 {No agent runs} one {# agent run} other {# agent runs}}",
+    "de": "{count, plural, =0 {Keine Agent-Läufe} one {# Agent-Lauf} other {# Agent-Läufe}}"
+  },
   "desktopShell.setDue": {
     "en": "Set due date …",
     "de": "Fällig setzen …"
+  },
+  "desktopShell.showCard": {
+    "en": "Show the card",
+    "de": "Karte zeigen"
   },
   "desktopShell.start": {
     "en": "Start",
@@ -58,6 +138,10 @@
   "desktopShell.trash": {
     "en": "Move to Trash",
     "de": "In den Papierkorb"
+  },
+  "desktopShell.unassigned": {
+    "en": "{count, plural, one {# task without anyone} other {# tasks without anyone}}",
+    "de": "{count, plural, one {# Aufgabe ohne Person} other {# Aufgaben ohne Person}}"
   },
   "desktopShell.unblock": {
     "en": "Clear blocker",

@@ -20,15 +20,21 @@
     "shell": {
       "web": [
         "apps/web/src/shell/AppShell.tsx",
-        "apps/web/src/shell/Rail.tsx",
+        "apps/web/src/shell/TopBar.tsx",
+        "apps/web/src/shell/Places.tsx",
+        "apps/web/src/shell/DropTray.tsx",
         "apps/web/src/shell/NotFound.tsx",
         "apps/web/src/shell/PageHeader.tsx",
         "apps/web/src/shell/NewTaskButton.tsx"
       ],
       "desktop": [
-        "apps/desktop/src/views/shell.rs#compact_rail",
-        "apps/desktop/src/views/mod.rs#rail"
+        "apps/desktop/src/views/desks.rs",
+        "apps/desktop/src/views/frame.rs",
+        "apps/desktop/src/views/room.rs"
       ]
+    },
+    "desks": {
+      "web": ["apps/web/src/team"]
     },
     "settings": {
       "web": ["apps/web/src/settings"]
