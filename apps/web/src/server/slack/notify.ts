@@ -14,6 +14,7 @@ import {
 } from "@zack/core";
 import { createAction, statusLabel } from "@zack/core/agent";
 import {
+  isAssignmentsCard,
   isBurstCard,
   requestRole,
   waitingCards,
@@ -669,6 +670,19 @@ export async function runNotify(
               ? [`> ${escapeSlack(comment.body.slice(0, 300))}`]
               : []),
           ];
+          // A blocker that names them is resolved, not only read.
+          if (comment?.kind === "blocker" && comment.body === task.blocker) {
+            buttons = [
+              {
+                yes: t(language, "serverSlack.resolved"),
+                op: "task.unblock",
+                input: { id, comment: comment.id },
+                label: t("de", "serverSlack.resolved"),
+                style: "primary",
+              },
+            ];
+            break;
+          }
           buttons = [
             {
               yes: t(language, "serverSlack.read"),
@@ -941,6 +955,7 @@ export async function today(runtime: Runtime, actor: Actor) {
     // The same listing as the web Inbox, so the digest counts its pile.
     invokeOp(ctx, "inbox.list", {
       includeAllKinds: true,
+      bundles: true,
     }) as Promise<InboxCard[]>,
   ]);
   return { tasks, inbox };
@@ -984,6 +999,12 @@ export function todayBlocks(
               // A burst of drafts is one line for the whole batch.
               if (isBurstCard(item.card))
                 return t(language, "serverSlack.burst", {
+                  count: rows.length,
+                  from: String(item.from),
+                  url: `${config.appUrl}/inbox`,
+                });
+              if (isAssignmentsCard(item.card))
+                return t(language, "serverSlack.assignments", {
                   count: rows.length,
                   from: String(item.from),
                   url: `${config.appUrl}/inbox`,

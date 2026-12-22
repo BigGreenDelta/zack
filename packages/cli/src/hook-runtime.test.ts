@@ -11,7 +11,7 @@ import {
 import { homedir, hostname, tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import type { Harness, HookEvent } from "./hook-events.ts";
 
 let home: string;
@@ -27,6 +27,7 @@ const names = [
 const manual =
   "# Zack manual\nListener mode · waking paused\nUse the team's wiki.";
 let touches: object[] = [];
+let touchAnswer: (() => Response) | undefined;
 let offline = false;
 let paused = false;
 let writes: unknown[] = [];
@@ -54,6 +55,7 @@ beforeEach(async () => {
   vi.stubEnv("CLAUDE_CODE_ENTRYPOINT", undefined);
   vi.resetModules();
   touches = [];
+  touchAnswer = undefined;
   offline = false;
   paused = false;
   writes = [];
@@ -85,6 +87,7 @@ beforeEach(async () => {
   vi.stubGlobal("fetch", (url: string, init: RequestInit) => {
     if (url.endsWith("/session.touch")) {
       touches.push(JSON.parse(String(init.body)));
+      if (touchAnswer) return Promise.resolve(touchAnswer());
       return Promise.resolve(
         Response.json({
           ok: true,
@@ -435,6 +438,53 @@ it("is silent when offline before ever caching a session manual", async () => {
   expect(await run("session-start", "claude-code", session)).toBeUndefined();
 });
 
+it("keeps the last refused session report for doctor until one works, without the token", async () => {
+  const { lastHookFailure } = await import("./hook-runtime.ts");
+  const refuse = (code: string, message: string) => () =>
+    Response.json({ ok: false, error: { code, message } }, { status: 400 });
+  expect(await lastHookFailure()).toBeNull();
+  touchAnswer = refuse("validation", "Invalid T3 thread.");
+  await run("session-start", "codex", session);
+  expect(await lastHookFailure()).toMatchObject({
+    harness: "codex",
+    event: "session-start",
+    message: "Invalid T3 thread.",
+  });
+  touchAnswer = () => {
+    throw new Error("fixture-access leaked by a runtime error");
+  };
+  await run("stop", "codex", session);
+  const kept = await lastHookFailure();
+  expect(kept?.event).toBe("stop");
+  expect(JSON.stringify(kept)).not.toContain("fixture-access");
+  touchAnswer = undefined;
+  await run("stop", "codex", session);
+  expect(await lastHookFailure()).toBeNull();
+});
+
+it("says once that the agent lost its connection, and what to do", async () => {
+  const path = join(home, ".config", "zack", "config.json");
+  const profile = JSON.parse(await readFile(path, "utf8"));
+  await run("session-start", "claude-code", session);
+  await writeFile(
+    path,
+    JSON.stringify({
+      ...profile,
+      oauth: { ...profile.oauth, lostAt: "2026-12-20T14:05:00.000Z" },
+    }),
+  );
+  const calls = fetcher.mock.calls.length + touches.length;
+  const prompt = { ...session, prompt: "Wie weiter?" };
+  const said = JSON.stringify(await run("prompt", "claude-code", prompt));
+  expect(said).toContain("no longer connected to Zack");
+  expect(said).toContain("2026-12-20 14:05");
+  expect(said).toContain("Run zack connect");
+  expect(await run("prompt", "claude-code", prompt)).toBeUndefined();
+  expect(await run("session-start", "claude-code", session)).toBeUndefined();
+  // It knew all that from its own profile.
+  expect(fetcher.mock.calls.length + touches.length).toBe(calls);
+});
+
 it("uses the dated cache for expired access without exchanging a refresh token", async () => {
   await run("session-start", "codex", session);
   const path = join(home, ".config/zack/config.json");
@@ -442,6 +492,12 @@ it("uses the dated cache for expired access without exchanging a refresh token",
   config.oauth.tokens.expiresAt = Date.now() - 1;
   await writeFile(path, JSON.stringify(config));
   fetcher.mockClear();
+  // The process that would renew it cannot, as when the laptop is offline.
+  const [, script] = process.argv;
+  process.argv[1] = join(home, "missing.mjs");
+  onTestFinished(() => {
+    process.argv[1] = script;
+  });
   expect(await run("session-start", "codex", session)).toMatchObject({
     hookSpecificOutput: { additionalContext: expect.stringContaining(manual) },
   });

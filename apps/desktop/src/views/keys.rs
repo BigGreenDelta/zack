@@ -773,7 +773,7 @@ impl State {
 // The page
 // ---------------------------------------------------------------------------
 
-pub fn view(state: &State, _look: Look) -> El {
+pub fn view(state: &State, look: Look) -> El {
     let me = state.model.data.as_ref().map(|d| d.me.id.clone()).unwrap_or_default();
     // Key requests that wait come first, inside the scroll: long ones keep their buttons in reach.
     let mut body = col().key("keys-list").w_full().grow(1.0).min_h(0.0).pb(24.0)
@@ -823,8 +823,8 @@ pub fn view(state: &State, _look: Look) -> El {
                 .collect();
             let matched_keys: usize = filtered.iter().map(|(_, k, _)| k.len()).sum();
             if !bundles.is_empty() {
-                let mut bar = col().w_full().pb(16.0).gap(8.0).child(
-                    well(row().h(42.0).w_full().px(14.0).gap(10.0).center_y().radius(999.0))
+                let mut bar = col().w_full().px(16.0).pb(16.0).gap(8.0).child(
+                    well(row().h(super::bar::CONTROL).w_full().px(14.0).gap(10.0).center_y().radius(999.0))
                         .child(icon(&icons::SEARCH, 15.0, text_3()))
                         .child(
                             text_input(&state.keys.search, BODY)
@@ -887,9 +887,9 @@ pub fn view(state: &State, _look: Look) -> El {
             }
         }
     }
-    col().key("keys").w_full().grow(1.0).min_h(0.0).px(28.0).items_center()
-        .child(col().w_full().max_w(COLUMN).grow(1.0).min_h(0.0)
-            .child(header(messages::nav_keys(), Some(lede), Some(right.child(browser_button()))))
+    super::pages::page(look, "keys", COLUMN + 32.0,
+        col().w_full().grow(1.0).min_h(0.0)
+            .child(header(messages::nav_keys(), Some(lede), Some(right)))
             .children(search_section)
             .child(body))
 }
@@ -1028,7 +1028,7 @@ fn compact_group(bundle: &Bundle, keys: &[keys::KeyRow], me: &str, open: bool, f
         .grow(1.0)
         .min_w(0.0)
         .min_h(52.0)
-        .px(10.0)
+        .px(16.0)
         .py(8.0)
         .gap(10.0)
         .center_y()
@@ -1075,7 +1075,7 @@ fn compact_group(bundle: &Bundle, keys: &[keys::KeyRow], me: &str, open: bool, f
     if open {
         let mut list = col().w_full().pl(12.0).pb(8.0).border_sides([0.0, 0.0, 0.0, 1.0], line());
         if keys.is_empty() {
-            list = list.child(label(messages::desktop_keys_empty_collection_help(), META, text_3()).px(12.0).py(6.0));
+            list = list.child(label(messages::desktop_keys_empty_collection_help(), META, text_3()).px(16.0).py(6.0));
         } else {
             for key in keys {
                 list = list.child(key_line(bundle, key, me));
@@ -1100,7 +1100,7 @@ fn group(bundle: &Bundle, keys: &[keys::KeyRow], me: &str) -> El {
     };
     let actions = bundle_actions(&name, false);
     let mut head = col().key(format!("key-bundle-{name}")).role("button").label(bundle_label(bundle))
-        .focusable(true).press_on_return().w_full().px(12.0).pb(8.0).gap(2.0).radius(10.0)
+        .focusable(true).press_on_return().w_full().px(16.0).pb(8.0).gap(2.0).radius(10.0)
         .hover_fill(fill_1())
         .on_press_tx(actions.handler(messages::desktop_keys_manage(bundle_label(bundle))))
         .child(row().gap(8.0).items_end()
@@ -1146,8 +1146,8 @@ fn key_line(bundle: &Bundle, key: &keys::KeyRow, me: &str) -> El {
         .focusable(true)
         .press_on_return()
         .w_full()
-        .min_h(46.0)
-        .px(12.0)
+        .min_h(44.0)
+        .px(16.0)
         .gap(12.0)
         .center_y()
         .radius(14.0)

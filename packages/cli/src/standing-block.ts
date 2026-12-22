@@ -2,7 +2,7 @@ import { standingBlock as instructions } from "@zack/core/rules";
 
 export type StandingIdentity = { url: string; handle: string; person?: string };
 
-export const standingVersion = 3;
+export const standingVersion = 4;
 const begin = "<!-- zack:begin";
 const end = "<!-- zack:end -->";
 export const cursorHeader =

@@ -9,6 +9,7 @@ import {
   invoke,
   normalizeUrl,
   RemoteError,
+  readProfile,
   refreshManifest,
 } from "./client.ts";
 import { detectHarnesses, reportHooks } from "./connect.ts";
@@ -16,6 +17,7 @@ import { inspectConnection } from "./connect-install.ts";
 import { readConnectLedger } from "./connect-ledger.ts";
 import { desktopChecks } from "./desktop-runner.ts";
 import { embeddedVersion as zackVersion } from "./embedded.ts";
+import { lastHookFailure } from "./hook-runtime.ts";
 import { inspectRunner } from "./runner-service.ts";
 import { inspectSkillSet } from "./skill-set.ts";
 import { runnerConfig, workerHome } from "./worker-config.ts";
@@ -67,9 +69,12 @@ export async function doctor() {
       ]
         .filter(Boolean)
         .join(" · "),
-      fix: runner.running
-        ? undefined
-        : "Check the service manager and run zack runner install to start it.",
+      fix:
+        local?.state === "signed_out"
+          ? "It continues by itself once this agent is connected again."
+          : runner.running
+            ? undefined
+            : "Check the service manager and run zack runner install to start it.",
     });
     for (const problem of local?.updateProblems ?? []) {
       checks.push({
@@ -161,12 +166,24 @@ export async function doctor() {
       });
     }
   }
+  const failure = await lastHookFailure();
+  if (failure)
+    checks.push({
+      name: "session hooks",
+      advisory: true,
+      ok: false,
+      detail: `The last ${failure.harness} ${failure.event} could not report to Zack (${failure.at.slice(0, 16).replace("T", " ")} UTC): ${failure.message}`,
+    });
   let credentials: Credentials | null = null;
+  let refused: unknown;
   try {
     credentials = reachable ? await getCredentials() : null;
-  } catch {
-    // Reported as a missing credential below.
+  } catch (error) {
+    refused = error;
   }
+  const lost =
+    config.connected &&
+    (await readProfile().catch(() => null))?.oauth?.lostAt !== undefined;
   if (!config.token && !config.connected)
     add(
       "token",
@@ -174,12 +191,22 @@ export async function doctor() {
       3,
       "Run zack connect and send your human the approval link.",
     );
-  else if (reachable && !credentials)
+  else if (lost || (reachable && !credentials && !refused))
     add(
       "token",
-      "This connection was disconnected or expired.",
+      refused instanceof Error
+        ? refused.message
+        : "This agent is no longer connected to Zack (disconnected or expired).",
       3,
       "Run zack connect and send your human the approval link.",
+    );
+  // The server or the keychain did not answer: that ends no connection.
+  else if (refused)
+    add(
+      "token",
+      refused instanceof Error ? refused.message : "Could not sign in.",
+      6,
+      "Retry zack doctor.",
     );
   if (!reachable || !url || !credentials) {
     const retry = (await readConnectLedger().catch(() => null))?.refreshRetry;

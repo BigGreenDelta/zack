@@ -32,7 +32,7 @@ export const cardType: CardType = {
 | `question?` | a question with options: taller options, the glut glow |
 | `group?` | only for a card without rows; the registry places every other card by its rows' `role` |
 | `facts?` | exactly what is approved (name + value), shown in full, never cut |
-| `options` (0 to 4) | `label`, `hint?`, `tone`, `swipe?`, `arm?`, `ask?`, `run`, `undo?`, `step?` |
+| `options` (0 to 4) | `label`, `hint?`, `tone`, `swipe?`, `arm?`, `ask?`, `run`, `undo?`, `step?`, `details?` (opens the details instead of deciding) |
 | `replies?` | free-text answers (key R); `secret` for credentials; `optional` lets it be sent empty (a reason a person may skip); `note` is said beside the field, in the card and in its details |
 | `detail?` | opens in place on tap, click or Enter (Esc closes); the card keeps its size |
 | `open?` | opens the thing itself (O) |
@@ -51,13 +51,17 @@ a sentence that says what it is).
 
 Anything a person can only acknowledge, and that blocks nobody, is a record too: an
 informational notice from the background AI, a time-budget warning or reminder, a harness
-prompt that can only be answered in its terminal ("Gesehen" only), a returned or withdrawn
+prompt that can only be answered in its terminal ("Gesehen" only), a question whose fallback was
+applied (its agent went on; the row offers **Trotzdem antworten** through `answerLate`), a returned or withdrawn
 hand-over or request, a change a person's own agent applied to one of their wiki pages or a
 clean duplicate merge applied by nightly upkeep (`doc_change`: "Passt" or "Zurücknehmen",
 which reverts the whole change or merge in one step; only the page's person or a workspace
 owner may press it), the one-time "Bereiche prüfen" hint, and a daily digest whose lines are
 only hints or notices (tasks that look alike, broken links, already-dormant projects, or a
 statement the nightly source check found no backing for).
+
+A new agent connection is a record. An agent that lost its connection (`action: "reconnect"`) is a
+blocker: it stands still until its person pastes the prompt again.
 
 One shared answer, `packages/core/src/inbox-cards.ts` (`@zack/core/inbox-cards`), says for
 every row which card it belongs to (`inboxCardKey`: an assigned and an answer row of one task
@@ -85,7 +89,7 @@ A card that would have nothing to decide belongs in Notiert.
 
 `inbox/order.ts`: first what an agent is stopped on until this person acts (`waiting`: an open
 key request, approval, credential, take-over or question, not a terminal prompt or a hand-over
-someone else decides), the earliest deadline first; then people before agents; then the earlier
+someone else decides) and a blocker that names them (`blockerNamesYou`), the earliest deadline first; then people before agents; then the earlier
 deadline; then arrival; then key. The pile holds blockers only, so no kind is special: a card
 says itself whether someone waits on it.
 
@@ -159,6 +163,26 @@ for the person (`role: "blocker"`, with a task) take part.
   operation.
 - **Keys** as in the harvest: 1 to 4 pick an option, ←/→ decide, Enter opens the list, Space
   ticks a draft.
+
+## Assignments and blockers
+
+Tasks one sender put on this person's list are **one card**, "5 Aufgaben von Toni", also from
+`groupBursts` (key `assigned:<sender>`), however far apart they came: they are open and on Today
+already, and accepting only clears the card. **Alle annehmen** (Accept all) does for each what its
+own card does. Ticked in the details, some are accepted or handed back; each opens from its row. A
+single assignment, a task handed back with a reason, a task with a question and one that also
+expires or needs review stay their own card. A snoozed row never joins an awake one. The sender is
+whoever assigned the task, not who made it.
+
+`inbox.list` bundles assignments only with `bundles: true`, as the web and the desktop ask. An app
+from before (desktop 0.6.1) gets one card per task: it would show a key it does not know as the
+first task and clear all of them on "Accept". Give any later card of several rows the same switch.
+
+A mention inside a blocker (`commentKind: "blocker"`, while the task is still blocked) waits:
+**Gelöst** (Resolved) runs `task.unblock` with the card's `comment`, refused when another blocker
+has replaced it, and clears the card of everyone the blocker named. A new blocker clears all cards
+of the old one.
+Opening the task keeps the card.
 
 ## Undo and optimism
 

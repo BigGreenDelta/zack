@@ -109,7 +109,7 @@ fn new_contact(state: &State, form: &Form, look: Look) -> El {
     let field = |field| text_field(form, Side::New, field);
     let stage = col().grow(1.0).w(0.0).min_w(0.0).gap(4.0)
         .child(label(messages::desktop_crm_stage(), EYEBROW, text_2()))
-        .child(row().h(40.0).center_y().child(stage_button("crm-new-stage", form.stage, messages::desktop_crm_stage(), Pick::NewStage)));
+        .child(row().h(40.0).center_y().child(stage_button("crm-new-stage", form.stage, messages::desktop_crm_stage(), Pick::NewStage, false)));
     let body = col().w_full().gap(12.0)
         .child(row().w_full().child(field(Field::Name)))
         .child(pair(field(Field::Company), field(Field::Role)))
@@ -221,7 +221,7 @@ fn fields(state: &State, open: &Open, contact: &Contact, form: &Form) -> Vec<El>
             .child(label(&contact.name, PANEL, text_1()).w_full().wrap_anywhere())
             .children((!sub.is_empty()).then(|| label(sub.join(" · "), BODY, text_2()).w_full().wrap_anywhere())))
         .child(row().w_full().gap(8.0).flex_wrap().center_y()
-            .child(stage_button("crm-stage", contact.stage, messages::desktop_crm_stage(), Pick::Stage(contact.id.clone())).h(32.0))
+            .child(stage_button("crm-stage", contact.stage, messages::desktop_crm_stage(), Pick::Stage(contact.id.clone()), false))
             .children(contact.email.as_ref().map(|email| copy_chip("crm-copy-email", email, messages::desktop_crm_copy_email(), messages::desktop_crm_email_copied)))
             .children(contact.phone.as_ref().map(|phone| copy_chip("crm-copy-phone", phone, messages::desktop_crm_copy_phone(), messages::desktop_crm_phone_copied))));
     let archived = contact.archived_at.is_some();
@@ -273,7 +273,7 @@ fn log_edit(pick: fn(&mut Log) -> &mut TextEdit) -> impl for<'a> Fn(&'a mut Stat
 fn composer(state: &State, entry: &Log) -> El {
     let busy = state.projects.crm.busy;
     let kinds = Kind::ALL.into_iter().map(|kind| {
-        super::agents_connect::segment(&format!("crm-kind-{}", kind as usize), kind.label(), kind.label(), entry.kind == kind, move |s, _| {
+        super::bar::segment(&format!("crm-kind-{}", kind as usize), kind.label(), kind.label(), entry.kind == kind, move |s, _| {
             if let Some(log) = log(s) {
                 log.kind = kind;
             }
@@ -287,7 +287,7 @@ fn composer(state: &State, entry: &Log) -> El {
     };
     let mut card = tile(col().key("crm-log").w_full().padding(14.0).gap(10.0).radius(18.0))
         .child(label(messages::desktop_crm_log_title(), META_STRONG, text_1()))
-        .child(row().child(super::agents_connect::segments(kinds)))
+        .child(row().child(super::bar::segments(kinds)))
         .child(input(&entry.title, "crm-log-title", messages::desktop_crm_log_title(), hint).h(40.0).py(9.0).px(12.0)
             .max_len(TITLE_MAX).disabled(busy).on_edit(log_edit(|log| &mut log.title)).on_submit(State::crm_log))
         .child(super::compose_fields::multiline(&entry.summary, "crm-log-summary", messages::desktop_crm_summary(), 68.0)

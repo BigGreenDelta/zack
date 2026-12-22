@@ -538,5 +538,9 @@
   "errors.timeAfterNow": {
     "en": "Start and end must be now or earlier.",
     "de": "Start und Ende dürfen nicht nach jetzt liegen."
+  },
+  "errors.linkCircle": {
+    "en": "The tasks would wait for each other: {chain}. Remove one of these links first.",
+    "de": "Die Aufgaben würden aufeinander warten: {chain}. Entferne zuerst eine dieser Verknüpfungen."
   }
 }

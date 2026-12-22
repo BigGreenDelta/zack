@@ -3,15 +3,15 @@
 <!-- operations: task comment suggestion inbox run sweep tag routine todo -->
 
 Start with `task.next` for unblocked work assigned to you. Search with `search`
-or browse `task.list`. Narrow it with `mine`, `assignee`, `blocked` (only tasks with a blocker), `creatorKind` (`human` for tasks a person made, `agent` for tasks an agent noted) and `statuses`, and order it with `sort` (`priority` is the default, `due` puts undated tasks last, `changed` is the last change first). Filters and order apply before the limit. Set limit and offset to page through task cards. Use a task number such as `Z-12`. Start an assignment
+or browse `task.list`. Narrow it with `mine`, `assignee`, `blocked` (tasks with a blocker, or with open tasks linked as blocking them: `blockedBy`), `creatorKind` (`human` for tasks a person made, `agent` for tasks an agent noted) and `statuses`, and order it with `sort` (`priority` is the default, `due` puts undated tasks last, `changed` is the last change first). Filters and order apply before the limit. Set limit and offset to page through task cards. Use a task number such as `Z-12`. Start an assignment
 with `task.claim` to mark it doing. Assigned eligible work can already be acted on; claim unassigned easy work before starting it. No claim is needed to record a blocker. Use
 `task.release` to return a claim or `task.decline` with a reason to return an
 assignment to its creator.
 
 Read a task with `task.get` and its discussion with `comment.list`. Record
-progress with `comment.add` and blockers with `task.block`. Blocking preserves status. Find the exact handle with `actor.list` (filter by query or human kind), then include it as @handle. The blocker response names the people notified and any unresolved handles. Clear blockers with
-`task.unblock`. For decisions with options use `task.answer`; when a person answers an agent's question, the task goes back to that agent. For a task on your person’s list use their handle as `assignee`. Set `plannedOn` when creating an assigned to-do. Use `dueOn` only for a deadline. Reschedule via `todo.plan` (`on: null` clears the day and returns it to backlog). Use
-`task.link`, `task.links`, and `task.unlink` to record relationships.
+progress with `comment.add` and blockers with `task.block`. Blocking preserves status. Find the exact handle with `actor.list` (filter by query or human kind), then include it as @handle. The blocker response names the people notified and any unresolved handles. Their card goes first in the Inbox and offers **Gelöst** (Resolved). Clear blockers with
+`task.unblock`, which also clears those cards. Today shows the person who raised it, or whose task it was, who resolved it, and shows a task's creator which colleague finished it. For decisions with options use `task.answer`; when a person answers an agent's question, the task goes back to that agent. For a task on your person’s list use their handle as `assignee`. Set `plannedOn` when creating an assigned to-do; without it the to-do goes on its due day if that is ahead, else on today, and so does an accepted draft. Use `dueOn` only for a deadline. Reschedule via `todo.plan` (`on: null` clears the day and returns it to backlog). Use
+`task.link`, `task.links`, and `task.unlink` to record relationships. With kind `blocks`, `id` is the task that blocks `to`; `to` then counts as blocked, and `task.next` skips it, until `id` is closed. A link that would close a circle is refused; links inside an older circle hold nothing up. `task.approve` also accepts a backlog task assigned to you and puts it on its due day.
 
 Close work through `task.status` with status `done` and a single-line note
 citing a test result, commit or URL. Big tasks move to review for a person.

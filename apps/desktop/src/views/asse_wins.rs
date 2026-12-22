@@ -71,7 +71,7 @@ pub fn win_card(
 
     let mut kicker_left = row().gap(6.0).center_y();
     if win.pinned {
-        kicker_left = kicker_left.child(icon(&icons::PIN, 13.0, strom()));
+        kicker_left = kicker_left.child(icon(&icons::PIN, 13.0, text_2()));
     }
     kicker_left = kicker_left.child(label(win_kind_label(&win.kind), META_STRONG, text_2()));
 
@@ -98,6 +98,7 @@ pub fn win_card(
         col()
             .key(format!("asse-win-{}", win.id))
             .w_full()
+            .hover_group()
             .padding(if hero { 24.0 } else { 18.0 })
             .gap(if hero { 16.0 } else { 12.0 })
             .radius(if hero { 26.0 } else { 22.0 }),
@@ -108,7 +109,7 @@ pub fn win_card(
             .gap(10.0)
             .center_y()
             .child(kicker_left.grow(1.0))
-            .children(actions),
+            .children(actions.map(|actions| actions.group_opacity(0.0, 1.0))),
     )
     .child(label(body_text, body_font, text_1()).w_full().wrap())
     .child(

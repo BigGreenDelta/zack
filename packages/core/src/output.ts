@@ -19,6 +19,12 @@ type RecordValue = Record<string, unknown>;
 const isRecord = (value: unknown): value is RecordValue =>
   value !== null && typeof value === "object" && !Array.isArray(value);
 
+/** " · waits for Z-12, Z-13" for the open tasks linked as blocking this one. */
+const waitsFor = (tasks: unknown) =>
+  Array.isArray(tasks) && tasks.length
+    ? ` · waits for ${tasks.map((num) => `Z-${num}`).join(", ")}`
+    : "";
+
 function render(value: unknown, compact: boolean, depth = 0): string {
   if (value === null || value === undefined) return "None";
   if (Array.isArray(value)) {
@@ -29,7 +35,7 @@ function render(value: unknown, compact: boolean, depth = 0): string {
   }
   if (!isRecord(value)) return String(value);
   if (depth && typeof value.num === "number")
-    return `${"stage" in value ? "I" : "Z"}-${value.num} ${value.stage || value.status ? `[${value.stage ?? value.status}] ` : ""}${value.title ?? ""}${value.project ? ` · ${value.project}` : ""}${value.assignee ? ` · @${value.assignee}` : ""}${value.decision ? ` · ${decisionLine(value.decision)}` : ""}${value.blocker ? ` · blocked: ${value.blocker}` : ""}`;
+    return `${"stage" in value ? "I" : "Z"}-${value.num} ${value.stage || value.status ? `[${value.stage ?? value.status}] ` : ""}${value.title ?? ""}${value.project ? ` · ${value.project}` : ""}${value.assignee ? ` · @${value.assignee}` : ""}${value.decision ? ` · ${decisionLine(value.decision)}` : ""}${value.blocker ? ` · blocked: ${value.blocker}` : ""}${waitsFor(value.blockedBy)}`;
   if (
     depth &&
     typeof value.id === "string" &&
@@ -329,24 +335,20 @@ export function formatResult(
       return `Request ${data.id}. ${data.summary}`;
     if (
       name === "request.wait" &&
-      data.state === "answered" &&
-      data.answer &&
+      (data.state === "answered" || data.state === "fallback") &&
       !data.followUp &&
       !data.followUps &&
       !data.handoff &&
       !data.approval &&
-      !data.action &&
       !data.prompt &&
-      !data.credentialRef &&
-      !data.selections &&
       !data.stoppedAt &&
       !data.closedAt
     ) {
       return [
         requestRow(data),
-        data.acknowledged === "answered"
+        data.acknowledged === data.state
           ? ""
-          : `After applying the answer: zack request ack ${data.id} answered`,
+          : `After applying the ${data.state === "answered" ? "answer" : "fallback"}: zack request ack ${data.id} ${data.state}`,
       ]
         .filter(Boolean)
         .join("\n");
@@ -487,7 +489,9 @@ export function formatResult(
         data.dueOn && `Due: ${data.dueOn}`,
         data.project && `Project: ${data.project}`,
         decisionLine(data.decision),
+        data.answer && `Answer: ${data.answer}`,
         data.blocker && `Blocker: ${data.blocker}`,
+        waitsFor(data.blockedBy).replace(" · w", "W"),
         standText(data.stand),
         ...recordRows(data.clarifications).map(
           (entry) => `Human choice: ${entry.question} → ${entry.answer}`,

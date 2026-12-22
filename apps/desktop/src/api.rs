@@ -162,8 +162,21 @@ impl TaskDecision {
 }
 
 impl Task {
+    /// A blocker of its own, or open tasks a link says it waits for.
+    pub fn stuck(&self) -> bool {
+        self.blocker.is_some() || !self.blocked_by.is_empty()
+    }
+
+    /// Why it cannot move, in words.
+    pub fn blocker_text(&self) -> Option<String> {
+        self.blocker.clone().or_else(|| (!self.blocked_by.is_empty()).then(|| {
+            let tasks: Vec<_> = self.blocked_by.iter().map(|num| format!("Z-{num}")).collect();
+            messages::web_tasks_waits_for(tasks.join(", "))
+        }))
+    }
+
     pub fn blocked(&self) -> bool {
-        self.blocker.is_some() || matches!(self.decision.as_ref().map(|d| &d.stage), Some(DecisionStage::Waiting))
+        self.stuck() || matches!(self.decision.as_ref().map(|d| &d.stage), Some(DecisionStage::Waiting))
     }
 }
 
@@ -189,6 +202,9 @@ pub struct Task {
     pub side: Option<String>,
     pub weight: Option<String>,
     pub blocker: Option<String>,
+    /// The open tasks a link says this one waits for, by number.
+    #[serde(default)]
+    pub blocked_by: Vec<u32>,
     pub due_on: Option<String>,
     pub planned_on: Option<String>,
     pub updated_at: Option<String>,
@@ -492,6 +508,10 @@ pub struct InboxItem {
     pub digest: Option<Digest>,
     pub task: Option<Task>,
     pub comment_id: Option<String>,
+    /// What kind of comment a mention stands in: `blocker` when it names this person in one.
+    pub comment_kind: Option<String>,
+    /// What stops the task now; none once somebody resolved it.
+    pub blocker: Option<String>,
     pub from: Option<String>,
     pub from_kind: Option<String>,
     pub assignment_agent: Option<String>,
@@ -516,9 +536,31 @@ pub struct InboxItem {
 }
 
 impl InboxItem {
-    /// A burst: drafts one agent made for this person in one go, one card for all of them.
+    /// A bundle, one card for all its rows: drafts one agent made for this person in one go, or
+    /// the tasks one sender put on their list ([`is_assignments`](Self::is_assignments)).
     pub fn is_burst(&self) -> bool {
-        self.card.starts_with("burst:")
+        bundled(&self.card)
+    }
+
+    /// One sender's assignments (`assigned:` keys): open tasks that are only taken note of.
+    pub fn is_assignments(&self) -> bool {
+        self.card.starts_with("assigned:")
+    }
+
+    /// Where taking (`approve`) or refusing a bundle's task moves it: a draft onto the plan or
+    /// into the trash; an assignment only out of the backlog, and nowhere when handed back.
+    pub fn bundle_status(&self, task: &Task, approve: bool) -> Option<Status> {
+        match (self.is_assignments(), approve) {
+            (false, true) => Some(Status::Todo),
+            (false, false) => Some(Status::Trash),
+            (true, true) => (task.status == Status::Backlog).then_some(Status::Todo),
+            (true, false) => None,
+        }
+    }
+
+    /// A blocker that names this person and still stops the task (`blockerNamesYou`).
+    pub fn blocker_names_you(&self) -> bool {
+        self.kind == InboxKind::Mention && self.comment_kind.as_deref() == Some("blocker") && self.blocker.is_some()
     }
 
     pub fn is_record(&self) -> bool {
@@ -537,6 +579,11 @@ impl InboxItem {
         }
         std::iter::once(self.id.clone()).chain(self.also.iter().map(|(id, _)| id.clone())).collect()
     }
+}
+
+/// The card keys that stand for several rows, each with its own task (`groupBursts`).
+fn bundled(card: &str) -> bool {
+    card.starts_with("burst:") || card.starts_with("assigned:")
 }
 
 /// One card per server card key (`inbox-cards.ts`, stamped on every `inbox.list` row): the rows
@@ -570,7 +617,7 @@ pub fn cards(items: Vec<InboxItem>) -> Vec<InboxItem> {
         .map(|(key, mut group)| {
             let role = if group.iter().any(|item| item.role == Role::Blocker) { Role::Blocker } else { Role::Record };
             let oldest = group.iter().filter_map(|item| item.created_at.clone()).min();
-            if key.starts_with("burst:") {
+            if bundled(&key) {
                 group.sort_by(|a, b| a.created_at.cmp(&b.created_at).then_with(|| a.id.cmp(&b.id)));
                 let mut card = group[0].clone();
                 card.id = key.clone();
@@ -770,11 +817,16 @@ pub struct DateParse {
 #[serde(default)]
 pub struct DateMatch {
     pub raw: String,
+    /// Where `raw` starts in the text, in UTF-16 units as the server counts.
+    pub start: usize,
     pub label: String,
     pub date: Option<String>,
     /// "14:00" when the words name a time.
     pub time: Option<String>,
     pub range: Option<DateRange>,
+    /// A repeated date ("jeden Montag").
+    #[serde(rename = "recurrence")]
+    pub repeats: Option<Value>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
@@ -949,6 +1001,8 @@ pub enum InboxAction {
     Pass(Option<String>),
     Drop,
     Answer(usize),
+    /// A blocker that names the person is gone (`task.unblock`).
+    Resolve,
 }
 
 /// A field of a task the detail panel edits through `task.update`.
@@ -1188,6 +1242,8 @@ pub enum Page {
     Request(String),
     /// A date typed in plain words, read by the server (`time.parse`) for one date field.
     DateWords(DateTarget, String),
+    /// The date the composer's title names (`time.parse`), read while it is typed.
+    TitleDate(String),
     /// When a snoozed card comes back, in the person's words (`time.parse`, on this device's clock).
     Moment(String),
     /// What agents finished or unblocked in the last 24 hours.
@@ -1221,6 +1277,7 @@ pub enum Loaded {
     /// The requests and the cursor of the next, older page.
     Requests(Vec<crate::requests::Request>, Option<String>),
     DateWords(Option<DateMatch>),
+    TitleDate(DateParse),
     Pulse(pulse::Pulse),
 }
 
@@ -1395,6 +1452,8 @@ struct InboxRow {
     title: Option<String>,
     options: Option<Vec<String>>,
     comment_id: Option<String>,
+    comment_kind: Option<String>,
+    blocker: Option<String>,
     from: Option<String>,
     from_kind: Option<String>,
     assignment_agent: Option<String>,
@@ -1478,11 +1537,15 @@ impl Api for Http {
             .collect();
         // Exactly what the web asks for (`shell/data.ts`), so both list the same rows and count
         // the same cards.
-        let inbox_reply = match self.call("inbox.list", json!({ "includeAllKinds": true })) {
-            // Older servers validate the input before running the operation.
-            Err(error) if error.code == "validation" => self.call("inbox.list", json!({})),
-            result => result,
-        };
+        // Older servers refuse a field they do not know: `bundles` (one sender's assignments as
+        // one card) first, then `includeAllKinds`.
+        let mut inbox_reply = self.call("inbox.list", json!({ "includeAllKinds": true, "bundles": true }));
+        for input in [json!({ "includeAllKinds": true }), json!({})] {
+            if !matches!(&inbox_reply, Err(error) if error.code == "validation") {
+                break;
+            }
+            inbox_reply = self.call("inbox.list", input);
+        }
         let rows: Vec<InboxRow> = Self::decode_rows("inbox.list", inbox_reply)?;
         let area_review = rows.iter().find(|row| row.review_areas).map(|row| row.id.clone());
         let waiting_left = rows.iter().map(|row| row.waiting_left).max().unwrap_or(0);
@@ -1546,6 +1609,8 @@ impl Api for Http {
                     }),
                     task,
                     comment_id: row.comment_id,
+                    comment_kind: row.comment_kind,
+                    blocker: row.blocker,
                     from: row.from.or(agent),
                     from_kind,
                     assignment_agent: row.assignment_agent,
@@ -1652,6 +1717,9 @@ impl Api for Http {
             Page::DateWords(_, text) => {
                 let parsed: DateWords = self.call("time.parse", json!({ "text": text, "locale": crate::i18n::lang().code() }))?;
                 Loaded::DateWords(parsed.found.filter(|found| found.date.is_some()))
+            }
+            Page::TitleDate(text) => {
+                Loaded::TitleDate(self.call("time.parse", json!({ "text": text, "locale": crate::i18n::lang().code() }))?)
             }
             Page::Moment(text) => {
                 let parsed: DateWords = self.call("time.parse", crate::snooze::words(text, crate::i18n::lang()))?;
@@ -1841,6 +1909,7 @@ impl Http {
             InboxAction::Pass(_) => "desktop.pass",
             InboxAction::Drop => "desktop.drop",
             InboxAction::Answer(_) => "desktop.answer",
+            InboxAction::Resolve => "desktop.resolve",
         };
         let receipt = self
             .partial_inbox
@@ -1890,7 +1959,7 @@ impl Http {
         action: &InboxAction,
         action_name: &str,
     ) -> Result<PartialInbox> {
-        use InboxAction::{Accept, Answer, Drop, Later, Pass};
+        use InboxAction::{Accept, Answer, Drop, Later, Pass, Resolve};
         use InboxKind::{Approval, Assigned, Draft, Expiry, Suggestion};
         let (pending, label) = inbox_clears(item, action);
         let mut receipt = PartialInbox {
@@ -1935,6 +2004,9 @@ impl Http {
                 "task.assign",
                 json!({ "id": task.num, "assignee": assignee }),
             ),
+            // The server clears the card of everyone the blocker named.
+            // Only the blocker this card shows: another one may have replaced it.
+            (_, Resolve) => ("task.unblock", json!({ "id": task.num, "comment": item.comment_id })),
             (Assigned | InboxKind::Answer, Drop) => ("task.decline", task_ref),
             (Assigned | InboxKind::Answer, Accept | Later) | (Expiry, Drop) => {
                 // Accepting only moves a task out of the backlog; otherwise it clears the card.
@@ -1951,7 +2023,12 @@ impl Http {
                     return Ok(receipt);
                 }
                 receipt.inverse = Some((task.clone(), status));
-                ("task.status", json!({ "id": task.num, "status": status }))
+                if *action == Accept {
+                    // The server puts accepted work on its day.
+                    ("task.approve", task_ref)
+                } else {
+                    ("task.status", json!({ "id": task.num, "status": status }))
+                }
             }
             (Draft | Approval, Accept) => ("task.approve", task_ref),
             (Draft | Approval, Drop) => ("task.reject", task_ref),
@@ -2117,6 +2194,8 @@ mod tests {
                 {"id": "t3", "num": 3, "status": "todo", "priority": "mid"},
             ])),
             ("task.list", json!([])),
+            // A server from before `bundles` refuses it and is asked without.
+            ("inbox.list", Value::Null),
             ("inbox.list", json!([
                 {"id": "i1", "kind": "mention"},
                 {"id": "i2", "kind": "someday"},
@@ -2150,12 +2229,19 @@ mod tests {
                 }
                 let mut body = vec![0; length];
                 reader.read_exact(&mut body).unwrap();
+                let older = op == "inbox.list" && data.is_null();
                 if op == "inbox.list" {
                     let input: Value = serde_json::from_slice(&body).unwrap();
                     // The web's own input (`shell/data.ts`): the same rows, the same count.
-                    assert_eq!(input, json!({ "includeAllKinds": true }));
+                    let web = json!({ "includeAllKinds": true, "bundles": true });
+                    assert_eq!(input, if older { web } else { json!({ "includeAllKinds": true }) });
                 }
-                let reply = json!({"ok": true, "data": data}).to_string();
+                let reply = if older {
+                    json!({"ok": false, "error": {"code": "validation", "message": "bundles"}})
+                } else {
+                    json!({"ok": true, "data": data})
+                }
+                .to_string();
                 write!(stream, "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{reply}", reply.len()).unwrap();
             }
         });

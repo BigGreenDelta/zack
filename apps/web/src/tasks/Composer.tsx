@@ -41,7 +41,7 @@ import { takeBottom, toast } from "../ui/Toast";
 import { Tooltip } from "../ui/Tooltip";
 import {
   beginSend,
-  type ComposerRecurrence,
+  type CutDate,
   charCount,
   clearComposerDraft,
   endSend,
@@ -68,6 +68,7 @@ import {
 import {
   activeToken,
   cutToken,
+  dateInTitle,
   extractTokens,
   type TokenField,
 } from "./tokens";
@@ -193,11 +194,6 @@ function OptionList({
 const reveal = (element: HTMLElement | null) =>
   element?.scrollIntoView({ block: "nearest" });
 
-type AcceptedDate = {
-  raw: string;
-  atCaret: number;
-};
-
 export function ComposerForm({
   seed,
   onClose,
@@ -270,8 +266,14 @@ export function ComposerForm({
         priority: draft?.priority ?? "mid",
         dueOn: draft?.dueOn ?? null,
       } satisfies Fields,
-      dueTime: draft?.dueTime ?? null,
-      recurrence: draft?.recurrence ?? null,
+      ignoredDates: draft?.ignoredDates ?? [],
+      cutDate:
+        draft?.dueTime || draft?.recurrence
+          ? {
+              time: draft.dueTime ?? null,
+              recurrence: draft.recurrence ?? null,
+            }
+          : null,
       later: seed.backlog ? true : (draft?.later ?? false),
       multiple: draft?.multiple ?? false,
       withOptions: draft?.withOptions ?? false,
@@ -312,14 +314,10 @@ export function ComposerForm({
   }
   const upload = useRef<{ audio: File; id: string } | null>(null);
   const [fields, setFields] = useState<Fields>(initial.fields);
-  const [dueTime, setDueTime] = useState<string | null>(initial.dueTime);
-  const [recurrence, setRecurrence] = useState<ComposerRecurrence | null>(
-    initial.recurrence,
-  );
-  const [acceptedDate, setAcceptedDate] = useState<AcceptedDate | null>(null);
-  const [suppressedDates, setSuppressedDates] = useState<ReadonlySet<string>>(
-    () => new Set(),
-  );
+  /** Date words the person said are no date; they stay in the title. */
+  const [ignoredDates, setIgnoredDates] = useState(initial.ignoredDates);
+  /** From an older draft; it goes with its date (see CutDate). */
+  const [cutDate, setCutDate] = useState<CutDate | null>(initial.cutDate);
   /** Fields set through their chip picker; a typed token does not override them. */
   const [picked, setPicked] = useState<ReadonlySet<ComposerField>>(
     () => new Set(),
@@ -371,8 +369,9 @@ export function ComposerForm({
     weight: fields.weight,
     priority: fields.priority,
     dueOn: fields.dueOn,
-    dueTime,
-    recurrence,
+    ignoredDates,
+    dueTime: cutDate?.time,
+    recurrence: cutDate?.recurrence,
     later,
     withOptions,
     multiple,
@@ -390,8 +389,9 @@ export function ComposerForm({
       weight: fields.weight,
       priority: fields.priority,
       dueOn: fields.dueOn,
-      dueTime,
-      recurrence,
+      ignoredDates,
+      dueTime: cutDate?.time,
+      recurrence: cutDate?.recurrence,
       later,
       withOptions,
       multiple,
@@ -402,8 +402,8 @@ export function ComposerForm({
     title,
     body,
     fields,
-    dueTime,
-    recurrence,
+    ignoredDates,
+    cutDate,
     later,
     withOptions,
     multiple,
@@ -439,12 +439,26 @@ export function ComposerForm({
     return next;
   };
 
-  const parsed = extractTokens(title, known);
+  // A date typed in the title counts as set until the person takes it back
+  // or picks another one.
+  const read = useParsedDate(
+    !fields.dueOn && title.trim().length >= 2 ? title.slice(0, 400) : "",
+  );
+  const typed = read ? dateInTitle(title, read, known, ignoredDates) : null;
+  const dueTime = (typed ?? cutDate)?.time ?? null;
+  const recurrence = typed?.recurrence
+    ? { ...typed.recurrence, label: typed.label }
+    : typed
+      ? null
+      : (cutDate?.recurrence ?? null);
+
+  const tokens = extractTokens(title, known);
+  const parsed = { ...tokens, title: typed?.title ?? tokens.title };
   const effective = tokenOrder
     .filter((field) => parsed.values[field] && !picked.has(field))
     .reduce(
       (current, field) => derive(current, field, parsed.values[field] ?? null),
-      fields,
+      typed ? { ...fields, dueOn: typed.date } : fields,
     );
 
   const product = effective.project
@@ -457,24 +471,6 @@ export function ComposerForm({
 
   const token = active ? null : activeToken(title, caret);
   const listField: FieldKind | null = token?.field ?? active;
-
-  const candidate =
-    fields.dueOn || recurrence || token ? "" : title.slice(0, 400);
-  const parsedDate = useParsedDate(
-    candidate.trim().length >= 2 ? candidate : "",
-  );
-  const dateMatch = (() => {
-    const match = parsedDate?.match;
-    if (!match) return null;
-    if (
-      match.kind === "range" &&
-      (!match.date || match.date < parsedDate.today)
-    )
-      return null;
-    if (!match.date && !match.recurrence) return null;
-    if (suppressedDates.has(match.raw.toLowerCase())) return null;
-    return match;
-  })();
 
   const dueSearchText = active === "due" ? query.trim() : "";
   const duePickerParsed = useParsedDate(dueSearchText)?.match;
@@ -523,14 +519,13 @@ export function ComposerForm({
   const pick = (field: ComposerField, value: string | null) => {
     set(field, value);
     if (field === "due") {
-      setDueTime(null);
-      setRecurrence(null);
-      setAcceptedDate(null);
+      setCutDate(null);
+      if (!value) clearDue();
     }
     setPicked((current) => new Set(current).add(field));
   };
 
-  // Where the caret goes after accepting a token, date, or split paste; applied before paint.
+  // Where the caret goes after accepting a token or a split paste; applied before paint.
   const pendingCaret = useRef<number | null>(null);
   // biome-ignore lint/correctness/useExhaustiveDependencies: runs once the new title is rendered
   useLayoutEffect(() => {
@@ -549,46 +544,12 @@ export function ComposerForm({
     setTitle(next.text);
   };
 
-  const acceptDateMatch = () => {
-    if (!dateMatch) return;
-    const next = cutToken(title, dateMatch.start, dateMatch.end);
-    pendingCaret.current = next.caret;
-    setTitle(next.text);
-    setFields((current) => ({ ...current, dueOn: dateMatch.date }));
-    setDueTime(dateMatch.time);
-    setRecurrence(
-      dateMatch.recurrence
-        ? { ...dateMatch.recurrence, label: dateMatch.label }
-        : null,
-    );
-    setAcceptedDate({ raw: dateMatch.raw, atCaret: next.caret });
-    setError(null);
-  };
-
-  const dissolveAcceptedDate = () => {
-    if (!acceptedDate) return;
-    const before = title.slice(0, acceptedDate.atCaret);
-    const after = title.slice(acceptedDate.atCaret);
-    const glueLeft = before && !before.endsWith(" ") ? " " : "";
-    const glueRight = after && !after.startsWith(" ") ? " " : "";
-    const restored = `${before}${glueLeft}${acceptedDate.raw}${glueRight}${after}`;
-    pendingCaret.current =
-      before.length + glueLeft.length + acceptedDate.raw.length;
-    setTitle(restored);
-    setFields((current) => ({ ...current, dueOn: null }));
-    setDueTime(null);
-    setRecurrence(null);
-    setSuppressedDates((prev) =>
-      new Set(prev).add(acceptedDate.raw.toLowerCase()),
-    );
-    setAcceptedDate(null);
-  };
-
+  /** No date: also not the one the title names, whose words stay. */
   const clearDue = () => {
+    const raw = typed?.raw ?? read?.match?.raw;
+    setCutDate(null);
     setFields((current) => ({ ...current, dueOn: null }));
-    setDueTime(null);
-    setRecurrence(null);
-    setAcceptedDate(null);
+    if (raw) setIgnoredDates((current) => [...current, raw.toLowerCase()]);
   };
 
   const clearDraft = () => {
@@ -605,10 +566,8 @@ export function ComposerForm({
       priority: "mid",
       dueOn: null,
     });
-    setDueTime(null);
-    setRecurrence(null);
-    setAcceptedDate(null);
-    setSuppressedDates(new Set());
+    setIgnoredDates([]);
+    setCutDate(null);
     setLater(!!seed.backlog);
     setWithOptions(false);
     setAnswers(["", ""]);
@@ -648,7 +607,7 @@ export function ComposerForm({
         title: string;
       };
       audio: File | null;
-      routine: ComposerRecurrence | null;
+      routine: typeof recurrence;
       /** Creating several in a row: the sheet's own counter confirms, no toast. */
       quiet: boolean;
     }) => {
@@ -872,10 +831,8 @@ export function ComposerForm({
           priority: "mid",
           weight: "easy",
         }));
-        setDueTime(null);
-        setRecurrence(null);
-        setAcceptedDate(null);
-        setSuppressedDates(new Set());
+        setIgnoredDates([]);
+        setCutDate(null);
       }
       titleRef.current?.focus();
     } catch (failure) {
@@ -967,19 +924,15 @@ export function ComposerForm({
         return;
       }
     }
-    if (event.key === "Tab" && !event.shiftKey && dateMatch) {
-      event.preventDefault();
-      acceptDateMatch();
-      return;
-    }
     if (
       event.key === "Backspace" &&
-      acceptedDate &&
-      event.currentTarget.selectionStart === acceptedDate.atCaret &&
-      event.currentTarget.selectionEnd === acceptedDate.atCaret
+      typed &&
+      event.currentTarget.selectionStart === typed.end &&
+      event.currentTarget.selectionEnd === typed.end
     ) {
+      // Right behind the date: the first Backspace takes the date back.
       event.preventDefault();
-      dissolveAcceptedDate();
+      clearDue();
       return;
     }
     if (event.key === "Enter" && event.nativeEvent.isComposing) return;
@@ -1283,7 +1236,6 @@ export function ComposerForm({
             onChange={(event) => {
               setTitle(event.target.value);
               setCaret(event.target.selectionStart);
-              setAcceptedDate(null);
               setPasteNotice(null);
               setError(null);
               setCanRetry(false);
@@ -1294,42 +1246,6 @@ export function ComposerForm({
             onFocus={() => setActive(null)}
             className="max-h-[112px] overflow-y-auto text-[21px] leading-[27px] font-semibold tracking-[-0.015em] max-sm:text-[23px] max-sm:leading-[29px]"
           />
-
-          {/* Keep the title and submit button in place as feedback changes. */}
-          <div className="mt-2 flex min-h-8 items-center gap-1.5 pointer-coarse:min-h-10">
-            {dateMatch && (
-              <>
-                <button
-                  type="button"
-                  onClick={acceptDateMatch}
-                  className="press inline-flex h-8 min-w-0 items-center gap-2 rounded-full bg-strom/16 pr-2.5 pl-3 text-meta font-medium text-text shadow-[inset_0_0_0_1px_rgb(111_157_255/0.4)] outline-none transition-colors duration-150 hover-fine:bg-strom/24 focus-visible:outline-solid pointer-coarse:h-10"
-                >
-                  <IconCalendar size={13} className="shrink-0 text-strom" />
-                  <span className="truncate" title={dateMatch.label}>
-                    {dateMatch.label}
-                  </span>
-                  <Kbd keys={["Tab"]} className="max-sm:hidden" />
-                </button>
-                <button
-                  type="button"
-                  aria-label={t("capture.hideDate")}
-                  onClick={() =>
-                    setSuppressedDates((prev) =>
-                      new Set(prev).add(dateMatch.raw.toLowerCase()),
-                    )
-                  }
-                  className="press flex size-7 shrink-0 items-center justify-center rounded-full text-text-3 hover-fine:bg-fill-2 hover-fine:text-text focus-visible:outline-solid pointer-coarse:size-10"
-                >
-                  <IconClose size={12} />
-                </button>
-              </>
-            )}
-            {batchCount > 0 && (
-              <span className="ml-auto shrink-0 whitespace-nowrap text-[12.5px] text-text-3">
-                {t("capture.batchCreated", { count: batchCount })}
-              </span>
-            )}
-          </div>
 
           {/* A long title is offered a move into the details; only the server's limit refuses it. */}
           {(titleCount > LONG_TITLE || titleCount >= titleLimit - 30) && (
@@ -1670,7 +1586,12 @@ export function ComposerForm({
         )}
 
         {/* The second way out, said once where the hand already is: create and keep capturing. */}
-        <span className="flex min-w-0 flex-1 justify-end">
+        <span className="flex min-w-0 flex-1 items-center justify-end gap-3">
+          {batchCount > 0 && (
+            <span className="min-w-0 truncate text-[12.5px] text-text-3">
+              {t("capture.batchCreated", { count: batchCount })}
+            </span>
+          )}
           {!audio && !canCreateRoutine && (
             <span className="flex items-center gap-1.5 text-[12.5px] whitespace-nowrap text-text-3 max-sm:hidden pointer-coarse:hidden">
               <Kbd keys={[mac ? "⌘" : "Ctrl", "↵"]} />

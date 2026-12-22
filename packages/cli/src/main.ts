@@ -33,6 +33,8 @@ import {
   normalizeUrl,
   profile,
   RemoteError,
+  recheckSignIn,
+  renewCommand,
   request,
   saveCredentials,
 } from "./client.ts";
@@ -68,8 +70,13 @@ import {
   hookEvents,
   shouldSilence,
 } from "./hook-events.ts";
-import { deactivateHooks, runHook } from "./hook-runtime.ts";
-import { changeHooks, isHarness, reportHook } from "./hooks.ts";
+import { deactivateHooks, noteFailure, runHook } from "./hook-runtime.ts";
+import {
+  changeHooks,
+  isHarness,
+  reportHook,
+  reportUnanswered,
+} from "./hooks.ts";
 import { keysHelp, keysUsage, localKeys } from "./keys.ts";
 import {
   completions,
@@ -81,7 +88,7 @@ import {
   upload,
   watch,
 } from "./local.ts";
-import { runManaged } from "./managed-runner.ts";
+import { runConnected } from "./managed-runner.ts";
 import { importOutline } from "./outline.ts";
 import { chatUsage, runChatCommand } from "./relay-command.ts";
 import { manageRunner } from "./runner-service.ts";
@@ -319,11 +326,20 @@ async function main(argv: string[]) {
       !process.env.ZACK_AUTOMATIC_WAKE &&
       !process.env.ZACK_MANAGED_RUN &&
       !process.env.T3CODE_THREAD_ID &&
+      // `claude -p` ends with its answer. It waits for this hook first, and
+      // nobody is there to wake it.
+      process.env.CLAUDE_CODE_ENTRYPOINT !== "sdk-cli" &&
       typeof input.session_id === "string"
     )
       await (await import("./claude-rewake.ts")).claudeWakeHook(
         input.session_id,
       );
+    return;
+  }
+  if (argv[0] === renewCommand) {
+    globals(argv.slice(1));
+    // What went wrong shows in the hook that waits for this, and in doctor.
+    await getCredentials().catch(() => undefined);
     return;
   }
   if (argv[0] === "__zack-refresh-blocks") {
@@ -373,6 +389,13 @@ async function main(argv: string[]) {
   if (argv[0] === "__zack-request-hook" && isHarness(harness)) {
     if (shouldSilence(harness === "claude" ? "claude-code" : harness)) return;
     if (argv[2]) process.env.ZACK_PROFILE = argv[2];
+    if (argv[3] === "unanswered") {
+      await stdin()
+        .then((raw) => reportUnanswered(JSON.parse(raw)))
+        .catch((error) => noteFailure(harness, "terminal prompt", error))
+        .catch(() => undefined);
+      return;
+    }
     const output = await stdin()
       .then((raw) => reportHook(harness, raw))
       .catch(() => undefined);
@@ -797,16 +820,8 @@ Example: ${builtin.example}`);
   if (first === "runner") {
     const [action, ...flags] = inputArgs;
     if (action === "start" && (!flags.length || flags.join(" ") === "--once")) {
-      const credentials = await getCredentials();
-      if (!credentials)
-        throw new Usage("Sign in as the agent before starting the runner.");
       const data = await untilStopped((signal) =>
-        runManaged(
-          credentials,
-          signal,
-          flags.includes("--once"),
-          bridgeCredentials(credentials, getCredentials),
-        ),
+        runConnected(signal, flags.includes("--once")),
       );
       print(data, `Runner ${data.state}.`, [], json);
       if (data.state === "updated") process.exitCode = 75;
@@ -924,8 +939,24 @@ Example: ${builtin.example}`);
         credentials,
         focused,
         signal,
-        (events) =>
-          print({ events }, signalReference, [], json, wakeMessage(events)),
+        (events, result) =>
+          print(
+            result === undefined ? { events } : { events, result },
+            signalReference,
+            [],
+            json,
+            [
+              result === undefined
+                ? ""
+                : formatResult(
+                    focused.family === "request" ? "request.wait" : "task.get",
+                    result,
+                  ),
+              events.length || result === undefined ? wakeMessage(events) : "",
+            ]
+              .filter(Boolean)
+              .join("\n"),
+          ),
         printListener,
       ),
     );
@@ -1048,16 +1079,32 @@ Example: ${builtin.example}`);
         (changed) => {
           const controller = new AbortController();
           const watch = async () => {
+            let delay = 2000;
             while (!controller.signal.aborted) {
-              await streamEvents(
-                await current(),
-                controller.signal,
-                (event) => {
-                  if (event.entity === "workspace_area") changed();
-                },
-              ).catch(() => undefined);
+              // Without a usable sign-in this fails before any call.
+              const credentials = await current().catch(() => null);
+              if (credentials)
+                await streamEvents(
+                  credentials,
+                  controller.signal,
+                  (event) => {
+                    if (event.entity === "workspace_area") changed();
+                  },
+                  () => {
+                    delay = 2000;
+                  },
+                ).catch(async (error) => {
+                  delay = Math.min(delay * 2, 5 * 60_000);
+                  if (
+                    error instanceof RemoteError &&
+                    error.code === "unauthorized"
+                  )
+                    await recheckSignIn(credentials.token).catch(
+                      () => undefined,
+                    );
+                });
               if (!controller.signal.aborted) {
-                await sleep(2000, undefined, {
+                await sleep(delay, undefined, {
                   signal: controller.signal,
                 }).catch(() => undefined);
                 if (!controller.signal.aborted) changed();

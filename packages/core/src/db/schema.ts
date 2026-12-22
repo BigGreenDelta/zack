@@ -1029,6 +1029,10 @@ export const request = pgTable(
       cwd: string;
       session: string;
       interactive: boolean;
+      /** What it waits for, when it can only be answered in its terminal. */
+      label?: string;
+      /** When the session began to wait. */
+      since?: string;
     }>(),
     promptKey: text("prompt_key"),
     handoffKey: text("handoff_key"),
@@ -3263,6 +3267,8 @@ export const oauthRefreshToken = pgTable(
     rotatedAt: authTime("rotated_at"),
     rotationReplayResponse: text("rotation_replay_response"),
     rotationReplayExpiresAt: authTime("rotation_replay_expires_at"),
+    /** SHA-256 of the id of the try that spent this token: only it may ask again. */
+    rotationAttempt: text("rotation_attempt"),
     authTime: authTime("auth_time"),
     confirmation: jsonb("confirmation"),
     scopes: text("scopes").array().notNull(),
@@ -3272,6 +3278,9 @@ export const oauthRefreshToken = pgTable(
     index().on(t.sessionId),
     index().on(t.userId),
     index().on(t.authorizationCodeId),
+    index("oauth_refresh_token_answer")
+      .on(t.rotationReplayExpiresAt)
+      .where(sql`${t.rotationReplayResponse} is not null`),
   ],
 );
 export const oauthAccessToken = pgTable(

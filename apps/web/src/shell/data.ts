@@ -11,7 +11,7 @@ export const shellQueries = {
   me: opQuery("me", {}),
   actors: opQuery("actor.list", {}),
   projects: opQuery("project.list", {}),
-  inbox: opQuery("inbox.list", { includeAllKinds: true }),
+  inbox: opQuery("inbox.list", { includeAllKinds: true, bundles: true }),
 };
 
 /**
@@ -28,6 +28,9 @@ export const inboxWhileOpen = {
 export function useMe() {
   return useSuspenseQuery(shellQueries.me).data;
 }
+
+/** Whether the server can read notes with AI; without a key an agent does. */
+export const useAi = () => useMe().ai === true;
 
 export function useWorkspaceLanguage() {
   return resolveLanguage({ workspace: useMe().workspaceLanguage });

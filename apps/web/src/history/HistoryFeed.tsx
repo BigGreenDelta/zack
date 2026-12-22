@@ -30,6 +30,7 @@ import {
   type HistoryEvent,
   type Lookup,
   type Target,
+  worthShowing,
 } from "./describe";
 
 import { type HistoryFilters, historyQuery } from "./queries";
@@ -106,7 +107,9 @@ const Entry = memo(function Entry({
     event.entity !== "push_subscription" &&
     event.entity !== "agent_run" &&
     event.entity !== "source";
-  const via = viaKey[event.via] ? t(viaKey[event.via]) : undefined;
+  // An automatic entry says so itself.
+  const via =
+    !automatic && viaKey[event.via] ? t(viaKey[event.via]) : undefined;
   const owner = event.forOwnerId && actors.byId.get(event.forOwnerId)?.name;
   const delegation =
     event.forOwnerId &&
@@ -125,7 +128,8 @@ const Entry = memo(function Entry({
     </span>
   ) : (
     <span className="font-medium text-text">
-      {event.actor ?? t("webHistory.someone")}
+      {event.actor ??
+        (event.via === "system" ? "Zack" : t("webHistory.someone"))}
     </span>
   );
   const meta = [
@@ -357,14 +361,15 @@ export function HistoryFeed(filters: HistoryFilters) {
     // A successful reveal or fetch records its attempt too; show the outcome once.
     return all.filter(
       (event, index) =>
-        event.keys?.action !== "attempt" ||
-        !all
-          .slice(Math.max(0, index - 3), index)
-          .some(
-            (newer) =>
-              newer.actorId === event.actorId &&
-              (newer.op === "key.fetch" || newer.op === "key.reveal"),
-          ),
+        worthShowing(event) &&
+        (event.keys?.action !== "attempt" ||
+          !all
+            .slice(Math.max(0, index - 3), index)
+            .some(
+              (newer) =>
+                newer.actorId === event.actorId &&
+                (newer.op === "key.fetch" || newer.op === "key.reveal"),
+            )),
     );
   }, [data]);
   const lookup = useMemo<Lookup>(() => {
@@ -405,7 +410,7 @@ export function HistoryFeed(filters: HistoryFilters) {
   if (isPending) return <div className="min-h-48" />;
   if (isError && !data)
     return <EmptyState>{errorText(error, language)}</EmptyState>;
-  if (!days.length)
+  if (!days.length && !hasNextPage)
     return (
       <EmptyState hint={t("webHistory.emptyHint")}>
         {filters.query || filters.lastWeek

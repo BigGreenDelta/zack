@@ -178,20 +178,35 @@ impl Http {
     /// whole step back (the web's chained `actions.run`). A write that got through before a
     /// later one failed is taken back first: the card returns as it was, not half decided.
     pub(super) fn decide_drafts(&self, card: &InboxItem, approve: bool, rows: &[String]) -> Result<Outcome> {
-        let op = if approve { "task.approve" } else { "task.reject" };
         let mut events: Vec<String> = Vec::new();
-        for task in Edit::draft_tasks(card, rows) {
-            match self.audited(op, json!({ "id": task.num })) {
-                Ok(done) => events.splice(0..0, done).for_each(drop),
-                Err(error) => {
-                    for id in &events {
-                        let _ = self.audited("history.revert", json!({ "id": id }));
-                    }
-                    return Err(error);
+        for row in card.rows.iter().filter(|row| rows.contains(&row.id)) {
+            if let Err(error) = self.decide_row(card, approve, row, &mut events) {
+                for id in &events {
+                    let _ = self.audited("history.revert", json!({ "id": id }));
                 }
+                return Err(error);
             }
         }
         Ok(Outcome { undo: Undo::events(events), ..Outcome::default() })
+    }
+
+    /// One task of a bundle: a draft taken or discarded; one sender's assignment accepted as on
+    /// its own card, or handed back. `events` holds what to revert, the last one first.
+    fn decide_row(&self, card: &InboxItem, approve: bool, row: &InboxItem, events: &mut Vec<String>) -> Result<()> {
+        let Some(task) = &row.task else { return Ok(()) };
+        let id = json!({ "id": task.num });
+        if card.is_assignments() && approve && task.status == Status::Backlog {
+            let moved = self.audited("task.approve", id.clone())?;
+            events.splice(0..0, moved);
+        }
+        let done = match (card.is_assignments(), approve) {
+            (false, true) => self.audited("task.approve", id)?,
+            (false, false) => self.audited("task.reject", id)?,
+            (true, true) => self.audited("inbox.clear", json!({ "id": row.id, "action": "accepted" }))?,
+            (true, false) => self.audited("task.decline", id)?,
+        };
+        events.splice(0..0, done);
+        Ok(())
     }
 
     /// One digest line settled in place, as the web's digest does it (nothing to undo there).

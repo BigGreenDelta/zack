@@ -10,7 +10,7 @@ import { type PlainKey, useLanguage, useT } from "../i18n";
 import { useShortcut } from "../keyboard/registry";
 import { useActors, useMe, useProjects } from "../shell/data";
 import { useOpenTask } from "../shell/shell-state";
-import { statusShortKey } from "../tasks/labels";
+import { blockerText, statusShortKey } from "../tasks/labels";
 import { dueLabel, dueWord, isoDate, type TaskCard } from "../tasks/model";
 import { usePanelStep } from "../tasks/panel-step";
 import { useTasks } from "../tasks/queries";
@@ -508,6 +508,7 @@ const BoardCard = memo(function BoardCard({
   const project = task.project ? projects.bySlug.get(task.project) : null;
   const draft = task.status === "draft";
   const done = task.status === "done";
+  const blocker = done ? null : blockerText(t, task);
   const today = isoDate(new Date());
   const dateText = task.dueOn
     ? dueLabel(task.dueOn, undefined, language)
@@ -549,7 +550,7 @@ const BoardCard = memo(function BoardCard({
         done && "opacity-75",
       )}
     >
-      {task.blocker && !done ? (
+      {blocker ? (
         <span
           aria-hidden="true"
           className="edge-bernstein absolute top-3 bottom-3 left-0 w-[3px] rounded-full"
@@ -570,10 +571,10 @@ const BoardCard = memo(function BoardCard({
       >
         {task.title}
       </span>
-      {task.blocker && !done && (
+      {blocker && (
         <span className="line-clamp-3 break-words text-meta text-warn">
           <span className="sr-only">{t("webViews.blockedPrefix")}</span>
-          {task.blocker}
+          {blocker}
         </span>
       )}
       <span className="flex min-h-[22px] min-w-0 flex-wrap items-center gap-[7px] text-[12.5px] text-text-2">

@@ -107,7 +107,7 @@ pub(crate) enum Revision {
     Answers(DraftId, Vec<String>),
     Stand(DraftId),
     Due(DraftId, String),
-    Link(DraftId, String, bool),
+    Link(DraftId, String, LinkKind),
 }
 
 impl Revision {
@@ -147,9 +147,9 @@ impl Revision {
                     .due
                     .take_if(|draft| draft.id == id && draft.value.text == text);
             }
-            Self::Link(id, query, blocks) => {
+            Self::Link(id, query, kind) => {
                 extra.link.take_if(|draft| {
-                    draft.id == id && draft.input.text == query && draft.blocks == blocks
+                    draft.id == id && draft.input.text == query && draft.kind == kind
                 });
             }
         }
@@ -163,7 +163,16 @@ pub struct LinkSearch {
     pub query: String,
     pub results: Vec<TaskHit>,
     pub error: Option<String>,
-    pub blocks: bool,
+    pub kind: LinkKind,
+}
+
+/// A link as the open task sees it; `task.link` always goes from the blocker.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum LinkKind {
+    #[default]
+    Relates,
+    BlockedBy,
+    Blocks,
 }
 
 #[derive(Clone, Debug)]
@@ -367,17 +376,17 @@ impl State {
             return;
         };
         let num = panel.task.num;
-        let kind = if search.blocks { "blocks" } else { "relates" };
+        let (from, to) = if search.kind == LinkKind::BlockedBy { (other, num) } else { (num, other) };
         self.submit(
             Edit::Panel(Write::Link {
-                task: num,
-                other,
-                kind: kind.into(),
+                task: from,
+                other: to,
+                kind: if search.kind == LinkKind::Relates { "relates" } else { "blocks" }.into(),
                 remove: false,
             }),
             Submitted::PanelEdit(
                 num,
-                Revision::Link(search.id, search.input.text.clone(), search.blocks),
+                Revision::Link(search.id, search.input.text.clone(), search.kind),
             ),
             tx,
         );

@@ -100,6 +100,10 @@ pub fn fields(state: &State) -> El {
             .min_w(0.0)
             .shrink(),
         );
+        if field == Field::Due && value.is_some() {
+            chips = chips.child(round("compose-due-clear", messages::capture_remove_date(), &icons::CLOSE,
+                |state: &mut State, tx: &mut Tx| state.choose_compose_field(Field::Due, None, tx)));
+        }
     }
     let mut fields = col().w_full().gap(10.0);
     let suggestions = composer::suggestions(state);
@@ -199,7 +203,7 @@ pub fn fields(state: &State) -> El {
             ));
         options = options.child(buttons);
     } else {
-        options = options.child(ghost(
+        options = options.child(row().child(ghost(
             "compose-options",
             messages::desktop_capture_answers(),
             None,
@@ -207,7 +211,7 @@ pub fn fields(state: &State) -> El {
                 state.compose.answers = vec![TextEdit::default(), TextEdit::default()];
                 tx.focus("compose-option-0", true);
             },
-        ));
+        )));
     }
     fields.child(options)
 }

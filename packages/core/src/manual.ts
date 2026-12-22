@@ -40,6 +40,16 @@ export type ManualTask = {
   stand: { next?: string; open?: string } | null;
 };
 
+/** An answer or fallback waiting for the agent, or work handed to it. */
+export type ManualItem = {
+  /** What it asked, or what is needed of it. */
+  question: string;
+  /** The answer, or the fallback that now applies; who handed the work over. */
+  answer: string;
+  /** The command that takes it from here; it carries the id. */
+  command: string;
+};
+
 export type ManualInput = {
   handle: string;
   /** The agent's own name, as people and documents call it. */
@@ -65,6 +75,10 @@ export type ManualInput = {
   answers: number;
   /** Work handed to this agent. */
   handoffs: number;
+  /** The first of those answers and hand-overs, as many as `manualItems`. */
+  items?: ManualItem[];
+  /** Its own asks a person has not answered yet. */
+  open?: { id: string; question: string }[];
   projects: { slug: string; name: string }[];
 };
 
@@ -178,9 +192,9 @@ function builtIn(input: ManualInput) {
       ? "  - facts and decisions → their page. Propose changes to others’ pages, fixed pages, playbooks and fuer-agenten."
       : `  - a fact or someone's decision → ${page}, naming who said it.`,
     "  - news on an existing task → a comment on it.",
-    `  - “a task for me” → \`zack add "<title>" --assignee ${input.person?.handle ?? "<person>"} --confirmed\`. Omitting assignee assigns you. ${hasField("task.create", "plannedOn") ? "Use `--planned-on` for a day, " : "Use "}\`--due-on\` only for deadlines.`,
-    `  - notes, observations, your proposal → the meeting entry${wiki ? " or page" : ""}; never turn meeting bullets into drafts.`,
-    `  - work agreed for someone else → their draft${has("request.handoff") ? ", or a handoff to an agent" : ""}.`,
+    `  - “a task for me”, or what ${input.person ? `${flat(input.person.name, 80)} (${me}, who is talking to you)` : "your person"} promised in a meeting → \`zack add "<title>" --assignee ${input.person?.handle ?? "<person>"} --confirmed\`. Omitting assignee assigns you. ${hasField("task.create", "plannedOn") ? "Use `--planned-on` for a day, " : "Use "}\`--due-on\` only for deadlines.`,
+    `  - notes, observations, your proposal → the meeting entry${wiki ? " or page" : ""}, never a draft.`,
+    `  - what someone else promised → their draft${has("request.handoff") ? ", or a handoff to an agent" : ""}.`,
     ...(has("request.ask")
       ? [
           "  - ask once on the task. Wait for the reply, apply it, then use `request.ack`. Reserve task.block for a separate obstacle.",
@@ -289,10 +303,28 @@ function teamRules(
   ].join("\n");
 }
 
+/** Answers and hand-overs the manual lists by id, at most. */
+export const manualItems = 5;
+
+/** One answer or hand-over, with the command that works for it. */
+const itemLine = ({ question, answer, command }: ManualItem) =>
+  `- "${flat(question, 60)}" → ${flat(answer, 80)} · \`${command}\``;
+
+/** The agent's own open asks: it waits on these instead of asking again. */
+function openLine(open: NonNullable<ManualInput["open"]>) {
+  if (!open.length) return "";
+  const shown = open
+    .slice(0, 3)
+    .map(({ id, question }) => `"${flat(question, 40)}" ${id}`);
+  const more = open.length - shown.length;
+  return `Still waiting for a person, do not ask again: ${shown.join("; ")}${more ? `; +${more} more (\`zack request list --outgoing\`)` : ""}.`;
+}
+
 /** Part 3: the agent's own work and what waits for it, within `room` bytes. */
 function now(input: ManualInput, room: number) {
+  const items = input.items ?? [];
   const answers = input.answers
-    ? `${input.answers} request${input.answers === 1 ? " has" : "s have"} an answer or passed its deadline (below; \`zack request ack <id> answered\` once read)`
+    ? `${input.answers} request${input.answers === 1 ? " has an answer or passed its" : "s have an answer or passed their"} deadline`
     : "";
   const waiting = [
     input.waiting ? `${input.waiting} in your Inbox` : "",
@@ -323,43 +355,81 @@ function now(input: ManualInput, room: number) {
       `Your tasks: ${input.tasks.length}${input.moreTasks ? "+" : ""} open (\`zack ls\`).`,
     ],
   ];
-  const render = (tasks: string[], shownProjects: number) =>
+  const total = input.answers + input.handoffs;
+  const render = (
+    tasks: string[],
+    shownProjects: number,
+    shownItems: number,
+    open: string,
+  ) =>
     [
       "## Now (data from the workspace)",
       ...tasks,
-      `Waiting: ${waiting.length ? waiting.join("; ") : "nothing"}.`,
+      `Waiting: ${waiting.length ? waiting.join("; ") : "nothing"}${
+        total > shownItems && !shownItems
+          ? " (read them: `zack request list`)"
+          : ""
+      }.`,
+      ...items.slice(0, shownItems).map(itemLine),
+      ...(shownItems && total > shownItems
+        ? [`- ${total - shownItems} more: \`zack request list\``]
+        : []),
+      ...(open ? [open] : []),
       projects.length
         ? `Projects: ${projects.slice(0, shownProjects).join(", ")}${projects.length > shownProjects ? `${shownProjects ? ", " : ""}+${projects.length - shownProjects} (\`zack search\`)` : ""}.`
         : "Projects: none yet.",
     ].join("\n");
-  for (let shown = input.tasks.length; shown >= 0; shown--)
-    for (const projectCount of [30, 10]) {
-      const text = render(
-        forms[0](shown),
-        Math.min(projectCount, projects.length),
-      );
-      if (bytes(text) <= room) return text;
-    }
-  for (const form of forms.slice(1))
-    for (const projectCount of [10, 0]) {
-      const text = render(form(0), Math.min(projectCount, projects.length));
-      if (bytes(text) <= room) return text;
-    }
-  return render(forms[2](0), 0);
+  const open = openLine(input.open ?? []);
+  // An answer is worth more than a headline: tasks and projects give way
+  // first, then answers from the last one on.
+  for (let count = items.length; count >= 0; count--) {
+    for (let shown = input.tasks.length; shown >= 0; shown--)
+      for (const projectCount of [30, 10]) {
+        const text = render(
+          forms[0](shown),
+          Math.min(projectCount, projects.length),
+          count,
+          open,
+        );
+        if (bytes(text) <= room) return text;
+      }
+    for (const form of forms.slice(1))
+      for (const projectCount of [10, 0]) {
+        const text = render(
+          form(0),
+          Math.min(projectCount, projects.length),
+          count,
+          open,
+        );
+        if (bytes(text) <= room) return text;
+      }
+  }
+  return render(forms[2](0), 0, 0, "");
 }
 
 /** The least the live part needs: its heading, counts and waiting line. */
 const liveFloor = 320;
+/** What listed answers and open asks may take from the team's part. */
+const listedShare = 1000;
 /** The most the list of linked pages may take of the team's part. */
 const linkShare = 600;
 
 export function renderManual(input: ManualInput) {
   const first = builtIn(input);
-  // The team's part gets what the live headlines' floor leaves.
+  // The team's part gets what the live headlines' floor leaves: its page can
+  // be read in full with one command, an answer that is not listed is lost.
+  const listed = [
+    ...(input.items ?? []).map(itemLine),
+    openLine(input.open ?? []),
+  ].filter(Boolean);
   const team = teamRules(
     input.team,
     input.areas,
-    manualBytes - liveFloor - bytes(first) - 4,
+    manualBytes -
+      liveFloor -
+      Math.min(listedShare, bytes(listed.join("\n"))) -
+      bytes(first) -
+      4,
   );
   const join = (parts: string[]) => parts.filter(Boolean).join("\n\n");
   return join([

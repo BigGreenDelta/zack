@@ -436,15 +436,15 @@ fn stacked_chart(rows: &[ReportRow], from: &str, to: &str) -> El {
                 .items_center()
                 .gap(4.0)
                 .child(stack)
-                .child(label(tick, KEY, text_3()).h(16.0)),
+                .child(label(tick, EYEBROW, text_3()).h(16.0)),
         );
     }
 
     let y_axis = col()
         .h(chart_h)
         .justify_between()
-        .child(label(format_duration(max_secs, false), KEY, text_3()))
-        .child(label("0:00", KEY, text_3()));
+        .child(label(format_duration(max_secs, false), EYEBROW, text_3()))
+        .child(label("0:00", EYEBROW, text_3()));
 
     let mut legend = row().w_full().flex_wrap().gap(12.0);
     for l in &labels {
@@ -453,7 +453,7 @@ fn stacked_chart(rows: &[ReportRow], from: &str, to: &str) -> El {
                 .gap(6.0)
                 .center_y()
                 .child(bead(color_of(l), 7.0))
-                .child(label(l, KEY, text_2())),
+                .child(label(l, EYEBROW, text_2())),
         );
     }
 
@@ -775,7 +775,7 @@ pub fn team_view(state: &State) -> El {
                         .children(
                             profile
                                 .filter(|p| !p.signed_in)
-                                .map(|_| label(messages::desktop_time_not_signed_in(), KEY, text_3())),
+                                .map(|_| label(messages::desktop_time_not_signed_in(), EYEBROW, text_3())),
                         ),
                 );
             if has_target {
@@ -822,7 +822,7 @@ pub fn team_view(state: &State) -> El {
                     .center_y()
                     .child(bead(strom(), 6.0))
                     .child(label(&title, META, strom()).grow(1.0).truncate())
-                    .child(label(since, KEY, text_3()));
+                    .child(label(since, EYEBROW, text_3()));
                 if let Some(num) = task_num {
                     t_row = t_row
                         .role("button")
@@ -841,7 +841,7 @@ pub fn team_view(state: &State) -> El {
                     KEY,
                     text_3(),
                 ))
-                .child(label(messages::desktop_time_team_days_empty(gap_count as i64), KEY, text_3()));
+                .child(label(messages::desktop_time_team_days_empty(gap_count as i64), EYEBROW, text_3()));
             if let Some(last) = &person.last_activity {
                 stats = stats.child(label(
                     messages::desktop_time_most_recent(day_label(&local_date(last, zone), false)),
@@ -977,7 +977,6 @@ fn freigaben(state: &State) -> El {
         .w_full()
         .flex_wrap()
         .gap(8.0)
-        .px(4.0)
         .center_y()
         .child(
             row()
@@ -1045,7 +1044,7 @@ fn freigaben(state: &State) -> El {
                 .items_center()
                 .justify_end()
                 .child(bar)
-                .child(label(short, KEY, text_3())),
+                .child(label(short, EYEBROW, text_3())),
         );
     }
     let mut card = tile(
@@ -1335,7 +1334,6 @@ pub fn billing_view(state: &State) -> El {
     let mut money = col()
         .key("billing-hero")
         .w_full()
-        .px(4.0)
         .gap(2.0)
         .child(label(messages::desktop_time_ready_for_billing(), META, text_2()));
     match &b.open_by_client {
@@ -1831,7 +1829,7 @@ fn entries_fold(state: &State) -> El {
                         col()
                             .items_end()
                             .child(label(format_decimal_hours(e.rounded_seconds), MONO, text_1()))
-                            .child(label(format_money(e.amount_cents.unwrap_or(0), Some(currency)), KEY, text_3())),
+                            .child(label(format_money(e.amount_cents.unwrap_or(0), Some(currency)), EYEBROW, text_3())),
                     ),
             );
         }
@@ -2004,7 +2002,7 @@ fn budgets_section(state: &State) -> Option<El> {
                 ),
         );
     }
-    Some(col().key("billing-budgets").w_full().gap(8.0).child(label(messages::desktop_time_budgets(), TITLE, text_1()).px(4.0)).child(list))
+    Some(col().key("billing-budgets").w_full().gap(8.0).child(label(messages::desktop_time_budgets(), TITLE, text_1())).child(list))
 }
 
 /// "Abgerechnete Zeiten": each invoice with its proof and the way to undo it.
@@ -2583,7 +2581,7 @@ fn clients_section(state: &State, dlg: &TimeSettingsDialog) -> El {
                             .grow(1.0)
                             .min_w(0.0)
                             .child(label(&c.name, META_STRONG, text_1()).truncate())
-                            .children(c.archived_at.as_ref().map(|_| label(messages::desktop_time_archived(), KEY, text_3()))),
+                            .children(c.archived_at.as_ref().map(|_| label(messages::desktop_time_archived(), EYEBROW, text_3()))),
                     )
                     .child(ghost(
                         &format!("client-edit-{}", c.id),

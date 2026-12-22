@@ -1,6 +1,6 @@
 import { and, desc, eq, gt, inArray, isNull, or, sql } from "drizzle-orm";
 import { z } from "zod";
-import { listenerMode } from "../access.ts";
+import { listenerMode, threadIdPattern } from "../access.ts";
 import {
   agentConnection,
   agentSignal,
@@ -40,10 +40,7 @@ const touch = defineOp({
     session: identifier,
     machine: z.string().min(1).max(255),
 
-    thread: z
-      .string()
-      .regex(/^[A-Za-z0-9][A-Za-z0-9:_-]{0,255}$/)
-      .optional(),
+    thread: z.string().regex(threadIdPattern).optional(),
     receive: z.enum(["start", "stop", "automatic"]).optional(),
     lifecycle: z.enum(["new", "resume"]).optional(),
     dispatch: z.uuid().optional(),

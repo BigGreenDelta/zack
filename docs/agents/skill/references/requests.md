@@ -20,7 +20,12 @@ For anything you filed as a request, wait on the request. Never ask the person t
    For one action your human owner must do, use `request.takeover` (Kurz übernehmen).
    Link the task. Put the exact URL or location in `where` and the action and where to
    record the result in `instruction` (160 characters each). The card lands in your
-   owner's Zack Inbox. If a person was named, match the returned `ownerId` to
+   owner's Zack Inbox and stays that one open card until they do it, decline it or you
+   withdraw it; its deadline only orders the pile. While `request.wait` says it is still
+   waiting, never file the step again.
+   A new question or takeover lists your earlier open ones in `stillOpen` (id, question,
+   url); prime lists them in `openRequests`. If one asks the same, withdraw the new one and
+   wait on that one. If a person was named, match the returned `ownerId` to
    `zack actor list --kind human --query <name> --json` and report delivery there.
 4. Every request call returns `url`, the person's card (origin plus `/inbox?r=<id>`). Send
    them that link as is. Never ask them to type "done" and never open it yourself to answer
@@ -31,8 +36,9 @@ For anything you filed as a request, wait on the request. Never ask the person t
    `request.stop {id, reason}`. For Kurz übernehmen, continue after Erledigt
    (state `answered`, status `completed`). Status `rejected` with verdict `no` means
    the person cannot do it; the answer is their reason.
-   Once you apply an answer, run `zack request ack <id> answered`.
-   Use `zack request ack <id> fallback` when you apply the expired fallback.
+   The focused wait prints the answer. Once you apply it, run `zack request ack <id> answered`.
+   Use `zack request ack <id> fallback` when you apply the expired fallback. The question
+   leaves your person's pile then; a late answer still reaches you as a new outcome.
 5. Before handover or stopping, write Stand on your task. On your active owner’s task, write it for `task.assign` to another person or agent only. Preserve the goal,
    what is done, next step, where to find the work and open questions. Refer to history.
 Use `zack docs get requests` or `zack_docs` with `{"action":"get","name":"requests"}`.

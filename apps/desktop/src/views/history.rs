@@ -1,6 +1,7 @@
 use crate::i18n::messages;
 use super::pages::{page, scroller};
 use super::*;
+use super::context::Item;
 use crate::{
     Submitted,
     api::{
@@ -22,6 +23,84 @@ struct Described {
     text: String,
     detail: Option<String>,
     num: Option<u32>,
+}
+
+/// What an entity is called after "changed", as the web's `entityKey`. `None` is bookkeeping:
+/// it means nothing to a person and stays out of the list.
+fn noun(entity: &str) -> Option<&'static str> {
+    Some(match entity {
+        "task" => messages::desktop_history_a_task(),
+        "comment" => messages::desktop_history_a_comment(),
+        "project" => messages::desktop_history_a_project(),
+        "doc" => messages::desktop_history_a_document(),
+        "timeline" => messages::desktop_history_a_timeline_entry(),
+        "actor" => messages::desktop_history_a_profile(),
+        "source" => messages::desktop_history_a_source(),
+        "task_link" => messages::desktop_history_a_link(),
+        "api_token" => messages::desktop_history_a_token(),
+        "agent_run" => messages::web_history_entity_agent_run(),
+        "file" => messages::desktop_history_a_file(),
+        "idea" => messages::web_history_entity_idea(),
+        "assumption" => messages::web_history_entity_assumption(),
+        "experiment" => messages::web_history_entity_experiment(),
+        "evidence" => messages::web_history_entity_evidence(),
+        "playbook" => messages::web_history_entity_playbook(),
+        "idea_vote" => messages::web_history_entity_idea_vote(),
+        "idea_rating" => messages::web_history_entity_idea_rating(),
+        "idea_round" => messages::web_history_entity_idea_round(),
+        "idea_round_vote" => messages::web_history_entity_idea_round_vote(),
+        "idea_comment" => messages::web_history_entity_idea_comment(),
+        "asset" => messages::web_history_entity_asset(),
+        "asset_metric" => messages::web_history_entity_asset_metric(),
+        "portfolio_link" => messages::web_history_entity_portfolio_link(),
+        "portfolio_suggestion" => messages::web_history_entity_portfolio_suggestion(),
+        "win" => messages::web_history_entity_win(),
+        "routine" => messages::web_history_entity_routine(),
+        "routine_run" => messages::web_history_entity_routine_run(),
+        "invitation" => messages::web_history_entity_invitation(),
+        "meeting" => messages::web_history_entity_meeting(),
+        "meeting_proposal" => messages::web_history_entity_meeting_proposal(),
+        "meeting_series" => messages::web_history_entity_meeting_series(),
+        "meeting_connection" => messages::web_history_entity_meeting_connection(),
+        "meeting_setting" => messages::web_history_entity_meeting_setting(),
+        "client" => messages::web_history_entity_client(),
+        "time_entry" => messages::web_history_entity_time_entry(),
+        "time_week" => messages::web_history_entity_time_week(),
+        "time_settings" => messages::web_history_entity_time_settings(),
+        "time_preference" => messages::web_history_entity_time_preference(),
+        "time_favourite" => messages::web_history_entity_time_favourite(),
+        "time_absence" => messages::web_history_entity_time_absence(),
+        "worker" => messages::web_history_entity_worker(),
+        "request" => messages::web_history_entity_request(),
+        "request_secret" => messages::web_history_entity_request_secret(),
+        "doc_entry" => messages::web_history_entity_doc_entry(),
+        "doc_suggestion" => messages::web_history_entity_doc_suggestion(),
+        "memory_settings" => messages::web_history_entity_memory_settings(),
+        "memory_import" => messages::web_history_entity_memory_import(),
+        "workspace_area" | "workspace_settings" => messages::web_history_entity_settings(),
+        "workspace_setting" | "ai_tier" => messages::web_history_entity_ai_settings(),
+        "agent_connection" => messages::web_history_entity_agent_connection(),
+        "push_subscription" => messages::web_history_entity_push_device(),
+        "removed_login" => messages::web_history_entity_login(),
+        "key_access" | "key_version" | "key_group" | "key_bundle" | "key_lease" | "ssh_registration" => messages::web_history_key_akey(),
+        // Added on the server since this app was built: say the least that is true.
+        entity if !matches!(entity, "time_runaway_alert" | "time_suggestion_dismissal" | "doc_link" | "doc_pin" | "memory_digest" | "memory_upkeep_run" | "inbox_item") => messages::web_history_entity_settings(),
+        _ => return None,
+    })
+}
+
+/// Whether an event tells a person anything (the web's `worthShowing`).
+fn worth_showing(event: &HistoryEvent) -> bool {
+    if event.keys.is_some() || matches!(event.op.as_str(), "inbox.clear" | "doc.pin") {
+        return true;
+    }
+    match event.op.as_str() {
+        // Cards and alerts the nightly sweep moves along with its tasks.
+        "sweep" => event.entity == "task",
+        // Reading a source is one entry: that it was added, not each step after.
+        "source.ingest" | "source.voice" => event.entity != "source" || !event.before.is_object(),
+        _ => noun(&event.entity).is_some(),
+    }
 }
 
 fn describe(
@@ -199,6 +278,9 @@ fn describe(
             detail: after("answer").or(title.clone()),
             ..task(messages::desktop_history_answered_task(r))
         },
+        "task.approve" if event.before.get("status").and_then(Value::as_str) == Some("backlog") => {
+            task(messages::web_history_task_accepted(r))
+        }
         "task.approve" => task(messages::desktop_history_approved_task(r)),
         "task.reject" if event.before.get("status").and_then(Value::as_str) == Some("draft") => {
             task(messages::desktop_history_discarded_draft(r))
@@ -293,6 +375,7 @@ fn describe(
         "doc.move" => plain(messages::desktop_history_moved_doc(quoted)),
         "doc.archive" => plain(messages::desktop_history_archived_doc(quoted)),
         "doc.restore" => plain(messages::desktop_history_restored_doc_version(quoted)),
+        "source.ingest" if event.entity == "task" => task(messages::desktop_history_created_task(r)),
         "source.ingest" => plain(messages::desktop_history_filed_source(quoted)),
         "source.retry" => plain(messages::desktop_history_retried_source(quoted)),
         "actor.provision" => plain(messages::desktop_history_joined().into()),
@@ -304,25 +387,40 @@ fn describe(
         }),
         "token.revoke" => plain(messages::desktop_history_revoked_token(get("name").unwrap_or_default())),
         "history.revert" => plain(messages::desktop_history_undid_change().into()),
+        "task.stand" => task(messages::web_history_task_stand(r)),
+        "language.set" => plain(messages::web_history_language_changed().into()),
+        "time.start" | "time.stop" => Described {
+            text: messages::web_history_timer(event.op.trim_start_matches("time.")),
+            ..via_task(&|_| String::new(), get("description"))
+        },
+        "time.submit" | "time.approve" | "time.reject" | "time.reopen" => Described {
+            detail: actor_name(get("actorId")),
+            ..plain(messages::web_history_time_week(
+                event.op.trim_start_matches("time."),
+                get("week").and_then(|day| chrono::NaiveDate::parse_from_str(&day, "%Y-%m-%d").ok()).map(long_date).unwrap_or_default(),
+            ))
+        },
+        _ if event.entity == "task" && event.before.is_object() && event.after.is_object() => {
+            task(messages::desktop_history_edited_task(r))
+        }
         _ => {
-            let what = match event.entity.as_str() {
-                "task" => messages::desktop_history_a_task(),
-                "comment" => messages::desktop_history_a_comment(),
-                "project" => messages::desktop_history_a_project(),
-                "doc" => messages::desktop_history_a_document(),
-                "timeline" => messages::desktop_history_a_timeline_entry(),
-                "actor" => messages::desktop_history_a_profile(),
-                "source" => messages::desktop_history_a_source(),
-                "task_link" => messages::desktop_history_a_link(),
-                "inbox_item" => messages::desktop_history_an_inbox_item(),
-                "api_token" => messages::desktop_history_a_token(),
-                "file" => messages::desktop_history_a_file(),
-                _ => messages::desktop_history_something(),
+            let what = noun(&event.entity).unwrap_or(messages::web_history_entity_settings());
+            let text = if !event.before.is_object() {
+                messages::web_history_entity_created(what)
+            } else if !event.after.is_object() {
+                messages::web_history_entity_removed(what)
+            } else {
+                messages::desktop_history_changed(what)
             };
+            let name = ["title", "name", "label", "handle", "sentence", "text", "body", "description", "note"]
+                .into_iter().find_map(get);
+            let linked = task_by_id(get("taskId"));
+            let detail: Vec<_> = [name, linked.as_ref().map(|(num, title)| format!("Z-{num} {title}")), project_name(get("projectId"))]
+                .into_iter().flatten().collect();
             Described {
-                text: messages::desktop_history_changed(what),
-                detail: None,
-                num: own_num,
+                text,
+                detail: (!detail.is_empty()).then(|| detail.join(" · ")),
+                num: linked.map(|(num, _)| num),
             }
         }
     };
@@ -354,8 +452,6 @@ pub struct History {
     next: Option<String>,
     error: Option<String>,
     expanded: HashSet<String>,
-    projects_open: bool,
-    people_open: bool,
     /// Narrows the loaded rows by their words, as you type.
     search: TextEdit,
     revert: Option<(String, String, crate::DraftId)>,
@@ -381,8 +477,6 @@ impl State {
         self.history.next = None;
         self.history.error = None;
         self.history.expanded.clear();
-        self.history.projects_open = false;
-        self.history.people_open = false;
         self.history_query(None, None);
         self.load(Page::HistoryIndex);
     }
@@ -476,7 +570,7 @@ fn via(value: Option<&str>) -> Option<&'static str> {
         Some("mcp") => Some(messages::desktop_history_via_mcp()),
         Some("api") => Some(messages::desktop_history_via_api()),
         Some("slack") => Some(messages::desktop_history_via_slack()),
-        Some("system") => Some("automatisch"),
+        Some("system") => Some(messages::web_history_via_system()),
         _ => None,
     }
 }
@@ -576,36 +670,6 @@ fn target(
 }
 
 /// A neutral dropdown trigger of the filter bar.
-fn picker_button(key: &str, caption: &str, glyph: &'static rune::Icon, active: bool, press: impl Fn(&mut State, &mut Tx) + 'static) -> El {
-    let mut button = ghost(key, caption, Some(glyph), press).h(30.0).px(11.0);
-    if active {
-        button = button.a11y_selected(true).border(1.0, line_strong());
-    }
-    button
-}
-
-/// One option in an open filter list: a plain row, a check on the chosen one.
-fn pick_row(key: &str, caption: &str, chosen: bool, press: impl Fn(&mut State, &mut Tx) + 'static) -> El {
-    row()
-        .key(key)
-        .role("button")
-        .label(caption)
-        .a11y_selected(chosen)
-        .focusable(true)
-        .press_on_return()
-        .w_full()
-        .h(30.0)
-        .px(10.0)
-        .gap(8.0)
-        .center_y()
-        .radius(8.0)
-        .hover_fill(fill_1())
-        .focus_ring(2.0, 1.0, strom().alpha(0.7))
-        .on_press_tx(press)
-        .child(label(caption, META, text_1()).grow(1.0).truncate().min_w(0.0))
-        .children(chosen.then(|| icon(&icons::CHECK, 13.0, text_2())))
-}
-
 fn filters(state: &State, data: &Snapshot) -> El {
     let history = &state.history;
     let project = history
@@ -618,8 +682,8 @@ fn filters(state: &State, data: &Snapshot) -> El {
         .unwrap_or(messages::desktop_history_all_projects());
     let person = history.filter.actor.as_deref().and_then(|handle| data.actor(None, Some(handle)));
     let person_name = person.map_or(messages::desktop_time_all_people(), |actor| actor.display());
-    let scope = super::agents_connect::segments(vec![
-        super::agents_connect::segment(
+    let scope = super::bar::segments(vec![
+        super::bar::segment(
             "history-all",
             messages::nav_all(),
             messages::nav_history_hint(),
@@ -630,7 +694,7 @@ fn filters(state: &State, data: &Snapshot) -> El {
                 s.load_history();
             },
         ),
-        super::agents_connect::segment(
+        super::bar::segment(
             "history-agents",
             messages::desktop_history_agents_only(),
             messages::desktop_history_agents_only(),
@@ -651,33 +715,38 @@ fn filters(state: &State, data: &Snapshot) -> El {
             },
         ),
     ]);
-    let search = well(
-        text_input(&history.search, META)
-            .key("history-search")
-            .label(crate::i18n::messages::shell_search())
-            .single_line()
-            .w(200.0)
-            .h(30.0)
-            .px(10.0)
-            .py(6.0)
-            .radius(999.0)
-            .color(text_1()),
-    )
-    .placeholder(crate::i18n::messages::shell_search(), text_3())
-    .on_edit(|s: &mut State| &mut s.history.search);
-    let bar = row()
-        .key("history-filters")
-        .w_full()
-        .gap(8.0)
-        .center_y()
+    let search = super::bar::search(&history.search, "history-search", crate::i18n::messages::shell_search(), 180.0)
+        .on_edit(|s: &mut State| &mut s.history.search);
+    let slugs: Vec<_> = data.projects.iter().map(|p| (p.slug.clone(), p.name.clone())).collect();
+    let agents_only = history.filter.agents_only;
+    let mut people: Vec<_> = data.actors.iter()
+        .filter(|actor| actor.disabled_at.is_none() && (!agents_only || actor.agent()))
+        .map(|actor| (actor.agent(), actor.handle.clone(), actor.display().to_owned()))
+        .collect();
+    people.sort();
+    let bar = super::bar::toolbar("history-filters")
+        .flex_wrap()
+        .px(16.0)
         .child(scope)
-        .child(picker_button("history-projects", project_name, &icons::FOLDER, project.is_some(), |s, _| {
-            s.history.projects_open = !s.history.projects_open;
-            s.history.people_open = false;
+        .child(super::bar::menu("history-projects", project_name, project.is_some(), None, move |state| {
+            let current = state.history.filter.project.clone();
+            let pick = |slug: Option<String>| move |s: &mut State, _: &mut Tx| {
+                s.history.filter.project = slug.clone();
+                s.load_history();
+            };
+            std::iter::once(Item::new(messages::desktop_history_all_projects(), pick(None)).checked(current.is_none()))
+                .chain(slugs.iter().map(|(slug, name)| Item::new(name, pick(Some(slug.clone()))).checked(current.as_ref() == Some(slug))))
+                .collect()
         }))
-        .child(picker_button("history-people", person_name, &icons::USER, person.is_some(), |s, _| {
-            s.history.people_open = !s.history.people_open;
-            s.history.projects_open = false;
+        .child(super::bar::menu("history-people", person_name, person.is_some(), None, move |state| {
+            let current = state.history.filter.actor.clone();
+            let pick = |handle: Option<String>| move |s: &mut State, _: &mut Tx| {
+                s.history.filter.actor = handle.clone();
+                s.load_history();
+            };
+            std::iter::once(Item::new(messages::desktop_time_all_people(), pick(None)).checked(current.is_none()))
+                .chain(people.iter().map(|(_, handle, name)| Item::new(name, pick(Some(handle.clone()))).checked(current.as_ref() == Some(handle))))
+                .collect()
         }))
         .children(history.filter.from.as_deref().zip(history.filter.to.as_deref()).map(|(from, to)| {
             let from_label = crate::api::ideas::format_short_date(from);
@@ -692,77 +761,11 @@ fn filters(state: &State, data: &Snapshot) -> El {
                 s.history.filter.to = None;
                 s.load_history();
             })
-            .h(30.0)
-            .border(1.0, line_strong())
             .child(icon(&icons::CLOSE, 11.0, text_2()))
         }))
         .child(el().grow(1.0))
         .child(search);
-    let mut column = col().w_full().px(8.0).pb(6.0).gap(8.0).child(bar);
-    let list = |key: &str| {
-        tile(
-            col()
-                .key(key)
-                .w(280.0)
-                .max_h(240.0)
-                .gap(1.0)
-                .padding(6.0)
-                .radius(12.0)
-                .scroll(rune::ScrollSpec { stick_bottom: false }),
-        )
-    };
-    if history.projects_open {
-        let mut options = list("history-project-options").child(pick_row(
-            "history-project-all",
-            messages::desktop_history_all_projects(),
-            project.is_none(),
-            |s, tx| {
-                s.history.filter.project = None;
-                s.load_history();
-                tx.focus("history-projects", true);
-            },
-        ));
-        for project in &data.projects {
-            let slug = project.slug.clone();
-            let chosen = history.filter.project.as_deref() == Some(slug.as_str());
-            options = options.child(pick_row(&format!("history-project-{slug}"), &project.name, chosen, move |s, tx| {
-                s.history.filter.project = Some(slug.clone());
-                s.load_history();
-                tx.focus("history-projects", true);
-            }));
-        }
-        column = column.child(options);
-    }
-    if history.people_open {
-        let mut options = list("history-people-options").child(pick_row(
-            "history-actor-all",
-            messages::desktop_time_all_people(),
-            person.is_none(),
-            |s, tx| {
-                s.history.filter.actor = None;
-                s.load_history();
-                tx.focus("history-people", true);
-            },
-        ));
-        let mut people: Vec<_> = data
-            .actors
-            .iter()
-            .filter(|actor| actor.disabled_at.is_none() && (!history.filter.agents_only || actor.agent()))
-            .collect();
-        people.sort_by_key(|actor| (actor.agent(), &actor.handle));
-        for actor in people {
-            let id = actor.handle.clone();
-            let selected = Some(&id) == history.filter.actor.as_ref();
-            options = options.child(pick_row(&format!("history-actor-{id}"), actor.display(), selected, move |s, tx| {
-                s.history.filter.actor = (!selected).then(|| id.clone());
-                s.history.people_open = false;
-                s.load_history();
-                tx.focus("history-people", true);
-            }));
-        }
-        column = column.child(options);
-    }
-    column
+    bar
 }
 
 /// A small neutral mark for who changed something: an initial in a ring for a person, the
@@ -790,7 +793,7 @@ fn quiet_avatar(actor: Option<&crate::api::Actor>, agent: bool) -> El {
     mark.radius(999.0).child(label(initial, rune::TextStyle::new(10.5, 650.0).lh(12.0), text_1()))
 }
 
-pub fn verlauf(state: &State, _look: Look) -> El {
+pub fn verlauf(state: &State, look: Look) -> El {
     let Some(data) = state.model.data.as_ref() else {
         return el();
     };
@@ -801,7 +804,7 @@ pub fn verlauf(state: &State, _look: Look) -> El {
         .filter_map(|event| event.reverts_id.as_deref())
         .collect();
     let query = history.search.text.trim().to_lowercase();
-    let mut list = scroller("verlauf-list").px(8.0);
+    let mut list = scroller("verlauf-list").px(16.0);
     if history.events.is_empty() && history.query.is_none() && history.error.is_none() {
         list = list.child(empty(
             if history.filter.agents_only {
@@ -817,7 +820,7 @@ pub fn verlauf(state: &State, _look: Look) -> El {
     let today = today_date();
     // i18n-ignore: OpenType tabular numerals feature
     let tnum = META.features("'tnum' 1");
-    for event in &history.events {
+    for event in history.events.iter().filter(|event| worth_showing(event)) {
         let at = crate::api::parse_time(&event.at).map(|time| time.with_timezone(&chrono::Local));
         let actor = data.actor(event.actor_id.as_deref(), event.actor.as_deref());
         let mut description = describe(event, Some(data), &history.index);
@@ -854,7 +857,8 @@ pub fn verlauf(state: &State, _look: Look) -> El {
         if let Some(detail) = &description.detail {
             details.push(detail);
         }
-        if let Some(via) = via(event.via.as_deref()) {
+        // An automatic entry says so itself.
+        if let Some(via) = via(event.via.as_deref()).filter(|_| named) {
             details.push(via);
         }
         let detail = details.join(" · ");
@@ -892,7 +896,6 @@ pub fn verlauf(state: &State, _look: Look) -> El {
             .grow(1.0)
             .min_w(0.0)
             .h(36.0)
-            .px(6.0)
             .gap(10.0)
             .radius(8.0)
             .center_y()
@@ -903,12 +906,6 @@ pub fn verlauf(state: &State, _look: Look) -> El {
             // then the sentence; the name last.
             let style = if agent { MONO.lh(18.0) } else { META_STRONG };
             summary = summary.child(label(name, style, if undone { text_2() } else { text_1() }).truncate().max_w(170.0).shrink_by(0.15));
-            if agent {
-                summary = summary.child(
-                    el().h(18.0).px(5.0).center().radius(5.0).border(1.0, line_strong())
-                        .child(label(crate::i18n::messages::web_routes_team_agent(), KEY, text_2())),
-                );
-            }
         }
         summary = summary
             .child(label(&description.text, META, if undone { text_2() } else { text_1() }).truncate().min_w(0.0).shrink())
@@ -1099,13 +1096,14 @@ pub fn verlauf(state: &State, _look: Look) -> El {
         )));
     }
     page(
+        look,
         "verlauf",
-        900.0,
+        COLUMN + 32.0,
         col()
             .w_full()
             .grow(1.0)
             .min_h(0.0)
-            .child(super::pages::team_bar(Screen::Verlauf, vec![browser_button()]))
+            .child(super::pages::team_head(Screen::Verlauf, messages::web_routes_history_meta().into(), None))
             .child(filters(state, data))
             .child(list),
     )
@@ -1264,7 +1262,22 @@ mod tests {
         assert_eq!(token.text, "hat einen Token für Jonas Weber erstellt");
         assert_eq!(
             describe(&event("file.upload", "file", json!({})), None, &[]).text,
-            "hat eine Datei geändert"
+            "hat eine Datei angelegt"
         );
+    }
+
+    #[test]
+    fn rows_name_what_changed_and_leave_out_bookkeeping() {
+        let mut client = event("client.create", "client", json!({ "name": "Töpferei Flockentakt" }));
+        let say = |event: &HistoryEvent| { let said = describe(event, None, &[]); (said.text, said.detail) };
+        assert_eq!(say(&client), (messages::web_history_entity_created(messages::web_history_entity_client()), Some("Töpferei Flockentakt".into())));
+        client.before = std::mem::replace(&mut client.after, Value::Null);
+        assert_eq!(say(&client).0, messages::web_history_entity_removed(messages::web_history_entity_client()));
+        assert!(worth_showing(&client));
+        for (op, entity) in [("sweep", "inbox_item"), ("sweep", "time_runaway_alert"), ("time.stop", "time_runaway_alert")] {
+            assert!(!worth_showing(&event(op, entity, json!({}))), "{op} {entity}");
+        }
+        assert!(worth_showing(&event("sweep", "task", json!({ "num": 12 }))));
+        assert!(worth_showing(&event("inbox.clear", "inbox_item", json!({}))));
     }
 }

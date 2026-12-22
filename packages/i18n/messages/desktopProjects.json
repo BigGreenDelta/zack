@@ -111,10 +111,6 @@
     "en": "Mint",
     "de": "Minze"
   },
-  "desktopProjects.missingStatus": {
-    "en": " · {count} without a current status",
-    "de": " · {count} ohne aktuellen Stand"
-  },
   "desktopProjects.nameRequired": {
     "en": "Enter a project name.",
     "de": "Gib dem Projekt einen Namen."
@@ -138,10 +134,6 @@
   "desktopProjects.noOpenTasks": {
     "en": "No open tasks in this project.",
     "de": "Nichts offen in diesem Projekt."
-  },
-  "desktopProjects.noStatus": {
-    "en": "No status yet",
-    "de": "Noch kein Stand"
   },
   "desktopProjects.noStatusHint": {
     "en": "No status yet. A sentence or two about current work helps agents get started.",
@@ -222,10 +214,6 @@
   "desktopProjects.staleStatus": {
     "en": "Not updated for {days, plural, one {# day} other {# days}}",
     "de": "Seit {days, plural, one {#} other {#}} Tagen nicht aktualisiert"
-  },
-  "desktopProjects.status": {
-    "en": "Status",
-    "de": "Stand"
   },
   "desktopProjects.statusMax": {
     "en": "Up to 600 characters.",

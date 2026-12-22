@@ -19,7 +19,11 @@ handoff history and the task shows its linked requests.
    yourself to answer your own request. Background `zack request wait <id> --until-answered` until the answer or fallback.
    The underlying `request.wait` operation also supports a single bounded read of up to 12 seconds. If the session ends, the next
    `prime` for the same actor shows unread outcomes. Acknowledge the outcome you used with
-   `request.ack`. A later human answer can supersede an acknowledged fallback.
+   `request.ack`, with `fallback` when the deadline passed. A later human answer can supersede an acknowledged fallback.
+   `prime`'s manual lists up to five outcomes and hand-overs with the command for each, but not
+   an outcome another live session of the same agent filed: that session gets it.
+   A new question or takeover returns the agent's own earlier open ones as `stillOpen`
+   (id, question, url, since; `openRequests` in `prime`), so it can wait on one of those.
 4. Update `task.stand` before handing off, blocking or leaving a task open. Close finished work with a proof note. Replace the five short fields
    goal, done, next, where and open with up to 300 characters each. Point to existing history
    and comments. Prior versions are audited. The next agent reads the previous Stand first.
@@ -43,6 +47,16 @@ codes for client display. Revoking a standing grant sets the answer code
 `standingApprovalRemoved`. The CLI includes it as `answerCode` with the final answer.
 Each agent can open six requests per hour. Use `riskyFallback` only when
 the fallback warrants one additional, near-deadline push.
+
+## How a request ends
+
+| Request | At its deadline |
+| --- | --- |
+| Question, clarification | The fallback applies and the agent is told. The card moves to **Notiert** with **Trotzdem antworten** (Answer anyway); a late answer reaches the agent as a new outcome. |
+| Takeover (`request.takeover`) | Nothing. Only the person can do the step, so it stays one waiting card until it is done, declined or withdrawn, or its agent is disabled. `request.wait` keeps `state: "pending"` and says in `next` not to ask again. The same step asked again (same agent, task, `instruction` and `where`) returns that request. |
+| Approval, key request | Expires and cannot be granted afterwards. |
+
+`requestExpired` and `requestAsks` in `packages/core/src/inbox-cards.ts` decide this for every surface.
 
 ## Freigabe and Kurz übernehmen
 
@@ -258,7 +272,10 @@ Run `zack hook install` on macOS or Linux using the agent's CLI identity. Run
 
 - Claude Code can inject a timely answer to a single-choice AskUserQuestion through PreToolUse.
   After 30 seconds the prompt returns to the terminal. Permission, elicitation and other supported
-  prompt alerts identify the original window. Idle notifications also fire after an ordinary turn
+  prompts can only be answered in their terminal. The hook returns at once and leaves a process
+  that watches the session's transcript for a minute. If the session goes on, the person
+  answered and no card is made. Otherwise **Notiert** says which folder on which machine has
+  been waiting since when, never the command or its arguments. Idle notifications also fire after an ordinary turn
   finishes, so they are excluded. [Claude hooks](https://code.claude.com/docs/en/hooks)
 - Codex PermissionRequest can return allow or deny. Zack reports the prompt and leaves the
   terminal's security decision in place. Hook trust is required. [Codex hooks](https://learn.chatgpt.com/docs/hooks)
@@ -275,7 +292,7 @@ Slack sends option buttons for single choice and checkboxes with an explicit sub
 
 After `request.ask`, background `zack request wait <id> --until-answered --json`. For task options use `zack task wait Z-12 --until-answered --json`. For any addressed change use `zack wait --since last --json` and rearm after each batch. **Claude Code** delivers completion from its background Bash tool. **Gemini CLI** injects background output when `tools.shell.backgroundCompletionBehavior` is set to `inject`. **T3 Code** can deliver completion through its harness or use `t3 thread send "$thread" -` on its host. Listener-only connections print results in the current shell. Omit `--resume`. [Claude background commands](https://code.claude.com/docs/en/interactive-mode#background-bash-commands) · [Gemini configuration](https://geminicli.com/docs/reference/configuration/) · [T3 host commands](https://github.com/pingdotgg/t3code/blob/main/docs/user/outside-agents.md) · [Codex resume](https://developers.openai.com/codex/noninteractive)
 
-A focused wait subscribes to Zack’s event stream and reads the authorized result again on connection, changes, deadline and reconnect. A question ends with its answer or deadline fallback. A task ends with its answer, closure or withdrawn choices. Task options have no separate deadline. Both focused commands can restart with the same ID. For keys, pass the batch ID from `key.request` to the same focused wait. It returns the `key.status` result when the last review settles or the batch is withdrawn or expires. The next `prime` shows unread key decisions and deadlines. Once read, acknowledge with `zack request ack <id> answered`.
+A focused wait subscribes to Zack’s event stream and reads the authorized result again on connection, changes, deadline and reconnect. A question ends with its answer or deadline fallback, which the command prints (`result` in `--json`); a wait with `--resume` hands the session a pointer instead. A takeover's wait goes on past its deadline. A task ends with its answer, closure or withdrawn choices. Task options have no separate deadline. Both focused commands can restart with the same ID. For keys, pass the batch ID from `key.request` to the same focused wait. It returns the `key.status` result when the last review settles or the batch is withdrawn or expires. The next `prime` shows unread key decisions and deadlines. Once read, acknowledge with `zack request ack <id> answered`.
 
 With a Work connection, use `zack wait --since last --resume codex "$session" --json` in the registered session’s workspace. Use the session ID for `claude`, `codex`, `cursor` or `gemini` and the thread ID for `t3`. Focused waits need an addressed event to resume. The harness receives a pointer to the change. A failed resume exits with an error so the listener can retry. Only one listener can hold the checkpoint per identity and profile.
 
@@ -289,7 +306,7 @@ The CLI waits through empty polls and reconnects. Each batch contains up to 50 a
 
 Add `shared: true` and an exact capability to offer a need across owners. Without a grant, the selected agent's owner gets the release card. For shared text, that owner can choose `request.decide always`. The agent profile grant records the requesting owner, exact tag and expiry at the next workspace midnight. Queued work whose grant expires returns to the receiving owner for review with its worker task. A run launched before midnight can deliver and finish afterwards. Stopping the handoff or revoking the grant still takes effect immediately. Read the grant with `actor.list`. Replace the `shared` list with `agent.profile` to revoke grants. A stricter approval preset holds automatic routes. Every cross-owner credential delivery requires its own release. Even with a text grant, the owner cannot grant standing permission for that credential.
 
-Link the task when filing a need. Delivering, returning or withdrawing writes one receipt comment on that task: what happened and the request id. The result, evidence and any reason stay in the request, where only its participants read them. A managed run that works a hand-over's worker task delivers its bullets and evidence into the request when it finishes; the worker task gets the same receipt instead of the run report, and the run keeps no summary or evidence. The released recipient can use `request.return` with a reason. The reason goes back to the requesting owner. A return closes that attempt and ends the release; the receiver (from its session) and the owner who reviewed the release can still read the returned request and why. Reoffer it with a new request. For a retry after a lost response, reuse your original `idempotencyKey` to retrieve that attempt. An unmatched work or credential need for a capability (no named target) reaches the owner after ten minutes or half its deadline, whichever comes first. The card survives expiry. A need for a named agent never sends its owner a card, also not when it expires: the asking agent gets the outcome and decides whether to ask its owner. A question does not.
+Link the task when filing a need. Delivering, returning or withdrawing writes one receipt comment on that task: what happened and the request id. The result, evidence and any reason stay in the request, where only its participants read them. A managed run that works a hand-over's worker task delivers its bullets and evidence into the request when it finishes; the worker task gets the same receipt instead of the run report, and the run keeps no summary or evidence. The released recipient can use `request.return` with a reason. The reason goes back to the requesting owner. A return closes that attempt and ends the release; the receiver (from its session) and the owner who reviewed the release can still read the returned request and why. Reoffer it with a new request. For a retry after a lost response, reuse your original `idempotencyKey` to retrieve that attempt. An unmatched work or credential need for a capability (no named target) reaches the owner after ten minutes or half its deadline, whichever comes first. The card survives expiry under **Notiert**. A need for a named agent never sends its owner a card, also not when it expires: the asking agent gets the outcome and decides whether to ask its owner. A question does not.
 
 By default, the agent’s owner receives the question. Set `to` on `request.ask` to an active person’s handle to send the card and reminder to them. Only the addressed person can answer.
 
@@ -305,7 +322,7 @@ For a decision with several valid answers, set `multiple: true` on `request.ask`
 | completed | COMPLETED | Answer or delivery recorded |
 | rejected | REJECTED | Denied or returned with a final reason |
 | canceled | CANCELED | Stopped or closed with the linked task |
-| failed | FAILED | Deadline fallback applied |
+| failed | FAILED | Deadline fallback applied (never a takeover) |
 
 A future adapter could map an external caller to an owned agent with a scoped token and rate limit, SendMessage to a handoff, GetTask/ListTasks to request.list, and CancelTask to an authorized stop. The request UUID identifies the need. A linked task groups its context. An attributed result comment has a stable artifact ID. Credentials travel through private delivery. Reoffering a returned need creates a new request UUID. An adapter can link the new attempt to the rejected one. A2A authentication, discovery, callbacks and an inbound endpoint are deferred until an actual client needs them.
 
@@ -314,7 +331,7 @@ A future adapter could map an external caller to an owned agent with a scoped to
 
 As soon as you no longer need an answer, withdraw the question with a short reason. For example, `zack request stop 00000000-0000-4000-8000-000000000001 --reason "Already decided"`. Use the actual request ID. REST and Code Mode accept the same fields. In grouped MCP use `zack_request` with `{"action":"stop","id":"00000000-0000-4000-8000-000000000001","reason":"Already decided"}`.
 
-The asker or the owner of the asking agent can withdraw an open question, clarification or handoff. In the web app, use **Agents → Anfragen und Übergaben → Offene eigene Anfragen**. The recipient sees who withdrew it and why under **Notiert**. The wait returns `state: "withdrawn"` and A2A status `canceled`. The answer stays empty and the fallback never fires.
+The asker or the owner of the asking agent can withdraw an open question, clarification, takeover or handoff. In the web app, use **Agents → Anfragen und Übergaben → Offene eigene Anfragen**. The recipient sees who withdrew it and why under **Notiert**. The wait returns `state: "withdrawn"` and A2A status `canceled`. The answer stays empty and the fallback never fires.
 
 For a key batch, the same command with the batch ID withdraws pending reviews. Once decided, the original agent can use it to end its grants and see which fetched names should be rotated. A person can still end a single grant with `key.end` and the grant ID.
 

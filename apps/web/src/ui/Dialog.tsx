@@ -132,6 +132,15 @@ export function Dialog({
 }
 
 /**
+ * What a drawer holds. A mouse press in here is a click or a selection: were
+ * it the start of a drag, the drawer would capture the pointer and the click
+ * on a list row or a fold would never arrive. A finger still drags the sheet.
+ */
+export function SheetContent({ children }: { children: ReactNode }) {
+  return <Drawer.Content className="contents">{children}</Drawer.Content>;
+}
+
+/**
  * The detail panel: a second sheet of glass. On a wide screen it floats at
  * the right edge and slides in; on a phone it rises from the bottom and is
  * dragged down to close.
@@ -182,7 +191,7 @@ export function Sheet({
               className="relative mx-auto mt-2.5 -mb-1 h-[5px] w-10 shrink-0 rounded-full bg-contrast/30 sm:hidden"
             />
             <Drawer.Title className="sr-only">{title}</Drawer.Title>
-            {children}
+            <SheetContent>{children}</SheetContent>
           </Drawer.Popup>
         </Drawer.Viewport>
       </Drawer.Portal>
@@ -226,7 +235,7 @@ export function BottomSheet({
               <span className="pointer-events-none h-[5px] w-10 rounded-full bg-contrast/30" />
             </div>
             <Drawer.Title className="sr-only">{title}</Drawer.Title>
-            {children}
+            <SheetContent>{children}</SheetContent>
           </Drawer.Popup>
         </Drawer.Viewport>
       </Drawer.Portal>

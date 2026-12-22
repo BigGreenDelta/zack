@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { setTimeout as delay } from "node:timers/promises";
 import type { OpOutput } from "@zack/core";
-import { listenerMode } from "@zack/core/access";
+import { listenerMode, threadIdPattern } from "@zack/core/access";
 import {
   type Credentials,
   directory,
@@ -79,9 +79,7 @@ export function sessionResume(args: string[]) {
   if (
     !id ||
     !(
-      harness === "t3"
-        ? /^[A-Za-z0-9][A-Za-z0-9:_-]{0,255}$/
-        : /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/
+      harness === "t3" ? threadIdPattern : /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/
     ).test(id) ||
     !["codex", "cursor", "claude", "gemini", "t3"].includes(harness)
   )
@@ -231,7 +229,8 @@ export async function waitForFocusedAnswer(
   credentials: Credentials,
   focused: NonNullable<ReturnType<typeof focusedWaitCommand>>,
   signal: AbortSignal,
-  print: (events: Delivery["events"]) => void,
+  /** The addressed events, and the answer itself for whoever waits in this shell. */
+  print: (events: Delivery["events"], result?: unknown) => void,
   printListener: ListenerOutput,
 ) {
   const { mode, session } = await waitLogin(
@@ -260,6 +259,10 @@ export async function waitForFocusedAnswer(
     );
   if (mode || !observed.cursors.length)
     return printListener(observed.result, mode ?? "Focused wait result");
+  // A resumed session gets pointers only (its harness reads the record); a
+  // wait in this shell is answered here, once, whoever claimed the event.
+  const answer = focused.resume ? undefined : observed.result;
+  let printed = false;
   while (!signal.aborted) {
     const batch = (await invoke(credentials, "session.receive", {
       session: target?.id,
@@ -278,7 +281,10 @@ export async function waitForFocusedAnswer(
           target,
           events,
           signal,
-          () => print(events),
+          () => {
+            print(events, printed ? undefined : answer);
+            printed = true;
+          },
         ))
       ) {
         await delay(1000, undefined, { signal });
@@ -286,7 +292,10 @@ export async function waitForFocusedAnswer(
       }
     }
     const outstanding = batch.deferred;
-    if (!outstanding?.length) return;
+    if (!outstanding?.length) {
+      if (!printed && answer !== undefined) print([], answer);
+      return;
+    }
     observed.cursors = outstanding.map((row) => row.cursor);
     await retryDeferred(outstanding[0].until, signal);
   }
@@ -405,6 +414,12 @@ export async function waitForAgent(
   }
 }
 
+/** How long to sleep on an open request; one past its deadline is polled slowly. */
+function untilDeadline(deadline: string) {
+  const left = Date.parse(deadline) - Date.now();
+  return left > 0 ? Math.max(50, left) : 30_000;
+}
+
 /** The stream carries invalidations only. Re-read the authorized result on open,
  * matching events, deadline and reconnect, including updates from other servers. */
 async function waitForAnswer(
@@ -421,6 +436,7 @@ async function waitForAnswer(
     }
   | undefined
 > {
+  let told = false;
   while (!signal.aborted) {
     const controller = new AbortController();
     const combined = AbortSignal.any([signal, controller.signal]);
@@ -477,7 +493,7 @@ async function waitForAnswer(
                 item.reviewId ? [item.id, item.reviewId] : [item.id],
               ),
             );
-            remaining = Math.max(50, Date.parse(row.deadline) - Date.now());
+            remaining = untilDeadline(row.deadline);
           } else if (
             row.followUp &&
             row.state === "pending" &&
@@ -501,7 +517,14 @@ async function waitForAnswer(
               focus: "outcome",
               cursors: row.outcomeCursor ? [row.outcomeCursor] : [],
             };
-          else remaining = Math.max(50, Date.parse(row.deadline) - Date.now());
+          else {
+            // A takeover stays open past its deadline until the person acts.
+            remaining = untilDeadline(row.deadline);
+            if (row.next && Date.parse(row.deadline) <= Date.now() && !told) {
+              told = true;
+              console.error(row.next);
+            }
+          }
         } else {
           const row = (await invoke(credentials, "task.get", {
             id,

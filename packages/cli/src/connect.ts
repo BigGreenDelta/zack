@@ -46,6 +46,7 @@ import {
   geminiHome,
   type Harness,
 } from "./hook-events.ts";
+import { KeychainUnavailable } from "./keychain.ts";
 import { update } from "./local.ts";
 import {
   inspectRunner,
@@ -686,7 +687,7 @@ async function waitForApproval(
           },
           pending.clientId,
           polled.tokens,
-          AbortSignal.timeout(saveTimeout),
+          saveTimeout,
         );
       else if (polled.state !== "pending")
         await writeProfile({ ...current, pending: undefined });
@@ -725,7 +726,11 @@ async function currentConnection(
       budget?.deadline,
     );
   } catch (error) {
-    if (error instanceof RemoteError && error.code === "unauthorized")
+    // A keychain that stays locked (over SSH) must not block a new approval.
+    if (
+      (error instanceof RemoteError && error.code === "unauthorized") ||
+      (error instanceof KeychainUnavailable && !savedOnly)
+    )
       return null;
     throw error;
   }

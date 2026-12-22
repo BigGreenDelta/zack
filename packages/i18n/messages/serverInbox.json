@@ -47,6 +47,10 @@
     "en": "{actor} connected {harness} as @{handle} · {level}",
     "de": "{actor} hat {harness} als @{handle} verbunden · {level}"
   },
+  "serverInbox.agentLost": {
+    "en": "{client} (@{handle}) has not been connected to Zack since {since}. Copy the prompt under Agents and paste it there again.",
+    "de": "{client} (@{handle}) ist seit {since} nicht mehr mit Zack verbunden. Kopier unter Agents den Prompt und füg ihn dort wieder ein."
+  },
   "serverInbox.pairingReusedAgent": {
     "en": "A connect prompt was used twice. @{handle} has been disconnected as a precaution. If it was yours, copy a new prompt.",
     "de": "Ein Verbindungs-Prompt wurde zweimal benutzt. @{handle} ist sicherheitshalber getrennt. War es deiner, kopier einen neuen Prompt."
@@ -194,6 +198,10 @@
   "serverInbox.promptActivity": {
     "en": "A session is waiting for your input.",
     "de": "Eine Sitzung wartet auf deine Eingabe."
+  },
+  "serverInbox.promptWaiting": {
+    "en": "{folder} on {machine} has been waiting since {time}: {label}",
+    "de": "{folder} auf {machine} wartet seit {time}: {label}"
   },
   "serverInbox.promptFallback": {
     "en": "Reply in the terminal.",

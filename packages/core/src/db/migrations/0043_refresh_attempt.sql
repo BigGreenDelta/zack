@@ -1,0 +1,2 @@
+ALTER TABLE "oauth_refresh_token" ADD COLUMN "rotation_attempt" text;--> statement-breakpoint
+CREATE INDEX "oauth_refresh_token_answer" ON "oauth_refresh_token" USING btree ("rotation_replay_expires_at") WHERE "oauth_refresh_token"."rotation_replay_response" is not null;

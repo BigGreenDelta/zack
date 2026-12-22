@@ -9,6 +9,7 @@ import {
   not,
   notInArray,
   or,
+  type SQLWrapper,
   sql,
 } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
@@ -40,6 +41,7 @@ import {
   addComment,
   body,
   checkText,
+  clearBlockerCards,
   clearTaskInbox,
   date,
   daysAfter,
@@ -64,10 +66,12 @@ import {
   taskRef,
   title,
   today,
+  workDay,
   workspaceUrl,
 } from "./fields.ts";
 import { recordPlaybookLearning } from "./memory.ts";
 import { ownerAutonomy } from "./memory-core.ts";
+import { memoryVisibility } from "./memory-visibility.ts";
 import { readableSignals } from "./recipients.ts";
 import {
   inOwnCircle,
@@ -349,7 +353,9 @@ export async function createTask(
     creatorId: ctx.actor.id,
     updatedAt: stamp(ctx),
     plannedOn:
-      initial === "todo" && assignee ? (input.plannedOn ?? today(ctx)) : null,
+      initial === "todo" && assignee
+        ? (input.plannedOn ?? workDay(ctx, input.dueOn))
+        : null,
     expiresAt: record
       ? daysAfter(ctx.now, recordDays).toISOString()
       : initial === "backlog"
@@ -683,7 +689,11 @@ export async function listTasks(
     : undefined;
   const ideaRow = input.idea ? await getIdea(ctx, input.idea) : undefined;
   const cards = await ctx.db
-    .select({ ...taskCardFields, decision: taskDecision(ctx) })
+    .select({
+      ...taskCardFields,
+      decision: taskDecision(ctx),
+      blockedBy: blockedBy(ctx),
+    })
     .from(s.task)
     .leftJoin(assignee, eq(assignee.id, s.task.assigneeId))
     .innerJoin(creator, eq(creator.id, s.task.creatorId))
@@ -720,8 +730,14 @@ export async function listTasks(
         next || input.dispatchable || input.blocked === false
           ? and(isNull(s.task.blocker), sql`not ${awaitingDecision(ctx.now)}`)
           : input.blocked
-            ? or(isNotNull(s.task.blocker), awaitingDecision(ctx.now))
+            ? or(
+                isNotNull(s.task.blocker),
+                isNotNull(blockedBy(ctx)),
+                awaitingDecision(ctx.now),
+              )
             : undefined,
+        // Dispatch follows its own policy (dispatch-policy.ts).
+        next || input.blocked === false ? isNull(blockedBy(ctx)) : undefined,
         input.creatorKind ? eq(creator.kind, input.creatorKind) : undefined,
         input.dispatchable
           ? and(
@@ -766,9 +782,10 @@ export async function listTasks(
           .groupBy(s.timeEntry.taskId)
       : [];
   const time = new Map(tracked.map(({ taskId, ...row }) => [taskId, row]));
-  return cards.map(({ decision, ...card }) => ({
+  return cards.map(({ decision, blockedBy, ...card }) => ({
     ...card,
     ...(decision ? { decision } : {}),
+    ...(blockedBy ? { blockedBy } : {}),
     ...(!areas.ideas ? { idea: null, experimentId: null } : {}),
     ...(time.get(card.id) ?? { trackedSeconds: 0, timing: [] }),
   }));
@@ -784,13 +801,80 @@ async function updateTask(
   return changed;
 }
 
+const closed = sql`('done', 'trash')`;
+
+/** Whether open `task` holds up `other`, directly or through other open tasks. */
+const holdsUp = (task: SQLWrapper, other: SQLWrapper) => sql<boolean>`exists (
+    with recursive held(id) as (
+      select t.id from ${s.taskLink} l join ${s.task} t on t.id = l.to_id
+      where l.from_id = ${task} and l.kind = 'blocks' and t.status not in ${closed}
+      union
+      select t.id from held
+        join ${s.taskLink} l on l.from_id = held.id join ${s.task} t on t.id = l.to_id
+      where l.kind = 'blocks' and t.status not in ${closed}
+    ) select 1 from held where held.id = ${other})`;
+
+/**
+ * The circle of open tasks a new `from` blocks `to` link would close, as the
+ * numbers in order (`from` first and last), or null.
+ */
+async function circle(ctx: RunContext, from: Task, to: Task) {
+  // A finished task holds nothing up.
+  if ([from, to].some(({ status }) => status === "done" || status === "trash"))
+    return null;
+  const mine = eq(s.task.id, from.id);
+  const [closing] = await ctx.db
+    .select({ id: s.task.id })
+    .from(s.task)
+    .where(and(mine, holdsUp(sql`${to.id}::uuid`, sql`${from.id}::uuid`)));
+  if (!closing) return null;
+  // Breadth first, so the first row is a shortest way back.
+  const [way] = await ctx.db
+    .select({
+      path: sql<number[] | null>`(
+        with recursive held(id, path) as (
+          select ${to.id}::uuid, array[${to.num}::int]
+          union all
+          select t.id, held.path || t.num from held
+            join ${s.taskLink} l on l.from_id = held.id join ${s.task} t on t.id = l.to_id
+          where l.kind = 'blocks' and t.status not in ${closed} and t.num <> all(held.path)
+        ) select to_json(path) from held where id = ${from.id}::uuid limit 1)`,
+    })
+    .from(s.task)
+    .where(mine);
+  return [from.num, ...(way?.path ?? [to.num, from.num])];
+}
+
+/**
+ * The open tasks a `blocks` link says a task waits for, from `incoming` to
+ * `blocker`. A link inside a circle does not count: linking refuses to close
+ * one, but an older workspace or an undo may hold it, and nobody could start
+ * any of its tasks.
+ */
+export const openBlockers = sql`from ${s.taskLink} incoming
+    join ${s.task} blocker on blocker.id = incoming.from_id
+    where incoming.to_id = ${s.task.id} and incoming.kind = 'blocks'
+      and blocker.status not in ${closed}
+      and not ${holdsUp(s.task.id, sql`blocker.id`)}`;
+
 /** One manual blocker or any unfinished incoming dependency keeps the task blocked. */
 export function taskBlocked() {
-  return sql<boolean>`(${s.task.blocker} is not null or exists (
-    select 1 from ${s.taskLink} incoming join ${s.task} blocker on blocker.id = incoming.from_id
-    where incoming.to_id = ${s.task.id} and incoming.kind = 'blocks'
-      and blocker.status not in ('done', 'trash')
-  ))`;
+  return sql<boolean>`(${s.task.blocker} is not null or exists (select 1 ${openBlockers}))`;
+}
+
+/**
+ * The numbers of the open tasks this one waits for, or null. A reader sees
+ * only links to tasks they may see.
+ */
+function blockedBy(ctx: OpContext) {
+  const visible = ctx.db
+    .select({ id: s.task.id })
+    .from(s.task)
+    .where(memoryVisibility(ctx.actor).canSeeTask());
+  return sql<number[] | null>`(
+    select json_agg(blocker.num order by blocker.num) ${openBlockers}
+      and ${s.task.status} not in ${closed} and blocker.id in ${visible}
+  )`;
 }
 
 async function wakeDependents(
@@ -940,10 +1024,11 @@ export async function transition(
     if (former) assigneeId = null;
   }
   const holder = assigneeId === null ? null : recipient;
-  // Pausing preserves a future booking. Past work and handoffs go on today's list.
+  // Pausing preserves a future booking. Past work and handoffs go on today's
+  // list; accepted work (task.approve) waits for its due day.
   let plannedOn = next === "doing" && holder ? task.plannedOn : null;
   if (next === "todo" && holder) {
-    const day = today(ctx);
+    const day = action === "approve" ? workDay(ctx, task.dueOn) : today(ctx);
     plannedOn =
       holder === task.assigneeId && task.plannedOn && task.plannedOn > day
         ? task.plannedOn
@@ -982,6 +1067,7 @@ export async function transition(
   if (next === "trash" || next === "done") {
     for (const kind of ["assigned", "answer", "suggestion"] as const)
       await clearTaskInbox(ctx, task, kind, next);
+    await clearBlockerCards(ctx, task.id, next);
   }
   if (next === "todo" && (task.status === "draft" || task.status === "trash"))
     await notifyAssignment(ctx, changed);
@@ -1054,7 +1140,7 @@ const create = defineOp({
     plannedOn: date
       .optional()
       .describe(
-        "Day to work on an assigned to-do (YYYY-MM-DD). Use dueOn only for a deadline.",
+        "Day to work on an assigned to-do (YYYY-MM-DD). Default: due day, else today. Use dueOn only for a deadline.",
       ),
     confirmed: z
       .boolean()
@@ -1236,6 +1322,7 @@ const get = defineOp({
       .select({
         ...taskCardFields,
         decision: taskDecision(ctx),
+        blockedBy: blockedBy(ctx),
         // The answer and the addressed cursor must come from the same SQL snapshot.
         ...(ctx.actor.kind === "agent" && {
           answer: s.task.answer,
@@ -1274,7 +1361,7 @@ const get = defineOp({
         .where(eq(s.agentSignal.cursor, card.answerCursor));
       if (!(await readableSignals(ctx, match)).length) card.answerCursor = null;
     }
-    const { decision, ...fields } = card;
+    const { decision, blockedBy: waitsFor, ...fields } = card;
     const from = alias(s.task, "link_from");
     const to = alias(s.task, "link_to");
     const links = await ctx.db
@@ -1338,6 +1425,7 @@ const get = defineOp({
       ...task,
       ...fields,
       ...(decision ? { decision } : {}),
+      ...(waitsFor ? { blockedBy: waitsFor } : {}),
       ...(reference ? { reference } : {}),
       ...(!areas.ideas ? { idea: null, ideaId: null, experimentId: null } : {}),
       ...(!areas.runner
@@ -1698,7 +1786,7 @@ export const assignTask = defineOp({
       plannedOn: !assigneeId
         ? null
         : task.status === "todo" && !task.assigneeId
-          ? today(ctx)
+          ? workDay(ctx, task.dueOn)
           : undefined,
       updatedAt: stamp(ctx),
     });
@@ -1880,6 +1968,7 @@ const block = defineOp({
         mentions.notified.push(owner.handle);
       }
     }
+    await clearBlockerCards(ctx, task.id, "superseded", comment.id);
     return {
       ...changed,
       mentions,
@@ -1892,14 +1981,30 @@ const unblock = defineOp({
   summary: "Clear a task blocker.",
   kind: "write",
   positional: ["id"],
-  input: byId,
-  async handler(ctx, { id }) {
+  input: byId.extend({
+    comment: recordId
+      .optional()
+      .describe("Only while this comment is the blocker (Inbox cards)."),
+  }),
+  async handler(ctx, { id, comment }) {
     const task = await getTask(ctx, id);
     if (!task.blocker) return task;
+    if (comment) {
+      const current = await ctx.db.query.comment.findFirst({
+        where: and(
+          eq(s.comment.taskId, task.id),
+          eq(s.comment.kind, "blocker"),
+        ),
+        orderBy: desc(s.comment.createdAt),
+      });
+      if (current?.id !== comment || current.body !== task.blocker)
+        conflict("Another blocker stops this task now. Read it first.");
+    }
     const changed = await updateTask(ctx, task, {
       blocker: null,
       updatedAt: stamp(ctx),
     });
+    await clearBlockerCards(ctx, task.id, "resolved");
     await notify(ctx, changed, "unblocked", task.assigneeId ?? task.creatorId);
     return changed;
   },
@@ -1969,8 +2074,13 @@ const approve = defineOp({
     const task = await getTask(ctx, id);
     if (task.status === "draft")
       return transition(ctx, task, "todo", { action: "approve" });
+    // Accepting an assignment that arrived in the backlog.
+    if (task.status === "backlog" && task.assigneeId === ctx.actor.id)
+      return transition(ctx, task, "todo", { action: "approve" });
     if (task.status !== "review")
-      conflict("Only a draft or task in review can be approved.");
+      conflict(
+        "Only a draft, a task in review or your own backlog task can be approved.",
+      );
     return transition(ctx, task, "done", { action: "approve" });
   },
 });
@@ -2092,7 +2202,7 @@ async function linkTarget(
         eq(s.taskLink.kind, kind),
       ),
     );
-  return { first, values: { fromId, toId, kind }, existing };
+  return { first, second, values: { fromId, toId, kind }, existing };
 }
 const link = defineOp({
   name: "task.link",
@@ -2101,11 +2211,20 @@ const link = defineOp({
   positional: ["id", "to"],
   input: linkInput,
   async handler(ctx, input) {
-    const { existing, values } = await linkTarget(ctx, input);
-    return (
-      existing ??
-      ctx.audit.insert("task_link", { ...values, createdBy: ctx.actor.id })
-    );
+    const { existing, first, second, values } = await linkTarget(ctx, input);
+    if (existing) return existing;
+    if (values.kind === "blocks") {
+      const chain = await circle(ctx, first, second);
+      if (chain)
+        conflict(
+          `This link would close a circle: ${chain.map((num) => `Z-${num}`).join(" → ")}. None of these tasks could start.`,
+          `Remove one of the links first, e.g. task.unlink with id Z-${chain.at(-2)}, to Z-${first.num} and kind blocks.`,
+        );
+    }
+    return ctx.audit.insert("task_link", {
+      ...values,
+      createdBy: ctx.actor.id,
+    });
   },
 });
 const unlink = defineOp({

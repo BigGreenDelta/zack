@@ -56,6 +56,7 @@ import { useTaskActions } from "./actions";
 import { onBlockerRequest, takeBlockerRequest } from "./blocker-request";
 import { DictateButton } from "./Dictate";
 import {
+  blockerText,
   decisionLabel,
   fieldKey,
   priorityKey,
@@ -489,8 +490,9 @@ function PanelContent({ task }: { task: TaskDetail }) {
   ];
 
   const startable = ["todo", "backlog", "doing"].includes(task.status);
+  const blocker = blockerText(t, task);
   const statusText =
-    (task.blocker || task.decision?.stage === "waiting") && !closed
+    (blocker || task.decision?.stage === "waiting") && !closed
       ? t("webViews.blocked")
       : t(statusShortKey[task.status]);
 
@@ -566,8 +568,8 @@ function PanelContent({ task }: { task: TaskDetail }) {
                 aria-label={t("webTasks.statusAria", { status: statusText })}
                 className={cx(
                   "press flex h-8 min-w-0 items-center gap-1.5 glass-chip rounded-full pr-2.5 pl-3 text-meta font-semibold outline-none transition-[background-color,transform] duration-150 ease-out focus-visible:outline-solid hover-fine:bg-fill-3 data-[popup-open]:tone-strom max-sm:h-11 max-sm:pr-3 max-sm:pl-3 pointer-coarse:h-11",
-                  task.blocker && !closed && "text-bernstein",
-                  review && !task.blocker && "text-glut-ink-soft",
+                  blocker && !closed && "text-bernstein",
+                  review && !blocker && "text-glut-ink-soft",
                 )}
               >
                 <span className="truncate">{statusText}</span>
@@ -804,6 +806,11 @@ function PanelContent({ task }: { task: TaskDetail }) {
           <p className="text-meta font-medium text-bernstein break-words">
             {decisionLabel(t, task.decision)}
           </p>
+        )}
+
+        {/* What it waits for; the links themselves are further down. */}
+        {blocker && !task.blocker && !closed && (
+          <p className="text-meta font-medium text-bernstein">{blocker}</p>
         )}
 
         {task.blocker && !blocking && (

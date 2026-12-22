@@ -25,6 +25,8 @@ worker can receive `ZACK_URL` and `ZACK_TOKEN_FILE` from its host, with the cred
 private mounted file. The legacy mapped-repository workflow is still available through
 `zack work`.
 
+A runner whose sign-in is gone makes no more calls and shows the state `signed_out` in `zack doctor`. Connect the agent again in the same profile. The runner notices the new sign-in within seconds and continues without a restart. All loops wait as long as `Retry-After` asks.
+
 ## Interactive sessions
 
 When connect installs the service, `zack connect --remove` in the same CLI profile removes it. For a separately installed service or an older setup without an ownership receipt, use `zack runner remove`.

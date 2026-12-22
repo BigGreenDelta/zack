@@ -75,6 +75,10 @@ export async function assertRequestTaskAvailable(
     conflict("This request’s task is in the trash.");
 }
 
+/** `requestExpired` (inbox-cards.ts) in SQL: a takeover has no end by the clock. */
+export const requestExpiredSql = (now: Date) =>
+  sql`(${request.fallbackAt} is not null or (${request.action} is null and ${request.deadline} <= ${now.toISOString()}))`;
+
 export const releasedRequestDecisions = ["once", "standing", "preset"] as const;
 
 type RequestAudience = Record<

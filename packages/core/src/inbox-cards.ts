@@ -14,7 +14,8 @@
  * withdrawn, returned, decided elsewhere or that the person can only
  * acknowledge. Keys follow the same rule: a key request is an approval
  * request, a blocker while it waits for this person and a record once
- * granted, declined, withdrawn or expired; the note that a grant ended
+ * granted, declined, withdrawn or expired; a question past its deadline is a
+ * record too (the agent went on with its fallback), still answerable; the note that a grant ended
  * (`key_ended`, what was fetched) is a record of its own, like
  * `agent_connected`. A meeting is one card whose proposals live on the
  * meeting entry: a blocker while any wait for this person, else a record.
@@ -23,6 +24,9 @@
  */
 
 export type InboxRole = "blocker" | "record";
+
+/** The `action` of the row that says an agent lost its connection. */
+export const reconnectAction = "reconnect";
 
 /** What a row says about itself; `inbox.list` rows carry all of it. */
 export type InboxRowFacts = {
@@ -34,6 +38,10 @@ export type InboxRowFacts = {
   task?: number | null;
   requestId?: string | null;
   commentId?: string | null;
+  /** What kind of comment it is: `blocker` while it is what stops the task now. */
+  commentKind?: string | null;
+  /** What stops the task now; null once somebody resolved it. */
+  blocker?: string | null;
   experimentId?: string | null;
   ideaId?: string | null;
   idea?: number | null;
@@ -49,6 +57,13 @@ export type InboxRowFacts = {
   from?: string | null;
   sourceId?: string | null;
   createdAt?: string | null;
+  /** Put away until then: a sleeping row is never bundled with an awake one. */
+  snoozedUntil?: string | Date | null;
+  /** A question on the task itself, and its answer once there is one. */
+  options?: readonly string[] | null;
+  answer?: string | null;
+  /** Someone outside the maker's circle put the task on this list. */
+  assignedByColleague?: boolean | null;
   /** Who made the task the row is about, and for which person that maker works. */
   creatorKind?: string | null;
   creatorOwnerId?: string | null;
@@ -166,15 +181,16 @@ const minute = 60_000;
 /**
  * A task an agent made for the person it works for (or another agent of that
  * person) goes onto their list without asking: the row says so, it does not
- * wait. Not for a task someone else made, and not for one handed back with a
- * comment. The row does not tell whether the agent created the task
- * confirmed or assigned it later: both are the agent putting work on its own
- * person's list on their word (the circle rule, ops/records.ts).
+ * wait. Not for a task someone else made, one a colleague assigned, or one
+ * handed back with a comment. The row does not tell whether the agent created
+ * the task confirmed or assigned it later: both are the agent putting work on
+ * its own person's list on their word (the circle rule, ops/records.ts).
  */
 function ownAgentAssignment(row: InboxRowFacts, viewerId: string) {
   return (
     row.kind === "assigned" &&
     !row.commentId &&
+    !row.assignedByColleague &&
     row.creatorKind === "agent" &&
     !!row.creatorOwnerId &&
     (row.creatorOwnerId === viewerId ||
@@ -220,11 +236,33 @@ function ownAgentDraft(row: InboxRowFacts, viewerId: string) {
   );
 }
 
-export function requestRole(
+/**
+ * Whether the deadline ended this request: the agent went on with its
+ * fallback. A step only the person can do (`action`) has no other way on, so
+ * its deadline ends nothing: it stays open until it is done, declined or
+ * withdrawn. The server's state, the sweep and Slack read this one test;
+ * `requestExpiredSql` (ops/request-access.ts) says the same in SQL.
+ */
+export function requestExpired(
+  request: Pick<InboxRequestFacts, "action" | "fallbackAt" | "deadline">,
+  now: Date,
+) {
+  return (
+    !!request.fallbackAt ||
+    (!request.action && Date.parse(request.deadline) <= +now)
+  );
+}
+
+/**
+ * What a request asks of this viewer: an answer the agent waits for (`now`),
+ * one it went on without but still takes (`late`), or nothing (`no`). A card
+ * that asks `now` is a blocker; a `late` one is a record with its answers.
+ */
+export function requestAsks(
   request: InboxRequestFacts | null | undefined,
   viewerId: string,
   now: Date,
-): InboxRole {
+): "now" | "late" | "no" {
   // Gone, withdrawn, stopped, closed or answered: nothing left to decide.
   if (
     !request ||
@@ -233,29 +271,29 @@ export function requestRole(
     request.closedAt ||
     request.answeredAt
   )
-    return "record";
+    return "no";
   // A request asks only its recipient; the rest of its audience (the agent's
   // person, the sending owner of a hand-over) reads it and is asked nothing.
-  if ((request.reviewerId ?? request.ownerId) !== viewerId) return "record";
-  const expired = !!request.fallbackAt || Date.parse(request.deadline) <= +now;
+  if ((request.reviewerId ?? request.ownerId) !== viewerId) return "no";
+  const expired = requestExpired(request, now);
   const tookOver = takenOver(request) && request.targetId === viewerId;
-  if (request.approval) return expired ? "record" : "blocker";
-  // A takeover past its deadline: the agent went on with its fallback.
-  if (request.action) return expired ? "record" : "blocker";
-  if (request.clarify) return "blocker";
-  if (request.handoff && request.targetId && !tookOver)
-    // A hand-over waits for the person who reviews it, until decided.
-    return expired || request.decision ? "record" : "blocker";
-  // Past its deadline, request.answer takes none of these: a credential
-  // (its card offers only the private field), a delivery of a run the
-  // person took over, a recovery of a lost run.
+  // Too late for these: an approval, a takeover from before takeovers stayed
+  // open, a credential (its card offers only the private field), a delivery
+  // of a run the person took over, a recovery of a lost run, a live prompt.
   if (
     expired &&
-    (tookOver ||
+    (request.approval ||
+      request.action ||
+      request.prompt ||
+      tookOver ||
       request.handoff?.form === "credential" ||
       request.recoveryRunId)
   )
-    return "record";
+    return "no";
+  if (request.approval || request.action) return "now";
+  // A hand-over waits for the person who reviews it, until decided.
+  if (request.handoff && request.targetId && !tookOver)
+    return expired || request.decision ? "no" : "now";
   // Offered by its tag, it waits for an agent to claim it; the owner is asked
   // only once nobody did (escalated, `ownerNotifiedAt`).
   if (
@@ -263,12 +301,18 @@ export function requestRole(
     !request.targetId &&
     !request.handoff.ownerNotifiedAt
   )
-    return "record";
-  if (request.question.multiple) return "blocker";
+    return "no";
   // A terminal-only harness prompt can only be acknowledged here.
-  if (request.prompt && (!request.prompt.interactive || expired))
-    return "record";
-  return "blocker";
+  if (request.prompt && !request.prompt.interactive) return "no";
+  return expired ? "late" : "now";
+}
+
+export function requestRole(
+  request: InboxRequestFacts | null | undefined,
+  viewerId: string,
+  now: Date,
+): InboxRole {
+  return requestAsks(request, viewerId, now) === "now" ? "blocker" : "record";
 }
 
 /**
@@ -299,6 +343,9 @@ export function inboxRowRole(
   now: Date,
 ): InboxRole {
   if (row.action === "withdrawn") return "record";
+  // An agent that lost its connection stands still until its person reconnects it.
+  if (row.kind === "agent_connected" && row.action === reconnectAction)
+    return "blocker";
   // A new or ended agent connection is told, not asked: it was approved
   // when the prompt was copied or the consent page was confirmed. So is a
   // key grant that ended: it lists what was fetched, nobody waits. So is an
@@ -350,16 +397,51 @@ export const burstSpanHours = 2;
 export const isBurstCard = (card: string) => card.startsWith("burst:");
 
 /**
- * The rows with their `card` replaced for drafts that form a burst. Only
- * drafts that wait for the person (`role: "blocker"`) take part; an agent's
- * own notes stay what they are. The key of a source's burst is fixed by the
- * source; a stream's is anchored on its earliest draft.
+ * Tasks one sender put on this person's list are one card as well, however
+ * long that took: they are open already and accepting only takes note of
+ * them. Not a task handed back (it says why) and not one with a question.
+ * Only for a reader that draws them (`inbox.list` `bundles`): an app from
+ * before shows a key it does not know as its first task and clears them all.
+ */
+export const isAssignmentsCard = (card: string) => card.startsWith("assigned:");
+
+/** The sender whose bundle this row joins, or null when it is its own card. */
+function assignmentsKey(
+  row: InboxRowFacts & { role: InboxRole },
+  now: Date,
+): string | null {
+  if (
+    row.kind !== "assigned" ||
+    row.role !== "blocker" ||
+    row.task == null ||
+    !row.from ||
+    row.commentId ||
+    (row.options?.length && !row.answer)
+  )
+    return null;
+  const until = row.snoozedUntil ? new Date(row.snoozedUntil) : null;
+  return `assigned:${row.from}${until && until > now ? `:${until.toISOString()}` : ""}`;
+}
+
+/**
+ * The rows with their `card` replaced for drafts that form a burst and for
+ * assignments of one sender. Only rows that wait for the person
+ * (`role: "blocker"`) take part; an agent's own notes stay what they are. The
+ * key of a source's burst is fixed by the source; a stream's is anchored on
+ * its earliest draft; that of assignments is their sender.
  */
 export function groupBursts<
   T extends InboxRowFacts & { card: string; role: InboxRole },
->(rows: readonly T[]): T[] {
+>(rows: readonly T[], now = new Date(), assignments = true): T[] {
   const parties = new Map<string, T[]>();
+  const senders = new Map<string, T[]>();
+  // A task with another open row (an expiring one, a review) keeps its card.
+  const shared = new Map<string, number>();
+  for (const row of rows) shared.set(row.card, (shared.get(row.card) ?? 0) + 1);
   for (const row of rows) {
+    const sender =
+      assignments && shared.get(row.card) === 1 && assignmentsKey(row, now);
+    if (sender) senders.set(sender, [...(senders.get(sender) ?? []), row]);
     if (
       row.kind !== "draft" ||
       row.role !== "blocker" ||
@@ -372,6 +454,8 @@ export function groupBursts<
     parties.set(key, [...(parties.get(key) ?? []), row]);
   }
   const keys = new Map<string, string>();
+  for (const [key, party] of senders)
+    if (party.length > 1) for (const row of party) keys.set(row.id, key);
   for (const party of parties.values()) {
     const [first] = party;
     const from = first.from as string;
@@ -434,7 +518,7 @@ export type CardOrder = {
   key: string;
   at: string;
   due?: string | null;
-  /** An agent is stopped on it until the person acts. */
+  /** Somebody is stopped on it until the person acts. */
   waiting?: unknown;
   from?: { kind?: string | null } | null;
   draft?: boolean;
@@ -442,10 +526,10 @@ export type CardOrder = {
 };
 
 /**
- * The one order of the pile. First what an agent is stopped on until this
+ * The one order of the pile. First what somebody is stopped on until this
  * person acts (a key request, an approval, a takeover, a credential, a
- * question: a card with `waiting`; only a terminal-only prompt is not), the
- * earliest deadline first. Then what people want before what agents want,
+ * question, a blocker that names them: a card with `waiting`; only a
+ * terminal-only prompt is not), the earliest deadline first. Then what people want before what agents want,
  * and a draft (one or a bundle) after everything an agent is blocked on;
  * inside each, the earlier deadline first, then the older arrival. Never by
  * any other kind: a kind is something the stack does not know. The server
@@ -466,6 +550,24 @@ export function compareCards(a: CardOrder, b: CardOrder) {
   }
   if (a.at !== b.at) return a.at < b.at ? -1 : 1;
   return a.key < b.key ? -1 : a.key > b.key ? 1 : 0;
+}
+
+/**
+ * A colleague (or their agent) named this person in a blocker, and it still
+ * stops the task: work stands still until they act.
+ */
+export function blockerNamesYou(row: InboxRowFacts) {
+  return (
+    row.kind === "mention" && row.commentKind === "blocker" && !!row.blocker
+  );
+}
+
+/** When the first of a sender's bundled assignments is due. */
+export function firstDue(rows: readonly { dueOn?: string | null }[]) {
+  return rows
+    .flatMap(({ dueOn }) => dueOn ?? [])
+    .toSorted()
+    .at(0);
 }
 
 /** A card of `inbox.list` rows as the apps draw it, for `compareCards`. */
@@ -493,8 +595,11 @@ export function cardOrder(card: {
       ? lead.requestDeadline
       : lead.kind === "expiry"
         ? lead.expiresAt?.slice(0, 10)
-        : (lead.dueOn ?? lead.experimentDueOn ?? lead.revisitOn),
-    waiting: !!lead.requestId && card.role === "blocker",
+        : isAssignmentsCard(card.key)
+          ? firstDue(card.rows)
+          : (lead.dueOn ?? lead.experimentDueOn ?? lead.revisitOn),
+    waiting:
+      card.role === "blocker" && (!!lead.requestId || blockerNamesYou(lead)),
     from: { kind: lead.requestId ? "agent" : lead.fromKind },
     draft: card.rows.every(
       (row) => row.kind === "draft" || row.kind === "idea_draft",

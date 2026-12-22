@@ -353,49 +353,6 @@ fn line(text: impl Into<String>) -> El {
     label(text.into(), META, text_2()).wrap()
 }
 
-/// One segment of a pill-shaped choice, as the list's view switch.
-pub fn segment(
-    key: &str,
-    caption: &str,
-    help: &str,
-    active: bool,
-    press: impl Fn(&mut State, &mut Tx) + 'static,
-) -> El {
-    let mut button = row()
-        .key(key)
-        .role("button")
-        .label(caption)
-        .help(help)
-        .a11y_selected(active)
-        .focusable(true)
-        .press_on_return()
-        .h(28.0)
-        .px(10.0)
-        .center_y()
-        .radius(999.0)
-        .hover_fill(fill_1())
-        .on_press_tx(press)
-        .child(label(caption, META_STRONG, if active { text_1() } else { text_2() }));
-    if active {
-        button = lit(button.fill(contrast().alpha(0.06)));
-    }
-    button
-}
-
-pub fn segments(children: Vec<El>) -> El {
-    row()
-        .padding(2.0)
-        .gap(2.0)
-        .radius(999.0)
-        .fill(shade(0.3))
-        .border(1.0, line_color())
-        .children(children)
-}
-
-fn line_color() -> Color {
-    theme::line()
-}
-
 /// The connect panel stays at the top as the list grows.
 pub fn hero(state: &State) -> El {
     let connect = &state.agents.connect;
@@ -405,7 +362,7 @@ pub fn hero(state: &State) -> El {
     } else {
         messages::agents_connect_copy()
     };
-    let button = theme::chrome_face(state.art.as_ref(), 220.0, 40.0)
+    let button = theme::chrome_face(state.art.as_ref(), 160.0, bar::CONTROL)
         .key("copy-prompt")
         .role("button")
         .label(caption)
@@ -415,47 +372,38 @@ pub fn hero(state: &State) -> El {
         .press_scale(0.965)
         .disabled(state.connect_prompt().is_none())
         .on_press_tx(State::copy_connect_prompt)
-        .child(label(caption, STRONG, on_chrome()));
+        .child(label(caption, META_STRONG, on_chrome()));
     let reauth = connect.reauth.map(|sentence| {
-        col()
+        row()
             .key("agents-reauth")
-            .items_center()
-            .gap(8.0)
-            .child(label(sentence(), META, glut()).wrap().max_w(460.0).role("status"))
+            .w_full()
+            .gap(12.0)
+            .center_y()
+            .child(label(sentence(), META, glut_ink()).wrap().grow(1.0).w(0.0).min_w(0.0).role("status"))
             .child(ghost("agents-sign-in-again", messages::agents_connect_sign_in_again(), None, |s, tx| s.sign_out(tx)))
     });
-    let enter = ghost("enter-code", messages::agents_connect_enter_code(), None, |s, tx| s.enter_code(tx))
-        .disabled(connect.consent.is_some());
+    let enter = bar::link_frame("enter-code", messages::agents_connect_enter_code(), |s: &mut State, tx: &mut Tx| s.enter_code(tx))
+        .disabled(connect.consent.is_some())
+        .child(label(messages::agents_connect_enter_code(), META_STRONG, text_1()));
     let link = state.origin().map(|origin| format!("{origin}/a"));
-    tile(col().w_full().items_center().padding(22.0).gap(12.0).radius(24.0))
+    tile(col().w_full().px(18.0).py(16.0).gap(12.0).radius(18.0))
         .key("connect-hero")
-        .border_sides([0.0, 0.0, 0.0, 2.0], hex(SCHIMMER[1]))
-        .child(label(messages::agents_connect_title(), PANEL, text_1()))
         .child(
-            label(
-                messages::agents_connect_instructions(),
-                BODY,
-                text_2(),
-            )
-            .max_w(460.0)
-            .wrap(),
+            row().w_full().gap(16.0).items_start()
+                .child(col().grow(1.0).w(0.0).min_w(0.0).gap(4.0)
+                    .child(label(messages::agents_connect_title(), TITLE, text_1()))
+                    .child(label(messages::agents_connect_instructions(), META, text_2()).w_full().wrap()))
+                .child(button),
         )
-        .child(button)
         .children(reauth)
         .child(
-            col()
-                .items_center()
-                .gap(6.0)
-                .max_w(460.0)
-                .child(line(messages::agents_connect_share_link()))
-                .children(link.map(|link| label(link, MONO, text_1()).key("generic-link")))
-                .child(
-                    row()
-                        .gap(8.0)
-                        .center_y()
-                        .child(label(messages::agents_connect_code_question(), META, text_2()))
-                        .child(enter),
-                ),
+            col().w_full().gap(4.0)
+                .child(row().w_full().gap(8.0).center_y().flex_wrap()
+                    .child(line(messages::agents_connect_share_link()))
+                    .children(link.map(|link| label(link, MONO, text_1()).key("generic-link"))))
+                .child(row().gap(10.0).center_y()
+                    .child(label(messages::agents_connect_code_question(), META, text_2()))
+                    .child(enter)),
         )
 }
 
@@ -608,7 +556,7 @@ pub fn consent(state: &State) -> Option<El> {
                 .map(|(days, caption)| {
                     let days = *days;
                     let caption = caption();
-                    segment(
+                    super::bar::segment(
                         &format!("consent-days-{}", days.map_or("none".into(), |d| d.to_string())),
                         caption,
                         caption,
@@ -642,7 +590,7 @@ pub fn consent(state: &State) -> Option<El> {
                 )
                 .child(who)
                 .child(access)
-                .child(col().gap(6.0).child(label(messages::desktop_agents_connect_how_long(), META_STRONG, text_1())).child(segments(spans)))
+                .child(col().gap(6.0).child(label(messages::desktop_agents_connect_how_long(), META_STRONG, text_1())).child(super::bar::segments(spans)))
                 .children(error)
                 .child(
                     row()
@@ -781,7 +729,7 @@ pub fn connections(state: &State, no_agent_tokens: bool) -> El {
                 let (title, detail, short) = access_label(level);
                 let target = conn.clone();
                 let level = *level;
-                segment(
+                super::bar::segment(
                     &format!("access-{}-{level}", conn.id),
                     short,
                     detail,
@@ -877,7 +825,7 @@ pub fn connections(state: &State, no_agent_tokens: bool) -> El {
                     .w_full()
                     .gap(8.0)
                     .center_y()
-                    .child(segments(levels))
+                    .child(super::bar::segments(levels))
                     .child(el().grow(1.0))
                     .children(editable.then(|| {
                         ghost(&format!("disconnect-{}", conn.id), messages::desktop_agents_connect_disconnect(), None, move |s, tx| {

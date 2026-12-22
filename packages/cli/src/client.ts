@@ -1,9 +1,12 @@
 import { spawn } from "node:child_process";
-import { createHash, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { once } from "node:events";
 import { readdir, readFile, realpath, stat } from "node:fs/promises";
 import { homedir, hostname } from "node:os";
 import { dirname, join } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import { operationPath } from "@zack/client/source";
+import { threadIdPattern } from "@zack/core/access";
 import type {
   Envelope,
   ErrorCode,
@@ -39,7 +42,11 @@ export type Credentials = {
   skipUpdate?: boolean;
   cacheKey?: string;
   signal?: AbortSignal;
+  /** The access token now: it lasts 15 minutes, a wait or a stream longer. */
+  renew?: () => Promise<string>;
 };
+export const currentToken = (credentials: Credentials) =>
+  credentials.renew?.() ?? credentials.token;
 
 /** OAuth tokens of this installation's agent connection. */
 export type OAuthTokens = {
@@ -74,6 +81,16 @@ export type Profile = {
     clientId: string;
     store: "keychain" | "file";
     tokens?: OAuthTokens;
+    /**
+     * When the server refused this sign-in for good. Nothing asks with it
+     * again; storing the tokens of a new approval replaces the whole entry.
+     */
+    lostAt?: string;
+    /**
+     * The refresh under way, saved before it is sent: the server repeats a
+     * lost answer only for the same id. Gone once an answer is stored.
+     */
+    attempt?: string;
   };
   pending?: Pending;
   /** Approval whose credentials were stored, so setup can run separately. */
@@ -144,39 +161,61 @@ export async function writeProfile(next: Profile) {
 }
 const account = () =>
   `${profile()}:${createHash("sha256").update(directory).digest("hex").slice(0, 24)}`;
-export async function oauthTokens(saved: Profile, signal?: AbortSignal) {
-  if (!saved.oauth) return null;
-  if (saved.oauth.store === "file") return saved.oauth.tokens ?? null;
-  const current = await keychainGet(account(), signal);
-  try {
-    if (current) return JSON.parse(current) as OAuthTokens;
-    // Older versions shared a slot across config directories. Accept it only
-    // when the token names this profile's client.
-    const legacy = await keychainGet(profile(), signal);
-    if (!legacy) return null;
-    const tokens = JSON.parse(legacy) as OAuthTokens;
-    const claims = JSON.parse(
-      Buffer.from(
-        tokens.accessToken.split(".")[1] ?? "",
-        "base64url",
-      ).toString(),
-    );
-    return claims.azp === saved.oauth.clientId ? tokens : null;
-  } catch {
-    return null;
-  }
+/** A keychain entry names whose it is; entries of older versions do not. */
+type KeychainEntry = OAuthTokens & { url?: string; clientId?: string };
+/**
+ * This profile's tokens. The keychain slot outlives a switch to another
+ * server and is written before the profile, so an entry counts only when it
+ * belongs to the connection `saved` names: a token never goes elsewhere.
+ */
+export async function oauthTokens(
+  saved: Profile,
+  signal?: AbortSignal,
+): Promise<OAuthTokens | null> {
+  const { oauth } = saved;
+  if (!oauth) return null;
+  if (oauth.store === "file") return oauth.tokens ?? null;
+  const own = (entry: string | null) => {
+    try {
+      const { url, clientId, ...tokens }: KeychainEntry = JSON.parse(
+        entry ?? "",
+      );
+      const client =
+        clientId ??
+        JSON.parse(
+          Buffer.from(
+            tokens.accessToken.split(".")[1] ?? "",
+            "base64url",
+          ).toString(),
+        ).azp;
+      return client === oauth.clientId && (!url || url === saved.url)
+        ? tokens
+        : null;
+    } catch {
+      return null;
+    }
+  };
+  return (
+    own(await keychainGet(account(), signal)) ??
+    // Older versions shared a slot across config directories.
+    own(await keychainGet(profile(), signal).catch(() => null))
+  );
 }
-/** Stores fresh tokens: keychain first, else the 0600 profile file. */
+/**
+ * Stores fresh tokens: keychain first, else the 0600 profile file. No caller
+ * can cancel it: these may be the only valid tokens of the connection. A
+ * keychain that does not answer in `keychainMs` counts as unusable.
+ */
 export async function storeTokens(
   saved: Profile,
   clientId: string,
   tokens: OAuthTokens,
-  signal?: AbortSignal,
+  keychainMs = 5_000,
 ) {
   const inKeychain = await keychainSet(
     account(),
-    JSON.stringify(tokens),
-    signal,
+    JSON.stringify({ ...tokens, url: saved.url, clientId } as KeychainEntry),
+    AbortSignal.timeout(keychainMs),
   );
   const next: Profile = {
     ...saved,
@@ -204,7 +243,7 @@ export async function logout() {
           });
       })
       .catch(() => undefined);
-    const tokens = await oauthTokens(saved);
+    const tokens = await oauthTokens(saved).catch(() => null);
     if (tokens)
       await fetchApi(saved.url, "/api/auth/oauth2/revoke", {
         method: "POST",
@@ -361,39 +400,189 @@ export async function withOwnedLock<T>(
     if (released) await rmdir(lock);
   }
 }
+const stopSignals = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
+/**
+ * A harness ends its MCP bridge, launchd its runner and a person a command
+ * with a signal, at any moment. Between a refresh and storing its answer that
+ * would throw the connection's only valid token away, so the signal waits
+ * until `work` is done, at most five seconds.
+ */
+async function uninterrupted<T>(work: () => Promise<T>): Promise<T> {
+  const waiting = new Set<NodeJS.Signals>();
+  let grace: ReturnType<typeof setTimeout> | undefined;
+  const release = () => {
+    clearTimeout(grace);
+    for (const name of stopSignals) process.off(name, hold);
+    // Whoever listens (untilStopped) has heard it already.
+    for (const name of waiting)
+      if (!process.listenerCount(name)) process.kill(process.pid, name);
+    waiting.clear();
+  };
+  const hold = (name: NodeJS.Signals) => {
+    waiting.add(name);
+    grace ??= setTimeout(release, 5_000);
+  };
+  for (const name of stopSignals) process.on(name, hold);
+  try {
+    return await work();
+  } finally {
+    release();
+  }
+}
+
+/** The server's answers that a refresh token will never be good again. */
+const refusedForGood = ["invalid_grant", "invalid_client"];
+
+/** Notes in the profile that its sign-in is gone, so nothing asks with it again. */
+async function noteLost(current: Profile) {
+  if (!current.oauth || current.oauth.lostAt) return;
+  await writeProfile({
+    ...current,
+    oauth: { ...current.oauth, lostAt: new Date().toISOString() },
+  });
+}
+/**
+ * The same from outside a refresh, for the access token that was refused (or
+ * null: there was none). False when the profile holds another one by now: a
+ * new approval is never taken for the lost one.
+ */
+export function loseSignIn(refused: string | null) {
+  return withProfileLock(async () => {
+    const current = await readProfile();
+    const tokens = await oauthTokens(current);
+    if (!current.oauth || (tokens?.accessToken ?? null) !== refused)
+      return false;
+    await noteLost(current);
+    return true;
+  });
+}
+
+/** The access token the last recheck got. */
+let rechecked: string | undefined;
+/**
+ * After the server refused an access token: whether this profile's sign-in is
+ * still worth using. Another token there by now is; otherwise one refresh
+ * tells whether the sign-in is gone (false, and the profile says so). Refused
+ * again with the token that refresh brought, it is gone too (its approval ran
+ * out). Throws when the server cannot be asked.
+ */
+export async function recheckSignIn(refused: string) {
+  const { connected } = await getConfig();
+  const saved = await readProfile();
+  if (!connected || !saved.oauth || !saved.url || saved.oauth.lostAt)
+    return false;
+  if (refused === rechecked) return !(await loseSignIn(refused));
+  try {
+    const tokens = await refreshed(
+      normalizeUrl(saved.url),
+      saved.oauth.clientId,
+      undefined,
+      undefined,
+      refused,
+    );
+    rechecked = tokens.accessToken;
+    return true;
+  } catch (error) {
+    // Refused for good, or replaced by a new approval meanwhile.
+    if (error instanceof RemoteError && error.code === "unauthorized")
+      return !(await readProfile()).oauth?.lostAt;
+    throw error;
+  }
+}
+
+/**
+ * Waits, without one call to the server, until this profile holds a sign-in
+ * worth trying: a new approval, or another token than the refused one. The
+ * saved profile is the only thing it reads.
+ */
+export async function signInReturned(
+  signal: AbortSignal,
+  refused?: string,
+  onTick?: () => Promise<void>,
+  everyMs = 5_000,
+) {
+  while (!signal.aborted) {
+    await onTick?.();
+    await sleep(everyMs, undefined, { signal }).catch(() => undefined);
+    const usable = await getConfig().then(
+      async ({ url, token, connected }) =>
+        !!url &&
+        (connected
+          ? !(await readProfile()).oauth?.lostAt
+          : !!token && token !== refused),
+      () => false,
+    );
+    if (usable) return;
+  }
+}
+
 /** Exchanges the refresh token; one process at a time per profile. */
 async function refreshed(
   url: string,
   clientId: string,
   deadline?: number,
   signal?: AbortSignal,
+  /** The server refused this access token: ask even if it looks valid. */
+  refused?: string,
 ): Promise<OAuthTokens> {
   const timeout = deadline === undefined ? refreshDeadline : 8_000;
   const pollBy =
     deadline === undefined ? undefined : deadline - timeout - 1_000;
   return withProfileLock(async () => {
     // Another process may have refreshed while this one waited.
-    const current = await readProfile();
-    if (current.url !== url || current.oauth?.clientId !== clientId)
+    let current = await readProfile();
+    const { oauth } = current;
+    if (current.url !== url || oauth?.clientId !== clientId)
       throw disconnected();
-    const tokens = await oauthTokens(current, signal);
+    if (oauth.lostAt) throw disconnected(oauth.lostAt);
+    let tokens = await oauthTokens(current, signal);
     signal?.throwIfAborted();
     if (!tokens) throw disconnected();
-    if (tokens.expiresAt - Date.now() > 60_000) return tokens;
-    if (pollBy !== undefined && Date.now() >= pollBy)
-      throw new ProfileBusy(
-        "The setup budget is too short to refresh the sign-in.",
-      );
+    if (
+      tokens.accessToken !== refused &&
+      tokens.expiresAt - Date.now() > 60_000
+    )
+      return tokens;
+    // The repeated answer to a refresh of yesterday carries an access token
+    // that is over by now, and a good refresh token: that one goes next.
+    for (let repeated = false; ; repeated = true) {
+      if (pollBy !== undefined && Date.now() >= pollBy)
+        throw new ProfileBusy(
+          "The setup budget is too short to refresh the sign-in.",
+        );
+      [current, tokens] = await exchange(current, clientId, tokens, timeout);
+      if (repeated || tokens.expiresAt - Date.now() > 60_000) return tokens;
+    }
+  }, pollBy);
+}
+
+/** One refresh under the profile lock, stored before it returns. */
+async function exchange(
+  saved: Profile,
+  clientId: string,
+  tokens: OAuthTokens,
+  timeout: number,
+): Promise<[Profile, OAuthTokens]> {
+  const { url, oauth } = saved;
+  if (!url || !oauth) throw disconnected();
+  const attempt = oauth.attempt ?? randomBytes(32).toString("base64url");
+  const current = { ...saved, oauth: { ...oauth, attempt } };
+  if (!oauth.attempt) await writeProfile(current);
+  // From here on the stored token may be spent: no caller's signal counts.
+  return uninterrupted(async () => {
     const response = await fetchApi(
       url,
       "/api/auth/oauth2/token",
       {
         method: "POST",
-        headers: { "content-type": "application/x-www-form-urlencoded" },
+        headers: {
+          "content-type": "application/x-www-form-urlencoded",
+          "x-zack-refresh-attempt": attempt,
+        },
         body: new URLSearchParams({
           grant_type: "refresh_token",
           refresh_token: tokens.refreshToken,
-          client_id: current.oauth.clientId,
+          client_id: clientId,
           resource: `${url}/mcp`,
         }),
       },
@@ -402,25 +591,31 @@ async function refreshed(
     );
     const body = await response.json().catch(() => null);
     if (!response.ok || typeof body?.access_token !== "string") {
-      if (response.status >= 400 && response.status < 500) throw disconnected();
-      throw new Error(
-        `Zack could not refresh the sign-in (HTTP ${response.status}).`,
+      // Too many requests, a proxy's page or a captive portal says nothing
+      // about the sign-in; only the token endpoint's own words do.
+      if (!response.ok && refusedForGood.includes(body?.error)) {
+        await noteLost(current).catch(() => undefined);
+        throw disconnected();
+      }
+      throw new NetworkError(
+        `Zack could not refresh the sign-in (HTTP ${response.status}). Try again later.`,
       );
     }
+    const seconds = Number(body.expires_in ?? 900);
     const next: OAuthTokens = {
       accessToken: body.access_token,
       refreshToken: body.refresh_token ?? tokens.refreshToken,
-      expiresAt: Date.now() + (Number(body.expires_in) || 900) * 1000,
+      expiresAt: Date.now() + (Number.isFinite(seconds) ? seconds : 900) * 1000,
     };
-    await storeTokens(current, clientId, next, signal);
-    return next;
-  }, pollBy);
+    return [await storeTokens(current, clientId, next), next];
+  });
 }
-export const disconnected = () =>
+const connectAgain = "Run zack connect and send your human the approval link.";
+export const disconnected = (since?: string) =>
   new RemoteError(
     "unauthorized",
-    "This agent is no longer connected to Zack (disconnected or expired).",
-    "Run zack connect and send your human the approval link.",
+    `This agent is no longer connected to Zack (disconnected or expired${since ? `, noticed ${since.slice(0, 16).replace("T", " ")} UTC` : ""}).`,
+    connectAgain,
   );
 
 /**
@@ -437,40 +632,55 @@ export async function getCredentials(
   explicitUrl?: string | null,
   deadline?: number,
 ): Promise<Credentials | null> {
-  const { url, token, connected } = await getConfig(explicitUrl);
-  if (!url) return null;
-  const origin = normalizeUrl(url);
-  if (token) return { url: origin, token };
-  if (!connected) return null;
-  const loadTokens = async () => {
+  const load = async () => {
+    const { url, token, connected } = await getConfig(explicitUrl);
+    if (!url) return null;
+    const origin = normalizeUrl(url);
+    if (token) return { url: origin, token };
+    if (!connected) return null;
     const saved = await readProfile();
     if (!saved.url || normalizeUrl(saved.url) !== origin || !saved.oauth)
       return null;
+    if (saved.oauth.lostAt) throw disconnected(saved.oauth.lostAt);
     const tokens = await oauthTokens(saved, signal);
     signal?.throwIfAborted();
-    return tokens ? { tokens, clientId: saved.oauth.clientId } : null;
+    return { origin, tokens, clientId: saved.oauth.clientId };
   };
-  // The keychain account is shared by approvals on one profile. A finish must
-  // read its token and client ID together, before another approval can commit.
-  const loaded =
+  // The keychain slot is shared by approvals on one profile and written just
+  // before the profile. A finish reads both under the lock at once; any other
+  // caller only when they do not belong together.
+  let loaded =
     deadline === undefined
-      ? await loadTokens()
-      : await withProfileLock(loadTokens, deadline);
+      ? await load()
+      : await withProfileLock(load, deadline);
+  if (deadline === undefined && loaded?.tokens === null)
+    loaded = await withProfileLock(load, signal && Date.now() + 1_000);
   if (!loaded) return null;
+  if (loaded.token !== undefined) return loaded;
+  const { origin, clientId } = loaded;
+  if (!loaded.tokens) return null;
   let { tokens } = loaded;
   if (signal && deadline === undefined && tokens.expiresAt <= Date.now())
-    throw new NetworkError(
-      "The access token needs a normal CLI command to refresh.",
+    throw new TokenExpired(
+      "The access token is over and could not be renewed in time.",
     );
   if (
     (!signal || deadline !== undefined) &&
     tokens.expiresAt - Date.now() < 60_000
   )
-    tokens = await refreshed(origin, loaded.clientId, deadline, signal);
+    tokens = await refreshed(origin, clientId, deadline, signal);
   return {
     url: origin,
     token: validToken(tokens.accessToken),
-    cacheKey: `${profile()}:${loaded.clientId}`,
+    cacheKey: `${profile()}:${clientId}`,
+    // A caller with a budget (a hook, the setup) makes a few calls at once.
+    ...(!signal && {
+      renew: async () => {
+        if (tokens.expiresAt - Date.now() < 60_000)
+          tokens = await refreshed(origin, clientId);
+        return tokens.accessToken;
+      },
+    }),
   };
 }
 /**
@@ -506,9 +716,32 @@ function identity({ url, token }: Credentials) {
 }
 /** Alias for other local services (runner): read the stored credential. */
 export const readCredential = getCredentials;
-export async function saveCredentials(credentials: Credentials) {
-  await writeProfile({ url: credentials.url, token: credentials.token });
+export async function saveCredentials({ url, token }: Credentials) {
+  // A refresh under way would write its connection over the new sign-in.
+  await withProfileLock(() => writeProfile({ url, token }));
 }
+/**
+ * Credentials for a hook, whose harness may end it any moment. An expired
+ * access token is renewed by a process of its own, which neither the budget
+ * nor the harness can stop; the hook waits for it as long as `signal` lets it.
+ */
+export async function hookCredentials(signal: AbortSignal) {
+  try {
+    return await getCredentials(signal);
+  } catch (error) {
+    if (!(error instanceof TokenExpired)) throw error;
+  }
+  const child = spawn(
+    process.execPath,
+    [process.argv[1], renewCommand, "--profile", profile()],
+    { detached: true, stdio: "ignore", windowsHide: true },
+  );
+  child.on("error", () => undefined);
+  await once(child, "exit", { signal }).catch(() => undefined);
+  child.unref();
+  return getCredentials(signal);
+}
+export const renewCommand = "__zack-renew";
 
 export async function request<T>(
   credentials: Credentials,
@@ -582,6 +815,38 @@ async function maintainVersion(url: string, version: string | null) {
 }
 
 export class NetworkError extends Error {}
+class TokenExpired extends NetworkError {}
+/** The server asked to be left alone for a while; nothing was sent. */
+export class RetryLater extends NetworkError {
+  constructor(readonly at: number) {
+    super(
+      `Zack asked to wait. Try again in ${Math.max(1, Math.ceil((at - Date.now()) / 1000))} seconds.`,
+    );
+  }
+}
+const heldBack = new Map<string, number>();
+const endpoint = (url: string, path: string) => url + path.split("?")[0];
+/** Every loop calls through here, so none asks again before Retry-After. */
+export function respectWait(url: string, path: string) {
+  const at = heldBack.get(endpoint(url, path)) ?? 0;
+  if (Date.now() < at) throw new RetryLater(at);
+}
+export function noteWait(url: string, path: string, response: Response) {
+  if (response.status !== 429 && response.status !== 503) return;
+  // Better Auth names the header X-Retry-After.
+  const asked =
+    response.headers.get("retry-after") ??
+    response.headers.get("x-retry-after");
+  if (!asked && response.status === 503) return;
+  const seconds = Number(asked ?? 30);
+  const ms = Number.isFinite(seconds)
+    ? seconds * 1000
+    : Date.parse(asked ?? "") - Date.now();
+  heldBack.set(
+    endpoint(url, path),
+    Date.now() + Math.min(15 * 60_000, Math.max(1000, ms || 30_000)),
+  );
+}
 
 export function localSessionId() {
   const id =
@@ -590,7 +855,7 @@ export function localSessionId() {
     process.env.CLAUDE_CODE_SESSION_ID ??
     process.env.GEMINI_SESSION_ID ??
     process.env.T3CODE_THREAD_ID;
-  return id && /^[A-Za-z0-9][A-Za-z0-9:_-]{0,255}$/.test(id) ? id : undefined;
+  return id && threadIdPattern.test(id) ? id : undefined;
 }
 
 export async function fetchApi(
@@ -600,7 +865,8 @@ export async function fetchApi(
   auth?: string | Credentials,
   timeout = 15_000,
 ) {
-  const token = typeof auth === "object" ? auth.token : auth;
+  respectWait(url, path);
+  const token = typeof auth === "object" ? await currentToken(auth) : auth;
   const headers = new Headers(init?.headers);
   if (token) headers.set("authorization", `Bearer ${validToken(token)}`);
   const api = token && path.startsWith("/api/v1/");
@@ -622,6 +888,7 @@ export async function fetchApi(
         ? AbortSignal.any([init.signal, AbortSignal.timeout(timeout)])
         : AbortSignal.timeout(timeout),
     });
+    noteWait(url, path, response);
     if (api && response.ok && !(typeof auth === "object" && auth.skipUpdate))
       void maintainVersion(url, response.headers.get("x-zack-version")).catch(
         () => undefined,

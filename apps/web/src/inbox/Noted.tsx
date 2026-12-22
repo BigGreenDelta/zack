@@ -168,9 +168,12 @@ function Row({
   return (
     <li className="flex min-h-14 flex-wrap items-center gap-x-3 gap-y-1 border-t border-line/60 py-2 first:border-t-0">
       <div className="min-w-0 flex-1 basis-48">
-        <p className="line-clamp-2 text-[15px] leading-5 text-text">
+        <p className="line-clamp-2 text-[15px] leading-5 text-text max-sm:line-clamp-4">
           {card.title}
         </p>
+        {card.answerLate && card.ask && (
+          <p className="line-clamp-2 text-meta text-text-2">{card.ask}</p>
+        )}
         <p className="flex items-center gap-1.5 text-meta text-text-2">
           {timeAgo(card.at, undefined, language)}
           {project && (
@@ -190,6 +193,11 @@ function Row({
         {card.open && (
           <RowButton onClick={() => card.open?.()}>
             {t("webInbox.open")}
+          </RowButton>
+        )}
+        {card.answerLate && (
+          <RowButton onClick={card.answerLate}>
+            {t("webInbox.answerAnyway")}
           </RowButton>
         )}
         {drop && (

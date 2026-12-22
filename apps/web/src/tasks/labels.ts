@@ -1,5 +1,13 @@
 import type { PlainKey, Translate } from "../i18n";
-import type { Priority, Side, Status, TaskCard, Tier, Weight } from "./model";
+import {
+  type Priority,
+  type Side,
+  type Status,
+  type TaskCard,
+  type Tier,
+  taskId,
+  type Weight,
+} from "./model";
 import type { FieldKind } from "./pickers";
 
 /**
@@ -17,6 +25,17 @@ export function decisionLabel(
         people: decision.people.map((handle) => `@${handle}`).join(", "),
       })
     : t("common.decisionOpen");
+}
+
+/** Why a task cannot move: its blocker, else the open tasks it waits for. */
+export function blockerText(
+  t: Translate,
+  task: Pick<TaskCard, "blocker" | "blockedBy">,
+) {
+  if (task.blocker) return task.blocker;
+  return task.blockedBy?.length
+    ? t("webTasks.waitsFor", { tasks: task.blockedBy.map(taskId).join(", ") })
+    : null;
 }
 
 export const statusKey: Record<Status, PlainKey> = {

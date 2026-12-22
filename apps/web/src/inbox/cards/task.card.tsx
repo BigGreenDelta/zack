@@ -1,6 +1,10 @@
 import { useNavigate } from "@tanstack/react-router";
 import type { OpInput } from "@zack/core";
-import { isBurstCard } from "@zack/core/inbox-cards";
+import {
+  blockerNamesYou,
+  isAssignmentsCard,
+  isBurstCard,
+} from "@zack/core/inbox-cards";
 import { useState } from "react";
 import { type Translate, useLanguage, useT } from "../../i18n";
 import { ideaId } from "../../ideas/model";
@@ -8,7 +12,13 @@ import { inputLimit } from "../../lib/limits";
 import { useActors, useMe } from "../../shell/data";
 import { useOpenTask } from "../../shell/shell-state";
 import { useTaskActions } from "../../tasks/actions";
-import { daysLeft, dueLabel, taskId, timeAgo } from "../../tasks/model";
+import {
+  daysLeft,
+  dueLabel,
+  isoDate,
+  taskId,
+  timeAgo,
+} from "../../tasks/model";
 import { isRecord } from "../classify";
 import type { Card, CardEnv, CardOption, CardType } from "../contract";
 import type { InboxItem, InboxKind } from "../model";
@@ -99,6 +109,7 @@ const texts = (t: Translate) => ({
     apply: [t("webInbox.accept"), undefined],
     open: [t("webInbox.open"), undefined],
     read: [t("webInbox.markRead"), undefined],
+    resolved: [t("webInbox.optionResolved"), t("webInbox.optionResolvedHint")],
     evaluate: [t("webInbox.analyse"), undefined],
     done: [t("webInbox.done"), undefined],
     reopen: [t("webInbox.reopen"), undefined],
@@ -122,6 +133,7 @@ const texts = (t: Translate) => ({
     applied: t("webInbox.undoSuggestionApplied"),
     dismissed: t("webInbox.undoSuggestionDismissed"),
     read: t("webInbox.markedRead"),
+    resolved: t("webInbox.undoResolved"),
     experimentOpened: t("webInbox.undoExperimentOpened"),
     experimentDone: t("webInbox.done"),
     reopened: t("webInbox.undoIdeaReopened"),
@@ -164,8 +176,9 @@ const rank: Partial<Record<InboxKind, number>> = {
 
 /** The rows this card draws; which rows are one card is the server's `card`. */
 function groupKey(item: InboxItem) {
-  // A batch of drafts is the burst card's (burst.card.tsx).
-  if (isBurstCard(item.card)) return null;
+  // A batch of drafts is the burst card's (burst.card.tsx), one sender's
+  // assignments that of assignments.card.tsx.
+  if (isBurstCard(item.card) || isAssignmentsCard(item.card)) return null;
   if (item.portfolioSuggestionId) return item.card;
   if (!TASK_KINDS.includes(item.kind)) return null;
   if (item.task == null && item.idea == null) return null;
@@ -294,6 +307,7 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
     };
     const own = kind === "assigned" || kind === "answer";
     const noted = isRecord(lead);
+    const blocker = blockerNamesYou(lead);
 
     const option = (
       [label, hint]: readonly (string | undefined)[],
@@ -360,9 +374,15 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
       }));
     } else if (own) {
       const steps = clears(["assigned", "answer"], "accepted");
+      // The server puts accepted work on its due day when that is still ahead.
+      const later =
+        lead.dueOn && lead.dueOn > isoDate(new Date()) ? lead.dueOn : null;
+      const accept = later
+        ? [text.option.accept[0], dueLabel(later, undefined, language)]
+        : text.option.accept;
 
       options = [
-        option(noted ? text.option.seen : text.option.accept, {
+        option(noted ? text.option.seen : accept, {
           tone: "primary",
           swipe: "right",
           run: () =>
@@ -370,11 +390,11 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
             lead.status === "backlog" && !noted
               ? actions.run({
                   task,
-                  name: "task.status",
-                  input: { id, status: "todo" },
-                  patch: { status: "todo" },
+                  name: "task.approve",
+                  input: { id },
+                  patch: { status: "todo", ...(later && { plannedOn: later }) },
                   chain: steps,
-                  undoLabel: text.undo.today,
+                  undoLabel: later ? text.undo.accepted : text.undo.today,
                 })
               : clearOnly(steps, noted ? text.undo.seen : text.undo.accepted),
         }),
@@ -563,6 +583,31 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
             }),
         }),
       ];
+    } else if (blocker) {
+      // The task stands still until this is resolved: opening it does not
+      // clear the card.
+      options = [
+        option(text.option.resolved, {
+          tone: "primary",
+          swipe: "right",
+          run: () =>
+            actions.run({
+              task,
+              name: "task.unblock",
+              input: { id, comment: lead.commentId ?? undefined },
+              patch: { blocker: null },
+              undoLabel: text.undo.resolved,
+            }),
+        }),
+        {
+          label: text.option.open[0] as string,
+          step: true,
+          run: async () => openTask(id),
+        },
+        option(text.option.read, {
+          run: () => clearOnly(clears(["mention"], "read"), text.undo.read),
+        }),
+      ];
     } else if (kind === "mention") {
       options = [
         option(text.option.open, {
@@ -685,13 +730,15 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
             ? text.ask.placed
             : kind === "assigned" || kind === "answer"
               ? text.ask.assigned
-              : proposal && proof
-                ? text.ask.proof
-                : proposal
-                  ? text.ask.suggestion
-                  : kind === "idea_draft" && lead.sourceId
-                    ? text.ask.idea_draft_source
-                    : text.ask[kind as keyof typeof text.ask];
+              : blocker
+                ? t("webInbox.askBlocker")
+                : proposal && proof
+                  ? text.ask.proof
+                  : proposal
+                    ? text.ask.suggestion
+                    : kind === "idea_draft" && lead.sourceId
+                      ? text.ask.idea_draft_source
+                      : text.ask[kind as keyof typeof text.ask];
     const dueOn = lead.dueOn ?? lead.experimentDueOn ?? lead.revisitOn;
     const due = kind === "expiry" ? lead.expiresAt?.slice(0, 10) : dueOn;
     const handle =
@@ -723,11 +770,13 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
       ? t("webInbox.whyReturned", { who })
       : kind === "draft" && noted
         ? text.why.note(who)
-        : kind === "assigned" && noted
-          ? text.why.placed(who)
-          : typeof whyOf === "function"
-            ? whyOf(who)
-            : whyOf;
+        : blocker
+          ? t("webInbox.whyBlocker", { who })
+          : kind === "assigned" && noted
+            ? text.why.placed(who)
+            : typeof whyOf === "function"
+              ? whyOf(who)
+              : whyOf;
     const draft = kind === "draft" || kind === "idea_draft" || proof;
 
     return {
@@ -737,11 +786,14 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
       at: oldest.createdAt,
       eyebrow: returned
         ? t("webInbox.eyebrowHandedBack")
-        : proof
-          ? text.eyebrow.proof
-          : text.eyebrow[kind as keyof typeof text.eyebrow],
+        : blocker
+          ? t("webInbox.eyebrowBlocker")
+          : proof
+            ? text.eyebrow.proof
+            : text.eyebrow[kind as keyof typeof text.eyebrow],
+      waiting: blocker && handle ? `@${handle}` : undefined,
       chip:
-        kind === "approval" || kind === "experiment_due"
+        blocker || kind === "approval" || kind === "experiment_due"
           ? "gold"
           : draft
             ? "draft"

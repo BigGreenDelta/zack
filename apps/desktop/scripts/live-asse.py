@@ -89,7 +89,7 @@ def main():
         desk.tap("nav-asse")
         desk.wait(key="asse-tab-more", timeout=30)
         desk.tap("asse-tab-more")
-        desk.tap("asse-tab-produkte")
+        desk.tap("context-0")
         desk.wait(idle=True, timeout=20)
         desk.tap("asse-create-open")
         desk.tap_field("asse-inline-title")

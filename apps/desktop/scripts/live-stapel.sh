@@ -86,7 +86,7 @@ db shift "$me"
 db digest "$me"
 
 # 1. The count.
-web() { session inbox.list '{"includeAllKinds":true}' | db count; }
+web() { session inbox.list '{"includeAllKinds":true,"bundles":true}' | db count; }
 web >"$work/web.json"
 prime="$(session prime '{}' | jq '[.data.inbox[]] | add // 0')"
 waiting="$(jq .waiting "$work/web.json")"
@@ -141,7 +141,7 @@ check test "${#ticks[@]}" = 3
 taps="$(printf '%s\n' "${ticks[@]}" | jq -R . | jq -sc 'to_entries | map({t: (11 + .key * 0.4), type: "tap", key: .value})')"
 ids="$(printf '%s\n' "${ticks[@]}" | sed 's/^burst-tick-//' | jq -R . | jq -sc .)"
 status() { # the status of the ticked drafts' tasks on the server
-  session inbox.list '{"includeAllKinds":true}' >"$work/rows.json"
+  session inbox.list '{"includeAllKinds":true,"bundles":true}' >"$work/rows.json"
   jq -c --argjson ids "$ids" '[.data[] | select(.id as $i | $ids | index($i))] | length' "$work/rows.json"
 }
 # Taken and undone in one sitting: one write, one undo.

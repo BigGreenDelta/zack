@@ -6,12 +6,28 @@ All notable changes to Zack are listed here. The format follows
 
 ## [Unreleased]
 
-- The web app is calmer: one row of controls per page, the same edges and heights everywhere, fewer colours, and flat avatars, cards and banners.
+## [0.7.0] - 2026-12-22
+
+- A date typed in a new task's title is set right away, and work due on a later day waits for that day instead of filling Today.
+- A task can be linked as "blocked by" another, and lists show what it waits for. `task.next` skips it until then. Links can be picked with the mouse again.
+- A new workspace speaks the first owner's language. Without an AI key it starts with a task or an agent, and says where dropped notes went.
+- The history says what changed and leaves out bookkeeping.
+- Agents stay connected on unreliable networks: a lost answer while renewing the sign-in no longer ends the connection. If an agent does lose it, its person gets one Inbox card with the prompt to connect again, and the background runner waits quietly and continues by itself afterwards.
+- The web and desktop apps are calmer: one row of controls per page, the same edges and heights everywhere, fewer colours, and flat avatars, cards and banners.
+- Scripts that run `claude -p` on a machine with Zack installed end when Claude is done; they used to hang.
+- Agents write down decisions and facts themselves instead of asking whether to, and what you promised in a meeting becomes your task.
+- Tasks that would wait for each other in a circle can no longer be linked, and an old circle no longer hides its tasks.
 - The chat opens from an icon beside your account (or Ctrl+J) and no longer floats over pages.
 - Contacts in a project show the full next step, the last activity and the number of meetings. Stages are one menu.
 - The desktop app catches up with the web: snooze an Inbox card (H), peek at a task from any list
   (Space), set a project's health, and see on Today what agents finished in the last 24 hours. Its
   sidebar has the web's places in the web's order; Backlog opens from Today, with G B or the palette.
+- A step only you can do stays one open card until you do it, decline it or the agent withdraws it. The agent is told to wait and sees its earlier open requests before it asks again.
+- A question whose deadline passed moves to Noted, where you can still answer it. The late answer reaches the agent.
+- A terminal waiting for permission says which folder and machine, and since when. No card appears if you answer it there within a minute.
+- A blocker that names you comes first in the Inbox and has a Resolved button. Several tasks from one sender are one card with Accept all.
+- Today also shows what colleagues finished for you and whose blocker somebody resolved, with their name.
+- Agents get their answers listed with the command to confirm each, and `zack request wait --until-answered` prints the answer.
 - Search, `prime`, the 24-hour pulse, chat and page loads answer faster in larger workspaces. `prime` holds the workspace write lock only while it saves its checkpoint, and an agent with hundreds of waiting signals reads them at once. The update adds database indexes and turns Postgres JIT compilation off for Zack's database; see [Deploy](docs/deploy.md#deploy).
 
 ## [0.6.1] - 2026-12-12

@@ -66,7 +66,7 @@ fn the_line_shows_only_what_happened_and_stays_hidden_until_something_new() {
     assert!(strip.shown().is_none());
     strip.loaded(Ok(Loaded::Pulse(Pulse::default())));
     assert!(strip.shown().is_none(), "no \"0 done\" line");
-    let mut pulse = Pulse { completed_by_agents: vec![task(7, "2026-12-21T08:00:00Z")], unblocked: vec![] };
+    let mut pulse = Pulse { completed_by_agents: vec![task(7, "2026-12-21T08:00:00Z")], ..Default::default() };
     strip.loaded(Ok(Loaded::Pulse(pulse.clone())));
     assert!(strip.shown().is_some());
     strip.hide();

@@ -153,6 +153,11 @@ export function today(ctx: OpContext, previous = false) {
     ? daysAfter(new Date(localDate), -1).toISOString().slice(0, 10)
     : localDate;
 }
+/** The day new work goes on: its due day when that is still ahead, else today. */
+export function workDay(ctx: OpContext, dueOn: string | null | undefined) {
+  const day = today(ctx);
+  return dueOn && dueOn > day ? dueOn : day;
+}
 
 export const taskNo = (id: string | number) =>
   Number(String(id).replace(/^Z-/i, ""));
@@ -429,6 +434,35 @@ export async function clearTaskInbox(
       ),
     );
   for (const item of items)
+    await ctx.audit.update("inbox_item", item, {
+      clearedAt: stamp(ctx),
+      action,
+    });
+}
+/**
+ * A task's blocker is gone, or a `newer` one replaced it: every card that
+ * asked somebody to act on the old one is done. A plain mention stays.
+ */
+export async function clearBlockerCards(
+  ctx: RunContext,
+  taskId: string,
+  action: string,
+  newer?: string,
+) {
+  const items = await ctx.db
+    .select({ item: s.inboxItem })
+    .from(s.inboxItem)
+    .innerJoin(s.comment, eq(s.comment.id, s.inboxItem.commentId))
+    .where(
+      and(
+        eq(s.inboxItem.taskId, taskId),
+        eq(s.inboxItem.kind, "mention"),
+        eq(s.comment.kind, "blocker"),
+        isNull(s.inboxItem.clearedAt),
+        newer ? sql`${s.comment.id} <> ${newer}` : undefined,
+      ),
+    );
+  for (const { item } of items)
     await ctx.audit.update("inbox_item", item, {
       clearedAt: stamp(ctx),
       action,

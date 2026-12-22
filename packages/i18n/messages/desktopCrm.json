@@ -12,8 +12,8 @@
     "de": "Ersten Kontakt anlegen"
   },
   "desktopCrm.all": {
-    "en": "All",
-    "de": "Alle"
+    "en": "All stages",
+    "de": "Alle Phasen"
   },
   "desktopCrm.archive": {
     "en": "Archive",
@@ -98,10 +98,6 @@
   "desktopCrm.emptyHint": {
     "en": "People, companies and conversations that belong to this project.",
     "de": "Leute, Firmen und Gespräche, die zu diesem Projekt gehören."
-  },
-  "desktopCrm.filter": {
-    "en": "Filter by stage",
-    "de": "Nach Phase filtern"
   },
   "desktopCrm.followUp": {
     "en": "Create a follow-up task",
@@ -224,8 +220,8 @@
     "de": "Aufgabe Z-{num} öffnen"
   },
   "desktopCrm.person": {
-    "en": "Person & company",
-    "de": "Person & Firma"
+    "en": "Contact",
+    "de": "Kontakt"
   },
   "desktopCrm.phone": {
     "en": "Phone",

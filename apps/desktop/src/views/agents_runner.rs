@@ -282,7 +282,7 @@ fn worker_card(state: &State, worker: &Worker) -> El {
 
 fn default_form(state: &State, form: &DefaultForm, agents: &[&crate::api::Actor], harnesses: Vec<String>) -> El {
     let owner = state.model.data.as_ref().is_some_and(|data| data.me.role == "owner");
-    let mut scopes = vec![super::agents_connect::segment(
+    let mut scopes = vec![super::bar::segment(
         "default-scope-personal",
         messages::desktop_runner_personal(),
         messages::desktop_runner_personal_scope(),
@@ -294,7 +294,7 @@ fn default_form(state: &State, form: &DefaultForm, agents: &[&crate::api::Actor]
         },
     )];
     if owner {
-        scopes.push(super::agents_connect::segment(
+        scopes.push(super::bar::segment(
             "default-scope-workspace",
             messages::desktop_runner_workspace(),
             messages::desktop_runner_workspace_scope(),
@@ -306,7 +306,7 @@ fn default_form(state: &State, form: &DefaultForm, agents: &[&crate::api::Actor]
             },
         ));
     }
-    let mut choices = super::agents::wrap_row().child(super::agents_connect::segment(
+    let mut choices = super::agents::wrap_row().child(super::bar::segment(
         "default-agent-none",
         messages::desktop_runner_no_default(),
         messages::desktop_runner_no_default(),
@@ -319,7 +319,7 @@ fn default_form(state: &State, form: &DefaultForm, agents: &[&crate::api::Actor]
     ));
     for agent in agents {
         let handle = agent.handle.clone();
-        choices = choices.child(super::agents_connect::segment(
+        choices = choices.child(super::bar::segment(
             &format!("default-agent-{}", agent.handle),
             &agent.handle,
             messages::desktop_runner_default_agent(),
@@ -334,7 +334,7 @@ fn default_form(state: &State, form: &DefaultForm, agents: &[&crate::api::Actor]
     let mut suggestions = super::agents::wrap_row();
     for harness in harnesses {
         let value = harness.clone();
-        suggestions = suggestions.child(super::agents_connect::segment(
+        suggestions = suggestions.child(super::bar::segment(
             &format!("default-harness-{harness}"),
             &harness,
             messages::desktop_runner_harness(),
@@ -349,7 +349,7 @@ fn default_form(state: &State, form: &DefaultForm, agents: &[&crate::api::Actor]
     col()
         .w_full()
         .gap(8.0)
-        .child(super::agents_connect::segments(scopes))
+        .child(super::bar::segments(scopes))
         .child(choices)
         .child(
             input(&form.harness, "default-harness", messages::desktop_runner_harness(), "claude")
@@ -389,7 +389,7 @@ pub fn machines(state: &State) -> Option<El> {
     );
     let workers = match &runner.workers {
         Some(Ok(workers)) => workers.as_slice(),
-        Some(Err(error)) => return Some(section.child(label(error.one_line(), META, glut()).wrap())),
+        Some(Err(error)) => return Some(section.child(label(error.one_line(), META, glut_ink()).wrap())),
         None => return Some(section.child(line(messages::desktop_runner_loading_machines()))),
     };
     if workers.is_empty() {
@@ -413,9 +413,9 @@ pub fn machines(state: &State) -> Option<El> {
                 }
             }
         }
-        let mut defaults = tile(col().w_full().padding(12.0).gap(8.0).radius(16.0))
+        let mut defaults = tile(col().w_full().padding(16.0).gap(8.0).radius(18.0))
             .key("runner-defaults")
-            .child(
+            .child(row().child(
                 ghost(
                     "runner-default",
                     &messages::desktop_runner_default_tasks(summary),
@@ -423,7 +423,7 @@ pub fn machines(state: &State) -> Option<El> {
                     State::toggle_default_form,
                 )
                 .a11y_selected(runner.default_form.is_some()),
-            );
+            ));
         if let Some(form) = &runner.default_form {
             defaults = defaults.child(default_form(state, form, &agents, harnesses));
         }
@@ -461,7 +461,7 @@ pub fn delivery(state: &State, agent: &str) -> Option<El> {
     let modes = [("runner", messages::desktop_runner_runner()), ("webhook", messages::desktop_runner_webhook()), ("slack", messages::desktop_runner_slack_mention())]
         .into_iter()
         .map(|(mode, caption)| {
-            super::agents_connect::segment(
+            super::bar::segment(
                 &format!("delivery-{agent}-{mode}"),
                 caption,
                 messages::desktop_runner_delivery_mode(),
@@ -477,7 +477,7 @@ pub fn delivery(state: &State, agent: &str) -> Option<El> {
             )
         })
         .collect();
-    block = block.child(super::agents_connect::segments(modes));
+    block = block.child(super::bar::segments(modes));
     if form.mode != "runner" {
         block = block.child(
             input(
@@ -548,7 +548,7 @@ pub fn background_ai(state: &State) -> Option<El> {
     );
     let ai = match &state.agents.runner.ai {
         Some(Ok(ai)) => ai,
-        Some(Err(error)) => return Some(section.child(label(error.one_line(), META, glut()).wrap())),
+        Some(Err(error)) => return Some(section.child(label(error.one_line(), META, glut_ink()).wrap())),
         None => return Some(section.child(line(messages::desktop_runner_loading()))),
     };
     let share = if ai.budget_usd > 0.0 { (ai.spent_usd / ai.budget_usd).min(1.0) } else { 0.0 };
@@ -629,7 +629,7 @@ pub fn background_ai(state: &State) -> Option<El> {
                         .child(label(messages::desktop_runner_this_month(), BODY, text_2())),
                 )
                 .child(bar)
-                .children(ai.problem_text().map(|problem| label(problem, META, glut()).wrap().role("status")))
+                .children(ai.problem_text().map(|problem| label(problem, META, glut_ink()).wrap().role("status")))
                 .child(tiers)
                 .child(jobs)
                 .child(budget),

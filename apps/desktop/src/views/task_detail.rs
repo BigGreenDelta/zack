@@ -3,7 +3,7 @@ use super::*;
 use crate::{
     Panel, Pick, Picker, Submitted,
     api::{Edit, Page, Status, Task},
-    task_detail::{Run, TextField, Write, stand_fields},
+    task_detail::{LinkKind, Run, TextField, Write, stand_fields},
 };
 
 fn stand_lines(stand: &crate::api::Stand) -> [&str; 5] {
@@ -186,7 +186,7 @@ pub fn editor(state: &State, panel: &Panel, field: TextField) -> El {
 }
 
 pub fn more_button() -> El {
-    ghost("task-more", messages::desktop_task_detail_more_actions(), None, |state, _| {
+    round("task-more", messages::desktop_task_detail_more_actions(), &icons::MORE, |state, _| {
         if let Some(panel) = &mut state.panel {
             panel.extra.menu = !panel.extra.menu;
             if panel.extra.menu {
@@ -509,9 +509,9 @@ pub fn links(state: &State, panel: &Panel) -> El {
         let to = link.to;
         let caption = format!("Z-{other} {title}");
         let open = move |s: &mut State, tx: &mut Tx| s.open_task(other, tx);
-        let button = ghost_frame(&format!("link-{other}"), &caption, open)
+        let button = bar::link_frame(&format!("link-{other}"), &caption, open)
+        .mx(0.0)
         .grow(1.0)
-        .min_w(0.0)
         .shrink()
         .child(label(&caption, META_STRONG, text_1()).min_w(0.0).shrink().truncate());
         group = group.child(
@@ -563,23 +563,21 @@ pub fn links(state: &State, panel: &Panel) -> El {
             )
             .child(
                 row()
+                    .w_full()
+                    .flex_wrap()
                     .gap(6.0)
-                    .child(ghost(
-                        "link-kind",
-                        if search.blocks {
-                            messages::desktop_task_detail_blocked()
-                        } else {
-                            messages::desktop_task_detail_link_related()
-                        },
-                        None,
-                        |state, _| {
-                            if let Some(search) =
-                                state.panel.as_mut().and_then(|p| p.extra.link.as_mut())
-                            {
-                                search.blocks = !search.blocks;
+                    .children([
+                        ("relates", messages::desktop_task_detail_related(), LinkKind::Relates),
+                        ("blocked-by", messages::desktop_task_detail_blocked_by(), LinkKind::BlockedBy),
+                        ("blocks", messages::desktop_task_detail_blocks(), LinkKind::Blocks),
+                    ].map(|(key, caption, kind)| {
+                        let choice = ghost(&format!("link-kind-{key}"), caption, None, move |state: &mut State, _| {
+                            if let Some(search) = state.panel.as_mut().and_then(|p| p.extra.link.as_mut()) {
+                                search.kind = kind;
                             }
-                        },
-                    ))
+                        }).a11y_selected(search.kind == kind);
+                        if search.kind == kind { lit(choice) } else { choice }
+                    }))
                     .child(ghost("link-cancel", messages::desktop_task_detail_cancel(), None, |state, tx| {
                         if let Some(panel) = &mut state.panel {
                             panel.extra.link = None;
@@ -775,7 +773,7 @@ pub fn run_section(
             messages::desktop_task_detail_agent_runs()
         },
         None,
-    ));
+    ).px(0.0));
     if runs.is_empty() {
         group = group.child(label(messages::desktop_task_detail_no_running_agent(), META, text_3()));
     }
@@ -790,7 +788,7 @@ pub fn run_section(
                 bernstein(),
             )
         } else if run.active {
-            (messages::desktop_task_detail_running(), hex(SCHIMMER[0]))
+            (messages::desktop_task_detail_running(), agent_ink())
         } else {
             match run.state.as_str() {
                 "succeeded" => (messages::desktop_task_detail_for_approval(), glut()),
@@ -809,16 +807,15 @@ pub fn run_section(
                 .as_ref()
                 .is_some_and(|data| !data.me.agent() || data.me.handle == run.handle);
         let id = run.id.clone();
-        let mut item = tile(col().w_full().padding(10.0).gap(5.0).radius(12.0));
+        let mut item = tile(col().w_full().px(16.0).py(12.0).gap(5.0).radius(18.0));
         if team {
             let num = run.task;
             let open = move |s: &mut State, tx: &mut Tx| s.open_task(num, tx);
-            item = item.child(super::context::reference(ghost(
+            item = item.child(row().w_full().child(super::context::reference(bar::link_frame(
                 &format!("open-run-{}", run.id),
                 &format!("Z-{num} · {}", run.title),
-                None,
                 open,
-            ), open));
+            ).child(label(&run.title, STRONG, text_1()).truncate().min_w(0.0)).child(label(format!("Z-{num}"), MONO, text_3())), open)));
         }
         item = item.child(
             row()
@@ -829,9 +826,7 @@ pub fn run_section(
                 .child(bead(tone, 7.0))
                 // The bead carries the light; the words use the ink of their tone, which
                 // holds 4.5:1 on every look (Schimmer cyan and Bernstein do not on white).
-                .child(label(caption, META, if tone == hex(SCHIMMER[0]) {
-                    agent_ink()
-                } else if tone == glut() {
+                .child(label(caption, META, if tone == glut() {
                     glut_ink()
                 } else if tone == bernstein() {
                     text_1()

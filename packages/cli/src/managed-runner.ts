@@ -6,11 +6,20 @@ import { setTimeout as sleep } from "node:timers/promises";
 import type { OpInput, OpName, OpOutput } from "@zack/core";
 import { type Language, t } from "@zack/i18n";
 import {
+  bridgeCredentials,
   type Credentials,
+  disconnected,
+  getCredentials,
   invoke,
+  loseSignIn,
+  NetworkError,
+  ProfileBusy,
   RemoteError,
   readJson,
+  readProfile,
+  recheckSignIn,
   saveJson,
+  signInReturned,
 } from "./client.ts";
 import { Usage } from "./commands.ts";
 import {
@@ -31,9 +40,11 @@ import {
 } from "./executor.ts";
 import { executeHarness, resolveExecutable } from "./harness.ts";
 import { mkdir, writeFile } from "./home-fs.ts";
+import { KeychainUnavailable } from "./keychain.ts";
 import { executableClaim, streamEvents, update } from "./local.ts";
 import { redact } from "./outline-markdown.ts";
 import { outputTail } from "./output-tail.ts";
+import { runnerInstalled } from "./runner-service.ts";
 import {
   localWakeExecutable,
   managedResumePrompt,
@@ -192,6 +203,105 @@ function safeReport(result: RunResult, sensitive: string[]): RunResult {
         ? link.href
         : undefined,
   };
+}
+
+/** A person's token instead of an agent's: no call can succeed with it. */
+class NotAnAgent extends Usage {}
+
+const passing = (error: unknown) =>
+  error instanceof NetworkError ||
+  error instanceof ProfileBusy ||
+  error instanceof KeychainUnavailable;
+
+/**
+ * The runner as a service: it outlives its sign-in. Once the server refused
+ * that for good, it makes no call at all until this profile is connected
+ * again, and then works on without a restart. It must not end instead:
+ * launchd and systemd start it again seconds later, forever.
+ */
+export async function runConnected(
+  signal: AbortSignal,
+  once = false,
+  pollMs = 5_000,
+) {
+  let status: RunnerStatus | undefined;
+  const mark = async (state: string) => {
+    if (
+      status?.state === state &&
+      Date.now() - Date.parse(status.seen) < 15_000
+    )
+      return;
+    const seen = new Date().toISOString();
+    const before: RunnerStatus | null = await readJson(serviceStatePath());
+    status = {
+      workerId: await identity(),
+      machine: hostname().slice(0, 120),
+      since: status?.since ?? seen,
+      agent: before?.agent,
+      pid: process.pid,
+      user: userInfo().username,
+      state,
+      seen,
+    };
+    await saveJson(serviceStatePath(), status);
+  };
+  const stopped = { state: "stopped", workerId: undefined, updated: undefined };
+  let backoff = 1000;
+  while (!signal.aborted) {
+    let used: Credentials | null = null;
+    try {
+      used = await getCredentials();
+      if (!used) {
+        // Never signed in, or the saved tokens are gone from the keychain.
+        await loseSignIn(null);
+        const { oauth } = await readProfile();
+        if (once || (!oauth && !(await runnerInstalled())))
+          throw new Usage("Sign in as the agent before starting the runner.");
+        throw disconnected();
+      }
+      const latest = bridgeCredentials(used, getCredentials);
+      return await runManaged(used, signal, once, async () => {
+        used = await latest();
+        return used;
+      });
+    } catch (error) {
+      if (once) throw error;
+      const refused =
+        error instanceof RemoteError && error.code === "unauthorized";
+      if (refused && used) {
+        // The token was refused, perhaps not the sign-in.
+        if (await recheckSignIn(used.token).catch(() => true)) {
+          await sleep(backoff, undefined, { signal }).catch(() => undefined);
+          backoff = Math.min(30_000, backoff * 2);
+          continue;
+        }
+      }
+      if (refused || error instanceof NotAnAgent) {
+        console.error(
+          `${error.message} The runner waits, without calling Zack, until this profile is connected again.`,
+        );
+        await signInReturned(
+          signal,
+          used?.token,
+          () => mark("signed_out"),
+          pollMs,
+        );
+        backoff = 1000;
+      } else if (error instanceof RemoteError && error.code === "forbidden") {
+        // Connected, with too little access. Its person can change that in Zack.
+        const until = performance.now() + 10 * 60_000;
+        while (!signal.aborted && performance.now() < until) {
+          await mark("forbidden");
+          await sleep(15_000, undefined, { signal }).catch(() => undefined);
+        }
+      } else if (passing(error)) {
+        await mark("unreachable");
+        await sleep(backoff, undefined, { signal }).catch(() => undefined);
+        backoff = Math.min(30_000, backoff * 2);
+      } else throw error;
+    }
+  }
+  return stopped;
 }
 
 /**
@@ -799,7 +909,10 @@ export async function runManaged(
           },
         );
       } catch (error) {
-        if (authFailed(error)) controller.abort(error);
+        if (authFailed(error)) {
+          pulseFatal ??= error;
+          controller.abort(error);
+        }
       } finally {
         connected = false;
         wake();
@@ -815,7 +928,7 @@ export async function runManaged(
     if (!status.agent) {
       const actor = await api("me", {});
       if (actor.kind !== "agent")
-        throw new Usage("Sign in as an agent before starting the runner.");
+        throw new NotAnAgent("Sign in as an agent before starting the runner.");
       ownerLanguage = actor.recipientLanguage ?? "en";
       status.agent = actor.handle;
     }

@@ -41,11 +41,15 @@ export function lengthProblem(
   return null;
 }
 
-export type ComposerRecurrence = {
-  weekdays: number[];
-  everyWeeks: number;
-  time: string;
-  label: string;
+/** What an older composer cut out of a title along with the date. */
+export type CutDate = {
+  time: string | null;
+  recurrence: {
+    weekdays: number[];
+    everyWeeks: number;
+    time: string;
+    label: string;
+  } | null;
 };
 
 export type SavedComposerDraft = {
@@ -57,8 +61,14 @@ export type SavedComposerDraft = {
   weight: Weight;
   priority: Priority;
   dueOn: string | null;
-  dueTime: string | null;
-  recurrence: ComposerRecurrence | null;
+  /** Date words in the title that are not to be read as a date. */
+  ignoredDates: string[];
+  /**
+   * The time and repetition that belong to `dueOn` in a draft from before
+   * dates stayed in the title: the title no longer says them.
+   */
+  dueTime?: string | null;
+  recurrence?: CutDate["recurrence"];
   later: boolean;
   multiple?: boolean;
   withOptions: boolean;
@@ -90,6 +100,15 @@ export function hasDraftContent(draft: {
     (draft.withOptions && draft.answers.some((a) => a.trim().length > 0))
   );
 }
+
+const isRecurrence = (
+  value: SavedComposerDraft["recurrence"],
+): value is NonNullable<CutDate["recurrence"]> =>
+  !!value &&
+  Array.isArray(value.weekdays) &&
+  typeof value.everyWeeks === "number" &&
+  typeof value.time === "string" &&
+  typeof value.label === "string";
 
 export function loadComposerDraft(handle: string): SavedComposerDraft | null {
   try {
@@ -138,16 +157,15 @@ export function loadComposerDraft(handle: string): SavedComposerDraft | null {
           ? parsed.priority
           : "mid",
       dueOn: typeof parsed.dueOn === "string" ? parsed.dueOn : null,
-      dueTime: typeof parsed.dueTime === "string" ? parsed.dueTime : null,
-      recurrence:
-        parsed.recurrence &&
-        typeof parsed.recurrence === "object" &&
-        Array.isArray(parsed.recurrence.weekdays) &&
-        typeof parsed.recurrence.everyWeeks === "number" &&
-        typeof parsed.recurrence.time === "string" &&
-        typeof parsed.recurrence.label === "string"
-          ? parsed.recurrence
-          : null,
+      ignoredDates: Array.isArray(parsed.ignoredDates)
+        ? parsed.ignoredDates.filter((raw) => typeof raw === "string")
+        : [],
+      ...(typeof parsed.dueTime === "string"
+        ? { dueTime: parsed.dueTime }
+        : {}),
+      ...(isRecurrence(parsed.recurrence)
+        ? { recurrence: parsed.recurrence }
+        : {}),
       later: Boolean(parsed.later),
       ...(parsed.multiple === true ? { multiple: true } : {}),
       withOptions: Boolean(parsed.withOptions),

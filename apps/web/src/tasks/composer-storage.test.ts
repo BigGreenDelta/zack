@@ -108,11 +108,28 @@ describe("a send in flight", () => {
     weight: "easy" as const,
     priority: "mid" as const,
     dueOn: null,
-    dueTime: null,
-    recurrence: null,
+    ignoredDates: ["morgen"],
     later: false,
     withOptions: false,
     answers: ["", ""],
+  });
+
+  it("keeps the time and repetition an older composer had cut out of the title", () => {
+    const recurrence = {
+      weekdays: [1],
+      everyWeeks: 1,
+      time: "09:00",
+      label: "Jeden Montag",
+    };
+    const old = { ...draft("Blumen gießen"), dueOn: "2026-12-28" };
+    saveComposerDraft("me", { ...old, dueTime: "09:00", recurrence });
+    const loaded = loadComposerDraft("me");
+    expect(loaded).toMatchObject({ dueTime: "09:00", recurrence });
+    // The composer saves again as soon as it opens.
+    if (loaded) saveComposerDraft("me", loaded);
+    expect(loadComposerDraft("me")).toMatchObject({ recurrence });
+    saveComposerDraft("me", old);
+    expect(loadComposerDraft("me")).not.toHaveProperty("recurrence");
   });
 
   it("runs once at a time and clears only what was sent", () => {

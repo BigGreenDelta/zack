@@ -185,6 +185,8 @@ pub struct Handoff {
     pub evidence_needed: String,
     pub form: String,
     pub slot: Option<String>,
+    /// When its owner was asked because no agent took it.
+    pub owner_notified_at: Option<String>,
     /// Set when the person took the hand-over over from a lost run.
     pub recovered_run_id: Option<String>,
     /// Given back with a reason (`request.return`): a notice for the one who handed it over.
@@ -216,6 +218,29 @@ pub struct Prompt {
     pub cwd: String,
     pub session: String,
     pub interactive: bool,
+    /// What a prompt only its terminal can answer waits for, and since when.
+    pub label: Option<String>,
+    pub since: Option<String>,
+}
+
+impl Prompt {
+    /// The session waiting in a terminal, worded as the server does it (`promptWaiting` in
+    /// `packages/core/src/inbox-copy.ts`): the folder, the machine and since when.
+    fn waiting(&self, language: Lang) -> Option<String> {
+        let (label, since) = (self.label.as_ref()?, crate::api::parse_time(self.since.as_deref()?)?);
+        if self.interactive {
+            return None;
+        }
+        let parts: Vec<&str> = self.cwd.split(['/', '\\']).filter(|part| !part.is_empty()).collect();
+        let folder = parts[parts.len().saturating_sub(2)..].join("/");
+        Some(messages::server_inbox_prompt_waiting_in(
+            language,
+            if folder.is_empty() { "/" } else { &folder },
+            label,
+            &self.machine,
+            since.with_timezone(&chrono::Local).format("%H:%M"),
+        ))
+    }
 }
 
 /// The keys an answer released now, and those it sent on to a collection's owner.
@@ -391,6 +416,8 @@ impl Request {
             // The key's name, not a sentence: "SSH @handle" reads the same in every language.
             let key = format!("SSH @{person}"); // i18n-ignore
             messages::server_inbox_key_approval_target_in(language, key).into()
+        } else if let Some(waiting) = self.prompt.as_ref().and_then(|prompt| prompt.waiting(language)) {
+            waiting.into()
         } else {
             self.question.question.as_str().into()
         }
@@ -538,6 +565,27 @@ impl Request {
 
     pub fn expired(&self) -> bool {
         self.state == RequestState::Fallback
+    }
+
+    /// A question past its deadline: the agent went on with its fallback, so it waits for
+    /// nobody, but still takes this person's answer (`requestAsks` = `late` in
+    /// `packages/core/src/inbox-cards.ts`).
+    pub fn takes_late_answer(&self, me: &str) -> bool {
+        let unasked = self.handoff.as_ref().is_some_and(|h| {
+            h.form == "credential"
+                || self.target_id.is_some()
+                || (h.capability.as_deref().is_some_and(|tag| !tag.is_empty()) && h.owner_notified_at.is_none())
+        });
+        self.expired()
+            && !self.asks_you
+            && self.stopped_at.is_none()
+            && self.closed_at.is_none()
+            && self.reviewer_id.as_deref().unwrap_or(&self.owner_id) == me
+            && self.approval.is_none()
+            && self.action.is_none()
+            && self.prompt.is_none()
+            && self.recovery_run_id.is_none()
+            && !unasked
     }
 
     /// A person took this hand-over over from a lost run: its target and its reviewer, decided
@@ -1335,6 +1383,10 @@ fn due(item: &InboxItem) -> Option<String> {
     if let Some(request) = &item.request {
         return Some(request.deadline.clone()).filter(|d| !d.is_empty());
     }
+    // One sender's tasks: the first one due.
+    if item.is_assignments() {
+        return item.rows.iter().filter_map(|row| row.task.as_ref()?.due_on.clone()).min();
+    }
     if item.is_burst() {
         return None;
     }
@@ -1353,18 +1405,19 @@ pub fn from_agent(item: &InboxItem, data: &Snapshot) -> bool {
     data.actor(None, item.from.as_deref()).map_or(item.from_kind.as_deref() == Some("agent"), |a| a.agent())
 }
 
-/// Whether an agent is stopped on this card until the person acts (the web's `waiting`, the
+/// Whether somebody is stopped on this card until the person acts (the web's `waiting`, the
 /// server's `cardOrder`): a request card the server says waits for this person (its `role`,
-/// `requestRole` in `packages/core/src/inbox-cards.ts`). Never decided here a second time.
+/// `requestRole` in `packages/core/src/inbox-cards.ts`), or a blocker that names them. Never
+/// decided here a second time.
 pub fn waiting(item: &InboxItem) -> bool {
-    item.request.is_some() && !item.is_record()
+    !item.is_record() && (item.request.is_some() || item.blocker_names_you())
 }
 
 /// The one order of the pile, as the web's `inbox/order.ts`: first what an agent waits on, by
 /// deadline; then people before agents; then the earlier deadline; then arrival; then key.
 pub fn compare(a: &InboxItem, b: &InboxItem, data: &Snapshot) -> std::cmp::Ordering {
     // A draft (one or a bundle) is a proposal: after everything an agent is blocked on.
-    let proposal = |item: &InboxItem| item.kind == InboxKind::Draft || item.is_burst();
+    let proposal = |item: &InboxItem| item.kind == InboxKind::Draft;
     waiting(b)
         .cmp(&waiting(a))
         .then_with(|| from_agent(a, data).cmp(&from_agent(b, data)))
@@ -1909,6 +1962,66 @@ mod tests {
         cards.sort_by(|a, b| compare(a, b, &data));
         let order: Vec<_> = cards.iter().map(|c| c.id.as_str()).collect();
         assert_eq!(order, ["session", "keys-soon", "keys-late", "digest", "expired", "prompt"]);
+    }
+
+    #[test]
+    fn a_question_past_its_deadline_is_noted_and_still_answered() {
+        let late = |extra: serde_json::Value| {
+            let mut value = json!({
+                "id": "late", "deadline": "2026-12-01T00:00:00Z", "from": "bot", "ownerId": "me",
+                "state": "fallback", "fallbackAt": "2026-12-01T00:00:00Z", "asksYou": false,
+                "question": {"question": "Welche?", "options": ["A", "B"], "recommended": "A", "fallback": "Ich nehme A."}
+            });
+            for (key, v) in extra.as_object().unwrap() {
+                value[key] = v.clone();
+            }
+            request(value)
+        };
+        let question = late(json!({}));
+        assert!(question.takes_late_answer("me"));
+        assert!(!question.takes_late_answer("someone-else"));
+        // The server refuses a late answer to these, or nobody ever asked.
+        for extra in [
+            json!({"approval": {}}), json!({"action": {"where": "Portal"}}), json!({"recoveryRunId": "run-1"}),
+            json!({"handoff": {"form": "credential"}}), json!({"handoff": {"form": "text", "capability": "browser"}}),
+            json!({"prompt": {"harness": "claude", "interactive": true}}), json!({"state": "answered"}), json!({"stoppedAt": "2026-12-01T00:00:00Z"}),
+        ] {
+            assert!(!late(extra.clone()).takes_late_answer("me"), "{extra}");
+        }
+        // Its Notiert row is only taken note of; opened by its link, it has its answers.
+        let mut state = crate::State::new();
+        let mut noted = item("row", InboxKind::Request, "bot", None);
+        noted.task = None;
+        noted.card = "request:late".into();
+        noted.role = crate::api::Role::Record;
+        noted.request = Some(Box::new(question.clone()));
+        let mut snapshot = data();
+        snapshot.inbox = vec![noted.clone()];
+        state.model.replace(snapshot.clone());
+        assert_eq!((state.model.waiting(), state.model.inbox().len()), (0, 0));
+        assert_eq!(state.card_options(&noted).len(), 1);
+        state.answer_late(question, &mut rune::Tx::default());
+        let labels = |state: &crate::State| state.card_options(state.card().unwrap()).into_iter().map(|o| o.label).collect::<Vec<_>>();
+        assert_eq!(labels(&state), ["A", "B"]);
+        // The pile counts what waits; a refresh in between keeps the card open.
+        assert_eq!(state.model.waiting(), 0);
+        state.model.replace(snapshot);
+        assert_eq!(labels(&state), ["A", "B"]);
+    }
+
+    #[test]
+    fn a_session_waiting_in_a_terminal_says_where_and_since_when() {
+        let mut prompt = json!({"harness": "claude", "machine": "werkstatt", "cwd": "/home/nela/worktrees/exporter/t3-1063",
+            "session": "s", "interactive": false, "label": "Freigabe im Terminal erforderlich (Bash)", "since": "2026-12-01T10:00:00Z"});
+        let row = |prompt: &serde_json::Value| request(json!({"id": "p", "prompt": prompt, "question": {"question": "Alt"}}));
+        let time = crate::api::parse_time("2026-12-01T10:00:00Z").unwrap().with_timezone(&chrono::Local).format("%H:%M");
+        assert_eq!(
+            row(&prompt).question_text(Lang::De),
+            format!("exporter/t3-1063 auf werkstatt wartet seit {time}: Freigabe im Terminal erforderlich (Bash)")
+        );
+        // Filed by an older client: its own words.
+        prompt["label"] = serde_json::Value::Null;
+        assert_eq!(row(&prompt).question_text(Lang::De), "Alt");
     }
 
     #[test]

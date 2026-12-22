@@ -7,7 +7,10 @@ import {
   getCredentials,
   NetworkError,
   RemoteError,
+  readProfile,
+  recheckSignIn,
   responseData,
+  signInReturned,
 } from "./client.ts";
 import { Usage } from "./commands.ts";
 
@@ -387,6 +390,7 @@ async function listen(
   let me: RelayActor | undefined;
   let failures = 0;
   let refused = 0;
+  let token = "";
   // Messages are handled one after another, so --exec never runs twice at once.
   let work = Promise.resolve();
 
@@ -435,6 +439,7 @@ async function listen(
       const watchdog = setTimeout(() => connection.abort(), heartbeat * 3);
       try {
         const credentials = await credentialsOrFail(deps);
+        token = credentials.token;
         const headers: Record<string, string> = {
           accept: "text/event-stream",
           "x-zack-via": "cli",
@@ -489,8 +494,18 @@ async function listen(
         if (signal.aborted) break;
         if (error instanceof RemoteError) {
           // An expired access token is refreshed on the next attempt; a
-          // refusal that stays is final.
-          if (error.code !== "unauthorized" || ++refused > 3) throw error;
+          // refusal that stays is final. An agent's listener then waits,
+          // without a call, until its person connected it again.
+          if (error.code !== "unauthorized") throw error;
+          if (++refused > 3) {
+            if (deps.credentials || !(await readProfile()).oauth) throw error;
+            if (!(await recheckSignIn(token).catch(() => true))) {
+              err(`zack chat: ${error.message} ${error.hint ?? ""}`.trim());
+              await signInReturned(signal);
+              refused = 1;
+              failures = 0;
+            }
+          }
         }
       } finally {
         clearTimeout(watchdog);

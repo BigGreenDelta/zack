@@ -5,7 +5,7 @@ import { type PlainKey, useLanguage, useT } from "../i18n";
 import { useShortcut } from "../keyboard/registry";
 import { useActors, useMe, useProjects } from "../shell/data";
 import { useOpenTask } from "../shell/shell-state";
-import { priorityKey, statusShortKey } from "../tasks/labels";
+import { blockerText, priorityKey, statusShortKey } from "../tasks/labels";
 import {
   dueLabel,
   dueWord,
@@ -285,6 +285,7 @@ export function TableView({ filter, empty, emptyHint }: ViewProps) {
         </div>
         <div className="flex flex-col gap-1.5">
           {rows.map((task) => {
+            const blocker = blockerText(t, task);
             const assignee = task.assignee
               ? actors.byHandle.get(task.assignee)
               : undefined;
@@ -344,10 +345,8 @@ export function TableView({ filter, empty, emptyHint }: ViewProps) {
                         <span className="truncate">{project.name}</span>
                       </span>
                     )}
-                    {task.blocker && (
-                      <span className="truncate text-bernstein">
-                        {task.blocker}
-                      </span>
+                    {blocker && (
+                      <span className="truncate text-bernstein">{blocker}</span>
                     )}
                   </span>
                 </span>
@@ -356,14 +355,14 @@ export function TableView({ filter, empty, emptyHint }: ViewProps) {
                     <span
                       className={cx(
                         "block truncate",
-                        task.blocker
+                        blocker
                           ? "text-bernstein"
                           : task.status === "review"
                             ? "text-gold"
                             : "text-text-2",
                       )}
                     >
-                      {task.blocker
+                      {blocker
                         ? t("webViews.blocked")
                         : t(statusShortKey[task.status])}
                     </span>
@@ -494,6 +493,7 @@ export function TableView({ filter, empty, emptyHint }: ViewProps) {
             )}
             {items.map((item) => {
               const task = rows[item.index];
+              const blocker = blockerText(t, task);
               const assignee = task.assignee
                 ? actors.byHandle.get(task.assignee)
                 : undefined;
@@ -573,8 +573,8 @@ export function TableView({ filter, empty, emptyHint }: ViewProps) {
                     )}
                   >
                     {t(statusShortKey[task.status])}
-                    {task.blocker && (
-                      <span className="text-warn">
+                    {blocker && (
+                      <span className="text-warn" title={blocker}>
                         {t("webViews.blockedSuffix")}
                       </span>
                     )}

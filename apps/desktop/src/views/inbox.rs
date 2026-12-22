@@ -25,20 +25,11 @@ pub fn view(state: &State, look: Look, window: (f32, f32)) -> El {
     let cards = state.model.inbox();
     // The server's count (`waitingCards`): every blocker card, the time weeks included.
     let waiting = state.model.waiting();
-    let mut squares = row().gap(4.0).pb(6.0);
-    for index in 0..waiting.min(12) {
-        squares = squares.child(
-            el().size(11.0, 11.0)
-                .radius(3.0)
-                .fill(if index == 0 { contrast().alpha(0.5) } else { contrast().alpha(0.08) })
-                .border(1.0, contrast().alpha(0.12)),
-        );
-    }
     let lede = match waiting {
         0 => crate::i18n::messages::inbox_nothing().to_string(),
         n => crate::i18n::messages::inbox_waiting(n as i64),
     };
-    let head = header(m::inbox_title(), Some(lede), Some(squares));
+    let head = header(m::inbox_title(), Some(lede), None);
     if state.inbox_ui.gallery {
         return gallery(state, look, head);
     }
@@ -47,7 +38,8 @@ pub fn view(state: &State, look: Look, window: (f32, f32)) -> El {
     let mut switch = cards::switch(state);
     if let Some(waiting) = state.model.waiting_behind().filter(|_| !state.inbox_ui.notiert && state.inbox_ui.linked_handoff().is_none()) {
         let id = waiting.id.clone();
-        let who = waiting.request.as_ref().map_or(crate::i18n::messages::inbox_waiting_an_agent().to_string(), |r| format!("@{}", r.who()));
+        let who = waiting.request.as_ref().map(|r| r.who()).or(waiting.from.as_deref())
+            .map_or(crate::i18n::messages::inbox_waiting_an_agent().to_string(), |who| format!("@{who}"));
         switch = switch.child(
             row().key("inbox-waiting").role("button").label(crate::i18n::messages::inbox_waiting_forward()).focusable(true).press_on_return()
                 .grow(1.0).min_w(0.0).h(32.0).px(10.0).gap(10.0).center_y().radius(999.0)
@@ -68,10 +60,10 @@ pub fn view(state: &State, look: Look, window: (f32, f32)) -> El {
         .child(head)
         .child(switch);
     if state.inbox_ui.notiert {
-        return wrap(column.child(cards::records(state, look)));
+        return wrap(look, column.child(cards::records(state, look)));
     }
     if state.inbox_ui.linked_handoff().is_some() {
-        return wrap(column.child(col().key("inbox-linked-scroll").w_full().grow(1.0).min_h(0.0)
+        return wrap(look, column.child(col().key("inbox-linked-scroll").w_full().grow(1.0).min_h(0.0)
             .scroll(ScrollSpec { stick_bottom: false }).scroll_edge_fade(16.0).children(cards::linked(state))));
     }
     let mut body: Vec<_> = cards::linked(state).into_iter().collect();
@@ -89,7 +81,7 @@ pub fn view(state: &State, look: Look, window: (f32, f32)) -> El {
             empty = empty.child(row().w_full().justify_center().child(undo()));
         }
         body.push(empty);
-        return wrap(column.children(body));
+        return wrap(look, column.children(body));
     };
     // The card sits in the flow and sizes the stack; the cards behind it peek out underneath.
     let mut stack = col().key("inbox-stack").w_full().min_h(0.0).shrink().px(16.0).pb(26.0);
@@ -132,7 +124,7 @@ pub fn view(state: &State, look: Look, window: (f32, f32)) -> El {
     }
     let on_buttons = !options_inside(state, item);
     body.push(hints(state, item, &options, cards.len(), on_buttons));
-    wrap(column.children(body))
+    wrap(look, column.children(body))
 }
 
 /// Whether the card shows its options as rows inside it (a question's answers): then the bar
@@ -185,7 +177,7 @@ pub(super) fn option_button(state: &State, item: &InboxItem, index: usize, optio
     let armed = state.inbox_ui.armed(&item.id, index, state.shell.clock);
     let (fill, border, color) = match option.tone {
         Tone::Primary => (strom().alpha(0.22), strom().alpha(0.7), text_1()),
-        Tone::Danger => (glut().alpha(0.14), glut().alpha(0.6), glut_ink()),
+        Tone::Danger => (fill_1(), line_strong(), glut_ink()),
         Tone::Plain => (fill_1(), line_strong(), text_1()),
     };
     let caption = match option.swipe.filter(|_| armed) {
@@ -298,14 +290,8 @@ pub(super) fn context_items(state: &State, id: &str) -> Vec<super::context::Item
     items
 }
 
-fn wrap(column: El) -> El {
-    col()
-        .w_full()
-        .grow(1.0)
-        .min_h(0.0)
-        .px(28.0)
-        .items_center()
-        .child(column)
+fn wrap(look: Look, column: El) -> El {
+    super::pages::page(look, "inbox-page", WIDTH + 32.0, column)
 }
 
 /// What a window keeps from the card's scrolling content at the card's tallest: the header and
@@ -334,7 +320,6 @@ impl Room {
 fn card_face(state: &State, item: &InboxItem, interactive: bool, look: Look, window: Option<(f32, f32)>) -> El {
     let data = state.model.data.as_ref();
     let open = interactive && state.inbox_ui.open.as_deref() == Some(item.id.as_str());
-    let sender = data.map_or(Sender::System, |d| requests::sender(item, d));
     // A nightly correction is read whole before it is taken over: its card grows to the window
     // (beyond that its content scrolls, with no fade over the text).
     // An opened meeting card is read the same way: its proposals are accepted only where they are
@@ -355,40 +340,17 @@ fn card_face(state: &State, item: &InboxItem, interactive: bool, look: Look, win
             .gap(14.0),
         false,
     );
-    // The card's own light: from the top, in the project's colour when it has one.
-    let project = item
-        .task
-        .as_ref()
-        .and_then(|task| data.and_then(|d| d.project(task)))
-        .or_else(|| {
-            let num = item.request.as_ref()?.task?;
-            let task = data?.tasks.iter().find(|t| t.num == num)?;
-            data?.project(task)
-        });
-    let sheen = project.map_or(hex("#8fa8ff"), |p| project_hue(data, p));
-    card = card.radial_gradient(
-        [0.5, -0.2],
-        [520.0, 260.0],
-        [(0.0, sheen.alpha(if plain() { 0.0 } else { 0.14 })), (1.0, Color::TRANSPARENT)],
-    );
-    // An agent's card carries the agent shimmer on its edge; a draft is dashed.
-    if sender.agent() {
-        card = card.border_gradient(1.2, hex(SCHIMMER[0]).alpha(0.7), hex(SCHIMMER[2]).alpha(0.35));
-    }
     if item.kind == InboxKind::Draft {
         card = card.border(1.2, contrast().alpha(0.3)).border_dash(5.0, 5.0);
     }
     if matches!(item.kind, InboxKind::Expiry | InboxKind::ExperimentDue) {
         card = card.border(1.0, glut().alpha(0.5));
     }
-    // The badge's words stay in plain ink: an expiring card is marked red by its border, an
-    // agent's by its shimmering edge.
-    let eyebrow_color = match item.kind {
-        InboxKind::Expiry => text_1(),
-        _ if sender.agent() => agent_ink(),
-        _ => text_2(),
-    };
-    let caption = if item.is_burst() {
+    // The badge's words stay in plain ink: what expires is marked by the card's edge.
+    let eyebrow_color = text_1();
+    let caption = if item.blocker_names_you() {
+        m::web_inbox_eyebrow_blocker()
+    } else if item.is_burst() && !item.is_assignments() {
         m::web_inbox_drafts_eyebrow()
     } else if item.kind == InboxKind::Request {
         requests::eyebrow(item.request.as_deref())
@@ -446,7 +408,7 @@ fn footer(state: &State, item: &InboxItem) -> El {
 /// Debug scenes only: the first card of a person, of one of your agents and of a colleague's
 /// agent side by side, to compare how a sender reads at a glance.
 fn gallery(state: &State, look: Look, head: El) -> El {
-    let Some(data) = state.model.data.as_ref() else { return wrap(col().child(head)) };
+    let Some(data) = state.model.data.as_ref() else { return wrap(look, col().child(head)) };
     let mut picked: Vec<&InboxItem> = Vec::new();
     let all: Vec<&InboxItem> = state.model.inbox();
     for want in [0u8, 1, 2] {
@@ -472,7 +434,7 @@ fn gallery(state: &State, look: Look, head: El) -> El {
 }
 
 fn outgoing(state: &State, flight: &Flight) -> El {
-    card_face(state, &flight.item, false, Look { vibrancy: false, blur: false, reduced: true }, None)
+    card_face(state, &flight.item, false, Look { vibrancy: false, blur: false, reduced: true, width: WIDTH }, None)
         .pin(Some(16.0), Some(0.0), Some(16.0), None)
         .key(format!("flight-{}", flight.item.id))
         .live_offset(flight.offset.smooth(Spring::new(0.3, 0.0)))

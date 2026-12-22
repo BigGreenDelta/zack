@@ -74,7 +74,7 @@ You are connected to Zack (${origin}) as ${identity}. Zack carries team decision
 
 - Look up people, projects and earlier decisions with \`zack search "<words>"\`.
 - ${taskRule} ${questionRule} Use Zack for the request and keep working.
-- Before finishing, record decisions and corrections the next person needs on the relevant page.
+- Before finishing, record decisions, corrections and facts the next person needs on the page they belong to. Do it yourself and say so in one line; do not ask whether to.
 - Give helpers an existing task ref if available. Collect their findings once. Keep secrets out.
 
 Use the Zack manual injected at session start, or run \`zack prime\` (\`zack.prime()\` in Code Mode).`;

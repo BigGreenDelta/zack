@@ -145,9 +145,11 @@ export type ConnectionHooks = HarnessHooks & {
   };
   workerId?: string;
   resume?: ("cursor" | "gemini" | "antigravity")[];
+  /** When the server found its sign-in gone; only a new approval brings it back. */
+  lostAt?: string;
 };
 export function harnessHooks(value: ConnectionHooks) {
-  const { wakeCheck, workerId, resume, ...hooks } = value;
+  const { wakeCheck, workerId, resume, lostAt, ...hooks } = value;
   return hooks;
 }
 
@@ -172,3 +174,9 @@ export function requireAccess(
 
 export const wakeModeText = (state: string) =>
   t("en", "agentsConnect.wakeMode", { state });
+
+/**
+ * The id of a conversation in an agent app. T3 Code builds the ids of
+ * delegated threads from URL-encoded parts, so `%` belongs to it.
+ */
+export const threadIdPattern = /^[A-Za-z0-9][A-Za-z0-9:._%~-]{0,511}$/;

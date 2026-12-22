@@ -1,5 +1,6 @@
 import { type AnyColumn, eq, inArray, type SQL, sql } from "drizzle-orm";
 import * as s from "../db/schema.ts";
+import { reconnectAction } from "../inbox-cards.ts";
 import type { OpContext } from "./define.ts";
 
 type Db = OpContext["db"];
@@ -184,7 +185,7 @@ export function inboxRoleSql(
     action?: AnyColumn;
     actorId?: AnyColumn;
   },
-  task: { status: AnyColumn; sourceId: AnyColumn },
+  task: { status: AnyColumn; sourceId: AnyColumn; assignedBy: AnyColumn },
   creator: ActorColumns & { disabledAt: AnyColumn },
   assignee: ActorColumns,
 ): SQL<"blocker" | "record"> {
@@ -200,7 +201,8 @@ export function inboxRoleSql(
       ) then 'record'`
     : sql``;
   const actionRecord = item.action
-    ? sql`when ${item.action} in ('withdrawn', 'review-areas') then 'record'`
+    ? sql`when ${item.action} in ('withdrawn', 'review-areas') then 'record'
+    when ${item.kind} = 'agent_connected' and ${item.action} = ${reconnectAction} then 'blocker'`
     : sql``;
   return sql<"blocker" | "record">`case
     ${actionRecord}
@@ -209,6 +211,11 @@ export function inboxRoleSql(
     ${ownDraft}
     when ${item.kind} = 'assigned' and ${item.commentId} is null
       and ${creator.kind} = 'agent' and ${creator.ownerId} is not null
-      and (${creator.ownerId} = ${assignee.id} or ${creator.ownerId} = ${assignee.ownerId}) then 'record'
+      and (${creator.ownerId} = ${assignee.id} or ${creator.ownerId} = ${assignee.ownerId})
+      and not exists (
+        select 1 from ${s.actor} colleague
+        where colleague.id = ${task.assignedBy} and colleague.kind = 'human'
+          and colleague.id <> ${creator.ownerId}
+      ) then 'record'
     else 'blocker' end`;
 }

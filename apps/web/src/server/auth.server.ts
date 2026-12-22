@@ -20,8 +20,10 @@ import {
   grantDigest,
   invited,
   type LiveEvent,
+  languageHint,
   loginRemoved,
   mintAppSession,
+  noticeLostConnections,
   OpError,
   peekInvitation,
   provisionActor,
@@ -356,15 +358,29 @@ export async function handleAuth(
         )
       : auth.handler(clientRequest);
   }
-  if (path !== "/api/auth/oauth2/token") return auth.handler(request);
+  if (path !== "/api/auth/oauth2/token" || request.method !== "POST")
+    return auth.handler(request);
   const { db, bus } = await getRuntime();
   const events: LiveEvent[] = [];
   const afterCommit: ((db: Db) => Promise<void>)[] = [];
+  const body = await readDeviceBody();
+  const ask = () =>
+    auth.handler(
+      new Request(request.url, {
+        method: request.method,
+        headers: request.headers,
+        body,
+        signal: request.signal,
+      }),
+    );
+  const form = new URLSearchParams(new TextDecoder().decode(body));
   try {
     const result = await writeTransaction(db, (tx) => {
       const state = { db: tx, replacing: false, events, afterCommit };
       return tokenTransaction.run(state, async () => {
-        const response = await auth.handler(request);
+        if (form.get("grant_type") === "refresh_token")
+          return refreshGrant(state, form, ask);
+        const response = await ask();
         if (state.replacing && !response.ok) throw response;
         return response;
       });
@@ -376,6 +392,101 @@ export async function handleAuth(
     if (error instanceof Response) return error;
     throw error;
   }
+}
+
+/**
+ * One refresh. When it is refused for good, the connection's person is told.
+ */
+async function refreshGrant(
+  {
+    db,
+    events,
+    afterCommit,
+  }: NonNullable<ReturnType<typeof tokenTransaction.getStore>>,
+  form: URLSearchParams,
+  ask: () => Promise<Response>,
+) {
+  // Read before asking: a second use deletes the row with its family.
+  const known = await db.query.oauthRefreshToken.findFirst({
+    columns: { clientId: true, userId: true },
+    where: eq(
+      schema.oauthRefreshToken.token,
+      grantDigest(form.get("refresh_token") ?? ""),
+    ),
+  });
+  const response = await ask();
+  if (response.ok) return response;
+  const refusal = await response
+    .clone()
+    .json()
+    .catch(() => null);
+  const clientId = known?.clientId ?? form.get("client_id");
+  if (refusal?.error === "invalid_grant" && clientId)
+    events.push(
+      ...(await noticeLostConnections(
+        { db, afterCommit },
+        clientId,
+        known?.userId,
+      )),
+    );
+  return response;
+}
+
+/**
+ * How a client proves that it asks again for the very answer it lost: the
+ * same random id with every try of one refresh. Only its hash is kept.
+ */
+const attemptHeader = "x-zack-refresh-attempt";
+function attemptOf(headers: Headers | undefined) {
+  const id = headers?.get(attemptHeader) ?? "";
+  return /^[A-Za-z0-9_-]{43,128}$/.test(id) ? grantDigest(id) : null;
+}
+const refreshRow = (body: Record<string, unknown>) =>
+  eq(
+    schema.oauthRefreshToken.token,
+    grantDigest(String(body.refresh_token ?? "")),
+  );
+
+/**
+ * Before a refresh: a spent token gets its answer again only from the try
+ * that spent it, and only while its approval lives. Any other second use is
+ * what it always was, a copied token: without a replay to serve, Better Auth
+ * ends the whole family.
+ */
+async function guardReplay(
+  db: Db,
+  body: Record<string, unknown>,
+  attempt: string | null,
+) {
+  const spent = await db.query.oauthRefreshToken.findFirst({
+    where: and(refreshRow(body), isNotNull(schema.oauthRefreshToken.revoked)),
+  });
+  if (!spent) return;
+  if (!(await boundConnection(db, body, spent.clientId, spent.userId)))
+    throw new APIError("BAD_REQUEST", { error: "invalid_grant" });
+  if (!attempt || attempt !== spent.rotationAttempt)
+    await forgetAnswer(db, body);
+}
+const forgetAnswer = (db: Db, body: Record<string, unknown>) =>
+  db
+    .update(schema.oauthRefreshToken)
+    .set({ rotationReplayResponse: null, rotationReplayExpiresAt: null })
+    .where(refreshRow(body));
+/** After a refresh: the answer is kept only for a client that can prove its try. */
+async function bindAnswer(
+  db: Db,
+  body: Record<string, unknown>,
+  attempt: string | null,
+  returned: unknown,
+) {
+  const issued =
+    !!returned && typeof returned === "object" && "access_token" in returned;
+  if (!attempt || !issued) await forgetAnswer(db, body);
+  else
+    await db
+      .update(schema.oauthRefreshToken)
+      .set({ rotationAttempt: attempt })
+      .where(refreshRow(body));
 }
 
 /** Run replacement as part of the device token endpoint, independent of token format. */
@@ -531,6 +642,16 @@ function createAuth(
           );
           return ctx.json({ appSession: app });
         }
+        if (
+          ctx.path === "/oauth2/token" &&
+          ctx.body?.grant_type === "refresh_token"
+        )
+          await bindAnswer(
+            db,
+            ctx.body,
+            attemptOf(ctx.request?.headers ?? ctx.headers),
+            ctx.context.returned,
+          );
         // Remember where a device request came from, for the consent page.
         if (ctx.path !== "/device/code") return;
         const returned = ctx.context.returned as { user_code?: unknown } | null;
@@ -556,6 +677,15 @@ function createAuth(
             "urn:ietf:params:oauth:grant-type:device_code"
         )
           await replaceDeviceGrant(ctx.body, mcpResource(baseURL));
+        if (
+          ctx.path === "/oauth2/token" &&
+          ctx.body?.grant_type === "refresh_token"
+        )
+          await guardReplay(
+            db,
+            ctx.body,
+            attemptOf(ctx.request?.headers ?? ctx.headers),
+          );
         if (
           ctx.path === "/email-otp/send-verification-otp" &&
           ctx.body?.type !== "sign-in"
@@ -604,9 +734,13 @@ function createAuth(
           before: async (user) => {
             await checkLogin(user.email);
           },
-          after: async (user) => {
-            await provisionActor(db, user, bus, (tx) =>
-              admitted(tx, user.email),
+          after: async (user, context) => {
+            await provisionActor(
+              db,
+              user,
+              bus,
+              (tx) => admitted(tx, user.email),
+              languageHint(context?.request?.headers ?? context?.headers),
             ).catch(refuse);
           },
         },
@@ -702,8 +836,15 @@ function createAuth(
         grantTypes: ["authorization_code", "refresh_token"],
         accessTokenExpiresIn: 15 * 60,
         refreshTokenExpiresIn: 30 * 24 * 60 * 60,
-        // Rotating refresh tokens; a replayed one is refused, not re-served.
-        refreshTokenReuseInterval: 0,
+        // Refresh tokens rotate, and a second use ends the family. One
+        // exception: a laptop that changes networks or closes its lid loses
+        // answers, so the try that spent a token can have its answer again
+        // (guardReplay: a random id only that client knows). Token and id
+        // together are worth what the unspent token was, which lives 30 days,
+        // so the time adds no risk; a week covers nights, weekends and a short
+        // holiday. The price is one encrypted answer per refresh, kept that
+        // long; the sweep removes it afterwards.
+        refreshTokenReuseInterval: 7 * 24 * 60 * 60,
         // Registration alone grants nothing: every client still needs a
         // signed-in person's approval on the consent page. Today's MCP
         // clients and the CLI (one client per installation) register openly.
@@ -791,7 +932,7 @@ export const familyClaim = "zfam";
  * except a pairing, which its exchange finishes itself.
  */
 export async function boundConnection(
-  db: Awaited<ReturnType<typeof getRuntime>>["db"],
+  db: Db,
   body: Record<string, unknown> | undefined,
   clientId: string,
   userId: string,
@@ -917,8 +1058,12 @@ async function readSessionIdentity(
   if (await loginRemoved(db, session.user.email)) return null;
   const actor = readOnly
     ? await actorForUser(db, session.user.id)
-    : await provisionActor(db, session.user, bus, (tx) =>
-        admitted(tx, session.user.email),
+    : await provisionActor(
+        db,
+        session.user,
+        bus,
+        (tx) => admitted(tx, session.user.email),
+        languageHint(headers),
       ).catch((error: unknown) => {
         if (error instanceof OpError && error.code === "forbidden") return null;
         throw error;

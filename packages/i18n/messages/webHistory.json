@@ -107,10 +107,6 @@
     "en": "a project",
     "de": "ein Projekt"
   },
-  "webHistory.something": {
-    "en": "something",
-    "de": "etwas"
-  },
   "webHistory.someoneAccusative": {
     "en": "someone",
     "de": "jemanden"
@@ -990,5 +986,121 @@
   "webHistory.agentTag": {
     "en": "Agent",
     "de": "Agent"
+  },
+  "webHistory.entityClient": {
+    "en": "a client",
+    "de": "einen Kunden"
+  },
+  "webHistory.entityTimeEntry": {
+    "en": "a time entry",
+    "de": "einen Zeiteintrag"
+  },
+  "webHistory.entityTimeWeek": {
+    "en": "a timesheet",
+    "de": "einen Stundenzettel"
+  },
+  "webHistory.entityTimeSettings": {
+    "en": "the time settings",
+    "de": "die Zeit-Einstellungen"
+  },
+  "webHistory.entityTimePreference": {
+    "en": "their own time settings",
+    "de": "die eigenen Zeit-Einstellungen"
+  },
+  "webHistory.entityTimeFavourite": {
+    "en": "a time favourite",
+    "de": "einen Zeit-Favoriten"
+  },
+  "webHistory.entityTimeAbsence": {
+    "en": "an absence",
+    "de": "eine Abwesenheit"
+  },
+  "webHistory.entityWorker": {
+    "en": "a runner",
+    "de": "einen Runner"
+  },
+  "webHistory.entityRequest": {
+    "en": "a request",
+    "de": "eine Anfrage"
+  },
+  "webHistory.entityRequestSecret": {
+    "en": "a protected value",
+    "de": "einen geschützten Wert"
+  },
+  "webHistory.entityDocEntry": {
+    "en": "a wiki entry",
+    "de": "einen Wiki-Eintrag"
+  },
+  "webHistory.entityDocSuggestion": {
+    "en": "a wiki suggestion",
+    "de": "einen Wiki-Vorschlag"
+  },
+  "webHistory.entityMemorySettings": {
+    "en": "the wiki settings",
+    "de": "die Wiki-Einstellungen"
+  },
+  "webHistory.entityMemoryImport": {
+    "en": "a wiki import",
+    "de": "einen Wiki-Import"
+  },
+  "webHistory.entityAiSettings": {
+    "en": "the AI settings",
+    "de": "die KI-Einstellungen"
+  },
+  "webHistory.entityMeetingSetting": {
+    "en": "the meeting settings",
+    "de": "die Meeting-Einstellungen"
+  },
+  "webHistory.entityAgentConnection": {
+    "en": "an agent connection",
+    "de": "eine Agent-Verbindung"
+  },
+  "webHistory.entityPushDevice": {
+    "en": "a device for notifications",
+    "de": "ein Gerät für Mitteilungen"
+  },
+  "webHistory.entityLogin": {
+    "en": "a sign-in",
+    "de": "einen Zugang"
+  },
+  "webHistory.entitySettings": {
+    "en": "the settings",
+    "de": "die Einstellungen"
+  },
+  "webHistory.entityCreated": {
+    "en": "added {entity}",
+    "de": "hat {entity} angelegt"
+  },
+  "webHistory.entityRemoved": {
+    "en": "removed {entity}",
+    "de": "hat {entity} entfernt"
+  },
+  "webHistory.taskStand": {
+    "en": "updated the summary of {ref}",
+    "de": "hat den Stand von {ref} aktualisiert"
+  },
+  "webHistory.languageChanged": {
+    "en": "changed their language",
+    "de": "hat die eigene Sprache geändert"
+  },
+  "webHistory.timeWeek": {
+    "en": "{change, select, submit {submitted the week of {week}} approve {approved the week of {week}} reject {returned the week of {week}} other {reopened the week of {week}}}",
+    "de": "{change, select, submit {hat die Woche ab {week} eingereicht} approve {hat die Woche ab {week} freigegeben} reject {hat die Woche ab {week} zurückgegeben} other {hat die Woche ab {week} wieder geöffnet}}"
+  },
+  "webHistory.timer": {
+    "en": "{change, select, start {started a timer} other {stopped a timer}}",
+    "de": "{change, select, start {hat einen Timer gestartet} other {hat einen Timer gestoppt}}"
+  },
+  "webHistory.ideaVoted": {
+    "en": "voted on {ref}",
+    "de": "hat über {ref} abgestimmt"
+  },
+  "webHistory.ideaRated": {
+    "en": "rated {ref}",
+    "de": "hat {ref} bewertet"
+  },
+  "webHistory.taskAccepted": {
+    "en": "accepted {ref}",
+    "de": "hat {ref} angenommen"
   }
 }

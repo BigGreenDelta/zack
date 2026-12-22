@@ -9,7 +9,7 @@ use crate::{
     ideas::{
         ConcludeExpDraft, DecisionDraft, ExpDialogMode, PlaybookDraft, PlaybookStepDraft,
         QuickIdeaDraft, StartDraftConfirm, StartExpDraft,
-        apply_playbook_to_draft, stage_tone_color,
+        apply_playbook_to_draft,
     },
 };
 use rune::ScrollSpec;
@@ -248,7 +248,7 @@ fn quick_idea_dialog(state: &State, draft: &QuickIdeaDraft, look: Look, size: (f
         let mut list = col().w_full().gap(4.0);
         for item in similar {
             let num = item.num;
-            let color = stage_tone_color(&item.stage);
+            let color = text_2();
             list = list.child(
                 row()
                     .key(format!("quick-similar-{num}"))
@@ -289,7 +289,7 @@ fn quick_idea_dialog(state: &State, draft: &QuickIdeaDraft, look: Look, size: (f
             .child(ghost("quick-idea-next", messages::desktop_idea_dialogs_save_and_next(), None, |s, tx| {
                 s.submit_quick_idea(false, tx);
             }))
-            .child(primary(state, "quick-idea-submit", messages::desktop_idea_dialogs_record(), 122.0, |s, tx| {
+            .child(primary(state, "quick-idea-submit", messages::desktop_idea_dialogs_record(), 100.0, |s, tx| {
                 s.play_user_sound(crate::preferences::Sound::Press);
                 s.submit_quick_idea(true, tx);
             })),

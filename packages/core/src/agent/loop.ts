@@ -6,6 +6,7 @@ import { AiUnavailable } from "../ai/problem.ts";
 import {
   type AreaState,
   defaultAreaIds,
+  listedArea,
   namespaceArea,
 } from "../area-definitions.ts";
 import {
@@ -150,7 +151,7 @@ function toolSpecs(tools: GroupedTool[]): AgentToolSpec[] {
 /** The default workspace catalog for callers without a session (e.g. evals). */
 export const agentTools = toolSpecs(
   groupedTools(manifest, (op) => {
-    const area = namespaceArea(op.name);
+    const area = listedArea(op.name);
     return (
       agentMayUse(op) &&
       (area === "core" || defaultAreaIds.some((id) => id === area))

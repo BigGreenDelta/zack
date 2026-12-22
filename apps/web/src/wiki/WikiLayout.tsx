@@ -5,6 +5,7 @@ import { useScope, useShortcut } from "../keyboard/registry";
 import { useShell } from "../shell/shell-state";
 import { Button } from "../ui/Button";
 import { cx } from "../ui/cx";
+import { SheetContent } from "../ui/Dialog";
 import { IconSidebar } from "../ui/icons";
 import { Tooltip } from "../ui/Tooltip";
 import { useWikiActions } from "./actions";
@@ -98,7 +99,12 @@ export function WikiLayout({
               <Drawer.Title className="sr-only">
                 {t("webWiki.seitenbaum")}
               </Drawer.Title>
-              <DocTree current={current} onNavigate={() => setDrawer(false)} />
+              <SheetContent>
+                <DocTree
+                  current={current}
+                  onNavigate={() => setDrawer(false)}
+                />
+              </SheetContent>
             </Drawer.Popup>
           </Drawer.Viewport>
         </Drawer.Portal>

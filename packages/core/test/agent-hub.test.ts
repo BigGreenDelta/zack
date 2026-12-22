@@ -1041,6 +1041,24 @@ async function connectFrom(
   return row.id;
 }
 
+it("registers a session that runs in a delegated T3 thread", async () => {
+  const connection = {
+    ...ctx(server),
+    connectionId: await connectFrom(server, "t3-station"),
+  };
+  const thread =
+    "thread:delegated-task:command%3Amcp%3A936afaa7-f86e-4c03-ba7f-63f8baa41416%3Adelegate-task%3Areview-1";
+  await expect(
+    call(connection, "session.touch", {
+      harness: "claude-code",
+      session: "t3-child",
+      thread,
+      machine: "t3-station",
+      state: "idle",
+    }),
+  ).resolves.toMatchObject({ id: expect.any(String) });
+});
+
 it("routes a stored key to the session that filed each batch on the asking installation", async () => {
   const local = {
     ...ctx(server),

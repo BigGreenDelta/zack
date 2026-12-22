@@ -127,7 +127,7 @@ impl Panel {
                 editor.value.text != original.as_deref().unwrap_or_default()
             }),
             PanelEditor::Menu => false,
-            PanelEditor::Link => self.extra.link.as_ref().is_some_and(|editor| !editor.input.text.is_empty() || editor.blocks),
+            PanelEditor::Link => self.extra.link.as_ref().is_some_and(|editor| !editor.input.text.is_empty() || editor.kind != Default::default()),
             PanelEditor::Closing => self.closing.as_ref().is_some_and(|field| !field.text.is_empty()),
             PanelEditor::Blocking => self.blocking.as_ref().is_some_and(|field| !field.text.is_empty()),
             PanelEditor::RunAnswer => self.extra.run_answer.as_ref().is_some_and(|(_, field)| !field.text.is_empty()),
@@ -590,6 +590,7 @@ impl State {
                 Response::Detail(id, result) => state.receive_detail(&id, result),
                 Response::Edited(outcome, snapshot) => state.finish(outcome, snapshot, tx),
                 Response::Loaded(api::Page::DateWords(target, text), result) => state.date_words(target, text, result, tx),
+                Response::Loaded(api::Page::TitleDate(text), result) => state.title_date_read(text, result, tx),
                 Response::Loaded(page, result) => state.loaded(page, result),
                 Response::OpenNotification(target, activation) => {
                     state.cancel_tray_quit();
@@ -616,6 +617,7 @@ impl State {
             desktop::badge(state.model.waiting());
         }
         state.search();
+        state.read_title_date(tx);
         changed |= state.poll_sources(clock, tx);
         changed |= state.poll_voice(clock, tx);
         changed |= state.poll_task_detail(clock, tx);
@@ -753,7 +755,7 @@ impl State {
             (Page::Moment(text), result) => self.snooze_read(text, result),
             (Page::Pulse, result) => self.pulse.loaded(result),
             // Read with the tx it needs where the worker answers (`date_words`).
-            (Page::DateWords(..), _) => {},
+            (Page::DateWords(..) | Page::TitleDate(_), _) => {},
             (Page::Timeline(slugs), result) => self.timeline_loaded(slugs, result),
             (Page::TimelineSource(id), result) => self.timeline_source_loaded(id, result),
             (Page::Graph(project), result) => self.graph_loaded(project, result),
@@ -775,7 +777,7 @@ impl State {
                     }
                 }
             }
-            (_, Ok(Loaded::Agents(_) | Loaded::Keys(_) | Loaded::Meetings(_) | Loaded::Crm(_) | Loaded::Requests(..) | Loaded::DateWords(_) | Loaded::Pulse(_) | Loaded::History(_) | Loaded::Timeline(_) | Loaded::TimelineSource(_) | Loaded::Graph(_) | Loaded::ProjectBrief(_) | Loaded::ProjectTasks(_) | Loaded::ArchivedProjects(_))) => {},
+            (_, Ok(Loaded::Agents(_) | Loaded::Keys(_) | Loaded::Meetings(_) | Loaded::Crm(_) | Loaded::Requests(..) | Loaded::DateWords(_) | Loaded::TitleDate(_) | Loaded::Pulse(_) | Loaded::History(_) | Loaded::Timeline(_) | Loaded::TimelineSource(_) | Loaded::Graph(_) | Loaded::ProjectBrief(_) | Loaded::ProjectTasks(_) | Loaded::ArchivedProjects(_))) => {},
             (Page::Sources(false), Ok(Loaded::Sources(sources))) => self.capture.recent = Some(Ok(sources)),
             (Page::Sources(false), Err(error)) => self.capture.recent = Some(Err(error)),
             (Page::Sources(true), Ok(Loaded::Sources(sources))) => self.checked_processing(sources),
@@ -1116,6 +1118,9 @@ impl State {
         if self.voice.recording.is_some() || self.voice.busy() {
             return;
         }
+        if self.composer_waits_for_date(keep, tx) {
+            return;
+        }
         let task = composer::effective(self);
         if task.options.as_ref().is_some_and(|options| options.len() == 1) {
             self.error = Some(messages::desktop_app_answers_minimum().into());
@@ -1254,7 +1259,7 @@ impl State {
         let edit = match (task.status, next) {
             (Status::Draft, Status::Todo) => Edit::Approve(task),
             (Status::Draft, Status::Done) => Edit::Reject(task),
-            (Status::Draft, _) => return,
+            (Status::Draft, next) if next != Status::Backlog => return,
             (Status::Review, Status::Done) => Edit::Approve(task),
             _ => Edit::Status(task, next, None),
         };
@@ -1491,7 +1496,9 @@ impl State {
             }
             Edit::Drafts { card, approve, rows } => {
                 for task in Edit::draft_tasks(card, rows) {
-                    self.model.move_task(&task.id, if *approve { Status::Todo } else { Status::Trash });
+                    if let Some(status) = card.bundle_status(&task, *approve) {
+                        self.model.move_task(&task.id, status);
+                    }
                 }
                 self.model.remove_rows(&card.id, rows);
             }
@@ -2845,6 +2852,27 @@ mod capture_draft_tests {
                 assert_eq!(rt.state.keys.add.as_ref().unwrap().name.text, "FIXTURE_KEY");
             } else {
                 assert_eq!(rt.state.time.modal_entry.as_ref().unwrap().description.text, "Notiz aus der Probe");
+            }
+        }
+    }
+
+    #[test]
+    fn the_undo_notice_stays_clear_of_a_sheets_buttons() {
+        for width in [1180.0, 820.0] {
+            for sheet in ["asse-detail-sheet", "task-panel"] {
+                let mut state = mock_state();
+                if sheet == "task-panel" {
+                    state.open_task(42, &mut Tx::default());
+                } else {
+                    views::asse::scene_detail(&mut state);
+                }
+                state.notice("Lichtpartitur angelegt", true);
+                let mut rt = rune::Runtime::new(state, views::root, (width, 700.0), rune::Env::new(true, 1.0));
+                for time in [0.0, 0.5, 1.0, 1.5] { rt.frame(time); }
+                let rect = |key: &str| rt.elements().iter().find(|e| e.key.as_deref() == Some(key)).map(|e| e.rect)
+                    .unwrap_or_else(|| panic!("{key} at {width}"));
+                let ([left, _, notice, _], [side, ..]) = (rect("activity-toast"), rect(sheet));
+                assert!(left >= 0.0 && left + notice <= side, "{sheet} at {width}: {left}+{notice} over {side}");
             }
         }
     }

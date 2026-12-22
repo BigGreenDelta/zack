@@ -1,4 +1,4 @@
-import { formatDayMonthYear, type Language, t } from "@zack/i18n";
+import { formatDate, formatDayMonthYear, type Language, t } from "@zack/i18n";
 import type { Access } from "./access.ts";
 import type {
   MemoryDigestLine,
@@ -27,7 +27,17 @@ export type AgentConnectedData =
       agentHandle: string;
       level: Access;
     }
-  | { kind: "reused_pairing"; agentHandle: string | null };
+  | { kind: "reused_pairing"; agentHandle: string | null }
+  | {
+      /** The agent asked for new access and its sign-in is gone. */
+      kind: "lost";
+      connectionId: string;
+      /** The connection's own label: "Codex auf werkbank-7". */
+      client: string;
+      agentHandle: string;
+      /** When it last worked. */
+      since: string;
+    };
 
 export type TimeBudgetData = {
   projectName: string;
@@ -143,6 +153,12 @@ export function formatAgentConnected(
         })
       : t(language, "serverInbox.pairingReused");
   }
+  if (data.kind === "lost")
+    return t(language, "serverInbox.agentLost", {
+      client: data.client,
+      handle: data.agentHandle,
+      since: formatDayMonthYear(language, data.since),
+    });
   return t(language, "serverInbox.agentConnected", {
     actor: data.actorName,
     harness: data.harness,
@@ -430,6 +446,27 @@ export function localizeInboxRow<
         ),
       };
     }
+    if (
+      meta.kind === "lost" &&
+      typeof meta.connectionId === "string" &&
+      typeof meta.client === "string" &&
+      typeof meta.agentHandle === "string" &&
+      typeof meta.since === "string"
+    )
+      return {
+        ...row,
+        meetingLate,
+        title: formatAgentConnected(
+          {
+            kind: "lost",
+            connectionId: meta.connectionId,
+            client: meta.client,
+            agentHandle: meta.agentHandle,
+            since: meta.since,
+          },
+          language,
+        ),
+      };
     if (meta.kind === "reused_pairing") {
       return {
         ...row,
@@ -749,6 +786,29 @@ export function requestOptionLabel(
     : option;
 }
 
+/**
+ * A session waiting in a terminal, worded so its person knows where to go:
+ * the folder (its last two parts, a worktree's own name says little), the
+ * machine and since when. Never the command or its arguments.
+ */
+export function promptWaiting(
+  prompt: NonNullable<RequestCopyRow["prompt"]>,
+  language: Language,
+) {
+  if (prompt.interactive || !prompt.label || !prompt.since) return undefined;
+  return t(language, "serverInbox.promptWaiting", {
+    folder:
+      prompt.cwd.split(/[\\/]/).filter(Boolean).slice(-2).join("/") || "/",
+    machine: prompt.machine,
+    time: formatDate(language, prompt.since, {
+      hour: "2-digit",
+      minute: "2-digit",
+      timeZone: "Europe/Berlin",
+    }),
+    label: prompt.label,
+  });
+}
+
 export function renderRequestCopy<T extends RequestCopyRow>(
   row: T,
   language: Language,
@@ -768,7 +828,7 @@ export function renderRequestCopy<T extends RequestCopyRow>(
         (Object.values(copy).some(Boolean) ? copy : undefined),
       question: row.recoveryRunId
         ? t(language, "serverInbox.recoveryQuestion")
-        : q.question,
+        : ((row.prompt && promptWaiting(row.prompt, language)) ?? q.question),
       activity: copy.activity
         ? t(language, `serverInbox.${copy.activity}`)
         : q.activity,

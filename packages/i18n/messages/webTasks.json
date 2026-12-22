@@ -883,10 +883,6 @@
     "en": "Link type",
     "de": "Art der Verknüpfung"
   },
-  "webTasks.taskBlocks": {
-    "en": "{taskId} blocks",
-    "de": "{taskId} blockiert"
-  },
   "webTasks.nothingFound": {
     "en": "Nothing found.",
     "de": "Nichts gefunden."
@@ -1027,6 +1023,10 @@
     "en": "{count} done by agents",
     "de": "{count} von Agents erledigt"
   },
+  "webTasks.pulseDoneAll": {
+    "en": "{count} done for you",
+    "de": "{count} für dich erledigt"
+  },
   "webTasks.pulseUnblocked": {
     "en": "{count} unblocked",
     "de": "{count} entblockt"
@@ -1038,5 +1038,13 @@
   "webTasks.pulseUnblockedGroup": {
     "en": "Ready again",
     "de": "Wieder frei"
+  },
+  "webTasks.waitsFor": {
+    "en": "Waiting for {tasks}",
+    "de": "Wartet auf {tasks}"
+  },
+  "webTasks.historyAccepted": {
+    "en": "accepted it",
+    "de": "hat sie angenommen"
   }
 }

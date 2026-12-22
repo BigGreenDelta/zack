@@ -575,6 +575,10 @@
     "en": "New agent",
     "de": "Neuer Agent"
   },
+  "webInbox.agentLostEyebrow": {
+    "en": "Reconnect agent",
+    "de": "Agent neu verbinden"
+  },
   "webInbox.agentFallbackTitle": {
     "en": "An agent is connected",
     "de": "Ein Agent ist verbunden"
@@ -987,6 +991,10 @@
     "en": "Mention",
     "de": "Erwähnung"
   },
+  "webInbox.eyebrowBlocker": {
+    "en": "Blocked on you",
+    "de": "Wartet auf dich"
+  },
   "webInbox.eyebrowExperiment": {
     "en": "Experiment",
     "de": "Experiment"
@@ -1055,6 +1063,10 @@
     "en": "Mentioned you.",
     "de": "Hat dich erwähnt."
   },
+  "webInbox.askBlocker": {
+    "en": "Is this resolved?",
+    "de": "Ist das gelöst?"
+  },
   "webInbox.askExperiment": {
     "en": "Review experiment",
     "de": "Experiment auswerten"
@@ -1103,6 +1115,14 @@
     "en": "{who} is waiting for your reply. Meanwhile: {meanwhile}",
     "de": "{who} wartet auf deine Antwort. Währenddessen: {meanwhile}"
   },
+  "webInbox.whyLate": {
+    "en": "{who} went on without your reply. A late one still arrives.",
+    "de": "{who} hat ohne deine Antwort weitergemacht. Eine späte Antwort kommt noch an."
+  },
+  "webInbox.answerAnyway": {
+    "en": "Answer anyway",
+    "de": "Trotzdem antworten"
+  },
   "webInbox.whyApproval": {
     "en": "{who} reports this as done.",
     "de": "{who} meldet das als fertig."
@@ -1118,6 +1138,10 @@
   "webInbox.whyMention": {
     "en": "{who} mentioned you. Nothing waits for you.",
     "de": "{who} hat dich erwähnt. Nichts wartet auf dich."
+  },
+  "webInbox.whyBlocker": {
+    "en": "{who} can’t continue without you.",
+    "de": "{who} kommt ohne dich nicht weiter."
   },
   "webInbox.whyExperiment": {
     "en": "The experiment is due.",
@@ -1160,8 +1184,8 @@
     "de": "{who} übergibt dir diese Aufgabe zur Prüfung."
   },
   "webInbox.whyPrompt": {
-    "en": "{who}: a session is running. Nothing is waiting for you.",
-    "de": "{who}: eine Sitzung läuft. Nichts wartet auf dich."
+    "en": "{who}: a session is waiting in its terminal.",
+    "de": "{who}: eine Sitzung wartet in ihrem Terminal."
   },
   "webInbox.whyTookOver": {
     "en": "You took over this handover.",
@@ -1270,6 +1294,54 @@
   "webInbox.undoAccepted": {
     "en": "Accepted",
     "de": "Angenommen"
+  },
+  "webInbox.optionResolved": {
+    "en": "Resolved",
+    "de": "Gelöst"
+  },
+  "webInbox.optionResolvedHint": {
+    "en": "work goes on",
+    "de": "geht weiter"
+  },
+  "webInbox.undoResolved": {
+    "en": "Blocker cleared",
+    "de": "Blockade gelöst"
+  },
+  "webInbox.assignments": {
+    "en": "{count, plural, one {# task from {who}} other {# tasks from {who}}}",
+    "de": "{count, plural, one {# Aufgabe von {who}} other {# Aufgaben von {who}}}"
+  },
+  "webInbox.whyAssignments": {
+    "en": "{who} gave you these tasks. They are already on your list.",
+    "de": "{who} hat dir diese Aufgaben gegeben. Sie stehen schon in deiner Liste."
+  },
+  "webInbox.askAssignments": {
+    "en": "Will you take them all on?",
+    "de": "Übernimmst du alle?"
+  },
+  "webInbox.assignmentsHint": {
+    "en": "Tick tasks to accept or hand back only those. Space selects, 1 to 3 decides.",
+    "de": "Hake Aufgaben an, um nur diese anzunehmen oder zurückzugeben. Mit Space wählst du, mit 1 bis 3 entscheidest du."
+  },
+  "webInbox.assignmentsAcceptAll": {
+    "en": "Accept all",
+    "de": "Alle annehmen"
+  },
+  "webInbox.assignmentsAccept": {
+    "en": "Accept {count}",
+    "de": "{count} annehmen"
+  },
+  "webInbox.assignmentsHandBack": {
+    "en": "Hand back {count}",
+    "de": "{count} zurückgeben"
+  },
+  "webInbox.assignmentsAccepted": {
+    "en": "{count, plural, one {# task accepted} other {# tasks accepted}}",
+    "de": "{count, plural, one {# Aufgabe angenommen} other {# Aufgaben angenommen}}"
+  },
+  "webInbox.assignmentsHandedBack": {
+    "en": "{count, plural, one {# task handed back} other {# tasks handed back}}",
+    "de": "{count, plural, one {# Aufgabe zurückgegeben} other {# Aufgaben zurückgegeben}}"
   },
   "webInbox.undoBacklog": {
     "en": "Moved to Backlog",
@@ -1451,6 +1523,10 @@
     "en": "By",
     "de": "Bis"
   },
+  "webInbox.detailSession": {
+    "en": "Where",
+    "de": "Wo"
+  },
   "webInbox.loadFailed": {
     "en": "The request couldn’t be loaded.",
     "de": "Die Anfrage konnte nicht geladen werden."
@@ -1606,5 +1682,13 @@
   "webInbox.snoozed": {
     "en": "Back on {when}",
     "de": "Kommt wieder: {when}"
+  },
+  "webInbox.reviewProposals": {
+    "en": "Go through them",
+    "de": "Durchgehen"
+  },
+  "webInbox.meetingAskTeam": {
+    "en": "The team sees only what you accept.",
+    "de": "Das Team sieht nur, was du annimmst."
   }
 }

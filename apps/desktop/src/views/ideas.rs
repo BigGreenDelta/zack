@@ -1,5 +1,6 @@
 use crate::i18n::messages;
 use super::*;
+use super::context::Item;
 use crate::{
     api::ideas::{
         ExperimentItem, IdeaListItem, PlaybookItem, decision_reason_label, find_similar,
@@ -7,7 +8,7 @@ use crate::{
     },
     ideas::{
         ArchiveFilter, ArchiveSort, DecisionDraft, IdeaAction, IdeaTab, PipelineCol,
-        PlaybookDraft, WandFilter, WandSort, stage_tone_color,
+        PlaybookDraft, WandFilter, WandSort,
     },
 };
 use rune::{Drag, Phase, ScrollSpec};
@@ -20,9 +21,8 @@ pub(super) fn clean_math(text: &str) -> String {
     text.replace('≥', ">=").replace('≤', "<=")
 }
 
-pub fn view(state: &State, look: Look, window_w: f32) -> El {
-    let rail_w = if state.shell.compact { 64.0 } else { RAIL };
-    let content_w = (window_w - rail_w - 56.0).max(480.0);
+pub fn view(state: &State, look: Look) -> El {
+    let content_w = (bar::room(look, 1180.0) - 32.0).max(480.0);
 
     if state.ideas.open.is_some() {
         return super::idea_detail::view(state, look, content_w);
@@ -32,11 +32,11 @@ pub fn view(state: &State, look: Look, window_w: f32) -> El {
         Some(Ok(bundle)) => bundle,
         Some(Err(err)) => {
             return wrap_page(
-                content_w,
+                look,
                 col()
                     .w_full()
                     .gap(16.0)
-                    .child(header(messages::nav_ideas(), None, None))
+                    .child(header(messages::nav_ideas(), None, None).px(0.0))
                     .child(
                         tile(col().key("ideas-error").w_full().padding(20.0).gap(12.0).radius(18.0))
                             .child(label(messages::desktop_ideas_load_failed(), TITLE, text_1()))
@@ -52,11 +52,11 @@ pub fn view(state: &State, look: Look, window_w: f32) -> El {
         }
         None => {
             return wrap_page(
-                content_w,
+                look,
                 col()
                     .w_full()
                     .gap(16.0)
-                    .child(header(messages::nav_ideas(), Some(messages::desktop_ideas_loading().into()), None)),
+                    .child(header(messages::nav_ideas(), Some(messages::desktop_ideas_loading().into()), None).px(0.0)),
             );
         }
     };
@@ -79,15 +79,7 @@ pub fn view(state: &State, look: Look, window_w: f32) -> El {
 
     let head = col()
         .w_full()
-        .gap(12.0)
-        .pb(16.0)
-        .child(
-            col()
-                .w_full()
-                .gap(4.0)
-                .child(label(messages::nav_ideas(), PAGE, text_1()))
-                .child(label(lede, META, text_2())),
-        )
+        .child(header(messages::nav_ideas(), Some(lede), None).px(0.0))
         .child(view_switch(state));
 
     let content = match state.ideas.tab {
@@ -99,39 +91,23 @@ pub fn view(state: &State, look: Look, window_w: f32) -> El {
         IdeaTab::Vorlagen => playbooks_view(state, &overview.playbooks, content_w),
     };
 
-    wrap_page(content_w, col().key("ideas-page").w_full().child(head).child(content))
+    wrap_page(look, col().key("ideas-page").w_full().child(head).child(content))
 }
 
-/// Wand and Archiv as tabs, the other views behind "Mehr Ansichten" (lit with the open one's
-/// name); the web shows them in a menu, the desktop unfolds them in place.
+/// Wand and Archiv as tabs, the other views behind "…" (which carries the open one's name).
 fn view_switch(state: &State) -> El {
-    let segment = |tab: IdeaTab, active: bool| {
-        super::projects::selected_button(
-            ghost(&format!("idea-tab-{}", tab.slug()), tab.switch_label(), None, move |s, tx| s.set_idea_tab(tab, tx))
-                .role("tab")
-                .help(tab.hint()),
-            active,
-        )
+    let shown = state.ideas.tab;
+    let tabs = IdeaTab::TABS.into_iter().map(|tab| {
+        bar::segment(&format!("idea-tab-{}", tab.slug()), tab.switch_label(), tab.hint(), shown == tab, move |s, tx| s.set_idea_tab(tab, tx))
+    }).collect();
+    let more = bar::More {
+        key: "idea-tab-more",
+        hint: messages::desktop_ideas_more_views(),
+        open: IdeaTab::MORE.into_iter().find(|tab| *tab == shown).map(IdeaTab::label),
     };
-    let mut tabs = row().key("ideas-tabs").role("tablist").w_full().gap(5.0).flex_wrap();
-    for tab in IdeaTab::TABS {
-        tabs = tabs.child(segment(tab, state.ideas.tab == tab));
-    }
-    let toggle = |s: &mut State, _: &mut Tx| s.ideas.more_open = !s.ideas.more_open;
-    let more = match IdeaTab::MORE.into_iter().find(|tab| *tab == state.ideas.tab) {
-        Some(open) => super::projects::selected_button(
-            ghost("idea-tab-more", open.label(), Some(&icons::MORE), toggle).help(messages::desktop_ideas_more_views()),
-            true,
-        ),
-        None => round("idea-tab-more", messages::desktop_ideas_more_views(), &icons::MORE, toggle),
-    };
-    tabs = tabs.child(more);
-    if state.ideas.more_open {
-        for tab in IdeaTab::MORE.into_iter().filter(|tab| *tab != state.ideas.tab) {
-            tabs = tabs.child(segment(tab, false));
-        }
-    }
-    tabs
+    bar::tabs("ideas-tabs", tabs, Some((more, Box::new(|state| {
+        IdeaTab::MORE.into_iter().map(|tab| Item::new(tab.label(), move |s, tx| s.set_idea_tab(tab, tx)).checked(state.ideas.tab == tab)).collect()
+    }))))
 }
 
 /// A row with a chevron that opens its body in place (the web's `Fold` and `FoldCard`); which
@@ -166,18 +142,16 @@ pub(super) fn fold(state: &State, key: &str, summary: El, body: El) -> El {
     out
 }
 
-fn wrap_page(content_w: f32, body: El) -> El {
-    let max_w = content_w.clamp(560.0, 1180.0);
+pub(super) fn wrap_page(look: Look, body: El) -> El {
     col()
         .w_full()
         .grow(1.0)
         .min_h(0.0)
-        .px(28.0)
+        .pl(bar::edge(look) + 16.0)
         .pb(32.0)
-        .items_center()
         .scroll(ScrollSpec { stick_bottom: false })
         .scroll_edge_fade(20.0)
-        .child(col().w_full().max_w(max_w).child(body))
+        .child(col().w((bar::room(look, 1180.0) - 32.0).max(480.0)).child(body))
 }
 
 fn chip_btn(
@@ -218,7 +192,7 @@ fn wand_view(state: &State, bundle: &crate::api::ideas::IdeasBundle, content_w: 
     let similar = find_similar(&state.ideas.wand_title.text, &bundle.all);
 
     // Fast capture bar
-    let mut capture = tile(col().key("wand-capture").w_full().padding(14.0).gap(10.0).radius(20.0))
+    let mut capture = col().key("wand-capture").w_full().gap(10.0)
         .child(
             row()
                 .w_full()
@@ -567,13 +541,13 @@ fn wand_card(state: &State, item: &IdeaListItem) -> El {
         .gap(8.0)
         .center_y()
         .child(label(format!("I-{num}"), MONO, text_3()))
-        .child(super::lists::capsule(stage_label(&item.stage), stage_tone_color(&item.stage)));
+        .child(super::lists::capsule(stage_label(&item.stage), text_2()));
     if item.creator_kind.as_deref() == Some("agent") {
         top = top.child(
             row()
                 .gap(4.0)
                 .center_y()
-                .child(icon(&icons::SPARK, 11.0, strom()))
+                .child(icon(&icons::SPARK, 11.0, text_3()))
                 .child(label(item.creator.as_deref().unwrap_or("agent"), MONO, text_3())),
         );
     }
@@ -597,12 +571,12 @@ fn wand_card(state: &State, item: &IdeaListItem) -> El {
 
     let mut stats = row().w(0.0).grow(1.0).min_w(0.0).gap(6.0).flex_wrap().center_y();
     if item.evidence.einsatz > 0 {
-        stats = stats.child(label(messages::desktop_ideas_commitment_count(item.evidence.einsatz as i64), META_STRONG, minze()));
+        stats = stats.child(label(messages::desktop_ideas_commitment_count(item.evidence.einsatz as i64), META, text_2()));
     } else if item.evidence.meinung > 0 {
         stats = stats.child(label(messages::desktop_ideas_opinion_count(item.evidence.meinung as i64), META, text_3()));
     }
     if item.running_experiments > 0 {
-        let col_c = if item.overdue_experiments > 0 { glut_ink() } else { strom() };
+        let col_c = if item.overdue_experiments > 0 { glut_ink() } else { text_2() };
         stats = stats.child(label(messages::desktop_ideas_running_experiment_count(item.running_experiments as i64), META, col_c));
     }
     let mut footer = row().w_full().gap(8.0).center_y().pt(4.0).child(stats);
@@ -696,12 +670,6 @@ fn pipeline_view(state: &State, content_w: f32) -> El {
     for (idx, col_kind) in PipelineCol::ALL.into_iter().enumerate() {
         let items = &cols[idx];
         let over_limit = col_kind == PipelineCol::Validierung && items.len() > 3;
-        let dot_color = match col_kind {
-            PipelineCol::Funke => contrast().alpha(0.45),
-            PipelineCol::Auswahl => strom(),
-            PipelineCol::Validierung => if over_limit { bernstein() } else { minze() },
-            PipelineCol::Entschieden => silber(),
-        };
         let is_drop = state.ideas.pipeline_drop == Some(col_kind);
 
         let mut col_el = col()
@@ -725,7 +693,6 @@ fn pipeline_view(state: &State, content_w: f32) -> El {
                     .py(6.0)
                     .gap(8.0)
                     .center_y()
-                    .child(bead(dot_color, 8.0))
                     .child(label(col_kind.label(), META_STRONG, text_1()))
                     .child(label(
                         items.len().to_string(),
@@ -806,7 +773,7 @@ fn pipeline_card(state: &State, item: &IdeaListItem, col_kind: PipelineCol, col_
         .center_y()
         .child(label(format!("I-{num}"), MONO, text_3()));
     if col_kind == PipelineCol::Entschieden {
-        head = head.child(super::lists::capsule(stage_label(&item.stage), stage_tone_color(&item.stage)));
+        head = head.child(super::lists::capsule(stage_label(&item.stage), text_2()));
     }
     head = head
         .child(el().grow(1.0))
@@ -814,13 +781,13 @@ fn pipeline_card(state: &State, item: &IdeaListItem, col_kind: PipelineCol, col_
 
     let mut foot = row().w_full().gap(6.0).center_y();
     if item.evidence.einsatz > 0 {
-        foot = foot.child(label(messages::desktop_ideas_commitment_count(item.evidence.einsatz as i64), META_STRONG, minze()));
+        foot = foot.child(label(messages::desktop_ideas_commitment_count(item.evidence.einsatz as i64), META, text_2()));
     }
     if item.running_experiments > 0 {
         foot = foot.child(label(
             messages::desktop_ideas_experiment_count_short(item.running_experiments),
             META,
-            if item.overdue_experiments > 0 { glut_ink() } else { strom() },
+            if item.overdue_experiments > 0 { glut_ink() } else { text_2() },
         ));
     }
     foot = foot.child(el().grow(1.0));
@@ -1009,28 +976,12 @@ pub fn scatter_matrix(
             .clip_rounded(20.0),
     );
 
-    // Quadrant radial highlight
-    if spec.highlight_top_right {
-        canvas = canvas.child(
-            el().absolute(plot_w * 0.5, 0.0)
-                .size(plot_w * 0.5, plot_h * 0.5)
-                .radial_gradient(
-                    [1.0, 0.0],
-                    [plot_w * 0.6, plot_h * 0.6],
-                    [(0.0, glut().alpha(0.16)), (1.0, Color::TRANSPARENT)],
-                ),
-        );
-    } else {
-        canvas = canvas.child(
-            el().absolute(0.0, 0.0)
-                .size(plot_w * 0.5, plot_h * 0.5)
-                .radial_gradient(
-                    [0.0, 0.0],
-                    [plot_w * 0.6, plot_h * 0.6],
-                    [(0.0, minze().alpha(0.13)), (1.0, Color::TRANSPARENT)],
-                ),
-        );
-    }
+    // The quarter worth going for, a shade lighter.
+    canvas = canvas.child(
+        el().absolute(if spec.highlight_top_right { plot_w * 0.5 } else { 0.0 }, 0.0)
+            .size(plot_w * 0.5, plot_h * 0.5)
+            .fill(fill_1()),
+    );
 
     // Crosshairs + subtle 5x5 grid lines
     canvas = canvas
@@ -1398,7 +1349,7 @@ fn matrix_view(state: &State, content_w: f32) -> El {
                             .child(label(format!("I-{num}"), MONO, text_3()))
                             .child(label(&item.title, META, text_1()).max_w(190.0).truncate()),
                     )
-                    .child(super::lists::capsule(stage_label(&item.stage), stage_tone_color(&item.stage)))
+                    .child(super::lists::capsule(stage_label(&item.stage), text_2()))
                     .child(ghost(&format!("matrix-place-{num}"), messages::desktop_ideas_place(), None, move |s, tx| {
                         s.submit_idea(
                             "idea.rate",
@@ -1797,33 +1748,15 @@ fn archive_view(state: &State, content_w: f32) -> El {
     let me_handle = state.model.data.as_ref().map_or("", |d| d.me.handle.as_str());
     let rows = state.ideas.archive_rows(me_handle);
 
-    let mut filters = row().gap(6.0).flex_wrap();
-    for f in ArchiveFilter::ALL {
-        filters = filters.child(chip_btn(
-            &format!("arch-filter-{f:?}"),
-            f.label(),
-            state.ideas.archive_filter == f,
-            move |s, _| s.ideas.archive_filter = f,
-        ));
-    }
-
-    let top = row()
-        .w_full()
-        .gap(10.0)
-        .center_y()
-        .flex_wrap()
-        .child(filters)
+    let top = bar::toolbar("archive-tools").pb(0.0).flex_wrap()
+        .child(bar::segments(ArchiveFilter::ALL.into_iter().map(|f| {
+            bar::segment(&format!("arch-filter-{f:?}"), f.label(), f.label(), state.ideas.archive_filter == f, move |s, _| s.ideas.archive_filter = f)
+        }).collect()))
         .child(el().grow(1.0))
         .child(
-            input(
-                &state.ideas.archive_query,
-                "archive-search",
-                messages::desktop_ideas_search(),
-                messages::desktop_ideas_search_archive_placeholder(),
-            )
-            .w(if content_w < 680.0 { 240.0 } else { 300.0 })
-            .h(36.0)
-            .on_edit(|s: &mut State| &mut s.ideas.archive_query),
+            bar::search(&state.ideas.archive_query, "archive-search", messages::desktop_ideas_search(), if content_w < 680.0 { 200.0 } else { 260.0 })
+                .placeholder(messages::desktop_ideas_search_archive_placeholder(), text_2())
+                .on_edit(|s: &mut State| &mut s.ideas.archive_query),
         );
 
     let page = col().key("archive-view").w_full().gap(14.0).child(top);
@@ -1865,16 +1798,7 @@ fn archive_view(state: &State, content_w: f32) -> El {
         cell
     };
 
-    let mut table = tile(
-        col()
-            .key("archive-table")
-            .w_full()
-            .min_w(TABLE_MIN_WIDTH)
-            .padding(8.0)
-            .gap(2.0)
-            .radius(18.0),
-    )
-    .child(
+    let mut table = col().key("archive-table").w_full().min_w(TABLE_MIN_WIDTH).gap(2.0).child(
         row()
             .w_full()
             .px(8.0)
@@ -1967,7 +1891,7 @@ fn archive_view(state: &State, content_w: f32) -> El {
                     .child(title_col)
                     .child(el().w(96.0).px(4.0).child(super::lists::capsule(
                         stage_label(&item.stage),
-                        stage_tone_color(&item.stage),
+                        text_2(),
                     )))
                     .child(
                         el().w(EVIDENCE_WIDTH).px(4.0).child(
@@ -1975,7 +1899,7 @@ fn archive_view(state: &State, content_w: f32) -> El {
                                 evidence_text,
                                 META,
                                 if item.evidence.einsatz > 0 {
-                                    minze()
+                                    text_1()
                                 } else {
                                     text_3()
                                 },

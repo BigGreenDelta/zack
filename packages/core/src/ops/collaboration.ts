@@ -6,6 +6,7 @@ import {
   isNotNull,
   isNull,
   lte,
+  ne,
   or,
   sql,
 } from "drizzle-orm";
@@ -26,6 +27,7 @@ import {
   inboxCardKey,
   inboxCards,
   inboxRowRole,
+  reconnectAction,
 } from "../inbox-cards.ts";
 import { localizeInboxRow } from "../inbox-copy.ts";
 import { languageOfActor } from "../language.ts";
@@ -55,7 +57,7 @@ import {
   portfolioChangePreview,
 } from "./portfolio-fields.ts";
 import { recordSql } from "./records.ts";
-import { requestParticipant } from "./request-access.ts";
+import { requestExpiredSql, requestParticipant } from "./request-access.ts";
 import { recordTaskRunText } from "./requests.ts";
 import {
   getRoutine,
@@ -321,6 +323,8 @@ export type InboxListing = {
   cleared?: boolean;
   includeAllKinds?: boolean;
   includeSnoozed?: boolean;
+  /** The reader draws one sender's assignments as one card (`isAssignmentsCard`). */
+  bundles?: boolean;
   limit?: number;
   cursor?: string;
 };
@@ -331,7 +335,7 @@ export type InboxListing = {
  */
 async function inboxReader(
   ctx: Pick<OpContext, "db" | "actor" | "now" | "readerLanguage">,
-  { cleared, includeAllKinds, includeSnoozed }: InboxListing,
+  { cleared, includeAllKinds, includeSnoozed, bundles }: InboxListing,
   /** Leave out the long texts, for a caller that only counts the cards. */
   countOnly = false,
 ) {
@@ -340,7 +344,7 @@ async function inboxReader(
   const nowIso = ctx.now.toISOString();
   const viewerId = ctx.actor.id;
   const taskRecord = recordSql(s.task, creator, assignee);
-  const requestExpired = sql`(${s.request.fallbackAt} is not null or ${s.request.deadline} <= ${nowIso})`;
+  const requestExpired = requestExpiredSql(ctx.now);
   // inbox-cards.ts takenOver, by this viewer.
   const requestTookOver = sql`coalesce(coalesce(${s.request.handoff}->>'recoveredRunId', '') <> '' and ${s.request.targetId} = ${viewerId} and ${s.request.reviewerId} = ${s.request.targetId} and ${s.request.decision} = 'once', false)`;
   const requestWithdrawn = sql`(${s.request.question}->'withdrawal' is not null and ${s.request.question}->'withdrawal' <> 'null'::jsonb)`;
@@ -362,10 +366,14 @@ async function inboxReader(
   // inbox-cards.ts ownAgentDraft: a draft of this person's own agent waits for nobody.
   const creatorDisabled = sql<boolean>`(${creator.disabledAt} is not null)`;
   const ownAgentDraft = sql<boolean>`coalesce(${creator.kind} = 'agent' and ${creator.ownerId} = ${viewerId} and not ${creatorOwnerApproves} and not ${creatorDisabled}, false)`;
+  // Whoever put the task on this person's list, who need not have made it.
+  const assigner = alias(s.actor, "inbox_assigner");
+  const assignedByColleague = sql<boolean>`coalesce(${assigner.kind} = 'human' and ${assigner.id} <> ${creator.ownerId}, false)`;
   // SQL mirror of inboxRowRole (inbox-cards.ts), so waiting rows are selected
   // before non-waiting rows and never crowded out by settled/informational rows.
   const waitingSql = sql<boolean>`case
     when ${s.inboxItem.action} in ('withdrawn', ${areaReviewAction}) then false
+    when ${s.inboxItem.kind} = 'agent_connected' and ${s.inboxItem.action} = ${reconnectAction} then true
     when ${s.inboxItem.kind} in ('notice', 'agent_connected', 'key_ended', 'doc_change', 'time_rejected', 'time_runaway', 'time_budget', 'time_reminder') then false
     when ${s.inboxItem.kind} = 'memory_digest' then ${digestWaits}
     when ${s.inboxItem.requestId} is not null then case
@@ -375,15 +383,12 @@ async function inboxReader(
         or ${s.request.closedAt} is not null
         or ${s.request.answeredAt} is not null then false
       when coalesce(${s.request.reviewerId}, ${s.request.ownerId}) <> ${viewerId} then false
-      when ${s.request.approval} is not null then not ${requestExpired}
-      when ${s.request.action} is not null then not ${requestExpired}
-      when ${s.request.clarify} is not null then true
+      when ${requestExpired} then false
+      when ${s.request.approval} is not null or ${s.request.action} is not null then true
       when ${s.request.handoff} is not null and ${s.request.targetId} is not null and not ${requestTookOver}
-        then not (${requestExpired} or ${s.request.decision} is not null)
-      when ${requestExpired} and (${requestTookOver} or ${s.request.handoff}->>'form' = 'credential' or ${s.request.recoveryRunId} is not null) then false
+        then ${s.request.decision} is null
       when coalesce(${s.request.handoff}->>'capability', '') <> '' and ${s.request.targetId} is null and ${s.request.handoff}->>'ownerNotifiedAt' is null then false
-      when coalesce((${s.request.question}->>'multiple')::boolean, false) then true
-      when ${s.request.prompt} is not null and (coalesce((${s.request.prompt}->>'interactive')::boolean, false) = false or ${requestExpired}) then false
+      when ${s.request.prompt} is not null then coalesce((${s.request.prompt}->>'interactive')::boolean, false)
       else true
     end
     when ${s.inboxItem.kind} = 'meeting' then (${s.meeting.state} = 'asking' or ${meetingOpenProposals})
@@ -393,7 +398,8 @@ async function inboxReader(
       when ${s.inboxItem.kind} = 'draft' then not (${taskRecord} or ${ownAgentDraft})
       when ${s.inboxItem.kind} = 'assigned' and ${s.inboxItem.commentId} is null
         and ${creator.kind} = 'agent' and ${creator.ownerId} is not null
-        and (${creator.ownerId} = ${viewerId} or ${creator.ownerId} = ${assignee.ownerId}) then false
+        and (${creator.ownerId} = ${viewerId} or ${creator.ownerId} = ${assignee.ownerId})
+        and not ${assignedByColleague} then false
       else true
     end
     when ${s.inboxItem.kind} = 'time_submitted' then ${s.timeWeek.week} is not null
@@ -403,7 +409,7 @@ async function inboxReader(
   // names both); the sort still puts people's own items first.
   const assignmentOwner = alias(s.actor, "inbox_assignment_owner");
   const assignmentAgent = alias(s.actor, "inbox_assignment_agent");
-  const sortFromKind = sql`coalesce(${portfolioAuthor.kind}, ${author.kind}, ${creator.kind}, ${ideaCommentAuthor.kind}, ${ideaCreator.kind})`;
+  const sortFromKind = sql`coalesce(${portfolioAuthor.kind}, ${author.kind}, ${assigner.kind}, ${creator.kind}, ${ideaCommentAuthor.kind}, ${ideaCreator.kind})`;
   const delegated = sql`${s.inboxItem.meta}->>'assignmentOwnerId' is not null`;
   const [areas, viewerLanguage] = await Promise.all([
     readAreas(ctx.db),
@@ -472,7 +478,7 @@ async function inboxReader(
           then ${s.request.question}->>'blocker' else ${s.task.blocker} end`,
         from: sql<
           string | null
-        >`case when ${delegated} then ${assignmentOwner.handle} else coalesce(${portfolioAuthor.handle}, ${author.handle}, ${creator.handle}, ${ideaCommentAuthor.handle}, ${ideaCreator.handle}) end`,
+        >`case when ${delegated} then ${assignmentOwner.handle} else coalesce(${portfolioAuthor.handle}, ${author.handle}, ${assigner.handle}, ${creator.handle}, ${ideaCommentAuthor.handle}, ${ideaCreator.handle}) end`,
         fromKind: sql<
           "human" | "agent" | null
         >`case when ${delegated} then ${assignmentOwner.kind} else ${sortFromKind} end`,
@@ -497,6 +503,10 @@ async function inboxReader(
         portfolioBase: s.portfolioSuggestion.base,
         portfolioEvidence: s.portfolioSuggestion.evidence,
         portfolioOp: s.portfolioSuggestion.op,
+        // A blocker replaced or resolved since is an ordinary mention.
+        commentKind: sql<
+          typeof s.comment.$inferSelect.kind | null
+        >`case when ${s.comment.kind} = 'blocker' and ${s.comment.body} is distinct from ${s.task.blocker} then 'comment' else ${s.comment.kind} end`,
         comment: long(s.comment.body),
         patch: s.comment.patch,
         ideaId: s.inboxItem.ideaId,
@@ -526,6 +536,7 @@ async function inboxReader(
         snoozedUntil: s.inboxItem.snoozedUntil,
         action: s.inboxItem.action,
         // Facts the card's role depends on (inbox-cards.ts); not listed.
+        assignedByColleague,
         creatorKind: creator.kind,
         creatorOwnerId: creator.ownerId,
         assigneeOwnerId: assignee.ownerId,
@@ -572,6 +583,14 @@ async function inboxReader(
         sql`${assignmentAgent.id}::text = ${s.inboxItem.meta}->>'assignmentAgentId'`,
       )
       .leftJoin(creator, eq(creator.id, s.task.creatorId))
+      .leftJoin(
+        assigner,
+        and(
+          eq(s.inboxItem.kind, "assigned"),
+          eq(assigner.id, s.task.assignedBy),
+          ne(assigner.id, viewerId),
+        ),
+      )
       .leftJoin(assignee, eq(assignee.id, s.task.assigneeId))
       .leftJoin(s.project, eq(s.project.id, s.task.projectId))
       .leftJoin(s.comment, eq(s.comment.id, s.inboxItem.commentId))
@@ -684,6 +703,8 @@ async function inboxReader(
           ),
         };
       }),
+      ctx.now,
+      bundles,
     );
 
   /**
@@ -777,6 +798,7 @@ export async function listInbox(
     cleared,
     includeAllKinds,
     includeSnoozed,
+    bundles = false,
     limit,
     cursor,
   }: InboxListing = {},
@@ -786,6 +808,7 @@ export async function listInbox(
     cleared,
     includeAllKinds,
     includeSnoozed,
+    bundles,
   });
   // 1. All waiting cards first, bundled before `limit` counts cards. Each of
   // the two reads takes Postgres longer to plan than to run: ask both at once.
@@ -837,6 +860,7 @@ export async function listInbox(
   const out = selectedCards.flatMap((card) =>
     card.rows.map(
       ({
+        assignedByColleague: _colleague,
         creatorKind: _kind,
         creatorOwnerId: _owner,
         assigneeOwnerId: _assignee,
@@ -868,7 +892,11 @@ export async function listInbox(
 export async function waitingInbox(
   ctx: Pick<OpContext, "db" | "actor" | "now">,
 ) {
-  const reader = await inboxReader(ctx, { includeAllKinds: true }, true);
+  const reader = await inboxReader(
+    ctx,
+    { includeAllKinds: true, bundles: true },
+    true,
+  );
   return reader.waitingCards();
 }
 
@@ -895,6 +923,10 @@ const inboxList = defineOp({
     cleared: z.boolean().optional(),
     includeSnoozed: z.boolean().optional(),
     includeAllKinds: z.boolean().optional(),
+    bundles: z
+      .boolean()
+      .optional()
+      .describe("For apps that draw one sender's assignments as one card."),
     limit: inboxLimit,
     cursor: z
       .string()
