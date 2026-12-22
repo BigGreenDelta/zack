@@ -14,14 +14,19 @@ table, board, graph and filters), **Wiki**, **Pinnwand**, **Zeit**, **Projekte**
 grouped by tier, and **Team** at its foot above **Mehr** (**Ideen**, **Asse**, **Schlüssel**, **Agents**).
 Backlog belongs to Heute: its link stands under the day's list, and `g b` and the palette open it.
 Verlauf and Agents are tabs of Team. The narrow rail keeps five places and unfolds the others under
-**Mehr**. **Neue Aufgabe** stands above the account on every screen; task lists (not the board) also float it over their rows, which fade out beneath it. On a short window only the project tree
-scrolls, so the navigation is never cut off.
+**Mehr**. **Neue Aufgabe** stands above the account on every screen and nowhere else. On a short window the project tree
+scrolls, on a very short one the places too, so nothing is cut off.
+
+Every page starts at the same left edge (`views/bar.rs`): the title, one line of facts under it, at most one row of
+controls of one height, then the content. Tabs, menus and choices are the same three parts everywhere. What can be done
+with a row shows on hover and keyboard focus.
 
 - **Bereiche.** Owners can switch workspace areas in settings. Navigation follows the workspace snapshot.
 - **Heute** shows your work through today, including reviews. Later plans appear on their day.
   Drafts stay in **Inbox** and **Alle**. Click the ring or use the keyboard to finish a task.
-  When agents finished or unblocked work of yours in the last 24 hours, one line above the list says
-  so (`GET /api/v1/pulse`) and unfolds to the tasks. × hides it until an agent does something new.
+  The line under the title says the day, how much of it is done and the time tracked. When agents
+  finished or unblocked work of yours in the last 24 hours it says so too (`GET /api/v1/pulse`) and
+  unfolds to the tasks; **Ausblenden** hides it until an agent does something new.
 - **Peek:** Space on the selected task of any task list shows it over the list: status, project,
   person, date, blocker, Stand, description and the last three comments. Space or Esc closes it, Enter
   opens the panel, X, H and B act.
@@ -35,18 +40,23 @@ scrolls, so the navigation is never cut off.
 - **Sprachnotizen** record in the composer for up to five minutes. Preview or discard the audio before
   saving. Pinnwand and task details play uploaded memos, and the task panel shows transcription status.
 - **Pinnwand** lists unassigned tasks with **Nehme ich** (claim) and **Abgeben** (release) in the detail panel.
-- **CRM** is a tab on every project: its contacts by next date with stage, next step and value, narrowed
-  by stage or search. A row opens the contact, whose fields save when you leave them; one press turns
+- **A project** has its area, open count and health in the line under its name, and the tabs **Aufgaben**,
+  **CRM** and **Timeline**. The graph, a product's focus, editing, moving and its time settings are behind "…".
+  Above the tasks stand the Stand (a click writes the next one) and one line with Roadmap, Agentenwissen,
+  time and the idea it began as.
+- **CRM** is a tab on every project: its contacts by next date with stage, next step and value. One row narrows
+  by stage and shows the pipeline; a search joins it from eight contacts. A row opens the contact, whose fields save when you leave them; one press turns
   the next step into a task, and a meeting, call, mail or note is logged with an optional follow-up
   task. Contacts are archived and restored. Below 700 points a row takes two lines. It uses
   `/api/v1/crm/*`, as the web does.
 - **Backlog** supports pulling tasks into Heute, extending their expiry, and moving them to **Papierkorb**.
   Restoring a task requires a reason.
-- **Alle Aufgaben** supports status and tier filters, sortable columns, and board moves by drag or keyboard.
+- **Aufgaben** has one row of controls: the view (list, board, table, graph), **Meine**, the order, and one menu
+  with every filter. The list goes by status; the table sorts by its columns; the board moves by drag or keyboard.
 - **Team** shows active agent runs with cancellation and links to their tasks.
 - **Drag tasks** from a list, board, or Team onto a project in either sidebar layout to file them.
-  Drop on **Heute** to schedule work for today and claim it if it is unassigned, or on **Pinnwand** to
-  make it available. On **Team**, drop onto a person or agent to reassign it.
+  Drop on **Heute** to schedule work for today and claim it if it is unassigned, on **Pinnwand** to
+  make it available, or on **Backlog öffnen** under today's list to put it off. On **Team**, drop onto a person or agent to reassign it.
   The destination highlights while you hold a task it can accept. Escape cancels the drag.
   After a drop, use the toast’s Undo button or Ctrl/Cmd+Z.
   [See a held task over a project](docs/task-drop.png).
@@ -155,11 +165,10 @@ scrolls, so the navigation is never cut off.
   "Idee festhalten" captures an idea from anywhere; experiment, revisit and draft cards come through
   the Inbox; a project that began as an idea says "Aus Idee I-n"; `zack://ideen/I-<n>` and wiki
   links to `/ideen/I-<n>` open the idea. With Ideen off, all of it is gone: rail, `g d`, `I`, the
-  palette, search hits, deep links and the help sheet's rows. The web's menus (Mehr Ansichten,
-  Anders entscheiden, a template's actions) unfold inline, because the desktop opens menus only on a
-  secondary press.
+  palette, search hits, deep links and the help sheet's rows. Anders entscheiden and a template's
+  actions unfold inline.
 - **Asse** (`g s`, behind the workspace's Asse switch) follows the web's views: Überblick, Kontakte
-  and Erfolge, with Produkte and Hebel (list and 5×5 value/effort matrix) behind **Mehr Ansichten**.
+  and Erfolge, with Produkte and Hebel (list and 5×5 value/effort matrix) behind "…".
   Erfolge is a wall with filters and pinning; **Erfolg festhalten** also comes from the palette. A
   product that is a project opens the project and shows its Stand. Entries open in a side sheet with
   ratings, facts, Markdown notes, metric sparklines, connections (add and remove), wins, routines and
@@ -471,4 +480,4 @@ while the stream is healthy or every 20 seconds after a disconnect. Release bina
 - **REST:** The app uses only existing operations. Compact task lists return a 140-character preview;
   the detail panel loads the full body. An audited inbox undo restores both the task change and the
   unread card.
-- Agent avatars and borders use a static shimmer, so an idle window draws no frames.
+- The shimmer around the ring of a task an agent works on is static, so an idle window draws no frames.
