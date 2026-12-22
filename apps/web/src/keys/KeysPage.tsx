@@ -151,8 +151,14 @@ export function KeysPage() {
         meta={meta}
         actions={
           count > 0 && (
-            <Button icon={<IconPlus />} onClick={() => keys.act(openAdding)}>
-              {t("webKeys.hinzufuegen")}
+            <Button
+              icon={<IconPlus />}
+              className="max-[390px]:aspect-square max-[390px]:px-0"
+              onClick={() => keys.act(openAdding)}
+            >
+              <span className="max-[390px]:sr-only">
+                {t("webKeys.hinzufuegen")}
+              </span>
             </Button>
           )
         }

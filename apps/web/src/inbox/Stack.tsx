@@ -231,6 +231,7 @@ export function Stack({
     : undefined;
   /** The card the person sees and acts on: never one that is leaving. */
   const current = () => {
+    if (!inList && link && pendingRef.current.has(link)) return undefined;
     const live = queueRef.current.filter(
       (card) => !awayRef.current.has(card.key),
     );
@@ -242,7 +243,9 @@ export function Stack({
   const away = new Set(leaving.map((entry) => entry.card.key));
   // An open card whose write is in flight holds its place empty: the linked
   // request's settled card takes it, not the rest of the pile or "All done".
-  const holding = !!opened && pending.has(opened);
+  const holding =
+    (!!opened && pending.has(opened)) ||
+    (!inList && !!link && pending.has(link));
   const shown = openedCard
     ? [openedCard]
     : holding
@@ -496,6 +499,7 @@ export function Stack({
     }
     const card = current();
     if (card?.back?.()) return;
+    if (!card) return;
     const live = queueRef.current.filter((c) => !awayRef.current.has(c.key));
     const last = live.at(-1);
     if (!last || live.length < 2 || opened) return;
@@ -630,6 +634,7 @@ export function Stack({
   };
 
   useShortcut("inbox.option", (event) => {
+    if (event.repeat) return;
     const card = current();
     if (!card || (view === "list" && !opened)) return;
     const option = card.options[Number(event.key) - 1];
@@ -779,7 +784,7 @@ export function Stack({
         <ViewSwitch view={view} onChange={setView} />
         {/* The page names the count; a screen reader hears each new one. */}
         <span role="status" className="sr-only">
-          {t("inbox.waiting", { count: queue.length })}
+          {t("inbox.waiting", { count })}
         </span>
       </div>
 

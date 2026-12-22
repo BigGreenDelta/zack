@@ -13,8 +13,8 @@ import type { Card, CardOption, CardReply } from "./contract";
 /**
  * What every card looks like, whatever it is. The same regions in the same
  * places: sender and label on top, the headline, a body that gives way, the
- * question, up to four options, and the free-text answers. The card hugs
- * its content; only the body gives way when there is more than fits.
+ * question, up to four options, and the free-text answers. Long requests
+ * scroll above the decisions so the actions stay reachable.
  */
 export function CardFrame({
   card,
@@ -49,6 +49,10 @@ export function CardFrame({
   const project = card.project ? projects.bySlug.get(card.project) : undefined;
   const hue = card.project ? projects.hue(card.project) : undefined;
   const hasDetail = !!card.detail;
+  // Requests can contain whole key collections. Keep the decision buttons
+  // together outside a single scrolling region, even on a short phone.
+  const request = card.type === "request";
+  const keyChoices = !!card.selection?.groups;
   // The fade only when the body is cut: a short body ends crisp.
   const body = useRef<HTMLDivElement | null>(null);
   const [clipped, setClipped] = useState(false);
@@ -57,12 +61,18 @@ export function CardFrame({
     const element = body.current;
     if (!element || typeof ResizeObserver === "undefined") return;
     const measure = () =>
-      setClipped(element.scrollHeight > element.clientHeight + 1);
+      setClipped(
+        element.scrollHeight - element.scrollTop > element.clientHeight + 1,
+      );
     measure();
     const observer = new ResizeObserver(measure);
     observer.observe(element);
     if (element.firstElementChild) observer.observe(element.firstElementChild);
-    return () => observer.disconnect();
+    element.addEventListener("scroll", measure, { passive: true });
+    return () => {
+      observer.disconnect();
+      element.removeEventListener("scroll", measure);
+    };
   }, [card, detailOpen]);
   /** A blocker, not a note: an agent's question, or someone stopped until you act. */
   const waitsOnYou = !!card.question || !!card.waiting;
@@ -85,12 +95,75 @@ export function CardFrame({
           ? t("webInbox.agentOf", { owner: owner?.name ?? "" })
           : "Zack";
 
+  const choices = card.selection && (
+    <fieldset disabled={!active} className="grid min-w-0 gap-1">
+      <legend className={keyChoices ? "sr-only" : "text-meta text-text-2"}>
+        {card.selection.legend ?? t("webUi.multipleAnswers")}
+      </legend>
+      {(
+        card.selection.groups ?? [
+          {
+            heading: "",
+            choices: card.selection.choices.map((value) => ({
+              value,
+              label: value,
+            })),
+          },
+        ]
+      ).map((group) => (
+        <div key={group.heading} className="contents">
+          {group.heading && (
+            <p className="mt-1 text-meta font-semibold text-text-2 [overflow-wrap:anywhere]">
+              {group.heading}
+            </p>
+          )}
+          {group.choices.map(({ value: choice, label }) => (
+            <label
+              key={choice}
+              className="flex min-h-11 min-w-0 cursor-pointer items-center gap-2 rounded-control bg-fill-1 px-3 py-1.5 [overflow-wrap:anywhere]"
+            >
+              <input
+                type="checkbox"
+                data-inbox-choice
+                checked={card.selection?.values.includes(choice)}
+                onChange={() => card.selection?.toggle(choice)}
+              />
+              {choice === card.selection?.recommended
+                ? t("webInbox.recommendedSuffix", { label })
+                : label}
+            </label>
+          ))}
+          {"description" in group && group.description && (
+            <p className="text-meta text-text-2">{group.description}</p>
+          )}
+        </div>
+      ))}
+    </fieldset>
+  );
+
   const factList = card.facts && (
-    <dl className="grid gap-2.5 pt-1 pb-3 text-[15px] leading-[22px]">
+    <dl
+      className={cx(
+        "grid gap-2.5 text-[15px] leading-[22px]",
+        !keyChoices && "pt-1 pb-3",
+      )}
+    >
       {card.facts.map(({ name, value }) => (
-        <div key={name} className="grid min-w-0 gap-0.5">
+        <div
+          key={name}
+          className={
+            keyChoices
+              ? "flex min-w-0 flex-wrap gap-x-2"
+              : "grid min-w-0 gap-0.5"
+          }
+        >
           <dt className="text-meta font-semibold text-text-2">{name}</dt>
-          <dd className="font-mono text-[13.5px] whitespace-pre-wrap text-text">
+          <dd
+            className={cx(
+              "text-[13.5px] whitespace-pre-wrap text-text",
+              !keyChoices && "font-mono",
+            )}
+          >
             {value}
           </dd>
         </div>
@@ -111,173 +184,185 @@ export function CardFrame({
         />
       )}
 
-      {ribbon && (
-        <div className="relative flex shrink-0 items-center gap-2">
-          <SourceRibbon source={source} label={ribbon} />
-        </div>
-      )}
-
-      {/* Who and what kind on the first line, where and when on the second:
-          one line each on every screen, however long the names are. */}
-      <div className="relative flex min-h-[38px] shrink-0 items-center gap-2.5 text-[14.5px] leading-5">
-        {card.from &&
-          (sender ? (
-            <Avatar
-              actor={sender}
-              size="lg"
-              me={card.from.handle === me.handle}
-            />
-          ) : (
-            <span aria-hidden="true" className="size-[38px] shrink-0" />
-          ))}
-        <div className="grid min-w-0 flex-1 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-2.5">
-          {card.from && (
-            <span
-              className={cx(
-                "truncate text-text",
-                agent ? "font-mono text-[13.5px] font-medium" : "font-semibold",
-              )}
-            >
-              {sender?.kind === "human" ? sender.name : card.from.handle}
-            </span>
-          )}
-          <span
-            className={cx(
-              "col-start-2 row-start-1 text-meta font-medium",
-              card.chip === "gold" ? "text-glut-ink" : "text-text-2",
-            )}
-          >
-            {card.eyebrow}
-          </span>
-          <Sub
-            card={card}
-            project={project?.name}
-            hue={hue}
-            className={card.from ? "col-span-2" : "col-start-1 row-start-1"}
-          />
-        </div>
-      </div>
-
-      <h2 className="relative shrink-0 line-clamp-3 text-[25px] leading-[29px] font-semibold tracking-[-0.024em] text-balance text-text">
-        {card.title}
-      </h2>
-
-      {card.why && !detailOpen && (
-        <p className="relative -mt-1 shrink-0 line-clamp-2 text-[14px] leading-5 text-text-2">
-          {card.why}
-        </p>
-      )}
-
-      {/* The one part that gives way. Facts (what is approved) and open
-          details scroll; a plain body is cut with a fade. */}
-      {/* biome-ignore lint/a11y/noStaticElementInteractions: arrows scroll this text instead of moving the stack */}
+      {/* biome-ignore lint/a11y/noStaticElementInteractions: keyboard users can scroll the request without moving the stack */}
       <div
-        tabIndex={active && (detailOpen || card.facts) ? 0 : undefined}
-        title={card.facts ? t("webInbox.factsTitle") : undefined}
-        // A click must not trap the arrow keys here: only Tab reaches the text.
-        onMouseDown={(event) => event.preventDefault()}
+        ref={request ? body : undefined}
+        tabIndex={active && request ? 0 : undefined}
         onKeyDown={(event) => {
-          // Arrows scroll the text here, they do not move the stack.
-          if (event.key.startsWith("Arrow")) event.stopPropagation();
+          if (request && event.key.startsWith("Arrow")) event.stopPropagation();
         }}
-        ref={body}
-        className={cx(
-          "relative min-h-0 shrink overscroll-contain rounded-[10px] outline-none focus-visible:outline-2 focus-visible:outline-strom",
-          detailOpen || card.facts
-            ? "max-h-[clamp(160px,calc(100dvh-440px),440px)] min-h-24 touch-pan-y overflow-y-auto"
-            : "max-h-[clamp(96px,calc(100dvh-560px),300px)] overflow-hidden",
-          !detailOpen &&
-            !card.facts &&
-            clipped &&
-            "[mask-image:linear-gradient(to_bottom,#000_calc(100%-28px),transparent)]",
-        )}
+        className={
+          request
+            ? cx(
+                "flex min-h-24 flex-col gap-3 overflow-y-auto touch-pan-y outline-none focus-visible:outline-2 focus-visible:outline-strom max-md:gap-2 [&>*]:shrink-0",
+                clipped &&
+                  "[mask-image:linear-gradient(to_bottom,#000_calc(100%-22px),transparent)]",
+              )
+            : "contents"
+        }
       >
-        {detailOpen && card.detail ? (
-          <>
-            {factList}
-            {card.detail}
-          </>
-        ) : (
-          <>
-            {card.body && (
-              <p className="text-[16.5px] leading-6 whitespace-pre-line text-contrast/90">
-                {card.body}
-              </p>
+        {ribbon && (
+          <div className="relative flex shrink-0 items-center gap-2">
+            <SourceRibbon source={source} label={ribbon} />
+            {keyChoices && (
+              <span className="ml-auto shrink-0 text-meta font-medium text-glut-ink">
+                {card.eyebrow}
+              </span>
             )}
-            {factList}
-          </>
+          </div>
         )}
-      </div>
 
-      {(card.ask || hasDetail) && (
-        <div className="relative flex shrink-0 items-start gap-3">
+        {/* A key checklist already names the agent in the heading. */}
+        {(!keyChoices || !ribbon) && (
+          <div className="relative flex min-h-[38px] shrink-0 items-center gap-2.5 text-[14.5px] leading-5">
+            {card.from &&
+              (sender ? (
+                <Avatar
+                  actor={sender}
+                  size="lg"
+                  me={card.from.handle === me.handle}
+                />
+              ) : (
+                <span aria-hidden="true" className="size-[38px] shrink-0" />
+              ))}
+            <div className="grid min-w-0 flex-1 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-2.5">
+              {card.from && (
+                <span
+                  className={cx(
+                    request ? "wrap-anywhere text-text" : "truncate text-text",
+                    agent
+                      ? "font-mono text-[13.5px] font-medium"
+                      : "font-semibold",
+                  )}
+                >
+                  {sender?.kind === "human" ? sender.name : card.from.handle}
+                </span>
+              )}
+              <span
+                className={cx(
+                  "col-start-2 row-start-1 text-meta font-medium",
+                  card.chip === "gold" ? "text-glut-ink" : "text-text-2",
+                )}
+              >
+                {card.eyebrow}
+              </span>
+              <Sub
+                card={card}
+                project={project?.name}
+                hue={hue}
+                className={card.from ? "col-span-2" : "col-start-1 row-start-1"}
+              />
+            </div>
+          </div>
+        )}
+
+        <h2
+          className={cx(
+            "relative shrink-0 font-semibold tracking-[-0.024em] text-balance text-text",
+            !request && "line-clamp-3",
+            request && "max-sm:text-[20px] max-sm:leading-6",
+            keyChoices ? "text-[20px] leading-6" : "text-[25px] leading-[29px]",
+          )}
+        >
+          {card.title}
+        </h2>
+
+        {card.why && (!detailOpen || keyChoices) && (
           <p
             className={cx(
-              "min-w-0 flex-1 text-[15.5px] leading-[22px] font-medium",
-              card.askTone === "danger" ? "text-glut-ink" : "text-text",
-              !card.ask && "invisible",
+              "relative -mt-1 shrink-0 text-[14px] leading-5 text-text-2",
+              !request && "line-clamp-2",
             )}
           >
-            {card.ask ?? "·"}
+            {card.why}
           </p>
-          {hasDetail && (
-            <button
-              type="button"
-              tabIndex={active ? 0 : -1}
-              onClick={onToggleDetail}
-              aria-expanded={detailOpen}
-              className="press -my-[11px] -mr-2 flex min-h-11 shrink-0 items-center gap-1.5 rounded-control px-2 text-meta font-medium text-strom-ink outline-none focus-visible:outline-2 focus-visible:outline-strom"
-            >
-              {detailOpen ? t("webInbox.less") : t("webInbox.details")}
-              <Kbd keys={["D"]} />
-            </button>
+        )}
+
+        {keyChoices && choices}
+        {/* The one part that gives way. Facts (what is approved) and open
+          details scroll; a plain body is cut with a fade. */}
+        {/* biome-ignore lint/a11y/noStaticElementInteractions: arrows scroll this text instead of moving the stack */}
+        <div
+          tabIndex={
+            active && !request && (detailOpen || card.facts) ? 0 : undefined
+          }
+          title={card.facts ? t("webInbox.factsTitle") : undefined}
+          // A click must not trap the arrow keys here: only Tab reaches the text.
+          onMouseDown={(event) => event.preventDefault()}
+          onKeyDown={(event) => {
+            // Arrows scroll the text here, they do not move the stack.
+            if (event.key.startsWith("Arrow")) event.stopPropagation();
+          }}
+          ref={request ? undefined : body}
+          className={cx(
+            "relative min-h-0 shrink overscroll-contain rounded-[10px] outline-none focus-visible:outline-2 focus-visible:outline-strom",
+            request
+              ? "empty:hidden"
+              : detailOpen || card.facts
+                ? "max-h-[clamp(160px,calc(100dvh-440px),440px)] min-h-24 touch-pan-y overflow-y-auto"
+                : "max-h-[clamp(96px,calc(100dvh-560px),300px)] overflow-hidden",
+            !request &&
+              !detailOpen &&
+              !card.facts &&
+              clipped &&
+              "[mask-image:linear-gradient(to_bottom,#000_calc(100%-28px),transparent)]",
+          )}
+        >
+          {detailOpen && card.detail && !keyChoices ? (
+            <>
+              {factList}
+              {card.detail}
+            </>
+          ) : (
+            <>
+              {card.body && (
+                <p className="text-[16.5px] leading-6 whitespace-pre-line text-contrast/90">
+                  {card.body}
+                </p>
+              )}
+              {factList}
+            </>
           )}
         </div>
-      )}
 
-      <div className="relative flex shrink-0 flex-col gap-2">
-        {card.selection && (
-          <fieldset disabled={!active} className="grid min-w-0 gap-1">
-            <legend className="text-meta text-text-2">
-              {card.selection.legend ?? t("webUi.multipleAnswers")}
-            </legend>
-            {(
-              card.selection.groups ?? [
-                {
-                  heading: "",
-                  choices: card.selection.choices.map((value) => ({
-                    value,
-                    label: value,
-                  })),
-                },
-              ]
-            ).map((group) => (
-              <div key={group.heading} className="contents">
-                {group.heading && (
-                  <p className="mt-1 text-meta font-semibold text-text-2 [overflow-wrap:anywhere]">
-                    {group.heading}
-                  </p>
-                )}
-                {group.choices.map(({ value: choice, label }) => (
-                  <label
-                    key={choice}
-                    className="flex min-h-11 min-w-0 cursor-pointer items-center gap-2 rounded-control bg-fill-1 px-3 py-1.5 [overflow-wrap:anywhere]"
-                  >
-                    <input
-                      type="checkbox"
-                      data-inbox-choice
-                      checked={card.selection?.values.includes(choice)}
-                      onChange={() => card.selection?.toggle(choice)}
-                    />
-                    {choice === card.selection?.recommended
-                      ? t("webInbox.recommendedSuffix", { label })
-                      : label}
-                  </label>
-                ))}
-              </div>
-            ))}
-          </fieldset>
+        {(card.ask || hasDetail) && (
+          <div className="relative flex shrink-0 items-start gap-3">
+            <p
+              className={cx(
+                "min-w-0 flex-1 text-[15.5px] leading-[22px] font-medium",
+                card.askTone === "danger" ? "text-glut-ink" : "text-text",
+                !card.ask && "invisible",
+              )}
+            >
+              {card.ask ?? "·"}
+            </p>
+            {hasDetail && (
+              <button
+                type="button"
+                tabIndex={active ? 0 : -1}
+                onClick={onToggleDetail}
+                aria-expanded={detailOpen}
+                className="press -my-[8px] flex min-h-11 shrink-0 items-center gap-1.5 rounded-control px-2 text-meta font-medium text-strom-ink outline-none focus-visible:outline-2 focus-visible:outline-strom"
+              >
+                {detailOpen ? t("webInbox.less") : t("webInbox.details")}
+                <Kbd keys={["D"]} />
+              </button>
+            )}
+          </div>
         )}
+
+        {!keyChoices && choices}
+        {keyChoices && detailOpen && card.detail}
+      </div>
+      <div
+        className={cx(
+          "relative shrink-0 gap-2",
+          keyChoices
+            ? "grid grid-cols-2 [&>div]:col-span-2 [&:has(>div)>button]:col-span-2 [&>.chrome-face]:col-span-2"
+            : "flex flex-col",
+          request && "border-t border-line pt-2",
+        )}
+      >
         {card.options.map((option, index) =>
           // Open already: the way to the details has done its job.
           option.details && detailOpen ? null : (
@@ -296,6 +381,7 @@ export function CardFrame({
           <ReplyRow
             key={reply.label}
             reply={reply}
+            startClosed={keyChoices}
             disabled={!active}
             first={index === 0}
             inputRef={active ? replyRefs?.(index) : undefined}
@@ -327,7 +413,7 @@ function Sub({
   const facts = [
     card.from?.viaAgent &&
       t("taskHandover.viaAgent", { agent: card.from.viaAgent }),
-    timeAgo(card.at, undefined, language),
+    card.at && timeAgo(card.at, undefined, language),
     ...(card.meta ?? []),
   ].filter((fact): fact is string => !!fact);
   return (
@@ -427,13 +513,14 @@ function OptionRow({
       aria-keyshortcuts={String(index + 1)}
       className={cx(
         "press flex w-full items-center gap-3 rounded-[15px] px-4 text-left text-title font-medium outline-none transition-[background-color,filter,transform] duration-150 ease-out focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-strom",
-        tall ? "h-14" : "h-12",
+        tall ? "min-h-14" : "min-h-12",
         optionTone[option.tone ?? "plain"],
+        option.disabled && "opacity-50",
         armed && "outline-2 outline-offset-2 outline-strom",
       )}
     >
       <Kbd keys={[String(index + 1)]} />
-      <span className="min-w-0 flex-1 truncate" title={option.label}>
+      <span className="min-w-0 flex-1 py-1 wrap-anywhere" title={option.label}>
         {option.label}
       </span>
       {armed ? (
@@ -443,7 +530,7 @@ function OptionRow({
       ) : (
         option.hint && (
           <span
-            className="max-w-2/5 truncate text-meta font-medium opacity-90"
+            className="max-w-2/5 py-1 text-right wrap-anywhere text-meta font-medium opacity-90"
             title={option.hint}
           >
             {option.hint}
@@ -456,12 +543,14 @@ function OptionRow({
 
 function ReplyRow({
   reply,
+  startClosed,
   disabled,
   first,
   inputRef,
   onSubmit,
 }: {
   reply: CardReply;
+  startClosed: boolean;
   disabled: boolean;
   first: boolean;
   inputRef?: (element: HTMLInputElement | HTMLButtonElement | null) => void;
@@ -474,13 +563,13 @@ function ReplyRow({
   const [filled, setFilled] = useState(false);
   const field = useRef<HTMLInputElement | null>(null);
   const secret = !!reply.secret;
-  const [closed, setClosed] = useState(false);
+  const [closed, setClosed] = useState(startClosed);
   const focusOnOpen = useRef(false);
   const reopen = useRef<HTMLButtonElement>(null);
   useEffect(() => {
-    if (closed) reopen.current?.focus();
-  }, [closed]);
-  // The card went behind another or away: nothing typed stays in the field.
+    if (closed && !startClosed) reopen.current?.focus();
+  }, [closed, startClosed]);
+  // A secret is cleared when its card goes behind another or away.
   useEffect(() => {
     if (secret && disabled && field.current) {
       field.current.value = "";
@@ -496,7 +585,7 @@ function ReplyRow({
       if (node) node.value = "";
     };
   }, [secret, closed]);
-  if (secret && closed)
+  if (closed)
     return (
       <button
         type="button"
@@ -505,19 +594,23 @@ function ReplyRow({
           inputRef?.(button);
         }}
         disabled={disabled}
-        className="well h-12 w-full truncate rounded-[15px] px-4 text-left text-text"
+        className={
+          secret
+            ? "well h-12 w-full rounded-[15px] px-4 text-left text-text"
+            : "min-h-11 text-meta font-medium text-strom-ink"
+        }
         onClick={() => {
           focusOnOpen.current = true;
           setClosed(false);
         }}
       >
-        {reply.label}
+        {reply.label} {!secret && <Kbd keys={["R"]} />}
       </button>
     );
   return (
     <div>
       <form
-        className="flex h-12 items-center gap-2"
+        className="flex min-h-12 items-center gap-2"
         onKeyDownCapture={(event) => {
           if (!secret || event.key !== "Escape") return;
           event.preventDefault();
@@ -578,7 +671,7 @@ function ReplyRow({
               )
                 event.stopPropagation();
             }}
-            className="well h-12 w-full min-w-0 rounded-[15px] pr-12 pl-4 text-base text-text outline-none transition-[box-shadow,background-color] duration-150 ease-out placeholder:text-text-3 focus:bg-well-focus focus:shadow-[inset_0_0_0_1.5px_var(--color-strom),0_0_0_4px_rgb(111_157_255/0.22)]"
+            className="well h-12 w-full min-w-0 rounded-[15px] pr-12 pl-4 max-md:px-2 text-base text-text outline-none transition-[box-shadow,background-color] duration-150 ease-out placeholder:text-text-3 focus:bg-well-focus focus:shadow-[inset_0_0_0_1.5px_var(--color-strom),0_0_0_4px_rgb(111_157_255/0.22)]"
           />
           {first && (
             <Kbd
@@ -592,7 +685,7 @@ function ReplyRow({
           disabled={
             disabled || (secret ? !filled : !value.trim() && !reply.optional)
           }
-          className="press h-12 max-w-1/2 shrink-0 truncate rounded-[15px] bg-fill-2 px-4 text-[14.5px] font-semibold text-text shadow-[inset_0_0_0_1px_var(--color-line)] outline-none hover-fine:bg-fill-3 focus-visible:outline-2 focus-visible:outline-strom disabled:opacity-40"
+          className="press min-h-12 max-w-1/2 shrink-0 rounded-[15px] bg-fill-2 px-2 py-1 text-[14.5px] font-semibold text-text shadow-[inset_0_0_0_1px_var(--color-line)] outline-none hover-fine:bg-fill-3 focus-visible:outline-2 focus-visible:outline-strom disabled:opacity-40"
         >
           {reply.label}
         </button>

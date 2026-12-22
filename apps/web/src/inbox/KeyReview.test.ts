@@ -1,5 +1,13 @@
+import { translator } from "@zack/i18n";
 import { expect, it } from "vitest";
-import { keyGroups, keySentence, keyTiming, minutesText } from "./KeyReview";
+import {
+  keyConfirmation,
+  keyGroups,
+  keyReviewCard,
+  keySentence,
+  keyTiming,
+  minutesText,
+} from "./KeyReview";
 
 const toni = { handle: "toni", name: "Toni" };
 const jonas = { handle: "jonas", name: "Jonas" };
@@ -68,6 +76,7 @@ it("keeps the same name in two collections apart", () => {
   expect(keyGroups(two, offered, "de")).toEqual([
     {
       heading: "Sammlung orchard",
+      description: "Tests",
       choices: [
         { value: "orchard/DATABASE_URL", label: "DATABASE_URL" },
         { value: "orchard/STRIPE_KEY", label: "STRIPE_KEY" },
@@ -75,6 +84,7 @@ it("keeps the same name in two collections apart", () => {
     },
     {
       heading: "Sammlung workshop",
+      description: "Tests",
       choices: [{ value: "workshop/DATABASE_URL", label: "DATABASE_URL" }],
     },
   ]);
@@ -99,4 +109,51 @@ it("says durations and timings with the plural each language needs", () => {
   expect(
     keyTiming(card([item(["SPEECH_KEY", "SEARCH_KEY"], null)]), "en"),
   ).toBe("Applies for 15 minutes from your approval.");
+});
+
+it("updates the approval hint when only my own collection remains selected", () => {
+  const request = card([item(["TOKEN"], toni), item(["TOKEN"], null)]);
+  const build = (values: string[]) =>
+    keyReviewCard({
+      base: { key: "request:1", type: "request", at: "", items: [] },
+      card: request,
+      review: {
+        batch: "batch",
+        keys: ["tonis-sammlung/TOKEN", "team/TOKEN"],
+        stage: "person",
+        card: request,
+      },
+      me: "jonas",
+      language: "de",
+      t: translator("de"),
+      values,
+      toggle: () => {},
+      answer: async () => {},
+    });
+  const mine = build(["team/TOKEN"]);
+  expect(mine.options[0].hint).toBe("15 Minuten");
+  expect(build(["tonis-sammlung/TOKEN"]).options[0].hint).toContain("Toni");
+  expect(build([]).options[0]).toMatchObject({
+    tone: "primary",
+    disabled: true,
+  });
+  expect(build([]).options[1].tone).toBe("danger");
+  expect(mine.title).toBe("@funke möchte 2 Schlüssel nutzen.");
+  expect(mine.facts?.some((fact) => fact.value.includes("TOKEN"))).toBe(false);
+});
+
+it("leaves unrelated grants out of a partial decision receipt", () => {
+  const mixed = card([item(["TOKEN"], null), item(["TOKEN"], toni)]);
+  expect(
+    keyConfirmation(
+      [
+        { selected: ["team/TOKEN"], state: "ready", expiresAt: null },
+        { selected: ["tonis-sammlung/TOKEN"], state: "owner", expiresAt: null },
+      ],
+      mixed,
+      ["tonis-sammlung/TOKEN"],
+      "@funke",
+      "de",
+    ),
+  ).toBe("Zugestimmt. Über tonis-sammlung/TOKEN entscheidet jetzt noch Toni.");
 });

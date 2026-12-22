@@ -315,8 +315,8 @@ export function linkedOutcome(row: Request, t: Translate, language: Language) {
     row.answeredAt ?? row.fallbackAt ?? row.deadline,
   );
   const statusOnly = (status: string) => ({ status, lines: [] as string[] });
+  if (withdrawal) return statusOnly(t("inbox.settledWithdrawn", withdrawal));
   if (row.handoff) {
-    if (withdrawal) return statusOnly(t("inbox.settledWithdrawn", withdrawal));
     if (row.handoff.returnedAt)
       return statusOnly(
         t("serverInbox.handoffReturned", { reason: row.answer ?? "" }),
@@ -373,7 +373,6 @@ export function linkedOutcome(row: Request, t: Translate, language: Language) {
   return {
     status: settledStatus(row, t, language),
     lines: [
-      row.stoppedAt && t("webInbox.handoverStopped"),
       row.verdict && t("inbox.settledVerdict", { verdict: row.verdict }),
       ...keyLines(row, t),
       row.question.multiple
@@ -397,12 +396,6 @@ function settledStatus(row: Request, t: Translate, language: Language) {
     language,
     row.answeredAt ?? row.fallbackAt ?? row.deadline,
   );
-  const withdrawal = row.question.withdrawal;
-  if (withdrawal)
-    return t("inbox.settledWithdrawn", {
-      by: withdrawal.by,
-      reason: withdrawal.reason,
-    });
   if (row.closedAt) return t("inbox.settledClosed");
   if (row.action && row.answeredAt)
     return row.verdict === "no"
@@ -1133,7 +1126,7 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
     cards.push({
       key: `request:${focusId}`,
       type: "request",
-      at: new Date(0).toISOString(),
+      at: "",
       eyebrow: text.eyebrow.settled,
       title: text.eyebrow.settled,
       body: failed(focusId)
