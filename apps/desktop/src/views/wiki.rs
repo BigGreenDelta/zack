@@ -42,20 +42,7 @@ fn layout_metrics(state: &State, cx: &Cx<State>) -> (f32, f32, f32) {
 /// The body without its first heading when that heading (`#` or `##`) only repeats `title`;
 /// `None` when there is nothing to drop.
 fn without_title_heading(body: &str, title: &str) -> Option<String> {
-    let title = title.trim();
-    if title.is_empty() {
-        return None;
-    }
-    let start = body.len() - body.trim_start().len();
-    let rest = &body[start..];
-    let line_end = rest.find('\n').unwrap_or(rest.len());
-    let line = rest[..line_end].trim_end();
-    let text = line.strip_prefix("## ").or_else(|| line.strip_prefix("# "))?;
-    let text = text.trim().trim_end_matches('#').trim();
-    if text.to_lowercase() != title.to_lowercase() {
-        return None;
-    }
-    Some(rest[line_end..].trim_start_matches(['\n', '\r']).to_string())
+    crate::wiki::doc::title_heading(body, title).map(|(_, rest)| rest.to_string())
 }
 
 fn title_edit(s: &mut State) -> &mut TextEdit {
@@ -1431,6 +1418,9 @@ fn page_view(state: &State, page: &Page, look: Look, cx: &Cx<State>) -> El {
                     })
                     .on_focus_change(|s: &mut State, focused: bool, tx: &mut Tx| {
                         if !focused {
+                            if let Some(page) = &mut s.wiki.page {
+                                page.settle_title();
+                            }
                             s.wiki_flush(tx);
                         }
                     })

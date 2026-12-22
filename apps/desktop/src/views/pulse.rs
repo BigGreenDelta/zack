@@ -46,7 +46,7 @@ pub(super) fn strip(state: &State) -> Option<El> {
                 .child(label(&summary, META_STRONG, text_1()).truncate().grow(1.0).min_w(0.0))
                 .child(icon(&icons::CHEVRON, 12.0, text_3()).rotate(if open { std::f32::consts::FRAC_PI_2 } else { 0.0 })),
         )
-        .child(round("pulse-hide", messages::web_tasks_pulse_hide(), &icons::CLOSE, |state, tx| {
+        .child(round("pulse-hide", messages::desktop_lists_pulse_hide(), &icons::CLOSE, |state, tx| {
             state.pulse.hide();
             tx.blur();
         }));

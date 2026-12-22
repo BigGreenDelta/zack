@@ -1,0 +1,94 @@
+{
+  "desktopMockCrm.companyFestival": {
+    "en": "Birkental Festival",
+    "de": "Festspiele Birkental"
+  },
+  "desktopMockCrm.companyFree": {
+    "en": "Ostkai Independent Theatre",
+    "de": "Freie Bühne Ostkai"
+  },
+  "desktopMockCrm.companyHouse": {
+    "en": "Lindwerder Arts Centre",
+    "de": "Kulturhaus Lindwerder"
+  },
+  "desktopMockCrm.companyStage": {
+    "en": "Flimmerhut Stage",
+    "de": "Bühne Flimmerhut"
+  },
+  "desktopMockCrm.logCall": {
+    "en": "Call back about delivery times",
+    "de": "Rückruf zu den Lieferzeiten"
+  },
+  "desktopMockCrm.logFirst": {
+    "en": "First call after the spring fair",
+    "de": "Erstes Gespräch nach der Frühjahrsmesse"
+  },
+  "desktopMockCrm.logSent": {
+    "en": "Sent the proposal",
+    "de": "Angebot geschickt"
+  },
+  "desktopMockCrm.logTrial": {
+    "en": "Trial at the lighting desk",
+    "de": "Probelauf am Lichtpult"
+  },
+  "desktopMockCrm.logTrialSummary": {
+    "en": "The scene changes run cleanly. Six consoles are planned for the autumn, two of them as spares.",
+    "de": "Die Lichtwechsel laufen sauber. Für den Herbst sind sechs Pulte geplant, zwei davon als Reserve."
+  },
+  "desktopMockCrm.meetingTitle": {
+    "en": "Flimmerhut lighting trial",
+    "de": "Lichtprobe Flimmerhut"
+  },
+  "desktopMockCrm.missing": {
+    "en": "This contact does not exist.",
+    "de": "Diesen Kontakt gibt es nicht."
+  },
+  "desktopMockCrm.notesProposal": {
+    "en": "Decides together with the business office. Reach by phone before 10 am.",
+    "de": "Entscheidet zusammen mit der Verwaltung. Telefonisch vor 10 Uhr erreichbar."
+  },
+  "desktopMockCrm.restoreFirst": {
+    "en": "Restore the contact before logging an interaction.",
+    "de": "Stell den Kontakt wieder her, bevor du etwas einträgst."
+  },
+  "desktopMockCrm.roleEvents": {
+    "en": "Events manager",
+    "de": "Veranstaltungsleitung"
+  },
+  "desktopMockCrm.roleLight": {
+    "en": "Lighting designer",
+    "de": "Lichtgestalterin"
+  },
+  "desktopMockCrm.roleManager": {
+    "en": "Managing director",
+    "de": "Geschäftsführer"
+  },
+  "desktopMockCrm.rolePurchasing": {
+    "en": "Purchasing",
+    "de": "Einkauf"
+  },
+  "desktopMockCrm.roleTechnical": {
+    "en": "Technical director",
+    "de": "Technische Leitung"
+  },
+  "desktopMockCrm.stepDocuments": {
+    "en": "Send the documents on scene control",
+    "de": "Unterlagen zur Szenensteuerung schicken"
+  },
+  "desktopMockCrm.stepHandover": {
+    "en": "Hand over the consoles on site",
+    "de": "Pulte vor Ort übergeben"
+  },
+  "desktopMockCrm.stepProposal": {
+    "en": "Follow up on the proposal for six consoles",
+    "de": "Beim Angebot für sechs Pulte nachfassen"
+  },
+  "desktopMockCrm.stepRehearsal": {
+    "en": "Agree a trial date with the lighting team and bring the floor plan",
+    "de": "Probetermin mit dem Lichtteam abstimmen und den Saalplan mitbringen"
+  },
+  "desktopMockCrm.unavailable": {
+    "en": "The server is not answering right now.",
+    "de": "Der Server antwortet gerade nicht."
+  }
+}

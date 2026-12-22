@@ -139,6 +139,10 @@
     "en": "{tier} · {count} open",
     "de": "{tier} · {count} offen"
   },
+  "desktopLists.pulseHide": {
+    "en": "Hide",
+    "de": "Ausblenden"
+  },
   "desktopLists.reset": {
     "en": "Reset",
     "de": "Zurücksetzen"

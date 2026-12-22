@@ -797,6 +797,7 @@ pub fn pick_options(state: &State, pick: &Pick) -> Vec<(String, Option<String>)>
             list
         }
         Pick::Assign(_) => people(messages::capture_nobody()),
+        Pick::Crm(pick) => super::crm::pick_options(state, pick),
         Pick::FilterPerson => {
             let mut list = people(messages::nav_all());
             list.insert(1, (messages::desktop_palette_nobody().into(), Some("__none".into())));
@@ -863,6 +864,7 @@ pub fn picker(state: &State, picker: &Picker, look: Look) -> El {
         Pick::PanelAuthor => messages::desktop_palette_filter_comments(),
         Pick::FilterStatus => messages::desktop_palette_filter_status(),
         Pick::FilterTier => messages::desktop_palette_filter_tier(),
+        Pick::Crm(pick) => pick.title(),
     };
     let data = state.model.data.as_ref();
     let people = matches!(pick, Pick::Pass(_) | Pick::Assign(_) | Pick::FilterPerson | Pick::PanelAuthor | Pick::ComposerField(crate::composer::Field::Person));

@@ -189,6 +189,9 @@ pub struct RichDoc {
     code_lang_memory: HashMap<u64, String>,
     /// Exact original Markdown from the server; returned unchanged while `!dirty`.
     raw_source: Option<String>,
+    /// The page's first heading, written fresh, while it only repeats the page title: the title
+    /// field above the editor shows it, `edit` does not hold it, and every save writes it back.
+    lead: Option<String>,
     pub dirty: bool,
     /// Which embed currently has its source editor ("Quelltext") or active toolbar open.
     pub active_embed: Option<u64>,
@@ -290,10 +293,42 @@ impl RichDoc {
         serialize_markdown(self)
     }
 
+    /// Leaves the first heading to the title field while it only repeats `title`, and shows it
+    /// in the text again once it does not. The Markdown stays the same either way.
+    pub fn under_title(&mut self, title: &str) {
+        if self.dirty && serialize_checked(self).is_none() {
+            return;
+        }
+        let markdown = self.to_markdown();
+        let split = title_heading(&markdown, title);
+        if split.is_some() == self.lead.is_some() {
+            return;
+        }
+        let mut next = parse_markdown(split.map_or(markdown.as_str(), |(_, rest)| rest));
+        if let Some((heading, _)) = split {
+            next.lead = Some(canonical(heading));
+            // Kept in the text where the two halves would not be stored as the whole is.
+            if serialize_checked(&next).is_none_or(|text| text != canonical(&markdown)) {
+                return;
+            }
+        }
+        next.raw_source = self.raw_source.take();
+        next.dirty = self.dirty;
+        self.adopt(next);
+    }
+
     /// Marks the current serialized Markdown as the saved baseline (after a save finishes).
     pub fn mark_saved(&mut self, saved_md: String) {
         self.raw_source = Some(saved_md);
         self.dirty = false;
+    }
+
+    fn with_lead(&self, body: String) -> String {
+        match &self.lead {
+            Some(lead) if body.is_empty() => lead.clone(),
+            Some(lead) => format!("{lead}\n\n{body}"),
+            None => body,
+        }
     }
 
     pub fn raw_source(&self) -> Option<&str> {
@@ -325,11 +360,15 @@ impl RichDoc {
     /// Replaces the document from a fresh server copy while preserving the user's logical cursor
     /// and selection position across concurrent edits (e.g. live SSE updates from an agent).
     pub fn apply_remote(&mut self, new_md: &str) {
+        self.adopt(parse_markdown(new_md));
+    }
+
+    /// Takes over `next`, keeping the caret and selection at the same place in the text.
+    fn adopt(&mut self, mut next: Self) {
         let old_plain = self.edit.text.clone();
         let (old_anchor, old_focus) = (self.edit.anchor, self.edit.focus);
         let old_focused = self.edit.focused;
 
-        let mut next = parse_markdown(new_md);
         let new_anchor = map_text_offset(&old_plain, &next.edit.text, old_anchor);
         let new_focus = map_text_offset(&old_plain, &next.edit.text, old_focus);
         next.edit.set_selection(new_anchor, new_focus);
@@ -1648,6 +1687,7 @@ impl DocBuilder {
             code_langs: self.code_langs,
             code_lang_memory: self.code_lang_memory,
             raw_source: Some(raw),
+            lead: None,
             dirty: false,
             active_embed: None,
             editing_source: None,
@@ -2981,12 +3021,12 @@ pub fn write_back(original: &str, fresh: &str) -> Option<String> {
 /// reads back, this still returns the plain form (for copying); saving uses
 /// [`serialize_checked`], which refuses it.
 pub fn serialize_markdown(doc: &RichDoc) -> String {
-    serialize_checked(doc).unwrap_or_else(|| serialize_range(doc, 0, doc.edit.text.len()))
+    serialize_checked(doc).unwrap_or_else(|| doc.with_lead(serialize_range(doc, 0, doc.edit.text.len())))
 }
 
 /// The Markdown to store, or `None` when neither way of writing it reads back as the document.
 pub fn serialize_checked(doc: &RichDoc) -> Option<String> {
-    canonical_parts(doc).map(|(text, _)| text)
+    canonical_parts(doc).map(|(text, _)| doc.with_lead(text))
 }
 
 /// The stored form with its parts: each written block and the editor line it starts at.
@@ -3002,6 +3042,21 @@ fn canonical_parts(doc: &RichDoc) -> Option<(String, Vec<(usize, String)>)> {
         }
     }
     None
+}
+
+/// The first heading of `markdown` and what follows it, when that heading (`#` or `##`) only
+/// repeats `title`.
+pub fn title_heading<'a>(markdown: &'a str, title: &str) -> Option<(&'a str, &'a str)> {
+    let title = title.trim();
+    if title.is_empty() {
+        return None;
+    }
+    let text = markdown.trim_start();
+    let (line, rest) = text.split_at(text.find('\n').unwrap_or(text.len()));
+    let line = line.trim_end();
+    let heading = line.strip_prefix("## ").or_else(|| line.strip_prefix("# "))?;
+    let heading = heading.trim().trim_end_matches('#').trim();
+    (heading.to_lowercase() == title.to_lowercase()).then(|| (line, rest.trim_start_matches(['\n', '\r'])))
 }
 
 /// What a reader sees of the text: per line its block, text and formatting runs. A checkbox

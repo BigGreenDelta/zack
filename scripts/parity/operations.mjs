@@ -134,7 +134,7 @@ export function desktopOperations(files, add) {
           children(literal)
             .find((n) => n.kind() === "string_content")
             ?.text();
-        if (!value || !/\/api\/(?:v1\/(?:files|op\/)|auth\/)/.test(value))
+        if (!value || !/\/api\/(?:v1\/(?:files|op\/|crm\/)|auth\/)/.test(value))
           throw Error(
             `${location} build the operation URL inside the call; see scripts/parity/README`,
           );
