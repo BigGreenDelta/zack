@@ -78,7 +78,9 @@ function NavLink({ item, count }: { item: NavItem; count?: number }) {
   // place they belong to stays lit.
   const lit = useLocation({
     select: (location) =>
-      location.pathname !== item.to && railPlace(location.pathname) === item.to,
+      item.to !== "/projekte" &&
+      location.pathname !== item.to &&
+      railPlace(location.pathname) === item.to,
   });
   const inProject = useLocation({
     select: (location) =>
