@@ -552,6 +552,39 @@ describe("one decision for blocker or record", () => {
     ).resolves.toMatchObject({ status: "trash" });
   });
 
+  it("keeps what an own agent took from a conversation until its card is answered", async () => {
+    const source = await callOp(context(helper), "source.ingest", {
+      kind: "transcript",
+      title: "Call about the trade fair",
+      text: "Owner sends the offer and books the booth.",
+      extract: "agent",
+    });
+    const { tasks } = await callOp(context(helper), "doc.import", {
+      label: "Trade fair",
+      sourceId: source.id,
+      tasks: [{ title: "Send the offer" }, { title: "Book the booth" }],
+    });
+    const [offer, booth] = tasks;
+    const rows = async () =>
+      (await inbox()).filter((item) => item.sourceId === source.id);
+    expect((await rows()).map(({ role }) => role)).toEqual([
+      "blocker",
+      "blocker",
+    ]);
+    await callOp(context(owner, days(60)), "sweep", {});
+    expect(await rows()).toHaveLength(2);
+    // Put aside without an answer, it is no longer waiting: two weeks count.
+    const row = (await rows()).find((item) => item.task === offer);
+    await callOp(context(), "inbox.clear", { id: row?.id ?? "" });
+    await callOp(context(owner, days(60)), "sweep", {});
+    await expect(
+      callOp(context(), "task.get", { id: offer }),
+    ).resolves.toMatchObject({ status: "trash" });
+    await expect(
+      callOp(context(), "task.get", { id: booth }),
+    ).resolves.toMatchObject({ status: "draft" });
+  });
+
   it("moves a removed agent's record under the same rules as an assignment", async () => {
     const temp = await agent("temp", owner);
     const note = await callOp(context(temp), "task.create", {

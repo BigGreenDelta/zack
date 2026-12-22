@@ -121,6 +121,9 @@ describe("server inbox copy", () => {
     expect(formatAgentConnected(off, "en")).toBe(
       "@coder was switched off. Nobody is working on: Z-1 Task 1, Z-2 Task 2, Z-3 Task 3 and 1 more. These routines no longer run: Weekly report.",
     );
+    const gone = { ...off, deleted: true, tasks: [], routines: [] };
+    expect(formatAgentConnected(gone, "en")).toBe("@coder was deleted.");
+    expect(formatAgentConnected(gone, "de")).toBe("@coder wurde gelöscht.");
     expect(formatAgentConnected({ ...off, routines: [] }, "de")).toBe(
       "@coder wurde abgeschaltet. Daran arbeitet jetzt niemand: Z-1 Task 1, Z-2 Task 2, Z-3 Task 3 und 1 weitere.",
     );

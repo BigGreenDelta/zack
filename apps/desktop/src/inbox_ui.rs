@@ -515,26 +515,26 @@ impl State {
 
     /// "Durchsehen" (and "Zuklappen"): a harvest's drafts shown in place under Notiert, as on
     /// the web. They stay out of the pile and out of the count.
-    pub fn review_harvest(&mut self, source: &str) {
+    pub fn review_harvest(&mut self, agent: &str) {
         let open = &mut self.inbox_ui.harvests;
-        if let Some(at) = open.iter().position(|s| s == source) {
+        if let Some(at) = open.iter().position(|a| a == agent) {
             open.remove(at);
         } else {
-            open.push(source.to_string());
+            open.push(agent.to_string());
         }
     }
 
     /// "Alle übernehmen", offered only once a harvest's drafts are on screen: all of them on
     /// the person's plan, as one undoable step.
-    pub fn accept_harvest(&mut self, source: &str, tx: &mut Tx) {
-        if self.pending.is_some() || !self.inbox_ui.harvests.iter().any(|s| s == source) {
+    pub fn accept_harvest(&mut self, agent: &str, tx: &mut Tx) {
+        if self.pending.is_some() || !self.inbox_ui.harvests.iter().any(|a| a == agent) {
             return;
         }
         let items: Vec<InboxItem> = self
             .model
             .harvests()
             .into_iter()
-            .find(|(s, _)| s == source)
+            .find(|(a, _)| a == agent)
             .map(|(_, items)| items.into_iter().cloned().collect())
             .unwrap_or_default();
         if !items.is_empty() {
@@ -820,7 +820,7 @@ impl State {
             .model
             .harvests()
             .into_iter()
-            .filter(|(source, _)| self.inbox_ui.harvests.contains(source))
+            .filter(|(agent, _)| self.inbox_ui.harvests.contains(agent))
             .flat_map(|(_, items)| items);
         let Some(item) = self.model.records().into_iter().chain(opened).find(|item| item.id == id).cloned() else {
             return;
@@ -1176,16 +1176,33 @@ mod tests {
     }
 
     #[test]
-    fn drafts_the_own_agent_took_from_one_source_are_one_line_under_notiert() {
-        // Toni's own agent proposes them, so they wait for nobody (`ownAgentDraft`): one
-        // harvest line under Notiert, no card and no count.
-        let (state, _) = state();
-        assert!(state.model.inbox().iter().all(|c| !c.row_ids().iter().any(|id| id == "in-81" || id == "in-82")));
+    fn what_the_own_agent_took_from_one_conversation_is_one_card() {
+        use crate::{api::Status, i18n::messages as m};
+        // Toni's own agent filed two promises from a call: one card with the call's title and
+        // the actions of every bundle. Its drafts without a source stay a line under Notiert.
+        let (mut state, mut tx) = state();
+        let waiting = state.model.waiting();
+        let card = state.model.inbox().into_iter().find(|c| c.card == "burst:source:transkript-workshop").cloned().unwrap();
+        assert_eq!(card.row_ids(), ["in-81", "in-82"]);
+        assert!(!card.is_record());
+        assert_eq!(crate::card::burst_title(&card), m::desktop_mock_inbox_conversation());
+        assert_eq!(crate::card::burst_origin(&card), m::inbox_draft_bundle("claude-toni", 2));
         let harvests = state.model.harvests();
-        let (_, rows) = harvests.iter().find(|(source, _)| source == "transkript-workshop").unwrap();
-        assert_eq!(rows.iter().map(|row| row.id.as_str()).collect::<Vec<_>>(), ["in-81", "in-82"]);
-        // Its single draft for Toni without a source is a line of its own (`drafts:<agent>`).
-        assert!(harvests.iter().any(|(source, rows)| source == "drafts:claude-toni" && rows.len() == 1));
+        assert_eq!(harvests.iter().map(|(agent, rows)| (agent.as_str(), rows.len())).collect::<Vec<_>>(), [("claude-toni", 1)]);
+        let status = |state: &State, num: u32| state.model.data.as_ref().unwrap().tasks.iter().find(|t| t.num == num).unwrap().status;
+        // Taken all at once, one card less; one undo brings the step back.
+        state.bring_card(&card.id);
+        state.assume_presented();
+        assert!(state.inbox_direct(crate::card::Dir::Right, &mut tx));
+        assert_eq!((status(&state, 81), status(&state, 82), state.model.waiting()), (Status::Todo, Status::Todo, waiting - 1));
+        state.undo_last(&mut tx);
+        assert_eq!((status(&state, 81), status(&state, 82), state.model.waiting()), (Status::Draft, Status::Draft, waiting));
+        // One taken, the other still waits.
+        state.bring_card(&card.id);
+        state.assume_presented();
+        state.tick_draft(&card.id, "in-81");
+        assert!(!state.inbox_option(0, &mut tx));
+        assert_eq!((status(&state, 81), status(&state, 82), state.model.waiting()), (Status::Todo, Status::Draft, waiting));
     }
 
     /// A two-step clarification on top of the pile, as `request.clarify` makes it.

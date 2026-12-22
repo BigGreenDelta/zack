@@ -163,6 +163,8 @@ export function useLiveInvalidation() {
         // The 24h pulse is a plain GET, not an op: a finished agent task or a
         // new link shows up there live too.
         void queries.invalidateQueries({ queryKey: ["pulse"] });
+        // Contacts read their next step from its task.
+        void queries.invalidateQueries({ queryKey: ["crm"] });
       }
       work = chat = false;
     };

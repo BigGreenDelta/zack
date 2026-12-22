@@ -6,10 +6,17 @@ All notable changes to Zack are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-22
+
+- A contact's next step is a task. Typed on the contact or when you log a meeting, call, mail or note, it goes on Today of the contact's owner on its day, and finishing it clears the step. The contact and the task link to each other. What you log with a new step replaces the old one, whose task goes to the trash. Steps typed before stay as text until somebody edits them or presses **Create as task**. An agent's step goes on its person's list, a colleague accepts it first, and an agent cannot replace a person's.
+- `zack crm log` takes `--next` and `--next-on`, `zack crm stage` also `--next-on`. `--follow-up` still works.
+- What your own agent takes from a call or transcript waits for you: one card per conversation, with its title and everything promised in it, to accept or discard one by one or all at once. It used to lie uncounted under Noted and went into the trash after two weeks. The card stays until you answer it, holds more than ten promises, and sends one push and one Slack message. What you accept goes on your own plan, not on the agent's.
 - An agent that guesses a wiki page's name wrong is told which pages exist on that subject.
 - A question's deadline may be at any hour of the seventh day. "In a week, at noon", asked in the morning, was refused.
 - An agent whose comment reaches nobody is told so, and how to ask for an answer. Its manual says plainly that a missing decision is a request, not a comment.
 - An agent's meeting entry may be 800 characters long, as a task's text. Notes of an ordinary weekly meeting did not fit into 400, and a refused entry could go unnoticed.
+- A Google Meet without a calendar entry is no longer skipped in silence. Its owner is asked whether to read it, and the card says why. If the entry turns up later and is not private, the question goes away and the meeting is read. Meetings marked private follow their rule as before.
+- Deleting an agent, alone or with its person, tells whoever gave it tasks in one card, as switching it off does. They used to go back to the board without a word.
 
 ## [0.8.0] - 2026-12-22
 

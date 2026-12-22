@@ -2400,12 +2400,21 @@ async function applyMemoryImport(ctx: RunContext, input: ImportInput) {
   // import sent again finds its own drafts): not filed, said in the result.
   const notFiled: { title: string; for: string }[] = [];
   const alreadyThere: string[] = [];
+  // What an agent takes from a conversation it files for its person: taken,
+  // the task is on their plan, not on the agent's.
+  const person =
+    input.sourceId && ctx.actor.kind === "agent" && ctx.actor.ownerId
+      ? await ctx.db.query.actor.findFirst({
+          columns: { handle: true },
+          where: eq(s.actor.id, ctx.actor.ownerId),
+        })
+      : undefined;
   for (const t of input.tasks) {
     let task: Awaited<ReturnType<typeof createTask>>;
     try {
       task = await createTask(
         ctx,
-        { ...t, weight: "easy", status: "draft" },
+        { ...t, assignee: person?.handle, weight: "easy", status: "draft" },
         input.sourceId ? { id: input.sourceId, draft: true } : undefined,
         {},
       );
@@ -2430,7 +2439,7 @@ async function applyMemoryImport(ctx: RunContext, input: ImportInput) {
       .from(s.source)
       .where(eq(s.source.id, input.sourceId));
     if (source) {
-      const { heldBack: _, ...meta } = source.meta ?? {};
+      const meta = source.meta ?? {};
       await ctx.audit.update("source", source, {
         meta: {
           ...meta,
@@ -2439,7 +2448,6 @@ async function applyMemoryImport(ctx: RunContext, input: ImportInput) {
             ? {}
             : { awaitingIntake: false }),
           importId: batch.id,
-          ...(held ? { heldBack: held } : {}),
         },
       });
     }

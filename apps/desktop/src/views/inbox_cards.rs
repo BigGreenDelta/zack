@@ -154,13 +154,21 @@ pub fn ask_line(state: &State, item: &InboxItem) -> Option<String> {
         return requests::until(request);
     }
     if let Some(card) = &item.meeting {
-        let external = card.data.as_ref().is_some_and(|m| m.external);
         if item.unread_meeting() {
             return Some(if item.action.as_deref() == Some("connect-agent") { m::web_inbox_meeting_unread_connect() } else { m::web_inbox_meeting_unread_retry() }.into());
         }
         return match card.asking() {
-            true if external => Some(m::web_inbox_meeting_ask_external().into()),
-            true => Some(m::web_inbox_meeting_ask_private().into()),
+            // Why it asks is on the meeting: nothing is claimed before it is read.
+            true => card.data.as_ref().map(|meeting| {
+                if meeting.no_calendar_entry {
+                    m::web_inbox_meeting_ask_no_calendar()
+                } else if meeting.external {
+                    m::web_inbox_meeting_ask_external()
+                } else {
+                    m::web_inbox_meeting_ask_private()
+                }
+                .into()
+            }),
             // Opened, the details are on screen: only what accepting means stays.
             false if card.open() > 0 && state.inbox_ui.open.as_deref() == Some(item.id.as_str()) => {
                 Some(m::desktop_inbox_meeting_ask_open().into())
@@ -1199,23 +1207,12 @@ pub fn records(state: &State, look: Look) -> El {
     }
     // A harvest is one row with one action, as on the web: "Durchsehen" shows its drafts here,
     // and only then is "Alle übernehmen" offered. "Alle festschreiben" leaves it alone.
-    for (source, items) in &harvests {
-        let count = items.len();
-        let from = items.first().map(|item| who(item, data)).unwrap_or_default();
-        // A harvest by its source; an agent's own drafts for the person by the agent.
-        let (caption, hint) = match source.strip_prefix("drafts:") {
-            Some(agent) => (
-                crate::i18n::messages::inbox_draft_bundle(agent, count as i64),
-                crate::i18n::messages::inbox_draft_bundle_hint().to_string(),
-            ),
-            None => (
-                crate::i18n::messages::inbox_harvest_bundle(count as i64),
-                crate::i18n::messages::inbox_harvest_hint(&from),
-            ),
-        };
-        let open = state.inbox_ui.harvests.iter().any(|s| s == source);
-        let toggle = source.clone();
-        let mut batch = col().key(format!("harvest-{source}")).w_full().gap(6.0).child(
+    for (agent, items) in &harvests {
+        let caption = crate::i18n::messages::inbox_draft_bundle(agent, items.len() as i64);
+        let hint = crate::i18n::messages::inbox_draft_bundle_hint();
+        let open = state.inbox_ui.harvests.iter().any(|s| s == agent);
+        let toggle = agent.clone();
+        let mut batch = col().key(format!("harvest-{agent}")).w_full().gap(6.0).child(
             tile(row().w_full().min_h(52.0).px(12.0).py(8.0).gap(10.0).center_y().radius(14.0))
                 .child(icon(&icons::SPARK, 14.0, text_2()))
                 .child(
@@ -1224,7 +1221,7 @@ pub fn records(state: &State, look: Look) -> El {
                         .child(label(hint, META, text_2()).truncate()),
                 )
                 .child(super::ghost(
-                    &format!("harvest-review-{source}"),
+                    &format!("harvest-review-{agent}"),
                     if open { crate::i18n::messages::inbox_fold() } else { crate::i18n::messages::inbox_review() },
                     Some(&icons::CHEVRON),
                     move |s, _| s.review_harvest(&toggle),
@@ -1234,10 +1231,10 @@ pub fn records(state: &State, look: Look) -> El {
             for item in items {
                 batch = batch.child(record_row(state, item, look));
             }
-            let accept = source.clone();
+            let accept = agent.clone();
             batch = batch.child(
                 row().w_full().justify_end().child(super::ghost(
-                    &format!("harvest-accept-{source}"),
+                    &format!("harvest-accept-{agent}"),
                     crate::i18n::messages::inbox_adopt_all(),
                     Some(&icons::CHECK),
                     move |s, tx| s.accept_harvest(&accept, tx),

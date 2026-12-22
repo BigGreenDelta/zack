@@ -67,7 +67,6 @@ const texts = (t: Translate) => ({
     idea_suggestion: t("webInbox.askIdeaSuggestion"),
     question: t("webInbox.askQuestion"),
   },
-  harvest: (count: number) => t("inbox.harvestBundle", { count }),
   why: {
     draft: (who: string) => t("webInbox.whyDraft", { who }),
     note: (who: string) => t("webInbox.whyNote", { who }),
@@ -811,26 +810,21 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
       ask,
       why,
       question: !!question?.length,
-      // Under Notiert, many drafts are one line: a harvest by its source,
-      // an agent's own drafts (inbox-cards.ts ownAgentDraft) by the agent.
+      // Under Notiert, an agent's own drafts (inbox-cards.ts ownAgentDraft)
+      // are one line.
       batch:
-        kind === "draft" && lead.sourceId
+        kind === "draft" &&
+        lead.from &&
+        (!lead.assignee || lead.assignee === me.handle)
           ? {
-              key: `harvest:${lead.sourceId}`,
-              label: text.harvest,
+              key: `drafts:${lead.from}`,
+              label: (count: number) =>
+                t("inbox.draftBundle", {
+                  count,
+                  agent: lead.from as string,
+                }),
             }
-          : kind === "draft" &&
-              lead.from &&
-              (!lead.assignee || lead.assignee === me.handle)
-            ? {
-                key: `drafts:${lead.from}`,
-                label: (count: number) =>
-                  t("inbox.draftBundle", {
-                    count,
-                    agent: lead.from as string,
-                  }),
-              }
-            : undefined,
+          : undefined,
       askTone: left !== null && left <= 1 ? "danger" : undefined,
       meta: [
         kind === "expiry"

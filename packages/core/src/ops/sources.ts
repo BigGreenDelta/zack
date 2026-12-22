@@ -63,8 +63,6 @@ import {
   AlreadyThere,
   alreadyThereNote,
   createTask,
-  DraftCeiling,
-  notFiledNote,
   taskAssignment,
   taskPlacement,
 } from "./tasks.ts";
@@ -330,7 +328,6 @@ async function extractSource(ctx: OpContext, source: Source, attempt?: string) {
             t(wsLanguage, "serverErrors.auditSourceWinSuggested"),
           );
         }
-        const notFiled: { title: string; for: string }[] = [];
         const alreadyThere: string[] = [];
         for (const draft of drafts.slice(0, 7)) {
           const project =
@@ -360,12 +357,9 @@ async function extractSource(ctx: OpContext, source: Source, attempt?: string) {
               { id: source.id, draft: true, extractorId: aiActor?.id },
             );
           } catch (error) {
-            // A full pile or work that is already open: not filed, said here.
-            if (error instanceof DraftCeiling)
-              notFiled.push({ title: draft.title, for: error.who });
-            else if (error instanceof AlreadyThere)
-              alreadyThere.push(alreadyThereNote(draft.title, error));
-            else throw error;
+            // Work that is already open: not filed, said here.
+            if (!(error instanceof AlreadyThere)) throw error;
+            alreadyThere.push(alreadyThereNote(draft.title, error));
             continue;
           }
           if (aiActor)
@@ -432,7 +426,6 @@ async function extractSource(ctx: OpContext, source: Source, attempt?: string) {
           }
         }
         if (Object.keys(duplicates).length) meta.duplicates = duplicates;
-        if (notFiled.length) meta.heldBack = notFiledNote(notFiled);
         if (alreadyThere.length) meta.alreadyThere = alreadyThere;
         if (drafts.length > 7) {
           const sourceLanguage = await resolvedWorkspaceLanguage(db);
@@ -722,7 +715,6 @@ const ingest = defineOp({
       "duplicates",
       "furtherMentions",
       "alreadyThere",
-      "heldBack",
       "projectStatusSuggestions",
       "timelineSuggestions",
       "awaitingIntake",

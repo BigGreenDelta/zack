@@ -1,6 +1,15 @@
-import { type AnyColumn, eq, inArray, type SQL, sql } from "drizzle-orm";
+import {
+  type AnyColumn,
+  and,
+  eq,
+  inArray,
+  isNull,
+  type SQL,
+  sql,
+} from "drizzle-orm";
 import * as s from "../db/schema.ts";
 import { waitingActions } from "../inbox-cards.ts";
+import { sourceVisible } from "../meetings/visibility.ts";
 import type { OpContext } from "./define.ts";
 
 type Db = OpContext["db"];
@@ -13,9 +22,9 @@ type Db = OpContext["db"];
  * it expires when abandoned. Every other draft (a task for a person, for
  * another person's agent or the shared board, or extracted from a source)
  * asks a person for their time and is a blocker, with one exception in the
- * Inbox: a draft that one of the person's own agents made for that person
- * waits for nobody either (ownAgentDraftFor, inbox-cards.ts), unless the
- * person's autonomy is "approval".
+ * Inbox: a draft that one of the person's own agents made for that person,
+ * not taken from a source, waits for nobody either (ownAgentDraftFor,
+ * inbox-cards.ts), unless the person's autonomy is "approval".
  *
  * Creation and duplicate matching (arrival), assignment, undo and actor
  * removal (moveDraft), the sweep, the Inbox list, prime, push and its badge,
@@ -123,10 +132,10 @@ export async function taskIsRecord(
  */
 export async function ownAgentDraftFor(
   db: Db,
-  task: { status: string; creatorId: string },
+  task: Draftish & { creatorId: string },
   personId: string,
 ) {
-  if (task.status !== "draft") return false;
+  if (task.status !== "draft" || task.sourceId) return false;
   const [creator] = await db
     .select({
       kind: s.actor.kind,
@@ -146,6 +155,33 @@ export async function ownAgentDraftFor(
     .from(s.actor)
     .where(eq(s.actor.id, personId));
   return person?.autonomyPreset !== "approval";
+}
+
+/**
+ * What one conversation has waiting for this person: its drafts, oldest
+ * first, and its title unless they may not see the source. It is one card
+ * (`groupBursts`), so push and Slack tell of it once.
+ */
+export async function sourceDrafts(db: Db, sourceId: string, personId: string) {
+  const drafts = await db
+    .select({ num: s.task.num, title: s.task.title })
+    .from(s.inboxItem)
+    .innerJoin(s.task, eq(s.task.id, s.inboxItem.taskId))
+    .where(
+      and(
+        eq(s.inboxItem.actorId, personId),
+        eq(s.inboxItem.kind, "draft"),
+        isNull(s.inboxItem.clearedAt),
+        eq(s.task.status, "draft"),
+        eq(s.task.sourceId, sourceId),
+      ),
+    )
+    .orderBy(s.task.num);
+  const [source] = await db
+    .select({ title: s.source.title })
+    .from(s.source)
+    .where(and(eq(s.source.id, sourceId), sourceVisible(personId)));
+  return { title: source?.title, drafts };
 }
 
 type ActorColumns = { id: AnyColumn; kind: AnyColumn; ownerId: AnyColumn };
@@ -191,7 +227,8 @@ export function inboxRoleSql(
 ): SQL<"blocker" | "record"> {
   // inbox-cards.ts ownAgentDraft: a draft of the person's own agent waits for nobody.
   const ownDraft = item.actorId
-    ? sql`when ${item.kind} = 'draft' and ${creator.kind} = 'agent'
+    ? sql`when ${item.kind} = 'draft' and ${task.sourceId} is null
+      and ${creator.kind} = 'agent'
       and ${creator.ownerId} = ${item.actorId}
       and ${creator.disabledAt} is null
       and not exists (

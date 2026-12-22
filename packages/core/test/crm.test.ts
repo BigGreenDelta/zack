@@ -1,4 +1,4 @@
-import { eq } from "drizzle-orm";
+import { eq, inArray } from "drizzle-orm";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import {
   archiveCrmContact,
@@ -14,7 +14,7 @@ import type { Actor, OpContext } from "../src/ops/define.ts";
 import { callOp } from "../src/ops/index.ts";
 
 let database: Awaited<ReturnType<typeof createTestDb>>;
-let leo: Actor, jp: Actor, disabled: Actor;
+let leo: Actor, jp: Actor, disabled: Actor, agent: Actor;
 let projectId: string, otherId: string;
 const ctx = (actor = leo): OpContext => ({
   db: database.db,
@@ -41,6 +41,10 @@ beforeAll(async () => {
         disabledAt: new Date().toISOString(),
       },
     ])
+    .returning();
+  [agent] = await database.db
+    .insert(s.actor)
+    .values({ kind: "agent", name: "Bot", handle: "bot", ownerId: leo.id })
     .returning();
   const projects = await database.db
     .insert(s.project)
@@ -351,4 +355,222 @@ it("rejects interaction times outside four-digit positive UTC years", async () =
     ).rejects.toMatchObject({ code: "validation" });
   }
   expect((await getCrmContact(ctx(), contactId)).interactions).toEqual([]);
+});
+
+/** Every task made with these words, in the order they were made. */
+const tasks = (...titles: string[]) =>
+  database.db
+    .select()
+    .from(s.task)
+    .where(inArray(s.task.title, titles))
+    .orderBy(s.task.num);
+
+it("keeps the next step as one task of the owner's, until it is done", async () => {
+  const { id } = await createCrmContact(ctx(), {
+    project: "sales",
+    name: "Step",
+    owner: "jp",
+  });
+  let contact = await updateCrmContact(ctx(), id, {
+    nextStep: "Draft the offer",
+    nextStepOn: "2099-03-02",
+  });
+  const [made] = await tasks("Draft the offer");
+  expect(made).toMatchObject({
+    projectId,
+    assigneeId: jp.id,
+    status: "todo",
+    dueOn: "2099-03-02",
+    plannedOn: "2099-03-02",
+  });
+  expect(contact).toMatchObject({
+    nextStep: "Draft the offer",
+    nextStepOn: "2099-03-02",
+    nextStepTask: made.num,
+  });
+
+  // The step and its day change that task, from either side.
+  await updateCrmContact(ctx(), id, { nextStep: "Send the offer" });
+  contact = await updateCrmContact(ctx(), id, { nextStepOn: "2099-03-09" });
+  expect(contact).toMatchObject({
+    nextStep: "Send the offer",
+    nextStepTask: made.num,
+  });
+  expect(await tasks("Draft the offer", "Send the offer")).toMatchObject([
+    { num: made.num, dueOn: "2099-03-09", plannedOn: "2099-03-09" },
+  ]);
+  await callOp(ctx(), "task.update", { id: made.num, title: "Mail the offer" });
+  expect(
+    (await listCrmContacts(ctx(), { q: "mail the offer" })).contacts,
+  ).toMatchObject([{ id, nextStep: "Mail the offer" }]);
+  expect(await callOp(ctx(), "task.get", { id: made.num })).toMatchObject({
+    contact: { id, name: "Step", project: "sales" },
+  });
+
+  await callOp(ctx(), "task.status", { id: made.num, status: "done" });
+  expect((await getCrmContact(ctx(), id)).contact).toMatchObject({
+    nextStep: null,
+    nextStepOn: null,
+    nextStepTask: null,
+  });
+  // Another field leaves the finished step alone.
+  await updateCrmContact(ctx(), id, { stage: "proposal" });
+  expect(await tasks("Mail the offer")).toMatchObject([{ status: "done" }]);
+});
+
+it("clears a step without leaving its task open", async () => {
+  const { id, nextStepTask } = await createCrmContact(ctx(), {
+    project: "sales",
+    name: "Cleared",
+    nextStep: "Ask for the logo",
+  });
+  expect(nextStepTask).toBeTruthy();
+  // Nobody owns the contact: the step is for whoever typed it.
+  expect(await tasks("Ask for the logo")).toMatchObject([
+    { assigneeId: leo.id, dueOn: null },
+  ]);
+  expect(await updateCrmContact(ctx(), id, { nextStep: null })).toMatchObject({
+    nextStep: null,
+    nextStepTask: null,
+  });
+  expect(await tasks("Ask for the logo")).toMatchObject([{ status: "trash" }]);
+
+  // An app that saves each field when it is left may send the day first.
+  await updateCrmContact(ctx(), id, { nextStepOn: "2099-05-01" });
+  await updateCrmContact(ctx(), id, { nextStep: "Ask again" });
+  expect(await tasks("Ask again")).toMatchObject([{ dueOn: "2099-05-01" }]);
+
+  await archiveCrmContact(ctx(), id, true);
+  await expect(
+    updateCrmContact(ctx(), id, { nextStep: "Too late" }),
+  ).rejects.toMatchObject({ code: "validation" });
+});
+
+it("replaces the step when something was logged, also from an older app", async () => {
+  const { id: contactId } = await createCrmContact(ctx(), {
+    project: "sales",
+    name: "Replaced",
+    nextStep: "Prepare the demo",
+    nextStepOn: "2099-01-05",
+  });
+  const logged = await logCrmInteraction(ctx(), {
+    contactId,
+    title: "Demo",
+    nextStep: "Send the quote",
+  });
+  expect(await tasks("Prepare the demo", "Send the quote")).toMatchObject([
+    { status: "trash" },
+    { status: "todo", num: logged.task?.num, dueOn: null },
+  ]);
+  // An older app's follow-up is a task of its own: the step stays.
+  const extra = await logCrmInteraction(ctx(), {
+    contactId,
+    title: "Call",
+    createFollowUpTask: { title: "Sign the quote" },
+    nextStepOn: "2099-02-02",
+  });
+  expect(extra.task?.num).not.toBe(logged.task?.num);
+  expect(await tasks("Sign the quote")).toMatchObject([
+    { dueOn: "2099-02-02" },
+  ]);
+  // The same words as the step are the step.
+  const same = await logCrmInteraction(ctx(), {
+    contactId,
+    title: "Mail",
+    createFollowUpTask: { title: "Send the quote", dueOn: "2099-02-01" },
+  });
+  expect(same.task?.num).toBe(logged.task?.num);
+  const detail = await getCrmContact(ctx(), contactId);
+  expect(detail.contact).toMatchObject({
+    nextStep: "Send the quote",
+    nextStepOn: "2099-02-01",
+    nextStepTask: logged.task?.num,
+  });
+  // Without a step the entry leaves it alone.
+  await logCrmInteraction(ctx(), { contactId, title: "Chat" });
+  expect((await getCrmContact(ctx(), contactId)).contact.nextStepTask).toBe(
+    logged.task?.num,
+  );
+});
+
+it("shows a step from before as text and makes it a task once somebody saves it", async () => {
+  for (const patch of [
+    { nextStep: "Old step" },
+    { nextStepOn: "2099-07-02" },
+  ]) {
+    const { id } = await add("Before");
+    await database.db
+      .update(s.crmContact)
+      .set({ nextStep: "Old step", nextStepOn: "2099-07-01" })
+      .where(eq(s.crmContact.id, id));
+    expect(
+      await updateCrmContact(ctx(), id, { stage: "contacted" }),
+    ).toMatchObject({
+      nextStep: "Old step",
+      nextStepOn: "2099-07-01",
+      nextStepTask: null,
+    });
+    expect(await updateCrmContact(ctx(), id, patch)).toMatchObject({
+      nextStep: "Old step",
+      nextStepOn: patch.nextStepOn ?? "2099-07-01",
+      nextStepTask: expect.any(Number),
+    });
+  }
+  expect(await tasks("Old step")).toHaveLength(2);
+});
+
+it("lets an agent set a step and never lets it replace a person's", async () => {
+  const bot = { ...ctx(agent), scopes: ["zack:read", "zack:work"] };
+  const other = await callOp(ctx(), "task.create", {
+    title: "Call back",
+    project: "sales",
+  });
+  // An open task of the same name is not the step. The same words for two
+  // contacts are two steps on its person's list: a draft would
+  // lapse unseen and take the step with it.
+  for (const name of ["First", "Second"])
+    await createCrmContact(bot, {
+      project: "sales",
+      name,
+      nextStep: "Call back",
+    });
+  const steps = (await tasks("Call back")).filter((t) => t.num !== other.num);
+  expect(steps).toMatchObject([
+    { status: "todo", assigneeId: leo.id },
+    { status: "todo", assigneeId: leo.id },
+  ]);
+  // For a colleague it stays a draft, which the agent may still reword.
+  const { id, nextStepTask } = await createCrmContact(bot, {
+    project: "sales",
+    name: "Third",
+    owner: "jp",
+    nextStep: "Ask jp",
+  });
+  await updateCrmContact(bot, id, { nextStepOn: "2099-04-01" });
+  await logCrmInteraction(bot, {
+    contactId: id,
+    title: "Called",
+    nextStep: "Send the papers",
+  });
+  expect(await tasks("Send the papers")).toMatchObject([
+    { num: nextStepTask, status: "draft", dueOn: null },
+  ]);
+
+  await callOp(ctx(jp), "task.approve", { id: Number(nextStepTask) });
+  const before = await getCrmContact(ctx(), id);
+  for (const refused of [
+    updateCrmContact(bot, id, { stage: "won", nextStep: "Something else" }),
+    updateCrmContact(bot, id, { stage: "won", nextStep: null }),
+    logCrmInteraction(bot, {
+      contactId: id,
+      title: "Talked",
+      nextStep: "Something else",
+    }),
+  ])
+    await expect(refused).rejects.toMatchObject({
+      code: "forbidden",
+      message: expect.stringContaining(`Z-${nextStepTask}`),
+    });
+  expect(await getCrmContact(ctx(), id)).toEqual(before);
+  expect(await tasks("Something else")).toEqual([]);
 });

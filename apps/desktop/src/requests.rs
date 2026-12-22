@@ -1359,22 +1359,17 @@ pub fn item_choices(item: &InboxItem, me: &str, picked: &[String], off: &[String
     }
 }
 
-/// The harvest a draft belongs to: the source it was taken from, as the web's `batch`. Only
-/// records are grouped by it; a harvested draft that names a person is a card like any other.
-///
-/// Drafts without a source that an agent made for the person (not an agent's own note, whose
-/// assignee is an agent) are one line by their agent, `drafts:<handle>`: the server keeps a
-/// person's own agents' drafts out of the pile (`ownAgentDraft` in `inbox-cards.ts`).
+/// The line a noted draft belongs to, as the web's `batch`: drafts an agent made for the
+/// person (not an agent's own note, whose assignee is an agent) are one line by their agent.
+/// The server keeps a person's own agents' drafts out of the pile (`ownAgentDraft` in
+/// `inbox-cards.ts`), unless a conversation holds them: those are a card.
 pub fn harvest(item: &InboxItem) -> Option<String> {
     if item.kind != InboxKind::Draft {
         return None;
     }
     let task = item.task.as_ref()?;
-    if let Some(source) = &task.source_id {
-        return Some(source.clone());
-    }
     let from = item.from.as_deref()?;
-    (task.assignee_kind.as_deref() != Some("agent")).then(|| format!("drafts:{from}"))
+    (task.assignee_kind.as_deref() != Some("agent")).then(|| from.to_string())
 }
 
 /// The deadline or due date a card is ordered by (ISO date or time), as the web's cards set

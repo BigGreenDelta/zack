@@ -107,14 +107,6 @@
     "en": "Back to the stack",
     "de": "Zurück zum Stapel"
   },
-  "inbox.harvestBundle": {
-    "en": "{count, plural, one {# proposal from a harvest} other {# proposals from a harvest}}",
-    "de": "{count, plural, one {# Vorschlag aus der Ernte} other {# Vorschläge aus der Ernte}}"
-  },
-  "inbox.harvestHint": {
-    "en": "{agent} took them from a transcript",
-    "de": "{agent} hat sie aus einem Transkript gezogen"
-  },
   "inbox.review": {
     "en": "Review",
     "de": "Durchsehen"

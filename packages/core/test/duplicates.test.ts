@@ -1,6 +1,7 @@
 import { and, eq, inArray, sql } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createTestDb } from "../src/db/testing.ts";
+import { waitingCards } from "../src/inbox-cards.ts";
 import {
   type Actor,
   callOp,
@@ -571,96 +572,106 @@ describe("what one agent may leave waiting for one person", () => {
     ).rejects.toMatchObject({ code: "conflict" });
   });
 
-  it("files ten of a 25-item import, names the other fifteen, files no twin when sent again, and leaves nothing to revive", async () => {
+  it("files ten of a 25-item import without a source and names the other fifteen", async () => {
     await as(jonas)("agent.create", { handle: "sammler", name: "Sammler" });
     const [sammler] = await database.db
       .select()
       .from(schema.actor)
       .where(eq(schema.actor.handle, "sammler"));
-    const [source] = await database.db
-      .insert(schema.source)
-      .values({
-        kind: "transcript",
-        title: "Messeplanung lang",
-        text: "Fünfundzwanzig Punkte für die Messe.",
-        status: "ready",
-        occurredAt: start.toISOString(),
-        createdBy: sammler.id,
-        meta: {},
-      })
-      .returning();
+    // Jonas approves every task first, so each draft waits for him.
+    await as(jonas)("agent.autonomy", { preset: "approval" });
     const tasks = Array.from({ length: 25 }, (_, i) => ({
       title: `Messepunkt ${i + 1} klären`,
     }));
-    const titles = (from: number, to: number) =>
-      tasks.slice(from, to).map(({ title }) => title);
+    const filed = await as(sammler)("doc.import", { label: "Messe", tasks });
+    await as(jonas)("agent.autonomy", { preset: "safe" });
+    expect(filed.tasks).toHaveLength(draftLimit);
+    expect(filed.stats.heldBackTasks).toBe(15);
+    expect(filed.heldBack).toBe(
+      `15 not filed as drafts: @jonas already has ${draftLimit} open drafts from this agent. Not filed: ${tasks
+        .slice(draftLimit)
+        .map(({ title }) => title)
+        .join("; ")}.`,
+    );
+  });
+
+  it("files all 25 promises of a conversation on one card, and nothing of it twice", async () => {
+    await as(jonas)("agent.create", { handle: "zuhoerer", name: "Zuhörer" });
+    const [zuhoerer] = await database.db
+      .select()
+      .from(schema.actor)
+      .where(eq(schema.actor.handle, "zuhoerer"));
+    const source = await as(zuhoerer)("source.ingest", {
+      kind: "transcript",
+      title: "Messeplanung lang",
+      text: "Fünfundzwanzig Punkte für die Messe.",
+      extract: "agent",
+    });
+    const tasks = Array.from({ length: 25 }, (_, i) => ({
+      title: `Messezusage ${i + 1} halten`,
+    }));
     const importAll = () =>
-      as(sammler)("doc.import", {
+      as(zuhoerer)("doc.import", {
         label: "Messeplanung lang",
         sourceId: source.id,
         tasks,
       });
-    const meta = async () =>
-      (
-        await database.db
-          .select()
-          .from(schema.source)
-          .where(eq(schema.source.id, source.id))
-      )[0].meta;
+    const card = async () =>
+      waitingCards(await callOp(context(jonas), "inbox.list", {})).filter(
+        ({ rows }) => rows.some((row) => row.sourceId),
+      );
 
-    const first = await importAll();
-    expect(first.tasks).toHaveLength(draftLimit);
-    expect(first.stats.heldBackTasks).toBe(15);
-    const note = `15 not filed as drafts: @jonas already has ${draftLimit} open drafts from this agent. Not filed: ${titles(10, 25).join("; ")}.`;
-    expect(first.heldBack).toBe(note);
-    expect(await meta()).toMatchObject({ heldBack: note });
-    expect(await meta()).not.toHaveProperty("pendingTasks");
-
-    // Jonas accepts two; the same import again finds all ten.
-    for (const num of first.tasks.slice(0, 2))
-      await as(jonas)("task.approve", { id: num });
-    const again = await importAll();
-    expect(again.alreadyThere).toHaveLength(draftLimit);
-    expect(again.alreadyThere).toContain(
-      `Messepunkt 1 klären: already there: Z-${first.tasks[0]}`,
-    );
-    expect(again.tasks).toHaveLength(2);
-    expect(again.stats.heldBackTasks).toBe(13);
-    const filed = await database.db
-      .select({ title: schema.task.title })
-      .from(schema.task)
-      .where(eq(schema.task.sourceId, source.id));
-    for (const title of titles(0, 10))
-      expect(filed.filter((task) => task.title === title)).toHaveLength(1);
-    expect(await meta()).toMatchObject({
-      heldBack: expect.stringMatching(/^13 not filed/),
+    // The agent's own proposal under Notiert does not stand for the promise.
+    await as(zuhoerer)("task.create", {
+      title: "Messezusage 1 halten",
+      assignee: "jonas",
     });
+    const first = await importAll();
+    expect(first.tasks).toHaveLength(25);
+    expect(first).not.toHaveProperty("heldBack");
+    const [one, ...others] = await card();
+    expect(others).toEqual([]);
+    expect(one.key).toBe(`burst:source:${source.id}`);
+    expect(one.rows).toHaveLength(25);
+    expect(one.rows[0]).toMatchObject({ sourceTitle: "Messeplanung lang" });
 
-    // Reverting it leaves no store and no door to file the rest from.
+    // Jonas takes one, which is then on his own plan, and drops another.
+    await expect(
+      as(jonas)("task.approve", { id: first.tasks[0] }),
+    ).resolves.toMatchObject({ status: "todo", assigneeId: jonas.id });
+    await as(jonas)("task.reject", { id: first.tasks[1] });
+    const again = await importAll();
+    expect(again.tasks).toEqual([]);
+    expect(again.alreadyThere).toHaveLength(25);
+    expect((await card()).map(({ rows }) => rows.length)).toEqual([23]);
+
+    // All answered: the same conversation read once more asks nothing again.
+    for (const num of first.tasks.slice(2))
+      await as(jonas)("task.reject", { id: num });
+    expect(await card()).toEqual([]);
+    expect((await importAll()).tasks).toEqual([]);
+    expect(await card()).toEqual([]);
+
+    // An import taken back was never filed: it can be sent again.
+    const extra = () =>
+      as(zuhoerer)("doc.import", {
+        label: "Nachtrag",
+        sourceId: source.id,
+        tasks: [{ title: "Messestand abbauen" }],
+      });
+    const { importId } = await extra();
     const [event] = await database.db
       .select({ id: schema.event.id })
       .from(schema.event)
       .where(
         and(
           eq(schema.event.op, "doc.import"),
-          eq(schema.event.entityId, again.importId),
+          eq(schema.event.entityId, importId),
         ),
       );
     await as(nela)("history.revert", { id: event.id });
-    const open = await database.db
-      .select({ num: schema.task.num })
-      .from(schema.task)
-      .where(
-        and(
-          eq(schema.task.importId, again.importId),
-          inArray(schema.task.status, ["draft", "todo"]),
-        ),
-      );
-    expect(open).toEqual([]);
-    expect(await meta()).not.toHaveProperty("pendingTasks");
-    await expect(
-      as(sammler)("source.retry", { id: source.id, heldBack: true }),
-    ).rejects.toMatchObject({ code: "validation" });
+    expect(await card()).toEqual([]);
+    expect((await extra()).tasks).toHaveLength(1);
   });
 });
 

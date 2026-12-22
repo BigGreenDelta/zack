@@ -851,6 +851,10 @@
     "en": "External guests took part. Analyse?",
     "de": "Externe waren dabei. Auswerten?"
   },
+  "webInbox.meetingAskNoCalendar": {
+    "en": "No calendar entry was found, so it may be private. Analyse?",
+    "de": "Kein Kalendereintrag gefunden, es könnte privat sein. Auswerten?"
+  },
   "webInbox.meetingAskPrivate": {
     "en": "Marked as private. Analyse?",
     "de": "Als privat markiert. Auswerten?"
@@ -902,10 +906,6 @@
   "webInbox.proposedBetween": {
     "en": "Proposed on {day}, {from} to {to}.",
     "de": "Vorgeschlagen am {day}, {from} bis {to} Uhr."
-  },
-  "webInbox.fromSource": {
-    "en": "From “{title}” on {day}.",
-    "de": "Aus „{title}“ vom {day}."
   },
   "webInbox.burstAsk": {
     "en": "Accept all or review first?",

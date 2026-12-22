@@ -618,7 +618,7 @@ function PanelContent({ task }: { task: TaskDetail }) {
         <div
           className={cx(
             "flex items-center gap-2",
-            !task.routine && "sm:hidden",
+            !task.routine && !task.contact && "sm:hidden",
           )}
         >
           <span className="hidden font-mono text-[12px] text-text-3 max-sm:inline">
@@ -631,6 +631,16 @@ function PanelContent({ task }: { task: TaskDetail }) {
               className="truncate text-meta text-text-2 pointer-coarse:content-center pointer-coarse:min-h-10 underline decoration-line-strong underline-offset-4"
             >
               {t("webTasks.fromRoutine", { title: task.routine.title })}
+            </Link>
+          )}
+          {task.contact && (
+            <Link
+              to="/projekte/$slug"
+              params={{ slug: task.contact.project }}
+              search={{ tab: "crm", kontakt: task.contact.id, t: undefined }}
+              className="truncate text-meta text-text-2 pointer-coarse:content-center pointer-coarse:min-h-10 underline decoration-line-strong underline-offset-4"
+            >
+              {t("crm.stepOf", { name: task.contact.name })}
             </Link>
           )}
         </div>

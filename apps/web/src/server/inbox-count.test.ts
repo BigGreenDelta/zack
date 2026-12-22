@@ -280,10 +280,10 @@ it("shows one number for the pile everywhere", async () => {
   });
   const pile = waitingCards(rows);
   // The draft from another person's agent, the task with answers, the
-  // standalone question, the open digest, the key request and the work that
-  // stands still wait; the rest is Notiert, also the harvest this person's
-  // own agent made (ownAgentDraft).
-  expect(pile).toHaveLength(6);
+  // standalone question, the open digest, the key request, the work that
+  // stands still and what this person's own agent took from a conversation
+  // wait; the rest is Notiert.
+  expect(pile).toHaveLength(7);
   const role = (match: (row: (typeof rows)[number]) => boolean) =>
     rows.find(match)?.role;
   expect(role((row) => row.requestId === prompt.id)).toBe("record");
@@ -301,7 +301,7 @@ it("shows one number for the pile everywhere", async () => {
     "record",
   );
   expect(role((row) => row.action === "reassign")).toBe("blocker");
-  expect(role((row) => row.taskId === harvested.id)).toBe("record");
+  expect(role((row) => row.taskId === harvested.id)).toBe("blocker");
   const answer = rows.filter((row) => row.title === "Pick the export format");
   expect(answer.map((row) => row.kind).sort()).toEqual(["answer", "assigned"]);
   expect(new Set(answer.map((row) => row.card)).size).toBe(1);

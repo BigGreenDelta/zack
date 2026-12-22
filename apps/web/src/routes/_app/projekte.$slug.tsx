@@ -30,12 +30,16 @@ const CRM_LABEL = "CRM";
 /** Keys 1, 2, 3 follow the tabs, then the menu's views. */
 const viewOrder = [...areaViews.projekt.tabs, ...areaViews.projekt.more];
 type Tab = ProjectView;
-type ProjectSearch = { tab?: Exclude<Tab, "aufgaben"> };
+type ProjectSearch = { tab?: Exclude<Tab, "aufgaben">; kontakt?: string };
 
 export const Route = createFileRoute("/_app/projekte/$slug")({
   validateSearch: (search: Record<string, unknown>): ProjectSearch =>
     search.tab === "crm" || search.tab === "timeline" || search.tab === "graph"
-      ? { tab: search.tab }
+      ? {
+          tab: search.tab,
+          ...(search.tab === "crm" &&
+            typeof search.kontakt === "string" && { kontakt: search.kontakt }),
+        }
       : {},
   loader: async ({ context, params }) => {
     const { queryClient } = context;
@@ -71,7 +75,7 @@ export const Route = createFileRoute("/_app/projekte/$slug")({
 function ProjectPage() {
   const t = useT();
   const { slug } = Route.useParams();
-  const { tab = "aufgaben" } = Route.useSearch();
+  const { tab = "aufgaben", kontakt } = Route.useSearch();
   const navigate = useNavigate({ from: Route.fullPath });
   const { list, bySlug, byId, hue } = useProjects();
   const { openComposer } = useShell();
@@ -164,7 +168,22 @@ function ProjectPage() {
         {tab === "timeline" && (
           <Timeline project={project} subprojects={children} />
         )}
-        {tab === "crm" && <ProjectCrm project={project} />}
+        {tab === "crm" && (
+          <ProjectCrm
+            project={project}
+            selected={kontakt ?? null}
+            onSelect={(id) =>
+              void navigate({
+                search: (previous) => ({
+                  ...previous,
+                  kontakt: id ?? undefined,
+                }),
+                replace: id === null,
+                resetScroll: false,
+              })
+            }
+          />
+        )}
         {tab === "graph" && <TaskGraph project={project.slug} />}
       </div>
     </PageColumn>

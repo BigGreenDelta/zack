@@ -18,7 +18,7 @@ import {
   stamp,
 } from "./fields.ts";
 import { rerouteUnavailableHandoffs } from "./requests.ts";
-import { openDecisions, passOnDecisions } from "./switched-off.ts";
+import { openDecisions, passOnDecisions, tellGivers } from "./switched-off.ts";
 import { draftRecipient, moveDraft } from "./tasks.ts";
 
 const taskRef = (task: { num: number }) => `Z-${task.num}`;
@@ -194,7 +194,22 @@ async function assignmentPlan(
     ...experiments.map(({ id }) => id),
     ...(assignee ? routines.map(({ id }) => id) : []),
   ]);
-  return assignments;
+  /** Tells who gave these agents work that is on the board now, once they are gone. */
+  const tell = (agents: Actor[]) => {
+    if (!assignee)
+      plan.quietly(async () => {
+        for (const agent of agents)
+          await tellGivers(
+            ctx,
+            agent,
+            tasks.filter(
+              (task) => task.assigneeId === agent.id && task.status !== "draft",
+            ),
+            true,
+          );
+      });
+  };
+  return { assignments, tell };
 }
 
 async function credentials(ctx: RunContext, plan: Deletion, ids: string[]) {
@@ -764,7 +779,7 @@ const personRemove = defineOp({
     });
     await ensureIdle(ctx, [person], agents);
     const plan = new Deletion(ctx, person.id, input.dryRun);
-    const assignments = await assignmentPlan(
+    const { assignments, tell } = await assignmentPlan(
       ctx,
       plan,
       [person.id, ...(!transfer ? agents.map(({ id }) => id) : [])],
@@ -807,6 +822,7 @@ const personRemove = defineOp({
     const decisions = await openDecisions(ctx, person.id);
     await removeActor(ctx, plan, person, assignments, retainedIntegration);
     plan.quietly(() => passOnDecisions(ctx, decisions));
+    if (!transfer) tell(agents);
     return plan.finish(`Removed @${person.handle}.`, {
       entity: "actor",
       id: person.id,
@@ -838,10 +854,16 @@ const agentDelete = defineOp({
       forbidden("Ask the agent's owner or the workspace owner to remove it.");
     await ensureIdle(ctx, [], [agent]);
     const plan = new Deletion(ctx, agent.id, input.dryRun);
-    const assignments = await assignmentPlan(ctx, plan, [agent.id], null);
+    const { assignments, tell } = await assignmentPlan(
+      ctx,
+      plan,
+      [agent.id],
+      null,
+    );
     await credentials(ctx, plan, [agent.id]);
     const retainedIntegration = await accessCleanup(ctx, plan, agent);
     await removeActor(ctx, plan, agent, assignments, retainedIntegration);
+    tell([agent]);
     return plan.finish(`Removed @${agent.handle}.`, {
       entity: "actor",
       id: agent.id,

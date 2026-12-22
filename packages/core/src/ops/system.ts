@@ -2141,7 +2141,9 @@ const sweep = defineOp({
       }
     }
     // A record ends at its own deadline (recordDays, set when it became
-    // one); a blocker waits 14 days for its person.
+    // one); a blocker waits 14 days for its person. What was said in a
+    // conversation waits as long as its card does: a promise never ends
+    // because nobody looked.
     const record = recordSql(s.task, recordCreator, recordAssignee);
     const drafts = await ctx.db
       .select({ task: s.task })
@@ -2153,6 +2155,9 @@ const sweep = defineOp({
           eq(s.task.status, "draft"),
           sql`case when ${record} then coalesce(${s.task.expiresAt} < ${stamp(ctx)}, ${s.task.createdAt} < ${daysAfter(ctx.now, -recordDays).toISOString()})
             else ${s.task.createdAt} < ${daysAfter(ctx.now, -14).toISOString()} end`,
+          sql`not (${s.task.sourceId} is not null and exists (
+            select 1 from ${s.inboxItem} where ${s.inboxItem.taskId} = ${s.task.id}
+              and ${s.inboxItem.kind} = 'draft' and ${s.inboxItem.clearedAt} is null))`,
         ),
       )
       .then((rows) => rows.map((row) => row.task));

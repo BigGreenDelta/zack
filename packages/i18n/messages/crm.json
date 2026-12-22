@@ -1,0 +1,14 @@
+{
+  "crm.stepOf": {
+    "en": "Next step for {name}",
+    "de": "Nächster Schritt bei {name}"
+  },
+  "crm.stepToTask": {
+    "en": "Create as task",
+    "de": "Als Aufgabe anlegen"
+  },
+  "crm.taskCreated": {
+    "en": "Task Z-{num} created.",
+    "de": "Aufgabe Z-{num} erstellt."
+  }
+}

@@ -16,7 +16,7 @@ import { getConfiguredPush, sendPush } from "../push.ts";
 import { agentBodyRule } from "../rules.ts";
 import { fieldLimits, type TextField, textLimit } from "../text-limits.ts";
 import type { Actor, OpContext, RunContext } from "./define.ts";
-import { ownAgentDraftFor, taskIsRecord } from "./records.ts";
+import { ownAgentDraftFor, sourceDrafts, taskIsRecord } from "./records.ts";
 import { rejectCredential } from "./request-text.ts";
 
 export const taskRef = z
@@ -309,6 +309,12 @@ export async function notify(
       kind === "draft" &&
       ((await taskIsRecord(ctx.db, task)) ||
         (await ownAgentDraftFor(ctx.db, task, actorId)))
+    ) &&
+    // One conversation is one card: its next draft joins the card they know.
+    !(
+      kind === "draft" &&
+      task.sourceId &&
+      (await sourceDrafts(ctx.db, task.sourceId, actorId)).drafts.length
     )
   ) {
     ctx.afterCommit.push(async (db) => {
@@ -321,6 +327,28 @@ export async function notify(
         ctx.audit.events.some((event) => event.op === "task.status")
       )
         return;
+      if (kind === "draft" && task.sourceId) {
+        const { title, drafts } = await sourceDrafts(
+          db,
+          task.sourceId,
+          actorId,
+        );
+        // A preview (`doc.import` dryRun) left nothing to tell of.
+        if (!drafts.length) return;
+        if (drafts.length > 1)
+          return sendPush(db, push, actorId, (language) => ({
+            title: title ?? t(language, pushTitles.draft),
+            body: [
+              t(language, "webInbox.drafts", { count: drafts.length }),
+              ...drafts.map((draft) => draft.title),
+            ]
+              .join(" · ")
+              .slice(0, 300),
+            // The card, not one of its tasks.
+            path: "/inbox",
+            tag: `zack-task-${task.num}`,
+          }));
+      }
       await sendPush(db, push, actorId, (language) => ({
         title: t(language, pushTitles[kind]),
         body: [

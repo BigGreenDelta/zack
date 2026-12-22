@@ -415,6 +415,14 @@ pub fn connect_trust_hooks_in(l: Lang) -> &'static str { match l { Lang::En => "
 pub fn connect_trust_hooks() -> &'static str { connect_trust_hooks_in(lang()) }
 pub fn connect_work_in(l: Lang) -> &'static str { match l { Lang::En => "can contribute", Lang::De => "mitarbeiten" } }
 pub fn connect_work() -> &'static str { connect_work_in(lang()) }
+#[allow(unused_variables)]
+pub fn crm_step_of_in<T0: std::fmt::Display>(l: Lang, v_name: T0) -> String { match l { Lang::En => ["Next step for ".to_string(), v_name.to_string()].concat(), Lang::De => ["Nächster Schritt bei ".to_string(), v_name.to_string()].concat() } }
+pub fn crm_step_of<T0: std::fmt::Display>(v_name: T0) -> String { crm_step_of_in(lang(), v_name) }
+pub fn crm_step_to_task_in(l: Lang) -> &'static str { match l { Lang::En => "Create as task", Lang::De => "Als Aufgabe anlegen" } }
+pub fn crm_step_to_task() -> &'static str { crm_step_to_task_in(lang()) }
+#[allow(unused_variables)]
+pub fn crm_task_created_in<T0: std::fmt::Display>(l: Lang, v_num: T0) -> String { match l { Lang::En => ["Task Z-".to_string(), v_num.to_string(), " created.".to_string()].concat(), Lang::De => ["Aufgabe Z-".to_string(), v_num.to_string(), " erstellt.".to_string()].concat() } }
+pub fn crm_task_created<T0: std::fmt::Display>(v_num: T0) -> String { crm_task_created_in(lang(), v_num) }
 pub fn dates_just_now_in(l: Lang) -> &'static str { match l { Lang::En => "just now", Lang::De => "gerade eben" } }
 pub fn dates_just_now() -> &'static str { dates_just_now_in(lang()) }
 pub fn dates_today_in(l: Lang) -> &'static str { match l { Lang::En => "Today", Lang::De => "Heute" } }
@@ -1570,8 +1578,6 @@ pub fn desktop_crm_day<T0: std::fmt::Display, T1: std::fmt::Display, T2: std::fm
 #[allow(unused_variables)]
 pub fn desktop_crm_day_year_in<T0: std::fmt::Display, T1: std::fmt::Display, T2: std::fmt::Display, T3: std::fmt::Display>(l: Lang, v_day: T0, v_month: T1, v_weekday: T2, v_year: T3) -> String { match l { Lang::En => [v_weekday.to_string(), ", ".to_string(), v_day.to_string(), " ".to_string(), v_month.to_string(), " ".to_string(), v_year.to_string()].concat(), Lang::De => [v_weekday.to_string(), ", ".to_string(), v_day.to_string(), ". ".to_string(), v_month.to_string(), " ".to_string(), v_year.to_string()].concat() } }
 pub fn desktop_crm_day_year<T0: std::fmt::Display, T1: std::fmt::Display, T2: std::fmt::Display, T3: std::fmt::Display>(v_day: T0, v_month: T1, v_weekday: T2, v_year: T3) -> String { desktop_crm_day_year_in(lang(), v_day, v_month, v_weekday, v_year) }
-pub fn desktop_crm_due_in(l: Lang) -> &'static str { match l { Lang::En => "Due", Lang::De => "Fällig" } }
-pub fn desktop_crm_due() -> &'static str { desktop_crm_due_in(lang()) }
 pub fn desktop_crm_email_in(l: Lang) -> &'static str { match l { Lang::En => "Email", Lang::De => "E-Mail" } }
 pub fn desktop_crm_email() -> &'static str { desktop_crm_email_in(lang()) }
 pub fn desktop_crm_email_copied_in(l: Lang) -> &'static str { match l { Lang::En => "Email copied", Lang::De => "E-Mail kopiert" } }
@@ -1581,10 +1587,6 @@ pub fn desktop_crm_empty_in<T0: std::fmt::Display>(l: Lang, v_project: T0) -> St
 pub fn desktop_crm_empty<T0: std::fmt::Display>(v_project: T0) -> String { desktop_crm_empty_in(lang(), v_project) }
 pub fn desktop_crm_empty_hint_in(l: Lang) -> &'static str { match l { Lang::En => "People, companies and conversations that belong to this project.", Lang::De => "Leute, Firmen und Gespräche, die zu diesem Projekt gehören." } }
 pub fn desktop_crm_empty_hint() -> &'static str { desktop_crm_empty_hint_in(lang()) }
-pub fn desktop_crm_follow_up_in(l: Lang) -> &'static str { match l { Lang::En => "Create a follow-up task", Lang::De => "Folgeaufgabe erstellen" } }
-pub fn desktop_crm_follow_up() -> &'static str { desktop_crm_follow_up_in(lang()) }
-pub fn desktop_crm_follow_up_placeholder_in(l: Lang) -> &'static str { match l { Lang::En => "e.g. Send the proposal to the firm", Lang::De => "z. B. Angebot an Kanzlei schicken" } }
-pub fn desktop_crm_follow_up_placeholder() -> &'static str { desktop_crm_follow_up_placeholder_in(lang()) }
 pub fn desktop_crm_hide_archived_in(l: Lang) -> &'static str { match l { Lang::En => "Hide archived", Lang::De => "Archivierte ausblenden" } }
 pub fn desktop_crm_hide_archived() -> &'static str { desktop_crm_hide_archived_in(lang()) }
 pub fn desktop_crm_kind_call_in(l: Lang) -> &'static str { match l { Lang::En => "Call", Lang::De => "Anruf" } }
@@ -1688,17 +1690,10 @@ pub fn desktop_crm_stage_won_in(l: Lang) -> &'static str { match l { Lang::En =>
 pub fn desktop_crm_stage_won() -> &'static str { desktop_crm_stage_won_in(lang()) }
 pub fn desktop_crm_step_task_in(l: Lang) -> &'static str { match l { Lang::En => "Create next step as task", Lang::De => "Nächsten Schritt als Aufgabe anlegen" } }
 pub fn desktop_crm_step_task() -> &'static str { desktop_crm_step_task_in(lang()) }
-pub fn desktop_crm_step_to_task_in(l: Lang) -> &'static str { match l { Lang::En => "Create as task", Lang::De => "Als Aufgabe anlegen" } }
-pub fn desktop_crm_step_to_task() -> &'static str { desktop_crm_step_to_task_in(lang()) }
 pub fn desktop_crm_summary_in(l: Lang) -> &'static str { match l { Lang::En => "Summary (optional)", Lang::De => "Zusammenfassung (optional)" } }
 pub fn desktop_crm_summary() -> &'static str { desktop_crm_summary_in(lang()) }
 pub fn desktop_crm_tab_in(l: Lang) -> &'static str { match l { Lang::En => "CRM", Lang::De => "CRM" } }
 pub fn desktop_crm_tab() -> &'static str { desktop_crm_tab_in(lang()) }
-pub fn desktop_crm_task_in(l: Lang) -> &'static str { match l { Lang::En => "Task", Lang::De => "Aufgabe" } }
-pub fn desktop_crm_task() -> &'static str { desktop_crm_task_in(lang()) }
-#[allow(unused_variables)]
-pub fn desktop_crm_task_created_in<T0: std::fmt::Display>(l: Lang, v_num: T0) -> String { match l { Lang::En => ["Task Z-".to_string(), v_num.to_string(), " created.".to_string()].concat(), Lang::De => ["Aufgabe Z-".to_string(), v_num.to_string(), " erstellt.".to_string()].concat() } }
-pub fn desktop_crm_task_created<T0: std::fmt::Display>(v_num: T0) -> String { desktop_crm_task_created_in(lang(), v_num) }
 pub fn desktop_crm_value_in(l: Lang) -> &'static str { match l { Lang::En => "Value", Lang::De => "Wert" } }
 pub fn desktop_crm_value() -> &'static str { desktop_crm_value_in(lang()) }
 pub fn desktop_crm_value_euro_in(l: Lang) -> &'static str { match l { Lang::En => "Value (€)", Lang::De => "Wert (€)" } }
@@ -4073,7 +4068,7 @@ pub fn desktop_meetings_pending_transcript_in(l: Lang) -> &'static str { match l
 pub fn desktop_meetings_pending_transcript() -> &'static str { desktop_meetings_pending_transcript_in(lang()) }
 pub fn desktop_meetings_privacy_explanation_in(l: Lang) -> &'static str { match l { Lang::En => "A meeting belongs to one person, usually its organiser. The transcript, title, participants, project and suggestions stay private until they share it. Zack publishes only what they accept.", Lang::De => "Ein Meeting gehört einer Person, meist der, die es angesetzt hat. Bis sie es teilt, bekommt niemand sonst seinen Inhalt: Text, Titel, Personen, Projekt, Vorschläge. Nur was sie annimmt, veröffentlicht Zack daraus." } }
 pub fn desktop_meetings_privacy_explanation() -> &'static str { desktop_meetings_privacy_explanation_in(lang()) }
-pub fn desktop_meetings_private_on_calendar_in(l: Lang) -> &'static str { match l { Lang::En => "Marked private in the calendar.", Lang::De => "Im Kalender als privat markiert." } }
+pub fn desktop_meetings_private_on_calendar_in(l: Lang) -> &'static str { match l { Lang::En => "Marked private in the calendar. Without a calendar entry Zack asks instead of skipping.", Lang::De => "Im Kalender als privat markiert. Ohne Kalendereintrag fragt Zack, statt zu überspringen." } }
 pub fn desktop_meetings_private_on_calendar() -> &'static str { desktop_meetings_private_on_calendar_in(lang()) }
 pub fn desktop_meetings_private_visibility_in(l: Lang) -> &'static str { match l { Lang::En => "Only you can see the meeting itself. The team can see what you accept.", Lang::De => "Nur du. Was du annimmst, sieht das Team; das Meeting selbst bleibt bei dir." } }
 pub fn desktop_meetings_private_visibility() -> &'static str { desktop_meetings_private_visibility_in(lang()) }
@@ -4777,6 +4772,8 @@ pub fn desktop_mock_inbox_confirm_link_in(l: Lang) -> &'static str { match l { L
 pub fn desktop_mock_inbox_confirm_link() -> &'static str { desktop_mock_inbox_confirm_link_in(lang()) }
 pub fn desktop_mock_inbox_confirm_werkstatt_in(l: Lang) -> &'static str { match l { Lang::En => "Confirm the appointment with Werkstatt", Lang::De => "Termin mit Werkstatt bestätigen" } }
 pub fn desktop_mock_inbox_confirm_werkstatt() -> &'static str { desktop_mock_inbox_confirm_werkstatt_in(lang()) }
+pub fn desktop_mock_inbox_conversation_in(l: Lang) -> &'static str { match l { Lang::En => "Call with Hafenblick", Lang::De => "Telefonat mit Hafenblick" } }
+pub fn desktop_mock_inbox_conversation() -> &'static str { desktop_mock_inbox_conversation_in(lang()) }
 pub fn desktop_mock_inbox_courier_in(l: Lang) -> &'static str { match l { Lang::En => "Courier: Kieselpost.", Lang::De => "Paketdienst Kieselpost." } }
 pub fn desktop_mock_inbox_courier() -> &'static str { desktop_mock_inbox_courier_in(lang()) }
 pub fn desktop_mock_inbox_courier_pickup_in(l: Lang) -> &'static str { match l { Lang::En => "Courier: Kieselpost. Pickup daily at 15:00.", Lang::De => "Paketdienst Kieselpost. Abholung täglich um 15 Uhr." } }
@@ -9161,12 +9158,6 @@ pub fn inbox_for_you<T0: std::fmt::Display>(v_count: T0) -> String { inbox_for_y
 #[allow(unused_variables)]
 pub fn inbox_handover_result_in<T0: std::fmt::Display>(l: Lang, v_answer: T0) -> String { match l { Lang::En => ["Result · ".to_string(), v_answer.to_string()].concat(), Lang::De => ["Ergebnis · ".to_string(), v_answer.to_string()].concat() } }
 pub fn inbox_handover_result<T0: std::fmt::Display>(v_answer: T0) -> String { inbox_handover_result_in(lang(), v_answer) }
-#[allow(unused_variables)]
-pub fn inbox_harvest_bundle_in(l: Lang, v_count: i64) -> String { match l { Lang::En => [{ if v_count.abs() == 1 { [int(l, v_count), " proposal from a harvest".to_string()].concat() } else { [int(l, v_count), " proposals from a harvest".to_string()].concat() } }].concat(), Lang::De => [{ if v_count.abs() == 1 { [int(l, v_count), " Vorschlag aus der Ernte".to_string()].concat() } else { [int(l, v_count), " Vorschläge aus der Ernte".to_string()].concat() } }].concat() } }
-pub fn inbox_harvest_bundle(v_count: i64) -> String { inbox_harvest_bundle_in(lang(), v_count) }
-#[allow(unused_variables)]
-pub fn inbox_harvest_hint_in<T0: std::fmt::Display>(l: Lang, v_agent: T0) -> String { match l { Lang::En => [v_agent.to_string(), " took them from a transcript".to_string()].concat(), Lang::De => [v_agent.to_string(), " hat sie aus einem Transkript gezogen".to_string()].concat() } }
-pub fn inbox_harvest_hint<T0: std::fmt::Display>(v_agent: T0) -> String { inbox_harvest_hint_in(lang(), v_agent) }
 pub fn inbox_link_close_in(l: Lang) -> &'static str { match l { Lang::En => "Back to the stack", Lang::De => "Zurück zum Stapel" } }
 pub fn inbox_link_close() -> &'static str { inbox_link_close_in(lang()) }
 pub fn inbox_link_eyebrow_in(l: Lang) -> &'static str { match l { Lang::En => "Request", Lang::De => "Anfrage" } }
@@ -10461,6 +10452,9 @@ pub fn server_inbox_meeting_unread_retry() -> &'static str { server_inbox_meetin
 #[allow(unused_variables)]
 pub fn server_inbox_off_in<T0: std::fmt::Display>(l: Lang, v_name: T0) -> String { match l { Lang::En => [v_name.to_string(), " was switched off.".to_string()].concat(), Lang::De => [v_name.to_string(), " wurde abgeschaltet.".to_string()].concat() } }
 pub fn server_inbox_off<T0: std::fmt::Display>(v_name: T0) -> String { server_inbox_off_in(lang(), v_name) }
+#[allow(unused_variables)]
+pub fn server_inbox_off_deleted_in<T0: std::fmt::Display>(l: Lang, v_name: T0) -> String { match l { Lang::En => [v_name.to_string(), " was deleted.".to_string()].concat(), Lang::De => [v_name.to_string(), " wurde gelöscht.".to_string()].concat() } }
+pub fn server_inbox_off_deleted<T0: std::fmt::Display>(v_name: T0) -> String { server_inbox_off_deleted_in(lang(), v_name) }
 #[allow(unused_variables)]
 pub fn server_inbox_off_list_in<T0: std::fmt::Display>(l: Lang, v_items: T0, v_more: i64) -> String { match l { Lang::En => [{ if v_more == 0 { [v_items.to_string()].concat() } else { [v_items.to_string(), " and ".to_string(), int(l, v_more), " more".to_string()].concat() } }].concat(), Lang::De => [{ if v_more == 0 { [v_items.to_string()].concat() } else { [v_items.to_string(), " und ".to_string(), int(l, v_more), " weitere".to_string()].concat() } }].concat() } }
 pub fn server_inbox_off_list<T0: std::fmt::Display>(v_items: T0, v_more: i64) -> String { server_inbox_off_list_in(lang(), v_items, v_more) }
@@ -14579,9 +14573,6 @@ pub fn web_inbox_field_stand_in(l: Lang) -> &'static str { match l { Lang::En =>
 pub fn web_inbox_field_stand() -> &'static str { web_inbox_field_stand_in(lang()) }
 pub fn web_inbox_field_title_in(l: Lang) -> &'static str { match l { Lang::En => "Title", Lang::De => "Titel" } }
 pub fn web_inbox_field_title() -> &'static str { web_inbox_field_title_in(lang()) }
-#[allow(unused_variables)]
-pub fn web_inbox_from_source_in<T0: std::fmt::Display, T1: std::fmt::Display>(l: Lang, v_day: T0, v_title: T1) -> String { match l { Lang::En => ["From “".to_string(), v_title.to_string(), "” on ".to_string(), v_day.to_string(), ".".to_string()].concat(), Lang::De => ["Aus „".to_string(), v_title.to_string(), "“ vom ".to_string(), v_day.to_string(), ".".to_string()].concat() } }
-pub fn web_inbox_from_source<T0: std::fmt::Display, T1: std::fmt::Display>(v_day: T0, v_title: T1) -> String { web_inbox_from_source_in(lang(), v_day, v_title) }
 pub fn web_inbox_full_text_in(l: Lang) -> &'static str { match l { Lang::En => "Full text", Lang::De => "Der ganze Text" } }
 pub fn web_inbox_full_text() -> &'static str { web_inbox_full_text_in(lang()) }
 pub fn web_inbox_google_ask_in(l: Lang) -> &'static str { match l { Lang::En => "Until this works, your team’s meetings are missing in Zack.", Lang::De => "Solange das nicht geht, fehlen die Meetings deines Teams in Zack." } }
@@ -14720,6 +14711,8 @@ pub fn web_inbox_meeting_ask_in(l: Lang) -> &'static str { match l { Lang::En =>
 pub fn web_inbox_meeting_ask() -> &'static str { web_inbox_meeting_ask_in(lang()) }
 pub fn web_inbox_meeting_ask_external_in(l: Lang) -> &'static str { match l { Lang::En => "External guests took part. Analyse?", Lang::De => "Externe waren dabei. Auswerten?" } }
 pub fn web_inbox_meeting_ask_external() -> &'static str { web_inbox_meeting_ask_external_in(lang()) }
+pub fn web_inbox_meeting_ask_no_calendar_in(l: Lang) -> &'static str { match l { Lang::En => "No calendar entry was found, so it may be private. Analyse?", Lang::De => "Kein Kalendereintrag gefunden, es könnte privat sein. Auswerten?" } }
+pub fn web_inbox_meeting_ask_no_calendar() -> &'static str { web_inbox_meeting_ask_no_calendar_in(lang()) }
 pub fn web_inbox_meeting_ask_private_in(l: Lang) -> &'static str { match l { Lang::En => "Marked as private. Analyse?", Lang::De => "Als privat markiert. Auswerten?" } }
 pub fn web_inbox_meeting_ask_private() -> &'static str { web_inbox_meeting_ask_private_in(lang()) }
 pub fn web_inbox_meeting_ask_team_in(l: Lang) -> &'static str { match l { Lang::En => "The team sees only what you accept.", Lang::De => "Das Team sieht nur, was du annimmst." } }
@@ -15871,7 +15864,7 @@ pub fn web_meetings_google_unavailable_in(l: Lang) -> &'static str { match l { L
 pub fn web_meetings_google_unavailable() -> &'static str { web_meetings_google_unavailable_in(lang()) }
 pub fn web_meetings_google_workspace_verbunden_in(l: Lang) -> &'static str { match l { Lang::En => "Google Workspace connected.", Lang::De => "Google Workspace verbunden." } }
 pub fn web_meetings_google_workspace_verbunden() -> &'static str { web_meetings_google_workspace_verbunden_in(lang()) }
-pub fn web_meetings_im_kalender_als_privat_in(l: Lang) -> &'static str { match l { Lang::En => "Marked private in the calendar.", Lang::De => "Im Kalender als privat markiert." } }
+pub fn web_meetings_im_kalender_als_privat_in(l: Lang) -> &'static str { match l { Lang::En => "Marked private in the calendar. Without a calendar entry Zack asks instead of skipping.", Lang::De => "Im Kalender als privat markiert. Ohne Kalendereintrag fragt Zack, statt zu überspringen." } }
 pub fn web_meetings_im_kalender_als_privat() -> &'static str { web_meetings_im_kalender_als_privat_in(lang()) }
 pub fn web_meetings_jetzt_abrufen_in(l: Lang) -> &'static str { match l { Lang::En => "Fetch now", Lang::De => "Jetzt abrufen" } }
 pub fn web_meetings_jetzt_abrufen() -> &'static str { web_meetings_jetzt_abrufen_in(lang()) }

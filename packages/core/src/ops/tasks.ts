@@ -7,6 +7,7 @@ import {
   isNotNull,
   isNull,
   not,
+  notExists,
   notInArray,
   or,
   type SQLWrapper,
@@ -79,6 +80,8 @@ import { readableSignals } from "./recipients.ts";
 import {
   inOwnCircle,
   isRecord,
+  ownAgentDraftFor,
+  personOf,
   recordDays,
   recordSql,
   taskIsRecord,
@@ -300,7 +303,10 @@ export async function createTask(
     validation(
       "plannedOn requires an assigned, accepted task. For drafts, use todo.plan after approval.",
     );
-  if ((look && ctx.actor.kind === "agent") || source?.draft) {
+  if (
+    (look && ctx.actor.kind === "agent" && !ctx.contactStep) ||
+    source?.draft
+  ) {
     const twin = await openTwin(
       ctx,
       input.title,
@@ -319,15 +325,15 @@ export async function createTask(
       arrives === "record",
     );
   // Before anything is written, so a caller that catches DraftCeiling can
-  // keep the item elsewhere and go on.
-  if (arrives === "blocker")
+  // keep the item elsewhere and go on. What was said in a conversation has no
+  // ceiling: it is one card however much it holds.
+  if (arrives === "blocker" && !source)
     await draftCeiling(
       ctx,
-      await draftWaitsFor(
-        ctx,
-        { assigneeId: assignee?.id ?? null, creatorId: ctx.actor.id },
-        source,
-      ),
+      await draftWaitsFor(ctx, {
+        assigneeId: assignee?.id ?? null,
+        creatorId: ctx.actor.id,
+      }),
     );
   // An agent's note for its own work (or its owner's other agents) is a
   // record: nobody waits for it and it expires when abandoned.
@@ -393,16 +399,15 @@ async function draftWaitsFor(
   return draftRecipient(ctx, task as Task);
 }
 
-/** How many drafts one agent may leave waiting for one person. */
+/** How many drafts without a source one agent may leave waiting for one person. */
 export const draftLimit = 10;
 
 /** How many titles a note about unfiled items names before "and N more". */
 const namedTitles = 20;
 
 /**
- * The line an import or extraction returns, and its source keeps, for what it
- * did not file because a pile reached draftLimit: how many, whose pile and
- * which. Nothing else keeps them; the source text is the record.
+ * The line an import without a source returns for what it did not file
+ * because a pile reached draftLimit: how many, whose pile and which.
  */
 export function notFiledNote(items: readonly { title: string; for: string }[]) {
   const people = [...new Set(items.map((item) => item.for))].join(", ");
@@ -423,8 +428,8 @@ export const alreadyThereNote = (title: string, error: AlreadyThere) =>
  * One agent may keep at most `draftLimit` drafts waiting in one person's
  * pile. The next one is refused, whatever the agent was told: a person's
  * pile is their time, and a loop or an over-eager reading of a meeting must
- * not fill it. People are never limited, and records and open work are not
- * drafts that wait.
+ * not fill it. People are never limited, and records, open work and what a
+ * conversation holds do not count.
  */
 async function draftCeiling(ctx: RunContext, recipientId: string | null) {
   if (ctx.actor.kind !== "agent") return;
@@ -444,6 +449,7 @@ async function draftCeiling(ctx: RunContext, recipientId: string | null) {
         isNull(s.inboxItem.clearedAt),
         eq(s.task.status, "draft"),
         eq(s.task.creatorId, ctx.actor.id),
+        isNull(s.task.sourceId),
         sql`not ${recordSql(s.task, taskCreator, taskAssignee)}`,
       ),
     );
@@ -1269,7 +1275,9 @@ export function sameTitle(title: string) {
  * An open task with the same normalised title for the same assignee in the
  * same place (project, or none) that arrives the same way (arrival): open
  * work matches open work, a record a record, a blocker a blocker, so an
- * agent's own record never answers for a task meant for a person.
+ * agent's own record never answers for a task meant for a person. What was
+ * filed from a source is not filed from it again, whoever has it now and also
+ * when it is done or its person dropped it: that would ask them twice.
  */
 async function openTwin(
   ctx: RunContext,
@@ -1286,30 +1294,40 @@ async function openTwin(
     "doing",
     "review",
   ]);
+  const samePlace = and(
+    draft ? eq(s.task.status, "draft") : accepted,
+    projectId ? eq(s.task.projectId, projectId) : isNull(s.task.projectId),
+    assigneeId ? eq(s.task.assigneeId, assigneeId) : isNull(s.task.assigneeId),
+    // "Call back" for one contact is not the same work for another.
+    notExists(
+      ctx.db
+        .select({ id: s.crmContact.id })
+        .from(s.crmContact)
+        .where(eq(s.crmContact.nextTaskId, s.task.id)),
+    ),
+  );
+  const fromSource =
+    sourceId &&
+    and(
+      eq(s.task.sourceId, sourceId),
+      sql`(${s.task.status} <> 'trash' or exists (
+        select 1 from ${s.inboxItem} where ${s.inboxItem.taskId} = ${s.task.id}
+          and ${s.inboxItem.kind} = 'draft' and ${s.inboxItem.action} = 'reject'))`,
+    );
   const candidates = await ctx.db
     .select()
     .from(s.task)
-    .where(
-      and(
-        draft
-          ? // A replay of the same source also sees its already approved drafts.
-            or(
-              eq(s.task.status, "draft"),
-              sourceId
-                ? and(eq(s.task.sourceId, sourceId), accepted)
-                : undefined,
-            )
-          : accepted,
-        projectId ? eq(s.task.projectId, projectId) : isNull(s.task.projectId),
-        assigneeId
-          ? eq(s.task.assigneeId, assigneeId)
-          : isNull(s.task.assigneeId),
-      ),
-    )
+    .where(fromSource ? or(samePlace, fromSource) : samePlace)
     .orderBy(s.task.num);
   const wanted = sameTitle(title);
   for (const task of candidates) {
     if (sameTitle(task.title) !== wanted) continue;
+    // A note under Notiert, which expires, does not stand for what was said.
+    if (
+      sourceId &&
+      (await ownAgentDraftFor(ctx.db, task, personOf(ctx.actor) ?? ""))
+    )
+      continue;
     if (!draft || (await taskIsRecord(ctx.db, task)) === (arrives === "record"))
       return task;
   }
@@ -1411,6 +1429,18 @@ const get = defineOp({
       .from(s.routineRun)
       .innerJoin(s.routine, eq(s.routineRun.routineId, s.routine.id))
       .where(eq(s.routineRun.taskId, task.id));
+    // The contact whose next step this task is.
+    const [contact] = await ctx.db
+      .select({
+        id: s.crmContact.id,
+        name: s.crmContact.name,
+        project: s.project.slug,
+      })
+      .from(s.crmContact)
+      .innerJoin(s.project, eq(s.project.id, s.crmContact.projectId))
+      .where(
+        and(eq(s.crmContact.nextTaskId, task.id), isNull(s.project.archivedAt)),
+      );
     const comments = await ctx.db
       .select({
         id: s.comment.id,
@@ -1441,6 +1471,7 @@ const get = defineOp({
       routine: routine
         ? { ...routine, assetId: areas.asse ? routine.assetId : null }
         : null,
+      contact: contact ?? null,
       comments,
       trackedSeconds: seconds,
       timing: running.map(({ actor }) => actor),

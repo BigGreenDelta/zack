@@ -95,11 +95,12 @@ fn own_note(row: &InboxItem, data: &Snapshot) -> bool {
     }
 }
 
-/// A draft one of the person's own active agents proposes waits for nobody, unless the
-/// person approves every task first (`ownAgentDraft` in `inbox-cards.ts`).
+/// A draft one of the person's own active agents proposes waits for nobody, unless it was
+/// said in a conversation or the person approves every task first (`ownAgentDraft` in `inbox-cards.ts`).
 fn own_agent_draft(row: &InboxItem, data: &Snapshot) -> bool {
     let Some(task) = &row.task else { return false };
-    data.me.autonomy_preset.as_deref() != Some("approval")
+    task.source_id.is_none()
+        && data.me.autonomy_preset.as_deref() != Some("approval")
         && data
             .actor(task.creator_id.as_deref(), task.creator.as_deref())
             .is_some_and(|c| c.agent() && c.disabled_at.is_none() && c.owner_id.as_deref() == Some(data.me.id.as_str()))
@@ -121,8 +122,8 @@ fn own_agent_assignment(row: &InboxItem, data: &Snapshot) -> bool {
     owner == data.me.id || Some(owner) == assignee_owner
 }
 
-/// Drafts one agent made for the person in one go are one card, and so are the tasks one
-/// sender put on their list (`groupBursts`).
+/// Drafts of one conversation, or that one agent made for the person in one go, are one card,
+/// and so are the tasks one sender put on their list (`groupBursts`).
 pub fn group_bursts(mut rows: Vec<InboxItem>) -> Vec<InboxItem> {
     let mut senders: Vec<(String, Vec<usize>)> = Vec::new();
     for (index, row) in rows.iter().enumerate() {
@@ -146,13 +147,14 @@ pub fn group_bursts(mut rows: Vec<InboxItem>) -> Vec<InboxItem> {
             rows[index].card = format!("assigned:{from}");
         }
     }
-    let mut parties: Vec<((String, String), Vec<usize>)> = Vec::new();
+    // By source, else by maker.
+    let mut parties: Vec<(Result<String, String>, Vec<usize>)> = Vec::new();
     for (index, row) in rows.iter().enumerate() {
         let (Some(task), Some(from), Some(_)) = (&row.task, &row.from, &row.created_at) else { continue };
         if row.kind != InboxKind::Draft || row.role != Role::Blocker {
             continue;
         }
-        let key = (from.clone(), task.source_id.clone().unwrap_or_default());
+        let key = task.source_id.clone().ok_or_else(|| from.clone());
         match parties.iter_mut().find(|(k, _)| *k == key) {
             Some((_, party)) => party.push(index),
             None => parties.push((key, vec![index])),
@@ -160,13 +162,16 @@ pub fn group_bursts(mut rows: Vec<InboxItem>) -> Vec<InboxItem> {
     }
     let at = |row: &InboxItem| row.created_at.as_deref().and_then(parse_time).map_or(0, |t| t.timestamp_millis());
     let mut keys: Vec<(usize, String)> = Vec::new();
-    for ((from, source), mut party) in parties {
-        if !source.is_empty() {
-            if party.len() > 1 {
-                keys.extend(party.iter().map(|&i| (i, format!("burst:{from}:source:{source}"))));
+    for (key, mut party) in parties {
+        let from = match key {
+            Ok(source) => {
+                if party.len() > 1 {
+                    keys.extend(party.iter().map(|&i| (i, format!("burst:source:{source}"))));
+                }
+                continue;
             }
-            continue;
-        }
+            Err(from) => from,
+        };
         party.sort_by(|&a, &b| at(&rows[a]).cmp(&at(&rows[b])).then_with(|| rows[a].id.cmp(&rows[b].id)));
         let mut run: Vec<usize> = Vec::new();
         let close = |run: &mut Vec<usize>, keys: &mut Vec<(usize, String)>| {

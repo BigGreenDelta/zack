@@ -45,9 +45,9 @@ with a row shows on hover and keyboard focus.
   Above the tasks stand the Stand (a click writes the next one) and one line with Roadmap, Agentenwissen,
   time and the idea it began as.
 - **CRM** is a tab on every project: its contacts by next date with stage, next step and value. One row narrows
-  by stage and shows the pipeline; a search joins it from eight contacts. A row opens the contact, whose fields save when you leave them; one press turns
-  the next step into a task, and a meeting, call, mail or note is logged with an optional follow-up
-  task. Contacts are archived and restored. Below 700 points a row takes two lines. It uses
+  by stage and shows the pipeline; a search joins it from eight contacts. A row opens the contact, whose fields save when you leave them. The
+  next step is a task for the contact's owner: the contact and the task lead to each other, and finishing the
+  task clears the step. A meeting, call, mail or note is logged with what comes next, which replaces it. Contacts are archived and restored. Below 700 points a row takes two lines. It uses
   `/api/v1/crm/*`, as the web does.
 - **Backlog** supports pulling tasks into Heute, extending their expiry, and moving them to **Papierkorb**.
   Restoring a task requires a reason.
@@ -67,7 +67,8 @@ with a row shows on hover and keyboard focus.
   1 to 4 under it (a question's answers as rows inside it), → the yes, ← the no or not now. Each
   action clears only what it covers: **Verlängern** clears the expiry notice and leaves the question
   as the task's next card; answering clears the question and the assignment.
-- **Bursts:** the drafts one agent made in one go are one card, "47 Entwürfe von @agent", with
+- **Bursts:** the drafts one agent made in one go are one card, "47 Entwürfe von @agent", and those
+  taken from one conversation are one card with its title, with
   **Alle übernehmen**, **Alle verwerfen** (armed) and, opened, a box per draft: "k übernehmen", "Rest
   verwerfen", "Auswahl aufheben". Each is one write and one undo (`task.approve` / `task.reject`,
   reverted together). A card keeps its place and key while drafts join or leave it.
