@@ -273,7 +273,11 @@ const connect = defineOp({
       };
     }
     const row = existing
-      ? await ctx.audit.update("meeting_connection", existing, values)
+      ? await ctx.audit.update("meeting_connection", existing, {
+          ...values,
+          // Whoever connected it last hears when it stops.
+          createdBy: ctx.actor.id,
+        })
       : await ctx.audit.insert("meeting_connection", {
           provider: input.provider,
           config: {},

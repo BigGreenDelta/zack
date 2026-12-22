@@ -252,7 +252,7 @@ export async function finishMeeting(
 /**
  * No model read it: the meeting waits on its owner's page ("wartet auf
  * Auswertung") and their agent reads it and answers with meeting.submit. The
- * agent finds it in its manual (`meetingsToRead`) and hears of it now; the
+ * agent finds it in its manual (`leftUndone`) and hears of it now; the
  * signal names only the ID. An owner without an agent gets the meeting's one
  * card with what helps: trying again, or connecting an agent. No task: a
  * task is for the whole team, the meeting is not.

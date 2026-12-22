@@ -454,10 +454,15 @@ describe("Google Meet stops", () => {
     expect(await cards()).toEqual([]);
   });
 
-  it("asks for the key again when the stored one can no longer be read", async () => {
+  it("asks whoever connected it last for the key when the stored one can no longer be read", async () => {
     error = undefined;
+    await database.db.update(s.meetingConnection).set({ createdBy: mara.id });
     await connect();
     await drain();
+    const [{ createdBy }] = await database.db
+      .select()
+      .from(s.meetingConnection);
+    expect(createdBy).toBe(toni.id);
     const secret = process.env.BETTER_AUTH_SECRET;
     process.env.BETTER_AUTH_SECRET = "another-secret-after-a-rotation";
     try {
