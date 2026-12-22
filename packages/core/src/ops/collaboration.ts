@@ -1027,11 +1027,8 @@ const inboxClear = defineOp({
         "Use task.extend or task.status trash to answer an expiry notice.",
       );
     // What only its person was told stays theirs when they put it away: a
-    // meeting's card, and the one about Google Meet.
-    if (
-      item.meetingId ||
-      (item.kind === "notice" && waitingActions.includes(item.action ?? ""))
-    )
+    // meeting's card, and those about a connection, Google Meet or who is off.
+    if (item.meetingId || waitingActions.includes(item.action ?? ""))
       ctx.audit.restrictTo([ctx.actor.id]);
     return item.clearedAt && !item.snoozedUntil
       ? item

@@ -322,6 +322,9 @@ describe("an agent that is switched off", () => {
     );
     // Whoever switched it off gets no card about it.
     expect(await inbox(toni)).toEqual([]);
+    // The card names tasks only their giver may see: not for the history.
+    const seen = await callOp(ctx(owner), "history.list", { limit: 200 });
+    expect(JSON.stringify(seen)).not.toContain("Nobody is working on");
 
     // The card follows the work and ends with it.
     await callOp(ctx(owner), "task.claim", { id: doing.num });

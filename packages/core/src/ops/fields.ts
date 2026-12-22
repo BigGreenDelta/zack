@@ -586,15 +586,15 @@ export async function blockerFor(
   task: Task,
   authorId: string | null,
 ) {
-  const holder =
-    task.assigneeId &&
-    (await ctx.db.query.actor.findFirst({
-      where: and(
-        eq(s.actor.id, task.assigneeId),
-        eq(s.actor.kind, "human"),
-        isNull(s.actor.disabledAt),
-      ),
-    }));
+  const holder = task.assigneeId
+    ? await ctx.db.query.actor.findFirst({
+        where: and(
+          eq(s.actor.id, task.assigneeId),
+          eq(s.actor.kind, "human"),
+          isNull(s.actor.disabledAt),
+        ),
+      })
+    : undefined;
   return [holder, await giver(ctx, task)].find(
     (person) => person && person.id !== authorId,
   );

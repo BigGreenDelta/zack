@@ -666,7 +666,6 @@ it("tells the agent's person once that it lost its connection, until it is back"
   const seen = JSON.stringify(
     await callOp({ ...human, actor: member }, "history.list", { limit: 500 }),
   );
-  expect(seen).toContain("fundbox");
   expect(seen).not.toMatch(/lostAt|Lost its sign-in|nicht mehr mit Zack/);
 }, 60_000);
 
