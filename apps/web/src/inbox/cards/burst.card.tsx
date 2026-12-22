@@ -4,11 +4,10 @@ import { useRef, useState } from "react";
 import { useFormat, useT } from "../../i18n";
 import { opQuery } from "../../lib/api";
 import { useActors } from "../../shell/data";
-import { useOpenTask } from "../../shell/shell-state";
 import { useTaskActions } from "../../tasks/actions";
-import { taskId } from "../../tasks/model";
 import type { Card, CardOption, CardType } from "../contract";
 import type { InboxItem } from "../model";
+import { PickList } from "../PickList";
 
 /**
  * A batch of drafts one agent made for this person in one go: one card, like
@@ -40,7 +39,6 @@ function useCards(items: InboxItem[]): Card[] {
   const t = useT();
   const format = useFormat();
   const actions = useTaskActions();
-  const openTask = useOpenTask();
   const actors = useActors();
   // The ticked drafts of each batch, by row id.
   const [picked, setPicked] = useState<Record<string, string[]>>({});
@@ -180,75 +178,22 @@ function useCards(items: InboxItem[]): Card[] {
           },
         ];
 
-    const toggle = (id: string) =>
-      setPicked((all) => {
-        const now = new Set(all[key] ?? []);
-        if (now.has(id)) now.delete(id);
-        else now.add(id);
-        return { ...all, [key]: [...now] };
-      });
-
     const detail = (
-      <div key={key} className="grid gap-2">
-        <p className="text-meta text-text-2">{t("webInbox.burstHint")}</p>
-        <div className="flex gap-2">
-          <button
-            type="button"
-            className="press min-h-9 rounded-control px-2 text-meta font-semibold text-strom outline-none focus-visible:outline-2 focus-visible:outline-strom"
-            onClick={() =>
-              setPicked((all) => ({ ...all, [key]: rows.map((row) => row.id) }))
-            }
-          >
-            {t("webInbox.selectAll")}
-          </button>
-          <button
-            type="button"
-            className="press min-h-9 rounded-control px-2 text-meta font-semibold text-text-2 outline-none focus-visible:outline-2 focus-visible:outline-strom"
-            onClick={() => setPicked((all) => ({ ...all, [key]: [] }))}
-          >
-            {t("webInbox.selectNone")}
-          </button>
-        </div>
-        <ul className="grid">
-          {rows.map((row) => (
-            <li
-              key={row.id}
-              className="flex min-h-11 items-center gap-2 border-t border-line/60 first:border-t-0"
-            >
-              <label className="flex min-w-0 flex-1 items-center gap-2 py-1.5">
-                <input
-                  type="checkbox"
-                  data-inbox-choice
-                  checked={ticked.has(row.id)}
-                  onChange={() => toggle(row.id)}
-                />
-                <span className="min-w-0">
-                  <span className="block text-[15px] leading-5 text-text">
-                    {row.title}
-                  </span>
-                  <span className="block truncate text-meta text-text-2">
-                    {[
-                      row.project,
-                      row.dueOn ? t("webInbox.due", { due: row.dueOn }) : null,
-                    ]
-                      .filter(Boolean)
-                      .join(" · ")}
-                  </span>
-                </span>
-              </label>
-              {row.task != null && (
-                <button
-                  type="button"
-                  className="press min-h-9 shrink-0 rounded-control px-2 text-meta font-semibold text-text-2 outline-none focus-visible:outline-2 focus-visible:outline-strom"
-                  onClick={() => openTask(row.task as number)}
-                >
-                  {t("webInbox.open")} · {taskId(row.task)}
-                </button>
-              )}
-            </li>
-          ))}
-        </ul>
-      </div>
+      <PickList
+        key={key}
+        rows={rows}
+        ticked={ticked}
+        hint={t("webInbox.burstHint")}
+        sub={(row) =>
+          [
+            row.project,
+            row.dueOn ? t("webInbox.due", { due: row.dueOn }) : null,
+          ]
+            .filter(Boolean)
+            .join(" · ")
+        }
+        onPick={(ids) => setPicked((all) => ({ ...all, [key]: ids }))}
+      />
     );
 
     return {

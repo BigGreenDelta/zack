@@ -66,6 +66,18 @@ it("opens a link that does not ask the viewer read-only, and leaves its row unde
   );
 });
 
+it("opens a question past its deadline as a card to answer, from its row and from a link", () => {
+  const late = request({ approval: null, asksYou: false, state: "fallback" });
+  const item = { requestId: "k1", card: "request:k1" } as InboxItem;
+  expect(rowCardKey(item, "k1", late, true)).toBe("request:k1");
+  // Seen and gone from the Inbox: its link still takes the answer, uncounted.
+  expect(linkedRow("k1", [], late, true)).toMatchObject({
+    card: "request:k1",
+    role: "record",
+  });
+  expect(linkedRow("k1", [item], late, true)).toBeUndefined();
+});
+
 it("gives a request card that does not wait one action, Gesehen, everywhere", () => {
   const sent: string[] = [];
   const answer = (label: string): CardOption => ({
