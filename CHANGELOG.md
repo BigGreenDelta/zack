@@ -6,6 +6,8 @@ All notable changes to Zack are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-22
+
 - A contact's next step is a task. Typed on the contact or when you log a meeting, call, mail or note, it goes on Today of the contact's owner on its day, and finishing it clears the step. The contact and the task link to each other. What you log with a new step replaces the old one, whose task goes to the trash. Steps typed before stay as text until somebody edits them or presses **Create as task**. An agent's step goes on its person's list, a colleague accepts it first, and an agent cannot replace a person's.
 - `zack crm log` takes `--next` and `--next-on`, `zack crm stage` also `--next-on`. `--follow-up` still works.
 - What your own agent takes from a call or transcript waits for you: one card per conversation, with its title and everything promised in it, to accept or discard one by one or all at once. It used to lie uncounted under Noted and went into the trash after two weeks. The card stays until you answer it, holds more than ten promises, and sends one push and one Slack message. What you accept goes on your own plan, not on the agent's.
