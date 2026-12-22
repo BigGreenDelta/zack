@@ -3,10 +3,6 @@
     "en": "This answer is no longer available.",
     "de": "Diese Antwort ist nicht mehr verfügbar."
   },
-  "desktopApi.changeStillInHistory": {
-    "en": "This change can no longer be undone here. It’s still in History.",
-    "de": "Diese Änderung kann hier nicht mehr rückgängig gemacht werden. Sie steht weiterhin im Verlauf."
-  },
   "desktopApi.httpFailure": {
     "en": "Zack responded with HTTP {status}.",
     "de": "Zack meldet HTTP {status}."

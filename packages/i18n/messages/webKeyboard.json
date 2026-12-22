@@ -3,10 +3,6 @@
     "en": "General",
     "de": "Allgemein"
   },
-  "webKeyboard.groupNavigation": {
-    "en": "Navigation",
-    "de": "Navigation"
-  },
   "webKeyboard.groupList": {
     "en": "List",
     "de": "Liste"
@@ -18,14 +14,6 @@
   "webKeyboard.groupInbox": {
     "en": "Inbox",
     "de": "Inbox"
-  },
-  "webKeyboard.groupWiki": {
-    "en": "Wiki",
-    "de": "Wiki"
-  },
-  "webKeyboard.groupProjectsAgents": {
-    "en": "Projects and agents",
-    "de": "Projekte und Agents"
   },
   "webKeyboard.commandsAndSearch": {
     "en": "Commands and search",

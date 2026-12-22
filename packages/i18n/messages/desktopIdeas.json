@@ -211,10 +211,6 @@
     "en": "Evidence updated",
     "de": "Beleg aktualisiert"
   },
-  "desktopIdeas.experiment": {
-    "en": "Experiment",
-    "de": "Experiment"
-  },
   "desktopIdeas.experimentCountShort": {
     "en": "{count} exp.",
     "de": "{count} Exp."
@@ -519,10 +515,6 @@
     "en": "Notes saved",
     "de": "Notizen gespeichert"
   },
-  "desktopIdeas.oneStep": {
-    "en": "Step",
-    "de": "Schritt"
-  },
   "desktopIdeas.open": {
     "en": "Open",
     "de": "Offen"
@@ -742,10 +734,6 @@
   "desktopIdeas.stepRequired": {
     "en": "Add at least one step.",
     "de": "Mindestens einen Schritt anlegen."
-  },
-  "desktopIdeas.steps": {
-    "en": "Steps",
-    "de": "Schritte"
   },
   "desktopIdeas.strongIncumbent": {
     "en": "Incumbent too strong",

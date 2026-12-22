@@ -111,7 +111,7 @@ export function filesUnder(
       kind === "web"
         ? webFile.test(entry) && (tests || !ignoredWeb.test(entry))
         : entry.endsWith(".rs") &&
-          !/(^|\/)(mock|test)/.test(child) &&
+          (tests || !/(^|\/)(mock|test)/.test(child)) &&
           !/messages\.rs$/.test(entry)
     )
       out.push(child);
@@ -206,6 +206,18 @@ export function check() {
     problems.push(
       "apps/desktop/src/i18n/messages.rs is stale: run `bun run i18n:generate`.",
     );
+
+  // TypeScript's compiler finds a key that is gone. Nothing here compiles
+  // Rust, so a text removed for the web would only fail in the desktop build.
+  const functions = new Set(
+    [...built.rs.matchAll(/^pub fn (\w+)/gm)].map(([, name]) => name),
+  );
+  for (const file of filesUnder("apps/desktop/src", "desktop", true))
+    for (const [, name] of readFileSync(join(root, file), "utf8").matchAll(
+      /\bmessages::(\w+)\(/g,
+    ))
+      if (!functions.has(name as string))
+        problems.push(`${file}: messages::${name} has no text.`);
 
   const converted = loadConverted();
   const areas = loadAreas();

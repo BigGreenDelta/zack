@@ -27,14 +27,6 @@
     "en": "Not stored, only handed over.",
     "de": "Wird nicht gespeichert, nur übergeben."
   },
-  "webInbox.fromPerson": {
-    "en": "From {name}",
-    "de": "Von {name}"
-  },
-  "webInbox.fromYou": {
-    "en": "From you",
-    "de": "Von dir"
-  },
   "webInbox.yourAgent": {
     "en": "Your agent",
     "de": "Dein Agent"
@@ -450,10 +442,6 @@
   "webInbox.requests": {
     "en": "Requests",
     "de": "Anfragen"
-  },
-  "webInbox.toYou": {
-    "en": "To you",
-    "de": "An dich"
   },
   "webInbox.deadlinePassed": {
     "en": "Deadline passed",
@@ -1495,10 +1483,6 @@
     "en": "Allowed · waiting for @{to}",
     "de": "Erlaubt · wartet auf @{to}"
   },
-  "webInbox.waitingApproval": {
-    "en": "Waiting for approval for @{to}.",
-    "de": "Wartet auf Freigabe für @{to}."
-  },
   "webInbox.answerInTerminal": {
     "en": "Reply in the terminal.",
     "de": "Bitte antworte im Terminal."
@@ -1511,10 +1495,6 @@
     "en": "Question {step} of {total}",
     "de": "Frage {step} von {total}"
   },
-  "webInbox.closedTrash": {
-    "en": "Closed · task in the trash",
-    "de": "Geschlossen · Aufgabe im Papierkorb"
-  },
   "webInbox.handoverStopped": {
     "en": "Handover stopped or delivery blocked.",
     "de": "Übergabe gestoppt oder Lieferung gesperrt."
@@ -1526,10 +1506,6 @@
   "webInbox.capability": {
     "en": "Capability · {capability}",
     "de": "Fähigkeit · {capability}"
-  },
-  "webInbox.doneWhen": {
-    "en": "Done when · {evidence}",
-    "de": "Fertig, wenn · {evidence}"
   },
   "webInbox.resultForm": {
     "en": "Expected result format · {form, select, credential {Credentials} other {Text}}",
@@ -1630,9 +1606,5 @@
   "webInbox.snoozed": {
     "en": "Back on {when}",
     "de": "Kommt wieder: {when}"
-  },
-  "webInbox.snoozeEarly": {
-    "en": "Comes back earlier when something changes",
-    "de": "Kommt früher, wenn sich etwas tut"
   }
 }

@@ -15,10 +15,6 @@
     "en": "Nothing open for today.",
     "de": "Nichts offen für heute."
   },
-  "webRoutes.allPageTitle": {
-    "en": "All · Zack",
-    "de": "Alle · Zack"
-  },
   "webRoutes.taskCount": {
     "en": "{count, plural, one {# task} other {# tasks}}",
     "de": "{count, plural, one {# Aufgabe} other {# Aufgaben}}"
@@ -195,14 +191,6 @@
     "en": "{count, plural, one {# awaiting approval} other {# awaiting approval}}",
     "de": "{count, plural, one {# wartet auf Freigabe} other {# warten auf Freigabe}}"
   },
-  "webRoutes.teamUnassignedCount": {
-    "en": "{count} unassigned",
-    "de": "{count} ohne Zuständige"
-  },
-  "webRoutes.teamBacklogCount": {
-    "en": "{count} in Backlog",
-    "de": "{count} im Backlog"
-  },
   "webRoutes.teamNotSignedIn": {
     "en": "Not signed in yet",
     "de": "Noch nicht angemeldet"
@@ -211,10 +199,6 @@
     "en": "Agent",
     "de": "Agent"
   },
-  "webRoutes.teamNothingInProgress": {
-    "en": "Nothing in progress right now",
-    "de": "Gerade nichts in Arbeit"
-  },
   "webRoutes.teamNow": {
     "en": "Now",
     "de": "Jetzt"
@@ -222,10 +206,6 @@
   "webRoutes.teamNext": {
     "en": "Up next",
     "de": "Als Nächstes"
-  },
-  "webRoutes.teamMoreOpen": {
-    "en": "{count} more open",
-    "de": "{count} weitere offen"
   },
   "webRoutes.teamMore": {
     "en": "{count} more",
@@ -250,14 +230,6 @@
   "webRoutes.historySearchPlaceholder": {
     "en": "Search …",
     "de": "Suchen …"
-  },
-  "webRoutes.historyRangeAria": {
-    "en": "Time range",
-    "de": "Zeitraum"
-  },
-  "webRoutes.historyRangeAll": {
-    "en": "All time",
-    "de": "Alle Zeit"
   },
   "webRoutes.historyRangeLastWeek": {
     "en": "Last week",

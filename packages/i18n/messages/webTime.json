@@ -1743,10 +1743,6 @@
     "de": "{count, plural, one {# Woche} other {# Wochen}} freigegeben{changed}",
     "en": "{count, plural, one {# week} other {# weeks}} approved{changed}"
   },
-  "webTime.returnedLowercase": {
-    "de": "zurückgegeben",
-    "en": "returned"
-  },
   "webTime.runningSuffix": {
     "de": "· läuft",
     "en": "· running"

@@ -11,18 +11,6 @@
     "en": "What does your team need?",
     "de": "Was braucht ihr?"
   },
-  "desktopSettings.completeSound": {
-    "en": "Play a sound when completing a task",
-    "de": "Ton beim Erledigen"
-  },
-  "desktopSettings.completeSoundHint": {
-    "en": "A quiet click when you tick off a task.",
-    "de": "Ein leiser Klick, wenn du eine Aufgabe abhakst."
-  },
-  "desktopSettings.copyPromptSound": {
-    "en": "Play a sound when copying a prompt",
-    "de": "Ton beim Prompt kopieren"
-  },
   "desktopSettings.customiseAreas": {
     "en": "Customise areas",
     "de": "Bereiche anpassen"

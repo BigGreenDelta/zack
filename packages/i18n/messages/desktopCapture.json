@@ -139,10 +139,6 @@
     "en": "Toni: We’re testing audio recording.\nMara: I’ll review the transcript.",
     "de": "Toni: Wir testen die Audioaufnahme.\nMara: Ich schaue mir das Transkript an."
   },
-  "desktopCapture.nextMonday": {
-    "en": "Next Monday",
-    "de": "Nächsten Montag"
-  },
   "desktopCapture.noProject": {
     "en": "No project",
     "de": "Kein Projekt"
@@ -238,10 +234,6 @@
   "desktopCapture.transcriptionNotSetUpShort": {
     "en": "Transcription isn’t set up",
     "de": "Transkription nicht eingerichtet"
-  },
-  "desktopCapture.unplan": {
-    "en": "No day (Backlog)",
-    "de": "Kein Tag (Backlog)"
   },
   "desktopCapture.unsupportedTranscript": {
     "en": "Choose a .txt, .md, .vtt or .srt transcript file.",

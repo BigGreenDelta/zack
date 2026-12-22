@@ -175,10 +175,6 @@
     "en": "Fallback used · {fallback} You can still reply.",
     "de": "Ersatz angewendet · {fallback} Du kannst noch antworten."
   },
-  "desktopRequests.handsOver": {
-    "en": "{who} is handing this task over to you for review.",
-    "de": "{who} übergibt dir diese Aufgabe zur Prüfung."
-  },
   "desktopRequests.hours": {
     "en": "{count, plural, one {# hour} other {# hours}}",
     "de": "{count, plural, one {# Stunde} other {# Stunden}}"
@@ -206,10 +202,6 @@
   "desktopRequests.lostRun": {
     "en": "Lost run",
     "de": "Verlorener Lauf"
-  },
-  "desktopRequests.machine": {
-    "en": "Machine",
-    "de": "Rechner"
   },
   "desktopRequests.messageToAgent": {
     "en": "Message to the agent",
@@ -327,10 +319,6 @@
     "en": "Handed back",
     "de": "Zurückgegeben"
   },
-  "desktopRequests.reviewHandoff": {
-    "en": "Review handover",
-    "de": "Übergabe prüfen"
-  },
   "desktopRequests.runTask": {
     "en": "Start task with a runner",
     "de": "Aufgabe per Runner starten"
@@ -366,10 +354,6 @@
   "desktopRequests.stepIn": {
     "en": "Step in",
     "de": "Kurz übernehmen"
-  },
-  "desktopRequests.takenOver": {
-    "en": "Handover taken over",
-    "de": "Übergabe übernommen"
   },
   "desktopRequests.task": {
     "en": "Task",

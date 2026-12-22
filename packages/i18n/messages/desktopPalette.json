@@ -91,10 +91,6 @@
     "en": "Hand over to",
     "de": "Weitergeben an"
   },
-  "desktopPalette.hardHuman": {
-    "en": "{caption} · Hard: people only",
-    "de": "{caption} · Schwer: nur Menschen"
-  },
   "desktopPalette.historyFor": {
     "en": "History: {date}",
     "de": "Verlauf: {date}"

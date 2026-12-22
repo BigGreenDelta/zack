@@ -71,10 +71,6 @@
     "en": "{first} and {last}",
     "de": "{first} und {last}"
   },
-  "desktopKeys.approval": {
-    "en": "Approval",
-    "de": "Freigabe"
-  },
   "desktopKeys.approvalDescription": {
     "en": "People and agents who can use this key after someone approved a request in the Inbox.",
     "de": "Wer den Schlüssel gerade benutzen darf, weil jemand die Anfrage in der Inbox freigegeben hat."

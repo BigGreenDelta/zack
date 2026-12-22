@@ -83,10 +83,6 @@
     "en": "Filter by person",
     "de": "Nach Person filtern"
   },
-  "webHistory.allPeople": {
-    "en": "Everyone",
-    "de": "Alle Personen"
-  },
   "webHistory.agentsOnly": {
     "en": "Agents only",
     "de": "Nur Agents"
@@ -647,10 +643,6 @@
     "en": "restored an earlier version of {title}",
     "de": "hat eine frühere Fassung von {title} wiederhergestellt"
   },
-  "webHistory.docOther": {
-    "en": "changed {title}",
-    "de": "hat {title} geändert"
-  },
   "webHistory.sourceIngest": {
     "en": "captured {title} as a source",
     "de": "hat {title} als Quelle erfasst"
@@ -694,10 +686,6 @@
   "webHistory.ideaPromote": {
     "en": "{numbered, select, yes {promoted idea {ref}} other {promoted an idea}}",
     "de": "{numbered, select, yes {hat Idee {ref} übernommen} other {hat eine Idee übernommen}}"
-  },
-  "webHistory.ideaOther": {
-    "en": "changed {ref}",
-    "de": "hat {ref} geändert"
   },
   "webHistory.experimentStart": {
     "en": "started experiment {title}",

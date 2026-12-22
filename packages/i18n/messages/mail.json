@@ -3,10 +3,6 @@
     "de": "{code} ist dein Zack-Code",
     "en": "{code} is your Zack code"
   },
-  "mail.codeBody": {
-    "en": "Your Zack sign-in code is {code}. It expires in five minutes.",
-    "de": "Dein Zack-Anmeldecode lautet {code}. Er läuft in fünf Minuten ab."
-  },
   "mail.signInSubject": {
     "de": "Bei Zack anmelden",
     "en": "Sign in to Zack"

@@ -59,10 +59,6 @@
     "en": "The task is no longer in the trash.",
     "de": "Die Aufgabe liegt nicht mehr im Papierkorb."
   },
-  "errors.restoreNeedsReason": {
-    "en": "Restoring from the trash needs a reason.",
-    "de": "Zum Zurückholen aus dem Papierkorb brauchst du einen Grund."
-  },
   "errors.restoreHumansOnly": {
     "en": "Only people can restore tasks from the trash.",
     "de": "Nur Menschen holen Aufgaben aus dem Papierkorb."
@@ -219,14 +215,6 @@
     "en": "The sign-in code could not be sent.",
     "de": "Anmeldecode konnte nicht gesendet werden."
   },
-  "errors.tooLong": {
-    "en": "Too long: {count}/{limit} characters. Please shorten it.",
-    "de": "Zu lang: {count}/{limit} Zeichen. Bitte kürzen."
-  },
-  "errors.tooLongBullets": {
-    "en": "Too long: {count}/{limit} characters. Write at most 4 bullet points.",
-    "de": "Zu lang: {count}/{limit} Zeichen. Als höchstens 4 Stichpunkte schreiben."
-  },
   "errors.tooManyAttempts": {
     "en": "Too many attempts. Wait a minute and try again.",
     "de": "Zu viele Versuche. Warte eine Minute und versuch es dann noch mal."
@@ -242,10 +230,6 @@
   "errors.codeForbidden": {
     "en": "You are not allowed to do that here.",
     "de": "Das darfst du hier nicht."
-  },
-  "errors.codeNotFound": {
-    "en": "That no longer exists. It may have just been deleted or archived.",
-    "de": "Das gibt es nicht mehr. Vielleicht wurde es gerade gelöscht oder archiviert."
   },
   "errors.codeConflict": {
     "en": "That has just changed. Reload and try again.",
