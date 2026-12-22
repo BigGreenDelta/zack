@@ -319,6 +319,9 @@ async function main(argv: string[]) {
       !process.env.ZACK_AUTOMATIC_WAKE &&
       !process.env.ZACK_MANAGED_RUN &&
       !process.env.T3CODE_THREAD_ID &&
+      // `claude -p` ends with its answer. It waits for this hook first, and
+      // nobody is there to wake it.
+      process.env.CLAUDE_CODE_ENTRYPOINT !== "sdk-cli" &&
       typeof input.session_id === "string"
     )
       await (await import("./claude-rewake.ts")).claudeWakeHook(
