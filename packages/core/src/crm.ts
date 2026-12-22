@@ -35,6 +35,7 @@ import {
 import { callOp } from "./ops/index.ts";
 import { currentWriter } from "./ops/people.ts";
 import { scrubSecrets } from "./relay.ts";
+import { fieldLimits } from "./text-limits.ts";
 
 const clean = (max: number) =>
   z
@@ -66,7 +67,7 @@ const fields = z.strictObject({
   nextStep: optional(300),
   nextStepOn: day.nullish(),
   owner: person.nullish(),
-  notes: optional(8000),
+  notes: optional(fieldLimits.crmText),
 });
 const create = fields.extend({ project: projectKey });
 const update = fields
@@ -85,7 +86,7 @@ const log = z.strictObject({
   contactId: recordId,
   kind: z.enum(crmInteractionKinds).default("meeting"),
   title: required(200),
-  summary: optional(8000),
+  summary: optional(fieldLimits.crmText),
   occurredAt: datetime.optional(),
   meetingId: recordId.nullish(),
   advanceStage: z.boolean().optional(),

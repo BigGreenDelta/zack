@@ -53,6 +53,7 @@ export const fieldLimits = {
   /** Relationship, use and expected effect of a portfolio entry. */
   assetLine: 500,
   assetNotes: 8000,
+  crmText: 8000,
   assetQuery: 200,
   metricLabel: 60,
   timeDescription: 600,

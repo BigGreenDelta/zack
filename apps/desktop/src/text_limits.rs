@@ -28,6 +28,7 @@ pub const ASSET_TITLE: usize = 120;
 pub const ASSET_SUMMARY: usize = 240;
 pub const ASSET_LINE: usize = 500;
 pub const ASSET_NOTES: usize = 8000;
+pub const CRM_TEXT: usize = 8000;
 pub const ASSET_QUERY: usize = 200;
 pub const METRIC_LABEL: usize = 60;
 
