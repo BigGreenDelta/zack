@@ -6,6 +6,8 @@ All notable changes to Zack are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-22
+
 - Facts an agent brings along when it connects (`doc.import`) count at once on pages that exist, as with `doc.remember`. They used to wait, unseen by search and other agents, in a review nobody was told about. A new page still waits for a person, and a batch can still be taken back as a whole.
 - The keys page says what is missing when the server cannot store keys yet.
 - Whoever gave a task hears when it stops. An agent's run that ends blocked puts one card in their Inbox with the reason; **Resolved** queues the task again. A blocker that names nobody reaches the person whose task it is, else the one who gave it.
