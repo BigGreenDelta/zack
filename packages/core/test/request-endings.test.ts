@@ -18,6 +18,7 @@ import {
   schema,
 } from "../src/index.ts";
 import { manualBytes, manualItems, renderManual } from "../src/manual.ts";
+import { filedElsewhere } from "../src/ops/requests.ts";
 import { formatResult } from "../src/output.ts";
 
 /**
@@ -533,4 +534,59 @@ describe("what the agent's manual says about answers", () => {
       }),
     ).toContain("Erledigt\nAfter applying the answer:");
   });
+});
+
+it("keeps an answer in the brief once the session that asked can no longer get it", async () => {
+  const { db } = database;
+  await db
+    .insert(schema.oauthClient)
+    .values({ id: "endings", clientId: "endings", redirectUris: [] })
+    .onConflictDoNothing();
+  const [connection] = await db
+    .insert(schema.agentConnection)
+    .values({
+      clientId: "endings",
+      ownerId: owner.id,
+      agentId: agent.id,
+      scopes: ["zack:work"],
+      issuedAt: hours(base).toISOString(),
+    })
+    .returning();
+  const [session] = await db
+    .insert(schema.harnessSession)
+    .values({
+      connectionId: connection.id,
+      harness: "codex",
+      session: "asks",
+      machine: "box",
+      state: "idle",
+      lastSeen: hours(base).toISOString(),
+    })
+    .returning();
+  const subject = crypto.randomUUID();
+  await db.insert(schema.sessionSubject).values({
+    agentId: agent.id,
+    sessionId: session.id,
+    subject,
+    condition: "filed",
+  });
+  const elsewhere = async () =>
+    (await filedElsewhere(ctx(agent, 1), [subject])).has(subject);
+  const become = (state: string) =>
+    db
+      .update(schema.harnessSession)
+      .set({ state })
+      .where(eq(schema.harnessSession.id, session.id));
+  expect(await elsewhere()).toBe(true);
+  for (const state of ["retired", "replacing", "ended"]) {
+    await become(state);
+    expect(await elsewhere(), state).toBe(false);
+  }
+  await become("busy");
+  expect(await elsewhere()).toBe(true);
+  await db
+    .update(schema.agentConnection)
+    .set({ revokedAt: hours(base).toISOString() })
+    .where(eq(schema.agentConnection.id, connection.id));
+  expect(await elsewhere()).toBe(false);
 });

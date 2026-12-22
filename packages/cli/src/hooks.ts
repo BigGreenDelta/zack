@@ -6,7 +6,14 @@ import { basename, dirname, join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import type { OpInput, OpOutput } from "@zack/core";
 import { t } from "@zack/i18n";
-import { getCredentials, invoke, profile, readJson } from "./client.ts";
+import {
+  getConfig,
+  getCredentials,
+  hookCredentials,
+  invoke,
+  profile,
+  readJson,
+} from "./client.ts";
 import { Usage } from "./commands.ts";
 import { mkdir, open, rename, rm, writeFile } from "./home-fs.ts";
 import { shouldSilence } from "./hook-events.ts";
@@ -225,7 +232,8 @@ export async function reportUnanswered(
     await delay(Math.min(poll, Math.max(1, end - Date.now())));
     if (transcript && (await wroteSince(transcript, from))) return;
   }
-  const credential = await getCredentials(AbortSignal.timeout(5000));
+  // No budget here: an access token that ran out meanwhile is renewed.
+  const credential = await getCredentials();
   if (!credential) return;
   try {
     await invoke(credential, "request.prompt", card);
@@ -277,8 +285,9 @@ export async function reportHook(
   if (!isQuestion && event !== "PermissionRequest" && event !== "Notification")
     return;
 
-  const credential = await getCredentials(AbortSignal.timeout(1500));
-  if (!credential) return;
+  // Signed in at all? A prompt for the terminal needs no token here.
+  const { url, token, connected } = await getConfig();
+  if (!url || !(token || connected)) return;
   const questions = isQuestion ? input.tool_input?.questions : undefined;
   const single =
     questions?.length === 1 && !questions[0].multiSelect
@@ -324,6 +333,13 @@ export async function reportHook(
   const terminal = () =>
     later(harness, { card, transcript: input.transcript_path });
   if (!single) {
+    await terminal();
+    return;
+  }
+  const credential = await hookCredentials(AbortSignal.timeout(3000)).catch(
+    () => null,
+  );
+  if (!credential) {
     await terminal();
     return;
   }

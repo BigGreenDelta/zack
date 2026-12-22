@@ -888,7 +888,9 @@ export async function disconnect(
     revokedAt: stamp(ctx),
   });
   // Replaced by a new approval, or disconnected: nobody has to reconnect it.
-  if (connection.hooks.lostAt)
+  if (connection.hooks.lostAt) {
+    const audit = ctx.audit.sibling();
+    audit.restrictTo([connection.ownerId]);
     for (const item of await ctx.db
       .select()
       .from(s.inboxItem)
@@ -900,7 +902,10 @@ export async function disconnect(
           sql`${s.inboxItem.meta}->>'connectionId' = ${connection.id}`,
         ),
       ))
-      await ctx.audit.update("inbox_item", item, { clearedAt: stamp(ctx) });
+      await audit.update("inbox_item", item, { clearedAt: stamp(ctx) });
+    await audit.flush("Cleared the notice of a lost connection.");
+    ctx.audit.adopt(audit);
+  }
   await reopenInstallationHandoffs(ctx, connection.id);
   const [owner] = await ctx.db
     .select()
@@ -1417,6 +1422,7 @@ export async function noticeLostConnections(
       actorId: agent.id,
       via: "cli",
     });
+    audit.restrictTo([person.id]);
     await audit.update("agent_connection", connection, {
       hooks: { ...connection.hooks, lostAt: now.toISOString() },
     });
