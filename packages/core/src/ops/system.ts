@@ -1381,6 +1381,7 @@ const historyList = defineOp({
         // Key events name what happened; none of them can be undone here.
         ...(facts[i] ? { keys: facts[i], undoable: false } : {}),
         ...((forOwnerId && ctx.actor.kind === "agent") ||
+        meetingRecord({ ...row, before, after }) ||
         (row.entity === "workspace_settings" && ctx.actor.role !== "owner") ||
         (row.entity === "actor" &&
           row.op === "language.set" &&

@@ -67,6 +67,19 @@ async function standing(ctx: RunContext, data: SwitchedOffData) {
   };
 }
 
+/** Writes one card for its person's eyes only: it names their tasks. */
+async function writeCard(
+  ctx: RunContext,
+  personId: string,
+  write: (audit: RunContext["audit"]) => Promise<unknown>,
+) {
+  const audit = ctx.audit.sibling();
+  audit.restrictTo([personId]);
+  await write(audit);
+  await audit.flush("Updated a card about someone switched off.");
+  ctx.audit.adopt(audit);
+}
+
 const openCards = (ctx: RunContext) =>
   ctx.db
     .select()
@@ -114,20 +127,21 @@ export async function tellSwitchedOff(
     data,
     await languageOfActor(ctx.db, person),
   );
-  if (open)
-    await ctx.audit.update("inbox_item", open, {
-      title,
-      meta: data,
-      snoozedUntil: null,
-    });
-  else
-    await ctx.audit.insert("inbox_item", {
-      actorId: person.id,
-      kind: "agent_connected",
-      action: reassignAction,
-      title,
-      meta: data,
-    });
+  await writeCard(ctx, person.id, (audit) =>
+    open
+      ? audit.update("inbox_item", open, {
+          title,
+          meta: data,
+          snoozedUntil: null,
+        })
+      : audit.insert("inbox_item", {
+          actorId: person.id,
+          kind: "agent_connected",
+          action: reassignAction,
+          title,
+          meta: data,
+        }),
+  );
   const push = ctx.push ?? getConfiguredPush();
   if (push && (person.id !== ctx.actor.id || routine))
     ctx.afterCommit.push((db) =>
@@ -154,12 +168,13 @@ export async function sweepSwitchedOff(ctx: RunContext) {
     const left = await standing(ctx, data);
     const count = left.tasks.length + left.routines.length;
     if (count === data.tasks.length + data.routines.length) continue;
-    await ctx.audit.update(
-      "inbox_item",
-      card,
-      count ? { meta: left } : { clearedAt: stamp(ctx), action: "resolved" },
+    await writeCard(ctx, card.actorId, (audit) =>
+      audit.update(
+        "inbox_item",
+        card,
+        count ? { meta: left } : { clearedAt: stamp(ctx), action: "resolved" },
+      ),
     );
-    await ctx.audit.flush("Updated a card about a switched-off actor.");
   }
 }
 
