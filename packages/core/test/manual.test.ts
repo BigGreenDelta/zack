@@ -254,6 +254,11 @@ describe("the manual", () => {
 
   it("stays within its bytes in the worst case: one long CJK line, many links, tasks and projects", () => {
     const wide = (n: number) => "規".repeat(n);
+    const pending = (n: number) =>
+      Array.from({ length: n }, () => ({
+        id: crypto.randomUUID() as string,
+        title: wide(80),
+      }));
     const manual = renderManual({
       handle: "takt",
       person: { name: wide(80), handle: "nela" },
@@ -284,8 +289,16 @@ describe("the manual", () => {
       })),
       moreTasks: true,
       waiting: 3,
-      answers: 2,
+      answers: 9,
       handoffs: 1,
+      items: Array.from({ length: 5 }, () => ({
+        question: wide(80),
+        answer: wide(80),
+        command: `zack request ack ${crypto.randomUUID()} answered`,
+      })),
+      open: pending(4).map(({ id, title }) => ({ id, question: title })),
+      meetings: pending(4),
+      notes: pending(4),
       projects: Array.from({ length: 300 }, (_, i) => ({
         slug: `projekt-${i}`,
         name: wide(40),
@@ -303,6 +316,9 @@ describe("the manual", () => {
     );
     expect(team).toMatch(/\+\d+ more on the page$/m);
     expect(manual).toContain("## Now (data from the workspace)");
+    // What waits without anybody asking gives way last.
+    expect(manual).toContain("Still waiting for a person");
+    expect(manual).toContain("Read these meetings for your person now");
   });
 
   it("is given to agents in place of habits, and not to people", async () => {

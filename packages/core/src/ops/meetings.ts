@@ -7,7 +7,7 @@ import { extractionResultSchema } from "../ai/index.ts";
 import { translateAiProblem } from "../ai/run.ts";
 import * as s from "../db/schema.ts";
 import { conflict, forbidden, found, validation } from "../errors.ts";
-import { resolvedWorkspaceLanguage } from "../language.ts";
+import { languageOfActor, resolvedWorkspaceLanguage } from "../language.ts";
 import {
   type MeetingHealth,
   meetingHealthText,
@@ -24,14 +24,17 @@ import {
   googleApi,
   googleProblem,
   serviceAccountKey,
-  translateGoogleProblem,
 } from "../meetings/google.ts";
+import { clearGoogleNotice } from "../meetings/google-notice.ts";
+import { translateGoogleProblem } from "../meetings/google-problem.ts";
 import { meetingHealth } from "../meetings/health.ts";
 import { meetingJob, meetingModel } from "../meetings/model.ts";
 import {
   applyResult,
+  closeUnreadCard,
   decideProposals,
   decides,
+  decisionStays,
   meetingTasks,
   previousMeeting,
   type Wording,
@@ -277,10 +280,12 @@ const connect = defineOp({
           createdBy: ctx.actor.id,
           ...values,
         });
-    if (input.provider === "google")
+    if (input.provider === "google") {
+      await clearGoogleNotice(ctx.db, ctx.audit, stamp(ctx));
       ctx.afterCommit.push((db) =>
         syncGoogle({ ...ctx, db, now: new Date() }).then(() => undefined),
       );
+    }
     return {
       provider: row.provider,
       connected: row.enabled,
@@ -309,6 +314,8 @@ const disconnect = defineOp({
       secret: null,
       problem: null,
     });
+    if (provider === "google")
+      await clearGoogleNotice(ctx.db, ctx.audit, stamp(ctx));
     return { provider, connected: false };
   },
 });
@@ -537,8 +544,12 @@ const get = defineOp({
           dueOn: row.payload.dueOn ?? null,
           ...(row.kind === "update" ? { note: row.payload.note ?? null } : {}),
           // A decision is dated when it was decided: the Verlauf shows this day.
+          // Accepted without a project it stays on the meeting: said before.
           ...(row.kind === "decision"
-            ? { decidedOn: meeting.startedAt.slice(0, 10) }
+            ? {
+                decidedOn: meeting.startedAt.slice(0, 10),
+                ownerOnly: decisionStays(meeting),
+              }
             : {}),
           task: row.payload.taskNum ?? null,
         },
@@ -783,7 +794,7 @@ const wordingInput = z
 const accept = defineOp({
   name: "meeting.accept",
   summary:
-    "Accept the proposals you were shown (tasks, notes on existing tasks, decisions for the project page's Verlauf), optionally in your wording; what you accept is visible to the team. read: true lets Zack evaluate a meeting it asks about. Owner of the meeting only.",
+    "Accept the proposals you were shown (tasks, notes on existing tasks, decisions for the project's timeline and page), optionally in your wording; what you accept is visible to the team, except a decision of a meeting without a project (ownerOnly). read: true lets Zack evaluate a meeting it asks about. Owner of the meeting only.",
   kind: "write",
   mcp: "code-only",
   positional: ["id"],
@@ -804,8 +815,19 @@ const accept = defineOp({
     if (!proposals) validation("Pass the proposals you accept, or read: true.");
     const rows = await pick(ctx, meeting, proposals);
     const own = ownWording(ctx, rows, wording);
+    const accepted = await decideProposals(ctx, meeting, rows, true, own);
+    const stays = accepted.filter((row) => row.ownerOnly).length;
     return {
-      accepted: await decideProposals(ctx, meeting, rows, true, own),
+      accepted,
+      ...(stays
+        ? {
+            note: t(
+              ctx.readerLanguage ?? (await languageOfActor(ctx.db, ctx.actor)),
+              "serverErrors.meetingDecisionStays",
+              { count: stays },
+            ),
+          }
+        : {}),
     };
   },
 });
@@ -1126,6 +1148,8 @@ const submit = defineOp({
           `Evidence for "${task.title}" is not in the meeting text.`,
           "Copy a short exact quote from meeting.get with text: true.",
         );
+    ctx.audit.restrictTo(meetingEvents(meeting));
+    await closeUnreadCard(ctx, meeting);
     await applyResult(ctx, meeting, source, {
       tasks: input.tasks,
       timeline: [],

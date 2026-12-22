@@ -51,6 +51,9 @@ fn role(row: &InboxItem, data: &Snapshot) -> Role {
     if row.action.as_deref() == Some("withdrawn") {
         return Role::Record;
     }
+    if row.google_lost() || row.unread_meeting() {
+        return Role::Blocker;
+    }
     match row.kind {
         AgentConnected | KeyEnded | DocChange | Notice | Unknown => Role::Record,
         // Waits while Zack asks whether to read it or proposals are open; else a record.

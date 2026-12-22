@@ -14,5 +14,17 @@
   "sourceHandoff.sourceInstruction": {
     "en": "{cause} Read the text with {fetch} and create drafts supported by the source.",
     "de": "{cause} Lies den Text mit {fetch} und lege belegte Entwürfe an."
+  },
+  "sourceHandoff.personConnect": {
+    "en": "“{title}” is saved, but nobody has read it yet. {cause} Connect an agent under Agents and hand it this task. It reads the text with {fetch}.",
+    "de": "„{title}“ ist gespeichert, aber noch nicht ausgewertet. {cause} Verbinde unter Agents einen Agent und gib ihm diese Aufgabe. Er liest den Text mit {fetch}."
+  },
+  "sourceHandoff.personRetry": {
+    "en": "“{title}” is saved, but nobody has read it yet. {cause} Open Transcript / audio on Today and choose Retry next to it.",
+    "de": "„{title}“ ist gespeichert, aber noch nicht ausgewertet. {cause} Öffne auf Heute „Transkript / Audio“ und wähle daneben „Nochmal“."
+  },
+  "sourceHandoff.forPerson": {
+    "en": "Connect an agent under Agents and hand it this task. It does the following:",
+    "de": "Verbinde unter Agents einen Agent und gib ihm diese Aufgabe. Er macht Folgendes:"
   }
 }

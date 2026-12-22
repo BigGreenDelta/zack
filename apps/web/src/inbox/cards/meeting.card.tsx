@@ -1,6 +1,8 @@
 import { useQueries } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
-import { type Translate, useFormat, useT } from "../../i18n";
+import type { OpOutput } from "@zack/core";
+import { unreadMeeting } from "@zack/core/inbox-cards";
+import { type Translate, useFormat, useLanguage, useT } from "../../i18n";
 import { opQuery } from "../../lib/api";
 import {
   decision,
@@ -8,6 +10,7 @@ import {
   type MeetingProposal,
   ProposalReview,
 } from "../../meetings/ProposalReview";
+import { meetingReason } from "../../meetings/reasons";
 import { useTaskActions } from "../../tasks/actions";
 import { toast } from "../../ui/Toast";
 import type { Card, CardOption, CardType } from "../contract";
@@ -20,7 +23,8 @@ import type { InboxItem } from "../model";
  * details (ProposalReview, the same as on the meeting page). Collapsed, its
  * first option opens them; the other discards, which publishes nothing. When Zack asks first
  * (external guests, private) the card asks whether to read the meeting at
- * all. A meeting with nothing left is a record (inbox-cards.ts decides).
+ * all. When no model could read it and no agent of theirs will, it says why
+ * and offers the one thing that helps. A meeting with nothing left is a record (inbox-cards.ts decides).
  * Accepting publishes, so it is never undone from here: the meeting page and
  * the task are where to change it after. Its words are in the webInbox catalogue.
  */
@@ -32,6 +36,32 @@ const day: Intl.DateTimeFormatOptions = {
   timeZone: "Europe/Berlin",
 };
 const PREVIEW = 3;
+
+/** A meeting nobody read: connect an agent, or have it read again. */
+export function unreadOptions(
+  t: Translate,
+  action: string | null | undefined,
+  sourceId: string | null | undefined,
+  { connect, retry }: { connect: () => void; retry: () => Promise<unknown> },
+): CardOption {
+  return action === "connect-agent"
+    ? {
+        label: t("webInbox.connectAgent"),
+        tone: "primary",
+        swipe: "right",
+        // The card stays until an agent has read the meeting.
+        step: true,
+        run: async () => connect(),
+      }
+    : {
+        label: t("webInbox.tryAgain"),
+        tone: "primary",
+        swipe: "right",
+        disabled: !sourceId,
+        undo: "none",
+        run: retry,
+      };
+}
 
 /** The collapsed card: to the proposals first, discarding only second. */
 export function reviewOptions(
@@ -64,6 +94,7 @@ function groupKey(item: InboxItem) {
 
 function useCards(items: InboxItem[]): Card[] {
   const t = useT();
+  const language = useLanguage();
   const format = useFormat();
   const actions = useTaskActions();
   const navigate = useNavigate();
@@ -154,6 +185,42 @@ function useCards(items: InboxItem[]): Card[] {
       (proposal) => proposal.yours && proposal.state === "open",
     );
     const count = data ? mine.length : (first.meetingProposals ?? 0);
+    const unread = rows.find(unreadMeeting);
+    if (!count && unread)
+      return {
+        key,
+        type: "meeting",
+        at: unread.createdAt,
+        eyebrow: t("webInbox.meetingEyebrow"),
+        why,
+        title: t("webInbox.meetingUnread", { meeting: name }),
+        body: data && meetingReason(data.agent?.reason, language),
+        ask: t(
+          unread.action === "connect-agent"
+            ? "webInbox.meetingUnreadConnect"
+            : "webInbox.meetingUnreadRetry",
+        ),
+        project: data?.project?.slug,
+        open,
+        options: [
+          unreadOptions(t, unread.action, data?.sourceId, {
+            connect: () => void navigate({ to: "/agents" }),
+            retry: () =>
+              actions
+                .run({
+                  name: "source.retry",
+                  input: { id: data?.sourceId ?? "" },
+                })
+                .then(() => toast(t("webInbox.analysing"))),
+          }),
+          {
+            ...seen,
+            label: t("webInbox.markRead"),
+            swipe: "left",
+          },
+        ],
+        items: rows,
+      };
     if (!count)
       return {
         key,
@@ -177,11 +244,16 @@ function useCards(items: InboxItem[]): Card[] {
             name: "meeting.discard",
             input: { id, proposals: shown.map((row) => row.id) },
           })
-      ).then(() => {
+      ).then((data) => {
         forget(shown);
+        const result = data as
+          | OpOutput<"meeting.accept">
+          | OpOutput<"meeting.discard">;
+        // Said plainly when an accepted decision reaches nobody else.
+        const note = "note" in result ? result.note : undefined;
         toast(
           accept
-            ? t("webInbox.proposalsAccepted", { count: shown.length })
+            ? (note ?? t("webInbox.proposalsAccepted", { count: shown.length }))
             : t("webInbox.proposalsDiscarded", { count: shown.length }),
         );
       });

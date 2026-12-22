@@ -103,6 +103,7 @@ import {
 } from "./memory-core.ts";
 import { discoverableDoc, memoryVisibility } from "./memory-visibility.ts";
 import { currentWriteActor, publicActor } from "./people.ts";
+import { leftUndone } from "./person-agent.ts";
 import { renamePortfolioProject } from "./portfolio-evidence.ts";
 import { validateRef } from "./portfolio-fields.ts";
 import {
@@ -834,7 +835,7 @@ async function agentManual(
 ) {
   const visible = visibleManifest([...live.getManifest()], live.areas);
   const names = new Set(visible.map(({ name }) => name));
-  const [[person], workspace, maintenance, recorded, team, elsewhere] =
+  const [[person], workspace, maintenance, recorded, team, elsewhere, undone] =
     await Promise.all([
       ctx.actor.ownerId
         ? ctx.db
@@ -854,6 +855,7 @@ async function agentManual(
         ctx,
         live.requests.map(({ id }) => id),
       ),
+      leftUndone(ctx, live.areas),
     ]);
   const requests = live.requests.filter(({ id }) => !elsewhere.has(id));
   return renderManual({
@@ -883,6 +885,7 @@ async function agentManual(
     handoffs: live.assigned.length,
     items: manualList(requests, live.assigned),
     open: live.open,
+    ...undone,
     projects: live.projects,
   });
 }

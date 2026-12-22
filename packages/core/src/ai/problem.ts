@@ -23,15 +23,16 @@ export class AiUnavailable extends Error {
     super(message);
   }
   get persistent() {
-    return [
-      "no_key",
-      "invalid_key",
-      "no_credit",
-      "budget",
-      "no_model",
-    ].includes(this.problem);
+    return persistentProblem(this.problem);
   }
 }
+
+/** A problem that trying again soon does not solve. */
+export const persistentProblem = (problem: AiProblem | null) =>
+  problem !== null &&
+  ["no_key", "invalid_key", "no_credit", "budget", "no_model"].includes(
+    problem,
+  );
 
 const problemKey = {
   budget: "serverErrors.aiBudget",

@@ -19,6 +19,7 @@ import {
   storeFile,
 } from "../src/index.ts";
 import { DraftCeiling, draftLimit } from "../src/ops/tasks.ts";
+import { comesBy } from "./live-agent.ts";
 
 const start = new Date("2026-12-06T23:30:00Z");
 let database: Awaited<ReturnType<typeof createTestDb>>;
@@ -3099,6 +3100,7 @@ describe("voice memos", () => {
   it("hands a voice note the model cannot read to an agent, pointing at its task", async () => {
     const jobs: Promise<void>[] = [];
     const file = await audio();
+    await comesBy(database.db, agent.id, start);
     const ctx = context(owner, start, {
       transcriber: speech,
       extractor: {
@@ -3118,7 +3120,7 @@ describe("voice memos", () => {
       text: transcript,
     });
     const handoffs = () =>
-      callOp(ctx, "task.list", { assignee: null, status: "todo" }).then(
+      callOp(ctx, "task.list", { assignee: "agent", status: "todo" }).then(
         (tasks) =>
           tasks.filter(
             (item) => item.title === "Sprachnotiz ohne KI auswerten",

@@ -474,5 +474,9 @@
   "serverInbox.sshCheckName": {
     "en": "check",
     "de": "pruefung"
+  },
+  "serverInbox.googleMeetLost": {
+    "en": "No new meetings arrive from Google Meet",
+    "de": "Aus Google Meet kommen keine neuen Meetings mehr an"
   }
 }

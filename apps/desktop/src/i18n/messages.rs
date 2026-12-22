@@ -9985,7 +9985,7 @@ pub fn server_errors_ai_refused() -> &'static str { server_errors_ai_refused_in(
 #[allow(unused_variables)]
 pub fn server_errors_area_disabled_named_in<T0: std::fmt::Display>(l: Lang, v_area: T0) -> String { match l { Lang::En => [v_area.to_string(), " is turned off in this workspace. The workspace owner can turn it on under Settings → Areas.".to_string()].concat(), Lang::De => [v_area.to_string(), " ist in diesem Workspace ausgeschaltet. Die Workspace-Leitung kann es unter Einstellungen → Bereiche einschalten.".to_string()].concat() } }
 pub fn server_errors_area_disabled_named<T0: std::fmt::Display>(v_area: T0) -> String { server_errors_area_disabled_named_in(lang(), v_area) }
-pub fn server_errors_audit_ai_handed_off_in(l: Lang) -> &'static str { match l { Lang::En => "An unassigned task was created for the analysis.", Lang::De => "Für die Auswertung wurde eine Aufgabe ohne Zuständigkeit angelegt." } }
+pub fn server_errors_audit_ai_handed_off_in(l: Lang) -> &'static str { match l { Lang::En => "The AI could not read this, so Zack created a task for it.", Lang::De => "Die KI konnte das nicht auswerten, deshalb hat Zack eine Aufgabe dafür angelegt." } }
 pub fn server_errors_audit_ai_handed_off() -> &'static str { server_errors_audit_ai_handed_off_in(lang()) }
 pub fn server_errors_audit_meeting_completed_no_row_in(l: Lang) -> &'static str { match l { Lang::En => "Source completed without meeting.", Lang::De => "Quelle ohne Meeting abgeschlossen." } }
 pub fn server_errors_audit_meeting_completed_no_row() -> &'static str { server_errors_audit_meeting_completed_no_row_in(lang()) }
@@ -10114,6 +10114,9 @@ pub fn server_errors_meeting_auto_notes_google_in(l: Lang) -> &'static str { mat
 pub fn server_errors_meeting_auto_notes_google() -> &'static str { server_errors_meeting_auto_notes_google_in(lang()) }
 pub fn server_errors_meeting_auto_notes_slack_in(l: Lang) -> &'static str { match l { Lang::En => "in each channel with huddles: channel name → Settings → “Automatically start AI notes for every huddle” (step 4)", Lang::De => "in jedem Kanal mit Huddles: Kanalname → Einstellungen → „KI-Notizen für jedes Huddle automatisch starten“ (Schritt 4)" } }
 pub fn server_errors_meeting_auto_notes_slack() -> &'static str { server_errors_meeting_auto_notes_slack_in(lang()) }
+#[allow(unused_variables)]
+pub fn server_errors_meeting_decision_stays_in(l: Lang, v_count: i64) -> String { match l { Lang::En => [{ if v_count.abs() == 1 { ["Accepted. The decision stays with you".to_string()].concat() } else { ["Accepted. The ".to_string(), int(l, v_count), " decisions stay with you".to_string()].concat() } }, ": the meeting has no project, so no colleague finds ".to_string(), { if v_count.abs() == 1 { ["it".to_string()].concat() } else { ["them".to_string()].concat() } }, ".".to_string()].concat(), Lang::De => [{ if v_count.abs() == 1 { ["Angenommen. Die Entscheidung bleibt bei dir".to_string()].concat() } else { ["Angenommen. Die ".to_string(), int(l, v_count), " Entscheidungen bleiben bei dir".to_string()].concat() } }, ": Das Meeting hat kein Projekt, deshalb findet sie niemand sonst.".to_string()].concat() } }
+pub fn server_errors_meeting_decision_stays(v_count: i64) -> String { server_errors_meeting_decision_stays_in(lang(), v_count) }
 pub fn server_errors_meeting_deleted_title_in(l: Lang) -> &'static str { match l { Lang::En => "Deleted meeting", Lang::De => "Gelöschtes Meeting" } }
 pub fn server_errors_meeting_deleted_title() -> &'static str { server_errors_meeting_deleted_title_in(lang()) }
 #[allow(unused_variables)]
@@ -10348,6 +10351,8 @@ pub fn server_inbox_fact_flag_unquoted_in(l: Lang) -> &'static str { match l { L
 pub fn server_inbox_fact_flag_unquoted() -> &'static str { server_inbox_fact_flag_unquoted_in(lang()) }
 pub fn server_inbox_fact_flag_unverified_in(l: Lang) -> &'static str { match l { Lang::En => "The source check found a discrepancy it could not verify. Check the current state yourself.", Lang::De => "Die Quellenprüfung fand eine Abweichung, die sie nicht belegen konnte. Bitte den Stand selbst prüfen." } }
 pub fn server_inbox_fact_flag_unverified() -> &'static str { server_inbox_fact_flag_unverified_in(lang()) }
+pub fn server_inbox_google_meet_lost_in(l: Lang) -> &'static str { match l { Lang::En => "No new meetings arrive from Google Meet", Lang::De => "Aus Google Meet kommen keine neuen Meetings mehr an" } }
+pub fn server_inbox_google_meet_lost() -> &'static str { server_inbox_google_meet_lost_in(lang()) }
 pub fn server_inbox_handoff_agent_can_take_over_in(l: Lang) -> &'static str { match l { Lang::En => "An agent can take over.", Lang::De => "Ein Agent kann übernehmen." } }
 pub fn server_inbox_handoff_agent_can_take_over() -> &'static str { server_inbox_handoff_agent_can_take_over_in(lang()) }
 pub fn server_inbox_handoff_agent_offline_in(l: Lang) -> &'static str { match l { Lang::En => "The chosen agent is unreachable. You can reply directly.", Lang::De => "Der gewählte Agent ist nicht erreichbar. Du kannst direkt antworten." } }
@@ -11436,6 +11441,14 @@ pub fn sounds_interface_in(l: Lang) -> &'static str { match l { Lang::En => "Int
 pub fn sounds_interface() -> &'static str { sounds_interface_in(lang()) }
 pub fn sounds_interface_hint_in(l: Lang) -> &'static str { match l { Lang::En => "Quiet clicks for primary actions, switches, tasks, Inbox and copying.", Lang::De => "Leise Klicks für Hauptaktionen, Schalter, Aufgaben, Inbox und Kopieren." } }
 pub fn sounds_interface_hint() -> &'static str { sounds_interface_hint_in(lang()) }
+pub fn source_handoff_for_person_in(l: Lang) -> &'static str { match l { Lang::En => "Connect an agent under Agents and hand it this task. It does the following:", Lang::De => "Verbinde unter Agents einen Agent und gib ihm diese Aufgabe. Er macht Folgendes:" } }
+pub fn source_handoff_for_person() -> &'static str { source_handoff_for_person_in(lang()) }
+#[allow(unused_variables)]
+pub fn source_handoff_person_connect_in<T0: std::fmt::Display, T1: std::fmt::Display, T2: std::fmt::Display>(l: Lang, v_cause: T0, v_fetch: T1, v_title: T2) -> String { match l { Lang::En => ["“".to_string(), v_title.to_string(), "” is saved, but nobody has read it yet. ".to_string(), v_cause.to_string(), " Connect an agent under Agents and hand it this task. It reads the text with ".to_string(), v_fetch.to_string(), ".".to_string()].concat(), Lang::De => ["„".to_string(), v_title.to_string(), "“ ist gespeichert, aber noch nicht ausgewertet. ".to_string(), v_cause.to_string(), " Verbinde unter Agents einen Agent und gib ihm diese Aufgabe. Er liest den Text mit ".to_string(), v_fetch.to_string(), ".".to_string()].concat() } }
+pub fn source_handoff_person_connect<T0: std::fmt::Display, T1: std::fmt::Display, T2: std::fmt::Display>(v_cause: T0, v_fetch: T1, v_title: T2) -> String { source_handoff_person_connect_in(lang(), v_cause, v_fetch, v_title) }
+#[allow(unused_variables)]
+pub fn source_handoff_person_retry_in<T0: std::fmt::Display, T1: std::fmt::Display>(l: Lang, v_cause: T0, v_title: T1) -> String { match l { Lang::En => ["“".to_string(), v_title.to_string(), "” is saved, but nobody has read it yet. ".to_string(), v_cause.to_string(), " Open Transcript / audio on Today and choose Retry next to it.".to_string()].concat(), Lang::De => ["„".to_string(), v_title.to_string(), "“ ist gespeichert, aber noch nicht ausgewertet. ".to_string(), v_cause.to_string(), " Öffne auf Heute „Transkript / Audio“ und wähle daneben „Nochmal“.".to_string()].concat() } }
+pub fn source_handoff_person_retry<T0: std::fmt::Display, T1: std::fmt::Display>(v_cause: T0, v_title: T1) -> String { source_handoff_person_retry_in(lang(), v_cause, v_title) }
 pub fn source_handoff_source_in(l: Lang) -> &'static str { match l { Lang::En => "Review the source without AI", Lang::De => "Quelle ohne KI auswerten" } }
 pub fn source_handoff_source() -> &'static str { source_handoff_source_in(lang()) }
 #[allow(unused_variables)]
@@ -14343,6 +14356,8 @@ pub fn web_inbox_confirm_selection_in(l: Lang) -> &'static str { match l { Lang:
 pub fn web_inbox_confirm_selection() -> &'static str { web_inbox_confirm_selection_in(lang()) }
 pub fn web_inbox_confirm_withdraw_in(l: Lang) -> &'static str { match l { Lang::En => "Confirm withdrawal", Lang::De => "Rückzug bestätigen" } }
 pub fn web_inbox_confirm_withdraw() -> &'static str { web_inbox_confirm_withdraw_in(lang()) }
+pub fn web_inbox_connect_agent_in(l: Lang) -> &'static str { match l { Lang::En => "Connect agent", Lang::De => "Agent verbinden" } }
+pub fn web_inbox_connect_agent() -> &'static str { web_inbox_connect_agent_in(lang()) }
 pub fn web_inbox_correction_passage_in(l: Lang) -> &'static str { match l { Lang::En => "The summary says", Lang::De => "Steht im Stand" } }
 pub fn web_inbox_correction_passage() -> &'static str { web_inbox_correction_passage_in(lang()) }
 pub fn web_inbox_correction_replacement_in(l: Lang) -> &'static str { match l { Lang::En => "Becomes", Lang::De => "Wird zu" } }
@@ -14536,6 +14551,12 @@ pub fn web_inbox_from_source_in<T0: std::fmt::Display, T1: std::fmt::Display>(l:
 pub fn web_inbox_from_source<T0: std::fmt::Display, T1: std::fmt::Display>(v_day: T0, v_title: T1) -> String { web_inbox_from_source_in(lang(), v_day, v_title) }
 pub fn web_inbox_full_text_in(l: Lang) -> &'static str { match l { Lang::En => "Full text", Lang::De => "Der ganze Text" } }
 pub fn web_inbox_full_text() -> &'static str { web_inbox_full_text_in(lang()) }
+pub fn web_inbox_google_ask_in(l: Lang) -> &'static str { match l { Lang::En => "Until this works, your team’s meetings are missing in Zack.", Lang::De => "Solange das nicht geht, fehlen die Meetings deines Teams in Zack." } }
+pub fn web_inbox_google_ask() -> &'static str { web_inbox_google_ask_in(lang()) }
+pub fn web_inbox_google_check_in(l: Lang) -> &'static str { match l { Lang::En => "Check connection", Lang::De => "Verbindung prüfen" } }
+pub fn web_inbox_google_check() -> &'static str { web_inbox_google_check_in(lang()) }
+pub fn web_inbox_google_eyebrow_in(l: Lang) -> &'static str { match l { Lang::En => "Google Meet", Lang::De => "Google Meet" } }
+pub fn web_inbox_google_eyebrow() -> &'static str { web_inbox_google_eyebrow_in(lang()) }
 pub fn web_inbox_hand_back_in(l: Lang) -> &'static str { match l { Lang::En => "Hand back", Lang::De => "Zurückgeben" } }
 pub fn web_inbox_hand_back() -> &'static str { web_inbox_hand_back_in(lang()) }
 pub fn web_inbox_hand_back_reason_in(l: Lang) -> &'static str { match l { Lang::En => "Reason for handing back", Lang::De => "Grund für die Rückgabe" } }
@@ -14683,6 +14704,13 @@ pub fn web_inbox_meeting_settled<T0: std::fmt::Display>(v_meeting: T0) -> String
 #[allow(unused_variables)]
 pub fn web_inbox_meeting_title_in<T0: std::fmt::Display>(l: Lang, v_count: i64, v_meeting: T0) -> String { match l { Lang::En => [{ if v_count.abs() == 1 { [int(l, v_count), " proposal from “".to_string(), v_meeting.to_string(), "”".to_string()].concat() } else { [int(l, v_count), " proposals from “".to_string(), v_meeting.to_string(), "”".to_string()].concat() } }].concat(), Lang::De => [{ if v_count.abs() == 1 { [int(l, v_count), " Vorschlag aus „".to_string(), v_meeting.to_string(), "“".to_string()].concat() } else { [int(l, v_count), " Vorschläge aus „".to_string(), v_meeting.to_string(), "“".to_string()].concat() } }].concat() } }
 pub fn web_inbox_meeting_title<T0: std::fmt::Display>(v_count: i64, v_meeting: T0) -> String { web_inbox_meeting_title_in(lang(), v_count, v_meeting) }
+#[allow(unused_variables)]
+pub fn web_inbox_meeting_unread_in<T0: std::fmt::Display>(l: Lang, v_meeting: T0) -> String { match l { Lang::En => ["“".to_string(), v_meeting.to_string(), "” has not been read yet".to_string()].concat(), Lang::De => ["„".to_string(), v_meeting.to_string(), "“ ist noch nicht ausgewertet".to_string()].concat() } }
+pub fn web_inbox_meeting_unread<T0: std::fmt::Display>(v_meeting: T0) -> String { web_inbox_meeting_unread_in(lang(), v_meeting) }
+pub fn web_inbox_meeting_unread_connect_in(l: Lang) -> &'static str { match l { Lang::En => "Connect an agent. It reads the meeting and proposes what follows from it.", Lang::De => "Verbinde einen Agent. Er liest das Meeting und schlägt dir vor, was daraus folgt." } }
+pub fn web_inbox_meeting_unread_connect() -> &'static str { web_inbox_meeting_unread_connect_in(lang()) }
+pub fn web_inbox_meeting_unread_retry_in(l: Lang) -> &'static str { match l { Lang::En => "Zack kept the text. Have it read again?", Lang::De => "Zack hat den Text behalten. Noch einmal auswerten?" } }
+pub fn web_inbox_meeting_unread_retry() -> &'static str { web_inbox_meeting_unread_retry_in(lang()) }
 pub fn web_inbox_memory_ask_in(l: Lang) -> &'static str { match l { Lang::En => "Accept, approve or confirm, right in the card.", Lang::De => "Übernehmen, freigeben oder bestätigen, direkt in der Karte." } }
 pub fn web_inbox_memory_ask() -> &'static str { web_inbox_memory_ask_in(lang()) }
 #[allow(unused_variables)]
@@ -14972,6 +15000,8 @@ pub fn web_inbox_to_list() -> &'static str { web_inbox_to_list_in(lang()) }
 #[allow(unused_variables)]
 pub fn web_inbox_trigger_in<T0: std::fmt::Display>(l: Lang, v_trigger: T0) -> String { match l { Lang::En => ["Trigger: ".to_string(), v_trigger.to_string()].concat(), Lang::De => ["Auslöser: ".to_string(), v_trigger.to_string()].concat() } }
 pub fn web_inbox_trigger<T0: std::fmt::Display>(v_trigger: T0) -> String { web_inbox_trigger_in(lang(), v_trigger) }
+pub fn web_inbox_try_again_in(l: Lang) -> &'static str { match l { Lang::En => "Try again", Lang::De => "Nochmal versuchen" } }
+pub fn web_inbox_try_again() -> &'static str { web_inbox_try_again_in(lang()) }
 pub fn web_inbox_undo_in(l: Lang) -> &'static str { match l { Lang::En => "Undo", Lang::De => "Rückgängig" } }
 pub fn web_inbox_undo() -> &'static str { web_inbox_undo_in(lang()) }
 pub fn web_inbox_undo_accepted_in(l: Lang) -> &'static str { match l { Lang::En => "Accepted", Lang::De => "Angenommen" } }
@@ -15745,6 +15775,8 @@ pub fn web_meetings_decided_on_in<T0: std::fmt::Display>(l: Lang, v_date: T0) ->
 pub fn web_meetings_decided_on<T0: std::fmt::Display>(v_date: T0) -> String { web_meetings_decided_on_in(lang(), v_date) }
 pub fn web_meetings_decision_in(l: Lang) -> &'static str { match l { Lang::En => "Decision", Lang::De => "Entscheidung" } }
 pub fn web_meetings_decision() -> &'static str { web_meetings_decision_in(lang()) }
+pub fn web_meetings_decision_stays_in(l: Lang) -> &'static str { match l { Lang::En => "Stays with you: the meeting has no project. Choose one first, so your colleagues find it.", Lang::De => "Bleibt bei dir: Das Meeting hat kein Projekt. Wähle zuerst eins, damit das Team sie findet." } }
+pub fn web_meetings_decision_stays() -> &'static str { web_meetings_decision_stays_in(lang()) }
 pub fn web_meetings_die_ki_ist_gerade_in(l: Lang) -> &'static str { match l { Lang::En => "AI is unavailable right now.", Lang::De => "Die KI ist gerade nicht verfügbar." } }
 pub fn web_meetings_die_ki_ist_gerade() -> &'static str { web_meetings_die_ki_ist_gerade_in(lang()) }
 pub fn web_meetings_dieses_meeting_gibt_es_in(l: Lang) -> &'static str { match l { Lang::En => "This meeting is unavailable.", Lang::De => "Dieses Meeting gibt es nicht (mehr)." } }
@@ -16485,13 +16517,13 @@ pub fn web_sources_transkription_nicht_eingerichtet_in(l: Lang) -> &'static str 
 pub fn web_sources_transkription_nicht_eingerichtet() -> &'static str { web_sources_transkription_nicht_eingerichtet_in(lang()) }
 pub fn web_sources_txt_md_vtt_srt_in(l: Lang) -> &'static str { match l { Lang::En => ".txt, .md, .vtt, .srt or audio", Lang::De => ".txt, .md, .vtt, .srt oder Audiodatei" } }
 pub fn web_sources_txt_md_vtt_srt() -> &'static str { web_sources_txt_md_vtt_srt_in(lang()) }
-pub fn web_sources_waits_for_agent_in(l: Lang) -> &'static str { match l { Lang::En => "Text saved. A task on the Pinboard asks an agent to read it.", Lang::De => "Text gespeichert. Eine Aufgabe auf der Pinnwand bittet einen Agent, ihn zu lesen." } }
+pub fn web_sources_waits_for_agent_in(l: Lang) -> &'static str { match l { Lang::En => "Text saved. Your agent gets the task to read it. Without an agent, you find it on Today.", Lang::De => "Text gespeichert. Dein Agent bekommt die Aufgabe, ihn zu lesen. Ohne Agent steht sie bei dir auf Heute." } }
 pub fn web_sources_waits_for_agent() -> &'static str { web_sources_waits_for_agent_in(lang()) }
 pub fn web_sources_wird_ausgewertet_in(l: Lang) -> &'static str { match l { Lang::En => "Analysing", Lang::De => "Wird ausgewertet" } }
 pub fn web_sources_wird_ausgewertet() -> &'static str { web_sources_wird_ausgewertet_in(lang()) }
 pub fn web_sources_wird_gesendet_in(l: Lang) -> &'static str { match l { Lang::En => "Sending …", Lang::De => "Wird gesendet …" } }
 pub fn web_sources_wird_gesendet() -> &'static str { web_sources_wird_gesendet_in(lang()) }
-pub fn web_sources_without_ai_in(l: Lang) -> &'static str { match l { Lang::En => "No AI is set up here yet. Zack keeps the text and puts a task on the Pinboard for an agent to read it. Audio files attach to a task as a voice note.", Lang::De => "Hier ist noch keine KI eingerichtet. Zack behält den Text und legt eine Aufgabe auf die Pinnwand, damit ein Agent ihn liest. Audiodateien werden als Sprachnotiz an eine Aufgabe gehängt." } }
+pub fn web_sources_without_ai_in(l: Lang) -> &'static str { match l { Lang::En => "No AI is set up here yet. Zack keeps the text and gives your agent the task to read it. Without an agent, the task is yours. Audio files attach to a task as a voice note.", Lang::De => "Hier ist noch keine KI eingerichtet. Zack behält den Text und gibt deinem Agent die Aufgabe, ihn zu lesen. Ohne Agent steht sie bei dir. Audiodateien werden als Sprachnotiz an eine Aufgabe gehängt." } }
 pub fn web_sources_without_ai() -> &'static str { web_sources_without_ai_in(lang()) }
 #[allow(unused_variables)]
 pub fn web_sources_woerter_in(l: Lang, v_count: i64) -> String { match l { Lang::En => [{ if v_count.abs() == 1 { [int(l, v_count), " word".to_string()].concat() } else { [int(l, v_count), " words".to_string()].concat() } }].concat(), Lang::De => [[int(l, v_count), " Wörter".to_string()].concat()].concat() } }

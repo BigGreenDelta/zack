@@ -577,6 +577,9 @@ pub fn review(state: &State, id: &str, proposals: &[&Proposal], decides: bool, s
             }
         }
         entry = entry.child(label(messages::common_quoted(&proposal.evidence.quote), META, text_2()).wrap());
+        if decides && p.owner_only {
+            entry = entry.child(label(messages::web_meetings_decision_stays(), META, text_2()).wrap());
+        }
         if decides {
             let (meeting, proposal_id) = (id.to_owned(), proposal.id.clone());
             let actions = super::context::Actions::new(move |s| {
@@ -1202,7 +1205,7 @@ fn filing(state: &State, meeting: &Meeting) -> El {
 /// Scenes for the smoke run, with the made-up team and its meetings (nothing real).
 pub mod scenes {
     use super::*;
-    use crate::api::Api;
+    use crate::api::{Api, InboxItem, InboxKind};
 
     /// The invented team, the area switched on, its meetings and the request log staged.
     pub fn team(state: &mut State) {
@@ -1260,6 +1263,41 @@ pub mod scenes {
 
     pub fn card_asking(state: &mut State) {
         card_first(state, "m-hafenblick");
+    }
+
+    /// A meeting no model could read, of a person without an agent.
+    pub fn card_unread(state: &mut State, action: &'static str) {
+        team(state);
+        staged(state, "row-m-nachlese", |mock| mock.meetings.unread = Some(action));
+    }
+
+    /// Google Meet stopped: the workspace owner's card.
+    pub fn card_google(state: &mut State) {
+        team(state);
+        staged(state, "row-google", |mock| {
+            mock.data.inbox.push(InboxItem {
+                id: "row-google".into(),
+                kind: InboxKind::Notice,
+                kind_name: "notice".into(),
+                action: Some("reconnect".into()),
+                title: Some(messages::server_inbox_google_meet_lost().into()),
+                patch: Some(serde_json::json!({ "detail": messages::server_errors_google_invalid_grant() })),
+                created_at: Some(chrono::Utc::now().to_rfc3339()),
+                ..InboxItem::default()
+            });
+        });
+    }
+
+    /// The Inbox after `change`, with this row's card on top.
+    fn staged(state: &mut State, id: &str, change: impl FnOnce(&mut crate::mock::Mock)) {
+        if let Some(mock) = &mut state.mock {
+            change(mock);
+            if let Ok(snapshot) = mock.snapshot() {
+                state.model.replace(snapshot);
+            }
+        }
+        state.model.show(Screen::Inbox);
+        state.bring_card(id);
     }
 
     pub fn settings(state: &mut State) {

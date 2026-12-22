@@ -53,6 +53,8 @@ export async function noticeOwners(
         and(
           eq(s.inboxItem.actorId, owner.id),
           eq(s.inboxItem.kind, "notice"),
+          // Not one that asks for something (Google Meet to be reconnected).
+          isNull(s.inboxItem.action),
           isNull(s.inboxItem.clearedAt),
         ),
       )

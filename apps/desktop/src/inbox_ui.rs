@@ -309,6 +309,10 @@ impl State {
                 }
                 false
             }
+            Run::Go(screen) => {
+                self.show(screen, tx);
+                false
+            }
             Run::Meeting(run) => {
                 use crate::api::meetings::MeetingEdit;
                 let Some(card) = item.meeting.as_deref() else { return false };
@@ -316,6 +320,10 @@ impl State {
                 let edit = match run {
                     crate::card::MeetingRun::Read => MeetingEdit::Read { id },
                     crate::card::MeetingRun::Skip => MeetingEdit::Skip { id },
+                    crate::card::MeetingRun::Retry => {
+                        let Some(source) = card.source_id() else { return false };
+                        MeetingEdit::Retry { source: source.into() }
+                    }
                     crate::card::MeetingRun::DiscardAll => {
                         let proposals: Vec<String> =
                             card.data.as_ref().map(|m| m.mine().iter().map(|p| p.id.clone()).collect()).unwrap_or_default();

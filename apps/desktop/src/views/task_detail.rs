@@ -621,9 +621,7 @@ fn task_history_caption(event: &crate::api::HistoryEvent, language: crate::i18n:
         "source.voice" => task.get("sourceId").is_some_and(|id| id.is_null()),
         _ => false,
     };
-    if handoff && event.entity == "task" && event.before.is_null()
-        && task["assigneeId"].is_null()
-    {
+    if handoff && event.entity == "task" && event.before.is_null() {
         messages::server_errors_audit_ai_handed_off_in(language)
     } else {
         event.summary.as_deref().unwrap_or(&event.op)
@@ -636,7 +634,7 @@ fn historical_source_handoff_uses_the_reader_language() {
     let mut event = crate::api::HistoryEvent {
         op: "source.ingest".into(), entity: "task".into(),
         summary: Some(messages::server_errors_audit_ai_handed_off_in(Lang::De).into()),
-        after: serde_json::json!({"status":"todo","sourceId":"source","assigneeId":null}),
+        after: serde_json::json!({"status":"todo","sourceId":"source","assigneeId":"agent"}),
         ..Default::default()
     };
     for language in [Lang::En, Lang::De] {
@@ -644,7 +642,7 @@ fn historical_source_handoff_uses_the_reader_language() {
     }
     event.after["status"] = serde_json::json!("draft");
     assert_eq!(task_history_caption(&event, Lang::En), event.summary.as_deref().unwrap());
-    // An agent's unassigned voice handoff can itself be a draft.
+    // An agent's voice handoff can itself be a draft.
     event.op = "source.voice".into();
     event.after["sourceId"] = serde_json::Value::Null;
     assert_eq!(task_history_caption(&event, Lang::En), messages::server_errors_audit_ai_handed_off_in(Lang::En));

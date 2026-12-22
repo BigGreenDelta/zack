@@ -1690,5 +1690,37 @@
   "webInbox.meetingAskTeam": {
     "en": "The team sees only what you accept.",
     "de": "Das Team sieht nur, was du annimmst."
+  },
+  "webInbox.meetingUnread": {
+    "en": "“{meeting}” has not been read yet",
+    "de": "„{meeting}“ ist noch nicht ausgewertet"
+  },
+  "webInbox.meetingUnreadConnect": {
+    "en": "Connect an agent. It reads the meeting and proposes what follows from it.",
+    "de": "Verbinde einen Agent. Er liest das Meeting und schlägt dir vor, was daraus folgt."
+  },
+  "webInbox.meetingUnreadRetry": {
+    "en": "Zack kept the text. Have it read again?",
+    "de": "Zack hat den Text behalten. Noch einmal auswerten?"
+  },
+  "webInbox.connectAgent": {
+    "en": "Connect agent",
+    "de": "Agent verbinden"
+  },
+  "webInbox.tryAgain": {
+    "en": "Try again",
+    "de": "Nochmal versuchen"
+  },
+  "webInbox.googleEyebrow": {
+    "en": "Google Meet",
+    "de": "Google Meet"
+  },
+  "webInbox.googleAsk": {
+    "en": "Until this works, your team’s meetings are missing in Zack.",
+    "de": "Solange das nicht geht, fehlen die Meetings deines Teams in Zack."
+  },
+  "webInbox.googleCheck": {
+    "en": "Check connection",
+    "de": "Verbindung prüfen"
   }
 }

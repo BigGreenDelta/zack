@@ -1108,7 +1108,7 @@ describe("rollout and upkeep", () => {
     expect(suggestion.sg.standSources).toHaveLength(3);
     expect(suggestion.sg.recipientId).toBe(owner.id);
 
-    // Without a model the same work becomes one unassigned task an agent can claim.
+    // Without a model and without a working agent the page's person gets one task.
     await callOp(ctx(owner, atDays(42)), "suggestion.dismiss", {
       id: suggestion.sg.id,
     });
@@ -1121,7 +1121,7 @@ describe("rollout and upkeep", () => {
         eq(schema.task.title, "Stand von „Driftende Seite“ aktualisieren"),
       );
     expect(tasks).toHaveLength(1);
-    expect(tasks[0]).toMatchObject({ assigneeId: null, weight: "easy" });
+    expect(tasks[0]).toMatchObject({ assigneeId: owner.id, weight: "easy" });
     await callOp(ctx(owner, atDays(44), null), "doc.upkeep", { force: true });
     expect(
       await database.db

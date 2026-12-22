@@ -9,6 +9,7 @@ import { resolvedWorkspaceLanguage } from "../language.ts";
 import { ensureAiActor } from "../ops/ai-actor.ts";
 import type { OpContext, RunContext } from "../ops/define.ts";
 import { enqueue, processingMeta, startJobs } from "../ops/sources.ts";
+import { closeUnreadCard } from "./process.ts";
 import { meetingSettings } from "./settings.ts";
 import { inMeetingHistory, meetingEvents } from "./visibility.ts";
 
@@ -589,6 +590,7 @@ export async function startMeeting(
         .from(s.source)
         .where(eq(s.source.id, meeting.sourceId));
   if (!current) return meeting;
+  await closeUnreadCard(ctx, meeting);
   const started = await ctx.audit.update("source", current, {
     status: "processing",
     error: null,

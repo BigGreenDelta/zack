@@ -9,21 +9,26 @@ import {
   notInArray,
   sql,
 } from "drizzle-orm";
+import { queueSignal } from "../agent-signals.ts";
 import {
   extractBatches,
   hasEvidence,
   normalizeEvidence,
 } from "../ai/batches.ts";
 import type { ExtractionResult } from "../ai/index.ts";
+import { detectAiProblem, persistentProblem } from "../ai/problem.ts";
 import { AiUnavailable } from "../ai/run.ts";
 import { type Db, writeTransaction } from "../db/index.ts";
 import * as s from "../db/schema.ts";
 import { conflict, OpError } from "../errors.ts";
 import { Audit } from "../events.ts";
+import { unreadMeeting, type unreadMeetingActions } from "../inbox-cards.ts";
 import { formatMeetingAddendum } from "../inbox-copy.ts";
 import { languageOfActor, resolvedWorkspaceLanguage } from "../language.ts";
 import type { OpContext, RunContext } from "../ops/define.ts";
 import { checkText, daysAfter, today } from "../ops/fields.ts";
+import { workingAgent } from "../ops/person-agent.ts";
+import { activeRecipient } from "../ops/recipients.ts";
 import { catalog, startJobs } from "../ops/sources.ts";
 import { createTask } from "../ops/tasks.ts";
 import { configuredPush, sendPush } from "../push.ts";
@@ -245,15 +250,77 @@ export async function finishMeeting(
 }
 
 /**
- * No model: the meeting waits on its owner's page ("wartet auf Auswertung").
- * Nothing else is created; the owner's agent may read it and answer with
- * meeting.submit if its person asks.
+ * No model read it: the meeting waits on its owner's page ("wartet auf
+ * Auswertung") and their agent reads it and answers with meeting.submit. The
+ * agent finds it in its manual (`meetingsToRead`) and hears of it now; the
+ * signal names only the ID. An owner without an agent gets the meeting's one
+ * card with what helps: trying again, or connecting an agent. No task: a
+ * task is for the whole team, the meeting is not.
  */
 async function handToAgent(ctx: RunContext, meeting: Meeting, reason: string) {
   await ctx.audit.update("meeting", meeting, {
     state: "agent",
     meta: { ...meeting.meta, agentReason: reason },
   });
+  // A departed owner's meeting waits, private, for deletion.
+  if (!(await activeRecipient(ctx.db, meeting.ownerId))) return;
+  const agent = await workingAgent(ctx.db, meeting.ownerId, ctx.now);
+  if (agent) {
+    await queueSignal(ctx.db, {
+      agentId: agent.id,
+      kind: "assignment",
+      message: `A meeting waits for you to read it · read meeting.get ${meeting.id} with text, answer with meeting.submit`,
+      at: ctx.now.toISOString(),
+    });
+    return;
+  }
+  const action: (typeof unreadMeetingActions)[number] = persistentProblem(
+    detectAiProblem(reason),
+  )
+    ? "connect-agent"
+    : "retry";
+  const [card] = await openCards(ctx, meeting);
+  if (card) await ctx.audit.update("inbox_item", card, { action });
+  else
+    await ctx.audit.insert("inbox_item", {
+      actorId: meeting.ownerId,
+      kind: "meeting",
+      meetingId: meeting.id,
+      title: meeting.title,
+      action,
+    });
+}
+
+/** The meeting's card (one, however it came), while its owner has it open. */
+function openCards(ctx: RunContext, meeting: Meeting) {
+  return ctx.db
+    .select()
+    .from(s.inboxItem)
+    .where(
+      and(
+        eq(s.inboxItem.meetingId, meeting.id),
+        eq(s.inboxItem.kind, "meeting"),
+        isNull(s.inboxItem.clearedAt),
+      ),
+    );
+}
+
+/**
+ * Somebody reads the meeting now (another try, or an agent's answer): the
+ * card no longer says that nobody could. One with proposals stays for them.
+ */
+export async function closeUnreadCard(ctx: RunContext, meeting: Meeting) {
+  const [card] = await openCards(ctx, meeting);
+  if (!card || !unreadMeeting({ meetingState: "agent", action: card.action }))
+    return;
+  const open = await hasOpenProposal(ctx, meeting);
+  await ctx.audit.update(
+    "inbox_item",
+    card,
+    open
+      ? { action: null }
+      : { clearedAt: ctx.now.toISOString(), action: "read" },
+  );
 }
 
 /** A real calendar day (2099-02-30 is not), or null. */
@@ -517,17 +584,7 @@ async function deliverCards(
     .from(s.actor)
     .where(and(eq(s.actor.id, meeting.ownerId), isNull(s.actor.disabledAt)));
   if (!owner) return;
-  const [unread] = await ctx.db
-    .select({ id: s.inboxItem.id })
-    .from(s.inboxItem)
-    .where(
-      and(
-        eq(s.inboxItem.meetingId, meeting.id),
-        eq(s.inboxItem.kind, "meeting"),
-        isNull(s.inboxItem.clearedAt),
-      ),
-    );
-  if (unread) return;
+  if ((await openCards(ctx, meeting)).length) return;
   const ownerLanguage = await languageOfActor(ctx.db, owner.id);
   await ctx.audit.insert("inbox_item", {
     actorId: owner.id,
@@ -562,6 +619,11 @@ export function decides(
   return actor.id === meeting.ownerId && !actor.disabledAt;
 }
 
+/** Accepting a decision publishes nothing: no project to file it, nobody else reads the meeting. */
+export const decisionStays = (
+  meeting: Pick<Meeting, "projectId" | "sharedAt">,
+) => !meeting.projectId && !meeting.sharedAt;
+
 /** A person's own wording for a proposal, replacing the generated text. */
 export type Wording = { title?: string; body?: string | null };
 
@@ -588,7 +650,13 @@ export async function decideProposals(
         .from(s.project)
         .where(eq(s.project.id, meeting.projectId))
     : [];
-  const done: { id: string; kind: string; task: number | null }[] = [];
+  const done: {
+    id: string;
+    kind: string;
+    task: number | null;
+    /** A decision of a meeting without a project: no colleague finds it. */
+    ownerOnly?: true;
+  }[] = [];
   const decisions: (typeof s.meetingProposal.$inferSelect)[] = [];
   const touched = new Set<string>(
     Array.isArray(meeting.meta.touched)
@@ -676,7 +744,14 @@ export async function decideProposals(
       decidedBy: ctx.actor.id,
       decidedAt: ctx.now.toISOString(),
     });
-    done.push({ id: row.id, kind: row.kind, task: num });
+    done.push({
+      id: row.id,
+      kind: row.kind,
+      task: num,
+      ...(accept && row.kind === "decision" && decisionStays(meeting)
+        ? { ownerOnly: true as const }
+        : {}),
+    });
   }
   await fileDecisions(team, meeting, decisions);
   await shared.flush(
@@ -701,10 +776,11 @@ export async function decideProposals(
 }
 
 /**
- * Accepted decisions go into the project page's Verlauf (the wiki's memory,
- * like doc.remember), one entry each, as the owner accepted them: no quote
- * and no link back to the meeting. A meeting without a project and a
- * project without a page keep them on the meeting only.
+ * Accepted decisions go on the project's timeline and, where the project has
+ * a page, into its Verlauf (the wiki's memory, like doc.remember), one entry
+ * each, as the owner accepted them: no quote, no title of the meeting and no
+ * link back to it. A meeting without a project keeps them on the meeting,
+ * where only its owner reads them (`ownerOnly` in the answer).
  */
 async function fileDecisions(
   ctx: RunContext,
@@ -712,6 +788,14 @@ async function fileDecisions(
   rows: (typeof s.meetingProposal.$inferSelect)[],
 ) {
   if (!rows.length || !meeting.projectId) return;
+  for (const row of rows)
+    await ctx.audit.insert("timeline", {
+      projectId: meeting.projectId,
+      at: meeting.startedAt,
+      kind: "decision",
+      title: row.payload.title,
+      actorId: ctx.actor.id,
+    });
   const [page] = await ctx.db
     .select({ id: s.doc.id })
     .from(s.doc)
@@ -739,6 +823,20 @@ async function fileDecisions(
     });
 }
 
+const hasOpenProposal = async (ctx: RunContext, meeting: Meeting) =>
+  !!(
+    await ctx.db
+      .select({ id: s.meetingProposal.id })
+      .from(s.meetingProposal)
+      .where(
+        and(
+          eq(s.meetingProposal.meetingId, meeting.id),
+          eq(s.meetingProposal.state, "open"),
+        ),
+      )
+      .limit(1)
+  )[0];
+
 /** Clears the owner's card once nothing is left to decide. */
 export async function settleCards(
   ctx: RunContext,
@@ -746,30 +844,12 @@ export async function settleCards(
   accepted: boolean,
 ) {
   if (meeting.state === "asking") return;
-  const [left] = await ctx.db
-    .select({ id: s.meetingProposal.id })
-    .from(s.meetingProposal)
-    .where(
-      and(
-        eq(s.meetingProposal.meetingId, meeting.id),
-        eq(s.meetingProposal.state, "open"),
-      ),
-    )
-    .limit(1);
-  if (left) return;
-  const items = await ctx.db
-    .select()
-    .from(s.inboxItem)
-    .where(
-      and(
-        eq(s.inboxItem.meetingId, meeting.id),
-        eq(s.inboxItem.kind, "meeting"),
-        isNull(s.inboxItem.clearedAt),
-      ),
-    );
-  for (const item of items)
-    await ctx.audit.update("inbox_item", item, {
-      clearedAt: ctx.now.toISOString(),
-      action: accepted ? "accepted" : "discarded",
-    });
+  if (await hasOpenProposal(ctx, meeting)) return;
+  // A later document of it may still wait for somebody to read it.
+  for (const card of await openCards(ctx, meeting))
+    if (!unreadMeeting({ ...card, meetingState: meeting.state }))
+      await ctx.audit.update("inbox_item", card, {
+        clearedAt: ctx.now.toISOString(),
+        action: accepted ? "accepted" : "discarded",
+      });
 }

@@ -6,6 +6,10 @@ import type {
   Question,
   request,
 } from "./db/schema.ts";
+import {
+  googleMeetNotice,
+  translateGoogleProblem,
+} from "./meetings/google-problem.ts";
 
 export type KeyEndedData = {
   bundle: string;
@@ -344,6 +348,10 @@ export function formatNoticeEntry(entry: NoticeEntry, language: Language) {
   }
 }
 
+/** Google Meet stopped bringing meetings; its cause goes under the title. */
+export const googleMeetLostTitle = (language: Language) =>
+  t(language, "serverInbox.googleMeetLost");
+
 function asObject(value: unknown): Record<string, unknown> | null {
   return value && typeof value === "object" && !Array.isArray(value)
     ? (value as Record<string, unknown>)
@@ -559,6 +567,18 @@ export function localizeInboxRow<
       title: formatDocEdited(meta.agent, meta.docTitle, language),
     };
   }
+
+  if (
+    row.kind === "notice" &&
+    meta?.kind === googleMeetNotice &&
+    typeof meta.problem === "string"
+  )
+    return {
+      ...row,
+      meetingLate,
+      title: googleMeetLostTitle(language),
+      meta: { ...meta, detail: translateGoogleProblem(meta.problem, language) },
+    };
 
   if (row.kind === "notice" && meta && Array.isArray(meta.notices)) {
     const entries = meta.notices as NoticeEntry[];

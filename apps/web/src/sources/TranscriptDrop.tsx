@@ -159,10 +159,6 @@ export function TranscriptDrop() {
               // Nothing to wait for: say where the text went.
               toast.success(t("webSources.waitsForAgent"), {
                 duration: 12_000,
-                action: {
-                  label: t("nav.pinboard"),
-                  onClick: () => void navigate({ to: "/pinnwand" }),
-                },
               });
             }}
             onWatch={(id) => setWatching((ids) => [...ids, id])}

@@ -44,6 +44,7 @@ import {
 import { createTestDb } from "../src/db/testing.ts";
 import { type Actor, callOp, type OpContext, schema } from "../src/index.ts";
 import { modelEntry, testModels } from "./ai-models.ts";
+import { comesBy } from "./live-agent.ts";
 
 let database: Awaited<ReturnType<typeof createTestDb>>;
 let toni: Actor;
@@ -456,7 +457,7 @@ describe("degradation", () => {
     });
   });
 
-  it("keeps the source and hands it to an agent when there is no key", async () => {
+  it("keeps the source and gives its uploader the task when there is no key and no agent", async () => {
     registerAiProvider(() => undefined);
     const source = await ingest("Mara schickt das Angebot bis Freitag.");
     expect(source).toMatchObject({
@@ -466,10 +467,10 @@ describe("degradation", () => {
     const [task] = await agentTasks(source.id);
     expect(task).toMatchObject({
       title: "Quelle ohne KI auswerten",
-      body: `${aiProblemText("no_key", "de")} Lies den Text mit zack source get ${source.id} --text und lege belegte Entwürfe an.`,
+      body: `„Weekly“ ist gespeichert, aber noch nicht ausgewertet. ${aiProblemText("no_key", "de")} Verbinde unter Agents einen Agent und gib ihm diese Aufgabe. Er liest den Text mit zack source get ${source.id} --text.`,
       status: "todo",
       weight: "easy",
-      assigneeId: null,
+      assigneeId: toni.id,
     });
     // A retry that fails the same way adds no second task, even after the
     // claimant renamed and finished the first one.
@@ -502,7 +503,7 @@ describe("degradation", () => {
     const [task] = await agentTasks(source.id);
     expect(task.title).toBe("Review the source without AI");
     expect(task.body).toBe(
-      `${aiProblemText("no_key", "en")} Read the text with zack source get ${source.id} --text and create drafts supported by the source.`,
+      `“Weekly” is saved, but nobody has read it yet. ${aiProblemText("no_key", "en")} Connect an agent under Agents and hand it this task. It reads the text with zack source get ${source.id} --text.`,
     );
   });
 
@@ -518,6 +519,7 @@ describe("degradation", () => {
         ownerId: toni.id,
       })
       .returning();
+    await comesBy(database.db, agent.id, now);
     // A title an agent's task could not carry (emoji, length) changes nothing.
     const jobs: Promise<void>[] = [];
     const { id } = await callOp(
@@ -536,9 +538,14 @@ describe("degradation", () => {
     expect(task).toMatchObject({
       title: "Quelle ohne KI auswerten",
       status: "todo",
-      assigneeId: null,
+      assigneeId: agent.id,
     });
     expect(task.body).toContain(id);
+    // Later tests are about Toni without an agent.
+    await database.db
+      .update(schema.actor)
+      .set({ disabledAt: now.toISOString() })
+      .where(eq(schema.actor.id, agent.id));
   });
 
   it("degrades the same way when the budget is spent", async () => {
@@ -592,10 +599,12 @@ describe("degradation", () => {
     expect(outage).toMatchObject({ problem: "outage", persistent: false });
     // Overloaded: tried once more, never by the SDK on its own.
     expect((provider as FakeAiProvider).calls.length - before).toBe(2);
-    // A transient outage is not handed to an agent: the source can be retried.
+    // An outage may pass, but nobody comes back to look: it is handed over too.
     const source = await ingest("Mara schickt das Angebot bis Freitag.");
     expect(source).toMatchObject({ status: "failed", error: outage.message });
-    expect(await agentTasks(source.id)).toHaveLength(0);
+    const [task] = await agentTasks(source.id);
+    expect(task).toMatchObject({ assigneeId: toni.id, status: "todo" });
+    expect(task.body).toContain("wähle daneben „Nochmal“");
     error = new Anthropic.PaymentRequiredError(
       402,
       { type: "error", error: { type: "billing_error" } },

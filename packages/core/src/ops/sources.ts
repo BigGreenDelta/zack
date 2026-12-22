@@ -20,7 +20,7 @@ import {
   hasEvidence,
   normalizeEvidence,
 } from "../ai/batches.ts";
-import { handToAgent } from "../ai/handoff.ts";
+import { handToAgent, settleHandoff } from "../ai/handoff.ts";
 import { createExtractor, type ExtractionResult } from "../ai/index.ts";
 import { AiUnavailable } from "../ai/run.ts";
 import { isAreaOn, readAreas } from "../areas.ts";
@@ -57,6 +57,7 @@ import {
   today,
 } from "./fields.ts";
 import { notifyIdeaInbox } from "./ideas.ts";
+import { whoPicksUp } from "./person-agent.ts";
 import { proposePortfolio } from "./portfolio-fields.ts";
 import {
   AlreadyThere,
@@ -173,11 +174,8 @@ async function extractSource(ctx: OpContext, source: Source, attempt?: string) {
       return pauseMeeting(ctx, source, attempt);
     return extractMeeting(ctx, source, attempt);
   }
-  async function finish(
-    result?: ExtractionResult,
-    error?: string,
-    handoff = false,
-  ) {
+  async function finish(result?: ExtractionResult, error?: string) {
+    let stopped = false;
     const afterCommit: ((db: Db) => Promise<void>)[] = [];
     const events = await writeTransaction(ctx.db, async (db) => {
       const [current] = await db
@@ -203,17 +201,18 @@ async function extractSource(ctx: OpContext, source: Source, attempt?: string) {
           .from(s.agentSession)
           .where(eq(s.agentSession.id, origin.sessionId))
           .for("update");
-        const stopped = session?.meta?.stopped as
+        const stops = session?.meta?.stopped as
           | Record<string, unknown>
           | undefined;
         if (
           !session ||
-          stopped?.[origin.turnId] ||
+          stops?.[origin.turnId] ||
           (session.at && session.meta?.stopTurn === origin.turnId) ||
           session.journal.turns[origin.turnId]?.stopped
         ) {
           result = undefined;
           error = "Angehalten.";
+          stopped = true;
         }
       }
       const made: { num: number; title: string }[] = [];
@@ -581,7 +580,13 @@ async function extractSource(ctx: OpContext, source: Source, attempt?: string) {
           ),
         );
       }
-      if (!result && handoff) await handToAgent(run, current, error ?? "");
+      // Whatever went wrong, somebody hears of it: the caller was told that
+      // the source is being processed. Not what a person stopped themselves.
+      if (result) await settleHandoff(run, current);
+      else if (!stopped) {
+        const handed = await handToAgent(run, current, error ?? "");
+        if (handed) meta.handoffTask = handed;
+      }
       await audit.update("source", current, {
         status: result ? "ready" : "failed",
         error: error ?? null,
@@ -617,16 +622,15 @@ async function extractSource(ctx: OpContext, source: Source, attempt?: string) {
     });
     await finish(result);
   } catch (error) {
-    if (error instanceof AiUnavailable)
-      await finish(undefined, error.message, error.persistent);
-    else
-      await finish(
-        undefined,
-        t(
-          await resolvedWorkspaceLanguage(ctx.db),
-          "serverErrors.sourceAiFailed",
-        ),
-      );
+    await finish(
+      undefined,
+      error instanceof AiUnavailable
+        ? error.message
+        : t(
+            await resolvedWorkspaceLanguage(ctx.db),
+            "serverErrors.sourceAiFailed",
+          ),
+    );
   }
 }
 
@@ -721,6 +725,8 @@ const ingest = defineOp({
       "heldBack",
       "projectStatusSuggestions",
       "timelineSuggestions",
+      "awaitingIntake",
+      "handoffTask",
     ])
       delete metadata[key];
     const agentMode = extract === "agent";
@@ -750,30 +756,21 @@ const ingest = defineOp({
           : "File what it says now: the meeting with timeline.add, commitments as tasks. No task for this.",
       };
     if (agentMode) {
-      // Queue a small task for a connected agent to distill this meeting through doc.import.
-      const ownerId =
-        ctx.actor.kind === "agent" && ctx.actor.ownerId
-          ? ctx.actor.ownerId
-          : ctx.actor.id;
-      const [connectedAgent] = await ctx.db
-        .select({ handle: s.actor.handle })
-        .from(s.actor)
-        .where(
-          and(
-            eq(s.actor.kind, "agent"),
-            eq(s.actor.ownerId, ownerId),
-            isNull(s.actor.disabledAt),
-          ),
-        )
-        .limit(1);
+      // One small task to file it: for the person's agent, without one for them.
+      const doer = await whoPicksUp(ctx.db, ctx.actor.id, ctx.now);
       const wsLanguage = await resolvedWorkspaceLanguage(ctx.db);
+      const instruction = t(wsLanguage, "serverErrors.sourceIntakeBody", {
+        id: source.id,
+      });
       const task = await createTask(ctx, {
         title: t(wsLanguage, "serverErrors.sourceIntakeTitle", {
           title: input.title,
         }).slice(0, 100),
-        body: t(wsLanguage, "serverErrors.sourceIntakeBody", { id: source.id }),
+        body: doer?.agent
+          ? instruction
+          : `${t(wsLanguage, "sourceHandoff.forPerson")}\n\n${instruction}`,
         project,
-        assignee: connectedAgent?.handle ?? null,
+        assignee: doer?.handle ?? null,
         weight: "easy",
         tags: ["meeting-intake"],
         confirmed: true,

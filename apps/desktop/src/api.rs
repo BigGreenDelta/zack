@@ -567,6 +567,18 @@ impl InboxItem {
         self.role == Role::Record
     }
 
+    /// Google Meet has to be connected again (`reconnectAction` on a notice, inbox-cards.ts).
+    pub fn google_lost(&self) -> bool {
+        self.kind == InboxKind::Notice && self.action.as_deref() == Some("reconnect")
+    }
+
+    /// Nobody could read this meeting (`unreadMeeting` in inbox-cards.ts) and nothing of it
+    /// waits for a decision.
+    pub fn unread_meeting(&self) -> bool {
+        self.meeting.as_ref().is_some_and(|m| m.state.as_deref() == Some("agent") && m.open() == 0)
+            && matches!(self.action.as_deref(), Some("retry" | "connect-agent"))
+    }
+
     /// The applied change a `doc_change` row records.
     pub fn doc_change(&self) -> Option<DocChange> {
         (self.kind == InboxKind::DocChange).then(|| self.patch.clone().and_then(|meta| serde_json::from_value(meta).ok()).unwrap_or_default())
