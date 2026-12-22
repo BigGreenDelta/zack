@@ -28,9 +28,10 @@ const pulseQuery = {
 };
 
 /**
- * What agents finished or unblocked for you in the last 24 hours: one more
- * fact in Heute's meta line, open to the tasks themselves. Nothing happened,
- * nothing shows: there is never a "0 done" line.
+ * What agents finished, what colleagues finished that you handed over, and
+ * whose blocker was resolved in the last 24 hours, each with who did it: one
+ * more fact in Heute's meta line, open to the tasks themselves. Nothing
+ * happened, nothing shows: there is never a "0 done" line.
  */
 export function PulseFact() {
   const t = useT();
@@ -39,7 +40,8 @@ export function PulseFact() {
   const [open, setOpen] = useState(false);
 
   if (!data) return null;
-  const done = data.completedByAgents;
+  const people = data.completedByPeople ?? [];
+  const done = [...people, ...data.completedByAgents];
   const unblocked = data.unblocked;
   if (done.length === 0 && unblocked.length === 0) return null;
   const show = (num: number) => {
@@ -60,7 +62,11 @@ export function PulseFact() {
           className={cx(metaLink, "tabular data-[popup-open]:text-text")}
         >
           {[
-            done.length > 0 && t("webTasks.pulseDone", { count: done.length }),
+            done.length > 0 &&
+              t(
+                people.length ? "webTasks.pulseDoneAll" : "webTasks.pulseDone",
+                { count: done.length },
+              ),
             unblocked.length > 0 &&
               t("webTasks.pulseUnblocked", { count: unblocked.length }),
           ]
@@ -86,6 +92,7 @@ export function PulseFact() {
           tasks={unblocked.map((task) => ({
             num: task.num,
             title: task.title,
+            by: task.byHandle,
           }))}
           onOpen={show}
         />
@@ -123,7 +130,7 @@ function PulseGroup({
                 {task.title}
               </span>
               {task.by && (
-                <span className="shrink-0 font-mono text-[12.5px] text-text-2 max-sm:hidden">
+                <span className="max-w-2/5 shrink-0 truncate font-mono text-[12.5px] text-text-2">
                   @{task.by}
                 </span>
               )}

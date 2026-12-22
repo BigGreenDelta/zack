@@ -77,7 +77,7 @@ impl Mock {
             .filter(|task| task.num == 55 && !matches!(task.status, Status::Done | Status::Trash))
             .map(|task| PulseTask { num: task.num, title: task.title.clone(), by_handle: None, at: Some((Utc::now() - TimeDelta::hours(6)).to_rfc3339()) })
             .collect();
-        Pulse { completed_by_agents, unblocked }
+        Pulse { completed_by_agents, unblocked, ..Pulse::default() }
     }
 
     /// Every row of the card leaves, until it is woken.

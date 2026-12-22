@@ -451,7 +451,8 @@ impl Model {
             .data
             .as_ref()
             .and_then(|previous| previous.linked.clone())
-            .filter(|linked| !snapshot.inbox.iter().any(|new| new.card == linked.card));
+            // A noted question a link opened is still answered on its own card.
+            .filter(|linked| !snapshot.inbox.iter().any(|new| new.card == linked.card && !new.is_record()));
         self.skipped.retain(|id| snapshot.items().any(|item| &item.id == id));
         self.restore(Some(snapshot));
         // Nothing moves under the hands: cards keep their place, new ones join the end. A card

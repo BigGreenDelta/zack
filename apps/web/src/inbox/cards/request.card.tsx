@@ -1,7 +1,7 @@
 import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import type { OpOutput } from "@zack/core";
-import { takenOver } from "@zack/core/inbox-cards";
+import { requestAsks, takenOver } from "@zack/core/inbox-cards";
 import {
   renderRequestCopy,
   renderSshApproval,
@@ -230,21 +230,27 @@ function answeredLine(row: Request, t: Translate, language: Language) {
     : "";
 }
 
+/** A question past its deadline that this viewer may still answer. */
+const takesLateAnswer = (row: Request | undefined, viewerId: string) =>
+  !!row && !row.asksYou && requestAsks(row, viewerId, new Date()) === "late";
+
 /**
  * A link to a request that waits but has no row among the loaded ones (past
  * the listing's limit, or never in this Inbox): the row its ordinary card is
  * drawn from, so it is answered right there. Only one that asks this viewer
- * (the server's `asksYou`); one they only read, or one that ended, draws the
- * read-only card.
+ * (the server's `asksYou`) or still takes their answer (`late`); one they
+ * only read, or one that ended, draws the read-only card.
  */
 export function linkedRow(
   focusId: string | undefined,
   rows: readonly InboxItem[],
   row: Request | undefined,
+  late = false,
 ) {
   if (
     !focusId ||
-    !row?.asksYou ||
+    !row ||
+    (!row.asksYou && !late) ||
     rows.some((item) => item.requestId === focusId)
   )
     return undefined;
@@ -253,7 +259,7 @@ export function linkedRow(
     kind: "request",
     requestId: focusId,
     card: `request:${focusId}`,
-    role: "blocker",
+    role: late ? "record" : "blocker",
     createdAt: row.createdAt,
     title: row.question.question,
   } as InboxItem;
@@ -263,14 +269,19 @@ export function linkedRow(
  * The key of a row's card. A link to a request that does not ask this viewer
  * (the server's `asksYou`) opens the read-only card under the request's key,
  * also while a row of it is still in the Inbox: that row keeps its ordinary
- * card under Notiert, under a key of its own.
+ * card under Notiert, under a key of its own. One that still takes a `late`
+ * answer opens as its ordinary card.
  */
 export function rowCardKey(
   item: InboxItem,
   focusId: string | undefined,
   row: Request | undefined,
+  late = false,
 ) {
-  return focusId && item.requestId === focusId && row?.asksYou === false
+  return focusId &&
+    item.requestId === focusId &&
+    row?.asksYou === false &&
+    !late
     ? `noted:${item.card}`
     : item.card;
 }
@@ -437,6 +448,7 @@ function RequestDetail({
     ...fields,
     [text.detail.fallback, q.fallback],
     [text.detail.deadline, dateTime(language, row.deadline)],
+    [t("webInbox.detailSession"), promptLines(row, t).join("\n")],
   ];
   return (
     <div className="grid gap-4">
@@ -562,18 +574,36 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
   });
 
   const cards: Card[] = [];
+  const focused = focusId ? byId.get(focusId) : undefined;
   const linked = linkedRow(
     focusId,
     rows,
-    focusId ? byId.get(focusId) : undefined,
+    focused,
+    takesLateAnswer(focused, me.id),
   );
   for (const item of linked ? [...rows, linked] : rows) {
     if (!item.requestId) continue;
     const row = byId.get(item.requestId);
-    const key = rowCardKey(item, focusId, row);
+    // Its agent went on with the fallback: a record that still takes an
+    // answer. The row offers to open it; opened, it is the card to answer.
+    const late = takesLateAnswer(row, me.id);
+    const key = rowCardKey(item, focusId, row, late);
     const waits = item.role === "blocker" && row?.asksYou !== false;
     const add = (card: Card) =>
-      cards.push(waits ? card : asRecord(card, dismiss(item)));
+      cards.push(
+        waits || (late && item.requestId === focusId)
+          ? card
+          : {
+              ...asRecord(card, dismiss(item)),
+              answerLate: late
+                ? () =>
+                    void navigate({
+                      to: "/inbox",
+                      search: { r: item.requestId as string },
+                    })
+                : undefined,
+            },
+      );
     if (item.action === "withdrawn" || row?.question.withdrawal) {
       add({
         key,
@@ -659,11 +689,18 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
             : row.prompt
               ? "prompt"
               : "ask";
-    const why = tookOver
-      ? t("webInbox.whyTookOver")
-      : handoff
-        ? t("webInbox.handoffRequested", { who: row.from })
-        : text.why[kind](row.from, q.activity);
+    const lateAsk = !expired
+      ? undefined
+      : fallbackUsed
+        ? text.fallbackApplied(q.fallback)
+        : t("webInbox.deadlinePassed");
+    const why = late
+      ? t("webInbox.whyLate", { who: row.from })
+      : tookOver
+        ? t("webInbox.whyTookOver")
+        : handoff
+          ? t("webInbox.handoffRequested", { who: row.from })
+          : text.why[kind](row.from, q.activity);
     const base = {
       key,
       type: "request",
@@ -822,16 +859,14 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
         detail: (
           <RequestDetail
             row={row}
-            why={text.why.clarify(row.from)}
+            why={why}
             current={`${current.question}\n${current.options.join(" · ")}`}
           />
         ),
         title: current.question,
         body: lines(q.question, q.activity),
         ask:
-          clarify.length > 1
-            ? text.stepOf(step + 1, clarify.length)
-            : undefined,
+          clarify.length > 1 ? text.stepOf(step + 1, clarify.length) : lateAsk,
         options: [...current.options]
           .sort(
             (a, b) =>
@@ -927,6 +962,7 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
         question: true,
         title: q.question,
         body: lines(q.blocker, q.reason),
+        ask: lateAsk,
         ...selection(key, q.options, q.recommended, (values) =>
           answer(row, { selections: values }, deliveryLine(t, row.from, row)),
         ),
@@ -978,11 +1014,7 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
         ),
         ask: terminalOnly
           ? undefined
-          : expired
-            ? !fallbackUsed
-              ? t("webInbox.deadlinePassed")
-              : text.fallbackApplied(q.fallback)
-            : text.until(fullDate(row.deadline), q.fallback),
+          : (lateAsk ?? text.until(fullDate(row.deadline), q.fallback)),
         options: terminalOnly
           ? !row.prompt?.interactive && row.state === "pending"
             ? // The server takes exactly this word to acknowledge an alert.

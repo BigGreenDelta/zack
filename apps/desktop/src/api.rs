@@ -508,6 +508,10 @@ pub struct InboxItem {
     pub digest: Option<Digest>,
     pub task: Option<Task>,
     pub comment_id: Option<String>,
+    /// What kind of comment a mention stands in: `blocker` when it names this person in one.
+    pub comment_kind: Option<String>,
+    /// What stops the task now; none once somebody resolved it.
+    pub blocker: Option<String>,
     pub from: Option<String>,
     pub from_kind: Option<String>,
     pub assignment_agent: Option<String>,
@@ -532,9 +536,31 @@ pub struct InboxItem {
 }
 
 impl InboxItem {
-    /// A burst: drafts one agent made for this person in one go, one card for all of them.
+    /// A bundle, one card for all its rows: drafts one agent made for this person in one go, or
+    /// the tasks one sender put on their list ([`is_assignments`](Self::is_assignments)).
     pub fn is_burst(&self) -> bool {
-        self.card.starts_with("burst:")
+        bundled(&self.card)
+    }
+
+    /// One sender's assignments (`assigned:` keys): open tasks that are only taken note of.
+    pub fn is_assignments(&self) -> bool {
+        self.card.starts_with("assigned:")
+    }
+
+    /// Where taking (`approve`) or refusing a bundle's task moves it: a draft onto the plan or
+    /// into the trash; an assignment only out of the backlog, and nowhere when handed back.
+    pub fn bundle_status(&self, task: &Task, approve: bool) -> Option<Status> {
+        match (self.is_assignments(), approve) {
+            (false, true) => Some(Status::Todo),
+            (false, false) => Some(Status::Trash),
+            (true, true) => (task.status == Status::Backlog).then_some(Status::Todo),
+            (true, false) => None,
+        }
+    }
+
+    /// A blocker that names this person and still stops the task (`blockerNamesYou`).
+    pub fn blocker_names_you(&self) -> bool {
+        self.kind == InboxKind::Mention && self.comment_kind.as_deref() == Some("blocker") && self.blocker.is_some()
     }
 
     pub fn is_record(&self) -> bool {
@@ -553,6 +579,11 @@ impl InboxItem {
         }
         std::iter::once(self.id.clone()).chain(self.also.iter().map(|(id, _)| id.clone())).collect()
     }
+}
+
+/// The card keys that stand for several rows, each with its own task (`groupBursts`).
+fn bundled(card: &str) -> bool {
+    card.starts_with("burst:") || card.starts_with("assigned:")
 }
 
 /// One card per server card key (`inbox-cards.ts`, stamped on every `inbox.list` row): the rows
@@ -586,7 +617,7 @@ pub fn cards(items: Vec<InboxItem>) -> Vec<InboxItem> {
         .map(|(key, mut group)| {
             let role = if group.iter().any(|item| item.role == Role::Blocker) { Role::Blocker } else { Role::Record };
             let oldest = group.iter().filter_map(|item| item.created_at.clone()).min();
-            if key.starts_with("burst:") {
+            if bundled(&key) {
                 group.sort_by(|a, b| a.created_at.cmp(&b.created_at).then_with(|| a.id.cmp(&b.id)));
                 let mut card = group[0].clone();
                 card.id = key.clone();
@@ -970,6 +1001,8 @@ pub enum InboxAction {
     Pass(Option<String>),
     Drop,
     Answer(usize),
+    /// A blocker that names the person is gone (`task.unblock`).
+    Resolve,
 }
 
 /// A field of a task the detail panel edits through `task.update`.
@@ -1419,6 +1452,8 @@ struct InboxRow {
     title: Option<String>,
     options: Option<Vec<String>>,
     comment_id: Option<String>,
+    comment_kind: Option<String>,
+    blocker: Option<String>,
     from: Option<String>,
     from_kind: Option<String>,
     assignment_agent: Option<String>,
@@ -1570,6 +1605,8 @@ impl Api for Http {
                     }),
                     task,
                     comment_id: row.comment_id,
+                    comment_kind: row.comment_kind,
+                    blocker: row.blocker,
                     from: row.from.or(agent),
                     from_kind,
                     assignment_agent: row.assignment_agent,
@@ -1868,6 +1905,7 @@ impl Http {
             InboxAction::Pass(_) => "desktop.pass",
             InboxAction::Drop => "desktop.drop",
             InboxAction::Answer(_) => "desktop.answer",
+            InboxAction::Resolve => "desktop.resolve",
         };
         let receipt = self
             .partial_inbox
@@ -1917,7 +1955,7 @@ impl Http {
         action: &InboxAction,
         action_name: &str,
     ) -> Result<PartialInbox> {
-        use InboxAction::{Accept, Answer, Drop, Later, Pass};
+        use InboxAction::{Accept, Answer, Drop, Later, Pass, Resolve};
         use InboxKind::{Approval, Assigned, Draft, Expiry, Suggestion};
         let (pending, label) = inbox_clears(item, action);
         let mut receipt = PartialInbox {
@@ -1962,6 +2000,8 @@ impl Http {
                 "task.assign",
                 json!({ "id": task.num, "assignee": assignee }),
             ),
+            // The server clears the card of everyone the blocker named.
+            (_, Resolve) => ("task.unblock", task_ref),
             (Assigned | InboxKind::Answer, Drop) => ("task.decline", task_ref),
             (Assigned | InboxKind::Answer, Accept | Later) | (Expiry, Drop) => {
                 // Accepting only moves a task out of the backlog; otherwise it clears the card.

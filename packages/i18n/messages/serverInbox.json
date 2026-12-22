@@ -195,6 +195,10 @@
     "en": "A session is waiting for your input.",
     "de": "Eine Sitzung wartet auf deine Eingabe."
   },
+  "serverInbox.promptWaiting": {
+    "en": "{folder} on {machine} has been waiting since {time}: {label}",
+    "de": "{folder} auf {machine} wartet seit {time}: {label}"
+  },
   "serverInbox.promptFallback": {
     "en": "Reply in the terminal.",
     "de": "Bitte antworte im Terminal."

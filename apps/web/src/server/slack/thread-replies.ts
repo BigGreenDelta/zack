@@ -11,7 +11,7 @@ import {
   schema,
 } from "@zack/core";
 import { type AgentModel, classifyRequestReply } from "@zack/core/agent";
-import { takenOver } from "@zack/core/inbox-cards";
+import { requestExpired, takenOver } from "@zack/core/inbox-cards";
 import { t } from "@zack/i18n";
 import { and, eq, like, type SQLWrapper, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
@@ -176,7 +176,7 @@ function requestReplyState(
   )
     return { receipt: "slackThread.closed" };
   if (row.answeredAt) return { receipt: "slackThread.answered" };
-  const late = !!row.fallbackAt || Date.parse(row.deadline) <= +now;
+  const late = requestExpired(row, now);
   if (
     late &&
     (row.approval ||

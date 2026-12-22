@@ -40,6 +40,7 @@ import {
   addComment,
   body,
   checkText,
+  clearBlockerCards,
   clearTaskInbox,
   date,
   daysAfter,
@@ -1019,6 +1020,7 @@ export async function transition(
   if (next === "trash" || next === "done") {
     for (const kind of ["assigned", "answer", "suggestion"] as const)
       await clearTaskInbox(ctx, task, kind, next);
+    await clearBlockerCards(ctx, task.id, next);
   }
   if (next === "todo" && (task.status === "draft" || task.status === "trash"))
     await notifyAssignment(ctx, changed);
@@ -1919,6 +1921,7 @@ const block = defineOp({
         mentions.notified.push(owner.handle);
       }
     }
+    await clearBlockerCards(ctx, task.id, "superseded", comment.id);
     return {
       ...changed,
       mentions,
@@ -1939,6 +1942,7 @@ const unblock = defineOp({
       blocker: null,
       updatedAt: stamp(ctx),
     });
+    await clearBlockerCards(ctx, task.id, "resolved");
     await notify(ctx, changed, "unblocked", task.assigneeId ?? task.creatorId);
     return changed;
   },

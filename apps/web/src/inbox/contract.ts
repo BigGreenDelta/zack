@@ -106,8 +106,8 @@ export type Card = {
   /**
    * Who is stopped until this person acts, as the quiet line names them
    * ("@funke"): set only on an open request an agent waits on (a key
-   * request, an approval, a credential, a question). These go first in the
-   * pile, by deadline (`order.ts`).
+   * request, an approval, a credential, a question) and on a blocker that
+   * names this person. These go first in the pile, by deadline (`order.ts`).
    */
   waiting?: string;
   /** Who is asking. `null` for system cards (an expiring backlog task). */
@@ -164,6 +164,11 @@ export type Card = {
   replies?: CardReply[];
   /** Opens in place with Enter; the card keeps its size. */
   detail?: ReactNode;
+  /**
+   * On a record that still takes an answer (a question past its deadline):
+   * opens it on top of the pile with its answers. The row says `ask` too.
+   */
+  answerLate?: () => void;
   /** Opens the thing itself (the task panel): O, or a tap on the header. */
   open?: () => void;
   /** Steps back inside the card (a multi-question card); ← calls it first. */

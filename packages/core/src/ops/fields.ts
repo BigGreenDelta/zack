@@ -439,6 +439,38 @@ export async function clearTaskInbox(
       action,
     });
 }
+/**
+ * A task's blocker is gone, or a newer one names these people: the cards that
+ * asked them to act on the old one are done. A plain mention stays.
+ */
+export async function clearBlockerCards(
+  ctx: RunContext,
+  taskId: string,
+  action: string,
+  newer?: string,
+) {
+  const items = await ctx.db
+    .select({ item: s.inboxItem })
+    .from(s.inboxItem)
+    .innerJoin(s.comment, eq(s.comment.id, s.inboxItem.commentId))
+    .where(
+      and(
+        eq(s.inboxItem.taskId, taskId),
+        eq(s.inboxItem.kind, "mention"),
+        eq(s.comment.kind, "blocker"),
+        isNull(s.inboxItem.clearedAt),
+        newer
+          ? sql`${s.comment.id} <> ${newer} and ${s.inboxItem.actorId} in (
+              select renamed.actor_id from ${s.inboxItem} renamed where renamed.comment_id = ${newer})`
+          : undefined,
+      ),
+    );
+  for (const { item } of items)
+    await ctx.audit.update("inbox_item", item, {
+      clearedAt: stamp(ctx),
+      action,
+    });
+}
 export async function reviewers(ctx: RunContext, task: Task) {
   if (task.assigneeId) {
     const [assignee] = await ctx.db

@@ -85,6 +85,9 @@ fn who(item: &InboxItem, data: Option<&Snapshot>) -> String {
 
 /// Line one of three: why you see this card (the web's card files say the same).
 pub fn why_line(item: &InboxItem, data: Option<&Snapshot>) -> Option<String> {
+    if item.is_assignments() {
+        return Some(m::web_inbox_why_assignments(who(item, data)));
+    }
     if item.is_burst() {
         return Some(crate::card::burst_origin(item));
     }
@@ -106,6 +109,7 @@ pub fn why_line(item: &InboxItem, data: Option<&Snapshot>) -> Option<String> {
         InboxKind::Approval => m::web_inbox_why_approval(&who),
         InboxKind::Expiry => m::web_inbox_why_expiry().into(),
         InboxKind::Suggestion => m::web_inbox_why_suggestion(&who),
+        InboxKind::Mention if item.blocker_names_you() => m::web_inbox_why_blocker(&who),
         InboxKind::Mention => m::web_inbox_why_mention(&who),
         InboxKind::Request => m::desktop_inbox_why_request().into(),
         InboxKind::ExperimentDue => m::web_inbox_why_experiment().into(),
@@ -182,6 +186,7 @@ pub fn ask_line(state: &State, item: &InboxItem) -> Option<String> {
                 }
             }
             InboxKind::Suggestion => m::web_inbox_ask_suggestion().into(),
+            InboxKind::Mention if item.blocker_names_you() => m::web_inbox_ask_blocker().into(),
             InboxKind::Mention => m::web_inbox_ask_mention().into(),
             InboxKind::Request => m::desktop_inbox_request_loading().into(),
             InboxKind::ExperimentDue => m::web_inbox_ask_experiment().into(),
@@ -251,7 +256,7 @@ pub fn title(item: &InboxItem) -> String {
             return request.target_text(&payload.target, crate::i18n::lang()).into_owned();
         }
         if !q.question.trim().is_empty() {
-            return q.question.clone();
+            return request.question_text(crate::i18n::lang()).into_owned();
         }
     }
     if let Some(card) = &item.meeting {
@@ -1342,6 +1347,13 @@ fn record_row(state: &State, item: &InboxItem, look: Look) -> El {
         } else {
             super::round(&format!("record-drop-{id}"), &drop.label, &icons::CLOSE, press)
         });
+    }
+    // The agent went on with its fallback; a late answer still reaches it.
+    if let Some(request) = item.request.as_deref().filter(|r| data.is_some_and(|d| r.takes_late_answer(&d.me.id))) {
+        let request = request.clone();
+        actions = actions.child(super::ghost(&format!("record-answer-{id}"), m::web_inbox_answer_anyway(), None, move |s, tx| {
+            s.answer_late(request.clone(), tx)
+        }));
     }
     if let Some(slug) = item.doc_change().and_then(|change| change.doc) {
         actions = actions.child(super::round(&format!("record-open-{id}"), m::desktop_wiki_open_page(), &icons::CHEVRON, move |s, tx| {

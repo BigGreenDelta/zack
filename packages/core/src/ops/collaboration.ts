@@ -55,7 +55,7 @@ import {
   portfolioChangePreview,
 } from "./portfolio-fields.ts";
 import { recordSql } from "./records.ts";
-import { requestParticipant } from "./request-access.ts";
+import { requestExpiredSql, requestParticipant } from "./request-access.ts";
 import { recordTaskRunText } from "./requests.ts";
 import {
   getRoutine,
@@ -340,7 +340,7 @@ async function inboxReader(
   const nowIso = ctx.now.toISOString();
   const viewerId = ctx.actor.id;
   const taskRecord = recordSql(s.task, creator, assignee);
-  const requestExpired = sql`(${s.request.fallbackAt} is not null or ${s.request.deadline} <= ${nowIso})`;
+  const requestExpired = requestExpiredSql(ctx.now);
   // inbox-cards.ts takenOver, by this viewer.
   const requestTookOver = sql`coalesce(coalesce(${s.request.handoff}->>'recoveredRunId', '') <> '' and ${s.request.targetId} = ${viewerId} and ${s.request.reviewerId} = ${s.request.targetId} and ${s.request.decision} = 'once', false)`;
   const requestWithdrawn = sql`(${s.request.question}->'withdrawal' is not null and ${s.request.question}->'withdrawal' <> 'null'::jsonb)`;
@@ -375,15 +375,12 @@ async function inboxReader(
         or ${s.request.closedAt} is not null
         or ${s.request.answeredAt} is not null then false
       when coalesce(${s.request.reviewerId}, ${s.request.ownerId}) <> ${viewerId} then false
-      when ${s.request.approval} is not null then not ${requestExpired}
-      when ${s.request.action} is not null then not ${requestExpired}
-      when ${s.request.clarify} is not null then true
+      when ${requestExpired} then false
+      when ${s.request.approval} is not null or ${s.request.action} is not null then true
       when ${s.request.handoff} is not null and ${s.request.targetId} is not null and not ${requestTookOver}
-        then not (${requestExpired} or ${s.request.decision} is not null)
-      when ${requestExpired} and (${requestTookOver} or ${s.request.handoff}->>'form' = 'credential' or ${s.request.recoveryRunId} is not null) then false
+        then ${s.request.decision} is null
       when coalesce(${s.request.handoff}->>'capability', '') <> '' and ${s.request.targetId} is null and ${s.request.handoff}->>'ownerNotifiedAt' is null then false
-      when coalesce((${s.request.question}->>'multiple')::boolean, false) then true
-      when ${s.request.prompt} is not null and (coalesce((${s.request.prompt}->>'interactive')::boolean, false) = false or ${requestExpired}) then false
+      when ${s.request.prompt} is not null then coalesce((${s.request.prompt}->>'interactive')::boolean, false)
       else true
     end
     when ${s.inboxItem.kind} = 'meeting' then (${s.meeting.state} = 'asking' or ${meetingOpenProposals})
@@ -497,6 +494,7 @@ async function inboxReader(
         portfolioBase: s.portfolioSuggestion.base,
         portfolioEvidence: s.portfolioSuggestion.evidence,
         portfolioOp: s.portfolioSuggestion.op,
+        commentKind: s.comment.kind,
         comment: long(s.comment.body),
         patch: s.comment.patch,
         ideaId: s.inboxItem.ideaId,
@@ -684,6 +682,7 @@ async function inboxReader(
           ),
         };
       }),
+      ctx.now,
     );
 
   /**

@@ -1496,7 +1496,9 @@ impl State {
             }
             Edit::Drafts { card, approve, rows } => {
                 for task in Edit::draft_tasks(card, rows) {
-                    self.model.move_task(&task.id, if *approve { Status::Todo } else { Status::Trash });
+                    if let Some(status) = card.bundle_status(&task, *approve) {
+                        self.model.move_task(&task.id, status);
+                    }
                 }
                 self.model.remove_rows(&card.id, rows);
             }

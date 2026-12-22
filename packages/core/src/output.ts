@@ -335,24 +335,20 @@ export function formatResult(
       return `Request ${data.id}. ${data.summary}`;
     if (
       name === "request.wait" &&
-      data.state === "answered" &&
-      data.answer &&
+      (data.state === "answered" || data.state === "fallback") &&
       !data.followUp &&
       !data.followUps &&
       !data.handoff &&
       !data.approval &&
-      !data.action &&
       !data.prompt &&
-      !data.credentialRef &&
-      !data.selections &&
       !data.stoppedAt &&
       !data.closedAt
     ) {
       return [
         requestRow(data),
-        data.acknowledged === "answered"
+        data.acknowledged === data.state
           ? ""
-          : `After applying the answer: zack request ack ${data.id} answered`,
+          : `After applying the ${data.state === "answered" ? "answer" : "fallback"}: zack request ack ${data.id} ${data.state}`,
       ]
         .filter(Boolean)
         .join("\n");
@@ -493,6 +489,7 @@ export function formatResult(
         data.dueOn && `Due: ${data.dueOn}`,
         data.project && `Project: ${data.project}`,
         decisionLine(data.decision),
+        data.answer && `Answer: ${data.answer}`,
         data.blocker && `Blocker: ${data.blocker}`,
         waitsFor(data.blockedBy).replace(" · w", "W"),
         standText(data.stand),

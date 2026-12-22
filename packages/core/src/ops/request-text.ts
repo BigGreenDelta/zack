@@ -9,10 +9,19 @@ const credential =
  * What an agent does with a card it created for a person: pass the link on
  * and wait. One text for every request and key request, also in summaries.
  */
-export function cardNext(urls: (string | null)[], id: string) {
+export function cardNext(
+  urls: (string | null)[],
+  id: string,
+  /** How many earlier asks of this agent are still open (`stillOpen`). */
+  earlier = 0,
+) {
   const links = urls.filter(Boolean);
-  return `${links.length > 1 ? `Send each reviewer the link to their card: ${links.join(" ")} Then wait` : links.length ? `Send the person this link to their card: ${links[0]} Then wait` : "Wait"} with zack request wait ${id} --until-answered. Never ask them to type "done" and never answer it in their browser yourself.`;
+  return `${links.length > 1 ? `Send each reviewer the link to their card: ${links.join(" ")} Then wait` : links.length ? `Send the person this link to their card: ${links[0]} Then wait` : "Wait"} with zack request wait ${id} --until-answered. Never ask them to type "done" and never answer it in their browser yourself.${earlier ? ` You already have ${earlier} open ${earlier === 1 ? "request" : "requests"} with a person (stillOpen). If one asks for the same, withdraw this one with zack request stop ${id} --reason "<why>" and wait on that one.` : ""}`;
 }
+
+/** A takeover nobody did yet: it stays the one card for this step. */
+export const stillWaiting = (id: string) =>
+  `Still waiting: request ${id} stays open until the person does it, declines it or you withdraw it. Do not ask again. Keep working on something else and wait with zack request wait ${id} --until-answered.`;
 
 // A wake-up still needs to reach the worker when the source text belongs in a private channel.
 export function wakeText(value: string) {

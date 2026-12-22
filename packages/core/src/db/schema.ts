@@ -1029,6 +1029,10 @@ export const request = pgTable(
       cwd: string;
       session: string;
       interactive: boolean;
+      /** What it waits for, when it can only be answered in its terminal. */
+      label?: string;
+      /** When the session began to wait. */
+      since?: string;
     }>(),
     promptKey: text("prompt_key"),
     handoffKey: text("handoff_key"),

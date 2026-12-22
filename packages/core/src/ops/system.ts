@@ -14,6 +14,7 @@ import {
   not,
   notInArray,
   or,
+  type SQL,
   sql,
 } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
@@ -46,7 +47,7 @@ import {
   resolvedActorLanguage,
   workspaceLanguage,
 } from "../language.ts";
-import { renderManual } from "../manual.ts";
+import { type ManualItem, manualItems, renderManual } from "../manual.ts";
 import { eventVisible, liveMeeting } from "../meetings/visibility.ts";
 import { writingRules } from "../rules.ts";
 import { runOutputReaders, snapshotRunIdentity } from "../run-fields.ts";
@@ -116,6 +117,8 @@ import { expireCredentials } from "./request-secrets.ts";
 import {
   assignedHandoffs,
   availableHandoffs,
+  filedElsewhere,
+  openAsks,
   requestBriefing,
   sweepRequests,
 } from "./requests.ts";
@@ -170,7 +173,7 @@ async function taskPulse(ctx: OpContext, areas: AreaState, from?: string) {
   };
   const dependency = alias(s.task, "dependency");
   const readyAt = sql<string>`max(${dependency.doneAt})`;
-  const [completed, ready] = await Promise.all([
+  const completedBy = (who: SQL | undefined) =>
     ctx.db
       .select({
         ...fields,
@@ -197,7 +200,7 @@ async function taskPulse(ctx: OpContext, areas: AreaState, from?: string) {
         and(
           visible,
           historyAudience(ctx, areas),
-          eq(s.actor.kind, "agent"),
+          who,
           eq(s.task.status, "done"),
           gte(s.event.at, since),
           lte(s.event.at, through),
@@ -207,7 +210,49 @@ async function taskPulse(ctx: OpContext, areas: AreaState, from?: string) {
         ),
       )
       .orderBy(desc(s.event.at), desc(s.task.num))
-      .limit(10),
+      .limit(10);
+  const [byAgents, byPeople, resolved, ready] = await Promise.all([
+    completedBy(eq(s.actor.kind, "agent")),
+    // What this person handed over and a colleague finished.
+    completedBy(
+      and(
+        eq(s.actor.kind, "human"),
+        ne(s.actor.id, ctx.actor.id),
+        eq(s.task.creatorId, ctx.actor.id),
+      ),
+    ),
+    // A blocker on their work, or one they raised, that somebody resolved.
+    ctx.db
+      .select({
+        ...fields,
+        byHandle: s.actor.handle,
+        byName: s.actor.name,
+        unblockedAt: s.event.at,
+      })
+      .from(s.event)
+      .innerJoin(s.actor, eq(s.actor.id, s.event.actorId))
+      .innerJoin(s.task, eq(s.task.id, s.event.entityId))
+      .leftJoin(s.project, eq(s.project.id, s.task.projectId))
+      .where(
+        and(
+          eq(s.event.op, "task.unblock"),
+          ne(s.event.actorId, ctx.actor.id),
+          gte(s.event.at, since),
+          lte(s.event.at, through),
+          visible,
+          historyAudience(ctx, areas),
+          or(
+            eq(s.task.assigneeId, ctx.actor.id),
+            sql`exists (select 1 from ${s.comment} raised
+              where raised.task_id = ${s.task.id} and raised.author_id = ${ctx.actor.id}
+              and raised.kind = 'blocker' and raised.created_at <= ${s.event.at})`,
+          ),
+          isNull(s.task.blocker),
+          notInArray(s.task.status, ["done", "trash"]),
+        ),
+      )
+      .orderBy(desc(s.event.at), desc(s.task.num))
+      .limit(20),
     ctx.db
       .select({ ...fields, unblockedAt: readyAt })
       .from(s.task)
@@ -241,16 +286,24 @@ async function taskPulse(ctx: OpContext, areas: AreaState, from?: string) {
       .orderBy(desc(readyAt), desc(s.task.num))
       .limit(10),
   ]);
+  const done = (rows: typeof byAgents) =>
+    rows.map((row) => ({ ...row, doneAt: iso(row.doneAt) }));
+  // One line per task, the latest release of it.
+  const unblocked = new Map<
+    number,
+    (typeof ready)[number] & Partial<(typeof resolved)[number]>
+  >();
+  for (const row of [...resolved, ...ready])
+    if (!unblocked.has(row.num)) unblocked.set(row.num, row);
   return {
     since,
-    completedByAgents: completed.map((row) => ({
-      ...row,
-      doneAt: iso(row.doneAt),
-    })),
-    unblocked: ready.map((row) => ({
-      ...row,
-      unblockedAt: iso(row.unblockedAt),
-    })),
+    completedByAgents: done(byAgents),
+    ...(byPeople.length ? { completedByPeople: done(byPeople) } : {}),
+    unblocked: [...unblocked.values()]
+      .toSorted((a, b) => Date.parse(b.unblockedAt) - Date.parse(a.unblockedAt))
+      .slice(0, 10)
+      // Who resolved the blocker; nobody when a finished task freed this one.
+      .map((row) => ({ ...row, unblockedAt: iso(row.unblockedAt) })),
   };
 }
 
@@ -320,6 +373,7 @@ const prime = (getManifest: () => readonly ManifestEntry[]) =>
           requests,
           handoffs,
           availableNeeds,
+          openRequests,
           actionPolicy,
           recipientLanguage,
           money,
@@ -370,6 +424,7 @@ const prime = (getManifest: () => readonly ManifestEntry[]) =>
           agent ? requestBriefing(view) : [],
           agent ? assignedHandoffs(view) : [],
           agent ? availableHandoffs(view) : [],
+          agent ? openAsks(view) : [],
           agent ? effectiveActionPolicy(view) : undefined,
           languageOfActor(db, ctx.actor.ownerId ?? ctx.actor),
           areas.time && isTimeOwner(view),
@@ -382,8 +437,9 @@ const prime = (getManifest: () => readonly ManifestEntry[]) =>
                 getManifest,
                 tasks,
                 waiting: waiting.length,
-                answers: requests.length,
-                handoffs: handoffs.length,
+                requests,
+                assigned: handoffs,
+                open: openRequests,
                 projects,
               })
             : undefined;
@@ -400,6 +456,7 @@ const prime = (getManifest: () => readonly ManifestEntry[]) =>
           requests,
           handoffs,
           availableNeeds,
+          openRequests,
           actionPolicy,
           recipientLanguage,
           money,
@@ -560,6 +617,7 @@ const prime = (getManifest: () => readonly ManifestEntry[]) =>
         requests,
         handoffs,
         availableNeeds,
+        openRequests,
         actionPolicy,
         recipientLanguage,
         money,
@@ -586,6 +644,8 @@ const prime = (getManifest: () => readonly ManifestEntry[]) =>
           : {}),
         ...(requests.length ? { requests: requests.slice(0, 20) } : {}),
         ...(requests.length > 20 ? { moreRequests: true } : {}),
+        // Asked of a person and not answered yet: wait on these, ask nothing twice.
+        ...(openRequests.length ? { openRequests } : {}),
         ...(handoffs.length ? { handoffs: handoffs.slice(0, 20) } : {}),
         ...(handoffs.length > 20 ? { moreHandoffs: true } : {}),
         ...(availableNeeds.length
@@ -715,6 +775,49 @@ async function recordedBy(ctx: OpContext) {
     .sort();
 }
 
+/**
+ * What the manual lists by id: answers first, then hand-overs, which keep two
+ * places. An answer is acknowledged as what it is (`answered`, or `fallback`
+ * when the deadline passed); a hand-over is read first.
+ */
+function manualList(
+  requests: Awaited<ReturnType<typeof requestBriefing>>,
+  handoffs: Awaited<ReturnType<typeof assignedHandoffs>>,
+): ManualItem[] {
+  const work = handoffs.map((row) => ({
+    question: row.question.question,
+    answer: `@${row.from} hands this to you`,
+    command: `zack request list --id ${row.id}`,
+  }));
+  const answers = requests.map((row) =>
+    "summary" in row
+      ? {
+          question: "Key request",
+          answer: row.summary,
+          command: `zack request ack ${row.id} answered`,
+        }
+      : {
+          question:
+            row.clarify?.map(({ question }) => question).join(" / ") ??
+            row.question.question,
+          answer:
+            row.state === "fallback"
+              ? `no answer in time, so: ${row.question.fallback}`
+              : [
+                  row.verdict,
+                  row.answer ?? row.selections?.join(", "),
+                  row.credentialRef,
+                ]
+                  .filter(Boolean)
+                  .join(" · "),
+          command: `zack request ack ${row.id} ${row.state === "fallback" ? "fallback" : "answered"}`,
+        },
+  );
+  const kept = Math.min(2, work.length);
+  const first = answers.slice(0, manualItems - kept);
+  return [...first, ...work.slice(0, manualItems - first.length)];
+}
+
 /** The agent's manual (manual.ts) for this workspace as it is now. */
 async function agentManual(
   ctx: OpContext,
@@ -723,29 +826,36 @@ async function agentManual(
     getManifest: () => readonly ManifestEntry[];
     tasks: Awaited<ReturnType<typeof listTasks>>;
     waiting: number;
-    answers: number;
-    handoffs: number;
+    requests: Awaited<ReturnType<typeof requestBriefing>>;
+    assigned: Awaited<ReturnType<typeof assignedHandoffs>>;
+    open: Awaited<ReturnType<typeof openAsks>>;
     projects: { slug: string; name: string }[];
   },
 ) {
   const visible = visibleManifest([...live.getManifest()], live.areas);
   const names = new Set(visible.map(({ name }) => name));
-  const [[person], workspace, maintenance, recorded, team] = await Promise.all([
-    ctx.actor.ownerId
-      ? ctx.db
-          .select({
-            name: s.actor.name,
-            handle: s.actor.handle,
-            language: s.actor.language,
-          })
-          .from(s.actor)
-          .where(eq(s.actor.id, ctx.actor.ownerId))
-      : [],
-    workspaceLanguage(ctx.db),
-    wakeGuidance(ctx),
-    live.areas.meetings ? recordedBy(ctx) : [],
-    live.areas.wiki ? readAgentPage(ctx.db, ctx.actor) : null,
-  ]);
+  const [[person], workspace, maintenance, recorded, team, elsewhere] =
+    await Promise.all([
+      ctx.actor.ownerId
+        ? ctx.db
+            .select({
+              name: s.actor.name,
+              handle: s.actor.handle,
+              language: s.actor.language,
+            })
+            .from(s.actor)
+            .where(eq(s.actor.id, ctx.actor.ownerId))
+        : [],
+      workspaceLanguage(ctx.db),
+      wakeGuidance(ctx),
+      live.areas.meetings ? recordedBy(ctx) : [],
+      live.areas.wiki ? readAgentPage(ctx.db, ctx.actor) : null,
+      filedElsewhere(
+        ctx,
+        live.requests.map(({ id }) => id),
+      ),
+    ]);
+  const requests = live.requests.filter(({ id }) => !elsewhere.has(id));
   return renderManual({
     maintenance,
     handle: ctx.actor.handle,
@@ -769,8 +879,10 @@ async function agentManual(
     tasks: live.tasks.slice(0, 20),
     moreTasks: live.tasks.length > 20,
     waiting: live.waiting,
-    answers: live.answers,
-    handoffs: live.handoffs,
+    answers: requests.length,
+    handoffs: live.assigned.length,
+    items: manualList(requests, live.assigned),
+    open: live.open,
     projects: live.projects,
   });
 }

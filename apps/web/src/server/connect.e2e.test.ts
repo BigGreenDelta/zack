@@ -2237,6 +2237,13 @@ it("a metadata-free CLI listener only prints the second cursor when the runner h
       const result = await cli([...args, "--json"]);
       expect(result.code).toBe(0);
       expect(result.out).toContain(request);
+      // Whoever waits on one request gets its answer, not only a pointer.
+      if (mode === "focused")
+        expect(JSON.parse(result.out).data.result).toMatchObject({
+          id: request,
+          state: "answered",
+          answer: "Erledigt",
+        });
       expect(attempts).toBeGreaterThanOrEqual(2);
     }
     await database.db

@@ -1023,6 +1023,10 @@
     "en": "{count} done by agents",
     "de": "{count} von Agents erledigt"
   },
+  "webTasks.pulseDoneAll": {
+    "en": "{count} done for you",
+    "de": "{count} für dich erledigt"
+  },
   "webTasks.pulseUnblocked": {
     "en": "{count} unblocked",
     "de": "{count} entblockt"

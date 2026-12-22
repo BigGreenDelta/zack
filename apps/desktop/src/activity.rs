@@ -110,6 +110,7 @@ impl Edit {
                     (_, InboxAction::Pass(_)) => messages::desktop_activity_handed_over(),
                     (_, InboxAction::Drop) => messages::desktop_activity_handed_back(),
                     (_, InboxAction::Answer(_)) => messages::desktop_activity_answered(),
+                    (_, InboxAction::Resolve) => messages::web_inbox_undo_resolved(),
                 };
                 (task.num, action.into())
             }
@@ -146,6 +147,14 @@ impl Edit {
                 return Some(messages::web_inbox_snoozed(crate::snooze::moment(until.with_timezone(&chrono::Local))));
             }
             Self::Clear(..) => return Some(messages::desktop_activity_seen().into()),
+            Self::Drafts { card, approve, rows } if card.is_assignments() => {
+                let count = rows.len() as i64;
+                return Some(if *approve {
+                    messages::web_inbox_assignments_accepted(count)
+                } else {
+                    messages::web_inbox_assignments_handed_back(count)
+                });
+            }
             Self::Drafts { approve, rows, .. } => {
                 let count = rows.len();
                 return Some(match (approve, count) {

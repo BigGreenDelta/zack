@@ -335,6 +335,14 @@
     "de": "• {count, plural, other {# Entwürfe}} von @{from}: <{url}|im Posteingang durchsehen>",
     "en": "• {count, plural, one {# draft} other {# drafts}} from @{from}: <{url}|review in the Inbox>"
   },
+  "serverSlack.assignments": {
+    "en": "• {count, plural, one {# task} other {# tasks}} from @{from}: <{url}|accept in the Inbox>",
+    "de": "• {count, plural, one {# Aufgabe} other {# Aufgaben}} von @{from}: <{url}|im Posteingang annehmen>"
+  },
+  "serverSlack.resolved": {
+    "en": "Resolved",
+    "de": "Gelöst"
+  },
   "serverSlack.kindQuestion": {
     "de": "Frage",
     "en": "Question"

@@ -1,4 +1,4 @@
-import { formatDayMonthYear, type Language, t } from "@zack/i18n";
+import { formatDate, formatDayMonthYear, type Language, t } from "@zack/i18n";
 import type { Access } from "./access.ts";
 import type {
   MemoryDigestLine,
@@ -749,6 +749,29 @@ export function requestOptionLabel(
     : option;
 }
 
+/**
+ * A session waiting in a terminal, worded so its person knows where to go:
+ * the folder (its last two parts, a worktree's own name says little), the
+ * machine and since when. Never the command or its arguments.
+ */
+export function promptWaiting(
+  prompt: NonNullable<RequestCopyRow["prompt"]>,
+  language: Language,
+) {
+  if (prompt.interactive || !prompt.label || !prompt.since) return undefined;
+  return t(language, "serverInbox.promptWaiting", {
+    folder:
+      prompt.cwd.split(/[\\/]/).filter(Boolean).slice(-2).join("/") || "/",
+    machine: prompt.machine,
+    time: formatDate(language, prompt.since, {
+      hour: "2-digit",
+      minute: "2-digit",
+      timeZone: "Europe/Berlin",
+    }),
+    label: prompt.label,
+  });
+}
+
 export function renderRequestCopy<T extends RequestCopyRow>(
   row: T,
   language: Language,
@@ -768,7 +791,7 @@ export function renderRequestCopy<T extends RequestCopyRow>(
         (Object.values(copy).some(Boolean) ? copy : undefined),
       question: row.recoveryRunId
         ? t(language, "serverInbox.recoveryQuestion")
-        : q.question,
+        : ((row.prompt && promptWaiting(row.prompt, language)) ?? q.question),
       activity: copy.activity
         ? t(language, `serverInbox.${copy.activity}`)
         : q.activity,

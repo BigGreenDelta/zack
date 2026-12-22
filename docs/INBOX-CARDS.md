@@ -51,7 +51,8 @@ a sentence that says what it is).
 
 Anything a person can only acknowledge, and that blocks nobody, is a record too: an
 informational notice from the background AI, a time-budget warning or reminder, a harness
-prompt that can only be answered in its terminal ("Gesehen" only), a returned or withdrawn
+prompt that can only be answered in its terminal ("Gesehen" only), a question whose fallback was
+applied (its agent went on; the row offers **Trotzdem antworten** through `answerLate`), a returned or withdrawn
 hand-over or request, a change a person's own agent applied to one of their wiki pages or a
 clean duplicate merge applied by nightly upkeep (`doc_change`: "Passt" or "Zurücknehmen",
 which reverts the whole change or merge in one step; only the page's person or a workspace
@@ -85,7 +86,7 @@ A card that would have nothing to decide belongs in Notiert.
 
 `inbox/order.ts`: first what an agent is stopped on until this person acts (`waiting`: an open
 key request, approval, credential, take-over or question, not a terminal prompt or a hand-over
-someone else decides), the earliest deadline first; then people before agents; then the earlier
+someone else decides) and a blocker that names them (`blockerNamesYou`), the earliest deadline first; then people before agents; then the earlier
 deadline; then arrival; then key. The pile holds blockers only, so no kind is special: a card
 says itself whether someone waits on it.
 
@@ -159,6 +160,19 @@ for the person (`role: "blocker"`, with a task) take part.
   operation.
 - **Keys** as in the harvest: 1 to 4 pick an option, ←/→ decide, Enter opens the list, Space
   ticks a draft.
+
+## Assignments and blockers
+
+Tasks one sender put on this person's list are **one card**, "5 Aufgaben von Toni", also from
+`groupBursts` (key `assigned:<sender>`), however far apart they came: they are open and on Today
+already, and accepting only clears the card. **Alle annehmen** (Accept all) does for each what its
+own card does. Ticked in the details, some are accepted or handed back; each opens from its row. A
+single assignment, a task handed back with a reason, a task with a question and one that also
+expires or needs review stay their own card. A snoozed row never joins an awake one.
+
+A mention inside a blocker (`commentKind: "blocker"`, while the task is still blocked) waits:
+**Gelöst** (Resolved) runs `task.unblock`, which clears the card of everyone the blocker named.
+Opening the task keeps the card.
 
 ## Undo and optimism
 

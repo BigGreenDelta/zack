@@ -1343,7 +1343,7 @@ it("shows a waiting card whole past 200 waiting cards, and badges the pile witho
     .returning();
   const at = (minutes: number) =>
     new Date(now.getTime() - 86_400_000 + minutes * 60_000).toISOString();
-  // 201 tasks the helper put on the person's list: 201 waiting cards.
+  // 201 tasks to review: 201 waiting cards (assignments would be one).
   const tasks = await db
     .insert(schema.task)
     .values(
@@ -1360,7 +1360,7 @@ it("shows a waiting card whole past 200 waiting cards, and badges the pile witho
     .values(
       tasks.map((task, i) => ({
         actorId: person.id,
-        kind: "assigned" as const,
+        kind: "approval" as const,
         taskId: task.id,
         createdAt: at(10 + i),
       })),
