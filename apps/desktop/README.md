@@ -25,6 +25,11 @@ scrolls, so the navigation is never cut off.
 - **Sprachnotizen** record in the composer for up to five minutes. Preview or discard the audio before
   saving. Pinnwand and task details play uploaded memos, and the task panel shows transcription status.
 - **Pinnwand** lists unassigned tasks with **Nehme ich** (claim) and **Abgeben** (release) in the detail panel.
+- **CRM** is a tab on every project: its contacts by next date with stage, next step and value, narrowed
+  by stage or search. A row opens the contact, whose fields save when you leave them; one press turns
+  the next step into a task, and a meeting, call, mail or note is logged with an optional follow-up
+  task. Contacts are archived and restored. Below 700 points a row takes two lines. It uses
+  `/api/v1/crm/*`, as the web does.
 - **Backlog** supports pulling tasks into Heute, extending their expiry, and moving them to **Papierkorb**.
   Restoring a task requires a reason.
 - **Alle Aufgaben** supports status and tier filters, sortable columns, and board moves by drag or keyboard.
@@ -271,7 +276,7 @@ become instant. Keyboard actions never animate.
 - **Menus (macOS):** *Ablage* (Neue Aufgabe ⌘N, Suchen ⌘K, Im Browser öffnen ⇧⌘O, Abmelden) and
   *Gehe zu* (⌘1–⌘9). Windows and Linux have no menu bar; every command has a key in the window.
 - **Deep links:** `zack://task/Z-12`, `zack://heute`, `zack://inbox`, `zack://pinnwand`,
-  `zack://projekte`, `zack://projekt/<slug>`, `zack://wiki/<slug>`, `zack://agents`. A second launch hands its link to the running app.
+  `zack://projekte`, `zack://projekt/<slug>`, `zack://projekt/<slug>/crm`, `zack://wiki/<slug>`, `zack://agents`. A second launch hands its link to the running app.
   The macOS bundle declares the scheme in `Info.plist`; the Linux desktop entry declares
   `x-scheme-handler/zack`. On Windows the app points the per-user
   `HKEY_CURRENT_USER\Software\Classes\zack` entry at itself on every start (Rune's

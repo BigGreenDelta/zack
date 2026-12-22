@@ -13,8 +13,32 @@ const TIERS: [&str; 3] = ["firma", "produkt", "beratung"];
 pub enum Tab {
     #[default]
     Tasks,
+    Crm,
     Timeline,
     Graph,
+}
+
+impl Tab {
+    /// In the order they stand, which the keys 1 to 3 follow as on the web.
+    pub const ALL: [Self; 4] = [Self::Tasks, Self::Crm, Self::Timeline, Self::Graph];
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Tasks => "project-tab-tasks",
+            Self::Crm => "project-tab-crm",
+            Self::Timeline => "project-tab-timeline",
+            Self::Graph => "project-tab-graph",
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Tasks => messages::desktop_projects_tasks(),
+            Self::Crm => messages::desktop_crm_tab(),
+            Self::Timeline => messages::desktop_projects_timeline(),
+            Self::Graph => messages::desktop_projects_graph(),
+        }
+    }
 }
 
 struct NewProject {
@@ -81,6 +105,7 @@ enum BriefSection { Roadmap, Knowledge }
 pub struct Projects {
     section: Option<BriefSection>,
     brief: Option<crate::api::Result<crate::api::projects::ProjectBrief>>,
+    pub crm: super::crm::Crm,
     pub(crate) loading_tasks: bool,
     pub tab: Tab,
     pub(crate) side: Option<&'static str>,
@@ -137,6 +162,7 @@ impl State {
         self.projects.side = None;
         self.projects.section = None;
         self.projects.brief = None;
+        self.projects.crm.leave_project();
         self.timeline.reset_view();
     }
 
@@ -152,6 +178,8 @@ impl State {
     }
 
     pub fn close_project_forms(&mut self) {
+        self.crm_leave_contact();
+        self.projects.crm.create = None;
         self.projects.moving = None;
         self.projects.create = None;
         self.projects.details = None;
@@ -502,6 +530,7 @@ impl State {
                 Tab::Timeline => self.load_timeline(),
                 Tab::Graph => self.load_graph(),
                 Tab::Tasks => self.load_project_tasks(),
+                Tab::Crm => self.load_crm(),
             }
             tx.scroll_to_instant("project-page-scroll", 0.0, 0.0);
         }
@@ -1190,17 +1219,19 @@ pub fn view(state: &State, look: Look, window_width: f32) -> El {
         ));
     }
     let mut tabs = row().key("project-tabs").role("tablist").gap(5.0);
-    for (tab, text, key) in [
-        (Tab::Tasks, messages::desktop_projects_tasks(), "project-tab-tasks"),
-        (Tab::Timeline, messages::desktop_projects_timeline(), "project-tab-timeline"),
-        (Tab::Graph, messages::desktop_projects_graph(), "project-tab-graph"),
-    ] {
+    for tab in Tab::ALL {
         tabs = tabs.child(selected_button(
-            ghost(key, text, None, move |s, tx| s.show_project_tab(tab, tx)).role("tab"),
+            ghost(tab.key(), tab.label(), None, move |s, tx| s.show_project_tab(tab, tx)).role("tab"),
             state.projects.tab == tab,
         ));
     }
+    let crm = state.projects.tab == Tab::Crm;
+    let max = if product || crm { 1100.0 } else { COLUMN + 32.0 };
     let body = match state.projects.tab {
+        Tab::Crm => {
+            let rail = if state.shell.compact { COMPACT_RAIL } else { RAIL };
+            super::crm::view(state, (window_width - rail - 56.0).min(max))
+        }
         Tab::Timeline => super::timeline::view(state, data),
         Tab::Graph => super::graph::view(state, data),
         Tab::Tasks if product => {
@@ -1271,7 +1302,7 @@ pub fn view(state: &State, look: Look, window_width: f32) -> El {
     }
     super::pages::page(
         "project-page",
-        if product { 1100.0 } else { COLUMN + 32.0 },
+        max,
         surface
             .gap(12.0)
             .child(crumbs)
@@ -1281,12 +1312,13 @@ pub fn view(state: &State, look: Look, window_width: f32) -> El {
                     project_actions(project).handler("project-edit")
                 })).child(browser_button())),
             ), project))
-            .children(product.then(|| focus_switch(state, project)))
-            .child(stand(state, data, project))
+            // The contacts come first on their tab; the project's own cards are on the others.
+            .children((product && !crm).then(|| focus_switch(state, project)))
+            .children((!crm).then(|| stand(state, data, project)))
             .children((state.projects.tab == Tab::Tasks).then(|| project_brief(state)))
-            .children(project_origin_ideas(state, &project.slug))
-            .children(super::asse::project_assets_view(state, &project.slug))
-            .children(super::time::project_time(state, project))
+            .children((!crm).then(|| project_origin_ideas(state, &project.slug)).flatten())
+            .children((!crm).then(|| super::asse::project_assets_view(state, &project.slug)).flatten())
+            .children((!crm).then(|| super::time::project_time(state, project)).flatten())
             .child(tabs)
             .child(body),
     )

@@ -180,6 +180,16 @@
         "apps/desktop/src/update/install.rs"
       ]
     },
+    "desktopCrm": {
+      "desktop": [
+        "apps/desktop/src/api/crm.rs",
+        "apps/desktop/src/views/crm.rs",
+        "apps/desktop/src/views/crm_contact.rs"
+      ]
+    },
+    "desktopMockCrm": {
+      "desktop": ["apps/desktop/src/mock_crm.rs"]
+    },
     "desktopMockTime": {
       "desktop": ["apps/desktop/src/mock_time.rs"]
     },

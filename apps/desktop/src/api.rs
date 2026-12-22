@@ -8,6 +8,7 @@ pub mod asse;
 pub mod time;
 pub mod keys;
 pub mod meetings;
+pub mod crm;
 mod requests;
 
 use crate::i18n::messages;
@@ -1013,6 +1014,8 @@ pub enum Edit {
     Keys(keys::KeysEdit),
     /// A meeting decided, shared, filed, deleted or added, or the area set up (`meeting.*`).
     Meetings(meetings::MeetingEdit),
+    /// A project's contacts: add, change, archive, log what happened.
+    Crm(crm::CrmEdit),
     /// Withdraw one's own request with a reason, or stop a hand-over or block its delivery
     /// without one (`request.stop`).
     StopRequest { id: String, reason: Option<String> },
@@ -1112,6 +1115,8 @@ pub struct Outcome {
     pub revealed: Option<crate::requests::Secret>,
     /// The meeting `meeting.add` made, to open it.
     pub meeting: Option<String>,
+    /// What a write to a project's contacts left on the server.
+    pub crm: Option<crm::Saved>,
 }
 
 impl ApiError {
@@ -1165,6 +1170,7 @@ pub enum Page {
     Time(time::TimePage),
     Keys(keys::KeysPage),
     Meetings(meetings::MeetingsPage),
+    Crm(crm::CrmPage),
     /// A page of the hand-overs or of the person's own open requests (`request.list`).
     Requests(crate::views::handoffs::LogQuery),
     /// One request by its id, as it stands (`request.list {id}`): a link to a settled card.
@@ -1196,6 +1202,7 @@ pub enum Loaded {
     Time(time::TimeLoaded),
     Keys(keys::KeysData),
     Meetings(meetings::MeetingsData),
+    Crm(crm::CrmData),
     /// The requests and the cursor of the next, older page.
     Requests(Vec<crate::requests::Request>, Option<String>),
     DateWords(Option<DateMatch>),
@@ -1252,6 +1259,18 @@ impl Http {
 
     /// The op's data and the ids of the audit events its write created (the envelope's `events`).
     fn send<T: DeserializeOwned>(&self, op: &str, body: impl Serialize) -> Result<(T, Vec<String>)> {
+        let mut request = self.client.post(format!("{}/api/v1/op/{op}", self.config.url));
+        if op == "inbox.list" {
+            request = request.header(reqwest::header::ACCEPT_LANGUAGE, crate::i18n::lang().code());
+            if let Some(language) = crate::i18n::forced_language() {
+                request = request.query(&[("lang", language.code())]);
+            }
+        }
+        self.reply(op, request.json(&body))
+    }
+
+    /// Sends `request` as this device and reads the envelope every endpoint answers with.
+    fn reply<T: DeserializeOwned>(&self, op: &str, request: reqwest::blocking::RequestBuilder) -> Result<(T, Vec<String>)> {
         #[derive(Deserialize)]
         struct Response<T> {
             ok: bool,
@@ -1260,16 +1279,8 @@ impl Http {
             #[serde(default)]
             events: Option<Vec<String>>,
         }
-        let mut request = self.client.post(format!("{}/api/v1/op/{op}", self.config.url));
-        if op == "inbox.list" {
-            request = request.header(reqwest::header::ACCEPT_LANGUAGE, crate::i18n::lang().code());
-            if let Some(language) = crate::i18n::forced_language() {
-                request = request.query(&[("lang", language.code())]);
-            }
-        }
         let response = request
             .bearer_auth(&self.config.token)
-            .json(&body)
             .send()
             .map_err(|_| ApiError::offline())?;
         let status = response.status();
@@ -1603,6 +1614,7 @@ impl Api for Http {
             Page::Agents(page) => Loaded::Agents(self.load_agents(page)?),
             Page::Keys(page) => Loaded::Keys(self.load_keys(page)?),
             Page::Meetings(page) => Loaded::Meetings(self.load_meetings(page)?),
+            Page::Crm(page) => Loaded::Crm(self.load_crm(page)?),
             Page::Requests(query) => {
                 let mut input = json!({ "limit": 15 });
                 input[if query.outgoing { "outgoing" } else { "handoffs" }] = json!(true);
@@ -1719,6 +1731,7 @@ impl Api for Http {
             Edit::Agents(edit) => return self.edit_agents(edit),
             Edit::Keys(edit) => return self.edit_keys(edit),
             Edit::Meetings(edit) => return self.edit_meetings(edit),
+            Edit::Crm(edit) => return self.edit_crm(edit),
             Edit::StopRequest { id, reason } => {
                 let mut input = json!({ "id": id });
                 if let Some(reason) = reason {

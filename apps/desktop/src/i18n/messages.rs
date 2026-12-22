@@ -1546,6 +1546,186 @@ pub fn desktop_checks_paused_now_in(l: Lang) -> &'static str { match l { Lang::E
 pub fn desktop_checks_paused_now() -> &'static str { desktop_checks_paused_now_in(lang()) }
 pub fn desktop_checks_ready_in(l: Lang) -> &'static str { match l { Lang::En => "The Peekaboo bridge is ready. Zack sends targeted input in the background.", Lang::De => "Peekaboo-Bridge ist bereit. Zack nutzt gezielte Eingaben im Hintergrund." } }
 pub fn desktop_checks_ready() -> &'static str { desktop_checks_ready_in(lang()) }
+pub fn desktop_crm_activity_in(l: Lang) -> &'static str { match l { Lang::En => "Activity", Lang::De => "Verlauf" } }
+pub fn desktop_crm_activity() -> &'static str { desktop_crm_activity_in(lang()) }
+pub fn desktop_crm_add_in(l: Lang) -> &'static str { match l { Lang::En => "Contact", Lang::De => "Kontakt" } }
+pub fn desktop_crm_add() -> &'static str { desktop_crm_add_in(lang()) }
+pub fn desktop_crm_add_first_in(l: Lang) -> &'static str { match l { Lang::En => "Add the first contact", Lang::De => "Ersten Kontakt anlegen" } }
+pub fn desktop_crm_add_first() -> &'static str { desktop_crm_add_first_in(lang()) }
+pub fn desktop_crm_all_in(l: Lang) -> &'static str { match l { Lang::En => "All", Lang::De => "Alle" } }
+pub fn desktop_crm_all() -> &'static str { desktop_crm_all_in(lang()) }
+pub fn desktop_crm_archive_in(l: Lang) -> &'static str { match l { Lang::En => "Archive", Lang::De => "Archivieren" } }
+pub fn desktop_crm_archive() -> &'static str { desktop_crm_archive_in(lang()) }
+#[allow(unused_variables)]
+pub fn desktop_crm_archived_in<T0: std::fmt::Display>(l: Lang, v_name: T0) -> String { match l { Lang::En => [v_name.to_string(), " archived.".to_string()].concat(), Lang::De => [v_name.to_string(), " archiviert.".to_string()].concat() } }
+pub fn desktop_crm_archived<T0: std::fmt::Display>(v_name: T0) -> String { desktop_crm_archived_in(lang(), v_name) }
+pub fn desktop_crm_archived_mark_in(l: Lang) -> &'static str { match l { Lang::En => "Archived", Lang::De => "Archiviert" } }
+pub fn desktop_crm_archived_mark() -> &'static str { desktop_crm_archived_mark_in(lang()) }
+pub fn desktop_crm_archived_note_in(l: Lang) -> &'static str { match l { Lang::En => "Archived. Restore the contact to log anything.", Lang::De => "Archiviert. Stell den Kontakt wieder her, um etwas einzutragen." } }
+pub fn desktop_crm_archived_note() -> &'static str { desktop_crm_archived_note_in(lang()) }
+pub fn desktop_crm_bad_date_in(l: Lang) -> &'static str { match l { Lang::En => "I don't understand that date.", Lang::De => "Das Datum verstehe ich nicht." } }
+pub fn desktop_crm_bad_date() -> &'static str { desktop_crm_bad_date_in(lang()) }
+pub fn desktop_crm_bad_value_in(l: Lang) -> &'static str { match l { Lang::En => "I don't understand that amount.", Lang::De => "Den Betrag verstehe ich nicht." } }
+pub fn desktop_crm_bad_value() -> &'static str { desktop_crm_bad_value_in(lang()) }
+pub fn desktop_crm_clear_filter_in(l: Lang) -> &'static str { match l { Lang::En => "Clear filter", Lang::De => "Filter zurücksetzen" } }
+pub fn desktop_crm_clear_filter() -> &'static str { desktop_crm_clear_filter_in(lang()) }
+pub fn desktop_crm_company_in(l: Lang) -> &'static str { match l { Lang::En => "Company", Lang::De => "Firma" } }
+pub fn desktop_crm_company() -> &'static str { desktop_crm_company_in(lang()) }
+pub fn desktop_crm_contact_load_failed_in(l: Lang) -> &'static str { match l { Lang::En => "Contact didn't load.", Lang::De => "Kontakt nicht geladen." } }
+pub fn desktop_crm_contact_load_failed() -> &'static str { desktop_crm_contact_load_failed_in(lang()) }
+pub fn desktop_crm_contact_loading_in(l: Lang) -> &'static str { match l { Lang::En => "Loading contact …", Lang::De => "Kontakt wird geladen …" } }
+pub fn desktop_crm_contact_loading() -> &'static str { desktop_crm_contact_loading_in(lang()) }
+pub fn desktop_crm_copy_email_in(l: Lang) -> &'static str { match l { Lang::En => "Copy email", Lang::De => "E-Mail kopieren" } }
+pub fn desktop_crm_copy_email() -> &'static str { desktop_crm_copy_email_in(lang()) }
+pub fn desktop_crm_copy_phone_in(l: Lang) -> &'static str { match l { Lang::En => "Copy phone", Lang::De => "Telefon kopieren" } }
+pub fn desktop_crm_copy_phone() -> &'static str { desktop_crm_copy_phone_in(lang()) }
+pub fn desktop_crm_create_in(l: Lang) -> &'static str { match l { Lang::En => "Add", Lang::De => "Anlegen" } }
+pub fn desktop_crm_create() -> &'static str { desktop_crm_create_in(lang()) }
+#[allow(unused_variables)]
+pub fn desktop_crm_created_in<T0: std::fmt::Display>(l: Lang, v_name: T0) -> String { match l { Lang::En => [v_name.to_string(), " added.".to_string()].concat(), Lang::De => [v_name.to_string(), " angelegt.".to_string()].concat() } }
+pub fn desktop_crm_created<T0: std::fmt::Display>(v_name: T0) -> String { desktop_crm_created_in(lang(), v_name) }
+#[allow(unused_variables)]
+pub fn desktop_crm_day_in<T0: std::fmt::Display, T1: std::fmt::Display, T2: std::fmt::Display>(l: Lang, v_day: T0, v_month: T1, v_weekday: T2) -> String { match l { Lang::En => [v_weekday.to_string(), ", ".to_string(), v_day.to_string(), " ".to_string(), v_month.to_string()].concat(), Lang::De => [v_weekday.to_string(), ", ".to_string(), v_day.to_string(), ". ".to_string(), v_month.to_string()].concat() } }
+pub fn desktop_crm_day<T0: std::fmt::Display, T1: std::fmt::Display, T2: std::fmt::Display>(v_day: T0, v_month: T1, v_weekday: T2) -> String { desktop_crm_day_in(lang(), v_day, v_month, v_weekday) }
+#[allow(unused_variables)]
+pub fn desktop_crm_day_year_in<T0: std::fmt::Display, T1: std::fmt::Display, T2: std::fmt::Display, T3: std::fmt::Display>(l: Lang, v_day: T0, v_month: T1, v_weekday: T2, v_year: T3) -> String { match l { Lang::En => [v_weekday.to_string(), ", ".to_string(), v_day.to_string(), " ".to_string(), v_month.to_string(), " ".to_string(), v_year.to_string()].concat(), Lang::De => [v_weekday.to_string(), ", ".to_string(), v_day.to_string(), ". ".to_string(), v_month.to_string(), " ".to_string(), v_year.to_string()].concat() } }
+pub fn desktop_crm_day_year<T0: std::fmt::Display, T1: std::fmt::Display, T2: std::fmt::Display, T3: std::fmt::Display>(v_day: T0, v_month: T1, v_weekday: T2, v_year: T3) -> String { desktop_crm_day_year_in(lang(), v_day, v_month, v_weekday, v_year) }
+pub fn desktop_crm_due_in(l: Lang) -> &'static str { match l { Lang::En => "Due", Lang::De => "Fällig" } }
+pub fn desktop_crm_due() -> &'static str { desktop_crm_due_in(lang()) }
+pub fn desktop_crm_email_in(l: Lang) -> &'static str { match l { Lang::En => "Email", Lang::De => "E-Mail" } }
+pub fn desktop_crm_email() -> &'static str { desktop_crm_email_in(lang()) }
+pub fn desktop_crm_email_copied_in(l: Lang) -> &'static str { match l { Lang::En => "Email copied", Lang::De => "E-Mail kopiert" } }
+pub fn desktop_crm_email_copied() -> &'static str { desktop_crm_email_copied_in(lang()) }
+#[allow(unused_variables)]
+pub fn desktop_crm_empty_in<T0: std::fmt::Display>(l: Lang, v_project: T0) -> String { match l { Lang::En => ["No contacts in ".to_string(), v_project.to_string(), " yet.".to_string()].concat(), Lang::De => ["Noch keine Kontakte in ".to_string(), v_project.to_string(), ".".to_string()].concat() } }
+pub fn desktop_crm_empty<T0: std::fmt::Display>(v_project: T0) -> String { desktop_crm_empty_in(lang(), v_project) }
+pub fn desktop_crm_empty_hint_in(l: Lang) -> &'static str { match l { Lang::En => "People, companies and conversations that belong to this project.", Lang::De => "Leute, Firmen und Gespräche, die zu diesem Projekt gehören." } }
+pub fn desktop_crm_empty_hint() -> &'static str { desktop_crm_empty_hint_in(lang()) }
+pub fn desktop_crm_filter_in(l: Lang) -> &'static str { match l { Lang::En => "Filter by stage", Lang::De => "Nach Phase filtern" } }
+pub fn desktop_crm_filter() -> &'static str { desktop_crm_filter_in(lang()) }
+pub fn desktop_crm_follow_up_in(l: Lang) -> &'static str { match l { Lang::En => "Create a follow-up task", Lang::De => "Folgeaufgabe erstellen" } }
+pub fn desktop_crm_follow_up() -> &'static str { desktop_crm_follow_up_in(lang()) }
+pub fn desktop_crm_follow_up_placeholder_in(l: Lang) -> &'static str { match l { Lang::En => "e.g. Send the proposal to the firm", Lang::De => "z. B. Angebot an Kanzlei schicken" } }
+pub fn desktop_crm_follow_up_placeholder() -> &'static str { desktop_crm_follow_up_placeholder_in(lang()) }
+pub fn desktop_crm_hide_archived_in(l: Lang) -> &'static str { match l { Lang::En => "Hide archived", Lang::De => "Archivierte ausblenden" } }
+pub fn desktop_crm_hide_archived() -> &'static str { desktop_crm_hide_archived_in(lang()) }
+pub fn desktop_crm_kind_call_in(l: Lang) -> &'static str { match l { Lang::En => "Call", Lang::De => "Anruf" } }
+pub fn desktop_crm_kind_call() -> &'static str { desktop_crm_kind_call_in(lang()) }
+pub fn desktop_crm_kind_email_in(l: Lang) -> &'static str { match l { Lang::En => "Email", Lang::De => "E-Mail" } }
+pub fn desktop_crm_kind_email() -> &'static str { desktop_crm_kind_email_in(lang()) }
+pub fn desktop_crm_kind_meeting_in(l: Lang) -> &'static str { match l { Lang::En => "Meeting", Lang::De => "Meeting" } }
+pub fn desktop_crm_kind_meeting() -> &'static str { desktop_crm_kind_meeting_in(lang()) }
+pub fn desktop_crm_kind_note_in(l: Lang) -> &'static str { match l { Lang::En => "Note", Lang::De => "Notiz" } }
+pub fn desktop_crm_kind_note() -> &'static str { desktop_crm_kind_note_in(lang()) }
+pub fn desktop_crm_link_meeting_in(l: Lang) -> &'static str { match l { Lang::En => "Link a meeting", Lang::De => "Mit Meeting verknüpfen" } }
+pub fn desktop_crm_link_meeting() -> &'static str { desktop_crm_link_meeting_in(lang()) }
+pub fn desktop_crm_load_failed_in(l: Lang) -> &'static str { match l { Lang::En => "Contacts didn't load.", Lang::De => "Kontakte nicht geladen." } }
+pub fn desktop_crm_load_failed() -> &'static str { desktop_crm_load_failed_in(lang()) }
+pub fn desktop_crm_loading_in(l: Lang) -> &'static str { match l { Lang::En => "Loading contacts …", Lang::De => "Kontakte werden geladen …" } }
+pub fn desktop_crm_loading() -> &'static str { desktop_crm_loading_in(lang()) }
+pub fn desktop_crm_log_in(l: Lang) -> &'static str { match l { Lang::En => "Log", Lang::De => "Eintragen" } }
+pub fn desktop_crm_log() -> &'static str { desktop_crm_log_in(lang()) }
+pub fn desktop_crm_log_call_placeholder_in(l: Lang) -> &'static str { match l { Lang::En => "e.g. Call back about the proposal", Lang::De => "z. B. Rückruf wegen Angebot" } }
+pub fn desktop_crm_log_call_placeholder() -> &'static str { desktop_crm_log_call_placeholder_in(lang()) }
+pub fn desktop_crm_log_email_placeholder_in(l: Lang) -> &'static str { match l { Lang::En => "e.g. Sent the documents", Lang::De => "z. B. Unterlagen geschickt" } }
+pub fn desktop_crm_log_email_placeholder() -> &'static str { desktop_crm_log_email_placeholder_in(lang()) }
+pub fn desktop_crm_log_meeting_placeholder_in(l: Lang) -> &'static str { match l { Lang::En => "e.g. First meeting at their office", Lang::De => "z. B. Erstgespräch in der Kanzlei" } }
+pub fn desktop_crm_log_meeting_placeholder() -> &'static str { desktop_crm_log_meeting_placeholder_in(lang()) }
+pub fn desktop_crm_log_note_placeholder_in(l: Lang) -> &'static str { match l { Lang::En => "e.g. Budget only from March", Lang::De => "z. B. Budget erst ab März" } }
+pub fn desktop_crm_log_note_placeholder() -> &'static str { desktop_crm_log_note_placeholder_in(lang()) }
+pub fn desktop_crm_log_title_in(l: Lang) -> &'static str { match l { Lang::En => "What happened?", Lang::De => "Was ist passiert?" } }
+pub fn desktop_crm_log_title() -> &'static str { desktop_crm_log_title_in(lang()) }
+pub fn desktop_crm_logged_in(l: Lang) -> &'static str { match l { Lang::En => "Logged.", Lang::De => "Eingetragen." } }
+pub fn desktop_crm_logged() -> &'static str { desktop_crm_logged_in(lang()) }
+#[allow(unused_variables)]
+pub fn desktop_crm_logged_task_in<T0: std::fmt::Display>(l: Lang, v_num: T0) -> String { match l { Lang::En => ["Logged, task Z-".to_string(), v_num.to_string(), " created.".to_string()].concat(), Lang::De => ["Eingetragen, Aufgabe Z-".to_string(), v_num.to_string(), " erstellt.".to_string()].concat() } }
+pub fn desktop_crm_logged_task<T0: std::fmt::Display>(v_num: T0) -> String { desktop_crm_logged_task_in(lang(), v_num) }
+pub fn desktop_crm_name_in(l: Lang) -> &'static str { match l { Lang::En => "Name", Lang::De => "Name" } }
+pub fn desktop_crm_name() -> &'static str { desktop_crm_name_in(lang()) }
+pub fn desktop_crm_name_required_in(l: Lang) -> &'static str { match l { Lang::En => "Enter a name.", Lang::De => "Gib einen Namen ein." } }
+pub fn desktop_crm_name_required() -> &'static str { desktop_crm_name_required_in(lang()) }
+pub fn desktop_crm_new_title_in(l: Lang) -> &'static str { match l { Lang::En => "New contact", Lang::De => "Neuer Kontakt" } }
+pub fn desktop_crm_new_title() -> &'static str { desktop_crm_new_title_in(lang()) }
+pub fn desktop_crm_next_in(l: Lang) -> &'static str { match l { Lang::En => "Next step", Lang::De => "Nächster Schritt" } }
+pub fn desktop_crm_next() -> &'static str { desktop_crm_next_in(lang()) }
+pub fn desktop_crm_next_placeholder_in(l: Lang) -> &'static str { match l { Lang::En => "e.g. Send the proposal", Lang::De => "z. B. Angebot schicken" } }
+pub fn desktop_crm_next_placeholder() -> &'static str { desktop_crm_next_placeholder_in(lang()) }
+pub fn desktop_crm_no_history_in(l: Lang) -> &'static str { match l { Lang::En => "Nothing logged yet. The first meeting moves the stage to Meeting.", Lang::De => "Noch kein Gespräch eingetragen. Das erste Meeting setzt die Phase auf Meeting." } }
+pub fn desktop_crm_no_history() -> &'static str { desktop_crm_no_history_in(lang()) }
+pub fn desktop_crm_no_match_in(l: Lang) -> &'static str { match l { Lang::En => "No contact matches.", Lang::De => "Kein Kontakt passt dazu." } }
+pub fn desktop_crm_no_match() -> &'static str { desktop_crm_no_match_in(lang()) }
+pub fn desktop_crm_no_meeting_in(l: Lang) -> &'static str { match l { Lang::En => "No meeting", Lang::De => "Kein Meeting" } }
+pub fn desktop_crm_no_meeting() -> &'static str { desktop_crm_no_meeting_in(lang()) }
+pub fn desktop_crm_notes_in(l: Lang) -> &'static str { match l { Lang::En => "Notes", Lang::De => "Notizen" } }
+pub fn desktop_crm_notes() -> &'static str { desktop_crm_notes_in(lang()) }
+pub fn desktop_crm_notes_placeholder_in(l: Lang) -> &'static str { match l { Lang::En => "What someone should know about this contact", Lang::De => "Was man über diesen Kontakt wissen sollte" } }
+pub fn desktop_crm_notes_placeholder() -> &'static str { desktop_crm_notes_placeholder_in(lang()) }
+pub fn desktop_crm_open_in(l: Lang) -> &'static str { match l { Lang::En => "Open", Lang::De => "Öffnen" } }
+pub fn desktop_crm_open() -> &'static str { desktop_crm_open_in(lang()) }
+#[allow(unused_variables)]
+pub fn desktop_crm_open_task_in<T0: std::fmt::Display>(l: Lang, v_num: T0) -> String { match l { Lang::En => ["Open task Z-".to_string(), v_num.to_string()].concat(), Lang::De => ["Aufgabe Z-".to_string(), v_num.to_string(), " öffnen".to_string()].concat() } }
+pub fn desktop_crm_open_task<T0: std::fmt::Display>(v_num: T0) -> String { desktop_crm_open_task_in(lang(), v_num) }
+pub fn desktop_crm_person_in(l: Lang) -> &'static str { match l { Lang::En => "Person & company", Lang::De => "Person & Firma" } }
+pub fn desktop_crm_person() -> &'static str { desktop_crm_person_in(lang()) }
+pub fn desktop_crm_phone_in(l: Lang) -> &'static str { match l { Lang::En => "Phone", Lang::De => "Telefon" } }
+pub fn desktop_crm_phone() -> &'static str { desktop_crm_phone_in(lang()) }
+pub fn desktop_crm_phone_copied_in(l: Lang) -> &'static str { match l { Lang::En => "Phone copied", Lang::De => "Telefon kopiert" } }
+pub fn desktop_crm_phone_copied() -> &'static str { desktop_crm_phone_copied_in(lang()) }
+pub fn desktop_crm_pipeline_in(l: Lang) -> &'static str { match l { Lang::En => "Pipeline", Lang::De => "Pipeline" } }
+pub fn desktop_crm_pipeline() -> &'static str { desktop_crm_pipeline_in(lang()) }
+pub fn desktop_crm_restore_in(l: Lang) -> &'static str { match l { Lang::En => "Restore", Lang::De => "Wiederherstellen" } }
+pub fn desktop_crm_restore() -> &'static str { desktop_crm_restore_in(lang()) }
+#[allow(unused_variables)]
+pub fn desktop_crm_restored_in<T0: std::fmt::Display>(l: Lang, v_name: T0) -> String { match l { Lang::En => [v_name.to_string(), " is back.".to_string()].concat(), Lang::De => [v_name.to_string(), " ist zurück.".to_string()].concat() } }
+pub fn desktop_crm_restored<T0: std::fmt::Display>(v_name: T0) -> String { desktop_crm_restored_in(lang(), v_name) }
+pub fn desktop_crm_retry_in(l: Lang) -> &'static str { match l { Lang::En => "Try again", Lang::De => "Erneut versuchen" } }
+pub fn desktop_crm_retry() -> &'static str { desktop_crm_retry_in(lang()) }
+pub fn desktop_crm_role_in(l: Lang) -> &'static str { match l { Lang::En => "Role", Lang::De => "Rolle" } }
+pub fn desktop_crm_role() -> &'static str { desktop_crm_role_in(lang()) }
+pub fn desktop_crm_search_in(l: Lang) -> &'static str { match l { Lang::En => "Search contacts", Lang::De => "Kontakte suchen" } }
+pub fn desktop_crm_search() -> &'static str { desktop_crm_search_in(lang()) }
+pub fn desktop_crm_show_archived_in(l: Lang) -> &'static str { match l { Lang::En => "Show archived", Lang::De => "Archivierte zeigen" } }
+pub fn desktop_crm_show_archived() -> &'static str { desktop_crm_show_archived_in(lang()) }
+pub fn desktop_crm_stage_in(l: Lang) -> &'static str { match l { Lang::En => "Stage", Lang::De => "Phase" } }
+pub fn desktop_crm_stage() -> &'static str { desktop_crm_stage_in(lang()) }
+pub fn desktop_crm_stage_contacted_in(l: Lang) -> &'static str { match l { Lang::En => "Contacted", Lang::De => "Kontakt" } }
+pub fn desktop_crm_stage_contacted() -> &'static str { desktop_crm_stage_contacted_in(lang()) }
+pub fn desktop_crm_stage_lead_in(l: Lang) -> &'static str { match l { Lang::En => "Lead", Lang::De => "Lead" } }
+pub fn desktop_crm_stage_lead() -> &'static str { desktop_crm_stage_lead_in(lang()) }
+pub fn desktop_crm_stage_lost_in(l: Lang) -> &'static str { match l { Lang::En => "Lost", Lang::De => "Verloren" } }
+pub fn desktop_crm_stage_lost() -> &'static str { desktop_crm_stage_lost_in(lang()) }
+pub fn desktop_crm_stage_meeting_in(l: Lang) -> &'static str { match l { Lang::En => "Meeting", Lang::De => "Meeting" } }
+pub fn desktop_crm_stage_meeting() -> &'static str { desktop_crm_stage_meeting_in(lang()) }
+#[allow(unused_variables)]
+pub fn desktop_crm_stage_of_in<T0: std::fmt::Display>(l: Lang, v_name: T0) -> String { match l { Lang::En => ["Stage: ".to_string(), v_name.to_string()].concat(), Lang::De => ["Phase: ".to_string(), v_name.to_string()].concat() } }
+pub fn desktop_crm_stage_of<T0: std::fmt::Display>(v_name: T0) -> String { desktop_crm_stage_of_in(lang(), v_name) }
+pub fn desktop_crm_stage_proposal_in(l: Lang) -> &'static str { match l { Lang::En => "Proposal", Lang::De => "Angebot" } }
+pub fn desktop_crm_stage_proposal() -> &'static str { desktop_crm_stage_proposal_in(lang()) }
+pub fn desktop_crm_stage_won_in(l: Lang) -> &'static str { match l { Lang::En => "Won", Lang::De => "Gewonnen" } }
+pub fn desktop_crm_stage_won() -> &'static str { desktop_crm_stage_won_in(lang()) }
+pub fn desktop_crm_step_task_in(l: Lang) -> &'static str { match l { Lang::En => "Create next step as task", Lang::De => "Nächsten Schritt als Aufgabe anlegen" } }
+pub fn desktop_crm_step_task() -> &'static str { desktop_crm_step_task_in(lang()) }
+pub fn desktop_crm_step_to_task_in(l: Lang) -> &'static str { match l { Lang::En => "Create as task", Lang::De => "Als Aufgabe anlegen" } }
+pub fn desktop_crm_step_to_task() -> &'static str { desktop_crm_step_to_task_in(lang()) }
+pub fn desktop_crm_summary_in(l: Lang) -> &'static str { match l { Lang::En => "Summary (optional)", Lang::De => "Zusammenfassung (optional)" } }
+pub fn desktop_crm_summary() -> &'static str { desktop_crm_summary_in(lang()) }
+pub fn desktop_crm_tab_in(l: Lang) -> &'static str { match l { Lang::En => "CRM", Lang::De => "CRM" } }
+pub fn desktop_crm_tab() -> &'static str { desktop_crm_tab_in(lang()) }
+pub fn desktop_crm_task_in(l: Lang) -> &'static str { match l { Lang::En => "Task", Lang::De => "Aufgabe" } }
+pub fn desktop_crm_task() -> &'static str { desktop_crm_task_in(lang()) }
+#[allow(unused_variables)]
+pub fn desktop_crm_task_created_in<T0: std::fmt::Display>(l: Lang, v_num: T0) -> String { match l { Lang::En => ["Task Z-".to_string(), v_num.to_string(), " created.".to_string()].concat(), Lang::De => ["Aufgabe Z-".to_string(), v_num.to_string(), " erstellt.".to_string()].concat() } }
+pub fn desktop_crm_task_created<T0: std::fmt::Display>(v_num: T0) -> String { desktop_crm_task_created_in(lang(), v_num) }
+pub fn desktop_crm_value_in(l: Lang) -> &'static str { match l { Lang::En => "Value", Lang::De => "Wert" } }
+pub fn desktop_crm_value() -> &'static str { desktop_crm_value_in(lang()) }
+pub fn desktop_crm_value_euro_in(l: Lang) -> &'static str { match l { Lang::En => "Value (€)", Lang::De => "Wert (€)" } }
+pub fn desktop_crm_value_euro() -> &'static str { desktop_crm_value_euro_in(lang()) }
+pub fn desktop_crm_value_placeholder_in(l: Lang) -> &'static str { match l { Lang::En => "e.g. 24,500", Lang::De => "z. B. 24.500" } }
+pub fn desktop_crm_value_placeholder() -> &'static str { desktop_crm_value_placeholder_in(lang()) }
+pub fn desktop_crm_when_in(l: Lang) -> &'static str { match l { Lang::En => "When", Lang::De => "Wann" } }
+pub fn desktop_crm_when() -> &'static str { desktop_crm_when_in(lang()) }
+pub fn desktop_crm_when_placeholder_in(l: Lang) -> &'static str { match l { Lang::En => "e.g. Friday", Lang::De => "z. B. Freitag" } }
+pub fn desktop_crm_when_placeholder() -> &'static str { desktop_crm_when_placeholder_in(lang()) }
 pub fn desktop_dates_apr_short_in(l: Lang) -> &'static str { match l { Lang::En => "Apr", Lang::De => "Apr." } }
 pub fn desktop_dates_apr_short() -> &'static str { desktop_dates_apr_short_in(lang()) }
 pub fn desktop_dates_april_in(l: Lang) -> &'static str { match l { Lang::En => "April", Lang::De => "April" } }
@@ -4333,6 +4513,52 @@ pub fn desktop_mock_base_waiting_file() -> &'static str { desktop_mock_base_wait
 #[allow(unused_variables)]
 pub fn desktop_mock_base_weekday_in(l: Lang, v_index: &str) -> String { match l { Lang::En => [match v_index { "d0" => ["Mon".to_string()].concat(), "d1" => ["Tue".to_string()].concat(), "d2" => ["Wed".to_string()].concat(), "d3" => ["Thu".to_string()].concat(), "d4" => ["Fri".to_string()].concat(), "d5" => ["Sat".to_string()].concat(), _ => ["Sun".to_string()].concat() }].concat(), Lang::De => [match v_index { "d0" => ["Mo".to_string()].concat(), "d1" => ["Di".to_string()].concat(), "d2" => ["Mi".to_string()].concat(), "d3" => ["Do".to_string()].concat(), "d4" => ["Fr".to_string()].concat(), "d5" => ["Sa".to_string()].concat(), _ => ["So".to_string()].concat() }].concat() } }
 pub fn desktop_mock_base_weekday(v_index: &str) -> String { desktop_mock_base_weekday_in(lang(), v_index) }
+pub fn desktop_mock_crm_company_festival_in(l: Lang) -> &'static str { match l { Lang::En => "Birkental Festival", Lang::De => "Festspiele Birkental" } }
+pub fn desktop_mock_crm_company_festival() -> &'static str { desktop_mock_crm_company_festival_in(lang()) }
+pub fn desktop_mock_crm_company_free_in(l: Lang) -> &'static str { match l { Lang::En => "Ostkai Independent Theatre", Lang::De => "Freie Bühne Ostkai" } }
+pub fn desktop_mock_crm_company_free() -> &'static str { desktop_mock_crm_company_free_in(lang()) }
+pub fn desktop_mock_crm_company_house_in(l: Lang) -> &'static str { match l { Lang::En => "Lindwerder Arts Centre", Lang::De => "Kulturhaus Lindwerder" } }
+pub fn desktop_mock_crm_company_house() -> &'static str { desktop_mock_crm_company_house_in(lang()) }
+pub fn desktop_mock_crm_company_stage_in(l: Lang) -> &'static str { match l { Lang::En => "Flimmerhut Stage", Lang::De => "Bühne Flimmerhut" } }
+pub fn desktop_mock_crm_company_stage() -> &'static str { desktop_mock_crm_company_stage_in(lang()) }
+pub fn desktop_mock_crm_log_call_in(l: Lang) -> &'static str { match l { Lang::En => "Call back about delivery times", Lang::De => "Rückruf zu den Lieferzeiten" } }
+pub fn desktop_mock_crm_log_call() -> &'static str { desktop_mock_crm_log_call_in(lang()) }
+pub fn desktop_mock_crm_log_first_in(l: Lang) -> &'static str { match l { Lang::En => "First call after the spring fair", Lang::De => "Erstes Gespräch nach der Frühjahrsmesse" } }
+pub fn desktop_mock_crm_log_first() -> &'static str { desktop_mock_crm_log_first_in(lang()) }
+pub fn desktop_mock_crm_log_sent_in(l: Lang) -> &'static str { match l { Lang::En => "Sent the proposal", Lang::De => "Angebot geschickt" } }
+pub fn desktop_mock_crm_log_sent() -> &'static str { desktop_mock_crm_log_sent_in(lang()) }
+pub fn desktop_mock_crm_log_trial_in(l: Lang) -> &'static str { match l { Lang::En => "Trial at the lighting desk", Lang::De => "Probelauf am Lichtpult" } }
+pub fn desktop_mock_crm_log_trial() -> &'static str { desktop_mock_crm_log_trial_in(lang()) }
+pub fn desktop_mock_crm_log_trial_summary_in(l: Lang) -> &'static str { match l { Lang::En => "The scene changes run cleanly. Six consoles are planned for the autumn, two of them as spares.", Lang::De => "Die Lichtwechsel laufen sauber. Für den Herbst sind sechs Pulte geplant, zwei davon als Reserve." } }
+pub fn desktop_mock_crm_log_trial_summary() -> &'static str { desktop_mock_crm_log_trial_summary_in(lang()) }
+pub fn desktop_mock_crm_meeting_title_in(l: Lang) -> &'static str { match l { Lang::En => "Flimmerhut lighting trial", Lang::De => "Lichtprobe Flimmerhut" } }
+pub fn desktop_mock_crm_meeting_title() -> &'static str { desktop_mock_crm_meeting_title_in(lang()) }
+pub fn desktop_mock_crm_missing_in(l: Lang) -> &'static str { match l { Lang::En => "This contact does not exist.", Lang::De => "Diesen Kontakt gibt es nicht." } }
+pub fn desktop_mock_crm_missing() -> &'static str { desktop_mock_crm_missing_in(lang()) }
+pub fn desktop_mock_crm_notes_proposal_in(l: Lang) -> &'static str { match l { Lang::En => "Decides together with the business office. Reach by phone before 10 am.", Lang::De => "Entscheidet zusammen mit der Verwaltung. Telefonisch vor 10 Uhr erreichbar." } }
+pub fn desktop_mock_crm_notes_proposal() -> &'static str { desktop_mock_crm_notes_proposal_in(lang()) }
+pub fn desktop_mock_crm_restore_first_in(l: Lang) -> &'static str { match l { Lang::En => "Restore the contact before logging an interaction.", Lang::De => "Stell den Kontakt wieder her, bevor du etwas einträgst." } }
+pub fn desktop_mock_crm_restore_first() -> &'static str { desktop_mock_crm_restore_first_in(lang()) }
+pub fn desktop_mock_crm_role_events_in(l: Lang) -> &'static str { match l { Lang::En => "Events manager", Lang::De => "Veranstaltungsleitung" } }
+pub fn desktop_mock_crm_role_events() -> &'static str { desktop_mock_crm_role_events_in(lang()) }
+pub fn desktop_mock_crm_role_light_in(l: Lang) -> &'static str { match l { Lang::En => "Lighting designer", Lang::De => "Lichtgestalterin" } }
+pub fn desktop_mock_crm_role_light() -> &'static str { desktop_mock_crm_role_light_in(lang()) }
+pub fn desktop_mock_crm_role_manager_in(l: Lang) -> &'static str { match l { Lang::En => "Managing director", Lang::De => "Geschäftsführer" } }
+pub fn desktop_mock_crm_role_manager() -> &'static str { desktop_mock_crm_role_manager_in(lang()) }
+pub fn desktop_mock_crm_role_purchasing_in(l: Lang) -> &'static str { match l { Lang::En => "Purchasing", Lang::De => "Einkauf" } }
+pub fn desktop_mock_crm_role_purchasing() -> &'static str { desktop_mock_crm_role_purchasing_in(lang()) }
+pub fn desktop_mock_crm_role_technical_in(l: Lang) -> &'static str { match l { Lang::En => "Technical director", Lang::De => "Technische Leitung" } }
+pub fn desktop_mock_crm_role_technical() -> &'static str { desktop_mock_crm_role_technical_in(lang()) }
+pub fn desktop_mock_crm_step_documents_in(l: Lang) -> &'static str { match l { Lang::En => "Send the documents on scene control", Lang::De => "Unterlagen zur Szenensteuerung schicken" } }
+pub fn desktop_mock_crm_step_documents() -> &'static str { desktop_mock_crm_step_documents_in(lang()) }
+pub fn desktop_mock_crm_step_handover_in(l: Lang) -> &'static str { match l { Lang::En => "Hand over the consoles on site", Lang::De => "Pulte vor Ort übergeben" } }
+pub fn desktop_mock_crm_step_handover() -> &'static str { desktop_mock_crm_step_handover_in(lang()) }
+pub fn desktop_mock_crm_step_proposal_in(l: Lang) -> &'static str { match l { Lang::En => "Follow up on the proposal for six consoles", Lang::De => "Beim Angebot für sechs Pulte nachfassen" } }
+pub fn desktop_mock_crm_step_proposal() -> &'static str { desktop_mock_crm_step_proposal_in(lang()) }
+pub fn desktop_mock_crm_step_rehearsal_in(l: Lang) -> &'static str { match l { Lang::En => "Agree a trial date with the lighting team and bring the floor plan", Lang::De => "Probetermin mit dem Lichtteam abstimmen und den Saalplan mitbringen" } }
+pub fn desktop_mock_crm_step_rehearsal() -> &'static str { desktop_mock_crm_step_rehearsal_in(lang()) }
+pub fn desktop_mock_crm_unavailable_in(l: Lang) -> &'static str { match l { Lang::En => "The server is not answering right now.", Lang::De => "Der Server antwortet gerade nicht." } }
+pub fn desktop_mock_crm_unavailable() -> &'static str { desktop_mock_crm_unavailable_in(lang()) }
 pub fn desktop_mock_handoffs_export_in(l: Lang) -> &'static str { match l { Lang::En => "Export the workshop inventory to CSV", Lang::De => "Export der Werkstatt-Inventur nach CSV" } }
 pub fn desktop_mock_handoffs_export() -> &'static str { desktop_mock_handoffs_export_in(lang()) }
 pub fn desktop_mock_handoffs_grid_in(l: Lang) -> &'static str { match l { Lang::En => "Should the Lichtpunkt grid stay at 8 points?", Lang::De => "Soll das Raster für lichtpunkt bei 8 Punkten bleiben?" } }

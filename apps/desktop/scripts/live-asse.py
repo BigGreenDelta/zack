@@ -35,8 +35,14 @@ WIN = f"Die Probewerkstatt hat zum ersten Mal ausverkauft ({STAMP})"
 ROUTINE = f"Lager der Probewerkstatt zählen {STAMP}"
 
 
-def append(desk, key, text):
+def save(desk, key):
+    """Saves once the last action's notice is gone: its undo button floats over the sheet's foot."""
+    desk.until(lambda w: "activity-undo" not in w.keys(), "the notice with its undo gone")
     desk.tap(key)
+
+
+def append(desk, key, text):
+    desk.tap_field(key)
     desk.key("End")
     desk.type(text)
 
@@ -70,14 +76,14 @@ def main():
             created["project"] = project["slug"]
 
         desk = Window(binary, work, "asse")
-        desk.tap("login-email", timeout=60)
+        desk.tap_field("login-email")
         desk.type(live.EMAIL)
         desk.key("Enter")
-        desk.tap("login-code")
+        desk.tap_field("login-code")
         desk.type(live.OTP)
         desk.key("Enter")
-        desk.wait(key="nav-asse", timeout=60)
-        log("PASS 0 signed in; Asse is in the navigation")
+        desk.show_tool("nav-asse")
+        log("PASS 0 signed in; Asse is under Mehr")
 
         # 1. A product, from the rare views behind "Mehr Ansichten".
         desk.tap("nav-asse")
@@ -86,7 +92,7 @@ def main():
         desk.tap("asse-tab-produkte")
         desk.wait(idle=True, timeout=20)
         desk.tap("asse-create-open")
-        desk.tap("asse-inline-title")
+        desk.tap_field("asse-inline-title")
         desk.type(PRODUCT)
         desk.key("Enter")
         desk.wait(key="asse-detail-edit", timeout=30)
@@ -94,7 +100,7 @@ def main():
         created["assets"].append(product["id"])
         desk.tap("asse-detail-edit")
         append(desk, "asse-edit-summary", "Handgegossene Kerzen in kleiner Auflage.")
-        desk.tap("asse-edit-save")
+        save(desk, "asse-edit-save")
         desk.until(lambda w: not has_key("asse-edit-form")(w), "product edit saved")
         got = web.op("asset.get", {"id": product["id"]})
         assert got["summary"].endswith("Handgegossene Kerzen in kleiner Auflage."), got
@@ -107,7 +113,7 @@ def main():
         desk.tap("asse-tab-kontakte")
         desk.wait(idle=True, timeout=20)
         desk.tap("asse-create-open")
-        desk.tap("asse-inline-title")
+        desk.tap_field("asse-inline-title")
         desk.type(CONTACT)
         desk.key("Enter")
         desk.wait(key="asse-detail-edit", timeout=30)
@@ -115,7 +121,7 @@ def main():
         created["assets"].append(contact["id"])
         desk.tap("asse-detail-edit")
         append(desk, "asse-edit-relationship", "Kennt die Märkte in der Gegend.")
-        desk.tap("asse-edit-save")
+        save(desk, "asse-edit-save")
         desk.until(lambda w: not has_key("asse-edit-form")(w), "contact edit saved")
         got = web.op("asset.get", {"id": contact["id"]})
         assert "Kennt die Märkte in der Gegend." in (got.get("relationship") or ""), got
@@ -127,15 +133,15 @@ def main():
         desk.tap("asse-tab-erfolge")
         desk.wait(idle=True, timeout=20)
         desk.tap("asse-capture-win")
-        desk.tap("asse-win-sentence")
+        desk.tap_field("asse-win-sentence")
         desk.type(WIN)
-        desk.tap("asse-win-save")
+        save(desk, "asse-win-save")
         desk.until(lambda w: not has_key("asse-win-dialog")(w), "win saved")
         win = next(w for w in web.op("win.list") if w["sentence"] == WIN)
         created["wins"].append(win["id"])
         desk.tap(f"asse-win-edit-{win['id']}")
         append(desk, "asse-win-sentence", " Zweite Auflage geplant.")
-        desk.tap("asse-win-save")
+        save(desk, "asse-win-save")
         desk.until(lambda w: not has_key("asse-win-dialog")(w), "win edit saved")
         edited = next(w for w in web.op("win.list") if w["id"] == win["id"])
         assert edited["sentence"] == WIN + " Zweite Auflage geplant.", edited
@@ -148,21 +154,25 @@ def main():
         desk.tap("heute-routinen")
         desk.wait(key="asse-routine-new", timeout=30)
         desk.tap("asse-routine-new")
-        desk.tap("asse-routine-title")
+        desk.tap_field("asse-routine-title")
         desk.type(ROUTINE)
-        desk.tap("asse-routine-save")
+        save(desk, "asse-routine-save")
         desk.until(lambda w: not has_key("asse-routine-form")(w), "routine saved")
         routine = next(r for r in web.op("routine.list") if r["title"] == ROUTINE)
         created["routines"].append(routine["id"])
         desk.tap(f"asse-routine-edit-{routine['id']}")
         append(desk, "asse-routine-title", " (Regal B)")
-        desk.tap("asse-routine-save")
+        save(desk, "asse-routine-save")
         desk.until(lambda w: not has_key("asse-routine-form")(w), "routine edit saved")
         edited = next(r for r in web.op("routine.list") if r["id"] == routine["id"])
         assert edited["title"] == ROUTINE + " (Regal B)", edited
         desk.until(has_text(ROUTINE + " (Regal B)"), "edited routine under Heute")
         desk.snap("asse-routine")
         log(f"PASS 4 routine {routine['id']}: created under Heute and its title edited")
+    except BaseException:
+        if desk:
+            desk.failed()
+        raise
     finally:
         if web:
             for rid in created["routines"]:

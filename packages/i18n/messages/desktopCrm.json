@@ -1,0 +1,342 @@
+{
+  "desktopCrm.activity": {
+    "en": "Activity",
+    "de": "Verlauf"
+  },
+  "desktopCrm.add": {
+    "en": "Contact",
+    "de": "Kontakt"
+  },
+  "desktopCrm.addFirst": {
+    "en": "Add the first contact",
+    "de": "Ersten Kontakt anlegen"
+  },
+  "desktopCrm.all": {
+    "en": "All",
+    "de": "Alle"
+  },
+  "desktopCrm.archive": {
+    "en": "Archive",
+    "de": "Archivieren"
+  },
+  "desktopCrm.archived": {
+    "en": "{name} archived.",
+    "de": "{name} archiviert."
+  },
+  "desktopCrm.archivedMark": {
+    "en": "Archived",
+    "de": "Archiviert"
+  },
+  "desktopCrm.archivedNote": {
+    "en": "Archived. Restore the contact to log anything.",
+    "de": "Archiviert. Stell den Kontakt wieder her, um etwas einzutragen."
+  },
+  "desktopCrm.badDate": {
+    "en": "I don't understand that date.",
+    "de": "Das Datum verstehe ich nicht."
+  },
+  "desktopCrm.badValue": {
+    "en": "I don't understand that amount.",
+    "de": "Den Betrag verstehe ich nicht."
+  },
+  "desktopCrm.clearFilter": {
+    "en": "Clear filter",
+    "de": "Filter zurücksetzen"
+  },
+  "desktopCrm.company": {
+    "en": "Company",
+    "de": "Firma"
+  },
+  "desktopCrm.contactLoadFailed": {
+    "en": "Contact didn't load.",
+    "de": "Kontakt nicht geladen."
+  },
+  "desktopCrm.contactLoading": {
+    "en": "Loading contact …",
+    "de": "Kontakt wird geladen …"
+  },
+  "desktopCrm.copyEmail": {
+    "en": "Copy email",
+    "de": "E-Mail kopieren"
+  },
+  "desktopCrm.copyPhone": {
+    "en": "Copy phone",
+    "de": "Telefon kopieren"
+  },
+  "desktopCrm.create": {
+    "en": "Add",
+    "de": "Anlegen"
+  },
+  "desktopCrm.created": {
+    "en": "{name} added.",
+    "de": "{name} angelegt."
+  },
+  "desktopCrm.day": {
+    "en": "{weekday}, {day} {month}",
+    "de": "{weekday}, {day}. {month}"
+  },
+  "desktopCrm.dayYear": {
+    "en": "{weekday}, {day} {month} {year}",
+    "de": "{weekday}, {day}. {month} {year}"
+  },
+  "desktopCrm.due": {
+    "en": "Due",
+    "de": "Fällig"
+  },
+  "desktopCrm.email": {
+    "en": "Email",
+    "de": "E-Mail"
+  },
+  "desktopCrm.emailCopied": {
+    "en": "Email copied",
+    "de": "E-Mail kopiert"
+  },
+  "desktopCrm.empty": {
+    "en": "No contacts in {project} yet.",
+    "de": "Noch keine Kontakte in {project}."
+  },
+  "desktopCrm.emptyHint": {
+    "en": "People, companies and conversations that belong to this project.",
+    "de": "Leute, Firmen und Gespräche, die zu diesem Projekt gehören."
+  },
+  "desktopCrm.filter": {
+    "en": "Filter by stage",
+    "de": "Nach Phase filtern"
+  },
+  "desktopCrm.followUp": {
+    "en": "Create a follow-up task",
+    "de": "Folgeaufgabe erstellen"
+  },
+  "desktopCrm.followUpPlaceholder": {
+    "en": "e.g. Send the proposal to the firm",
+    "de": "z. B. Angebot an Kanzlei schicken"
+  },
+  "desktopCrm.hideArchived": {
+    "en": "Hide archived",
+    "de": "Archivierte ausblenden"
+  },
+  "desktopCrm.kindCall": {
+    "en": "Call",
+    "de": "Anruf"
+  },
+  "desktopCrm.kindEmail": {
+    "en": "Email",
+    "de": "E-Mail"
+  },
+  "desktopCrm.kindMeeting": {
+    "en": "Meeting",
+    "de": "Meeting"
+  },
+  "desktopCrm.kindNote": {
+    "en": "Note",
+    "de": "Notiz"
+  },
+  "desktopCrm.linkMeeting": {
+    "en": "Link a meeting",
+    "de": "Mit Meeting verknüpfen"
+  },
+  "desktopCrm.loadFailed": {
+    "en": "Contacts didn't load.",
+    "de": "Kontakte nicht geladen."
+  },
+  "desktopCrm.loading": {
+    "en": "Loading contacts …",
+    "de": "Kontakte werden geladen …"
+  },
+  "desktopCrm.log": {
+    "en": "Log",
+    "de": "Eintragen"
+  },
+  "desktopCrm.logCallPlaceholder": {
+    "en": "e.g. Call back about the proposal",
+    "de": "z. B. Rückruf wegen Angebot"
+  },
+  "desktopCrm.logEmailPlaceholder": {
+    "en": "e.g. Sent the documents",
+    "de": "z. B. Unterlagen geschickt"
+  },
+  "desktopCrm.logMeetingPlaceholder": {
+    "en": "e.g. First meeting at their office",
+    "de": "z. B. Erstgespräch in der Kanzlei"
+  },
+  "desktopCrm.logNotePlaceholder": {
+    "en": "e.g. Budget only from March",
+    "de": "z. B. Budget erst ab März"
+  },
+  "desktopCrm.logTitle": {
+    "en": "What happened?",
+    "de": "Was ist passiert?"
+  },
+  "desktopCrm.logged": {
+    "en": "Logged.",
+    "de": "Eingetragen."
+  },
+  "desktopCrm.loggedTask": {
+    "en": "Logged, task Z-{num} created.",
+    "de": "Eingetragen, Aufgabe Z-{num} erstellt."
+  },
+  "desktopCrm.name": {
+    "en": "Name",
+    "de": "Name"
+  },
+  "desktopCrm.nameRequired": {
+    "en": "Enter a name.",
+    "de": "Gib einen Namen ein."
+  },
+  "desktopCrm.newTitle": {
+    "en": "New contact",
+    "de": "Neuer Kontakt"
+  },
+  "desktopCrm.next": {
+    "en": "Next step",
+    "de": "Nächster Schritt"
+  },
+  "desktopCrm.nextPlaceholder": {
+    "en": "e.g. Send the proposal",
+    "de": "z. B. Angebot schicken"
+  },
+  "desktopCrm.noHistory": {
+    "en": "Nothing logged yet. The first meeting moves the stage to Meeting.",
+    "de": "Noch kein Gespräch eingetragen. Das erste Meeting setzt die Phase auf Meeting."
+  },
+  "desktopCrm.noMatch": {
+    "en": "No contact matches.",
+    "de": "Kein Kontakt passt dazu."
+  },
+  "desktopCrm.noMeeting": {
+    "en": "No meeting",
+    "de": "Kein Meeting"
+  },
+  "desktopCrm.notes": {
+    "en": "Notes",
+    "de": "Notizen"
+  },
+  "desktopCrm.notesPlaceholder": {
+    "en": "What someone should know about this contact",
+    "de": "Was man über diesen Kontakt wissen sollte"
+  },
+  "desktopCrm.open": {
+    "en": "Open",
+    "de": "Öffnen"
+  },
+  "desktopCrm.openTask": {
+    "en": "Open task Z-{num}",
+    "de": "Aufgabe Z-{num} öffnen"
+  },
+  "desktopCrm.person": {
+    "en": "Person & company",
+    "de": "Person & Firma"
+  },
+  "desktopCrm.phone": {
+    "en": "Phone",
+    "de": "Telefon"
+  },
+  "desktopCrm.phoneCopied": {
+    "en": "Phone copied",
+    "de": "Telefon kopiert"
+  },
+  "desktopCrm.pipeline": {
+    "en": "Pipeline",
+    "de": "Pipeline"
+  },
+  "desktopCrm.restore": {
+    "en": "Restore",
+    "de": "Wiederherstellen"
+  },
+  "desktopCrm.restored": {
+    "en": "{name} is back.",
+    "de": "{name} ist zurück."
+  },
+  "desktopCrm.retry": {
+    "en": "Try again",
+    "de": "Erneut versuchen"
+  },
+  "desktopCrm.role": {
+    "en": "Role",
+    "de": "Rolle"
+  },
+  "desktopCrm.search": {
+    "en": "Search contacts",
+    "de": "Kontakte suchen"
+  },
+  "desktopCrm.showArchived": {
+    "en": "Show archived",
+    "de": "Archivierte zeigen"
+  },
+  "desktopCrm.stage": {
+    "en": "Stage",
+    "de": "Phase"
+  },
+  "desktopCrm.stageContacted": {
+    "en": "Contacted",
+    "de": "Kontakt"
+  },
+  "desktopCrm.stageLead": {
+    "en": "Lead",
+    "de": "Lead"
+  },
+  "desktopCrm.stageLost": {
+    "en": "Lost",
+    "de": "Verloren"
+  },
+  "desktopCrm.stageMeeting": {
+    "en": "Meeting",
+    "de": "Meeting"
+  },
+  "desktopCrm.stageOf": {
+    "en": "Stage: {name}",
+    "de": "Phase: {name}"
+  },
+  "desktopCrm.stageProposal": {
+    "en": "Proposal",
+    "de": "Angebot"
+  },
+  "desktopCrm.stageWon": {
+    "en": "Won",
+    "de": "Gewonnen"
+  },
+  "desktopCrm.stepTask": {
+    "en": "Create next step as task",
+    "de": "Nächsten Schritt als Aufgabe anlegen"
+  },
+  "desktopCrm.stepToTask": {
+    "en": "Create as task",
+    "de": "Als Aufgabe anlegen"
+  },
+  "desktopCrm.summary": {
+    "en": "Summary (optional)",
+    "de": "Zusammenfassung (optional)"
+  },
+  "desktopCrm.tab": {
+    "en": "CRM",
+    "de": "CRM"
+  },
+  "desktopCrm.task": {
+    "en": "Task",
+    "de": "Aufgabe"
+  },
+  "desktopCrm.taskCreated": {
+    "en": "Task Z-{num} created.",
+    "de": "Aufgabe Z-{num} erstellt."
+  },
+  "desktopCrm.value": {
+    "en": "Value",
+    "de": "Wert"
+  },
+  "desktopCrm.valueEuro": {
+    "en": "Value (€)",
+    "de": "Wert (€)"
+  },
+  "desktopCrm.valuePlaceholder": {
+    "en": "e.g. 24,500",
+    "de": "z. B. 24.500"
+  },
+  "desktopCrm.when": {
+    "en": "When",
+    "de": "Wann"
+  },
+  "desktopCrm.whenPlaceholder": {
+    "en": "e.g. Friday",
+    "de": "z. B. Freitag"
+  }
+}

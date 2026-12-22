@@ -65,8 +65,8 @@ def main():
         desk.tap("login-code")
         desk.type(live.OTP)
         desk.key("Enter")
-        desk.wait(key="nav-ideen", timeout=60)
-        log("PASS 0 signed in; Ideen is in the navigation")
+        desk.show_tool("nav-ideen")
+        log("PASS 0 signed in; Ideen is under Mehr")
 
         # 1. Capture from anywhere with I.
         desk.key("i")
@@ -88,15 +88,19 @@ def main():
         desk.tap("idea-stage-auswahl")
         desk.until(lambda w: web.op("idea.get", {"id": num})["stage"] == "auswahl", "stage Auswahl on the server")
         desk.tap("idea-fold-ratings")
-        for key in ("rate-wert-4", "rate-aufwand-2", "rate-sicherheit-3"):
-            desk.tap(key)
-            time.sleep(0.6)
 
-        def rated(_):
+        def rated(field, step):
             mine = web.op("idea.get", {"id": num})["ratings"].get("myRating") or {}
-            return (mine.get("wert"), mine.get("aufwand"), mine.get("sicherheit")) == (4, 2, 3)
+            return mine.get(field) == step
 
-        desk.until(rated, "rating on the server")
+        for field, step in (("wert", 4), ("aufwand", 2), ("sicherheit", 3)):
+            # The app sends one write at a time; a tap during the last one's refresh is not taken.
+            deadline = time.time() + 40
+            while not rated(field, step):
+                assert time.time() < deadline, f"rating {field} did not reach the server"
+                desk.tap(f"rate-{field}-{step}")
+                time.sleep(1.5)
+        assert all(rated(*pair) for pair in (("wert", 4), ("aufwand", 2), ("sicherheit", 3)))
         desk.until(has_text("1 Stimme"), "one vote under Bewerten")
         desk.snap("ideen-reviewed")
         log("PASS 2 review: moved to Auswahl, rated Wert 4 · Aufwand 2 · Sicherheit 3")

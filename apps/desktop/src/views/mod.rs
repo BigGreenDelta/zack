@@ -4,6 +4,8 @@ mod agents_runner;
 mod invites;
 pub(crate) mod keys;
 pub(crate) mod meetings;
+pub(crate) mod crm;
+mod crm_contact;
 pub(crate) mod handoffs;
 pub(crate) mod settings;
 pub(super) mod areas;
@@ -608,6 +610,14 @@ pub const SCENES: &[(&str, fn(&mut State))] = &[
     ("settings-meetings", meetings::scenes::settings),
     ("transcript-meeting", meetings::scenes::transcript),
     ("agents-uebergaben", meetings::scenes::handoffs),
+    ("crm", crm::scenes::list),
+    ("crm-kontakt", crm::scenes::contact),
+    ("crm-eintrag", crm::scenes::log),
+    ("crm-archiv", crm::scenes::archived),
+    ("crm-neu", crm::scenes::new),
+    ("crm-leer", crm::scenes::empty),
+    ("crm-fehler", crm::scenes::error),
+    ("crm-laden", crm::scenes::loading),
 ];
 
 /// The window's backdrop: system material where the OS draws one, otherwise painted light.
@@ -728,6 +738,7 @@ pub fn root(state: &State, cx: &mut Cx<State>) -> El {
     if state.model.data.is_some() {
         overlays.extend(asse::overlays(state, look, cx));
     }
+    overlays.extend(crm_contact::overlays(state, look, insets, cx.window_size().0));
     if let Some(panel) = &state.panel {
         overlays.push(panel::view(state, panel, look, insets, cx.window_size().0));
         overlays.extend(panel::discard_dialog(panel, look));

@@ -20,6 +20,8 @@ pub mod stamp;
 pub mod keys;
 #[path = "mock_meetings.rs"]
 pub mod meetings;
+#[path = "mock_crm.rs"]
+pub mod crm;
 #[path = "mock_handoffs.rs"]
 pub mod handoffs;
 
@@ -50,6 +52,7 @@ pub struct Mock {
     pub time: time::MockTime,
     pub keys: keys::MockKeys,
     pub meetings: meetings::MockMeetings,
+    pub crm: crm::MockCrm,
     pub handoffs: handoffs::MockHandoffs,
 }
 
@@ -386,6 +389,7 @@ impl Mock {
         Self {
             keys,
             meetings: meetings::MockMeetings::default(),
+            crm: crm::MockCrm::seed(),
             handoffs: handoffs::MockHandoffs::default(),
             data,
             comments,
@@ -583,6 +587,7 @@ impl Api for Mock {
             Page::Agents(page) => Loaded::Agents(self.load_agents(page)?),
             Page::Keys(page) => Loaded::Keys(self.load_keys(page)?),
             Page::Meetings(page) => Loaded::Meetings(self.load_meetings(page)?),
+            Page::Crm(page) => Loaded::Crm(self.load_crm(page)?),
             Page::Requests(query) => Loaded::Requests(self.load_handoffs(query.outgoing), None),
             Page::Request(id) => Loaded::Requests(self.load_request(id), None),
             Page::HistoryIndex => Loaded::HistoryIndex(self.data.tasks.iter().chain(&self.data.done).cloned().collect()),
@@ -887,6 +892,7 @@ impl Api for Mock {
             Edit::Agents(edit) => return self.edit_agents(edit),
             Edit::Keys(edit) => return self.edit_keys(edit),
             Edit::Meetings(edit) => return self.edit_meetings(edit),
+            Edit::Crm(edit) => return self.edit_crm(edit),
             Edit::StopRequest { id, reason } => return self.stop_request(&id, reason.as_deref()),
             Edit::Language(language, workspace) => {
                 if workspace {
