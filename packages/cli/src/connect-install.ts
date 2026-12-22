@@ -324,7 +324,7 @@ async function clearHookCache(name: string) {
   const cache = join(homedir(), ".cache", "zack", name);
   for (const entry of await readdir(cache).catch(() => [])) {
     if (
-      /^(?:identity|brief|names|(?:session|quiet)-[a-f0-9]{64})\.json(?:\.requested)?$/.test(
+      /^(?:identity|brief|names|touch-failure|(?:session|quiet)-[a-f0-9]{64})\.json(?:\.requested)?$/.test(
         entry,
       )
     )

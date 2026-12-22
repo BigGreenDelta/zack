@@ -8,8 +8,10 @@ import { formatResult } from "@zack/core/output";
 import type { Language } from "@zack/i18n";
 import {
   directory as configDirectory,
+  disconnected,
   fetchApi,
   getCredentials,
+  NetworkError,
   profile,
   RemoteError,
   readJson,
@@ -25,6 +27,7 @@ import {
   shouldSilence,
 } from "./hook-events.ts";
 import { transcript, transcriptSource } from "./hook-transcript.ts";
+import { KeychainUnavailable } from "./keychain.ts";
 import { rememberSession, wakeMessage } from "./session-wake.ts";
 import { manualText } from "./standing-block.ts";
 
@@ -104,6 +107,38 @@ const isInactive = (error: unknown) =>
   error instanceof RemoteError &&
   ["unauthorized", "forbidden"].includes(error.code);
 
+type HookFailure = {
+  at: string;
+  harness: Harness;
+  event: HookEvent;
+  message: string;
+};
+const failurePath = () => join(hookCache(), "touch-failure.json");
+/** Why the last session report failed, for `zack doctor`; null once one works. */
+export async function lastHookFailure() {
+  const saved: HookFailure | null = await readJson(failurePath()).catch(
+    () => null,
+  );
+  return typeof saved?.message === "string" ? saved : null;
+}
+async function noteFailure(harness: Harness, event: HookEvent, error: unknown) {
+  // Zack's own words only: another error's text can hold anything.
+  const message =
+    error instanceof RemoteError ||
+    error instanceof NetworkError ||
+    error instanceof KeychainUnavailable
+      ? error.message.slice(0, 300)
+      : error instanceof Error
+        ? error.name
+        : "Unknown error";
+  await saveJson(failurePath(), {
+    at: new Date().toISOString(),
+    harness,
+    event,
+    message,
+  } satisfies HookFailure);
+}
+
 async function call<T>(op: string, args: object, signal: AbortSignal) {
   const credential = await getCredentials(signal);
   if (!credential) throw new RemoteError("unauthorized", "Disconnected.");
@@ -121,8 +156,9 @@ async function call<T>(op: string, args: object, signal: AbortSignal) {
     },
     credential.token,
   );
-  if ([401, 403].includes(response.status))
-    throw new RemoteError("unauthorized", "Connection inactive.");
+  if (response.status === 401) throw disconnected();
+  if (response.status === 403)
+    throw new RemoteError("forbidden", "Connection inactive.");
   return responseData<T>(response);
 }
 
@@ -525,7 +561,26 @@ export async function runHook(
                 : undefined,
         },
         budget ?? AbortSignal.timeout(event === "prompt" ? 1500 : 4000),
-      ).catch(() => undefined);
+      ).then(
+        async (result) => {
+          await rm(failurePath(), { force: true }).catch(() => undefined);
+          return result;
+        },
+        async (error) => {
+          await noteFailure(harness, event, error).catch(() => undefined);
+          if (
+            error instanceof RemoteError &&
+            error.code === "unauthorized" &&
+            !cache.inactive &&
+            (event === "session-start" || event === "prompt")
+          ) {
+            // Said once: until the agent is back, hooks stay silent.
+            await saveJson(cacheFile, { inactive: true } satisfies Cache);
+            text = `Zack: ${error.message} ${error.hint}`;
+          }
+          return undefined;
+        },
+      );
       if (registration?.id && /^[a-f0-9-]{36}$/i.test(registration.id)) {
         startedDispatch = registration.dispatch;
         if (
