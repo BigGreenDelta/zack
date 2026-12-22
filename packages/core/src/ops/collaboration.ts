@@ -6,6 +6,7 @@ import {
   isNotNull,
   isNull,
   lte,
+  ne,
   or,
   sql,
 } from "drizzle-orm";
@@ -322,6 +323,8 @@ export type InboxListing = {
   cleared?: boolean;
   includeAllKinds?: boolean;
   includeSnoozed?: boolean;
+  /** The reader draws one sender's assignments as one card (`isAssignmentsCard`). */
+  bundles?: boolean;
   limit?: number;
   cursor?: string;
 };
@@ -332,7 +335,7 @@ export type InboxListing = {
  */
 async function inboxReader(
   ctx: Pick<OpContext, "db" | "actor" | "now" | "readerLanguage">,
-  { cleared, includeAllKinds, includeSnoozed }: InboxListing,
+  { cleared, includeAllKinds, includeSnoozed, bundles }: InboxListing,
   /** Leave out the long texts, for a caller that only counts the cards. */
   countOnly = false,
 ) {
@@ -402,7 +405,9 @@ async function inboxReader(
   // names both); the sort still puts people's own items first.
   const assignmentOwner = alias(s.actor, "inbox_assignment_owner");
   const assignmentAgent = alias(s.actor, "inbox_assignment_agent");
-  const sortFromKind = sql`coalesce(${portfolioAuthor.kind}, ${author.kind}, ${creator.kind}, ${ideaCommentAuthor.kind}, ${ideaCreator.kind})`;
+  // Whoever put the task on this person's list, who need not have made it.
+  const assigner = alias(s.actor, "inbox_assigner");
+  const sortFromKind = sql`coalesce(${portfolioAuthor.kind}, ${author.kind}, ${assigner.kind}, ${creator.kind}, ${ideaCommentAuthor.kind}, ${ideaCreator.kind})`;
   const delegated = sql`${s.inboxItem.meta}->>'assignmentOwnerId' is not null`;
   const [areas, viewerLanguage] = await Promise.all([
     readAreas(ctx.db),
@@ -471,7 +476,7 @@ async function inboxReader(
           then ${s.request.question}->>'blocker' else ${s.task.blocker} end`,
         from: sql<
           string | null
-        >`case when ${delegated} then ${assignmentOwner.handle} else coalesce(${portfolioAuthor.handle}, ${author.handle}, ${creator.handle}, ${ideaCommentAuthor.handle}, ${ideaCreator.handle}) end`,
+        >`case when ${delegated} then ${assignmentOwner.handle} else coalesce(${portfolioAuthor.handle}, ${author.handle}, ${assigner.handle}, ${creator.handle}, ${ideaCommentAuthor.handle}, ${ideaCreator.handle}) end`,
         fromKind: sql<
           "human" | "agent" | null
         >`case when ${delegated} then ${assignmentOwner.kind} else ${sortFromKind} end`,
@@ -496,7 +501,10 @@ async function inboxReader(
         portfolioBase: s.portfolioSuggestion.base,
         portfolioEvidence: s.portfolioSuggestion.evidence,
         portfolioOp: s.portfolioSuggestion.op,
-        commentKind: s.comment.kind,
+        // A blocker replaced or resolved since is an ordinary mention.
+        commentKind: sql<
+          typeof s.comment.$inferSelect.kind | null
+        >`case when ${s.comment.kind} = 'blocker' and ${s.comment.body} is distinct from ${s.task.blocker} then 'comment' else ${s.comment.kind} end`,
         comment: long(s.comment.body),
         patch: s.comment.patch,
         ideaId: s.inboxItem.ideaId,
@@ -572,6 +580,14 @@ async function inboxReader(
         sql`${assignmentAgent.id}::text = ${s.inboxItem.meta}->>'assignmentAgentId'`,
       )
       .leftJoin(creator, eq(creator.id, s.task.creatorId))
+      .leftJoin(
+        assigner,
+        and(
+          eq(s.inboxItem.kind, "assigned"),
+          eq(assigner.id, s.task.assignedBy),
+          ne(assigner.id, viewerId),
+        ),
+      )
       .leftJoin(assignee, eq(assignee.id, s.task.assigneeId))
       .leftJoin(s.project, eq(s.project.id, s.task.projectId))
       .leftJoin(s.comment, eq(s.comment.id, s.inboxItem.commentId))
@@ -685,6 +701,7 @@ async function inboxReader(
         };
       }),
       ctx.now,
+      bundles,
     );
 
   /**
@@ -778,6 +795,7 @@ export async function listInbox(
     cleared,
     includeAllKinds,
     includeSnoozed,
+    bundles = false,
     limit,
     cursor,
   }: InboxListing = {},
@@ -787,6 +805,7 @@ export async function listInbox(
     cleared,
     includeAllKinds,
     includeSnoozed,
+    bundles,
   });
   // 1. All waiting cards first, bundled before `limit` counts cards. Each of
   // the two reads takes Postgres longer to plan than to run: ask both at once.
@@ -869,7 +888,11 @@ export async function listInbox(
 export async function waitingInbox(
   ctx: Pick<OpContext, "db" | "actor" | "now">,
 ) {
-  const reader = await inboxReader(ctx, { includeAllKinds: true }, true);
+  const reader = await inboxReader(
+    ctx,
+    { includeAllKinds: true, bundles: true },
+    true,
+  );
   return reader.waitingCards();
 }
 
@@ -896,6 +919,10 @@ const inboxList = defineOp({
     cleared: z.boolean().optional(),
     includeSnoozed: z.boolean().optional(),
     includeAllKinds: z.boolean().optional(),
+    bundles: z
+      .boolean()
+      .optional()
+      .describe("For apps that draw one sender's assignments as one card."),
     limit: inboxLimit,
     cursor: z
       .string()

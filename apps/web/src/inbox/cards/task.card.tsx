@@ -605,7 +605,7 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
             actions.run({
               task,
               name: "task.unblock",
-              input: { id },
+              input: { id, comment: lead.commentId ?? undefined },
               patch: { blocker: null },
               undoLabel: text.undo.resolved,
             }),

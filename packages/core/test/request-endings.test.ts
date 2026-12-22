@@ -49,7 +49,10 @@ const ctx = (actor: Actor, at = 0): OpContext => ({
   origin: "https://zack.example.test",
 });
 const list = (actor: Actor, at = 0) =>
-  callOp(ctx(actor, at), "inbox.list", { includeAllKinds: true });
+  callOp(ctx(actor, at), "inbox.list", {
+    includeAllKinds: true,
+    bundles: true,
+  });
 /** `prime` as an agent gets it, with its manual. */
 const prime = (at: number, as = agent) =>
   callOp(ctx(as, at), "prime", {}) as Promise<
@@ -150,7 +153,8 @@ describe("a step only the person can do", () => {
   });
 
   it("can be declined or withdrawn after its deadline, and ends when its agent is gone", async () => {
-    const [declined, withdrawn] = [await takeover(), await takeover()];
+    const declined = await takeover();
+    const withdrawn = await takeover(0, "Lade die Rechnung herunter");
     await callOp(ctx(owner, 5), "request.answer", {
       id: declined.id,
       verdict: "no",
@@ -191,6 +195,43 @@ describe("a step only the person can do", () => {
       state: "fallback",
       asksYou: false,
     });
+  });
+
+  it("is one card however often the agent asks for the same step", async () => {
+    const first = await takeover();
+    // Again, also days after its deadline and with a new one.
+    const again = await takeover(30);
+    expect(again.id).toBe(first.id);
+    expect(again).not.toHaveProperty("stillOpen");
+    // Another place, another step or a task is another request.
+    const task = await callOp(ctx(owner), "task.create", { title: "Portal" });
+    const step = {
+      instruction: "Melde dich im Portal an",
+      where: "https://portal.example.test",
+      deadline: hours(base + 31).toISOString(),
+    };
+    const ids = [
+      first.id,
+      (await takeover(30, "Bestätige die Domain")).id,
+      ...(await Promise.all(
+        [{ where: "https://admin.example.test" }, { task: task.num }].map(
+          async (extra) =>
+            (
+              await callOp(ctx(agent, 30), "request.takeover", {
+                ...step,
+                ...extra,
+              })
+            ).id,
+        ),
+      )),
+    ];
+    expect(new Set(ids).size).toBe(4);
+    // Once it is done, the same step can be needed again.
+    await callOp(ctx(owner, 31), "request.answer", {
+      id: first.id,
+      reply: "Erledigt",
+    });
+    expect((await takeover(31)).id).not.toBe(first.id);
   });
 
   it("lists the agent's own open asks when it opens another one, and nobody else's", async () => {
@@ -281,6 +322,8 @@ describe("a session waiting in its terminal", () => {
     });
     expect(row.title).toContain(where);
     const shown = await read(prompt.id, 0.05, owner);
+    // An installed app shows the text as it is sent: the person's language.
+    expect(shown.question.question).toBe(row.title);
     expect(renderRequestCopy(shown, "de").question.question).toBe(
       `${where} auf werkstatt wartet seit ${time}: Freigabe im Terminal erforderlich (Bash)`,
     );
@@ -343,7 +386,99 @@ describe("a blocker that names a colleague", () => {
   });
 });
 
+describe("a blocker that was replaced", () => {
+  it("leaves no card that could resolve the new one", async () => {
+    const task = await callOp(ctx(owner), "task.create", {
+      title: "Zugang einrichten",
+      assignee: owner.handle,
+    });
+    const block = (at: number, text: string) =>
+      callOp(ctx(owner, at), "task.block", { id: task.num, text });
+    const card = async (who: Actor, at: number) =>
+      (await list(who, at)).find((row) => row.commentKind === "blocker");
+    await block(1, `@${toni.handle} muss den Zugang anlegen`);
+    const old = await card(toni, 1);
+    await block(2, `@${outsider.handle} muss die Rechnung zahlen`);
+    // Toni is no longer the one it waits for.
+    expect(await list(toni, 2)).toEqual([]);
+    // A card still on Toni's screen resolves only what it shows.
+    await expect(
+      callOp(ctx(toni, 3), "task.unblock", {
+        id: task.num,
+        comment: old?.commentId ?? undefined,
+      }),
+    ).rejects.toMatchObject({ code: "conflict" });
+    const now = await card(outsider, 3);
+    expect(now?.blocker).toContain("Rechnung");
+    await callOp(ctx(outsider, 3), "task.unblock", {
+      id: task.num,
+      comment: now?.commentId ?? undefined,
+    });
+    expect(
+      (await callOp(ctx(owner, 4), "task.get", { id: task.num })).blocker,
+    ).toBeNull();
+  });
+});
+
 describe("work handed over", () => {
+  it("gives an app that does not ask for bundles one card per task, on every page", async () => {
+    for (const title of ["Eins", "Zwei", "Drei"])
+      await callOp(ctx(owner), "task.create", {
+        title,
+        assignee: toni.handle,
+      });
+    // What desktop 0.6.1 sends, with its own sign-in: it shows an unknown
+    // key as its first task and clears every row of it on "Accept".
+    const old = (input: { limit?: number; cursor?: string } = {}) =>
+      callOp({ ...ctx(toni, 1), app: true }, "inbox.list", {
+        includeAllKinds: true,
+        ...input,
+      });
+    const rows = await old();
+    expect(new Set(rows.map((row) => row.card)).size).toBe(3);
+    expect(rows.every((row) => row.card === `task:${row.taskId}`)).toBe(true);
+    const first = await old({ limit: 1 });
+    expect(waitingCount(first, hours(base + 1))).toBe(3);
+    const next = await old({ limit: 1, cursor: first[0].card });
+    expect(next[0].taskId).not.toBe(first[0].taskId);
+    // The web and the current desktop ask for it.
+    expect(new Set((await list(toni, 1)).map((row) => row.card))).toEqual(
+      new Set([`assigned:${owner.handle}`]),
+    );
+  });
+
+  it("names who assigned a task, not who made it", async () => {
+    const give = async (title: string, by: Actor) => {
+      const task = await callOp(ctx(owner), "task.create", { title });
+      await callOp(ctx(by), "task.assign", {
+        id: task.num,
+        assignee: toni.handle,
+      });
+      return task;
+    };
+    const [first] = [
+      await give("Von Nela", owner),
+      await give("Von Mara", outsider),
+      await give("Auch von Mara", outsider),
+    ];
+    const rows = await list(toni);
+    expect(rows.map((row) => [row.title, row.from, row.fromKind])).toEqual(
+      expect.arrayContaining([
+        ["Von Nela", owner.handle, "human"],
+        ["Von Mara", outsider.handle, "human"],
+        ["Auch von Mara", outsider.handle, "human"],
+      ]),
+    );
+    expect(
+      waitingCards(rows, hours(base))
+        .map(({ rows }) => rows.length)
+        .sort(),
+    ).toEqual([1, 2]);
+    // Handed back, it comes from the one who returned it.
+    await callOp(ctx(toni), "task.decline", { id: first.num });
+    expect((await list(owner)).map((row) => row.from)).toEqual([toni.handle]);
+  });
+
   it("tells the person who created a task which colleague finished it", async () => {
     const task = await callOp(ctx(owner), "task.create", {
       title: "Angebot prüfen",

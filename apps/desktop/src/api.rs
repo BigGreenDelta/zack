@@ -1537,11 +1537,15 @@ impl Api for Http {
             .collect();
         // Exactly what the web asks for (`shell/data.ts`), so both list the same rows and count
         // the same cards.
-        let inbox_reply = match self.call("inbox.list", json!({ "includeAllKinds": true })) {
-            // Older servers validate the input before running the operation.
-            Err(error) if error.code == "validation" => self.call("inbox.list", json!({})),
-            result => result,
-        };
+        // Older servers refuse a field they do not know: `bundles` (one sender's assignments as
+        // one card) first, then `includeAllKinds`.
+        let mut inbox_reply = self.call("inbox.list", json!({ "includeAllKinds": true, "bundles": true }));
+        for input in [json!({ "includeAllKinds": true }), json!({})] {
+            if !matches!(&inbox_reply, Err(error) if error.code == "validation") {
+                break;
+            }
+            inbox_reply = self.call("inbox.list", input);
+        }
         let rows: Vec<InboxRow> = Self::decode_rows("inbox.list", inbox_reply)?;
         let area_review = rows.iter().find(|row| row.review_areas).map(|row| row.id.clone());
         let waiting_left = rows.iter().map(|row| row.waiting_left).max().unwrap_or(0);
@@ -2001,7 +2005,8 @@ impl Http {
                 json!({ "id": task.num, "assignee": assignee }),
             ),
             // The server clears the card of everyone the blocker named.
-            (_, Resolve) => ("task.unblock", task_ref),
+            // Only the blocker this card shows: another one may have replaced it.
+            (_, Resolve) => ("task.unblock", json!({ "id": task.num, "comment": item.comment_id })),
             (Assigned | InboxKind::Answer, Drop) => ("task.decline", task_ref),
             (Assigned | InboxKind::Answer, Accept | Later) | (Expiry, Drop) => {
                 // Accepting only moves a task out of the backlog; otherwise it clears the card.
@@ -2184,6 +2189,8 @@ mod tests {
                 {"id": "t3", "num": 3, "status": "todo", "priority": "mid"},
             ])),
             ("task.list", json!([])),
+            // A server from before `bundles` refuses it and is asked without.
+            ("inbox.list", Value::Null),
             ("inbox.list", json!([
                 {"id": "i1", "kind": "mention"},
                 {"id": "i2", "kind": "someday"},
@@ -2217,12 +2224,19 @@ mod tests {
                 }
                 let mut body = vec![0; length];
                 reader.read_exact(&mut body).unwrap();
+                let older = op == "inbox.list" && data.is_null();
                 if op == "inbox.list" {
                     let input: Value = serde_json::from_slice(&body).unwrap();
                     // The web's own input (`shell/data.ts`): the same rows, the same count.
-                    assert_eq!(input, json!({ "includeAllKinds": true }));
+                    let web = json!({ "includeAllKinds": true, "bundles": true });
+                    assert_eq!(input, if older { web } else { json!({ "includeAllKinds": true }) });
                 }
-                let reply = json!({"ok": true, "data": data}).to_string();
+                let reply = if older {
+                    json!({"ok": false, "error": {"code": "validation", "message": "bundles"}})
+                } else {
+                    json!({"ok": true, "data": data})
+                }
+                .to_string();
                 write!(stream, "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{reply}", reply.len()).unwrap();
             }
         });

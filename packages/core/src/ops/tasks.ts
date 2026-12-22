@@ -1934,10 +1934,25 @@ const unblock = defineOp({
   summary: "Clear a task blocker.",
   kind: "write",
   positional: ["id"],
-  input: byId,
-  async handler(ctx, { id }) {
+  input: byId.extend({
+    comment: recordId
+      .optional()
+      .describe("Only while this comment is the blocker (Inbox cards)."),
+  }),
+  async handler(ctx, { id, comment }) {
     const task = await getTask(ctx, id);
     if (!task.blocker) return task;
+    if (comment) {
+      const shown = await ctx.db.query.comment.findFirst({
+        where: and(
+          eq(s.comment.id, comment),
+          eq(s.comment.taskId, task.id),
+          eq(s.comment.kind, "blocker"),
+        ),
+      });
+      if (shown?.body !== task.blocker)
+        conflict("Another blocker stops this task now. Read it first.");
+    }
     const changed = await updateTask(ctx, task, {
       blocker: null,
       updatedAt: stamp(ctx),

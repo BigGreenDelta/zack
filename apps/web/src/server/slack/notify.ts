@@ -671,12 +671,12 @@ export async function runNotify(
               : []),
           ];
           // A blocker that names them is resolved, not only read.
-          if (comment?.kind === "blocker" && task.blocker) {
+          if (comment?.kind === "blocker" && comment.body === task.blocker) {
             buttons = [
               {
                 yes: t(language, "serverSlack.resolved"),
                 op: "task.unblock",
-                input: { id },
+                input: { id, comment: comment.id },
                 label: t("de", "serverSlack.resolved"),
                 style: "primary",
               },
@@ -955,6 +955,7 @@ export async function today(runtime: Runtime, actor: Actor) {
     // The same listing as the web Inbox, so the digest counts its pile.
     invokeOp(ctx, "inbox.list", {
       includeAllKinds: true,
+      bundles: true,
     }) as Promise<InboxCard[]>,
   ]);
   return { tasks, inbox };

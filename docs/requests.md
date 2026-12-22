@@ -53,7 +53,7 @@ the fallback warrants one additional, near-deadline push.
 | Request | At its deadline |
 | --- | --- |
 | Question, clarification | The fallback applies and the agent is told. The card moves to **Notiert** with **Trotzdem antworten** (Answer anyway); a late answer reaches the agent as a new outcome. |
-| Takeover (`request.takeover`) | Nothing. Only the person can do the step, so it stays one waiting card until it is done, declined or withdrawn, or its agent is disabled. `request.wait` keeps `state: "pending"` and says in `next` not to ask again. |
+| Takeover (`request.takeover`) | Nothing. Only the person can do the step, so it stays one waiting card until it is done, declined or withdrawn, or its agent is disabled. `request.wait` keeps `state: "pending"` and says in `next` not to ask again. The same step asked again (same agent, task, `instruction` and `where`) returns that request. |
 | Approval, key request | Expires and cannot be granted afterwards. |
 
 `requestExpired` and `requestAsks` in `packages/core/src/inbox-cards.ts` decide this for every surface.

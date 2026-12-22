@@ -120,9 +120,16 @@ export function errorText(error: unknown) {
     : message;
 }
 
+/** What only Zack's own apps send with their cards: no part of an agent's tools. */
+const appFields: Record<string, string> = {
+  "inbox.list": "bundles",
+  "task.unblock": "comment",
+};
+
 function properties(op: ManifestEntry) {
   const { credential: _credential, ...fields } = (op.input.properties ??
     {}) as Fields;
+  if (op.name in appFields) delete fields[appFields[op.name]];
   if (op.name === "key.import") delete fields.entries;
   return fields;
 }
