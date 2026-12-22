@@ -175,8 +175,8 @@ Neither ever names someone who may not see the task.
 
 | What stopped | Card | For |
 | --- | --- | --- |
-| A run ended without a result, or somebody set a blocker | `mention` on the `blocker` comment | the giver and the person whose task it is, plus whoever it names, except the author |
-| A backlog task is about to lapse | `expiry` | `reviewers`: never an agent |
+| A run ended without a result, or somebody set a blocker | `mention` on the `blocker` comment | the people it names; if none, the person whose task it is, else the giver; never the author |
+| A backlog task is about to lapse | `expiry` | `reviewers`; what an agent noted for itself stays the agent's (`expiryDecider`) |
 | Work is ready for review, any weight | `approval` | the giver; for big work nobody else gave, the workspace owner |
 | Someone was switched off | `agent_connected`, `action: "reassign"` | see below |
 

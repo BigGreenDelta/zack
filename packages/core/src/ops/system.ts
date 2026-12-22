@@ -73,6 +73,7 @@ import {
   clearTaskInbox,
   datetime,
   daysAfter,
+  expiryDecider,
   getActor,
   getProject,
   getTask,
@@ -81,7 +82,6 @@ import {
   owner,
   projectRef,
   recordId,
-  reviewers,
   searchLike,
   stamp,
   taskRef,
@@ -2124,7 +2124,7 @@ const sweep = defineOp({
         .limit(1);
       // An agent does not decide over a person's task: its giver does, with
       // the full week, also when the card once went to the agent.
-      const decider = await reviewers(ctx, task);
+      const decider = await expiryDecider(ctx, task);
       if (decider && item?.actorId !== decider) {
         await clearTaskInbox(ctx, task, "expiry", "reassigned");
         await notify(ctx, task, "expiry", decider);

@@ -45,6 +45,7 @@ import {
   clearTaskInbox,
   date,
   daysAfter,
+  expiryDecider,
   getActor,
   getIdea,
   getProject,
@@ -1126,7 +1127,7 @@ async function transferExpiryCards(ctx: RunContext, task: Task) {
         isNull(s.inboxItem.clearedAt),
       ),
     );
-  const recipient = await reviewers(ctx, task);
+  const recipient = await expiryDecider(ctx, task);
   for (const card of cards)
     if (recipient && card.actorId !== recipient)
       await ctx.audit.update("inbox_item", card, { actorId: recipient });
@@ -1894,7 +1895,7 @@ const decline = defineOp({
 });
 const block = defineOp({
   name: "task.block",
-  summary: "Block a task; tells its assignee and who gave it.",
+  summary: "Block a task; tells whom you mention, else its person.",
   kind: "write",
   positional: ["id", "text"],
   input: z.strictObject({

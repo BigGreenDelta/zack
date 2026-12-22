@@ -565,8 +565,24 @@ export async function reviewers(ctx: RunContext, task: Task) {
   return (await giver(ctx, task))?.id ?? null;
 }
 /**
- * Whoever a comment names gets a card. A blocker is also one for the person
- * whose task it stops and for whoever gave it, named or not.
+ * Who decides whether a task that ran out is still wanted. What an agent made
+ * for itself nobody else gave: it stays the agent's, not one card each for
+ * its person.
+ */
+export async function expiryDecider(ctx: RunContext, task: Task) {
+  const own =
+    task.assigneeId === task.creatorId &&
+    (task.assignedBy ?? task.creatorId) === task.creatorId;
+  const [maker] = own
+    ? await ctx.db.select().from(s.actor).where(eq(s.actor.id, task.creatorId))
+    : [];
+  return maker?.kind === "agent" && !maker.disabledAt
+    ? maker.id
+    : reviewers(ctx, task);
+}
+/**
+ * Whoever a comment names gets a card. A blocker that names no person goes to
+ * the one who can act: the person whose task it stops, else whoever gave it.
  */
 export async function addComment(
   ctx: RunContext,
@@ -590,7 +606,7 @@ export async function addComment(
       (match) => match[1].toLowerCase(),
     ),
   );
-  const told = new Set([ctx.actor.id]);
+  let reachedPerson = false;
   for (const handle of handles) {
     const [recipient] = await ctx.db
       .select()
@@ -609,7 +625,7 @@ export async function addComment(
           `@${handle} cannot see Z-${task.num}, so a mention would not reach it. Ask it without the task: request.handoff with form question and target ${handle}.`,
         );
       readers.delete(recipient.id);
-      told.add(recipient.id);
+      reachedPerson ||= recipient.kind === "human";
       await notify(
         ctx,
         task,
@@ -620,7 +636,7 @@ export async function addComment(
       mentions?.notified.push(handle);
     }
   }
-  if (comment.kind === "blocker") {
+  if (comment.kind === "blocker" && !reachedPerson) {
     const holder =
       task.assigneeId &&
       (await ctx.db.query.actor.findFirst({
@@ -630,9 +646,10 @@ export async function addComment(
           isNull(s.actor.disabledAt),
         ),
       }));
-    for (const who of [holder, await giver(ctx, task)]) {
-      if (!who || told.has(who.id)) continue;
-      told.add(who.id);
+    const who = [holder, await giver(ctx, task)].find(
+      (person) => person && person.id !== ctx.actor.id,
+    );
+    if (who) {
       await notify(ctx, task, "blocker", who.id, comment.id);
       mentions?.notified.push(who.handle);
     }

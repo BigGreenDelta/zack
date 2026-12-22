@@ -162,14 +162,15 @@ describe("a task an agent holds and nobody does", () => {
     expect(await about(jonas, task.num, 10)).toEqual([]);
   });
 
-  it("asks the agent's person when an agent gave it", async () => {
+  it("leaves what the agent noted for itself with the agent", async () => {
     const task = await callOp(ctx(helper), "task.create", {
       title: "Notizen ordnen",
       confirmed: true,
       status: "backlog",
     });
     await callOp(ctx(owner, 8), "sweep", {});
-    expect(await about(toni, task.num, 8)).toMatchObject([{ kind: "expiry" }]);
+    expect(await about(toni, task.num, 8)).toEqual([]);
+    expect(await kinds(helper, 8)).toContain("expiry");
   });
 
   it("gives a card that already went to the agent to the giver, with the full week", async () => {
@@ -258,25 +259,25 @@ describe("a task its giver may no longer see", () => {
 });
 
 describe("a blocker on somebody's task", () => {
-  it("reaches the assignee and the giver once each, whoever sets it", async () => {
+  it("reaches the one who can act: whom it names, else its person, else the giver", async () => {
     const task = await give(jonas, toni, "Rechnung senden");
-    const { mentions } = await callOp(ctx(owner), "task.block", {
-      id: task.num,
-      text: "@jonas the address is missing.",
-    });
-    expect(mentions.notified).toEqual(["jonas", "toni"]);
+    const block = async (by: Actor, text: string) =>
+      (await callOp(ctx(by), "task.block", { id: task.num, text })).mentions
+        .notified;
     const blockers = async (actor: Actor) =>
       (await about(actor, task.num)).filter(
         ({ commentKind }) => commentKind === "blocker",
       );
-    expect(await blockers(jonas)).toHaveLength(1);
+    expect(await block(owner, "The address is missing.")).toEqual(["toni"]);
     expect(await blockers(toni)).toHaveLength(1);
-    expect(await blockers(owner)).toEqual([]);
+    expect(await blockers(jonas)).toEqual([]);
+    expect(await block(owner, "@jonas the address is missing.")).toEqual([
+      "jonas",
+    ]);
+    expect(await blockers(jonas)).toHaveLength(1);
+    expect(await blockers(toni)).toEqual([]);
     // Said anew by the assignee: only the giver hears, the old cards go.
-    await callOp(ctx(toni), "task.block", {
-      id: task.num,
-      text: "The tax number is missing too.",
-    });
+    await block(toni, "The tax number is missing too.");
     expect(await blockers(jonas)).toMatchObject([
       { comment: "The tax number is missing too." },
     ]);
