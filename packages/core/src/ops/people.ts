@@ -1,8 +1,10 @@
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
+import { defaultLanguage, matchLanguage } from "@zack/i18n";
 import { and, eq, inArray, isNull, lt, or, sql } from "drizzle-orm";
 import { z } from "zod";
 import { harnessHooks, levelOf, requireAccess } from "../access.ts";
 import { ensureAgentPage } from "../agent-page.ts";
+import { aiProvider } from "../ai/provider.ts";
 import { areaDisabled, initializeAreas, isAreaOn } from "../areas.ts";
 import type { OpKind } from "../contract.ts";
 import { type Db, writeTransaction } from "../db/index.ts";
@@ -140,6 +142,12 @@ export async function provisionActor(
    * invitation withdrawn a moment ago must not create a person.
    */
   admit?: (tx: Db) => Promise<boolean>,
+  /**
+   * What the sign-in request says about its language (languageHint). A new
+   * workspace takes it from its first person; afterwards only an owner
+   * changes it.
+   */
+  language?: string | null,
 ) {
   const existing = await actorForUser(db, user.id);
   if (existing && !existing.removedAt) return existing;
@@ -168,7 +176,15 @@ export async function provisionActor(
       .from(s.actor)
       .where(eq(s.actor.kind, "human"))
       .limit(1);
-    if (!first) await initializeAreas(tx);
+    if (!first) {
+      await initializeAreas(tx);
+      const spoken = matchLanguage(language);
+      if (spoken && spoken !== defaultLanguage)
+        await tx
+          .insert(s.workspaceSettings)
+          .values({ defaultLanguage: spoken })
+          .onConflictDoNothing();
+    }
     const handle = await availableHandle(
       user.email.split("@")[0],
       async (handle) =>
@@ -342,6 +358,11 @@ const me = defineOp({
         ctx.actor,
         (await isAreaOn(ctx.db, "time")) && (await isTimeOwner(ctx)),
       ),
+      // Whether the server has a key for background AI: without one, the
+      // pages offer what works instead (notes then go to an agent).
+      ...(ctx.actor.kind === "human"
+        ? { ai: !!(ctx.extractor ?? aiProvider()) }
+        : {}),
       ...(ctx.scopes
         ? {
             connection: {

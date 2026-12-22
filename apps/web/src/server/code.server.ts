@@ -24,6 +24,7 @@ import {
   visibleManifest,
   writeTransaction,
 } from "@zack/core";
+import { listedArea } from "@zack/core/area-definitions";
 import {
   applyInput,
   type CodeResult,
@@ -55,7 +56,7 @@ export function typesResponse(areas: AreaState) {
       if (match) namespace = match[1];
       if (!namespace) return true;
       const method = /^ {4}(\w+)\(/.exec(line)?.[1];
-      const area = namespaceArea(method ? `${namespace}.${method}` : namespace);
+      const area = listedArea(method ? `${namespace}.${method}` : namespace);
       if (line === "  };") namespace = undefined;
       return area === "core" || (area !== undefined && areas[area]);
     })

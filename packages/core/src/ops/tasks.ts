@@ -64,10 +64,12 @@ import {
   taskRef,
   title,
   today,
+  workDay,
   workspaceUrl,
 } from "./fields.ts";
 import { recordPlaybookLearning } from "./memory.ts";
 import { ownerAutonomy } from "./memory-core.ts";
+import { memoryVisibility } from "./memory-visibility.ts";
 import { readableSignals } from "./recipients.ts";
 import {
   inOwnCircle,
@@ -349,7 +351,9 @@ export async function createTask(
     creatorId: ctx.actor.id,
     updatedAt: stamp(ctx),
     plannedOn:
-      initial === "todo" && assignee ? (input.plannedOn ?? today(ctx)) : null,
+      initial === "todo" && assignee
+        ? (input.plannedOn ?? workDay(ctx, input.dueOn))
+        : null,
     expiresAt: record
       ? daysAfter(ctx.now, recordDays).toISOString()
       : initial === "backlog"
@@ -683,7 +687,11 @@ export async function listTasks(
     : undefined;
   const ideaRow = input.idea ? await getIdea(ctx, input.idea) : undefined;
   const cards = await ctx.db
-    .select({ ...taskCardFields, decision: taskDecision(ctx) })
+    .select({
+      ...taskCardFields,
+      decision: taskDecision(ctx),
+      blockedBy: blockedBy(ctx),
+    })
     .from(s.task)
     .leftJoin(assignee, eq(assignee.id, s.task.assigneeId))
     .innerJoin(creator, eq(creator.id, s.task.creatorId))
@@ -720,8 +728,14 @@ export async function listTasks(
         next || input.dispatchable || input.blocked === false
           ? and(isNull(s.task.blocker), sql`not ${awaitingDecision(ctx.now)}`)
           : input.blocked
-            ? or(isNotNull(s.task.blocker), awaitingDecision(ctx.now))
+            ? or(
+                isNotNull(s.task.blocker),
+                isNotNull(blockedBy(ctx)),
+                awaitingDecision(ctx.now),
+              )
             : undefined,
+        // Dispatch follows its own policy (dispatch-policy.ts).
+        next || input.blocked === false ? isNull(blockedBy(ctx)) : undefined,
         input.creatorKind ? eq(creator.kind, input.creatorKind) : undefined,
         input.dispatchable
           ? and(
@@ -766,9 +780,10 @@ export async function listTasks(
           .groupBy(s.timeEntry.taskId)
       : [];
   const time = new Map(tracked.map(({ taskId, ...row }) => [taskId, row]));
-  return cards.map(({ decision, ...card }) => ({
+  return cards.map(({ decision, blockedBy, ...card }) => ({
     ...card,
     ...(decision ? { decision } : {}),
+    ...(blockedBy ? { blockedBy } : {}),
     ...(!areas.ideas ? { idea: null, experimentId: null } : {}),
     ...(time.get(card.id) ?? { trackedSeconds: 0, timing: [] }),
   }));
@@ -791,6 +806,24 @@ export function taskBlocked() {
     where incoming.to_id = ${s.task.id} and incoming.kind = 'blocks'
       and blocker.status not in ('done', 'trash')
   ))`;
+}
+
+/**
+ * The open tasks (their numbers) a link says this one waits for, or null. A
+ * reader sees only links to tasks they may see.
+ */
+function blockedBy(ctx: OpContext) {
+  const visible = ctx.db
+    .select({ id: s.task.id })
+    .from(s.task)
+    .where(memoryVisibility(ctx.actor).canSeeTask());
+  return sql<number[] | null>`(
+    select json_agg(blocker.num order by blocker.num)
+    from ${s.taskLink} incoming join ${s.task} blocker on blocker.id = incoming.from_id
+    where incoming.to_id = ${s.task.id} and incoming.kind = 'blocks'
+      and ${s.task.status} not in ('done', 'trash')
+      and blocker.status not in ('done', 'trash') and blocker.id in ${visible}
+  )`;
 }
 
 async function wakeDependents(
@@ -940,10 +973,14 @@ export async function transition(
     if (former) assigneeId = null;
   }
   const holder = assigneeId === null ? null : recipient;
-  // Pausing preserves a future booking. Past work and handoffs go on today's list.
+  // Pausing preserves a future booking. Past work and handoffs go on today's
+  // list; an accepted draft (or one back from the trash) waits for its due day.
   let plannedOn = next === "doing" && holder ? task.plannedOn : null;
   if (next === "todo" && holder) {
-    const day = today(ctx);
+    const day =
+      task.status === "draft" || task.status === "trash"
+        ? workDay(ctx, task.dueOn)
+        : today(ctx);
     plannedOn =
       holder === task.assigneeId && task.plannedOn && task.plannedOn > day
         ? task.plannedOn
@@ -1054,7 +1091,7 @@ const create = defineOp({
     plannedOn: date
       .optional()
       .describe(
-        "Day to work on an assigned to-do (YYYY-MM-DD). Use dueOn only for a deadline.",
+        "Day to work on an assigned to-do (YYYY-MM-DD). Default: due day, else today. Use dueOn only for a deadline.",
       ),
     confirmed: z
       .boolean()
@@ -1236,6 +1273,7 @@ const get = defineOp({
       .select({
         ...taskCardFields,
         decision: taskDecision(ctx),
+        blockedBy: blockedBy(ctx),
         // The answer and the addressed cursor must come from the same SQL snapshot.
         ...(ctx.actor.kind === "agent" && {
           answer: s.task.answer,
@@ -1274,7 +1312,7 @@ const get = defineOp({
         .where(eq(s.agentSignal.cursor, card.answerCursor));
       if (!(await readableSignals(ctx, match)).length) card.answerCursor = null;
     }
-    const { decision, ...fields } = card;
+    const { decision, blockedBy: waitsFor, ...fields } = card;
     const from = alias(s.task, "link_from");
     const to = alias(s.task, "link_to");
     const links = await ctx.db
@@ -1338,6 +1376,7 @@ const get = defineOp({
       ...task,
       ...fields,
       ...(decision ? { decision } : {}),
+      ...(waitsFor ? { blockedBy: waitsFor } : {}),
       ...(reference ? { reference } : {}),
       ...(!areas.ideas ? { idea: null, ideaId: null, experimentId: null } : {}),
       ...(!areas.runner
@@ -1698,7 +1737,7 @@ export const assignTask = defineOp({
       plannedOn: !assigneeId
         ? null
         : task.status === "todo" && !task.assigneeId
-          ? today(ctx)
+          ? workDay(ctx, task.dueOn)
           : undefined,
       updatedAt: stamp(ctx),
     });

@@ -219,10 +219,6 @@
     "en": "me",
     "de": "ich"
   },
-  "capture.hideDate": {
-    "de": "Datumsvorschlag ausblenden",
-    "en": "Hide suggested date"
-  },
   "capture.createdPinboard": {
     "de": "Angelegt · {taskId} auf der Pinnwand",
     "en": "Created · {taskId} on the pinboard"

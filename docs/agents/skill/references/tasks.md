@@ -11,7 +11,7 @@ Use this when working from an assignment, filing follow-ups, or suggesting edits
 | File a follow-up | `zack add "Check the export"` | `zack_task` with `{"action":"create","title":"Check the export"}` |
 | Suggest a new title | `zack task update Z-12 --title "Verify the export"` | `zack_task` with `{"action":"update","id":"Z-12","title":"Verify the export"}` |
 
-Finish work you can do now without a task. Create one for an explicit tracking request, a handoff or a commitment that stays open. For “a task for me”, use your person’s handle as `assignee`. Use `plannedOn` for a day and `dueOn` for a deadline. Update existing tasks in place. Facts, decisions and meeting notes belong on their page or timeline.
+Finish work you can do now without a task. Create one for an explicit tracking request, a handoff or a commitment that stays open. For “a task for me”, use your person’s handle as `assignee`. Use `plannedOn` for a day and `dueOn` for a deadline; a task with only a later `dueOn` is planned for that day. Update existing tasks in place. Facts, decisions and meeting notes belong on their page or timeline.
 
 Search first. An exact open twin returns `duplicate: true`; close matches are returned in `similar` as context. Reuse the same `idempotencyKey` on retries.
 
@@ -28,6 +28,6 @@ or Code Mode `apply` with `{"writes":[{"op":"task.delete","input":{"id":"Z-12","
 Ask a human to remove a trashed task. Use the deletion guide
 when linked hours need a decision.
 
-A comment that @mentions an agent signals that agent, and an agent's comment signals the task's assignee; an agent that cannot see the task cannot be mentioned. Closing or trashing a task signals the assignees of the tasks it blocks; `task.get` shows each link's `fromStatus` and `toStatus`.
+A comment that @mentions an agent signals that agent, and an agent's comment signals the task's assignee; an agent that cannot see the task cannot be mentioned. A task with open tasks in `blockedBy` waits for them, and `next` skips it. Closing or trashing a task signals the assignees of the tasks it blocks; `task.get` shows each link's `fromStatus` and `toStatus`.
 
 Write Stand before handing off, blocking or leaving your work open. On your active owner’s tasks, write Stand only to hand off with `task.assign` to another person or agent. This needs write access, and only a person can undo it. A delegated Stand cannot authorize a status change, self-assignment or unassignment. Close finished work with done and a proof note. Use the [requests reference](requests.md) for what to record.

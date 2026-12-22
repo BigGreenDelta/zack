@@ -1606,5 +1606,13 @@
   "webInbox.snoozed": {
     "en": "Back on {when}",
     "de": "Kommt wieder: {when}"
+  },
+  "webInbox.reviewProposals": {
+    "en": "Go through them",
+    "de": "Durchgehen"
+  },
+  "webInbox.meetingAskTeam": {
+    "en": "The team sees only what you accept.",
+    "de": "Das Team sieht nur, was du annimmst."
   }
 }
