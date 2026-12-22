@@ -2158,6 +2158,17 @@ const sweep = defineOp({
     await sweepRoutines(ctx);
     await sweepRequests(ctx);
     await expireCredentials(ctx);
+    // The kept answer of a refresh whose time to be asked for again is over,
+    // also of an installation that never comes back.
+    await ctx.db
+      .update(s.oauthRefreshToken)
+      .set({ rotationReplayResponse: null })
+      .where(
+        and(
+          isNotNull(s.oauthRefreshToken.rotationReplayResponse),
+          lt(s.oauthRefreshToken.rotationReplayExpiresAt, ctx.now),
+        ),
+      );
     if (areas.keys) await expireKeyLeases(ctx);
     if (areas.wiki) await runMemoryUpkeep(ctx, { scheduled: true });
     if (areas.time) {

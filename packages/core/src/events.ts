@@ -175,7 +175,9 @@ function snapshot(
   }
   if (entity === "agent_connection") {
     const { replacesConnection: _replacement, ...rest } = row;
-    return rest;
+    // That a sign-in was lost is its owner's to know, also in later events.
+    const { lostAt: _lostAt, ...hooks } = Object(rest.hooks);
+    return { ...rest, hooks } as s.Snapshot;
   }
   if (entity === "api_token") {
     const { lastUsedAt: _lastUsedAt, ...rest } = row;
