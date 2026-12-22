@@ -575,6 +575,10 @@
     "en": "New agent",
     "de": "Neuer Agent"
   },
+  "webInbox.agentLostEyebrow": {
+    "en": "Reconnect agent",
+    "de": "Agent neu verbinden"
+  },
   "webInbox.agentFallbackTitle": {
     "en": "An agent is connected",
     "de": "Ein Agent ist verbunden"

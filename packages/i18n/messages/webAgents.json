@@ -327,6 +327,10 @@
     "en": "not used yet",
     "de": "noch nicht benutzt"
   },
+  "webAgents.connectionLost": {
+    "en": "Not connected since {date}. Copy the prompt above and paste it into {harness} there.",
+    "de": "Seit {date} nicht mehr verbunden. Kopier oben den Prompt und füg ihn dort in {harness} ein."
+  },
   "webAgents.expires": {
     "en": "until {date}",
     "de": "bis {date}"

@@ -145,9 +145,11 @@ export type ConnectionHooks = HarnessHooks & {
   };
   workerId?: string;
   resume?: ("cursor" | "gemini" | "antigravity")[];
+  /** When the server found its sign-in gone; only a new approval brings it back. */
+  lostAt?: string;
 };
 export function harnessHooks(value: ConnectionHooks) {
-  const { wakeCheck, workerId, resume, ...hooks } = value;
+  const { wakeCheck, workerId, resume, lostAt, ...hooks } = value;
   return hooks;
 }
 

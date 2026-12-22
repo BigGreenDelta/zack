@@ -718,6 +718,31 @@ it("requests a fresh link when the approved token response is lost in transit", 
   }
 }, 180_000);
 
+it("works on with the next command when the answer to a refresh is lost in transit", async () => {
+  const name = "lost-refresh";
+  const code = await startApproval(name);
+  expect((await decide(code)).ok).toBe(true);
+  const approved = await resume(name, code);
+  expect(resultBody(approved.out).data.state, approved.out).toBe("approved");
+  const path = join(home, `.config/zack/profile-${name}.json`);
+  const saved = JSON.parse(await readFile(path, "utf8"));
+  const spent = saved.oauth.tokens.refreshToken;
+  saved.oauth.tokens.expiresAt = 0;
+  await writeFile(path, JSON.stringify(saved));
+  state.lostToken = true;
+  try {
+    const lost = await zack(["--profile", name, "me", "--json"]);
+    expect(lost.code, lost.out).toBe(6);
+  } finally {
+    state.lostToken = false;
+  }
+  const next = await zack(["--profile", name, "me", "--json"]);
+  expect(next.code, next.out).toBe(0);
+  const after = JSON.parse(await readFile(path, "utf8")).oauth;
+  expect(after.lostAt).toBeUndefined();
+  expect(after.tokens.refreshToken).not.toBe(spent);
+}, 180_000);
+
 it("finishes a saved approval even after a replacement link has been printed", async () => {
   const name = "saved-finish";
   const first = await startApproval(name, "--begin", "--can", "First approval");

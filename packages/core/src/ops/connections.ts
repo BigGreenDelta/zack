@@ -6,11 +6,15 @@ import {
   desc,
   eq,
   gt,
+  inArray,
   isNotNull,
   isNull,
   lt,
+  notExists,
   or,
+  sql,
 } from "drizzle-orm";
+import { alias } from "drizzle-orm/pg-core";
 import { z } from "zod";
 import {
   type Access,
@@ -28,6 +32,7 @@ import { type Db, writeTransaction } from "../db/index.ts";
 import * as s from "../db/schema.ts";
 import { conflict, forbidden, found, validation } from "../errors.ts";
 import { Audit, type EventBus } from "../events.ts";
+import { reconnectAction } from "../inbox-cards.ts";
 import {
   type AgentConnectedData,
   formatAgentConnected,
@@ -51,7 +56,7 @@ import {
   type RunContext,
 } from "./define.ts";
 import { actorRef, getActor, human, recordId, stamp } from "./fields.ts";
-import { connectionAudience } from "./key-destinations.ts";
+import { connectionAudience, liveConnection } from "./key-destinations.ts";
 
 export { harnessName };
 
@@ -180,6 +185,11 @@ async function sameMachineConnections(
   clientName: string,
   agentId?: string,
 ) {
+  // A repeated approval names its client "… @ 1a2b3c" (startDevice in the CLI).
+  // Of a connection that lost its sign-in, that is still the same machine:
+  // nothing else will ever use it again.
+  const lost = sql`${s.agentConnection.hooks}->>'lostAt' is not null
+    and ${clientLabelSql(s.oauthClient.name)} = ${clientLabel(clientName)}`;
   return ctx.db
     .select({ connection: s.agentConnection, agent: s.actor })
     .from(s.agentConnection)
@@ -191,7 +201,7 @@ async function sameMachineConnections(
     .where(
       and(
         eq(s.agentConnection.ownerId, ctx.actor.id),
-        eq(s.oauthClient.name, clientName),
+        or(eq(s.oauthClient.name, clientName), lost),
         isNull(s.agentConnection.revokedAt),
         isNull(s.actor.disabledAt),
         agentId ? eq(s.agentConnection.agentId, agentId) : undefined,
@@ -633,6 +643,8 @@ function view(
     hooks: harnessHooks(row.hooks),
     createdAt: row.createdAt,
     lastUsedAt: row.lastUsedAt,
+    /** It asked for new access and has none left: its person reconnects it. */
+    lostAt: row.hooks.lostAt ?? null,
     expiresAt: row.expiresAt,
     revokedAt: row.revokedAt,
   };
@@ -871,6 +883,20 @@ export async function disconnect(
   await ctx.audit.update("agent_connection", connection, {
     revokedAt: stamp(ctx),
   });
+  // Replaced by a new approval, or disconnected: nobody has to reconnect it.
+  if (connection.hooks.lostAt)
+    for (const item of await ctx.db
+      .select()
+      .from(s.inboxItem)
+      .where(
+        and(
+          eq(s.inboxItem.actorId, connection.ownerId),
+          eq(s.inboxItem.kind, "agent_connected"),
+          isNull(s.inboxItem.clearedAt),
+          sql`${s.inboxItem.meta}->>'connectionId' = ${connection.id}`,
+        ),
+      ))
+      await ctx.audit.update("inbox_item", item, { clearedAt: stamp(ctx) });
   await reopenInstallationHandoffs(ctx, connection.id);
   const [owner] = await ctx.db
     .select()
@@ -1313,6 +1339,111 @@ async function reusedPairing(ctx: RunContext, connectionId: string | null) {
         tag: `zack-pairing-${connectionId ?? "reused"}`,
       })),
     );
+}
+
+/** "Codex auf werkbank-7 @ 1a2b3c" → "Codex auf werkbank-7". */
+const clientSuffix = " @ [a-f0-9]{6}$";
+const clientLabel = (name: string) => name.replace(RegExp(clientSuffix), "");
+const clientLabelSql = (name: typeof s.oauthClient.name) =>
+  sql`regexp_replace(${name}, ${clientSuffix}, '')`;
+
+/**
+ * A client asked for new access and was refused. If one of its connections is
+ * still approved but has no refresh token left, it can never come back by
+ * itself: its person is told, once per connection, what to do. Called inside
+ * the token request's transaction. A closed laptop never asks, and a
+ * connection someone ended is not live, so neither is told about.
+ *
+ * `userId` is known when the refused token was a real one. Without it only
+ * the CLI's clients count, whose random id one installation alone has: a
+ * public client id is shared by many people and proves nothing.
+ */
+export async function noticeLostConnections(
+  runtime: Pick<RunContext, "db" | "afterCommit"> & { push?: PushService },
+  clientId: string,
+  userId?: string,
+) {
+  const { db, afterCommit } = runtime;
+  const now = new Date();
+  const owner = alias(s.actor, "connection_owner");
+  const rows = await db
+    .select({
+      connection: s.agentConnection,
+      agent: s.actor,
+      owner,
+      client: s.oauthClient.name,
+    })
+    .from(s.agentConnection)
+    .innerJoin(s.actor, eq(s.actor.id, s.agentConnection.agentId))
+    .innerJoin(owner, eq(owner.id, s.agentConnection.ownerId))
+    .innerJoin(
+      s.oauthClient,
+      eq(s.oauthClient.clientId, s.agentConnection.clientId),
+    )
+    .where(
+      and(
+        eq(s.agentConnection.clientId, clientId),
+        liveConnection(now),
+        sql`${s.agentConnection.hooks}->>'lostAt' is null`,
+        isNull(s.actor.disabledAt),
+        isNull(owner.disabledAt),
+        userId
+          ? eq(owner.userId, userId)
+          : inArray(s.oauthClient.softwareId, ["zack-cli", "zack-pair"]),
+        notExists(
+          db
+            .select({ id: s.oauthRefreshToken.id })
+            .from(s.oauthRefreshToken)
+            .where(
+              and(
+                eq(s.oauthRefreshToken.clientId, clientId),
+                eq(s.oauthRefreshToken.userId, owner.userId),
+                isNull(s.oauthRefreshToken.revoked),
+                gt(s.oauthRefreshToken.expiresAt, now),
+              ),
+            ),
+        ),
+      ),
+    );
+  const events: Audit["events"] = [];
+  for (const { connection, agent, owner: person, client } of rows) {
+    const audit = new Audit(db, {
+      at: now.toISOString(),
+      op: "connection.update",
+      actorId: agent.id,
+      via: "cli",
+    });
+    await audit.update("agent_connection", connection, {
+      hooks: { ...connection.hooks, lostAt: now.toISOString() },
+    });
+    const data: AgentConnectedData = {
+      kind: "lost",
+      connectionId: connection.id,
+      client: clientLabel(client ?? agent.name),
+      agentHandle: agent.handle,
+      since: connection.lastUsedAt ?? connection.createdAt,
+    };
+    await audit.insert("inbox_item", {
+      actorId: person.id,
+      kind: "agent_connected",
+      action: reconnectAction,
+      title: formatAgentConnected(data, await languageOfActor(db, person)),
+      meta: data,
+    });
+    await audit.flush("Lost its sign-in.");
+    events.push(...audit.events);
+    const push = runtime.push ?? configuredPush;
+    if (push)
+      afterCommit.push((db) =>
+        sendPush(db, push, person.id, (language) => ({
+          title: t(language, "serverPush.agentLostTitle"),
+          body: formatAgentConnected(data, language),
+          path: "/agents",
+          tag: `zack-agent-${agent.id}`,
+        })),
+      );
+  }
+  return events;
 }
 
 export const connectionOps = [

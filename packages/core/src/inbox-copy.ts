@@ -27,7 +27,17 @@ export type AgentConnectedData =
       agentHandle: string;
       level: Access;
     }
-  | { kind: "reused_pairing"; agentHandle: string | null };
+  | { kind: "reused_pairing"; agentHandle: string | null }
+  | {
+      /** The agent asked for new access and its sign-in is gone. */
+      kind: "lost";
+      connectionId: string;
+      /** The connection's own label: "Codex auf werkbank-7". */
+      client: string;
+      agentHandle: string;
+      /** When it last worked. */
+      since: string;
+    };
 
 export type TimeBudgetData = {
   projectName: string;
@@ -143,6 +153,12 @@ export function formatAgentConnected(
         })
       : t(language, "serverInbox.pairingReused");
   }
+  if (data.kind === "lost")
+    return t(language, "serverInbox.agentLost", {
+      client: data.client,
+      handle: data.agentHandle,
+      since: formatDayMonthYear(language, data.since),
+    });
   return t(language, "serverInbox.agentConnected", {
     actor: data.actorName,
     harness: data.harness,
@@ -430,6 +446,27 @@ export function localizeInboxRow<
         ),
       };
     }
+    if (
+      meta.kind === "lost" &&
+      typeof meta.connectionId === "string" &&
+      typeof meta.client === "string" &&
+      typeof meta.agentHandle === "string" &&
+      typeof meta.since === "string"
+    )
+      return {
+        ...row,
+        meetingLate,
+        title: formatAgentConnected(
+          {
+            kind: "lost",
+            connectionId: meta.connectionId,
+            client: meta.client,
+            agentHandle: meta.agentHandle,
+            since: meta.since,
+          },
+          language,
+        ),
+      };
     if (meta.kind === "reused_pairing") {
       return {
         ...row,

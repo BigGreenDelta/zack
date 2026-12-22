@@ -28,6 +28,8 @@ type Connection = {
   access: Access | null;
   createdAt: string;
   lastUsedAt: string | null;
+  /** Set when the agent can no longer renew its access by itself. */
+  lostAt?: string | null;
   expiresAt: string | null;
   capabilities: string[];
   wakeStatus?: string | null;
@@ -175,7 +177,17 @@ export function Connections() {
                   .filter(Boolean)
                   .join(" · ")}
               </p>
-              {row.wakeStatus && (
+              {row.lostAt && (
+                <p className="text-meta text-glut">
+                  {t("webAgents.connectionLost", {
+                    date: format.dayMonth(row.lastUsedAt ?? row.createdAt),
+                    harness:
+                      row.client?.split(/\s+(?:auf|on|@)\s+/)[0] ??
+                      row.agentName,
+                  })}
+                </p>
+              )}
+              {!row.lostAt && row.wakeStatus && (
                 <p className="text-meta text-text-2">
                   {t("agentsConnect.wakeMode", { state: row.wakeStatus })}
                 </p>

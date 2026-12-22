@@ -1,6 +1,12 @@
-import { callOp, EventBus, type OpContext, schema } from "@zack/core";
+import {
+  callOp,
+  EventBus,
+  grantDigest,
+  type OpContext,
+  schema,
+} from "@zack/core";
 import { createTestDb } from "@zack/core/testing";
-import { and, eq, isNull } from "drizzle-orm";
+import { and, eq, isNotNull, isNull } from "drizzle-orm";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 
 // Real Better Auth on PGlite: tokens are minted by the provider, not faked.
@@ -92,6 +98,52 @@ async function auth(
 }
 const token = (body: Record<string, string>) =>
   auth("/oauth2/token", { ...body, resource: `${origin}/mcp` }, false);
+
+/** A refresh through the route the server exposes, not Better Auth alone. */
+async function refresh(client: string, refreshToken: string) {
+  const { authRequest } = await import("./http.server");
+  const response = await authRequest(
+    new Request(`${origin}/api/auth/oauth2/token`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/x-www-form-urlencoded",
+        "x-forwarded-for": `192.0.2.${++addresses}`,
+      },
+      body: new URLSearchParams({
+        grant_type: "refresh_token",
+        refresh_token: refreshToken,
+        client_id: client,
+        resource: `${origin}/mcp`,
+      }),
+    }),
+  );
+  return { status: response.status, body: await response.json() };
+}
+/** Lets the hour pass in which a spent refresh token is answered again. */
+const endReplay = (client: string) =>
+  database.db
+    .update(schema.oauthRefreshToken)
+    .set({ rotationReplayExpiresAt: new Date(Date.now() - 1000) })
+    .where(
+      and(
+        eq(schema.oauthRefreshToken.clientId, client),
+        isNotNull(schema.oauthRefreshToken.rotatedAt),
+      ),
+    );
+/** The Inbox rows and the Agents row that say an agent lost its connection. */
+async function lostNotices(client: string) {
+  const human = await humanContext();
+  const [connection] = await database.db
+    .select()
+    .from(schema.agentConnection)
+    .where(eq(schema.agentConnection.clientId, client));
+  const listed = await callOp(human, "connection.list", {});
+  const inbox = await callOp(human, "inbox.list", { includeAllKinds: true });
+  return {
+    lostAt: listed.find((row) => row.id === connection.id)?.lostAt,
+    cards: inbox.filter((row) => row.meta?.connectionId === connection.id),
+  };
+}
 
 async function humanContext(): Promise<OpContext> {
   const { sessionIdentity } = await import("./auth.server");
@@ -277,7 +329,8 @@ it("binds tokens to one approval: a replacement never upgrades old credentials",
   });
   expect(oldRefresh.status).toBe(400);
 
-  // A refresh replay ends the family, including its live access tokens.
+  // Once the hour for a lost answer is over, a refresh replay ends the
+  // family, including its live access tokens.
   const rotated = await (
     await token({
       grant_type: "refresh_token",
@@ -288,6 +341,7 @@ it("binds tokens to one approval: a replacement never upgrades old credentials",
   expect(await whoIs(rotated.access_token)).toMatchObject({
     handle: "zweiter-toni",
   });
+  await endReplay(client);
   const replay = await token({
     grant_type: "refresh_token",
     refresh_token: second.refresh_token,
@@ -432,6 +486,7 @@ it("ends every access token of a replayed family, also narrowed ones", async () 
     held("session.receipt", { batch: crypto.randomUUID(), status: "handed" }),
   ];
   await Promise.all(writes.map((w) => w.ready));
+  await endReplay(client);
   const replay = await token({
     grant_type: "refresh_token",
     refresh_token: issued.refresh_token,
@@ -443,6 +498,125 @@ it("ends every access token of a replayed family, also narrowed ones", async () 
     await Promise.all(writes.map(async (w) => (await w.response).status)),
   ).toEqual([401, 401]);
   expect(await whoIs(narrowed.access_token)).toBeNull();
+}, 60_000);
+
+it("answers a refresh again whose answer was lost, for an hour and only while connected", async () => {
+  const client = await register("Codex auf reisebox", "zack-cli");
+  const issued = await approve(client, { name: "Reisend", access: "read" });
+  const first = await refresh(client, issued.refresh_token);
+  expect(first.status).toBe(200);
+
+  // The client never got it and asks with the token it still has.
+  const again = await refresh(client, issued.refresh_token);
+  expect(again.body.refresh_token).toBe(first.body.refresh_token);
+  expect(await whoIs(again.body.access_token)).toMatchObject({
+    handle: "reisend-toni",
+  });
+
+  // Twenty minutes later the first answer's access token is over. What
+  // arrives is usable anyway, also when that answer is lost once more.
+  const row = eq(
+    schema.oauthRefreshToken.token,
+    grantDigest(issued.refresh_token),
+  );
+  vi.useFakeTimers({ toFake: ["Date"], now: Date.now() + 20 * 60_000 });
+  try {
+    const late = await refresh(client, issued.refresh_token);
+    expect(late.status).toBe(200);
+    expect(late.body.expires_in).toBeGreaterThan(800);
+    expect(late.body.refresh_token).not.toBe(first.body.refresh_token);
+    const later = await refresh(client, issued.refresh_token);
+    expect(later.body.refresh_token).toBe(late.body.refresh_token);
+    expect(await whoIs(later.body.access_token)).toMatchObject({
+      handle: "reisend-toni",
+    });
+    // Nobody lost anything: no notice.
+    expect(await lostNotices(client)).toEqual({ lostAt: null, cards: [] });
+    // Another client cannot use it.
+    const other = await register("Fremd auf reisebox", "zack-cli");
+    expect((await refresh(other, issued.refresh_token)).status).toBe(400);
+  } finally {
+    vi.useRealTimers();
+  }
+  const [stored] = await database.db
+    .select()
+    .from(schema.oauthRefreshToken)
+    .where(row);
+  expect(stored.rotationReplayResponse).toBeTruthy();
+  expect(stored.rotationReplayResponse).not.toContain(first.body.refresh_token);
+
+  // Disconnected on purpose: the replay ends at once, and nobody is told.
+  const [connection] = await database.db
+    .select()
+    .from(schema.agentConnection)
+    .where(eq(schema.agentConnection.clientId, client));
+  await callOp(await humanContext(), "connection.revoke", {
+    id: connection.id,
+  });
+  const revoked = await refresh(client, issued.refresh_token);
+  expect(revoked.status).toBe(400);
+  expect(revoked.body.access_token).toBeUndefined();
+  expect((await lostNotices(client)).cards).toEqual([]);
+}, 60_000);
+
+it("leaves a GET of the token endpoint to Better Auth", async () => {
+  const { authRequest } = await import("./http.server");
+  const response = await authRequest(
+    new Request(`${origin}/api/auth/oauth2/token`),
+  );
+  expect(response.status).toBeGreaterThanOrEqual(400);
+  expect(response.status).toBeLessThan(500);
+});
+
+it("never serves a replay for a connection that ended, even while its token rows remain", async () => {
+  const client = await register("Codex auf restbox", "zack-cli");
+  const issued = await approve(client, { name: "Rest", access: "read" });
+  expect((await refresh(client, issued.refresh_token)).status).toBe(200);
+  await database.db
+    .update(schema.agentConnection)
+    .set({ revokedAt: new Date().toISOString() })
+    .where(eq(schema.agentConnection.clientId, client));
+  const replay = await refresh(client, issued.refresh_token);
+  expect(replay.status).toBe(400);
+  expect(replay.body.access_token).toBeUndefined();
+});
+
+it("tells the agent's person once that it lost its connection, until it is back", async () => {
+  const client = await register("Codex auf fundbox", "zack-cli");
+  const issued = await approve(client, { name: "Verloren", access: "read" });
+  expect((await refresh(client, issued.refresh_token)).status).toBe(200);
+  await whoIs(issued.access_token);
+  // A stranger's guess against a healthy connection says nothing.
+  expect((await refresh(client, "guess")).status).toBe(400);
+  expect(await lostNotices(client)).toEqual({ lostAt: null, cards: [] });
+
+  // The answer was lost and the laptop came back after the hour.
+  await endReplay(client);
+  for (let tries = 0; tries < 3; tries++)
+    expect((await refresh(client, issued.refresh_token)).status).toBe(400);
+  const { lostAt, cards } = await lostNotices(client);
+  expect(lostAt).toBeTruthy();
+  expect(cards).toHaveLength(1);
+  expect(cards[0]).toMatchObject({ role: "blocker", kind: "agent_connected" });
+  expect(cards[0].title).toContain("Codex auf fundbox (@verloren-toni)");
+  expect(JSON.stringify(cards[0])).not.toContain(issued.refresh_token);
+
+  // Read once, it does not come back while the old client keeps asking.
+  await callOp(await humanContext(), "inbox.clear", { id: cards[0].id });
+  expect((await refresh(client, issued.refresh_token)).status).toBe(400);
+  expect((await lostNotices(client)).cards).toEqual([]);
+  await database.db
+    .update(schema.inboxItem)
+    .set({ clearedAt: null, action: "reconnect" })
+    .where(eq(schema.inboxItem.id, cards[0].id));
+
+  // Connected again from the same machine: a new client, whose name carries
+  // the CLI's suffix. The old row and its card are gone.
+  const back = await register("Codex auf fundbox @ 1a2b3c", "zack-cli");
+  await approve(back, { agent: "verloren-toni", access: "read" });
+  const after = await lostNotices(client);
+  expect(after).toEqual({ lostAt: undefined, cards: [] });
+  expect((await lostNotices(back)).lostAt).toBeNull();
 }, 60_000);
 
 it("applies a downgrade that lands while a write waits for its body", async () => {
