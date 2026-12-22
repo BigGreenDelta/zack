@@ -33,6 +33,8 @@ export type CrmContact = {
   valueCents: number | null;
   nextStep: string | null;
   nextStepOn: string | null;
+  /** The open task the next step is; none for one typed before it became a task. */
+  nextStepTask: number | null;
   ownerId: string | null;
   notes: string | null;
   createdAt: string;
@@ -107,7 +109,8 @@ export type LogInput = {
   occurredAt?: string;
   meetingId?: string | null;
   advanceStage?: boolean;
-  createFollowUpTask?: { title: string; dueOn?: string; assignee?: string };
+  nextStep?: string;
+  nextStepOn?: string;
 };
 
 export class CrmError extends Error {

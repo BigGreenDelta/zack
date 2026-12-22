@@ -7,6 +7,7 @@ import {
   isNotNull,
   isNull,
   not,
+  notExists,
   notInArray,
   or,
   type SQLWrapper,
@@ -1304,6 +1305,13 @@ async function openTwin(
         assigneeId
           ? eq(s.task.assigneeId, assigneeId)
           : isNull(s.task.assigneeId),
+        // "Call back" for one contact is not the same work for another.
+        notExists(
+          ctx.db
+            .select({ id: s.crmContact.id })
+            .from(s.crmContact)
+            .where(eq(s.crmContact.nextTaskId, s.task.id)),
+        ),
       ),
     )
     .orderBy(s.task.num);
@@ -1411,6 +1419,16 @@ const get = defineOp({
       .from(s.routineRun)
       .innerJoin(s.routine, eq(s.routineRun.routineId, s.routine.id))
       .where(eq(s.routineRun.taskId, task.id));
+    // The contact whose next step this task is.
+    const [contact] = await ctx.db
+      .select({
+        id: s.crmContact.id,
+        name: s.crmContact.name,
+        project: s.project.slug,
+      })
+      .from(s.crmContact)
+      .innerJoin(s.project, eq(s.project.id, s.crmContact.projectId))
+      .where(eq(s.crmContact.nextTaskId, task.id));
     const comments = await ctx.db
       .select({
         id: s.comment.id,
@@ -1441,6 +1459,7 @@ const get = defineOp({
       routine: routine
         ? { ...routine, assetId: areas.asse ? routine.assetId : null }
         : null,
+      contact: contact ?? null,
       comments,
       trackedSeconds: seconds,
       timing: running.map(({ actor }) => actor),

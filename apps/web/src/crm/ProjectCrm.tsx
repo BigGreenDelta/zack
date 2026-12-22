@@ -47,14 +47,22 @@ import {
  * and what happened last. One toolbar row, one row per contact below, on the
  * page column's own edges; a row opens the contact's dossier.
  */
-export function ProjectCrm({ project }: { project: Project }) {
+export function ProjectCrm({
+  project,
+  selected,
+  onSelect,
+}: {
+  project: Project;
+  /** The open contact (`?kontakt=`), so a task can lead to it. */
+  selected: string | null;
+  onSelect: (id: string | null) => void;
+}) {
   const copy = useCrmCopy();
   const language = useLanguage();
   const [stage, setStage] = useState<CrmStage | "all">("all");
   const [search, setSearch] = useState("");
   const [archived, setArchived] = useState(false);
   const [creating, setCreating] = useState(false);
-  const [selected, setSelected] = useState<string | null>(null);
   const query = useQuery(contactsQuery(project.slug, archived));
   const contacts = query.data?.contacts ?? [];
   const pipeline = query.data?.pipeline;
@@ -134,7 +142,7 @@ export function ProjectCrm({ project }: { project: Project }) {
             loading={!query.data}
             copy={copy}
             language={language}
-            onOpen={setSelected}
+            onOpen={onSelect}
             onClear={
               filtered
                 ? () => {
@@ -163,12 +171,12 @@ export function ProjectCrm({ project }: { project: Project }) {
         open={creating}
         onOpenChange={setCreating}
         project={project}
-        onOpen={setSelected}
+        onOpen={onSelect}
       />
       <ContactSheet
         contactId={selected}
         preview={preview}
-        onClose={() => setSelected(null)}
+        onClose={() => onSelect(null)}
       />
     </section>
   );

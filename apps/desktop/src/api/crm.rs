@@ -85,6 +85,8 @@ pub struct Contact {
     pub next_step: Option<String>,
     /// `YYYY-MM-DD`.
     pub next_step_on: Option<String>,
+    /// The open task the next step is; none for one typed before it became a task.
+    pub next_step_task: Option<u32>,
     pub notes: Option<String>,
     pub archived_at: Option<String>,
     pub owner: Option<Person>,
@@ -185,14 +187,6 @@ pub struct NewContact {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct FollowUp {
-    pub title: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub due_on: Option<String>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
 pub struct LogEntry {
     pub contact_id: String,
     pub kind: Kind,
@@ -201,49 +195,23 @@ pub struct LogEntry {
     pub summary: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub meeting_id: Option<String>,
+    /// What comes next: it replaces the contact's next step.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub create_follow_up_task: Option<FollowUp>,
+    pub next_step: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next_step_on: Option<String>,
 }
 
-/// The longest title the server takes for an entry and for a task made from it.
+/// The contact a task is the next step of (`task.get`).
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct ContactRef {
+    pub id: String,
+    pub name: String,
+    pub project: String,
+}
+
+/// The longest title the server takes for an entry.
 pub const TITLE_MAX: usize = 200;
-/// A log entry's summary, as the server's schema caps it (`packages/core/src/crm.ts`).
-
-impl LogEntry {
-    /// The contact's next step as a task, due on its day. It is logged as a note, so the
-    /// contact's history leads to the task; the stage stays. `None` without a next step.
-    pub fn next_step(contact: &Contact) -> Option<Self> {
-        let step = contact.next_step.as_deref().map(str::trim).filter(|step| !step.is_empty())?;
-        let title = shorten(step, TITLE_MAX);
-        Some(Self {
-            contact_id: contact.id.clone(),
-            kind: Kind::Note,
-            // A next step may be longer than a title: the entry then keeps all of it.
-            summary: (title != step).then(|| step.to_owned()),
-            create_follow_up_task: Some(FollowUp { title: title.clone(), due_on: contact.next_step_on.clone() }),
-            title,
-            meeting_id: None,
-        })
-    }
-}
-
-/// `text` within `max` UTF-16 units (as the server counts), cut after a word.
-fn shorten(text: &str, max: usize) -> String {
-    if text.encode_utf16().count() <= max {
-        return text.to_owned();
-    }
-    let mut end = 0;
-    let mut units = 1; // the ellipsis
-    for (at, c) in text.char_indices() {
-        units += c.len_utf16();
-        if units > max {
-            break;
-        }
-        end = at + c.len_utf8();
-    }
-    let cut = text[..end].rfind(char::is_whitespace).filter(|at| *at > end / 2).unwrap_or(end);
-    format!("{}…", text[..cut].trim_end())
-}
 
 #[derive(Clone, Debug)]
 pub enum CrmEdit {
@@ -502,24 +470,24 @@ mod tests {
     }
 
     #[test]
-    fn the_next_step_becomes_a_task_due_on_its_day() {
-        let mut contact = Contact { id: "c1".into(), next_step: Some("Angebot schicken".into()), next_step_on: Some("2027-01-15".into()), ..Contact::default() };
+    fn an_entry_carries_what_comes_next_and_a_task_its_contact() {
+        let entry = LogEntry {
+            contact_id: "c1".into(),
+            kind: Kind::Call,
+            title: "Rückruf".into(),
+            summary: None,
+            meeting_id: None,
+            next_step: Some("Angebot schicken".into()),
+            next_step_on: Some("2027-01-15".into()),
+        };
         assert_eq!(
-            CrmEdit::Log(LogEntry::next_step(&contact).unwrap()).body(),
-            json!({
-                "contactId": "c1", "kind": "note", "title": "Angebot schicken",
-                "createFollowUpTask": { "title": "Angebot schicken", "dueOn": "2027-01-15" },
-            })
+            CrmEdit::Log(entry).body(),
+            json!({ "contactId": "c1", "kind": "call", "title": "Rückruf", "nextStep": "Angebot schicken", "nextStepOn": "2027-01-15" })
         );
-        // The server takes 300 units for a step but 200 for a title.
-        let long = "Lange Schritte brauchen Platz 🎭 ".repeat(9);
-        contact.next_step = Some(long.trim().to_owned());
-        contact.next_step_on = None;
-        let entry = LogEntry::next_step(&contact).unwrap();
-        assert!(entry.title.encode_utf16().count() <= TITLE_MAX && entry.title.ends_with('…'), "{}", entry.title);
-        assert_eq!(entry.summary.as_deref(), Some(long.trim()));
-        contact.next_step = Some("  ".into());
-        assert!(LogEntry::next_step(&contact).is_none());
+        let task: Task = serde_json::from_value(json!({
+            "id": "t", "num": 61, "title": "Angebot schicken", "status": "todo", "priority": "mid", "contact": { "id": "c1", "name": "Marlene Voss", "project": "farnquadrat" },
+        })).unwrap();
+        assert_eq!(task.contact.map(|c| (c.id, c.project)), Some(("c1".into(), "farnquadrat".into())));
     }
 
     #[test]

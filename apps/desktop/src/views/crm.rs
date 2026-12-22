@@ -286,18 +286,20 @@ pub struct Log {
     pub title: TextEdit,
     pub summary: TextEdit,
     pub meeting: Option<MeetingRef>,
-    pub follow: bool,
-    pub task: TextEdit,
+    pub step: TextEdit,
     pub due: Day,
 }
 
 impl Log {
     fn has_text(&self) -> bool {
-        [&self.title, &self.summary, &self.task].iter().any(|edit| !edit.text.trim().is_empty())
+        [&self.title, &self.summary, &self.step].iter().any(|edit| !edit.text.trim().is_empty())
     }
 
-    pub fn ready(&self) -> bool {
-        !self.title.text.trim().is_empty() && (!self.follow || !self.task.text.trim().is_empty() && !matches!(self.due.read, Read::Bad(_)))
+    /// `moves`: the contact has a next step a day alone can move.
+    pub fn ready(&self, moves: bool) -> bool {
+        !self.title.text.trim().is_empty()
+            && !matches!(self.due.read, Read::Bad(_))
+            && (moves || !self.step.text.trim().is_empty() || self.due.edit.text.trim().is_empty())
     }
 }
 
@@ -308,12 +310,17 @@ pub struct Open {
     pub log: Log,
 }
 
+impl Open {
+    pub fn can_log(&self) -> bool {
+        self.log.ready(matches!(&self.dossier, Some(Ok(dossier)) if dossier.contact.next_step.is_some()))
+    }
+}
+
 /// Pressed before the server had read a typed day: goes on once it has.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Wait {
     Create,
     Log,
-    Task,
 }
 
 #[derive(Default)]
@@ -345,7 +352,7 @@ pub enum Action {
     /// The contact as it was, for a write the server refuses.
     Changed(Option<Box<Contact>>),
     Archived,
-    Logged { id: String, composer: bool },
+    Logged(String),
 }
 
 /// What a picker sets.
@@ -606,13 +613,12 @@ impl State {
             self.crm_store_fields(focused.as_deref());
         }
         if let Some(wait) = self.projects.crm.wait {
-            let slot = match wait { Wait::Create => DaySlot::New, Wait::Log => DaySlot::Due, Wait::Task => DaySlot::Step };
+            let slot = match wait { Wait::Create => DaySlot::New, Wait::Log => DaySlot::Due };
             if self.projects.crm.day(slot).is_none_or(|day| !day.waits()) {
                 self.projects.crm.wait = None;
                 match wait {
                     Wait::Create => self.crm_create(tx),
                     Wait::Log => self.crm_log(tx),
-                    Wait::Task => self.crm_task_from_open(tx),
                 }
             }
         }
@@ -633,13 +639,12 @@ impl State {
         let crm = &mut self.projects.crm;
         crm.flying = false;
         match (action, &outcome.crm) {
-            (Action::Logged { id, composer }, Some(Saved::Logged { task })) => {
-                if composer && let Some(open) = crm.open.as_mut().filter(|open| open.id == id) {
+            (Action::Logged(id), Some(Saved::Logged { task })) => {
+                if let Some(open) = crm.open.as_mut().filter(|open| open.id == id) {
                     open.log = Log { kind: open.log.kind, ..Log::default() };
                 }
                 let notice = match task {
-                    Some(num) if composer => messages::desktop_crm_logged_task(num),
-                    Some(num) => messages::desktop_crm_task_created(num),
+                    Some(num) => messages::desktop_crm_logged_task(num),
                     None => messages::desktop_crm_logged().into(),
                 };
                 // The history, which then shows the entry and its task.
@@ -674,7 +679,13 @@ impl State {
                         let notice = if archived { messages::desktop_crm_archived } else { messages::desktop_crm_restored };
                         self.notice(notice(&contact.name), false);
                     }
-                    _ => {}
+                    Action::Changed(before) => {
+                        let had = before.and_then(|before| before.next_step_task);
+                        if let Some(num) = contact.next_step_task.filter(|num| Some(*num) != had) {
+                            self.notice(messages::crm_task_created(num), false);
+                        }
+                    }
+                    Action::Logged(_) => {}
                 }
             }
             _ => crm.busy = false,
@@ -791,11 +802,11 @@ impl State {
     }
 
     pub fn crm_log(&mut self, tx: &mut Tx) {
-        let ready = self.projects.crm.open.as_ref().is_some_and(|open| open.log.ready());
-        if !ready || self.projects.crm.busy || self.projects.crm.open.as_ref().is_some_and(|open| open.log.follow) && self.crm_waits(DaySlot::Due, Wait::Log) {
+        let ready = self.projects.crm.open.as_ref().is_some_and(Open::can_log);
+        if !ready || self.projects.crm.busy || self.crm_waits(DaySlot::Due, Wait::Log) {
             return;
         }
-        let Some(open) = self.projects.crm.open.as_ref().filter(|open| open.log.ready()) else { return };
+        let Some(open) = self.projects.crm.open.as_ref().filter(|open| open.can_log()) else { return };
         let log = &open.log;
         let text = |edit: &TextEdit| edit.text.trim().to_owned();
         let entry = LogEntry {
@@ -804,29 +815,26 @@ impl State {
             title: text(&log.title),
             summary: Some(text(&log.summary)).filter(|t| !t.is_empty()),
             meeting_id: log.meeting.as_ref().filter(|_| log.kind == Kind::Meeting).map(|m| m.id.clone()),
-            create_follow_up_task: log.follow.then(|| FollowUp { title: text(&log.task), due_on: log.due.day().map(Into::into) }),
+            next_step: Some(text(&log.step)).filter(|t| !t.is_empty()),
+            next_step_on: log.due.day().map(Into::into),
         };
-        let action = Action::Logged { id: open.id.clone(), composer: true };
+        let action = Action::Logged(open.id.clone());
         self.crm_enqueue(CrmEdit::Log(entry), action, tx);
     }
 
-    /// The open contact's next step as a task, with what was typed a moment ago.
-    pub fn crm_task_from_open(&mut self, tx: &mut Tx) {
-        self.crm_store_fields(None);
-        // A day nobody could read: the task would be due on the old one.
-        if self.projects.crm.day(DaySlot::Step).is_some_and(|day| matches!(day.read, Read::Bad(_))) {
-            return tx.focus("crm-field-when", true);
-        }
-        if !self.crm_waits(DaySlot::Step, Wait::Task) && let Some(id) = self.projects.crm.open.as_ref().map(|open| open.id.clone()) {
-            self.crm_task(&id, tx);
+    /// Makes a next step typed before steps were tasks one, by saving it again.
+    pub fn crm_task(&mut self, id: &str, tx: &mut Tx) {
+        if let Some(step) = self.projects.crm.contact(id).and_then(|c| c.next_step.clone()) {
+            self.crm_change(id, ContactPatch { next_step: Some(Some(step)), ..ContactPatch::default() });
+            self.crm_send(tx);
         }
     }
 
-    fn crm_task(&mut self, id: &str, tx: &mut Tx) {
-        let entry = self.projects.crm.contact(id).filter(|c| c.archived_at.is_none()).and_then(LogEntry::next_step);
-        if let Some(entry) = entry.filter(|_| !self.projects.crm.busy) {
-            self.crm_enqueue(CrmEdit::Log(entry), Action::Logged { id: id.into(), composer: false }, tx);
-        }
+    /// The contact a task is the next step of, in its project.
+    pub fn crm_show(&mut self, contact: &ContactRef, tx: &mut Tx) {
+        self.show_project(&contact.project, tx);
+        self.show_project_tab(projects::Tab::Crm, tx);
+        self.crm_open(&contact.id, tx);
     }
 
     pub fn crm_open_task(&mut self, num: u32, tx: &mut Tx) {
@@ -989,9 +997,11 @@ fn row_actions(id: &str) -> Actions {
         let own = || id.clone();
         let open = own();
         let mut items = vec![Item::new(messages::desktop_crm_open(), move |s, tx| s.crm_open(&open, tx)).shortcut("list.open")];
-        if !archived && LogEntry::next_step(contact).is_some() {
+        if let Some(num) = contact.next_step_task {
+            items.push(Item::new(messages::desktop_crm_open_task(num), move |s, tx| s.crm_open_task(num, tx)));
+        } else if !archived && contact.next_step.is_some() {
             let id = own();
-            items.push(Item::new(messages::desktop_crm_step_task(), move |s, tx| s.crm_task(&id, tx)).disabled(state.projects.crm.busy));
+            items.push(Item::new(messages::desktop_crm_step_task(), move |s, tx| s.crm_task(&id, tx)));
         }
         for (value, caption, copied) in [
             (&contact.email, messages::desktop_crm_copy_email(), messages::desktop_crm_email_copied as fn() -> &'static str),
@@ -1186,12 +1196,6 @@ fn archived_button(crm: &Crm) -> El {
     })
 }
 
-/// The open task made from the contact's next step, if its last task came from there.
-pub fn step_task(dossier: &Dossier) -> Option<u32> {
-    let title = LogEntry::next_step(&dossier.contact)?.title;
-    dossier.interactions.iter().find(|entry| entry.task_num.is_some()).filter(|entry| entry.title == title)?.task_num
-}
-
 pub mod scenes {
     use super::*;
 
@@ -1216,14 +1220,13 @@ pub mod scenes {
         state.load_crm();
     }
 
-    /// A call with a follow-up task, about to be logged.
+    /// A call and what comes next, about to be logged.
     pub fn log(state: &mut State) {
         contact(state);
         if let Some(open) = &mut state.projects.crm.open {
             open.log.kind = Kind::Call;
-            open.log.follow = true;
             open.log.title.replace_text(messages::desktop_mock_crm_log_call());
-            open.log.task.replace_text(messages::desktop_mock_crm_step_documents());
+            open.log.step.replace_text(messages::desktop_mock_crm_step_documents());
         }
     }
 
@@ -1408,42 +1411,67 @@ mod tests {
         assert_eq!((form.text(Field::Step), form.text(Field::Company)), ("Halb getippt", "Neue Firma"));
     }
 
-    #[test]
-    fn the_next_step_becomes_one_task_and_the_history_leads_to_it() {
-        let (mut state, mut tx) = crm_state();
-        state.crm_open("crm-1", &mut tx);
-        type_into(&mut state, Field::Step, "Vertrag schicken");
-        type_day(&mut state, DaySlot::Step, "irgendwann", &mut tx);
-        state.crm_task_from_open(&mut tx);
-        assert!(server(&mut state, "crm-1").interactions[0].task_num.is_none(), "not with a day nobody can read");
-        type_day(&mut state, DaySlot::Step, "morgen", &mut tx);
-        state.crm_task_from_open(&mut tx);
-        let dossier = server(&mut state, "crm-1");
-        let num = dossier.interactions[0].task_num.unwrap();
-        assert_eq!((dossier.interactions[0].kind, dossier.contact.stage), (Kind::Note, Stage::Proposal));
-        let task = state.model.data.as_ref().unwrap().tasks.iter().find(|t| t.num == num).unwrap();
-        assert_eq!((task.title.as_str(), task.project.as_deref()), ("Vertrag schicken", Some("farnquadrat")));
-        assert_eq!(task.due_on, Some((today_date() + chrono::Days::new(1)).to_string()));
-        let open = state.projects.crm.open.as_ref().unwrap();
-        assert_eq!(step_task(open.dossier.as_ref().unwrap().as_ref().unwrap()), Some(num), "the button now opens the task");
+    fn task(state: &State, num: u32) -> crate::api::Task {
+        state.model.data.as_ref().unwrap().tasks.iter().find(|t| t.num == num).unwrap().clone()
     }
 
     #[test]
-    fn a_logged_meeting_moves_the_stage_and_makes_its_follow_up() {
+    fn the_next_step_is_one_task_that_both_sides_edit() {
         let (mut state, mut tx) = crm_state();
+        // Typed before steps were tasks: text until somebody saves it.
+        assert_eq!(server(&mut state, "crm-3").contact.next_step_task, None);
+        state.crm_task("crm-3", &mut tx);
+        let made = server(&mut state, "crm-3").contact;
+        let first = task(&state, made.next_step_task.unwrap());
+        assert_eq!((Some(&first.title), &first.due_on), (made.next_step.as_ref(), &made.next_step_on));
+        assert_eq!(first.project.as_deref(), Some("farnquadrat"));
+
+        state.crm_open("crm-3", &mut tx);
+        type_into(&mut state, Field::Step, "Vertrag schicken");
+        type_day(&mut state, DaySlot::Step, "morgen", &mut tx);
+        state.crm_field_left();
+        state.poll_crm(1.0, &mut tx);
+        let changed = task(&state, first.num);
+        let tomorrow = (today_date() + chrono::Days::new(1)).to_string();
+        assert_eq!((changed.title.as_str(), changed.due_on.as_deref()), ("Vertrag schicken", Some(tomorrow.as_str())));
+        assert_eq!(server(&mut state, "crm-3").contact.next_step_task, Some(first.num));
+
+        // From the contact to its task and back.
+        state.crm_open_task(first.num, &mut tx);
+        let contact = state.panel.as_ref().unwrap().task.contact.clone().unwrap();
+        assert_eq!((contact.id.as_str(), contact.name.as_str()), ("crm-3", "Aylin Demir"));
+        state.crm_show(&contact, &mut tx);
+        assert!(state.panel.is_none() && state.projects.crm.open.as_ref().is_some_and(|open| open.id == "crm-3"));
+
+        state.task_status(changed, crate::api::Status::Done, &mut tx);
+        let done = server(&mut state, "crm-3").contact;
+        assert_eq!((done.next_step, done.next_step_on, done.next_step_task), (None, None, None));
+    }
+
+    #[test]
+    fn a_logged_meeting_moves_the_stage_and_replaces_the_next_step() {
+        let (mut state, mut tx) = crm_state();
+        state.crm_task("crm-3", &mut tx);
+        let old = server(&mut state, "crm-3").contact.next_step_task.unwrap();
+        state.crm_open("crm-4", &mut tx);
+        state.projects.crm.open.as_mut().unwrap().log.title.replace_text("Erstes Treffen");
+        type_day(&mut state, DaySlot::Due, "2030-01-15", &mut tx);
+        state.crm_log(&mut tx);
+        assert!(server(&mut state, "crm-4").interactions.is_empty(), "a day needs its step");
+
         state.crm_open("crm-3", &mut tx);
         let log = &mut state.projects.crm.open.as_mut().unwrap().log;
         log.title.replace_text("Erstes Treffen");
-        log.follow = true;
-        state.crm_log(&mut tx);
-        assert!(server(&mut state, "crm-3").interactions.is_empty(), "a follow-up needs its text");
-        state.projects.crm.open.as_mut().unwrap().log.task.replace_text("Muster schicken");
+        log.step.replace_text("Muster schicken");
         type_day(&mut state, DaySlot::Due, "2030-01-15", &mut tx);
         state.crm_log(&mut tx);
         let dossier = server(&mut state, "crm-3");
         assert_eq!((dossier.contact.stage, dossier.interactions[0].title.as_str()), (Stage::Meeting, "Erstes Treffen"));
-        let task = state.model.data.as_ref().unwrap().tasks.iter().find(|t| Some(t.num) == dossier.interactions[0].task_num).unwrap();
-        assert_eq!((task.title.as_str(), task.due_on.as_deref()), ("Muster schicken", Some("2030-01-15")));
+        assert_eq!(dossier.contact.next_step.as_deref(), Some("Muster schicken"));
+        assert_eq!(dossier.contact.next_step_task, dossier.interactions[0].task_num);
+        let new = task(&state, dossier.contact.next_step_task.unwrap());
+        assert_eq!((new.title.as_str(), new.due_on.as_deref()), ("Muster schicken", Some("2030-01-15")));
+        assert!(new.num != old && state.model.data.as_ref().unwrap().tasks.iter().all(|t| t.num != old), "the old one is off every list");
         assert!(state.projects.crm.open.as_ref().unwrap().log.title.text.is_empty());
     }
 

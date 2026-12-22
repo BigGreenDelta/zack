@@ -12,11 +12,13 @@ export const crmUsage = `Usage:
   zack crm add --project <slug> --name <name> [--company <company>] [--role <role>]
                [--email <email>] [--phone <phone>] [--stage <stage>] [--value <eur>]
                [--next <text>] [--next-on <YYYY-MM-DD>] [--notes <notes>] [--json]
-  zack crm stage <contactId> <stage> [--next <text>] [--json]
+  zack crm stage <contactId> <stage> [--next <text>] [--next-on <YYYY-MM-DD>] [--json]
   zack crm log <contactId> --title <title> [--kind meeting|call|email|note]
-               [--summary <text>] [--follow-up <taskTitle>] [--json]
+               [--summary <text>] [--next <text>] [--next-on <YYYY-MM-DD>] [--json]
   zack crm show <contactId> [--json]
-Stages: lead, contacted, meeting, proposal, won, lost.`;
+Stages: lead, contacted, meeting, proposal, won, lost.
+--next is a task for the contact's owner, else for you (an agent: its person).
+After log it replaces the contact's next step.`;
 
 const flags: Record<string, string[]> = {
   list: ["project", "stage", "q"],
@@ -33,8 +35,9 @@ const flags: Record<string, string[]> = {
     "next-on",
     "notes",
   ],
-  stage: ["next"],
-  log: ["title", "kind", "summary", "follow-up"],
+  stage: ["next", "next-on"],
+  // --follow-up is the older word for --next here.
+  log: ["title", "kind", "summary", "next", "next-on", "follow-up"],
   show: [],
 };
 function parse(action: string, args: string[]) {
@@ -99,6 +102,7 @@ type Contact = {
   project: { slug: string };
   nextStep: string | null;
   nextStepOn: string | null;
+  nextStepTask?: number | null;
   valueCents: number | null;
   role: string | null;
   phone: string | null;
@@ -132,6 +136,7 @@ const line = (row: Contact) =>
     row.valueCents === null ? null : `${(row.valueCents / 100).toFixed(2)} EUR`,
     row.nextStep,
     row.nextStepOn,
+    row.nextStepTask && `Z-${row.nextStepTask}`,
   ]
     .filter(Boolean)
     .join(" · ");
@@ -227,6 +232,8 @@ async function crmCommand([action, ...args]: string[]) {
         title,
         kind,
         summary,
+        nextStep: fields.next,
+        nextStepOn: fields["next-on"],
         createFollowUpTask:
           follow === undefined ? undefined : { title: follow },
       },
@@ -245,6 +252,11 @@ async function crmCommand([action, ...args]: string[]) {
           nextStepOn,
           valueCents: value === undefined ? undefined : cents(value),
         })
-      : await api<Contact>("contact-update", { id, stage, nextStep });
+      : await api<Contact>("contact-update", {
+          id,
+          stage,
+          nextStep,
+          nextStepOn,
+        });
   return { data, summary: data.name, text: line(data) };
 }

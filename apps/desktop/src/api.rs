@@ -226,6 +226,8 @@ pub struct Task {
     #[serde(default)]
     pub routine: Option<asse::TaskRoutineRef>,
     #[serde(default)]
+    pub contact: Option<crm::ContactRef>,
+    #[serde(default)]
     pub tracked_seconds: i64,
     #[serde(default)]
     pub timing: Vec<String>,

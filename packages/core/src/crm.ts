@@ -3,10 +3,13 @@ import {
   desc,
   eq,
   getTableColumns,
+  inArray,
   isNull,
+  notInArray,
   type SQL,
   sql,
 } from "drizzle-orm";
+import { alias } from "drizzle-orm/pg-core";
 import { z } from "zod";
 import { requireAccess } from "./access.ts";
 import { isAreaOn } from "./areas.ts";
@@ -31,6 +34,7 @@ import {
   recordId,
   searchLike,
   slug,
+  workDay,
 } from "./ops/fields.ts";
 import { callOp } from "./ops/index.ts";
 import { currentWriter } from "./ops/people.ts";
@@ -56,6 +60,7 @@ const person = z
   .pipe(slug);
 const projectKey = z.string().trim().pipe(projectRef);
 const day = date.refine((v) => !v.startsWith("0000-"));
+const step = { nextStep: optional(300), nextStepOn: day.nullish() };
 const fields = z.strictObject({
   name: required(160),
   company: optional(160),
@@ -64,8 +69,7 @@ const fields = z.strictObject({
   phone: optional(60),
   stage: z.enum(crmStages).optional(),
   valueCents: z.int().nonnegative().max(2147483647).nullish(),
-  nextStep: optional(300),
-  nextStepOn: day.nullish(),
+  ...step,
   owner: person.nullish(),
   notes: optional(fieldLimits.crmText),
 });
@@ -90,6 +94,8 @@ const log = z.strictObject({
   occurredAt: datetime.optional(),
   meetingId: recordId.nullish(),
   advanceStage: z.boolean().optional(),
+  ...step,
+  /** The next step, as older clients send it. */
   createFollowUpTask: z
     .strictObject({
       title: required(200),
@@ -149,6 +155,12 @@ async function resolvePerson(db: Db, key: string) {
   return found(row, "Actor");
 }
 
+/** A contact's next step while it is still to be done. */
+const stepTask = alias(task, "next_step_task");
+const nextStep = sql<
+  string | null
+>`coalesce(${stepTask.title}, ${contact.nextStep})`;
+
 function contacts(db: Db, where: SQL | undefined) {
   // One indexed scan per matching contact for both counts and the latest entry.
   const latest = db
@@ -174,6 +186,11 @@ function contacts(db: Db, where: SQL | undefined) {
   return db
     .select({
       ...getTableColumns(contact),
+      nextStep,
+      nextStepOn: sql<
+        string | null
+      >`coalesce(${stepTask.dueOn}::text, ${contact.nextStepOn})`,
+      nextStepTask: stepTask.num,
       owner: { handle: actor.handle, name: actor.name },
       project: { slug: project.slug, name: project.name, color: project.color },
       interactionCount: sql<number>`coalesce(${latest.total},0)`,
@@ -184,6 +201,13 @@ function contacts(db: Db, where: SQL | undefined) {
     .from(contact)
     .innerJoin(project, eq(project.id, contact.projectId))
     .leftJoin(actor, eq(actor.id, contact.ownerId))
+    .leftJoin(
+      stepTask,
+      and(
+        eq(stepTask.id, contact.nextTaskId),
+        notInArray(stepTask.status, ["done", "trash"]),
+      ),
+    )
     .leftJoinLateral(latest, sql`true`)
     .where(and(isNull(project.archivedAt), where))
     .orderBy(desc(contact.updatedAt), desc(contact.id));
@@ -205,7 +229,7 @@ export async function listCrmContacts(
       includeArchived ? undefined : isNull(contact.archivedAt),
       q
         ? searchLike(
-            sql`concat_ws(' ', ${contact.name}, ${contact.company}, ${contact.role}, ${contact.email}, ${contact.phone}, ${contact.nextStep}, ${contact.notes})`,
+            sql`concat_ws(' ', ${contact.name}, ${contact.company}, ${contact.role}, ${contact.email}, ${contact.phone}, ${nextStep}, ${contact.notes})`,
             q,
           )
         : undefined,
@@ -308,12 +332,117 @@ export async function getCrmContact(ctx: OpContext, id: string) {
   return { contact: row, interactions, meetings };
 }
 
+/**
+ * Sets a contact's next step: one open task that the contact links to and
+ * reads its words and day from, so finishing the task clears the step. New
+ * words change that task. After something happened (`replace`) they are a new
+ * task, and the old one goes to the trash.
+ */
+async function setNextStep(
+  tx: OpContext,
+  id: string,
+  patch: { nextStep?: string | null; nextStepOn?: string | null },
+  { assignee, replace }: { assignee?: string; replace?: boolean } = {},
+) {
+  if (patch.nextStep === undefined && patch.nextStepOn === undefined) return;
+  const { db, now } = tx;
+  const row = await one(db, id);
+  const title = patch.nextStep === undefined ? row.nextStep : patch.nextStep;
+  if (title && row.archivedAt)
+    validation("Restore the contact before setting a next step.");
+  const open = row.nextStepTask
+    ? await db.query.task.findFirst({ where: eq(task.num, row.nextStepTask) })
+    : undefined;
+  const reworded = title !== row.nextStep;
+  // A step that comes after another does not inherit its day.
+  const dueOn =
+    replace && reworded ? (patch.nextStepOn ?? null) : patch.nextStepOn;
+  // An agent may reword its own draft. Anything else fails the whole write.
+  if (
+    open &&
+    reworded &&
+    tx.actor.kind === "agent" &&
+    !(title && open.status === "draft" && open.creatorId === tx.actor.id)
+  )
+    forbidden(
+      `Only a person can replace this contact's next step, Z-${open.num}. Nothing was saved.`,
+      `Leave the next step out, or suggest new words with task.update on Z-${open.num}. Once Z-${open.num} is done you can set the next one.`,
+    );
+  let next: { id: string; num: number; title: string } | undefined;
+  if (open && title && !(replace && reworded && tx.actor.kind === "human")) {
+    next = open;
+    const moved = dueOn !== undefined && dueOn !== open.dueOn;
+    if (reworded || moved)
+      next = await callOp(tx, "task.update", { id: open.num, title, dueOn });
+    if (
+      moved &&
+      open.assigneeId &&
+      open.status !== "draft" &&
+      open.status !== "review"
+    )
+      await callOp(tx, "todo.plan", {
+        id: open.num,
+        on: workDay(tx, dueOn),
+      });
+  } else {
+    if (open)
+      await callOp(tx, "task.status", { id: open.num, status: "trash" });
+    if (title)
+      next = await callOp(tx, "task.create", {
+        title,
+        project: row.project.slug,
+        dueOn: dueOn === undefined ? row.nextStepOn : dueOn,
+        assignee: assignee
+          ? (await resolvePerson(db, assignee)).handle
+          : await stepAssignee(tx, row.ownerId),
+      });
+  }
+  await db
+    .update(contact)
+    .set({
+      nextTaskId: next?.id ?? null,
+      nextStep: null,
+      nextStepOn: next ? null : dueOn,
+      updatedAt: now,
+    })
+    .where(eq(contact.id, id));
+  return next;
+}
+
+/** The contact's owner, else whoever typed the step (for an agent, its person). */
+async function stepAssignee(
+  { db, actor: writer }: OpContext,
+  ownerId: string | null,
+) {
+  const typed = (writer.kind === "agent" ? writer.ownerId : null) ?? writer.id;
+  const [person] = await db
+    .select({ handle: actor.handle })
+    .from(actor)
+    .where(
+      and(
+        inArray(actor.id, ownerId ? [ownerId, typed] : [typed]),
+        isNull(actor.disabledAt),
+        isNull(actor.removedAt),
+      ),
+    )
+    .orderBy(desc(eq(actor.id, ownerId ?? typed)))
+    .limit(1);
+  return (person ?? writer).handle;
+}
+
 export async function createCrmContact(
   ctx: OpContext,
   input: z.input<typeof create>,
 ) {
-  const { project: key, owner, ...values } = create.parse(input);
-  return write(ctx, async ({ db, actor, now }) => {
+  const {
+    project: key,
+    owner,
+    nextStep,
+    nextStepOn,
+    ...values
+  } = create.parse(input);
+  return write(ctx, async (tx) => {
+    const { db, actor, now } = tx;
     const project = await resolveProject(db, key);
     const [row] = await db
       .insert(contact)
@@ -326,6 +455,7 @@ export async function createCrmContact(
         updatedAt: now,
       })
       .returning({ id: contact.id });
+    await setNextStep(tx, row.id, { nextStep, nextStepOn });
     return one(db, row.id);
   });
 }
@@ -335,14 +465,16 @@ export async function updateCrmContact(
   id: string,
   patch: z.input<typeof update>,
 ) {
-  const { owner, ...values } = update.parse(patch);
-  return write(ctx, async ({ db, now }) => {
+  const { owner, nextStep, nextStepOn, ...values } = update.parse(patch);
+  return write(ctx, async (tx) => {
+    const { db, now } = tx;
     const row = await one(db, id);
     const ownerId = owner ? (await resolvePerson(db, owner)).id : owner;
     await db
       .update(contact)
       .set({ ...values, ownerId, updatedAt: now })
       .where(eq(contact.id, row.id));
+    await setNextStep(tx, row.id, { nextStep, nextStepOn });
     return one(db, row.id);
   });
 }
@@ -374,6 +506,8 @@ export async function logCrmInteraction(
     occurredAt,
     createFollowUpTask: follow,
     advanceStage,
+    nextStep = follow?.title,
+    nextStepOn = follow?.dueOn,
     ...values
   } = log.parse(input);
   const occurred = occurredAt ? new Date(occurredAt) : undefined;
@@ -399,15 +533,14 @@ export async function logCrmInteraction(
         );
       found(linked, "Meeting");
     }
-    const task = follow
-      ? await callOp(tx, "task.create", {
-          ...follow,
-          project: row.project.slug,
-          assignee: follow.assignee
-            ? (await resolvePerson(db, follow.assignee)).handle
-            : undefined,
-        })
-      : undefined;
+    if (nextStepOn && !nextStep && !row.nextStep)
+      validation("Name the next step for that day.");
+    const task = await setNextStep(
+      tx,
+      row.id,
+      { nextStep, nextStepOn },
+      { assignee: follow?.assignee, replace: true },
+    );
     const [entry] = await db
       .insert(interaction)
       .values({

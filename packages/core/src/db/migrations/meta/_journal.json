@@ -316,6 +316,13 @@
       "when": 1797910484249,
       "tag": "0044_relay_unread",
       "breakpoints": true
+    },
+    {
+      "idx": 45,
+      "version": "7",
+      "when": 1797944528379,
+      "tag": "0045_crm_next_step_task",
+      "breakpoints": true
     }
   ]
 }

@@ -79,10 +79,6 @@
     "en": "{weekday}, {day} {month} {year}",
     "de": "{weekday}, {day}. {month} {year}"
   },
-  "desktopCrm.due": {
-    "en": "Due",
-    "de": "Fällig"
-  },
   "desktopCrm.email": {
     "en": "Email",
     "de": "E-Mail"
@@ -98,14 +94,6 @@
   "desktopCrm.emptyHint": {
     "en": "People, companies and conversations that belong to this project.",
     "de": "Leute, Firmen und Gespräche, die zu diesem Projekt gehören."
-  },
-  "desktopCrm.followUp": {
-    "en": "Create a follow-up task",
-    "de": "Folgeaufgabe erstellen"
-  },
-  "desktopCrm.followUpPlaceholder": {
-    "en": "e.g. Send the proposal to the firm",
-    "de": "z. B. Angebot an Kanzlei schicken"
   },
   "desktopCrm.hideArchived": {
     "en": "Hide archived",
@@ -303,10 +291,6 @@
     "en": "Create next step as task",
     "de": "Nächsten Schritt als Aufgabe anlegen"
   },
-  "desktopCrm.stepToTask": {
-    "en": "Create as task",
-    "de": "Als Aufgabe anlegen"
-  },
   "desktopCrm.summary": {
     "en": "Summary (optional)",
     "de": "Zusammenfassung (optional)"
@@ -314,14 +298,6 @@
   "desktopCrm.tab": {
     "en": "CRM",
     "de": "CRM"
-  },
-  "desktopCrm.task": {
-    "en": "Task",
-    "de": "Aufgabe"
-  },
-  "desktopCrm.taskCreated": {
-    "en": "Task Z-{num} created.",
-    "de": "Aufgabe Z-{num} erstellt."
   },
   "desktopCrm.value": {
     "en": "Value",

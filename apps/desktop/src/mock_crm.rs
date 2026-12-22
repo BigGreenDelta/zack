@@ -116,53 +116,102 @@ impl Mock {
             CrmPage::Contacts { project, archived } => CrmData::Contacts(
                 self.crm.contacts.iter()
                     .filter(|(slug, d)| slug == project && (*archived || d.contact.archived_at.is_none()))
-                    .map(|(_, d)| d.contact.clone())
+                    .map(|(_, d)| self.crm_read(&d.contact))
                     .collect(),
             ),
             CrmPage::Contact(id) => {
                 let meetings = self.crm.meetings.clone();
-                CrmData::Contact(Box::new(Dossier { meetings, ..self.crm.find(id)?.1.clone() }))
+                let dossier = self.crm.find(id)?.1.clone();
+                CrmData::Contact(Box::new(Dossier { meetings, contact: self.crm_read(&dossier.contact), ..dossier }))
             }
             CrmPage::Day(_, text) => CrmData::Day(date_words(text).and_then(|found| found.date)),
         })
+    }
+
+    /// A contact as the server answers it: the next step comes from its open task.
+    fn crm_read(&self, contact: &Contact) -> Contact {
+        let mut contact = contact.clone();
+        match self.data.tasks.iter().find(|t| Some(t.num) == contact.next_step_task && t.status != Status::Trash) {
+            Some(task) => {
+                contact.next_step = Some(task.title.clone());
+                contact.next_step_on.clone_from(&task.due_on);
+            }
+            None => contact.next_step_task = None,
+        }
+        contact
+    }
+
+    /// `setNextStep` in packages/core/src/crm.ts: one task per contact.
+    fn crm_step(&mut self, id: &str, step: Option<Option<String>>, on: Option<Option<String>>, replace: bool) -> Result<Option<u32>> {
+        if step.is_none() && on.is_none() {
+            return Ok(None);
+        }
+        let (project, dossier) = self.crm.find(id)?.clone();
+        let now = self.crm_read(&dossier.contact);
+        let title = step.unwrap_or_else(|| now.next_step.clone());
+        let open = self.data.tasks.iter_mut().find(|t| Some(t.num) == now.next_step_task);
+        let next = match (open, title) {
+            (Some(task), Some(title)) if !replace || task.title == title => {
+                task.title = title;
+                if let Some(on) = on.clone() {
+                    task.due_on = on;
+                }
+                Some(task.num)
+            }
+            (open, title) => {
+                if let Some(task) = open.map(|task| task.clone()) {
+                    self.set_status(&task, Status::Trash);
+                }
+                match title {
+                    Some(title) => {
+                        let due_on = on.clone().unwrap_or(if replace { None } else { now.next_step_on });
+                        let assignee = now.owner.as_ref().and_then(|owner| owner.handle.clone());
+                        self.edit(Edit::Create(NewTask { title, project: Some(project.clone()), due_on, assignee, ..NewTask::default() }))?;
+                        let task = self.data.tasks.last_mut().expect("just made");
+                        task.contact = Some(ContactRef { id: id.into(), name: now.name.clone(), project });
+                        Some(task.num)
+                    }
+                    None => None,
+                }
+            }
+        };
+        let contact = &mut self.crm.find(id)?.1.contact;
+        contact.next_step = None;
+        contact.next_step_on = if next.is_some() { None } else { on.flatten() };
+        contact.next_step_task = next;
+        Ok(next)
+    }
+
+    fn crm_update(&mut self, id: &str, mut patch: ContactPatch) -> Result<Saved> {
+        let (step, on) = (patch.next_step.take(), patch.next_step_on.take());
+        patch.apply(&mut self.crm.find(id)?.1.contact);
+        self.crm_step(id, step, on, false)?;
+        let contact = self.crm.find(id)?.1.contact.clone();
+        Ok(Saved::Contact(Box::new(self.crm_read(&contact))))
     }
 
     pub(super) fn edit_crm(&mut self, edit: CrmEdit) -> Result<Outcome> {
         self.crm.answer()?;
         let saved = match edit {
             CrmEdit::Create(new) => {
-                let mut contact = Contact { id: format!("crm-{}", self.crm.contacts.len() + 1), ..Contact::default() };
-                new.fields.apply(&mut contact);
+                let id = format!("crm-{}", self.crm.contacts.len() + 1);
+                let mut contact = Contact { id: id.clone(), ..Contact::default() };
                 contact.owner = self.data.actor(None, Some(&new.owner)).and_then(|a| person(&a.handle, &a.name));
-                self.crm.contacts.push((new.project, Dossier { contact: contact.clone(), ..Dossier::default() }));
-                Saved::Contact(Box::new(contact))
+                self.crm.contacts.push((new.project, Dossier { contact, ..Dossier::default() }));
+                self.crm_update(&id, new.fields)?
             }
-            CrmEdit::Update { id, patch } => {
-                let contact = &mut self.crm.find(&id)?.1.contact;
-                patch.apply(contact);
-                Saved::Contact(Box::new(contact.clone()))
-            }
+            CrmEdit::Update { id, patch } => self.crm_update(&id, patch)?,
             CrmEdit::Archive { id, archived } => {
                 let contact = &mut self.crm.find(&id)?.1.contact;
                 contact.archived_at = archived.then(|| Utc::now().to_rfc3339());
-                Saved::Contact(Box::new(contact.clone()))
+                let contact = contact.clone();
+                Saved::Contact(Box::new(self.crm_read(&contact)))
             }
             CrmEdit::Log(entry) => {
-                let project = {
-                    let (project, dossier) = self.crm.find(&entry.contact_id)?;
-                    if dossier.contact.archived_at.is_some() {
-                        return Err(ApiError::local(messages::desktop_mock_crm_restore_first()));
-                    }
-                    project.clone()
-                };
-                let task = match entry.create_follow_up_task {
-                    Some(follow) => {
-                        let num = self.next;
-                        self.edit(Edit::Create(NewTask { title: follow.title, project: Some(project), due_on: follow.due_on, ..NewTask::default() }))?;
-                        Some(num)
-                    }
-                    None => None,
-                };
+                if self.crm.find(&entry.contact_id)?.1.contact.archived_at.is_some() {
+                    return Err(ApiError::local(messages::desktop_mock_crm_restore_first()));
+                }
+                let task = self.crm_step(&entry.contact_id, entry.next_step.map(Some), entry.next_step_on.map(Some), true)?;
                 let me = person(&self.data.me.handle, &self.data.me.name);
                 let meeting_title = entry.meeting_id.and_then(|id| self.crm.meetings.iter().find(|m| m.id == id).map(|m| m.title.clone()));
                 let dossier = &mut self.crm.find(&entry.contact_id)?.1;
