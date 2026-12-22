@@ -126,13 +126,5 @@
   "desktopTimeline.sourceTitle": {
     "en": "Source {title}",
     "de": "Quelle {title}"
-  },
-  "desktopTimeline.zoomIn": {
-    "en": "Zoom in on timeline",
-    "de": "Timeline genauer"
-  },
-  "desktopTimeline.zoomOut": {
-    "en": "Zoom out on timeline",
-    "de": "Timeline gröber"
   }
 }

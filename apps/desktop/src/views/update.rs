@@ -49,7 +49,9 @@ pub fn version_line(state: &State) -> El {
 
 pub fn notice(state: &State) -> Option<El> {
     let update = &state.update;
-    let mut group = overlay_sheet(col().key("desktop-update").gap(6.0).padding(10.0).radius(14.0));
+    // In the settings it is a line of the dialog, elsewhere a card of its own.
+    let group = col().key("desktop-update").gap(6.0).items_center();
+    let mut group = if state.settings.is_some() { group.w_full() } else { overlay_sheet(group.padding(10.0).radius(14.0)) };
     let action = match update.status {
         Status::Idle | Status::Current if state.settings.is_some() => {
             if update.status == Status::Current {

@@ -894,34 +894,34 @@ pub fn stage_dot(stage: Stage) -> El {
     }
 }
 
-/// The stage as a button that opens the app's picker.
-pub fn stage_button(key: &str, stage: Stage, caption: &str, pick: Pick) -> El {
+/// The stage as a button that opens the app's picker: a control in a form, plain text in a row.
+pub fn stage_button(key: &str, stage: Stage, caption: &str, pick: Pick, plain: bool) -> El {
     let selected = Stage::ALL.iter().position(|s| *s == stage).unwrap_or(0);
-    row()
+    let button = row()
         .key(key)
         .role("button")
         .label(format!("{caption}: {}", stage.label()))
         .focusable(true)
         .press_on_return()
-        .h(28.0)
-        .px(10.0)
         .gap(7.0)
         .center_y()
-        .radius(999.0)
-        .apply(theme::capsule)
-        .press_scale(0.965)
-        .motion(rune::tok::motion::SNAPPY)
-        .focus_ring(2.0, 2.0, strom().alpha(0.7))
+        .focus_ring(2.0, 1.0, strom().alpha(0.7))
         .on_press_tx(move |s: &mut State, _| s.picker = Some(Picker { pick: crate::Pick::Crm(pick.clone()), selected }))
         .child(stage_dot(stage))
-        .child(label(stage.label(), META_STRONG, text_1()))
-        .child(icon(&icons::CHEVRON, 10.0, text_2()).rotate(std::f32::consts::FRAC_PI_2))
+        .child(label(stage.label(), if plain { META } else { META_STRONG }, text_1()));
+    let down = icon(&icons::CHEVRON, 10.0, text_2()).rotate(std::f32::consts::FRAC_PI_2);
+    if plain {
+        // The chevron says it can be changed once the row is under the pointer.
+        button.h(26.0).px(8.0).mx(-8.0).radius(8.0).hover_fill(fill_2()).child(down.group_opacity(0.0, 1.0))
+    } else {
+        button.h(bar::CONTROL).px(13.0).radius(999.0).apply(theme::capsule).press_scale(0.965).motion(rune::tok::motion::SNAPPY).child(down)
+    }
 }
 
 /// The one chrome button of a surface, with a glyph and a width of its own.
 pub fn chrome_button(state: &State, key: &str, caption: &str, glyph: Option<&'static Icon>, enabled: bool, press: fn(&mut State, &mut Tx)) -> El {
     let width = rune::text::measure(caption, &[], META_STRONG, None).0.ceil() + if glyph.is_some() { 53.0 } else { 32.0 };
-    let mut button = theme::chrome_face(state.art.as_ref(), width, 36.0)
+    let mut button = theme::chrome_face(state.art.as_ref(), width, bar::CONTROL)
         .key(key)
         .role("button")
         .label(caption)
@@ -935,62 +935,48 @@ pub fn chrome_button(state: &State, key: &str, caption: &str, glyph: Option<&'st
     button
 }
 
-fn filter(crm: &Crm) -> El {
-    let mut strip = row().key("crm-stages").role("group").label(messages::desktop_crm_filter()).w_full().gap(2.0).flex_wrap();
-    for stage in std::iter::once(None).chain(Stage::ALL.map(Some)) {
-        let active = crm.stage == stage;
-        let count = crm.contacts().iter().filter(|c| stage.is_none_or(|stage| c.stage == stage)).count();
-        let caption = stage.map_or(messages::desktop_crm_all(), Stage::label);
-        let mut pill = row()
-            .key(format!("crm-stage-{}", stage.map_or(0, |stage| stage as usize + 1)))
-            .role("button")
-            .label(format!("{caption}, {count}"))
-            .a11y_selected(active)
-            .focusable(true)
-            .press_on_return()
-            .h(30.0)
-            .px(11.0)
-            .gap(7.0)
-            .center_y()
-            .radius(999.0)
-            .hover_fill(fill_1())
-            .focus_ring(2.0, 1.0, strom().alpha(0.7))
-            .on_press_tx(move |s: &mut State, _| {
-                let crm = &mut s.projects.crm;
-                crm.stage = stage.filter(|_| !active);
-            })
-            .children(stage.map(stage_dot))
-            .child(label(caption, META_STRONG, if active { text_1() } else { text_2() }))
-            .child(label(count.to_string(), META, text_3()));
-        if active {
-            pill = pill.fill(fill_2()).border(1.0, line_strong());
-        }
-        strip = strip.child(pill);
-    }
-    strip
-}
+/// Fewer contacts than this are read faster than searched, as on the web.
+const SEARCH_FROM: usize = 8;
 
+/// One row: the stage to look at, what all of it is worth, a search once there is enough to
+/// search in, and the way to add someone.
 fn toolbar(state: &State) -> El {
     let crm = &state.projects.crm;
-    let total: i64 = crm.contacts().iter().filter_map(|c| c.value_cents).sum();
-    row().w_full().gap(12.0).center_y()
-        .child(
-            input(&crm.search, "crm-search", messages::desktop_crm_search(), messages::desktop_crm_search())
-                .h(36.0).py(7.0).radius(18.0)
-                .grow(1.0).min_w(120.0).max_w(280.0)
-                .on_edit(|s: &mut State| &mut s.projects.crm.search)
-                .on_input_key(|s: &mut State, event, _| {
-                    let clear = event.key == rune::Key::Escape && !s.projects.crm.search.text.is_empty();
-                    if clear {
-                        s.projects.crm.search.clear();
-                    }
-                    clear
-                }),
+    let caption = crm.stage.map_or(messages::desktop_crm_all(), Stage::label);
+    let stages = bar::menu("crm-stages", caption, crm.stage.is_some(), crm.stage.map(stage_dot), |state| {
+        let crm = &state.projects.crm;
+        let count = |stage: Stage| crm.contacts().iter().filter(|c| c.stage == stage).count();
+        std::iter::once(
+            Item::new(messages::desktop_crm_all(), |s, _| s.projects.crm.stage = None)
+                .checked(crm.stage.is_none())
+                .detail(crm.contacts().len().to_string()),
         )
-        .child(el().grow(1.0))
-        .children((total > 0).then(|| row().key("crm-pipeline").gap(6.0).center_y()
+        .chain(Stage::ALL.into_iter().filter(|stage| crm.stage == Some(*stage) || count(*stage) > 0).map(|stage| {
+            Item::new(stage.label(), move |s, _| s.projects.crm.stage = Some(stage))
+                .checked(crm.stage == Some(stage))
+                .mark(move || stage_dot(stage))
+                .detail(count(stage).to_string())
+        }))
+        .collect()
+    });
+    // The total of all contacts; beside a filter it would read as theirs.
+    let narrowed = crm.stage.is_some() || !crm.search.text.trim().is_empty();
+    let total: i64 = crm.contacts().iter().filter_map(|c| c.value_cents).sum();
+    let searching = crm.contacts().len() >= SEARCH_FROM || !crm.search.text.is_empty();
+    bar::toolbar("crm-tools").child(stages)
+        .children((total > 0 && !narrowed).then(|| row().key("crm-pipeline").px(4.0).gap(6.0).center_y()
             .child(label(messages::desktop_crm_pipeline(), META, text_2()))
             .child(label(money(total), META_STRONG, text_1()))))
+        .children(searching.then(|| bar::search(&crm.search, "crm-search", messages::desktop_crm_search(), 220.0)
+            .on_edit(|s: &mut State| &mut s.projects.crm.search)
+            .on_input_key(|s: &mut State, event, _| {
+                let clear = event.key == rune::Key::Escape && !s.projects.crm.search.text.is_empty();
+                if clear {
+                    s.projects.crm.search.clear();
+                }
+                clear
+            })))
+        .child(el().grow(1.0))
         .child(chrome_button(state, "crm-new", messages::desktop_crm_add(), Some(&icons::PLUS), true, State::crm_new))
 }
 
@@ -1036,7 +1022,7 @@ fn when(contact: &Contact) -> Option<El> {
 
 fn contact_row(state: &State, contact: &Contact, table: bool, neighbours: [Option<String>; 2]) -> El {
     let id = contact.id.clone();
-    let stage = stage_button(&format!("crm-row-stage-{id}"), contact.stage, &messages::desktop_crm_stage_of(&contact.name), Pick::Stage(id.clone()));
+    let stage = stage_button(&format!("crm-row-stage-{id}"), contact.stage, &messages::desktop_crm_stage_of(&contact.name), Pick::Stage(id.clone()), true);
     let value = contact.value_cents.map(|cents| label(money(cents), META, text_1()));
     let base = |e: El| {
         let opened = id.clone();
@@ -1046,8 +1032,8 @@ fn contact_row(state: &State, contact: &Contact, table: bool, neighbours: [Optio
             .focusable(true)
             .press_on_return()
             .w_full()
-            .px(12.0)
-            .py(10.0)
+            .hover_group()
+            .py(11.0)
             .radius(12.0)
             .hover_fill(fill_1())
             .focus_ring(2.0, -1.0, strom().alpha(0.7))
@@ -1067,22 +1053,27 @@ fn contact_row(state: &State, contact: &Contact, table: bool, neighbours: [Optio
     };
     let archived = || contact.archived_at.as_ref().map(|_| label(messages::desktop_crm_archived_mark(), META, text_3()));
     let item = if table {
-        let sub: Vec<&str> = [&contact.company, &contact.role].into_iter().flatten().map(String::as_str).collect();
-        let owner = contact.owner.as_ref().and_then(|o| state.model.data.as_ref()?.actor(None, o.handle.as_deref()));
+        // The role is in the open contact; here the company says who it is.
+        let sub = contact.company.as_ref().or(contact.role.as_ref());
+        // Your own contacts need no face beside them.
+        let owner = contact.owner.as_ref().and_then(|o| {
+            let data = state.model.data.as_ref()?;
+            data.actor(None, o.handle.as_deref()).filter(|owner| owner.id != data.me.id)
+        });
         let mut next = col().grow(1.7).w(0.0).min_w(0.0).gap(1.0);
         if let Some(step) = &contact.next_step {
             next = next.child(label(step, META, text_1()).wrap().max_lines(2));
         }
-        base(row().gap(12.0).center_y())
+        base(row().gap(16.0).items_start())
             .child(col().grow(1.3).w(0.0).min_w(0.0).gap(1.0)
                 .child(row().w_full().gap(8.0).center_y()
                     .child(label(&contact.name, STRONG, text_1()).truncate().shrink().min_w(0.0))
                     .children(archived()))
-                .children((!sub.is_empty()).then(|| label(sub.join(" · "), META, text_2()).truncate())))
+                .children(sub.map(|sub| label(sub, META, text_2()).truncate())))
             .child(row().w(STAGE_W).child(stage))
             .child(next.children(when(contact)))
-            .child(row().w(VALUE_W).justify_end().children(value))
-            .child(row().w(20.0).justify_end().children(owner.map(|owner| avatar(Some(owner), 20.0).help(owner.display()))))
+            .child(col().w(VALUE_W).items_end().gap(4.0).children(value)
+                .children(owner.map(|owner| avatar(Some(owner), 18.0).help(owner.display()))))
     } else {
         let mut head = row().grow(1.0).w(0.0).min_w(0.0).gap(8.0).center_y()
             .child(label(&contact.name, STRONG, text_1()).truncate().shrink().min_w(80.0));
@@ -1091,7 +1082,7 @@ fn contact_row(state: &State, contact: &Contact, table: bool, neighbours: [Optio
         }
         head = head.children(archived());
         let mut item = base(col().gap(5.0))
-            .child(row().w_full().gap(10.0).center_y().child(head).children(value).child(stage));
+            .child(row().w_full().gap(10.0).center_y().child(head).child(stage).children(value));
         if contact.next_step.is_some() || contact.next_step_on.is_some() {
             item = item.child(row().w_full().gap(12.0).items_start()
                 .child(label(contact.next_step.as_deref().unwrap_or_default(), META, text_1()).grow(1.0).w(0.0).min_w(0.0).wrap().max_lines(2))
@@ -1102,15 +1093,15 @@ fn contact_row(state: &State, contact: &Contact, table: bool, neighbours: [Optio
     row_actions(&contact.id).menu(item)
 }
 
-const STAGE_W: f32 = 124.0;
-const VALUE_W: f32 = 92.0;
+const STAGE_W: f32 = 104.0;
+const VALUE_W: f32 = 84.0;
 
 /// The CRM tab of a project's page; `width` is what the page's column leaves it.
 pub fn view(state: &State, width: f32) -> El {
     let crm = &state.projects.crm;
-    let page = col().key("crm").w_full().gap(12.0);
+    let page = col().key("crm").w_full();
     let contacts = match &crm.list {
-        None => return page.child(label(messages::desktop_crm_loading(), BODY, text_2()).role("status").px(12.0).py(24.0)),
+        None => return page.child(label(messages::desktop_crm_loading(), BODY, text_2()).role("status").py(24.0)),
         Some(Err(error)) => {
             return page.child(col().key("crm-error").w_full().py(48.0).gap(12.0).items_center()
                 .child(label(messages::desktop_crm_load_failed(), LEDE, text_1()).role("alert"))
@@ -1129,19 +1120,18 @@ pub fn view(state: &State, width: f32) -> El {
                 .child(label(messages::desktop_crm_empty(name), LEDE, text_1()).wrap().align(rune::Align::Center))
                 .child(label(messages::desktop_crm_empty_hint(), BODY, text_2()).wrap().align(rune::Align::Center)))
             .child(chrome_button(state, "crm-new", messages::desktop_crm_add_first(), Some(&icons::PLUS), true, State::crm_new)))
-            .child(archive_toggle(crm));
+            .child(row().justify_center().child(archived_button(crm)));
     }
     let table = width >= TABLE_MIN;
     let rows = crm.rows();
     let mut list = col().key("crm-list").w_full();
     if table && !rows.is_empty() {
         let head = |text: &str| label(text, EYEBROW, text_3());
-        list = list.child(row().w_full().px(12.0).pb(6.0).gap(12.0)
+        list = list.child(row().w_full().pb(8.0).gap(16.0)
             .child(head(messages::desktop_crm_person()).grow(1.3).w(0.0))
             .child(head(messages::desktop_crm_stage()).w(STAGE_W))
             .child(head(messages::desktop_crm_next()).grow(1.7).w(0.0))
-            .child(row().w(VALUE_W).justify_end().child(head(messages::desktop_crm_value())))
-            .child(el().w(20.0)));
+            .child(row().w(VALUE_W).justify_end().child(head(messages::desktop_crm_value()))));
     }
     for (index, contact) in rows.iter().enumerate() {
         if index > 0 || table {
@@ -1159,15 +1149,19 @@ pub fn view(state: &State, width: f32) -> El {
                 s.projects.crm.search.clear();
             }))));
     }
-    page.child(filter(crm)).child(toolbar(state)).child(list).child(archive_toggle(crm))
+    page.child(toolbar(state)).child(list).child(archive_toggle(crm))
 }
 
 fn archive_toggle(crm: &Crm) -> El {
+    col().w_full().child(el().w_full().h(1.0).fill(line())).child(row().pt(10.0).child(archived_button(crm)))
+}
+
+fn archived_button(crm: &Crm) -> El {
     let caption = if crm.archived { messages::desktop_crm_hide_archived() } else { messages::desktop_crm_show_archived() };
-    row().pt(4.0).child(ghost("crm-archived", caption, None, |s, _| {
+    ghost("crm-archived", caption, None, |s, _| {
         s.projects.crm.archived = !s.projects.crm.archived;
         s.load_crm();
-    }))
+    })
 }
 
 /// The open task made from the contact's next step, if its last task came from there.

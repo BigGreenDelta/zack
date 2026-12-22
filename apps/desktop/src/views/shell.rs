@@ -22,7 +22,7 @@ pub fn help(state: &State, look: Look, (width, height): (f32, f32)) -> El {
             .key(format!("keys-{}", group.key()))
             .w_full()
             .gap(4.0)
-            .child(section(group.title(), None));
+            .child(section(group.title(), None).px(0.0));
         for id in crate::keys::ids().into_iter().filter(|id| shown(id)) {
             let Some(binding) = crate::keys::rows(id).next().filter(|b| b.group == group) else { continue };
             let mut caps = row().gap(4.0).center_y();
@@ -166,18 +166,28 @@ pub fn compact_rail(state: &State, look: Look, insets: rune::ChromeInsets) -> El
         projects = projects.children(rest.into_iter().map(place));
     }
     if let Some(data) = &state.model.data {
-        projects = projects.child(round("rail-new-project", crate::i18n::messages::shell_new_project(), &icons::PLUS, State::new_project_from_rail));
+        if open {
+            projects = projects.child(round("rail-new-project", crate::i18n::messages::shell_new_project(), &icons::PLUS, State::new_project_from_rail));
+        }
         for project in &data.projects {
             let slug = project.slug.clone();
-            let button = round(
-                &format!("project-{slug}"),
-                &project.name,
-                &icons::FOLDER,
-                move |state, tx| {
-                    state.show_project(&slug, tx);
-                },
-            );
-            let button = task_drag::target(button, state, task_drag::Target::project(project));
+            // Each by its own light: a column of folders says nothing.
+            let button = el()
+                .key(format!("project-{slug}"))
+                .role("button")
+                .label(&project.name)
+                .help(&project.name)
+                .focusable(true)
+                .press_on_return()
+                .size(32.0, 28.0)
+                .center()
+                .radius(999.0)
+                .hover_fill(fill_2())
+                .focus_ring(2.0, 1.0, strom().alpha(0.7))
+                .on_press_tx(move |state: &mut State, tx| state.show_project(&slug, tx))
+                .child(bead(project_hue(Some(data), project), 9.0));
+            let open = state.model.screen == Screen::Project && state.model.project.as_deref() == Some(project.slug.as_str());
+            let button = task_drag::target(if open { lit(button) } else { button }, state, task_drag::Target::project(project));
             projects = projects.child(projects::context_menu(button, project));
         }
     }
@@ -195,10 +205,22 @@ pub fn compact_rail(state: &State, look: Look, insets: rune::ChromeInsets) -> El
     .child(top.child(more))
     .child(projects)
     .children(super::time::compact_timer(state))
-    .child(round("rail-new-task", crate::i18n::messages::shell_new_task(), &icons::PLUS, |state: &mut State, tx: &mut Tx| {
-        state.play_user_sound(crate::preferences::Sound::Press);
-        state.open_composer(tx);
-    }))
+    .child(
+        theme::orb(state.art.as_ref(), 32.0)
+            .key("rail-new-task")
+            .role("button")
+            .label(crate::i18n::messages::shell_new_task())
+            .help(crate::i18n::messages::shell_new_task())
+            .focusable(true)
+            .press_on_return()
+            .press_scale(0.94)
+            .focus_ring(2.0, 2.0, strom().alpha(0.7))
+            .on_press_tx(|state: &mut State, tx: &mut Tx| {
+                state.play_user_sound(crate::preferences::Sound::Press);
+                state.open_composer(tx);
+            })
+            .child(icon(&icons::PLUS, 16.0, on_chrome())),
+    )
     .child(round("settings-open", crate::i18n::messages::shell_settings(), &icons::SETTINGS, State::open_settings))
     .children(
         state

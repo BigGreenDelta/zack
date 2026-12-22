@@ -95,7 +95,7 @@ SHOTS = {
     "context-task": ("today", None, menu("task-48"), 0.65),
     "context-project-rail": ("today", "1180x860", menu("project-farnquadrat"), 0.65),
     "context-project": ("projects", None, menu("project-open-farnquadrat"), 0.65),
-    "context-project-header": ("project", None, menu("project-header-edit"), 0.65),
+    "context-project-header": ("project", None, menu("project-header"), 0.65),
     "context-person": ("team", None, menu("person-toni"), 0.65),
     "context-inbox": ("inbox", None, menu("card-inbox-37"), 0.65),
     "context-agent": ("agents", "1180x940", menu("agent-claude-toni"), 0.65),
@@ -109,7 +109,7 @@ SHOTS = {
     "voice": ("composer", None, None, 2.8),
     "context-wiki-collection": ("wiki", None, menu("wiki-section-__general"), 0.65),
     "project-add": ("projects", None, [tap(0.2, "new-project")], 0.9),
-    "project-edit": ("project", None, [tap(0.2, "project-header-edit")], 0.9),
+    "project-edit": ("project", None, [tap(0.2, "project-more"), tap(0.5, "context-3")], 1.2),
     "project-archived": ("projects", "1180x900", [
         tap(0.1, "project-menu-farnquadrat"), tap(0.32, "project-archive-farnquadrat"),
         tap(0.55, "project-confirm"), tap(0.8, "project-archive-view"),

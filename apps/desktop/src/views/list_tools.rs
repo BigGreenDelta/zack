@@ -38,7 +38,7 @@ pub fn table(state: &State, tasks: &[&Task], available_width: f32) -> El {
             cell.w(width).min_w(0.0).shrink()
         }
     };
-    let mut headings = row().w_full().gap(4.0).px(6.0).center_y();
+    let mut headings = row().w_full().gap(4.0).px(16.0).center_y();
     for (index, (column, width)) in columns.into_iter().enumerate() {
         let marker = match state.model.sort {
             Some((selected, false)) if selected == column => " ↑",
@@ -104,7 +104,7 @@ pub fn table(state: &State, tasks: &[&Task], available_width: f32) -> El {
             .press_on_return()
             .w_full()
             .h(36.0)
-            .px(6.0)
+            .px(16.0)
             .gap(4.0)
             .center_y()
             .radius(8.0)
@@ -137,7 +137,7 @@ pub fn table(state: &State, tasks: &[&Task], available_width: f32) -> El {
     }
     col()
         .key("table-viewport")
-        .mb(78.0)
+        .mb(16.0)
         .w_full()
         .grow(1.0)
         .min_h(0.0)
@@ -191,7 +191,8 @@ pub fn trash(state: &State) -> El {
     let mut column = col()
         .key("trash-section")
         .w_full()
-        .mt(26.0)
+        .px(16.0)
+        .mt(22.0)
         .gap(8.0)
         .child(row().child(ghost(
             "toggle-trash",

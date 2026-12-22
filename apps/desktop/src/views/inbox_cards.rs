@@ -42,7 +42,7 @@ pub fn sender_head(state: &State, item: &InboxItem, eyebrow: &str, eyebrow_color
     .truncate();
     let mut sub = row().gap(6.0).center_y().min_w(0.0);
     if let Some(relation) = sender.relation() {
-        sub = sub.child(label(relation, META_STRONG, theme::agent_ink()).truncate());
+        sub = sub.child(label(relation, META, text_2()).truncate());
     }
     if let Some(agent) = &item.assignment_agent {
         let via = crate::i18n::messages::task_handover_via_agent(agent);
@@ -667,9 +667,10 @@ fn burst_body(state: &State, item: &InboxItem, interactive: bool, open: bool) ->
                 s.tick_draft(&card, &row_id)
             }).grow(1.0).min_w(0.0));
         if let Some(num) = draft.task.as_ref().map(|t| t.num) {
-            line = line.child(super::ghost(&format!("burst-open-{}", draft.id), &m::desktop_inbox_open_task_ref(num), None, move |s, tx| {
+            let caption = m::desktop_inbox_open_task_ref(num);
+            line = line.child(bar::link_frame(&format!("burst-open-{}", draft.id), &caption, move |s: &mut State, tx: &mut Tx| {
                 s.open_task(num, tx)
-            }));
+            }).help(&caption).mr(0.0).child(label(format!("Z-{num}"), MONO, text_2())).child(icon(&icons::CHEVRON, 11.0, text_3())));
         }
         body = body.child(line);
     }
@@ -795,12 +796,12 @@ fn digest_body(state: &State, item: &InboxItem, interactive: bool, open: bool, r
             continue;
         }
         let (badge, tone) = match line.kind.as_str() {
-            "doc_suggestion" => (m::web_inbox_digest_suggestion(), if plain() { bernstein() } else { hex("#e8c66a") }),
+            "doc_suggestion" => (m::web_inbox_digest_suggestion(), text_1()),
             "doc_draft" => (m::web_inbox_digest_draft(), text_2()),
-            "stale_doc" => (m::web_inbox_digest_stale(), glut()),
+            "stale_doc" => (m::web_inbox_digest_stale(), glut_ink()),
             "dormant_project" => (m::web_inbox_digest_dormant(), text_2()),
-            "task_duplicates" => (m::web_inbox_digest_duplicates(), glut()),
-            "fact_flag" => (m::web_inbox_digest_fact_flag(), glut()),
+            "task_duplicates" => (m::web_inbox_digest_duplicates(), glut_ink()),
+            "fact_flag" => (m::web_inbox_digest_fact_flag(), glut_ink()),
             _ => (m::web_inbox_digest_lint(), text_2()),
         };
         let mut text = col().grow(1.0).min_w(0.0).gap(2.0);
@@ -1035,41 +1036,17 @@ pub fn switch(state: &State) -> El {
     let waiting = state.model.waiting();
     let review = state.model.data.as_ref().is_some_and(|data| data.area_review.is_some());
     let noted = state.model.records().len() + state.model.harvests().len() + usize::from(review);
-    let pill = |key: &'static str, caption: String, active: bool, agents: bool| {
-        let mut pill = row()
-            .key(key)
-            .role("tab")
-            .label(caption.clone())
-            .a11y_selected(active)
-            .focusable(true)
-            .press_on_return()
-            .h(32.0)
-            .px(13.0)
-            .gap(7.0)
-            .center_y()
-            .radius(999.0)
-            .hover_fill(fill_1())
-            .on_press_tx(move |state: &mut State, tx| {
-                if state.inbox_ui.notiert != (key == "inbox-tab-notiert") {
-                    state.toggle_records(tx);
-                }
-            });
-        if agents {
-            pill = pill.child(icon(&icons::SPARK, 12.0, hex(theme::SCHIMMER[0])));
-        }
-        pill = pill.child(label(caption, META_STRONG, if active { text_1() } else { text_2() }));
-        if active { lit(pill) } else { pill }
+    let tab = |key: &'static str, caption: String, active: bool| {
+        bar::segment(key, &caption, &caption, active, move |state: &mut State, tx| {
+            if state.inbox_ui.notiert != (key == "inbox-tab-notiert") {
+                state.toggle_records(tx);
+            }
+        }).role("tab")
     };
-    row()
-        .key("inbox-switch")
-        .w_full()
-        .px(16.0)
-        .pb(14.0)
-        .gap(6.0)
-        .center_y()
-        .child(pill("inbox-tab-pile", crate::i18n::messages::inbox_for_you(waiting as i64), !state.inbox_ui.notiert, false))
-        .child(pill("inbox-tab-notiert", crate::i18n::messages::inbox_noted_tab(noted as i64), state.inbox_ui.notiert, true))
-
+    row().key("inbox-switch").w_full().px(16.0).pb(16.0).gap(8.0).center_y().child(bar::segments(vec![
+        tab("inbox-tab-pile", crate::i18n::messages::inbox_for_you(waiting as i64), !state.inbox_ui.notiert),
+        tab("inbox-tab-notiert", crate::i18n::messages::inbox_noted_tab(noted as i64), state.inbox_ui.notiert),
+    ]).role("tablist"))
 }
 
 /// A request a link opened that no longer waits (`zack://inbox/<id>`): the asking agent's
@@ -1134,7 +1111,7 @@ pub fn receipt(state: &State) -> Option<El> {
     let (glyph, color, line) = if receipt.sending {
         (&icons::CLOCK, text_2(), m::desktop_inbox_sending(&receipt.title))
     } else {
-        (&icons::CHECK, strom(), receipt.text.clone())
+        (&icons::CHECK, text_2(), receipt.text.clone())
     };
     Some(
         row()
@@ -1157,10 +1134,9 @@ pub fn records(state: &State, look: Look) -> El {
     let records = state.model.records();
     let mut column = col().key("inbox-records").w_full().gap(10.0).px(16.0);
     let intro = col().grow(1.0).min_w(0.0).gap(4.0)
-        .child(label(m::web_inbox_noted(), TITLE, text_1()))
         .child(label(
             m::web_inbox_noted_sentence(),
-            BODY,
+            META,
             text_2(),
         ).wrap());
     let mut top = row().w_full().gap(16.0).center_y().child(intro);
@@ -1228,7 +1204,7 @@ pub fn records(state: &State, look: Look) -> El {
         let toggle = source.clone();
         let mut batch = col().key(format!("harvest-{source}")).w_full().gap(6.0).child(
             tile(row().w_full().min_h(52.0).px(12.0).py(8.0).gap(10.0).center_y().radius(14.0))
-                .child(icon(&icons::SPARK, 14.0, hex(theme::SCHIMMER[0])))
+                .child(icon(&icons::SPARK, 14.0, text_2()))
                 .child(
                     col().grow(1.0).min_w(0.0).gap(1.0)
                         .child(label(caption, BODY, text_1()).truncate())
@@ -1271,7 +1247,7 @@ pub fn records(state: &State, look: Look) -> El {
                 .child(avatar(actor, 24.0))
                 .child(label(&name, if sender.agent() { TextStyle::new(13.5, 500.0).lh(18.0).mono() } else { META_STRONG }, text_1()));
             if let Some(relation) = sender.relation() {
-                head = head.child(label(relation, META, hex(theme::SCHIMMER[0]).alpha(0.85)));
+                head = head.child(label(relation, META, text_2()));
             }
             group = col().key(format!("records-from-{name}")).w_full().gap(6.0).child(head);
             current = Some(name);

@@ -619,7 +619,7 @@ pub fn review(state: &State, id: &str, proposals: &[&Proposal], decides: bool, s
 
 fn section(key: &str, title: &str, hint: Option<&str>, content: El) -> El {
     col().key(key).w_full().gap(10.0)
-        .child(col().w_full().gap(2.0).px(4.0)
+        .child(col().w_full().gap(2.0)
             .child(label(title, TITLE, text_1()))
             .children(hint.map(|h| label(h, META, text_2()).wrap())))
         .child(content)
@@ -682,18 +682,17 @@ fn task_row(task: &MeetingTask, assignee: bool) -> El {
         .child(chip(label(status_label(&status), META, text_2())))
 }
 
-pub fn view(state: &State, _look: Look, window: (f32, f32)) -> El {
+pub fn view(state: &State, look: Look, window: (f32, f32)) -> El {
     let body = match &state.meetings.open {
         Some(_) => meeting_page(state, window),
         None => list_page(state),
     };
-    col().key("meetings").w_full().grow(1.0).min_h(0.0).px(28.0).items_center()
-        .child(col().w_full().max_w(COLUMN).grow(1.0).min_h(0.0).child(body))
+    super::pages::page(look, "meetings", COLUMN + 32.0, body)
 }
 
 fn list_page(state: &State) -> El {
     let owner = state.owner();
-    let mut body = col().key("meetings-list").w_full().grow(1.0).min_h(0.0).gap(32.0).pb(24.0)
+    let mut body = col().key("meetings-list").w_full().grow(1.0).min_h(0.0).px(16.0).gap(32.0).pb(48.0)
         .scroll(rune::ScrollSpec { stick_bottom: false });
     if let Some(error) = &state.meetings.error {
         body = body.child(error_line(error));
@@ -728,14 +727,12 @@ fn list_page(state: &State) -> El {
         Some(messages::desktop_meetings_one_to_one_visibility()),
         tile(recent.w_full().px(6.0).py(6.0).radius(18.0)),
     ));
-    let right = row().gap(8.0).center_y()
-        .child(ghost("meetings-add", messages::desktop_meetings_add_transcript(), Some(&icons::PLUS), |s, tx| s.open_transcripts(tx)))
-        .child(browser_button());
+    let right = ghost("meetings-add", messages::desktop_meetings_add_transcript(), Some(&icons::PLUS), |s, tx| s.open_transcripts(tx));
     col().w_full().grow(1.0).min_h(0.0)
         .child(header(messages::settings_meetings(), Some(messages::desktop_meetings_automatic_imports().into()), Some(right)))
         // The promise in full, never cut off: the header's line is a single one.
         .child(label(messages::desktop_meetings_privacy_explanation(), BODY, text_2())
-            .key("meetings-promise").wrap().px(4.0).pb(12.0))
+            .key("meetings-promise").wrap().px(16.0).pb(20.0))
         .child(body)
 }
 
@@ -840,22 +837,19 @@ fn rules(state: &State, status: &Status, owner: bool) -> El {
     let settings = &status.settings;
     let busy = state.pending.is_some() || !owner;
     let choice_row = |key: &str, caption: &str, hint: &str, current: &str, choices: Vec<(String, String)>, save: fn(String) -> MeetingEdit| {
-        let mut chips = row().gap(6.0).flex_wrap();
-        for (value, text) in choices {
+        let chips = bar::segments(choices.into_iter().map(|(value, text)| {
             let on = value == current;
-            let edit_value = value.clone();
-            let mut chip = ghost(&format!("{key}-{value}"), &text, on.then_some(&icons::CHECK), move |s, tx| {
-                if !on {
-                    s.meeting_submit(save(edit_value.clone()), Action::Write, tx);
+            bar::segment(&format!("{key}-{value}"), &text, &text, on, {
+                let value = value.clone();
+                move |s, tx| {
+                    if !on {
+                        s.meeting_submit(save(value.clone()), Action::Write, tx);
+                    }
                 }
             })
             .checked(on)
-            .disabled(busy && !on);
-            if on {
-                chip = chip.fill(fill_2()).border(1.0, line_strong());
-            }
-            chips = chips.child(chip);
-        }
+            .disabled(busy && !on)
+        }).collect());
         row().key(key).w_full().gap(16.0).py(12.0).center_y().flex_wrap()
             .child(col().grow(1.0).min_w(200.0)
                 .child(label(caption, STRONG, text_1()))
@@ -1033,7 +1027,7 @@ fn meeting_actions(id: &str) -> super::context::Actions {
 }
 
 fn meeting_page(state: &State, window: (f32, f32)) -> El {
-    let back = row().w_full().pb(6.0).child(ghost("meeting-back", messages::desktop_meetings_all_meetings(), None, |s, tx| {
+    let back = row().w_full().px(16.0).pb(4.0).child(bar::meta_link("meeting-back", messages::desktop_meetings_all_meetings(), |s: &mut State, tx: &mut Tx| {
         s.meetings_back(tx);
     }));
     let meeting = match &state.meetings.one {
@@ -1047,7 +1041,7 @@ fn meeting_page(state: &State, window: (f32, f32)) -> El {
     let id = meeting.id.clone();
     let people: Vec<String> = meeting.people.iter().map(|p| if p.external { messages::desktop_meetings_external_person(&p.name) } else { p.name.clone() }).collect();
     let lede = format!("{} · {} · {}", provider_name(&meeting.provider), when(&meeting.started_at), people.join(", "));
-    let mut body = col().key("meeting-page").w_full().grow(1.0).min_h(0.0).gap(30.0).pb(24.0)
+    let mut body = col().key("meeting-page").w_full().grow(1.0).min_h(0.0).px(16.0).gap(30.0).pb(48.0)
         .scroll(rune::ScrollSpec { stick_bottom: false });
     if let Some(error) = &state.meetings.error {
         body = body.child(error_line(error));
@@ -1131,7 +1125,7 @@ fn meeting_page(state: &State, window: (f32, f32)) -> El {
     body = body.child(filing(state, meeting));
     col().w_full().grow(1.0).min_h(0.0)
         .child(back)
-        .child(header(&meeting.title, Some(lede), Some(browser_button())))
+        .child(header(&meeting.title, Some(lede), None))
         .child(body)
 }
 

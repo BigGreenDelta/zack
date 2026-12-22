@@ -195,10 +195,6 @@
     "en": "Not signed in yet",
     "de": "Noch nicht angemeldet"
   },
-  "webRoutes.teamAgent": {
-    "en": "Agent",
-    "de": "Agent"
-  },
   "webRoutes.teamNow": {
     "en": "Now",
     "de": "Jetzt"

@@ -504,7 +504,7 @@ fn read_body(state: &State, asset: &AssetDetail) -> El {
         let slug = project.slug.clone();
         let mut proj_sec = col().w_full().gap(10.0).child(heading(
             messages::desktop_asse_open_tasks(),
-            Some(text_link("asse-detail-project", messages::desktop_asse_go_to_project(), move |s, tx| {
+            Some(super::bar::text_link("asse-detail-project", messages::desktop_asse_go_to_project(), move |s, tx| {
                 s.close_asset_detail(tx);
                 s.show_project(&slug, tx);
             })),

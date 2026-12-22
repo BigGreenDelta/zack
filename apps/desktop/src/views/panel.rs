@@ -212,7 +212,7 @@ fn people(state: &State, task: &Task) -> El {
                 .on_press_tx(move |s: &mut State, _| {
                     s.picker = Some(Picker { pick: Pick::Assign(pick.clone()), selected: 0 })
                 })
-                .child(avatar(assignee, 40.0))
+                .child(avatar(assignee, 32.0))
                 .child(
                     col()
                         .min_w(0.0)
@@ -289,7 +289,7 @@ fn fields(state: &State, task: &Task) -> El {
         .label(messages::labels_field_weight()),
     );
     let high = task.priority == Priority::High;
-    let mut priority = field(
+    let priority = field(
         "field-priority",
         row()
             .gap(7.0)
@@ -299,9 +299,6 @@ fn fields(state: &State, task: &Task) -> El {
         picker(Pick::Priority(task.clone())),
     )
     .label(messages::desktop_task_detail_priority());
-    if high {
-        priority = priority.fill(glut().alpha(0.14)).border(1.0, glut().alpha(0.45));
-    }
     chips = chips.child(priority);
     let due = task
         .due_on
@@ -329,13 +326,11 @@ fn fields(state: &State, task: &Task) -> El {
             field(
                 "field-plan",
                 row().gap(7.0).center_y()
-                    .child(icon(&icons::TODAY, 13.0, strom()))
+                    .child(icon(&icons::TODAY, 13.0, text_2()))
                     .child(label(messages::desktop_task_detail_planned_day(day), META_STRONG, text_1())),
                 move |s: &mut State, _: &mut Tx| s.open_plan_picker(planned.clone()),
             )
-            .label(messages::desktop_task_detail_planned())
-            .fill(strom().alpha(0.14))
-            .border(1.0, strom().alpha(0.35)),
+            .label(messages::desktop_task_detail_planned()),
         );
     }
     chips = chips.children(super::task_detail::side(state, task));
@@ -346,7 +341,7 @@ fn fields(state: &State, task: &Task) -> El {
                 row()
                     .gap(7.0)
                     .center_y()
-                    .child(icon(&icons::BULB, 13.0, strom()))
+                    .child(icon(&icons::BULB, 13.0, text_2()))
                     .child(label(messages::desktop_task_detail_originating_idea(idea_num), META_STRONG, text_1())),
                 move |s: &mut State, tx| s.open_idea(idea_num, tx),
             )
@@ -504,7 +499,7 @@ fn comment_view(state: &State, data: Option<&crate::api::Snapshot>, task: &Task,
     let mut head = row().gap(8.0).center_y();
     if agent {
         head = head
-            .child(icon(&icons::SPARK, 10.0, hex(SCHIMMER[0])).label(messages::labels_weight_easy_hint()))
+            .child(icon(&icons::SPARK, 10.0, text_2()).label(messages::labels_weight_easy_hint()))
             .child(label(name, MONO.lh(18.0), text_1()));
     } else {
         head = head.child(label(name, META_STRONG, text_1()));
@@ -521,8 +516,8 @@ fn comment_view(state: &State, data: Option<&crate::api::Snapshot>, task: &Task,
             .gap(10.0)
             .radius(14.0)
             .fill(contrast().alpha(0.05))
-            .border(1.0, hex(SCHIMMER[1]).alpha(0.4))
-            .child(label(if resolved { messages::desktop_task_detail_suggestion_resolved() } else { messages::desktop_task_detail_suggestion() }, EYEBROW, hex(SCHIMMER[0])))
+            .border(1.0, line_strong())
+            .child(label(if resolved { messages::desktop_task_detail_suggestion_resolved() } else { messages::desktop_task_detail_suggestion() }, EYEBROW, text_2()))
             .child(patch_view(comment.patch.as_ref(), task));
         if !resolved {
             if let Some(id) = comment.id.clone() {
@@ -550,8 +545,7 @@ fn comment_view(state: &State, data: Option<&crate::api::Snapshot>, task: &Task,
                 .selectable(true)
                 .padding(12.0)
                 .radius(12.0)
-                .fill(contrast().alpha(0.05))
-                .border_sides([0.0, 0.0, 0.0, 2.0], hex(SCHIMMER[1])),
+                .fill(contrast().alpha(0.05)),
         );
     } else {
         content = content.child(label(&comment.body, BODY, text_1()).w_full().wrap().selectable(true));

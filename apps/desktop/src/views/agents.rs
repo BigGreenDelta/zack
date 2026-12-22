@@ -583,7 +583,7 @@ fn caption(title: &str, hint: &str) -> El {
         .child(label(hint, META, text_2()).wrap())
 }
 fn error_line(error: &str) -> El {
-    label(error, META, glut()).wrap().role("status")
+    label(error, META, glut_ink()).wrap().role("status")
 }
 
 fn agent_form(state: &State, name: &TextEdit, handle: &TextEdit) -> El {
@@ -786,7 +786,7 @@ fn tokens(state: &State, actor: Option<String>) -> El {
                                 None,
                                 move |s, tx| s.revoke_agent_token(&button_token, current, tx),
                             )
-                            .children(current.then(|| label(messages::desktop_agents_sign_out(), META, glut())))
+                            .children(current.then(|| label(messages::desktop_agents_sign_out(), META, glut_ink())))
                             .on_focus_change(move |s: &mut State, focused, _| {
                                 if !focused {
                                     s.agents.armed.take_if(|(id, _)| *id == focus_id);
@@ -1022,7 +1022,7 @@ fn submit_policy(state: &mut State, edit: AgentsEdit, agent: Option<String>, pro
 
 fn policy_error(state: &State, agent: Option<&str>, profile: bool) -> Option<El> {
     state.agents.policy_error.as_ref().filter(|(scope, form, _)| scope.as_deref() == agent && *form == profile)
-        .map(|(_, _, error)| label(error, META, glut()).wrap().role("alert"))
+        .map(|(_, _, error)| label(error, META, glut_ink()).wrap().role("alert"))
 }
 
 fn autonomy(state: &State, preset: &str) -> El {
@@ -1030,14 +1030,12 @@ fn autonomy(state: &State, preset: &str) -> El {
     for (mode, caption) in AUTONOMY {
         let caption = caption();
         choices = choices.child(
-            ghost(&format!("autonomy-{mode}"), caption, (preset == mode).then_some(&icons::CHECK), move |state, tx| {
+            super::projects::selected_button(ghost(&format!("autonomy-{mode}"), caption, None, move |state, tx| {
                 submit_policy(state, AgentsEdit::Autonomy(mode), None, false, tx);
-            }).checked(preset == mode)
-                .fill(if preset == mode { strom().alpha(0.16) } else { fill_1() })
-                .disabled(state.pending.is_some()),
+            }).checked(preset == mode).disabled(state.pending.is_some()), preset == mode),
         );
     }
-    tile(col().key("agent-autonomy").w_full().gap(8.0).padding(12.0).radius(18.0))
+    tile(col().key("agent-autonomy").w_full().gap(10.0).padding(16.0).radius(18.0))
         .child(label(messages::desktop_agents_what_can_agents_do(), STRONG, text_1()).wrap())
         .child(choices)
         .children((preset == "approval").then(|| {
@@ -1070,7 +1068,7 @@ fn capabilities(state: &State, agent: &Actor, preset: &str) -> El {
             tx.focus("agent-capability-description", true);
         }
     }).checked(form.is_some()).disabled(state.pending.is_some());
-    let mut group = col().w_full().gap(8.0).child(toggle);
+    let mut group = col().w_full().gap(8.0).child(row().child(toggle));
     let Some(form) = form else { return group };
     let fields = [
         ("agent-capability-description", messages::desktop_agents_capability_description(), &form.description),
@@ -1093,10 +1091,10 @@ fn capabilities(state: &State, agent: &Actor, preset: &str) -> El {
             }).on_submit(save_capabilities),
         );
     }
-    group = group.child(
+    group = group.child(row().child(
         ghost("agent-capability-save", messages::settings_save(), None, save_capabilities)
             .disabled(state.pending.is_some() || form.description.text.trim().is_empty()),
-    );
+    ));
     group = group.children(policy_error(state, Some(&agent.handle), true));
     if state.agents.profile_saved.as_deref() == Some(&agent.handle) {
         group = group.child(label(messages::settings_saved(), META, text_2()).role("status"));
@@ -1107,18 +1105,16 @@ fn capabilities(state: &State, agent: &Actor, preset: &str) -> El {
             continue;
         }
         let current = action_mode(agent, preset, kind);
-        let mut modes = wrap_row();
-        for (mode, label) in [("self", messages::desktop_agents_self()), ("approval", messages::desktop_agents_approval()), ("never", messages::desktop_agents_never())] {
+        let modes = row().child(bar::segments([("self", messages::desktop_agents_self()), ("approval", messages::desktop_agents_approval()), ("never", messages::desktop_agents_never())].into_iter().map(|(mode, label)| {
             let agent = agent.handle.clone();
             let disabled = state.pending.is_some() || (mode == "self" && preset == "approval");
-            modes = modes.child(ghost(&format!("action-policy-{kind}-{mode}"), label, (current == mode).then_some(&icons::CHECK), move |state, tx| {
+            bar::segment(&format!("action-policy-{kind}-{mode}"), label, label, current == mode, move |state, tx| {
                 let edit = AgentsEdit::ActionPolicy { agent: agent.clone(), kind, mode };
                 submit_policy(state, edit, Some(agent.clone()), false, tx);
             }).checked(current == mode)
-                .fill(if current == mode { strom().alpha(0.16) } else { fill_1() })
                 .focusable(!disabled)
-                .disabled(disabled));
-        }
+                .disabled(disabled)
+        }).collect()));
         group = group.child(label(caption, META, text_2()).wrap()).child(modes);
     }
     if state.area_on("keys") {
@@ -1127,7 +1123,7 @@ fn capabilities(state: &State, agent: &Actor, preset: &str) -> El {
     group.children(policy_error(state, Some(&agent.handle), false))
 }
 
-pub fn view(state: &State, _look: Look) -> El {
+pub fn view(state: &State, look: Look) -> El {
     let data = state.model.data.as_ref().unwrap();
     let hero = super::agents_connect::hero(state);
     let visible = visible(data);
@@ -1141,7 +1137,7 @@ pub fn view(state: &State, _look: Look) -> El {
     let mut agents = col().w_full().gap(9.0)
         .child(caption(messages::desktop_agents_your_agents(), messages::desktop_agents_connections_description()))
         .child(super::agents_connect::connections(state, no_agent_tokens))
-        .child(caption(messages::labels_agents(), messages::desktop_agents_agent_identity()));
+        .child(caption(messages::labels_agents(), messages::desktop_agents_agent_identity()).pt(20.0));
     for agent in &visible {
         let owner = agent
             .owner_id
@@ -1157,7 +1153,7 @@ pub fn view(state: &State, _look: Look) -> El {
         } else {
             format!("{} · {owner}", agent.name)
         };
-        let card = tile(col().w_full().gap(8.0).padding(12.0).radius(18.0))
+        let card = tile(col().w_full().gap(10.0).padding(16.0).radius(18.0))
                 .child(
                     row()
                         .w_full()
@@ -1230,8 +1226,6 @@ pub fn view(state: &State, _look: Look) -> El {
                         .w_full()
                         .gap(8.0)
                         .py(7.0)
-                        .pl(10.0)
-                        .border_sides([0.0, 0.0, 0.0, 2.0], hex(SCHIMMER[1]))
                         .child(
                             label(format!("{actor} {text}"), META, text_1())
                                 .grow(1.0)
@@ -1267,11 +1261,10 @@ pub fn view(state: &State, _look: Look) -> El {
     )));
     recent = recent.child(super::handoffs::view(state));
     // As wide as Team and Verlauf, so the tabs stay put when switching between them.
-    col().key("agents").w_full().grow(1.0).min_h(0.0).px(28.0).items_center()
-        .child(col().w_full().max_w(900.0).grow(1.0).min_h(0.0)
-            .child(super::pages::team_bar(Screen::Agents, vec![browser_button()]))
-            .child(label(messages::desktop_agents_agents_intro(), META, text_2()).wrap().px(8.0).pb(16.0))
-            .child(col().key("agents-list").w_full().grow(1.0).min_h(0.0).gap(24.0).pb(24.0)
+    super::pages::page(look, "agents", COLUMN + 32.0,
+        col().w_full().grow(1.0).min_h(0.0)
+            .child(super::pages::team_head(Screen::Agents, messages::desktop_agents_agents_intro().into(), None))
+            .child(col().key("agents-list").w_full().grow(1.0).min_h(0.0).px(16.0).gap(28.0).pb(48.0)
                 .scroll(rune::ScrollSpec { stick_bottom: false })
                 .child(hero)
                 .children(super::agents_connect::consent(state))
@@ -1279,7 +1272,7 @@ pub fn view(state: &State, _look: Look) -> El {
                 .child(recent)
                 .child(col().w_full().gap(8.0)
                     .child(caption(messages::desktop_agents_your_tokens(), messages::desktop_agents_your_tokens_help()))
-                    .child(tile(col().w_full().padding(12.0).radius(18.0)).child(tokens(state, None))))
+                    .child(tile(col().w_full().padding(16.0).radius(18.0)).child(tokens(state, None))))
                 .children(super::agents_runner::machines(state))
                 .children(super::agents_runner::background_ai(state))
                 .child(manual(state))))

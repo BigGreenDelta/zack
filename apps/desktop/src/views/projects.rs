@@ -728,10 +728,10 @@ fn project_row(state: &State, data: &Snapshot, project: &Project, nested: bool) 
         .press_on_return()
         .grow(1.0)
         .min_w(0.0)
-        .px(10.0)
-        .py(7.0)
-        .gap(8.0)
-        .radius(12.0)
+        .px(16.0)
+        .py(9.0)
+        .gap(12.0)
+        .radius(14.0)
         .center_y()
         .hover_fill(fill_1())
         .a11y_selected(selected)
@@ -742,20 +742,16 @@ fn project_row(state: &State, data: &Snapshot, project: &Project, nested: bool) 
             }
         })
         .on_press_tx(commands.handler(messages::desktop_projects_open_project()))
-        .child(bead(project_hue(Some(data), project), 8.0))
+        .child(bead(project_hue(Some(data), project), 9.0))
         .child(
             col()
                 .grow(1.0)
                 .min_w(0.0)
                 .gap(3.0)
                 .child(label(&project.name, STRONG, text_1()).wrap())
-                .child(
+                .children(project.status_text.as_deref().filter(|s| !s.trim().is_empty()).map(|text| {
                     label(
-                        project
-                            .status_text
-                            .as_deref()
-                            .filter(|s| !s.is_empty())
-                            .unwrap_or(messages::desktop_projects_no_status()),
+                        text,
                         META,
                         if age_days(project).is_some_and(|d| d < 7) {
                             text_2()
@@ -764,12 +760,12 @@ fn project_row(state: &State, data: &Snapshot, project: &Project, nested: bool) 
                         },
                     )
                     .wrap()
-                    .max_lines(2),
-                ),
+                    .max_lines(2)
+                })),
         )
         .children(super::health::pill(project))
         // One column, right-aligned: the counts line up row by row.
-        .child(row().min_w(84.0).justify_end().child(label(
+        .child(row().min_w(72.0).justify_end().group_opacity(1.0, if menu_open { 1.0 } else { 0.0 }).child(label(
             if count == 0 {
                 messages::desktop_projects_nothing_open().into()
             } else {
@@ -787,21 +783,23 @@ fn project_row(state: &State, data: &Snapshot, project: &Project, nested: bool) 
         .gap(4.0)
         .pl(if nested { 22.0 } else { 0.0 })
         .child(
-            row().w_full().center_y().gap(6.0).child(button).child(
-                ghost(
+            row().w_full().center_y().hover_group().child(button).child(
+                round(
                     &format!("project-menu-{slug}"),
-                    "···",
-                    None,
+                    messages::desktop_projects_project_actions(),
+                    &icons::MORE,
                     move |s, _| {
                         s.projects.menu = (!menu_open).then(|| menu_slug.clone());
                     },
                 )
-                .label(messages::desktop_projects_project_actions())
-                .help(messages::desktop_projects_project_actions()),
+                // In the count's place while the row is under the pointer, so the counts keep their edge.
+                .pin(None, Some(0.0), Some(8.0), Some(0.0))
+                .my(8.0)
+                .group_opacity(if menu_open { 1.0 } else { 0.0 }, 1.0),
             ),
         );
     if menu_open {
-        row_item = row_item.child(row().key("project-row-commands").gap(7.0).pl(14.0).flex_wrap().children(commands.buttons(state)));
+        row_item = row_item.child(row().key("project-row-commands").gap(7.0).pl(16.0).pb(8.0).flex_wrap().children(commands.buttons(state)));
     }
     commands.menu(row_item.key(format!("project-actions-{slug}")))
 }
@@ -839,7 +837,7 @@ fn new_project_row(state: &State, form: &NewProject) -> El {
                 .projects
                 .error
                 .as_ref()
-                .map(|text| label(text, META, glut()).wrap().role("status")),
+                .map(|text| label(text, META, glut_ink()).wrap().role("status")),
         )
         .child(
             row()
@@ -856,10 +854,10 @@ fn new_project_row(state: &State, form: &NewProject) -> El {
         )
 }
 
-pub fn index(state: &State, _look: Look) -> El {
-    if state.projects.archive_open { return archive(state); }
+pub fn index(state: &State, look: Look) -> El {
+    if state.projects.archive_open { return archive(state, look); }
     let data = state.model.data.as_ref().unwrap();
-    let mut list = super::pages::scroller("projects-list").gap(20.0);
+    let mut list = super::pages::scroller("projects-list").gap(24.0);
     for tier in TIERS {
         let caption = if tier == "produkt" { messages::labels_tier_products() } else { tier_caption(tier) };
         let roots: Vec<_> = roots(data, tier).collect();
@@ -867,7 +865,13 @@ pub fn index(state: &State, _look: Look) -> El {
             .iter()
             .map(|p| 1 + children(data, p).count())
             .sum::<usize>();
-        let mut group = col().w_full().gap(4.0).child(section(caption, Some(count)));
+        let heading = section(caption, Some(count)).child(
+            // The page's own button makes a project too; this one knows the area.
+            round(&format!("create-{tier}"), &messages::desktop_projects_create_in_tier(tier_caption(tier)), &icons::PLUS, move |s, tx| s.project_create_form(tier, None, tx))
+                .size(24.0, 24.0)
+                .group_opacity(0.0, 1.0),
+        ).center_y().hover_group();
+        let mut group = col().w_full().gap(2.0).child(heading);
         for project in roots {
             group = group.child(project_row(state, data, project, false));
             for child in children(data, project) {
@@ -878,38 +882,17 @@ pub fn index(state: &State, _look: Look) -> El {
                     .as_ref()
                     .is_some_and(|(slug, _)| slug == &project.slug)
             }) {
-                group = group.child(col().w_full().pl(22.0).child(new_project_row(state, form)));
+                group = group.child(col().w_full().pl(38.0).pr(16.0).child(new_project_row(state, form)));
             }
         }
-        group = group.child(
-            match state
-                .projects
-                .create
-                .as_ref()
-                .filter(|form| form.tier == tier && form.parent.is_none())
-            {
-                Some(form) => new_project_row(state, form),
-                None => row().pl(8.0).child(ghost(
-                    &format!("create-{tier}"),
-                    &messages::desktop_projects_create_in_tier(tier_caption(tier)),
-                    Some(&icons::PLUS),
-                    move |s, tx| s.project_create_form(tier, None, tx),
-                )),
-            },
-        );
+        if let Some(form) = state.projects.create.as_ref().filter(|form| form.tier == tier && form.parent.is_none()) {
+            group = group.child(col().w_full().px(16.0).child(new_project_row(state, form)));
+        }
         list = list.child(group);
     }
-    let missing = data
-        .projects
-        .iter()
-        .filter(|p| age_days(p).is_none_or(|days| days >= 30))
-        .count();
-    let count = data.projects.len();
-    let mut hint = messages::desktop_projects_count(count as i64);
-    if missing > 0 {
-        hint.push_str(&messages::desktop_projects_missing_status(missing));
-    }
+    let hint = messages::desktop_projects_count(data.projects.len() as i64);
     super::pages::page(
+        look,
         "projects",
         COLUMN + 32.0,
         col()
@@ -919,53 +902,18 @@ pub fn index(state: &State, _look: Look) -> El {
             .child(header(
                 messages::nav_projects(),
                 Some(hint),
-                Some(row().gap(7.0).child(ghost("project-archive-view", messages::desktop_projects_archive_title(), None, State::toggle_archive)).child(
-                    ghost(
-                        "new-project",
-                        messages::desktop_projects_new_project(),
-                        Some(&icons::PLUS),
-                        State::new_project,
-                    )
-                    .help(crate::keys::hint("project.new")),
-                )),
+                Some(row().gap(14.0).center_y()
+                    .child(bar::text_link("project-archive-view", messages::desktop_projects_archive_title(), State::toggle_archive))
+                    .child(super::crm::chrome_button(state, "new-project", messages::desktop_projects_new_project(), Some(&icons::PLUS), true, State::new_project)
+                        .help(crate::keys::hint("project.new")))),
             ))
             .child(list),
     )
 }
 
+/// Where the project stands, as one quiet strip: the text, who wrote it and when. A press on it
+/// writes the next one.
 fn stand(state: &State, data: &Snapshot, project: &Project) -> El {
-    let has_status = project
-        .status_text
-        .as_deref()
-        .is_some_and(|s| !s.trim().is_empty());
-    let mut card = tile(
-        col()
-            .key("project-stand")
-            .w_full()
-            .padding(14.0)
-            .gap(8.0)
-            .radius(18.0),
-    )
-    .child(
-        row()
-            .w_full()
-            .center_y()
-            .gap(6.0)
-            .child(bead(project_hue(Some(data), project), 7.0))
-            .child(label(messages::desktop_projects_status(), TITLE, text_1()).grow(1.0))
-            .children(state.projects.stand.is_none().then(|| {
-                ghost(
-                    "project-stand-edit",
-                    if has_status {
-                        messages::desktop_projects_refresh()
-                    } else {
-                        messages::desktop_projects_set_status()
-                    },
-                    None,
-                    State::edit_stand,
-                )
-            })),
-    );
     if let Some(form) = &state.projects.stand {
         let edit = &form.input;
         let count = edit.text.encode_utf16().count();
@@ -993,14 +941,14 @@ fn stand(state: &State, data: &Snapshot, project: &Project) -> El {
             messages::desktop_projects_status_prompt(),
             text_3(),
         );
-        return card
+        return tile(col().key("project-stand").w_full().padding(14.0).gap(8.0).radius(18.0))
             .child(rune::auto_grow(field, 3, 7))
             .children(
                 state
                     .projects
                     .error
                     .as_ref()
-                    .map(|e| label(e, META, glut()).wrap().role("status")),
+                    .map(|e| label(e, META, glut_ink()).wrap().role("status")),
             )
             .child(
                 row()
@@ -1010,7 +958,7 @@ fn stand(state: &State, data: &Snapshot, project: &Project) -> El {
                     .child(label(
                         format!("{count}/600"),
                         META,
-                        if count > 600 { glut() } else { text_3() },
+                        if count > 600 { glut_ink() } else { text_3() },
                     ))
                     .child(
                         label(messages::desktop_projects_editor_help(), META, text_3())
@@ -1027,86 +975,47 @@ fn stand(state: &State, data: &Snapshot, project: &Project) -> El {
                     ),
             );
     }
-    if let Some(text) = project.status_text.as_deref().filter(|_| has_status) {
-        let date = ago(project.status_at.as_deref()).unwrap_or_default();
-        let by = data.actor(project.status_by.as_deref(), None);
-        let mut meta = Vec::new();
-        if let Some(actor) = by {
-            meta.push(actor.display().to_owned());
-        }
-        if !date.is_empty() {
-            meta.push(date);
-        }
-        if let Some(days) = age_days(project).filter(|days| *days >= 30) {
-            meta.push(messages::desktop_projects_stale_status(days as i64));
-        }
-        card = card
-            .child(
-                label(
-                    text,
-                    LEDE,
-                    if age_days(project).is_some_and(|days| days < 7) {
-                        text_1()
-                    } else {
-                        text_2()
-                    },
-                )
-                .wrap(),
-            )
-            .child(label(meta.join(" · "), META, text_3()).wrap());
-    } else {
-        card = card.child(
-            label(
-                messages::desktop_projects_no_status_hint(),
-                BODY,
-                text_2(),
-            )
-            .wrap(),
-        );
+    let text = project.status_text.as_deref().filter(|text| !text.trim().is_empty());
+    let strip = tile(row().key("project-stand").w_full().radius(18.0));
+    let button = row()
+        .key("project-stand-edit")
+        .role("button")
+        .label(if text.is_some() { messages::desktop_projects_refresh() } else { messages::desktop_projects_set_status() })
+        .help(messages::desktop_projects_edit_status())
+        .focusable(true)
+        .press_on_return()
+        .w_full()
+        .min_h(48.0)
+        .px(16.0)
+        .py(12.0)
+        .gap(14.0)
+        .items_start()
+        .radius(18.0)
+        .hover_fill(fill_1())
+        .focus_ring(2.0, 2.0, strom().alpha(0.7))
+        .on_press_tx(State::edit_stand);
+    let Some(text) = text else {
+        return strip.child(button.child(label(messages::desktop_projects_no_status_hint(), BODY, text_3()).wrap()));
+    };
+    let mut when = ago(project.status_at.as_deref()).unwrap_or_default();
+    let age = age_days(project);
+    if let Some(days) = age.filter(|days| *days >= 30) {
+        when = messages::desktop_projects_stale_status(days as i64);
     }
-    card
+    let by = data.actor(project.status_by.as_deref(), None);
+    strip.child(
+        button
+            .child(label(text, BODY, if age.is_some_and(|days| days < 7) { text_1() } else { text_2() }).wrap().max_lines(3).grow(1.0).w(0.0).min_w(0.0))
+            .child(row().h(22.0).gap(7.0).center_y()
+                .children(by.map(|by| avatar(Some(by), 18.0).help(by.display())))
+                .child(label(when, META, text_3()))),
+    )
 }
 
+/// The choice that holds among a few beside it: a step up in tint, no colour.
 pub(super) fn selected_button(button: El, active: bool) -> El {
-    button
-        .a11y_selected(active)
-        .fill(if active {
-            strom().alpha(0.16)
-        } else {
-            fill_1()
-        })
-        .border(1.0, if active { strom().alpha(0.55) } else { line() })
-}
-
-fn focus_switch(state: &State, project: &Project) -> El {
-    let mut group = row()
-        .gap(4.0)
-        .center_y()
-        .child(label(messages::desktop_projects_focus(), META, text_2()).pr(4.0));
-    for (side, caption) in [("sales", messages::labels_side_sales()), ("produkt", messages::labels_side_product())] {
-        let active = project.focus.as_deref() == Some(side);
-        let slug = project.slug.clone();
-        group = group.child(selected_button(
-            ghost(
-                &format!("project-focus-{side}"),
-                caption,
-                None,
-                move |s, tx| {
-                    s.submit(
-                        Edit::Project(ProjectEdit::Focus {
-                            slug: slug.clone(),
-                            focus: (!active).then(|| side.into()),
-                        }),
-                        Submitted::Project(Action::Focus),
-                        tx,
-                    );
-                },
-            )
-            .disabled(state.pending.is_some()),
-            active,
-        ));
-    }
-    group
+    let button = button.a11y_selected(active);
+    if active { button.fill(contrast().alpha(theme::pick(0.16, 0.14, 0.1))).border(1.0, line_strong()) } else { button }
 }
 
 fn project_task_groups(
@@ -1145,7 +1054,7 @@ fn project_task_groups(
         }
         for (index, task, slot) in tasks {
             let item = if slot {
-                el().key(format!("side-drop-slot-{}", task.num)).w_full().h(56.0)
+                el().key(format!("side-drop-slot-{}", task.num)).w_full().h(52.0)
                     .radius(14.0).fill(strom().alpha(0.12)).border(1.0, strom().alpha(0.35))
                     .transition(Transition::none())
             } else {
@@ -1166,17 +1075,92 @@ fn project_task_groups(
     }
     if let Some(side) = side {
         let caption = if side == "sales" { messages::labels_side_sales() } else { messages::labels_side_product() };
-        content = content.child(row().child(ghost(
-            &format!("project-add-{side}"),
-            &messages::desktop_projects_new_task_for(caption),
-            Some(&icons::PLUS),
-            move |s, tx| s.open_composer_with_side(Some(side), tx),
-        )));
+        // Where the next row would be, on the rows' own lines.
+        content = content.child(
+            row()
+                .key(format!("project-add-{side}"))
+                .role("button")
+                .label(messages::desktop_projects_new_task_for(caption))
+                .focusable(true)
+                .press_on_return()
+                .w_full()
+                .h(44.0)
+                .pl(12.0)
+                .pr(16.0)
+                .gap(10.0)
+                .center_y()
+                .radius(14.0)
+                .hover_fill(fill_1())
+                .focus_ring(2.0, 1.0, strom().alpha(0.7))
+                .on_press_tx(move |s: &mut State, tx| s.open_composer_with_side(Some(side), tx))
+                .child(el().size(26.0, 26.0).center().child(
+                    el().size(18.0, 18.0).radius(9.0).center().border(1.0, line_strong()).border_dash(2.0, 3.0).child(icon(&icons::PLUS, 10.0, text_2())),
+                ))
+                .child(label(messages::desktop_projects_new_task_for(caption), META_STRONG, text_2())),
+        );
     }
     content
 }
 
-pub fn view(state: &State, look: Look, window_width: f32) -> El {
+/// The line under a project's name: where it belongs, what is open and how it stands.
+fn meta(state: &State, data: &Snapshot, project: &Project) -> El {
+    let count = open_count(data, project, None)
+        + children(data, project).map(|p| open_count(data, p, None)).sum::<usize>();
+    let tier = project_tier(project);
+    let tier = if tier == "produkt" { messages::labels_tier_products() } else { tier_caption(tier) };
+    let mut place = row().min_w(0.0).gap(8.0).center_y()
+        .child(bead(project_hue(Some(data), project), 9.0))
+        .child(bar::meta_link("projects-back", tier, |s, tx| s.show(Screen::Projects, tx)));
+    if let Some(parent) = data.projects.iter().find(|p| Some(&p.id) == project.parent_id.as_ref()) {
+        let slug = parent.slug.clone();
+        place = place
+            .child(icon(&icons::CHEVRON, 11.0, text_3()))
+            .child(bar::meta_link("project-parent", &parent.name, move |s, tx| s.show_project(&slug, tx)));
+    }
+    let open = if count == 0 { messages::desktop_projects_nothing_open().into() } else { messages::desktop_projects_open_count(count) };
+    bar::meta([Some(place), Some(bar::fact(open)), super::health::fact(state, project)].into_iter().flatten().collect())
+}
+
+/// The page's views, and behind "…" the graph and what is done with the project now and then.
+fn view_tabs(state: &State, project: &Project) -> El {
+    let shown = state.projects.tab;
+    let tabs = Tab::ALL.into_iter().filter(|tab| *tab != Tab::Graph).map(|tab| {
+        bar::segment(tab.key(), tab.label(), tab.label(), shown == tab, move |s, tx| s.show_project_tab(tab, tx))
+    }).collect();
+    let more = bar::More { key: "project-more", hint: messages::desktop_projects_project_actions(), open: (shown == Tab::Graph).then(|| Tab::Graph.label()) };
+    let slug = project.slug.clone();
+    let product = project_tier(project) == "produkt";
+    let actions = project_actions(project);
+    bar::tabs("project-tabs", tabs, Some((more, Box::new(move |state| {
+        use super::context::Item;
+        let mut items = vec![Item::new(Tab::Graph.label(), |s, tx| s.show_project_tab(Tab::Graph, tx)).checked(state.projects.tab == Tab::Graph)];
+        let focus = state.model.current_project().and_then(|p| p.focus.clone());
+        for (index, (side, caption)) in [("sales", messages::labels_side_sales()), ("produkt", messages::labels_side_product())].into_iter().enumerate().filter(|_| product) {
+            let active = focus.as_deref() == Some(side);
+            let slug = slug.clone();
+            let item = Item::new(messages::web_projects_focus_on(caption), move |s: &mut State, tx: &mut Tx| {
+                s.submit(
+                    Edit::Project(ProjectEdit::Focus { slug: slug.clone(), focus: (!active).then(|| side.into()) }),
+                    Submitted::Project(Action::Focus),
+                    tx,
+                );
+            }).checked(active).disabled(state.pending.is_some());
+            items.push(if index == 0 { item.divided() } else { item });
+        }
+        items.push(Item::new(messages::desktop_projects_edit(), actions.handler("project-edit")).divided());
+        if state.pending.is_none() {
+            items.push(Item::new(messages::web_projects_move(), actions.handler("project-move")));
+        }
+        if state.time_on() {
+            let slug = slug.clone();
+            items.push(Item::new(messages::web_projects_time_and_billing(), move |s, tx| s.time_open_project_modal(&slug, tx)));
+        }
+        items.push(Item::new(messages::desktop_app_open_in_browser(), State::open_in_browser));
+        items
+    }))))
+}
+
+pub fn view(state: &State, look: Look) -> El {
     let Some(data) = state.model.data.as_ref() else {
         return el();
     };
@@ -1194,138 +1178,87 @@ pub fn view(state: &State, look: Look, window_width: f32) -> El {
             }));
     };
     let product = project_tier(project) == "produkt";
-    let count = open_count(data, project, None)
-        + children(data, project)
-            .map(|p| open_count(data, p, None))
-            .sum::<usize>();
-    let caption = if count == 0 {
-        messages::desktop_projects_nothing_open().into()
-    } else {
-        messages::desktop_projects_open_count(count)
+    let max = match state.projects.tab {
+        Tab::Tasks if product => 1100.0,
+        Tab::Graph => 1100.0,
+        _ => COLUMN + 32.0,
     };
-    let mut crumbs = row().w_full().gap(6.0).px(12.0).child(ghost(
-        "projects-back",
-        tier_caption(project_tier(project)),
-        None,
-        |s, tx| s.show(Screen::Projects, tx),
-    ));
-    if let Some(parent) = data
-        .projects
-        .iter()
-        .find(|p| Some(&p.id) == project.parent_id.as_ref())
-    {
-        let slug = parent.slug.clone();
-        crumbs = crumbs.child(ghost(
-            "project-parent",
-            &parent.name,
-            Some(&icons::CHEVRON),
-            move |s, tx| s.show_project(&slug, tx),
-        ));
-    }
-    let mut tabs = row().key("project-tabs").role("tablist").gap(5.0);
-    for tab in Tab::ALL {
-        tabs = tabs.child(selected_button(
-            ghost(tab.key(), tab.label(), None, move |s, tx| s.show_project_tab(tab, tx)).role("tab"),
-            state.projects.tab == tab,
-        ));
-    }
-    let crm = state.projects.tab == Tab::Crm;
-    let max = if product || crm { 1100.0 } else { COLUMN + 32.0 };
     let body = match state.projects.tab {
-        Tab::Crm => {
-            let rail = if state.shell.compact { COMPACT_RAIL } else { RAIL };
-            super::crm::view(state, (window_width - rail - 56.0).min(max))
-        }
+        Tab::Crm => super::crm::view(state, bar::room(look, max) - 32.0),
         Tab::Timeline => super::timeline::view(state, data),
         Tab::Graph => super::graph::view(state, data),
-        Tab::Tasks if product => {
-            let all = state.model.tasks();
-            let narrow = window_width < RAIL + 712.0;
-            let active = state.active_project_side();
-            let mut columns = row()
-                .key("product-columns")
-                .w_full()
-                .gap(16.0)
-                .items_stretch();
-            let mut side_tabs = row().key("project-side-tabs").role("tablist")
-                .label(messages::project_task_side_sides()).gap(5.0);
-            for (side, caption) in [
-                ("sales", messages::project_task_side_sales()),
-                ("produkt", messages::project_task_side_product()),
-            ] {
-                if narrow {
-                    let tab = selected_button(
-                        ghost(&format!("project-side-tab-{side}"), caption, None, move |s, tx| {
-                            s.project_column(side, tx);
-                        }).role("tab"),
-                        active == side,
-                    );
-                    side_tabs = side_tabs.child(task_drag::target(tab, state, task_drag::Target::Side(side)));
-                    if active != side {
-                        continue;
-                    }
-                }
-                let count = open_count(data, project, Some(side))
-                    + children(data, project)
-                        .map(|p| open_count(data, p, Some(side)))
-                        .sum::<usize>();
-                let mut title = row()
-                    .w_full()
-                    .gap(8.0)
-                    .center_y()
-                    .child(label(caption, TITLE, text_1()))
-                    .child(label(count.to_string(), META, text_3()));
-                if project.focus.as_deref() == Some(side) {
-                    title = title.child(chip(label(messages::desktop_projects_focus(), META, strom())));
-                }
-                let column = col()
-                        .key(format!("project-side-{side}"))
-                        .w(0.0)
-                        .grow(1.0)
-                        .min_w(0.0)
-                        .gap(5.0)
-                        .radius(14.0)
-                        .child(title)
-                        .child(project_task_groups(
-                            state,
-                            data,
-                            project,
-                            &all,
-                            Some(side),
-                            look,
-                        ));
-                columns = columns.child(task_drag::target(column, state, task_drag::Target::Side(side)));
-            }
-            if narrow { col().gap(8.0).child(side_tabs).child(columns) } else { columns }
-        }
+        Tab::Tasks if product => product_sides(state, data, project, look),
         Tab::Tasks => project_task_groups(state, data, project, &state.model.tasks(), None, look),
     };
-    let mut surface = super::pages::scroller("project-page-scroll");
-    if state.projects.tab == Tab::Tasks {
-        surface = surface.scroll_fade(super::lists::under_pill());
+    let tasks = state.projects.tab == Tab::Tasks;
+    let inset = |content: El| col().w_full().px(16.0).child(content);
+    // Task rows bring their own room beside the text; everything else stands on the title's edge.
+    let body = if tasks { body } else { inset(body) };
+    let mut above = col().w_full().px(16.0).gap(10.0).child(view_tabs(state, project).pb(4.0));
+    if tasks {
+        above = above.child(stand(state, data, project)).child(project_brief(state, project));
     }
     super::pages::page(
+        look,
         "project-page",
         max,
-        surface
-            .gap(12.0)
-            .child(crumbs)
-            .child(context_menu(header_with(
-                &project.name, Some(super::health::meta(state, project, &caption)),
-                Some(row().gap(7.0).child(ghost("project-header-edit", messages::desktop_projects_edit(), None, {
-                    project_actions(project).handler("project-edit")
-                })).child(browser_button())),
-            ), project))
-            // The contacts come first on their tab; the project's own cards are on the others.
-            .children((product && !crm).then(|| focus_switch(state, project)))
-            .children((!crm).then(|| stand(state, data, project)))
-            .children((state.projects.tab == Tab::Tasks).then(|| project_brief(state)))
-            .children((!crm).then(|| project_origin_ideas(state, &project.slug)).flatten())
-            .children((!crm).then(|| super::asse::project_assets_view(state, &project.slug)).flatten())
-            .children((!crm).then(|| super::time::project_time(state, project)).flatten())
-            .child(tabs)
-            .child(body),
+        super::pages::scroller("project-page-scroll")
+            .scroll_fade(super::lists::edges())
+            .gap(10.0)
+            .child(context_menu(header_with(&project.name, Some(meta(state, data, project)), None).key("project-header"), project))
+            .child(above)
+            .child(body)
+            .children(tasks.then(|| super::asse::project_assets_view(state, &project.slug)).flatten().map(|assets| inset(assets).pt(20.0))),
     )
+}
+
+/// A product's two columns, Sales | Produkt; a narrow page shows one at a time.
+fn product_sides(state: &State, data: &Snapshot, project: &Project, look: Look) -> El {
+    let all = state.model.tasks();
+    let narrow = look.width < 712.0;
+    let active = state.active_project_side();
+    let mut columns = row().key("product-columns").w_full().gap(12.0).items_stretch();
+    let mut side_tabs = Vec::new();
+    for (side, caption) in [
+        ("sales", messages::project_task_side_sales()),
+        ("produkt", messages::project_task_side_product()),
+    ] {
+        if narrow {
+            let tab = bar::segment(&format!("project-side-tab-{side}"), caption, caption, active == side, move |s, tx| {
+                s.project_column(side, tx);
+            }).role("tab");
+            side_tabs.push(task_drag::target(tab, state, task_drag::Target::Side(side)));
+            if active != side {
+                continue;
+            }
+        }
+        let count = open_count(data, project, Some(side))
+            + children(data, project).map(|p| open_count(data, p, Some(side))).sum::<usize>();
+        let title = row()
+            .w_full()
+            .h(32.0)
+            .gap(8.0)
+            .center_y()
+            .child(label(caption, TITLE, text_1()))
+            .child(label(count.to_string(), META, text_3()))
+            .child(el().grow(1.0))
+            .children((project.focus.as_deref() == Some(side)).then(|| label(messages::desktop_projects_focus(), META, text_2())));
+        let column = col()
+            .key(format!("project-side-{side}"))
+            .w(0.0)
+            .grow(1.0)
+            .min_w(0.0)
+            .gap(5.0)
+            .radius(14.0)
+            .child(col().w_full().px(16.0).child(title).child(el().w_full().h(1.0).fill(line())))
+            .child(project_task_groups(state, data, project, &all, Some(side), look));
+        columns = columns.child(task_drag::target(column, state, task_drag::Target::Side(side)));
+    }
+    if !narrow {
+        return columns;
+    }
+    let tabs = bar::segments(side_tabs).key("project-side-tabs").role("tablist").label(messages::project_task_side_sides());
+    col().w_full().gap(8.0).child(row().px(16.0).child(tabs)).child(columns)
 }
 
 pub(super) fn context_menu(element: El, project: &Project) -> El {
@@ -1408,9 +1341,9 @@ fn project_actions(project: &Project) -> super::context::Actions {
     })
 }
 
-fn archive(state: &State) -> El {
+fn archive(state: &State, look: Look) -> El {
     use super::context::{Item, references, with_checked_menu};
-    let mut list = super::pages::scroller("project-archive-list").gap(8.0);
+    let mut list = super::pages::scroller("project-archive-list").px(16.0).gap(8.0);
     match state.projects.archived.as_ref() {
         Some(Ok(projects)) if !projects.is_empty() => {
             for project in projects {
@@ -1424,7 +1357,7 @@ fn archive(state: &State) -> El {
                 }
                 let button = ghost(&format!("restore-project-{}", project.slug), messages::desktop_projects_restore(), None, restore.clone())
                     .disabled(state.pending.is_some());
-                let row = tile(row().w_full().padding(10.0).gap(8.0).radius(12.0).center_y())
+                let row = tile(row().w_full().px(16.0).py(12.0).gap(8.0).radius(18.0).center_y())
                     .child(col().grow(1.0).min_w(0.0).gap(2.0)
                         .child(label(&project.name, STRONG, text_1()))
                         .child(label(meta, META, text_3())))
@@ -1450,12 +1383,12 @@ fn archive(state: &State) -> El {
             }
         }
         Some(Ok(_)) => list = list.child(empty(messages::desktop_projects_no_archive(), "project-archive-empty")),
-        Some(Err(e)) => list = list.child(label(e.one_line(), BODY, glut()).wrap()),
+        Some(Err(e)) => list = list.child(label(e.one_line(), BODY, glut_ink()).wrap()),
         None => list = list.child(label(messages::desktop_projects_loading(), BODY, text_2())),
     }
-    super::pages::page("project-archive", COLUMN + 32.0,
+    super::pages::page(look, "project-archive", COLUMN + 32.0,
         col().w_full().grow(1.0).min_h(0.0)
-            .child(header(messages::desktop_projects_project_archive(), None, Some(ghost("project-archive-back", messages::desktop_projects_active_projects(), None, State::toggle_archive))))
+            .child(header(messages::desktop_projects_project_archive(), None, Some(bar::text_link("project-archive-back", messages::desktop_projects_active_projects(), State::toggle_archive))))
             .child(list))
 }
 
@@ -1494,7 +1427,7 @@ pub(super) fn editor(state: &State, look: Look) -> Option<El> {
         let caption = messages::desktop_projects_archive_project();
         let content = col().w_full().gap(14.0)
             .child(label(messages::common_quoted(name), BODY, text_2()).wrap())
-            .children(state.projects.error.as_ref().map(|error| label(error, META, glut()).wrap().role("status")))
+            .children(state.projects.error.as_ref().map(|error| label(error, META, glut_ink()).wrap().role("status")))
             .child(row().w_full().justify_end().gap(6.0)
                 .child(ghost("project-confirm-cancel", messages::desktop_projects_cancel(), None, |s, tx| { s.close_project_form(tx); }))
                 .child(ghost("project-confirm", messages::desktop_projects_archive(), None, State::confirm_project)
@@ -1561,7 +1494,7 @@ pub(super) fn editor(state: &State, look: Look) -> Option<El> {
             .child(parents);
     }
     let content = col().w_full().min_h(0.0).gap(12.0).child(fields)
-        .children(state.projects.error.as_ref().map(|error| label(error, META, glut()).wrap().role("status")))
+        .children(state.projects.error.as_ref().map(|error| label(error, META, glut_ink()).wrap().role("status")))
         .child(row().w_full().justify_end().gap(6.0)
             .child(ghost("project-details-cancel", messages::desktop_projects_cancel(), None, |s, tx| { s.close_project_form(tx); }))
             .child(ghost("project-details-save", messages::settings_save(), None, State::save_details).disabled(state.pending.is_some())));
@@ -1624,56 +1557,37 @@ fn project_create_and_status_acknowledgments_keep_newer_drafts() {
     assert!(creation_preserved && state.projects.stand.is_some());
 }
 
-/// Where the project came from, if it began as an idea: one line each, as on the web.
-fn project_origin_ideas(state: &State, slug: &str) -> Option<El> {
-    if !state.ideas_on() {
-        return None;
-    }
-    let ideas = state.ideas.project_ideas.get(slug)?;
-    if ideas.is_empty() {
-        return None;
-    }
-    let mut lines = col().w_full().px(4.0).gap(2.0);
-    use super::ideas::IdeaButton;
-    for idea in ideas {
-        let num = idea.num;
-        lines = lines.child(
-            row()
-                .key(format!("project-idea-{num}"))
-                .role("link")
-                .label(messages::desktop_projects_from_idea_named(num, &idea.title))
-                .focusable(true)
-                .press_on_return()
-                .min_w(0.0)
-                .py(2.0)
-                .gap(6.0)
-                .radius(6.0)
-                .center_y()
-                .focus_ring(2.0, 2.0, strom().alpha(0.7))
-                .idea_reference(num)
-                .child(label(messages::desktop_projects_from_idea(), META, text_3()))
-                .child(label(format!("I-{num}"), MONO, text_3()))
-                .child(label(&idea.title, META, text_2()).max_w(320.0).min_w(0.0).truncate()),
-        );
-    }
-    Some(lines)
-}
-
-fn project_brief(state: &State) -> El {
+/// One quiet line under the stand: what is folded behind it, the project's time, and the idea it
+/// began as.
+fn project_brief(state: &State, project: &Project) -> El {
     let wiki = state.area_on("wiki");
     let active = state.projects.section.filter(|s| wiki || *s == BriefSection::Roadmap);
-    let mut bar = row().w_full().gap(6.0).flex_wrap();
+    let mut bar = row().w_full().gap(18.0).center_y().flex_wrap();
     for (section, id, heading) in [
         (BriefSection::Roadmap, "project-roadmap", messages::common_roadmap()),
         (BriefSection::Knowledge, "project-knowledge", messages::common_knowledge()),
     ] {
         if !wiki && section == BriefSection::Knowledge { continue; }
         let selected = active == Some(section);
-        bar = bar.child(selected_button(ghost(id, heading, None, move |s, _| {
+        bar = bar.child(bar::fold_link(id, heading, selected, move |s, _| {
             s.projects.section = (!selected).then_some(section);
             s.projects.brief = None;
             s.refresh_project_brief();
-        }), selected));
+        }));
+    }
+    bar = bar.children(super::time::project_time(state, project));
+    if let Some(ideas) = state.ideas.project_ideas.get(&project.slug).filter(|_| state.ideas_on()) {
+        use super::ideas::IdeaButton;
+        for idea in ideas {
+            let num = idea.num;
+            bar = bar.child(
+                bar::link_frame(&format!("project-idea-{num}"), &messages::desktop_projects_from_idea_named(num, &idea.title), |_, _| {})
+                    .role("link")
+                    .help(&idea.title)
+                    .idea_reference(num)
+                    .child(label(format!("{} I-{num}", messages::desktop_projects_from_idea()), META, text_2())),
+            );
+        }
     }
     let mut view = col().w_full().gap(7.0).child(bar);
     let Some(section) = active else { return view };

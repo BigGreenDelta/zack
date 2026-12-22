@@ -3,10 +3,6 @@
     "en": "All done.",
     "de": "Alles erledigt."
   },
-  "desktopLists.allTasks": {
-    "en": "All tasks",
-    "de": "Alle Aufgaben"
-  },
   "desktopLists.approval": {
     "en": "Awaiting approval",
     "de": "Freigabe"
@@ -107,10 +103,6 @@
     "en": "Now",
     "de": "Jetzt"
   },
-  "desktopLists.openInTeam": {
-    "en": "{count} open across the team",
-    "de": "{count} offen im Team"
-  },
   "desktopLists.person": {
     "en": "Person",
     "de": "Person"
@@ -122,10 +114,6 @@
   "desktopLists.priority": {
     "en": "Priority",
     "de": "Priorität"
-  },
-  "desktopLists.projectOpenCount": {
-    "en": "{tier} · {count} open",
-    "de": "{tier} · {count} offen"
   },
   "desktopLists.pulseHide": {
     "en": "Hide",
@@ -162,10 +150,6 @@
   "desktopLists.table": {
     "en": "Table",
     "de": "Tabelle"
-  },
-  "desktopLists.teamSummary": {
-    "en": "{doing} in progress · {review} awaiting approval · {free} unassigned",
-    "de": "{doing} in Arbeit · {review} warten auf Freigabe · {free} ohne Zuständige"
   },
   "desktopLists.tier": {
     "en": "Tier",

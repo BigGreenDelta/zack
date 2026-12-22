@@ -291,7 +291,7 @@ fn entry_form(state: &State, form: &EntryForm) -> El {
             .timeline
             .error
             .as_ref()
-            .map(|message| label(message, META, glut()).wrap().role("status")),
+            .map(|message| label(message, META, glut_ink()).wrap().role("status")),
     )
     .child(
         row()
@@ -309,14 +309,14 @@ fn entry_form(state: &State, form: &EntryForm) -> El {
 }
 
 fn detail(state: &State, data: &Snapshot, entry: &TimelineEntry, kind: &str) -> El {
-    let mut detail = col().w_full().pl(111.0).pr(6.0).pb(8.0).gap(6.0);
+    let mut detail = col().w_full().pl(107.0).pr(6.0).pb(8.0).gap(6.0);
     if let Some(body) = &entry.body {
         detail = detail.child(label(body, BODY, text_2()).wrap());
     }
     if let Some(source) = &entry.source_id {
         detail = detail.child(match state.timeline.sources.get(source) {
             Some(Ok(title)) => label(messages::desktop_timeline_source_title(title), META, text_2()).wrap(),
-            Some(Err(error)) => label(error.one_line(), META, glut()).wrap(),
+            Some(Err(error)) => label(error.one_line(), META, glut_ink()).wrap(),
             None => label(messages::desktop_timeline_source_loading(), META, text_3()),
         });
     }
@@ -532,31 +532,14 @@ fn gap(newer: DateTime<Utc>, older: DateTime<Utc>, zoom: u8, hidden: usize) -> O
 
 pub fn view(state: &State, data: &Snapshot) -> El {
     let zoom = state.timeline.zoom;
-    let mut bar = row().w_full().gap(5.0).center_y().flex_wrap().child(
-        ghost("timeline-minus", "−", None, |s, _| s.timeline_zoom(-1))
-            .label(messages::desktop_timeline_zoom_out())
-            .help(crate::keys::hint("timeline.zoomOut"))
-            .disabled(zoom == 1),
-    );
-    for (index, caption) in levels().into_iter().enumerate() {
+    // Three levels say it all; +/− still step through them.
+    let zooms = levels().into_iter().enumerate().map(|(index, caption)| {
         let level = index as u8 + 1;
-        bar = bar.child(projects::selected_button(
-            ghost(
-                &format!("timeline-zoom-{level}"),
-                caption,
-                None,
-                move |s, _| s.timeline.zoom = level,
-            ),
-            zoom == level,
-        ));
-    }
-    bar = bar
-        .child(
-            ghost("timeline-plus", "+", None, |s, _| s.timeline_zoom(1))
-                .label(messages::desktop_timeline_zoom_in())
-                .help(crate::keys::hint("timeline.zoomIn"))
-                .disabled(zoom == 3),
-        )
+        let help = if level > zoom { crate::keys::hint("timeline.zoomIn") } else { crate::keys::hint("timeline.zoomOut") };
+        super::bar::segment(&format!("timeline-zoom-{level}"), caption, &help, zoom == level, move |s, _| s.timeline.zoom = level)
+    }).collect();
+    let bar = super::bar::toolbar("timeline-tools")
+        .child(super::bar::segments(zooms))
         .child(el().grow(1.0))
         .child(
             ghost(
@@ -574,7 +557,7 @@ pub fn view(state: &State, data: &Snapshot) -> El {
     }
     match &state.timeline.entries {
         None => body.child(label(messages::desktop_timeline_loading(), META, text_2())),
-        Some(Err(error)) => body.child(label(error.one_line(), META, glut()).wrap().role("status")),
+        Some(Err(error)) => body.child(label(error.one_line(), META, glut_ink()).wrap().role("status")),
         Some(Ok(entries)) if entries.is_empty() => {
             body.child(empty(messages::desktop_timeline_empty(), "timeline-empty"))
         }
@@ -582,10 +565,9 @@ pub fn view(state: &State, data: &Snapshot) -> El {
             let mut list = col().key("timeline-entries").w_full().child(
                 row()
                     .h(28.0)
-                    .pl(4.0)
                     .gap(11.0)
                     .center_y()
-                    .child(label(messages::nav_today(), META_STRONG, text_1()).w(66.0))
+                    .child(label(messages::nav_today(), META_STRONG, text_1()).w(70.0))
                     .child(bead(strom(), 9.0)),
             );
             let mut newer = Utc::now();

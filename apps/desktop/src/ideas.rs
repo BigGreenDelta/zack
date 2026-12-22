@@ -2481,16 +2481,6 @@ pub fn apply_playbook_to_draft(draft: &mut StartExpDraft, pb: PlaybookItem, lang
     draft.refresh_workspace_defaults(language);
 }
 
-pub fn stage_tone_color(stage: &str) -> rune::Color {
-    match stage {
-        "validierung" | "bauen" => crate::theme::minze(),
-        "geparkt" => crate::theme::bernstein(),
-        "verworfen" => crate::theme::glut(),
-        "auswahl" => crate::theme::strom(),
-        _ => crate::theme::text_2(),
-    }
-}
-
 #[allow(dead_code)]
 pub fn idea_stage_label(stage: &str) -> &'static str {
     stage_label(stage)
