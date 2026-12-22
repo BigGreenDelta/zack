@@ -463,15 +463,15 @@ it("returns refused, withdrawn and expired batches from the focused wait", async
   const expired = await ask();
   const before = now;
   try {
-    now = new Date(+now + 86400001);
-    for (const [result, state] of [
-      [refused, "refused"],
-      [withdrawn, "withdrawn"],
-      [expired, "expired"],
+    const late = new Date(+before + 86400001);
+    for (const [result, state, at] of [
+      [refused, "refused", before],
+      [withdrawn, "withdrawn", before],
+      [refused, "refused", late],
+      [withdrawn, "withdrawn", late],
+      [expired, "expired", late],
     ] as const) {
-      // The refusal is checked before its review window elapses.
-      if (state === "refused" || state === "withdrawn") now = before;
-      else now = new Date(+before + 86400001);
+      now = at;
       const { id } = result;
       const final = await b("request.wait", { id, seconds: 0 });
       if (!("pending" in final)) throw new Error("Expected a key batch");
@@ -492,6 +492,71 @@ it("returns refused, withdrawn and expired batches from the focused wait", async
   } finally {
     now = before;
   }
+});
+
+it("ends a pending batch when its task is trashed, even between reviewers", async () => {
+  now = new Date(+now + 3600000);
+  const reviewer = client(member);
+  const asker = client(proofAgent);
+  const bundle = "cancel-on-trash";
+  await client(owner)("key.create", {
+    bundle,
+    purpose: "Discarded task",
+    variables: ["TASK_KEY"],
+  });
+  const task = await reviewer("task.create", {
+    title: "Discarded task",
+    assignee: proofAgent.handle,
+  });
+  const { id, items } = await asker("key.request", {
+    task: task.num,
+    name: bundle,
+    reason: "Test",
+    minutes: 5,
+  });
+  await reviewer("request.answer", {
+    id: required(items[0].reviewId),
+    verdict: "yes",
+  });
+  const before = await asker("key.status", { id });
+  expect(before.pending).toEqual([`${bundle}/TASK_KEY`]);
+  const card = required(before.items[0].reviewId);
+  await reviewer("task.status", { id: task.num, status: "trash" });
+  expect(
+    (await client(owner)("request.list", { id: card })).requests[0],
+  ).toMatchObject({ asksYou: false, status: "canceled", keyOutcome: null });
+  const ended = { approved: [], pending: [], ended: [`${bundle}/TASK_KEY`] };
+  expect(await asker("key.status", { id })).toMatchObject(ended);
+  expect(await asker("request.wait", { id, seconds: 0 })).toMatchObject(ended);
+});
+
+it("keeps a key review open when yes names no keys", async () => {
+  const reviewer = client(member);
+  const asker = client(proofAgent);
+  const bundle = "empty-review";
+  await reviewer("key.create", {
+    bundle,
+    purpose: "Choose keys",
+    variables: ["CHOOSE_KEY"],
+  });
+  const { id, items } = await asker("key.request", {
+    name: bundle,
+    reason: "Test",
+    minutes: 5,
+  });
+  const card = required(items[0].reviewId);
+  await expect(
+    reviewer("request.answer", { id: card, verdict: "yes", approvedKeys: [] }),
+  ).rejects.toMatchObject({ code: "validation" });
+  expect((await asker("key.status", { id })).pending).toEqual([
+    `${bundle}/CHOOSE_KEY`,
+  ]);
+  await reviewer("request.answer", { id: card, verdict: "no" });
+  // After the last name is gone, there is nothing to review in this collection.
+  await reviewer("key.erase", { name: `${bundle}/CHOOSE_KEY` });
+  await expect(
+    asker("key.request", { name: bundle, reason: "Test", minutes: 5 }),
+  ).rejects.toMatchObject({ code: "validation" });
 });
 
 it("lets only the requesting agent end the whole decided batch and returns fetched names", async () => {

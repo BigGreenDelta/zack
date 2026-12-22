@@ -2126,6 +2126,17 @@ it("gives the card's link when a handoff waits on a person, also on retry", asyn
   expect(
     await callOp(ctx(requester, hour), "request.handoff", waitsForAgents),
   ).toMatchObject({ id: agents.id, url: `/inbox?r=${agents.id}` });
+  await callOp(ctx(requester, hour), "request.stop", {
+    id: agents.id,
+    reason: "No longer needed",
+  });
+  const withdrawn = await callOp(
+    ctx(requester, hour),
+    "request.handoff",
+    waitsForAgents,
+  );
+  expect(withdrawn).toMatchObject({ id: agents.id, state: "withdrawn" });
+  expect(withdrawn).not.toHaveProperty("next");
   await callOp(ctx(owner, hour), "agent.autonomy", { preset: "safe" });
 });
 
@@ -2198,4 +2209,16 @@ it("tracks a team decision once, independently of a delivery blocker", async () 
   expect(
     (await callOp(ctx(requester, hour + 1), "task.get", { id })).decision,
   ).toBeUndefined();
+});
+
+it("returns the empty event cursor inside a short Code Mode budget", async () => {
+  const controller = new AbortController();
+  const context = {
+    ...ctx(requester),
+    signal: AbortSignal.timeout(1500),
+    deadline: { signal: controller.signal, expiresAt: performance.now() + 800 },
+  };
+  const page = await callOp(context, "request.wait", { since: 1_000_000 });
+  expect(page).toMatchObject({ cursor: 1_000_000, events: [] });
+  expect(performance.now()).toBeLessThan(context.deadline.expiresAt);
 });

@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { and, asc, desc, eq, getTableColumns, gt, sql } from "drizzle-orm";
 import type { LiveEvent } from "../contract.ts";
 import { agentSignal, event, request, task } from "../db/schema.ts";
+import { remainingTime } from "../deadline.ts";
 import { forbidden } from "../errors.ts";
 import type { RunContext } from "./define.ts";
 import { keyRequesterStatus } from "./key-reviews.ts";
@@ -65,7 +66,16 @@ export async function waitForUpdate<T>(
   read: () => Promise<T>,
   remaining: (value: T) => number,
 ) {
-  const end = Date.now() + seconds * 1000;
+  // Code Mode has a shorter wall clock than the normal long poll. Leave
+  // room to revalidate, resolve the event payload and return the cursor.
+  const budget = ctx.deadline
+    ? Math.max(0, remainingTime(ctx.deadline) - 1000)
+    : Infinity;
+  const end = Date.now() + Math.min(seconds * 1000, budget);
+  const signal =
+    ctx.deadline && ctx.signal
+      ? AbortSignal.any([ctx.signal, ctx.deadline.signal])
+      : (ctx.deadline?.signal ?? ctx.signal);
   let wake: (() => void) | undefined;
   let changed = false;
   const unsubscribe = ctx.bus?.subscribe((event) => {
@@ -79,7 +89,7 @@ export async function waitForUpdate<T>(
       changed = false;
       const result = await read();
       const ms = Math.min(end - Date.now(), remaining(result));
-      if (ms <= 0 || ctx.signal?.aborted) {
+      if (ms <= 0 || signal?.aborted) {
         await ctx.revalidate?.();
         return result;
       }
@@ -87,13 +97,13 @@ export async function waitForUpdate<T>(
       await new Promise<void>((resolve) => {
         const finish = () => {
           clearTimeout(timer);
-          ctx.signal?.removeEventListener("abort", finish);
+          signal?.removeEventListener("abort", finish);
           wake = undefined;
           resolve();
         };
         const timer = setTimeout(finish, Math.min(ms, 2000));
         wake = finish;
-        ctx.signal?.addEventListener("abort", finish, { once: true });
+        signal?.addEventListener("abort", finish, { once: true });
       });
     }
   } finally {
