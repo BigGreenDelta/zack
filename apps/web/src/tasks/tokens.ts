@@ -1,3 +1,4 @@
+import type { parseNaturalDate } from "@zack/core/parse-date";
 import type { Priority, Side } from "./model";
 
 /** Inline composer tokens: `@jonas`, `#planning`, `!hoch`, `/sales`. */
@@ -86,4 +87,37 @@ export function extractTokens(
     .replace(/\s+/g, " ")
     .trim();
   return { title, values };
+}
+
+type DateMatch = NonNullable<ReturnType<typeof parseNaturalDate>["match"]>;
+
+/** Words that make a date part of the sentence: "Notizen vom Montag", "Guten Morgen". */
+const namesDate = /(^|\s)(vom|von|seit|from|since|guten|good)$/iu;
+/** Words that would dangle once the date after them is gone: "Folien für morgen". */
+const needsDate =
+  /(^|\s)(für|vor|nach|bis|zum|zur|zu|am|im|in|an|ab|um|und|oder|der|den|dem|die|das|for|before|after|by|until|on|at|of|the|and|or)$/iu;
+
+/**
+ * The date a title asks for, with the title the task then gets. A date in the
+ * past or one the sentence is about ("Rechnung vom 12.12.") asks for nothing.
+ * The words go only from the start or end of the title, where they are not
+ * part of the sentence.
+ */
+export function dateInTitle(
+  text: string,
+  { match, today }: { match: DateMatch | null; today: string },
+  known: { handles: string[]; projects: string[] },
+  ignored: readonly string[] = [],
+) {
+  if (!match?.date || match.date < today) return null;
+  if (ignored.includes(match.raw.toLowerCase())) return null;
+  const before = text.slice(0, match.start).trim();
+  const after = text.slice(match.end).trim();
+  if (namesDate.test(before)) return null;
+  // `@jonas` or `#planning` around the date are no words of the title.
+  const words = (part: string) => extractTokens(part, known).title;
+  const [head, tail] = [words(before), words(after)];
+  const rest = (head || tail).replace(/[\s,;:–-]+$/u, "");
+  const cut = rest && !(head && tail) && !(head && needsDate.test(rest));
+  return { ...match, date: match.date, title: cut ? rest : words(text) };
 }

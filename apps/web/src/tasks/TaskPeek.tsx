@@ -21,7 +21,7 @@ import {
 import { Kbd } from "../ui/Kbd";
 import { takeModal } from "../ui/Toast";
 import { useTaskActions } from "./actions";
-import { statusShortKey } from "./labels";
+import { blockerText, statusShortKey } from "./labels";
 import {
   dueLabel,
   dueWord,
@@ -112,7 +112,7 @@ export function TaskPeek({
     ? actors.byHandle.get(task.assignee)
     : undefined;
   const project = task.project ? projects.bySlug.get(task.project) : undefined;
-  const blocker = detail?.blocker ?? task.blocker;
+  const blocker = blockerText(t, detail ?? task);
   const body = detail?.body?.trim();
   const stand = detail?.stand;
   const standLines = stand ? peekStand.filter((key) => stand[key]) : [];

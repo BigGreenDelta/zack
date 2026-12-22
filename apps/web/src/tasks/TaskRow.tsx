@@ -11,7 +11,7 @@ import { IconMic } from "../ui/icons";
 import { type RingState, ringState, StateRing } from "../ui/StateRing";
 import { useSwipe } from "../ui/useSwipe";
 import { TaskRunStatus } from "./AgentRuns";
-import { decisionLabel, sideKey } from "./labels";
+import { blockerText, decisionLabel, sideKey } from "./labels";
 import {
   type Actor,
   daysLeft,
@@ -120,7 +120,8 @@ export const TaskRow = memo(function TaskRow({
   const showProject = !hideProject && project;
   const done = leaving || task.status === "done";
   // Blocked outranks urgent: nothing can move until the reason is gone.
-  const blocked = !!task.blocker && !done;
+  const blocker = done ? null : blockerText(t, task);
+  const blocked = !!blocker;
   const urgent = high && !blocked;
   const ring = ringState(task);
   const working = ring === "agent" && assignee;
@@ -150,7 +151,7 @@ export const TaskRow = memo(function TaskRow({
     showProject ||
     (draft && agentMade) ||
     task.decision ||
-    task.blocker ||
+    blocker ||
     working ||
     planned ||
     (time && (timingActors?.length ?? 0) > 0);
@@ -419,16 +420,16 @@ export const TaskRow = memo(function TaskRow({
                   {decisionLabel(t, task.decision)}
                 </span>
               )}
-              {task.blocker && (
+              {blocker && (
                 <span
-                  title={task.blocker}
+                  title={blocker}
                   className="min-w-0 truncate text-bernstein max-sm:line-clamp-2 max-sm:whitespace-normal max-sm:[overflow-wrap:anywhere]"
                 >
                   <span className="sr-only">{t("webViews.blockedPrefix")}</span>
-                  {task.blocker}
+                  {blocker}
                 </span>
               )}
-              {working && !task.blocker && !task.decision && (
+              {working && !blocker && !task.decision && (
                 <span className="flex min-w-0 items-center gap-[7px] text-strom-ink">
                   <span className="min-w-0 truncate font-mono text-[0.9em]">
                     {assignee.handle}
@@ -437,7 +438,7 @@ export const TaskRow = memo(function TaskRow({
                   <span className="livebar shrink-0" aria-hidden="true" />
                 </span>
               )}
-              {draft && agentMade && !working && !task.blocker && (
+              {draft && agentMade && !working && !blocker && (
                 <ActorName actor={creator} className="shrink-0" />
               )}
             </div>

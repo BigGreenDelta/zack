@@ -16,7 +16,13 @@ import { toast } from "../../ui/Toast";
 import { type TaskDetail, taskId } from "../model";
 import { taskQuery } from "../queries";
 
-type Kind = "relates" | "blocks";
+/** A link as this task sees it; `task.link` always goes from the blocker. */
+const kinds = {
+  relates: "webTasks.linkRelates",
+  blockedBy: "webTasks.linkBlockedBy",
+  blocks: "webTasks.linkBlocks",
+} as const;
+type Kind = keyof typeof kinds;
 
 /** Linked tasks with their direction, plus a search to add a link. */
 export function Links({
@@ -41,12 +47,9 @@ export function Links({
   const others = task.links.map((link) => ({
     ...link,
     other: link.from === task.num ? link.to : link.from,
-    label:
-      link.kind === "relates"
-        ? t("webTasks.linkRelates")
-        : link.from === task.num
-          ? t("webTasks.linkBlocks")
-          : t("webTasks.linkBlockedBy"),
+    as: (link.kind === "blocks" && link.to === task.num
+      ? "blockedBy"
+      : link.kind) as Kind,
   }));
   const linked = useQueries({
     queries: others.map((link) => ({
@@ -56,22 +59,27 @@ export function Links({
   });
   const change = useMutation({
     mutationFn: async ({
-      to,
-      kind,
+      other,
+      as,
       remove,
     }: {
-      to: number;
-      kind: Kind;
+      other: number;
+      as: Kind;
       remove?: boolean;
     }) => {
-      if (remove) await op("task.unlink", { id: task.num, to, kind });
-      else await op("task.link", { id: task.num, to, kind });
+      const link =
+        as === "blockedBy"
+          ? { id: other, to: task.num, kind: "blocks" as const }
+          : { id: task.num, to: other, kind: as };
+      if (remove) await op("task.unlink", link);
+      else await op("task.link", link);
     },
     onError: (error) => toast.error(errorText(error, language)),
-    onSettled: () =>
-      client.invalidateQueries({
-        queryKey: opKey("task.get", { id: task.num }),
-      }),
+    // The other task has the link too, and lists show what is blocked.
+    onSettled: () => {
+      void client.invalidateQueries({ queryKey: opKey("task.get") });
+      void client.invalidateQueries({ queryKey: opKey("task.list") });
+    },
   });
 
   // Stay silent until there is a link or the user asked to add one.
@@ -124,7 +132,7 @@ export function Links({
                   link.kind === "blocks" ? "text-warn" : "text-text-2",
                 )}
               >
-                {link.label}
+                {t(kinds[link.as])}
               </span>
               <button
                 type="button"
@@ -145,8 +153,8 @@ export function Links({
                 icon={<IconClose size={12} />}
                 onClick={() =>
                   change.mutate({
-                    to: link.other,
-                    kind: link.kind,
+                    other: link.other,
+                    as: link.as,
                     remove: true,
                   })
                 }
@@ -157,12 +165,11 @@ export function Links({
       </ul>
       {adding && (
         <LinkSearch
-          num={task.num}
           exclude={[task.num, ...others.map((l) => l.other)]}
           onCancel={() => setAdding(false)}
-          onPick={(to, kind) => {
+          onPick={(other, as) => {
             setAdding(false);
-            change.mutate({ to, kind });
+            change.mutate({ other, as });
           }}
         />
       )}
@@ -171,13 +178,10 @@ export function Links({
 }
 
 function LinkSearch({
-  num,
   exclude,
   onPick,
   onCancel,
 }: {
-  /** The task the link starts from. */
-  num: number;
   exclude: number[];
   onPick: (num: number, kind: Kind) => void;
   onCancel: () => void;
@@ -203,30 +207,28 @@ function LinkSearch({
         }
       }}
     >
-      <div className="flex items-center gap-2 border-b border-line pr-2">
+      <div className="flex flex-col border-b border-line">
         <Command.Input
           autoFocus
           value={query}
           onValueChange={setQuery}
           placeholder={t("webTasks.linkSearchPlaceholder")}
-          className="h-10 min-w-0 flex-1 bg-transparent px-3 text-meta text-text outline-none placeholder:text-text-3"
+          className="h-10 min-w-0 bg-transparent px-3 text-meta text-text outline-none placeholder:text-text-3 max-sm:h-11"
         />
-        <fieldset className="flex rounded-control bg-contrast/[0.04] p-0.5 text-[12px]">
+        <fieldset className="mx-1.5 mb-1.5 flex w-fit max-w-full rounded-control bg-contrast/[0.04] p-0.5 text-[12.5px]">
           <legend className="sr-only">{t("webTasks.linkKindLegend")}</legend>
-          {(["relates", "blocks"] as const).map((value) => (
+          {(Object.keys(kinds) as Kind[]).map((value) => (
             <button
               key={value}
               type="button"
               aria-pressed={kind === value}
               onClick={() => setKind(value)}
               className={cx(
-                "rounded-[6px] px-2 py-1 outline-none focus-visible:outline-solid",
+                "rounded-[6px] px-2 py-1 outline-none focus-visible:outline-solid pointer-coarse:min-h-10",
                 kind === value ? "bg-contrast/[0.1] text-text" : "text-text-2",
               )}
             >
-              {value === "relates"
-                ? t("webTasks.linkRelates")
-                : t("webTasks.taskBlocks", { taskId: taskId(num) })}
+              {t(kinds[value])}
             </button>
           ))}
         </fieldset>
@@ -242,7 +244,7 @@ function LinkSearch({
             key={result.num}
             value={String(result.num)}
             onSelect={() => onPick(result.num, kind)}
-            className="flex h-8 items-center gap-2 rounded-control px-2.5 text-meta text-text outline-none data-[selected=true]:bg-contrast/[0.07]"
+            className="flex h-8 items-center gap-2 rounded-control px-2.5 text-meta text-text outline-none data-[selected=true]:bg-contrast/[0.07] pointer-coarse:h-11"
           >
             <span className="shrink-0 font-mono whitespace-nowrap text-[12px] text-text-3">
               {taskId(result.num)}

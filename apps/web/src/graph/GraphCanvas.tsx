@@ -28,6 +28,7 @@ import { errorText, op, opKey } from "../lib/api";
 import { openTasksQuery } from "../projects/data";
 import { useActors, useMe } from "../shell/data";
 import { useOpenTask } from "../shell/shell-state";
+import { blockerText } from "../tasks/labels";
 import { type Actor, type TaskCard, taskId } from "../tasks/model";
 import { Avatar } from "../ui/Avatar";
 import { Button } from "../ui/Button";
@@ -56,6 +57,7 @@ const TaskNodeView = memo(function TaskNodeView({
   const t = useT();
   const { task, num, assignee, me } = data;
   const draft = task?.status === "draft";
+  const blocker = task ? blockerText(t, task) : null;
   return (
     <div
       className={cx(
@@ -68,7 +70,7 @@ const TaskNodeView = memo(function TaskNodeView({
       style={{ width: NODE_W }}
     >
       <div className={cx("flex flex-col gap-2", draft && "opacity-[0.85]")}>
-        {task?.blocker ? (
+        {blocker ? (
           <span
             aria-hidden="true"
             className="edge-bernstein absolute top-2.5 bottom-2.5 left-0 w-[3px] rounded-full"
@@ -88,9 +90,9 @@ const TaskNodeView = memo(function TaskNodeView({
           <span className="shrink-0 font-mono whitespace-nowrap text-[11px] text-text-3">
             {taskId(num)}
           </span>
-          {task?.blocker && (
+          {blocker && (
             <span className="min-w-0 truncate text-[11px] text-warn">
-              {task.blocker}
+              {blocker}
             </span>
           )}
           <span className="ml-auto">

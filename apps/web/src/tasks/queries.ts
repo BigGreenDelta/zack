@@ -61,7 +61,9 @@ function matches(
   if (filter.tag && !row.tags.includes(filter.tag)) return false;
   if (
     filter.blocked !== undefined &&
-    Boolean(row.blocker || row.decision?.stage === "waiting") !== filter.blocked
+    Boolean(
+      row.blocker || row.blockedBy?.length || row.decision?.stage === "waiting",
+    ) !== filter.blocked
   )
     return false;
   if (filter.creatorKind && row.creatorKind !== filter.creatorKind)
