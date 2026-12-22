@@ -6,6 +6,8 @@ All notable changes to Zack are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-22
+
 - A date typed in a new task's title is set right away, and work due on a later day waits for that day instead of filling Today.
 - A task can be linked as "blocked by" another, and lists show what it waits for. `task.next` skips it until then. Links can be picked with the mouse again.
 - A new workspace speaks the first owner's language. Without an AI key it starts with a task or an agent, and says where dropped notes went.
