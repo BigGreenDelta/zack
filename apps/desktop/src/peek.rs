@@ -160,8 +160,9 @@ mod tests {
             assert_eq!(state.model.selected_task().unwrap().num, selected);
         }
         state.show(Screen::Inbox, &mut tx);
-        crate::capture(&mut state, &space(), &mut tx);
-        assert!(state.peek.is_none());
+        // The list stands beside the pile there too, and Space is the list's.
+        assert!(crate::capture(&mut state, &space(), &mut tx));
+        assert!(state.peek.is_some());
     }
 
     #[test]

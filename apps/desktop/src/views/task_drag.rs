@@ -25,6 +25,13 @@ pub(crate) struct TaskDrag {
     grab_x: f32,
 }
 
+impl TaskDrag {
+    /// A task is in somebody's hand.
+    pub(crate) fn holding(&self) -> bool {
+        self.held.is_some()
+    }
+}
+
 #[derive(Debug, PartialEq, Eq)]
 enum Verdict {
     Inert,
@@ -225,11 +232,7 @@ pub(super) fn source(element: El, state: &State, task: &Task) -> El {
             if let Some((data, task)) = lookup(state, payload)
                 && let Some(target) = &state.task_drag.over
             {
-                if matches!(target, Target::Today | Target::Backlog | Target::Pinboard | Target::Project(_)) {
-                    // Rune's custom preview keeps the grab point. At the left rail, put the
-                    // compact card to the right of that point so the caption stays in view.
-                    preview = preview.offset(state.task_drag.grab_x.clamp(0.0, PREVIEW_WIDTH) + 12.0, 0.0);
-                }
+                preview = beside_pointer(state, target, preview);
                 let (task, decision) = hover_decision(state, task, data, target, &today_date().to_string());
                 let color = if matches!(decision, Verdict::Refuse(_)) { bernstein() } else { text_2() };
                 if let Some(text) = hint(data, task, target, decision) {
@@ -246,6 +249,30 @@ pub(super) fn source(element: El, state: &State, task: &Task) -> El {
         .on_payload_drag_end(|state: &mut State, _, _| {
             state.task_drag = TaskDrag::default();
         })
+}
+
+/// Rune's custom preview keeps the grab point, so the card can hang out of the window at its
+/// edges. Over a target it stands on the side that has room, clear of what it would land on.
+fn beside_pointer(state: &State, target: &Target, preview: El) -> El {
+    let right = state.task_drag.grab_x.clamp(0.0, PREVIEW_WIDTH) + 12.0;
+    let left = right - PREVIEW_WIDTH - 24.0;
+    match target {
+        // The desks: above the pointer, away from the nearer edge.
+        Target::Person(id) => {
+            let desks = state.desks();
+            let data = state.model.data.as_ref();
+            let me = data.is_some_and(|data| data.me.id == *id);
+            let at = desks.iter().position(|desk| data.and_then(|data| data.actor(Some(id), None)).is_some_and(|actor| actor.handle == desk.handle));
+            let first_half = me || at.is_some_and(|at| at * 2 < desks.len());
+            let up = if state.model.screen == Screen::Team { 0.0 } else { -124.0 };
+            preview.offset(if first_half { right } else { left }, up)
+        }
+        // The list of projects: its rows reach from the left edge.
+        Target::Project(_) if state.model.screen == Screen::Projects => preview.offset(right, 0.0),
+        // What unfolds at the right while a task is held.
+        Target::Today | Target::Backlog | Target::Pinboard | Target::Project(_) => preview.offset(left, 0.0),
+        _ => preview,
+    }
 }
 
 pub(super) fn side_slot(state: &State, num: u32, side: &'static str) -> bool {
@@ -416,6 +443,7 @@ mod tests {
         let before = mock.snapshot().unwrap();
         state.model.data = Some(before.clone());
         state.model.screen = Screen::Alle;
+        state.model.unfolded = [crate::state::group::BACKLOG, crate::state::group::DRAFT].into();
         state.mock = Some(mock);
         state.lists.selection.ids = [37, 44, 59].into();
         let mut tx = Tx::default();
@@ -441,6 +469,7 @@ mod tests {
     fn moved_day_and_trashed_member_are_resolved_at_submission() {
         let mut state = State::new();
         state.model.screen = Screen::Alle;
+        state.model.unfolded = [crate::state::group::BACKLOG, crate::state::group::DRAFT].into();
         let mut mock = crate::mock::Mock::new();
         let original = task(&mock.data, 37).clone();
         let day = Some(today_date().to_string());

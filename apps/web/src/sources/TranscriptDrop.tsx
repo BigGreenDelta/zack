@@ -333,7 +333,7 @@ function TranscriptForm({
           type="button"
           disabled={busy}
           onClick={() => picker.current?.click()}
-          className="press flex h-32 flex-col items-center justify-center gap-1 rounded-[18px] border border-dashed border-contrast/25 bg-well text-meta text-text-2 outline-none transition-colors duration-150 hover-fine:border-strom hover-fine:bg-[rgb(111_157_255/0.08)] focus-visible:outline-solid"
+          className="press flex h-32 flex-col items-center justify-center gap-1 rounded-[18px] border border-dashed border-contrast/25 bg-well text-meta text-text-2 outline-none transition-colors duration-150 hover-fine:border-strom hover-fine:bg-[rgb(from_var(--color-strom)_r_g_b/0.08)] focus-visible:outline-solid"
         >
           <IconTranscript size={22} className="mb-1 text-text-2" />
           <span className="text-body font-medium text-text pointer-coarse:hidden">

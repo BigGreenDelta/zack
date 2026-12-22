@@ -1,13 +1,8 @@
-import {
-  type QueryClient,
-  queryOptions,
-  useQuery,
-} from "@tanstack/react-query";
+import { type QueryClient, queryOptions } from "@tanstack/react-query";
 
 /**
- * What the chat and the shell share about the relay (`/api/v1/relay/*`):
- * who is around, what is unread, and how to open the chat from anywhere. The drawer itself
- * is in `RelayDrawer.tsx`.
+ * Reads and writes of the relay (`/api/v1/relay/*`): who is around, what is
+ * unread, one thread. The drawer itself is in `RelayDrawer.tsx`.
  */
 
 export type Actor = {
@@ -64,27 +59,6 @@ export const channelsQuery = queryOptions({
   },
 });
 
-/**
- * The directory for the shell, fetched quietly: a failure only means no mark.
- * New messages arrive over the live stream (`useLiveInvalidation`).
- */
-export const useChatDirectory = () =>
-  useQuery({
-    ...channelsQuery,
-    staleTime: 60_000,
-    refetchInterval: 120_000,
-    retry: false,
-  }).data;
-
-export const unreadCount = (directory: Channels | undefined) =>
-  directory?.channels.reduce((sum, c) => sum + (c.unread ?? 0), 0) ?? 0;
-
-export const useChatUnread = () => unreadCount(useChatDirectory());
-
-/** The conversation to open first: the newest unread one. */
-export const newestUnread = (directory: Channels | undefined) =>
-  directory?.channels.find((c) => c.unread)?.channel;
-
 /** A thread counts only while it can be opened: work can take that away. */
 export const threadUnread = (directory: Channels | undefined) =>
   !!directory?.channels.some(
@@ -129,14 +103,4 @@ export async function markRead(queries: QueryClient, messageIds: string[]) {
   if (read?.read)
     void queries.invalidateQueries({ queryKey: channelsQuery.queryKey });
   return !!read;
-}
-
-const OPEN = "zack:chat";
-
-/** Opens the chat on the newest unread conversation, else where it last was. */
-export const openChat = () => window.dispatchEvent(new Event(OPEN));
-
-export function onOpenChat(open: () => void) {
-  window.addEventListener(OPEN, open);
-  return () => window.removeEventListener(OPEN, open);
 }

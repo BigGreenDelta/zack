@@ -1,3 +1,7 @@
+//! The pile: the cards that wait for you, the top one in full, beside the list and in the team
+//! room. What a card means, its options, order and keys are `crate::card` and
+//! `crate::inbox_ui`; this is how it looks.
+
 use super::*;
 use super::inbox_cards as cards;
 use crate::{
@@ -8,127 +12,167 @@ use crate::{
     requests::{self, Sender},
     state::eyebrow,
 };
-use rune::{Drag, Live, Phase, ScrollSpec, Spring, SpringPair};
+use rune::{Drag, Live, Phase, ScrollSpec, Spring, SpringPair, TextStyle};
 
 const DURATION: f64 = 0.42;
-/// A card is as tall as everything on it (title, text, options, footer), from a short
-/// assignment up to four answer options, and never taller than the window leaves room for.
-/// Only what still does not fit scrolls inside it.
-const CARD_MIN: f32 = 200.0;
-const CARD_MAX: f32 = 468.0;
-/// An opened card makes room for its whole text, still inside the window.
-const CARD_OPEN: f32 = 640.0;
-const WIDTH: f32 = 560.0;
 const THRESHOLD: f32 = 96.0;
+/// What the cards behind the top one show of themselves under it.
+const PEEK: f32 = 16.0;
+const RADIUS: f32 = 26.0;
+/// A card's own text begins this far inside it.
+const PAD: f32 = 22.0;
 
-pub fn view(state: &State, look: Look, window: (f32, f32)) -> El {
-    let cards = state.model.inbox();
-    // The server's count (`waitingCards`): every blocker card, the time weeks included.
-    let waiting = state.model.waiting();
-    let lede = match waiting {
-        0 => crate::i18n::messages::inbox_nothing().to_string(),
-        n => crate::i18n::messages::inbox_waiting(n as i64),
-    };
-    let head = header(m::inbox_title(), Some(lede), None);
+/// Where a card is drawn: it takes the pile's whole height, or only what it needs in the room.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Place {
+    Pile,
+    Room,
+    /// Leaving, or beside others in a debug scene: nothing on it answers.
+    Still,
+}
+
+/// The pile beside the list.
+pub fn pile(state: &State, look: Look) -> El {
     if state.inbox_ui.gallery {
-        return gallery(state, look, head);
+        return gallery(state, look);
     }
-    // An agent waits on a card behind the pile: one quiet line beside the tabs (it takes no
-    // height from the card), F or a click brings it forward.
-    let mut switch = cards::switch(state);
-    if let Some(waiting) = state.model.waiting_behind().filter(|_| !state.inbox_ui.notiert && state.inbox_ui.linked_handoff().is_none()) {
-        let id = waiting.id.clone();
-        let who = waiting.request.as_ref().map(|r| r.who()).or(waiting.from.as_deref())
-            .map_or(crate::i18n::messages::inbox_waiting_an_agent().to_string(), |who| format!("@{who}"));
-        switch = switch.child(
-            row().key("inbox-waiting").role("button").label(crate::i18n::messages::inbox_waiting_forward()).focusable(true).press_on_return()
-                .grow(1.0).min_w(0.0).h(32.0).px(10.0).gap(10.0).center_y().radius(999.0)
-                .hover_fill(fill_2())
-                .child(el().size(6.0, 6.0).radius(3.0).fill(glut()))
-                .child(label(crate::i18n::messages::inbox_waiting_line(&cards::title(waiting), &who), META_STRONG, text_2()).grow(1.0).min_w(0.0).truncate())
-                .child(keycap("F"))
-                .child(label(crate::i18n::messages::inbox_waiting_forward(), META_STRONG, text_2()))
-                .on_press_tx(move |state: &mut State, _| { state.bring_card(&id); }),
-        );
+    let frame = |content: El| super::desks::card_pane(look, content);
+    if state.inbox_ui.notiert {
+        return frame(col().key("inbox-notiert").w_full().h_full().pt(16.0)
+            .child(cards::switch(state))
+            .child(cards::records(state, look)));
     }
-    let column = col()
-        .key("inbox")
+    if state.inbox_ui.linked.is_some() {
+        return frame(col().key("inbox-linked-scroll").w_full().h_full().py(16.0)
+            .scroll(ScrollSpec { stick_bottom: false }).scroll_edge_fade(16.0).children(cards::linked(state)));
+    }
+    let mut column = col().key("inbox").w_full().h_full().min_h(0.0);
+    // What stands above the card takes from its height; the card's gate counts it (`Room`).
+    let mut above = 0.0;
+    if let Some(line) = waiting_line(state, look) {
+        column = column.child(line);
+        above += 48.0;
+    }
+    if let Some(receipt) = cards::receipt(state) {
+        column = column.child(receipt.mb(8.0));
+        above += 76.0;
+    }
+    let time = super::time::inbox_time(state);
+    let timed = time.is_some();
+    if let Some(time) = time {
+        // The card under it keeps the height its answers need; the hours scroll.
+        let most = (look.height - 625.0).clamp(150.0, look.height * 0.42);
+        column = column.child(el().w_full().max_h(most).shrink().min_h(0.0).pb(8.0).child(theme::pane(
+            col().w_full().max_h(most), Glass::Card, RADIUS, look.blur,
+            [col().w_full().max_h(most - 8.0).clip_rounded(RADIUS).scroll(ScrollSpec { stick_bottom: false }).child(time)],
+        )));
+        above += most;
+    }
+    let cards = state.model.inbox();
+    let Some(item) = cards.first().copied() else {
+        let mut stack = col().key("inbox-stack").w_full().grow(1.0).min_h(0.0).child(super::desks::card_pane(look, nobody_waits(state, timed)));
+        if let Some(flight) = &state.flight {
+            stack = stack.child(outgoing(state, flight));
+        }
+        return column.child(stack);
+    };
+    let mut stack = col().key("inbox-stack").w_full().grow(1.0).min_h(0.0).pb(PEEK);
+    // The next cards show their lower edge under the top one, each a little narrower.
+    for (depth, inset, foot) in [(2usize, 26.0, 0.0), (1, 13.0, 8.0)] {
+        if cards.len() > depth {
+            let (body, amount) = Glass::Card.body();
+            stack = stack.child(
+                el().pin(Some(inset), None, Some(inset), Some(foot)).h(56.0).radius(RADIUS)
+                    .fill(body.alpha(amount * if depth == 1 { 0.75 } else { 0.5 }))
+                    .border(1.0, Color::WHITE.alpha(theme::pick(0.1, 0.6)))
+                    .shadow(3.0, 10.0, shade(0.2))
+                    .inert(),
+            );
+        }
+    }
+    let room = Room::of((look.window, look.height - above));
+    let mut card = card_face(state, item, Place::Pile, look, room)
         .w_full()
-        .max_w(WIDTH + 32.0)
         .grow(1.0)
         .min_h(0.0)
-        .child(head)
-        .child(switch);
-    if state.inbox_ui.notiert {
-        return wrap(look, column.child(cards::records(state, look)));
-    }
-    if state.inbox_ui.linked_handoff().is_some() {
-        return wrap(look, column.child(col().key("inbox-linked-scroll").w_full().grow(1.0).min_h(0.0)
-            .scroll(ScrollSpec { stick_bottom: false }).scroll_edge_fade(16.0).children(cards::linked(state))));
-    }
-    let mut body: Vec<_> = cards::linked(state).into_iter().collect();
-    body.extend(cards::receipt(state));
-    body.extend(super::time::inbox_time(state));
-    let Some(item) = cards.first().copied() else {
-        let mut empty = super::empty(m::web_inbox_all_done(), "inbox-empty");
-        if let Some(flight) = &state.flight {
-            empty = col()
-                .w_full()
-                .child(col().w_full().h(CARD_MIN).px(16.0).child(outgoing(state, flight)))
-                .child(empty);
-        }
-        if state.undo.is_some() {
-            empty = empty.child(row().w_full().justify_center().child(undo()));
-        }
-        body.push(empty);
-        return wrap(look, column.children(body));
-    };
-    // The card sits in the flow and sizes the stack; the cards behind it peek out underneath.
-    let mut stack = col().key("inbox-stack").w_full().min_h(0.0).shrink().px(16.0).pb(26.0);
-    for (depth, inset) in [(2usize, 32.0), (1, 16.0)] {
-        if cards.len() > depth {
-            stack = stack.child(tile(
-                el().pin(Some(16.0 + inset), Some(0.0), Some(16.0 + inset), Some(26.0 - inset * 0.8))
-                    .radius(26.0),
-            )
-            .opacity(1.0 - depth as f32 * 0.25));
-        }
-    }
-    let mut card = card_face(state, item, true, look, Some(window))
-        .w_full()
-        .shrink()
         .key(format!("card-{}", item.id))
         .live_offset(state.drag.smooth(Spring::new(0.24, 0.0)))
         .on_drag(move |state: &mut State, drag, tx| drag_card(state, drag, tx, look.reduced));
     if !look.reduced {
         card = card.transition(
-            Transition::offset(0.0, 16.0)
+            Transition::offset(0.0, 14.0)
                 .combined(Transition::scale(0.97))
                 .springs(SpringPair::new(Spring::new(0.34, 0.18), Spring::NONE)),
         );
     }
-    let id = item.id.clone();
-    stack = stack.child(super::context::with_menu(
-        card.focusable(true).role("group").label(m::desktop_inbox_card_label()),
-        move |state| context_items(state, &id),
-    ));
+    stack = stack.child(with_card_menu(card, item));
     if let Some(flight) = &state.flight {
         stack = stack.child(outgoing(state, flight));
     }
-    // Keyed by the card and its question: a press that began on one card's option, or on one
-    // step of a clarification, never lands on the next.
-    let options = state.card_options(item);
-    body.push(stack);
-    if !options_inside(state, item) {
-        body.push(option_bar(state, item, &options));
-    }
-    let on_buttons = !options_inside(state, item);
-    body.push(hints(state, item, &options, cards.len(), on_buttons));
-    wrap(look, column.children(body))
+    column.child(stack)
 }
 
-/// Whether the card shows its options as rows inside it (a question's answers): then the bar
-/// under the card stays empty.
+/// The first card in the team room, no taller than `most`.
+pub fn room_card(state: &State, look: Look, width: f32, most: f32) -> El {
+    let Some(item) = state.card() else {
+        return theme::pane(
+            col().key("room-card").w_full(), Glass::Card, 24.0, look.blur,
+            [col().w_full().padding(20.0).gap(4.0)
+                .child(label(m::desks_room_empty(), PANEL, text_1()).wrap())
+                .child(label(m::desks_room_empty_hint(), BODY, text_2()).wrap())
+                .children(state.undo.is_some().then(|| row().pt(6.0).child(undo())))],
+        );
+    };
+    let room = Room { height: (most - 250.0).max(0.0), line_width: width - 2.0 * PAD, text_width: width - 2.0 * PAD };
+    let mut card = card_face(state, item, Place::Room, look, room).w_full().max_h(most).key(format!("card-{}", item.id));
+    if !look.reduced {
+        card = card.transition(Transition::offset(0.0, 10.0).springs(SpringPair::new(Spring::new(0.34, 0.1), Spring::NONE)));
+    }
+    el().w_full().child(with_card_menu(card, item))
+}
+
+fn with_card_menu(card: El, item: &InboxItem) -> El {
+    let id = item.id.clone();
+    super::context::with_menu(
+        card.focusable(true).focus_ring(2.0, 2.0, strom().alpha(0.7)).role("group").label(m::desktop_inbox_card_label()),
+        move |state| context_items(state, &id),
+    )
+}
+
+/// An agent waits on a card behind the pile: one quiet line above it, F or a click brings it
+/// forward.
+fn waiting_line(state: &State, look: Look) -> Option<El> {
+    let waiting = state.model.waiting_behind()?;
+    let id = waiting.id.clone();
+    let who = waiting.request.as_ref().map(|r| r.who()).or(waiting.from.as_deref())
+        .map_or(m::inbox_waiting_an_agent().to_string(), |who| format!("@{who}"));
+    let line = row().key("inbox-waiting").role("button").label(m::inbox_waiting_forward()).focusable(true).press_on_return()
+        .w_full().h(40.0).px(16.0).gap(10.0).center_y().radius(20.0)
+        .hover_fill(fill_1())
+        .focus_ring(2.0, 0.0, strom().alpha(0.7))
+        .child(el().size(6.0, 6.0).radius(3.0).fill(glut()))
+        .child(label(m::inbox_waiting_line(&cards::title(waiting), &who), META_STRONG, text_1()).grow(1.0).min_w(0.0).truncate())
+        .child(keycap("F"))
+        .on_press_tx(move |state: &mut State, _| { state.bring_card(&id); });
+    Some(el().w_full().pb(8.0).child(theme::pane(el().w_full(), Glass::Card, 20.0, look.blur, [line])))
+}
+
+/// Nobody waits: said once, calmly, with the ways to what is not waiting.
+fn nobody_waits(state: &State, timed: bool) -> El {
+    let mut empty = col().key("inbox-empty").w_full().h_full().px(PAD).justify_center().gap(6.0);
+    if !timed {
+        empty = empty
+            .child(label(m::desks_room_empty(), TextStyle::new(27.0, 650.0).lh(33.0).tracking(-0.65), text_1()).wrap())
+            .child(label(m::web_inbox_all_done(), BODY, text_2()).wrap());
+    }
+    let mut ways = row().pt(10.0).gap(8.0).center_y().flex_wrap().children(cards::to_records(state));
+    if state.undo.is_some() {
+        ways = ways.child(undo());
+    }
+    empty.child(ways)
+}
+
+/// Whether the card shows its options as answers (a question's), with the keys `answer-1` on.
 fn options_inside(state: &State, item: &InboxItem) -> bool {
     if item.kind == InboxKind::Request {
         let (choices, _) = state.request_choices(item);
@@ -147,19 +191,31 @@ fn question(item: &InboxItem) -> bool {
         && item.task.as_ref().is_some_and(|t| t.answer.is_none() && t.options.as_ref().is_some_and(|o| !o.is_empty()))
 }
 
-/// The card's options under it, numbered as 1 to 4 choose them, with the arrow of the one a
-/// swipe in that direction takes.
-fn option_bar(state: &State, item: &InboxItem, options: &[CardOption]) -> El {
-    let mut bar = row()
+/// The card's keys: the recommended one across the whole card in chrome, the others in brushed
+/// metal, two in a row where their words are short.
+fn option_bar(state: &State, item: &InboxItem, options: &[CardOption], width: f32, numbers: bool) -> El {
+    let mut bar = col()
         .key(format!("inbox-options-{}-{}", item.id, state.inbox_ui.step(item)))
         .w_full()
-        .pt(18.0)
-        .px(16.0)
-        .gap(10.0)
-        .justify_center()
-        .flex_wrap();
-    for (index, option) in options.iter().enumerate() {
-        bar = bar.child(option_button(state, item, index, option));
+        .gap(10.0);
+    let (first, rest): (Vec<_>, Vec<_>) = options.iter().enumerate().partition(|(_, option)| option.tone == Tone::Primary);
+    for (index, option) in first {
+        bar = bar.child(option_button(state, item, index, option, width, numbers));
+    }
+    // Half a narrow card has no room for more than the word.
+    let short = rest.iter().all(|(_, option)| option.label.chars().count() <= 22 && (width >= 330.0 || !(option.arm && option.hint.is_some())));
+    if short && rest.len() > 1 {
+        for pair in rest.chunks(2) {
+            let mut line = row().w_full().gap(9.0);
+            for (index, option) in pair {
+                line = line.child(option_button(state, item, *index, option, (width - 9.0) / 2.0, numbers).grow(1.0).w(0.0).min_w(0.0));
+            }
+            bar = bar.child(line);
+        }
+    } else {
+        for (index, option) in rest {
+            bar = bar.child(option_button(state, item, index, option, width, numbers));
+        }
     }
     bar
 }
@@ -171,88 +227,139 @@ fn arrow(dir: Dir) -> &'static str {
     }
 }
 
-/// One option as a button: its number, its label (or "Nochmal →" while armed), its hint and
-/// its arrow. A click does it at once, as on the web.
-pub(super) fn option_button(state: &State, item: &InboxItem, index: usize, option: &CardOption) -> El {
+/// What a metal key says.
+pub(super) struct Key<'a> {
+    pub number: Option<usize>,
+    pub caption: &'a str,
+    pub hint: Option<&'a str>,
+    pub arrow: Option<Dir>,
+    pub chrome: bool,
+    pub danger: bool,
+    pub armed: bool,
+}
+
+/// One metal key: its number, its words, and what it does in small under them.
+pub(super) fn metal_key(state: &State, id: &str, width: f32, key: Key) -> El {
+    let tall = key.chrome || key.hint.is_some();
+    let height = if key.chrome { 60.0 } else if tall { 52.0 } else { 44.0 };
+    let ink = if key.chrome { on_chrome() } else if key.danger { glut_ink() } else { text_1() };
+    let quiet = if key.chrome { on_chrome().alpha(0.82) } else { text_2() };
+    let radius = 15.0;
+    let words = col().grow(1.0).min_w(0.0)
+        .child(label(key.caption, if key.chrome { TextStyle::new(17.5, 600.0).lh(22.0).tracking(-0.2) } else { TextStyle::new(15.0, 550.0).lh(19.5) }, ink).wrap().w_full())
+        .children(key.hint.map(|hint| label(hint, META, quiet).w_full().wrap().max_lines(2)));
+    let face = row()
+        .key(id)
+        .w_full()
+        .min_h(height)
+        .px(14.0)
+        .py(6.0)
+        .gap(12.0)
+        .center_y()
+        .radius(radius)
+        .children(theme::key_face(state.art.as_ref(), [width, height], radius, key.chrome))
+        .children(key.number.map(|number| label(number.to_string(), TextStyle::new(15.0, 650.0).lh(20.0), if key.chrome { ink } else { quiet }).min_w(12.0)))
+        .child(words)
+        .children(key.arrow.map(|dir| label(arrow(dir), META_STRONG, quiet)));
+    if key.armed { face.child(layer().radius(radius).border(2.0, if key.chrome { on_chrome() } else { strom() }).inert()) } else { face }
+}
+
+/// What pressing a metal key feels like, wherever it is.
+pub(super) fn pressable(key: El, spoken: &str) -> El {
+    key.role("button")
+        .label(spoken)
+        .focusable(true)
+        .press_on_return()
+        .press_scale(0.98)
+        .motion(rune::tok::motion::SNAPPY)
+        .focus_ring(2.0, 3.0, strom().alpha(0.7))
+}
+
+/// One option as a key: its number, its label (or "Nochmal →" while armed), its hint and
+/// its arrow. Beside the main answer only what cannot be taken back spells out what it does; the
+/// others say it on hover. A click does it at once, as on the web.
+fn option_button(state: &State, item: &InboxItem, index: usize, option: &CardOption, width: f32, numbers: bool) -> El {
     let armed = state.inbox_ui.armed(&item.id, index, state.shell.clock);
-    let (fill, border, color) = match option.tone {
-        Tone::Primary => (strom().alpha(0.22), strom().alpha(0.7), text_1()),
-        Tone::Danger => (fill_1(), line_strong(), glut_ink()),
-        Tone::Plain => (fill_1(), line_strong(), text_1()),
-    };
     let caption = match option.swipe.filter(|_| armed) {
         Some(dir) => m::desktop_inbox_again_arrow(arrow(dir)),
         None => option.label.clone(),
     };
-    let mut button = row()
-        .key(format!("inbox-option-{}", index + 1))
-        .h(44.0)
-        .px(14.0)
-        .gap(9.0)
-        .center_y()
-        .radius(999.0)
-        .fill(fill)
-        .border(if armed { 1.6 } else { 1.0 }, if armed { strom() } else { border })
-        .child(keycap(&(index + 1).to_string()))
-        .child(label(caption, STRONG, color).max_w(220.0).truncate());
-    if let Some(hint) = option.hint.as_deref().filter(|_| !armed) {
-        // The hint sits on a tinted button, so it takes the secondary ink (≥ 5.2:1 there).
-        button = button.child(label(hint, META, text_2()).max_w(140.0).truncate());
-    }
-    if let Some(dir) = option.swipe {
-        button = button.child(keycap(arrow(dir)));
-    }
+    let number = option.shortcut_number(item, index);
+    let chrome = option.tone == Tone::Primary;
+    let told = chrome || option.arm;
+    let button = metal_key(state, &format!("inbox-option-{number}"), width, Key {
+        number: numbers.then_some(number),
+        caption: &caption,
+        hint: option.hint.as_deref().filter(|_| !armed && told),
+        arrow: option.swipe.filter(|_| numbers),
+        chrome,
+        danger: option.tone == Tone::Danger,
+        armed,
+    });
     let (id, step, shown) = (item.id.clone(), state.inbox_ui.step(item), option.label.clone());
-    button
-        .role("button")
-        .label(option.label.clone())
-        .focusable(true)
-        .press_on_return()
-        .press_scale(0.97)
-        .hover_fill(fill_2())
-        .focus_ring(2.0, 3.0, strom().alpha(0.7))
+    let button = pressable(button, &option.label)
         .disabled(state.pending.is_some())
         .on_press_tx(move |state: &mut State, tx| {
             state.option_press(&id, step, index, &shown, tx);
-        })
+        });
+    match option.hint.as_deref().filter(|_| !told) {
+        Some(hint) => button.help(hint),
+        None => button,
+    }
 }
 
-/// The keys of the pile, as the web lists them under its card.
-/// Keys the option buttons already carry (their numbers and arrows) are not repeated here.
-fn hints(state: &State, item: &InboxItem, options: &[CardOption], cards: usize, on_buttons: bool) -> El {
-    let mut hints = row().w_full().pt(16.0).gap(14.0).justify_center().flex_wrap();
-    if options.len() > 1 && !on_buttons {
-        hints = hints.child(shortcut(&format!("1 – {}", options.len()), m::desktop_inbox_option_hint()));
-    }
-    if let Some(right) = options.iter().find(|o| o.swipe == Some(Dir::Right)).filter(|_| !on_buttons) {
-        hints = hints.child(shortcut(&crate::keys::hint_at("inbox.decide", 0), &right.label));
-    }
-    match options.iter().find(|o| o.swipe == Some(Dir::Left)) {
-        Some(left) if !on_buttons => hints = hints.child(shortcut(&crate::keys::hint_at("inbox.decide", 1), &left.label)),
-        Some(_) => {}
-        None if cards > 1 => hints = hints.child(shortcut(&crate::keys::hint_at("inbox.decide", 1), m::desktop_inbox_to_back())),
-        None => {}
-    }
-    if cards > 1 {
+/// The card's foot: what else its keys do. The numbers and arrows stand on the options.
+fn hints(state: &State, item: &InboxItem, options: &[CardOption], cards: usize, keys: bool, room: bool, width: f32) -> El {
+    let mut hints = row().w_full().gap(12.0).center_y().flex_wrap();
+    let front = keys && state.pile_focused();
+    // A narrow card keeps its foot on one line, the text needs the height: "?" names every key.
+    let told = room || width >= 400.0;
+    let keys = keys && width >= if state.undo.is_some() { 430.0 } else { 330.0 };
+    let front = front && keys;
+    if !told {
+    } else if front && cards > 1 && !room {
         hints = hints.child(shortcut(&format!("{} {}", crate::keys::hint_at("inbox.move", 0), crate::keys::hint_at("inbox.move", 2)), m::desktop_inbox_next_card()));
+    } else if keys && cards > 1 && !options.iter().any(|o| o.swipe == Some(Dir::Left)) {
+        hints = hints.child(shortcut(&crate::keys::hint_at("inbox.decide", 1), m::desktop_inbox_to_back()));
     }
     let open = state.inbox_ui.open.as_deref() == Some(item.id.as_str());
-    let recommended = item.kind == InboxKind::Request && state.request_choices(item).0.iter().any(|c| c.recommended);
-    hints = hints.child(shortcut(&crate::keys::hint_at("inbox.card", 0), if recommended { m::web_inbox_recommended() } else if open { m::common_close() } else { m::web_inbox_details() }));
-    if recommended {
-        hints = hints.child(shortcut(&crate::keys::hint_at("inbox.card", 1), if open { m::common_close() } else { m::web_inbox_details() }));
-    }
-    if let Some(field) = state.request_choices(item).1.first().filter(|_| item.kind == InboxKind::Request) {
-        hints = hints.child(shortcut(&crate::keys::hint_at("inbox.card", 2), if *field == requests::Field::Reply { m::desktop_requests_reply() } else { field.caption() }));
-    }
+    let details = if open { m::common_close() } else { m::web_inbox_details() };
+    let id = item.id.clone();
+    // Beside the list Enter and D are the list's; a click unfolds the card everywhere.
+    let mut more = link(&format!("card-details-{}", item.id), details, front.then(|| crate::keys::hint_at("inbox.card", 1)));
+    more = more.expanded(open).on_press_tx(move |state: &mut State, tx| if state.on_card(&id) { state.toggle_card(tx); });
+    hints = hints.child(more);
     if !item.is_burst() && (item.task.is_some() || item.request.as_ref().and_then(|r| r.task).is_some()) {
-        hints = hints.child(shortcut(&crate::keys::hint_at("inbox.card", 3), m::web_inbox_open()));
+        hints = hints.child(
+            link("card-open-task", m::web_inbox_open(), keys.then(|| crate::keys::hint_at("inbox.card", 3)))
+                .on_press_tx(|state: &mut State, tx| { state.open_card_task(tx); }),
+        );
     }
-    hints = hints.children(super::snooze::trigger(state, item));
+    hints = hints.children(super::snooze::trigger(state, item, keys));
     if state.undo.is_some() {
         hints = hints.child(undo());
     }
-    hints
+    if room { hints } else { hints.child(el().grow(1.0)).children(cards::to_records(state)) }
+}
+
+/// A quiet word on a card's foot that can be pressed, with its key.
+pub(super) fn link(key: &str, caption: &str, hint: Option<String>) -> El {
+    row()
+        .key(key)
+        .role("button")
+        .label(caption)
+        .focusable(true)
+        .press_on_return()
+        .h(28.0)
+        .px(6.0)
+        .mx(-6.0)
+        .gap(6.0)
+        .center_y()
+        .radius(8.0)
+        .hover_fill(fill_1())
+        .focus_ring(2.0, 0.0, strom().alpha(0.7))
+        .children(hint.map(|hint| keycap(&hint)))
+        .child(label(caption, META, text_2()))
 }
 
 pub(super) fn context_items(state: &State, id: &str) -> Vec<super::context::Item> {
@@ -290,17 +397,12 @@ pub(super) fn context_items(state: &State, id: &str) -> Vec<super::context::Item
     items
 }
 
-fn wrap(look: Look, column: El) -> El {
-    super::pages::page(look, "inbox-page", WIDTH + 32.0, column)
-}
+/// What a window keeps from the card's scrolling content: the bar and the desks, the cards
+/// peeking out, the card's padding, sender line, options and footer. A little more than measured,
+/// so the estimate stays on the safe side.
+const CHROME: f32 = 500.0;
 
-/// What a window keeps from the card's scrolling content at the card's tallest: the header and
-/// tabs above the stack, the option bar and key hints below it, the card's padding, sender line
-/// and footer. Measured at 427 points; a little more keeps the estimate on the safe side.
-const CHROME: f32 = 440.0;
-
-/// How much of a card's content the person sees at once, when the card is as tall as the window
-/// allows, and how wide a digest line's text is next to its badge and its button.
+/// How much of a card's content the person sees at once and how wide a digest line's text is.
 #[derive(Clone, Copy, Debug)]
 pub struct Room {
     pub height: f32,
@@ -311,43 +413,20 @@ pub struct Room {
 
 impl Room {
     pub fn of(window: (f32, f32)) -> Self {
-        // The rail takes up to 240 points; the page keeps 28 on each side, the stack 16.
-        let card = WIDTH.min(window.0 - 240.0 - 88.0).max(320.0);
-        Self { height: (window.1 - CHROME).max(0.0), line_width: card - 44.0 - 90.0 - 20.0 - 120.0, text_width: card - 44.0 }
+        let text = frame::pile_width(window.0) - 2.0 * PAD;
+        Self { height: (window.1 - CHROME).max(0.0), line_width: text, text_width: text }
     }
 }
 
-fn card_face(state: &State, item: &InboxItem, interactive: bool, look: Look, window: Option<(f32, f32)>) -> El {
+fn card_face(state: &State, item: &InboxItem, place: Place, look: Look, room: Room) -> El {
     let data = state.model.data.as_ref();
+    let interactive = place != Place::Still;
     let open = interactive && state.inbox_ui.open.as_deref() == Some(item.id.as_str());
-    // A nightly correction is read whole before it is taken over: its card grows to the window
-    // (beyond that its content scrolls, with no fade over the text).
-    // An opened meeting card is read the same way: its proposals are accepted only where they are
-    // in view.
+    // A nightly correction is read whole before it is taken over: beyond the card's height its
+    // content scrolls, with no fade over the text. An opened meeting card is read the same way:
+    // its proposals are accepted only where they are in view.
     let correcting = item.digest.as_ref().is_some_and(|d| d.lines.iter().any(|l| l.correction.is_some() && !l.resolved))
         || (open && item.meeting.as_ref().is_some_and(|m| m.open() > 0));
-    let tallest = match (window, correcting) {
-        (Some((_, height)), true) => height,
-        _ if open => CARD_OPEN,
-        _ => CARD_MAX,
-    };
-    let mut card = sheet(
-        col()
-            .min_h(CARD_MIN)
-            .max_h(tallest)
-            .radius(26.0)
-            .padding(22.0)
-            .gap(14.0),
-        false,
-    );
-    if item.kind == InboxKind::Draft {
-        card = card.border(1.2, contrast().alpha(0.3)).border_dash(5.0, 5.0);
-    }
-    if matches!(item.kind, InboxKind::Expiry | InboxKind::ExperimentDue) {
-        card = card.border(1.0, glut().alpha(0.5));
-    }
-    // The badge's words stay in plain ink: what expires is marked by the card's edge.
-    let eyebrow_color = text_1();
     let caption = if item.blocker_names_you() {
         m::web_inbox_eyebrow_blocker()
     } else if item.is_burst() && !item.is_assignments() {
@@ -363,56 +442,82 @@ fn card_face(state: &State, item: &InboxItem, interactive: bool, look: Look, win
     } else {
         eyebrow(item.kind)
     };
-    card = card.child(cards::sender_head(state, item, caption, eyebrow_color));
+    let question = cards::title(item);
+    let style = match place {
+        Place::Room => TextStyle::new(20.5, 650.0).lh(25.0).tracking(-0.4),
+        _ if look.height >= 860.0 && question.chars().count() <= 90 => theme::CARD_TALL,
+        _ if look.height < 760.0 || question.chars().count() > 90 => TextStyle::new(20.5, 650.0).lh(25.0).tracking(-0.4),
+        _ => CARD,
+    };
+    // Nobody answers what they cannot read: the question and two lines under it keep their
+    // height, the keys scroll before that.
+    let lines = (question.chars().count() as f32 * style.size * 0.52 / room.text_width.max(1.0)).ceil().clamp(1.0, 4.0);
+    // What exactly is approved, or which keys: more of it stands before the keys do.
+    let binding = crate::card::key_card(item).is_some()
+        || item.request.as_ref().is_some_and(|request| request.form() == requests::Form::Approval);
+    let facts = if !binding { 0.0 } else if look.height < 760.0 { 50.0 } else { 110.0 };
     // Sized by its content (no grow: that would zero its flex basis), shrinking only when the
-    // card reaches its maximum or the window's height.
+    // card reaches its height.
     let mut content = col()
         .key(format!("card-content-{}", item.id))
         .w_full()
-        .min_h(0.0)
-        .shrink()
-        .gap(12.0)
+        .min_h(lines * style.line_height + 54.0 + facts)
+        // The text gives way long before the keys do.
+        .shrink_by(30.0)
+        .gap(10.0)
         .scroll(ScrollSpec { stick_bottom: false });
     if !correcting {
-        content = content.scroll_edge_fade(24.0);
+        content = content.scroll_edge_fade(20.0);
     }
+    content = content.child(label(&question, style, text_1()).key(format!("card-title-{}", item.id)).w_full().wrap());
     // One line on the face; the opened card has it in full. A card with a correction to read
     // gives that line's room to the correction.
     if let Some(why) = cards::why_line(item, data).filter(|_| !open && !correcting) {
-        content = content.child(label(why, META, text_2()).w_full().truncate());
+        content = content.child(label(why, BODY, text_2()).w_full().wrap().max_lines(2));
     }
-    content = content.child(label(cards::title(item), CARD, text_1()).key(format!("card-title-{}", item.id)).w_full().wrap());
-    content = content.child(cards::body(state, item, interactive, open, window.map(Room::of)));
-    let _ = look;
-    // A short card keeps its footer at the bottom.
-    card.child(content).child(el().grow(1.0)).child(footer(state, item))
-}
-
-/// What is needed from you, and the task's reference.
-fn footer(state: &State, item: &InboxItem) -> El {
-    let mut footer = row().w_full().gap(8.0).center_y();
+    content = content.child(cards::body(state, item, interactive, open, interactive.then_some(room)));
+    let options = state.card_options(item);
+    // On a project's page 1 to 3 are its tabs: the keys show no numbers they do not answer to.
+    let numbers = interactive && state.pile_keys();
+    let mut foot = col().w_full().shrink().min_h(0.0).gap(10.0);
     if let Some(ask) = cards::ask_line(state, item) {
-        footer = footer.child(label(ask, META_STRONG, text_2()).grow(1.0).min_w(0.0).wrap());
-    } else {
-        footer = footer.child(el().grow(1.0));
+        foot = foot.child(label(ask, META_STRONG, text_2()).w_full().wrap());
     }
-    let reference = if item.is_burst() {
-        None
+    foot = if options_inside(state, item) {
+        foot.children(cards::answers(state, item, interactive, numbers))
     } else {
-        item.task.as_ref().map(|t| t.reference())
-            .or_else(|| item.idea.as_ref().map(|idea| format!("I-{}", idea.num)))
-            .or_else(|| item.request.as_ref().and_then(|r| r.task).map(|num| format!("Z-{num}")))
+        foot.child(option_bar(state, item, &options, room.text_width, numbers))
     };
-    if let Some(reference) = reference {
-        footer = footer.child(label(reference, MONO, text_3()));
+    foot = foot.children(cards::fields(state, item, interactive));
+    // More answers than the card has room for scroll on their own, never over the question.
+    let foot = col().w_full().shrink().min_h(0.0).max_h((look.height * 0.5).max(180.0)).pt(4.0).pb(4.0)
+        .scroll(ScrollSpec { stick_bottom: false }).scroll_edge_fade(14.0).child(foot.pb(3.0));
+    let inside = col().w_full().shrink_by(30.0).min_h(0.0).pt(18.0).px(PAD).pb(12.0).gap(12.0)
+        .child(if place == Place::Room {
+            let total = state.model.inbox().len();
+            cards::sender_head(state, item, &if total > 1 { m::desks_step(1, total) } else { String::new() }, 26.0, false)
+        } else {
+            let narrow = room.text_width < 380.0;
+            cards::sender_head(state, item, caption, if narrow { 32.0 } else { 36.0 }, narrow)
+        })
+        .child(content);
+    let inside = if place == Place::Pile { inside.grow(1.0).h_full().child(el().grow(1.0)) } else { inside };
+    let inside = inside.child(foot).children(interactive.then(|| hints(state, item, &options, state.model.inbox().len(), numbers, place == Place::Room, room.text_width)));
+    let radius = if place == Place::Room { 24.0 } else { RADIUS };
+    let mut card = theme::pane(col().min_h(0.0), Glass::Card, radius, look.blur, [inside]);
+    if item.kind == InboxKind::Draft {
+        card = card.child(layer().inert().radius(radius).border(1.2, contrast().alpha(0.3)).border_dash(5.0, 5.0));
     }
-    footer
+    if matches!(item.kind, InboxKind::Expiry | InboxKind::ExperimentDue) {
+        card = card.child(layer().inert().radius(radius).border(1.2, glut().alpha(0.45)));
+    }
+    card
 }
 
 /// Debug scenes only: the first card of a person, of one of your agents and of a colleague's
-/// agent side by side, to compare how a sender reads at a glance.
-fn gallery(state: &State, look: Look, head: El) -> El {
-    let Some(data) = state.model.data.as_ref() else { return wrap(look, col().child(head)) };
+/// agent under each other, to compare how a sender reads at a glance.
+fn gallery(state: &State, look: Look) -> El {
+    let Some(data) = state.model.data.as_ref() else { return el() };
     let mut picked: Vec<&InboxItem> = Vec::new();
     let all: Vec<&InboxItem> = state.model.inbox();
     for want in [0u8, 1, 2] {
@@ -424,40 +529,24 @@ fn gallery(state: &State, look: Look, head: El) -> El {
         });
         picked.extend(found);
     }
-    let mut cards = row().key("inbox-gallery").w_full().gap(18.0).px(16.0).items_start();
+    let mut cards = col().key("inbox-gallery").w_full().h_full().gap(14.0).scroll(ScrollSpec { stick_bottom: false });
     for item in picked {
-        cards = cards.child(col().w(400.0).shrink().child(card_face(state, item, false, look, None).w_full()));
+        cards = cards.child(card_face(state, item, Place::Still, look, Room::of((look.window, look.height))).w_full());
     }
-    col()
-        .w_full()
-        .grow(1.0)
-        .min_h(0.0)
-        .px(28.0)
-        .child(head)
-        .child(cards)
+    cards
 }
 
 fn outgoing(state: &State, flight: &Flight) -> El {
-    card_face(state, &flight.item, false, Look { vibrancy: false, blur: false, reduced: true, width: WIDTH }, None)
-        .pin(Some(16.0), Some(0.0), Some(16.0), None)
+    let look = Look { blur: false, reduced: true, width: 0.0, ..Look::plain(state) };
+    card_face(state, &flight.item, Place::Still, look, Room::of((look.window, look.height)))
+        .pin(Some(0.0), Some(0.0), Some(0.0), None)
+        .max_h(620.0)
         .key(format!("flight-{}", flight.item.id))
         .live_offset(flight.offset.smooth(Spring::new(0.3, 0.0)))
 }
 
 fn undo() -> El {
-    row()
-        .key("undo-inbox")
-        .role("button")
-        .label(m::web_inbox_undo())
-        .focusable(true)
-        .press_on_return()
-        .h(28.0)
-        .px(6.0)
-        .radius(8.0)
-        .center_y()
-        .hover_fill(fill_1())
-        .on_press_tx(State::undo_last)
-        .child(shortcut(&crate::keys::hint("undo"), m::web_inbox_undo()))
+    link("undo-inbox", m::web_inbox_undo(), Some(crate::keys::hint_at("undo", 1))).on_press_tx(State::undo_last)
 }
 
 fn drag_card(state: &mut State, drag: &mut Drag, tx: &mut Tx, reduced: bool) {
@@ -542,12 +631,12 @@ mod tests {
     #[test]
     fn a_correction_is_taken_over_on_the_stack_only_when_it_fits_whole() {
         let (short, long) = (digest_line("d-0"), digest_line("d-8"));
-        let room = Room::of((1180.0, 760.0));
+        let room = Room::of((1440.0, 900.0));
         // The first correction is seen whole under the card's title, without scrolling.
         assert!(TITLE_HEIGHT + correction_height(&short, room.line_width) <= room.height, "{room:?}");
         assert!(correction_height(&long, room.line_width) > room.height, "{room:?}");
         // A tall window has room for the long one too; the smallest window for neither.
-        let tall = Room::of((1180.0, 1600.0));
+        let tall = Room::of((1440.0, 1600.0));
         assert!(correction_height(&long, tall.line_width) <= tall.height);
         let small = Room::of((820.0, 560.0));
         assert!(correction_height(&short, small.line_width) > small.height);

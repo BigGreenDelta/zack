@@ -79,6 +79,14 @@ pub struct InboxUi {
 }
 
 impl InboxUi {
+    pub fn close_link(&mut self) {
+        self.linked = None;
+        self.linked_collapsed = false;
+        self.linked_change = None;
+        self.linked_detail = None;
+        self.linked_history = None;
+    }
+
     pub fn linked_handoff(&self) -> Option<&requests::Request> {
         self.linked.as_ref()?.1.as_ref()?.as_ref().ok().filter(|r| r.handoff.is_some())
     }
@@ -141,7 +149,7 @@ impl State {
 
     /// The card and question on top of the pile while the pile is on screen.
     pub fn face(&self) -> Option<(String, usize)> {
-        let shown = self.model.screen == crate::state::Screen::Inbox && !self.inbox_ui.notiert && self.inbox_ui.linked_handoff().is_none();
+        let shown = self.pile_open() && !self.inbox_ui.notiert && self.inbox_ui.linked.is_none();
         self.card().filter(|_| shown).map(|card| (card.id.clone(), self.inbox_ui.step(card)))
     }
 
@@ -216,7 +224,10 @@ impl State {
     /// back when that option is meant for a swipe; its number otherwise does it, as on the web.
     pub fn inbox_option(&mut self, index: usize, tx: &mut Tx) -> bool {
         let Some(item) = self.answerable().cloned() else { return false };
-        let Some(option) = self.card_options(&item).get(index).cloned() else { return false };
+        let options = self.card_options(&item);
+        let Some((_, option)) = options.into_iter().enumerate()
+            .find(|(slot, option)| option.shortcut_number(&item, *slot) == index + 1)
+        else { return false };
         self.run_option(item, option, tx)
     }
 
@@ -405,10 +416,33 @@ impl State {
         self.inbox_ui.armed = None;
     }
 
+    /// The card of my pile that is about task `num`.
+    pub fn task_card(&self, num: u32) -> Option<String> {
+        self.model
+            .inbox()
+            .into_iter()
+            .filter(|item| !item.is_burst())
+            .find(|item| item.task.as_ref().map(|t| t.num).or_else(|| item.request.as_ref()?.task) == Some(num))
+            .map(|item| item.id.clone())
+    }
+
+    /// The list's selection moved onto a task that needs me: its card comes to the top.
+    pub fn card_of_selection(&mut self) {
+        if !self.model.grouped() || !self.pile_open() || self.covers_inbox() {
+            return;
+        }
+        if let Some(card) = self.model.selected_task().and_then(|task| self.task_card(task.num))
+            && !self.on_card(&card)
+        {
+            self.bring_card(&card);
+        }
+    }
+
     /// A notification's card on top of the pile, if it still waits there.
     pub fn bring_card(&mut self, id: &str) -> bool {
         self.inbox_ui.notiert = false;
         if self.model.inbox().iter().any(|card| card.id == id) {
+            self.inbox_ui.close_link();
             self.model.pile_order.retain(|other| other != id);
             self.model.pile_order.insert(0, id.to_string());
             self.model.unskip(id);
@@ -428,14 +462,10 @@ impl State {
 
     /// A link to one request (`zack://inbox/<id>`): its card on top of the pile and open, as the
     /// web opens `/inbox?r=<id>`. One that no longer waits (answered, expired, withdrawn) is read
-    /// by its id and shown above the pile as it ended.
+    /// by its id and shown alone, without the next card's controls.
     pub fn open_request(&mut self, id: &str, tx: &mut Tx) {
         self.inbox_ui.notiert = false;
-        self.inbox_ui.linked_collapsed = false;
-        self.inbox_ui.linked_change = None;
-        self.inbox_ui.linked_detail = None;
-        self.inbox_ui.linked_history = None;
-        self.inbox_ui.linked = None;
+        self.inbox_ui.close_link();
         if let Some(card) = self.request_card(id) {
             self.bring_card(&card);
             if self.inbox_ui.open.as_deref() != Some(card.as_str()) {
@@ -443,6 +473,8 @@ impl State {
             }
             return;
         }
+        self.inbox_ui.leave_card();
+        self.inbox_ui.shown = None;
         self.inbox_ui.linked = Some((id.to_string(), None));
         self.load(crate::api::Page::Request(id.to_string()));
     }
@@ -459,7 +491,7 @@ impl State {
         self.model
             .inbox()
             .iter()
-            .find(|item| item.request.as_ref().is_some_and(|r| r.id == id && (r.handoff.is_none() || r.asks_you)))
+            .find(|item| item.request.as_ref().is_some_and(|r| r.id == id && (r.handoff.is_none() || r.asks_you == Some(true))))
             .map(|item| item.id.clone())
     }
 
@@ -471,7 +503,7 @@ impl State {
             // and leaves once it was answered elsewhere, rerouted or is gone. A failed read keeps it.
             if let (true, Ok(crate::api::Loaded::Requests(rows, _))) = (shown, result) {
                 let me = self.me_id();
-                match rows.into_iter().find(|r| r.id == id && (r.asks_you || r.takes_late_answer(&me))) {
+                match rows.into_iter().find(|r| r.id == id && (r.asks_you == Some(true) || r.takes_late_answer(&me))) {
                     Some(request) => drop(self.model.link_card(request)),
                     None => self.model.remove_card(&card),
                 }
@@ -489,7 +521,7 @@ impl State {
         // open, with its answers; one they only read, or one that ended, is read-only.
         // So is a question past its deadline, which still takes their answer.
         let me = self.me_id();
-        if let Some(request) = result.as_ref().ok().filter(|r| r.asks_you || r.takes_late_answer(&me)) {
+        if let Some(request) = result.as_ref().ok().filter(|r| r.asks_you == Some(true) || r.takes_late_answer(&me)) {
             // A refresh may have listed it while the read was on its way: that card is opened,
             // no second copy made.
             let card = match self.request_card(&id) {
@@ -556,8 +588,8 @@ impl State {
     }
 
     /// A key request decided on the Keys page: the same choices (and ticked keys) and the same
-    /// write (`request.answer`) as its Inbox card. The approval is armed there too: the first
-    /// press asks "Nochmal", a second within six seconds does it.
+    /// write (`request.answer`) as its Inbox card. An explicit button press decides at once.
+    /// Only arrows and swipes arm an approval.
     pub fn key_page_choice(&mut self, id: &str, index: usize, label: &str, tx: &mut Tx) {
         if self.pending.is_some() {
             return;
@@ -565,11 +597,6 @@ impl State {
         let Some(item) = self.model.data.as_ref().and_then(|d| d.items().find(|i| i.id == id)).cloned() else { return };
         let (choices, _) = self.request_choices(&item);
         let Some(choice) = choices.get(index).filter(|choice| choice.label == label).cloned() else { return };
-        if choice.arm && !self.inbox_ui.armed(id, index, tx.clock()) {
-            self.inbox_ui.armed = Some((id.to_string(), index, tx.clock() + ARMED));
-            tx.wake_at(tx.clock() + ARMED + 0.05);
-            return;
-        }
         self.inbox_ui.armed = None;
         let edit = RequestEdit { item, reply: choice.reply };
         // As a key write: the overview reloads, so the release shows under its grants.
@@ -653,6 +680,13 @@ impl State {
     }
 
     fn send_reply(&mut self, item: InboxItem, reply: Reply, tx: &mut Tx) {
+        // The parcel sets off the moment it is released.
+        if matches!(reply, Reply::Decide(verdict) if verdict != "deny")
+            && let Some(request) = &item.request
+            && let (Some(from), Some(to)) = (request.from.clone(), request.release_to(&self.me_id()))
+        {
+            self.team.released = Some((from, to.to_string(), tx.clock() + crate::team::PARCEL));
+        }
         let title = item
             .request
             .as_ref()
@@ -798,6 +832,7 @@ impl State {
 
     /// N: the pile or the "Notiert" list.
     pub fn toggle_records(&mut self, tx: &mut Tx) {
+        self.inbox_ui.close_link();
         self.inbox_ui.notiert = !self.inbox_ui.notiert;
         self.inbox_ui.leave_card();
         tx.blur();
@@ -839,6 +874,7 @@ impl State {
             || self.palette.is_some()
             || self.picker.is_some()
             || self.shell.help
+            || self.shell.menu
             || self.capture.visible
             || self.composer
             || self.lists.restore.is_some()
@@ -859,7 +895,7 @@ impl State {
         if back {
             self.inbox_ui.receipt = None;
         }
-        let shown = self.model.screen == crate::state::Screen::Inbox && !self.inbox_ui.notiert;
+        let shown = self.pile_open() && !self.inbox_ui.notiert && self.inbox_ui.linked.is_none();
         let top = self.card().filter(|_| shown).cloned();
         // The field stays only on the card on screen, only while that card still offers it (a
         // refresh that lost the request's payload takes the field away, and its text), and only
@@ -953,22 +989,39 @@ mod tests {
     }
 
     #[test]
-    fn answering_on_the_keys_page_reloads_its_overview() {
-        let mut state = State::new();
-        let mut mock = Mock::new();
-        crate::mock::inbox::stapel(&mut mock);
-        state.model.replace(mock.snapshot().unwrap());
-        state.mock = Some(mock);
-        let mut tx = Tx::default();
-        state.keys.overview = None;
-        let item = state.model.data.as_ref().unwrap().inbox.iter().find(|i| i.id == "in-k1").cloned().unwrap();
-        let (choices, _) = state.request_choices(&item);
-        let label = choices[0].label.clone();
-        // Armed by the first press, sent by the second.
-        state.key_page_choice("in-k1", 0, &label, &mut tx);
-        state.key_page_choice("in-k1", 0, &label, &mut tx);
-        // The release shows under its collection's grants, not only gone from waiting.
-        assert!(state.keys.overview.is_some());
+    fn a_single_click_on_the_keys_page_decides_only_the_shown_request_and_reloads() {
+        for index in [0, 1] {
+            let mut state = State::new();
+            let mut mock = Mock::new();
+            crate::mock::inbox::stapel(&mut mock);
+            state.model.replace(mock.snapshot().unwrap());
+            state.mock = Some(mock);
+            let mut tx = Tx::default();
+            state.keys.overview = None;
+            let item = state.model.data.as_ref().unwrap().inbox.iter().find(|i| i.id == "in-k1").unwrap();
+            let label = state.request_choices(item).0[index].label.clone();
+            let before = state.model.waiting();
+            state.key_page_choice("in-k1", index, &label, &mut tx);
+            assert_eq!(state.model.waiting(), before - 1, "{label}");
+            assert!(state.model.inbox().iter().all(|c| c.id != "in-k1"));
+            assert!(state.keys.overview.is_some());
+        }
+    }
+
+    #[test]
+    fn a_settled_approval_link_cannot_answer_an_unrelated_key_request() {
+        let (mut state, mut tx) = state();
+        crate::views::inbox_cards::scenes::annahme_settled(&mut state);
+        state.assume_presented();
+        let before = state.model.waiting();
+        assert_eq!(state.card().unwrap().id, "a-key-0");
+        assert!(!state.inbox_option(0, &mut tx));
+        assert_eq!(state.model.waiting(), before);
+        state.open_request("a-k0", &mut tx);
+        assert!(state.inbox_ui.linked.is_none());
+        state.assume_presented();
+        assert!(state.inbox_option(0, &mut tx));
+        assert_eq!(state.model.waiting(), before - 1);
     }
 
     #[test]
@@ -1026,7 +1079,7 @@ mod tests {
         listed.card = "request:r-near".into();
         let mut request = listed.request.clone().unwrap();
         request.id = "r-near".into();
-        request.asks_you = true;
+        request.asks_you = Some(true);
         listed.request = Some(request.clone());
         // The link asked for r-near by its id; before the answer came, a refresh listed it.
         state.inbox_ui.linked = Some(("r-near".into(), None));

@@ -2,7 +2,6 @@ import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { fieldLimits } from "@zack/core/text-limits";
 import { formatDayMonth, type Language, t as translate } from "@zack/i18n";
 import { useCallback, useEffect } from "react";
-import { TeamTabs } from "../../agents/TeamTabs";
 import { HistoryFeed } from "../../history/HistoryFeed";
 import { historyQuery } from "../../history/queries";
 import { useLanguage, useT } from "../../i18n";
@@ -209,11 +208,7 @@ function Verlauf() {
   ].filter((chip) => chip !== null);
   return (
     <PageColumn>
-      <PageHeader
-        title={t("nav.history")}
-        meta={t("webRoutes.historyMeta")}
-        tabs={<TeamTabs value="verlauf" />}
-      />
+      <PageHeader title={t("nav.history")} meta={t("webRoutes.historyMeta")} />
       <div className="mb-4 flex flex-wrap items-center gap-2 max-sm:justify-between">
         <SearchField value={suche} onChange={setSearch} />
         {/* biome-ignore lint/a11y/useSemanticElements: a segmented control of buttons. */}

@@ -9,7 +9,7 @@ import { cx } from "../ui/cx";
 import { EmptyState } from "../ui/EmptyState";
 import { Fold } from "../ui/Fold";
 import { Input } from "../ui/Input";
-import { IconArrowUp, IconSpark } from "../ui/icons";
+import { IconAgent, IconArrowUp } from "../ui/icons";
 import { barChip, barChipIdle, barChipOn } from "../ui/Toolbar";
 import {
   findSimilarIdeas,
@@ -248,7 +248,7 @@ export function WandView({
                         })}
                         className="inline-flex items-center gap-1 font-mono text-[11px] text-text-3"
                       >
-                        <IconSpark size={11} className="text-strom" />
+                        <IconAgent size={11} className="text-strom" />
                         {item.creator}
                       </span>
                     )}

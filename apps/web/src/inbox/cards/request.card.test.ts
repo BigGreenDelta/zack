@@ -290,3 +290,23 @@ it.each(["de", "en"] as const)(
     check(localized, t("inbox.linkReadOnly"));
   },
 );
+
+it("shows only the withdrawal reason on a stopped key link", () => {
+  const row = request({
+    stoppedAt: "2026-12-09T08:30:00Z",
+    state: "withdrawn",
+    asksYou: false,
+  });
+  const withdrawal = { actorId: "a", by: "ops", reason: "Schon erledigt." };
+  const t = translator("de");
+  expect(
+    linkedOutcome(
+      { ...row, question: { ...row.question, withdrawal } },
+      t,
+      "de",
+    ),
+  ).toEqual({
+    status: t("inbox.settledWithdrawn", withdrawal),
+    lines: [],
+  });
+});

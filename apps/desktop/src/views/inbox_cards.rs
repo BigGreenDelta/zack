@@ -9,9 +9,10 @@ use crate::{
     requests::{self, Field, Form, Sender},
 };
 
-/// Who sent the card, at a glance: a person's face and name; an agent's spark, its handle in
-/// mono and whose it is (a colleague's agent carries its owner's face); the project and age.
-pub fn sender_head(state: &State, item: &InboxItem, eyebrow: &str, eyebrow_color: Color) -> El {
+/// Who sent the card, at a glance: a person's face and name; an agent's robot, its handle and
+/// whose it is (a colleague's agent carries its owner's face); both ends of a hand-over; then
+/// the project, the task and the age.
+pub fn sender_head(state: &State, item: &InboxItem, eyebrow: &str, size: f32, narrow: bool) -> El {
     let data = state.model.data.as_ref();
     let sender = data.map_or(Sender::System, |d| requests::sender(item, d));
     let handle = match &sender {
@@ -20,63 +21,84 @@ pub fn sender_head(state: &State, item: &InboxItem, eyebrow: &str, eyebrow_color
         Sender::System => None,
     };
     let actor = data.and_then(|d| d.actor(None, handle));
-    let mut face = el().child(avatar(actor, 40.0));
+    let mut face = el().child(ink_face(actor, size));
     if let Sender::TheirAgent(..) = &sender {
         let owner = data.and_then(|d| d.actor(actor.and_then(|a| a.owner_id.as_deref()), None));
         face = face.child(
             el().pin(None, None, Some(-5.0), Some(-5.0))
                 .radius(999.0)
-                .border(2.0, sheet_fill())
-                .child(avatar(owner, 20.0)),
+                .fill(sheet_fill())
+                .border(1.5, sheet_fill())
+                .child(avatar(owner, 18.0)),
         );
     }
     if sender == Sender::System {
-        face = el().size(40.0, 40.0).radius(20.0).center().fill(fill_1()).border(1.0, line())
-            .child(icon(&icons::CLOCK, 18.0, text_2()));
+        face = el().size(size, size).radius(size / 2.0).center().fill(fill_2())
+            .child(icon(&icons::CLOCK, 17.0, text_2()));
     }
-    let name = label(
-        sender.name(),
-        if sender.agent() { TextStyle::new(14.0, 500.0).lh(18.0).mono() } else { STRONG },
-        text_1(),
-    )
-    .truncate();
-    let mut sub = row().gap(6.0).center_y().min_w(0.0);
-    if let Some(relation) = sender.relation() {
-        sub = sub.child(label(relation, META, text_2()).truncate());
+    // A hand-over names who gives and who gets.
+    let to = item.request.as_ref().filter(|r| r.handoff.is_some() && !r.taken_over()).and_then(|r| r.to.as_deref());
+    let bold = TextStyle::new(15.0, 600.0).lh(20.0);
+    let mut name = row().w_full().gap(6.0).center_y().min_w(0.0).child(label(sender.name(), bold, text_1()).truncate().min_w(0.0).shrink());
+    let mut faces = row().gap(5.0).center_y().child(face);
+    if let Some(to) = to {
+        name = name.child(label(m::desks_hands_short(to), bold, text_1()).truncate().min_w(0.0).shrink());
+        faces = faces.child(icon(&icons::ARROW, 13.0, text_2())).child(ink_face(data.and_then(|d| d.actor(None, Some(to))), size));
     }
-    if let Some(agent) = &item.assignment_agent {
-        let via = crate::i18n::messages::task_handover_via_agent(agent);
-        sub = sub.child(label(&via, META, text_2()).truncate());
-    }
+    let num = item.task.as_ref().filter(|_| !item.is_burst()).map(|t| t.num).or_else(|| item.request.as_ref()?.task);
     let project = item
         .task
         .as_ref()
         .and_then(|task| data.and_then(|d| d.project(task)))
         .or_else(|| {
-            let num = item.request.as_ref()?.task?;
-            let task = data?.tasks.iter().find(|t| t.num == num)?;
+            let task = data?.tasks.iter().find(|t| Some(t.num) == num)?;
             data?.project(task)
         });
-    if let Some(project) = project {
-        if sender.relation().is_some() || item.assignment_agent.is_some() {
-            sub = sub.child(label("·", META, text_3()));
-        }
-        sub = sub
-            .child(bead(project_hue(data, project), 7.0))
-            .child(label(&project.name, META, text_2()).min_w(48.0).truncate());
-    }
-    let mut side = col().gap(3.0).items_end().child(super::lists::capsule(eyebrow, eyebrow_color));
-    if let Some(age) = ago(item.created_at.as_deref()) {
-        side = side.child(label(age, META, text_3()));
-    }
+    // A narrow card keeps its first line for the names: what kind it is goes before the facts.
+    let facts: Vec<String> = [
+        (narrow && !eyebrow.is_empty()).then(|| eyebrow.to_string()),
+        sender.relation().filter(|_| to.is_none()),
+        item.assignment_agent.as_ref().map(crate::i18n::messages::task_handover_via_agent),
+        project.map(|project| project.name.clone()),
+        num.map(|num| format!("Z-{num}")).or_else(|| item.idea.as_ref().map(|idea| format!("I-{}", idea.num))),
+        ago(item.created_at.as_deref()),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
     row()
         .key("card-sender")
         .w_full()
-        .gap(12.0)
+        .gap(11.0)
         .center_y()
-        .child(face)
-        .child(col().grow(1.0).min_w(0.0).gap(1.0).child(name).child(sub))
-        .child(side)
+        .child(faces)
+        .child(col().grow(1.0).w(0.0).min_w(0.0).child(name).child(label(facts.join(", "), META, text_2()).truncate().w_full()))
+        .children((!narrow).then(|| label(eyebrow, META_STRONG, text_2()).self_start().pt(1.0)))
+}
+
+/// A face on a card stands out more than one in a row: ink, with the ground's colour in it.
+fn ink_face(actor: Option<&crate::api::Actor>, size: f32) -> El {
+    let Some(actor) = actor else { return avatar(None, size) };
+    let face = el().size(size, size).min_w(size).center().fill(text_1()).label(actor.display().to_string());
+    if actor.agent() {
+        return face.radius(size * 0.31).child(icon(&icons::BOT, size * 0.46, on_strom()));
+    }
+    let initial: String = actor.name.chars().next().unwrap_or('?').to_uppercase().collect();
+    face.radius(size / 2.0).child(label(initial, TextStyle::new(size * 0.38, 600.0), on_strom()))
+}
+
+/// "Notiert · 3", the way to what is written down and waits for nobody.
+pub fn to_records(state: &State) -> Option<El> {
+    let count = noted(state);
+    (count > 0).then(|| {
+        super::inbox::link("inbox-tab-notiert", &m::inbox_noted_tab(count as i64), None)
+            .on_press_tx(|state: &mut State, tx| if !state.inbox_ui.notiert { state.toggle_records(tx) })
+    })
+}
+
+fn noted(state: &State) -> usize {
+    let review = state.model.data.as_ref().is_some_and(|data| data.area_review.is_some());
+    state.model.records().len() + state.model.harvests().len() + usize::from(review)
 }
 
 fn who(item: &InboxItem, data: Option<&Snapshot>) -> String {
@@ -305,45 +327,79 @@ pub fn title(item: &InboxItem) -> String {
     }
 }
 
-/// One answer row on a card: its number key, the answer, "Recommended" and → on the recommended
-/// one. A click answers; a step (the first of several clarifications) only moves on.
-fn choice_row(state: &State, item: &InboxItem, index: usize, choice: &requests::Choice, interactive: bool) -> El {
+/// One answer of a question as a metal key. A click answers; a step (the first of several
+/// clarifications) only moves on.
+fn answer(state: &State, item: &InboxItem, index: usize, shown: Answer, interactive: bool, numbers: bool) -> El {
     let armed = state.inbox_ui.armed(&item.id, index, state.shell.clock);
-    let mut row = row()
-        .key(format!("answer-{}", index + 1))
-        .w_full()
-        .min_h(40.0)
-        .px(14.0)
-        .py(6.0)
-        .gap(12.0)
-        .center_y()
-        .radius(12.0)
-        .fill(if choice.recommended { contrast().alpha(0.09) } else { contrast().alpha(0.05) })
-        .border(1.0, if choice.recommended || armed { strom().alpha(0.55) } else { line_strong() })
-        .child(keycap(&(index + 1).to_string()))
-        .child(label(&choice.label, LEDE, if choice.danger { glut_ink() } else { text_1() }).grow(1.0).min_w(0.0).wrap());
-    if armed {
-        row = row.child(label(m::inbox_waiting_confirm_again(), META_STRONG, strom()));
-    } else if let Some(hint) = choice.hint {
-        row = row.child(super::lists::capsule(hint, strom()));
+    let hint = if armed { Some(m::inbox_waiting_confirm_again().to_string()) } else { shown.hint };
+    let key = super::inbox::metal_key(state, &format!("answer-{}", index + 1), 432.0, super::inbox::Key {
+        number: numbers.then_some(index + 1),
+        caption: &shown.label,
+        hint: hint.as_deref(),
+        arrow: shown.right.then_some(crate::card::Dir::Right).filter(|_| numbers),
+        chrome: shown.recommended,
+        danger: shown.danger,
+        armed,
+    });
+    if !interactive {
+        return key;
     }
-    if choice.side == Some(requests::Side::Right) {
-        row = row.child(keycap("→"));
+    let (id, step, label) = (item.id.clone(), state.inbox_ui.step(item), shown.label.clone());
+    super::inbox::pressable(key, &shown.label).on_press_tx(move |state: &mut State, tx| {
+        state.option_press(&id, step, index, &label, tx);
+    })
+}
+
+struct Answer {
+    label: String,
+    hint: Option<String>,
+    right: bool,
+    recommended: bool,
+    danger: bool,
+}
+
+/// The answers of a card that asks something, keyed by its question: a press or release that
+/// began on one clarification step finds nothing to land on once the next is shown.
+pub fn answers(state: &State, item: &InboxItem, interactive: bool, numbers: bool) -> Option<El> {
+    let list: Vec<Answer> = if item.kind == InboxKind::Request {
+        state.request_choices(item).0.into_iter().map(|choice| Answer {
+            hint: choice.hint_text.clone().or_else(|| choice.hint.map(str::to_string)),
+            right: choice.side == Some(requests::Side::Right),
+            recommended: choice.recommended,
+            danger: choice.danger,
+            label: choice.label,
+        }).collect()
+    } else {
+        state.card_options(item).into_iter().map(|option| Answer {
+            label: option.label, hint: option.hint, right: false, recommended: false, danger: false,
+        }).collect()
+    };
+    let mut rows = col().key(if item.kind == InboxKind::Request {
+        format!("answers-{}", state.inbox_ui.step(item))
+    } else {
+        format!("answers-{}", item.id)
+    }).w_full().gap(9.0);
+    for (index, shown) in list.into_iter().enumerate() {
+        rows = rows.child(answer(state, item, index, shown, interactive, numbers));
     }
-    if interactive {
-        let (id, step, shown) = (item.id.clone(), state.inbox_ui.step(item), choice.label.clone());
-        row = row
-            .role("button")
-            .label(choice.label.clone())
-            .focusable(true)
-            .press_on_return()
-            .hover_fill(fill_2())
-            .press_scale(0.985)
-            .on_press_tx(move |state: &mut State, tx| {
-                state.option_press(&id, step, index, &shown, tx);
-            });
+    Some(rows)
+}
+
+/// The free-text answers a request takes, under its keys.
+pub fn fields(state: &State, item: &InboxItem, interactive: bool) -> Vec<El> {
+    if item.kind != InboxKind::Request {
+        return Vec::new();
     }
-    row
+    let open = interactive && state.inbox_ui.open.as_deref() == Some(item.id.as_str());
+    let (_, mut fields) = state.request_choices(item);
+    // A question with options rarely wants a secret: its credential field waits in the
+    // opened card (or stays when it is the one being typed into).
+    let has_options = item.request.as_ref().is_some_and(|r| !r.question.options.is_empty());
+    let typing = state.inbox_ui.field.as_ref().filter(|(id, _)| *id == item.id).map(|(_, f)| *f);
+    if has_options && !open {
+        fields.retain(|f| *f != Field::Credential || typing == Some(Field::Credential));
+    }
+    fields.into_iter().map(|field| field_row(state, item, field, interactive)).collect()
 }
 
 /// A free-text answer: a quiet row that opens into a field (R), Enter sends.
@@ -360,18 +416,16 @@ fn field_row(state: &State, item: &InboxItem, field: Field, interactive: bool) -
             Field::Return => m::desktop_inbox_hand_back_more(),
             Field::Cannot => crate::i18n::messages::inbox_takeover_cannot(),
         };
-        let mut quiet = row()
+        let mut quiet = well(row()
             .key(format!("{}-open", field.key()))
             .w_full()
-            .h(36.0)
-            .px(14.0)
+            .h(42.0)
+            .px(15.0)
             .gap(10.0)
             .center_y()
-            .radius(12.0)
-            .border(1.0, line())
-            .border_dash(4.0, 4.0)
-            .child(label(caption, BODY, text_2()).grow(1.0));
-        if field == Field::Reply {
+            .radius(15.0))
+            .child(label(caption, BODY, text_2()).truncate().grow(1.0).min_w(0.0));
+        if field == Field::Reply && state.pile_keys() {
             quiet = quiet.child(keycap("R"));
         }
         if interactive {
@@ -433,14 +487,6 @@ fn field_row(state: &State, item: &InboxItem, field: Field, interactive: bool) -
 /// What a request card shows between its headline and its footer.
 pub fn request_content(state: &State, item: &InboxItem, interactive: bool) -> El {
     let open = interactive && state.inbox_ui.open.as_deref() == Some(item.id.as_str());
-    let (choices, mut fields) = state.request_choices(item);
-    // A question with options rarely wants a secret: its credential field waits in the
-    // opened card (or stays when it is the one being typed into).
-    let has_options = item.request.as_ref().is_some_and(|r| !r.question.options.is_empty());
-    let typing = state.inbox_ui.field.as_ref().filter(|(id, _)| *id == item.id).map(|(_, f)| *f);
-    if has_options && !open {
-        fields.retain(|f| *f != Field::Credential || typing == Some(Field::Credential));
-    }
     let mut content = col().w_full().gap(10.0);
     if let Some(keys) = key_body(state, item, interactive) {
         content = content.child(keys);
@@ -515,22 +561,6 @@ pub fn request_content(state: &State, item: &InboxItem, interactive: bool) -> El
             }
         }
     }
-    // Answers as rows when there is a choice; a single yes or no lives on the round actions.
-    let several = choices.len() > 1 && item.request.as_ref().is_some_and(|r| {
-        matches!(r.form(), Form::Ask | Form::Clarify | Form::Prompt)
-    });
-    if several {
-        // Keyed by the question: a press or release that began on one clarification step
-        // finds nothing to land on once the next is shown.
-        let mut rows = col().key(format!("answers-{}", state.inbox_ui.step(item))).w_full().gap(10.0);
-        for (index, choice) in choices.iter().enumerate() {
-            rows = rows.child(choice_row(state, item, index, choice, interactive));
-        }
-        content = content.child(rows);
-    }
-    for field in fields {
-        content = content.child(field_row(state, item, field, interactive));
-    }
     content
 }
 
@@ -585,17 +615,6 @@ pub fn body(state: &State, item: &InboxItem, interactive: bool, open: bool, room
     if open {
         content = content.child(opened(state, item));
     }
-    let options = state.card_options(item);
-    let question = matches!(item.kind, InboxKind::Answer | InboxKind::Assigned)
-        && task.answer.is_none()
-        && task.options.as_ref().is_some_and(|o| !o.is_empty());
-    if question {
-        let mut rows = col().key(format!("answers-{}", item.id)).w_full().gap(10.0);
-        for (index, option) in options.iter().enumerate() {
-            rows = rows.child(option_row(state, item, index, option, interactive));
-        }
-        return content.child(rows);
-    }
     match item.kind {
         InboxKind::Suggestion => content.child(super::panel::patch_view(item.patch.as_ref(), task)),
         InboxKind::Mention => match item.comment.as_deref() {
@@ -623,37 +642,6 @@ fn stand_lines(stand: &crate::api::Stand) -> El {
         }
     }
     lines
-}
-
-/// One option of a task's question as a row inside the card, like a request's answers.
-fn option_row(state: &State, item: &InboxItem, index: usize, option: &crate::card::CardOption, interactive: bool) -> El {
-    let mut row = row()
-        .key(format!("answer-{}", index + 1))
-        .w_full()
-        .min_h(44.0)
-        .px(14.0)
-        .py(6.0)
-        .gap(12.0)
-        .center_y()
-        .radius(12.0)
-        .fill(contrast().alpha(0.05))
-        .border(1.0, line_strong())
-        .child(keycap(&(index + 1).to_string()))
-        .child(label(&option.label, LEDE, text_1()).grow(1.0).min_w(0.0).wrap());
-    if interactive {
-        let (id, step, shown) = (item.id.clone(), state.inbox_ui.step(item), option.label.clone());
-        row = row
-            .role("button")
-            .label(option.label.clone())
-            .focusable(true)
-            .press_on_return()
-            .hover_fill(fill_2())
-            .press_scale(0.985)
-            .on_press_tx(move |state: &mut State, tx| {
-                state.option_press(&id, step, index, &shown, tx);
-            });
-    }
-    row
 }
 
 /// A burst: its first drafts; opened, every draft with a box to tick and a link to it.
@@ -825,7 +813,7 @@ fn digest_body(state: &State, item: &InboxItem, interactive: bool, open: bool, r
             "fact_flag" => (m::web_inbox_digest_fact_flag(), glut_ink()),
             _ => (m::web_inbox_digest_lint(), text_2()),
         };
-        let mut text = col().grow(1.0).min_w(0.0).gap(2.0);
+        let mut text = col().gap(2.0);
         let caption = label(&line.label, BODY, text_1()).w_full().wrap();
         text = text.child(match task_ref(line) {
             // Tasks that look alike: the line opens the first of them.
@@ -855,9 +843,10 @@ fn digest_body(state: &State, item: &InboxItem, interactive: bool, open: bool, r
                 .disabled(busy),
             ));
         }
-        let mut entry = row().key(format!("digest-line-{}", line.id)).w_full().min_h(40.0).gap(10.0)
-            .child(super::lists::capsule(badge, tone).mt(4.0))
-            .child(text);
+        let text = text.w_full();
+        let mut entry = row().w_full().min_h(BADGE_ROW - 4.0).gap(10.0).center_y()
+            .child(super::lists::capsule(badge, tone))
+            .child(el().grow(1.0));
         if line.resolved {
             let done = match line.resolution.as_deref() {
                 Some("applied") => m::web_inbox_resolved_applied(),
@@ -902,7 +891,8 @@ fn digest_body(state: &State, item: &InboxItem, interactive: bool, open: bool, r
                 _ => entry,
             };
         }
-        body = body.child(entry);
+        // The badge and its button stand over the text, which has the card's whole width.
+        body = body.child(col().key(format!("digest-line-{}", line.id)).w_full().gap(4.0).child(entry).child(text));
     }
     body
 }
@@ -913,7 +903,10 @@ fn task_ref(line: &crate::api::DigestLine) -> Option<u32> {
 }
 
 /// The card's title ("6 items in the wiki") and the gap under it, above the first digest line.
-pub const TITLE_HEIGHT: f32 = 42.0;
+pub const TITLE_HEIGHT: f32 = 46.0;
+
+/// The line over a digest line's text: what kind it is and its button.
+const BADGE_ROW: f32 = 38.0;
 
 /// Lines `text` takes at `width` in BODY (15 points); 8 points a character keeps the count on the
 /// safe side.
@@ -927,7 +920,7 @@ fn line_height(line: &crate::api::DigestLine, width: f32) -> f32 {
     if line.correction.is_some() {
         return correction_height(line, width);
     }
-    (lines(&line.label, width) * 22.0).max(40.0)
+    lines(&line.label, width) * 22.0 + BADGE_ROW
 }
 
 /// How tall a digest line with its correction is, a little more than it will be: its label, the
@@ -936,7 +929,7 @@ pub fn correction_height(line: &crate::api::DigestLine, width: f32) -> f32 {
     let Some(correction) = &line.correction else { return 0.0 };
     let texts = lines(&line.label, width) + lines(&correction.passage, width) + lines(&correction.replacement, width)
         + lines(&m::web_inbox_quoted(&correction.quote), width - 10.0);
-    texts * 22.0 + 3.0 * 19.0 + 4.0 + 2.0 * 6.0 + 2.0
+    texts * 22.0 + 3.0 * 19.0 + 4.0 + 2.0 * 6.0 + 2.0 + BADGE_ROW
 }
 
 /// A nightly correction in full: the passage, what it becomes and the source's words, unclipped.
@@ -961,9 +954,11 @@ fn text(value: impl AsRef<str>) -> El {
 }
 
 fn handoff_summary(request: &requests::Request) -> El {
-    let lines = request.handoff_fields().into_iter().map(|(name, value)| format!("{name} · {value}"))
-        .chain(request.handoff_meta()).collect::<Vec<_>>().join("\n");
-    text(lines)
+    let mut lines = col().w_full().gap(8.0);
+    for (name, value) in request.handoff_facts() {
+        lines = lines.child(col().w_full().child(label(name, META, text_2()).wrap()).child(label(value, BODY.lh(20.0), text_1()).w_full().wrap()));
+    }
+    lines
 }
 
 fn request_sections(mut sections: El, request: &requests::Request) -> El {
@@ -1055,10 +1050,10 @@ fn task_sections(state: &State, mut sections: El, detail: Option<&(Task, Vec<cra
 /// "Für dich" and "Notiert": the pile and the records list, never mistaken for each other.
 pub fn switch(state: &State) -> El {
     let waiting = state.model.waiting();
-    let review = state.model.data.as_ref().is_some_and(|data| data.area_review.is_some());
-    let noted = state.model.records().len() + state.model.harvests().len() + usize::from(review);
+    let noted = noted(state);
     let tab = |key: &'static str, caption: String, active: bool| {
         bar::segment(key, &caption, &caption, active, move |state: &mut State, tx| {
+            state.inbox_ui.close_link();
             if state.inbox_ui.notiert != (key == "inbox-tab-notiert") {
                 state.toggle_records(tx);
             }
@@ -1071,7 +1066,7 @@ pub fn switch(state: &State) -> El {
 }
 
 /// A request a link opened that no longer waits (`zack://inbox/<id>`): the asking agent's
-/// words, how it ended, its task, and the way back to the pile, above the pile as on the web.
+/// words, how it ended, its task, and the way back to the pile.
 pub fn linked(state: &State) -> Option<El> {
     let (_, loaded) = state.inbox_ui.linked.as_ref()?;
     let eyebrow = match loaded { Some(Ok(r)) if r.handoff.is_some() => r.handoff_badge(crate::i18n::lang()), _ => m::inbox_link_eyebrow() };
@@ -1119,9 +1114,7 @@ pub fn linked(state: &State) -> Option<El> {
         }
     }
     let close = super::ghost("inbox-linked-close", m::inbox_link_close(), None, |state, _| {
-        state.inbox_ui.linked = None;
-        state.inbox_ui.linked_detail = None;
-        state.inbox_ui.linked_history = None;
+        state.inbox_ui.close_link();
     });
     Some(col().w_full().px(16.0).pb(12.0).child(card.child(buttons.child(close))))
 }
@@ -1214,7 +1207,7 @@ pub fn records(state: &State, look: Look) -> El {
         let toggle = agent.clone();
         let mut batch = col().key(format!("harvest-{agent}")).w_full().gap(6.0).child(
             tile(row().w_full().min_h(52.0).px(12.0).py(8.0).gap(10.0).center_y().radius(14.0))
-                .child(icon(&icons::SPARK, 14.0, text_2()))
+                .child(icon(&icons::BOT, 14.0, text_2()))
                 .child(
                     col().grow(1.0).min_w(0.0).gap(1.0)
                         .child(label(caption, BODY, text_1()).truncate())
@@ -1279,8 +1272,8 @@ fn record_row(state: &State, item: &InboxItem, look: Look) -> El {
         (_, Some(task)) => task.title.clone(),
         _ => title(item),
     };
-    text = text.child(label(headline, BODY, text_1()).w_full().min_w(0.0).truncate());
-    // One line that ends before the buttons, with an ellipsis where it has to.
+    text = text.child(label(headline, BODY, text_1()).w_full().min_w(0.0).wrap().max_lines(2));
+    // One line, with an ellipsis where it has to.
     let mut meta = row().w_full().min_w(0.0).gap(6.0).center_y();
     let mut facts: Vec<String> = Vec::new();
     if let Some(task) = &item.task {
@@ -1352,13 +1345,14 @@ fn record_row(state: &State, item: &InboxItem, look: Look) -> El {
         }));
     }
     let _ = look;
+    // The pile is a narrow column: what it is keeps the whole line, what to do stands under it.
+    let text = text.child(actions.w_full().justify_end().pt(5.0));
     let line = tile(
-        row().key(format!("record-{id}")).w_full().min_h(52.0).px(12.0).py(8.0).gap(10.0).center_y().radius(14.0),
+        row().key(format!("record-{id}")).w_full().px(12.0).pt(10.0).pb(7.0).gap(10.0).radius(14.0),
     )
     .border_dash(4.0, 4.0)
-    .child(el().size(16.0, 16.0).radius(8.0).border(1.4, contrast().alpha(0.4)).border_dash(2.5, 2.5))
-    .child(text)
-    .child(actions);
+    .child(el().size(16.0, 16.0).min_w(16.0).mt(2.0).radius(8.0).border(1.4, contrast().alpha(0.4)).border_dash(2.5, 2.5))
+    .child(text);
     if let Some(change) = item.doc_change() {
         // The change itself under its row: source, fields, before and after, the quote.
         col().w_full().gap(6.0).child(line).child(doc_change_body(&item.id, &change, false).pl(38.0).pr(12.0))
@@ -1470,7 +1464,7 @@ pub mod scenes {
             reviewer_id: Some(mock.data.me.id.clone()),
             created_at: created.clone(),
             deadline: (chrono::Utc::now() + chrono::TimeDelta::hours(5)).to_rfc3339(),
-            asks_you: true,
+            asks_you: Some(true),
             question: Question {
                 question: m::desktop_inbox_mock_share_question().into(),
                 activity: m::desktop_inbox_mock_share_reason().into(),

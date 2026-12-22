@@ -10,12 +10,11 @@ expanded contributors. The target records where the product should end up. Run
 `bun run simplicity` for a Markdown table. Distance is the current count minus
 the target.
 
-The UI counts the destinations and icons in the rail, the largest visible tab
+The UI counts the tabs in the bar and the places in its menu, the largest visible tab
 set for a member and for an owner, capture metadata before any “more” control,
 first-page keyboard shortcuts, the Inbox card stack and adjacent boxes, and the
 sections a member sees in settings. The test reads the navigation and shortcut
-registries, tab definitions and JSX. Compact rail counts cover destination
-icons, excluding actions and individual project links. Capture counts use a
+registries, tab definitions and JSX. Capture counts use a
 product project so its side picker is included.
 
 The default workspace uses core, Wiki, and agent execution. Operations in
@@ -40,7 +39,7 @@ baseline names so the failure message can point to the next addition.
 
 ## What this does not catch
 
-- Rail checks route links and navigation entries in Rail.tsx. It misses destinations implemented in a child component or through a click handler.
+- The bar check reads the links in TopBar.tsx and the entries in nav.ts. It misses destinations implemented in a child component or through a click handler.
 - Tabs guard the inputs to PageTabs and the `areaViews` lists in `shell/views.ts` that `ViewSwitcher` renders; views behind its "Mehr Ansichten" menu are not counted. A custom tab bar needs its own count source.
 - Capture checks the metadata row. It misses controls rendered elsewhere or added inside a field picker.
 - Inbox checks route-level panels and layout wrappers. It misses extra boxes inside an existing panel.

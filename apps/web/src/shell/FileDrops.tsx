@@ -71,7 +71,7 @@ export function FileDrops() {
     >
       <div
         className={cx(
-          "glass-sheet rim flex max-w-[min(520px,calc(100vw-32px))] flex-col items-center gap-2 rounded-[28px] px-14 py-10 text-center shadow-[0_0_0_2px_var(--color-strom),0_0_60px_rgb(111_157_255/0.35)] transition-transform duration-200 ease-[var(--ease-out)]",
+          "glass-sheet rim flex max-w-[min(520px,calc(100vw-32px))] flex-col items-center gap-2 rounded-[28px] px-14 py-10 text-center shadow-[0_0_0_2px_var(--color-strom),0_0_60px_rgb(from_var(--color-strom)_r_g_b/0.35)] transition-transform duration-200 ease-[var(--ease-out)]",
           hint ? "scale-100" : "scale-[0.97]",
         )}
       >

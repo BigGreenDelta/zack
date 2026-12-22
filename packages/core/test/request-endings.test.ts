@@ -196,6 +196,15 @@ describe("a step only the person can do", () => {
       state: "fallback",
       asksYou: false,
     });
+    await expect(
+      callOp(ctx(owner, 8), "request.answer", {
+        id: orphan.id,
+        reply: "Erledigt",
+      }),
+    ).rejects.toMatchObject({ code: "conflict" });
+    expect(
+      (await callOp(ctx(owner, 8), "request.list", { open: true })).requests,
+    ).not.toContainEqual(expect.objectContaining({ id: orphan.id }));
   });
 
   it("is one card however often the agent asks for the same step", async () => {
@@ -283,6 +292,9 @@ describe("a question whose fallback was used", () => {
     const seen = await read(asked.id, 2, owner);
     expect(requestAsks(seen, owner.id, hours(base + 2))).toBe("late");
     expect(requestAsks(seen, outsider.id, hours(base + 2))).toBe("no");
+    expect(
+      (await callOp(ctx(owner, 2), "request.list", { open: true })).requests,
+    ).toContainEqual(expect.objectContaining({ id: asked.id }));
     // Days later the person answers after all; the agent hears it.
     await callOp(ctx(owner, 50), "request.answer", {
       id: asked.id,

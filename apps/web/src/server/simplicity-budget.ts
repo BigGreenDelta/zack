@@ -21,7 +21,7 @@ import ts from "typescript";
 import { defaultInboxKinds } from "../../../../packages/core/src/ops/collaboration";
 import { groupedAddress } from "../../../../packages/core/src/tools";
 import { shortcuts } from "../keyboard/shortcuts";
-import { allNav, inRail, type NavItem } from "../shell/nav";
+import { allNav, type NavItem, navId, navTabs } from "../shell/nav";
 import { createCodeMcp } from "./code.server";
 import { setup } from "./http.server";
 
@@ -124,37 +124,36 @@ function jsxAttribute(element: ts.JsxOpeningLikeElement, key: string) {
 
 const compactSource = (source: string) => source.replace(/\s+|,(?=\s*})/g, "");
 
-function railDestinations(destinations: readonly NavItem[]) {
-  const source = parse("shell/Rail.tsx");
-  const links = jsx(source).filter((element) =>
-    /^(a|Link|NavLink)$/.test(tag(element)),
-  );
-  const entries = links.map((element) =>
-    jsxAttribute(
-      element,
-      tag(element) === "NavLink" ? "item" : "to",
-    )?.getText(),
-  );
-  const text = compactSource(source.text);
+/** What the bar shows on every page, and what lies behind its one menu. */
+function barDestinations(destinations: readonly NavItem[]) {
+  const bar = parse("shell/TopBar.tsx");
+  const links = jsx(bar)
+    .filter((element) => /^(a|Link|NavLink)$/.test(tag(element)))
+    .map((element) => jsxAttribute(element, "to")?.getText());
+  // The wordmark leads home; every other link is a tab.
   if (
-    entries.join("|") !== '{item.to}|"/projekte/$slug"|"/"|{item}' ||
-    !source.text.includes("navGroups.map(") ||
-    !text.includes(
-      "group.items.filter((item)=>inRail(item)&&visible(item.to)).map(",
+    links.join("|") !== '"/"|{item.to}' ||
+    !compactSource(bar.text).includes(
+      "navTabs.filter((item)=>visible(item.to)).map(",
     )
   )
     throw new Error(
-      "Count new Rail links through navGroups or update the rail counter.",
+      "Count new links in the bar through navTabs or update the bar counter.",
     );
-  // A place `under` another is a tab or section there, not a rail link.
-  const shown = destinations.filter(inRail);
-  // Collapsed, the rail hides every link that is not `compact`; the rest is
-  // one "Mehr" menu, which is not counted.
-  if (!text.includes('!item.compact&&"rail-collapsed:hidden"'))
-    throw new Error("Update the compact rail counter for the collapsed rail.");
+  if (
+    !compactSource(parse("shell/Places.tsx").text).includes(
+      "navPlaces.filter((item)=>visible(item.to)).map(",
+    )
+  )
+    throw new Error("Update the counter for the places menu.");
+  const tabs = new Set(navTabs);
   return {
-    rail: count(shown.map(({ to }) => to)),
-    compact: count(shown.filter((item) => item.compact).map(({ to }) => to)),
+    tabs: count(
+      destinations.filter((item) => tabs.has(item)).map((item) => navId(item)),
+    ),
+    places: count(
+      destinations.filter((item) => !tabs.has(item)).map((item) => navId(item)),
+    ),
   };
 }
 
@@ -222,18 +221,10 @@ function composerControls() {
 }
 
 function inboxBoxes() {
-  const markup = componentMarkup(parse("routes/_app/inbox.tsx"), "Inbox");
-  const html = jsx(markup)
-    .map(tag)
-    .filter((name) => /^[a-z]/.test(name));
-  if (
-    html.filter((name) => name === "div").length !== 1 ||
-    html.some((name) => !["div", "section", "aside", "article"].includes(name))
-  )
-    throw new Error(
-      "Count new Inbox boxes as sections or extend the Inbox counter.",
-    );
-  return pagePanels(markup);
+  const markup = componentMarkup(parse("inbox/Pile.tsx"), "Pile");
+  if (!ts.isJsxElement(markup) || tag(markup.openingElement) !== "section")
+    throw new Error("Update the simplicity counter for the pile.");
+  return count(markup.children.flatMap((child) => jsx(child)).map(jsxName));
 }
 
 function agentSections() {
@@ -312,17 +303,7 @@ function pageTabs() {
   // The other areas render their tabs from `areaViews` (the menu behind
   // "Mehr Ansichten" is not a tab), so the counter reads the same arrays.
   const views = parse("shell/views.ts");
-  // Team, Agents and Verlauf share one tab row; each tab is its own route.
-  const team = ids(array(parse("agents/TeamTabs.tsx"), "teamTabs"));
-  for (const page of ["team.tsx", "agents.tsx"]) {
-    const found = jsx(parse(`routes/_app/${page}`)).filter(
-      (element) => tag(element) === "TeamTabs",
-    );
-    if (found.length !== 1)
-      throw new Error(`Update the simplicity tab sources for ${page}.`);
-  }
   const pages = {
-    "team.tsx": team,
     "alle.tsx": array(views, "alleTabs").map(literal),
     "backlog.tsx": array(views, "backlogTabs").map(literal),
     "asse.tsx": array(views, "asseTabs").map(literal),
@@ -604,10 +585,10 @@ export async function measureSimplicity(
     freshAgentBrief(),
   ]);
   const tabs = pageTabs();
-  const links = railDestinations(destinations);
+  const links = barDestinations(destinations);
   const measures: Record<string, Measure> = {
-    "Rail destinations": links.rail,
-    "Compact rail icons": links.compact,
+    "Bar tabs": links.tabs,
+    "Places in the menu": links.places,
     "Page tabs (member)": tabs(false),
     "Page tabs (owner)": tabs(true),
     "Capture meta controls": composerControls(),

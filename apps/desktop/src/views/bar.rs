@@ -8,15 +8,14 @@ use std::rc::Rc;
 /// The height of everything in a row of controls.
 pub(super) const CONTROL: f32 = 34.0;
 
-/// The page's left edge: a 760 pt column stands in the middle of the work surface, and what is
-/// wider starts at the same place and grows to the right (the web's `PageColumn`).
-pub(super) fn edge(look: Look) -> f32 {
-    ((look.width - COLUMN - 32.0) / 2.0).max(28.0)
+/// A page's left edge inside its pane: rows keep 16 points of their own beside it.
+pub(super) fn edge(_look: Look) -> f32 {
+    8.0
 }
 
 /// What a page of `max` points really gets, the 16 pt beside its text included.
 pub(super) fn room(look: Look, max: f32) -> f32 {
-    max.min(look.width - edge(look) - 28.0).max(0.0)
+    max.min(look.width - 2.0 * edge(look)).max(0.0)
 }
 
 /// Facts in one line with a middot between them. Each carries its dot in front, and the dot of
@@ -24,18 +23,18 @@ pub(super) fn room(look: Look, max: f32) -> f32 {
 pub(super) fn meta(facts: Vec<El>) -> El {
     const DOT: f32 = 20.0;
     let facts = facts.into_iter().map(|fact| {
-        row().min_w(0.0).center_y().child(row().w(DOT).min_w(DOT).justify_center().child(label("·", LEDE, text_3()))).child(fact)
+        row().min_w(0.0).center_y().child(row().w(DOT).min_w(DOT).justify_center().child(label("·", META, text_3()))).child(fact)
     });
     col().w_full().clip_rounded(0.0).child(row().ml(-DOT).w_full().min_h(26.0).center_y().flex_wrap().children(facts))
 }
 
 pub(super) fn fact(text: impl AsRef<str>) -> El {
-    label(text, LEDE, text_2()).truncate().min_w(0.0)
+    label(text, META, text_2()).truncate().min_w(0.0)
 }
 
 /// A fact that answers a press: plain text, underlined by a tint on hover.
 pub(super) fn meta_link(key: &str, caption: &str, press: impl Fn(&mut State, &mut Tx) + 'static) -> El {
-    link_frame(key, caption, press).child(label(caption, LEDE, text_2()).truncate().min_w(0.0))
+    link_frame(key, caption, press).child(label(caption, META, text_2()).truncate().min_w(0.0))
 }
 
 pub(super) fn link_frame(key: &str, caption: &str, press: impl Fn(&mut State, &mut Tx) + 'static) -> El {
@@ -88,7 +87,7 @@ pub(super) fn segments(children: Vec<El>) -> El {
         .gap(2.0)
         .center_y()
         .radius(999.0)
-        .fill(if theme::plain() { fill_1() } else { shade(0.3) })
+        .fill(fill_1())
         .border(1.0, line())
         .children(children)
 }
@@ -115,7 +114,7 @@ fn segment_frame(key: &str, caption: &str, help: &str, active: bool) -> El {
         .radius(999.0)
         .hover_fill(fill_1())
         .focus_ring(2.0, 0.0, strom().alpha(0.7));
-    if active { button.fill(contrast().alpha(theme::pick(0.14, 0.12, 0.1))) } else { button }
+    if active { button.fill(contrast().alpha(theme::pick(0.14, 0.1))) } else { button }
 }
 
 /// A page's tabs, with the rare views behind "…" at the end. When one of those is open the last
@@ -177,6 +176,11 @@ pub(super) fn control(key: &str, caption: &str, on: bool) -> El {
         .press_scale(0.975)
         .motion(rune::tok::motion::SNAPPY)
         .focus_ring(2.0, 2.0, strom().alpha(0.7))
+}
+
+/// The same without its own ground, for a line that already has one: only what is on is lit.
+pub(super) fn quiet(control: El, on: bool) -> El {
+    if on { control } else { control.px(10.0).fill(Color::TRANSPARENT).border(0.0, Color::TRANSPARENT).hover_fill(fill_1()) }
 }
 
 /// A control that opens a menu: what is chosen, then a chevron.

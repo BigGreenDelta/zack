@@ -1,6 +1,7 @@
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { deskOrder, desks } from "../src/desks.ts";
 import { parseEnvBlock } from "../src/env.ts";
 
 // The desktop app (apps/desktop, Rust) keeps its own copies of a few server
@@ -38,6 +39,39 @@ const copies = [
         expect(parsed.empty, fixture.name).toEqual(fixture.empty);
         expect(parsed.invalid, fixture.name).toEqual(fixture.invalid);
       }
+    },
+  },
+  {
+    name: "who sits where (desks), run by both apps",
+    server: "packages/core/test/desks.cases.json",
+    check() {
+      const shared = JSON.parse(read("packages/core/test/desks.cases.json"));
+      expect(shared.cases.length).toBeGreaterThan(0);
+      for (const { name, tasks, cards, desks: expected } of shared.cases)
+        expect(
+          deskOrder(
+            desks({
+              me: shared.me,
+              actors: shared.actors,
+              tasks,
+              cards,
+              now: new Date(shared.now),
+            }),
+            shared.actors,
+          ),
+          name,
+        ).toEqual(expected);
+    },
+  },
+  {
+    // The desktop draws these rows themselves; there is no copy to compare.
+    name: "the figures at the desks",
+    server: "packages/core/src/desk-figures.json",
+    check() {
+      const { columns, free } = JSON.parse(
+        read("packages/core/src/desk-figures.json"),
+      ) as { columns: number; free: string[] };
+      expect(free.every((row) => row.length === columns)).toBe(true);
     },
   },
 ];

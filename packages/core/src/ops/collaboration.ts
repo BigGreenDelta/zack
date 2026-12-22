@@ -407,7 +407,7 @@ async function inboxReader(
       when ${s.request.approval} is not null or ${s.request.action} is not null then true
       when ${s.request.handoff} is not null and ${s.request.targetId} is not null and not ${requestTookOver}
         then ${s.request.decision} is null
-      when coalesce(${s.request.handoff}->>'capability', '') <> '' and ${s.request.targetId} is null and ${s.request.handoff}->>'ownerNotifiedAt' is null then false
+      when coalesce(${s.request.handoff}->>'target', ${s.request.handoff}->>'capability', '') <> '' and ${s.request.targetId} is null and ${s.request.handoff}->>'ownerNotifiedAt' is null then false
       when ${s.request.prompt} is not null then coalesce((${s.request.prompt}->>'interactive')::boolean, false)
       else true
     end

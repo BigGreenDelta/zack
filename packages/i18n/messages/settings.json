@@ -223,20 +223,20 @@
     "en": "Look",
     "de": "Darstellung"
   },
-  "settings.lookGlut": {
-    "en": "Glow",
-    "de": "Glut"
+  "settings.lookAuto": {
+    "en": "Like the device",
+    "de": "Wie das Gerät"
   },
   "settings.lookDark": {
-    "en": "Plain dark",
-    "de": "Schlicht dunkel"
+    "en": "Dark",
+    "de": "Dunkel"
   },
   "settings.lookLight": {
-    "en": "Plain light",
-    "de": "Schlicht hell"
+    "en": "Light",
+    "de": "Hell"
   },
   "settings.lookHint": {
-    "en": "Glow is glass over coloured light. Plain is flat, without backgrounds or effects.",
-    "de": "Glut ist Glas über farbigem Licht. Schlicht ist flach, ohne Hintergründe und Effekte."
+    "en": "Glass over liquid metal, light or dark. By default it follows this device.",
+    "de": "Glas über flüssigem Metall, hell oder dunkel. Ohne Auswahl richtet es sich nach diesem Gerät."
   }
 }

@@ -155,7 +155,7 @@ export function StandInline({
           }
         }}
         onBlur={stand.submit}
-        className="well min-h-9 w-full resize-none rounded-[10px] px-2.5 py-1.5 text-meta text-text outline-none placeholder:text-text-3 focus:shadow-[inset_0_0_0_1.5px_var(--color-strom),0_0_0_3px_rgb(111_157_255/0.22)] pointer-coarse:min-h-11 pointer-coarse:text-[16px]"
+        className="well min-h-9 w-full resize-none rounded-[10px] px-2.5 py-1.5 text-meta text-text outline-none placeholder:text-text-3 focus:shadow-[inset_0_0_0_1.5px_var(--color-strom),0_0_0_3px_rgb(from_var(--color-strom)_r_g_b/0.22)] pointer-coarse:min-h-11 pointer-coarse:text-[16px]"
       />
       <FieldMessage>{stand.error}</FieldMessage>
     </div>

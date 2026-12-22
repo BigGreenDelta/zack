@@ -930,6 +930,7 @@ mod selection_tests {
         let mut mock = crate::mock::Mock::new();
         let mut state = State::new();
         state.model.screen = Screen::Alle;
+        state.model.unfolded = [crate::state::group::BACKLOG, crate::state::group::DRAFT].into();
         state.model.data = mock.snapshot().ok();
         let rows = state.selection_rows();
         let draft = (*rows.iter().find(|t| t.status == Status::Draft).unwrap()).clone();

@@ -26,6 +26,8 @@ pub mod crm;
 pub mod handoffs;
 #[path = "mock_daily.rs"]
 mod daily;
+#[path = "mock_desks.rs"]
+pub mod desks;
 
 pub const MOCK_VERSION: &str = "1.4.0";
 
@@ -84,7 +86,7 @@ impl Mock {
             if actor.id == me {
                 actor.handle = "toni".into();
                 actor.name = "Toni Hartwig".into(); // i18n-ignore: fictional names
-            } else if actor.kind == "agent" && actor.owner_id.as_deref() == Some(me.as_str()) {
+            } else if actor.kind == "agent" && actor.owner_id.as_deref() == Some(me.as_str()) && !actor.handle.ends_with("-toni") {
                 actor.handle = "claude-toni".into();
                 actor.name = "Claude (Toni)".into(); // i18n-ignore: fictional names
             }
@@ -100,7 +102,6 @@ impl Mock {
             name: name.into(),
             kind: kind.into(),
             disabled_at: None,
-            color: None,
             role: if handle == "toni" { "owner".into() } else { "member".into() },
             owner_id: (kind == "agent").then(|| "toni".into()),
             signed_in: true,
@@ -380,7 +381,6 @@ impl Mock {
             done,
             inbox,
             waiting_left: 0,
-            chat: Vec::new(),
             linked: None,
         };
         daily::seed(&mut data);
@@ -1025,6 +1025,15 @@ impl Api for Mock {
                     | crate::requests::Reply::Acknowledge = &edit.reply {
                     if let Some(task) = edit.item.task.as_ref().and_then(|t| self.task_mut(t)) {
                         task.updated_at = Some(Utc::now().to_rfc3339());
+                    }
+                }
+                // Whoever asked goes on, and so does the one a released hand-over goes to.
+                if let Some(request) = &edit.item.request {
+                    let now = Utc::now().to_rfc3339();
+                    for task in self.data.tasks.iter_mut().filter(|task| {
+                        task.status == Status::Doing && (Some(task.num) == request.task || (request.to.is_some() && task.assignee == request.to))
+                    }) {
+                        task.updated_at = Some(now.clone());
                     }
                 }
                 self.data.inbox.retain(|card| card.id != edit.item.id);

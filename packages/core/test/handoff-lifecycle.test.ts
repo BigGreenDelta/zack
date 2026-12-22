@@ -574,6 +574,27 @@ it("tells each reader of an open hand-over whether it asks them", async () => {
   expect(stored?.reviewerId ?? stored?.ownerId).toBe(owner.id);
 });
 
+it("asks nobody while a hand-over waits for a named offline agent", async () => {
+  const { sourceOwner, sender, person } = await fixture();
+  const offline = await person("agent", sourceOwner.id);
+  const { id } = await callOp(ctx(sender, 0), "request.handoff", {
+    target: offline.handle,
+    form: "text",
+    need: "Prüfung übernehmen",
+    why: "Prüfung fehlt",
+    done: "Beleg abgelegt",
+    deadline: new Date(midnight + 3600000).toISOString(),
+  });
+  const at = ctx(sourceOwner, 1);
+  const { requests } = await callOp(at, "request.list", { id });
+  expect(requests[0]).toMatchObject({ status: "submitted", asksYou: false });
+  // An old notice must stay out of the badge too.
+  await database.db
+    .insert(schema.inboxItem)
+    .values({ actorId: sourceOwner.id, kind: "request", requestId: id });
+  expect(await countWaitingInbox(at)).toBe(0);
+});
+
 it("asks the sending owner about a tagged hand-over only once nobody claimed it", async () => {
   const { sourceOwner, sender } = await fixture();
   const row = await callOp(ctx(sender, 0), "request.handoff", {
@@ -636,6 +657,14 @@ it("keeps a lost-run recovery past its deadline a record", async () => {
   // request.answer takes no reply to it any more: nothing waits on the owner.
   const late = 8 * 86400;
   expect(await role(late)).toEqual({ asksYou: false, roles: ["record"] });
+  expect(
+    (
+      await callOp(ctx(owner, late), "request.list", {
+        id: card.id,
+        open: true,
+      })
+    ).requests,
+  ).toEqual([]);
   await expect(
     callOp(ctx(owner, late), "request.answer", {
       id: card.id,
@@ -717,6 +746,14 @@ it("keeps an escalated credential hand-over waiting until its deadline, then a r
   expect(await seen(50)).toEqual({ asksYou: true, roles: ["blocker"] });
   // Past it, request.answer refuses that field: nothing on the card is taken.
   expect(await seen(3700)).toEqual({ asksYou: false, roles: ["record"] });
+  expect(
+    (
+      await callOp(ctx(person, 3700), "request.list", {
+        id: row.id,
+        open: true,
+      })
+    ).requests,
+  ).toEqual([]);
   await expect(
     callOp(ctx(person, 3700), "request.answer", {
       id: row.id,

@@ -1,4 +1,4 @@
-import type { Look } from "../../settings/look";
+import type { ShownLook } from "../../settings/look";
 
 type Mermaid = typeof import("mermaid")["default"];
 export type MermaidResult = { svg: string; width: number } | { error: string };
@@ -8,38 +8,13 @@ let queue: Promise<unknown> = Promise.resolve();
 let sequence = 0;
 const cache = new Map<string, MermaidResult>();
 
-/** Glass over the night: nodes are tinted panes with a cool edge. */
-const glass = {
-  darkMode: true,
-  mainBkg: "#1c2242",
-  primaryColor: "#1c2242",
-  primaryTextColor: "#f6f8fc",
-  primaryBorderColor: "#5f77c4",
-  secondaryColor: "#231f45",
-  tertiaryColor: "#12162c",
-  lineColor: "#8ea5e8",
-  textColor: "#c9d2ec",
-  nodeBorder: "#5f77c4",
-  clusterBkg: "#10142a",
-  clusterBorder: "#39447a",
-  edgeLabelBackground: "#12162c",
-  noteBkgColor: "#231f45",
-  noteTextColor: "#f6f8fc",
-  noteBorderColor: "#6d5fc4",
-  actorBkg: "#1c2242",
-  actorBorder: "#5f77c4",
-  actorTextColor: "#f6f8fc",
-  signalColor: "#c9d2ec",
-  signalTextColor: "#f6f8fc",
-};
-
-/** The plain looks (looks.css): flat boxes in the page's own colours, as Notion draws them. */
-const plain = (dark: boolean) => {
-  const text = dark ? "#ebebea" : "#37352f";
-  const box = dark ? "#252525" : "#ffffff";
-  const edge = dark ? "#4a4a48" : "#d3d1cb";
-  const ground = dark ? "#191919" : "#ffffff";
-  const note = dark ? "#3a3426" : "#fbf3db";
+/** Flat boxes in the page's own colours. */
+const colours = (dark: boolean) => {
+  const text = dark ? "#f2f3f5" : "#17181b";
+  const box = dark ? "#26292f" : "#ffffff";
+  const edge = dark ? "#5a616a" : "#b9bfc8";
+  const ground = dark ? "#16181c" : "#ffffff";
+  const note = dark ? "#3a3226" : "#fbf3db";
   const noteEdge = dark ? "#6b5a2e" : "#e9d9a8";
   return {
     darkMode: dark,
@@ -47,12 +22,12 @@ const plain = (dark: boolean) => {
     primaryColor: box,
     primaryTextColor: text,
     primaryBorderColor: edge,
-    secondaryColor: dark ? "#2a2a2a" : "#f7f7f5",
+    secondaryColor: dark ? "#2c2f36" : "#eef0f3",
     tertiaryColor: ground,
-    lineColor: dark ? "#8a8a87" : "#9b9a97",
+    lineColor: dark ? "#989fa9" : "#838b95",
     textColor: text,
     nodeBorder: edge,
-    clusterBkg: dark ? "#202020" : "#f7f7f5",
+    clusterBkg: dark ? "#1c1f24" : "#eef0f3",
     clusterBorder: edge,
     edgeLabelBackground: ground,
     noteBkgColor: note,
@@ -67,9 +42,9 @@ const plain = (dark: boolean) => {
 };
 
 /** The look on <html> (settings/look.ts), read when a diagram renders. */
-function currentLook(): Look {
+function currentLook(): ShownLook {
   const look = document.documentElement.dataset.look;
-  return look === "dark" || look === "light" ? look : "glut";
+  return look === "light" ? "light" : "dark";
 }
 
 /** Mermaid is large; it loads the first time a diagram scrolls into view. */
@@ -79,7 +54,7 @@ function load() {
 }
 
 /** Mermaid keeps one global configuration; set it for the look before each render. */
-function configure(mermaid: Mermaid, look: Look, flow = false) {
+function configure(mermaid: Mermaid, look: ShownLook, flow = false) {
   mermaid.initialize({
     startOnLoad: false,
     ...(flow && { htmlLabels: false }),
@@ -95,15 +70,11 @@ function configure(mermaid: Mermaid, look: Look, flow = false) {
     fontFamily:
       '"Instrument Sans Variable", ui-sans-serif, system-ui, sans-serif',
     // Mermaid lets half of the line through its edge labels.
-    themeCSS: `.edgeLabel rect,.edgeLabel .background{opacity:1!important}${
-      look === "glut"
-        ? ".node rect{rx:10px;ry:10px}.edgeLabel{font-size:12.5px}.cluster rect{rx:14px;ry:14px}"
-        : ".node rect{rx:6px;ry:6px}.edgeLabel{font-size:12.5px}.cluster rect{rx:8px;ry:8px}"
-    }`,
+    themeCSS: `.edgeLabel rect,.edgeLabel .background{opacity:1!important}${".node rect{rx:10px;ry:10px}.edgeLabel{font-size:12.5px}.cluster rect{rx:14px;ry:14px}"}`,
     themeVariables: {
       fontSize: "14.5px",
       background: "transparent",
-      ...(look === "glut" ? glass : plain(look === "dark")),
+      ...colours(look === "dark"),
     },
   });
 }
@@ -119,7 +90,7 @@ function message(error: unknown) {
  */
 export function renderMermaid(
   source: string,
-  look: Look = currentLook(),
+  look: ShownLook = currentLook(),
 ): Promise<MermaidResult> {
   const key = `${look}\n${source}`;
   const cached = cache.get(key);

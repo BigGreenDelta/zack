@@ -165,7 +165,7 @@ pub fn view(state: &State, look: Look, content_w: f32) -> El {
                 .radius(999.0)
                 .fill(fill_1())
                 .border(1.0, line())
-                .child(icon(&icons::SPARK, 11.0, text_2()))
+                .child(icon(&icons::BOT, 11.0, text_2()))
                 .child(label(idea.creator.as_deref().unwrap_or("agent"), MONO, text_2())),
         );
     }
@@ -1387,7 +1387,7 @@ fn evidence_section(state: &State, idea: &IdeaDetail, draft: &DetailDraft) -> El
                 row()
                     .gap(4.0)
                     .center_y()
-                    .child(icon(&icons::SPARK, 11.0, strom()))
+                    .child(icon(&icons::BOT, 11.0, strom()))
                     .child(label(ev.creator.as_deref().unwrap_or("agent"), MONO, text_3())),
             );
         }

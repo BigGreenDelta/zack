@@ -45,6 +45,9 @@ mod time_admin;
 mod wiki_editor;
 mod wiki_memory;
 mod update;
+mod frame;
+mod desks;
+pub(crate) mod room;
 pub(crate) mod context;
 pub(crate) mod asse;
 mod asse_detail;
@@ -63,60 +66,68 @@ use crate::{
 };
 use chrono::{Datelike, NaiveDate};
 use context::OpenReference;
-use rune::{Color, Cx, El, Icon, TextEdit, Transition, Tx, col, el, row, text_input};
+use rune::{Color, Cx, El, Icon, TextEdit, TextStyle, Transition, Tx, col, el, row, text_input};
 
 /// The height of the band the window controls sit in.
-pub const TITLEBAR: f32 = 52.0;
-pub const RAIL: f32 = 240.0;
-const COMPACT_RAIL: f32 = 64.0;
-/// The rail's project tree: a group heading (pt 12 + line 16 + pb 4 + gap) and one project row.
-const RAIL_HEADING: f32 = 33.0;
-const RAIL_PROJECT: f32 = 31.0;
-const RAIL_DIVIDER: f32 = 9.0;
-/// The rail's daily places, above the project tree.
-const RAIL_PRIMARY: [Screen; 6] = [Screen::Today, Screen::Inbox, Screen::Alle, Screen::Wiki, Screen::Pinnwand, Screen::Zeit];
-/// Folded under "Mehr" at the rail's foot, as on the web. Agents is a jump into Team.
-const RAIL_TOOLS: [Screen; 4] = [Screen::Ideen, Screen::Asse, Screen::Keys, Screen::Agents];
-pub const COLUMN: f32 = 760.0;
+pub const TITLEBAR: f32 = frame::BAR;
+pub const COLUMN: f32 = 828.0;
 
 pub fn icon(glyph: &'static Icon, size: f32, color: Color) -> El {
     rune::icon(glyph, size).color(color)
 }
 
-/// What the window draws under its glass on this machine, decided once per frame.
+/// What the window can draw on this machine and how much room a page has, once per frame.
 #[derive(Clone, Copy)]
 pub struct Look {
-    /// The OS draws real material behind the window (macOS glass, live Windows Mica, Wayland
-    /// compositor blur).
-    pub vibrancy: bool,
-    /// In-window blur and shaders are available.
+    /// The glass refracts what is behind it. Without it (the CPU path, *Reduce transparency*,
+    /// `ZACK_GLASS=0`) panes are solid.
     pub blur: bool,
     pub reduced: bool,
-    /// What the rail leaves the page.
+    /// What the page's pane is wide.
     pub width: f32,
+    /// The window.
+    pub window: f32,
+    pub height: f32,
 }
 
 impl Look {
     pub fn of(state: &State, cx: &Cx<State>) -> Self {
-        let reduced_transparency = cx.system_reduced_transparency();
-        let mica = crate::mica()
-            && cx.window_backdrop().is_active()
-            && state.focused
-            && !reduced_transparency;
-        // Wayland blur is surface state, not focus state: compositors keep blurring an
-        // unfocused window, so it needs no focus check.
-        let wayland = crate::wayland_blur()
-            && cx.window_backdrop() == rune::WindowBackdrop::Blur
-            && !reduced_transparency;
+        let dark = state.preferences.look.is_dark(cx.system_dark());
+        theme::set_dark(dark);
         let reduced = cx.is_reduced_motion();
         state.sound_engine.set_reduced_motion(reduced);
+        let (window, height) = cx.window_size();
+        state.team.window.set((window, height));
+        state.team.still.set(reduced);
+        let pile = if beside(state) { frame::pile_width(window) + frame::GAP } else { 0.0 };
+        let blur = crate::glass() && !cx.renderer_kind().is_cpu() && !cx.system_reduced_transparency();
+        theme::set_refracts(blur);
         Self {
-            // The plain looks draw no material: a flat ground, as on the web.
-            vibrancy: ((crate::glass() && !reduced_transparency) || mica || wayland) && !theme::plain(),
-            blur: !cx.renderer_kind().is_cpu() && !reduced_transparency,
+            blur,
             reduced,
-            width: cx.window_size().0 - if state.shell.compact { COMPACT_RAIL } else { RAIL },
+            width: (window - 2.0 * frame::MARGIN - pile).max(0.0),
+            window,
+            height,
         }
+    }
+}
+
+impl Look {
+    /// Without glass or motion, for what is drawn outside a frame's own look.
+    pub fn plain(state: &State) -> Self {
+        let (window, height) = state.team.window.get();
+        Self { blur: false, reduced: true, width: window, window, height }
+    }
+}
+
+/// Whether something stands beside the page's pane: the pile, an opened desk or the free one.
+fn beside(state: &State) -> bool {
+    use crate::team::Side;
+    match state.model.screen {
+        Screen::Inbox => true,
+        Screen::Alle | Screen::Today => !state.model.full_width() && !state.heute_routines_shown(),
+        Screen::Projects | Screen::Project => state.team.side == Side::Pile && state.beside_projects(),
+        _ => false,
     }
 }
 
@@ -131,7 +142,7 @@ pub fn label_for(screen: Screen) -> &'static Icon {
         Screen::Team => &icons::TEAM,
         Screen::Verlauf => &icons::HISTORY,
         Screen::Wiki => &icons::WIKI,
-        Screen::Agents => &icons::SPARK,
+        Screen::Agents => &icons::BOT,
         Screen::Keys => &icons::KEY,
         Screen::Meetings => &icons::CALENDAR,
         Screen::Projects => &icons::FOLDER,
@@ -370,6 +381,12 @@ pub fn ago(at: Option<&str>) -> Option<String> {
     })
 }
 
+/// The height a card promises its text in a window (`inbox::Room`), for the test that holds it to it.
+#[cfg(test)]
+pub fn card_room(window: (f32, f32)) -> f32 {
+    inbox::Room::of(window).height
+}
+
 fn today(state: &mut State) {
     state.model.show(Screen::Today);
 }
@@ -387,13 +404,15 @@ fn project(state: &mut State) {
 }
 fn alle(state: &mut State) {
     state.model.show(Screen::Alle);
+    state.assume_presented();
 }
 fn board(state: &mut State) {
     state.model.show(Screen::Alle);
     state.model.board = true;
 }
 fn team(state: &mut State) {
-    state.model.show(Screen::Team);
+    state.show(Screen::Team, &mut Tx::default());
+    state.assume_presented();
 }
 fn verlauf(state: &mut State) {
     state.show(Screen::Verlauf, &mut Tx::default());
@@ -422,8 +441,23 @@ fn team_scene(state: &mut State) {
         }
     }
 }
+/// The demo changed for one scene.
+fn staged(state: &mut State, change: fn(&mut crate::mock::Mock), screen: Screen) {
+    use crate::api::Api;
+    if let Some(mock) = &mut state.mock {
+        change(mock);
+        let snapshot = mock.snapshot();
+        state.model.pile_order.clear();
+        state.snapshot(snapshot);
+    }
+    state.show(screen, &mut Tx::default());
+}
 fn detail(state: &mut State) {
-    if let Some(task) = state.model.tasks().first().map(|t| (*t).clone()) {
+    // The first one planned for today.
+    state.model.show(Screen::Today);
+    let task = state.model.tasks().first().map(|t| (*t).clone());
+    state.model.show(Screen::Alle);
+    if let Some(task) = task {
         state.open_panel(task, &mut Tx::default());
     }
 }
@@ -469,6 +503,13 @@ pub const SCENES: &[(&str, fn(&mut State))] = &[
     ("today", today),
     ("empty-workspace", empty_workspace),
     ("inbox", inbox_scene),
+    ("start-calm", |s| staged(s, crate::mock::desks::calm, Screen::Alle)),
+    ("start-crowd", |s| staged(s, crate::mock::desks::crowd, Screen::Alle)),
+    ("team-crowd", |s| staged(s, crate::mock::desks::crowd, Screen::Team)),
+    ("team-calm", |s| staged(s, crate::mock::desks::calm, Screen::Team)),
+    ("person", |s| { s.show(Screen::Alle, &mut Tx::default()); s.open_desk("claude-toni", &mut Tx::default()); }),
+    ("connect", |s| s.open_free_desk(&mut Tx::default())),
+    ("menu", |s| { s.show(Screen::Alle, &mut Tx::default()); s.shell.menu = true; }),
     ("backlog", backlog),
     ("pinnwand", pinnwand),
     ("project", project),
@@ -495,7 +536,7 @@ pub const SCENES: &[(&str, fn(&mut State))] = &[
     ("picker", picker),
     ("setup", setup),
     ("agents", |s| s.show(Screen::Agents, &mut Tx::default())),
-    ("team-invites", |s| s.show(Screen::Team, &mut Tx::default())),
+    ("team-invites", |s| { s.show(Screen::Team, &mut Tx::default()); s.team.extra = Some(crate::team::Extra::People); }),
     ("detail-runner", |s| open_num(s, 51)),
     ("detail-waiting", |s| open_num(s, 47)),
     ("settings", |s| s.open_settings(&mut Tx::default())),
@@ -631,21 +672,15 @@ pub const SCENES: &[(&str, fn(&mut State))] = &[
     ("crm-laden", crm::scenes::loading),
 ];
 
-/// The window's backdrop: system material where the OS draws one, otherwise painted light.
+/// The window's ground: the brand's liquid chrome, and right above it the copy every pane of
+/// glass refracts.
 pub fn window(state: &State, look: Look, root: El) -> El {
-    let art = state.art.as_ref();
-    let root = if crate::glass() && look.vibrancy {
-        root.fill(ink()).system_material(rune::SystemMaterial::Glass)
-    } else if look.vibrancy && crate::wayland_blur() {
-        // Compositor blur has no tint of its own (Mica and Liquid Glass do): a deeper smoke
-        // keeps every text tone at 4.5:1 even over a white window behind.
-        root.fill(hex("#05060d").alpha(0.56))
-    } else if look.vibrancy {
-        root.fill(hex("#05060d").alpha(0.5))
+    let root = root.fill(ink()).children(theme::backdrop(state.art.as_ref()));
+    if look.blur {
+        root.child(layer().effect(crate::gfx::SOURCE).effect_backdrop(true).inert())
     } else {
-        root.fill(ink())
-    };
-    root.children(theme::backdrop(art, !look.vibrancy))
+        root
+    }
 }
 
 pub fn root(state: &State, cx: &mut Cx<State>) -> El {
@@ -656,7 +691,8 @@ pub fn root(state: &State, cx: &mut Cx<State>) -> El {
             update::notice(state).map(|notice| notice.pin(None, Some(56.0), Some(18.0), None).max_w(320.0)),
         ).children(state.error.as_deref().map(|message| toast(message, look)));
     }
-    let body = if state.model.data.is_none() {
+    let screen = state.model.screen;
+    let page = if state.model.data.is_none() {
         let status = match state.sync_error.as_ref() {
             Some(error) if error.code == "invalid_response" => {
                 messages::desktop_app_snapshot_unreadable()
@@ -664,23 +700,10 @@ pub fn root(state: &State, cx: &mut Cx<State>) -> El {
             Some(_) => messages::desktop_app_connection_failed(),
             None => messages::desktop_app_connecting(),
         };
-        col()
-            .key("connecting")
-            .grow(1.0)
-            .w_full()
-            .justify_center()
-            .items_center()
-            .gap(12.0)
-            .child(theme::wordmark(state.art.as_ref(), 180.0))
-            .child(label(
-                status,
-                LEDE,
-                text_2(),
-            ))
+        col().key("connecting").grow(1.0).w_full().center().child(label(status, LEDE, text_2()))
     } else {
-        match state.model.screen {
-            Screen::Inbox => inbox::view(state, look, cx.window_size()),
-            Screen::Team => pages::team(state, look),
+        match screen {
+            Screen::Team => el(),
             Screen::Verlauf => history::verlauf(state, look),
             Screen::Wiki => wiki::view(state, look, cx),
             Screen::Agents => agents::view(state, look),
@@ -694,47 +717,48 @@ pub fn root(state: &State, cx: &mut Cx<State>) -> El {
             _ => lists::view(state, look),
         }
     };
-    let top = insets.height.max(18.0);
-    let mut main = smoke(
-        col()
-            .key("main")
-            .grow(1.0)
-            .min_w(0.0)
-            .h_full(),
-        look.vibrancy,
-    )
-    .child(
-        el().pin(Some(0.0), Some(0.0), Some(insets.trailing), None)
-            .h(top)
-            .window_drag(),
-    )
-    .child(el().h(top).w_full())
-    .children(if state.settings.is_none() {
-        update::notice(state).map(|notice| row().w_full().justify_end().px(28.0).pb(8.0)
-            .child(notice.max_w(320.0).items_end()))
-    } else { None })
-    .child(match state.model.screen {
-        Screen::Today | Screen::Meetings if state.model.data.is_some() => file_drop::Place::Transcript.target(body),
-        Screen::Keys if state.model.data.is_some() => file_drop::Place::Keys.target(body),
-        _ => body,
-    });
-    if (state.model.screen.lists_tasks() || state.model.screen == Screen::Team)
-        && state.panel.is_none()
-        && !state.lists.selection.ids.is_empty()
-        && !state.heute_routines_shown()
-        && !state.graph_active()
-        && (state.model.screen != Screen::Project || state.projects.tab == projects::Tab::Tasks)
-    {
-        main = main.children(context::selection_bar(state));
+    let mut body = row().key("body").w_full().grow(1.0).min_h(0.0).px(frame::MARGIN).pb(4.0).gap(frame::GAP);
+    if screen == Screen::Team && state.model.data.is_some() {
+        body = col().key("body").w_full().grow(1.0).min_h(0.0).child(room::view(state, look));
+    } else {
+        let page = match screen {
+            Screen::Today | Screen::Alle | Screen::Inbox | Screen::Meetings if state.model.data.is_some() => file_drop::Place::Transcript.target(page),
+            Screen::Keys if state.model.data.is_some() => file_drop::Place::Keys.target(page),
+            _ => page,
+        };
+        let mut inside = col().w_full().grow(1.0).min_h(0.0).clip_rounded(frame::PANE).child(page);
+        if screen.lists_tasks()
+            && state.panel.is_none()
+            && !state.lists.selection.ids.is_empty()
+            && !state.heute_routines_shown()
+            && !state.graph_active()
+            && (screen != Screen::Project || state.projects.tab == projects::Tab::Tasks)
+        {
+            inside = inside.children(context::selection_bar(state));
+        }
+        body = body.child(theme::pane(
+            col().key("main").grow(1.0).w(0.0).min_w(0.0).h_full(),
+            Glass::Pane,
+            frame::PANE,
+            look.blur,
+            [inside],
+        ));
+        if state.model.data.is_some() && beside(state) {
+            body = body.child(col().key("beside").w(frame::pile_width(look.window)).min_w(frame::pile_width(look.window)).h_full().min_h(0.0)
+                .child(desks::beside(state, look)));
+        }
     }
     let mut root = window(state, look, el().key("zack").w_full().h_full()).child(
-        row()
+        col()
             .w_full()
             .h_full()
-            .child(rail(state, look, insets, cx.window_size().1))
-            .child(main),
+            .child(frame::bar(state, look, insets))
+            .child(body)
+            .children((screen != Screen::Team && state.model.data.is_some()).then(|| desks::shelf(state, look))),
     );
+    root = root.children(frame::shelf_for_held(state, look));
     let mut overlays = Vec::new();
+    overlays.extend(frame::menu(state, look));
     if state.model.screen == Screen::Wiki && state.model.data.is_some() {
         overlays.extend(wiki::overlays(state, look, cx));
     }
@@ -776,7 +800,7 @@ pub fn root(state: &State, cx: &mut Cx<State>) -> El {
     if let Some(palette) = &state.palette {
         overlays.push(sheets::palette(state, palette, look, cx.window_size().0));
     }
-    let top_toasts = col().key("capture-toasts").transition(Transition::none()).pin(None, Some(18.0), Some(18.0), None)
+    let top_toasts = col().key("capture-toasts").transition(Transition::none()).pin(None, Some(frame::BAR + 8.0), Some(28.0), None)
         .items_end().gap(6.0).children(memo::created(state)).child(capture::toasts(state));
     let sync_error = state.sync_error.as_ref().map(crate::api::ApiError::one_line);
     let error = state.error.as_ref().or(sync_error.as_ref());
@@ -785,7 +809,7 @@ pub fn root(state: &State, cx: &mut Cx<State>) -> El {
     } else {
         error.map(|message| toast(message, look))
     };
-    let toasts = [Some(top_toasts), activity_toast(state, cx, !overlays.is_empty()), error]
+    let toasts = [Some(top_toasts), activity_toast(state, cx, look, !overlays.is_empty()), error]
         .into_iter().flatten();
     if let Some(top) = overlays.last_mut().filter(|top| top.key_ref().is_none()) {
         top.set_key("context-modal-scope");
@@ -830,393 +854,15 @@ fn error_toast(message: &str, look: Look, upload_exit: bool) -> El {
         toast = sheets::overlay_motion(toast, look, Transition::offset(0.0, 10.0));
     }
     overlay_fade(row())
-        .pin(Some(0.0), None, Some(0.0), Some(24.0))
+        .pin(Some(0.0), None, Some(0.0), Some(desks::shelf_height(look) + 8.0))
         .justify_center()
         .child(toast)
 }
 
-/// How much waits here: in a row, or smaller on the corner of an icon.
-fn count_badge(count: usize, height: f32, size: f32) -> El {
-    el().min_w(height)
-        .h(height)
-        .px(height * 0.3)
-        .center()
-        .radius(999.0)
-        // Solid Strom in the plain looks: white on deep blue (light), dark ink on light blue
-        // (dark), each ≥ 6.9:1. Flat chrome on the glass.
-        .fill(if theme::plain() { strom() } else { silber() })
-        .child(label(count.to_string(), TextStyle::new(size, 650.0).mono(), on_chrome()))
-}
-
-/// The chat is on the web: its icon counts what is unread and opens it there.
-fn chat_button(state: &State) -> El {
-    let unread = state.model.data.as_ref().map_or(0, |data| data.chat.iter().map(|c| c.count).sum());
-    let caption = if unread > 0 { messages::web_shell_chat_unread(unread) } else { messages::web_shell_chat().into() };
-    let button = round("chat-open", &caption, &icons::CHAT, State::open_chat);
-    if unread == 0 {
-        return button;
-    }
-    button.child(count_badge(unread, 16.0, 10.0).pin(None, Some(-2.0), Some(-2.0), None))
-}
-
-fn nav_item(state: &State, screen: Screen, active: bool, badge: Option<usize>) -> El {
-    // The rail names the place for what is there, as on the web: "Aufgaben", not "Alle".
-    let caption = if screen == Screen::Alle { messages::nav_tasks() } else { screen.label() };
-    let mut item = row()
-        .key(format!("nav-{}", screen.key()))
-        .role("button")
-        .label(caption)
-        .a11y_selected(active)
-        .focusable(true)
-        .press_on_return()
-        .w_full()
-        .h(32.0)
-        .px(10.0)
-        .gap(10.0)
-        .center_y()
-        .radius(12.0)
-        .hover_fill(fill_1())
-        .press_scale(0.98)
-        .motion(rune::tok::motion::SNAPPY)
-        .focus_ring(2.0, 1.0, strom().alpha(0.7))
-        .on_press_tx(move |state: &mut State, tx| state.show(screen, tx))
-        .child(icon(label_for(screen), 16.0, if active { text_1() } else { text_2() }))
-        .child(label(caption, if active { STRONG } else { BODY }, text_1()).grow(1.0));
-    if active {
-        item = lit(item.fill(contrast().alpha(0.06)));
-    }
-    if let Some(count) = badge.filter(|n| *n > 0) {
-        item = item.child(count_badge(count, 20.0, 11.5));
-    }
-    if let Some(id) = crate::keys::nav_id(screen) {
-        item = item.help(crate::keys::hint(id));
-    }
-    task_drag::nav_target(item, state, screen)
-}
-
-use rune::TextStyle;
-
-fn rail(state: &State, look: Look, insets: rune::ChromeInsets, win_h: f32) -> El {
-    if state.shell.compact {
-        return shell::compact_rail(state, look, insets);
-    }
-    let art = state.art.as_ref();
-    let band = insets.height.max(0.0);
-    let lead = (insets.leading + 10.0).max(18.0);
-    let top = if band > 0.0 {
-        row()
-            .w_full()
-            .h(band.max(TITLEBAR))
-            .pl(lead)
-            .pr(12.0)
-            .center_y()
-            .window_drag()
-            .child(theme::wordmark(art, if insets.leading > 0.0 { 104.0 } else { 124.0 }))
-    } else {
-        row()
-            .w_full()
-            .h(64.0)
-            .px(18.0)
-            .center_y()
-            .child(theme::wordmark(art, 124.0))
-    };
-    let top = top.child(el().grow(1.0)).child(round(
-        "rail-toggle", crate::i18n::messages::rail_collapse(), &icons::SIDEBAR, State::toggle_rail,
-    ));
-    let search = row()
-        .key("search")
-        .role("button")
-        .label(crate::i18n::messages::shell_search())
-        .focusable(true)
-        .press_on_return()
-        .w_full()
-        .h(34.0)
-        .px(10.0)
-        .gap(9.0)
-        .center_y()
-        .radius(12.0)
-        // A well in the glass; on the plain grounds a shadow fill would read as a grey hole.
-        .fill(if theme::plain() { fill_1() } else { shade(0.28) })
-        .border(1.0, line())
-        .hover_border(line_strong())
-        .press_scale(0.98)
-        .motion(rune::tok::motion::SNAPPY)
-        .focus_ring(2.0, 1.0, strom().alpha(0.7))
-        .on_press_tx(State::open_palette)
-        .child(icon(&icons::SEARCH, 15.0, text_3()))
-        .child(label(crate::i18n::messages::shell_search(), BODY, text_3()).grow(1.0))
-        .child(shortcut_keys());
-    let data = state.model.data.as_ref();
-    let screen = state.model.screen;
-    // "Neue Aufgabe" stands at the rail's foot on every screen, as on the web: the one way in.
-    let new_task = row()
-        .key("rail-new-task")
-        .role("button")
-        .label(crate::i18n::messages::shell_new_task())
-        .focusable(true)
-        .press_on_return()
-        .w_full()
-        .h(40.0)
-        .pl(6.0)
-        .pr(11.0)
-        .gap(10.0)
-        .center_y()
-        .radius(999.0)
-        .fill(fill_1())
-        .border(1.0, line())
-        .hover_fill(fill_2())
-        .press_scale(0.98)
-        .motion(rune::tok::motion::SNAPPY)
-        .focus_ring(2.0, 1.0, strom().alpha(0.7))
-        .on_press_tx(|state: &mut State, tx: &mut Tx| {
-            state.play_user_sound(crate::preferences::Sound::Press);
-            state.open_composer(tx);
-        })
-        .child(theme::orb(art, 28.0).child(icon(&icons::PLUS, 14.0, on_chrome())))
-        .child(label(crate::i18n::messages::shell_new_task(), BODY, text_1()).grow(1.0))
-        .child(keycap("C"));
-    // The places opened every day. Projekte comes last so its tree hangs under it.
-    let primary: Vec<Screen> = RAIL_PRIMARY.into_iter().filter(|item| state.screen_visible(*item)).collect();
-    let mut nav = col().w_full().gap(2.0);
-    for item in primary.iter().copied() {
-        let badge = (item == Screen::Inbox).then(|| state.model.waiting());
-        nav = nav.child(nav_item(state, item, screen.rail_place() == item, badge));
-    }
-    // The plus shows on the way to it; the project page offers the same button in full.
-    nav = nav.child(row().w_full().center_y().hover_group()
-        .child(nav_item(state, Screen::Projects, screen == Screen::Projects, None).grow(1.0).min_w(0.0))
-        .children(data.map(|_| round("rail-new-project", crate::i18n::messages::shell_new_project(), &icons::PLUS, State::new_project_from_rail)
-            .pin(None, Some(0.0), Some(0.0), None).group_opacity(0.0, 1.0))));
-    // The quiet footer: Team, then the tools folded under "Mehr". Their `g` keys and palette
-    // entries reach them while folded.
-    let tools: Vec<Screen> = RAIL_TOOLS.into_iter().filter(|item| state.screen_visible(*item)).collect();
-    let tools_open = state.shell.tools_open && !tools.is_empty();
-    let stack = |n: usize, h: f32, gap: f32| if n == 0 { 0.0 } else { n as f32 * h + (n - 1) as f32 * gap };
-    let footer_h = RAIL_DIVIDER
-        + stack(1 + usize::from(!tools.is_empty()), 32.0, 2.0)
-        + if tools_open { 2.0 + stack(tools.len(), 28.0, 0.0) } else { 0.0 }
-        + 12.0
-        + if state.time_on() { 46.0 } else { 0.0 }
-        + 46.0
-        + if data.is_some() { 52.0 } else { 0.0 };
-    let fixed = (if band > 0.0 { band.max(TITLEBAR) } else { 64.0 })
-        + 44.0
-        + stack(primary.len() + 1, 32.0, 2.0)
-        + footer_h;
-    // The tree gets what is left and holds only whole rows: a group heading never stands
-    // alone, and nothing is cut off by the window's edge. Before the first layout the window
-    // has no size yet: show the whole tree.
-    let mut room = if win_h > 0.0 { (win_h - fixed - 14.0).max(0.0) } else { f32::INFINITY };
-    let mut projects = col().w_full().gap(1.0);
-    if let Some(data) = data {
-        'tiers: for (tier, title) in [("firma", crate::i18n::messages::labels_tier_company()), ("produkt", crate::i18n::messages::labels_tier_products()), ("beratung", crate::i18n::messages::labels_tier_consulting())] {
-            let roots: Vec<_> = data
-                .projects
-                .iter()
-                .filter(|p| projects::is_root(data, p) && p.tier.as_deref().unwrap_or("produkt") == tier)
-                .collect();
-            if roots.is_empty() {
-                continue;
-            }
-            let rows: Vec<(&crate::api::Project, bool)> = roots
-                .into_iter()
-                .flat_map(|project| {
-                    std::iter::once((project, false)).chain(
-                        data.projects
-                            .iter()
-                            .filter(move |p| p.parent_id.as_deref() == Some(project.id.as_str()))
-                            .map(|child| (child, true)),
-                    )
-                })
-                .collect();
-            if room < RAIL_HEADING + RAIL_PROJECT {
-                break 'tiers;
-            }
-            room -= RAIL_HEADING;
-            // Group headings read as labels, not hints: the secondary ink keeps them above
-            // 4.6:1 on every look.
-            projects = projects.child(
-                label(title, EYEBROW, text_2())
-                    .pl(10.0)
-                    .pt(12.0)
-                    .pb(4.0),
-            );
-            for (project, child) in rows {
-                if room < RAIL_PROJECT {
-                    break 'tiers;
-                }
-                room -= RAIL_PROJECT;
-                projects = projects.child(project_item(state, project, child));
-            }
-        }
-    }
-    let tree = col()
-        .key("rail-projects")
-        .w_full()
-        .grow(1.0)
-        .min_h(0.0)
-        .shrink()
-        .px(12.0)
-        .pb(6.0)
-        .scroll(rune::ScrollSpec { stick_bottom: false })
-        .scroll_edge_fade(24.0)
-        .child(projects);
-    let team_lit = screen.rail_place() == Screen::Team;
-    let mut footer = col()
-        .key("rail-footer")
-        .w_full()
-        .px(12.0)
-        .gap(2.0)
-        // One hairline sets the workspace apart from the places above.
-        .child(col().key("rail-divider").w_full().px(10.0).pt(4.0).pb(4.0).child(el().w_full().h(1.0).fill(line())))
-        .child(nav_item(state, Screen::Team, team_lit, None));
-    if !tools.is_empty() {
-        // Agents lights Team, its tab's place; only Ideen, Asse and Schlüssel light "Mehr".
-        let lit_tool = tools.contains(&screen) && !team_lit && !tools_open;
-        let mut toggle = row()
-            .key("rail-tools")
-            .role("button")
-            .label(crate::i18n::messages::shell_more())
-            .expanded(tools_open)
-            .focusable(true)
-            .press_on_return()
-            .w_full()
-            .h(32.0)
-            .px(10.0)
-            .gap(10.0)
-            .center_y()
-            .radius(12.0)
-            .hover_fill(fill_1())
-            .press_scale(0.98)
-            .motion(rune::tok::motion::SNAPPY)
-            .focus_ring(2.0, 1.0, strom().alpha(0.7))
-            .on_press_tx(|state: &mut State, _| state.shell.tools_open = !state.shell.tools_open)
-            .child(icon(&icons::MORE, 16.0, text_2()))
-            .child(label(crate::i18n::messages::shell_more(), BODY, if lit_tool { text_1() } else { text_2() }).grow(1.0))
-            .child(icon(&icons::CHEVRON, 12.0, text_2()).rotate(if tools_open { std::f32::consts::FRAC_PI_2 } else { 0.0 }));
-        if lit_tool {
-            toggle = toggle.fill(contrast().alpha(0.04));
-        }
-        footer = footer.child(toggle);
-        if tools_open {
-            // Tighter than the places above: a folded drawer, not a second nav.
-            let mut list = col().key("rail-tools-list").w_full().pl(12.0);
-            for item in tools {
-                list = list.child(nav_item(state, item, screen == item, None).h(28.0));
-            }
-            footer = footer.child(list);
-        }
-    }
-    let mut rail = clear(
-        col().key("rail").w(RAIL).min_w(RAIL).h_full(),
-        look.vibrancy,
-    )
-    .child(top.key("rail-top"))
-    .child(col().key("rail-search").w_full().px(12.0).pb(10.0).child(search));
-    let nav = col().key("rail-nav").w_full().px(12.0).child(nav);
-    // Too short even without the tree: the places scroll, the timer, the orb and the account stay.
-    rail = if win_h > 0.0 && win_h < fixed {
-        rail.child(col().key("rail-short").w_full().grow(1.0).min_h(0.0).shrink()
-            .scroll(rune::ScrollSpec { stick_bottom: false }).scroll_edge_fade(16.0)
-            .child(nav).child(footer.pb(6.0)))
-    } else {
-        rail.child(nav).child(tree).child(footer.pb(6.0))
-    };
-    rail = rail
-    .children(state.time_on().then(|| col().key("rail-timer").w_full().px(12.0).pb(6.0).child(time::shell_timer(state))))
-    .child(col().key("rail-compose").w_full().px(12.0).pb(6.0).child(new_task));
-    if let Some(user) = data.map(|d| &d.me) {
-        let account = row().key("settings-open").role("button").label(crate::i18n::messages::shell_settings())
-            .help(crate::i18n::messages::shell_settings()).focusable(true).press_on_return()
-            .grow(1.0).min_w(0.0).gap(8.0).center_y().radius(10.0)
-            .hover_fill(fill_1()).focus_ring(2.0, 3.0, strom().alpha(0.7))
-            .on_press_tx(State::open_settings)
-            .child(theme::avatar(Some(user), 28.0))
-            .child(label(&user.name, STRONG, text_1()).truncate().grow(1.0).min_w(0.0))
-            .child(icon(&icons::SETTINGS, 15.0, text_2()));
-        let mut footer = row().key("rail-account").w_full().h(52.0).px(16.0).gap(8.0)
-            .center_y().child(account).child(chat_button(state));
-        if state.config.is_some() {
-            footer = if state.auth_busy() {
-                footer.child(label("…", META, text_3()).role("status"))
-            } else {
-                footer.child(round("sign-out", crate::i18n::messages::shell_sign_out(), &icons::LOGOUT, |s: &mut State, tx| s.sign_out(tx)))
-            };
-        }
-        rail = rail.child(footer);
-        if state.config.is_some() && state.sign_in.local_sign_out_available {
-            rail = rail.child(
-                col()
-                    .w_full()
-                    .px(16.0)
-                    .pb(12.0)
-                    .gap(6.0)
-                    .child(
-                        label(
-                            crate::i18n::messages::shell_revoke_failed(),
-                            META,
-                            text_2(),
-                        )
-                        .wrap(),
-                    )
-                    .child(ghost("sign-out-local", crate::i18n::messages::shell_sign_out_locally(), None, |s: &mut State, tx| {
-                        s.sign_out_locally(tx)
-                    })),
-            );
-        }
-    }
-    rail
-}
-
-pub fn shortcut_keys() -> El {
-    row()
-        .gap(3.0)
-        .child(keycap(theme::mod_key()))
-        .child(keycap("K"))
-}
-
-fn project_item(state: &State, project: &crate::api::Project, child: bool) -> El {
-    let active = state.model.screen == Screen::Project
-        && state.model.project.as_deref() == Some(project.slug.as_str());
-    let slug = project.slug.clone();
-    let hue = project_hue(state.model.data.as_ref(), project);
-    let mut item = row()
-        .key(format!("project-{}", project.slug))
-        .role("button")
-        .label(&project.name)
-        .a11y_selected(active)
-        .focusable(true)
-        .press_on_return()
-        .w_full()
-        .h(30.0)
-        .pl(if child { 34.0 } else { 14.0 })
-        .pr(10.0)
-        .gap(11.0)
-        .center_y()
-        .radius(12.0)
-        .hover_fill(fill_1())
-        .press_scale(0.98)
-        .motion(rune::tok::motion::SNAPPY)
-        .focus_ring(2.0, 1.0, strom().alpha(0.7))
-        .on_press_tx(move |state: &mut State, tx| state.show_project(&slug, tx));
-    if !child {
-        item = item.child(bead(hue, 7.0));
-    }
-    item = item.child(
-        label(&project.name, if child { META } else { BODY }, if child { text_2() } else { text_1() })
-            .grow(1.0)
-            .truncate(),
-    );
-    if active {
-        item = lit(item.fill(contrast().alpha(0.06)));
-    }
-    let item = task_drag::target(item, state, task_drag::Target::project(project));
-    projects::context_menu(item, project)
-}
-
-/// The header every page shares: a large title, a line under it and what sits on the right.
+/// The header every page shares: its name, a line of facts under it and what sits on the right.
+/// The bar already says which place this is, so the name is no headline.
 pub fn header(title: &str, lede: Option<String>, right: Option<El>) -> El {
-    header_with(title, lede.map(|lede| label(lede, LEDE, text_2()).w_full().wrap()), right)
+    header_with(title, lede.map(|lede| label(lede, META, text_2()).w_full().wrap()), right)
 }
 
 /// [`header`] with a line under the title that holds more than words (`bar::meta`). What sits on
@@ -1225,19 +871,32 @@ fn header_with(title: &str, under: Option<El>, right: Option<El>) -> El {
     col()
         .w_full()
         .px(16.0)
-        .pb(18.0)
-        .gap(6.0)
+        .pt(16.0)
+        .pb(14.0)
+        .gap(3.0)
         .child(row().w_full().gap(16.0).center_y()
             .child(label(title, PAGE, text_1()).wrap().max_lines(2).grow(1.0).w(0.0).min_w(0.0))
             .children(right))
         .children(under)
 }
 
-/// Anchor action feedback at the lower right, clear of page headings and their actions. Every
-/// sheet has its buttons there, so over one the notice sits at the lower left, beside a sheet
-/// at the right edge.
-fn activity_toast(state: &State, cx: &Cx<State>, sheet: bool) -> Option<El> {
+/// What a place in the bar has at its top instead of a header: the bar says its name already, so
+/// there is one line of facts and what can be done.
+pub fn place_head(facts: Option<String>, right: Option<El>) -> El {
+    row().w_full().min_h(34.0).px(16.0).mt(12.0).mb(8.0).gap(16.0).center_y()
+        .child(label(facts.unwrap_or_default(), META, text_2()).wrap().grow(1.0).w(0.0).min_w(0.0))
+        .children(right)
+}
+
+/// Action feedback stands at the lower left, over the desks and clear of the pile's keys. Every
+/// sheet has its buttons at the right, so it stays there over one, beside the sheet.
+fn activity_toast(state: &State, cx: &Cx<State>, look: Look, sheet: bool) -> Option<El> {
     let (caption, undo) = state.activity.notice.as_ref()?;
+    // The pile says the same above its next card, whose foot takes it back.
+    let told = state.inbox_ui.receipt.as_ref().is_some_and(|receipt| !receipt.sending && receipt.text == *caption);
+    if told && !sheet && beside(state) && state.team.side == crate::team::Side::Pile && !state.model.inbox().is_empty() {
+        return None;
+    }
     let mut width = 440.0_f32;
     if sheet {
         for side in ["task-panel", "asse-detail-sheet", "crm-contact"] {
@@ -1246,19 +905,27 @@ fn activity_toast(state: &State, cx: &Cx<State>, sheet: bool) -> Option<El> {
             }
         }
     }
-    let mut bottom = 18.0_f32;
-    let toast_left = cx.layout_with("activity-toast", |[x, _, _, _]| x);
-    if let Some([right, top]) = cx.layout_with("selection-bar", |[x, y, w, _]| [x + w, y])
-        && toast_left.is_none_or(|left| left < right + 8.0)
-    {
-        bottom = bottom.max(cx.window_size().1 - top + 8.0);
+    let (left, mut bottom) = if sheet {
+        (18.0, 18.0)
+    } else if state.model.screen == Screen::Team {
+        // The room's own cards stand at the left: beside them.
+        (room::left_width(look.window) + 24.0, 28.0)
+    } else {
+        (34.0, desks::shelf_height(look) + 8.0)
+    };
+    if !sheet && let Some([bar, top]) = cx.layout_with("selection-bar", |[x, y, _, _]| [x, y]) {
+        width = width.min((bar - left - 8.0).max(0.0));
+        if width < 220.0 {
+            width = 440.0;
+            bottom = f32::max(bottom, look.height - top + 8.0);
+        }
     }
     Some(
         row()
-            .pin(sheet.then_some(18.0), None, (!sheet).then_some(18.0), Some(if sheet { 18.0 } else { bottom }))
+            .pin(Some(left), None, None, Some(bottom))
             .child(floating_overlay(
                 row().key("activity-toast").role("status").max_w(width)
-                    .padding(10.0).gap(8.0).center_y().radius(16.0)
+                    .padding(6.0).pl(16.0).pr(if *undo { 6.0 } else { 16.0 }).min_h(46.0).gap(10.0).center_y().radius(16.0)
                     .child(label(caption, META_STRONG, text_1()).wrap())
                     .children((*undo).then(|| ghost("activity-undo", messages::desktop_app_undo(), None, State::undo_last))),
             )),

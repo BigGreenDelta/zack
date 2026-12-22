@@ -9,7 +9,7 @@ Autonomous agent runs have separate wall time in reports.
 
 ## In the app
 
-Open **Zeit** in the rail or **Mehr**, or press `g z`. `Shift+T` starts,
+Open **Zeit** in the menu behind your face, or press `g z`. `Shift+T` starts,
 stops or asks about the timer from anywhere. Task panels show who tracked time
 and let you add an entry.
 

@@ -1,0 +1,218 @@
+{
+  "about": "What each desk shows. Run by packages/core/test/desks.test.ts and the desktop's desks.rs.",
+  "now": "2026-01-15T12:00:00Z",
+  "me": "toni",
+  "actors": [
+    { "handle": "toni", "kind": "human", "name": "Toni" },
+    { "handle": "jonas", "kind": "human", "name": "Jonas" },
+    { "handle": "lea", "kind": "human", "name": "Lea" },
+    { "handle": "browser-toni", "kind": "agent" },
+    { "handle": "coder-toni", "kind": "agent" },
+    { "handle": "writer-lea", "kind": "agent" }
+  ],
+  "cases": [
+    {
+      "name": "nobody has anything started",
+      "tasks": [
+        {
+          "num": 1,
+          "status": "todo",
+          "assignee": "jonas",
+          "updatedAt": "2026-01-15T11:00:00Z"
+        }
+      ],
+      "cards": [],
+      "desks": [
+        { "handle": "jonas", "state": "idle" },
+        { "handle": "lea", "state": "idle" },
+        { "handle": "browser-toni", "state": "idle" },
+        { "handle": "coder-toni", "state": "idle" },
+        { "handle": "writer-lea", "state": "idle" }
+      ]
+    },
+    {
+      "name": "a started task counts only while it moves",
+      "tasks": [
+        {
+          "num": 1,
+          "status": "doing",
+          "assignee": "jonas",
+          "updatedAt": "2026-01-13T12:00:00Z"
+        },
+        {
+          "num": 2,
+          "status": "doing",
+          "assignee": "lea",
+          "updatedAt": "2026-01-12T11:59:59Z"
+        },
+        {
+          "num": 3,
+          "status": "doing",
+          "assignee": "coder-toni",
+          "updatedAt": "2026-01-14T12:00:00Z"
+        },
+        {
+          "num": 4,
+          "status": "doing",
+          "assignee": "writer-lea",
+          "updatedAt": "2026-01-14T11:59:59Z"
+        }
+      ],
+      "cards": [],
+      "desks": [
+        { "handle": "jonas", "state": "works", "task": 1 },
+        { "handle": "lea", "state": "idle" },
+        { "handle": "coder-toni", "state": "works", "task": 3 },
+        { "handle": "browser-toni", "state": "idle" },
+        { "handle": "writer-lea", "state": "idle" }
+      ]
+    },
+    {
+      "name": "a running timer is work, whoever holds the task",
+      "tasks": [
+        {
+          "num": 5,
+          "status": "todo",
+          "assignee": "toni",
+          "timing": ["lea"],
+          "updatedAt": "2026-01-01T12:00:00Z"
+        }
+      ],
+      "cards": [],
+      "desks": [
+        { "handle": "jonas", "state": "idle" },
+        { "handle": "lea", "state": "works", "task": 5 },
+        { "handle": "browser-toni", "state": "idle" },
+        { "handle": "coder-toni", "state": "idle" },
+        { "handle": "writer-lea", "state": "idle" }
+      ]
+    },
+    {
+      "name": "blocked by a task of mine asks for me, blocked by others waits",
+      "tasks": [
+        {
+          "num": 6,
+          "status": "todo",
+          "assignee": "toni",
+          "updatedAt": "2026-01-15T11:00:00Z"
+        },
+        {
+          "num": 7,
+          "status": "todo",
+          "assignee": "jonas",
+          "blockedBy": [6],
+          "updatedAt": "2026-01-15T11:00:00Z"
+        },
+        {
+          "num": 8,
+          "status": "doing",
+          "assignee": "lea",
+          "blockedBy": [7],
+          "updatedAt": "2026-01-15T11:00:00Z"
+        },
+        {
+          "num": 9,
+          "status": "doing",
+          "assignee": "writer-lea",
+          "blocker": "The supplier has not answered.",
+          "updatedAt": "2026-01-15T11:00:00Z"
+        }
+      ],
+      "cards": [],
+      "desks": [
+        { "handle": "jonas", "state": "asks", "task": 7 },
+        { "handle": "lea", "state": "waits", "task": 8 },
+        { "handle": "writer-lea", "state": "waits", "task": 9 },
+        { "handle": "browser-toni", "state": "idle" },
+        { "handle": "coder-toni", "state": "idle" }
+      ]
+    },
+    {
+      "name": "a finished blocker of mine stops nobody",
+      "tasks": [
+        {
+          "num": 6,
+          "status": "done",
+          "assignee": "toni",
+          "updatedAt": "2026-01-15T11:00:00Z"
+        },
+        {
+          "num": 7,
+          "status": "doing",
+          "assignee": "jonas",
+          "updatedAt": "2026-01-15T11:00:00Z"
+        }
+      ],
+      "cards": [],
+      "desks": [
+        { "handle": "jonas", "state": "works", "task": 7 },
+        { "handle": "lea", "state": "idle" },
+        { "handle": "browser-toni", "state": "idle" },
+        { "handle": "coder-toni", "state": "idle" },
+        { "handle": "writer-lea", "state": "idle" }
+      ]
+    },
+    {
+      "name": "a hand-over that waits for my release: one gives, the other sits beside and waits",
+      "tasks": [
+        {
+          "num": 10,
+          "status": "doing",
+          "assignee": "writer-lea",
+          "updatedAt": "2026-01-15T11:00:00Z"
+        },
+        {
+          "num": 11,
+          "status": "doing",
+          "assignee": "coder-toni",
+          "updatedAt": "2026-01-15T11:00:00Z"
+        }
+      ],
+      "cards": [
+        {
+          "key": "request:a",
+          "from": "writer-lea",
+          "to": "coder-toni",
+          "task": 10
+        }
+      ],
+      "desks": [
+        { "handle": "jonas", "state": "idle" },
+        { "handle": "lea", "state": "idle" },
+        {
+          "handle": "writer-lea",
+          "state": "hands",
+          "to": "coder-toni",
+          "card": "request:a",
+          "task": 10
+        },
+        {
+          "handle": "coder-toni",
+          "state": "asks",
+          "card": "request:a",
+          "task": 10
+        },
+        { "handle": "browser-toni", "state": "idle" }
+      ]
+    },
+    {
+      "name": "an open question of an agent comes before what it also works on",
+      "tasks": [
+        {
+          "num": 12,
+          "status": "doing",
+          "assignee": "browser-toni",
+          "updatedAt": "2026-01-15T11:00:00Z"
+        }
+      ],
+      "cards": [{ "key": "request:b", "from": "browser-toni" }],
+      "desks": [
+        { "handle": "jonas", "state": "idle" },
+        { "handle": "lea", "state": "idle" },
+        { "handle": "browser-toni", "state": "asks", "card": "request:b" },
+        { "handle": "coder-toni", "state": "idle" },
+        { "handle": "writer-lea", "state": "idle" }
+      ]
+    }
+  ]
+}

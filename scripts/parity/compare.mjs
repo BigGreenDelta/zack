@@ -178,6 +178,9 @@ function navItem(node) {
     const prop = (name) =>
       node.properties.find((p) => p.name?.getText() === name)?.initializer;
     const to = prop("to"),
+      // On the web everybody's tasks and my day share the route `/`; the
+      // desktop has a screen for each, named by the paths `/alle` and `/`.
+      day = !!prop("search"),
       shortcut = prop("shortcut");
     if (to) {
       if (
@@ -185,7 +188,7 @@ function navItem(node) {
         (shortcut && !ts.isStringLiteral(shortcut))
       )
         throw Error(`Computed navigation entry in ${nav}`);
-      navIds.set(to.text, shortcut?.text);
+      navIds.set(to.text === "/" && !day ? "/alle" : to.text, shortcut?.text);
     }
   }
   ts.forEachChild(node, navItem);

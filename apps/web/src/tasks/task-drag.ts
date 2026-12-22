@@ -17,6 +17,7 @@ import {
 import { useT } from "../i18n";
 import { playSound } from "../settings/sound";
 import { useMe, useProjects } from "../shell/data";
+import { pageScroller } from "../shell/scroller";
 import { toast } from "../ui/Toast";
 import type { TaskActions } from "./actions";
 import { type ChainStep, useTaskActions } from "./actions";
@@ -400,7 +401,7 @@ let mainScroll: { count: number; stop: () => void } | null = null;
 /** The page scrolls while a task is held near its top or bottom edge. */
 function retainMainScroll() {
   if (!mainScroll) {
-    const main = document.getElementById("main");
+    const main = pageScroller();
     mainScroll = {
       count: 0,
       stop: main
@@ -673,12 +674,13 @@ export function useDropByKey() {
 
 export type DropPhase = "idle" | "ready" | "over" | "refused";
 
-/** The look of a target, the same everywhere: faint when it can take the held task, lit under it, amber when it refuses. */
+/** The look of a target, the same everywhere: faint when it can take the held task, lit under it, red when it refuses. */
 export const dropClass: Record<DropPhase, string> = {
   idle: "",
-  ready: "shadow-[inset_0_0_0_1px_rgb(111_157_255/0.4)]",
-  over: "bg-strom/18 shadow-[inset_0_0_0_1.5px_rgb(111_157_255/0.75)]",
-  refused: "bg-bernstein/10 shadow-[inset_0_0_0_1.5px_rgb(255_190_92/0.6)]",
+  ready: "shadow-[inset_0_0_0_1px_var(--color-line-strong)]",
+  over: "bg-lamp/22 shadow-[inset_0_0_0_1.5px_var(--color-lamp)]",
+  refused:
+    "bg-glut/12 shadow-[inset_0_0_0_1.5px_rgb(from_var(--color-glut)_r_g_b/0.6)]",
 };
 
 const reasonText = (t: Translate, reason: Reason) =>

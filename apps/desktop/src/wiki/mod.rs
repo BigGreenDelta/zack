@@ -323,6 +323,9 @@ pub struct Page {
     /// A conflict or unconfirmed draft waits for a decision: no saves until resolved.
     pub blocked: bool,
     pub conflict: Option<DocDetail>,
+    /// The last file put in: where it was dropped, the text right after, and where it ends. The
+    /// next file of the same drop follows it, also beside an embed that looks just like it.
+    last_file: Option<(usize, String, usize)>,
     pub uploads: usize,
     pub slash: Option<Slash>,
     pub link_picker: Option<LinkPicker>,
@@ -375,6 +378,7 @@ impl Page {
             again: false,
             blocked: false,
             conflict: None,
+            last_file: None,
             uploads: 0,
             slash: None,
             link_picker: None,
@@ -2062,7 +2066,10 @@ impl State {
                 page.uploads = page.uploads.saturating_sub(1);
                 match result {
                     Ok(uploaded) => {
-                        let at = origin.insert_at(&page.doc_editor.edit.text);
+                        let at = match &page.last_file {
+                            Some((dropped, text, end)) if *dropped == origin.at && *text == page.doc_editor.edit.text => *end,
+                            _ => origin.insert_at(&page.doc_editor.edit.text),
+                        };
                         let (prev_a, prev_b) = page.doc_editor.edit.range();
                         let prev_text = page.doc_editor.edit.text.clone();
                         let src = format!("/api/v1/files/{}", uploaded.id);
@@ -2073,6 +2080,7 @@ impl State {
                         };
                         page.doc_editor.edit.set_caret(at);
                         page.doc_editor.insert_embed(embed, None);
+                        page.last_file = Some((origin.at, page.doc_editor.edit.text.clone(), page.doc_editor.edit.range().1));
                         // Restore user's caret if they had moved away while the upload ran.
                         let new_a = map_anchor(&prev_text, &page.doc_editor.edit.text, prev_a);
                         let new_b = map_anchor(&prev_text, &page.doc_editor.edit.text, prev_b);

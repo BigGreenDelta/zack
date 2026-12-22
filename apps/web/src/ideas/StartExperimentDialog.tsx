@@ -154,7 +154,8 @@ function StartExperimentBody({
                 onClick={() => pick(item)}
                 className={cx(
                   "glass-tile group relative flex flex-col gap-1.5 rounded-card p-3.5 text-left transition-[filter,transform] duration-150 hover-fine:brightness-125 active:scale-[0.985]",
-                  suggested && "shadow-[inset_0_0_0_1px_rgb(111_157_255/0.45)]",
+                  suggested &&
+                    "shadow-[inset_0_0_0_1px_rgb(from_var(--color-strom)_r_g_b/0.45)]",
                 )}
               >
                 <div className="flex items-start justify-between gap-2">
@@ -214,7 +215,7 @@ function StartExperimentBody({
       </div>
 
       {showProtoWarning && (
-        <div className="relative rounded-card bg-bernstein/10 p-3.5 shadow-[inset_0_0_0_1px_rgb(255_196_90/0.35)]">
+        <div className="relative rounded-card bg-bernstein/10 p-3.5 shadow-[inset_0_0_0_1px_rgb(from_var(--color-bernstein)_r_g_b/0.35)]">
           <p className="text-body font-semibold text-bernstein">
             {t("webIdeas.erstPruefenObEs")}
           </p>
@@ -234,7 +235,7 @@ function StartExperimentBody({
       )}
 
       {selected.notice && (
-        <div className="rounded-card bg-fill-1 p-3 text-meta text-text-2 shadow-[inset_0_0_0_1px_rgb(255_196_90/0.28)]">
+        <div className="rounded-card bg-fill-1 p-3 text-meta text-text-2 shadow-[inset_0_0_0_1px_rgb(from_var(--color-bernstein)_r_g_b/0.28)]">
           {selected.notice}
         </div>
       )}

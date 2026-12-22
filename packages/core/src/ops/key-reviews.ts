@@ -522,7 +522,9 @@ function describeKeyStatus(
   origin?: string,
 ) {
   const items = all.map(({ lease, bundle, destinationLive }) => {
+    // A refusal is final. The review deadline expires only unanswered parts.
     const expired =
+      lease.stage !== "refused" &&
       Date.parse(lease.expiresAt ?? lease.context.deadline) <= +now;
     const state = lease.context.withdrawn
       ? "withdrawn"
@@ -686,6 +688,8 @@ export const ask = defineOp({
     const selected = new Map<Bundle, Set<string>>();
     for (const ref of requested) {
       const { bundle: b, names } = resolveRef(catalog, ref);
+      if (!names.length)
+        validation(`Collection ${ref} has no keys to request.`);
       const set = selected.get(b) ?? new Set<string>();
       for (const k of names) set.add(k);
       selected.set(b, set);

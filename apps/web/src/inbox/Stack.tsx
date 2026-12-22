@@ -17,9 +17,9 @@ import { playSound } from "../settings/sound";
 import { shellQueries, useMe } from "../shell/data";
 import { useTaskActions } from "../tasks/actions";
 import { PickerCommand } from "../tasks/pickers";
+import { Button } from "../ui/Button";
 import { cx } from "../ui/cx";
 import { Dialog } from "../ui/Dialog";
-import { EmptyState } from "../ui/EmptyState";
 import { Kbd } from "../ui/Kbd";
 import { useReducedMotion } from "../ui/metal-budget";
 import { StateRing } from "../ui/StateRing";
@@ -30,6 +30,7 @@ import { List } from "./List";
 import type { InboxItem } from "./model";
 import { keepOf, Noted } from "./Noted";
 import { pile, rearrange, type Session, waitingBehind } from "./order";
+import { onRelease, publishTop, settleWanted, useWanted } from "./pile-control";
 import { useAllCards } from "./registry";
 import { useInboxCache } from "./resolve";
 import { SnoozeMenu, snoozeLabel } from "./Snooze";
@@ -43,6 +44,8 @@ const KEY_SPEED = 1800;
 
 type Step = {
   card: Card;
+  /** When it was made, to tell what `Z` means among other actions. */
+  at: number;
   undoable: boolean;
   /** Names exactly the writes this decision made, so Z undoes those and no others. */
   tag: object;
@@ -84,9 +87,18 @@ function readView(id: string): View {
 export function Stack({
   items,
   focus,
+  beside = false,
+  expanded = false,
+  numbers = true,
 }: {
   items: InboxItem[];
   focus?: string;
+  /** The linked card starts with its details open: a link from outside. */
+  expanded?: boolean;
+  /** 1 to 4 choose an answer; not where the page uses them for its tabs. */
+  numbers?: boolean;
+  /** A task list on the same page owns ↑ and ↓ (and J, K). */
+  beside?: boolean;
 }) {
   const t = useT();
   const language = useLanguage();
@@ -157,16 +169,37 @@ export function Stack({
   const [linked, setLinked] = useState(link);
   const [promote, setPromote] = useState(link);
   // Detail is per card: a new top card starts closed, except the card a link
-  // opened, which starts expanded.
-  const [detail, setDetail] = useState<string | null>(link ?? null);
+  // from outside opened, which starts expanded.
+  const [detail, setDetail] = useState<string | null>(
+    expanded && link ? link : null,
+  );
+  const [notesOpen, setNotesOpen] = useState(false);
+  const bring = (key: string) => {
+    setSelectedKey(key);
+    setPromote(key);
+    // Never under the notes, never one line among many.
+    setNotesOpen(false);
+    if (opened || view === "list") setOpened(key);
+  };
+  // Asked for from the page: a task that waits for you, a desk, a visitor.
+  const wanted = useWanted();
+  const [brought, setBrought] = useState<typeof wanted>(null);
+  if (wanted && wanted !== brought) {
+    setBrought(wanted);
+    bring(`request:${wanted.request}`);
+  }
+  useEffect(() => {
+    if (brought) settleWanted(brought);
+  }, [brought]);
   if (link !== linked) {
     setLinked(link);
-    setPromote(link);
     if (link) {
-      setSelectedKey(link);
-      setDetail(link);
-      if (opened || view === "list") setOpened(link);
-    } else if (linked && opened === linked) setOpened(null);
+      bring(link);
+      if (expanded) setDetail(link);
+    } else {
+      setPromote(undefined);
+      if (linked && opened === linked) setOpened(null);
+    }
   }
   // Cards in flight keep their place and arrival in the session, so a failed
   // write or an undo brings them back where they were.
@@ -231,6 +264,7 @@ export function Stack({
     : undefined;
   /** The card the person sees and acts on: never one that is leaving. */
   const current = () => {
+    if (!inList && link && pendingRef.current.has(link)) return undefined;
     const live = queueRef.current.filter(
       (card) => !awayRef.current.has(card.key),
     );
@@ -242,7 +276,9 @@ export function Stack({
   const away = new Set(leaving.map((entry) => entry.card.key));
   // An open card whose write is in flight holds its place empty: the linked
   // request's settled card takes it, not the rest of the pile or "All done".
-  const holding = !!opened && pending.has(opened);
+  const holding =
+    (!!opened && pending.has(opened)) ||
+    (!inList && !!link && pending.has(link));
   const shown = openedCard
     ? [openedCard]
     : holding
@@ -268,6 +304,13 @@ export function Stack({
     setSelectedKey(behind.key);
     setOpened(null);
   };
+
+  // The room underlines the visitor whose card lies on top.
+  const topKey = active?.key;
+  useEffect(() => {
+    publishTop(topKey?.startsWith("request:") ? topKey.slice(8) : null);
+    return () => publishTop(null);
+  }, [topKey]);
 
   const detailOpen = !!head && detail === head.key;
   const root = useRef<HTMLDivElement>(null);
@@ -334,6 +377,7 @@ export function Stack({
     );
     const step: Step = {
       card,
+      at: performance.now(),
       undoable: option.undo !== "none",
       tag,
       settled,
@@ -396,6 +440,7 @@ export function Stack({
     );
     const step: Step = {
       card: { ...card, items: rows },
+      at: performance.now(),
       undoable: undo !== "none",
       tag,
       settled,
@@ -433,6 +478,21 @@ export function Stack({
     decide(card, option, () => option.run(), velocity);
     return !(option.rows?.length && option.rows.length < card.items.length);
   };
+
+  // The parcel in the team room: this card's own "Freigeben".
+  const releaseRef = useRef<(request: string) => boolean>(() => false);
+  releaseRef.current = (request) => {
+    const card = queueRef.current.find(
+      ({ key }) => key === `request:${request}`,
+    );
+    const option = card?.options.find(
+      (entry) => entry.swipe === "right" && !entry.disabled,
+    );
+    if (!card || !option) return false;
+    choose(card, option);
+    return true;
+  };
+  useEffect(() => onRelease((request) => releaseRef.current(request)), []);
 
   const skip = (dir: Swipe, velocity?: Velocity, card = current()) => {
     if (!card || queueRef.current.length < 2) return false;
@@ -496,6 +556,7 @@ export function Stack({
     }
     const card = current();
     if (card?.back?.()) return;
+    if (!card) return;
     const live = queueRef.current.filter((c) => !awayRef.current.has(c.key));
     const last = live.at(-1);
     if (!last || live.length < 2 || opened) return;
@@ -517,13 +578,16 @@ export function Stack({
 
   const undo = () => {
     if (readOnlyLink) return;
-    const step = history.current.pop();
-    if (!step) {
-      // Nothing decided in this sitting: the newest visible offer wins, as
-      // everywhere else, before the older task steps.
+    // The newest visible offer wins, as everywhere else, before older steps.
+    const elsewhere = () => {
       if (!undoVisibleToast()) actions.undo();
-      return;
-    }
+    };
+    const last = history.current.at(-1);
+    if (!last) return elsewhere();
+    // A task finished in the list beside the pile after that decision.
+    const newer = actions.newerThan(last.at, last.tag);
+    if (newer) return void newer.then(elsewhere);
+    const step = history.current.pop() ?? last;
     if (!step.undoable) {
       toast(t("webInbox.noUndo"));
       history.current = [];
@@ -547,8 +611,11 @@ export function Stack({
         return;
       }
       // Some rows of a card that stayed: the card keeps its place.
-      if (!step.part)
+      if (!step.part) {
         arrange([step.card.key, ...queueRef.current.map((c) => c.key)]);
+        // A request is an open one again only once it has been read: on top then.
+        setPromote(step.card.key);
+      }
       cache(step.card.items, "show");
       if (step.revert) {
         toast(t("webTasks.undone"));
@@ -629,22 +696,34 @@ export function Stack({
     else card.open?.();
   };
 
-  useShortcut("inbox.option", (event) => {
-    const card = current();
-    if (!card || (view === "list" && !opened)) return;
-    const option = card.options[Number(event.key) - 1];
-    if (option) choose(card, option);
-  });
+  // Under the open notes the card is out of sight: no key decides it.
+  const inSight = { enabled: !notesOpen };
+  useShortcut(
+    "inbox.option",
+    (event) => {
+      if (event.repeat) return;
+      const card = current();
+      if (!card || (view === "list" && !opened)) return;
+      const option = card.options[Number(event.key) - 1];
+      if (option) choose(card, option);
+    },
+    { enabled: numbers && !notesOpen },
+  );
   useShortcut(
     "inbox.decide",
     (event) => void direct(event.key === "ArrowRight" ? "right" : "left"),
+    inSight,
   );
-  useShortcut("inbox.move", (event) =>
-    event.key === "ArrowDown" || event.key === "j" ? goNext() : goBack(),
+  useShortcut(
+    "inbox.move",
+    (event) =>
+      event.key === "ArrowDown" || event.key === "j" ? goNext() : goBack(),
+    inSight,
   );
   useShortcut("undo", undo);
-  useShortcut("inbox.snooze", () => (openSnooze() ? undefined : pass));
+  useShortcut("inbox.snooze", () => (openSnooze() ? undefined : pass), inSight);
   useShortcut("inbox.card", (event) => {
+    if (notesOpen) return pass;
     const card = current();
     if (event.key === "r") {
       if (card?.replies?.length) {
@@ -715,35 +794,42 @@ export function Stack({
     !push.current;
 
   const notedList = (
-    <Noted cards={noted} onChoose={takeNote} onKeepAll={keepAll} />
+    <Noted
+      cards={noted}
+      open={notesOpen}
+      onOpenChange={setNotesOpen}
+      onChoose={takeNote}
+      onKeepAll={keepAll}
+    />
   );
 
   if (!head && !selectedCard && !leaving.length && !holding)
     return (
-      <div data-inbox>
-        <EmptyState
-          // Cleared in this sitting: the last card's place settles into "done".
-          className={cx("min-h-[50dvh]", decided > 0 && "rise-in")}
-          hint={t("webInbox.emptyHint")}
-          action={
-            canSetUpPush ? (
-              <button
-                type="button"
-                onClick={() => openSettings()}
-                className="press min-h-11 rounded-control px-3 text-meta font-semibold text-strom outline-none focus-visible:outline-2 focus-visible:outline-strom"
-              >
-                {t("webInbox.setUpPush")}
-              </button>
-            ) : undefined
-          }
+      <div data-inbox className="flex min-h-0 flex-col md:h-full">
+        <div
+          data-lens="clear"
+          className={cx(
+            "glass-dense flex flex-1 flex-col justify-center gap-1.5 rounded-stack px-[22px] py-8 md:mb-2",
+            // Cleared in this sitting: the last card's place settles into "done".
+            decided > 0 && "rise-in",
+          )}
         >
-          <span className="mb-3 flex justify-center">
-            <StateRing state="done" size={44} />
+          <span className="mb-2">
+            <StateRing state="done" size={36} />
           </span>
-          <span className="block text-[22px] leading-7 font-semibold text-text">
-            {t("webInbox.allDone")}
-          </span>
-        </EmptyState>
+          <p className="text-[26px] leading-8 font-semibold tracking-[-0.024em] text-balance text-text">
+            {t("desks.roomEmpty")}
+          </p>
+          <p className="text-text-2">{t("webInbox.emptyHint")}</p>
+          {canSetUpPush && (
+            <Button
+              className="mt-3 self-start pointer-coarse:min-h-11"
+              onClick={() => openSettings()}
+            >
+              {t("webInbox.setUpPush")}
+            </Button>
+          )}
+        </div>
         {notedList}
       </div>
     );
@@ -768,30 +854,88 @@ export function Stack({
     };
   };
 
+  const step =
+    queue.length > 1 && !readOnlyLink ? (
+      <button
+        type="button"
+        onClick={() => setView("list")}
+        title={t("desks.allWaiting")}
+        className={cx(quiet, "-mr-2")}
+      >
+        {t("desks.step", {
+          step: Math.max(1, queue.indexOf(head as Card) + 1),
+          total: queue.length,
+        })}
+      </button>
+    ) : undefined;
+  const foot = (
+    <div className="-mx-2 flex min-h-9 flex-wrap items-center justify-between gap-x-1 text-meta">
+      {opened && view === "list" ? (
+        <FooterButton
+          label={t("webInbox.toList")}
+          keys={["Esc"]}
+          onClick={() => setOpened(null)}
+        />
+      ) : (
+        <FooterButton
+          label={t("webInbox.next")}
+          keys={beside ? [] : ["↓"]}
+          disabled={readOnlyLink || queue.length < 2}
+          onClick={goNext}
+        />
+      )}
+      <SnoozeMenu
+        open={snoozeOpen}
+        onOpenChange={(next) => {
+          if (next) openSnooze();
+          else setSnoozeOpen(false);
+        }}
+        onPick={snooze}
+        trigger={
+          <FooterButton
+            label={t("webInbox.snooze")}
+            keys={["H"]}
+            disabled={!snoozable(active)}
+          />
+        }
+      />
+      {active?.open && !active.meta?.some((fact) => /^Z-\d+$/.test(fact)) && (
+        <FooterButton
+          label={t("webInbox.open")}
+          keys={["O"]}
+          onClick={() => active.open?.()}
+        />
+      )}
+      <FooterButton
+        label={t("webInbox.undo")}
+        keys={["Z"]}
+        disabled={readOnlyLink}
+        onClick={undo}
+      />
+    </div>
+  );
+
   return (
     <div
       ref={root}
       data-inbox
       tabIndex={-1}
-      className="flex w-full min-w-0 flex-col items-center tabular-nums outline-none"
+      className="flex w-full min-w-0 flex-col tabular-nums outline-none md:h-full md:min-h-0"
     >
-      <div className="mb-4 flex w-full pt-0.5">
-        <ViewSwitch view={view} onChange={setView} />
-        {/* The page names the count; a screen reader hears each new one. */}
-        <span role="status" className="sr-only">
-          {t("inbox.waiting", { count: queue.length })}
-        </span>
-      </div>
+      {/* The desk names the count; a screen reader hears each new one. */}
+      <span role="status" className="sr-only">
+        {t("inbox.waiting", { count })}
+      </span>
 
       {behind && (
         <button
           type="button"
           onClick={forward}
-          className="press mb-3 flex min-h-11 w-full items-center gap-2.5 rounded-control px-3 text-left text-meta text-text-2 outline-none hover-fine:bg-fill-1 hover-fine:text-text focus-visible:outline-2 focus-visible:outline-strom"
+          className="press mb-2 flex min-h-10 w-full shrink-0 items-center gap-2.5 rounded-control px-3 text-left text-meta text-text-2 outline-none hover-fine:bg-fill-1 hover-fine:text-text focus-visible:outline-2 focus-visible:outline-strom pointer-coarse:min-h-11"
         >
           <span
             aria-hidden="true"
-            className="size-1.5 shrink-0 rounded-full bg-gold"
+            className="size-1.5 shrink-0 rounded-full bg-glut"
           />
           <span className="min-w-0 flex-1 truncate">
             {t("inboxWaiting.line", {
@@ -807,23 +951,42 @@ export function Stack({
       )}
 
       {inList ? (
-        <List
-          cards={queue}
-          reduced={reduced}
-          selected={selectedCard?.key}
-          armed={armed}
-          onSwipe={(card, dir, velocity) => direct(dir, velocity, card)}
-          canSwipe={canSwipeRow}
-          labelOf={(card, dir) => labelOf(card, dir, canSwipeRow(card))}
-          onOpen={(key) => {
-            setSelectedKey(key);
-            setOpened(key);
-          }}
-        />
+        <div
+          data-lens="clear"
+          className="glass-dense flex min-h-0 flex-1 flex-col overflow-hidden rounded-stack md:mb-2"
+        >
+          <div className="flex shrink-0 items-center gap-3 px-[22px] pt-4 pb-2 max-md:px-4">
+            <h2 className="min-w-0 flex-1 truncate font-semibold text-text">
+              {t("desks.allWaiting")}
+            </h2>
+            <button
+              type="button"
+              onClick={() => setView("stack")}
+              className={quiet}
+            >
+              {t("webInbox.viewStack")}
+            </button>
+          </div>
+          <div className="no-scrollbar min-h-0 overflow-y-auto px-2 pb-3">
+            <List
+              cards={queue}
+              reduced={reduced}
+              selected={selectedCard?.key}
+              armed={armed}
+              onSwipe={(card, dir, velocity) => direct(dir, velocity, card)}
+              canSwipe={canSwipeRow}
+              labelOf={(card, dir) => labelOf(card, dir, canSwipeRow(card))}
+              onOpen={(key) => {
+                setSelectedKey(key);
+                setOpened(key);
+              }}
+            />
+          </div>
+        </div>
       ) : (
-        // The top card sets the height and hugs its content; the two behind
-        // take the same size, so the pile reads as one stack.
-        <div className="relative min-h-[300px] w-full">
+        // The top card fills its column; the two behind take the same size
+        // and look out below it, so the pile reads as one stack.
+        <div className="relative flex w-full flex-col max-md:min-h-[calc(100dvh-172px-var(--dock)-var(--safe-top))] max-md:pb-4 md:min-h-0 md:flex-1 md:pb-[18px]">
           {[
             ...leaving.map((entry) => ({
               card: entry.card,
@@ -866,6 +1029,9 @@ export function Stack({
                 onChoose={(option) => choose(card, option)}
                 onReply={(entry, value) => reply(card, entry, value)}
                 onToggleDetail={() => toggleDetail(card)}
+                numbered={numbers}
+                step={depth === 0 && !leave ? step : undefined}
+                footer={depth === 0 && !leave ? foot : undefined}
                 replyRefs={(index) => (element) => {
                   if (element) replyEls.current.set(index, element);
                   else replyEls.current.delete(index);
@@ -875,60 +1041,6 @@ export function Stack({
           ))}
         </div>
       )}
-
-      <nav
-        aria-label={t("webInbox.viewStack")}
-        className="mt-11 flex min-h-11 w-full flex-wrap items-center justify-center gap-x-1 gap-y-0 text-meta sm:justify-between"
-      >
-        <FooterButton
-          label={opened ? t("webInbox.toList") : t("webInbox.back")}
-          keys={opened ? ["Esc"] : ["↑"]}
-          disabled={!opened && (readOnlyLink || queue.length < 2)}
-          onClick={() => (opened ? setOpened(null) : goBack())}
-        />
-        <FooterButton
-          label={t("webInbox.undo")}
-          keys={["Z"]}
-          disabled={readOnlyLink}
-          onClick={undo}
-        />
-        {/* The card carries its own "Details"; saying it twice is once too often. */}
-        {(inList || !active?.detail) && (
-          <FooterButton
-            label={t(
-              active?.detail || inList ? "webInbox.details" : "webInbox.open",
-            )}
-            keys={active?.detail || inList ? ["D"] : ["O"]}
-            disabled={!active || (!active.open && !active.detail && !inList)}
-            onClick={() => {
-              if (!active) return;
-              if (inList) setOpened(active.key);
-              else toggleDetail(active);
-            }}
-          />
-        )}
-        <SnoozeMenu
-          open={snoozeOpen}
-          onOpenChange={(next) => {
-            if (next) openSnooze();
-            else setSnoozeOpen(false);
-          }}
-          onPick={snooze}
-          trigger={
-            <FooterButton
-              label={t("webInbox.snooze")}
-              keys={["H"]}
-              disabled={!snoozable(active)}
-            />
-          }
-        />
-        <FooterButton
-          label={t("webInbox.next")}
-          keys={["↓"]}
-          disabled={!!opened || readOnlyLink || queue.length < 2}
-          onClick={goNext}
-        />
-      </nav>
 
       <Dialog
         open={!!picker}
@@ -962,30 +1074,9 @@ export function Stack({
   );
 }
 
-function ViewSwitch({
-  view,
-  onChange,
-}: {
-  view: View;
-  onChange: (view: View) => void;
-}) {
-  const t = useT();
-  return (
-    <div className="segmented">
-      {(["stack", "list"] as const).map((entry) => (
-        <button
-          key={entry}
-          type="button"
-          aria-pressed={view === entry}
-          onClick={() => onChange(entry)}
-          className="segment touch-manipulation outline-none focus-visible:outline-solid"
-        >
-          {entry === "stack" ? t("webInbox.viewStack") : t("webInbox.viewList")}
-        </button>
-      ))}
-    </div>
-  );
-}
+/** Text that can be pressed, on glass. */
+const quiet =
+  "press touch-hit h-8 shrink-0 rounded-[10px] px-2 text-meta font-medium text-text-2 outline-none hover-fine:bg-fill-1 hover-fine:text-text focus-visible:outline-solid";
 
 function FooterButton({
   label,
@@ -999,7 +1090,7 @@ function FooterButton({
     <button
       type="button"
       {...rest}
-      className="press flex min-h-11 min-w-11 flex-auto shrink-0 touch-manipulation items-center justify-center gap-2 rounded-control px-2 font-medium whitespace-nowrap text-text-2 outline-none transition-opacity hover-fine:text-text focus-visible:outline-2 focus-visible:outline-strom disabled:opacity-60 max-sm:px-1.5"
+      className="press flex min-h-8 min-w-0 touch-manipulation items-center gap-1.5 rounded-[10px] px-2 font-medium whitespace-nowrap text-text-2 outline-none hover-fine:text-text focus-visible:outline-2 focus-visible:outline-strom disabled:opacity-45 pointer-coarse:min-h-11"
     >
       {/* Keys mean nothing under a thumb: the phone shows the words alone. */}
       <Kbd keys={keys} className="max-sm:hidden pointer-coarse:hidden" />

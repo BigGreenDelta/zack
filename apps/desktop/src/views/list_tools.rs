@@ -146,7 +146,7 @@ pub fn table(state: &State, tasks: &[&Task], available_width: f32) -> El {
             col()
                 .key("alle-table")
                 .role("table")
-                .w(available_width.clamp(720.0, 1180.0))
+                .w(available_width.max(720.0))
                 .h_full()
                 .gap(3.0)
                 .child(headings)

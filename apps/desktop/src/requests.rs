@@ -316,7 +316,8 @@ pub struct Request {
     pub answered_via: Option<String>,
     /// Whether it asks this reader now (`asksYou`, the server's Inbox role): only then is a link
     /// its card to answer; anyone else in its audience reads it.
-    pub asks_you: bool,
+    /// Older servers omit this field, leaving the Inbox row's role in force.
+    pub asks_you: Option<bool>,
 }
 
 /// Where an answered request went, as the web's settled card says it: "Beantwortet von @mara ·
@@ -516,6 +517,15 @@ impl Request {
         }
     }
 
+    /// Who a hand-over goes to, while it waits for `me` to release it.
+    pub fn release_to(&self, me: &str) -> Option<&str> {
+        let mine = self.reviewer_id.as_deref().unwrap_or(&self.owner_id) == me;
+        self.to.as_deref().filter(|_| {
+            self.form() == Form::Handoff && mine && self.decision.is_none() && !self.taken_over() && !self.expired()
+                && self.state == RequestState::Pending
+        })
+    }
+
     pub fn handoff_badge(&self, language: Lang) -> &'static str {
         if self.state == RequestState::Pending && self.to.is_some() && self.decision.is_none() {
             messages::web_inbox_eyebrow_handoff_in(language)
@@ -538,6 +548,13 @@ impl Request {
             (messages::web_inbox_handoff_routing(), routing),
             (messages::web_inbox_handoff_evidence(), h.evidence_needed.clone()),
         ].into_iter().filter(|(_, value)| !value.is_empty()).collect()
+    }
+
+    /// The two fields a hand-over's card shows: why, and what is expected back. Who gives and
+    /// who gets stands in its head, the rest in the details.
+    pub fn handoff_facts(&self) -> Vec<(&'static str, String)> {
+        let kept = [messages::web_inbox_handoff_reason(), messages::web_inbox_handoff_evidence()];
+        self.handoff_fields().into_iter().filter(|(name, _)| kept.contains(name)).collect()
     }
 
     pub fn handoff_meta(&self) -> Vec<String> {
@@ -577,7 +594,7 @@ impl Request {
                 || (h.capability.as_deref().is_some_and(|tag| !tag.is_empty()) && h.owner_notified_at.is_none())
         });
         self.expired()
-            && !self.asks_you
+            && self.asks_you != Some(true)
             && self.stopped_at.is_none()
             && self.closed_at.is_none()
             && self.reviewer_id.as_deref().unwrap_or(&self.owner_id) == me
@@ -832,7 +849,11 @@ impl RequestEdit {
                 Some(Some(slot)) => messages::desktop_requests_credentials_to_slot(slot),
                 _ => messages::desktop_requests_credential_delivered_status().into(),
             },
-            Reply::Decide("once" | "always") => messages::desktop_requests_allowed().into(),
+            // Released, it is the receiver who goes on.
+            Reply::Decide("once" | "always") => {
+                let to = self.item.request.as_ref().and_then(|r| r.to.as_deref()).unwrap_or(who);
+                return messages::desktop_requests_working_on(messages::desktop_requests_allowed(), to);
+            }
             Reply::Decide(_) => messages::desktop_requests_declined().into(),
             Reply::Seen => return messages::desktop_requests_seen().into(),
             // A key decision's own sentence comes from `key.status` once it went through.
@@ -988,6 +1009,18 @@ pub fn key_release_lines(card: &KeyCard, until: impl Fn(&str) -> String) -> Vec<
         lines.push(messages::key_extensions_extend_prompt(&card.agent.handle, machine));
     }
     lines
+}
+
+/// The people who still have to decide on the selection, in collection order.
+pub fn next_key_approvers(card: &KeyCard, selected: &[String]) -> Vec<String> {
+    let mut names = Vec::new();
+    for part in &card.items {
+        let Some(next) = &part.next else { continue };
+        if !names.contains(&next.name) && part.keys.iter().any(|key| offered(part, key, selected).is_some()) {
+            names.push(next.name.clone());
+        }
+    }
+    names
 }
 
 /// When each ticked key starts to apply (the web's `keyTiming`): at this approval for keys
@@ -1201,13 +1234,14 @@ pub fn choices(request: &Request, me: &str, picked: &[String], off: &[String], m
             } else {
                 messages::desktop_requests_approve_count(values.len(), review.keys.len())
             };
+            let next = next_key_approvers(card, &values);
             let mut yes = Choice::new(label, Reply::Keys(values));
             yes.side = Some(Side::Right);
             yes.arm = true;
-            yes.hint_text = Some(match card.items.iter().find_map(|part| part.next.as_ref()) {
-                Some(next) => messages::desktop_requests_next_approver(&next.name),
-                None if extension => messages::key_extensions_expiry_unchanged().into(),
-                None => minutes_text(card.minutes),
+            yes.hint_text = Some(match next.as_slice() {
+                [] if extension => messages::key_extensions_expiry_unchanged().into(),
+                [] => minutes_text(card.minutes),
+                names => messages::desktop_requests_next_approver(list_names(names)),
             });
             out.push(yes);
         }
@@ -1274,7 +1308,8 @@ pub fn choices(request: &Request, me: &str, picked: &[String], off: &[String], m
             if expired || request.decision.is_some() || !mine {
                 return (vec![seen()], vec![]);
             }
-            let mut once = Choice::new(messages::desktop_requests_allow_once(), Reply::Decide("once"));
+            let mut once = Choice::new(messages::web_inbox_approve(), Reply::Decide("once"));
+            once.hint_text = request.to.as_ref().map(messages::desks_release_hint);
             once.side = Some(Side::Right);
             once.arm = true;
             let mut deny = Choice::new(messages::desktop_requests_decline(), Reply::Decide("deny"));

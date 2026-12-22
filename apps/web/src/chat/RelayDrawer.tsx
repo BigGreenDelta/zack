@@ -15,19 +15,9 @@ import { useLanguage } from "../i18n";
 import { useOpenTask } from "../shell/shell-state";
 import { Avatar } from "../ui/Avatar";
 import { Button } from "../ui/Button";
-import { CountBadge, countInRow, countOnIcon } from "../ui/CountBadge";
 import { cx } from "../ui/cx";
-import {
-  IconArrowUp,
-  IconCheck,
-  IconChevron,
-  IconClose,
-  IconComment,
-  IconCopy,
-} from "../ui/icons";
-import { Kbd } from "../ui/Kbd";
+import { IconArrowUp, IconClose, IconComment } from "../ui/icons";
 import { toast } from "../ui/Toast";
-import { useChatKeys } from "./ChatButton";
 import {
   type Actor,
   channelsQuery,
@@ -36,14 +26,13 @@ import {
   markRead,
   parseRelayResponse,
   type Thread,
-  unreadCount,
 } from "./relay";
 
 /**
- * Team and agent chat: one sheet of glass at the right edge, opened with
- * ⌘J or its icon in the rail (`ChatButton`). Everything runs over the relay
- * (`/api/v1/relay/*`): the same channels an agent reaches from any machine
- * with `zack chat`. A notification lands here through `#chat=<channel>`.
+ * A thread of messages, as `zack chat` keeps it: one sheet of glass at the
+ * right edge, opened by a notification through `#chat=<channel>`
+ * (`MessageLink`). Everything runs over the relay (`/api/v1/relay/*`): the
+ * same channels an agent reaches from any machine.
  */
 
 /** A message on its way: shown in the thread before the relay confirms it. */
@@ -51,47 +40,32 @@ type Pending = { key: string; channel: string; body: string; at: number };
 
 const copy = {
   de: {
-    title: "Chat",
-    close: "Chat schließen",
-    rooms: "Räume",
-    team: "Team",
-    agents: "Agents",
+    title: "Nachrichten",
+    close: "Nachrichten schließen",
     empty: "Noch keine Nachrichten. Schreib die erste.",
     placeholder: (to: string) => `Nachricht an ${to}`,
     send: "Senden",
     sending: "wird gesendet",
     listening: "hört zu",
-    seen: "zuletzt",
-    connect: "Agent verbinden",
-    copy: "Befehl kopieren",
-    copied: "Befehl kopiert",
     failed: "Nicht gesendet. Prüf die Verbindung.",
     loadFailed: "Nachrichten nicht geladen.",
     retry: "Erneut versuchen",
     private: "Nur ihr zwei seht das.",
   },
   en: {
-    title: "Chat",
-    close: "Close chat",
-    rooms: "Rooms",
-    team: "Team",
-    agents: "Agents",
+    title: "Messages",
+    close: "Close messages",
     empty: "No messages yet. Write the first one.",
     placeholder: (to: string) => `Message ${to}`,
     send: "Send",
     sending: "sending",
     listening: "listening",
-    seen: "last seen",
-    connect: "Connect an agent",
-    copy: "Copy command",
-    copied: "Command copied",
     failed: "Not sent. Check the connection.",
     loadFailed: "Messages didn't load.",
     retry: "Try again",
     private: "Only the two of you see this.",
   },
 } as const;
-type Copy = (typeof copy)[keyof typeof copy];
 
 /** Messages closer than this from the same sender read as one burst. */
 const BURST_MS = 5 * 60_000;
@@ -135,19 +109,6 @@ function time(iso: string, language: string) {
     hour: "2-digit",
     minute: "2-digit",
   });
-}
-
-function ago(iso: string | null | undefined, language: string) {
-  if (!iso) return "";
-  const minutes = Math.round((Date.now() - Date.parse(iso)) / 60_000);
-  const format = new Intl.RelativeTimeFormat(language, {
-    numeric: "auto",
-    style: "narrow",
-  });
-  if (minutes < 60) return format.format(-minutes, "minute");
-  if (minutes < 60 * 48)
-    return format.format(-Math.round(minutes / 60), "hour");
-  return format.format(-Math.round(minutes / 1440), "day");
 }
 
 const dayKey = (iso: string) => new Date(iso).toDateString();
@@ -220,16 +181,13 @@ export function moveDraft(
 
 export function Drawer({
   channel,
-  setChannel,
   close,
 }: {
   channel: string;
-  setChannel: (channel: string) => void;
   close: () => void;
 }) {
   const language = useLanguage() === "de" ? "de" : "en";
   const t = copy[language];
-  const keys = useChatKeys();
   const queries = useQueryClient();
   // Closing gives the keyboard back to where it was, e.g. the rail's icon.
   const [before] = useState(() => document.activeElement);
@@ -265,10 +223,6 @@ export function Drawer({
     ? actors.find((a) => `@${a.handle}` === channel)
     : partnerOf(current);
 
-  const channels = directory.data?.channels ?? [];
-  const unreadOf = (match: (c: (typeof channels)[number]) => boolean) =>
-    channels.find(match)?.unread ?? 0;
-  const unreadHere = unreadOf((c) => c.channel === current);
   // The live tunnel: one SSE connection while the drawer is open.
   useEffect(() => {
     const stream = new EventSource("/api/v1/relay/stream");
@@ -398,20 +352,9 @@ export function Drawer({
     return () => window.removeEventListener("keydown", onKey);
   }, [close]);
 
-  const rooms = channels.filter((c) => !c.channel.startsWith("dm:"));
-  const people = actors.filter((a) => a.id !== me && a.kind === "human");
-  const agents = actors.filter((a) => a.id !== me && a.kind === "agent");
-  const unreadFrom = (a: Actor) => unreadOf((c) => c.with?.id === a.id);
-  const elsewhere = unreadCount(directory.data) - unreadHere;
-  /** The phone's list is a native select: the count follows the name. */
-  const option = (name: string, unread = 0) =>
-    unread ? `${name} (${unread})` : name;
-  const handle = byId.get(me ?? "")?.handle;
-  const hint = `zack chat listen${handle ? ` --with @${handle}` : ""}`;
-
   return (
     <>
-      {/* On a phone the chat is a sheet over a dimmed page; on a wide
+      {/* On a phone the thread is a sheet over a dimmed page; on a wide
           screen a panel over a lightly dimmed one, so its edge never cuts
           through the rows behind it. A click outside closes it. */}
       <button
@@ -423,81 +366,8 @@ export function Drawer({
       />
       <aside
         aria-label={t.title}
-        className="phone-sheet rim fixed z-30 flex overflow-hidden bg-raised drawer-in max-md:inset-x-0 max-md:top-[calc(var(--safe-top,0px)+10px)] max-md:bottom-[var(--keyboard,0px)] max-md:rounded-t-[30px] md:inset-y-0 md:right-0 md:w-[min(760px,100vw)] md:rounded-l-[18px]"
+        className="phone-sheet rim fixed z-30 flex overflow-hidden bg-raised drawer-in max-md:inset-x-0 max-md:top-[calc(var(--safe-top,0px)+10px)] max-md:bottom-[var(--keyboard,0px)] max-md:rounded-t-[30px] md:inset-y-0 md:right-0 md:w-[min(520px,100vw)] md:rounded-l-window"
       >
-        <nav className="flex w-56 shrink-0 flex-col gap-4 overflow-y-auto overscroll-contain border-r border-line p-3 no-scrollbar max-md:hidden">
-          <Section title={t.rooms}>
-            {rooms.map((c) => (
-              <Entry
-                key={c.channel}
-                active={current === c.channel}
-                onClick={() => setChannel(c.channel)}
-              >
-                <span className="grid w-5 shrink-0 place-items-center font-mono text-[13px] text-text-3">
-                  #
-                </span>
-                <span className="min-w-0 flex-1 truncate">
-                  {label(c.channel, null).replace(/^# /, "")}
-                </span>
-                <CountBadge count={c.unread ?? 0} className={countInRow} />
-              </Entry>
-            ))}
-          </Section>
-          {people.length > 0 && (
-            <Section title={t.team}>
-              {people.map((a) => (
-                <Entry
-                  key={a.id}
-                  active={partner?.id === a.id}
-                  onClick={() => setChannel(`@${a.handle}`)}
-                >
-                  <Avatar actor={a} size="xs" />
-                  <span className="min-w-0 flex-1 truncate">{a.name}</span>
-                  <CountBadge count={unreadFrom(a)} className={countInRow} />
-                </Entry>
-              ))}
-            </Section>
-          )}
-          {agents.length > 0 && (
-            <Section title={t.agents}>
-              {agents.map((a) => (
-                <Entry
-                  key={a.id}
-                  active={partner?.id === a.id}
-                  onClick={() => setChannel(`@${a.handle}`)}
-                  title={
-                    a.listening
-                      ? t.listening
-                      : a.lastSeenAt
-                        ? `${t.seen} ${ago(a.lastSeenAt, language)}`
-                        : undefined
-                  }
-                >
-                  <Avatar actor={a} size="xs" />
-                  <span className="min-w-0 flex-1 truncate font-mono text-meta">
-                    @{a.handle}
-                  </span>
-                  {unreadFrom(a) > 0 ? (
-                    <CountBadge count={unreadFrom(a)} className={countInRow} />
-                  ) : a.listening ? (
-                    <span className="flex shrink-0 items-center pr-1">
-                      <span aria-hidden="true" className="live-dot" />
-                      <span className="sr-only">{t.listening}</span>
-                    </span>
-                  ) : (
-                    a.lastSeenAt && (
-                      <span className="shrink-0 text-[11.5px] text-text-3 tabular-nums">
-                        {ago(a.lastSeenAt, language)}
-                      </span>
-                    )
-                  )}
-                </Entry>
-              ))}
-            </Section>
-          )}
-          <Connect hint={hint} t={t} />
-        </nav>
-
         <section className="flex min-w-0 flex-1 flex-col">
           <header className="flex min-h-[60px] shrink-0 items-center gap-3 border-b border-line pr-3 pl-4">
             {/* A room already reads "# team": only a person or a task
@@ -543,41 +413,13 @@ export function Drawer({
                 </p>
               )}
             </div>
-            <div className="relative ml-auto md:hidden">
-              <select
-                aria-label={t.title}
-                value={current}
-                onChange={(event) => setChannel(event.target.value)}
-                className="select-field well h-10 max-w-40 rounded-control pl-3 text-meta"
-              >
-                {rooms.map((c) => (
-                  <option key={c.channel} value={c.channel}>
-                    {option(label(c.channel, null), c.unread)}
-                  </option>
-                ))}
-                {[...people, ...agents].map((a) => (
-                  <option key={a.id} value={`@${a.handle}`}>
-                    {option(`@${a.handle}`, unreadFrom(a))}
-                  </option>
-                ))}
-                {!rooms.some((c) => c.channel === current) &&
-                  !current.startsWith("dm:") && (
-                    <option value={current}>{label(current, null)}</option>
-                  )}
-                {current.startsWith("dm:") && (
-                  <option value={current}>{label(current, partner)}</option>
-                )}
-              </select>
-              <CountBadge count={elsewhere} className={countOnIcon} />
-            </div>
-            <Kbd keys={keys} className="ml-auto max-md:hidden" />
             <Button
               variant="ghost"
               size="sm"
               square
               aria-label={t.close}
               onClick={close}
-              className="max-md:size-11"
+              className="ml-auto max-md:size-11"
             >
               <IconClose size={16} />
             </Button>
@@ -689,85 +531,6 @@ const sameBurst = (a: Message | undefined, b: Message) =>
   a.sender.id === b.sender.id &&
   Date.parse(b.createdAt) - Date.parse(a.createdAt) < BURST_MS;
 
-function Section({ title, children }: { title: string; children: ReactNode }) {
-  return (
-    <div className="flex flex-col gap-0.5">
-      <h3 className="px-2 pb-1 text-eyebrow font-semibold text-text-3">
-        {title}
-      </h3>
-      {children}
-    </div>
-  );
-}
-
-function Entry({
-  active,
-  onClick,
-  title,
-  children,
-}: {
-  active: boolean;
-  onClick: () => void;
-  title?: string;
-  children: ReactNode;
-}) {
-  return (
-    <button
-      type="button"
-      onClick={onClick}
-      title={title}
-      aria-current={active ? "true" : undefined}
-      className={cx(
-        "flex h-9 min-w-0 items-center gap-2 rounded-control px-2 text-left text-body text-text-2 outline-none transition-[background-color,color] duration-150 ease-out hover-fine:bg-fill-1 hover-fine:text-text active:bg-fill-2 focus-visible:outline-solid pointer-coarse:h-11",
-        active && "glass-lit text-text",
-      )}
-    >
-      {children}
-    </button>
-  );
-}
-
-/**
- * `zack chat listen`, folded away until someone wants it: one tap copies
- * the command, and the icon confirms it.
- */
-function Connect({ hint, t }: { hint: string; t: Copy }) {
-  const [copied, setCopied] = useState(false);
-  useEffect(() => {
-    if (!copied) return;
-    const timer = setTimeout(() => setCopied(false), 1600);
-    return () => clearTimeout(timer);
-  }, [copied]);
-  return (
-    <details className="group/connect mt-auto">
-      <summary className="flex h-8 list-none items-center gap-1.5 rounded-[8px] px-2 text-eyebrow font-medium text-text-3 outline-none transition-colors duration-150 hover-fine:text-text-2 focus-visible:outline-solid [&::-webkit-details-marker]:hidden">
-        <IconChevron
-          size={11}
-          className="shrink-0 transition-[rotate] duration-150 ease-out group-open/connect:rotate-90"
-        />
-        <span className="truncate">{t.connect}</span>
-      </summary>
-      <button
-        type="button"
-        aria-label={copied ? t.copied : t.copy}
-        onClick={() => {
-          void navigator.clipboard?.writeText(hint);
-          setCopied(true);
-          toast(t.copied);
-        }}
-        className="well press mt-1.5 flex w-full items-center gap-2 rounded-control px-2.5 py-2 text-left font-mono text-[12px] text-text-2 outline-none transition-[color,transform] duration-150 hover-fine:text-text focus-visible:outline-solid"
-      >
-        <span className="min-w-0 flex-1 break-all">{hint}</span>
-        {copied ? (
-          <IconCheck size={14} className="shrink-0 text-minze" />
-        ) : (
-          <IconCopy size={14} className="shrink-0" />
-        )}
-      </button>
-    </details>
-  );
-}
-
 function DayDivider({ iso, language }: { iso: string; language: string }) {
   return (
     <div className="my-3 flex items-center gap-3 text-eyebrow font-medium text-text-3 first:mt-0">
@@ -833,7 +596,7 @@ function MessageRow({
         className={cx(
           "relative flex max-w-[78%] min-w-0 flex-col gap-0.5 rounded-[18px] px-3 py-2",
           mine ? "bg-fill-2" : "glass-chip",
-          // An agent's words carry the Schimmer, never a person's colour.
+          // An agent's words look like an agent's, never like a person's.
           agent && "shadow-[inset_0_0_0_1px_var(--color-line)]",
           joinTop && (mine ? "rounded-tr-[6px]" : "rounded-tl-[6px]"),
           joinBottom && (mine ? "rounded-br-[6px]" : "rounded-bl-[6px]"),

@@ -4,6 +4,7 @@ import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { type PlainKey, useLanguage, useT } from "../i18n";
 import { useShortcut } from "../keyboard/registry";
 import { useActors, useMe, useProjects } from "../shell/data";
+import { pageScroller } from "../shell/scroller";
 import { useOpenTask } from "../shell/shell-state";
 import { blockerText, priorityKey, statusShortKey } from "../tasks/labels";
 import {
@@ -161,7 +162,7 @@ export function TableView({ filter, empty, emptyHint }: ViewProps) {
   const [margin, setMargin] = useState(0);
   useLayoutEffect(() => {
     const body = bodyRef.current;
-    const main = document.getElementById("main");
+    const main = pageScroller();
     if (body && main)
       setMargin(
         body.getBoundingClientRect().top -
@@ -171,7 +172,7 @@ export function TableView({ filter, empty, emptyHint }: ViewProps) {
   }, []);
   const virtualizer = useVirtualizer({
     count: rows.length,
-    getScrollElement: () => document.getElementById("main"),
+    getScrollElement: pageScroller,
     estimateSize: () => ROW,
     overscan: 16,
     scrollMargin: margin,

@@ -55,11 +55,14 @@ impl Http {
             .into_iter()
             .filter_map(|mut item| {
                 let Some(id) = item.request.as_ref().map(|r| r.id.clone()) else { return Some(item) };
-                // The server decides whether it still waits (`role`); an answered request
-                // stays a row to take note of, as on the web.
-                match known.remove(&id) {
+                // A request can end or change reviewers between inbox.list and request.list.
+                // Both server reads must agree before the desktop counts or offers an answer.
+                match known.get(&id) {
                     Some(request) => {
-                        item.request = Some(Box::new(request));
+                        if request.asks_you == Some(false) {
+                            item.role = Role::Record;
+                        }
+                        item.request = Some(Box::new(request.clone()));
                         Some(item)
                     }
                     None => {
@@ -136,8 +139,11 @@ impl Http {
         let notice = match (&reply, item.request.as_deref().and_then(Request::key_review)) {
             (Reply::Keys(_) | Reply::KeysDeclined(_), Some((review, card))) => {
                 let agent = if card.agent.kind == "agent" { format!("@{}", card.agent.handle) } else { card.person.name.clone() };
-                let next = card.items.iter().find_map(|part| part.next.as_ref()).map(|n| n.name.as_str());
-                Some(self.key_outcome(&review.batch, &agent, next))
+                Some(if let Reply::Keys(selected) = &reply {
+                    self.key_outcome(&review.batch, &agent, card, selected)
+                } else {
+                    messages::desktop_requests_request_declined(&agent)
+                })
             }
             _ => None,
         };
@@ -223,9 +229,9 @@ impl Http {
         Ok(Outcome::default())
     }
 
-    /// The result of a key decision in one sentence, from the request's batch (`key.status`),
-    /// as the web says it.
-    fn key_outcome(&self, batch: &str, agent: &str, next: Option<&str>) -> String {
+    /// A batch may include grants outside this card. Report only what the person selected,
+    /// pairing each collection still waiting with its own reviewer.
+    fn key_outcome(&self, batch: &str, agent: &str, card: &crate::requests::KeyCard, selected: &[String]) -> String {
         #[derive(Deserialize, Default)]
         #[serde(default, rename_all = "camelCase")]
         struct Item {
@@ -238,11 +244,16 @@ impl Http {
         struct Status {
             items: Vec<Item>,
         }
-        let Ok(status) = self.call::<Status>("key.status", json!({ "id": batch })) else {
-            return "Gespeichert.".into();
+        let Ok(mut status) = self.call::<Status>("key.status", json!({ "id": batch })) else {
+            return messages::web_inbox_saved().into();
         };
+        for item in &mut status.items {
+            item.selected.retain(|key| {
+                selected.contains(key) || key.split_once('/').is_some_and(|(_, name)| selected.iter().any(|k| k == name))
+            });
+        }
         let ready: Vec<&Item> = status.items.iter().filter(|i| i.state == "ready" && !i.selected.is_empty()).collect();
-        let waiting: Vec<&Item> = status.items.iter().filter(|i| i.state == "owner" || i.state == "person").collect();
+        let waiting = status.items.iter().filter(|i| matches!(i.state.as_str(), "owner" | "person") && !i.selected.is_empty());
         let mut parts = Vec::new();
         if !ready.is_empty() {
             let names: Vec<String> = ready.iter().flat_map(|i| i.selected.clone()).collect();
@@ -255,9 +266,10 @@ impl Http {
                 .unwrap_or_default();
             parts.push(messages::desktop_requests_key_approved(agent, crate::requests::list_names(&names), until));
         }
-        if !waiting.is_empty() {
-            let names: Vec<String> = waiting.iter().flat_map(|i| i.selected.clone()).collect();
-            parts.push(messages::desktop_requests_approval_passed_on(crate::requests::list_names(&names), next.unwrap_or(messages::desktop_requests_responsible_person())));
+        for item in waiting {
+            let next = crate::requests::next_key_approvers(card, &item.selected);
+            let owner = next.first().map_or(messages::desktop_requests_responsible_person(), String::as_str);
+            parts.push(messages::desktop_requests_approval_passed_on(crate::requests::list_names(&item.selected), owner));
         }
         if parts.is_empty() {
             parts.push(messages::desktop_requests_request_declined(agent));
@@ -412,6 +424,58 @@ mod tests {
         assert_eq!(inbox[0].request.as_ref().unwrap().question.question, "Welche?");
         assert_eq!(inbox[1].request.as_ref().unwrap().state, RequestState::Answered);
         assert!(inbox[2].request.is_none(), "an unreadable request stays a card to take note of");
+    }
+
+    #[test]
+    fn a_newer_request_read_can_retire_a_blocker_but_never_promote_a_record() {
+        let approval = json!({ "review": { "keys": ["demo/KEY"], "card": {} } });
+        let (url, server) = serve(vec![("request.list", json!({ "requests": [
+            {"id": "open", "state": "pending", "asksYou": true, "approval": approval},
+            {"id": "rerouted", "state": "pending", "asksYou": false, "approval": approval},
+            {"id": "done", "state": "answered", "asksYou": false, "approval": approval},
+            {"id": "record", "state": "pending", "asksYou": true, "approval": approval}
+        ]}))]);
+        let mut record = item("i4", Some("record"));
+        record.role = Role::Record;
+        let inbox = http(url).attach_requests(vec![
+            item("i1", Some("open")), item("i2", Some("rerouted")), item("i3", Some("done")), record,
+        ]);
+        server.join().unwrap();
+        assert_eq!(inbox.iter().filter(|i| !i.is_record()).map(|i| i.id.as_str()).collect::<Vec<_>>(), ["i1"]);
+        for row in &inbox[1..] {
+            let (choices, fields) = crate::requests::item_choices(row, "me", &[], &[], true);
+            assert!(matches!(&choices[..], [choice] if matches!(choice.reply, Reply::Seen)));
+            assert!(fields.is_empty());
+        }
+    }
+
+    #[test]
+    fn a_partial_key_decision_reports_only_the_selected_collection_and_its_owner() {
+        let (url, server) = serve(vec![
+            ("request.answer", json!({})),
+            ("key.status", json!({ "items": [
+                { "state": "ready", "selected": ["other/URL"] },
+                { "state": "refused", "selected": [] },
+                { "state": "owner", "selected": ["second/URL"] }
+            ]})),
+        ]);
+        let mut row = item("i1", Some("k1"));
+        row.request = Some(Box::new(serde_json::from_value(json!({
+            "id": "k1", "approval": { "review": { "batch": "batch1", "keys": ["first/URL", "second/URL"],
+                "card": { "items": [
+                    { "bundle": "first", "keys": ["URL"], "next": { "name": "Jonas" } },
+                    { "bundle": "second", "keys": ["URL"], "next": { "name": "Mara" } }
+                ] }
+            } }
+        })).unwrap()));
+        let (choices, _) = crate::requests::item_choices(&row, "me", &[], &["first/URL".into()], true);
+        let outcome = http(url).answer_request(RequestEdit { item: row, reply: choices[0].reply.clone() }).unwrap();
+        assert_eq!(server.join().unwrap(), [
+            json!({ "id": "k1", "verdict": "yes", "approvedKeys": ["second/URL"] }),
+            json!({ "id": "batch1" }),
+        ]);
+        assert_eq!(choices[0].hint_text, Some(messages::desktop_requests_next_approver("Mara")));
+        assert_eq!(outcome.notice, Some(messages::desktop_requests_approval_passed_on("second/URL", "Mara")));
     }
 
     #[test]

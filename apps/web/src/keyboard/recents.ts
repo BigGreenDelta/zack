@@ -1,7 +1,7 @@
 import { useLocation, useSearch } from "@tanstack/react-router";
 import { useEffect, useSyncExternalStore } from "react";
 import { useMe, useProjects } from "../shell/data";
-import { allNav } from "../shell/nav";
+import { allNav, navId } from "../shell/nav";
 import { useTask } from "../tasks/queries";
 
 export type RecentPlaceInput =
@@ -129,9 +129,9 @@ export function useTrackRecents() {
     const nav = allNav.find((item) => item.to === pathname);
     if (nav) {
       recordRecent(me.handle, {
-        id: `page:${nav.to}`,
+        id: `page:${navId(nav)}`,
         kind: "page",
-        to: nav.to,
+        to: navId(nav),
         label: nav.label,
       });
     }

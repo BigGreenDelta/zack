@@ -3,7 +3,7 @@ import { useT } from "../i18n";
 import { cx } from "../ui/cx";
 
 /**
- * Page title (46 px, lit from above) with an optional quiet meta line, an
+ * Page title with an optional quiet meta line, an
  * `aside` at the right end of that line (the day blocks on Heute), actions
  * at the top right and an optional `tabs` row (`ui/PageTabs`) below. Sits at
  * the top of the page column; every destination uses it, so the title's
@@ -25,24 +25,22 @@ export function PageHeader({
   className?: string;
 }) {
   return (
-    <header className={cx("pt-[30px] pb-5 max-md:pt-6 max-md:pb-4", className)}>
+    <header className={cx("pt-[22px] pb-4 max-md:pt-5", className)}>
       <div className="flex flex-wrap items-start gap-x-4 gap-y-2">
-        <h1 className="text-lit min-w-0 flex-[1_1_auto] pb-1 hyphens-auto [overflow-wrap:anywhere] text-balance text-page font-semibold max-md:text-[42px] max-md:leading-[46px]">
+        <h1 className="text-lit min-w-0 flex-[1_1_auto] pb-1 hyphens-auto [overflow-wrap:anywhere] text-balance text-page font-semibold">
           {title}
         </h1>
         {actions && (
-          <div className="flex shrink-0 items-center gap-2 pt-2 max-md:pt-1.5">
-            {actions}
-          </div>
+          <div className="flex shrink-0 items-center gap-2">{actions}</div>
         )}
       </div>
       {(meta || aside) && (
-        <div className="mt-1 flex flex-wrap items-center justify-between gap-x-6 gap-y-3 text-body text-text-2 max-md:text-lede">
+        <div className="mt-0.5 flex flex-wrap items-center justify-between gap-x-6 gap-y-3 text-body text-text-2">
           {meta && <p className="min-w-0 text-pretty">{meta}</p>}
           {aside}
         </div>
       )}
-      {tabs && <div className="mt-5 max-md:mt-4">{tabs}</div>}
+      {tabs && <div className="mt-4">{tabs}</div>}
     </header>
   );
 }
@@ -65,7 +63,7 @@ export function PageColumn({
   return (
     <div
       className={cx(
-        "px-[22px] pb-32 sm:px-8",
+        "px-[22px] pb-16 sm:px-8 max-md:px-4",
         wide
           ? "ml-[max(0px,calc((100%-824px)/2))] max-w-[1264px]"
           : "mx-auto w-full max-w-[824px]",

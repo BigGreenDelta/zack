@@ -3,7 +3,7 @@ import { cx } from "./cx";
 
 /** A sunken well; focus lights its edge in Strom, an error in Glut. */
 export const field =
-  "well w-full rounded-card px-3.5 text-body text-text outline-none transition-[box-shadow,background-color] duration-150 ease-out placeholder:text-text-3 focus:bg-well-focus focus:shadow-[inset_0_0_0_1.5px_var(--color-strom),0_0_0_4px_rgb(111_157_255/0.22),inset_0_2px_6px_rgb(0_0_10/0.35)] aria-[invalid=true]:shadow-[inset_0_0_0_1.5px_var(--color-glut),0_0_0_4px_rgb(255_111_74/0.18)] disabled:opacity-50";
+  "well w-full rounded-card px-3.5 text-body text-text outline-none transition-[box-shadow,background-color] duration-150 ease-out placeholder:text-text-3 focus:bg-well-focus focus:shadow-[inset_0_0_0_1.5px_var(--color-strom),0_0_0_4px_rgb(from_var(--color-strom)_r_g_b/0.22),inset_0_2px_6px_rgb(0_0_10/0.35)] aria-[invalid=true]:shadow-[inset_0_0_0_1.5px_var(--color-glut),0_0_0_4px_rgb(from_var(--color-glut)_r_g_b/0.18)] disabled:opacity-50";
 
 export function Input({ className, ...props }: ComponentProps<"input">) {
   return <input className={cx(field, "h-11", className)} {...props} />;

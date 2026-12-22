@@ -96,7 +96,7 @@ export type Card = {
   type: string;
   /** Earlier first: a deadline or due date (ISO). Optional. */
   due?: string;
-  /** Arrival (ISO); the last tie-break. */
+  /** Arrival (ISO), empty on an unresolved link. The last tie-break. */
   at: string;
   /** The small label top right: "Freigabe", "Frage an dich". */
   eyebrow: string;
@@ -116,6 +116,8 @@ export type Card = {
     kind: "human" | "agent" | null;
     viaAgent?: string | null;
   } | null;
+  /** Whom it goes to once released: a hand-over from one agent to another. */
+  to?: { handle: string; kind: "human" | "agent" | null };
   /**
    * `pile` (the default) is a blocker: it waits for a person. `noted` is a
    * record: nobody waits for it, it sits in the "Notiert" list under the pile,
@@ -143,7 +145,11 @@ export type Card = {
      * Boxes in groups under a heading (a key request: one per collection),
      * each box with its own label. Every choice is in exactly one group.
      */
-    groups?: { heading: string; choices: { value: string; label: string }[] }[];
+    groups?: {
+      heading: string;
+      description?: string;
+      choices: { value: string; label: string }[];
+    }[];
   };
   /** Line one of three: why you see this ("claude-toni wartet auf dich"). */
   why?: string;
@@ -153,9 +159,12 @@ export type Card = {
   body?: string;
   /** Line two of three: what is needed from you. The affirmative option's `hint` is line three. */
   ask?: string;
-  askTone?: "danger";
-  /** Exactly what is approved: shown in full, never cut. */
-  facts?: { name: string; value: string }[];
+  askTone?: "danger" | "quiet";
+  /**
+   * Exactly what is approved: shown in full, never cut. `words` marks a
+   * sentence somebody wrote, as opposed to a value (set in the mono face).
+   */
+  facts?: { name: string; value: string; words?: boolean }[];
   /** Subtitle pieces after the time: project name, "Fällig morgen", "Z-7". */
   meta?: string[];
   project?: string;

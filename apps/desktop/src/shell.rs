@@ -8,9 +8,8 @@ use rune::{TextEdit, Tx};
 #[derive(Default)]
 pub struct Shell {
     pub help: bool,
-    pub compact: bool,
-    /// The rail's "Mehr" group (Ideen, Asse, Schlüssel, Agents) is unfolded.
-    pub tools_open: bool,
+    /// The menu with your name is open.
+    pub menu: bool,
     navigate_until: Option<f64>,
     pub clock: f64,
 }
@@ -110,8 +109,11 @@ pub fn task_commands(task: &Task, panel_open: bool) -> Vec<(&'static str, TaskCo
 }
 
 impl State {
-    pub fn toggle_rail(&mut self, _: &mut Tx) {
-        self.shell.compact = !self.shell.compact;
+    pub fn toggle_menu(&mut self, tx: &mut Tx) {
+        self.shell.menu = !self.shell.menu;
+        if !self.shell.menu {
+            tx.blur();
+        }
     }
 
     pub fn open_help(&mut self, tx: &mut Tx) {
@@ -137,6 +139,10 @@ impl State {
             && let Some(id) = crate::keys::sequence(self, tx, key)
         {
             if let Some(screen) = crate::keys::nav_screen(id) {
+                if screen == Screen::Team {
+                    self.open_room(tx);
+                    return true;
+                }
                 if self.screen_visible(screen) {
                     self.show(screen, tx);
                     return true;

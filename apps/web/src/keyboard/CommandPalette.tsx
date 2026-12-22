@@ -19,8 +19,7 @@ import { useSignOut } from "../lib/sign-out";
 import { openSettings } from "../settings/SettingsDialog";
 import { useAreaOn, usePlaceVisible } from "../shell/areas";
 import { useActors, useMe, useProjects } from "../shell/data";
-import { allNav } from "../shell/nav";
-import { toggleRail } from "../shell/Rail";
+import { allNav, navId } from "../shell/nav";
 import { useOpenTask, useShell } from "../shell/shell-state";
 import { openTranscript } from "../sources/TranscriptDrop";
 import { useTaskActions } from "../tasks/actions";
@@ -53,7 +52,6 @@ import {
   IconPlus,
   IconSearch,
   IconSettings,
-  IconSidebar,
   IconToday,
   IconTranscript,
   IconTrash,
@@ -712,7 +710,7 @@ export function Palette({ close }: { close: () => void }) {
     const goToLabel = t("webKeyboard.goToGroup");
     for (const item of allNav.filter((item) => visible(item.to))) {
       entries.push({
-        id: `dest:${item.to}`,
+        id: `dest:${navId(item)}`,
         groupId: "destinations",
         groupLabel: goToLabel,
         label: t(item.label),
@@ -737,7 +735,9 @@ export function Palette({ close }: { close: () => void }) {
         category: "destination",
         icon: <item.icon size={14} />,
         shortcut: item.shortcut,
-        onSelect: run(() => void navigate({ to: item.to })),
+        onSelect: run(
+          () => void navigate({ to: item.to, search: item.search ?? {} }),
+        ),
       });
     }
     // A place whose area is off is still findable: selecting it opens the
@@ -1008,17 +1008,6 @@ export function Palette({ close }: { close: () => void }) {
         icon: <IconKeyboard size={14} />,
         shortcut: "help",
         onSelect: run(() => shell.setHelpOpen(true)),
-      },
-      {
-        id: "action:rail",
-        groupId: "actions",
-        groupLabel: actionsLabel,
-        label: t("shell.sidebarToggle"),
-        keywords: ["rail", "sidebar", "einklappen", "collapse", "toggle"],
-        category: "action",
-        icon: <IconSidebar size={14} />,
-        shortcut: "rail",
-        onSelect: run(toggleRail),
       },
     );
 
@@ -1437,7 +1426,7 @@ function recentToEntry(
   const recentLabel = t("webKeyboard.recentGroup");
   switch (recent.kind) {
     case "page": {
-      const nav = allNav.find((item) => item.to === recent.to);
+      const nav = allNav.find((item) => navId(item) === recent.to);
       if (!nav) return null;
       return {
         id: `recent:${recent.id}`,
@@ -1447,7 +1436,9 @@ function recentToEntry(
         category: "destination",
         icon: <nav.icon size={14} />,
         shortcut: nav.shortcut,
-        onSelect: run(() => void navigate({ to: nav.to })),
+        onSelect: run(
+          () => void navigate({ to: nav.to, search: nav.search ?? {} }),
+        ),
       };
     }
     case "project": {

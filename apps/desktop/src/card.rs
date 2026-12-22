@@ -81,6 +81,11 @@ pub struct CardOption {
 }
 
 impl CardOption {
+    /// Keep 1 for approval even when unticking the last key hides that button.
+    pub fn shortcut_number(&self, item: &InboxItem, index: usize) -> usize {
+        if self.tone == Tone::Danger && key_card(item).is_some() { 2 } else { index + 1 }
+    }
+
     fn new(label: impl Into<String>, run: Run) -> Self {
         Self { label: label.into(), hint: None, tone: Tone::Plain, swipe: None, arm: false, step: false, run }
     }
@@ -771,6 +776,18 @@ mod tests {
     }
 
     #[test]
+    fn clearing_the_last_key_does_not_move_decline_to_one() {
+        let (mut state, mut tx) = stapel();
+        on_top(&mut state, "in-k1");
+        state.tick_key("k1", "lantern-webhooks/LANTERN_WEBHOOK_SECRET");
+        state.tick_key("k1", "lantern-test/LANTERN_TEST_TOKEN");
+        assert!(!state.inbox_option(0, &mut tx));
+        assert_eq!(state.card().unwrap().id, "in-k1");
+        assert!(state.inbox_option(1, &mut tx));
+        assert!(state.model.inbox().iter().all(|c| c.id != "in-k1"));
+    }
+
+    #[test]
     fn a_key_request_is_approved_in_part_or_declined_with_a_message() {
         let (mut state, mut tx) = stapel();
         on_top(&mut state, "in-k1");
@@ -784,6 +801,8 @@ mod tests {
         // The boxes carry what the server offered (collection/NAME) and go back as they came.
         state.tick_key("k1", "lantern-webhooks/LANTERN_WEBHOOK_SECRET");
         assert_eq!(labels(&state), ["1 von 2 freigeben", "Ablehnen"]);
+        // Only the immediate grant is still selected. Jonas has nothing to decide.
+        assert_eq!(state.card_options(&card)[0].hint, Some(requests::minutes_text(key.minutes)));
         let (choices, fields) = state.request_choices(&card);
         assert!(matches!(&choices[0].reply, requests::Reply::Keys(keys) if keys == &["lantern-test/LANTERN_TEST_TOKEN".to_string()]));
         assert_eq!(fields, [Field::Decline]);

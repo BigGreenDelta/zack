@@ -566,7 +566,7 @@ fn check_box(done: bool, line: usize, interactive: bool) -> El {
             .radius(5.0)
             .center()
             .apply(|e| theme::chrome_drop(e, "#b3bdd0", 8.0, 0.5))
-            .child(icon(&icons::CHECK, 11.0, on_chrome()))
+            .child(icon(&icons::CHECK, 11.0, on_strom()))
     } else {
         el().size(16.0, 16.0).radius(5.0).border(1.4, contrast().alpha(0.45))
     };

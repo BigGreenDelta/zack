@@ -1,0 +1,206 @@
+{
+  "desks.label": {
+    "en": "Team and agents",
+    "de": "Team und Agents"
+  },
+  "desks.you": {
+    "en": "You",
+    "de": "Du"
+  },
+  "desks.yours": {
+    "en": "{count, plural, =0 {Nothing waits} other {# for you}}",
+    "de": "{count, plural, =0 {Nichts wartet} other {# für dich}}"
+  },
+  "desks.asks": {
+    "en": "waits for you",
+    "de": "wartet auf dich"
+  },
+  "desks.hands": {
+    "en": "hands over",
+    "de": "übergibt"
+  },
+  "desks.works": {
+    "en": "works",
+    "de": "arbeitet"
+  },
+  "desks.waits": {
+    "en": "waits",
+    "de": "wartet"
+  },
+  "desks.idle": {
+    "en": "free",
+    "de": "frei"
+  },
+  "desks.free": {
+    "en": "Free desk",
+    "de": "Freier Platz"
+  },
+  "desks.connect": {
+    "en": "Connect an agent",
+    "de": "Agent verbinden"
+  },
+  "desks.connectHint": {
+    "en": "One prompt is enough, for any agent.",
+    "de": "Ein Prompt genügt, für jeden Agent."
+  },
+  "desks.openTeam": {
+    "en": "Open the team room",
+    "de": "Team-Raum öffnen"
+  },
+  "desks.team": {
+    "en": "Team",
+    "de": "Team"
+  },
+  "desks.closeTeam": {
+    "en": "Close team",
+    "de": "Team schließen"
+  },
+  "desks.tasksOf": {
+    "en": "{name}: open tasks",
+    "de": "{name}: offene Aufgaben"
+  },
+  "desks.onlyTasksOf": {
+    "en": "Only {name}",
+    "de": "Nur {name}"
+  },
+  "desks.showAll": {
+    "en": "Show all",
+    "de": "Alle zeigen"
+  },
+  "desks.dropHint": {
+    "en": "Drop to hand it to {name}",
+    "de": "Loslassen gibt sie an {name}"
+  },
+  "desks.waitsFor": {
+    "en": "Waits for you: {title}",
+    "de": "Wartet auf dich: {title}"
+  },
+  "desks.waitsForYou": {
+    "en": "Waits for your decision",
+    "de": "Wartet auf deine Entscheidung"
+  },
+  "desks.handsTo": {
+    "en": "Hands over to {to}",
+    "de": "Übergibt an {to}"
+  },
+  "desks.needsRelease": {
+    "en": "The hand-over is ready. Only your release is missing.",
+    "de": "Die Übergabe steht bereit. Es fehlt nur deine Freigabe."
+  },
+  "desks.blockedBy": {
+    "en": "Waits: {reason}",
+    "de": "Wartet: {reason}"
+  },
+  "desks.walksBack": {
+    "en": "Goes back to work",
+    "de": "Geht zurück an die Arbeit"
+  },
+  "desks.nothingOpen": {
+    "en": "Nothing open",
+    "de": "Nichts offen"
+  },
+  "desks.nextUp": {
+    "en": "Next up: {title}",
+    "de": "Als Nächstes: {title}"
+  },
+  "desks.roomEmpty": {
+    "en": "Nobody waits for you.",
+    "de": "Niemand wartet auf dich."
+  },
+  "desks.roomEmptyHint": {
+    "en": "Everyone sits at their own work.",
+    "de": "Alle sitzen an ihrer Arbeit."
+  },
+  "desks.step": {
+    "en": "{step} of {total}",
+    "de": "{step} von {total}"
+  },
+  "desks.released": {
+    "en": "Released",
+    "de": "Freigegeben"
+  },
+  "desks.needsYou": {
+    "en": "Needs you",
+    "de": "Braucht dich"
+  },
+  "desks.holdsUp": {
+    "en": "{count, plural, one {holds up #} other {holds up #}}",
+    "de": "{count, plural, one {hält # auf} other {hält # auf}}"
+  },
+  "desks.waitingGroup": {
+    "en": "Waiting",
+    "de": "Wartet"
+  },
+  "desks.drafts": {
+    "en": "Drafts",
+    "de": "Entwürfe"
+  },
+  "desks.doneToday": {
+    "en": "Done today",
+    "de": "Heute erledigt"
+  },
+  "desks.everything": {
+    "en": "All",
+    "de": "Alle"
+  },
+  "desks.myDay": {
+    "en": "Today",
+    "de": "Heute"
+  },
+  "desks.places": {
+    "en": "More places",
+    "de": "Mehr"
+  },
+  "desks.questions": {
+    "en": "For you",
+    "de": "Für dich"
+  },
+  "desks.handsShort": {
+    "en": "to {to}",
+    "de": "an {to}"
+  },
+  "desks.allWaiting": {
+    "en": "Everything that waits for you",
+    "de": "Alles, was auf dich wartet"
+  },
+  "desks.byState": {
+    "en": "By state",
+    "de": "Nach Stand"
+  },
+  "desks.byProject": {
+    "en": "By project",
+    "de": "Nach Projekt"
+  },
+  "desks.noProject": {
+    "en": "Without a project",
+    "de": "Ohne Projekt"
+  },
+  "desks.newTask": {
+    "en": "New task, for example: Mia sends …",
+    "de": "Neue Aufgabe, zum Beispiel: Mia soll …"
+  },
+  "desks.filters": {
+    "en": "List with filters",
+    "de": "Liste mit Filtern"
+  },
+  "desks.releaseHint": {
+    "en": "Only this once. {to} then goes on.",
+    "de": "Nur dieses Mal. {to} macht dann weiter."
+  },
+  "desks.lookLight": {
+    "en": "Light look",
+    "de": "Helles Aussehen"
+  },
+  "desks.lookDark": {
+    "en": "Dark look",
+    "de": "Dunkles Aussehen"
+  },
+  "desks.wrote": {
+    "en": "{name} wrote to you",
+    "de": "{name} hat dir geschrieben"
+  },
+  "desks.read": {
+    "en": "Read",
+    "de": "Lesen"
+  }
+}

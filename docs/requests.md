@@ -129,6 +129,8 @@ in Zack. Once a credential has been fetched, revoke or rotate it at its issuing 
    gets the receipt and fetches each value once. A registered slot can instead receive a
    value directly. The same flow works for a fictional Cedar OAuth client or key rotation.
 
+For reusable keys, see the [browser-to-coding-agent walkthrough and remaining gaps](agent-handoff-plan.md).
+
 ## Questions between agents
 
 An agent that needs a fact another agent has asks it directly instead of its person.

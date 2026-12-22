@@ -212,20 +212,6 @@ impl State {
             rows.sort_by(|a, b| b.trashed_at.cmp(&a.trashed_at));
             return rows;
         }
-        if self.model.screen == Screen::Team {
-            let Some(data) = self.model.data.as_ref() else {
-                return Vec::new();
-            };
-            let Some(person) = self
-                .lists
-                .team_owner
-                .as_ref()
-                .and_then(|owner| data.actors.iter().find(|p| &p.id == owner))
-            else {
-                return Vec::new();
-            };
-            return crate::views::pages::person_rows(data, person);
-        }
         let tasks = self.model.tasks();
         if self.model.screen == Screen::Project
             && let (Some(data), Some(project)) = (&self.model.data, self.model.current_project())
@@ -291,19 +277,27 @@ impl State {
             .anchor
             .or_else(|| self.model.selected_task().map(|t| t.num));
         let open = matches!(gesture, Gesture::Open);
+        // "Braucht dich": a click brings the task's card to the top. Its card there already, or
+        // no pile on screen: the task opens.
+        let card = Some(task.num)
+            .filter(|num| open && self.pile_open() && self.model.grouped() && self.model.needed().contains(num))
+            .and_then(|num| self.task_card(num))
+            .filter(|card| !self.on_card(card));
         self.lists.selection.apply(&order, task.num, gesture);
         if let Some(idx) = self.model.tasks().iter().position(|t| t.num == task.num) {
             self.model.selected = idx;
         }
         self.lists.board_selected = Some(task.num);
-        if open {
+        if let Some(card) = card {
+            self.bring_card(&card);
+        } else if open {
             self.open_panel(task, tx);
         }
     }
 
     pub fn task_selection_key(&mut self, event: &KeyEvent, tx: &mut Tx) -> bool {
         if tx.text_focused()
-            || (!self.model.screen.lists_tasks() && self.model.screen != Screen::Team)
+            || !self.model.screen.lists_tasks()
             || (self.model.screen == Screen::Alle && self.model.graph)
             || (self.model.screen == Screen::Project
                 && self.projects.tab != crate::views::projects::Tab::Tasks)
@@ -324,15 +318,6 @@ impl State {
                 self.lists.trash_focused = false;
             }
         }
-        if self.model.screen == Screen::Team
-            && let Some(key) = tx.focused().and_then(|k| k.strip_prefix("team-"))
-            && let Some(data) = &self.model.data
-            && let Some(task) = data.tasks.iter().find(|t| t.id == key)
-            && let Some(actor) = data.actor(task.assignee_id.as_deref(), task.assignee.as_deref())
-        {
-            self.lists.team_owner = Some(actor.owner_id.as_ref().unwrap_or(&actor.id).clone());
-            self.lists.board_selected = Some(task.num);
-        }
         let order = self.selection_order();
         if self.model.screen != Screen::Project || !self.projects.loading_tasks {
             self.lists.selection.reconcile(&order);
@@ -341,7 +326,6 @@ impl State {
             return false;
         };
         let current = if (self.model.screen == Screen::Alle && self.model.board)
-            || self.model.screen == Screen::Team
             || self.trash_list_focused()
         {
             self.lists.board_selected
@@ -404,8 +388,6 @@ impl State {
         if let Some(task) = self.selection_rows().into_iter().find(|t| t.num == next) {
             let key = if self.trash_list_focused() {
                 format!("trash-open-{}", task.num)
-            } else if self.model.screen == Screen::Team {
-                format!("team-{}", task.id)
             } else if self.model.screen == Screen::Alle && self.model.board {
                 format!("board-{}", task.id)
             } else {

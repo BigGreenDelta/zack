@@ -6,7 +6,7 @@ import {
 } from "@tiptap/react";
 import { useEffect, useRef, useState } from "react";
 import { useLanguage, useT } from "../../i18n";
-import { useLook } from "../../settings/look";
+import { useShownLook } from "../../settings/look";
 import { cx } from "../../ui/cx";
 import { ArtifactFrame } from "./artifact";
 import { blockKind } from "./extensions";
@@ -69,7 +69,7 @@ function Mermaid({ source, onEdit }: { source: string; onEdit: () => void }) {
   const settled = useSettled(source, 250);
   const [result, setResult] = useState<MermaidResult | null>(null);
   // Drawn in the look's colours, and again when the look changes.
-  const look = useLook();
+  const look = useShownLook();
   useEffect(() => {
     if (!seen) return;
     let live = true;

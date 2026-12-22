@@ -148,7 +148,7 @@ export function History({
                 aria-hidden="true"
                 className={
                   current
-                    ? "size-2.5 shrink-0 rounded-full bg-strom shadow-[0_0_10px_rgb(111_157_255/0.8)]"
+                    ? "size-2.5 shrink-0 rounded-full bg-strom shadow-[0_0_10px_rgb(from_var(--color-strom)_r_g_b/0.8)]"
                     : "size-2.5 shrink-0 rounded-full border border-contrast/35"
                 }
               />

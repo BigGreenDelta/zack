@@ -158,6 +158,11 @@ export function handoffPresentation(row: Request, t: Translate) {
     t("webInbox.resultForm", { form: h.form }),
   ].filter(Boolean);
   return {
+    // The header names the recipient, the details the routing: the card
+    // itself says why, and what has to come back.
+    facts: [fields[0], fields[3]].flatMap(([name, value]) =>
+      value ? [{ name, value, words: true }] : [],
+    ),
     badge: t(review ? "webInbox.eyebrowHandoff" : "webInbox.handoffLabel"),
     fields,
     meta,
@@ -315,8 +320,8 @@ export function linkedOutcome(row: Request, t: Translate, language: Language) {
     row.answeredAt ?? row.fallbackAt ?? row.deadline,
   );
   const statusOnly = (status: string) => ({ status, lines: [] as string[] });
+  if (withdrawal) return statusOnly(t("inbox.settledWithdrawn", withdrawal));
   if (row.handoff) {
-    if (withdrawal) return statusOnly(t("inbox.settledWithdrawn", withdrawal));
     if (row.handoff.returnedAt)
       return statusOnly(
         t("serverInbox.handoffReturned", { reason: row.answer ?? "" }),
@@ -373,7 +378,6 @@ export function linkedOutcome(row: Request, t: Translate, language: Language) {
   return {
     status: settledStatus(row, t, language),
     lines: [
-      row.stoppedAt && t("webInbox.handoverStopped"),
       row.verdict && t("inbox.settledVerdict", { verdict: row.verdict }),
       ...keyLines(row, t),
       row.question.multiple
@@ -397,12 +401,6 @@ function settledStatus(row: Request, t: Translate, language: Language) {
     language,
     row.answeredAt ?? row.fallbackAt ?? row.deadline,
   );
-  const withdrawal = row.question.withdrawal;
-  if (withdrawal)
-    return t("inbox.settledWithdrawn", {
-      by: withdrawal.by,
-      reason: withdrawal.reason,
-    });
   if (row.closedAt) return t("inbox.settledClosed");
   if (row.action && row.answeredAt)
     return row.verdict === "no"
@@ -715,16 +713,8 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
       project: item.project ?? undefined,
       detail: <RequestDetail row={row} why={why} />,
       from: { handle: row.from, kind: "agent" as const },
-      meta: [
-        row.task == null
-          ? ""
-          : row.taskTitle
-            ? t("inbox.linkedTask", {
-                task: taskId(row.task),
-                title: row.taskTitle,
-              })
-            : taskId(row.task),
-      ].filter(Boolean),
+      // Its title is one click away; the headline is the question.
+      meta: row.task == null ? [] : [taskId(row.task)],
       open: row.task == null ? undefined : () => openTask(row.task as number),
       items: [item],
     };
@@ -911,14 +901,27 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
           .then(() => toast(undoLabel));
       add({
         ...base,
+        to: {
+          handle: row.to,
+          kind: actors.byHandle.get(row.to)?.kind ?? null,
+        },
         title: q.question,
-        body: lines(...(handoff?.lines ?? []), expired && expiredHandoff),
+        body: expired ? expiredHandoff : undefined,
+        facts: handoff?.facts,
+        // The header already says who hands over to whom.
+        why: undefined,
+        ask:
+          row.handoff?.form !== "text" || row.handoff.capability
+            ? handoff?.meta.join(" · ")
+            : undefined,
+        askTone: "quiet",
         options:
           expired || row.decision || !handoffMine
             ? [dismiss(item)]
             : [
                 {
-                  label: text.once[0] as string,
+                  label: text.yes[0] as string,
+                  hint: t("desks.releaseHint", { to: row.to }),
                   tone: "primary",
                   swipe: "right",
                   arm: true,
@@ -1133,7 +1136,7 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
     cards.push({
       key: `request:${focusId}`,
       type: "request",
-      at: new Date(0).toISOString(),
+      at: "",
       eyebrow: text.eyebrow.settled,
       title: text.eyebrow.settled,
       body: failed(focusId)

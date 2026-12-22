@@ -16,7 +16,7 @@ import {
 } from "./useInboxSwipe";
 
 /**
- * The same cards as the stack, one line each, in the same order: for seeing
+ * The same cards as the stack in the same order: for seeing
  * everything at once. Nothing here knows a kind; a row is what a card says
  * about itself. The selected row answers to the arrow keys like the top card.
  */
@@ -159,19 +159,35 @@ function Row({
           )}
         </span>
         <span className="min-w-0 flex-1">
-          <span className="block truncate text-body font-medium text-text">
+          <span
+            title={card.title}
+            className={cx(
+              "text-body font-medium text-text",
+              card.type === "request"
+                ? "line-clamp-3 wrap-anywhere"
+                : "block truncate",
+            )}
+          >
             {card.title}
           </span>
+          {card.selection?.groups && (
+            <span
+              className="line-clamp-2 text-meta text-text-2 wrap-anywhere"
+              title={card.selection.choices.join(", ")}
+            >
+              {card.selection.choices.join(", ")}
+            </span>
+          )}
           <span className="block truncate text-meta text-text-2">
-            {card.from?.handle && (
+            {card.from?.handle && !card.selection?.groups && (
               <>
                 {card.from.handle}
                 {card.from.viaAgent &&
                   ` ${t("taskHandover.viaAgent", { agent: card.from.viaAgent })}`}
-                {" · "}
+                {card.at && " · "}
               </>
             )}
-            {timeAgo(card.at, undefined, language)}
+            {card.at && timeAgo(card.at, undefined, language)}
           </span>
           {armed && (
             <span

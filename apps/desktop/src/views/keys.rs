@@ -927,10 +927,8 @@ fn waiting(state: &State, me: &str) -> Option<El> {
         let (choices, fields) = state.request_choices(item);
         let mut actions = row().gap(8.0).center_y();
         for (index, choice) in choices.into_iter().enumerate() {
-            let armed = state.inbox_ui.armed(&item.id, index, state.shell.clock);
-            let caption = if armed { crate::i18n::messages::inbox_waiting_confirm_again().to_string() } else { choice.label.clone() };
             let (id, shown) = (item.id.clone(), choice.label.clone());
-            actions = actions.child(ghost(&format!("keys-waiting-{}-{index}", item.id), &caption, None, move |s, tx| {
+            actions = actions.child(ghost(&format!("keys-waiting-{}-{index}", item.id), &choice.label, None, move |s, tx| {
                 s.key_page_choice(&id, index, &shown, tx);
             }));
         }

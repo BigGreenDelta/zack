@@ -26,7 +26,7 @@ fn timeline_kinds() -> [(&'static str, &'static str, u8, &'static Icon); 10] {
     ("slack", messages::desktop_timeline_slack(), 3, &icons::LINK),
     ("commit", messages::desktop_timeline_commit(), 3, &icons::COMMAND),
     ("milestone", messages::desktop_timeline_milestone(), 1, &icons::FLAG),
-    ("decision", messages::desktop_timeline_decision(), 1, &icons::SPARK),
+    ("decision", messages::desktop_timeline_decision(), 1, &icons::BOT),
     ("note", messages::desktop_timeline_note(), 2, &icons::WIKI),
     ("done", messages::labels_status_done(), 3, &icons::CHECK),
     ("feedback", messages::labels_feedback(), 3, &icons::FLAG),

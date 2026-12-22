@@ -151,8 +151,14 @@ export function KeysPage() {
         meta={meta}
         actions={
           count > 0 && (
-            <Button icon={<IconPlus />} onClick={() => keys.act(openAdding)}>
-              {t("webKeys.hinzufuegen")}
+            <Button
+              icon={<IconPlus />}
+              className="max-[390px]:aspect-square max-[390px]:px-0"
+              onClick={() => keys.act(openAdding)}
+            >
+              <span className="max-[390px]:sr-only">
+                {t("webKeys.hinzufuegen")}
+              </span>
             </Button>
           )
         }
@@ -178,7 +184,7 @@ export function KeysPage() {
       )}
       {bundles.length > 0 && (
         <div className="mb-5">
-          <label className="well group/search flex h-11 w-full items-center gap-2.5 rounded-full px-3.5 text-text-2 transition-shadow duration-150 focus-within:shadow-[inset_0_0_0_1.5px_var(--color-strom),0_0_0_4px_rgb(111_157_255/0.22)]">
+          <label className="well group/search flex h-11 w-full items-center gap-2.5 rounded-full px-3.5 text-text-2 transition-shadow duration-150 focus-within:shadow-[inset_0_0_0_1.5px_var(--color-strom),0_0_0_4px_rgb(from_var(--color-strom)_r_g_b/0.22)]">
             <IconSearch size={15} className="shrink-0 text-text-3" />
             <input
               ref={searchRef}
@@ -391,7 +397,7 @@ function CompactBundleGroup({
               <span className="inline-flex items-center gap-1.5 text-meta text-text-2 tabular">
                 <span
                   aria-hidden="true"
-                  className="size-1.5 rounded-full bg-strom shadow-[0_0_8px_rgb(111_157_255/0.8)]"
+                  className="size-1.5 rounded-full bg-strom shadow-[0_0_8px_rgb(from_var(--color-strom)_r_g_b/0.8)]"
                 />
                 {live}{" "}
                 {live === 1 ? t("webKeys.freigabe") : t("webKeys.freigaben")}
@@ -548,7 +554,7 @@ function KeyLine({
             <>
               <span
                 aria-hidden="true"
-                className="mr-1.5 inline-block size-1.5 -translate-y-px rounded-full bg-strom shadow-[0_0_8px_rgb(111_157_255/0.8)]"
+                className="mr-1.5 inline-block size-1.5 -translate-y-px rounded-full bg-strom shadow-[0_0_8px_rgb(from_var(--color-strom)_r_g_b/0.8)]"
               />
               {t("webKeys.bis2", { grantee: grantee(next, me, language) })}{" "}
               {until(next.until ?? "", undefined, language)}

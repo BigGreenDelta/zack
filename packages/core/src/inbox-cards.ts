@@ -108,6 +108,7 @@ export type InboxRequestFacts = {
   handoff: {
     recoveredRunId?: string | null;
     capability?: string | null;
+    target?: string | null;
     ownerNotifiedAt?: string | null;
     form?: string | null;
   } | null;
@@ -312,10 +313,10 @@ export function requestAsks(
   // A hand-over waits for the person who reviews it, until decided.
   if (request.handoff && request.targetId && !tookOver)
     return expired || request.decision ? "no" : "now";
-  // Offered by its tag, it waits for an agent to claim it; the owner is asked
-  // only once nobody did (escalated, `ownerNotifiedAt`).
+  // An offline named agent or an unclaimed tag waits on agents until an
+  // explicit escalation asks the owner.
   if (
-    request.handoff?.capability &&
+    (request.handoff?.target || request.handoff?.capability) &&
     !request.targetId &&
     !request.handoff.ownerNotifiedAt
   )

@@ -431,6 +431,121 @@ pub fn dates_tomorrow_in(l: Lang) -> &'static str { match l { Lang::En => "Tomor
 pub fn dates_tomorrow() -> &'static str { dates_tomorrow_in(lang()) }
 pub fn dates_yesterday_in(l: Lang) -> &'static str { match l { Lang::En => "Yesterday", Lang::De => "Gestern" } }
 pub fn dates_yesterday() -> &'static str { dates_yesterday_in(lang()) }
+pub fn desks_all_waiting_in(l: Lang) -> &'static str { match l { Lang::En => "Everything that waits for you", Lang::De => "Alles, was auf dich wartet" } }
+pub fn desks_all_waiting() -> &'static str { desks_all_waiting_in(lang()) }
+pub fn desks_asks_in(l: Lang) -> &'static str { match l { Lang::En => "waits for you", Lang::De => "wartet auf dich" } }
+pub fn desks_asks() -> &'static str { desks_asks_in(lang()) }
+#[allow(unused_variables)]
+pub fn desks_blocked_by_in<T0: std::fmt::Display>(l: Lang, v_reason: T0) -> String { match l { Lang::En => ["Waits: ".to_string(), v_reason.to_string()].concat(), Lang::De => ["Wartet: ".to_string(), v_reason.to_string()].concat() } }
+pub fn desks_blocked_by<T0: std::fmt::Display>(v_reason: T0) -> String { desks_blocked_by_in(lang(), v_reason) }
+pub fn desks_by_project_in(l: Lang) -> &'static str { match l { Lang::En => "By project", Lang::De => "Nach Projekt" } }
+pub fn desks_by_project() -> &'static str { desks_by_project_in(lang()) }
+pub fn desks_by_state_in(l: Lang) -> &'static str { match l { Lang::En => "By state", Lang::De => "Nach Stand" } }
+pub fn desks_by_state() -> &'static str { desks_by_state_in(lang()) }
+pub fn desks_close_team_in(l: Lang) -> &'static str { match l { Lang::En => "Close team", Lang::De => "Team schließen" } }
+pub fn desks_close_team() -> &'static str { desks_close_team_in(lang()) }
+pub fn desks_connect_in(l: Lang) -> &'static str { match l { Lang::En => "Connect an agent", Lang::De => "Agent verbinden" } }
+pub fn desks_connect() -> &'static str { desks_connect_in(lang()) }
+pub fn desks_connect_hint_in(l: Lang) -> &'static str { match l { Lang::En => "One prompt is enough, for any agent.", Lang::De => "Ein Prompt genügt, für jeden Agent." } }
+pub fn desks_connect_hint() -> &'static str { desks_connect_hint_in(lang()) }
+pub fn desks_done_today_in(l: Lang) -> &'static str { match l { Lang::En => "Done today", Lang::De => "Heute erledigt" } }
+pub fn desks_done_today() -> &'static str { desks_done_today_in(lang()) }
+pub fn desks_drafts_in(l: Lang) -> &'static str { match l { Lang::En => "Drafts", Lang::De => "Entwürfe" } }
+pub fn desks_drafts() -> &'static str { desks_drafts_in(lang()) }
+#[allow(unused_variables)]
+pub fn desks_drop_hint_in<T0: std::fmt::Display>(l: Lang, v_name: T0) -> String { match l { Lang::En => ["Drop to hand it to ".to_string(), v_name.to_string()].concat(), Lang::De => ["Loslassen gibt sie an ".to_string(), v_name.to_string()].concat() } }
+pub fn desks_drop_hint<T0: std::fmt::Display>(v_name: T0) -> String { desks_drop_hint_in(lang(), v_name) }
+pub fn desks_everything_in(l: Lang) -> &'static str { match l { Lang::En => "All", Lang::De => "Alle" } }
+pub fn desks_everything() -> &'static str { desks_everything_in(lang()) }
+pub fn desks_filters_in(l: Lang) -> &'static str { match l { Lang::En => "List with filters", Lang::De => "Liste mit Filtern" } }
+pub fn desks_filters() -> &'static str { desks_filters_in(lang()) }
+pub fn desks_free_in(l: Lang) -> &'static str { match l { Lang::En => "Free desk", Lang::De => "Freier Platz" } }
+pub fn desks_free() -> &'static str { desks_free_in(lang()) }
+pub fn desks_hands_in(l: Lang) -> &'static str { match l { Lang::En => "hands over", Lang::De => "übergibt" } }
+pub fn desks_hands() -> &'static str { desks_hands_in(lang()) }
+#[allow(unused_variables)]
+pub fn desks_hands_short_in<T0: std::fmt::Display>(l: Lang, v_to: T0) -> String { match l { Lang::En => ["to ".to_string(), v_to.to_string()].concat(), Lang::De => ["an ".to_string(), v_to.to_string()].concat() } }
+pub fn desks_hands_short<T0: std::fmt::Display>(v_to: T0) -> String { desks_hands_short_in(lang(), v_to) }
+#[allow(unused_variables)]
+pub fn desks_hands_to_in<T0: std::fmt::Display>(l: Lang, v_to: T0) -> String { match l { Lang::En => ["Hands over to ".to_string(), v_to.to_string()].concat(), Lang::De => ["Übergibt an ".to_string(), v_to.to_string()].concat() } }
+pub fn desks_hands_to<T0: std::fmt::Display>(v_to: T0) -> String { desks_hands_to_in(lang(), v_to) }
+#[allow(unused_variables)]
+pub fn desks_holds_up_in(l: Lang, v_count: i64) -> String { match l { Lang::En => [{ if v_count.abs() == 1 { ["holds up ".to_string(), int(l, v_count)].concat() } else { ["holds up ".to_string(), int(l, v_count)].concat() } }].concat(), Lang::De => [{ if v_count.abs() == 1 { ["hält ".to_string(), int(l, v_count), " auf".to_string()].concat() } else { ["hält ".to_string(), int(l, v_count), " auf".to_string()].concat() } }].concat() } }
+pub fn desks_holds_up(v_count: i64) -> String { desks_holds_up_in(lang(), v_count) }
+pub fn desks_idle_in(l: Lang) -> &'static str { match l { Lang::En => "free", Lang::De => "frei" } }
+pub fn desks_idle() -> &'static str { desks_idle_in(lang()) }
+pub fn desks_label_in(l: Lang) -> &'static str { match l { Lang::En => "Team and agents", Lang::De => "Team und Agents" } }
+pub fn desks_label() -> &'static str { desks_label_in(lang()) }
+pub fn desks_look_dark_in(l: Lang) -> &'static str { match l { Lang::En => "Dark look", Lang::De => "Dunkles Aussehen" } }
+pub fn desks_look_dark() -> &'static str { desks_look_dark_in(lang()) }
+pub fn desks_look_light_in(l: Lang) -> &'static str { match l { Lang::En => "Light look", Lang::De => "Helles Aussehen" } }
+pub fn desks_look_light() -> &'static str { desks_look_light_in(lang()) }
+pub fn desks_my_day_in(l: Lang) -> &'static str { match l { Lang::En => "Today", Lang::De => "Heute" } }
+pub fn desks_my_day() -> &'static str { desks_my_day_in(lang()) }
+pub fn desks_needs_release_in(l: Lang) -> &'static str { match l { Lang::En => "The hand-over is ready. Only your release is missing.", Lang::De => "Die Übergabe steht bereit. Es fehlt nur deine Freigabe." } }
+pub fn desks_needs_release() -> &'static str { desks_needs_release_in(lang()) }
+pub fn desks_needs_you_in(l: Lang) -> &'static str { match l { Lang::En => "Needs you", Lang::De => "Braucht dich" } }
+pub fn desks_needs_you() -> &'static str { desks_needs_you_in(lang()) }
+pub fn desks_new_task_in(l: Lang) -> &'static str { match l { Lang::En => "New task, for example: Mia sends …", Lang::De => "Neue Aufgabe, zum Beispiel: Mia soll …" } }
+pub fn desks_new_task() -> &'static str { desks_new_task_in(lang()) }
+#[allow(unused_variables)]
+pub fn desks_next_up_in<T0: std::fmt::Display>(l: Lang, v_title: T0) -> String { match l { Lang::En => ["Next up: ".to_string(), v_title.to_string()].concat(), Lang::De => ["Als Nächstes: ".to_string(), v_title.to_string()].concat() } }
+pub fn desks_next_up<T0: std::fmt::Display>(v_title: T0) -> String { desks_next_up_in(lang(), v_title) }
+pub fn desks_no_project_in(l: Lang) -> &'static str { match l { Lang::En => "Without a project", Lang::De => "Ohne Projekt" } }
+pub fn desks_no_project() -> &'static str { desks_no_project_in(lang()) }
+pub fn desks_nothing_open_in(l: Lang) -> &'static str { match l { Lang::En => "Nothing open", Lang::De => "Nichts offen" } }
+pub fn desks_nothing_open() -> &'static str { desks_nothing_open_in(lang()) }
+#[allow(unused_variables)]
+pub fn desks_only_tasks_of_in<T0: std::fmt::Display>(l: Lang, v_name: T0) -> String { match l { Lang::En => ["Only ".to_string(), v_name.to_string()].concat(), Lang::De => ["Nur ".to_string(), v_name.to_string()].concat() } }
+pub fn desks_only_tasks_of<T0: std::fmt::Display>(v_name: T0) -> String { desks_only_tasks_of_in(lang(), v_name) }
+pub fn desks_open_team_in(l: Lang) -> &'static str { match l { Lang::En => "Open the team room", Lang::De => "Team-Raum öffnen" } }
+pub fn desks_open_team() -> &'static str { desks_open_team_in(lang()) }
+pub fn desks_places_in(l: Lang) -> &'static str { match l { Lang::En => "More places", Lang::De => "Mehr" } }
+pub fn desks_places() -> &'static str { desks_places_in(lang()) }
+pub fn desks_questions_in(l: Lang) -> &'static str { match l { Lang::En => "For you", Lang::De => "Für dich" } }
+pub fn desks_questions() -> &'static str { desks_questions_in(lang()) }
+pub fn desks_read_in(l: Lang) -> &'static str { match l { Lang::En => "Read", Lang::De => "Lesen" } }
+pub fn desks_read() -> &'static str { desks_read_in(lang()) }
+#[allow(unused_variables)]
+pub fn desks_release_hint_in<T0: std::fmt::Display>(l: Lang, v_to: T0) -> String { match l { Lang::En => ["Only this once. ".to_string(), v_to.to_string(), " then goes on.".to_string()].concat(), Lang::De => ["Nur dieses Mal. ".to_string(), v_to.to_string(), " macht dann weiter.".to_string()].concat() } }
+pub fn desks_release_hint<T0: std::fmt::Display>(v_to: T0) -> String { desks_release_hint_in(lang(), v_to) }
+pub fn desks_released_in(l: Lang) -> &'static str { match l { Lang::En => "Released", Lang::De => "Freigegeben" } }
+pub fn desks_released() -> &'static str { desks_released_in(lang()) }
+pub fn desks_room_empty_in(l: Lang) -> &'static str { match l { Lang::En => "Nobody waits for you.", Lang::De => "Niemand wartet auf dich." } }
+pub fn desks_room_empty() -> &'static str { desks_room_empty_in(lang()) }
+pub fn desks_room_empty_hint_in(l: Lang) -> &'static str { match l { Lang::En => "Everyone sits at their own work.", Lang::De => "Alle sitzen an ihrer Arbeit." } }
+pub fn desks_room_empty_hint() -> &'static str { desks_room_empty_hint_in(lang()) }
+pub fn desks_show_all_in(l: Lang) -> &'static str { match l { Lang::En => "Show all", Lang::De => "Alle zeigen" } }
+pub fn desks_show_all() -> &'static str { desks_show_all_in(lang()) }
+#[allow(unused_variables)]
+pub fn desks_step_in<T0: std::fmt::Display, T1: std::fmt::Display>(l: Lang, v_step: T0, v_total: T1) -> String { match l { Lang::En => [v_step.to_string(), " of ".to_string(), v_total.to_string()].concat(), Lang::De => [v_step.to_string(), " von ".to_string(), v_total.to_string()].concat() } }
+pub fn desks_step<T0: std::fmt::Display, T1: std::fmt::Display>(v_step: T0, v_total: T1) -> String { desks_step_in(lang(), v_step, v_total) }
+#[allow(unused_variables)]
+pub fn desks_tasks_of_in<T0: std::fmt::Display>(l: Lang, v_name: T0) -> String { match l { Lang::En => [v_name.to_string(), ": open tasks".to_string()].concat(), Lang::De => [v_name.to_string(), ": offene Aufgaben".to_string()].concat() } }
+pub fn desks_tasks_of<T0: std::fmt::Display>(v_name: T0) -> String { desks_tasks_of_in(lang(), v_name) }
+pub fn desks_team_in(l: Lang) -> &'static str { match l { Lang::En => "Team", Lang::De => "Team" } }
+pub fn desks_team() -> &'static str { desks_team_in(lang()) }
+pub fn desks_waiting_group_in(l: Lang) -> &'static str { match l { Lang::En => "Waiting", Lang::De => "Wartet" } }
+pub fn desks_waiting_group() -> &'static str { desks_waiting_group_in(lang()) }
+pub fn desks_waits_in(l: Lang) -> &'static str { match l { Lang::En => "waits", Lang::De => "wartet" } }
+pub fn desks_waits() -> &'static str { desks_waits_in(lang()) }
+#[allow(unused_variables)]
+pub fn desks_waits_for_in<T0: std::fmt::Display>(l: Lang, v_title: T0) -> String { match l { Lang::En => ["Waits for you: ".to_string(), v_title.to_string()].concat(), Lang::De => ["Wartet auf dich: ".to_string(), v_title.to_string()].concat() } }
+pub fn desks_waits_for<T0: std::fmt::Display>(v_title: T0) -> String { desks_waits_for_in(lang(), v_title) }
+pub fn desks_waits_for_you_in(l: Lang) -> &'static str { match l { Lang::En => "Waits for your decision", Lang::De => "Wartet auf deine Entscheidung" } }
+pub fn desks_waits_for_you() -> &'static str { desks_waits_for_you_in(lang()) }
+pub fn desks_walks_back_in(l: Lang) -> &'static str { match l { Lang::En => "Goes back to work", Lang::De => "Geht zurück an die Arbeit" } }
+pub fn desks_walks_back() -> &'static str { desks_walks_back_in(lang()) }
+pub fn desks_works_in(l: Lang) -> &'static str { match l { Lang::En => "works", Lang::De => "arbeitet" } }
+pub fn desks_works() -> &'static str { desks_works_in(lang()) }
+#[allow(unused_variables)]
+pub fn desks_wrote_in<T0: std::fmt::Display>(l: Lang, v_name: T0) -> String { match l { Lang::En => [v_name.to_string(), " wrote to you".to_string()].concat(), Lang::De => [v_name.to_string(), " hat dir geschrieben".to_string()].concat() } }
+pub fn desks_wrote<T0: std::fmt::Display>(v_name: T0) -> String { desks_wrote_in(lang(), v_name) }
+pub fn desks_you_in(l: Lang) -> &'static str { match l { Lang::En => "You", Lang::De => "Du" } }
+pub fn desks_you() -> &'static str { desks_you_in(lang()) }
+#[allow(unused_variables)]
+pub fn desks_yours_in(l: Lang, v_count: i64) -> String { match l { Lang::En => [{ if v_count == 0 { ["Nothing waits".to_string()].concat() } else { [int(l, v_count), " for you".to_string()].concat() } }].concat(), Lang::De => [{ if v_count == 0 { ["Nichts wartet".to_string()].concat() } else { [int(l, v_count), " für dich".to_string()].concat() } }].concat() } }
+pub fn desks_yours(v_count: i64) -> String { desks_yours_in(lang(), v_count) }
 pub fn desktop_activity_accepted_in(l: Lang) -> &'static str { match l { Lang::En => "Accepted", Lang::De => "Angenommen" } }
 pub fn desktop_activity_accepted() -> &'static str { desktop_activity_accepted_in(lang()) }
 pub fn desktop_activity_adopted_in(l: Lang) -> &'static str { match l { Lang::En => "Accepted", Lang::De => "Übernommen" } }
@@ -6098,6 +6213,9 @@ pub fn desktop_settings_test_notification_in(l: Lang) -> &'static str { match l 
 pub fn desktop_settings_test_notification() -> &'static str { desktop_settings_test_notification_in(lang()) }
 pub fn desktop_settings_test_sent_in(l: Lang) -> &'static str { match l { Lang::En => "Test sent.", Lang::De => "Test gesendet." } }
 pub fn desktop_settings_test_sent() -> &'static str { desktop_settings_test_sent_in(lang()) }
+#[allow(unused_variables)]
+pub fn desktop_shell_agent_of_in<T0: std::fmt::Display>(l: Lang, v_name: T0) -> String { match l { Lang::En => [v_name.to_string(), "'s agent".to_string()].concat(), Lang::De => ["Agent von ".to_string(), v_name.to_string()].concat() } }
+pub fn desktop_shell_agent_of<T0: std::fmt::Display>(v_name: T0) -> String { desktop_shell_agent_of_in(lang(), v_name) }
 pub fn desktop_shell_approve_draft_in(l: Lang) -> &'static str { match l { Lang::En => "Approve draft", Lang::De => "Entwurf freigeben" } }
 pub fn desktop_shell_approve_draft() -> &'static str { desktop_shell_approve_draft_in(lang()) }
 pub fn desktop_shell_assign_in(l: Lang) -> &'static str { match l { Lang::En => "Assign …", Lang::De => "Zuweisen …" } }
@@ -6108,26 +6226,71 @@ pub fn desktop_shell_block_in(l: Lang) -> &'static str { match l { Lang::En => "
 pub fn desktop_shell_block() -> &'static str { desktop_shell_block_in(lang()) }
 pub fn desktop_shell_change_priority_in(l: Lang) -> &'static str { match l { Lang::En => "Change priority …", Lang::De => "Priorität ändern …" } }
 pub fn desktop_shell_change_priority() -> &'static str { desktop_shell_change_priority_in(lang()) }
+#[allow(unused_variables)]
+pub fn desktop_shell_demo_endless_in<T0: std::fmt::Display>(l: Lang, v_number: T0) -> String { match l { Lang::En => ["Compare all glaze samples of the past two firing seasons with the notes from the workshop and write down what is missing (".to_string(), v_number.to_string(), ")".to_string()].concat(), Lang::De => ["Alle Glasurproben der letzten beiden Brennperioden mit den Werkstattnotizen vergleichen und aufschreiben, was noch fehlt (".to_string(), v_number.to_string(), ")".to_string()].concat() } }
+pub fn desktop_shell_demo_endless<T0: std::fmt::Display>(v_number: T0) -> String { desktop_shell_demo_endless_in(lang(), v_number) }
+pub fn desktop_shell_demo_handover_in(l: Lang) -> &'static str { match l { Lang::En => "The measurements are done. Hand over to codex-toni?", Lang::De => "Die Messwerte liegen vor. An codex-toni übergeben?" } }
+pub fn desktop_shell_demo_handover() -> &'static str { desktop_shell_demo_handover_in(lang()) }
+pub fn desktop_shell_demo_handover_proof_in(l: Lang) -> &'static str { match l { Lang::En => "The import runs through once without an error.", Lang::De => "Der Import läuft einmal ohne Fehler durch." } }
+pub fn desktop_shell_demo_handover_proof() -> &'static str { desktop_shell_demo_handover_proof_in(lang()) }
+pub fn desktop_shell_demo_handover_why_in(l: Lang) -> &'static str { match l { Lang::En => "Twelve firings are measured and checked.", Lang::De => "Zwölf Brände sind gemessen und geprüft." } }
+pub fn desktop_shell_demo_handover_why() -> &'static str { desktop_shell_demo_handover_why_in(lang()) }
+pub fn desktop_shell_demo_import_in(l: Lang) -> &'static str { match l { Lang::En => "Read the measurements into Glutbogen", Lang::De => "Messwerte in Glutbogen einlesen" } }
+pub fn desktop_shell_demo_import() -> &'static str { desktop_shell_demo_import_in(lang()) }
+pub fn desktop_shell_demo_labels_in(l: Lang) -> &'static str { match l { Lang::En => "Write shelf labels for the Tonregal", Lang::De => "Regaltexte für das Tonregal schreiben" } }
+pub fn desktop_shell_demo_labels() -> &'static str { desktop_shell_demo_labels_in(lang()) }
+pub fn desktop_shell_demo_long_in(l: Lang) -> &'static str { match l { Lang::En => "A short paragraph each", Lang::De => "Je ein kurzer Absatz" } }
+pub fn desktop_shell_demo_long() -> &'static str { desktop_shell_demo_long_in(lang()) }
+pub fn desktop_shell_demo_measure_in(l: Lang) -> &'static str { match l { Lang::En => "Measure kiln temperatures with the new sensors", Lang::De => "Ofentemperaturen mit den neuen Sensoren messen" } }
+pub fn desktop_shell_demo_measure() -> &'static str { desktop_shell_demo_measure_in(lang()) }
+pub fn desktop_shell_demo_photos_in(l: Lang) -> &'static str { match l { Lang::En => "Cut the workshop photos for the brochure", Lang::De => "Werkstattfotos für die Broschüre zuschneiden" } }
+pub fn desktop_shell_demo_photos() -> &'static str { desktop_shell_demo_photos_in(lang()) }
+pub fn desktop_shell_demo_question_in(l: Lang) -> &'static str { match l { Lang::En => "How long should the shelf labels be?", Lang::De => "Wie lang sollen die Regaltexte werden?" } }
+pub fn desktop_shell_demo_question() -> &'static str { desktop_shell_demo_question_in(lang()) }
+pub fn desktop_shell_demo_question_meanwhile_in(l: Lang) -> &'static str { match l { Lang::En => "I am sorting the glazes meanwhile.", Lang::De => "Ich sortiere solange die Glasuren." } }
+pub fn desktop_shell_demo_question_meanwhile() -> &'static str { desktop_shell_demo_question_meanwhile_in(lang()) }
+pub fn desktop_shell_demo_question_why_in(l: Lang) -> &'static str { match l { Lang::En => "Short texts fit on the small cards.", Lang::De => "Kurze Texte passen auf die kleinen Karten." } }
+pub fn desktop_shell_demo_question_why() -> &'static str { desktop_shell_demo_question_why_in(lang()) }
+pub fn desktop_shell_demo_short_in(l: Lang) -> &'static str { match l { Lang::En => "One sentence each", Lang::De => "Je ein Satz" } }
+pub fn desktop_shell_demo_short() -> &'static str { desktop_shell_demo_short_in(lang()) }
 pub fn desktop_shell_details_in(l: Lang) -> &'static str { match l { Lang::En => "Open details", Lang::De => "Details öffnen" } }
 pub fn desktop_shell_details() -> &'static str { desktop_shell_details_in(lang()) }
 pub fn desktop_shell_discard_draft_in(l: Lang) -> &'static str { match l { Lang::En => "Discard draft", Lang::De => "Entwurf verwerfen" } }
 pub fn desktop_shell_discard_draft() -> &'static str { desktop_shell_discard_draft_in(lang()) }
 pub fn desktop_shell_done_in(l: Lang) -> &'static str { match l { Lang::En => "Mark as done", Lang::De => "Als erledigt markieren" } }
 pub fn desktop_shell_done() -> &'static str { desktop_shell_done_in(lang()) }
+pub fn desktop_shell_drop_here_in(l: Lang) -> &'static str { match l { Lang::En => "Drop it here", Lang::De => "Hier ablegen" } }
+pub fn desktop_shell_drop_here() -> &'static str { desktop_shell_drop_here_in(lang()) }
+#[allow(unused_variables)]
+pub fn desktop_shell_drop_on_desk_in<T0: std::fmt::Display>(l: Lang, v_name: T0) -> String { match l { Lang::En => ["To hand ".to_string(), v_name.to_string(), " a task, drag it onto their desk.".to_string()].concat(), Lang::De => ["Zum Übergeben eine Aufgabe auf den Schreibtisch von ".to_string(), v_name.to_string(), " ziehen.".to_string()].concat() } }
+pub fn desktop_shell_drop_on_desk<T0: std::fmt::Display>(v_name: T0) -> String { desktop_shell_drop_on_desk_in(lang(), v_name) }
+pub fn desktop_shell_lately_in(l: Lang) -> &'static str { match l { Lang::En => "Lately", Lang::De => "Zuletzt" } }
+pub fn desktop_shell_lately() -> &'static str { desktop_shell_lately_in(lang()) }
 pub fn desktop_shell_move_project_in(l: Lang) -> &'static str { match l { Lang::En => "Move to another project …", Lang::De => "In anderes Projekt …" } }
 pub fn desktop_shell_move_project() -> &'static str { desktop_shell_move_project_in(lang()) }
+#[allow(unused_variables)]
+pub fn desktop_shell_open_tasks_in(l: Lang, v_count: i64) -> String { match l { Lang::En => [{ if v_count.abs() == 1 { [int(l, v_count), " open task".to_string()].concat() } else { [int(l, v_count), " open tasks".to_string()].concat() } }].concat(), Lang::De => [{ if v_count.abs() == 1 { [int(l, v_count), " offene Aufgabe".to_string()].concat() } else { [int(l, v_count), " offene Aufgaben".to_string()].concat() } }].concat() } }
+pub fn desktop_shell_open_tasks(v_count: i64) -> String { desktop_shell_open_tasks_in(lang(), v_count) }
 pub fn desktop_shell_pause_in(l: Lang) -> &'static str { match l { Lang::En => "Pause", Lang::De => "Pausieren" } }
 pub fn desktop_shell_pause() -> &'static str { desktop_shell_pause_in(lang()) }
 pub fn desktop_shell_plan_in(l: Lang) -> &'static str { match l { Lang::En => "Plan for a day …", Lang::De => "Für Tag einplanen …" } }
 pub fn desktop_shell_plan() -> &'static str { desktop_shell_plan_in(lang()) }
+#[allow(unused_variables)]
+pub fn desktop_shell_runs_in(l: Lang, v_count: i64) -> String { match l { Lang::En => [{ if v_count == 0 { ["No agent runs".to_string()].concat() } else if v_count.abs() == 1 { [int(l, v_count), " agent run".to_string()].concat() } else { [int(l, v_count), " agent runs".to_string()].concat() } }].concat(), Lang::De => [{ if v_count == 0 { ["Keine Agent-Läufe".to_string()].concat() } else if v_count.abs() == 1 { [int(l, v_count), " Agent-Lauf".to_string()].concat() } else { [int(l, v_count), " Agent-Läufe".to_string()].concat() } }].concat() } }
+pub fn desktop_shell_runs(v_count: i64) -> String { desktop_shell_runs_in(lang(), v_count) }
 pub fn desktop_shell_set_due_in(l: Lang) -> &'static str { match l { Lang::En => "Set due date …", Lang::De => "Fällig setzen …" } }
 pub fn desktop_shell_set_due() -> &'static str { desktop_shell_set_due_in(lang()) }
+pub fn desktop_shell_show_card_in(l: Lang) -> &'static str { match l { Lang::En => "Show the card", Lang::De => "Karte zeigen" } }
+pub fn desktop_shell_show_card() -> &'static str { desktop_shell_show_card_in(lang()) }
 pub fn desktop_shell_start_in(l: Lang) -> &'static str { match l { Lang::En => "Start", Lang::De => "Starten" } }
 pub fn desktop_shell_start() -> &'static str { desktop_shell_start_in(lang()) }
 pub fn desktop_shell_tomorrow_in(l: Lang) -> &'static str { match l { Lang::En => "Move to tomorrow", Lang::De => "Auf morgen setzen" } }
 pub fn desktop_shell_tomorrow() -> &'static str { desktop_shell_tomorrow_in(lang()) }
 pub fn desktop_shell_trash_in(l: Lang) -> &'static str { match l { Lang::En => "Move to Trash", Lang::De => "In den Papierkorb" } }
 pub fn desktop_shell_trash() -> &'static str { desktop_shell_trash_in(lang()) }
+#[allow(unused_variables)]
+pub fn desktop_shell_unassigned_in(l: Lang, v_count: i64) -> String { match l { Lang::En => [{ if v_count.abs() == 1 { [int(l, v_count), " task without anyone".to_string()].concat() } else { [int(l, v_count), " tasks without anyone".to_string()].concat() } }].concat(), Lang::De => [{ if v_count.abs() == 1 { [int(l, v_count), " Aufgabe ohne Person".to_string()].concat() } else { [int(l, v_count), " Aufgaben ohne Person".to_string()].concat() } }].concat() } }
+pub fn desktop_shell_unassigned(v_count: i64) -> String { desktop_shell_unassigned_in(lang(), v_count) }
 pub fn desktop_shell_unblock_in(l: Lang) -> &'static str { match l { Lang::En => "Clear blocker", Lang::De => "Blocker aufheben" } }
 pub fn desktop_shell_unblock() -> &'static str { desktop_shell_unblock_in(lang()) }
 pub fn desktop_shortcuts_all_board_in(l: Lang) -> &'static str { match l { Lang::En => "All: board", Lang::De => "Alle: Board" } }
@@ -11280,13 +11443,13 @@ pub fn settings_language_hint_in(l: Lang) -> &'static str { match l { Lang::En =
 pub fn settings_language_hint() -> &'static str { settings_language_hint_in(lang()) }
 pub fn settings_look_in(l: Lang) -> &'static str { match l { Lang::En => "Look", Lang::De => "Darstellung" } }
 pub fn settings_look() -> &'static str { settings_look_in(lang()) }
-pub fn settings_look_dark_in(l: Lang) -> &'static str { match l { Lang::En => "Plain dark", Lang::De => "Schlicht dunkel" } }
+pub fn settings_look_auto_in(l: Lang) -> &'static str { match l { Lang::En => "Like the device", Lang::De => "Wie das Gerät" } }
+pub fn settings_look_auto() -> &'static str { settings_look_auto_in(lang()) }
+pub fn settings_look_dark_in(l: Lang) -> &'static str { match l { Lang::En => "Dark", Lang::De => "Dunkel" } }
 pub fn settings_look_dark() -> &'static str { settings_look_dark_in(lang()) }
-pub fn settings_look_glut_in(l: Lang) -> &'static str { match l { Lang::En => "Glow", Lang::De => "Glut" } }
-pub fn settings_look_glut() -> &'static str { settings_look_glut_in(lang()) }
-pub fn settings_look_hint_in(l: Lang) -> &'static str { match l { Lang::En => "Glow is glass over coloured light. Plain is flat, without backgrounds or effects.", Lang::De => "Glut ist Glas über farbigem Licht. Schlicht ist flach, ohne Hintergründe und Effekte." } }
+pub fn settings_look_hint_in(l: Lang) -> &'static str { match l { Lang::En => "Glass over liquid metal, light or dark. By default it follows this device.", Lang::De => "Glas über flüssigem Metall, hell oder dunkel. Ohne Auswahl richtet es sich nach diesem Gerät." } }
 pub fn settings_look_hint() -> &'static str { settings_look_hint_in(lang()) }
-pub fn settings_look_light_in(l: Lang) -> &'static str { match l { Lang::En => "Plain light", Lang::De => "Schlicht hell" } }
+pub fn settings_look_light_in(l: Lang) -> &'static str { match l { Lang::En => "Light", Lang::De => "Hell" } }
 pub fn settings_look_light() -> &'static str { settings_look_light_in(lang()) }
 pub fn settings_meetings_in(l: Lang) -> &'static str { match l { Lang::En => "Meetings", Lang::De => "Meetings" } }
 pub fn settings_meetings() -> &'static str { settings_meetings_in(lang()) }

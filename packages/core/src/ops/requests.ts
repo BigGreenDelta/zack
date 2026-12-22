@@ -40,6 +40,7 @@ import {
   harnessSession,
   inboxItem,
   keyBundle,
+  keyLease,
   request,
   type StandNotes,
   sessionSubject,
@@ -410,18 +411,20 @@ async function answerOrigins(ctx: OpContext, rows: Request[]) {
           // A key card's outcome is what the answer did to its leases. An
           // extension over several collections flushes each earlier lease as
           // its own event of the same answer: same moment, same actor.
-          keys: row.approval?.review
-            ? await keyReviewOutcome(
-                ctx.db,
-                events
-                  .filter(
-                    (other) =>
-                      other.at === entry.at && other.actorId === entry.actorId,
-                  )
-                  .flatMap((other) => other.changes),
-                row.id,
-              )
-            : null,
+          keys:
+            row.approval?.review && row.verdict
+              ? await keyReviewOutcome(
+                  ctx.db,
+                  events
+                    .filter(
+                      (other) =>
+                        other.at === entry.at &&
+                        other.actorId === entry.actorId,
+                    )
+                    .flatMap((other) => other.changes),
+                  row.id,
+                )
+              : null,
         });
     }
   return origins;
@@ -1091,11 +1094,19 @@ const list = defineOp({
                 unanswered,
                 requestTaskAvailable(request.taskId),
                 or(
-                  gt(request.deadline, ctx.now.toISOString()),
+                  sql`not ${requestExpiredSql(ctx.now)}`,
+                  // A late answer still reaches the agent for an ordinary
+                  // question or a text hand-over escalated to its owner.
                   and(
                     isNull(request.approval),
+                    isNull(request.action),
                     isNull(request.prompt),
+                    isNull(request.recoveryRunId),
                     isNull(request.targetId),
+                    or(
+                      isNull(request.handoff),
+                      sql`${request.handoff}->>'form' = 'text' and ${request.handoff}->>'ownerNotifiedAt' is not null`,
+                    ),
                   ),
                 ),
               )
@@ -1188,6 +1199,29 @@ export async function closeTaskRequests(ctx: RunContext, taskId: string) {
   for (const row of active)
     await requireRecordChange(ctx.db, async () => areas, "request", row, row);
   const now = ctx.now.toISOString();
+  // A key wait follows the entire batch, including parts that have no
+  // review card of their own yet. None can advance once the task closes.
+  const batches = active.flatMap((row) => keyReviewBatch(row.approval) ?? []);
+  if (batches.length) {
+    const pending = await ctx.db
+      .select()
+      .from(keyLease)
+      .where(
+        and(
+          inArray(keyLease.batchId, batches),
+          inArray(keyLease.stage, ["person", "owner"]),
+          isNull(keyLease.revokedAt),
+          sql`(${keyLease.context}->>'deadline')::timestamptz > ${now}::timestamptz`,
+        ),
+      );
+    for (const lease of pending)
+      await ctx.audit.update(
+        "key_lease",
+        lease,
+        { revokedAt: now, reviewId: null },
+        true,
+      );
+  }
   for (const row of active) {
     await updateRequest(
       ctx,
@@ -1449,7 +1483,7 @@ const answer = defineOp({
       review && approvedKeys && offeredKeys(review.keys, approvedKeys);
     if (
       approvedKeys &&
-      (!approved ||
+      (!approved?.length ||
         verdict !== "yes" ||
         new Set(approved).size !== approved.length)
     )
@@ -1491,6 +1525,8 @@ const answer = defineOp({
       }
     } else if (verdict && !(row.action && verdict === "no"))
       validation("Only a Freigabe takes a verdict.");
+    if (row.action && state(row, ctx.now) === "fallback")
+      conflict("This takeover is closed. The agent is no longer waiting.");
     // A takeover is done (reply Erledigt) or cannot be done: verdict no with
     // the reason as reply. Either releases the agent that waits on it.
     if (
@@ -2613,12 +2649,10 @@ const handoff = defineOp({
  * card's link and what to do with it, like any request to a person.
  */
 function handedOff(ctx: OpContext, row: Request) {
-  // A person decides: the target's owner was asked, or no agent took a
-  // tagged need and it went to the owner. An offline target is no card.
-  const person =
-    !row.decision && (row.targetId !== null || !!row.handoff?.ownerNotifiedAt);
-  if (person) return withCard(ctx, row);
-  // Agents take it from the open needs: no person's card to pass on yet.
+  // Retries can find a settled hand-over. Send the waiting instructions
+  // only while the Inbox actually asks the person to decide.
+  if (requestRole(row, row.reviewerId ?? row.ownerId, ctx.now) === "blocker")
+    return withCard(ctx, row);
   const { url: _card, ...shown } = presentation(row, ctx.now, ctx.origin);
   return shown;
 }

@@ -500,7 +500,7 @@ fn comment_view(state: &State, data: Option<&crate::api::Snapshot>, task: &Task,
     let mut head = row().gap(8.0).center_y();
     if agent {
         head = head
-            .child(icon(&icons::SPARK, 10.0, text_2()).label(messages::labels_weight_easy_hint()))
+            .child(icon(&icons::BOT, 10.0, text_2()).label(messages::labels_weight_easy_hint()))
             .child(label(name, MONO.lh(18.0), text_1()));
     } else {
         head = head.child(label(name, META_STRONG, text_1()));

@@ -2,16 +2,14 @@ import { useLocation } from "@tanstack/react-router";
 import { memo, type ReactNode, useState } from "react";
 import { useLanguage, useT } from "../i18n";
 import { useAreaOn } from "../shell/areas";
-import { ActorName, Avatar } from "../ui/Avatar";
-import { Bead } from "../ui/Bead";
+import { Avatar } from "../ui/Avatar";
 import { Button } from "../ui/Button";
-import { Chip } from "../ui/Chip";
 import { cx } from "../ui/cx";
 import { IconMic } from "../ui/icons";
 import { type RingState, ringState, StateRing } from "../ui/StateRing";
 import { useSwipe } from "../ui/useSwipe";
 import { TaskRunStatus } from "./AgentRuns";
-import { blockerText, decisionLabel, sideKey } from "./labels";
+import { blockerText, decisionLabel } from "./labels";
 import {
   type Actor,
   daysLeft,
@@ -51,7 +49,7 @@ export function TaskCheck({
         event.stopPropagation();
         if (event.detail <= 1) onClick?.();
       }}
-      className="relative z-10 -m-2 grid size-[38px] shrink-0 place-items-center rounded-full outline-none focus-visible:outline-solid max-sm:-m-2 max-sm:size-11 max-sm:[--ring:26px] pointer-coarse:-m-2 pointer-coarse:size-11"
+      className="relative z-10 -m-2 grid size-[38px] shrink-0 place-items-center rounded-full outline-none focus-visible:outline-solid [--ring:20px] max-md:-m-2.5 max-md:size-11 max-md:[--ring:22px] pointer-coarse:-m-2.5 pointer-coarse:size-11"
     >
       <StateRing state={done ? "done" : (state ?? ringState({ status }))} />
     </button>
@@ -70,10 +68,12 @@ export type TaskRowProps = {
   assignee?: Actor;
   creator?: Actor;
   project?: Project;
-  /** The project's bead hue (see ui/hue.ts). */
-  hue?: string;
   meHandle?: string;
   timingActors?: Actor[];
+  /** It waits for you: the ring says so. */
+  needsYou?: boolean;
+  /** How many open tasks stand still until this one is done. */
+  holds?: number;
   onOpen: (task: TaskCard) => void;
   onCheck: (task: TaskCard) => void;
   onBacklog?: (task: TaskCard) => void;
@@ -85,10 +85,10 @@ export type TaskRowProps = {
 };
 
 /**
- * One task, one row: a headline and a ring. On desktop, metadata sits calmly on
- * the second line and date/assignee/menu on the right; on a phone, person, dates
- * and backlog expiry move under the title so the title keeps full width and
- * every tap target is at least 44 px.
+ * One task, one line: a ring, the title, the few facts that matter now and
+ * who has it. In a narrow list (a phone, a column) the facts move under the
+ * title, so the title keeps its width; every tap target there is at least
+ * 44 px high.
  */
 export const TaskRow = memo(function TaskRow({
   task,
@@ -99,9 +99,10 @@ export const TaskRow = memo(function TaskRow({
   assignee,
   creator,
   project,
-  hue,
   meHandle,
   timingActors,
+  needsYou = false,
+  holds = 0,
   onOpen,
   onCheck,
   onBacklog,
@@ -119,11 +120,10 @@ export const TaskRow = memo(function TaskRow({
   const agentMade = creator?.kind === "agent";
   const showProject = !hideProject && project;
   const done = leaving || task.status === "done";
-  // Blocked outranks urgent: nothing can move until the reason is gone.
   const blocker = done ? null : blockerText(t, task);
   const blocked = !!blocker;
   const urgent = high && !blocked;
-  const ring = ringState(task);
+  const ring = needsYou && !done ? "review" : ringState(task);
   const working = ring === "agent" && assignee;
   const today = isoDate(new Date());
   const expiring =
@@ -147,21 +147,6 @@ export const TaskRow = memo(function TaskRow({
     task.status !== "trash"
       ? dueWord(task.plannedOn, undefined, language)
       : null;
-  const showDesktopSecond =
-    showProject ||
-    (draft && agentMade) ||
-    task.decision ||
-    blocker ||
-    working ||
-    planned ||
-    (time && (timingActors?.length ?? 0) > 0);
-  const showMobileSecond =
-    showDesktopSecond ||
-    !hideAssignee ||
-    draft ||
-    task.status === "review" ||
-    due !== null;
-
   const search = useLocation({ select: (location) => location.searchStr });
   const params = new URLSearchParams(search);
   params.set("t", String(task.num));
@@ -241,7 +226,7 @@ export const TaskRow = memo(function TaskRow({
         data-task={task.num}
         onPointerEnter={onHover ? () => onHover(task) : undefined}
         className={cx(
-          "group relative grid min-h-[52px] grid-cols-[22px_minmax(0,1fr)_auto] items-center gap-x-3.5 rounded-card py-1.5 pr-3 pl-4 transition-[background-color,scale] duration-150 ease-out select-none max-sm:min-h-[64px] max-sm:grid-cols-[28px_minmax(0,1fr)_auto] max-sm:items-start max-sm:gap-x-3 max-sm:rounded-[18px] max-sm:py-2.5 max-sm:pr-1.5 max-sm:pl-3.5",
+          "group relative grid min-h-[54px] grid-cols-[20px_minmax(0,1fr)_auto] items-center gap-x-[13px] rounded-[12px] px-3.5 py-[7px] transition-[background-color,scale] duration-150 ease-out select-none @min-[560px]:min-h-[42px] @min-[560px]:grid-cols-[20px_minmax(0,1fr)_auto_auto] @min-[560px]:py-[3px] max-md:min-h-[58px] max-md:gap-x-3.5 max-md:pr-1.5",
           onBacklog && "[touch-action:pan-y_pinch-zoom]",
           // The row gives under the press; never while it follows a swipe.
           swipe.offset === 0 && !leaving && "active:scale-[0.99]",
@@ -254,17 +239,10 @@ export const TaskRow = memo(function TaskRow({
           <span
             role="img"
             aria-label={t("webViews.highPriority")}
-            className="edge-glut absolute top-1/2 left-0 h-[26px] w-[3px] -translate-y-1/2 rounded-full max-sm:top-4 max-sm:h-[30px] max-sm:translate-y-0"
+            className="edge-glut absolute top-1/2 left-0 h-[22px] w-[3px] -translate-y-1/2 rounded-full"
           />
         )}
-        {/* Blocked: a Bernstein edge; the reason is the one line under the title. */}
-        {blocked && (
-          <span
-            aria-hidden="true"
-            className="edge-bernstein absolute top-1/2 left-0 h-[26px] w-[3px] -translate-y-1/2 rounded-full max-sm:top-4 max-sm:h-[30px] max-sm:translate-y-0"
-          />
-        )}
-        <div className="max-sm:pt-0.5">
+        <div className="max-md:row-span-2">
           <TaskCheck
             status={task.status}
             state={ring}
@@ -299,7 +277,7 @@ export const TaskRow = memo(function TaskRow({
                 onOpen(task);
             }}
             className={cx(
-              "block max-w-full text-left text-title outline-none line-clamp-2 [overflow-wrap:break-word] hyphens-none text-pretty after:absolute after:inset-0 after:rounded-card max-sm:after:rounded-[18px] focus-visible:after:outline-2 focus-visible:after:outline-strom max-sm:line-clamp-3 max-sm:text-[17px] max-sm:leading-[22px]",
+              "block max-w-full text-left text-[15.5px] leading-5 outline-none line-clamp-3 [overflow-wrap:break-word] hyphens-none after:absolute after:inset-0 after:rounded-[12px] focus-visible:after:outline-2 focus-visible:after:outline-strom @min-[560px]:line-clamp-1 max-md:text-[16.5px] max-md:leading-[21px]",
               done
                 ? "strike w-fit text-text-3"
                 : draft
@@ -324,164 +302,66 @@ export const TaskRow = memo(function TaskRow({
             </span>
           </a>
 
-          {showMobileSecond ? (
-            <div
-              className={cx(
-                "mt-[3px] flex min-w-0 items-center gap-x-[8px] text-[13px] leading-[17px] text-text-2 max-sm:mt-1.5 max-sm:flex-wrap max-sm:gap-y-1 max-sm:text-[13.5px] max-sm:leading-[18px]",
-                !showDesktopSecond && "sm:hidden",
-              )}
-            >
-              {showProject && (
-                <span className="flex min-w-0 shrink items-center gap-[7px]">
-                  <Bead hue={hue} />
-                  <span className="truncate">{project.name}</span>
-                </span>
-              )}
-              {showProject && task.side && (
-                <span className="shrink-0 text-[11.5px] font-semibold text-text-2">
-                  {t(sideKey[task.side])}
-                </span>
-              )}
-              {/* Phone only: person moves under the title so the title keeps full width; a working agent is already named by its live line. */}
-              {!hideAssignee && !working && (
-                <span className="hidden shrink-0 items-center gap-1.5 max-sm:inline-flex">
-                  {assignee ? (
-                    <>
-                      <Avatar
-                        actor={assignee}
-                        size="xs"
-                        me={assignee.handle === meHandle}
-                      />
-                      <span
-                        className={cx(
-                          "max-w-32 truncate text-text-2",
-                          assignee.kind === "agent" && "font-mono text-[12px]",
-                        )}
-                      >
-                        {assignee.kind === "agent"
-                          ? assignee.handle
-                          : assignee.name.split(" ")[0]}
-                      </span>
-                    </>
-                  ) : (
-                    <span className="text-text-3">{t("nav.pinboard")}</span>
-                  )}
-                </span>
-              )}
-              {draft && (
-                <span className="hidden max-sm:inline-flex">
-                  <Chip tone="draft">{t("labels.statusDraft")}</Chip>
-                </span>
-              )}
-              {task.status === "review" && (
-                <span className="hidden max-sm:inline-flex">
-                  <Chip tone="gold">{t("webTasks.statusReviewShort")}</Chip>
-                </span>
-              )}
-              {planned && (
-                <span className="shrink-0 text-text-2">
-                  {t("webViews.planned", { date: planned })}
-                </span>
-              )}
-              {due && (
-                <span
-                  className={cx(
-                    "tabular hidden shrink-0 whitespace-nowrap max-sm:inline",
-                    overdue
-                      ? "font-medium text-glut"
-                      : dueIsToday
-                        ? "font-semibold text-text"
-                        : "text-text-2",
-                  )}
-                >
-                  {dueIsToday
-                    ? t("webTasks.dueToday")
-                    : t("webTasks.dueOnShort", {
-                        date: dueWord(task.dueOn ?? "", undefined, language),
-                      })}
-                </span>
-              )}
-              {time &&
-                timingActors?.map((actor) => (
-                  <span
-                    key={actor.id}
-                    title={t("webTasks.timerRunningBy", { name: actor.name })}
-                    className="inline-flex shrink-0 items-center gap-1 text-strom"
-                  >
-                    <span className="size-1.5 rounded-full bg-strom" />
-                    <Avatar actor={actor} size="xs" />
-                  </span>
-                ))}
-              {task.decision && (
-                <span className="min-w-0 truncate text-bernstein max-sm:whitespace-normal">
-                  {decisionLabel(t, task.decision)}
-                </span>
-              )}
-              {blocker && (
-                <span
-                  title={blocker}
-                  className="min-w-0 truncate text-bernstein max-sm:line-clamp-2 max-sm:whitespace-normal max-sm:[overflow-wrap:anywhere]"
-                >
-                  <span className="sr-only">{t("webViews.blockedPrefix")}</span>
-                  {blocker}
-                </span>
-              )}
-              {working && !blocker && !task.decision && (
-                <span className="flex min-w-0 items-center gap-[7px] text-strom-ink">
-                  <span className="min-w-0 truncate font-mono text-[0.9em]">
-                    {assignee.handle}
-                  </span>
-                  <span className="shrink-0">{t("webTasks.agentWorking")}</span>
-                  <span className="livebar shrink-0" aria-hidden="true" />
-                </span>
-              )}
-              {draft && agentMade && !working && !blocker && (
-                <ActorName actor={creator} className="shrink-0" />
-              )}
-            </div>
-          ) : null}
-
-          {/* Phone only: explicit backlog expiry and 1-tap keep right under the title. */}
-          {expiring !== null && !leaving && (
-            <div className="relative z-10 mt-2 hidden flex-wrap items-center gap-2 max-sm:flex @max-[520px]:flex">
-              <span
-                className={cx(
-                  "text-[13.5px]",
-                  expiring <= 1 ? "font-medium text-glut" : "text-text-2",
-                )}
-              >
-                {expiryPhrase(expiring, language)}
-              </span>
-              {onExtend && (
-                <Button
-                  size="sm"
-                  variant="secondary"
-                  className="max-sm:h-11 max-sm:px-3.5"
-                  onClick={(event) => {
-                    event.stopPropagation();
-                    onExtend(task);
-                  }}
-                >
-                  {t("webTasks.keepSevenDays")}
-                </Button>
-              )}
-            </div>
-          )}
-
           {task.status === "doing" && <TaskRunStatus task={task.num} />}
         </div>
 
-        {/* Right rail: desktop shows metadata + keep + assignee + menu; phone keeps only the 44px menu. */}
-        <div className="flex shrink-0 items-center gap-2.5 text-meta text-text-2 max-sm:-mt-1">
-          {draft && (
-            <Chip tone="draft" className="max-sm:hidden">
-              {t("labels.statusDraft")}
-            </Chip>
+        {/* Beside the title, or under it where there is no room. */}
+        <div className="col-start-2 row-start-2 flex min-w-0 flex-wrap items-center gap-x-3 gap-y-0.5 pt-0.5 text-[13.5px] leading-[18px] text-text-2 empty:hidden @min-[560px]:col-start-3 @min-[560px]:row-start-1 @min-[560px]:max-w-[46cqw] @min-[560px]:flex-nowrap @min-[560px]:justify-end @min-[560px]:pt-0">
+          {holds > 0 && (
+            <span className="shrink-0 font-medium text-glut-ink">
+              {t("desks.holdsUp", { count: holds })}
+            </span>
           )}
-          {task.status === "review" && (
-            <Chip tone="gold" className="max-sm:hidden">
+          {task.status === "review" && !needsYou && (
+            <span className="shrink-0 font-medium text-glut-ink">
               {t("webTasks.statusReviewShort")}
-            </Chip>
+            </span>
+          )}
+          {blocker && (
+            <span
+              title={blocker}
+              className="min-w-0 truncate text-bernstein @max-[560px]:line-clamp-2 @max-[560px]:whitespace-normal @max-[560px]:[overflow-wrap:anywhere]"
+            >
+              <span className="sr-only">{t("webViews.blockedPrefix")}</span>
+              {blocker}
+            </span>
+          )}
+          {task.decision && (
+            <span className="min-w-0 truncate text-bernstein @max-[560px]:whitespace-normal">
+              {decisionLabel(t, task.decision)}
+            </span>
+          )}
+          {/* The ring and the face say it; the words are for a narrow list. */}
+          {working && !blocker && !task.decision && (
+            <span className="shrink-0 @min-[560px]:sr-only">
+              {assignee.handle} {t("webTasks.agentWorking")}
+            </span>
+          )}
+          {draft && agentMade && !blocker && (
+            <span className="min-w-0 truncate">
+              {t("webTasks.draftBy", { actor: creator.handle })}
+            </span>
+          )}
+          {time &&
+            timingActors?.map((actor) => (
+              <span
+                key={actor.id}
+                title={t("webTasks.timerRunningBy", { name: actor.name })}
+                className="inline-flex shrink-0 items-center gap-1"
+              >
+                <span className="size-1.5 rounded-full bg-lamp" />
+                <Avatar actor={actor} size="xs" />
+              </span>
+            ))}
+          {showProject && (
+            <span className="min-w-0 truncate" title={project.name}>
+              {project.name}
+            </span>
+          )}
+          {planned && (
+            <span className="shrink-0">
+              {t("webViews.planned", { date: planned })}
+            </span>
           )}
           {due && (
             <span
@@ -491,10 +371,10 @@ export const TaskRow = memo(function TaskRow({
                   : undefined
               }
               className={cx(
-                "tabular whitespace-nowrap max-sm:hidden",
+                "tabular shrink-0 whitespace-nowrap",
                 overdue
-                  ? "font-medium text-glut"
-                  : dueIsToday && "font-semibold text-text",
+                  ? "font-medium text-glut-ink"
+                  : dueIsToday && "font-medium text-text",
               )}
             >
               {planned && !dueIsToday
@@ -505,41 +385,56 @@ export const TaskRow = memo(function TaskRow({
             </span>
           )}
           {expiring !== null && (
-            <span className="flex items-center gap-2 max-sm:hidden @max-[520px]:hidden">
-              <span
-                className={cx(
-                  "tabular whitespace-nowrap",
-                  expiring <= 1 ? "font-medium text-glut" : "text-text-2",
-                )}
-              >
-                {expiryPhrase(expiring, language)}
-              </span>
-              {onExtend && !leaving && (
-                <Button
-                  size="sm"
-                  variant="secondary"
-                  className="relative z-10 h-7 px-2.5 text-[12.5px]"
-                  onClick={(event) => {
-                    event.stopPropagation();
-                    onExtend(task);
-                  }}
-                >
-                  {t("webTasks.keepSevenDays")}
-                </Button>
+            <span
+              className={cx(
+                "tabular shrink-0 whitespace-nowrap",
+                expiring <= 1 && "font-medium text-glut-ink",
               )}
+            >
+              {expiryPhrase(expiring, language)}
             </span>
           )}
+          {expiring !== null && onExtend && !leaving && (
+            <Button
+              size="sm"
+              variant="secondary"
+              // Always there once it is urgent, and wherever nothing hovers.
+              className={cx(
+                "relative z-10 h-7 px-2.5 text-[12.5px]",
+                expiring > 1 &&
+                  !selected &&
+                  "pointer-fine:hidden pointer-fine:group-hover:inline-flex",
+              )}
+              onClick={(event) => {
+                event.stopPropagation();
+                onExtend(task);
+              }}
+            >
+              {t("webTasks.keepSevenDays")}
+            </Button>
+          )}
+        </div>
+
+        {/* Who has it; under the pointer the same place holds the menu. */}
+        <div className="relative col-start-3 row-span-2 row-start-1 flex min-w-6 shrink-0 items-center justify-end gap-1 @min-[560px]:col-start-4 @min-[560px]:row-span-1">
           {!hideAssignee && (
-            <span className="max-sm:hidden">
+            <span
+              className={cx(
+                "transition-opacity duration-100",
+                !!actions &&
+                  "pointer-fine:group-hover:opacity-0 pointer-fine:group-has-[[data-popup-open]]:opacity-0",
+                !!actions && selected && "pointer-fine:opacity-0",
+              )}
+            >
               {assignee ? (
                 <Avatar
                   actor={assignee}
-                  size="xs"
+                  size="sm"
                   me={assignee.handle === meHandle}
                 />
               ) : (
                 <span
-                  className="block size-5 rounded-full border border-dashed border-contrast/30"
+                  className="block size-6 rounded-full border border-dashed border-contrast/30"
                   title={t("webViews.unassigned")}
                 />
               )}
@@ -548,7 +443,7 @@ export const TaskRow = memo(function TaskRow({
           {actions && (
             <div
               className={cx(
-                "relative z-10 -my-1 flex items-center transition-opacity duration-150 pointer-fine:opacity-0 pointer-fine:group-hover:opacity-100 pointer-fine:focus-within:opacity-100 pointer-fine:has-[[data-popup-open]]:opacity-100 max-sm:my-0 max-sm:opacity-100",
+                "z-10 flex items-center transition-opacity duration-100 pointer-fine:absolute pointer-fine:top-1/2 pointer-fine:-right-1 pointer-fine:-translate-y-1/2 pointer-fine:opacity-0 pointer-fine:group-hover:opacity-100 pointer-fine:focus-within:opacity-100 pointer-fine:has-[[data-popup-open]]:opacity-100",
                 selected && "pointer-fine:opacity-100",
               )}
             >

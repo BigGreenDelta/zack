@@ -25,9 +25,9 @@ export const handlePattern = /^[a-z0-9][a-z0-9-]{0,79}$/;
 export const handleRule = "settings.handleRule" satisfies PlainKey;
 
 const lookLabels = {
-  glut: "settings.lookGlut",
-  dark: "settings.lookDark",
+  auto: "settings.lookAuto",
   light: "settings.lookLight",
+  dark: "settings.lookDark",
 } as const satisfies Record<Look, PlainKey>;
 
 /** What the settings dialog shows: the workspace's areas for its owner, then your own. */

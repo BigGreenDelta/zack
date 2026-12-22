@@ -6,6 +6,19 @@ All notable changes to Zack are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-23
+
+- Zack has a new face, on the web and in the desktop app. Four places are on top: Tasks, Wiki, Projects and History. Everything else (my day, backlog, pinboard, agents, time, ideas, aces, keys, settings) is in one menu behind your face, with the same addresses and the same `g` keys as before. The sidebar is gone.
+- The start shows everybody's open work, with what waits for you on top, and beside it the one question that comes first: who asks, the recommended answer as the largest button, your own words below. My day is one key away (`g h`). A click on a task that waits for you brings its card up.
+- At the foot of every page sit the people and agents at their desks: who works, who hands over to whom, who stands still until you act. A press shows somebody's tasks, a task dropped on a desk is theirs. An agent counts as working only when a task it started moved in the last day.
+- **Team** is a room. Whoever is stopped on you walks to your desk and waits there; answer and they walk back to work. A hand-over between two agents lies as a parcel between them, and one press on **Release** sends it on, with the same checks as its card.
+- The desktop app draws the same glass and metal itself, on macOS, Windows and Linux, and no longer uses the system's window material. In a small window the desks get lower and the question stays readable.
+- Files dropped into a wiki page of the desktop app next to an image keep their order.
+- Two looks, light and dark, and by default the one your device uses. A choice you made before stays; the former plain looks are now these two.
+- Zack has no chat of its own any more. Messages sent with `zack chat` still arrive as notifications, and the notification opens the conversation so you can answer. Agents keep every relay command.
+- A second `g` key right after the first one works. The app used to take it for something else within a second.
+- An approval stays reachable on every screen size, its answer counts at once everywhere it is shown, and a hand-over reports its result to whoever gave it.
+
 ## [0.9.0] - 2026-12-22
 
 - A contact's next step is a task. Typed on the contact or when you log a meeting, call, mail or note, it goes on Today of the contact's owner on its day, and finishing it clears the step. The contact and the task link to each other. What you log with a new step replaces the old one, whose task goes to the trash. Steps typed before stay as text until somebody edits them or presses **Create as task**. An agent's step goes on its person's list, a colleague accepts it first, and an agent cannot replace a person's.

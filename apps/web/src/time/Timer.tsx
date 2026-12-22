@@ -28,6 +28,7 @@ import { FieldMessage, Input } from "../ui/Input";
 import { IconClock, IconPause } from "../ui/icons";
 import { metaLink } from "../ui/MetaLine";
 import { toast } from "../ui/Toast";
+import { Tooltip } from "../ui/Tooltip";
 import { timerKey, useTimeSettings, useTimeWrite } from "./actions";
 import { TimeLine } from "./Line";
 import {
@@ -486,62 +487,39 @@ function RunningTitle({
   return null;
 }
 
-export function ShellTimer({
-  mobile,
-  collapsed,
-  onStart,
-}: {
-  mobile?: boolean;
-  collapsed?: boolean;
-  onStart?: () => void;
-}) {
+/**
+ * The timer in the bar: a clock while nothing runs; while something does,
+ * its time, what it is for and the way to stop it. Not there without the
+ * time area.
+ */
+export function ShellTimer() {
   const t = useT();
   const timer = useTimer();
   const openTask = useOpenTask();
   if (!timer) return null;
   const { entry } = timer;
-  if (!entry) {
-    if (mobile) return null;
+  if (!entry)
     return (
-      <Button
-        variant="ghost"
-        shortcut={collapsed ? undefined : "time.toggle"}
-        square={collapsed}
-        className={collapsed ? "" : "w-full !justify-start"}
-        icon={<IconClock size={17} />}
-        aria-label={t("webTime.timerStarten")}
-        onClick={() => {
-          onStart?.();
-          timer.openStart();
-        }}
-      >
-        {!collapsed && t("webTime.timerStarten")}
-      </Button>
+      <Tooltip content={t("webTime.timerStarten")} shortcut="time.toggle">
+        <button
+          type="button"
+          aria-label={t("webTime.timerStarten")}
+          onClick={timer.openStart}
+          className="press flex size-9 shrink-0 items-center justify-center rounded-[12px] text-text-2 outline-none transition-[background-color,color] duration-150 hover-fine:bg-fill-2 hover-fine:text-text focus-visible:outline-solid pointer-coarse:size-11"
+        >
+          <IconClock size={18} />
+        </button>
+      </Tooltip>
     );
-  }
   const label =
     entry.task?.title ?? entry.project?.name ?? t("webTime.timerLaeuft");
-  const overdue = Boolean(timer.runaway);
-  if (collapsed)
-    return (
-      <Button
-        square
-        variant="secondary"
-        title={label}
-        aria-label={t("webTime.timerStoppen")}
-        icon={<IconPause size={15} />}
-        onClick={timer.stop}
-      />
-    );
+  const what =
+    "min-w-0 max-w-44 truncate text-left text-[13px] text-text-2 max-lg:sr-only max-md:not-sr-only max-md:absolute max-md:inset-0 max-md:max-w-none max-md:opacity-0";
   return (
-    <div
-      className={
-        mobile
-          ? "glass-float rim fixed inset-x-3 z-20 flex h-11 items-center gap-2 rounded-full px-3 md:hidden [bottom:calc(var(--dock)-6px)]"
-          : "glass-tile flex min-h-11 items-center gap-2 rounded-card px-2.5"
-      }
-    >
-      {overdue ? (
+    // On a phone the time alone; a tap on it opens what it runs for, where it
+    // is stopped.
+    <div className="glass-chip relative mr-1 flex h-9 min-w-0 items-center gap-2 rounded-full pr-1 pl-3 max-md:gap-1.5 max-md:pr-2.5 max-md:pl-2.5">
+      {timer.runaway ? (
         <button
           type="button"
           onClick={timer.ask}
@@ -550,9 +528,9 @@ export function ShellTimer({
           title={t("webTime.laeuftZuLange")}
         />
       ) : (
-        <span className="size-1.5 shrink-0 rounded-full bg-strom" />
+        <span className="size-1.5 shrink-0 rounded-full bg-lamp" />
       )}
-      <span className="shrink-0 text-[12px] font-semibold text-strom">
+      <span className="tabular shrink-0 text-[13px] font-semibold text-text">
         {timer.clock && (
           <LiveDigits
             key={entry.startedAt}
@@ -564,18 +542,14 @@ export function ShellTimer({
       {entry.task ? (
         <button
           type="button"
-          className="min-w-0 flex-1 truncate text-left text-[12px] text-text-2"
+          className={what}
           onClick={() => openTask(entry.task?.num ?? 0)}
           title={label}
         >
           {label}
         </button>
       ) : (
-        <Link
-          to="/zeit"
-          className="min-w-0 flex-1 truncate text-[12px] text-text-2"
-          title={label}
-        >
+        <Link to="/zeit" className={what} title={label}>
           {label}
         </Link>
       )}
@@ -588,6 +562,7 @@ export function ShellTimer({
         icon={<IconPause size={15} />}
         disabled={timer.busy}
         onClick={timer.stop}
+        className="max-md:hidden"
       />
     </div>
   );
@@ -633,39 +608,6 @@ export function TaskTimerButton({
     >
       {!compact && label}
     </Button>
-  );
-}
-
-export function PersonTimer({ handle }: { handle: string }) {
-  const t = useT();
-  const entry = useQuery(opQuery("time.active", {})).data?.find(
-    (row) => row.person.handle === handle,
-  );
-  const openTask = useOpenTask();
-  const { zone } = useTimeSettings();
-  if (!entry) return null;
-  return (
-    <div className="flex items-center justify-between gap-2 rounded-card bg-strom/10 px-3 py-2 text-meta">
-      <span className="flex min-w-0 items-center gap-2 text-strom">
-        <IconClock size={14} />
-        {entry.task ? (
-          <button
-            type="button"
-            className="truncate text-left"
-            onClick={() => openTask(entry.task?.num ?? 0)}
-          >
-            {entry.task.title}
-          </button>
-        ) : (
-          <span className="truncate">
-            {entry.project?.name ?? t("webTime.timerLaeuft")}
-          </span>
-        )}
-      </span>
-      <span className="shrink-0 text-text-2">
-        {t("webTime.seit")} {clockTime(entry.startedAt, zone)}
-      </span>
-    </div>
   );
 }
 

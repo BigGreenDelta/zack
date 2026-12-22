@@ -36,6 +36,9 @@ mod carry_over;
 mod snooze;
 mod peek;
 mod pulse;
+mod desks;
+mod team;
+mod gfx;
 
 use crate::i18n::messages;
 use api::{
@@ -372,6 +375,7 @@ struct State {
     time: time::TimeState,
     update: update::Updater,
     resume: Option<update::Resume>,
+    team: team::Team,
     context: Option<views::context::Context>,
     menu_scope: std::cell::RefCell<Option<String>>,
 }
@@ -383,7 +387,11 @@ impl State {
 
     fn new() -> Self {
         let demo = std::env::args().any(|arg| arg == "--mock") || enabled("ZACK_MOCK");
-        let mut mock = demo.then(mock::Mock::new);
+        let mut mock = demo.then(|| {
+            let mut mock = mock::Mock::new();
+            mock::desks::seed(&mut mock);
+            mock
+        });
         let mut model = Model::default();
         if let Some(snapshot) = mock.as_mut().and_then(|mock| mock.snapshot().ok()) {
             // Through `replace`, so the pile's order is remembered from the first frame.
@@ -393,8 +401,10 @@ impl State {
         url.text = config::default_url();
         let url_fixed = config::server_url(&url.text).is_ok();
         let mut preferences = if demo { preferences::Preferences::default() } else { preferences::Preferences::load() };
-        // `main` settled the look before the window opened (`ZACK_LOOK` wins).
-        preferences.look = theme::appearance();
+        // `ZACK_LOOK` wins over what is saved, for screenshots.
+        if let Ok(look) = std::env::var("ZACK_LOOK") {
+            preferences.look = theme::Appearance::parse(&look);
+        }
         let wiki = match &mut mock {
             Some(mock) => wiki::Wiki::mock(mock, model.data.as_ref()),
             None => wiki::Wiki::default(),
@@ -466,6 +476,7 @@ impl State {
             asse: views::asse::Asse::default(),
             update: update::Updater::new(),
             resume: update::Resume::load(),
+            team: team::Team::default(),
             context: None,
             menu_scope: Default::default(),
             time: time::TimeState::default(),
@@ -587,11 +598,6 @@ impl State {
                     }
                 }
                 Response::Snapshot(_) => continue,
-                Response::Chat(unread) => {
-                    if let Some(data) = &mut state.model.data {
-                        data.chat = unread;
-                    }
-                }
                 Response::Detail(id, result) => state.receive_detail(&id, result),
                 Response::Edited(outcome, snapshot) => state.finish(outcome, snapshot, tx),
                 Response::Loaded(api::Page::DateWords(target, text), result) => state.date_words(target, text, result, tx),
@@ -606,7 +612,7 @@ impl State {
             changed = true;
         }
         if !state.screen_visible(state.model.screen) {
-            state.show(Screen::Today, tx);
+            state.show(Screen::Alle, tx);
             changed = true;
         }
         changed |= state.poll_snooze(tx);
@@ -642,6 +648,7 @@ impl State {
         changed |= state.poll_asse(tx);
         changed |= state.poll_crm(clock, tx);
         changed |= state.apply_meeting_control(tx);
+        changed |= state.poll_team(clock, tx);
         changed
     }
 
@@ -736,7 +743,11 @@ impl State {
         }
         match (page, result) {
             (_, Ok(Loaded::HistoryIndex(tasks))) => self.history_index(tasks),
-            (Page::History(query), Ok(Loaded::History(events))) => self.history_loaded(query, Ok(events)),
+            (Page::History(query), Ok(Loaded::History(page))) => {
+                if !self.lately_loaded(&query, &Ok(page.events.clone())) {
+                    self.history_loaded(query, Ok(page));
+                }
+            }
             (Page::Search(_, language), Ok(Loaded::Search(query, hits))) if language == i18n::lang() => {
                 if let Some(palette) = self
                     .palette
@@ -747,7 +758,11 @@ impl State {
                     palette.selected = 0;
                 }
             }
-            (Page::History(query), Err(error)) => self.history_loaded(query, Err(error)),
+            (Page::History(query), Err(error)) => {
+                if !self.lately_loaded(&query, &Err(error.clone())) {
+                    self.history_loaded(query, Err(error));
+                }
+            }
             (Page::HistoryIndex, Err(_)) => {},
             (Page::Search(_, language), Err(error)) if language == i18n::lang() => self.error = Some(error.one_line()),
             (Page::Search(..), _) | (_, Ok(Loaded::Search(..))) => {},
@@ -867,6 +882,7 @@ impl State {
             self.leave_meetings();
         }
         self.shell.cancel_navigation();
+        self.shell.menu = false;
         self.close_history_revert(tx);
         self.close_project_forms();
         self.close_timeline_form(tx);
@@ -901,14 +917,13 @@ impl State {
         self.lists.selection = Default::default();
         self.lists.trash_focused = false;
         self.wiki_leave(tx);
+        // Whatever is typed on a card stays with this screen's pile, a credential first of all.
+        if self.model.screen != screen { self.inbox_ui.close_field(); }
         // Heute opens on the day's tasks; its routines are one link away.
         self.asse.heute_routines = false;
         self.model.show(screen);
-        // A folded tool opened by its key or the palette unfolds "Mehr", so the rail shows
-        // where you are. Agents and Verlauf light Team instead.
-        if matches!(screen, Screen::Ideen | Screen::Asse | Screen::Keys) {
-            self.shell.tools_open = true;
-        }
+        self.leave_side();
+        self.enter_room();
         self.inbox_check();
         self.close_overlays(tx);
         self.drag.snap([0.0, 0.0]);
@@ -934,7 +949,10 @@ impl State {
 
     fn show_project(&mut self, slug: &str, tx: &mut Tx) {
         self.lists.selection = Default::default();
+        self.inbox_ui.close_field();
         self.model.show_project(slug);
+        self.leave_side();
+        self.enter_room();
         self.inbox_check();
         self.close_overlays(tx);
         self.reset_project_view();
@@ -972,10 +990,16 @@ impl State {
             Screen::Ideen => { self.idea_page_escape(tx); }
             Screen::Asse => { self.back_asse(tx); }
             Screen::Today if self.asse.heute_routines => { self.back_asse(tx); }
-            Screen::Inbox => {
+            Screen::Team if self.team.extra.is_some() => self.team.extra = None,
+            Screen::Alle | Screen::Today if self.team.side != team::Side::Pile && !tx.text_focused() => self.close_side(tx),
+            _ if self.pile_open() => {
                 let draft = self.inbox_ui.field.as_ref().map(|(_, field)| *field)
                     .is_some_and(|field| field != requests::Field::Credential && !self.inbox_ui.field_text(field).text.is_empty());
                 if draft || self.inbox_ui.close_field() || self.inbox_ui.open.take().is_some() {
+                    tx.blur();
+                } else if self.model.screen == Screen::Team {
+                    self.close_room(tx);
+                } else if tx.text_focused() {
                     tx.blur();
                 }
             }
@@ -1111,17 +1135,6 @@ impl State {
             }
         };
         self.open_url(&format!("{origin}{path}"), tx);
-    }
-
-    /// The web's chat, on the newest unread conversation.
-    fn open_chat(&mut self, tx: &mut Tx) {
-        let Some(origin) = self.origin() else {
-            self.error = Some(messages::desktop_app_no_server().into());
-            return;
-        };
-        let channel = self.model.data.as_ref().and_then(|data| data.chat.first()).map_or("room:team", |c| c.channel.as_str());
-        let url = format!("{origin}/#chat={channel}");
-        self.open_url(&url, tx);
     }
 
     fn open_url(&mut self, url: &str, tx: &mut Tx) {
@@ -2022,6 +2035,7 @@ impl State {
 
     fn window_focus(state: &mut Self, focused: bool, tx: &mut Tx) {
         state.focused = focused;
+        state.stir();
         state.sound_engine.sync_gate(state.preferences.sounds, focused);
         if focused {
             // A microphone plugged in or out while away shows or hides the dictation control.
@@ -2118,6 +2132,7 @@ impl State {
 
 fn capture(state: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
     state.sound_engine.note_interaction();
+    state.stir();
     if event.mods.primary() && keys::hit(state, event, tx, "find")
         && !state.onboarding() && state.model.data.is_some()
     {
@@ -2318,10 +2333,6 @@ fn capture(state: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
     if state.capture.visible {
         return false;
     }
-    if hit(state, tx, "rail") && !state.composer {
-        state.toggle_rail(tx);
-        return true;
-    }
     if !ctrl && !state.composer && state.panel.is_none() && let Key::Text(text) = &event.key
         && let Some(key) = text.chars().next().filter(|_| text.len() == 1)
         && state.sequence_key(key.to_ascii_lowercase(), tx) {
@@ -2442,30 +2453,32 @@ fn capture(state: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
         if !tx.key_repeat() { state.new_agent(tx); }
         return true;
     }
-    if state.model.screen == Screen::Inbox {
+    if state.pile_keys() {
+        // In front (the Inbox, the team room) the pile has every one of its keys. Beside the
+        // list it has the numbers, the arrows left and right, H, R, O and F; J, K, Enter and
+        // the letters that act on a task are the list's.
+        let focused = state.pile_focused();
         let option = keys::which(state, event, tx, "inbox.option");
-        let card_key = keys::which(state, event, tx, "inbox.card");
+        let card_key = keys::which(state, event, tx, "inbox.card").filter(|index| focused || *index >= 2);
         let decide = keys::which(state, event, tx, "inbox.decide");
-        let step = keys::which(state, event, tx, "inbox.move");
+        let step = keys::which(state, event, tx, "inbox.move").filter(|_| focused);
         // Each card action is one deliberate press: a held key must not run on into the next card.
         if tx.key_repeat() && (option.is_some() || card_key.is_some() || decide.is_some() || step.is_some() || hit(state, tx, "undo")) {
             return true;
         }
-        if state.inbox_ui.notiert {
-            return false;
-        }
-        if let Some(request) = state.inbox_ui.linked_handoff() {
-            if card_key == Some(1) && request.has_link_details() {
+        let covered = state.inbox_ui.notiert || state.inbox_ui.linked.is_some();
+        if state.inbox_ui.linked.is_some() && focused {
+            if card_key == Some(1) && state.inbox_ui.linked_handoff().is_some_and(|request| request.has_link_details()) {
                 state.inbox_ui.linked_collapsed = !state.inbox_ui.linked_collapsed;
             }
             return card_key.is_some() && card_key != Some(0) || step.is_some() || option.is_some() || decide.is_some();
         }
-        if hit(state, tx, "inbox.snooze") {
+        if !covered && hit(state, tx, "inbox.snooze") {
             return tx.key_repeat() || state.open_snooze(true, tx);
         }
         // The web's pile keys (`docs/INBOX-CARDS.md`), in the order of its `inbox.card` row:
         // Enter, D, R, O, F.
-        match card_key {
+        match card_key.filter(|_| !covered) {
             Some(0) => {
                 // A focused answer, action or undo button takes Enter itself.
                 if tx.focused().is_some_and(|key| key != "zack" && !key.starts_with("card-")) {
@@ -2487,19 +2500,18 @@ fn capture(state: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
             _ => {}
         }
         // `inbox.decide`: → yes, ← no or not now, by meaning.
-        if let Some(index) = decide {
+        if let Some(index) = decide.filter(|_| !covered) {
             state.inbox_direct(if index == 0 { card::Dir::Right } else { card::Dir::Left }, tx);
             return true;
         }
         // `inbox.move`: ↓ and J the next card, ↑ and K the one before.
-        if let Some(index) = step {
+        if let Some(index) = step.filter(|_| !covered) {
             return state.inbox_move(if index < 2 { 1 } else { -1 });
         }
-        if let Some(index) = option {
+        if let Some(index) = option.filter(|_| !covered) {
             state.inbox_option(index, tx);
             return true;
         }
-        return false;
     }
     if !state.model.screen.lists_tasks() {
         return false;
@@ -2521,6 +2533,7 @@ fn capture(state: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
             tx.scroll_into_view(key.clone());
             tx.focus_when_shown(key, true);
         }
+        state.card_of_selection();
         return true;
     }
     let Some(task) = state.model.selected_task() else {
@@ -2563,33 +2576,10 @@ fn enabled(name: &str) -> bool {
     std::env::var(name).as_deref() == Ok("1")
 }
 
-/// The operating system may draw material behind the window: the GPU path is on and
-/// `ZACK_GLASS=0` has not opted out.
-fn system_glass() -> bool {
-    !PLAIN.get().copied().unwrap_or(true) && std::env::var("ZACK_GLASS").as_deref() != Ok("0")
-}
-
-/// macOS draws the window on the system's glass material (NSGlassEffectView on macOS 26,
-/// vibrancy before). Needs the GPU path; `ZACK_GLASS=0` opts out.
+/// The window refracts its own backdrop (`gfx`): the GPU path is on and `ZACK_GLASS=0` has not
+/// opted out.
 fn glass() -> bool {
-    cfg!(target_os = "macos") && system_glass()
-}
-
-/// Windows 11 draws Mica behind a transparent window. Rune falls back to an opaque clear where
-/// DWM refuses, and the view paints its own backdrop whenever Mica is not live.
-fn mica() -> bool {
-    cfg!(target_os = "windows") && system_glass()
-}
-
-/// On Linux under Wayland the compositor blurs what is behind a transparent window, the
-/// same frosted desktop macOS glass shows (`ext_background_effect_v1` on KWin 6.7+, Mutter 51+,
-/// Hyprland, niri and COSMIC; `org_kde_kwin_blur_manager` on older Plasma). Where the
-/// compositor offers no blur, and on X11, Rune clears the window opaque and the view paints its
-/// own backdrop, exactly as when Mica is refused.
-fn wayland_blur() -> bool {
-    cfg!(all(unix, not(target_os = "macos")))
-        && std::env::var_os("WAYLAND_DISPLAY").is_some_and(|display| !display.is_empty())
-        && system_glass()
+    !PLAIN.get().copied().unwrap_or(true) && std::env::var("ZACK_GLASS").as_deref() != Ok("0")
 }
 
 fn tooling() -> bool {
@@ -2623,11 +2613,10 @@ fn main() {
         || std::env::var("RUNE_CPU_FIRST").as_deref() == Ok("only");
     let _ = PLAIN.set(plain);
     let look = std::env::var("ZACK_LOOK").ok().map_or_else(
-        || if tooling || enabled("ZACK_MOCK") { theme::Appearance::Glut } else { preferences::Preferences::load().look },
+        || if tooling || enabled("ZACK_MOCK") { theme::Appearance::Auto } else { preferences::Preferences::load().look },
         |value| theme::Appearance::parse(&value),
     );
-    theme::set_appearance(look);
-    let mut spec = AppSpec::new("Zack", (1180.0, 760.0), State::new, views::root);
+    let mut spec = AppSpec::new("Zack", (1280.0, 820.0), State::new, views::root);
     spec.min_size = Some((820.0, 560.0));
     spec.setup = Some(State::setup);
     spec.poll = Some(State::poll);
@@ -2635,10 +2624,6 @@ fn main() {
     spec.fonts = theme::FONTS;
     spec.families = theme::FAMILIES;
     let mut app = App::new(spec)
-        .window_options(rune::WindowOptions {
-            transparent: glass() || mica() || wayland_blur(),
-            ..Default::default()
-        })
         .titlebar(rune::Titlebar::new(views::TITLEBAR))
         .color_scheme(look.color_scheme())
         .on_key_capture(capture)
@@ -2660,10 +2645,8 @@ fn main() {
     if let Some(placement) = desktop::saved_placement() {
         app = app.window_placement(placement);
     }
-    if mica() {
-        app = app.window_backdrop(rune::WindowBackdrop::Mica);
-    } else if wayland_blur() {
-        app = app.window_backdrop(rune::WindowBackdrop::Blur);
+    if !plain {
+        app = app.compositor(gfx::Gfx::default());
     }
     app = desktop::menus(app);
     if !tooling {

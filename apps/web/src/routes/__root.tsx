@@ -19,8 +19,6 @@ import styles from "../styles.css?url";
 import { Toaster } from "../ui/Toast";
 import { TooltipProvider } from "../ui/Tooltip";
 
-// Applies the collapsed rail before first paint, so it never jumps.
-const railScript = `try{if(localStorage.getItem("zack.rail")==="collapsed")document.documentElement.dataset.rail="collapsed"}catch(e){}`;
 // Installability and the offline page (public/sw.js caches nothing else).
 const swScript = `if("serviceWorker"in navigator)addEventListener("load",()=>navigator.serviceWorker.register("/sw.js").catch(()=>{}))`;
 
@@ -39,8 +37,8 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
           content:
             "width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content",
         },
-        { name: "theme-color", content: "#04050b" },
-        { name: "color-scheme", content: "dark" },
+        { name: "theme-color", content: "#0c0d10" },
+        { name: "color-scheme", content: "dark light" },
         { name: "mobile-web-app-capable", content: "yes" },
         { name: "apple-mobile-web-app-capable", content: "yes" },
         { name: "apple-mobile-web-app-title", content: "Zack" },
@@ -97,16 +95,11 @@ function Root() {
         {/* biome-ignore lint/security/noDangerouslySetInnerHtml: static inline script, no user input */}
         <script dangerouslySetInnerHTML={{ __html: lookScript }} />
         {/* biome-ignore lint/security/noDangerouslySetInnerHtml: static inline script, no user input */}
-        <script dangerouslySetInnerHTML={{ __html: railScript }} />
-        {/* biome-ignore lint/security/noDangerouslySetInnerHtml: static inline script, no user input */}
         <script dangerouslySetInnerHTML={{ __html: swScript }} />
       </head>
       <body>
-        {/* The app's own wallpaper: a blurred still and two slow lights. */}
-        <div className="backdrop" aria-hidden="true">
-          <i className="light-a" />
-          <i className="light-b" />
-        </div>
+        {/* The liquid chrome everything lies on. */}
+        <div className="backdrop" aria-hidden="true" />
         <LanguageProvider language={language}>
           <TooltipProvider>
             <Outlet />

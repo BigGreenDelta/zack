@@ -68,10 +68,10 @@ export function TaskTime({ task }: { task: TaskDetail }) {
           className={cx(
             "press inline-flex h-[30px] max-w-full shrink-0 items-center gap-[7px] rounded-full pr-3 pl-2.5 text-meta leading-none font-medium whitespace-nowrap outline-none transition-[background-color,box-shadow,color,transform] duration-150 ease-out focus-visible:outline-solid max-sm:h-11 max-sm:pr-4 max-sm:pl-3 max-sm:text-body pointer-coarse:h-11 pointer-coarse:pr-4 pointer-coarse:pl-3 pointer-coarse:text-body",
             running
-              ? "bg-strom/20 text-text shadow-[inset_0_0_0_1px_rgb(111_157_255/0.6)]"
+              ? "bg-strom/20 text-text shadow-[inset_0_0_0_1px_rgb(from_var(--color-strom)_r_g_b/0.6)]"
               : tracked
-                ? "bg-fill-1 text-text shadow-[inset_0_0_0_1px_var(--color-line),inset_0_1px_0_rgb(255_255_255/0.08)] hover-fine:bg-fill-3 data-[popup-open]:bg-strom/20 data-[popup-open]:shadow-[inset_0_0_0_1px_rgb(111_157_255/0.6)]"
-                : "bg-fill-1 text-text-2 shadow-[inset_0_0_0_1px_var(--color-line),inset_0_1px_0_rgb(255_255_255/0.08)] hover-fine:bg-fill-3 data-[popup-open]:bg-strom/20 data-[popup-open]:shadow-[inset_0_0_0_1px_rgb(111_157_255/0.6)]",
+                ? "bg-fill-1 text-text shadow-[inset_0_0_0_1px_var(--color-line),inset_0_1px_0_rgb(255_255_255/0.08)] hover-fine:bg-fill-3 data-[popup-open]:bg-strom/20 data-[popup-open]:shadow-[inset_0_0_0_1px_rgb(from_var(--color-strom)_r_g_b/0.6)]"
+                : "bg-fill-1 text-text-2 shadow-[inset_0_0_0_1px_var(--color-line),inset_0_1px_0_rgb(255_255_255/0.08)] hover-fine:bg-fill-3 data-[popup-open]:bg-strom/20 data-[popup-open]:shadow-[inset_0_0_0_1px_rgb(from_var(--color-strom)_r_g_b/0.6)]",
           )}
         >
           {running ? (

@@ -19,6 +19,7 @@ import { useShortcut } from "../keyboard/registry";
 import { errorText, op, opKey, opQuery } from "../lib/api";
 import { toDate } from "../projects/time";
 import { useActors, useMe } from "../shell/data";
+import { pageScroller } from "../shell/scroller";
 import { useOpenTask } from "../shell/shell-state";
 import { isoDate, type Project, taskId } from "../tasks/model";
 import { ActorName } from "../ui/Avatar";
@@ -441,7 +442,7 @@ export function Timeline({
   const setZoom = useCallback(
     (next: Level, clientY?: number) => {
       if (next === zoom) return;
-      const main = document.getElementById("main");
+      const main = pageScroller();
       const rows = canvas.current?.querySelectorAll<HTMLElement>(
         "[data-entry]:not([inert])",
       );
@@ -470,7 +471,7 @@ export function Timeline({
     if (!pin || from === layout) return;
     const oldY = from.y.get(pin.id);
     const newY = layout.y.get(pin.id);
-    const main = document.getElementById("main");
+    const main = pageScroller();
     if (oldY === undefined || newY === undefined || !main) return;
     const before = main.scrollTop;
     main.scrollTop = before + (newY - oldY);

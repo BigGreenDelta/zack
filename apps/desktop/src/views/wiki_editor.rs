@@ -201,7 +201,7 @@ fn read_only_text(edit: &TextEdit, n: usize) -> El {
     let rich_style = RichStyle {
         code_fg: Some(text_1()),
         code_bg: contrast().alpha(0.08),
-        code_block_bg: theme::pick(shade(0.42), Color::WHITE.alpha(0.05), contrast().alpha(0.045)),
+        code_block_bg: contrast().alpha(0.05),
         link: strom(),
         quote_bar: text_3(),
         marker: Some(text_3()),
@@ -217,7 +217,7 @@ fn read_only_text(edit: &TextEdit, n: usize) -> El {
         .pill_style(|id| match doc::parse_check_pill(id) {
             Some(chk) => PillStyle::new()
                 .bg(if chk.checked { checked_fill() } else { Color::TRANSPARENT })
-                .fg(if chk.checked { on_chrome() } else { Color::TRANSPARENT })
+                .fg(if chk.checked { on_strom() } else { Color::TRANSPARENT })
                 .icon(&icons::CHECK)
                 .ring(if chk.checked { Color::TRANSPARENT } else { contrast().alpha(0.48) }, 1.4)
                 .radius(5.0)
@@ -336,7 +336,7 @@ pub fn body(state: &State, page: &Page, look: Look) -> El {
     let rich_style = RichStyle {
         code_fg: Some(text_1()),
         code_bg: contrast().alpha(0.08),
-        code_block_bg: theme::pick(shade(0.42), Color::WHITE.alpha(0.05), contrast().alpha(0.045)),
+        code_block_bg: contrast().alpha(0.05),
         link: strom(),
         quote_bar: text_3(),
         marker: Some(text_3()),
@@ -360,7 +360,7 @@ pub fn body(state: &State, page: &Page, look: Look) -> El {
                 if chk.checked {
                     PillStyle::new()
                         .bg(checked_fill())
-                        .fg(on_chrome())
+                        .fg(on_strom())
                         .icon(&icons::CHECK)
                         .radius(5.0)
                         .pad_x(2.0)

@@ -52,7 +52,7 @@ function fromCollections(
 /**
  * Full: "Dein Agent @funke möchte DATABASE_URL und SPEECH_KEY aus „orchard“ 10 Minuten lang nutzen."
  * Short (card title, the chip already says whose agent and the line below says how long):
- * "@funke möchte 3 Schlüssel aus „orchard“ nutzen."
+ * "@funke möchte 3 Schlüssel nutzen."
  */
 export function keySentence(
   card: Card,
@@ -63,18 +63,12 @@ export function keySentence(
 ) {
   const t = translator(language);
   const all = card.items.flatMap((i) => i.keys);
-  const keys =
-    short && all.length > 2
-      ? card.items.length === 1
-        ? t("webInbox.keyCountFrom", {
-            count: all.length,
-            collection: collection(card.items[0], t),
-          })
-        : t("webInbox.keyCount", { count: all.length })
-      : fromCollections(
-          card.items.map((item) => ({ item, keys: item.keys })),
-          language,
-        );
+  const keys = short
+    ? t("webInbox.keyCount", { count: all.length })
+    : fromCollections(
+        card.items.map((item) => ({ item, keys: item.keys })),
+        language,
+      );
   const time = minutesText(card.minutes, language);
   if (card.agent.kind !== "agent") {
     if (card.person.id === me)
@@ -105,21 +99,45 @@ export function keySentence(
       });
 }
 
-/** The confirmation after a decision, from the request's current state. */
-export async function outcome(
-  batch: string,
+function selectedOwners(card: Card, selected: string[]) {
+  return new Map(
+    card.items.flatMap((item) =>
+      item.next &&
+      item.keys.some(
+        (key) => selected.includes(ref(item, key)) || selected.includes(key),
+      )
+        ? [[item.next.handle, item.next.name] as const]
+        : [],
+    ),
+  );
+}
+
+/** A batch can include earlier decisions by other people. Only report keys
+ * from this answer, with each collection's own next reviewer. */
+export function keyConfirmation(
+  items: Pick<
+    OpOutput<"key.status">["items"][number],
+    "state" | "selected" | "expiresAt"
+  >[],
+  card: Card,
+  selected: string[],
   agent: string,
   language: Language,
-  next?: string,
 ) {
   const t = translator(language);
-  const status = await op("key.status", { id: batch }).catch(() => null);
-  if (!status) return t("webInbox.saved");
-  const ready = status.items.filter(
-    (i) => i.state === "ready" && i.selected.length,
-  );
-  const waiting = status.items.filter(
-    (i) => i.state === "owner" || i.state === "person",
+  const mine = items
+    .map((item) => ({
+      ...item,
+      selected: item.selected.filter(
+        (name) =>
+          selected.includes(name) ||
+          selected.includes(name.slice(name.lastIndexOf("/") + 1)),
+      ),
+    }))
+    .filter((item) => item.selected.length);
+  const ready = mine.filter((item) => item.state === "ready");
+  const waiting = mine.filter(
+    (item) => item.state === "owner" || item.state === "person",
   );
   const parts: string[] = [];
   if (ready.length) {
@@ -138,19 +156,16 @@ export async function outcome(
         : t("webInbox.keyApproved", { keys, agent }),
     );
   }
-  if (waiting.length)
+  for (const item of waiting) {
+    const [person] = selectedOwners(card, item.selected).values();
     parts.push(
       t("webInbox.keyPassedOn", {
-        keys: listNames(
-          waiting.flatMap((i) => i.selected),
-          language,
-        ),
-        person: next ?? t("webInbox.responsiblePerson"),
+        keys: listNames(item.selected, language),
+        person: person ?? t("webInbox.responsiblePerson"),
       }),
     );
-  if (!ready.length && !waiting.length)
-    parts.push(t("webInbox.keyDeclined", { agent }));
-  return parts.join(" ");
+  }
+  return parts.join(" ") || t("webInbox.saved");
 }
 
 /**
@@ -216,7 +231,12 @@ const collectionHeading = (item: Item, t: Translate) =>
     ? t("webInbox.personalKeys", { person: item.owner.name })
     : t("webInbox.collection", { name: item.bundle });
 
-export function keyFacts(card: Card, t: Translate, language: Language) {
+function keyFacts(
+  card: Card,
+  t: Translate,
+  language: Language,
+  showKeys: boolean,
+) {
   const facts: { name: string; value: string }[] = [];
   if (card.vouched)
     facts.push({
@@ -228,11 +248,13 @@ export function keyFacts(card: Card, t: Translate, language: Language) {
           })
         : t("webInbox.vouched", { person: card.person.name }),
     });
-  for (const item of card.items)
-    facts.push({
-      name: collectionHeading(item, t),
-      value: `${listNames(item.keys, language)}${item.purpose && !item.personal ? ` · ${item.purpose}` : ""}`,
-    });
+  // On selectable requests the checklist already shows the full names and purpose.
+  if (showKeys)
+    for (const item of card.items)
+      facts.push({
+        name: collectionHeading(item, t),
+        value: `${listNames(item.keys, language)}${item.purpose && !item.personal ? ` · ${item.purpose}` : ""}`,
+      });
   facts.push({
     name: t("keyExtensions.machine"),
     value: machineLabel(t, card.machine, card.installation),
@@ -251,6 +273,7 @@ export function keyGroups(card: Card, offered: string[], language: Language) {
   const t = translator(language);
   const groups = card.items.map((item) => ({
     heading: collectionHeading(item, t),
+    description: item.personal ? undefined : item.purpose || undefined,
     choices: item.keys.flatMap((key) => {
       const value = [ref(item, key), key].find((v) => offered.includes(v));
       return value ? [{ value, label: key }] : [];
@@ -262,6 +285,7 @@ export function keyGroups(card: Card, offered: string[], language: Language) {
   if (rest.length)
     groups.push({
       heading: t("webInbox.otherKeys"),
+      description: undefined,
       choices: rest.map((value) => ({ value, label: value })),
     });
   return groups.filter((g) => g.choices.length);
@@ -299,7 +323,8 @@ export function keyReviewCard({
 }): InboxCard {
   const agent =
     card.agent.kind === "agent" ? `@${card.agent.handle}` : card.person.name;
-  const next = card.items.find((i) => i.next)?.next;
+  const owners = selectedOwners(card, values);
+  const next = owners.size === 1 ? [...owners.values()][0] : undefined;
   const all = values.length === review.keys.length;
   const extension =
     card.installation &&
@@ -343,24 +368,48 @@ export function keyReviewCard({
       : t("webInbox.noKeyChosen");
   const decide = async (input: Parameters<typeof answer>[0]) => {
     await answer(input);
-    toast(await outcome(review.batch, agent, language, next?.name));
+    if (input.verdict === "no") {
+      toast(t("webInbox.keyDeclined", { agent }));
+      return;
+    }
+    const status = await op("key.status", { id: review.batch }).catch(
+      () => null,
+    );
+    toast(
+      status
+        ? keyConfirmation(
+            status.items,
+            card,
+            input.approvedKeys ?? [],
+            agent,
+            language,
+          )
+        : t("webInbox.saved"),
+    );
   };
+  // Keep the number keys stable. Clearing the last box must never turn 1 into Decline.
+  const empty = !extension && values.length === 0;
   const approve: CardOption = {
-    label: extension
-      ? t("keyExtensions.extendButton")
-      : all
-        ? review.keys.length === 1
-          ? t("webInbox.approve")
-          : t("webInbox.approveAll")
-        : t("webInbox.approveSome", {
-            count: values.length,
-            total: review.keys.length,
-          }),
-    hint: extension
-      ? t("keyExtensions.expiryUnchanged")
-      : next
-        ? t("webInbox.thenPerson", { person: next.name })
-        : minutesText(card.minutes, language),
+    disabled: empty,
+    label: empty
+      ? t("webInbox.approve")
+      : extension
+        ? t("keyExtensions.extendButton")
+        : all
+          ? review.keys.length === 1
+            ? t("webInbox.approve")
+            : t("webInbox.approveAll")
+          : t("webInbox.approveSome", {
+              count: values.length,
+              total: review.keys.length,
+            }),
+    hint: empty
+      ? undefined
+      : extension
+        ? t("keyExtensions.expiryUnchanged")
+        : next
+          ? t("webInbox.thenPerson", { person: next })
+          : minutesText(card.minutes, language),
     tone: "primary",
     swipe: "right",
     // Approved keys can be fetched at once: a bare swipe only arms it.
@@ -379,7 +428,7 @@ export function keyReviewCard({
     title: keySentence(card, review.stage, me, language, true),
     why: t("webInbox.purpose", { reason: card.reason }),
     ask: [...priorLines, timing].join("\n"),
-    facts: keyFacts(card, t, language),
+    facts: keyFacts(card, t, language, !!extension),
     selection: extension
       ? undefined
       : {
@@ -391,7 +440,7 @@ export function keyReviewCard({
           toggle,
         },
     options: [
-      ...(extension || values.length ? [approve] : []),
+      approve,
       {
         label: t("webInbox.decline"),
         tone: "danger",
@@ -415,7 +464,10 @@ export function keyReviewCard({
 
 /** Whether a request is a key request that waits for this person's decision. */
 export const waitingKeyReview = (row: Request, me: string) =>
-  !!row.approval?.review?.card && row.ownerId === me && row.state === "pending";
+  !!row.approval?.review?.card &&
+  row.asksYou &&
+  row.ownerId === me &&
+  row.state === "pending";
 
 /**
  * The one way to turn an open key request into its card, wherever it is

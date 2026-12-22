@@ -81,9 +81,11 @@ export const IconAsse = (p: IconProps) => (
   </Icon>
 );
 
-export const IconSpark = (p: IconProps) => (
-  <Icon {...p} strokeWidth={0} fill="currentColor">
-    <path d="M8 1.2c.3 2.9 1 4.4 1.9 5.2.9.8 2.4 1.3 4.9 1.6-2.5.3-4 .8-4.9 1.6-.9.8-1.6 2.3-1.9 5.2-.3-2.9-1-4.4-1.9-5.2C5.2 8.8 3.7 8.3 1.2 8c2.5-.3 4-.8 4.9-1.6C7 5.6 7.7 4.1 8 1.2Z" />
+/** An agent: a small robot, never a spark. */
+export const IconAgent = (p: IconProps) => (
+  <Icon {...p}>
+    <rect x="2.6" y="5" width="10.8" height="8" rx="2" />
+    <path d="M8 5V2.6M6 8.6v1M10 8.6v1" />
   </Icon>
 );
 export const IconFolder = (p: IconProps) => (
@@ -277,6 +279,29 @@ export const IconForward = (p: IconProps) => (
   <Icon {...p}>
     <path d="M9.2 3.6 13.4 8l-4.2 4.4" />
     <path d="M13.2 8H6.4a3.8 3.8 0 0 0-3.8 3.8v.6" />
+  </Icon>
+);
+export const IconMoon = (p: IconProps) => (
+  <Icon {...p}>
+    <path d="M13.2 9.6A5.6 5.6 0 1 1 6.4 2.8a4.6 4.6 0 0 0 6.8 6.8z" />
+  </Icon>
+);
+export const IconBoard = (p: IconProps) => (
+  <Icon {...p}>
+    <rect x="2.4" y="2.8" width="3" height="10.4" rx="1" />
+    <rect x="6.5" y="2.8" width="3" height="7" rx="1" />
+    <rect x="10.6" y="2.8" width="3" height="8.8" rx="1" />
+  </Icon>
+);
+export const IconTable = (p: IconProps) => (
+  <Icon {...p}>
+    <rect x="2.2" y="3" width="11.6" height="10" rx="1.6" />
+    <path d="M2.4 6.4h11.2M2.4 9.7h11.2M6.2 6.4v6.4" />
+  </Icon>
+);
+export const IconArrowRight = (p: IconProps) => (
+  <Icon {...p}>
+    <path d="M3.2 8h9.4M8.8 4.2 12.6 8l-3.8 3.8" />
   </Icon>
 );
 export const IconArrowUp = (p: IconProps) => (
