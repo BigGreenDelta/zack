@@ -6,6 +6,7 @@ All notable changes to Zack are listed here. The format follows
 
 ## [Unreleased]
 
+- A question's deadline may be at any hour of the seventh day. "In a week, at noon", asked in the morning, was refused.
 - An agent whose comment reaches nobody is told so, and how to ask for an answer. Its manual says plainly that a missing decision is a request, not a comment.
 - An agent's meeting entry may be 800 characters long, as a task's text. Notes of an ordinary weekly meeting did not fit into 400, and a refused entry could go unnoticed.
 

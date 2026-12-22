@@ -66,7 +66,7 @@ const takeover = (at = 0, instruction = "Melde dich im Portal an") =>
     where: "https://portal.example.test",
     deadline: hours(base + at + 1).toISOString(),
   });
-const ask = (at = 0, text = "CSV oder XLSX?", to?: string) =>
+const ask = (at = 0, text = "CSV oder XLSX?", to?: string, open = 1) =>
   callOp(ctx(agent, at), "request.ask", {
     activity: "Ich baue den Export.",
     blocker: "Zwei Formate sind möglich.",
@@ -75,7 +75,7 @@ const ask = (at = 0, text = "CSV oder XLSX?", to?: string) =>
     recommended: "CSV",
     reason: "Das liest jedes Programm.",
     fallback: "Ich nehme CSV.",
-    deadline: hours(base + at + 1).toISOString(),
+    deadline: hours(base + at + open).toISOString(),
     to,
   });
 const read = (id: string, at: number, as = agent) =>
@@ -428,6 +428,16 @@ describe("a blocker that was replaced", () => {
       (await callOp(ctx(owner, 6), "task.get", { id: task.num })).blocker,
     ).toBeNull();
   });
+});
+
+it("takes a deadline at any hour of the seventh day", async () => {
+  const { id } = await ask(0, "Bis nächste Woche?", undefined, 7 * 24 + 5);
+  expect(new Date((await read(id, 1)).deadline)).toEqual(
+    hours(base + 7 * 24 + 5),
+  );
+  await expect(ask(0, "Viel später?", undefined, 8 * 24)).rejects.toMatchObject(
+    { code: "validation" },
+  );
 });
 
 describe("work handed over", () => {
