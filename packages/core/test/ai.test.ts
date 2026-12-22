@@ -466,8 +466,8 @@ describe("degradation", () => {
     });
     const [task] = await agentTasks(source.id);
     expect(task).toMatchObject({
-      title: "Quelle ohne KI auswerten",
-      body: `„Weekly“ ist gespeichert, aber noch nicht ausgewertet. ${aiProblemText("no_key", "de")} Verbinde unter Agents einen Agent und gib ihm diese Aufgabe. Er liest den Text mit zack source get ${source.id} --text.`,
+      title: "„Weekly“ noch auswerten lassen",
+      body: `Der Text ist gespeichert, aber noch nicht ausgewertet. ${aiProblemText("no_key", "de")} Verbinde unter Agents einen Agent und gib ihm diese Aufgabe. Er liest den Text mit zack source get ${source.id} --text.`,
       status: "todo",
       weight: "easy",
       assigneeId: toni.id,
@@ -501,9 +501,9 @@ describe("degradation", () => {
       callOp(context(), "language.set", { language: "de", workspace: true }),
     );
     const [task] = await agentTasks(source.id);
-    expect(task.title).toBe("Review the source without AI");
+    expect(task.title).toBe("Get “Weekly” read");
     expect(task.body).toBe(
-      `“Weekly” is saved, but nobody has read it yet. ${aiProblemText("no_key", "en")} Connect an agent under Agents and hand it this task. It reads the text with zack source get ${source.id} --text.`,
+      `The text is saved, but nobody has read it yet. ${aiProblemText("no_key", "en")} Connect an agent under Agents and hand it this task. It reads the text with zack source get ${source.id} --text.`,
     );
   });
 

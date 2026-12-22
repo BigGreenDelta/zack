@@ -63,7 +63,7 @@ statement the nightly source check found no backing for).
 A new agent connection is a record. An `agent_connected` row whose `action` is one of
 `waitingActions` is a blocker: an agent that lost its connection (`reconnect`) stands still until
 its person pastes the prompt again, and so does the work of someone who was switched off
-(`reassign`, below).
+(`reassign`, below). A `notice` with `reconnect` says that Google Meet brings no meetings any more.
 
 One shared answer, `packages/core/src/inbox-cards.ts` (`@zack/core/inbox-cards`), says for
 every row which card it belongs to (`inboxCardKey`: an assigned and an answer row of one task
@@ -190,6 +190,18 @@ owner gets the same card for their open tasks, and the reviews, expiries and blo
 for them go to who decides now, as they do on removal. **Öffnen** (Open) leads to the task, the
 board, their list or the routines. The sweep shortens the card as tasks find somebody and clears it
 when nothing is left (`ops/switched-off.ts`).
+
+## What nobody read, and Google Meet
+
+A meeting no model could read goes to its owner's agent: it stands in the agent's manual and wakes
+it, without a card. An owner without a working agent gets the meeting's one card, whose `action` names what helps
+(`unreadMeetingActions`): `retry` for a failure that may pass, `connect-agent` for one that will
+not. Another try or an agent's answer clears it; proposals still open keep the card for themselves.
+
+Google Meet that stops is one `notice` with `action: "reconnect"` per outage, for the workspace
+owner who connected it: after two refusals in a row (key, admin, permission), or after a day of
+failures that usually pass. Its step leads to the Meetings page. The first sync that works, a new
+connection or a disconnect clears it; put away, it does not come back in the same outage.
 
 ## Assignments and blockers
 

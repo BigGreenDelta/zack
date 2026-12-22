@@ -14,8 +14,8 @@ Every meeting the team holds in Google Meet or a Slack huddle arrives in Zack by
 Zack reads it and proposes tasks, notes on tasks that already exist, and decisions, each with the
 quote it rests on. Nothing becomes real until the meeting's owner accepts it. The owner gets one
 card with the meeting's proposals inside and can word each one before accepting; what they accept
-is a task, note or decision like any other, for the whole team. An accepted decision goes into the
-Verlauf of its project's wiki page (see [memory.md](memory.md)), and the owner's next meeting of
+is a task, note or decision like any other, for the whole team. An accepted decision goes on its
+project's timeline and into the Verlauf of its wiki page (see [memory.md](memory.md)), and the owner's next meeting of
 the same series shows the follow-ups as done or still open.
 
 Setting it up: [integrations/meetings-setup.md](integrations/meetings-setup.md) (a short list for
@@ -89,9 +89,10 @@ Everything the model (or an agent, see below) reads from a meeting is a proposal
 - **update**: an open task that came up again (matched by title or the number the model names).
   Accepting leaves the proposed note on that task instead of a twin. A task that was closed or
   trashed meanwhile is a conflict with a sentence saying why; the proposal stays open to discard.
-- **decision**: a decision. Accepting adds it to the meeting's summary and files it in the
-  Verlauf of the project's page (kind `decision`, source `meeting:<day>`), the way
-  `doc.remember` does. Without a project or page it stays on the meeting.
+- **decision**: a decision. Accepting adds it to the meeting's summary and files it on the
+  project's timeline and in the Verlauf of the project's page if it has one (kind `decision`,
+  source `meeting:<day>`), the way `doc.remember` does. Without a project it stays on the meeting,
+  where only its owner reads it: the proposal says so before (`ownerOnly`) and the answer after.
 
 The owner gets one card per meeting, never one per proposal and never a draft task per item ("3
 Vorschläge aus „Weekly“"). The collapsed card's first option opens the details, the second discards them all;
@@ -184,10 +185,12 @@ chosen only from meetings the viewer may see.
 Meetings use the AI core's job "meeting.extract": one structured call per meeting (per 60,000
 characters of a long one, so nothing at the end is lost) that summarises, extracts tasks and
 matches them against open work. Which model runs, the monthly budget and the ledger belong to
-the AI core; when it says no (no key, budget spent), the meeting shows "wartet auf Auswertung" on
-its owner's page and nothing else exists: no task, no card for anyone else. The owner's own agent
-may read the text with `meeting.get` (text true) and answer with `meeting.submit`; its answer
-becomes proposals like the model's.
+the AI core; when it says no (no key, budget spent) or fails, the meeting shows "wartet auf
+Auswertung" on its owner's page. The owner's own agent hears of it, finds it in its manual for two
+weeks, reads the text with `meeting.get` (text true) and answers with `meeting.submit`; its answer
+becomes proposals like the model's. An owner without a working agent gets the meeting's one card
+([INBOX-CARDS.md](INBOX-CARDS.md)). There is never a task: a task is for the whole team. Nobody
+else gets a card.
 
 ## Operations
 

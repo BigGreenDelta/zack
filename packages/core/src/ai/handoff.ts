@@ -27,10 +27,9 @@ const asZack = (run: RunContext, op: string) =>
  * A source the model did not read stays stored, and one task asks for the
  * work: the uploader's agent (it hears of it like of any assignment), without
  * one the person. One per source, ever (stored on the source, so editing or
- * finishing the task changes nothing); the title is fixed so nothing a person
- * wrote can make it invalid. For an agent the body names the source and how
- * to fetch its text; for a voice note also the task it belongs to. A person
- * reads what they can do about it.
+ * finishing the task changes nothing). For an agent the title is fixed and the
+ * body names the source and how to fetch its text; for a voice note also the
+ * task it belongs to. A person reads which note it is and what helps.
  *
  * No task where the person is told already: a voice note says so on its own
  * task, and a Slack thread offers the retry itself while that can help.
@@ -69,22 +68,22 @@ export async function handToAgent(
       /(?<=[.!?])\s+/u,
     )[0] ?? "";
   const fetch = `zack source get ${source.id} --text`;
-  const title = Array.from(source.title).slice(0, 100).join("");
   const audit = asZack(run, voice ? "source.voice" : "source.ingest");
   const created = await createTask(
     { ...run, audit, actor: doer.person },
     {
-      title: t(
-        language,
-        voice ? "sourceHandoff.voice" : "sourceHandoff.source",
-      ),
+      title: !doer.agent
+        ? t(language, "sourceHandoff.personTitle", {
+            title: Array.from(source.title).slice(0, 80).join(""),
+          })
+        : t(language, voice ? "sourceHandoff.voice" : "sourceHandoff.source"),
       body: !doer.agent
         ? t(
             language,
             lasting
               ? "sourceHandoff.personConnect"
               : "sourceHandoff.personRetry",
-            { title, cause, fetch },
+            { cause, fetch },
           )
         : voice
           ? t(language, "sourceHandoff.voiceInstruction", {

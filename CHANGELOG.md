@@ -12,6 +12,12 @@ All notable changes to Zack are listed here. The format follows
 - A task set to review waits for the person who gave it, whatever its weight. Until now only big tasks asked, and only the workspace owner.
 - An agent no longer decides alone whether a task lapses: before a backlog task a person gave it goes into the trash, that person is asked.
 - Switching an agent off gives its open tasks back to the board and tells whoever gave them, in one card. A routine that cannot run because its agent is off tells the person who scheduled it, once. When a person is switched off or removed, the reviews and blockers waiting for them go on to somebody who can decide.
+- Notes or a transcript the AI could not read no longer stop there. Your agent gets the task to read them, whatever went wrong. Without a working agent the task is yours and says what helps. When a retry works, the task goes away. Notes to file and wiki checks started by hand find their agent or person the same way instead of lying on the Pinboard.
+- A meeting the AI could not read goes to its owner's agent, which finds it at the start of its next session. An owner without an agent gets one card: try again, or connect an agent.
+- When Google Meet stops bringing meetings, the workspace owner who connected it gets one card with the reason. It goes away when Google works again.
+- An agent sees at the start of a session which notes it stored and never filed. `doc.import` with only the `sourceId` says that nothing in them is worth keeping.
+- An accepted decision from a meeting also goes on the project's timeline, so colleagues find it without a wiki page. A decision of a meeting without a project says before and after accepting that it stays with you.
+- `doc.remember` answers `draft` for a fact on any page that is not published yet, also on another agent's.
 
 ## [0.7.0] - 2026-12-22
 
