@@ -303,7 +303,10 @@ export async function createTask(
     validation(
       "plannedOn requires an assigned, accepted task. For drafts, use todo.plan after approval.",
     );
-  if ((look && ctx.actor.kind === "agent") || source?.draft) {
+  if (
+    (look && ctx.actor.kind === "agent" && !ctx.contactStep) ||
+    source?.draft
+  ) {
     const twin = await openTwin(
       ctx,
       input.title,
@@ -1435,7 +1438,9 @@ const get = defineOp({
       })
       .from(s.crmContact)
       .innerJoin(s.project, eq(s.project.id, s.crmContact.projectId))
-      .where(eq(s.crmContact.nextTaskId, task.id));
+      .where(
+        and(eq(s.crmContact.nextTaskId, task.id), isNull(s.project.archivedAt)),
+      );
     const comments = await ctx.db
       .select({
         id: s.comment.id,

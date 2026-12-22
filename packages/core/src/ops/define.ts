@@ -58,6 +58,8 @@ export type OpContext = {
    * it, so the content never counts as the person's own words.
    */
   proposed?: boolean;
+  /** A CRM contact's next step: never answered with a like-named task. */
+  contactStep?: boolean;
   tz?: string;
   bus?: EventBus;
   extractor?: Extractor;

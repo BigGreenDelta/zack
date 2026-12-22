@@ -95,7 +95,7 @@ const log = z.strictObject({
   meetingId: recordId.nullish(),
   advanceStage: z.boolean().optional(),
   ...step,
-  /** The next step, as older clients send it. */
+  /** From older clients: the next step, unless the contact has another. */
   createFollowUpTask: z
     .strictObject({
       title: required(200),
@@ -388,7 +388,7 @@ async function setNextStep(
     if (open)
       await callOp(tx, "task.status", { id: open.num, status: "trash" });
     if (title)
-      next = await callOp(tx, "task.create", {
+      next = await callOp({ ...tx, contactStep: true }, "task.create", {
         title,
         project: row.project.slug,
         dueOn: dueOn === undefined ? row.nextStepOn : dueOn,
@@ -508,8 +508,8 @@ export async function logCrmInteraction(
     occurredAt,
     createFollowUpTask: follow,
     advanceStage,
-    nextStep = follow?.title,
-    nextStepOn = follow?.dueOn,
+    nextStep,
+    nextStepOn,
     ...values
   } = log.parse(input);
   const occurred = occurredAt ? new Date(occurredAt) : undefined;
@@ -537,12 +537,34 @@ export async function logCrmInteraction(
     }
     if (nextStepOn && !nextStep && !row.nextStep)
       validation("Name the next step for that day.");
-    const task = await setNextStep(
-      tx,
-      row.id,
-      { nextStep, nextStepOn },
-      { assignee: follow?.assignee, replace: true },
-    );
+    let task: { id: string; num: number; title: string } | undefined;
+    if (
+      follow &&
+      (nextStep !== undefined ||
+        (row.nextStep && row.nextStep !== follow.title))
+    )
+      task = await callOp(tx, "task.create", {
+        ...follow,
+        project: row.project.slug,
+        assignee: follow.assignee
+          ? (await resolvePerson(db, follow.assignee)).handle
+          : undefined,
+      });
+    else if (follow)
+      task = await setNextStep(
+        tx,
+        row.id,
+        { nextStep: follow.title, nextStepOn: follow.dueOn ?? nextStepOn },
+        { assignee: follow.assignee },
+      );
+    if (nextStep !== undefined || !follow)
+      task =
+        (await setNextStep(
+          tx,
+          row.id,
+          { nextStep, nextStepOn },
+          { replace: true },
+        )) ?? task;
     const [entry] = await db
       .insert(interaction)
       .values({

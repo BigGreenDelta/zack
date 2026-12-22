@@ -462,29 +462,30 @@ it("replaces the step when something was logged, also from an older app", async 
     { status: "trash" },
     { status: "todo", num: logged.task?.num, dueOn: null },
   ]);
-  const old = await logCrmInteraction(ctx(), {
+  // An older app's follow-up is a task of its own: the step stays.
+  const extra = await logCrmInteraction(ctx(), {
     contactId,
     title: "Call",
     createFollowUpTask: { title: "Sign the quote", dueOn: "2099-02-01" },
   });
-  // The same words again are the same step.
-  const again = await logCrmInteraction(ctx(), {
+  expect(extra.task?.num).not.toBe(logged.task?.num);
+  // The same words as the step are the step.
+  const same = await logCrmInteraction(ctx(), {
     contactId,
-    title: "Sign the quote",
-    kind: "note",
-    createFollowUpTask: { title: "Sign the quote", dueOn: "2099-02-01" },
+    title: "Mail",
+    createFollowUpTask: { title: "Send the quote", dueOn: "2099-02-01" },
   });
-  expect(again.task?.num).toBe(old.task?.num);
+  expect(same.task?.num).toBe(logged.task?.num);
   const detail = await getCrmContact(ctx(), contactId);
   expect(detail.contact).toMatchObject({
-    nextStep: "Sign the quote",
+    nextStep: "Send the quote",
     nextStepOn: "2099-02-01",
-    nextStepTask: old.task?.num,
+    nextStepTask: logged.task?.num,
   });
   // Without a step the entry leaves it alone.
   await logCrmInteraction(ctx(), { contactId, title: "Chat" });
   expect((await getCrmContact(ctx(), contactId)).contact.nextStepTask).toBe(
-    old.task?.num,
+    logged.task?.num,
   );
 });
 
@@ -516,7 +517,12 @@ it("shows a step from before as text and makes it a task once somebody saves it"
 
 it("lets an agent set a step and never lets it replace a person's", async () => {
   const bot = { ...ctx(agent), scopes: ["zack:read", "zack:work"] };
-  // The same words for two contacts are two steps on its person's list: a draft would
+  const other = await callOp(ctx(), "task.create", {
+    title: "Call back",
+    project: "sales",
+  });
+  // An open task of the same name is not the step. The same words for two
+  // contacts are two steps on its person's list: a draft would
   // lapse unseen and take the step with it.
   for (const name of ["First", "Second"])
     await createCrmContact(bot, {
@@ -524,7 +530,7 @@ it("lets an agent set a step and never lets it replace a person's", async () => 
       name,
       nextStep: "Call back",
     });
-  const steps = await tasks("Call back");
+  const steps = (await tasks("Call back")).filter((t) => t.num !== other.num);
   expect(steps).toMatchObject([
     { status: "todo", assigneeId: leo.id },
     { status: "todo", assigneeId: leo.id },

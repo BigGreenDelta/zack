@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { t } from "@zack/i18n";
-import { and, desc, eq, gte, inArray, isNull, lte, or, sql } from "drizzle-orm";
+import { and, desc, eq, gte, inArray, lte, or, sql } from "drizzle-orm";
 import { z } from "zod";
 import { normalizeEvidence } from "../ai/batches.ts";
 import { extractionResultSchema } from "../ai/index.ts";
