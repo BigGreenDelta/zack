@@ -213,6 +213,7 @@ pub fn parse_link(url: &str) -> Option<Target> {
         "projekt" | "project" => {
             use crate::views::projects::Tab;
             match tail.split_once('/') {
+                Some((project, "crm")) => slug(project).map(|p| Target::ProjectTab(p, Tab::Crm)),
                 Some((project, "timeline")) => slug(project).map(|p| Target::ProjectTab(p, Tab::Timeline)),
                 Some((project, "graph")) => slug(project).map(|p| Target::ProjectTab(p, Tab::Graph)),
                 _ => slug(tail).map(Target::Project),
@@ -413,6 +414,8 @@ mod tests {
         state.go_to(notification_target(Some("zack://projekt/farnquadrat/timeline"), None), &mut tx);
         assert_eq!(state.model.screen, Screen::Project);
         assert_eq!(state.projects.tab, Tab::Timeline);
+        state.go_to(notification_target(Some("zack://projekt/farnquadrat/crm"), None), &mut tx);
+        assert_eq!(state.projects.tab, Tab::Crm);
         state.go_to(notification_target(Some("zack://alle/graph"), None), &mut tx);
         assert!(state.graph_active());
         state.go_to(notification_target(None, Some("42")), &mut tx);

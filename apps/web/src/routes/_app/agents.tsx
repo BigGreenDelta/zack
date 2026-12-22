@@ -1,14 +1,14 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { t as translate } from "@zack/i18n";
 import type { ReactNode } from "react";
-import { AgentList, allAgentsQuery } from "../../agents/AgentList";
+import { AgentList } from "../../agents/AgentList";
 import { AgentSettings } from "../../agents/AgentSettings";
 import { Autonomy } from "../../agents/Autonomy";
 import { RecentAgentWork } from "../../agents/Connect";
 import { Connections } from "../../agents/Connections";
-import { PromptHero, promptQuery } from "../../agents/PromptHero";
+import { PromptHero } from "../../agents/PromptHero";
+import { allAgentsQuery, promptQuery, tokensQuery } from "../../agents/queries";
 import { TeamTabs } from "../../agents/TeamTabs";
-import { tokensQuery } from "../../agents/Tokens";
 import { useT } from "../../i18n";
 import { HandoffLog } from "../../inbox/RequestCards";
 import { PageColumn, PageHeader } from "../../shell/PageHeader";
@@ -44,7 +44,7 @@ function Section({
 }) {
   return (
     <section aria-labelledby={id} className="flex flex-col gap-3">
-      <div className="px-1">
+      <div>
         <h2 id={id} className="text-title font-semibold text-text">
           {title}
         </h2>
@@ -80,7 +80,7 @@ function Agents() {
           <Connections />
           <Autonomy />
           <AgentList requested={neu === true} />
-          <Fold summary={t("webAgents.recentAgents")} className="px-1">
+          <Fold summary={t("webAgents.recentAgents")}>
             <RecentAgentWork />
             <HandoffLog />
           </Fold>

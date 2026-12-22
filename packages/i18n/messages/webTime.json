@@ -1743,10 +1743,6 @@
     "de": "{count, plural, one {# Woche} other {# Wochen}} freigegeben{changed}",
     "en": "{count, plural, one {# week} other {# weeks}} approved{changed}"
   },
-  "webTime.returnedLowercase": {
-    "de": "zurückgegeben",
-    "en": "returned"
-  },
   "webTime.runningSuffix": {
     "de": "· läuft",
     "en": "· running"
@@ -2012,8 +2008,8 @@
     "en": "Task in progress until {status}"
   },
   "webTime.signalTaskMoved": {
-    "de": "Aufgabe bewegt ({operations})",
-    "en": "Task activity ({operations})"
+    "de": "An der Aufgabe gearbeitet",
+    "en": "Worked on the task"
   },
   "webTime.signalComments": {
     "de": "{count, plural, one {Kommentar geschrieben} other {# Kommentare geschrieben}}",

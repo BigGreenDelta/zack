@@ -335,14 +335,6 @@
     "de": "Auch wer Zugriff hat, braucht für seinen Agent jedes Mal deine Freigabe. Für Bank, Zahlung und Ähnliches.",
     "en": "Even people with access must approve every request from their agents. Use for banking, payments and similar services."
   },
-  "webKeys.freigabeLaeuft": {
-    "de": "Freigabe läuft",
-    "en": "Active approval"
-  },
-  "webKeys.freigabenLaufen": {
-    "de": "Freigaben laufen",
-    "en": "Active approvals"
-  },
   "webKeys.apiSchluesselUndTokens": {
     "de": "API-Schlüssel und Tokens des Teams, verschlüsselt",
     "en": "Encrypted API keys and tokens for the team"
@@ -542,10 +534,6 @@
   "webKeys.keyExistsElsewhere": {
     "de": "{key} gibt es schon in {collection}. Öffne ihn dort, um den Wert zu wechseln.",
     "en": "{key} already exists in {collection}. Open it there to change its value."
-  },
-  "webKeys.collectionSearchResults": {
-    "de": "{collections, plural, other {#}} Sammlungen · {keys, plural, other {#}} Schlüssel",
-    "en": "{collections, plural, one {# collection} other {# collections}} · {keys, plural, one {# key} other {# keys}}"
   },
   "webKeys.alwaysAskSuffix": {
     "de": "· immer fragen",

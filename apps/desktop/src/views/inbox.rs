@@ -256,6 +256,7 @@ fn hints(state: &State, item: &InboxItem, options: &[CardOption], cards: usize, 
     if !item.is_burst() && (item.task.is_some() || item.request.as_ref().and_then(|r| r.task).is_some()) {
         hints = hints.child(shortcut(&crate::keys::hint_at("inbox.card", 3), m::web_inbox_open()));
     }
+    hints = hints.children(super::snooze::trigger(state, item));
     if state.undo.is_some() {
         hints = hints.child(undo());
     }

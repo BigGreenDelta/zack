@@ -55,10 +55,6 @@
     "de": "Desktop-App herunterladen",
     "en": "Get the desktop app"
   },
-  "login.codeSent": {
-    "en": "We sent a code to {email}. It is valid for five minutes.",
-    "de": "Code an {email} geschickt. Er gilt fünf Minuten."
-  },
   "login.languageLabel": {
     "en": "Language",
     "de": "Sprache"

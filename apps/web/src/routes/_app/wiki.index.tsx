@@ -1,7 +1,7 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { t as translate } from "@zack/i18n";
+import { type MemoryView, memoryViews } from "../../shell/views";
 import { docsQuery } from "../../wiki/actions";
-import { type MemoryView, memoryViews } from "../../wiki/MemoryViews";
 import { WikiHome } from "../../wiki/WikiHome";
 import { WikiLayout } from "../../wiki/WikiLayout";
 

@@ -15,8 +15,10 @@ import { tierHintKey } from "../../shell/terms";
 import { tierKey } from "../../tasks/labels";
 import { type Project, type Tier, tiers } from "../../tasks/model";
 import { Button } from "../../ui/Button";
+import { cx } from "../../ui/cx";
 import { EmptyState } from "../../ui/EmptyState";
 import { IconPlus } from "../../ui/icons";
+import { MetaLine, metaLink } from "../../ui/MetaLine";
 
 export const Route = createFileRoute("/_app/projekte/")({
   validateSearch: (search: Record<string, unknown>): { neu?: true } =>
@@ -134,30 +136,27 @@ function Projects() {
       <PageHeader
         title={t("nav.projects")}
         meta={
-          <>
+          <MetaLine>
             <span className="tabular">
               {t("webRoutes.projectsCount", { count: list.length })}
             </span>
             {archived > 0 && (
-              <>
-                <span className="px-1.5 text-text-3">·</span>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setArchiveOpen(true);
-                    requestAnimationFrame(() =>
-                      document
-                        .getElementById("archiv")
-                        ?.scrollIntoView({ block: "start" }),
-                    );
-                  }}
-                  className="tabular rounded-[4px] underline-offset-4 outline-none hover-fine:text-text hover-fine:underline focus-visible:outline-solid"
-                >
-                  {t("webRoutes.projectsInArchive", { count: archived })}
-                </button>
-              </>
+              <button
+                type="button"
+                onClick={() => {
+                  setArchiveOpen(true);
+                  requestAnimationFrame(() =>
+                    document
+                      .getElementById("archiv")
+                      ?.scrollIntoView({ block: "start" }),
+                  );
+                }}
+                className={cx(metaLink, "tabular")}
+              >
+                {t("webRoutes.projectsInArchive", { count: archived })}
+              </button>
             )}
-          </>
+          </MetaLine>
         }
         actions={
           <Button
@@ -208,7 +207,7 @@ function Projects() {
           {t("webRoutes.projectsEmpty")}
         </EmptyState>
       )}
-      <div className="flex flex-col gap-8">
+      <div className="flex flex-col gap-7 pt-2">
         {tiers.map((tier) => {
           const roots = tree.get(tier) ?? [];
           const all = roots.reduce((n, p) => n + 1 + p.children.length, 0);
@@ -217,17 +216,18 @@ function Projects() {
           if (!all) return null;
           return (
             <section key={tier} aria-labelledby={`tier-${tier}`}>
-              <div className="px-4 pb-1.5">
+              <div className="pb-1">
                 <h2
                   id={`tier-${tier}`}
                   title={t(tierHintKey[tier])}
-                  className="flex items-baseline gap-2 text-eyebrow font-semibold text-text-2"
+                  className="flex items-baseline gap-2 text-meta font-medium text-text-2"
                 >
                   {t(tierKey[tier])}
                   <span className="tabular font-normal text-text-3">{all}</span>
                 </h2>
               </div>
-              <div className="flex flex-col gap-0.5">
+              {/* Rows reach 16 px past the column, so their lights stand on its edge. */}
+              <div className="-mx-4 flex flex-col gap-0.5">
                 {roots.map((project) => (
                   <Fragment key={project.id}>
                     <ProjectRow

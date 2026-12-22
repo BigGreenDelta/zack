@@ -874,10 +874,34 @@ export async function getAuth(readOnly = false) {
   auth ??= createAuth(runtime);
   return auth;
 }
-export async function sessionIdentity(
+
+type SessionIdentity = ReturnType<typeof readSessionIdentity>;
+const identified = new WeakMap<Headers, Map<boolean, SessionIdentity>>();
+/**
+ * The person behind a browser session. Rendering one page asks for each of
+ * its operations; they share one lookup per request (its Headers object).
+ * `revalidate` always reads again.
+ */
+export function sessionIdentity(
   headers: Headers,
   revalidate = false,
   readOnly = false,
+): SessionIdentity {
+  if (revalidate) return readSessionIdentity(headers, true, readOnly);
+  const known = identified.get(headers) ?? new Map<boolean, SessionIdentity>();
+  identified.set(headers, known);
+  let identity = known.get(readOnly);
+  if (!identity) {
+    identity = readSessionIdentity(headers, false, readOnly);
+    known.set(readOnly, identity);
+    identity.catch(() => known.delete(readOnly));
+  }
+  return identity;
+}
+async function readSessionIdentity(
+  headers: Headers,
+  revalidate: boolean,
+  readOnly: boolean,
 ) {
   const runtime = await getRuntime();
   const auth = await getAuth(readOnly);

@@ -1,5 +1,6 @@
 import {
   existsSync,
+  mkdirSync,
   readdirSync,
   readFileSync,
   statSync,
@@ -18,7 +19,7 @@ import { extractWeb, type Finding } from "./extract-web.ts";
 
 export const root = join(import.meta.dirname, "../../..");
 export const messagesDir = join(root, "packages/i18n/messages");
-export const generatedTs = join(root, "packages/i18n/src/generated.ts");
+export const generatedTs = join(root, "packages/i18n/src/generated");
 export const generatedRs = join(root, "apps/desktop/src/i18n/messages.rs");
 export const convertedFile = join(root, "packages/i18n/converted.json");
 
@@ -41,14 +42,40 @@ export function loadConverted(): Converted {
   return JSON.parse(readFileSync(convertedFile, "utf8"));
 }
 
+/**
+ * `desktop*` messages a TypeScript file names. The rest are Rust's alone and
+ * would only weigh down the browser; using one more is a compile error until
+ * the next `generate`.
+ */
+function desktopKeysInTypeScript() {
+  const keys = new Set<string>();
+  for (const path of ["apps/web/src", "packages", "scripts"])
+    for (const file of filesUnder(path, "web", true)) {
+      if (file.startsWith("packages/i18n/src/generated/")) continue;
+      const text = readFileSync(join(root, file), "utf8");
+      for (const [, key] of text.matchAll(/["'`](desktop[A-Z]\w*\.\w+)["'`]/g))
+        keys.add(key as string);
+    }
+  return keys;
+}
+
 export function generate() {
   const messages = compile(loadAreas());
-  return { ts: emitTypeScript(messages), rs: emitRust(messages), messages };
+  const named = desktopKeysInTypeScript();
+  return {
+    ts: emitTypeScript(
+      messages.filter((m) => !/^desktop[A-Z]/.test(m.key) || named.has(m.key)),
+    ),
+    rs: emitRust(messages),
+    messages,
+  };
 }
 
 export function writeGenerated() {
   const { ts, rs, messages } = generate();
-  writeFileSync(generatedTs, ts);
+  mkdirSync(generatedTs, { recursive: true });
+  for (const [file, text] of Object.entries(ts))
+    writeFileSync(join(generatedTs, file), text);
   writeFileSync(generatedRs, rs);
   return messages.length;
 }
@@ -66,7 +93,11 @@ const skipDirs = new Set([
 const webFile = /\.(tsx?)$/;
 const ignoredWeb = /(\.test\.tsx?|\.d\.ts|routeTree\.gen\.ts|\.gen\.ts)$/;
 
-export function filesUnder(path: string, kind: "web" | "desktop"): string[] {
+export function filesUnder(
+  path: string,
+  kind: "web" | "desktop",
+  tests = false,
+): string[] {
   const absolute = join(root, path);
   if (!existsSync(absolute)) return [];
   if (statSync(absolute).isFile()) return [path];
@@ -75,12 +106,12 @@ export function filesUnder(path: string, kind: "web" | "desktop"): string[] {
     if (skipDirs.has(entry)) continue;
     const child = join(path, entry);
     if (statSync(join(root, child)).isDirectory())
-      out.push(...filesUnder(child, kind));
+      out.push(...filesUnder(child, kind, tests));
     else if (
       kind === "web"
-        ? webFile.test(entry) && !ignoredWeb.test(entry)
+        ? webFile.test(entry) && (tests || !ignoredWeb.test(entry))
         : entry.endsWith(".rs") &&
-          !/(^|\/)(mock|test)/.test(child) &&
+          (tests || !/(^|\/)(mock|test)/.test(child)) &&
           !/messages\.rs$/.test(entry)
     )
       out.push(child);
@@ -161,13 +192,13 @@ export function check() {
     problems.push(error instanceof Error ? error.message : String(error));
     return problems;
   }
-  if (
-    !existsSync(generatedTs) ||
-    readFileSync(generatedTs, "utf8") !== built.ts
-  )
-    problems.push(
-      "packages/i18n/src/generated.ts is stale: run `bun run i18n:generate`.",
-    );
+  for (const [name, text] of Object.entries(built.ts)) {
+    const file = join(generatedTs, name);
+    if (!existsSync(file) || readFileSync(file, "utf8") !== text)
+      problems.push(
+        `packages/i18n/src/generated/${name} is stale: run \`bun run i18n:generate\`.`,
+      );
+  }
   if (
     !existsSync(generatedRs) ||
     readFileSync(generatedRs, "utf8") !== built.rs
@@ -175,6 +206,18 @@ export function check() {
     problems.push(
       "apps/desktop/src/i18n/messages.rs is stale: run `bun run i18n:generate`.",
     );
+
+  // TypeScript's compiler finds a key that is gone. Nothing here compiles
+  // Rust, so a text removed for the web would only fail in the desktop build.
+  const functions = new Set(
+    [...built.rs.matchAll(/^pub fn (\w+)/gm)].map(([, name]) => name),
+  );
+  for (const file of filesUnder("apps/desktop/src", "desktop", true))
+    for (const [, name] of readFileSync(join(root, file), "utf8").matchAll(
+      /\bmessages::(\w+)\(/g,
+    ))
+      if (!functions.has(name as string))
+        problems.push(`${file}: messages::${name} has no text.`);
 
   const converted = loadConverted();
   const areas = loadAreas();

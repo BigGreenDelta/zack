@@ -239,10 +239,6 @@
     "en": "Hide change",
     "de": "Änderung ausblenden"
   },
-  "desktopHistory.historyIntro": {
-    "en": "Who changed what. You can undo each change.",
-    "de": "Wer hat was geändert. Jede Änderung lässt sich rückgängig machen."
-  },
   "desktopHistory.inboxCleared": {
     "en": "cleared {task} from the Inbox",
     "de": "hat {task} in der Inbox erledigt"

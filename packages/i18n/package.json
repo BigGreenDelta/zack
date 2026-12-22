@@ -6,6 +6,12 @@
     ".": "./src/index.ts",
     "./format": "./src/format.ts"
   },
+  "imports": {
+    "#tables": {
+      "browser": "./src/tables.browser.ts",
+      "default": "./src/tables.ts"
+    }
+  },
   "scripts": {
     "generate": "bun scripts/i18n.ts generate",
     "check": "bun scripts/i18n.ts check"

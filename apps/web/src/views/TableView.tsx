@@ -6,7 +6,13 @@ import { useShortcut } from "../keyboard/registry";
 import { useActors, useMe, useProjects } from "../shell/data";
 import { useOpenTask } from "../shell/shell-state";
 import { priorityKey, statusShortKey } from "../tasks/labels";
-import { dueLabel, type Status, type TaskCard, timeAgo } from "../tasks/model";
+import {
+  dueLabel,
+  dueWord,
+  type Status,
+  type TaskCard,
+  timeAgo,
+} from "../tasks/model";
 import { usePanelStep } from "../tasks/panel-step";
 import { useTasks } from "../tasks/queries";
 import { TaskRowMenu } from "../tasks/TaskRowMenu";
@@ -80,7 +86,7 @@ function dateCell(task: TaskCard, language: Language) {
   if (task.plannedOn && task.status !== "done" && task.status !== "trash")
     return {
       text: translate(language, "webViews.planned", {
-        date: dueLabel(task.plannedOn, undefined, language),
+        date: dueWord(task.plannedOn, undefined, language),
       }),
       kind: "plan" as const,
     };
@@ -301,7 +307,7 @@ export function TableView({ filter, empty, emptyHint }: ViewProps) {
                   openTask(task.num);
                 }}
                 className={cx(
-                  "press relative flex min-h-[60px] w-full items-center gap-3 rounded-[16px] px-3.5 py-2.5 text-left outline-none focus-visible:outline-solid",
+                  "press relative flex min-h-[60px] min-w-0 flex-1 items-center gap-3 rounded-[16px] px-3.5 py-2.5 text-left outline-none focus-visible:outline-solid",
                   isSelected ? "glass-lit" : "glass-tile",
                   task.status === "done" && "opacity-75",
                 )}
@@ -454,7 +460,7 @@ export function TableView({ filter, empty, emptyHint }: ViewProps) {
                   key={column.key}
                   scope="col"
                   aria-sort={ariaSort(sort, column.key)}
-                  className="sticky top-0 z-10 bg-bg/95 p-0 text-left font-normal shadow-[inset_0_-1px_0_var(--color-line-strong)] first:rounded-l-[12px] last:rounded-r-[12px]"
+                  className="sticky top-0 z-10 bg-bg/95 p-0 text-left font-normal shadow-[inset_0_-1px_0_var(--color-line-strong)]"
                 >
                   <button
                     type="button"

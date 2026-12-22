@@ -82,7 +82,7 @@ export function TimeSettingsButton() {
         size="sm"
         square
         variant="ghost"
-        className="max-md:!size-11"
+        className="-mr-2 max-md:!size-11"
         aria-label={t("webTime.zeiteinstellungen")}
         title={t("webTime.zeiteinstellungen")}
         icon={<IconSettings size={19} />}

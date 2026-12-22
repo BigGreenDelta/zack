@@ -26,8 +26,8 @@ function tint(handle: string) {
 }
 
 /**
- * Humans are glass pearls in their colour with an initial. Agents are never a
- * circle and always carry the Schimmer. The current user gets a silver ring.
+ * Humans are a flat disc in their colour with an initial. Agents are never a
+ * circle: a quiet tile with the spark. The Schimmer is for one that is at work. The current user gets a thin ring.
  */
 export function Avatar({
   actor,
@@ -38,8 +38,6 @@ export function Avatar({
   actor: AvatarActor;
   size?: keyof typeof sizes;
   me?: boolean;
-  /** Kept for callers; the ring no longer animates. */
-  animateRing?: boolean;
   className?: string;
 }) {
   const t = useT();
@@ -54,12 +52,11 @@ export function Avatar({
         "relative inline-flex shrink-0 items-center justify-center font-semibold tracking-[0.02em] select-none",
         sizes[size],
         agent
-          ? "schimmer-ring rounded-[32%] bg-deep text-contrast"
-          : "rounded-full text-white bg-[radial-gradient(circle_at_30%_22%,color-mix(in_oklab,var(--c)_70%,#fff),var(--c)_55%,color-mix(in_oklab,var(--c)_70%,#000))]",
+          ? "rounded-[32%] bg-fill-2 text-text shadow-[inset_0_0_0_1px_var(--color-line)]"
+          : "rounded-full text-white bg-[color-mix(in_oklab,var(--c)_82%,#000)]",
         !agent &&
-          (me
-            ? "shadow-[inset_0_1px_0_rgb(255_255_255/0.35),0_0_0_1.5px_var(--color-bg),0_0_0_3px_var(--color-silber)]"
-            : "shadow-[inset_0_1px_0_rgb(255_255_255/0.35),0_0_0_1px_rgb(0_0_10/0.3)]"),
+          me &&
+          "shadow-[0_0_0_1.5px_var(--color-bg),0_0_0_2.5px_var(--color-text-3)]",
         className,
       )}
       style={
@@ -71,10 +68,7 @@ export function Avatar({
       {agent ? (
         <IconSpark className="relative size-[52%]" />
       ) : (
-        <span
-          aria-hidden="true"
-          className="relative leading-none [text-shadow:0_1px_1px_rgb(0_0_10/0.35)]"
-        >
+        <span aria-hidden="true" className="relative leading-none">
           {(actor.name || actor.handle).charAt(0).toUpperCase()}
         </span>
       )}
@@ -82,7 +76,7 @@ export function Avatar({
   );
 }
 
-/** Actor name; agents are set in mono with the spark glyph. */
+/** Actor name; an agent's is set in mono. */
 export function ActorName({
   actor,
   className,
@@ -92,9 +86,6 @@ export function ActorName({
 }) {
   return (
     <span className={cx("inline-flex items-center gap-1", className)}>
-      {actor.kind === "agent" && (
-        <IconSpark size={11} className="shrink-0 text-[#b9a8ff]" />
-      )}
       <span
         className={
           actor.kind === "agent" ? "font-mono text-[0.9em]" : undefined

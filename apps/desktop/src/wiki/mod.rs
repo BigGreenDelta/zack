@@ -359,7 +359,8 @@ impl Page {
     fn new(doc: DocDetail) -> Self {
         let doc_memory = doc.memory.clone();
         let title = TextEdit::new(&doc.title);
-        let doc_editor = RichDoc::from_markdown(&doc.body_md);
+        let mut doc_editor = RichDoc::from_markdown(&doc.body_md);
+        doc_editor.under_title(&doc.title);
         Self {
             saved_body: doc.body_md.clone(),
             saved_title: doc.title.clone(),
@@ -469,9 +470,15 @@ impl Page {
     pub(crate) fn apply_server(&mut self, next: DocDetail) {
         self.doc_editor.apply_remote(&next.body_md);
         self.title.replace_text(&next.title);
+        self.settle_title();
         self.saved_body = next.body_md.clone();
         self.saved_title = next.title.clone();
         self.doc = next;
+    }
+
+    /// The title and the text show a repeated first heading once (see [`RichDoc::under_title`]).
+    pub fn settle_title(&mut self) {
+        self.doc_editor.under_title(&self.title.text);
     }
 
     /// Dismisses transient editor popovers (slash menu, link picker/bar, block menu, language picker).
@@ -578,6 +585,7 @@ fn recover(page: &mut Page, draft: Draft) {
             }
         }
     }
+    page.settle_title();
     if !page.pending() && !clash {
         return;
     }
@@ -1697,6 +1705,7 @@ impl State {
             page.saved_body = theirs.body_md.clone();
             page.saved_title = theirs.title.clone();
             page.doc = theirs;
+            page.settle_title();
         }
         page.blocked = false;
         page.status = Status::Dirty;
@@ -4293,6 +4302,55 @@ mod tests {
         settle(&mut state);
         assert_eq!(server(&mut state, "roh").body_md, "Bearbeiteter Absatz mit **Fett**.\n\n\n", "the end of the file stays as stored");
         assert!(!state.wiki.page.as_ref().unwrap().pending());
+    }
+
+    #[test]
+    fn a_heading_that_repeats_the_title_is_shown_once_and_stays_stored() {
+        // Untouched: nothing is pending and every byte is what the server holds.
+        for (n, raw) in [
+            "# Roh\n\nText  \n\n\n* eins\n* zwei\n",
+            "\n\n## roh ##\r\nText\r\n\r\n\r\nMehr\r\n",
+            "# Roh\n    code\n\n[x]: https://example.test\n",
+            "# Roh\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n\n",
+            "# Roh",
+        ].into_iter().enumerate() {
+            let slug = format!("roh-{n}");
+            let mut state = held();
+            api::call::<DocDetail>(mock(&mut state), "doc.create", json!({ "slug": slug, "title": "Roh", "bodyMd": raw })).unwrap();
+            open(&mut state, &slug);
+            let page = state.wiki.page.as_ref().unwrap();
+            assert!(!page.doc_editor.edit.text.to_lowercase().contains("roh"), "{raw:?} still shows its heading");
+            assert_eq!(page.stored().unwrap(), raw);
+            assert!(!page.pending());
+            save(&mut state);
+            settle(&mut state);
+            assert_eq!(server(&mut state, &slug).body_md, raw);
+
+            // An edit elsewhere keeps the heading as written.
+            let page = state.wiki.page.as_mut().unwrap();
+            page.doc_editor.edit.set_caret(page.doc_editor.edit.text.len());
+            page.doc_editor.edit.insert("\nNeu");
+            state.wiki_changed(&mut Tx::default());
+            save(&mut state);
+            settle(&mut state);
+            let stored = server(&mut state, &slug).body_md;
+            let heading = raw.trim_start().lines().next().unwrap();
+            assert!(stored.trim_start().starts_with(heading) && stored.contains("Neu"), "{stored:?}");
+        }
+
+        // A new title no longer covers the heading: the text shows it, and it is still stored.
+        let raw = "# Roh\n\nText\n";
+        let mut state = held();
+        api::call::<DocDetail>(mock(&mut state), "doc.create", json!({ "slug": "roh", "title": "Roh", "bodyMd": raw })).unwrap();
+        open(&mut state, "roh");
+        let page = state.wiki.page.as_mut().unwrap();
+        page.title.replace_text("Roh neu");
+        page.settle_title();
+        assert_eq!(page.doc_editor.headings()[0].text, "Roh");
+        save(&mut state);
+        settle(&mut state);
+        let doc = server(&mut state, "roh");
+        assert_eq!((doc.title.as_str(), doc.body_md.as_str()), ("Roh neu", raw));
     }
 
     #[test]

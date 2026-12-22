@@ -223,10 +223,6 @@
     "de": "Trennen",
     "en": "Disconnect"
   },
-  "webMeetings.googleWorkspace": {
-    "de": "Google Workspace",
-    "en": "Google Workspace"
-  },
   "webMeetings.einAgentMitBrowser": {
     "de": "Ein Agent mit Browser kann das übernehmen: gib ihm den Leitfaden",
     "en": "Give the setup guide to an agent with a browser to set this up."

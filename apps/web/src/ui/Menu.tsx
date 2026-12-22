@@ -26,6 +26,8 @@ export type MenuEntry =
       label: string;
       id?: string;
       icon?: ReactNode;
+      /** A quiet number at the end: how many are behind this choice. */
+      count?: number;
       shortcut?: ShortcutId;
       onSelect: () => void;
       tone?: "danger";
@@ -50,6 +52,8 @@ export function Menu({
   open?: boolean;
   onOpenChange?: (open: boolean) => void;
 }) {
+  // One icon in the menu, and every label starts after the icon column.
+  const icons = items.some((item) => item !== "separator" && item.icon);
   return (
     <Base.Root open={open} onOpenChange={onOpenChange}>
       <Base.Trigger render={trigger} aria-label={label} />
@@ -73,12 +77,17 @@ export function Menu({
                     item.tone === "danger" ? "text-glut-ink" : "text-text",
                   )}
                 >
-                  {item.icon && (
+                  {icons && (
                     <span className="flex w-4 justify-center text-current opacity-75">
                       {item.icon}
                     </span>
                   )}
                   <span className="flex-1 truncate">{item.label}</span>
+                  {item.count !== undefined && (
+                    <span className="tabular font-normal text-text-3">
+                      {item.count}
+                    </span>
+                  )}
                   {item.shortcut && <Kbd shortcut={item.shortcut} />}
                 </Base.Item>
               ),

@@ -2,7 +2,6 @@ import type { ComponentProps, ReactNode } from "react";
 import type { ShortcutId } from "../keyboard/shortcuts";
 import { cx } from "./cx";
 import { Kbd } from "./Kbd";
-import { useMetalMotion } from "./metal-budget";
 
 type Variant = "primary" | "secondary" | "ghost" | "danger";
 type Size = "sm" | "md" | "lg";
@@ -29,7 +28,7 @@ const variants: Record<Variant, string> = {
 const sizes: Record<Size, string> = {
   // 30 px to the eye; on touch the invisible hit area grows to 44 px.
   sm: "h-[30px] px-3 text-meta pointer-coarse:before:absolute pointer-coarse:before:-inset-[7px] pointer-coarse:before:content-['']",
-  md: "h-9 px-4 text-[14.5px]",
+  md: "h-bar px-4 text-[14.5px]",
   lg: "h-12 px-6 text-title",
 };
 
@@ -39,8 +38,6 @@ export type ButtonProps = ComponentProps<"button"> & {
   icon?: ReactNode;
   /** Renders the key caps of a registry shortcut inside the button. */
   shortcut?: ShortcutId;
-  /** Primary only: request a slow sheen (subject to the motion budget). */
-  animateMetal?: boolean;
   /** Icon-only button; `aria-label` is required then. */
   square?: boolean;
   /** Full width of the container. */
@@ -52,7 +49,6 @@ export function Button({
   size = "md",
   icon,
   shortcut,
-  animateMetal = false,
   square = false,
   wide = false,
   className,
@@ -62,7 +58,6 @@ export function Button({
   ...props
 }: ButtonProps) {
   const primary = variant === "primary";
-  const motion = useMetalMotion(primary && animateMetal);
   return (
     <button
       ref={ref}
@@ -73,10 +68,8 @@ export function Button({
         sizes[size],
         square && "aspect-square px-0",
         wide && "w-full",
-        primary && animateMetal && "metal-sheen",
         className,
       )}
-      data-animated={motion.animate && !motion.paused ? "" : undefined}
       {...props}
     >
       {icon}

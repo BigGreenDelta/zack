@@ -67,18 +67,6 @@
     "en": "Option {number}",
     "de": "Option {number}"
   },
-  "capture.fields": {
-    "en": "fields",
-    "de": "Felder"
-  },
-  "capture.tokensHint": {
-    "en": "In the title: @ person, # project, ! priority (!high), / side (/sales)",
-    "de": "Im Titel: @ Person, \\# Projekt, ! Prio (!hoch), / Seite (/sales)"
-  },
-  "capture.shortcuts": {
-    "en": "shortcuts",
-    "de": "Kürzel"
-  },
   "capture.andNext": {
     "en": "and next",
     "de": "und weiter"
@@ -122,10 +110,6 @@
   "capture.nobody": {
     "en": "Nobody",
     "de": "Niemand"
-  },
-  "capture.hardHumansOnly": {
-    "en": "Hard: people only",
-    "de": "Schwer: nur Menschen"
   },
   "capture.noProject": {
     "en": "No project",
@@ -226,10 +210,6 @@
   "capture.waitingForMic": {
     "en": "Waiting for the microphone …",
     "de": "Warte auf Mikrofon …"
-  },
-  "capture.insteadOfTyping": {
-    "en": "instead of typing",
-    "de": "statt tippen"
   },
   "capture.micLevel": {
     "en": "Microphone level",

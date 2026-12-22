@@ -292,31 +292,3 @@ export async function runJob<S extends z.ZodType>(
   }
   throw new AiUnavailable("invalid_output", problemText.invalid_output);
 }
-
-/**
- * Runs a job over many items, one after another, each validated like
- * `runJob`; an item that fails is undefined. A problem that will not go away
- * by retrying (no key, credit or budget) stops the whole run.
- */
-export async function runJobBatch<S extends z.ZodType>(
-  ai: AiContext,
-  job: AiJob,
-  {
-    instructions,
-    items,
-    schema,
-  }: { instructions: string; items: unknown[]; schema: S },
-): Promise<(z.output<S> | undefined)[]> {
-  const values: (z.output<S> | undefined)[] = [];
-  for (const data of items)
-    values.push(
-      await runJob(ai, job, { instructions, data, schema }).then(
-        ({ value }) => value,
-        (error) => {
-          if (error instanceof AiUnavailable && error.persistent) throw error;
-          return undefined;
-        },
-      ),
-    );
-  return values;
-}

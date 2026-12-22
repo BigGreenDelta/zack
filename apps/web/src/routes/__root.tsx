@@ -11,7 +11,7 @@ import {
 import { t } from "@zack/i18n";
 import { useEffect } from "react";
 import { LanguageProvider } from "../i18n";
-import { requestLanguage } from "../i18n/request";
+import { languagePreload, requestLanguage } from "../i18n/request";
 import { useKeyboardRoot } from "../keyboard/registry";
 import { lookScript } from "../settings/look";
 import { bindUiSound } from "../settings/sound";
@@ -27,7 +27,10 @@ const swScript = `if("serviceWorker"in navigator)addEventListener("load",()=>nav
 export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
   {
     // The language is chosen once per request (see i18n/request.ts).
-    beforeLoad: async () => ({ language: await requestLanguage() }),
+    beforeLoad: async ({ location }) => ({
+      language: await requestLanguage(location.pathname),
+    }),
+    headers: ({ match }) => languagePreload(match.context.language),
     head: ({ match }) => ({
       meta: [
         { charSet: "utf-8" },

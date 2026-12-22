@@ -106,4 +106,3 @@ export const aiJobs = {
 } as const satisfies Record<string, AiJobSpec>;
 
 export type AiJob = keyof typeof aiJobs;
-export const jobSpec = (job: AiJob): AiJobSpec => aiJobs[job];

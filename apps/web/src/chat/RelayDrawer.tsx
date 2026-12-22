@@ -5,7 +5,6 @@ import {
   Fragment,
   type KeyboardEvent,
   type ReactNode,
-  useCallback,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -13,7 +12,6 @@ import {
   useState,
 } from "react";
 import { useLanguage } from "../i18n";
-import { useMac } from "../keyboard/registry";
 import { useOpenTask } from "../shell/shell-state";
 import { Avatar } from "../ui/Avatar";
 import { Button } from "../ui/Button";
@@ -28,50 +26,26 @@ import {
 } from "../ui/icons";
 import { Kbd } from "../ui/Kbd";
 import { toast } from "../ui/Toast";
-import { Tooltip } from "../ui/Tooltip";
+import { useChatKeys } from "./ChatButton";
+import {
+  type Actor,
+  channelsQuery,
+  type Message,
+  parseRelayResponse,
+} from "./relay";
 
 /**
  * Team and agent chat: one sheet of glass at the right edge, opened with
- * ⌘J or the small pill in the corner. Everything runs over the relay
+ * ⌘J or its icon in the rail (`ChatButton`). Everything runs over the relay
  * (`/api/v1/relay/*`): the same channels an agent reaches from any machine
  * with `zack chat`. A notification lands here through `#chat=<channel>`.
  */
 
-type Actor = {
-  id: string;
-  handle: string;
-  name: string;
-  kind: "human" | "agent";
-  color?: string | null;
-  lastSeenAt?: string | null;
-  listening?: boolean;
-};
-type Message = {
-  id: string;
-  channel: string;
-  body: string;
-  createdAt: string;
-  replyToId: string | null;
-  sender: Actor;
-  recipient: Actor | null;
-  task: number | null;
-};
-type Channels = {
-  me: string;
-  channels: {
-    channel: string;
-    with: Actor | null;
-    count: number;
-    latest: Message | null;
-  }[];
-  actors: Actor[];
-};
 /** A message on its way: shown in the thread before the relay confirms it. */
 type Pending = { key: string; channel: string; body: string; at: number };
 
 const copy = {
   de: {
-    open: "Chat öffnen",
     title: "Chat",
     close: "Chat schließen",
     rooms: "Räume",
@@ -82,7 +56,6 @@ const copy = {
     send: "Senden",
     sending: "wird gesendet",
     listening: "hört zu",
-    agentsListening: "Agents hören zu",
     seen: "zuletzt",
     connect: "Agent verbinden",
     copy: "Befehl kopieren",
@@ -93,7 +66,6 @@ const copy = {
     private: "Nur ihr zwei seht das.",
   },
   en: {
-    open: "Open chat",
     title: "Chat",
     close: "Close chat",
     rooms: "Rooms",
@@ -104,7 +76,6 @@ const copy = {
     send: "Send",
     sending: "sending",
     listening: "listening",
-    agentsListening: "Agents are listening",
     seen: "last seen",
     connect: "Connect an agent",
     copy: "Copy command",
@@ -119,19 +90,6 @@ type Copy = (typeof copy)[keyof typeof copy];
 
 /** Messages closer than this from the same sender read as one burst. */
 const BURST_MS = 5 * 60_000;
-
-async function parseRelayResponse<T>(response: Response): Promise<T> {
-  const result = await response.json().catch(() => null);
-  if (!result?.ok) throw new Error(result?.error?.message ?? "relay");
-  return result.data as T;
-}
-
-async function fetchRelayChannels(): Promise<Channels> {
-  const response = await fetch("/api/v1/relay/channels", {
-    headers: { accept: "application/json" },
-  });
-  return parseRelayResponse<Channels>(response);
-}
 
 async function fetchRelayMessages(
   channel: string,
@@ -229,14 +187,6 @@ function Body({ text }: { text: string }) {
 }
 
 /**
- * Opens the chat from anywhere (the phone's "Mehr" sheet): the drawer
- * listens for `#chat=<channel>`, so no state has to be shared.
- */
-export function openChat(channel = "room:team") {
-  window.location.hash = `chat=${encodeURIComponent(channel)}`;
-}
-
-/**
  * A draft typed under `@handle` while the DM resolved moves to the DM's
  * canonical name. When that conversation already had words, both stay:
  * the earlier draft first, the new words below it.
@@ -254,136 +204,28 @@ export function moveDraft(
   return { ...rest, [to]: there ? `${there}\n\n${moving}` : moving };
 }
 
-function useHashChannel(open: (channel: string) => void) {
-  useEffect(() => {
-    const read = () => {
-      const match = /^#chat=(.+)$/.exec(window.location.hash);
-      if (!match) return;
-      open(decodeURIComponent(match[1]));
-      history.replaceState(
-        null,
-        "",
-        window.location.pathname + window.location.search,
-      );
-    };
-    read();
-    window.addEventListener("hashchange", read);
-    return () => window.removeEventListener("hashchange", read);
-  }, [open]);
-}
-
-/** ⌘J on a Mac, Ctrl J elsewhere. */
-function useChatKeys() {
-  return [useMac() ? "⌘" : "Ctrl", "J"];
-}
-
-export function RelayDrawer() {
-  const language = useLanguage() === "de" ? "de" : "en";
-  const t = copy[language];
-  const keys = useChatKeys();
-  const [open, setOpen] = useState(false);
-  const [channel, setChannel] = useState("room:team");
-  const show = useCallback((next?: string) => {
-    if (next) setChannel(next);
-    setOpen(true);
-  }, []);
-  useHashChannel(show);
-  // Who is around, fetched quietly in the foreground, so the pill can say
-  // that an agent is listening before anyone opens the chat.
-  const presence = useQuery({
-    queryKey: ["relay", "channels"],
-    queryFn: fetchRelayChannels,
-    staleTime: 60_000,
-    refetchInterval: 120_000,
-    retry: false,
-  });
-  const live = !!presence.data?.actors.some(
-    (a) => a.kind === "agent" && a.listening && a.id !== presence.data?.me,
-  );
-
-  useEffect(() => {
-    const onKey = (event: globalThis.KeyboardEvent) => {
-      if (
-        (event.metaKey || event.ctrlKey) &&
-        !event.altKey &&
-        !event.shiftKey &&
-        event.key.toLowerCase() === "j"
-      ) {
-        event.preventDefault();
-        setOpen((value) => !value);
-      }
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, []);
-
-  return (
-    <>
-      <Tooltip
-        side="left"
-        content={
-          <span className="flex items-center gap-2">
-            {t.open}
-            <Kbd keys={keys} />
-          </span>
-        }
-      >
-        <button
-          type="button"
-          aria-label={live ? `${t.open}. ${t.agentsListening}` : t.open}
-          aria-expanded={open}
-          aria-keyshortcuts="Meta+J Control+J"
-          onClick={() => setOpen((value) => !value)}
-          className={cx(
-            "glass-float press fixed right-4 bottom-5 z-20 flex size-11 items-center justify-center rounded-full text-text-2 outline-none transition-[opacity,color,transform,scale] duration-150 ease-out hover-fine:text-text focus-visible:outline-solid",
-            // A phone reaches the chat from "Mehr": nothing floats over rows.
-            "max-md:hidden",
-            open && "pointer-events-none scale-90 opacity-0",
-          )}
-        >
-          <IconComment size={20} />
-          {live && (
-            <span
-              aria-hidden="true"
-              className="live-dot absolute top-[9px] right-[9px] [--dot:7px] shadow-[0_0_0_2px_var(--color-raised)]"
-            />
-          )}
-        </button>
-      </Tooltip>
-      {open && (
-        <Drawer
-          channel={channel}
-          setChannel={setChannel}
-          close={() => setOpen(false)}
-          t={t}
-          keys={keys}
-          language={language}
-        />
-      )}
-    </>
-  );
-}
-
-function Drawer({
+export function Drawer({
   channel,
   setChannel,
   close,
-  t,
-  keys,
-  language,
 }: {
   channel: string;
   setChannel: (channel: string) => void;
   close: () => void;
-  t: Copy;
-  keys: string[];
-  language: "de" | "en";
 }) {
+  const language = useLanguage() === "de" ? "de" : "en";
+  const t = copy[language];
+  const keys = useChatKeys();
   const queries = useQueryClient();
-  const directory = useQuery({
-    queryKey: ["relay", "channels"],
-    queryFn: fetchRelayChannels,
-  });
+  // Closing gives the keyboard back to where it was, e.g. the rail's icon.
+  const [before] = useState(() => document.activeElement);
+  useEffect(
+    () => () => {
+      if (before instanceof HTMLElement) before.focus({ preventScroll: true });
+    },
+    [before],
+  );
+  const directory = useQuery(channelsQuery);
   const thread = useQuery({
     queryKey: ["relay", "messages", channel],
     queryFn: () => fetchRelayMessages(channel),
@@ -490,7 +332,7 @@ function Drawer({
       />
       <aside
         aria-label={t.title}
-        className="phone-sheet glass-sheet rim fixed z-30 flex overflow-hidden bg-sheet drawer-in max-md:inset-x-0 max-md:top-[calc(var(--safe-top,0px)+10px)] max-md:bottom-[var(--keyboard,0px)] max-md:rounded-t-[30px] md:inset-y-0 md:right-0 md:w-[min(760px,100vw)] md:rounded-l-[18px]"
+        className="phone-sheet rim fixed z-30 flex overflow-hidden bg-raised drawer-in max-md:inset-x-0 max-md:top-[calc(var(--safe-top,0px)+10px)] max-md:bottom-[var(--keyboard,0px)] max-md:rounded-t-[30px] md:inset-y-0 md:right-0 md:w-[min(760px,100vw)] md:rounded-l-[18px]"
       >
         <nav className="flex w-56 shrink-0 flex-col gap-4 overflow-y-auto overscroll-contain border-r border-line p-3 no-scrollbar max-md:hidden">
           <Section title={t.rooms}>
@@ -897,7 +739,7 @@ function MessageRow({
           "relative flex max-w-[78%] min-w-0 flex-col gap-0.5 rounded-[18px] px-3 py-2",
           mine ? "bg-fill-2" : "glass-chip",
           // An agent's words carry the Schimmer, never a person's colour.
-          agent && "schimmer-ring [--schimmer-width:1px] before:opacity-70",
+          agent && "shadow-[inset_0_0_0_1px_var(--color-line)]",
           joinTop && (mine ? "rounded-tr-[6px]" : "rounded-tl-[6px]"),
           joinBottom && (mine ? "rounded-br-[6px]" : "rounded-bl-[6px]"),
         )}

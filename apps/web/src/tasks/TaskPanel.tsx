@@ -1,4 +1,4 @@
-import { Link, useSearch } from "@tanstack/react-router";
+import { Link } from "@tanstack/react-router";
 import { fieldLimits } from "@zack/core/text-limits";
 import {
   type CSSProperties,
@@ -22,7 +22,7 @@ import { Bead } from "../ui/Bead";
 import { Button } from "../ui/Button";
 import { FieldChip } from "../ui/Chip";
 import { cx } from "../ui/cx";
-import { Sheet, SheetClose } from "../ui/Dialog";
+import { SheetClose } from "../ui/Dialog";
 import { FieldMessage, Input } from "../ui/Input";
 import {
   IconBacklog,
@@ -53,6 +53,7 @@ import { ringState, StateRing } from "../ui/StateRing";
 import { toast } from "../ui/Toast";
 import { RunAcknowledgement, TaskRunHistory } from "./AgentRuns";
 import { useTaskActions } from "./actions";
+import { onBlockerRequest, takeBlockerRequest } from "./blocker-request";
 import { DictateButton } from "./Dictate";
 import {
   decisionLabel,
@@ -87,37 +88,8 @@ import { VoiceMemo } from "./VoiceMemo";
 const TOUCH_CHIP =
   "max-sm:h-11! max-sm:pr-4 max-sm:pl-3 max-sm:text-body pointer-coarse:h-11!";
 
-/** The task panel. Opens on any page when the URL has `?t=<num>`. */
-export function TaskPanel() {
-  const t = useT();
-  const search: { t?: number } = useSearch({ strict: false });
-  const openTask = useOpenTask();
-  const [shown, setShown] = useState(search.t);
-  if (search.t !== undefined && search.t !== shown) setShown(search.t);
-  return (
-    <Sheet
-      open={search.t !== undefined}
-      onOpenChange={(open) => !open && openTask(undefined)}
-      title={
-        shown
-          ? t("webTasks.taskTitle", { taskId: taskId(shown) })
-          : t("webTasks.task")
-      }
-      onClosed={() => {
-        if (search.t === undefined) setShown(undefined);
-      }}
-    >
-      <div
-        inert={search.t === undefined}
-        className="contents tabular-nums wrap-anywhere [&_button]:touch-manipulation"
-      >
-        {shown !== undefined && <PanelBody key={shown} num={shown} />}
-      </div>
-    </Sheet>
-  );
-}
-
-function PanelBody({ num }: { num: number }) {
+/** The panel of one task, from its number. */
+export function PanelBody({ num }: { num: number }) {
   const t = useT();
   const language = useLanguage();
   const { data: task, error } = useTask(num);
@@ -209,14 +181,6 @@ function Banner({
   );
 }
 
-/** A task whose panel should open on the blocker form (from the palette). */
-let blockerRequest: number | null = null;
-const blockerListeners = new Set<() => void>();
-export function requestBlocker(num: number) {
-  blockerRequest = num;
-  for (const listener of blockerListeners) listener();
-}
-
 function PanelContent({ task }: { task: TaskDetail }) {
   const t = useT();
   const language = useLanguage();
@@ -237,15 +201,11 @@ function PanelContent({ task }: { task: TaskDetail }) {
   const [answeringFreely, setAnsweringFreely] = useState(false);
   useEffect(() => {
     const check = () => {
-      if (blockerRequest !== task.num) return;
-      blockerRequest = null;
+      if (!takeBlockerRequest(task.num)) return;
       setBlocking(true);
     };
     check();
-    blockerListeners.add(check);
-    return () => {
-      blockerListeners.delete(check);
-    };
+    return onBlockerRequest(check);
   }, [task.num]);
 
   const creator = actors.byHandle.get(task.creator);
@@ -957,7 +917,6 @@ function PanelContent({ task }: { task: TaskDetail }) {
                     })
                   : null,
                 <IconToday size={14} />,
-                "bg-strom/14 text-text shadow-[inset_0_0_0_1px_color-mix(in_oklab,var(--color-strom)_35%,transparent)]",
               )}
             {showDue &&
               chip(
@@ -975,7 +934,7 @@ function PanelContent({ task }: { task: TaskDetail }) {
                 t(priorityKey[task.priority]),
                 <IconFlag size={14} />,
                 task.priority === "high"
-                  ? "bg-glut/15 text-glut-ink-soft shadow-[inset_0_0_0_1px_color-mix(in_oklab,var(--color-glut)_45%,transparent)] [&>span:first-child]:text-glut"
+                  ? "[&>span:first-child]:text-glut"
                   : undefined,
               )}
             {showWeight && chip("weight", t(weightKey[task.weight]), null)}

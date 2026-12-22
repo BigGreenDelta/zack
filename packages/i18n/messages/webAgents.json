@@ -19,18 +19,6 @@
     "en": "Recent agent activity",
     "de": "Zuletzt von Agents"
   },
-  "webAgents.advanced": {
-    "en": "Advanced",
-    "de": "Erweitert"
-  },
-  "webAgents.advancedHint": {
-    "en": "Tokens for scripts, machines for agent tasks, manual connections",
-    "de": "Tokens für Skripte, Rechner für Agent-Aufgaben, Anschlüsse von Hand"
-  },
-  "webAgents.yourTokens": {
-    "en": "Your tokens",
-    "de": "Deine Tokens"
-  },
   "webAgents.yourTokensHint": {
     "en": "For scripts that act as you. Connect agents with the prompt above.",
     "de": "Für Skripte, die als du arbeiten. Agents verbindest du mit dem Prompt oben."
@@ -270,10 +258,6 @@
   "webAgents.manualConnect": {
     "en": "Connect manually",
     "de": "Von Hand verbinden"
-  },
-  "webAgents.addressesAndCli": {
-    "en": "MCP addresses and CLI",
-    "de": "MCP-Adressen und CLI"
   },
   "webAgents.fullGuide": {
     "en": "Full guide for agents: {link}",

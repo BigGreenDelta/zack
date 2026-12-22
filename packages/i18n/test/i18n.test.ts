@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { extractRust } from "../scripts/extract-rust.ts";
 import { extractWeb } from "../scripts/extract-web.ts";
 import { check, rustFnSpan } from "../scripts/tools.ts";
@@ -34,6 +34,23 @@ describe("the catalogue", () => {
     expect(() => t("en", "login.titel")).not.toThrow();
     // @ts-expect-error a variable that the message does not have does not compile
     t("en", "settings.signedInAs", { nickname: "toni" });
+  });
+
+  it("gives the browser one language at a time, and both where stored text is compared", async () => {
+    const browser = await import("../src/tables.browser.ts");
+    expect(browser.tables.de["login.title"]).toBeUndefined();
+    expect(browser.tables.en["serverInbox.recoveryTakeOverSelf"]).toBe(
+      t("en", "serverInbox.recoveryTakeOverSelf"),
+    );
+    await browser.loadLanguage("de");
+    expect(browser.tables.de["login.title"]).toBe("Bei Zack anmelden");
+    expect(browser.tables.en["login.title"]).toBeUndefined();
+    // Asked for the one that is not there, `t` answers in the one that is.
+    vi.resetModules();
+    vi.doMock("#tables", () => browser);
+    const { t: inBrowser } = await import("../src/index.ts");
+    expect(inBrowser("en", "login.title")).toBe("Bei Zack anmelden");
+    vi.doUnmock("#tables");
   });
 
   it("keeps built-in playbook copy out of the retired webIdeas template namespace", () => {
@@ -79,7 +96,7 @@ describe("message syntax", () => {
         },
       },
     });
-    const source = emitTypeScript(messages);
+    const source = emitTypeScript(messages)["en.ts"];
     expect(source).toContain("count: number; name: string | number");
     expect(source).toContain("kind: string");
     const rust = emitRust(messages);
@@ -122,7 +139,7 @@ describe("message syntax", () => {
     const messages = compile({
       demo: { "demo.keys": { en: "Press \\{Enter\\} and \\#", de: "Taste" } },
     });
-    expect(emitTypeScript(messages)).toContain(
+    expect(emitTypeScript(messages)["en.ts"]).toContain(
       '"demo.keys": "Press {Enter} and #"',
     );
     expect(emitRust(messages)).toContain('"Press {Enter} and #"');

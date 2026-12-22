@@ -6,7 +6,7 @@ import {
 import { useId, useRef, useState } from "react";
 import { useT } from "../i18n";
 import { useShortcut } from "../keyboard/registry";
-import { opKey, opQuery } from "../lib/api";
+import { opKey } from "../lib/api";
 import { playSound } from "../settings/sound";
 import { useMe } from "../shell/data";
 import { useShell } from "../shell/shell-state";
@@ -21,17 +21,10 @@ import { Kbd } from "../ui/Kbd";
 import { useMediaQuery } from "../ui/media";
 import { toast } from "../ui/Toast";
 import { FilterBar } from "../views/FilterBar";
-import { type AlleSearch, toTaskFilter } from "../views/filters";
+import type { AlleSearch } from "../views/filters";
 import { useRememberedFilters } from "../views/remember";
+import { projectTasksQuery } from "./queries";
 import { useTaskSideDrag } from "./task-side-drag";
-
-export const projectTasksQuery = (slug: string, filters: AlleSearch = {}) =>
-  opQuery("task.list", {
-    ...toTaskFilter(filters),
-    project: slug,
-    subprojects: true,
-    limit: 500,
-  });
 
 type TaskGroup = { project: Project; tasks: TaskCard[] };
 
@@ -54,7 +47,7 @@ function AddTask({ project, side }: { project: string; side: Side }) {
     <button
       type="button"
       onClick={() => openComposer({ project, side })}
-      className="press group mt-1 flex h-11 w-full items-center gap-3 rounded-card px-0.5 text-meta font-medium text-text-2 outline-none transition-colors duration-150 hover-fine:text-text focus-visible:outline-solid"
+      className="press group mt-1 flex h-11 w-full items-center gap-3.5 rounded-card px-4 text-meta font-medium text-text-2 outline-none transition-colors duration-150 hover-fine:text-text focus-visible:outline-solid"
     >
       <span className="grid size-[22px] place-items-center rounded-full border border-dashed border-contrast/35">
         <IconPlus size={12} />
@@ -409,18 +402,12 @@ function ProductTaskSides({
                 </span>
                 <span className="tabular text-text-3">{count}</span>
                 {project.focus === side && (
-                  <span className="ml-auto rounded-full bg-strom/18 px-2.5 py-0.5 text-[12px] font-semibold text-strom-ink shadow-[inset_0_0_0_1px_rgb(111_157_255/0.45)]">
+                  <span className="ml-auto text-meta font-medium text-text-2">
                     {t("webLeftovers.focus")}
                   </span>
                 )}
               </h2>
-              <div
-                className={cx(
-                  "transition-opacity duration-150",
-                  !emphasized &&
-                    "opacity-[0.85] focus-within:opacity-100 hover-fine:opacity-100",
-                )}
-              >
+              <div>
                 <TaskList
                   selectionKey={side}
                   sections={rows}

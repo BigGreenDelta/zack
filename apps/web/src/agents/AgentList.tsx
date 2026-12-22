@@ -11,7 +11,7 @@ import {
 } from "react";
 import { useT } from "../i18n";
 import { useShortcut } from "../keyboard/registry";
-import { errorText, op, opKey, opQuery } from "../lib/api";
+import { errorText, op, opKey } from "../lib/api";
 import { slugify } from "../projects/data";
 import { handlePattern, handleRule } from "../settings/Settings";
 import { useActors, useMe } from "../shell/data";
@@ -25,6 +25,7 @@ import { IconMore, IconPlus } from "../ui/icons";
 import { Menu } from "../ui/Menu";
 import { toast } from "../ui/Toast";
 import { AgentProfile } from "./AgentProfile";
+import { allAgentsQuery } from "./queries";
 import { Tokens } from "./Tokens";
 import { WorkerDelivery } from "./Workers";
 
@@ -32,12 +33,6 @@ import { WorkerDelivery } from "./Workers";
  * My agents (the owner sees every agent), each with its tokens, plus an
  * inline form to create one.
  */
-/** Every agent, the switched-off ones too: they can be switched back on. */
-export const allAgentsQuery = opQuery("actor.list", {
-  kind: "agent",
-  disabled: true,
-});
-
 export function AgentList({ requested }: { requested: boolean }) {
   const t = useT();
   const me = useMe();

@@ -14,8 +14,9 @@ import { type PlainKey, type Translate, useLanguage, useT } from "../i18n";
 import { type IdeaStage, ideaId } from "../ideas/model";
 import { openQuickIdea } from "../ideas/QuickIdeaDialog";
 import { opQuery } from "../lib/api";
-import { useSignOut } from "../lib/auth-client";
-import { openSettings } from "../settings/Settings";
+import { typedEarly } from "../lib/part";
+import { useSignOut } from "../lib/sign-out";
+import { openSettings } from "../settings/SettingsDialog";
 import { useAreaOn, usePlaceVisible } from "../shell/areas";
 import { useActors, useMe, useProjects } from "../shell/data";
 import { allNav } from "../shell/nav";
@@ -23,16 +24,15 @@ import { toggleRail } from "../shell/Rail";
 import { useOpenTask, useShell } from "../shell/shell-state";
 import { openTranscript } from "../sources/TranscriptDrop";
 import { useTaskActions } from "../tasks/actions";
+import { requestBlocker } from "../tasks/blocker-request";
 import { statusKey, tierKey } from "../tasks/labels";
 import { addDays, isoDate, type TaskCard, taskId } from "../tasks/model";
 import { useParsedDate } from "../tasks/pickers";
 import { useTask } from "../tasks/queries";
-import { requestBlocker } from "../tasks/TaskPanel";
 import { useTimer } from "../time/Timer";
 import { Avatar } from "../ui/Avatar";
 import { Bead } from "../ui/Bead";
 import { cx } from "../ui/cx";
-import { Dialog } from "../ui/Dialog";
 import {
   IconAll,
   IconAsse,
@@ -68,7 +68,7 @@ import {
   quickAssignQuery,
   scorePaletteItem,
 } from "./palette-rank";
-import { type RecentPlace, useRecents, useTrackRecents } from "./recents";
+import { type RecentPlace, useRecents } from "./recents";
 import type { ShortcutId } from "./shortcuts";
 
 const groupClass =
@@ -125,7 +125,7 @@ function ItemRow({
       className={cx(
         // Selection follows the keys instantly: no transition on a surface
         // that is driven a hundred times a day.
-        "group/item flex h-[42px] min-w-0 touch-manipulation items-center gap-3 rounded-[12px] px-3 text-[14.5px] font-medium text-text outline-none select-none data-[selected=true]:tone-strom pointer-coarse:h-12",
+        "group/item flex h-[42px] min-w-0 touch-manipulation items-center gap-3 rounded-[12px] px-3 text-[14.5px] font-medium text-text outline-none select-none data-[selected=true]:bg-fill-3 pointer-coarse:h-12",
         entry.indent && "pl-9 text-[13.5px] font-normal text-text-2",
       )}
     >
@@ -160,34 +160,7 @@ function ItemRow({
   );
 }
 
-/**
- * ⌘K: go anywhere, act on the focused/open task, find people, tasks, projects,
- * trash, history ranges and wiki pages. Keep the results mounted through exit.
- */
-export function CommandPalette() {
-  useTrackRecents();
-  const t = useT();
-  const { paletteOpen, setPaletteOpen } = useShell();
-  return (
-    <Dialog
-      open={paletteOpen}
-      onOpenChange={setPaletteOpen}
-      title={t("webKeyboard.commandsAndSearch")}
-      hideTitle
-      placement="top"
-      className={cx(
-        "overflow-hidden tabular-nums sm:w-[min(660px,calc(100vw-32px))] sm:rounded-[26px]",
-        // Base UI renders the backdrop before the popup in the same portal.
-        "data-[ending-style]:pointer-events-none [[role=presentation]:has(~&[data-ending-style])]:pointer-events-none",
-        "motion-reduce:data-[starting-style]:translate-y-0 motion-reduce:data-[starting-style]:scale-100 motion-reduce:data-[ending-style]:translate-y-0 motion-reduce:data-[ending-style]:scale-100",
-      )}
-    >
-      <Palette close={() => setPaletteOpen(false)} />
-    </Dialog>
-  );
-}
-
-function Palette({ close }: { close: () => void }) {
+export function Palette({ close }: { close: () => void }) {
   const t = useT();
   const language = useLanguage();
   const shell = useShell();
@@ -208,7 +181,7 @@ function Palette({ close }: { close: () => void }) {
   const panelTask = useTask(panelNum).data;
   const recents = useRecents(me.handle);
 
-  const [query, setQuery] = useState("");
+  const [query, setQuery] = useState(typedEarly);
   const [includeArchived, setIncludeArchived] = useState(false);
   const trimmed = query.trim();
   const deferred = useDeferredValue(trimmed);

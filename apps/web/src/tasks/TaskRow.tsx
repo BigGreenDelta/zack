@@ -16,6 +16,7 @@ import {
   type Actor,
   daysLeft,
   dueLabel,
+  dueWord,
   expiryPhrase,
   isoDate,
   type Project,
@@ -137,12 +138,13 @@ export const TaskRow = memo(function TaskRow({
     (overdue || dueIsToday || task.status === "backlog");
   const due =
     showDue && task.dueOn ? dueLabel(task.dueOn, undefined, language) : null;
+  // Only a day still to come: an older plan is what "Von gestern" is about.
   const planned =
     task.plannedOn &&
-    task.plannedOn !== today &&
+    task.plannedOn > today &&
     task.status !== "done" &&
     task.status !== "trash"
-      ? dueLabel(task.plannedOn, undefined, language)
+      ? dueWord(task.plannedOn, undefined, language)
       : null;
   const showDesktopSecond =
     showProject ||
@@ -245,9 +247,6 @@ export const TaskRow = memo(function TaskRow({
           (multi?.ids.size ? marked : selected)
             ? "glass-lit"
             : "hover-fine:bg-fill-1 active:bg-fill-1",
-          // A draft is not real yet: dashed and a little quieter.
-          draft &&
-            "before:pointer-events-none before:absolute before:inset-x-0 before:inset-y-0.5 before:rounded-[inherit] before:border before:border-dashed before:border-contrast/40",
         )}
       >
         {urgent && (
@@ -299,7 +298,7 @@ export const TaskRow = memo(function TaskRow({
                 onOpen(task);
             }}
             className={cx(
-              "block max-w-full text-left text-title outline-none line-clamp-2 [overflow-wrap:break-word] hyphens-none text-pretty after:absolute after:inset-0 after:rounded-[inherit] focus-visible:after:outline-2 focus-visible:after:outline-strom max-sm:line-clamp-3 max-sm:text-[17px] max-sm:leading-[22px]",
+              "block max-w-full text-left text-title outline-none line-clamp-2 [overflow-wrap:break-word] hyphens-none text-pretty after:absolute after:inset-0 after:rounded-card max-sm:after:rounded-[18px] focus-visible:after:outline-2 focus-visible:after:outline-strom max-sm:line-clamp-3 max-sm:text-[17px] max-sm:leading-[22px]",
               done
                 ? "strike w-fit text-text-3"
                 : draft
@@ -396,7 +395,9 @@ export const TaskRow = memo(function TaskRow({
                 >
                   {dueIsToday
                     ? t("webTasks.dueToday")
-                    : t("webTasks.dueOnShort", { date: due })}
+                    : t("webTasks.dueOnShort", {
+                        date: dueWord(task.dueOn ?? "", undefined, language),
+                      })}
                 </span>
               )}
               {time &&
@@ -496,7 +497,9 @@ export const TaskRow = memo(function TaskRow({
               )}
             >
               {planned && !dueIsToday
-                ? t("webTasks.dueOnShort", { date: due })
+                ? t("webTasks.dueOnShort", {
+                    date: dueWord(task.dueOn ?? "", undefined, language),
+                  })
                 : due}
             </span>
           )}

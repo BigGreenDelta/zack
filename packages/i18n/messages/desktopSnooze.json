@@ -1,0 +1,10 @@
+{
+  "desktopSnooze.at": {
+    "en": "{day}, {time}",
+    "de": "{day}, {time}"
+  },
+  "desktopSnooze.day": {
+    "en": "{weekday} {day} {month}",
+    "de": "{weekday}., {day}. {month}"
+  }
+}

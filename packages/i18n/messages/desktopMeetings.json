@@ -43,10 +43,6 @@
     "en": "Zack manages the budget and model for all background tasks. When AI is unavailable, a connected agent analyses the meetings.",
     "de": "Budget und Modell verwaltet Zack zentral für alle Hintergrund-Aufgaben. Ohne KI wertet ein verbundener Agent aus."
   },
-  "desktopMeetings.aiUnavailable": {
-    "en": "AI is currently unavailable.",
-    "de": "Die KI ist gerade nicht verfügbar."
-  },
   "desktopMeetings.allMeetings": {
     "en": "All meetings",
     "de": "Alle Meetings"

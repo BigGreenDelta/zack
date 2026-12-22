@@ -91,22 +91,6 @@
     "en": "Save",
     "de": "Speichern"
   },
-  "settings.soundDone": {
-    "en": "Sound when finishing",
-    "de": "Ton beim Erledigen"
-  },
-  "settings.soundDoneHint": {
-    "en": "A soft click when you tick off a task.",
-    "de": "Ein leiser Klick, wenn du eine Aufgabe abhakst."
-  },
-  "settings.soundCopy": {
-    "en": "Sound when copying a prompt",
-    "de": "Ton beim Prompt kopieren"
-  },
-  "settings.soundCopyHint": {
-    "en": "The short click on the Agents page.",
-    "de": "Der kurze Klick auf der Agents-Seite."
-  },
   "settings.signedInAs": {
     "en": "Signed in as @{handle}",
     "de": "Angemeldet als @{handle}"

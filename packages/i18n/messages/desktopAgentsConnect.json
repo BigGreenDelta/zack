@@ -163,10 +163,6 @@
     "en": "No capabilities listed",
     "de": "Kann: nichts angegeben"
   },
-  "desktopAgentsConnect.noConnections": {
-    "en": "No connections yet. Copy the prompt above for your agent.",
-    "de": "Noch nichts verbunden. Kopier oben den Prompt für deinen Agent."
-  },
   "desktopAgentsConnect.reauth": {
     "en": "This sign-in is too old to connect agents. Sign in again to continue.",
     "de": "Diese Anmeldung ist älter und darf keine Agents verbinden. Melde dich einmal neu an, dann geht es."

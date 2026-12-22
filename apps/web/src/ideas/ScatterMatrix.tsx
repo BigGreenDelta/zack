@@ -151,7 +151,7 @@ export function ScatterMatrix({
         {/* Clean vertical Y-axis rail */}
         <div className="flex w-5 shrink-0 flex-col items-center justify-between py-4 text-[11px] font-medium text-text-3 select-none">
           <span className="font-mono">{maxY}</span>
-          <span className="rotate-180 tracking-wider uppercase [writing-mode:vertical-rl]">
+          <span className="rotate-180 [writing-mode:vertical-rl]">
             {yAxis.label}
           </span>
           <span className="font-mono">{minY}</span>
@@ -169,13 +169,13 @@ export function ScatterMatrix({
           {quadrants.highlight === "topLeft" && (
             <div
               aria-hidden="true"
-              className="pointer-events-none absolute top-0 left-0 h-1/2 w-1/2 bg-[radial-gradient(120%_120%_at_0%_0%,rgb(98_230_180/0.11),transparent_70%)]"
+              className="pointer-events-none absolute top-0 left-0 h-1/2 w-1/2 bg-fill-1"
             />
           )}
           {quadrants.highlight === "topRight" && (
             <div
               aria-hidden="true"
-              className="pointer-events-none absolute top-0 right-0 h-1/2 w-1/2 bg-[radial-gradient(120%_120%_at_100%_0%,rgb(255_111_74/0.14),transparent_70%)]"
+              className="pointer-events-none absolute top-0 right-0 h-1/2 w-1/2 bg-fill-1"
             />
           )}
 
@@ -309,7 +309,7 @@ export function ScatterMatrix({
       {/* X-axis label */}
       <div className="flex items-center justify-between pl-7 text-[11.5px] font-medium text-text-3 select-none">
         <span>{xAxis.low}</span>
-        <span className="tracking-wider uppercase">{xAxis.label}</span>
+        <span>{xAxis.label}</span>
         <span>{xAxis.high}</span>
       </div>
 

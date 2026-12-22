@@ -9,7 +9,8 @@ import { useShortcut } from "../../keyboard/registry";
 import { ProjectBrief } from "../../projects/ProjectBrief";
 import { ProjectBudget, ProjectOrigin } from "../../projects/ProjectGlance";
 import { ProjectHeader, StandCard } from "../../projects/ProjectHeader";
-import { ProjectTasks, projectTasksQuery } from "../../projects/ProjectTasks";
+import { ProjectTasks } from "../../projects/ProjectTasks";
+import { projectTasksQuery } from "../../projects/queries";
 import { areasQuery, useAreaOn } from "../../shell/areas";
 import { shellQueries, useProjects } from "../../shell/data";
 import { PageColumn } from "../../shell/PageHeader";
@@ -141,11 +142,12 @@ function ProjectPage() {
         }}
       />
       {tab === "aufgaben" && (
-        <div className="mb-6">
-          <StandCard project={project} hue={hue(project.slug)} />
-          <ProjectBrief key={slug} slug={slug} />
-          {time && <ProjectBudget project={project} />}
-          {ideas && <ProjectOrigin slug={slug} />}
+        <div className="mb-4">
+          <StandCard project={project} />
+          <ProjectBrief key={slug} slug={slug}>
+            {time && <ProjectBudget project={project} />}
+            {ideas && <ProjectOrigin slug={slug} />}
+          </ProjectBrief>
         </div>
       )}
       <div role="tabpanel" aria-label={viewLabel(tab)}>

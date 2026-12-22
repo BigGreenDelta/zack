@@ -1,5 +1,5 @@
 import { useT } from "../../i18n";
-import { openSettings } from "../../settings/Settings";
+import { openSettings } from "../../settings/SettingsDialog";
 import { useTaskActions } from "../../tasks/actions";
 import type { Card, CardType } from "../contract";
 import type { InboxItem } from "../model";

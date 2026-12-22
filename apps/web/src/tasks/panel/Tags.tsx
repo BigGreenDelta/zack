@@ -73,7 +73,7 @@ export function TaskTags({
               type="button"
               aria-label={t("webTasks.removeTag", { tag })}
               onClick={() => save(tags.filter((t) => t !== tag))}
-              className="grid size-7 place-items-center rounded-full text-text-3 outline-none transition-opacity duration-150 hover-fine:text-text focus-visible:outline-solid focus-visible:opacity-100 pointer-fine:opacity-0 pointer-fine:group-hover/tag:opacity-100 max-sm:size-11 pointer-coarse:size-11"
+              className="grid size-5 place-items-center rounded-full text-text-3 outline-none transition-opacity duration-150 hover-fine:text-text focus-visible:outline-solid focus-visible:opacity-100 pointer-fine:opacity-0 pointer-fine:group-hover/tag:opacity-100 max-sm:size-11 pointer-coarse:size-11"
             >
               <IconClose size={12} />
             </button>

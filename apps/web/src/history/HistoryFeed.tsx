@@ -168,15 +168,13 @@ const Entry = memo(function Entry({
           <p className="min-w-0 text-text-2">
             {name}
             {agent && !automatic && (
-              <span className="ml-1.5 align-[1px] font-mono text-[11px] tracking-wide text-text-3 uppercase">
-                {t("webHistory.agentTag")}
-              </span>
+              <span className="sr-only"> {t("webHistory.agentTag")}</span>
             )}{" "}
             {target ? (
               <button
                 type="button"
                 onClick={() => onOpen(target)}
-                className="rounded-[4px] text-left text-text-2 underline decoration-line-strong decoration-1 underline-offset-[3px] outline-none transition-colors duration-150 hover-fine:text-text hover-fine:decoration-current focus-visible:outline-solid"
+                className="touch-hit rounded-[4px] text-left text-text-2 underline decoration-line-strong decoration-1 underline-offset-[3px] outline-none transition-colors duration-150 hover-fine:text-text hover-fine:decoration-current focus-visible:outline-solid"
               >
                 {event.forOwnerId && event.op === "task.stand"
                   ? t("taskHandover.updatedStand")
@@ -204,7 +202,7 @@ const Entry = memo(function Entry({
         <span
           className={cx(
             "flex shrink-0 items-center gap-0.5 transition-opacity duration-150 group-hover:opacity-100 group-focus-within:opacity-100 pointer-coarse:opacity-100 max-sm:opacity-100 motion-reduce:transition-none",
-            canRevert ? "opacity-65" : "opacity-0",
+            canRevert ? "opacity-75" : "opacity-0",
           )}
         >
           {change && (
@@ -214,7 +212,8 @@ const Entry = memo(function Entry({
               aria-label={showChange}
               onClick={() => setOpen(!open)}
               className={cx(
-                "press flex h-7 items-center gap-1 rounded-[8px] px-2 text-meta font-medium text-text-2 outline-none transition-colors duration-150 hover-fine:bg-fill-2 hover-fine:text-text focus-visible:outline-solid max-sm:size-11 max-sm:justify-center max-sm:px-0 pointer-coarse:h-11",
+                "press flex h-8 items-center gap-1 rounded-[8px] px-2 text-meta font-medium text-text-2 outline-none transition-[background-color,color,opacity] duration-150 group-hover:opacity-100 focus-visible:opacity-100 hover-fine:bg-fill-2 hover-fine:text-text focus-visible:outline-solid max-sm:size-11 max-sm:justify-center max-sm:px-0 pointer-coarse:h-11 pointer-coarse:opacity-100",
+                !open && "opacity-0",
                 open && "text-text",
               )}
             >
@@ -234,12 +233,9 @@ const Entry = memo(function Entry({
               aria-label={t("webHistory.undoAction")}
               title={t("webHistory.undoAction")}
               onClick={() => onRevert(event)}
-              className="press flex h-7 items-center gap-1.5 rounded-[8px] px-2 text-meta font-medium text-text-2 outline-none transition-colors duration-150 hover-fine:bg-fill-2 hover-fine:text-text focus-visible:outline-solid max-sm:size-11 max-sm:justify-center max-sm:px-0 pointer-coarse:h-11"
+              className="press grid size-8 place-items-center rounded-[8px] text-text-2 outline-none transition-colors duration-150 hover-fine:bg-fill-2 hover-fine:text-text focus-visible:outline-solid pointer-coarse:size-11"
             >
-              <IconUndo size={13} />
-              <span className="max-sm:hidden">
-                {t("webHistory.undoAction")}
-              </span>
+              <IconUndo size={14} />
             </button>
           )}
         </span>
@@ -440,7 +436,7 @@ export function HistoryFeed(filters: HistoryFilters) {
             aria-label={dayLabel(day, now, language)}
             className="[content-visibility:auto] [contain-intrinsic-size:auto_400px]"
           >
-            <h2 className="sticky top-0 z-[1] -mx-2 border-b border-line bg-[color-mix(in_oklab,var(--color-ink)_22%,transparent)] px-2 pt-2 pb-1.5 text-[12.5px] font-semibold text-text-2 backdrop-blur-md backdrop-saturate-150 [:root[data-look]_&]:bg-[color-mix(in_oklab,var(--color-ink)_62%,transparent)] max-md:top-[var(--safe-top)]">
+            <h2 className="border-b border-line pt-2 pb-1.5 text-[12.5px] font-semibold text-text-2">
               {dayLabel(day, now, language)}
             </h2>
             <ul className="flex flex-col">

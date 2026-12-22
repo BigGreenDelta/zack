@@ -7,6 +7,7 @@ import type { Project } from "../tasks/model";
 import { cx } from "../ui/cx";
 import { IconCheck } from "../ui/icons";
 import { menuItem, Popover } from "../ui/Menu";
+import { metaLink } from "../ui/MetaLine";
 import { toast } from "../ui/Toast";
 import { useProjectActions } from "./data";
 
@@ -66,9 +67,7 @@ export function ProjectHealthPill({ project }: { project: Project }) {
       className="flex min-w-0 items-center gap-1.5 text-meta whitespace-nowrap"
     >
       {!quiet && <HealthDot health={project.health} />}
-      <span className={cx("text-text-2", quiet ? "sr-only" : "max-sm:sr-only")}>
-        {label}
-      </span>
+      <span className={cx("text-text-2", quiet && "sr-only")}>{label}</span>
       {hints.length > 0 && (
         <span className="tabular text-text-3 max-md:hidden">
           {hints.join(" · ")}
@@ -132,7 +131,10 @@ export function ProjectHealthPicker({ project }: { project: Project }) {
             health: label,
             name: project.name,
           })}
-          className="press -my-1 flex min-h-7 items-center gap-1.5 rounded-full px-2 text-meta font-medium text-text-2 outline-none transition-[background-color,color] duration-150 ease-[var(--ease-out)] hover-fine:bg-fill-2 hover-fine:text-text focus-visible:outline-2 focus-visible:outline-strom data-[popup-open]:bg-fill-2 data-[popup-open]:text-text pointer-coarse:min-h-11"
+          className={cx(
+            metaLink,
+            "flex items-center gap-1.5 whitespace-nowrap data-[popup-open]:text-text",
+          )}
         >
           <HealthDot health={project.health} />
           {label}

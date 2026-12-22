@@ -69,10 +69,7 @@ export function Suggestions({ task }: { task: TaskDetail }) {
       {open.map((suggestion) => {
         const author = actors.byHandle.get(suggestion.author);
         return (
-          <div
-            key={suggestion.id}
-            className="relative rounded-[16px] bg-[linear-gradient(180deg,rgb(167_139_250/0.12),rgb(111_157_255/0.05))] py-3.5 pr-3.5 pl-[18px] before:absolute before:inset-y-3 before:left-0 before:w-0.5 before:rounded-full before:[background:var(--schimmer-line)]"
-          >
+          <div key={suggestion.id} className="glass-tile rounded-card p-3.5">
             <p className="flex items-center gap-1.5 text-meta text-text-2">
               {author ? (
                 <ActorName actor={author} className="text-text" />

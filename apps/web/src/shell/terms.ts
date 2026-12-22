@@ -1,10 +1,5 @@
-import { type PlainKey, t } from "@zack/i18n";
+import type { PlainKey } from "@zack/i18n";
 import type { Side, Tier } from "../tasks/model";
-
-const legacy = <K extends string>(keys: Record<K, PlainKey>) =>
-  Object.fromEntries(
-    Object.entries(keys).map(([k, key]) => [k, t("de", key as PlainKey)]),
-  ) as Record<K, string>;
 
 /**
  * One line for every word Zack made up, shown where the word appears (a
@@ -64,10 +59,3 @@ export const asseTabHintKey = {
   hebel: "webShell.asseTabLevers",
   erfolge: "webShell.asseTabWins",
 } as const satisfies Record<string, PlainKey>;
-
-/** Legacy German strings for areas not yet converted; use `*Key` + `useT()`. */
-export const terms = legacy(termKey);
-export const ideaViewHint = legacy(ideaViewHintKey);
-export const tierHint: Record<Tier, string> = legacy(tierHintKey);
-export const sideHint: Record<Side, string> = legacy(sideHintKey);
-export const asseTabHint = legacy(asseTabHintKey);

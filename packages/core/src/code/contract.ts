@@ -66,6 +66,8 @@ export type CodeCatalog = {
   namespace: string;
   methods: Pick<CodeMethod, "name" | "kind">[];
 }[];
+/** The one program a worker runs, sent once its modules are loaded. */
+export type CodeJob = { code: string; dryRun: boolean; catalog: CodeCatalog };
 export type CodeCallReply =
   | { outcome: Awaited<ReturnType<CodeMethod["invoke"]>> }
   | { failure: { code: ErrorCode; message: string } };

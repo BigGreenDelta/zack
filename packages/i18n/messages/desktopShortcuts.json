@@ -43,10 +43,6 @@
     "en": "Choose a card option",
     "de": "Option der Karte wählen"
   },
-  "desktopShortcuts.cardControls": {
-    "en": "Card: details (Enter, D), write an answer (R), open (O)",
-    "de": "Karte: Details (Enter, D), eigene Antwort (R), öffnen (O)"
-  },
   "desktopShortcuts.cardYesNo": {
     "en": "Yes (→) or No / not now (←)",
     "de": "Ja (→) oder Nein / nicht jetzt (←)"

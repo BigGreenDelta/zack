@@ -4,7 +4,6 @@ import { useLanguage, useT } from "../i18n";
 import { useActors, useMe } from "../shell/data";
 import { timeAgo } from "../tasks/model";
 import { Avatar } from "../ui/Avatar";
-import { Chip } from "../ui/Chip";
 import { cx } from "../ui/cx";
 import { Kbd } from "../ui/Kbd";
 import type { Card } from "./contract";
@@ -203,18 +202,14 @@ function Row({
             )}
           </span>
         )}
-        <Chip
-          tone={
-            card.chip === "draft"
-              ? "draft"
-              : card.chip === "gold"
-                ? "gold"
-                : "default"
-          }
-          className="max-w-1/4! max-sm:hidden"
+        <span
+          className={cx(
+            "max-w-1/4 shrink-0 truncate text-meta font-medium max-sm:hidden",
+            card.chip === "gold" ? "text-glut-ink" : "text-text-2",
+          )}
         >
           {card.eyebrow}
-        </Chip>
+        </span>
       </motion.button>
     </li>
   );

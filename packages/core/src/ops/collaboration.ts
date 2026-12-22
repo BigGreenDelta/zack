@@ -332,7 +332,11 @@ export type InboxListing = {
 async function inboxReader(
   ctx: Pick<OpContext, "db" | "actor" | "now" | "readerLanguage">,
   { cleared, includeAllKinds, includeSnoozed }: InboxListing,
+  /** Leave out the long texts, for a caller that only counts the cards. */
+  countOnly = false,
 ) {
+  const long = <T>(column: T) =>
+    countOnly ? (sql`null` as unknown as T) : column;
   const nowIso = ctx.now.toISOString();
   const viewerId = ctx.actor.id;
   const taskRecord = recordSql(s.task, creator, assignee);
@@ -401,7 +405,10 @@ async function inboxReader(
   const assignmentAgent = alias(s.actor, "inbox_assignment_agent");
   const sortFromKind = sql`coalesce(${portfolioAuthor.kind}, ${author.kind}, ${creator.kind}, ${ideaCommentAuthor.kind}, ${ideaCreator.kind})`;
   const delegated = sql`${s.inboxItem.meta}->>'assignmentOwnerId' is not null`;
-  const areas = await readAreas(ctx.db);
+  const [areas, viewerLanguage] = await Promise.all([
+    readAreas(ctx.db),
+    ctx.readerLanguage ?? languageOfActor(ctx.db, viewerId),
+  ]);
   const baseWhere = and(
     eq(s.inboxItem.actorId, viewerId),
     includeSnoozed
@@ -446,7 +453,7 @@ async function inboxReader(
         title: sql<
           string | null
         >`coalesce(${s.inboxItem.title}, ${s.task.title}, ${s.idea.title})`,
-        stand: s.task.stand,
+        stand: long(s.task.stand),
         timeWeekId: s.inboxItem.timeWeekId,
         timeEntryId: s.inboxItem.timeEntryId,
         projectId: s.inboxItem.projectId,
@@ -455,7 +462,9 @@ async function inboxReader(
         weekNote: s.timeWeek.note,
         weekActor: weekPerson.handle,
         weekActorName: weekPerson.name,
-        body: sql<string | null>`coalesce(${s.task.body}, ${s.idea.summary})`,
+        body: long(
+          sql<string | null>`coalesce(${s.task.body}, ${s.idea.summary})`,
+        ),
         status: s.task.status,
         blocker: sql<
           string | null
@@ -488,7 +497,7 @@ async function inboxReader(
         portfolioBase: s.portfolioSuggestion.base,
         portfolioEvidence: s.portfolioSuggestion.evidence,
         portfolioOp: s.portfolioSuggestion.op,
-        comment: s.comment.body,
+        comment: long(s.comment.body),
         patch: s.comment.patch,
         ideaId: s.inboxItem.ideaId,
         meetingId: s.inboxItem.meetingId,
@@ -590,8 +599,6 @@ async function inboxReader(
     return limit === undefined ? rows : rows.limit(limit);
   };
   type RawRow = Awaited<ReturnType<typeof queryRows>>[number];
-  const viewerLanguage =
-    ctx.readerLanguage ?? (await languageOfActor(ctx.db, viewerId));
   const stampRows = (rawRows: RawRow[]) =>
     groupBursts(
       rawRows.map((raw) => {
@@ -704,18 +711,15 @@ async function inboxReader(
   };
   type Card = Awaited<ReturnType<typeof waitingCards>>[number];
   /**
-   * The record cards of the first `inboxRecordRows` record rows in the
-   * listing's order. A record row of a waiting card is that card's, not one
-   * of these: `complete` adds it when the card is shown.
+   * The cards of the first `inboxRecordRows` record rows in the listing's
+   * order, some of which may belong to a waiting card.
    */
-  const recordCards = async (waiting: readonly Card[]) => {
-    const keys = new Set(waiting.map((card) => card.key));
-    return inboxCards(
+  const recordCards = async () =>
+    inboxCards(
       splitOversized(
         stampRows(await queryRows(sql`not (${waitingSql})`, inboxRecordRows)),
       ),
-    ).filter((card) => !keys.has(card.key));
-  };
+    );
   /**
    * Gives each card every visible row of it: one card's rows need not be
    * adjacent in the row order, nor inside the bounded record read, nor among
@@ -760,7 +764,7 @@ export const inboxRecordRows = 1000;
  * The person's Inbox rows, each stamped with its card and that card's role
  * (inbox-cards.ts). inbox.list and Slack's digest read this, so they show
  * the same cards as the web pile; the push badge counts the same waiting
- * cards (`countWaitingInbox`).
+ * cards (`waitingInbox`).
  *
  * Waiting rows (blockers) are always selected first and never truncated by
  * non-waiting rows; burst bundling happens before `limit` counts cards; and
@@ -777,14 +781,18 @@ export async function listInbox(
     cursor,
   }: InboxListing = {},
 ) {
-  const cardLimit = limit ?? 200;
+  const cardLimit = limit ?? inboxPage;
   const reader = await inboxReader(ctx, {
     cleared,
     includeAllKinds,
     includeSnoozed,
   });
-  // 1. All waiting cards first, bundled before `limit` counts cards.
-  const waitingCardsList = await reader.waitingCards();
+  // 1. All waiting cards first, bundled before `limit` counts cards. Each of
+  // the two reads takes Postgres longer to plan than to run: ask both at once.
+  const [waitingCardsList, recordCardsList] = await Promise.all([
+    reader.waitingCards(),
+    reader.recordCards(),
+  ]);
   const waitingCursorIndex = cursor
     ? waitingCardsList.findIndex((card) => card.key === cursor)
     : -1;
@@ -798,7 +806,9 @@ export async function listInbox(
   // 2. Record cards only when waiting cards do not already overflow `limit`.
   let remainingRecords: typeof waitingCardsList = [];
   if (remainingWaiting.length <= cardLimit) {
-    const records = await reader.recordCards(waitingCardsList);
+    // A record row of a waiting card is that card's: `complete` adds it.
+    const keys = new Set(waitingCardsList.map((card) => card.key));
+    const records = recordCardsList.filter((card) => !keys.has(card.key));
     const from =
       cursor && !cursorInWaiting
         ? records.findIndex((card) => card.key === cursor) + 1
@@ -851,17 +861,23 @@ export async function listInbox(
 }
 
 /**
- * How many cards wait for the person, as the pile counts them: the waiting
- * cards `listInbox` slices, read from the waiting rows only. The push badge
- * uses it; it reads no record row.
+ * The cards that wait for the person, as the pile counts them: the waiting
+ * cards `listInbox` slices, read from the waiting rows only. The push badge,
+ * the pulse and prime use it; it reads no record row.
  */
-export async function countWaitingInbox(
+export async function waitingInbox(
   ctx: Pick<OpContext, "db" | "actor" | "now">,
 ) {
-  const reader = await inboxReader(ctx, { includeAllKinds: true });
-  return (await reader.waitingCards()).length;
+  const reader = await inboxReader(ctx, { includeAllKinds: true }, true);
+  return reader.waitingCards();
 }
 
+export const countWaitingInbox = async (
+  ctx: Parameters<typeof waitingInbox>[0],
+) => (await waitingInbox(ctx)).length;
+
+/** Cards one listing returns unless a caller asks for another number. */
+export const inboxPage = 200;
 const inboxCardSize = 500;
 const inboxLimit = z
   .number()

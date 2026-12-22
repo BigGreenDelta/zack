@@ -240,11 +240,6 @@ export class AiExtractor implements Extractor {
   }
 }
 
-let factory: ((db: Db) => Extractor) | undefined;
-/** Replaces the extractor for this process (Slack replay). */
-export function registerExtractor(implementation: typeof factory) {
-  factory = implementation;
-}
 export function createExtractor(db: Db): Extractor {
-  return factory?.(db) ?? new AiExtractor({ db });
+  return new AiExtractor({ db });
 }

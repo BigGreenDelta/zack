@@ -51,10 +51,6 @@
     "en": "Day",
     "de": "Tag"
   },
-  "desktopLists.daysLeft": {
-    "en": "{count, plural, one {# day left} other {# days left}}",
-    "de": "Noch {count, plural, one {#} other {#}} Tage"
-  },
   "desktopLists.dismiss": {
     "en": "Discard",
     "de": "Weg damit"
@@ -66,10 +62,6 @@
   "desktopLists.expired": {
     "en": "Expired",
     "de": "Abgelaufen"
-  },
-  "desktopLists.expiresToday": {
-    "en": "Expires today",
-    "de": "Läuft heute ab"
   },
   "desktopLists.extend": {
     "en": "Extend",
@@ -115,10 +107,6 @@
     "en": "Now",
     "de": "Jetzt"
   },
-  "desktopLists.openCount": {
-    "de": "{count} offen",
-    "en": "{count} open"
-  },
   "desktopLists.openInTeam": {
     "en": "{count} open across the team",
     "de": "{count} offen im Team"
@@ -138,6 +126,10 @@
   "desktopLists.projectOpenCount": {
     "en": "{tier} · {count} open",
     "de": "{tier} · {count} offen"
+  },
+  "desktopLists.pulseHide": {
+    "en": "Hide",
+    "de": "Ausblenden"
   },
   "desktopLists.reset": {
     "en": "Reset",
@@ -170,10 +162,6 @@
   "desktopLists.table": {
     "en": "Table",
     "de": "Tabelle"
-  },
-  "desktopLists.teamBacklog": {
-    "en": "· {count} in Backlog",
-    "de": "· {count} im Backlog"
   },
   "desktopLists.teamSummary": {
     "en": "{doing} in progress · {review} awaiting approval · {free} unassigned",

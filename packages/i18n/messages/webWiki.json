@@ -731,14 +731,6 @@
     "de": "Zuletzt bearbeitet",
     "en": "Recently edited"
   },
-  "webWiki.nachProjekt": {
-    "de": "Nach Projekt",
-    "en": "By project"
-  },
-  "webWiki.undWeitereImSeitenbaum": {
-    "de": "und {value} weitere im Seitenbaum",
-    "en": "and {value} more in the page tree"
-  },
   "webWiki.seitenbaumZeigen": {
     "de": "Seitenbaum zeigen",
     "en": "Show page tree"

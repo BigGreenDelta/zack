@@ -11,13 +11,27 @@ import * as schema from "./schema.ts";
 
 export async function createTestDb() {
   const client = new PGlite({ extensions: { pg_trgm } });
-  const db = drizzle(client, { schema });
+  let sent: string[] | undefined;
+  const db = drizzle(client, {
+    schema,
+    logger: { logQuery: (query) => sent?.push(query) },
+  });
   await migrate(db, { migrationsFolder });
   await installBuiltInPlaybooks(db);
   // Tests that schedule work after commit must settle it before closing PGlite.
   const jobs: Promise<void>[] = [];
   return {
     db,
+    /** The statements `run` sends, for a bound that must not grow with rows. */
+    async statements(run: () => Promise<unknown>) {
+      sent = [];
+      try {
+        await run();
+        return sent;
+      } finally {
+        sent = undefined;
+      }
+    },
     background: (job: Promise<void>) => {
       jobs.push(job);
     },

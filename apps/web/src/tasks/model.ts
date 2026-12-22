@@ -4,10 +4,8 @@ import {
   formatRelative,
   formatWeekday,
   type Language,
-  type PlainKey,
   t,
 } from "@zack/i18n";
-import { sideKey, statusKey } from "./labels";
 
 export type TaskCard = OpOutput<"task.list">[number];
 export type TaskDetail = OpOutput<"task.get">;
@@ -34,13 +32,6 @@ export const openStatuses: Status[] = [
   "review",
 ];
 
-const legacyMap = <K extends string>(keys: Record<K, PlainKey>) =>
-  Object.fromEntries(
-    Object.entries(keys).map(([k, key]) => [k, t("de", key as PlainKey)]),
-  ) as Record<K, string>;
-
-export const statusLabel: Record<Status, string> = legacyMap(statusKey);
-export const sideLabel: Record<Side, string> = legacyMap(sideKey);
 export const tiers: Tier[] = ["firma", "produkt", "beratung"];
 
 export const taskId = (num: number) => `Z-${num}`;
@@ -66,6 +57,13 @@ export function dueLabel(due: string, now = new Date(), language: Language) {
   const days = (Date.parse(due) - Date.parse(today)) / 86_400_000;
   if (days > 0 && days < 7) return formatWeekday(language, date);
   return formatDayMonth(language, date);
+}
+
+/** `dueLabel` after another word: "Geplant gestern", "Fällig morgen", "Fällig 4. Dez.". */
+export function dueWord(due: string, now = new Date(), language: Language) {
+  const label = dueLabel(due, now, language);
+  const near = Math.abs(Date.parse(due) - Date.parse(isoDate(now)));
+  return near <= 86_400_000 ? label.toLocaleLowerCase(language) : label;
 }
 
 /** Local calendar days until expiry. A negative value means it already expired. */

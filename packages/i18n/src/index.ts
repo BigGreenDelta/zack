@@ -1,6 +1,11 @@
-import { de, en } from "./generated.ts";
-import { defaultLanguage, type Language } from "./languages.ts";
-import { helpers } from "./runtime.ts";
+import { loadLanguage, tables } from "#tables";
+import { type Language, languages } from "./languages.ts";
+import type { Table } from "./tables.ts";
+
+export { loadLanguage };
+
+/** Every language's messages, for a page that compares stored text with both. */
+export const loadAllLanguages = () => Promise.all(languages.map(loadLanguage));
 
 export {
   defaultLanguage,
@@ -11,9 +16,6 @@ export {
   matchLanguage,
   resolveLanguage,
 } from "./languages.ts";
-
-const tables = { en: en(helpers("en")), de: de(helpers("de")) } as const;
-type Table = typeof tables.en;
 
 export type MessageKey = keyof Table;
 /** Keys whose message has no variables: what a table of labels holds. */
@@ -45,9 +47,11 @@ export function t<K extends WithParams>(
   params: MessageParams<K>,
 ): string;
 export function t(language: Language, key: string, params?: unknown): string {
-  const entry = (tables[language] ?? tables[defaultLanguage])[
-    key as MessageKey
-  ] as string | ((p: unknown) => string);
+  // In a browser a language may not be loaded: the other one beats no text.
+  const entry = (tables[language]?.[key as MessageKey] ??
+    languages.map((other) => tables[other][key as MessageKey]).find(Boolean)) as
+    | string
+    | ((p: unknown) => string);
   return typeof entry === "function" ? entry(params) : entry;
 }
 
@@ -60,8 +64,5 @@ export function translator(language: Language): Translate {
       params,
     )) as Translate;
 }
-
-/** Every key, for tools and tests. */
-export const messageKeys = Object.keys(tables.en) as MessageKey[];
 
 export * from "./format.ts";

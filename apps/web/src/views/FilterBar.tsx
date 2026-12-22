@@ -15,6 +15,7 @@ import { type Priority, tiers, type Weight } from "../tasks/model";
 import { cx } from "../ui/cx";
 import { IconCheck, IconChevron } from "../ui/icons";
 import { Menu, Popover } from "../ui/Menu";
+import { barChip, barChipIdle, barChipOn, Toolbar } from "../ui/Toolbar";
 import {
   type AlleSearch,
   NOBODY,
@@ -27,14 +28,8 @@ import {
   sorts,
 } from "./filters";
 
-const chip =
-  "press inline-flex h-8 shrink-0 items-center gap-1.5 rounded-full px-3 text-meta font-medium whitespace-nowrap outline-none transition-[background-color,box-shadow,color] duration-150 focus-visible:outline-solid max-sm:h-11 max-sm:px-3.5 max-sm:text-body pointer-coarse:h-11 pointer-coarse:px-3.5 pointer-coarse:text-body";
-const chipIdle =
-  "bg-fill-1 text-text-2 shadow-[inset_0_0_0_1px_var(--color-line)] hover-fine:bg-fill-2 hover-fine:text-text data-[popup-open]:bg-fill-2 data-[popup-open]:text-text";
-const chipOn =
-  "bg-[rgb(111_157_255/0.2)] text-text shadow-[inset_0_0_0_1px_rgb(111_157_255/0.55),inset_0_1px_0_rgb(255_255_255/0.14)]";
 const select =
-  "well select-field h-10 w-full rounded-[10px] px-3 text-body text-text outline-none focus-visible:outline-solid max-sm:h-11 max-sm:text-[16px] pointer-coarse:h-11";
+  "well select-field h-10 w-full rounded-control px-3 text-body text-text outline-none focus-visible:outline-solid max-sm:h-11 max-sm:text-[16px] pointer-coarse:h-11";
 
 const statusOptions: StatusFilter[] = [
   "todo",
@@ -83,6 +78,7 @@ export function FilterBar({
   showStatus,
   showProject = true,
   showSort = true,
+  leading,
 }: {
   search: AlleSearch;
   onChange: (patch: Partial<AlleSearch>) => void;
@@ -92,6 +88,8 @@ export function FilterBar({
   showProject?: boolean;
   /** Off where the view sorts itself (table headers). */
   showSort?: boolean;
+  /** What comes first in the same row: the page's own view menu. */
+  leading?: ReactNode;
 }) {
   const t = useT();
   const language = useLanguage();
@@ -126,12 +124,13 @@ export function FilterBar({
     });
 
   return (
-    <div className="no-scrollbar -mx-[22px] flex items-center gap-2 overflow-x-auto px-[22px] py-1 sm:mx-0 sm:overflow-visible sm:px-0">
+    <Toolbar>
+      {leading}
       <button
         type="button"
         aria-pressed={mine}
         onClick={() => onChange({ wer: mine ? undefined : me.handle })}
-        className={cx(chip, mine ? chipOn : chipIdle)}
+        className={cx(barChip, mine ? barChipOn : barChipIdle)}
       >
         {t("webViews.mine")}
       </button>
@@ -141,8 +140,11 @@ export function FilterBar({
           align="start"
           label={t("webViews.sortAria", { order: t(sortKey[order]) })}
           trigger={
-            <button type="button" className={cx(chip, chipIdle, "pr-2.5")}>
-              {t("webViews.sortBy", { order: t(sortKey[order]) })}
+            <button type="button" className={cx(barChip, barChipIdle, "pr-3")}>
+              <span className="max-sm:hidden">
+                {t("webViews.sortBy", { order: t(sortKey[order]) })}
+              </span>
+              <span className="sm:hidden">{t(sortKey[order])}</span>
               <IconChevron
                 size={12}
                 className="shrink-0 rotate-90 opacity-60"
@@ -166,7 +168,7 @@ export function FilterBar({
         trigger={
           <button
             type="button"
-            className={cx(chip, count > 0 ? chipOn : chipIdle, "pr-2.5")}
+            className={cx(barChip, count > 0 ? barChipOn : barChipIdle, "pr-3")}
           >
             {t("webViews.filter")}
             {count > 0 && (
@@ -371,6 +373,6 @@ export function FilterBar({
           </button>
         </div>
       </Popover>
-    </div>
+    </Toolbar>
   );
 }

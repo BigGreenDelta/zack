@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { ownsSpace, peekActions } from "./TaskPeek";
+import { ownsSpace, peekActions } from "./peek";
 
 /** A stand-in element that matches selectors naming its tag or role. */
 const element = (tag: string, extra: Partial<HTMLElement> = {}) =>

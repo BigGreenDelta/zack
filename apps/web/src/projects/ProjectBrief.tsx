@@ -1,6 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { useState } from "react";
+import { type ReactNode, useState } from "react";
 import { useFormat, useLanguage, useT } from "../i18n";
 import { errorText, opQuery } from "../lib/api";
 import { useAreaOn } from "../shell/areas";
@@ -11,7 +11,18 @@ import { IconChevron } from "../ui/icons";
 
 type Section = "roadmap" | "knowledge";
 
-export function ProjectBrief({ slug }: { slug: string }) {
+/**
+ * The quiet line under the status: what else there is to know about the
+ * project. Roadmap and knowledge open in place; `children` (time, origin)
+ * stand in the same line.
+ */
+export function ProjectBrief({
+  slug,
+  children,
+}: {
+  slug: string;
+  children?: ReactNode;
+}) {
   const t = useT();
   const format = useFormat();
   const language = useLanguage();
@@ -29,7 +40,7 @@ export function ProjectBrief({ slug }: { slug: string }) {
       type="button"
       data-own-enter
       className={cx(
-        "press flex min-h-9 items-center gap-1.5 rounded-lg px-1 text-meta font-medium hover-fine:text-text pointer-coarse:min-h-11",
+        "press flex min-h-9 items-center gap-1.5 rounded-lg text-meta font-medium outline-none hover-fine:text-text focus-visible:outline-solid pointer-coarse:min-h-10",
         section === key ? "text-text" : "text-text-2",
       )}
       aria-expanded={section === key}
@@ -43,9 +54,10 @@ export function ProjectBrief({ slug }: { slug: string }) {
   );
   return (
     <section data-own-enter>
-      <div className="flex flex-wrap gap-x-4">
+      <div className="mt-1.5 flex flex-wrap items-center gap-x-5">
         {button("roadmap")}
         {wiki && button("knowledge")}
+        {children}
       </div>
       {section && (
         <div

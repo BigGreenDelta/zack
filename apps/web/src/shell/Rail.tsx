@@ -1,15 +1,16 @@
 import { useQuery } from "@tanstack/react-query";
 import { Link, useLocation, useNavigate } from "@tanstack/react-router";
 import { useEffect, useRef, useState } from "react";
+import { ChatButton } from "../chat/ChatButton";
 import { useLanguage, useT } from "../i18n";
-import { useSignOut } from "../lib/auth-client";
 import { buildLabel } from "../lib/build-info";
 import {
   desktopDownloadLabel,
   getDesktopRelease,
   useDesktopPlatform,
 } from "../lib/desktop-release";
-import { openSettings } from "../settings/Settings";
+import { useSignOut } from "../lib/sign-out";
+import { openSettings } from "../settings/SettingsDialog";
 import { copyVersion } from "../settings/VersionLine";
 import { tierKey } from "../tasks/labels";
 import { type Project, tiers } from "../tasks/model";
@@ -77,17 +78,26 @@ function NavLink({ item, count }: { item: NavItem; count?: number }) {
   // place they belong to stays lit.
   const lit = useLocation({
     select: (location) =>
-      location.pathname !== item.to && railPlace(location.pathname) === item.to,
+      item.to !== "/projekte" &&
+      location.pathname !== item.to &&
+      railPlace(location.pathname) === item.to,
+  });
+  const inProject = useLocation({
+    select: (location) =>
+      item.to === "/projekte" && location.pathname.startsWith("/projekte/"),
   });
   const link = (
     <Link
       ref={drop.ref}
       to={item.to}
-      activeOptions={{ exact: item.to === "/" }}
+      // An open project is lit itself, in the list below; the narrow rail has
+      // no list, so there its place is.
+      activeOptions={{ exact: item.to === "/" || item.to === "/projekte" }}
       aria-current={lit ? "page" : undefined}
       className={cx(
         itemClass,
         lit && "glass-lit text-contrast",
+        inProject && "rail-collapsed:glass-lit rail-collapsed:text-contrast",
         dropClass[drop.phase],
       )}
     >
@@ -165,7 +175,7 @@ function ProjectLink({
       />
       <span className="flex-1 truncate">{project.name}</span>
       {focus && (
-        <span className="shrink-0 text-[11.5px] font-semibold text-text-2">
+        <span className="shrink-0 text-[11.5px] font-semibold text-text-2 group-data-[status=active]/item:text-contrast">
           {focus}
         </span>
       )}
@@ -227,7 +237,7 @@ function ProjectTree({ inDrawer }: { inDrawer: boolean }) {
                 data-tier-toggle={tier}
                 aria-expanded={open}
                 onClick={() => toggle(tier)}
-                className="flex h-6 w-full items-center gap-1 rounded-[8px] short:h-5 px-2.5 text-left text-[12px] font-medium text-text-3 outline-none hover-fine:text-text focus-visible:outline-solid pointer-coarse:h-9"
+                className="flex h-6 w-full items-center gap-1 rounded-[8px] short:h-5 px-2.5 text-left text-[12px] font-medium text-text-2 outline-none hover-fine:text-text focus-visible:outline-solid pointer-coarse:h-10"
               >
                 <IconChevron
                   size={11}
@@ -290,13 +300,12 @@ function CurrentUser() {
       trigger={
         <button
           type="button"
-          className="flex w-full items-center gap-[11px] rounded-control p-2 short:py-1 text-left outline-none transition-colors duration-150 hover-fine:bg-fill-1 focus-visible:outline-solid data-[popup-open]:bg-fill-2 rail-collapsed:justify-center rail-collapsed:px-0"
+          className="flex w-full items-center gap-2.5 rounded-control p-1.5 short:py-1 text-left outline-none transition-colors duration-150 hover-fine:bg-fill-1 focus-visible:outline-solid data-[popup-open]:bg-fill-2 rail-collapsed:justify-center rail-collapsed:px-0"
         >
           <Avatar actor={me} me size="md" />
           <span className="min-w-0 flex-1 truncate text-[14.5px] font-medium text-text rail-collapsed:sr-only">
             <ActorName actor={me} />
           </span>
-          <IconMore className="shrink-0 text-text-2 rail-collapsed:hidden" />
         </button>
       }
       items={[
@@ -334,10 +343,6 @@ function CurrentUser() {
   );
 }
 
-/**
- * "Neue Aufgabe" on pages that are for reading: the same chrome orb as the
- * floating pill, parked in the rail so it never lies over content.
- */
 /**
  * "Neue Aufgabe" on a wide screen: always here, at the foot of the rail,
  * outside the scrolling list, so it never covers a row (on a phone it is the
@@ -433,7 +438,7 @@ function RailSettings() {
         type="button"
         onClick={openSettings}
         aria-label={t("shell.settings")}
-        className="press flex size-9 shrink-0 items-center justify-center rounded-[10px] text-text-2 outline-none transition-[background-color,color] duration-150 hover-fine:bg-fill-2 hover-fine:text-text focus-visible:outline-solid pointer-coarse:size-11 rail-collapsed:hidden"
+        className="press flex size-8 shrink-0 items-center justify-center rounded-[10px] text-text-2 outline-none transition-[background-color,color] duration-150 hover-fine:bg-fill-2 hover-fine:text-text focus-visible:outline-solid pointer-coarse:size-11 rail-collapsed:hidden"
       >
         <IconSettings size={17} />
       </button>
@@ -650,13 +655,19 @@ export function Rail({
       {!inDrawer && <RailNewTask />}
       <div
         className={cx(
-          "flex items-center gap-1 rail-collapsed:flex-col",
+          "flex items-center rail-collapsed:flex-col rail-collapsed:gap-1",
           inDrawer ? "mt-3" : "mt-2",
         )}
       >
         <div className="min-w-0 flex-1 rail-collapsed:flex-none">
           <CurrentUser />
         </div>
+        {/* On a phone the chat has its own row at the top of this sheet. */}
+        {!inDrawer && (
+          <div className="rail-collapsed:order-first">
+            <ChatButton />
+          </div>
+        )}
         <RailSettings />
       </div>
     </nav>

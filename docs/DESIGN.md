@@ -36,7 +36,7 @@ every look when it uses tokens: `contrast` for white overlays (`border-contrast/
 | `bernstein` | `#ffc45a` | Blocked |
 | `minze` | `#62e6b4` | Approve |
 | `silber` | `#dfe6f5` | Chrome as a flat colour |
-| Schimmer | cyan, violet, pink, amber | An agent. Nothing else. |
+| Schimmer | cyan, violet, pink, amber | An agent at work. Nothing else. |
 | Beads | eight hues plus silver (`@zack/core/project-identity`) | A project's own light. The server gives each new top-level project one no other active project wears; subprojects wear a lighter or deeper shade of their parent (`ui/hue.ts`). |
 | `fill-1/2/3`, `line`, `line-strong` | white at 5.5 / 9 / 14 %, 8 / 15 % | Tints and hairlines on glass |
 
@@ -58,7 +58,7 @@ panel, 22 window, 26 card, 999 capsule. Easing: `--ease-out` for everything that
 | Lit strip | `glass-lit` | The selected row or item |
 | Well | `well` | Anything you type into, code, the player |
 | Chrome | `chrome-face`, `chrome-orb`, `chrome` | Primary button, orb, done ring, day blocks, count badge, logo |
-| Schimmer | `schimmer-ring`, `--schimmer-line` | Agent avatars, agent comments, the prompt card |
+| Schimmer | `schimmer-ring`, `--schimmer-line` | The ring and bar of a task an agent is working on, a running run |
 
 The backdrop is one pre-blurred image (wide and tall crops) with two slow lights on top. Panes
 are tints over it and use no `backdrop-filter`, so scrolling costs nothing; only things that
@@ -73,14 +73,16 @@ the top edge.
    blocked (Bernstein), waiting for approval (Glut), an agent at work (Schimmer), done (chrome).
 2. Chrome only on the primary action, the orb, the done ring, day blocks, the count badge and
    the logo. One primary action per view.
-3. Schimmer only for agents. Agent names are mono and never look like people.
+3. Schimmer only while an agent works. An agent’s avatar is a quiet tile with the spark, its name
+   is mono, and it never looks like a person.
 4. Urgency is an edge light (`edge-glut`), never a badge. Blocked is a Bernstein edge and one
    line with the reason. An agent's run uses the same lights: the Schimmer bar while it runs,
    then a dot: Glut when it needs you (approval, an answer), Bernstein when it is blocked, grey
    when it ended without a result.
 5. Drafts stay dashed until a human approves them. An agent's records (notes for its own
    work) are visibly agent-made and never count as waiting.
-6. One day block per task of today; finishing a task turns its block to chrome.
+6. Heute says how far the day is in words ("3 von 22 erledigt"), in the meta line. The web draws
+   no day blocks; the desktop app still does, and there a finished task turns its block to chrome.
 7. Text holds 4.5:1 against what is actually behind it. Measure from pixels when a new surface
    sits over the lights (screenshot with the text hidden, compare each text box).
 8. Every control shows a Strom focus ring on keyboard focus. Nothing depends on hover: on
@@ -92,11 +94,16 @@ the top edge.
   lists in a centred 760 px column. The rail is one short list of seven places, named for what
   is there ("Aufgaben", not "Alle"); Agents and Verlauf are not rail items but tabs of Team
   (`Leute | Agents | Verlauf`). The task panel is a sheet that floats at the right edge.
-  The primary action is the floating "Neue Aufgabe" pill at the bottom centre (`C`); the
-  composer rises from it. It floats only where tasks are the point (the lists, Alle, Inbox,
-  Projekte). On pages for reading (Wiki, Team, Verlauf, Agents) the same control is parked in
-  the rail above the account, so nothing lies over content. Every scroll area leaves room for
-  its last item to clear the pill.
+  "Neue Aufgabe" (`C`) sits at the foot of the rail, the chat (`Ctrl+J`) and the settings are
+  two quiet icons beside the account below it. Nothing floats over a page.
+- **Page.** Title, one meta line, at most one row of controls, then content, all on the same
+  left edge; a list, a table or a card is 760 px wide like the header above it. Only boards, the
+  wide table, the graph and a product's Sales | Produkt columns take more. Everything in a
+  toolbar is `h-bar` high (36 px, 44 px on touch) and the row scrolls sideways on a phone
+  instead of wrapping (`ui/Toolbar`). Facts in the meta line are separated by `ui/MetaLine`, so
+  no middot is left at the end of a wrapped line. A hint that repeats on every row ("Stand
+  schreiben …", "Rückgängig machen") is shown on hover and focus, or as an icon, and has a place
+  in the row's menu for touch. Project rows show one count in one format.
 - **Phone.** A dock capsule (Heute, Inbox, Backlog, Mehr) with the chrome orb beside it; "Mehr"
   and every panel are bottom sheets that drag down to close. Inputs are 16 px so nothing zooms,
   safe areas are padded, and the composer sits on the keyboard. The graph is a list of links
@@ -128,7 +135,7 @@ Motion says what happened; it never decorates. Press scales to 0.975 in 100 ms a
 in 160 ms (`press`). Sheets, the
 panel and the palette settle in 280 to 460 ms on `--ease-out` and can be interrupted at any
 point. Finishing a task by click pops the ring to chrome, strikes the title, flashes its day
-block and collapses the row; the same action from the keyboard is instant, because nothing may
+block (desktop app) and collapses the row; the same action from the keyboard is instant, because nothing may
 slow keyboard work. Under `prefers-reduced-motion` movement becomes a short fade and the
 backdrop stands still.
 

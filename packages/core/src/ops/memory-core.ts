@@ -1231,14 +1231,22 @@ export async function searchMemory(
   const ref = /^(?:z-)?\d{1,10}$/i.test(q) ? Number(q.replace(/^z-/i, "")) : 0;
   const taskNum = ref > 0 && ref <= 2147483647 ? ref : null;
 
+  // Names, words and typos apart: with all of them in one "or", Postgres
+  // parses every page's text, because it does not know what that costs.
   const docHits = sql`${s.doc.id} in (
     select ${s.doc.id} from ${s.doc} where ${or(
       eq(s.doc.slug, qLower),
       sql`${s.doc.aliases} @> array[${qLower}]::text[]`,
+    )}
+    union
+    select ${s.doc.id} from ${s.doc} where ${or(
       sql`to_tsvector('german', ${docText}) @@ ${tsDe}`,
       tsPrefix
         ? sql`to_tsvector('simple', ${docText}) @@ ${tsPrefix}`
         : undefined,
+    )}
+    union
+    select ${s.doc.id} from ${s.doc} where ${or(
       sql`lower(${s.doc.title}) like ${contains} escape '\\'`,
       typo ? sql`${qLower} <% lower(${s.doc.title})` : undefined,
       typo

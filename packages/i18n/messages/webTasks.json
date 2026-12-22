@@ -949,7 +949,7 @@
   },
   "webTasks.standShortHint": {
     "en": "· where it stands, for whoever continues",
-    "de": "· wo steht das, für wen weitermacht"
+    "de": "· wo es steht, für alle, die weitermachen"
   },
   "webTasks.standHeading": {
     "en": "Handover",
@@ -1038,9 +1038,5 @@
   "webTasks.pulseUnblockedGroup": {
     "en": "Ready again",
     "de": "Wieder frei"
-  },
-  "webTasks.pulseHide": {
-    "en": "Hide",
-    "de": "Ausblenden"
   }
 }

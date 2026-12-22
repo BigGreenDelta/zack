@@ -74,12 +74,7 @@ function PortfolioPage() {
           title={t("nav.aces")}
           actions={
             (tab === "ueberblick" || tab === "erfolge") && (
-              <Button
-                variant="primary"
-                icon={<IconPlus />}
-                className="min-h-10"
-                onClick={capture}
-              >
+              <Button variant="primary" icon={<IconPlus />} onClick={capture}>
                 {t("webAsse.erfolgFesthalten")}
               </Button>
             )

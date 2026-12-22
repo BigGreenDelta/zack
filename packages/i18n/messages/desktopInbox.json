@@ -95,10 +95,6 @@
     "en": "Nothing noted.",
     "de": "Nichts notiert."
   },
-  "desktopInbox.expiresInDays": {
-    "en": "{days, plural, one {expires in # day} other {expires in # days}}",
-    "de": "{days, plural, one {verfällt in # Tag} other {verfällt in # Tagen}}"
-  },
   "desktopInbox.forInfo": {
     "en": "For your information",
     "de": "Zur Kenntnis"

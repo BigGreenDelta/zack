@@ -35,6 +35,7 @@ vi.mock("../lib/api", () => ({
   },
   errorText: String,
   opKey: () => [],
+  opQuery: () => ({}),
 }));
 vi.mock("../ui/Toast", () => ({
   undoToast: notify,

@@ -596,7 +596,7 @@ function Select({
   return (
     <select
       aria-label={label}
-      className="well select-field h-9 rounded-control pl-2.5 text-[13.5px] text-text outline-none disabled:opacity-70"
+      className="well select-field h-bar rounded-control pl-2.5 text-[13.5px] text-text outline-none disabled:opacity-70"
       value={value}
       disabled={disabled}
       onChange={(event) => onChange(event.target.value)}

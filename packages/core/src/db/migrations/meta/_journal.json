@@ -295,6 +295,13 @@
       "when": 1797864960565,
       "tag": "0041_project_crm",
       "breakpoints": true
+    },
+    {
+      "idx": 42,
+      "version": "7",
+      "when": 1797897199251,
+      "tag": "0042_read_indexes",
+      "breakpoints": true
     }
   ]
 }

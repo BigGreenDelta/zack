@@ -1,11 +1,10 @@
-import { useRef } from "react";
 import { useLanguage, useT } from "../i18n";
 import { errorText } from "../lib/api";
-import { useFocusBack, useInlineDraft } from "../lib/draft";
+import { useInlineDraft } from "../lib/draft";
 import { inputLimit } from "../lib/limits";
 import { useActors, useMe } from "../shell/data";
 import type { Project } from "../tasks/model";
-import { ActorName } from "../ui/Avatar";
+import { ActorName, Avatar } from "../ui/Avatar";
 import { cx } from "../ui/cx";
 import { FieldMessage } from "../ui/Input";
 import { useProjectActions } from "./data";
@@ -19,108 +18,119 @@ export const fade: Record<Freshness, string> = {
 };
 
 /**
- * The project status in one line, for lists: the text, who set it and how
- * old it is. Stale text dims and says "outdated"/"veraltet".
+ * The project status with its age, two lines at most (three on a phone project page). The age stands
+ * `beside` the text with its author (the project page) or flows `inline`
+ * right after the last word (a list row). Stale text dims and says
+ * "outdated"/"veraltet".
  */
-export function StandSnippet({
+export function StandText({
   project,
-  className,
+  age,
 }: {
   project: Project;
-  className?: string;
+  age: "beside" | "inline";
 }) {
   const t = useT();
   const language = useLanguage();
   const actors = useActors();
-  if (!project.statusText || !project.statusAt)
-    return (
-      <span className={cx("truncate text-meta text-text-3", className)}>
-        {t("webProjects.writeStatusEllipsis")}
-      </span>
-    );
+  const me = useMe();
+  if (!project.statusText || !project.statusAt) return null;
   const state = freshness(project.statusAt);
   const author = project.statusBy
     ? actors.byId.get(project.statusBy)
     : undefined;
-  return (
-    <span
-      className={cx(
-        // Up to two lines of the update; its age stays on the first.
-        "flex min-w-0 items-baseline gap-1.5 text-meta",
-        fade[state],
-        className,
-      )}
-    >
-      <span className="line-clamp-2 min-w-0 [overflow-wrap:break-word]">
-        {project.statusText}
-      </span>
-      <span aria-hidden="true" className="shrink-0 text-text-3 max-sm:px-1">
-        ·
-      </span>
-      {author?.kind === "agent" && (
-        <ActorName
-          actor={author}
-          className="shrink-0 text-text-3 max-sm:mr-1"
-        />
-      )}
-      <time
-        dateTime={project.statusAt}
-        suppressHydrationWarning
+  const when = (
+    <time dateTime={project.statusAt} suppressHydrationWarning>
+      {ago(project.statusAt, undefined, language)}
+      {state === "stale" && t("webProjects.staleSuffix")}
+    </time>
+  );
+  if (age === "inline")
+    return (
+      <span
         className={cx(
-          "shrink-0 whitespace-nowrap",
-          state === "fresh" ? "text-text-3" : "text-text-2",
+          "line-clamp-2 text-meta [overflow-wrap:anywhere]",
+          fade[state],
         )}
       >
-        {ago(project.statusAt, undefined, language)}
-        {state === "stale" && t("webProjects.staleSuffix")}
-      </time>
+        {project.statusText}
+        <span className="text-text-3">
+          {" · "}
+          {author?.kind === "agent" && (
+            <>
+              <ActorName actor={author} />{" "}
+            </>
+          )}
+          {when}
+        </span>
+      </span>
+    );
+  return (
+    <span className="flex min-w-0 flex-1 items-start gap-3 max-sm:flex-col max-sm:gap-1">
+      <span
+        className={cx(
+          "line-clamp-2 min-w-0 flex-1 text-body whitespace-pre-line max-sm:line-clamp-3 max-sm:flex-none",
+          state === "fresh" ? "text-text" : fade[state],
+        )}
+      >
+        {project.statusText}
+      </span>
+      <span className="mt-0.5 flex shrink-0 items-center gap-1.5 text-meta text-text-3">
+        {author && <Avatar actor={author} size="xs" me={author.id === me.id} />}
+        {when}
+      </span>
     </span>
   );
 }
 
-/**
- * The status line of a list row, written in place: click it, type, Enter
- * saves, Shift+Enter starts a new line, Esc leaves it as it was, leaving the
- * field saves too. No buttons, nothing opens, the row does not move. The
- * text stays in the field until the save is done, so what is typed while it
- * runs is never lost; a failed save keeps the text and says what to do.
- */
-export function StandInline({
-  project,
-  tabIndex,
-}: {
-  project: Project;
-  tabIndex?: number;
-}) {
+/** The text being written for a project's status, and how it is saved. */
+export function useStandDraft(project: Project) {
   const t = useT();
   const language = useLanguage();
   const actions = useProjectActions();
   const me = useMe();
-  const stand = useInlineDraft({
+  return useInlineDraft({
     save: (text) => actions.setStatus(project, text, me.id),
     describe: (failure) =>
       t("webProjects.retryError", { error: errorText(failure, language) }),
   });
+}
+export type StandDraft = ReturnType<typeof useStandDraft>;
 
-  const trigger = useRef<HTMLButtonElement>(null);
-  useFocusBack(stand.draft !== null, trigger);
-
+/**
+ * The status line of a list row, written in place: click it, type, Enter
+ * saves, Shift+Enter starts a new line, Esc leaves it as it was, leaving the
+ * field saves too. No buttons, nothing opens. A project without a status
+ * shows nothing here; the row offers to write one (`WriteStand`, its menu).
+ * The text stays in the field until the save is done, so what is typed while
+ * it runs is never lost; a failed save keeps the text and says what to do.
+ */
+export function StandInline({
+  project,
+  stand,
+  tabIndex,
+}: {
+  project: Project;
+  stand: StandDraft;
+  tabIndex?: number;
+}) {
+  const t = useT();
+  const me = useMe();
   if (stand.draft === null)
-    return (
+    return project.statusText ? (
       <button
-        ref={trigger}
         type="button"
         data-own-enter
         aria-label={t("webProjects.writeStatusFor", { name: project.name })}
         tabIndex={tabIndex}
         onClick={() => stand.open(project.statusText ?? "")}
-        className="press relative z-10 -mx-1.5 block max-w-[calc(100%+12px)] rounded-[8px] px-1.5 text-left outline-none hover-fine:bg-fill-2 focus-visible:outline-solid pointer-coarse:min-h-11 pointer-coarse:py-2"
+        className="press relative z-10 -mx-1.5 mt-0.5 block max-w-[calc(100%+12px)] rounded-[8px] px-1.5 text-left outline-none hover-fine:bg-fill-2 focus-visible:outline-solid pointer-coarse:min-h-11"
       >
-        <StandSnippet project={project} />
+        <StandText project={project} age="inline" />
       </button>
-    );
+    ) : null;
   return (
-    <div className="relative z-10">
+    <div className="relative z-10 mt-1.5">
       <textarea
         // biome-ignore lint/a11y/noAutofocus: opened on purpose to type
         autoFocus
@@ -149,5 +159,31 @@ export function StandInline({
       />
       <FieldMessage>{stand.error}</FieldMessage>
     </div>
+  );
+}
+
+/** On a row without a status: the offer to write one, beside the name while the row has the pointer or the focus. */
+export function WriteStand({
+  project,
+  stand,
+  tabIndex,
+}: {
+  project: Project;
+  stand: StandDraft;
+  tabIndex?: number;
+}) {
+  const t = useT();
+  if (project.statusText || stand.draft !== null) return null;
+  return (
+    <button
+      type="button"
+      data-own-enter
+      aria-label={t("webProjects.writeStatusFor", { name: project.name })}
+      tabIndex={tabIndex}
+      onClick={() => stand.open("")}
+      className="press relative z-10 shrink-0 rounded-[8px] px-1.5 text-meta text-text-2 opacity-0 outline-none transition-opacity duration-150 group-hover:opacity-100 hover-fine:text-text focus-visible:opacity-100 focus-visible:outline-solid pointer-coarse:hidden"
+    >
+      {t("webProjects.writeStatusEllipsis")}
+    </button>
   );
 }

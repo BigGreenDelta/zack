@@ -33,6 +33,9 @@ mod requests;
 mod inbox_ui;
 mod card;
 mod carry_over;
+mod snooze;
+mod peek;
+mod pulse;
 
 use crate::i18n::messages;
 use api::{
@@ -173,6 +176,7 @@ pub enum Pick {
     PanelAuthor,
     FilterStatus,
     FilterTier,
+    Crm(views::crm::Pick),
 }
 
 pub struct Picker {
@@ -256,6 +260,7 @@ enum Submitted {
     Agents(views::agents::Action),
     Keys(views::keys::Action),
     Meetings(views::meetings::Action),
+    Crm(views::crm::Action),
     /// `request.stop` on the Agents screen, by request.
     StopRequest(String),
     Profile(DraftId),
@@ -354,6 +359,10 @@ struct State {
     run_target: Option<Option<u32>>,
     active_runs: Option<api::Result<Vec<task_detail::Run>>>,
     activity: activity::Activity,
+    snooze: Option<snooze::Menu>,
+    peek: Option<peek::Peek>,
+    pulse: pulse::Strip,
+    health: views::health::Picker,
     lists: list_tools::Lists,
     task_drag: views::task_drag::TaskDrag,
     shell: shell::Shell,
@@ -445,6 +454,10 @@ impl State {
             run_target: None,
             active_runs: None,
             activity: activity::Activity::default(),
+            snooze: None,
+            peek: None,
+            pulse: pulse::Strip::default(),
+            health: views::health::Picker::default(),
             lists: list_tools::Lists::default(),
             task_drag: views::task_drag::TaskDrag::default(),
             shell: shell::Shell::default(),
@@ -590,6 +603,8 @@ impl State {
             state.show(Screen::Today, tx);
             changed = true;
         }
+        changed |= state.poll_snooze(tx);
+        changed |= state.poll_pulse(clock, tx);
         // After every handler: nothing typed on a card outlives the card being on screen, and
         // the card and question now on top are watched until a frame shows them.
         state.inbox_check();
@@ -618,6 +633,7 @@ impl State {
         changed |= state.time_poll(clock, tx);
         changed |= state.poll_ideas(clock, tx);
         changed |= state.poll_asse(tx);
+        changed |= state.poll_crm(clock, tx);
         changed |= state.apply_meeting_control(tx);
         changed
     }
@@ -666,6 +682,9 @@ impl State {
                 if self.model.screen == Screen::Project && self.projects.tab == views::projects::Tab::Timeline {
                     self.load_timeline();
                 }
+                if self.model.screen == Screen::Project && self.projects.tab == views::projects::Tab::Crm {
+                    self.load_crm();
+                }
                 self.refresh_list_data();
                 self.wiki_refresh();
                 if self.model.screen == Screen::Ideen {
@@ -673,6 +692,7 @@ impl State {
                 }
                 if self.model.screen == Screen::Asse { self.load_asse_active(); }
                 self.load_heute_routines();
+                self.pulse.refresh();
                 if self.model.screen == Screen::Project { self.load_project_assets(); }
                 self.time_snapshot();
                 self.refresh_project_archive();
@@ -727,8 +747,11 @@ impl State {
             (Page::Agents(page), result) => self.agent_loaded(page, result),
             (Page::Keys(page), result) => self.keys_loaded(page, result),
             (Page::Meetings(page), result) => self.meetings_loaded(page, result),
+            (Page::Crm(page), result) => self.crm_loaded(page, result),
             (Page::Requests(query), result) => self.handoffs_loaded(query, result),
             (Page::Request(id), result) => self.linked_loaded(id, result),
+            (Page::Moment(text), result) => self.snooze_read(text, result),
+            (Page::Pulse, result) => self.pulse.loaded(result),
             // Read with the tx it needs where the worker answers (`date_words`).
             (Page::DateWords(..), _) => {},
             (Page::Timeline(slugs), result) => self.timeline_loaded(slugs, result),
@@ -752,7 +775,7 @@ impl State {
                     }
                 }
             }
-            (_, Ok(Loaded::Agents(_) | Loaded::Keys(_) | Loaded::Meetings(_) | Loaded::Requests(..) | Loaded::DateWords(_) | Loaded::History(_) | Loaded::Timeline(_) | Loaded::TimelineSource(_) | Loaded::Graph(_) | Loaded::ProjectBrief(_) | Loaded::ProjectTasks(_) | Loaded::ArchivedProjects(_))) => {},
+            (_, Ok(Loaded::Agents(_) | Loaded::Keys(_) | Loaded::Meetings(_) | Loaded::Crm(_) | Loaded::Requests(..) | Loaded::DateWords(_) | Loaded::Pulse(_) | Loaded::History(_) | Loaded::Timeline(_) | Loaded::TimelineSource(_) | Loaded::Graph(_) | Loaded::ProjectBrief(_) | Loaded::ProjectTasks(_) | Loaded::ArchivedProjects(_))) => {},
             (Page::Sources(false), Ok(Loaded::Sources(sources))) => self.capture.recent = Some(Ok(sources)),
             (Page::Sources(false), Err(error)) => self.capture.recent = Some(Err(error)),
             (Page::Sources(true), Ok(Loaded::Sources(sources))) => self.checked_processing(sources),
@@ -843,6 +866,9 @@ impl State {
         self.close_graph_editor(tx);
         self.settings = None;
         self.panel = None;
+        self.snooze = None;
+        self.peek = None;
+        self.health.close();
         self.shell.help = false;
         self.capture.visible = false;
         self.lists.restore = None;
@@ -1153,6 +1179,7 @@ impl State {
 
     fn receive_detail(&mut self, id: &str, result: api::Result<(Task, Vec<Comment>)>) {
         self.inbox_detail(id, &result);
+        self.peek_detail(id, &result);
         let Some(panel) = self.panel.as_mut().filter(|panel| panel.task.id == id) else {
             return;
         };
@@ -1324,6 +1351,7 @@ impl State {
             Pick::Due(task) => Edit::Update(task, Field::Due(value)),
             Pick::Plan(task) if value.as_deref() == Some("__custom") => return self.plan_custom(task, targets, tx),
             Pick::Plan(task) => Edit::Plan(task, value),
+            Pick::Crm(pick) => return self.crm_pick(pick, value, tx),
             Pick::FilterPerson => return self.model.filter.person = value,
             Pick::FilterProject => {
                 self.model.filter.project = value;
@@ -1453,7 +1481,14 @@ impl State {
                 }
             }
             Edit::Request(edit) => self.model.remove_card(&edit.item.id),
-            Edit::Clear(item, _) | Edit::RevertChange(item, _) => self.model.remove_card(&item.id),
+            Edit::Clear(item, _) | Edit::RevertChange(item, _) | Edit::Snooze(item, _) => self.model.remove_card(&item.id),
+            Edit::Project(api::projects::ProjectEdit::Health(edit)) => {
+                if let Some(data) = &mut self.model.data
+                    && let Some(project) = data.projects.iter_mut().find(|project| project.slug == edit.slug)
+                {
+                    edit.apply(project, &data.me.id);
+                }
+            }
             Edit::Drafts { card, approve, rows } => {
                 for task in Edit::draft_tasks(card, rows) {
                     self.model.move_task(&task.id, if *approve { Status::Todo } else { Status::Trash });
@@ -1498,6 +1533,7 @@ impl State {
                 Edit::Inbox(..)
                 | Edit::Request(..)
                 | Edit::Clear(..)
+                | Edit::Snooze(..)
                 | Edit::RevertChange(..)
                 | Edit::Drafts { .. }
                 | Edit::DigestLine { .. }
@@ -1607,6 +1643,7 @@ impl State {
                     Submitted::Project(Action::Archive(name)) => {
                         Some(messages::desktop_app_archived_project(name))
                     }
+                    Submitted::Project(Action::Health(caption)) => Some(caption.clone()),
                     Submitted::Project(Action::TimelineRemoved(title)) => {
                         Some(messages::desktop_app_removed_timeline_entry(title))
                     }
@@ -1681,6 +1718,7 @@ impl State {
                     Submitted::Agents(action) => self.agent_edited(action, outcome.fresh_token, outcome.agents, tx),
                     Submitted::Keys(action) => self.keys_edited(action, outcome, tx),
                     Submitted::Meetings(action) => self.meetings_edited(action, outcome, tx),
+                    Submitted::Crm(action) => self.crm_edited(action, &outcome, tx),
                     Submitted::StopRequest(_) => self.request_stopped(),
                     Submitted::Profile(_) => self.notice(messages::settings_saved(), false),
                     Submitted::Language(_) => {},
@@ -1758,6 +1796,7 @@ impl State {
                         Submitted::Agents(action) => self.agent_failed(action, &error),
                         Submitted::Keys(action) => self.keys_failed(action, message.clone()),
                         Submitted::Meetings(action) => self.meetings_failed(action, message.clone()),
+                        Submitted::Crm(action) => self.crm_failed(action, &message),
                         Submitted::StopRequest(id) => self.request_stop_failed(id, message.clone()),
                         _ => false,
                     };
@@ -1998,7 +2037,7 @@ impl State {
             })
             || self.lists.restore.as_ref().is_some_and(|(_, note)| !note.text.is_empty())
             || self.settings_dirty() || self.project_editor_open() || self.timeline_editor_open()
-            || self.agent_editor_open() || self.graph_picker_open()
+            || self.agent_editor_open() || self.graph_picker_open() || self.projects.crm.unsaved()
     }
 
     fn has_exit_draft(&self) -> bool {
@@ -2074,6 +2113,10 @@ fn capture(state: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
         // A gesture has first refusal. Rune dispatches ordinary Escape to the live surface.
         return state.cancel_time_calendar_drag();
     }
+    // A small surface over the page has its keys to itself; the page's rest while it is open.
+    if state.palette.is_none() && (state.snooze.is_some() || state.peek.is_some() || state.health.is_open()) {
+        return state.snooze_key(event, tx) || state.peek_key(event, tx) || state.health_key(event, tx);
+    }
     if state.composer && !event.mods.ctrl && !event.mods.cmd && !event.mods.logo
         && !event.mods.alt && state.composer_key(event, tx) {
         return true;
@@ -2101,6 +2144,8 @@ fn capture(state: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
     }
     if state.settings.is_some() || state.history_revert_open() || state.graph_picker_open()
         || state.project_modal_open() || state.asse_overlay_open() { return false; }
+    // The contact's sheet and its form keep their keys; a picker over them takes its own below.
+    if state.crm_overlay_open() && state.picker.is_none() { return false; }
     // Shift+T starts or stops the timer (the time area's one global key, `time.toggle`).
     if keys::hit(state, event, tx, "time.toggle") && state.time_toggle_key_ready(event, tx)
     {
@@ -2211,7 +2256,7 @@ fn capture(state: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
         if state.model.screen == Screen::Project {
             use views::projects::Tab;
             if let Some(index) = keys::which(state, event, tx, "project.tab") {
-                state.show_project_tab([Tab::Tasks, Tab::Timeline, Tab::Graph][index], tx);
+                state.show_project_tab(Tab::ALL[index], tx);
                 return true;
             }
             if state.projects.tab == Tab::Tasks
@@ -2345,15 +2390,10 @@ fn capture(state: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
         if tx.focused().is_some_and(|key| key.starts_with("project-tab-"))
             && matches!(event.key, Key::Left | Key::Right)
         {
-            let current = match state.projects.tab { Tab::Tasks => 0, Tab::Timeline => 1, Tab::Graph => 2 };
-            let next = (current + if event.key == Key::Left { 2 } else { 1 }) % 3;
-            let (tab, key) = [
-                (Tab::Tasks, "project-tab-tasks"),
-                (Tab::Timeline, "project-tab-timeline"),
-                (Tab::Graph, "project-tab-graph"),
-            ][next];
+            let current = state.projects.tab as usize;
+            let tab = Tab::ALL[(current + if event.key == Key::Left { Tab::ALL.len() - 1 } else { 1 }) % Tab::ALL.len()];
             state.show_project_tab(tab, tx);
-            tx.focus(key, true);
+            tx.focus(tab.key(), true);
             return true;
         }
         if state.projects.tab != Tab::Tasks { return false; }
@@ -2396,6 +2436,9 @@ fn capture(state: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
                 state.inbox_ui.linked_collapsed = !state.inbox_ui.linked_collapsed;
             }
             return card_key.is_some() && card_key != Some(0) || step.is_some() || option.is_some() || decide.is_some();
+        }
+        if hit(state, tx, "inbox.snooze") {
+            return tx.key_repeat() || state.open_snooze(true, tx);
         }
         // The web's pile keys (`docs/INBOX-CARDS.md`), in the order of its `inbox.card` row:
         // Enter, D, R, O, F.

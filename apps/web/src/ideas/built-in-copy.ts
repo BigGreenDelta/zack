@@ -33,13 +33,15 @@ const builtInKeys = [
 ] as const;
 
 // Workspaces can already have built-in rows stored with their original German copy.
-const builtInText = new Map<string, (typeof builtInKeys)[number]>(
-  builtInKeys.flatMap((key) =>
-    languages.map((language) => [t(language, key), key] as const),
-  ),
-);
+let builtInText: Map<string, (typeof builtInKeys)[number]> | undefined;
 
 export function builtInIdeaText(value: string, language: Language) {
+  // Built on first use: by then both languages are here (i18n/request.ts).
+  builtInText ??= new Map(
+    builtInKeys.flatMap((key) =>
+      languages.map((language) => [t(language, key), key] as const),
+    ),
+  );
   const key = builtInText.get(value);
   return key ? t(language, key) : value;
 }

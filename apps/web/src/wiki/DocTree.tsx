@@ -128,6 +128,14 @@ export function DocTree({
   const ownSearch = useRef<HTMLInputElement>(null);
   const searchField = searchRef ?? ownSearch;
 
+  /** Under "Farnquadrat" a page "Farnquadrat: Architektur" is "Architektur". */
+  const shortTitle = (node: TreeNode) => {
+    const group = sections.find((s) => s.project === node.project)?.label;
+    return group && node.title.startsWith(`${group}: `)
+      ? node.title.slice(group.length + 2)
+      : node.title;
+  };
+
   const rows = useMemo(
     () => visibleRows(sections, collapsed),
     [sections, collapsed],
@@ -409,7 +417,7 @@ export function DocTree({
             onNavigate?.();
           }}
           draggable={false}
-          title={node.title.length > 28 ? node.title : undefined}
+          title={node.title}
           className={cx(
             "flex h-full min-w-0 flex-1 items-center rounded-control pr-2 outline-none group-hover/row:pr-14 group-focus-within/row:pr-14 focus-visible:outline-solid",
             active && "pointer-coarse:pr-20",
@@ -421,7 +429,7 @@ export function DocTree({
             aria-hidden="true"
             className="mr-2 shrink-0 text-text-3"
           />
-          <span className="truncate">{node.title}</span>
+          <span className="truncate">{shortTitle(node)}</span>
         </Link>
         <div
           className={cx(

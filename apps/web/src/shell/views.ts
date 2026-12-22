@@ -36,6 +36,11 @@ export const asseMoreViews = ["produkte", "hebel"] as const;
 export const backlogTabs = ["meine", "alle", "papierkorb"] as const;
 export type BacklogTab = (typeof backlogTabs)[number];
 
+/** The two quiet views behind the page tree: what rests or fades, and import review. */
+export type MemoryView = "archiv" | "import";
+
+export const memoryViews: readonly MemoryView[] = ["archiv", "import"];
+
 /** Every area's views in one place; a budget test counts `tabs` per area. */
 export const areaViews = {
   projekt: { tabs: projectTabs, more: projectMoreViews },

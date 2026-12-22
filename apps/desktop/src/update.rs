@@ -98,6 +98,7 @@ impl Resume {
                 let slug = state.model.project.as_deref().unwrap_or_default();
                 let suffix = match state.projects.tab {
                     Tab::Tasks => "",
+                    Tab::Crm => "/crm",
                     Tab::Timeline => "/timeline",
                     Tab::Graph => "/graph",
                 };

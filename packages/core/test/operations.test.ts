@@ -4013,6 +4013,29 @@ it("revalidates only when prime would persist its checkpoint", async () => {
   expect(check).toHaveBeenCalledTimes(1);
 });
 
+it("shows a change that lands while the briefing is read, and never skips it", async () => {
+  let landed = 0;
+  // Asked under the write lock, after the briefing was read outside it.
+  const briefing = context(agent, after(100), {
+    revalidateCredential: async (db) => {
+      const task = await callOp(
+        { ...context(owner, after(99)), db },
+        "task.create",
+        {
+          title: "Lands in between",
+          assignee: agent.handle,
+          confirmed: true,
+          priority: "high",
+        },
+      );
+      landed = task.num;
+      return agent;
+    },
+  });
+  const seen = await callOp(briefing, "prime", {});
+  expect(seen.tasks.map(({ num }) => num)).toContain(landed);
+});
+
 it("reports a lost credential before a disabled actor when prime would persist", async () => {
   const [gone] = await database.db
     .insert(schema.actor)

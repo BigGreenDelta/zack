@@ -16,7 +16,7 @@ import { timeAgo } from "../tasks/model";
 import { Button } from "../ui/Button";
 import { Chip } from "../ui/Chip";
 import { toast } from "../ui/Toast";
-import { tokensQuery } from "./Tokens";
+import { tokensQuery } from "./queries";
 
 type Connection = {
   id: string;
@@ -134,7 +134,7 @@ export function Connections() {
     if (!data || !tokenLists.every((list) => list.data?.length === 0))
       return null;
     return (
-      <p className="px-1 text-meta text-text-2">
+      <p className="text-meta text-text-2">
         {t("agentsConnect.nothingConnected")}
       </p>
     );

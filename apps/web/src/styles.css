@@ -69,14 +69,17 @@
   --color-gunmetal: #9db0d8;
 
   --font-sans:
-    "Instrument Sans Variable", ui-sans-serif, system-ui, -apple-system,
-    "Segoe UI", sans-serif;
+    "Zack Middot", "Instrument Sans Variable", ui-sans-serif, system-ui,
+    -apple-system, "Segoe UI", sans-serif;
   --font-mono: "Geist Mono Variable", ui-monospace, "SF Mono", Menlo, monospace;
 
   /* Instrument Sans reads best between the usual steps. */
   --font-weight-normal: 450;
   --font-weight-medium: 550;
   --font-weight-semibold: 650;
+
+  /* One height for everything in a toolbar (`h-bar`); 44 px on touch. */
+  --spacing-bar: 36px;
 
   --text-eyebrow: 12.5px;
   --text-eyebrow--line-height: 16px;
@@ -128,9 +131,9 @@
   }
 }
 
-/* A short window (laptop with the dock, small browser): tighter rail. */
+/* A short window (laptop with the dock, small browser): tighter rail. Never under a thumb. */
 @custom-variant short {
-  @media (max-height: 1060px) {
+  @media (max-height: 1060px) and (pointer: fine) {
     @slot;
   }
 }
@@ -208,6 +211,11 @@
   --keyboard: 0px;
   --safe-top: env(safe-area-inset-top, 0px);
   --safe-bottom: env(safe-area-inset-bottom, 0px);
+}
+@media (pointer: coarse) {
+  :root {
+    --spacing-bar: 44px;
+  }
 }
 
 @layer base {
@@ -365,6 +373,23 @@
   }
 }
 
+/*
+ * Small text that can be pressed: on touch its hit area is 44 px high,
+ * without a pixel of layout.
+ */
+@utility touch-hit {
+  position: relative;
+  @media (pointer: coarse) {
+    &::after {
+      content: "";
+      position: absolute;
+      inset: 50% 0 auto;
+      height: 44px;
+      transform: translateY(-50%);
+    }
+  }
+}
+
 @utility no-scrollbar {
   scrollbar-width: none;
   &::-webkit-scrollbar {
@@ -486,7 +511,7 @@
 /* A native select dressed as a glass capsule (the option list stays native). */
 @utility select-capsule {
   appearance: none;
-  height: 36px;
+  height: var(--spacing-bar);
   padding: 0 36px 0 14px;
   border-radius: 999px;
   font-size: 13.5px;
@@ -499,14 +524,7 @@
   box-shadow:
     inset 0 0 0 1px var(--color-line),
     inset 0 1px 0 rgb(from var(--color-contrast) r g b / 0.08);
-  @media (pointer: coarse) {
-    height: 42px;
-  }
 }
-/*
- * A segmented control: a glass capsule whose chosen segment is lit. The
- * segments are buttons with aria-pressed, or tabs with aria-selected.
- */
 /* A native select inside a form: put it next to `well`. */
 @utility select-field {
   appearance: none;
@@ -516,19 +534,23 @@
   background-size: 12px;
   background-repeat: no-repeat;
 }
+/*
+ * A segmented control: a glass capsule whose chosen segment is lit. The
+ * segments are buttons with aria-pressed, or tabs with aria-selected.
+ */
 @utility segmented {
   display: inline-flex;
   flex: none;
   align-items: center;
   gap: 2px;
-  height: 36px;
+  height: var(--spacing-bar);
   padding: 3px;
   border-radius: 999px;
   /* Smoked, not clear: it sits in page headers, over the brightest light. */
   background-color: var(--look-segmented-background-color, rgb(10 13 30 / 0.5));
   box-shadow: inset 0 0 0 1px var(--color-line);
   @media (pointer: coarse) {
-    height: 42px;
+    padding: 2px;
   }
 }
 @utility segment {
@@ -620,33 +642,17 @@
  * its ground; no raw colour in a class.
  */
 @utility tone-strom {
-  background-image: linear-gradient(
-    180deg,
-    color-mix(in oklab, var(--color-strom) 24%, transparent),
-    color-mix(in oklab, var(--color-strom) 12%, transparent)
-  );
-  box-shadow:
-    inset 0 0 0 1px color-mix(in oklab, var(--color-strom) 36%, transparent),
-    var(
-      --look-tone-sheen,
-      inset 0 1px 0 rgb(from var(--color-contrast) r g b / 0.18)
-    );
+  background-color: color-mix(in oklab, var(--color-strom) 18%, transparent);
+  box-shadow: inset 0 0 0 1px
+    color-mix(in oklab, var(--color-strom) 36%, transparent);
 }
 @utility tone-glut {
-  background-image: linear-gradient(
-    180deg,
-    color-mix(in oklab, var(--color-glut) 14%, transparent),
-    color-mix(in oklab, var(--color-glut) 5%, transparent)
-  );
+  background-color: color-mix(in oklab, var(--color-glut) 10%, transparent);
   box-shadow: inset 0 0 0 1px
     color-mix(in oklab, var(--color-glut) 42%, transparent);
 }
 @utility tone-bernstein {
-  background-image: linear-gradient(
-    180deg,
-    color-mix(in oklab, var(--color-bernstein) 13%, transparent),
-    color-mix(in oklab, var(--color-bernstein) 4%, transparent)
-  );
+  background-color: color-mix(in oklab, var(--color-bernstein) 9%, transparent);
   box-shadow: inset 0 0 0 1px
     color-mix(in oklab, var(--color-bernstein) 40%, transparent);
 }
@@ -814,18 +820,18 @@
  */
 @utility fade-dock {
   -webkit-mask-image: linear-gradient(
-    #000 calc(100% - var(--dock) - 16px),
-    transparent calc(100% - var(--dock) + 6px)
+    #000 calc(100% - var(--dock) - 20px),
+    transparent calc(100% - var(--dock) - 4px)
   );
   mask-image: linear-gradient(
-    #000 calc(100% - var(--dock) - 16px),
-    transparent calc(100% - var(--dock) + 6px)
+    #000 calc(100% - var(--dock) - 20px),
+    transparent calc(100% - var(--dock) - 4px)
   );
 }
 /* Behind the dock on a phone: a soft fall-off of the page's own ground,
-   no taller than the dock and its 16px edge. */
+   no taller than the dock, so it never dims a line you are reading. */
 @utility dock-scrim {
-  max-height: calc(var(--dock) + 16px);
+  max-height: var(--dock);
   background: linear-gradient(
     to top,
     rgb(from var(--color-ink) r g b / 0.78) 0,
@@ -1066,7 +1072,7 @@
   }
   .state-ring[data-state="agent"] {
     box-shadow: none;
-    color: #fff;
+    color: var(--color-contrast);
   }
   .state-ring[data-state="agent"]::before {
     content: "";
@@ -1170,7 +1176,7 @@
     background: linear-gradient(
       90deg,
       transparent,
-      rgb(from var(--color-contrast) r g b / 0.9),
+      rgb(255 255 255 / 0.9),
       transparent
     );
     animation: live-sweep 1.8s ease-in-out infinite;
@@ -1217,82 +1223,6 @@
   .edge-bernstein {
     background: linear-gradient(180deg, #ffe6ad, var(--color-bernstein));
     box-shadow: 0 0 12px 1px rgb(255 196 90 / 0.5);
-  }
-
-  /*
-   * Day blocks: one per task of the day. A finished task turns to chrome.
-   */
-  .day-blocks {
-    display: flex;
-    min-width: 0;
-    gap: 4px;
-  }
-  /* Blocks shrink before they wrap, so a full day still fits one line. */
-  .day-blocks i {
-    display: block;
-    /* A width, not a flex-basis: the row's own width is measured from it. */
-    flex: none;
-    width: var(--block, 13px);
-    aspect-ratio: 1;
-    border-radius: 27%;
-    background: rgb(from var(--color-contrast) r g b / 0.08);
-    box-shadow:
-      inset 0 0 0 1px rgb(from var(--color-contrast) r g b / 0.13),
-      inset 0 1px 0 rgb(from var(--color-contrast) r g b / 0.14);
-  }
-  .day-blocks.fit {
-    --block: 13px;
-    --gap: 4px;
-    gap: var(--gap);
-    min-width: calc(var(--blocks) * (5px + var(--gap)) - var(--gap));
-    width: calc(var(--blocks) * (var(--block) + var(--gap)) - var(--gap));
-  }
-  .day-blocks.fit i {
-    flex-shrink: 1;
-  }
-  /* Finished is solid silver: at 13 px a texture only reads as a smear. */
-  .day-blocks i[data-state="done"] {
-    background: linear-gradient(180deg, #f4f7fd, #d3dcef);
-    box-shadow:
-      inset 0 1px 0 rgb(255 255 255 / 0.9),
-      0 0 8px rgb(130 165 255 / 0.35);
-  }
-  .day-blocks i[data-state="doing"] {
-    background: #6289ea;
-    box-shadow:
-      inset 0 1px 0 rgb(from var(--color-contrast) r g b / 0.6),
-      0 0 10px rgb(111 157 255 / 0.7);
-  }
-  .day-blocks i[data-state="agent"] {
-    background: var(--schimmer);
-    box-shadow:
-      inset 0 1px 0 rgb(from var(--color-contrast) r g b / 0.6),
-      0 0 10px rgb(160 140 255 / 0.6);
-  }
-  .day-blocks i[data-state="blocked"] {
-    background: rgb(255 196 90 / 0.45);
-    box-shadow: inset 0 0 0 1px var(--color-bernstein);
-  }
-  .day-blocks i[data-state="review"] {
-    background: rgb(255 111 74 / 0.4);
-    box-shadow: inset 0 0 0 1px var(--color-glut);
-  }
-  .day-blocks i[data-flash] {
-    animation: block-flash 620ms var(--ease-pop);
-  }
-  @keyframes block-flash {
-    0% {
-      transform: scale(0.4);
-      filter: brightness(3);
-    }
-    55% {
-      transform: scale(1.5);
-      filter: brightness(1.8);
-    }
-    100% {
-      transform: none;
-      filter: none;
-    }
   }
 
   /*

@@ -419,7 +419,7 @@ export function TimeLine({
           role="toolbar"
           aria-label={t("webTime.schnellStarten")}
           onKeyDown={chipKeys}
-          className="mt-1 space-y-1.5"
+          className="mt-3 space-y-1.5"
         >
           {starts.capsules.length > 0 && (
             <CapsuleRow label={t("webTime.zuletzt")}>
@@ -439,7 +439,7 @@ export function TimeLine({
                     event.preventDefault();
                     pin(item.pin);
                   }}
-                  className="press inline-flex h-9 max-w-[240px] shrink-0 items-center gap-2 rounded-full bg-fill-1 px-3 text-meta text-text-2 ring-1 ring-line ring-inset hover-fine:bg-fill-2 hover-fine:text-text focus-visible:text-text pointer-coarse:h-10"
+                  className="press inline-flex h-9 max-w-[340px] shrink-0 items-center gap-2 rounded-full bg-fill-1 px-3 text-meta text-text-2 ring-1 ring-line ring-inset hover-fine:bg-fill-2 hover-fine:text-text focus-visible:text-text pointer-coarse:h-10"
                 >
                   {item.pinned ? (
                     <IconPin size={12} className="shrink-0 text-text-3" />
@@ -467,7 +467,7 @@ export function TimeLine({
                       : t("webTime.intern"),
                   })}
                   onClick={() => go({ project: project.slug })}
-                  className="press inline-flex h-9 max-w-[260px] shrink-0 items-center gap-2 rounded-full px-3 text-meta text-text-2 ring-1 ring-line ring-inset hover-fine:bg-fill-1 hover-fine:text-text focus-visible:text-text pointer-coarse:h-10"
+                  className="press inline-flex h-9 max-w-[340px] shrink-0 items-center gap-2 rounded-full px-3 text-meta text-text-2 ring-1 ring-line ring-inset hover-fine:bg-fill-1 hover-fine:text-text focus-visible:text-text pointer-coarse:h-10"
                 >
                   <Bead hue={projects.hue(project.slug)} />
                   <span className="truncate">

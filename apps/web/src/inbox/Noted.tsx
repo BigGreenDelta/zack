@@ -55,19 +55,15 @@ export function Noted({
     <section
       aria-label={t("webInbox.noted")}
       data-noted
-      className="mt-10 w-full min-w-0 rounded-[18px] wrap-anywhere tabular-nums [&_button]:touch-manipulation border border-dashed border-line p-4 max-md:mb-24"
+      className="mt-10 w-full min-w-0 border-t border-line pt-5 wrap-anywhere tabular-nums [&_button]:touch-manipulation max-md:mb-24"
     >
       <header className="flex flex-wrap items-start justify-between gap-3">
         <div className="min-w-0 flex-1 basis-44">
-          <h2 className="flex items-center gap-2 text-title font-semibold text-text">
-            <span className="font-mono text-[12px] tracking-[0.08em] text-text-2 uppercase">
-              {t("webInbox.noted")}
-            </span>
-            <span className="min-w-[4ch] shrink-0 rounded-full bg-fill-2 px-2 py-0.5 text-center text-meta text-text-2">
-              {cards.length}
-            </span>
+          <h2 className="flex items-baseline gap-2 text-meta font-medium text-text-2">
+            {t("webInbox.noted")}
+            <span className="font-normal text-text-3">{cards.length}</span>
           </h2>
-          <p className="mt-1 text-meta text-text-2">
+          <p className="mt-0.5 text-meta text-text-3">
             {t("webInbox.notedSentence")}
           </p>
         </div>
@@ -75,7 +71,7 @@ export function Noted({
           <button
             type="button"
             onClick={onKeepAll}
-            className="press min-h-11 shrink-0 rounded-control bg-fill-2 px-3 text-meta font-semibold text-text shadow-[inset_0_0_0_1px_var(--color-line)] outline-none hover-fine:bg-fill-3 focus-visible:outline-2 focus-visible:outline-strom"
+            className="press h-bar shrink-0 rounded-full bg-fill-1 px-3.5 text-meta font-medium text-text-2 shadow-[inset_0_0_0_1px_var(--color-line)] outline-none hover-fine:bg-fill-2 hover-fine:text-text focus-visible:outline-solid"
           >
             {keepsOnly ? t("webInbox.keepAll") : t("webInbox.tickAll")}
           </button>
@@ -117,7 +113,7 @@ function Batch({
   const [open, setOpen] = useState(false);
   const label = rows[0]?.batch?.label(rows.length) ?? "";
   return (
-    <div className="rounded-[14px] bg-fill-1 px-3 py-1">
+    <div>
       <div className="flex min-h-14 flex-wrap items-center gap-x-3 gap-y-1">
         <p className="min-w-0 flex-1 basis-48 text-[15px] leading-5 text-text">
           {label}
@@ -185,7 +181,7 @@ function Row({
           )}
         </p>
       </div>
-      <div className="flex shrink-0 items-center gap-1">
+      <div className="flex shrink-0 items-center gap-1 max-sm:-ml-3">
         {card.detail && (
           <RowButton onClick={() => setExpanded(!expanded)} expanded={expanded}>
             {expanded ? t("inbox.fold") : t("webInbox.details")}
@@ -231,9 +227,9 @@ function RowButton({
       aria-expanded={expanded}
       onClick={onClick}
       className={cx(
-        "press min-h-11 rounded-control px-3 text-meta font-semibold outline-none focus-visible:outline-2 focus-visible:outline-strom",
+        "press min-h-11 rounded-control px-3 text-meta font-medium last:-mr-3 outline-none focus-visible:outline-2 focus-visible:outline-strom",
         strong
-          ? "text-strom hover-fine:bg-fill-2"
+          ? "text-strom-ink hover-fine:bg-fill-2"
           : "text-text-2 hover-fine:bg-fill-2",
       )}
     >

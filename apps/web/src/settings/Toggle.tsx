@@ -57,13 +57,13 @@ export function Toggle({
         className={cx(
           "relative h-[26px] w-[44px] shrink-0 rounded-full transition-[background-color,box-shadow] duration-200 ease-[var(--ease-out)] peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-strom",
           checked
-            ? "bg-strom shadow-[inset_0_1px_0_rgb(255_255_255/0.3),0_0_14px_rgb(111_157_255/0.45)]"
+            ? "bg-strom"
             : "bg-fill-2 shadow-[inset_0_0_0_1px_var(--color-line-strong)]",
         )}
       >
         <span
           className={cx(
-            "absolute top-[3px] left-[3px] size-5 rounded-full shadow-[0_1px_3px_rgb(0_0_12/0.5)] transition-[translate,background-color] duration-200 ease-[var(--ease-out)]",
+            "absolute top-[3px] left-[3px] size-5 rounded-full shadow-[0_1px_2px_rgb(0_0_0/0.25)] transition-[translate,background-color] duration-200 ease-[var(--ease-out)]",
             checked ? "translate-x-[18px] bg-white" : "bg-text-2",
           )}
         />

@@ -1,5 +1,5 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { useLocation, useNavigate } from "@tanstack/react-router";
+import { useNavigate } from "@tanstack/react-router";
 import { fieldLimits, textLimit } from "@zack/core/text-limits";
 import {
   type ClipboardEvent,
@@ -14,15 +14,15 @@ import {
 import { useLanguage, useT } from "../i18n";
 import { useMac } from "../keyboard/registry";
 import { ApiError, errorText, op, opKey } from "../lib/api";
+import { typedEarly } from "../lib/part";
 import { uploadFile } from "../lib/upload";
 import { useActors, useMe, useProjects } from "../shell/data";
-import { useOpenTask, useShell } from "../shell/shell-state";
+import { useOpenTask } from "../shell/shell-state";
 import { openTranscript } from "../sources/TranscriptDrop";
 import { Avatar } from "../ui/Avatar";
 import { Bead } from "../ui/Bead";
 import { Button, kbdOnChrome } from "../ui/Button";
 import { cx } from "../ui/cx";
-import { Dialog } from "../ui/Dialog";
 import { FieldMessage, field as fieldStyle, Textarea } from "../ui/Input";
 import {
   IconBacklog,
@@ -193,46 +193,12 @@ function OptionList({
 const reveal = (element: HTMLElement | null) =>
   element?.scrollIntoView({ block: "nearest" });
 
-/**
- * New task: title first over smoked glass. Enter creates, Ctrl/⌘+Enter creates
- * and stays open. Typing `@person`, `#project`, `!prio`, or natural dates
- * (`morgen`, `fr`, `14:00`, `in 3 Tagen`, `jeden Montag`) sets fields inline;
- * Tab accepts a date chip and Backspace dissolves it.
- */
-export function Composer() {
-  const t = useT();
-  const { composer, closeComposer } = useShell();
-  const path = useLocation({ select: (location) => location.pathname });
-  return (
-    <Dialog
-      open={!!composer}
-      onOpenChange={(open) => !open && closeComposer()}
-      title={t("capture.title")}
-      hideTitle
-      animated={!composer?.instant}
-      placement="dock"
-      className="w-[min(660px,calc(100vw-32px))] rounded-[28px] max-sm:flex max-sm:max-h-[calc(100dvh-var(--keyboard)-var(--safe-top)-16px)] max-sm:flex-col sm:bottom-6"
-    >
-      {composer && (
-        <ComposerForm
-          seed={{
-            pinnwand: path === "/pinnwand",
-            backlog: path === "/backlog",
-            ...composer,
-          }}
-          onClose={closeComposer}
-        />
-      )}
-    </Dialog>
-  );
-}
-
 type AcceptedDate = {
   raw: string;
   atCaret: number;
 };
 
-function ComposerForm({
+export function ComposerForm({
   seed,
   onClose,
 }: {
@@ -321,7 +287,12 @@ function ComposerForm({
   });
 
   const [restoredBanner, setRestoredBanner] = useState(initial.restored);
-  const [title, setTitle] = useState(initial.title);
+  const [title, setTitle] = useState(() => initial.title + typedEarly());
+  useEffect(() => {
+    // Go on where a restored or an early typed title ends.
+    const end = titleRef.current?.value.length ?? 0;
+    titleRef.current?.setSelectionRange(end, end);
+  }, []);
   const [body, setBody] = useState(initial.body);
   const [detailsOpen, setDetailsOpen] = useState(initial.detailsOpen);
   const [pasteNotice, setPasteNotice] = useState<string | null>(null);
@@ -357,7 +328,7 @@ function ComposerForm({
   const [withOptions, setWithOptions] = useState(initial.withOptions);
   const [later, setLater] = useState(initial.later);
   const [answers, setAnswers] = useState(initial.answers);
-  const [caret, setCaret] = useState(initial.title.length);
+  const [caret, setCaret] = useState(title.length);
   const [active, setActive] = useState<ComposerField | null>(null);
   const [query, setQuery] = useState("");
   const [hover, setHover] = useState({ list: "", index: 0 });
