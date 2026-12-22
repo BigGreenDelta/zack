@@ -277,7 +277,7 @@ describe("direct messages over HTTPS", () => {
       ["mia", "leo", "scout"].map(app),
     );
     expect(
-      (await call("mia", "read", { body: { messageId: id } })).status,
+      (await call("mia", "read", { body: { messageIds: [id] } })).status,
     ).toBe(200);
     await sendAs("mia", { to: "leo", body: "Ja" });
     const heard = await Promise.all([mia(), leo(), scout()]);

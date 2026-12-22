@@ -528,6 +528,20 @@ export type RelayDirectoryActor = RelayActor & {
   lastSeenAt: string | null;
 };
 
+/**
+ * Whether the conversation can be opened now, as `resolveRelayTarget` decides
+ * it: not a trashed or deleted task's, nor a deleted project's. A task that
+ * comes back brings its marks along.
+ */
+const openable = sql`case
+  when ${s.relayMessage.channel} like 'task:%' then exists (
+    select 1 from ${s.task} t where t.status <> 'trash'
+      and t.num = substr(${s.relayMessage.channel}, 6)::int)
+  when ${s.relayMessage.channel} like 'project:%' then exists (
+    select 1 from ${s.project} p
+      where p.slug = substr(${s.relayMessage.channel}, 9))
+  else true end`;
+
 /** This person's conversations with unread messages, the newest one first. */
 export function listRelayUnread(ctx: Pick<RelayContext, "db" | "actor">) {
   return ctx.db
@@ -537,40 +551,30 @@ export function listRelayUnread(ctx: Pick<RelayContext, "db" | "actor">) {
     })
     .from(s.relayUnread)
     .innerJoin(s.relayMessage, eq(s.relayMessage.id, s.relayUnread.messageId))
-    .where(eq(s.relayUnread.actorId, ctx.actor.id))
+    .where(and(eq(s.relayUnread.actorId, ctx.actor.id), openable))
     .groupBy(s.relayMessage.channel)
     .orderBy(desc(max(s.relayMessage.createdAt)));
 }
 
 /**
- * The reader has seen a message: it and everything before it in the same
- * conversation is read. What arrived after it stays unread. Only the reader's
- * own devices hear about it; a sender never learns who read what.
+ * The reader has had these messages in view. Only their own marks go; every
+ * other message stays unread. Only the reader's own devices hear about it; a
+ * sender never learns who read what.
  */
-export async function markRelayRead(ctx: RelayContext, messageId: unknown) {
-  const message = found(
-    typeof messageId === "string"
-      ? await readRelayMessage(ctx, ctx.actor.id, messageId)
-      : null,
-    "Message",
-  );
+export async function markRelayRead(ctx: RelayContext, messageIds: unknown) {
+  if (
+    !Array.isArray(messageIds) ||
+    !messageIds.length ||
+    messageIds.length > relayPageLimit ||
+    !messageIds.every((id) => typeof id === "string" && uuid.test(id))
+  )
+    validation(`Send messageIds: 1 to ${relayPageLimit} message ids.`);
   const read = await ctx.db
     .delete(s.relayUnread)
     .where(
       and(
         eq(s.relayUnread.actorId, ctx.actor.id),
-        inArray(
-          s.relayUnread.messageId,
-          ctx.db
-            .select({ id: s.relayMessage.id })
-            .from(s.relayMessage)
-            .where(
-              and(
-                eq(s.relayMessage.channel, message.channel),
-                sql`(${s.relayMessage.createdAt}, ${s.relayMessage.id}) <= (${message.createdAt}::timestamptz, ${message.id}::uuid)`,
-              ),
-            ),
-        ),
+        inArray(s.relayUnread.messageId, messageIds),
       ),
     )
     .returning({ id: s.relayUnread.messageId });
@@ -578,13 +582,13 @@ export async function markRelayRead(ctx: RelayContext, messageId: unknown) {
     ctx.bus?.publish([
       {
         entity: "relay",
-        id: message.id,
+        id: ctx.actor.id,
         op: "relay.read",
         actorId: ctx.actor.id,
         audience: [ctx.actor.id],
       } satisfies LiveEvent,
     ]);
-  return { channel: message.channel, read: read.length };
+  return { read: read.length };
 }
 
 /** The channels this reader can see, newest first, and everyone to write to. */
@@ -680,7 +684,8 @@ export async function listRelayChannels(
 /**
  * A conversation, oldest first: the latest `limit` messages, or those after
  * `since` (an ISO time or a message id). A DM the reader is not part of is
- * refused, never answered empty.
+ * refused, never answered empty. `unread` names every message of the
+ * conversation this person has not seen, oldest first, on the page or not.
  */
 export async function listRelayMessages(
   ctx: RelayContext,
@@ -713,7 +718,28 @@ export async function listRelayMessages(
   const messages = after
     ? await loadMessages(ctx, where, "asc", limit)
     : (await loadMessages(ctx, where, "desc", limit)).reverse();
-  return { channel: target.channel, messages };
+  const unread =
+    ctx.actor.kind === "human" && !after && !before
+      ? await ctx.db
+          .select({ id: s.relayMessage.id })
+          .from(s.relayUnread)
+          .innerJoin(
+            s.relayMessage,
+            eq(s.relayMessage.id, s.relayUnread.messageId),
+          )
+          .where(
+            and(
+              eq(s.relayUnread.actorId, ctx.actor.id),
+              eq(s.relayMessage.channel, target.channel),
+            ),
+          )
+          .orderBy(...oldestFirst)
+      : [];
+  return {
+    channel: target.channel,
+    messages,
+    ...(unread.length && { unread: unread.map(({ id }) => id) }),
+  };
 }
 
 // Keep the database timestamp as a string for sub-millisecond precision.

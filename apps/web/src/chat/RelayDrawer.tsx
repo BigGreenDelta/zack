@@ -31,9 +31,11 @@ import { useChatKeys } from "./ChatButton";
 import {
   type Actor,
   channelsQuery,
+  loadThread,
   type Message,
   markRead,
   parseRelayResponse,
+  type Thread,
   unreadCount,
 } from "./relay";
 
@@ -96,19 +98,28 @@ const BURST_MS = 5 * 60_000;
 
 async function fetchRelayMessages(
   channel: string,
-): Promise<{ channel: string; messages: Message[] }> {
+  before?: string,
+): Promise<Thread> {
   const response = await fetch("/api/v1/relay/messages", {
     method: "POST",
     headers: {
       accept: "application/json",
       "content-type": "application/json",
     },
-    body: JSON.stringify(
-      channel.startsWith("@") ? { with: channel } : { channel },
-    ),
+    body: JSON.stringify({
+      ...(channel.startsWith("@") ? { with: channel } : { channel }),
+      ...(before && { before, limit: 200 }),
+    }),
   });
-  return parseRelayResponse<{ channel: string; messages: Message[] }>(response);
+  return parseRelayResponse<Thread>(response);
 }
+
+/** A message's row in the thread. */
+const rowOf = (list: HTMLElement, id: string) =>
+  list.querySelector<HTMLElement>(`[data-message="${id}"]`);
+
+const atEnd = (list: HTMLElement) =>
+  list.scrollHeight - list.scrollTop - list.clientHeight < 48;
 
 /** `dm:…` reads as the other person; task and project channels as Z-12 and #slug. */
 function label(channel: string, partner: Actor | null | undefined) {
@@ -231,7 +242,11 @@ export function Drawer({
   const directory = useQuery(channelsQuery);
   const thread = useQuery({
     queryKey: ["relay", "messages", channel],
-    queryFn: () => fetchRelayMessages(channel),
+    queryFn: () =>
+      loadThread(
+        queries.getQueryData<Thread>(["relay", "messages", channel]),
+        (before) => fetchRelayMessages(channel, before),
+      ),
     // The stream only runs while the chat is open: what came in meanwhile is
     // fetched on every opening.
     staleTime: 0,
@@ -254,42 +269,27 @@ export function Drawer({
   const unreadOf = (match: (c: (typeof channels)[number]) => boolean) =>
     channels.find(match)?.unread ?? 0;
   const unreadHere = unreadOf((c) => c.channel === current);
-  const lastId = thread.data?.messages.at(-1)?.id;
-  // Read is what is on screen: a tab in the background marks nothing until
-  // someone looks at it again.
-  useEffect(() => {
-    if (!unreadHere || !lastId) return;
-    const read = () => {
-      if (document.visibilityState === "visible")
-        void markRead(queries, lastId);
-    };
-    read();
-    document.addEventListener("visibilitychange", read);
-    return () => document.removeEventListener("visibilitychange", read);
-  }, [unreadHere, lastId, queries]);
-
   // The live tunnel: one SSE connection while the drawer is open.
   useEffect(() => {
     const stream = new EventSource("/api/v1/relay/stream");
     let timer: ReturnType<typeof setTimeout> | undefined;
     stream.addEventListener("message", (event) => {
       const message = JSON.parse(event.data) as Message;
-      const shown = queries.setQueryData<{
-        channel: string;
-        messages: Message[];
-      }>(["relay", "messages", channel], (previous) =>
-        previous &&
-        previous.channel === message.channel &&
-        !previous.messages.some((m) => m.id === message.id)
-          ? { ...previous, messages: [...previous.messages, message] }
-          : previous,
+      queries.setQueryData<Thread>(
+        ["relay", "messages", channel],
+        (previous) =>
+          previous &&
+          previous.channel === message.channel &&
+          !previous.messages.some((m) => m.id === message.id)
+            ? {
+                ...previous,
+                messages: [...previous.messages, message],
+                // Read at once if it comes into view, before a count flashes
+                // up; the server knows whether it was for me.
+                unread: [...(previous.unread ?? []), message.id],
+              }
+            : previous,
       );
-      // Read as it arrives in front of me, before a count could flash up.
-      if (
-        shown?.channel === message.channel &&
-        document.visibilityState === "visible"
-      )
-        void markRead(queries, message.id);
       timer ??= setTimeout(() => {
         timer = undefined;
         void queries.invalidateQueries({ queryKey: ["relay", "channels"] });
@@ -319,9 +319,53 @@ export function Drawer({
   const list = useRef<HTMLDivElement>(null);
   const settled = useRef(true);
   const count = messages.length + waiting.length;
+  const fresh = thread.isFetchedAfterMount;
+  const landed = useRef<string | null>(null);
+
+  // Read is what was in view, to its last line, in a tab someone looks at.
+  const reported = useRef(new Set<string>());
+  const outbox = useRef<string[]>([]);
+  const sending = useRef(false);
+  const look = useRef(() => {});
+  look.current = () => {
+    const element = list.current;
+    // Before it has landed, the thread may show a copy from an earlier visit.
+    if (!element || landed.current !== current) return;
+    if (document.visibilityState !== "visible") return;
+    const { top, bottom } = element.getBoundingClientRect();
+    for (const id of thread.data?.unread ?? []) {
+      if (reported.current.has(id)) continue;
+      const end = rowOf(element, id)?.getBoundingClientRect().bottom;
+      if (end === undefined || end <= top || end > bottom + 1) continue;
+      reported.current.add(id);
+      outbox.current.push(id);
+    }
+    void report();
+  };
+  /** One request at a time; what comes into view meanwhile goes together. */
+  async function report() {
+    if (sending.current) return;
+    sending.current = true;
+    while (outbox.current.length) {
+      const ids = outbox.current.splice(0, 200);
+      if (!(await markRead(queries, ids)))
+        for (const id of ids) reported.current.delete(id);
+    }
+    sending.current = false;
+  }
+  useEffect(() => {
+    const read = () => look.current();
+    document.addEventListener("visibilitychange", read);
+    window.addEventListener("resize", read);
+    return () => {
+      document.removeEventListener("visibilitychange", read);
+      window.removeEventListener("resize", read);
+    };
+  }, []);
+
   // Follow the conversation while the reader is at its end; someone who
   // scrolled up to read stays where they are. A newly opened thread lands
-  // at its end at once.
+  // at its first unread message, else at its end.
   // biome-ignore lint/correctness/useExhaustiveDependencies: a new thread starts at its end
   useLayoutEffect(() => {
     settled.current = true;
@@ -331,7 +375,20 @@ export function Drawer({
     const element = list.current;
     if (!element) return;
     if (settled.current) element.scrollTop = element.scrollHeight;
-  }, [count, current]);
+    if (fresh && landed.current !== current) {
+      landed.current = current;
+      const unread = new Set(thread.data?.unread);
+      const first = messages.find((m) => unread.has(m.id));
+      const row = first && rowOf(element, first.id);
+      if (row)
+        element.scrollTop +=
+          row.getBoundingClientRect().top -
+          element.getBoundingClientRect().top -
+          48;
+      settled.current = atEnd(element);
+    }
+    look.current();
+  }, [count, current, fresh, thread.data]);
 
   useEffect(() => {
     const onKey = (event: globalThis.KeyboardEvent) => {
@@ -529,12 +586,8 @@ export function Drawer({
           <div
             ref={list}
             onScroll={(event) => {
-              const element = event.currentTarget;
-              settled.current =
-                element.scrollHeight -
-                  element.scrollTop -
-                  element.clientHeight <
-                48;
+              settled.current = atEnd(event.currentTarget);
+              look.current();
             }}
             aria-live="polite"
             aria-relevant="additions"
@@ -612,7 +665,7 @@ export function Drawer({
               setPending((previous) => previous.filter((p) => p.key !== key))
             }
             onSent={(message) => {
-              queries.setQueryData<{ channel: string; messages: Message[] }>(
+              queries.setQueryData<Thread>(
                 ["relay", "messages", channel],
                 (previous) =>
                   previous &&
@@ -764,6 +817,7 @@ function MessageRow({
   const agent = message.sender.kind === "agent";
   return (
     <div
+      data-message={message.id}
       className={cx(
         "group/msg flex items-end gap-2.5",
         mine && "flex-row-reverse",
