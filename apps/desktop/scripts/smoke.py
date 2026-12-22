@@ -61,7 +61,7 @@ def task_selection_scenes(capture, keys, texts):
     ])
     assert "1 ausgewählt" in texts(toggled) and "close-panel" not in keys(toggled)
     landed = capture("selected-drag-backlog", scene="today", events=[
-        *shift_click, *drag("task-51", "nav-backlog", start=0.65), tap(1.35, "nav-backlog"),
+        *shift_click, *drag("task-51", "today-backlog", start=0.65), tap(1.35, "today-backlog"),
     ], at=1.8)
     assert {"task-48", "task-51", "activity-undo"} <= keys(landed).keys()
     dropped = capture("selection-backlog-shortcut", scene="backlog", events=[*select, key(0.55, "w")], at=1.3)
@@ -94,7 +94,7 @@ def wiki_drag_scene(capture, keys):
 
 def task_drag_write_scenes(capture, keys, texts):
     done = capture("task-drop-done-project", scene="alle", size="1280x1000", events=[
-        tap(0.2, "filter-status"), tap(0.6, "pick-7"),
+        tap(0.1, "alle-filter"), tap(0.4, "context-2"), tap(0.7, "pick-7"),
         *drag("task-43", "project-firma", start=0.95),
     ], at=1.75)
     row = keys(done)["task-43"]["path"]
@@ -143,16 +143,17 @@ def task_drag_scenes(capture, keys, texts):
         ], at=2.15))
         assert source in restored and "activity-undo" not in restored
 
-    for scene, source, destination in [
-        ("today", "task-48", "backlog"),
-        ("backlog", "task-37", "today"),
-        ("pinnwand", "task-57", "today"),
+    # The rail has no Backlog: on Heute the link at the list's foot is the way there, by drop too.
+    for scene, source, target in [
+        ("today", "task-48", "today-backlog"),
+        ("backlog", "task-37", "nav-today"),
+        ("pinnwand", "task-57", "nav-today"),
     ]:
         compact = scene == "pinnwand"
         events = [tap(0.15, "rail-toggle")] if compact else []
-        events += drag(source, f"nav-{destination}", start=0.4 if compact else 0.25)
-        landed = keys(capture(f"task-drop-{scene}-to-{destination}", scene=scene, events=[
-            *events, tap(0.95, f"nav-{destination}"),
+        events += drag(source, target, start=0.4 if compact else 0.25)
+        landed = keys(capture(f"task-drop-{scene}-to-{target}", scene=scene, events=[
+            *events, tap(0.95, target),
         ]))
         assert source in landed and "activity-undo" in landed
         restored = keys(capture(f"task-drop-{scene}-undo", scene=scene, events=[
@@ -160,24 +161,21 @@ def task_drag_scenes(capture, keys, texts):
         ]))
         assert source in restored and "activity-undo" not in restored
 
+    # Drafts are not on Heute, so none can be dropped there (`task_drag` tests the rule itself).
     assert "task-53" not in home
-    draft = keys(capture("task-drop-draft-backlog", scene="alle", events=[
-        *drag("task-53", "nav-backlog"), tap(0.95, "nav-backlog"),
-    ]))
-    assert "task-53" in draft and "activity-undo" in draft
-
-    team = drag("team-48", "person-jonas")
+    # Only your own row is unfolded: what went to Jonas shows once his is too.
+    team = [*drag("team-48", "person-jonas"), tap(0.85, "person-row-jonas")]
     landed = keys(capture("task-drop-team-person", scene="team", events=team))
     assert inside(landed, "team-48", "person-jonas") and "activity-undo" in landed
-    restored = keys(capture("task-drop-team-undo", scene="team", events=[*team, key(0.95, "z", ctrl=True)]))
+    restored = keys(capture("task-drop-team-undo", scene="team", events=[*team, key(1.05, "z", ctrl=True)]))
     assert inside(restored, "team-48", "person-toni") and "activity-undo" not in restored
     refusal = capture("task-drop-team-refusal", scene="team", events=drag("team-48", "agent-claude-toni"))
     assert inside(keys(refusal), "team-48", "person-toni") and "activity-undo" not in keys(refusal)
     assert "Schwere Aufgaben brauchen einen Menschen" in texts(refusal)
     agent = keys(capture("task-drop-team-agent", scene="team", events=[
-        *drag("team-47", "person-jonas"),
-        *drag("team-47", "agent-claude-toni", start=0.95),
-    ], at=1.6))
+        *drag("team-47", "person-jonas"), tap(0.85, "person-row-jonas"),
+        *drag("team-47", "agent-claude-toni", start=1.15),
+    ], at=1.9))
     assert inside(agent, "team-47", "agent-claude-toni") and "activity-undo" in agent
 
     moved = keys(capture("task-drop-project-side", scene="project", size="900x700", events=[
@@ -765,7 +763,7 @@ def main():
         expected_text = {
             "agents": {"Your agents"},
             "setup": {"Sign in to Zack", "Send code"},
-            "today": {"Transcript / audio", "Drafts awaiting you"},
+            "today": {"Transcript / audio"},
             "composer": {"Answer options", "Create"},
             "settings": {"Interface sounds"},
             "verlauf": {"Agents only", "All projects"},
@@ -907,7 +905,11 @@ def main():
         tree = capture(scene, scene=scene)
         if scene == "today":
             assert "Töpferei Flockentakt zur Übergabe schreiben" in texts(tree)
+        if scene == "alle":
+            # Grouped by status, and what an agent made says so.
+            assert {"In Arbeit", "Offen", "Entwurf", "Backlog"} <= texts(tree)
             assert any(node.get("label") == "Agent" for node in tree)
+            assert {"alle-view", "alle-mine", "alle-order", "alle-filter"} <= keys(tree).keys()
         if scene == "pinnwand":
             assert {"task-57", "task-59", "claim-57"} <= keys(tree).keys()
         if scene == "wiki":
@@ -1069,7 +1071,7 @@ def main():
     navigated = capture("shell-compact-table", events=[
         key(0.1, "["), key(0.3, "g"), key(0.5, "e"),
     ])
-    assert {"rail-toggle", "alle-table", "nav-agents", "nav-projekte", "settings-open", "view-graph"} <= keys(navigated).keys()
+    assert {"rail-toggle", "alle-table", "nav-projekte", "settings-open", "alle-view"} <= keys(navigated).keys()
     assert keys(navigated)["rail-toggle"]["label"] == "Seitenleiste ausklappen"
 
     helped = capture("shell-help", events=[key(0.1, "?", shift=True)], size="420x680")
@@ -1710,7 +1712,7 @@ def main():
         key(0.8, "Enter", shift=True), typing(0.9, "auch wenn der Titel nicht in eine Zeile passt"),
     ]))
     assert "\n" not in titled["wiki-title"]["text"] and "dazugehört, auch" in titled["wiki-title"]["text"], titled["wiki-title"]["text"]
-    assert titled["wiki-title"]["rect"][3] > 90, titled["wiki-title"]["rect"]
+    assert titled["wiki-title"]["rect"][3] >= 80, titled["wiki-title"]["rect"]  # two lines of 40
 
     # The slash menu inserts an interactive native table with active table toolbar.
     table = keys(capture("wiki-slash-table", scene="wiki-page", events=[
@@ -1924,7 +1926,7 @@ def main():
         ("task", "today", "task-48"),
         ("project", "projects", "project-open-farnquadrat"),
         ("project-rail", "today", "project-farnquadrat"),
-        ("project-header", "project", "project-header-edit"),
+        ("project-header", "project", "project-header"),
         ("wiki", "wiki", "doc-onboarding"),
         ("wiki-collection", "wiki", "wiki-section-farnquadrat"),
         ("person", "team", "person-toni"),
@@ -2000,7 +2002,7 @@ def main():
     assert {"graph-new-link", "graph-unlink-42-49-blocks"} <= keys(graph_selected).keys()
 
     graph_undone = capture("graph-undone", scene="table", events=[
-        tap(0.1, "view-graph"), tap(0.4, "graph-select-42"),
+        tap(0.1, "alle-view"), tap(0.3, "context-3"), tap(0.6, "graph-select-42"),
         tap(0.7, "graph-unlink-42-49-blocks"), key(1.05, "z"),
     ])
     assert "Rückgängig gemacht." in texts(graph_undone)
@@ -2033,8 +2035,8 @@ def main():
     assert "Erfolg festgehalten." in texts(asse_win_palette)
 
     # "Mehr Ansichten" unfolds Produkte and Hebel; the open one names the lit segment
-    asse_more = capture("asse-more", scene="asse", events=[tap(0.15, "asse-tab-more"), tap(0.5, "asse-tab-hebel")], at=1.0)
-    assert {"asse-view-matrix", "asse-tab-more"} <= keys(asse_more).keys() and "asse-tab-hebel" not in keys(asse_more)
+    asse_more = capture("asse-more", scene="asse", events=[tap(0.15, "asse-tab-more"), tap(0.5, "context-1")], at=1.0)
+    assert {"asse-view-matrix", "asse-tab-more"} <= keys(asse_more).keys() and "context-menu" not in keys(asse_more)
     assert "Hebel" in texts(asse_more)
 
     # Heute's "Routinen" link swaps the day's tasks for the routines
@@ -2268,7 +2270,7 @@ def main():
     # Ideen: G D, the pipeline behind "Mehr Ansichten", I to capture, a deep link, the pipeline's
     # keys and undo, the folded sections, the inbox card and a narrow window.
     ideas_gd = capture("ideas-gd", scene="ideas-start", events=[
-        key(0.15, "g"), key(0.3, "d"), tap(0.6, "idea-tab-more"), tap(0.9, "idea-tab-pipeline"),
+        key(0.15, "g"), key(0.3, "d"), tap(0.6, "idea-tab-more"), tap(0.9, "context-0"),
     ])
     assert "pipeline-col-funke" in keys(ideas_gd)
 
