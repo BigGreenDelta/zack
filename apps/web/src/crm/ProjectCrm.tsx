@@ -10,7 +10,7 @@ import {
 } from "react";
 import { useLanguage } from "../i18n";
 import { useActors, useMe } from "../shell/data";
-import type { Project } from "../tasks/model";
+import { type Project, timeAgo } from "../tasks/model";
 import { Avatar } from "../ui/Avatar";
 import { Button } from "../ui/Button";
 import { cx } from "../ui/cx";
@@ -35,7 +35,6 @@ import {
   dayText,
   money,
   parseDay,
-  relative,
   StageDot,
   StageSelect,
   today,
@@ -439,7 +438,7 @@ function ContactTable({
                 >
                   {contact.lastInteractionAt ? (
                     <p className="truncate leading-[22px] text-text-2">
-                      {relative(contact.lastInteractionAt, language)}
+                      {timeAgo(contact.lastInteractionAt, undefined, language)}
                     </p>
                   ) : (
                     <span className="text-text-3 max-md:hidden">–</span>
@@ -640,7 +639,7 @@ function CreateContact({
             label={copy.stage}
             value={form.stage}
             onChange={(stage) => setForm((f) => ({ ...f, stage }))}
-            className="h-10 w-full [&_select]:h-10"
+            className="h-10 w-full"
           />
         </div>
         {field("nextStep", copy.next, {

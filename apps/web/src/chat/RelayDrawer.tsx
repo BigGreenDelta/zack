@@ -332,7 +332,7 @@ export function Drawer({
       />
       <aside
         aria-label={t.title}
-        className="phone-sheet glass-sheet rim fixed z-30 flex overflow-hidden bg-sheet drawer-in max-md:inset-x-0 max-md:top-[calc(var(--safe-top,0px)+10px)] max-md:bottom-[var(--keyboard,0px)] max-md:rounded-t-[30px] md:inset-y-0 md:right-0 md:w-[min(760px,100vw)] md:rounded-l-[18px]"
+        className="phone-sheet rim fixed z-30 flex overflow-hidden bg-raised drawer-in max-md:inset-x-0 max-md:top-[calc(var(--safe-top,0px)+10px)] max-md:bottom-[var(--keyboard,0px)] max-md:rounded-t-[30px] md:inset-y-0 md:right-0 md:w-[min(760px,100vw)] md:rounded-l-[18px]"
       >
         <nav className="flex w-56 shrink-0 flex-col gap-4 overflow-y-auto overscroll-contain border-r border-line p-3 no-scrollbar max-md:hidden">
           <Section title={t.rooms}>
@@ -739,7 +739,7 @@ function MessageRow({
           "relative flex max-w-[78%] min-w-0 flex-col gap-0.5 rounded-[18px] px-3 py-2",
           mine ? "bg-fill-2" : "glass-chip",
           // An agent's words carry the Schimmer, never a person's colour.
-          agent && "schimmer-ring [--schimmer-width:1px] before:opacity-70",
+          agent && "shadow-[inset_0_0_0_1px_var(--color-line)]",
           joinTop && (mine ? "rounded-tr-[6px]" : "rounded-tl-[6px]"),
           joinBottom && (mine ? "rounded-br-[6px]" : "rounded-bl-[6px]"),
         )}

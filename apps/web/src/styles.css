@@ -820,18 +820,18 @@
  */
 @utility fade-dock {
   -webkit-mask-image: linear-gradient(
-    #000 calc(100% - var(--dock) - 16px),
-    transparent calc(100% - var(--dock) + 6px)
+    #000 calc(100% - var(--dock) - 2px),
+    transparent calc(100% - var(--dock) + 8px)
   );
   mask-image: linear-gradient(
-    #000 calc(100% - var(--dock) - 16px),
-    transparent calc(100% - var(--dock) + 6px)
+    #000 calc(100% - var(--dock) - 2px),
+    transparent calc(100% - var(--dock) + 8px)
   );
 }
 /* Behind the dock on a phone: a soft fall-off of the page's own ground,
-   no taller than the dock and its 16px edge. */
+   no taller than the dock, so it never dims a line you are reading. */
 @utility dock-scrim {
-  max-height: calc(var(--dock) + 16px);
+  max-height: var(--dock);
   background: linear-gradient(
     to top,
     rgb(from var(--color-ink) r g b / 0.78) 0,
@@ -1176,7 +1176,7 @@
     background: linear-gradient(
       90deg,
       transparent,
-      rgb(from var(--color-contrast) r g b / 0.9),
+      rgb(255 255 255 / 0.9),
       transparent
     );
     animation: live-sweep 1.8s ease-in-out infinite;

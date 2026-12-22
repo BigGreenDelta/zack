@@ -27,7 +27,7 @@ function tint(handle: string) {
 
 /**
  * Humans are a flat disc in their colour with an initial. Agents are never a
- * circle and always carry the Schimmer. The current user gets a thin ring.
+ * circle: a quiet tile with the spark. The Schimmer is for one that is at work. The current user gets a thin ring.
  */
 export function Avatar({
   actor,
@@ -38,8 +38,6 @@ export function Avatar({
   actor: AvatarActor;
   size?: keyof typeof sizes;
   me?: boolean;
-  /** Kept for callers; the ring no longer animates. */
-  animateRing?: boolean;
   className?: string;
 }) {
   const t = useT();
@@ -54,7 +52,7 @@ export function Avatar({
         "relative inline-flex shrink-0 items-center justify-center font-semibold tracking-[0.02em] select-none",
         sizes[size],
         agent
-          ? "schimmer-ring rounded-[32%] bg-deep text-contrast"
+          ? "rounded-[32%] bg-fill-2 text-text shadow-[inset_0_0_0_1px_var(--color-line)]"
           : "rounded-full text-white bg-[color-mix(in_oklab,var(--c)_82%,#000)]",
         !agent &&
           me &&
@@ -89,7 +87,7 @@ export function ActorName({
   return (
     <span className={cx("inline-flex items-center gap-1", className)}>
       {actor.kind === "agent" && (
-        <IconSpark size={11} className="shrink-0 text-[#b9a8ff]" />
+        <IconSpark size={11} className="shrink-0 text-text-2" />
       )}
       <span
         className={

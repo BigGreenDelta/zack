@@ -28,7 +28,7 @@ import { ShellTimer, TimeProvider } from "../time/Timer";
 import { Orb } from "../ui/Button";
 import { BottomSheet } from "../ui/Dialog";
 import {
-  IconBacklog,
+  IconAll,
   IconComment,
   IconInbox,
   IconMore,
@@ -120,7 +120,7 @@ function AlleShortcut({ view }: { view: AlleView }) {
 const tabs = [
   { to: "/", label: "nav.today", icon: IconToday },
   { to: "/inbox", label: "nav.inbox", icon: IconInbox },
-  { to: "/backlog", label: "nav.backlog", icon: IconBacklog },
+  { to: "/alle", label: "nav.tasks", icon: IconAll },
 ] as const;
 
 const tabItem =

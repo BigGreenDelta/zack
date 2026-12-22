@@ -36,7 +36,7 @@ every look when it uses tokens: `contrast` for white overlays (`border-contrast/
 | `bernstein` | `#ffc45a` | Blocked |
 | `minze` | `#62e6b4` | Approve |
 | `silber` | `#dfe6f5` | Chrome as a flat colour |
-| Schimmer | cyan, violet, pink, amber | An agent. Nothing else. |
+| Schimmer | cyan, violet, pink, amber | An agent at work. Nothing else. |
 | Beads | eight hues plus silver (`@zack/core/project-identity`) | A project's own light. The server gives each new top-level project one no other active project wears; subprojects wear a lighter or deeper shade of their parent (`ui/hue.ts`). |
 | `fill-1/2/3`, `line`, `line-strong` | white at 5.5 / 9 / 14 %, 8 / 15 % | Tints and hairlines on glass |
 
@@ -58,7 +58,7 @@ panel, 22 window, 26 card, 999 capsule. Easing: `--ease-out` for everything that
 | Lit strip | `glass-lit` | The selected row or item |
 | Well | `well` | Anything you type into, code, the player |
 | Chrome | `chrome-face`, `chrome-orb`, `chrome` | Primary button, orb, done ring, day blocks, count badge, logo |
-| Schimmer | `schimmer-ring`, `--schimmer-line` | Agent avatars, agent comments, the prompt card |
+| Schimmer | `schimmer-ring`, `--schimmer-line` | The ring and bar of a task an agent is working on, a running run |
 
 The backdrop is one pre-blurred image (wide and tall crops) with two slow lights on top. Panes
 are tints over it and use no `backdrop-filter`, so scrolling costs nothing; only things that
@@ -73,7 +73,8 @@ the top edge.
    blocked (Bernstein), waiting for approval (Glut), an agent at work (Schimmer), done (chrome).
 2. Chrome only on the primary action, the orb, the done ring, day blocks, the count badge and
    the logo. One primary action per view.
-3. Schimmer only for agents. Agent names are mono and never look like people.
+3. Schimmer only while an agent works. An agent’s avatar is a quiet tile with the spark, its name
+   is mono, and it never looks like a person.
 4. Urgency is an edge light (`edge-glut`), never a badge. Blocked is a Bernstein edge and one
    line with the reason. An agent's run uses the same lights: the Schimmer bar while it runs,
    then a dot: Glut when it needs you (approval, an answer), Bernstein when it is blocked, grey

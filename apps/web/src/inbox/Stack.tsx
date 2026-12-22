@@ -888,7 +888,9 @@ export function Stack({
           onClick={undo}
         />
         <FooterButton
-          label={t("webInbox.open")}
+          label={t(
+            active?.detail || inList ? "webInbox.details" : "webInbox.open",
+          )}
           keys={active?.detail || inList ? ["D"] : ["O"]}
           disabled={!active || (!active.open && !active.detail && !inList)}
           onClick={() => {

@@ -80,15 +80,22 @@ function NavLink({ item, count }: { item: NavItem; count?: number }) {
     select: (location) =>
       location.pathname !== item.to && railPlace(location.pathname) === item.to,
   });
+  const inProject = useLocation({
+    select: (location) =>
+      item.to === "/projekte" && location.pathname.startsWith("/projekte/"),
+  });
   const link = (
     <Link
       ref={drop.ref}
       to={item.to}
-      activeOptions={{ exact: item.to === "/" }}
+      // An open project is lit itself, in the list below; the narrow rail has
+      // no list, so there its place is.
+      activeOptions={{ exact: item.to === "/" || item.to === "/projekte" }}
       aria-current={lit ? "page" : undefined}
       className={cx(
         itemClass,
         lit && "glass-lit text-contrast",
+        inProject && "rail-collapsed:glass-lit rail-collapsed:text-contrast",
         dropClass[drop.phase],
       )}
     >
@@ -166,7 +173,7 @@ function ProjectLink({
       />
       <span className="flex-1 truncate">{project.name}</span>
       {focus && (
-        <span className="shrink-0 text-[11.5px] font-semibold text-text-2">
+        <span className="shrink-0 text-[11.5px] font-semibold text-text-2 group-data-[status=active]/item:text-contrast">
           {focus}
         </span>
       )}
@@ -228,7 +235,7 @@ function ProjectTree({ inDrawer }: { inDrawer: boolean }) {
                 data-tier-toggle={tier}
                 aria-expanded={open}
                 onClick={() => toggle(tier)}
-                className="flex h-6 w-full items-center gap-1 rounded-[8px] short:h-5 px-2.5 text-left text-[12px] font-medium text-text-3 outline-none hover-fine:text-text focus-visible:outline-solid pointer-coarse:h-10"
+                className="flex h-6 w-full items-center gap-1 rounded-[8px] short:h-5 px-2.5 text-left text-[12px] font-medium text-text-2 outline-none hover-fine:text-text focus-visible:outline-solid pointer-coarse:h-10"
               >
                 <IconChevron
                   size={11}

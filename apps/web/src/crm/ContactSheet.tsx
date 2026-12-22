@@ -12,6 +12,7 @@ import {
 import { useLanguage } from "../i18n";
 import { useActors } from "../shell/data";
 import { useOpenTask } from "../shell/shell-state";
+import { timeAgo } from "../tasks/model";
 import { Avatar } from "../ui/Avatar";
 import { Button } from "../ui/Button";
 import { cx } from "../ui/cx";
@@ -21,6 +22,7 @@ import {
   IconArchive,
   IconCalendar,
   IconCheck,
+  IconChevron,
   IconClose,
   IconComment,
   IconCopy,
@@ -277,17 +279,6 @@ export function dayText(day: string, language: Language) {
   });
 }
 
-export function relative(iso: string, language: Language, now = Date.now()) {
-  const minutes = Math.round((now - Date.parse(iso)) / 60_000);
-  const format = new Intl.RelativeTimeFormat(language, { numeric: "auto" });
-  if (Math.abs(minutes) < 60) return format.format(-minutes, "minute");
-  if (Math.abs(minutes) < 60 * 24)
-    return format.format(-Math.round(minutes / 60), "hour");
-  const days = Math.round(minutes / 1440);
-  if (Math.abs(days) < 30) return format.format(-days, "day");
-  return formatDate(language, iso, { day: "numeric", month: "short" });
-}
-
 export const money = (language: Language, cents: number) =>
   formatMoney(language, cents).replace(/[.,]00(?=\D*$)/, "");
 
@@ -355,26 +346,34 @@ export function StageSelect({
   const copy = useCrmCopy();
   return (
     <span
-      className={cx("relative inline-flex min-w-0 items-center", className)}
+      className={cx(
+        "relative inline-flex min-w-0 cursor-pointer items-center gap-2 rounded-full px-2.5 text-text transition-[background-color,box-shadow] duration-150 ease-out hover-fine:bg-fill-2 has-focus-visible:shadow-[inset_0_0_0_1.5px_var(--color-strom)]",
+        !plain && "bg-fill-1 shadow-[inset_0_0_0_1px_var(--color-line)]",
+        size === "sm"
+          ? "h-[28px] text-meta pointer-coarse:h-10"
+          : "h-9 text-[14.5px]",
+        className,
+      )}
     >
-      <StageDot
-        stage={value}
-        className="pointer-events-none absolute left-2.5 z-[1]"
+      <StageDot stage={value} />
+      <span aria-hidden="true" className="min-w-0 truncate">
+        {copy.stages[value]}
+      </span>
+      <IconChevron
+        size={12}
+        className={cx(
+          "shrink-0 rotate-90 text-text-3",
+          size === "md" && "ml-auto",
+          plain && "pointer-fine:not-group-hover:opacity-0",
+        )}
       />
+      {/* The system's own menu, over the label. 16 px keeps iOS from zooming. */}
       <select
         aria-label={label}
         value={value}
         onChange={(event) => onChange(event.target.value as CrmStage)}
         onClick={(event) => event.stopPropagation()}
-        className={cx(
-          plain
-            ? "bg-transparent hover-fine:shadow-[inset_0_0_0_1px_var(--color-line)] pointer-fine:not-group-hover:not-focus-visible:[background-size:0_0]"
-            : "bg-fill-1 shadow-[inset_0_0_0_1px_var(--color-line)]",
-          "select-field w-full min-w-0 cursor-pointer appearance-none truncate rounded-full pl-6 text-text outline-none transition-[background-color,box-shadow] duration-150 ease-out [background-position:right_9px_center] hover-fine:bg-fill-2 focus-visible:shadow-[inset_0_0_0_1.5px_var(--color-strom)]",
-          size === "sm"
-            ? "h-[28px] pr-7 text-meta pointer-coarse:h-10"
-            : "h-9 pr-8 text-[14.5px]",
-        )}
+        className="absolute inset-0 size-full cursor-pointer appearance-none text-[16px] opacity-0"
       >
         {crmStages.map((stage) => (
           <option key={stage} value={stage}>
@@ -1103,7 +1102,7 @@ function History({
                   })}
                   className="tabular-nums"
                 >
-                  {relative(item.occurredAt, language)}
+                  {timeAgo(item.occurredAt, undefined, language)}
                 </time>
                 {item.author?.name && (
                   <span className="inline-flex items-center gap-1.5">
