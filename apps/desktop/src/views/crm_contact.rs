@@ -1,6 +1,6 @@
 //! The open contact and the form for a new one, as on the web
 //! (`apps/web/src/crm/ContactSheet.tsx`): the contact's fields, each stored when you leave it,
-//! an entry for what happened, optionally with a follow-up task, and the history below.
+//! an entry for what happened and what comes next, and the history below.
 
 use super::crm::*;
 use super::*;
@@ -34,14 +34,22 @@ fn text(state: &mut State, side: Side, field: Field) -> &mut TextEdit {
     }
 }
 
-fn titled(caption: &str, field: El, note: Option<(&str, bool)>) -> El {
+fn titled(caption: &str, field: El, note: Option<(&str, bool)>, aside: Option<El>) -> El {
     col().grow(1.0).w(0.0).min_w(0.0).gap(4.0)
-        .child(label(caption, EYEBROW, text_2()))
+        .child(row().w_full().gap(10.0).child(label(caption, EYEBROW, text_2()).grow(1.0)).children(aside))
         .child(field)
         .children(note.map(|(note, bad)| label(note, EYEBROW, if bad { glut_ink() } else { text_2() }).wrap().role("status")))
 }
 
-fn text_field(form: &Form, side: Side, field: Field) -> El {
+/// A small link at the end of a field's caption.
+fn aside(key: &str, text: &str, caption: &str, press: impl Fn(&mut State, &mut Tx) + 'static) -> El {
+    row().key(key).role("button").label(caption).focusable(true).press_on_return()
+        .radius(4.0).hover_fill(fill_2()).focus_ring(2.0, 2.0, strom().alpha(0.7))
+        .on_press_tx(press)
+        .child(label(text, EYEBROW, text_1()))
+}
+
+fn text_field(form: &Form, side: Side, field: Field, aside: Option<El>, off: bool) -> El {
     let value = &form.texts[field as usize];
     let key = format!("crm-field-{}", field.key());
     let problem = form.problem(field);
@@ -52,6 +60,7 @@ fn text_field(form: &Form, side: Side, field: Field) -> El {
     };
     input = input
         .max_len(field.max())
+        .disabled(off)
         .invalid(problem.is_some())
         .on_edit(edit_access(move |s: &mut State| text(s, side, field)));
     input = match side {
@@ -68,15 +77,17 @@ fn text_field(form: &Form, side: Side, field: Field) -> El {
                 })
         }
     };
-    titled(field.label(), input, problem.map(|problem| (problem, true)))
+    titled(field.label(), input, problem.map(|problem| (problem, true)), aside)
 }
 
-fn day_field(day: &Day, slot: DaySlot, caption: &str) -> El {
+fn day_field(day: &Day, slot: DaySlot, off: bool) -> El {
+    let caption = messages::desktop_crm_when();
     let key = if slot == DaySlot::Due { "crm-log-due" } else { "crm-field-when" };
     let note = day.note();
     let field = input(&day.edit, key, caption, messages::desktop_crm_when_placeholder())
         .h(40.0).py(9.0).px(12.0)
         .max_len(crate::plan::DATE_WORDS)
+        .disabled(off)
         .invalid(note.as_ref().is_some_and(|(_, bad)| *bad))
         .on_edit(edit_access(move |s: &mut State| s.projects.crm.day_edit(slot)))
         .on_input_change(move |s: &mut State, tx| s.crm_day_typed(slot, tx))
@@ -86,7 +97,7 @@ fn day_field(day: &Day, slot: DaySlot, caption: &str) -> El {
             DaySlot::Due => s.crm_log(tx),
         })
         .on_focus_change(|s: &mut State, focused, _| if !focused { s.crm_field_left() });
-    titled(caption, field, note.as_ref().map(|(note, bad)| (note.as_str(), *bad))).grow(0.0).w(144.0).min_w(144.0)
+    titled(caption, field, note.as_ref().map(|(note, bad)| (note.as_str(), *bad)), None).grow(0.0).w(144.0).min_w(144.0)
 }
 
 fn pair(left: El, right: El) -> El {
@@ -106,7 +117,7 @@ pub fn overlays(state: &State, look: Look, insets: rune::ChromeInsets, width: f3
 }
 
 fn new_contact(state: &State, form: &Form, look: Look) -> El {
-    let field = |field| text_field(form, Side::New, field);
+    let field = |field| text_field(form, Side::New, field, None, false);
     let stage = col().grow(1.0).w(0.0).min_w(0.0).gap(4.0)
         .child(label(messages::desktop_crm_stage(), EYEBROW, text_2()))
         .child(row().h(40.0).center_y().child(stage_button("crm-new-stage", form.stage, messages::desktop_crm_stage(), Pick::NewStage, false)));
@@ -114,7 +125,7 @@ fn new_contact(state: &State, form: &Form, look: Look) -> El {
         .child(row().w_full().child(field(Field::Name)))
         .child(pair(field(Field::Company), field(Field::Role)))
         .child(pair(field(Field::Email), field(Field::Phone)))
-        .child(pair(field(Field::Step), day_field(&form.day, DaySlot::New, messages::desktop_crm_when())))
+        .child(pair(field(Field::Step), day_field(&form.day, DaySlot::New, false)))
         .child(pair(field(Field::Value), stage))
         .children(form.error.as_ref().map(|error| label(error, META, glut_ink()).wrap().role("alert")))
         .child(row().w_full().justify_end().pt(4.0)
@@ -214,7 +225,7 @@ fn copy_chip(key: &str, value: &str, caption: &str, copied: fn() -> &'static str
 }
 
 fn fields(state: &State, open: &Open, contact: &Contact, form: &Form) -> Vec<El> {
-    let field = |field| text_field(form, Side::Open, field);
+    let field = |field| text_field(form, Side::Open, field, None, false);
     let sub: Vec<&str> = [&contact.role, &contact.company].into_iter().flatten().map(String::as_str).collect();
     let head = col().w_full().gap(12.0)
         .child(col().w_full().gap(3.0)
@@ -226,16 +237,19 @@ fn fields(state: &State, open: &Open, contact: &Contact, form: &Form) -> Vec<El>
             .children(contact.phone.as_ref().map(|phone| copy_chip("crm-copy-phone", phone, messages::desktop_crm_copy_phone(), messages::desktop_crm_phone_copied))));
     let archived = contact.archived_at.is_some();
     let dossier = open.dossier.as_ref().and_then(|d| d.as_ref().ok());
-    let mut step = col().w_full().gap(8.0)
-        .child(pair(field(Field::Step), day_field(&form.day, DaySlot::Step, messages::desktop_crm_when())));
-    if let Some(num) = dossier.and_then(step_task) {
-        step = step.child(row().child(ghost("crm-step-open-task", &messages::desktop_crm_open_task(num), None, move |s, tx| s.crm_open_task(num, tx))));
-    } else if !archived && !form.text(Field::Step).is_empty() {
-        step = step.child(row().child(
-            ghost("crm-step-task", messages::desktop_crm_step_to_task(), Some(&icons::PLUS), State::crm_task_from_open)
-                .disabled(state.projects.crm.busy || dossier.is_none()),
-        ));
-    }
+    let id = contact.id.clone();
+    let step = match contact.next_step_task {
+        Some(num) => Some(aside("crm-step-open-task", &format!("Z-{num}"), &messages::desktop_crm_open_task(num), move |s, tx| s.crm_open_task(num, tx))),
+        None if contact.next_step.is_some() && !archived => {
+            let caption = messages::crm_step_to_task();
+            Some(aside("crm-step-task", caption, caption, move |s, tx| s.crm_task(&id, tx)))
+        }
+        None => None,
+    };
+    let step = pair(
+        text_field(form, Side::Open, Field::Step, step, archived),
+        day_field(&form.day, DaySlot::Step, archived),
+    );
     let details = col().w_full().gap(12.0)
         .child(step)
         .child(pair(field(Field::Name), field(Field::Role)))
@@ -245,7 +259,7 @@ fn fields(state: &State, open: &Open, contact: &Contact, form: &Form) -> Vec<El>
     let entry = if archived {
         label(messages::desktop_crm_archived_note(), META, text_2()).wrap()
     } else {
-        composer(state, &open.log)
+        composer(state, open)
     };
     let mut history = col().w_full().gap(10.0).child(label(messages::desktop_crm_activity(), TITLE, text_1()));
     history = match dossier {
@@ -270,7 +284,8 @@ fn log_edit(pick: fn(&mut Log) -> &mut TextEdit) -> impl for<'a> Fn(&'a mut Stat
     })
 }
 
-fn composer(state: &State, entry: &Log) -> El {
+fn composer(state: &State, open: &Open) -> El {
+    let entry = &open.log;
     let busy = state.projects.crm.busy;
     let kinds = Kind::ALL.into_iter().map(|kind| {
         super::bar::segment(&format!("crm-kind-{}", kind as usize), kind.label(), kind.label(), entry.kind == kind, move |s, _| {
@@ -307,34 +322,14 @@ fn composer(state: &State, entry: &Log) -> El {
             s.picker = Some(crate::Picker { pick: crate::Pick::Crm(Pick::Meeting), selected });
         }).max_w(420.0)));
     }
-    let follow = entry.follow;
-    let mut mark = el().size(18.0, 18.0).radius(5.0).center();
-    mark = if follow { mark.fill(checked_fill()).child(icon(&icons::CHECK, 12.0, on_chrome())) } else { mark.border(1.4, contrast().alpha(0.48)) };
-    card = card.child(row().child(
-        row().key("crm-log-follow").role("checkbox").label(messages::desktop_crm_follow_up()).checked(follow)
-            .focusable(true).press_on_return().h(30.0).pr(8.0).gap(9.0).center_y().radius(8.0)
-            .focus_ring(2.0, 2.0, strom().alpha(0.7))
-            .on_press_tx(move |s: &mut State, tx| {
-                if let Some(log) = log(s) {
-                    log.follow = !follow;
-                }
-                if !follow {
-                    tx.focus_when_shown("crm-log-task", true);
-                }
-            })
-            .child(mark)
-            .child(label(messages::desktop_crm_follow_up(), META, text_1())),
+    card = card.child(pair(
+        titled(messages::desktop_crm_next(),
+            input(&entry.step, "crm-log-step", messages::desktop_crm_next(), messages::desktop_crm_next_placeholder()).h(40.0).py(9.0).px(12.0)
+                .max_len(Field::Step.max()).disabled(busy).on_edit(log_edit(|log| &mut log.step)).on_submit(State::crm_log), None, None),
+        day_field(&entry.due, DaySlot::Due, busy),
     ));
-    if follow {
-        card = card.child(pair(
-            titled(messages::desktop_crm_task(),
-                input(&entry.task, "crm-log-task", messages::desktop_crm_follow_up(), messages::desktop_crm_follow_up_placeholder()).h(40.0).py(9.0).px(12.0)
-                    .max_len(TITLE_MAX).disabled(busy).on_edit(log_edit(|log| &mut log.task)).on_submit(State::crm_log), None),
-            day_field(&entry.due, DaySlot::Due, messages::desktop_crm_due()),
-        ));
-    }
     card.child(row().w_full().justify_end()
-        .child(chrome_button(state, "crm-log-save", messages::desktop_crm_log(), None, entry.ready() && !busy, State::crm_log)))
+        .child(chrome_button(state, "crm-log-save", messages::desktop_crm_log(), None, open.can_log() && !busy, State::crm_log)))
 }
 
 fn interaction(state: &State, item: &Interaction, last: bool) -> El {
@@ -380,4 +375,15 @@ fn interaction(state: &State, item: &Interaction, last: bool) -> El {
 fn happened(at: &str) -> String {
     let old = crate::api::parse_time(at).filter(|time| (chrono::Utc::now() - *time).num_days() >= 30);
     old.map_or_else(|| ago(Some(at)).unwrap_or_default(), |time| day_text(&time.with_timezone(&chrono::Local).date_naive().to_string()))
+}
+
+/// In a task's panel: the contact whose next step it is.
+pub fn task_link(task: &crate::api::Task) -> Option<El> {
+    let contact = task.contact.clone()?;
+    let caption = messages::crm_step_of(&contact.name);
+    Some(row().key("task-contact-link").role("button").label(&caption).focusable(true).press_on_return()
+        .gap(6.0).center_y().px(8.0).py(4.0).radius(8.0).hover_fill(fill_1()).focus_ring(2.0, 2.0, strom().alpha(0.7))
+        .on_press_tx(move |s: &mut State, tx| s.crm_show(&contact, tx))
+        .child(icon(&icons::USER, 13.0, text_2()))
+        .child(label(caption, META, text_2()).wrap()))
 }

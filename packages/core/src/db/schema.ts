@@ -3617,6 +3617,11 @@ export const crmContact = pgTable(
     phone: text("phone"),
     stage: text("stage").$type<CrmStage>().notNull().default("lead"),
     valueCents: integer("value_cents"),
+    // The next step is this task. The two columns below hold only what was
+    // typed before steps became tasks, or a day that still lacks its step.
+    nextTaskId: uuid("next_task_id").references(() => task.id, {
+      onDelete: "set null",
+    }),
     nextStep: text("next_step"),
     nextStepOn: text("next_step_on"),
     ownerId: uuid("owner_id").references(() => actor.id, {
@@ -3637,6 +3642,7 @@ export const crmContact = pgTable(
   (t) => [
     index().on(t.projectId, t.stage),
     index().on(t.projectId, t.updatedAt),
+    uniqueIndex().on(t.nextTaskId),
     check(
       "crm_contact_stage",
       sql`${t.stage} in ('lead','contacted','meeting','proposal','won','lost')`,

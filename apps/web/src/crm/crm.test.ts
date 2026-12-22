@@ -22,6 +22,7 @@ const contact = (over: Partial<CrmContact>): CrmContact => ({
   valueCents: null,
   nextStep: null,
   nextStepOn: null,
+  nextStepTask: null,
   ownerId: null,
   notes: null,
   createdAt: "2026-12-01T10:00:00Z",

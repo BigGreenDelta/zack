@@ -1,4 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Link } from "@tanstack/react-router";
 import { parseNaturalDate } from "@zack/core/parse-date";
 import { formatDate, formatMoney, type Language } from "@zack/i18n";
 import {
@@ -9,9 +10,8 @@ import {
   useId,
   useState,
 } from "react";
-import { useLanguage } from "../i18n";
+import { useLanguage, useT } from "../i18n";
 import { useActors } from "../shell/data";
-import { useOpenTask } from "../shell/shell-state";
 import { timeAgo } from "../tasks/model";
 import { Avatar } from "../ui/Avatar";
 import { Button } from "../ui/Button";
@@ -128,9 +128,6 @@ export const crmCopy = {
     summary: "Zusammenfassung (optional)",
     linkMeeting: "Mit Meeting verknüpfen",
     noMeeting: "Kein Meeting",
-    followUp: "Folgeaufgabe erstellen",
-    followUpPlaceholder: "z. B. Angebot an Kanzlei schicken",
-    due: "Fällig",
     logged: "Eingetragen.",
     loggedTask: (num: number) => `Eingetragen, Aufgabe Z-${num} erstellt.`,
     activity: "Verlauf",
@@ -219,9 +216,6 @@ export const crmCopy = {
     summary: "Summary (optional)",
     linkMeeting: "Link a meeting",
     noMeeting: "No meeting",
-    followUp: "Create a follow-up task",
-    followUpPlaceholder: "e.g. Send the proposal to the firm",
-    due: "Due",
     logged: "Logged.",
     loggedTask: (num: number) => `Logged, task Z-${num} created.`,
     activity: "Activity",
@@ -391,6 +385,7 @@ export function StageSelect({
 export function useUpdateContact() {
   const client = useQueryClient();
   const copy = useCrmCopy();
+  const t = useT();
   return useMutation({
     mutationFn: ({
       id,
@@ -403,15 +398,23 @@ export function useUpdateContact() {
       await client.cancelQueries({ queryKey: ["crm"] });
       const lists = client.getQueriesData({ queryKey: ["crm"] });
       const { owner: _owner, ...shown } = patch;
-      patchCached(client, id, (contact) => ({ ...contact, ...shown }));
-      return { lists };
+      let task: number | null = null;
+      patchCached(client, id, (contact) => {
+        task = contact.nextStepTask;
+        return { ...contact, ...shown };
+      });
+      return { lists, task };
     },
     onError: (_error, _input, context) => {
       for (const [key, data] of context?.lists ?? [])
         client.setQueryData(key, data);
       toast.error(copy.saveFailed);
     },
-    onSuccess: (contact) => patchCached(client, contact.id, () => contact),
+    onSuccess: (contact, _input, { task }) => {
+      patchCached(client, contact.id, () => contact);
+      if (contact.nextStepTask && contact.nextStepTask !== task)
+        toast(t("crm.taskCreated", { num: contact.nextStepTask }));
+    },
     onSettled: () => client.invalidateQueries({ queryKey: ["crm"] }),
   });
 }
@@ -421,7 +424,7 @@ export function useUpdateContact() {
 /**
  * A contact's dossier: who they are, where they stand, what comes next, and
  * everything that happened with them. The composer at its heart logs a
- * meeting, call, mail or note in one go, optionally with a follow-up task.
+ * meeting, call, mail or note in one go, and what comes next.
  */
 export function ContactSheet({
   contactId,
@@ -462,6 +465,7 @@ function Dossier({
   onClose: () => void;
 }) {
   const copy = useCrmCopy();
+  const t = useT();
   const language = useLanguage();
   const client = useQueryClient();
   const query = useQuery(contactQuery(id));
@@ -544,12 +548,30 @@ function Dossier({
             label={copy.next}
             value={contact.nextStep ?? ""}
             placeholder={copy.nextPlaceholder}
+            disabled={archived}
             onSave={(text) => save({ nextStep: text || null })}
-            className="sm:col-span-1"
+            aside={
+              contact.nextStepTask ? (
+                <OpenTask num={contact.nextStepTask} />
+              ) : (
+                contact.nextStep &&
+                !archived && (
+                  <button
+                    type="button"
+                    disabled={update.isPending}
+                    onClick={() => save({ nextStep: contact.nextStep })}
+                    className={asideLink}
+                  >
+                    {t("crm.stepToTask")}
+                  </button>
+                )
+              )
+            }
           />
           <DayField
             label={copy.when}
             value={contact.nextStepOn}
+            disabled={archived}
             onSave={(nextStepOn) => save({ nextStepOn })}
           />
           <ValueField
@@ -604,11 +626,7 @@ function Dossier({
             {copy.activity}
           </h3>
           {query.data ? (
-            <History
-              items={query.data.interactions}
-              language={language}
-              onOpenTask={onClose}
-            />
+            <History items={query.data.interactions} language={language} />
           ) : (
             <div className="h-16 animate-pulse rounded-[14px] bg-fill-1 motion-reduce:animate-none" />
           )}
@@ -681,6 +699,8 @@ function CopyChip({ label, value }: { label: string; value: string }) {
 }
 
 const label = "mb-1 block text-[12.5px] font-medium text-text-3";
+const asideLink =
+  "press relative rounded-[4px] pointer-coarse:after:absolute pointer-coarse:after:-inset-x-2 pointer-coarse:after:-top-5 pointer-coarse:after:-bottom-1 text-[12.5px] font-medium text-text-2 underline-offset-4 outline-none hover-fine:text-text hover-fine:underline focus-visible:outline-solid";
 const quiet =
   "h-10 rounded-[12px] bg-transparent px-3 shadow-[inset_0_0_0_1px_var(--color-line)] hover-fine:bg-fill-1";
 
@@ -690,15 +710,18 @@ function InlineField({
   value,
   placeholder,
   type = "text",
+  disabled,
+  aside,
   onSave,
-  className,
 }: {
   label: string;
   value: string;
   placeholder?: string;
   type?: string;
+  disabled?: boolean;
+  /** A small link at the end of the label's line. */
+  aside?: ReactNode;
   onSave: (value: string) => void;
-  className?: string;
 }) {
   const id = useId();
   const [text, setText] = useState(value);
@@ -708,14 +731,18 @@ function InlineField({
     if (next !== value) onSave(next);
   };
   return (
-    <div className={className}>
-      <label htmlFor={id} className={label}>
-        {name}
-      </label>
+    <div>
+      <div className="flex items-baseline justify-between gap-3">
+        <label htmlFor={id} className={label}>
+          {name}
+        </label>
+        {aside}
+      </div>
       <Input
         id={id}
         type={type}
         value={text}
+        disabled={disabled}
         placeholder={placeholder}
         onChange={(event) => setText(event.target.value)}
         onBlur={commit}
@@ -735,10 +762,12 @@ function InlineField({
 function DayField({
   label: name,
   value,
+  disabled,
   onSave,
 }: {
   label: string;
   value: string | null;
+  disabled?: boolean;
   onSave: (day: string | null) => void;
 }) {
   const copy = useCrmCopy();
@@ -763,6 +792,7 @@ function DayField({
       <Input
         id={id}
         value={text}
+        disabled={disabled}
         placeholder={copy.whenPlaceholder}
         aria-invalid={invalid || undefined}
         title={invalid ? copy.badDate : undefined}
@@ -869,10 +899,9 @@ function LogComposer({
   const [title, setTitle] = useState("");
   const [summary, setSummary] = useState("");
   const [meetingId, setMeetingId] = useState("");
-  const [follow, setFollow] = useState(false);
-  const [task, setTask] = useState("");
-  const [due, setDue] = useState("");
-  const dueDay = due ? parseDay(due, language) : null;
+  const [step, setStep] = useState("");
+  const [when, setWhen] = useState("");
+  const day = parseDay(when, language);
 
   const log = useMutation({
     mutationFn: sendLog,
@@ -880,9 +909,8 @@ function LogComposer({
       setTitle("");
       setSummary("");
       setMeetingId("");
-      setFollow(false);
-      setTask("");
-      setDue("");
+      setStep("");
+      setWhen("");
       toast(result.task ? copy.loggedTask(result.task.num) : copy.logged);
       void client.invalidateQueries({ queryKey: ["crm"] });
       if (result.task) void client.invalidateQueries({ queryKey: ["op"] });
@@ -892,8 +920,8 @@ function LogComposer({
 
   const ready =
     title.trim() !== "" &&
-    (!follow || task.trim() !== "") &&
-    dueDay !== undefined &&
+    day !== undefined &&
+    (!day || step.trim() !== "" || contact.nextStep !== null) &&
     !log.isPending;
   const submit = (event?: FormEvent) => {
     event?.preventDefault();
@@ -904,10 +932,8 @@ function LogComposer({
       title: title.trim(),
       summary: summary.trim() || undefined,
       meetingId: kind === "meeting" && meetingId ? meetingId : undefined,
-      createFollowUpTask:
-        follow && task.trim()
-          ? { title: task.trim(), dueOn: dueDay ?? undefined }
-          : undefined,
+      nextStep: step.trim() || undefined,
+      nextStepOn: day ?? undefined,
     });
   };
   const submitOnModEnter = (event: KeyboardEvent) => {
@@ -981,53 +1007,39 @@ function LogComposer({
           </select>
         </label>
       )}
-      <label className="flex min-h-9 cursor-pointer items-center gap-2.5 text-meta text-text-2 select-none">
-        <input
-          type="checkbox"
-          checked={follow}
-          onChange={(event) => setFollow(event.target.checked)}
-          className="size-4 cursor-pointer accent-[var(--color-strom)]"
-        />
-        {copy.followUp}
-      </label>
-      {follow && (
-        <div className="grid gap-2 sm:grid-cols-[minmax(0,1fr)_8.5rem]">
-          <label htmlFor={`${ids}-task`} className="sr-only">
-            {copy.followUp}
+      <div className="grid gap-2 sm:grid-cols-[minmax(0,1fr)_8.5rem]">
+        <div>
+          <label htmlFor={`${ids}-step`} className={label}>
+            {copy.next}
           </label>
           <Input
-            id={`${ids}-task`}
-            autoFocus
-            value={task}
-            placeholder={copy.followUpPlaceholder}
-            onChange={(event) => setTask(event.target.value)}
+            id={`${ids}-step`}
+            value={step}
+            placeholder={copy.nextPlaceholder}
+            onChange={(event) => setStep(event.target.value)}
             className="h-10 rounded-[12px]"
           />
-          <label htmlFor={`${ids}-due`} className="sr-only">
-            {copy.due}
+        </div>
+        <div>
+          <label htmlFor={`${ids}-when`} className={label}>
+            {copy.when}
           </label>
           <Input
-            id={`${ids}-due`}
-            value={due}
+            id={`${ids}-when`}
+            value={when}
             placeholder={copy.whenPlaceholder}
-            aria-invalid={dueDay === undefined || undefined}
-            title={
-              dueDay === undefined
-                ? copy.badDate
-                : dueDay
-                  ? dayText(dueDay, language)
-                  : copy.due
-            }
-            onChange={(event) => setDue(event.target.value)}
+            aria-invalid={day === undefined || undefined}
+            title={day === undefined ? copy.badDate : undefined}
+            onChange={(event) => setWhen(event.target.value)}
             className="h-10 rounded-[12px] tabular-nums"
           />
-          {dueDay && (
-            <p className="-mt-1 text-[12.5px] text-text-3 tabular-nums sm:col-start-2">
-              {dayText(dueDay, language)}
+          {day && (
+            <p className="mt-1 text-[12.5px] text-text-3 tabular-nums">
+              {dayText(day, language)}
             </p>
           )}
         </div>
-      )}
+      </div>
       <div className="flex items-center justify-end gap-2 pt-0.5">
         <Button
           type="submit"
@@ -1045,6 +1057,21 @@ function LogComposer({
 
 /* ------------------------------------------------------------- history -- */
 
+/** A task of this contact's; opening it leaves the contact. */
+function OpenTask({ num }: { num: number }) {
+  const copy = useCrmCopy();
+  return (
+    <Link
+      to="."
+      search={(previous) => ({ ...previous, kontakt: undefined, t: num })}
+      aria-label={copy.openTask(num)}
+      className={cx(asideLink, "font-mono")}
+    >
+      Z-{num}
+    </Link>
+  );
+}
+
 const kindMark: Record<CrmKind, string> = {
   meeting: "bg-strom/70",
   call: "bg-text-2",
@@ -1055,14 +1082,11 @@ const kindMark: Record<CrmKind, string> = {
 function History({
   items,
   language,
-  onOpenTask,
 }: {
   items: CrmInteraction[];
   language: Language;
-  onOpenTask: () => void;
 }) {
   const copy = useCrmCopy();
-  const openTask = useOpenTask();
   const { byHandle } = useActors();
   if (!items.length)
     return (
@@ -1121,19 +1145,7 @@ function History({
               )}
               {(item.taskNum !== null || item.meetingTitle) && (
                 <div className="mt-2 flex flex-wrap items-center gap-1.5">
-                  {item.taskNum !== null && (
-                    <button
-                      type="button"
-                      aria-label={copy.openTask(item.taskNum)}
-                      onClick={() => {
-                        onOpenTask();
-                        openTask(item.taskNum ?? undefined);
-                      }}
-                      className="press inline-flex h-[26px] items-center rounded-full bg-strom/14 px-2.5 font-mono text-[12.5px] font-medium text-strom-ink shadow-[inset_0_0_0_1px_color-mix(in_oklab,var(--color-strom)_32%,transparent)] outline-none transition-[background-color] duration-150 ease-out hover-fine:bg-strom/24 focus-visible:outline-solid"
-                    >
-                      Z-{item.taskNum}
-                    </button>
-                  )}
+                  {item.taskNum !== null && <OpenTask num={item.taskNum} />}
                   {item.meetingTitle && (
                     <span className="inline-flex h-[26px] max-w-full items-center gap-1.5 rounded-full bg-fill-1 px-2.5 text-[12.5px] text-text-2 shadow-[inset_0_0_0_1px_var(--color-line)]">
                       <IconCalendar />

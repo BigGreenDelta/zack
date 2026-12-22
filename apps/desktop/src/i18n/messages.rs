@@ -415,6 +415,14 @@ pub fn connect_trust_hooks_in(l: Lang) -> &'static str { match l { Lang::En => "
 pub fn connect_trust_hooks() -> &'static str { connect_trust_hooks_in(lang()) }
 pub fn connect_work_in(l: Lang) -> &'static str { match l { Lang::En => "can contribute", Lang::De => "mitarbeiten" } }
 pub fn connect_work() -> &'static str { connect_work_in(lang()) }
+#[allow(unused_variables)]
+pub fn crm_step_of_in<T0: std::fmt::Display>(l: Lang, v_name: T0) -> String { match l { Lang::En => ["Next step for ".to_string(), v_name.to_string()].concat(), Lang::De => ["Nächster Schritt bei ".to_string(), v_name.to_string()].concat() } }
+pub fn crm_step_of<T0: std::fmt::Display>(v_name: T0) -> String { crm_step_of_in(lang(), v_name) }
+pub fn crm_step_to_task_in(l: Lang) -> &'static str { match l { Lang::En => "Create as task", Lang::De => "Als Aufgabe anlegen" } }
+pub fn crm_step_to_task() -> &'static str { crm_step_to_task_in(lang()) }
+#[allow(unused_variables)]
+pub fn crm_task_created_in<T0: std::fmt::Display>(l: Lang, v_num: T0) -> String { match l { Lang::En => ["Task Z-".to_string(), v_num.to_string(), " created.".to_string()].concat(), Lang::De => ["Aufgabe Z-".to_string(), v_num.to_string(), " erstellt.".to_string()].concat() } }
+pub fn crm_task_created<T0: std::fmt::Display>(v_num: T0) -> String { crm_task_created_in(lang(), v_num) }
 pub fn dates_just_now_in(l: Lang) -> &'static str { match l { Lang::En => "just now", Lang::De => "gerade eben" } }
 pub fn dates_just_now() -> &'static str { dates_just_now_in(lang()) }
 pub fn dates_today_in(l: Lang) -> &'static str { match l { Lang::En => "Today", Lang::De => "Heute" } }
@@ -1570,8 +1578,6 @@ pub fn desktop_crm_day<T0: std::fmt::Display, T1: std::fmt::Display, T2: std::fm
 #[allow(unused_variables)]
 pub fn desktop_crm_day_year_in<T0: std::fmt::Display, T1: std::fmt::Display, T2: std::fmt::Display, T3: std::fmt::Display>(l: Lang, v_day: T0, v_month: T1, v_weekday: T2, v_year: T3) -> String { match l { Lang::En => [v_weekday.to_string(), ", ".to_string(), v_day.to_string(), " ".to_string(), v_month.to_string(), " ".to_string(), v_year.to_string()].concat(), Lang::De => [v_weekday.to_string(), ", ".to_string(), v_day.to_string(), ". ".to_string(), v_month.to_string(), " ".to_string(), v_year.to_string()].concat() } }
 pub fn desktop_crm_day_year<T0: std::fmt::Display, T1: std::fmt::Display, T2: std::fmt::Display, T3: std::fmt::Display>(v_day: T0, v_month: T1, v_weekday: T2, v_year: T3) -> String { desktop_crm_day_year_in(lang(), v_day, v_month, v_weekday, v_year) }
-pub fn desktop_crm_due_in(l: Lang) -> &'static str { match l { Lang::En => "Due", Lang::De => "Fällig" } }
-pub fn desktop_crm_due() -> &'static str { desktop_crm_due_in(lang()) }
 pub fn desktop_crm_email_in(l: Lang) -> &'static str { match l { Lang::En => "Email", Lang::De => "E-Mail" } }
 pub fn desktop_crm_email() -> &'static str { desktop_crm_email_in(lang()) }
 pub fn desktop_crm_email_copied_in(l: Lang) -> &'static str { match l { Lang::En => "Email copied", Lang::De => "E-Mail kopiert" } }
@@ -1581,10 +1587,6 @@ pub fn desktop_crm_empty_in<T0: std::fmt::Display>(l: Lang, v_project: T0) -> St
 pub fn desktop_crm_empty<T0: std::fmt::Display>(v_project: T0) -> String { desktop_crm_empty_in(lang(), v_project) }
 pub fn desktop_crm_empty_hint_in(l: Lang) -> &'static str { match l { Lang::En => "People, companies and conversations that belong to this project.", Lang::De => "Leute, Firmen und Gespräche, die zu diesem Projekt gehören." } }
 pub fn desktop_crm_empty_hint() -> &'static str { desktop_crm_empty_hint_in(lang()) }
-pub fn desktop_crm_follow_up_in(l: Lang) -> &'static str { match l { Lang::En => "Create a follow-up task", Lang::De => "Folgeaufgabe erstellen" } }
-pub fn desktop_crm_follow_up() -> &'static str { desktop_crm_follow_up_in(lang()) }
-pub fn desktop_crm_follow_up_placeholder_in(l: Lang) -> &'static str { match l { Lang::En => "e.g. Send the proposal to the firm", Lang::De => "z. B. Angebot an Kanzlei schicken" } }
-pub fn desktop_crm_follow_up_placeholder() -> &'static str { desktop_crm_follow_up_placeholder_in(lang()) }
 pub fn desktop_crm_hide_archived_in(l: Lang) -> &'static str { match l { Lang::En => "Hide archived", Lang::De => "Archivierte ausblenden" } }
 pub fn desktop_crm_hide_archived() -> &'static str { desktop_crm_hide_archived_in(lang()) }
 pub fn desktop_crm_kind_call_in(l: Lang) -> &'static str { match l { Lang::En => "Call", Lang::De => "Anruf" } }
@@ -1688,17 +1690,10 @@ pub fn desktop_crm_stage_won_in(l: Lang) -> &'static str { match l { Lang::En =>
 pub fn desktop_crm_stage_won() -> &'static str { desktop_crm_stage_won_in(lang()) }
 pub fn desktop_crm_step_task_in(l: Lang) -> &'static str { match l { Lang::En => "Create next step as task", Lang::De => "Nächsten Schritt als Aufgabe anlegen" } }
 pub fn desktop_crm_step_task() -> &'static str { desktop_crm_step_task_in(lang()) }
-pub fn desktop_crm_step_to_task_in(l: Lang) -> &'static str { match l { Lang::En => "Create as task", Lang::De => "Als Aufgabe anlegen" } }
-pub fn desktop_crm_step_to_task() -> &'static str { desktop_crm_step_to_task_in(lang()) }
 pub fn desktop_crm_summary_in(l: Lang) -> &'static str { match l { Lang::En => "Summary (optional)", Lang::De => "Zusammenfassung (optional)" } }
 pub fn desktop_crm_summary() -> &'static str { desktop_crm_summary_in(lang()) }
 pub fn desktop_crm_tab_in(l: Lang) -> &'static str { match l { Lang::En => "CRM", Lang::De => "CRM" } }
 pub fn desktop_crm_tab() -> &'static str { desktop_crm_tab_in(lang()) }
-pub fn desktop_crm_task_in(l: Lang) -> &'static str { match l { Lang::En => "Task", Lang::De => "Aufgabe" } }
-pub fn desktop_crm_task() -> &'static str { desktop_crm_task_in(lang()) }
-#[allow(unused_variables)]
-pub fn desktop_crm_task_created_in<T0: std::fmt::Display>(l: Lang, v_num: T0) -> String { match l { Lang::En => ["Task Z-".to_string(), v_num.to_string(), " created.".to_string()].concat(), Lang::De => ["Aufgabe Z-".to_string(), v_num.to_string(), " erstellt.".to_string()].concat() } }
-pub fn desktop_crm_task_created<T0: std::fmt::Display>(v_num: T0) -> String { desktop_crm_task_created_in(lang(), v_num) }
 pub fn desktop_crm_value_in(l: Lang) -> &'static str { match l { Lang::En => "Value", Lang::De => "Wert" } }
 pub fn desktop_crm_value() -> &'static str { desktop_crm_value_in(lang()) }
 pub fn desktop_crm_value_euro_in(l: Lang) -> &'static str { match l { Lang::En => "Value (€)", Lang::De => "Wert (€)" } }
