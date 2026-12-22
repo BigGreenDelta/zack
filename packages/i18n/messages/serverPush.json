@@ -19,6 +19,10 @@
     "en": "Agent disconnected",
     "de": "Agent getrennt"
   },
+  "serverPush.agentLostTitle": {
+    "en": "Reconnect your agent",
+    "de": "Agent neu verbinden"
+  },
   "serverPush.requestApprovalTitle": {
     "en": "Approval required",
     "de": "Freigabe erforderlich"

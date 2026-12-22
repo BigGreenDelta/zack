@@ -23,6 +23,7 @@ import {
   languageHint,
   loginRemoved,
   mintAppSession,
+  noticeLostConnections,
   OpError,
   peekInvitation,
   provisionActor,
@@ -357,15 +358,29 @@ export async function handleAuth(
         )
       : auth.handler(clientRequest);
   }
-  if (path !== "/api/auth/oauth2/token") return auth.handler(request);
+  if (path !== "/api/auth/oauth2/token" || request.method !== "POST")
+    return auth.handler(request);
   const { db, bus } = await getRuntime();
   const events: LiveEvent[] = [];
   const afterCommit: ((db: Db) => Promise<void>)[] = [];
+  const body = await readDeviceBody();
+  const ask = (form: BodyInit = body) =>
+    auth.handler(
+      new Request(request.url, {
+        method: request.method,
+        headers: request.headers,
+        body: form,
+        signal: request.signal,
+      }),
+    );
+  const form = new URLSearchParams(new TextDecoder().decode(body));
   try {
     const result = await writeTransaction(db, (tx) => {
       const state = { db: tx, replacing: false, events, afterCommit };
       return tokenTransaction.run(state, async () => {
-        const response = await auth.handler(request);
+        if (form.get("grant_type") === "refresh_token")
+          return refreshGrant(state, request, form, ask);
+        const response = await ask();
         if (state.replacing && !response.ok) throw response;
         return response;
       });
@@ -377,6 +392,99 @@ export async function handleAuth(
     if (error instanceof Response) return error;
     throw error;
   }
+}
+
+/** An access token this close to its end is of no use to who receives it. */
+const usableSeconds = 60;
+/**
+ * One refresh. A client whose answer got lost asks again with the token it
+ * still has and is served the same answer (`refreshTokenReuseInterval`). That
+ * answer's access token may be over by then (15 minutes): this then goes on
+ * with the refresh token inside it, as the client would next, so what arrives
+ * is always usable. CLIs up to 0.6.1 read `expires_in: 0` as 15 minutes.
+ */
+async function refreshGrant(
+  {
+    db,
+    events,
+    afterCommit,
+  }: NonNullable<ReturnType<typeof tokenTransaction.getStore>>,
+  request: Request,
+  form: URLSearchParams,
+  ask: (form?: BodyInit) => Promise<Response>,
+) {
+  const presented = form.get("refresh_token") ?? "";
+  const known = await db.query.oauthRefreshToken.findFirst({
+    columns: { clientId: true, userId: true },
+    where: eq(schema.oauthRefreshToken.token, grantDigest(presented)),
+  });
+  let response = await ask();
+  // A proof or assertion is good for one request: such a client goes on itself.
+  const repeatable =
+    !request.headers.has("dpop") && !form.has("client_assertion");
+  // Each step is an answer that was lost, at least 14 minutes after the last.
+  for (let step = 0; repeatable && response.ok && step < 6; step++) {
+    const answer = await response.clone().json();
+    if (
+      !(answer.expires_in < usableSeconds) ||
+      typeof answer.refresh_token !== "string"
+    )
+      break;
+    const next = new URLSearchParams(form);
+    next.set("refresh_token", answer.refresh_token);
+    response = await ask(next);
+  }
+  if (response.ok) {
+    // An answer nobody may ask for again is not kept, encrypted or not.
+    if (known)
+      await db
+        .update(schema.oauthRefreshToken)
+        .set({ rotationReplayResponse: null })
+        .where(
+          and(
+            eq(schema.oauthRefreshToken.clientId, known.clientId),
+            eq(schema.oauthRefreshToken.userId, known.userId),
+            lt(schema.oauthRefreshToken.rotationReplayExpiresAt, new Date()),
+            isNotNull(schema.oauthRefreshToken.rotationReplayResponse),
+          ),
+        );
+    return response;
+  }
+  const refusal = await response
+    .clone()
+    .json()
+    .catch(() => null);
+  const clientId = known?.clientId ?? form.get("client_id");
+  if (refusal?.error === "invalid_grant" && clientId)
+    events.push(
+      ...(await noticeLostConnections(
+        { db, afterCommit },
+        clientId,
+        known?.userId,
+      )),
+    );
+  return response;
+}
+
+/**
+ * A spent refresh token may ask for its answer again only while the approval
+ * it belongs to lives. Disconnecting deletes the token family, which ends
+ * this too; the connection row is asked as well, as it is for every new token.
+ */
+async function requireLiveReplay(
+  db: Db,
+  body: Record<string, unknown> | undefined,
+) {
+  if (typeof body?.refresh_token !== "string") return;
+  const spent = await db.query.oauthRefreshToken.findFirst({
+    columns: { clientId: true, userId: true, revoked: true },
+    where: eq(schema.oauthRefreshToken.token, grantDigest(body.refresh_token)),
+  });
+  if (
+    spent?.revoked &&
+    !(await boundConnection(db, body, spent.clientId, spent.userId))
+  )
+    throw new APIError("BAD_REQUEST", { error: "invalid_grant" });
 }
 
 /** Run replacement as part of the device token endpoint, independent of token format. */
@@ -558,6 +666,11 @@ function createAuth(
         )
           await replaceDeviceGrant(ctx.body, mcpResource(baseURL));
         if (
+          ctx.path === "/oauth2/token" &&
+          ctx.body?.grant_type === "refresh_token"
+        )
+          await requireLiveReplay(db, ctx.body);
+        if (
           ctx.path === "/email-otp/send-verification-otp" &&
           ctx.body?.type !== "sign-in"
         ) {
@@ -707,8 +820,15 @@ function createAuth(
         grantTypes: ["authorization_code", "refresh_token"],
         accessTokenExpiresIn: 15 * 60,
         refreshTokenExpiresIn: 30 * 24 * 60 * 60,
-        // Rotating refresh tokens; a replayed one is refused, not re-served.
-        refreshTokenReuseInterval: 0,
+        // Refresh tokens rotate. For an hour, the client that spent one can
+        // ask with it again and gets the same answer: a laptop that changes
+        // networks loses answers, and without this one lost answer ended the
+        // connection for good. The price: a copied refresh token goes
+        // unnoticed for that hour, where before its first second use ended the
+        // family; and the last answer is stored, encrypted, for that long.
+        // Later than that, a second use still ends the whole family.
+        // Disconnecting ends the replay at once (requireLiveReplay).
+        refreshTokenReuseInterval: 60 * 60,
         // Registration alone grants nothing: every client still needs a
         // signed-in person's approval on the consent page. Today's MCP
         // clients and the CLI (one client per installation) register openly.
@@ -796,7 +916,7 @@ export const familyClaim = "zfam";
  * except a pairing, which its exchange finishes itself.
  */
 export async function boundConnection(
-  db: Awaited<ReturnType<typeof getRuntime>>["db"],
+  db: Db,
   body: Record<string, unknown> | undefined,
   clientId: string,
   userId: string,

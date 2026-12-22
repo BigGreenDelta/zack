@@ -26,6 +26,7 @@ import {
   inboxCardKey,
   inboxCards,
   inboxRowRole,
+  reconnectAction,
 } from "../inbox-cards.ts";
 import { localizeInboxRow } from "../inbox-copy.ts";
 import { languageOfActor } from "../language.ts";
@@ -366,6 +367,7 @@ async function inboxReader(
   // before non-waiting rows and never crowded out by settled/informational rows.
   const waitingSql = sql<boolean>`case
     when ${s.inboxItem.action} in ('withdrawn', ${areaReviewAction}) then false
+    when ${s.inboxItem.kind} = 'agent_connected' and ${s.inboxItem.action} = ${reconnectAction} then true
     when ${s.inboxItem.kind} in ('notice', 'agent_connected', 'key_ended', 'doc_change', 'time_rejected', 'time_runaway', 'time_budget', 'time_reminder') then false
     when ${s.inboxItem.kind} = 'memory_digest' then ${digestWaits}
     when ${s.inboxItem.requestId} is not null then case

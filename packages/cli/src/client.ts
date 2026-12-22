@@ -3,6 +3,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { readdir, readFile, realpath, stat } from "node:fs/promises";
 import { homedir, hostname } from "node:os";
 import { dirname, join } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import { operationPath } from "@zack/client/source";
 import { threadIdPattern } from "@zack/core/access";
 import type {
@@ -40,7 +41,11 @@ export type Credentials = {
   skipUpdate?: boolean;
   cacheKey?: string;
   signal?: AbortSignal;
+  /** The access token now: it lasts 15 minutes, a wait or a stream longer. */
+  renew?: () => Promise<string>;
 };
+export const currentToken = (credentials: Credentials) =>
+  credentials.renew?.() ?? credentials.token;
 
 /** OAuth tokens of this installation's agent connection. */
 export type OAuthTokens = {
@@ -75,6 +80,11 @@ export type Profile = {
     clientId: string;
     store: "keychain" | "file";
     tokens?: OAuthTokens;
+    /**
+     * When the server refused this sign-in for good. Nothing asks with it
+     * again; storing the tokens of a new approval replaces the whole entry.
+     */
+    lostAt?: string;
   };
   pending?: Pending;
   /** Approval whose credentials were stored, so setup can run separately. */
@@ -167,17 +177,21 @@ export async function oauthTokens(saved: Profile, signal?: AbortSignal) {
     return null;
   }
 }
-/** Stores fresh tokens: keychain first, else the 0600 profile file. */
+/**
+ * Stores fresh tokens: keychain first, else the 0600 profile file. No caller
+ * can cancel it: these may be the only valid tokens of the connection. A
+ * keychain that does not answer in `keychainMs` counts as unusable.
+ */
 export async function storeTokens(
   saved: Profile,
   clientId: string,
   tokens: OAuthTokens,
-  signal?: AbortSignal,
+  keychainMs = 5_000,
 ) {
   const inKeychain = await keychainSet(
     account(),
     JSON.stringify(tokens),
-    signal,
+    AbortSignal.timeout(keychainMs),
   );
   const next: Profile = {
     ...saved,
@@ -205,7 +219,7 @@ export async function logout() {
           });
       })
       .catch(() => undefined);
-    const tokens = await oauthTokens(saved);
+    const tokens = await oauthTokens(saved).catch(() => null);
     if (tokens)
       await fetchApi(saved.url, "/api/auth/oauth2/revoke", {
         method: "POST",
@@ -362,12 +376,124 @@ export async function withOwnedLock<T>(
     if (released) await rmdir(lock);
   }
 }
+const stopSignals = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
+/**
+ * A harness ends its MCP bridge, launchd its runner and a person a command
+ * with a signal, at any moment. Between a refresh and storing its answer that
+ * would throw the connection's only valid token away, so the signal waits
+ * until `work` is done, at most five seconds.
+ */
+async function uninterrupted<T>(work: () => Promise<T>): Promise<T> {
+  const waiting = new Set<NodeJS.Signals>();
+  let grace: ReturnType<typeof setTimeout> | undefined;
+  const release = () => {
+    clearTimeout(grace);
+    for (const name of stopSignals) process.off(name, hold);
+    // Whoever listens (untilStopped) has heard it already.
+    for (const name of waiting)
+      if (!process.listenerCount(name)) process.kill(process.pid, name);
+    waiting.clear();
+  };
+  const hold = (name: NodeJS.Signals) => {
+    waiting.add(name);
+    grace ??= setTimeout(release, 5_000);
+  };
+  for (const name of stopSignals) process.on(name, hold);
+  try {
+    return await work();
+  } finally {
+    release();
+  }
+}
+
+/** The server's answers that a refresh token will never be good again. */
+const refusedForGood = ["invalid_grant", "invalid_client"];
+
+/** Notes in the profile that its sign-in is gone, so nothing asks with it again. */
+async function noteLost(current: Profile) {
+  if (!current.oauth || current.oauth.lostAt) return;
+  await writeProfile({
+    ...current,
+    oauth: { ...current.oauth, lostAt: new Date().toISOString() },
+  });
+}
+/** The same from outside a refresh. False when this profile has no connection. */
+export function loseSignIn() {
+  return withProfileLock(async () => {
+    const current = await readProfile();
+    await noteLost(current);
+    return !!current.oauth;
+  });
+}
+
+/** The access token the last recheck got. */
+let rechecked: string | undefined;
+/**
+ * After the server refused this profile's access token: one refresh tells
+ * whether the sign-in is gone (false, and the profile says so) or only that
+ * token was. Refused again with the token that refresh brought, it is gone
+ * too (its approval ran out). Throws when the server cannot be asked.
+ */
+export async function recheckSignIn() {
+  const { connected } = await getConfig();
+  const saved = await readProfile();
+  if (!connected || !saved.oauth || !saved.url || saved.oauth.lostAt)
+    return false;
+  if (rechecked && (await oauthTokens(saved))?.accessToken === rechecked) {
+    await loseSignIn();
+    return false;
+  }
+  try {
+    const tokens = await refreshed(
+      normalizeUrl(saved.url),
+      saved.oauth.clientId,
+      undefined,
+      undefined,
+      true,
+    );
+    rechecked = tokens.accessToken;
+    return true;
+  } catch (error) {
+    if (error instanceof RemoteError && error.code === "unauthorized")
+      return false;
+    throw error;
+  }
+}
+
+/**
+ * Waits, without one call to the server, until this profile holds a sign-in
+ * worth trying: a new approval, or another token than the refused one. The
+ * saved profile is the only thing it reads.
+ */
+export async function signInReturned(
+  signal: AbortSignal,
+  refused?: string,
+  onTick?: () => Promise<void>,
+  everyMs = 5_000,
+) {
+  while (!signal.aborted) {
+    await onTick?.();
+    await sleep(everyMs, undefined, { signal }).catch(() => undefined);
+    const usable = await getConfig().then(
+      async ({ url, token, connected }) =>
+        !!url &&
+        (connected
+          ? !(await readProfile()).oauth?.lostAt
+          : !!token && token !== refused),
+      () => false,
+    );
+    if (usable) return;
+  }
+}
+
 /** Exchanges the refresh token; one process at a time per profile. */
 async function refreshed(
   url: string,
   clientId: string,
   deadline?: number,
   signal?: AbortSignal,
+  /** The server refused the access token: ask even if it looks valid. */
+  refused = false,
 ): Promise<OAuthTokens> {
   const timeout = deadline === undefined ? refreshDeadline : 8_000;
   const pollBy =
@@ -375,53 +501,66 @@ async function refreshed(
   return withProfileLock(async () => {
     // Another process may have refreshed while this one waited.
     const current = await readProfile();
-    if (current.url !== url || current.oauth?.clientId !== clientId)
+    const { oauth } = current;
+    if (current.url !== url || oauth?.clientId !== clientId)
       throw disconnected();
+    if (oauth.lostAt) throw disconnected(oauth.lostAt);
     const tokens = await oauthTokens(current, signal);
     signal?.throwIfAborted();
     if (!tokens) throw disconnected();
-    if (tokens.expiresAt - Date.now() > 60_000) return tokens;
+    if (!refused && tokens.expiresAt - Date.now() > 60_000) return tokens;
     if (pollBy !== undefined && Date.now() >= pollBy)
       throw new ProfileBusy(
         "The setup budget is too short to refresh the sign-in.",
       );
-    const response = await fetchApi(
-      url,
-      "/api/auth/oauth2/token",
-      {
-        method: "POST",
-        headers: { "content-type": "application/x-www-form-urlencoded" },
-        body: new URLSearchParams({
-          grant_type: "refresh_token",
-          refresh_token: tokens.refreshToken,
-          client_id: current.oauth.clientId,
-          resource: `${url}/mcp`,
-        }),
-      },
-      undefined,
-      timeout,
-    );
-    const body = await response.json().catch(() => null);
-    if (!response.ok || typeof body?.access_token !== "string") {
-      if (response.status >= 400 && response.status < 500) throw disconnected();
-      throw new Error(
-        `Zack could not refresh the sign-in (HTTP ${response.status}).`,
+    // From here on the stored token may be spent: `signal` no longer counts.
+    return uninterrupted(async () => {
+      const response = await fetchApi(
+        url,
+        "/api/auth/oauth2/token",
+        {
+          method: "POST",
+          headers: { "content-type": "application/x-www-form-urlencoded" },
+          body: new URLSearchParams({
+            grant_type: "refresh_token",
+            refresh_token: tokens.refreshToken,
+            client_id: clientId,
+            resource: `${url}/mcp`,
+          }),
+        },
+        undefined,
+        timeout,
       );
-    }
-    const next: OAuthTokens = {
-      accessToken: body.access_token,
-      refreshToken: body.refresh_token ?? tokens.refreshToken,
-      expiresAt: Date.now() + (Number(body.expires_in) || 900) * 1000,
-    };
-    await storeTokens(current, clientId, next, signal);
-    return next;
+      const body = await response.json().catch(() => null);
+      if (!response.ok || typeof body?.access_token !== "string") {
+        // Too many requests, a proxy's page or a captive portal says nothing
+        // about the sign-in; only the token endpoint's own words do.
+        if (!response.ok && refusedForGood.includes(body?.error)) {
+          await noteLost(current).catch(() => undefined);
+          throw disconnected();
+        }
+        throw new NetworkError(
+          `Zack could not refresh the sign-in (HTTP ${response.status}). Try again later.`,
+        );
+      }
+      const seconds = Number(body.expires_in ?? 900);
+      const next: OAuthTokens = {
+        accessToken: body.access_token,
+        refreshToken: body.refresh_token ?? tokens.refreshToken,
+        expiresAt:
+          Date.now() + (Number.isFinite(seconds) ? seconds : 900) * 1000,
+      };
+      await storeTokens(current, clientId, next);
+      return next;
+    });
   }, pollBy);
 }
-export const disconnected = () =>
+const connectAgain = "Run zack connect and send your human the approval link.";
+export const disconnected = (since?: string) =>
   new RemoteError(
     "unauthorized",
-    "This agent is no longer connected to Zack (disconnected or expired).",
-    "Run zack connect and send your human the approval link.",
+    `This agent is no longer connected to Zack (disconnected or expired${since ? `, noticed ${since.slice(0, 16).replace("T", " ")} UTC` : ""}).`,
+    connectAgain,
   );
 
 /**
@@ -447,6 +586,7 @@ export async function getCredentials(
     const saved = await readProfile();
     if (!saved.url || normalizeUrl(saved.url) !== origin || !saved.oauth)
       return null;
+    if (saved.oauth.lostAt) throw disconnected(saved.oauth.lostAt);
     const tokens = await oauthTokens(saved, signal);
     signal?.throwIfAborted();
     return tokens ? { tokens, clientId: saved.oauth.clientId } : null;
@@ -468,10 +608,19 @@ export async function getCredentials(
     tokens.expiresAt - Date.now() < 60_000
   )
     tokens = await refreshed(origin, loaded.clientId, deadline, signal);
+  const { clientId } = loaded;
   return {
     url: origin,
     token: validToken(tokens.accessToken),
-    cacheKey: `${profile()}:${loaded.clientId}`,
+    cacheKey: `${profile()}:${clientId}`,
+    // A caller with a budget (a hook, the setup) makes a few calls at once.
+    ...(!signal && {
+      renew: async () => {
+        if (tokens.expiresAt - Date.now() < 60_000)
+          tokens = await refreshed(origin, clientId);
+        return tokens.accessToken;
+      },
+    }),
   };
 }
 /**
@@ -583,6 +732,37 @@ async function maintainVersion(url: string, version: string | null) {
 }
 
 export class NetworkError extends Error {}
+/** The server asked to be left alone for a while; nothing was sent. */
+export class RetryLater extends NetworkError {
+  constructor(readonly at: number) {
+    super(
+      `Zack asked to wait. Try again in ${Math.max(1, Math.ceil((at - Date.now()) / 1000))} seconds.`,
+    );
+  }
+}
+const heldBack = new Map<string, number>();
+const endpoint = (url: string, path: string) => url + path.split("?")[0];
+/** Every loop calls through here, so none asks again before Retry-After. */
+export function respectWait(url: string, path: string) {
+  const at = heldBack.get(endpoint(url, path)) ?? 0;
+  if (Date.now() < at) throw new RetryLater(at);
+}
+export function noteWait(url: string, path: string, response: Response) {
+  if (response.status !== 429 && response.status !== 503) return;
+  // Better Auth names the header X-Retry-After.
+  const asked =
+    response.headers.get("retry-after") ??
+    response.headers.get("x-retry-after");
+  if (!asked && response.status === 503) return;
+  const seconds = Number(asked ?? 30);
+  const ms = Number.isFinite(seconds)
+    ? seconds * 1000
+    : Date.parse(asked ?? "") - Date.now();
+  heldBack.set(
+    endpoint(url, path),
+    Date.now() + Math.min(15 * 60_000, Math.max(1000, ms || 30_000)),
+  );
+}
 
 export function localSessionId() {
   const id =
@@ -601,7 +781,8 @@ export async function fetchApi(
   auth?: string | Credentials,
   timeout = 15_000,
 ) {
-  const token = typeof auth === "object" ? auth.token : auth;
+  respectWait(url, path);
+  const token = typeof auth === "object" ? await currentToken(auth) : auth;
   const headers = new Headers(init?.headers);
   if (token) headers.set("authorization", `Bearer ${validToken(token)}`);
   const api = token && path.startsWith("/api/v1/");
@@ -623,6 +804,7 @@ export async function fetchApi(
         ? AbortSignal.any([init.signal, AbortSignal.timeout(timeout)])
         : AbortSignal.timeout(timeout),
     });
+    noteWait(url, path, response);
     if (api && response.ok && !(typeof auth === "object" && auth.skipUpdate))
       void maintainVersion(url, response.headers.get("x-zack-version")).catch(
         () => undefined,

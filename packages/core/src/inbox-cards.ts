@@ -25,6 +25,9 @@
 
 export type InboxRole = "blocker" | "record";
 
+/** The `action` of the row that says an agent lost its connection. */
+export const reconnectAction = "reconnect";
+
 /** What a row says about itself; `inbox.list` rows carry all of it. */
 export type InboxRowFacts = {
   id: string;
@@ -337,6 +340,9 @@ export function inboxRowRole(
   now: Date,
 ): InboxRole {
   if (row.action === "withdrawn") return "record";
+  // An agent that lost its connection stands still until its person reconnects it.
+  if (row.kind === "agent_connected" && row.action === reconnectAction)
+    return "blocker";
   // A new or ended agent connection is told, not asked: it was approved
   // when the prompt was copied or the consent page was confirmed. So is a
   // key grant that ended: it lists what was fetched, nobody waits. So is an

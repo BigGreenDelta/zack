@@ -10,6 +10,7 @@ All notable changes to Zack are listed here. The format follows
 - A task can be linked as "blocked by" another, and lists show what it waits for. `task.next` skips it until then. Links can be picked with the mouse again.
 - A new workspace speaks the first owner's language. Without an AI key it starts with a task or an agent, and says where dropped notes went.
 - The history says what changed and leaves out bookkeeping.
+- Agents stay connected on unreliable networks: a lost answer while renewing the sign-in no longer ends the connection. If an agent does lose it, its person gets one Inbox card with the prompt to connect again, and the background runner waits quietly and continues by itself afterwards.
 - The web app is calmer: one row of controls per page, the same edges and heights everywhere, fewer colours, and flat avatars, cards and banners.
 - The chat opens from an icon beside your account (or Ctrl+J) and no longer floats over pages.
 - Contacts in a project show the full next step, the last activity and the number of meetings. Stages are one menu.

@@ -60,6 +60,9 @@ owner may press it), the one-time "Bereiche prüfen" hint, and a daily digest wh
 only hints or notices (tasks that look alike, broken links, already-dormant projects, or a
 statement the nightly source check found no backing for).
 
+A new agent connection is a record. An agent that lost its connection (`action: "reconnect"`) is a
+blocker: it stands still until its person pastes the prompt again.
+
 One shared answer, `packages/core/src/inbox-cards.ts` (`@zack/core/inbox-cards`), says for
 every row which card it belongs to (`inboxCardKey`: an assigned and an answer row of one task
 are one card) and whether that card waits (`inboxRowRole`; the draft decision itself stays in

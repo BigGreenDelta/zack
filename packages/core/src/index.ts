@@ -68,7 +68,12 @@ export type { MeetingArrival, MeetingEnv } from "./meetings/arrive.ts";
 export { receiveMeeting } from "./meetings/arrive.ts";
 export { registerGoogleApi } from "./meetings/google.ts";
 export { meetingTick } from "./meetings/tick.ts";
-export { grantDigest, pairingState, redeemPairing } from "./ops/connections.ts";
+export {
+  grantDigest,
+  noticeLostConnections,
+  pairingState,
+  redeemPairing,
+} from "./ops/connections.ts";
 export type {
   Actor,
   DeviceRequest,

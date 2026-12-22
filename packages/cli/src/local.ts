@@ -8,13 +8,16 @@ import { setTimeout as sleep } from "node:timers/promises";
 import type { LiveEvent } from "@zack/core/contract";
 import {
   type Credentials,
+  currentToken,
   directory,
   fetchApi,
   installedCli,
   invoke,
   NetworkError,
+  noteWait,
   RemoteError,
   readJson,
+  respectWait,
   responseData,
   uploadFile,
 } from "./client.ts";
@@ -239,16 +242,20 @@ export async function streamEvents(
 ) {
   const stream = new AbortController();
   const combined = AbortSignal.any([signal, stream.signal]);
+  const path = "/api/v1/stream";
+  respectWait(credentials.url, path);
+  const token = await currentToken(credentials);
   const timer = setTimeout(() => stream.abort(), 40_000);
   try {
-    const response = await fetch(`${credentials.url}/api/v1/stream`, {
+    const response = await fetch(credentials.url + path, {
       headers: {
-        authorization: `Bearer ${credentials.token}`,
+        authorization: `Bearer ${token}`,
         accept: "text/event-stream",
       },
       redirect: "error",
       signal: combined,
     });
+    noteWait(credentials.url, path, response);
     if (!response.ok) await responseData(response);
     if (!response.body)
       throw new NetworkError("Zack returned an empty event stream.");

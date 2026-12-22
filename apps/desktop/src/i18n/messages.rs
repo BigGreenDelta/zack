@@ -10280,6 +10280,9 @@ pub fn server_inbox_action_fallback() -> &'static str { server_inbox_action_fall
 pub fn server_inbox_agent_connected_in<T0: std::fmt::Display, T1: std::fmt::Display, T2: std::fmt::Display, T3: std::fmt::Display>(l: Lang, v_actor: T0, v_handle: T1, v_harness: T2, v_level: T3) -> String { match l { Lang::En => [v_actor.to_string(), " connected ".to_string(), v_harness.to_string(), " as @".to_string(), v_handle.to_string(), " · ".to_string(), v_level.to_string()].concat(), Lang::De => [v_actor.to_string(), " hat ".to_string(), v_harness.to_string(), " als @".to_string(), v_handle.to_string(), " verbunden · ".to_string(), v_level.to_string()].concat() } }
 pub fn server_inbox_agent_connected<T0: std::fmt::Display, T1: std::fmt::Display, T2: std::fmt::Display, T3: std::fmt::Display>(v_actor: T0, v_handle: T1, v_harness: T2, v_level: T3) -> String { server_inbox_agent_connected_in(lang(), v_actor, v_handle, v_harness, v_level) }
 #[allow(unused_variables)]
+pub fn server_inbox_agent_lost_in<T0: std::fmt::Display, T1: std::fmt::Display, T2: std::fmt::Display>(l: Lang, v_client: T0, v_handle: T1, v_since: T2) -> String { match l { Lang::En => [v_client.to_string(), " (@".to_string(), v_handle.to_string(), ") has not been connected to Zack since ".to_string(), v_since.to_string(), ". Copy the prompt under Agents and paste it there again.".to_string()].concat(), Lang::De => [v_client.to_string(), " (@".to_string(), v_handle.to_string(), ") ist seit ".to_string(), v_since.to_string(), " nicht mehr mit Zack verbunden. Kopier unter Agents den Prompt und füg ihn dort wieder ein.".to_string()].concat() } }
+pub fn server_inbox_agent_lost<T0: std::fmt::Display, T1: std::fmt::Display, T2: std::fmt::Display>(v_client: T0, v_handle: T1, v_since: T2) -> String { server_inbox_agent_lost_in(lang(), v_client, v_handle, v_since) }
+#[allow(unused_variables)]
 pub fn server_inbox_ai_budget_hard_in<T0: std::fmt::Display, T1: std::fmt::Display>(l: Lang, v_limit: T0, v_spent: T1) -> String { match l { Lang::En => ["The AI budget for this month is used up (".to_string(), v_spent.to_string(), " of ".to_string(), v_limit.to_string(), "). The owner can raise it on the Agents page.".to_string()].concat(), Lang::De => ["Das KI-Budget für diesen Monat ist aufgebraucht (".to_string(), v_spent.to_string(), " von ".to_string(), v_limit.to_string(), "). Der Inhaber kann es auf der Agents-Seite erhöhen.".to_string()].concat() } }
 pub fn server_inbox_ai_budget_hard<T0: std::fmt::Display, T1: std::fmt::Display>(v_limit: T0, v_spent: T1) -> String { server_inbox_ai_budget_hard_in(lang(), v_limit, v_spent) }
 #[allow(unused_variables)]
@@ -10866,6 +10869,8 @@ pub fn server_push_agent_connected_title_in(l: Lang) -> &'static str { match l {
 pub fn server_push_agent_connected_title() -> &'static str { server_push_agent_connected_title_in(lang()) }
 pub fn server_push_agent_disconnected_title_in(l: Lang) -> &'static str { match l { Lang::En => "Agent disconnected", Lang::De => "Agent getrennt" } }
 pub fn server_push_agent_disconnected_title() -> &'static str { server_push_agent_disconnected_title_in(lang()) }
+pub fn server_push_agent_lost_title_in(l: Lang) -> &'static str { match l { Lang::En => "Reconnect your agent", Lang::De => "Agent neu verbinden" } }
+pub fn server_push_agent_lost_title() -> &'static str { server_push_agent_lost_title_in(lang()) }
 pub fn server_push_key_rotate_title_in(l: Lang) -> &'static str { match l { Lang::En => "Rotate keys", Lang::De => "Schlüssel wechseln" } }
 pub fn server_push_key_rotate_title() -> &'static str { server_push_key_rotate_title_in(lang()) }
 #[allow(unused_variables)]
@@ -11977,6 +11982,9 @@ pub fn web_agents_connect_after() -> &'static str { web_agents_connect_after_in(
 #[allow(unused_variables)]
 pub fn web_agents_connected_when_in<T0: std::fmt::Display>(l: Lang, v_when: T0) -> String { match l { Lang::En => ["connected ".to_string(), v_when.to_string()].concat(), Lang::De => ["verbunden ".to_string(), v_when.to_string()].concat() } }
 pub fn web_agents_connected_when<T0: std::fmt::Display>(v_when: T0) -> String { web_agents_connected_when_in(lang(), v_when) }
+#[allow(unused_variables)]
+pub fn web_agents_connection_lost_in<T0: std::fmt::Display, T1: std::fmt::Display>(l: Lang, v_date: T0, v_harness: T1) -> String { match l { Lang::En => ["Not connected since ".to_string(), v_date.to_string(), ". Copy the prompt above and paste it into ".to_string(), v_harness.to_string(), " there.".to_string()].concat(), Lang::De => ["Seit ".to_string(), v_date.to_string(), " nicht mehr verbunden. Kopier oben den Prompt und füg ihn dort in ".to_string(), v_harness.to_string(), " ein.".to_string()].concat() } }
+pub fn web_agents_connection_lost<T0: std::fmt::Display, T1: std::fmt::Display>(v_date: T0, v_harness: T1) -> String { web_agents_connection_lost_in(lang(), v_date, v_harness) }
 pub fn web_agents_copy_in(l: Lang) -> &'static str { match l { Lang::En => "Copy", Lang::De => "Kopieren" } }
 pub fn web_agents_copy() -> &'static str { web_agents_copy_in(lang()) }
 #[allow(unused_variables)]
@@ -14196,6 +14204,8 @@ pub fn web_inbox_agent_eyebrow_in(l: Lang) -> &'static str { match l { Lang::En 
 pub fn web_inbox_agent_eyebrow() -> &'static str { web_inbox_agent_eyebrow_in(lang()) }
 pub fn web_inbox_agent_fallback_title_in(l: Lang) -> &'static str { match l { Lang::En => "An agent is connected", Lang::De => "Ein Agent ist verbunden" } }
 pub fn web_inbox_agent_fallback_title() -> &'static str { web_inbox_agent_fallback_title_in(lang()) }
+pub fn web_inbox_agent_lost_eyebrow_in(l: Lang) -> &'static str { match l { Lang::En => "Reconnect agent", Lang::De => "Agent neu verbinden" } }
+pub fn web_inbox_agent_lost_eyebrow() -> &'static str { web_inbox_agent_lost_eyebrow_in(lang()) }
 #[allow(unused_variables)]
 pub fn web_inbox_agent_of_in<T0: std::fmt::Display>(l: Lang, v_owner: T0) -> String { match l { Lang::En => [v_owner.to_string(), "’s agent".to_string()].concat(), Lang::De => ["Agent von ".to_string(), v_owner.to_string()].concat() } }
 pub fn web_inbox_agent_of<T0: std::fmt::Display>(v_owner: T0) -> String { web_inbox_agent_of_in(lang(), v_owner) }
