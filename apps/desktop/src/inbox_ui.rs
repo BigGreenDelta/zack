@@ -303,6 +303,12 @@ impl State {
                 self.inbox_ui.ticked.remove(&item.id);
                 false
             }
+            Run::Open => {
+                if let Some(task) = item.task {
+                    self.open_panel(task, tx);
+                }
+                false
+            }
             Run::Meeting(run) => {
                 use crate::api::meetings::MeetingEdit;
                 let Some(card) = item.meeting.as_deref() else { return false };
@@ -431,6 +437,13 @@ impl State {
         self.load(crate::api::Page::Request(id.to_string()));
     }
 
+    /// "Trotzdem antworten" on a noted question: its card with its answers, on top of the pile.
+    pub fn answer_late(&mut self, request: crate::requests::Request, tx: &mut Tx) {
+        let id = request.id.clone();
+        self.model.link_card(request);
+        self.open_request(&id, tx);
+    }
+
     /// The card of request `id` the Inbox holds now, listed or opened by a link.
     fn request_card(&self, id: &str) -> Option<String> {
         self.model
@@ -447,7 +460,8 @@ impl State {
             // A refresh re-read the card a link opened: it stays while it still asks the person,
             // and leaves once it was answered elsewhere, rerouted or is gone. A failed read keeps it.
             if let (true, Ok(crate::api::Loaded::Requests(rows, _))) = (shown, result) {
-                match rows.into_iter().find(|r| r.id == id && r.asks_you) {
+                let me = self.me_id();
+                match rows.into_iter().find(|r| r.id == id && (r.asks_you || r.takes_late_answer(&me))) {
                     Some(request) => drop(self.model.link_card(request)),
                     None => self.model.remove_card(&card),
                 }
@@ -463,7 +477,9 @@ impl State {
         });
         // One that asks the person (the server's `asksYou`) is its ordinary card, on top and
         // open, with its answers; one they only read, or one that ended, is read-only.
-        if let Some(request) = result.as_ref().ok().filter(|r| r.asks_you) {
+        // So is a question past its deadline, which still takes their answer.
+        let me = self.me_id();
+        if let Some(request) = result.as_ref().ok().filter(|r| r.asks_you || r.takes_late_answer(&me)) {
             // A refresh may have listed it while the read was on its way: that card is opened,
             // no second copy made.
             let card = match self.request_card(&id) {

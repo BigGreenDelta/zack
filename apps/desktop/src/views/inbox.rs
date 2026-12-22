@@ -47,7 +47,8 @@ pub fn view(state: &State, look: Look, window: (f32, f32)) -> El {
     let mut switch = cards::switch(state);
     if let Some(waiting) = state.model.waiting_behind().filter(|_| !state.inbox_ui.notiert && state.inbox_ui.linked_handoff().is_none()) {
         let id = waiting.id.clone();
-        let who = waiting.request.as_ref().map_or(crate::i18n::messages::inbox_waiting_an_agent().to_string(), |r| format!("@{}", r.who()));
+        let who = waiting.request.as_ref().map(|r| r.who()).or(waiting.from.as_deref())
+            .map_or(crate::i18n::messages::inbox_waiting_an_agent().to_string(), |who| format!("@{who}"));
         switch = switch.child(
             row().key("inbox-waiting").role("button").label(crate::i18n::messages::inbox_waiting_forward()).focusable(true).press_on_return()
                 .grow(1.0).min_w(0.0).h(32.0).px(10.0).gap(10.0).center_y().radius(999.0)
@@ -388,7 +389,9 @@ fn card_face(state: &State, item: &InboxItem, interactive: bool, look: Look, win
         _ if sender.agent() => agent_ink(),
         _ => text_2(),
     };
-    let caption = if item.is_burst() {
+    let caption = if item.blocker_names_you() {
+        m::web_inbox_eyebrow_blocker()
+    } else if item.is_burst() && !item.is_assignments() {
         m::web_inbox_drafts_eyebrow()
     } else if item.kind == InboxKind::Request {
         requests::eyebrow(item.request.as_deref())

@@ -853,6 +853,11 @@ impl Api for Mock {
                 if let Some(task) = item.task.clone() {
                     match (&item.kind, &action) {
                         (_, InboxAction::Pass(handle)) => self.assign(&task, handle.clone())?,
+                        (_, InboxAction::Resolve) => {
+                            if let Some(row) = self.task_mut(&task) {
+                                row.blocker = None;
+                            }
+                        }
                         (InboxKind::Assigned | InboxKind::Answer, InboxAction::Drop) => {
                             let creator = task.creator.clone();
                             self.assign(&task, creator)?;
@@ -1030,7 +1035,11 @@ impl Api for Mock {
             }
             Edit::Drafts { card, approve, rows } => {
                 for task in Edit::draft_tasks(&card, &rows) {
-                    self.set_status(&task, if approve { Status::Todo } else { Status::Trash });
+                    if let Some(status) = card.bundle_status(&task, approve) {
+                        self.set_status(&task, status);
+                    } else if !approve {
+                        self.assign(&task, task.creator.clone())?;
+                    }
                 }
                 // The mock keeps the server's rows; the snapshot groups what is left.
                 self.data.inbox.retain(|row| !rows.contains(&row.id));

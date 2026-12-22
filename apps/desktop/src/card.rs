@@ -46,6 +46,8 @@ pub enum Run {
     Drafts(bool, Vec<String>),
     /// A step inside a burst card: untick every draft.
     Untick,
+    /// Open the card's task; the card stays.
+    Open,
     /// A meeting card's answer (`meeting.*`).
     Meeting(MeetingRun),
 }
@@ -249,6 +251,16 @@ impl State {
                 CardOption::new(m::web_inbox_accept(), task_run(Accept)).primary().right(),
                 CardOption::new(m::web_inbox_discard(), task_run(Drop)).danger().left(),
             ],
+            // The task stands still until this is resolved: opening it does not clear the card.
+            InboxKind::Mention if item.blocker_names_you() => {
+                let mut open = CardOption::new(m::web_inbox_open(), Run::Open);
+                open.step = true;
+                vec![
+                    CardOption::new(m::web_inbox_option_resolved(), task_run(InboxAction::Resolve)).hint(m::web_inbox_option_resolved_hint()).primary().right(),
+                    open,
+                    CardOption::new(m::web_inbox_mark_read(), task_run(Drop)),
+                ]
+            }
             InboxKind::Mention => vec![
                 CardOption::new(m::web_inbox_open(), task_run(Accept)).primary(),
                 CardOption::new(m::web_inbox_mark_read(), task_run(Drop)).right(),
@@ -298,6 +310,30 @@ impl State {
         let chosen = self.burst_ticked(item);
         let rest: Vec<String> = all.iter().filter(|id| !chosen.contains(id)).cloned().collect();
         let drafts = |count: usize| m::web_inbox_drafts(count as i64);
+        // One sender's tasks: all are accepted in one step, a ticked one can be handed back.
+        if item.is_assignments() {
+            if chosen.is_empty() {
+                return vec![
+                    CardOption::new(m::web_inbox_assignments_accept_all(), Run::Drafts(true, all.clone()))
+                        .hint(m::web_inbox_tasks(all.len() as i64))
+                        .primary()
+                        .right(),
+                ];
+            }
+            let mut untick = CardOption::new(m::web_inbox_clear_selection(), Run::Untick);
+            untick.step = true;
+            return vec![
+                CardOption::new(m::web_inbox_assignments_accept(chosen.len()), Run::Drafts(true, chosen.clone()))
+                    .hint(if rest.is_empty() { m::dates_today() } else { m::web_inbox_rest_stays() })
+                    .primary()
+                    .right(),
+                CardOption::new(m::web_inbox_assignments_hand_back(chosen.len()), Run::Drafts(false, chosen))
+                    .hint(m::web_inbox_option_to_sender())
+                    .left()
+                    .armed(),
+                untick,
+            ];
+        }
         if !chosen.is_empty() && chosen.len() < all.len() {
             let mut untick = CardOption::new(m::web_inbox_clear_selection(), Run::Untick);
             untick.step = true;
@@ -346,6 +382,9 @@ impl State {
 
 /// "47 drafts from @agent".
 pub fn burst_title(item: &InboxItem) -> String {
+    if item.is_assignments() {
+        return m::web_inbox_assignments(item.rows.len() as i64, format!("@{}", item.from.as_deref().unwrap_or_default()));
+    }
     m::inbox_draft_bundle(item.from.as_deref().unwrap_or("agent"), item.rows.len() as i64)
 }
 
@@ -386,8 +425,10 @@ pub fn burst_preview(item: &InboxItem) -> Vec<String> {
 /// The line under a burst: what to do, or what is ticked.
 pub fn burst_ask(state: &State, item: &InboxItem) -> String {
     let chosen = state.burst_ticked(item).len();
-    if chosen > 0 && chosen < item.rows.len() {
+    if chosen > 0 && (item.is_assignments() || chosen < item.rows.len()) {
         m::web_inbox_burst_picked(chosen, item.rows.len() - chosen)
+    } else if item.is_assignments() {
+        m::web_inbox_ask_assignments().into()
     } else {
         m::web_inbox_burst_ask().into()
     }
@@ -426,6 +467,83 @@ mod tests {
         state.bring_card(id);
         state.assume_presented();
         assert_eq!(state.card().unwrap().id, id);
+    }
+
+    /// One sender's tasks beside a blocker that names the person, as the server stamps them.
+    fn from_a_colleague() -> State {
+        let row = |num: u32, kind: InboxKind, card: &str| InboxItem {
+            id: format!("row-{num}"),
+            kind,
+            card: card.into(),
+            from: Some("toni".into()),
+            from_kind: Some("human".into()),
+            created_at: Some(format!("2026-12-01T0{num}:00:00Z")),
+            task: Some(crate::api::Task { id: format!("t{num}"), num, title: format!("Aufgabe {num}"), ..Default::default() }),
+            ..Default::default()
+        };
+        let mut blocked = row(9, InboxKind::Mention, "mention:c9");
+        blocked.comment_id = Some("c9".into());
+        blocked.comment_kind = Some("blocker".into());
+        blocked.blocker = Some("@me muss freigeben".into());
+        let mut read = row(1, InboxKind::Mention, "mention:c1");
+        read.comment_kind = Some("comment".into());
+        let mut data = crate::api::Snapshot::default();
+        data.inbox = crate::api::cards(vec![
+            read,
+            row(2, InboxKind::Assigned, "assigned:toni"),
+            row(3, InboxKind::Assigned, "assigned:toni"),
+            row(4, InboxKind::Assigned, "task:t4"),
+            blocked,
+        ]);
+        let mut state = State::new();
+        state.model.replace(data);
+        state.model.show(Screen::Inbox);
+        state
+    }
+
+    #[test]
+    fn one_senders_tasks_are_one_card_accepted_together_or_handed_back_alone() {
+        let mut state = from_a_colleague();
+        assert_eq!(state.model.waiting(), 4);
+        let card = state.model.inbox().into_iter().find(|c| c.is_assignments()).cloned().unwrap();
+        assert_eq!(burst_title(&card), m::web_inbox_assignments(2, "@toni"));
+        let options = state.card_options(&card);
+        assert_eq!(options.len(), 1);
+        assert_eq!(options[0].run, Run::Drafts(true, vec!["row-2".into(), "row-3".into()]));
+        // One ticked: that one is taken or goes back, the other stays.
+        state.tick_draft(&card.id, "row-3");
+        let options = state.card_options(&card);
+        assert_eq!(options.iter().map(|o| o.run.clone()).collect::<Vec<_>>(), [
+            Run::Drafts(true, vec!["row-3".into()]),
+            Run::Drafts(false, vec!["row-3".into()]),
+            Run::Untick,
+        ]);
+        // Handing back trashes nothing; accepting only moves a task out of the backlog.
+        let task = |status| crate::api::Task { status, ..Default::default() };
+        use crate::api::Status::{Backlog, Todo};
+        assert_eq!(card.bundle_status(&task(Todo), false), None);
+        assert_eq!(card.bundle_status(&task(Todo), true), None);
+        assert_eq!(card.bundle_status(&task(Backlog), true), Some(Todo));
+        // A single assignment is the card it always was.
+        let single = state.model.inbox().into_iter().find(|c| c.card == "task:t4").cloned().unwrap();
+        assert_eq!(state.card_options(&single).len(), 4);
+    }
+
+    #[test]
+    fn a_blocker_that_names_the_person_comes_first_and_is_resolved_on_the_card() {
+        let state = from_a_colleague();
+        let pile = state.model.inbox();
+        assert_eq!(pile[0].card, "mention:c9");
+        assert!(requests::waiting(pile[0]));
+        let options = state.card_options(pile[0]);
+        assert_eq!(options.iter().map(|o| o.run.clone()).collect::<Vec<_>>(), [
+            Run::Task(InboxAction::Resolve), Run::Open, Run::Task(InboxAction::Drop),
+        ]);
+        // Opening the task leaves the card; an ordinary mention stays as it was.
+        assert!(options[1].step);
+        let mention = pile.into_iter().find(|c| c.card == "mention:c1").unwrap();
+        assert!(!requests::waiting(mention));
+        assert_eq!(state.card_options(mention).len(), 2);
     }
 
     #[test]

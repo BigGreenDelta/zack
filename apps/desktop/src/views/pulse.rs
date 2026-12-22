@@ -4,9 +4,12 @@ use crate::api::pulse::PulseTask;
 
 pub(super) fn strip(state: &State) -> Option<El> {
     let pulse = state.pulse.shown()?;
-    let (done, free) = (&pulse.completed_by_agents, &pulse.unblocked);
+    let (done, free): (Vec<_>, Vec<_>) = (pulse.done().collect(), pulse.unblocked.iter().collect());
     let summary = [
-        (!done.is_empty()).then(|| messages::web_tasks_pulse_done(done.len())),
+        (!done.is_empty()).then(|| match pulse.completed_by_people.is_empty() {
+            true => messages::web_tasks_pulse_done(done.len()),
+            false => messages::web_tasks_pulse_done_all(done.len()),
+        }),
         (!free.is_empty()).then(|| messages::web_tasks_pulse_unblocked(free.len())),
     ]
     .into_iter()
@@ -53,13 +56,13 @@ pub(super) fn strip(state: &State) -> Option<El> {
     let mut strip = col().key("pulse").role("region").label(messages::web_tasks_pulse_label()).w_full().gap(8.0).pb(12.0).child(line_row);
     if open {
         strip = strip
-            .children((!done.is_empty()).then(|| group(messages::web_tasks_pulse_done_group(), done)))
-            .children((!free.is_empty()).then(|| group(messages::web_tasks_pulse_unblocked_group(), free)));
+            .children((!done.is_empty()).then(|| group(messages::web_tasks_pulse_done_group(), &done)))
+            .children((!free.is_empty()).then(|| group(messages::web_tasks_pulse_unblocked_group(), &free)));
     }
     Some(strip)
 }
 
-fn group(title: &str, tasks: &[PulseTask]) -> El {
+fn group(title: &str, tasks: &[&PulseTask]) -> El {
     let rows = tasks.iter().map(|task| {
         let num = task.num;
         row()

@@ -118,8 +118,31 @@ fn own_agent_assignment(row: &InboxItem, data: &Snapshot) -> bool {
     owner == data.me.id || Some(owner) == assignee_owner
 }
 
-/// Drafts one agent made for the person in one go are one card (`groupBursts`).
+/// Drafts one agent made for the person in one go are one card, and so are the tasks one
+/// sender put on their list (`groupBursts`).
 pub fn group_bursts(mut rows: Vec<InboxItem>) -> Vec<InboxItem> {
+    let mut senders: Vec<(String, Vec<usize>)> = Vec::new();
+    for (index, row) in rows.iter().enumerate() {
+        let (Some(task), Some(from)) = (&row.task, &row.from) else { continue };
+        let question = task.answer.is_none() && task.options.as_ref().is_some_and(|options| !options.is_empty());
+        if row.kind != InboxKind::Assigned
+            || row.role != Role::Blocker
+            || row.comment_id.is_some()
+            || question
+            || rows.iter().filter(|other| other.card == row.card).count() > 1
+        {
+            continue;
+        }
+        match senders.iter_mut().find(|(sender, _)| sender == from) {
+            Some((_, party)) => party.push(index),
+            None => senders.push((from.clone(), vec![index])),
+        }
+    }
+    for (from, party) in senders.into_iter().filter(|(_, party)| party.len() > 1) {
+        for index in party {
+            rows[index].card = format!("assigned:{from}");
+        }
+    }
     let mut parties: Vec<((String, String), Vec<usize>)> = Vec::new();
     for (index, row) in rows.iter().enumerate() {
         let (Some(task), Some(from), Some(_)) = (&row.task, &row.from, &row.created_at) else { continue };
