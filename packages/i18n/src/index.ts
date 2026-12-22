@@ -1,5 +1,5 @@
 import { loadLanguage, tables } from "#tables";
-import { defaultLanguage, type Language, languages } from "./languages.ts";
+import { type Language, languages } from "./languages.ts";
 import type { Table } from "./tables.ts";
 
 export { loadLanguage };
@@ -47,9 +47,11 @@ export function t<K extends WithParams>(
   params: MessageParams<K>,
 ): string;
 export function t(language: Language, key: string, params?: unknown): string {
-  const entry = (tables[language] ?? tables[defaultLanguage])[
-    key as MessageKey
-  ] as string | ((p: unknown) => string);
+  // In a browser a language may not be loaded: the other one beats no text.
+  const entry = (tables[language]?.[key as MessageKey] ??
+    languages.map((other) => tables[other][key as MessageKey]).find(Boolean)) as
+    | string
+    | ((p: unknown) => string);
   return typeof entry === "function" ? entry(params) : entry;
 }
 

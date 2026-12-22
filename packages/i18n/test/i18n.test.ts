@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { extractRust } from "../scripts/extract-rust.ts";
 import { extractWeb } from "../scripts/extract-web.ts";
 import { check, rustFnSpan } from "../scripts/tools.ts";
@@ -45,6 +45,12 @@ describe("the catalogue", () => {
     await browser.loadLanguage("de");
     expect(browser.tables.de["login.title"]).toBe("Bei Zack anmelden");
     expect(browser.tables.en["login.title"]).toBeUndefined();
+    // Asked for the one that is not there, `t` answers in the one that is.
+    vi.resetModules();
+    vi.doMock("#tables", () => browser);
+    const { t: inBrowser } = await import("../src/index.ts");
+    expect(inBrowser("en", "login.title")).toBe("Bei Zack anmelden");
+    vi.doUnmock("#tables");
   });
 
   it("keeps built-in playbook copy out of the retired webIdeas template namespace", () => {

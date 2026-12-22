@@ -47,19 +47,19 @@ const resolveOnServer = createServerOnlyFn(async (): Promise<Language> => {
   return readLanguage(own, workspace, asked);
 });
 
-// Pages that compare stored text with its original in either language:
-// built-in playbooks and next steps, and why a meeting could not be read.
-const comparesLanguages = /^\/(?:ideen|meetings)(?:\/|$)/;
+// Pages that need both. Ideas and meetings compare stored text with its
+// original in either language; an invitation is worded for its recipient.
+const needsBoth = /^\/(?:ideen|meetings|willkommen)(?:\/|$)/;
 
 /**
  * The page's language. In the browser it also waits for the messages: only
- * one language is downloaded, or both where a page compares them.
+ * one language is downloaded, or both where a page needs them.
  */
 export const requestLanguage = createIsomorphicFn()
   .server((_pathname?: string) => resolveOnServer())
   .client(async (pathname = "") => {
     const language = documentLanguage();
-    await (comparesLanguages.test(pathname)
+    await (needsBoth.test(pathname)
       ? loadAllLanguages()
       : loadLanguage(language));
     return language;
