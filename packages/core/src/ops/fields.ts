@@ -580,6 +580,25 @@ export async function expiryDecider(ctx: RunContext, task: Task) {
     ? maker.id
     : reviewers(ctx, task);
 }
+/** Who can act on a blocker that names nobody; never whoever raised it. */
+export async function blockerFor(
+  ctx: RunContext,
+  task: Task,
+  authorId: string | null,
+) {
+  const holder =
+    task.assigneeId &&
+    (await ctx.db.query.actor.findFirst({
+      where: and(
+        eq(s.actor.id, task.assigneeId),
+        eq(s.actor.kind, "human"),
+        isNull(s.actor.disabledAt),
+      ),
+    }));
+  return [holder, await giver(ctx, task)].find(
+    (person) => person && person.id !== authorId,
+  );
+}
 /**
  * Whoever a comment names gets a card. A blocker that names no person goes to
  * the one who can act: the person whose task it stops, else whoever gave it.
@@ -637,18 +656,7 @@ export async function addComment(
     }
   }
   if (comment.kind === "blocker" && !reachedPerson) {
-    const holder =
-      task.assigneeId &&
-      (await ctx.db.query.actor.findFirst({
-        where: and(
-          eq(s.actor.id, task.assigneeId),
-          eq(s.actor.kind, "human"),
-          isNull(s.actor.disabledAt),
-        ),
-      }));
-    const who = [holder, await giver(ctx, task)].find(
-      (person) => person && person.id !== ctx.actor.id,
-    );
+    const who = await blockerFor(ctx, task, ctx.actor.id);
     if (who) {
       await notify(ctx, task, "blocker", who.id, comment.id);
       mentions?.notified.push(who.handle);

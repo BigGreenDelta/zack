@@ -455,6 +455,29 @@ describe("a person who is switched off or removed", () => {
     );
   });
 
+  it("adds nobody to a blocker while another person it names can act", async () => {
+    const task = await give(toni, toni, "Standplan");
+    await callOp(ctx(toni), "task.block", {
+      id: task.num,
+      text: "@jonas or @olga, please release the plan.",
+    });
+    const third = await give(jonas, toni, "Katalog");
+    await callOp(ctx(helper), "task.block", {
+      id: third.num,
+      text: "@jonas the photos are missing.",
+    });
+    await callOp(ctx(owner), "actor.update", {
+      handle: "jonas",
+      disabled: true,
+    });
+    expect(await about(owner, task.num)).toHaveLength(1);
+    expect(await about(toni, task.num)).toEqual([]);
+    // Named alone, it goes on to the person whose task it stops.
+    expect(
+      (await about(toni, third.num)).map(({ commentKind }) => commentKind),
+    ).toContain("blocker");
+  });
+
   it("keeps a review alive when its reviewer is removed", async () => {
     const review = await give(jonas, toni, "Bericht");
     await callOp(ctx(toni), "task.status", {

@@ -7,6 +7,7 @@ import { languageOfActor } from "../language.ts";
 import { getConfiguredPush, sendPush } from "../push.ts";
 import type { Actor, RunContext } from "./define.ts";
 import {
+  blockerFor,
   clearTaskInbox,
   giver,
   notify,
@@ -206,15 +207,20 @@ export async function passOnDecisions(
     const next =
       kind === "expiry"
         ? await reviewers(ctx, row.task)
-        : (await giver(ctx, row.task))?.id;
-    // Whoever raised the blocker needs no card about it.
-    if (!next || next === row.authorId) continue;
+        : kind === "mention"
+          ? (await blockerFor(ctx, row.task, row.authorId))?.id
+          : (await giver(ctx, row.task))?.id;
+    if (!next) continue;
     const [there] = await ctx.db
       .select({ id: s.inboxItem.id })
       .from(s.inboxItem)
+      .innerJoin(s.actor, eq(s.actor.id, s.inboxItem.actorId))
       .where(
         and(
-          eq(s.inboxItem.actorId, next),
+          // A blocker may name several people: one who still can act is enough.
+          kind === "mention"
+            ? and(eq(s.actor.kind, "human"), isNull(s.actor.disabledAt))
+            : eq(s.inboxItem.actorId, next),
           eq(s.inboxItem.taskId, row.task.id),
           eq(s.inboxItem.kind, kind),
           isNull(s.inboxItem.clearedAt),
