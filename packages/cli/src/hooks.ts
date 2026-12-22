@@ -1,13 +1,14 @@
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { lstat, readFile, realpath } from "node:fs/promises";
+import { lstat, readFile, realpath, stat } from "node:fs/promises";
 import { homedir, hostname } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import type { OpInput, OpOutput } from "@zack/core";
 import { t } from "@zack/i18n";
 import { getCredentials, invoke, profile, readJson } from "./client.ts";
 import { Usage } from "./commands.ts";
-import { mkdir, rename, rm, writeFile } from "./home-fs.ts";
+import { mkdir, open, rename, rm, writeFile } from "./home-fs.ts";
 import { shouldSilence } from "./hook-events.ts";
 import { hookCache } from "./hook-runtime.ts";
 
@@ -157,6 +158,7 @@ type Hook = {
   tool_use_id?: string;
   turn_id?: string;
   notification_type?: string;
+  transcript_path?: string;
   tool_input?: {
     questions?: {
       question: string;
@@ -166,7 +168,97 @@ type Hook = {
   };
 };
 
-export async function reportHook(harness: Harness, raw: string) {
+/** A prompt only its terminal can answer, and where its session writes. */
+export type TerminalPrompt = {
+  card: OpInput<"request.prompt">;
+  transcript?: string;
+};
+
+/** How long a person has to answer in the terminal before a card is made. */
+const patience = { settle: 2_000, wait: 60_000, poll: 5_000 };
+
+/**
+ * Whether the session wrote an entry after `from`. A hook is not told that
+ * its prompt was answered, but the session then goes on, and its transcript
+ * grows by the tool's result or the next message. Lines without a timestamp
+ * are the harness's own bookkeeping. Nothing read here leaves the machine.
+ */
+async function wroteSince(path: string, from: number) {
+  const size = (await stat(path).catch(() => null))?.size ?? from;
+  if (size === from) return false;
+  if (size < from) return true;
+  const file = await open(path, "r");
+  try {
+    const bytes = Buffer.alloc(Math.min(size - from, 1024 * 1024));
+    const { bytesRead } = await file.read(bytes, 0, bytes.length, from);
+    return bytes
+      .subarray(0, bytesRead)
+      .toString("utf8")
+      .split("\n")
+      .filter((line) => line.trim())
+      .some((line) => {
+        try {
+          return !!JSON.parse(line).timestamp;
+        } catch {
+          return true;
+        }
+      });
+  } finally {
+    await file.close();
+  }
+}
+
+/**
+ * Makes the card for a terminal prompt that nobody answered within `wait`.
+ * Runs in its own process: the hook itself must return at once.
+ */
+export async function reportUnanswered(
+  { card, transcript }: TerminalPrompt,
+  { settle, wait, poll } = patience,
+) {
+  // The harness still writes the call it asks about.
+  await delay(settle);
+  const from = transcript
+    ? ((await stat(transcript).catch(() => null))?.size ?? 0)
+    : 0;
+  for (const end = Date.now() + wait; Date.now() < end; ) {
+    await delay(Math.min(poll, Math.max(1, end - Date.now())));
+    if (transcript && (await wroteSince(transcript, from))) return;
+  }
+  const credential = await getCredentials(AbortSignal.timeout(5000));
+  if (!credential) return;
+  try {
+    await invoke(credential, "request.prompt", card);
+  } catch (error) {
+    // A server from before `since` refuses a field it does not know.
+    if (!isValidation(error)) throw error;
+    const { since: _since, ...known } = card;
+    await invoke(credential, "request.prompt", known);
+  }
+}
+
+const isValidation = (error: unknown) =>
+  error instanceof Error && "code" in error && error.code === "validation";
+
+function reportLater(harness: Harness, prompt: TerminalPrompt) {
+  const child = spawn(
+    process.execPath,
+    [process.argv[1], "__zack-request-hook", harness, profile(), "unanswered"],
+    { detached: true, stdio: ["pipe", "ignore", "ignore"], windowsHide: true },
+  );
+  child.on("error", () => undefined);
+  child.unref();
+  return new Promise<void>((done) => {
+    child.stdin.on("error", () => done());
+    child.stdin.end(JSON.stringify(prompt), () => done());
+  });
+}
+
+export async function reportHook(
+  harness: Harness,
+  raw: string,
+  later: (harness: Harness, prompt: TerminalPrompt) => unknown = reportLater,
+) {
   const input: Hook = JSON.parse(raw);
   if (
     !input ||
@@ -227,33 +319,28 @@ export async function reportHook(harness: Harness, raw: string) {
     cwd: input.cwd.slice(-240),
     session: input.session_id.slice(0, 120),
     label,
+    since: new Date().toISOString(),
   };
-  if (single) {
-    card.label = single.question;
-    card.choices = single.options.map((option) => option.label);
+  const terminal = () =>
+    later(harness, { card, transcript: input.transcript_path });
+  if (!single) {
+    await terminal();
+    return;
   }
   let row: OpOutput<"request.prompt">;
   try {
-    row = (await invoke(
-      credential,
-      "request.prompt",
-      card,
-    )) as OpOutput<"request.prompt">;
-  } catch (error) {
-    if (
-      !single ||
-      !(error instanceof Error) ||
-      !("code" in error) ||
-      error.code !== "validation"
-    )
-      return;
+    const { since: _since, ...asked } = card;
     row = (await invoke(credential, "request.prompt", {
-      ...card,
-      label,
-      choices: undefined,
+      ...asked,
+      label: single.question,
+      choices: single.options.map((option) => option.label),
     })) as OpOutput<"request.prompt">;
+  } catch (error) {
+    // Zack cannot show this question: it stays the terminal's.
+    if (isValidation(error)) await terminal();
+    return;
   }
-  if (!single || !row.prompt?.interactive) return;
+  if (!row.prompt?.interactive) return;
   while (row.state === "pending") {
     row = (await invoke(credential, "request.wait", {
       id: row.id,

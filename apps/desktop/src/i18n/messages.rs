@@ -5928,7 +5928,7 @@ pub fn desktop_requests_send_back() -> &'static str { desktop_requests_send_back
 pub fn desktop_requests_send_external_in(l: Lang) -> &'static str { match l { Lang::En => "Send externally", Lang::De => "Extern senden" } }
 pub fn desktop_requests_send_external() -> &'static str { desktop_requests_send_external_in(lang()) }
 #[allow(unused_variables)]
-pub fn desktop_requests_session_running_in<T0: std::fmt::Display>(l: Lang, v_who: T0) -> String { match l { Lang::En => [v_who.to_string(), ": a session is running. Nothing is waiting for you.".to_string()].concat(), Lang::De => [v_who.to_string(), ": eine Sitzung läuft. Nichts wartet auf dich.".to_string()].concat() } }
+pub fn desktop_requests_session_running_in<T0: std::fmt::Display>(l: Lang, v_who: T0) -> String { match l { Lang::En => [v_who.to_string(), ": a session is waiting in its terminal.".to_string()].concat(), Lang::De => [v_who.to_string(), ": eine Sitzung wartet in ihrem Terminal.".to_string()].concat() } }
 pub fn desktop_requests_session_running<T0: std::fmt::Display>(v_who: T0) -> String { desktop_requests_session_running_in(lang(), v_who) }
 pub fn desktop_requests_session_waiting_in(l: Lang) -> &'static str { match l { Lang::En => "Session waiting", Lang::De => "Sitzung wartet" } }
 pub fn desktop_requests_session_waiting() -> &'static str { desktop_requests_session_waiting_in(lang()) }
@@ -10527,6 +10527,9 @@ pub fn server_inbox_prompt_activity_in(l: Lang) -> &'static str { match l { Lang
 pub fn server_inbox_prompt_activity() -> &'static str { server_inbox_prompt_activity_in(lang()) }
 pub fn server_inbox_prompt_fallback_in(l: Lang) -> &'static str { match l { Lang::En => "Reply in the terminal.", Lang::De => "Bitte antworte im Terminal." } }
 pub fn server_inbox_prompt_fallback() -> &'static str { server_inbox_prompt_fallback_in(lang()) }
+#[allow(unused_variables)]
+pub fn server_inbox_prompt_waiting_in<T0: std::fmt::Display, T1: std::fmt::Display, T2: std::fmt::Display, T3: std::fmt::Display>(l: Lang, v_folder: T0, v_label: T1, v_machine: T2, v_time: T3) -> String { match l { Lang::En => [v_folder.to_string(), " on ".to_string(), v_machine.to_string(), " has been waiting since ".to_string(), v_time.to_string(), ": ".to_string(), v_label.to_string()].concat(), Lang::De => [v_folder.to_string(), " auf ".to_string(), v_machine.to_string(), " wartet seit ".to_string(), v_time.to_string(), ": ".to_string(), v_label.to_string()].concat() } }
+pub fn server_inbox_prompt_waiting<T0: std::fmt::Display, T1: std::fmt::Display, T2: std::fmt::Display, T3: std::fmt::Display>(v_folder: T0, v_label: T1, v_machine: T2, v_time: T3) -> String { server_inbox_prompt_waiting_in(lang(), v_folder, v_label, v_machine, v_time) }
 pub fn server_inbox_recovery_blocker_in(l: Lang) -> &'static str { match l { Lang::En => "Check the changes so far first.", Lang::De => "Prüfe zuerst die bisherigen Änderungen." } }
 pub fn server_inbox_recovery_blocker() -> &'static str { server_inbox_recovery_blocker_in(lang()) }
 pub fn server_inbox_recovery_fallback_in(l: Lang) -> &'static str { match l { Lang::En => "The task is waiting for your review.", Lang::De => "Die Aufgabe wartet auf deine Prüfung." } }
@@ -10936,6 +10939,9 @@ pub fn server_slack_approval_header<T0: std::fmt::Display>(v_author: T0) -> Stri
 pub fn server_slack_assigned_in<T0: std::fmt::Display, T1: std::fmt::Display>(l: Lang, v_by: T0, v_task: T1, v_who: &str) -> String { match l { Lang::En => [match v_who { "none" => ["*New for you*: ".to_string(), v_task.to_string()].concat(), _ => ["*New for you* from @".to_string(), v_by.to_string(), ": ".to_string(), v_task.to_string()].concat() }].concat(), Lang::De => [match v_who { "none" => ["*Neu für dich*: ".to_string(), v_task.to_string()].concat(), _ => ["*Neu für dich* von @".to_string(), v_by.to_string(), ": ".to_string(), v_task.to_string()].concat() }].concat() } }
 pub fn server_slack_assigned<T0: std::fmt::Display, T1: std::fmt::Display>(v_by: T0, v_task: T1, v_who: &str) -> String { server_slack_assigned_in(lang(), v_by, v_task, v_who) }
 #[allow(unused_variables)]
+pub fn server_slack_assignments_in<T0: std::fmt::Display, T1: std::fmt::Display>(l: Lang, v_count: i64, v_from: T0, v_url: T1) -> String { match l { Lang::En => ["• ".to_string(), { if v_count.abs() == 1 { [int(l, v_count), " task".to_string()].concat() } else { [int(l, v_count), " tasks".to_string()].concat() } }, " from @".to_string(), v_from.to_string(), ": <".to_string(), v_url.to_string(), "|accept in the Inbox>".to_string()].concat(), Lang::De => ["• ".to_string(), { if v_count.abs() == 1 { [int(l, v_count), " Aufgabe".to_string()].concat() } else { [int(l, v_count), " Aufgaben".to_string()].concat() } }, " von @".to_string(), v_from.to_string(), ": <".to_string(), v_url.to_string(), "|im Posteingang annehmen>".to_string()].concat() } }
+pub fn server_slack_assignments<T0: std::fmt::Display, T1: std::fmt::Display>(v_count: i64, v_from: T0, v_url: T1) -> String { server_slack_assignments_in(lang(), v_count, v_from, v_url) }
+#[allow(unused_variables)]
 pub fn server_slack_awaiting_approval_in<T0: std::fmt::Display, T1: std::fmt::Display>(l: Lang, v_by: T0, v_task: T1, v_who: &str) -> String { match l { Lang::En => [match v_who { "none" => ["*Awaiting your approval*: ".to_string(), v_task.to_string()].concat(), _ => ["*Awaiting your approval* from @".to_string(), v_by.to_string(), ": ".to_string(), v_task.to_string()].concat() }].concat(), Lang::De => [match v_who { "none" => ["*Wartet auf deine Freigabe*: ".to_string(), v_task.to_string()].concat(), _ => ["*Wartet auf deine Freigabe* von @".to_string(), v_by.to_string(), ": ".to_string(), v_task.to_string()].concat() }].concat() } }
 pub fn server_slack_awaiting_approval<T0: std::fmt::Display, T1: std::fmt::Display>(v_by: T0, v_task: T1, v_who: &str) -> String { server_slack_awaiting_approval_in(lang(), v_by, v_task, v_who) }
 pub fn server_slack_big_in(l: Lang) -> &'static str { match l { Lang::En => "big", Lang::De => "groß" } }
@@ -11134,6 +11140,8 @@ pub fn server_slack_refresh() -> &'static str { server_slack_refresh_in(lang()) 
 #[allow(unused_variables)]
 pub fn server_slack_request_header_in<T0: std::fmt::Display, T1: std::fmt::Display>(l: Lang, v_author: T0, v_kind: &str, v_target: T1, v_to: &str) -> String { match l { Lang::En => [match v_kind { "handoff" => [match v_to { "none" => ["*Handover from @".to_string(), v_author.to_string(), "*".to_string()].concat(), _ => ["*Handover from @".to_string(), v_author.to_string(), " to @".to_string(), v_target.to_string(), "*".to_string()].concat() }].concat(), _ => [match v_to { "none" => ["*Question from @".to_string(), v_author.to_string(), "*".to_string()].concat(), _ => ["*Question from @".to_string(), v_author.to_string(), " to @".to_string(), v_target.to_string(), "*".to_string()].concat() }].concat() }].concat(), Lang::De => [match v_kind { "handoff" => [match v_to { "none" => ["*Übergabe von @".to_string(), v_author.to_string(), "*".to_string()].concat(), _ => ["*Übergabe von @".to_string(), v_author.to_string(), " an @".to_string(), v_target.to_string(), "*".to_string()].concat() }].concat(), _ => [match v_to { "none" => ["*Frage von @".to_string(), v_author.to_string(), "*".to_string()].concat(), _ => ["*Frage von @".to_string(), v_author.to_string(), " an @".to_string(), v_target.to_string(), "*".to_string()].concat() }].concat() }].concat() } }
 pub fn server_slack_request_header<T0: std::fmt::Display, T1: std::fmt::Display>(v_author: T0, v_kind: &str, v_target: T1, v_to: &str) -> String { server_slack_request_header_in(lang(), v_author, v_kind, v_target, v_to) }
+pub fn server_slack_resolved_in(l: Lang) -> &'static str { match l { Lang::En => "Resolved", Lang::De => "Gelöst" } }
+pub fn server_slack_resolved() -> &'static str { server_slack_resolved_in(lang()) }
 pub fn server_slack_restart_own_only_in(l: Lang) -> &'static str { match l { Lang::En => "Only the person who asked can start this again.", Lang::De => "Das kann nur die Person neu starten, die gefragt hat." } }
 pub fn server_slack_restart_own_only() -> &'static str { server_slack_restart_own_only_in(lang()) }
 #[allow(unused_variables)]
@@ -14152,6 +14160,8 @@ pub fn web_inbox_and_more_in<T0: std::fmt::Display>(l: Lang, v_count: T0) -> Str
 pub fn web_inbox_and_more<T0: std::fmt::Display>(v_count: T0) -> String { web_inbox_and_more_in(lang(), v_count) }
 pub fn web_inbox_and_separator_in(l: Lang) -> &'static str { match l { Lang::En => " and ", Lang::De => " und " } }
 pub fn web_inbox_and_separator() -> &'static str { web_inbox_and_separator_in(lang()) }
+pub fn web_inbox_answer_anyway_in(l: Lang) -> &'static str { match l { Lang::En => "Answer anyway", Lang::De => "Trotzdem antworten" } }
+pub fn web_inbox_answer_anyway() -> &'static str { web_inbox_answer_anyway_in(lang()) }
 pub fn web_inbox_answer_in_terminal_in(l: Lang) -> &'static str { match l { Lang::En => "Reply in the terminal.", Lang::De => "Bitte antworte im Terminal." } }
 pub fn web_inbox_answer_in_terminal() -> &'static str { web_inbox_answer_in_terminal_in(lang()) }
 #[allow(unused_variables)]
@@ -14190,6 +14200,10 @@ pub fn web_inbox_ask_approval_in(l: Lang) -> &'static str { match l { Lang::En =
 pub fn web_inbox_ask_approval() -> &'static str { web_inbox_ask_approval_in(lang()) }
 pub fn web_inbox_ask_assigned_in(l: Lang) -> &'static str { match l { Lang::En => "Will you take this on?", Lang::De => "Übernimmst du das?" } }
 pub fn web_inbox_ask_assigned() -> &'static str { web_inbox_ask_assigned_in(lang()) }
+pub fn web_inbox_ask_assignments_in(l: Lang) -> &'static str { match l { Lang::En => "Will you take them all on?", Lang::De => "Übernimmst du alle?" } }
+pub fn web_inbox_ask_assignments() -> &'static str { web_inbox_ask_assignments_in(lang()) }
+pub fn web_inbox_ask_blocker_in(l: Lang) -> &'static str { match l { Lang::En => "Is this resolved?", Lang::De => "Ist das gelöst?" } }
+pub fn web_inbox_ask_blocker() -> &'static str { web_inbox_ask_blocker_in(lang()) }
 pub fn web_inbox_ask_draft_in(l: Lang) -> &'static str { match l { Lang::En => "Put it on your plan?", Lang::De => "Auf deinen Plan setzen?" } }
 pub fn web_inbox_ask_draft() -> &'static str { web_inbox_ask_draft_in(lang()) }
 pub fn web_inbox_ask_experiment_in(l: Lang) -> &'static str { match l { Lang::En => "Review experiment", Lang::De => "Experiment auswerten" } }
@@ -14217,6 +14231,25 @@ pub fn web_inbox_ask_suggestion() -> &'static str { web_inbox_ask_suggestion_in(
 #[allow(unused_variables)]
 pub fn web_inbox_assigned_to_in<T0: std::fmt::Display>(l: Lang, v_name: T0) -> String { match l { Lang::En => ["Assigned to ".to_string(), v_name.to_string()].concat(), Lang::De => ["Zugewiesen an ".to_string(), v_name.to_string()].concat() } }
 pub fn web_inbox_assigned_to<T0: std::fmt::Display>(v_name: T0) -> String { web_inbox_assigned_to_in(lang(), v_name) }
+#[allow(unused_variables)]
+pub fn web_inbox_assignments_in<T0: std::fmt::Display>(l: Lang, v_count: i64, v_who: T0) -> String { match l { Lang::En => [{ if v_count.abs() == 1 { [int(l, v_count), " task from ".to_string(), v_who.to_string()].concat() } else { [int(l, v_count), " tasks from ".to_string(), v_who.to_string()].concat() } }].concat(), Lang::De => [{ if v_count.abs() == 1 { [int(l, v_count), " Aufgabe von ".to_string(), v_who.to_string()].concat() } else { [int(l, v_count), " Aufgaben von ".to_string(), v_who.to_string()].concat() } }].concat() } }
+pub fn web_inbox_assignments<T0: std::fmt::Display>(v_count: i64, v_who: T0) -> String { web_inbox_assignments_in(lang(), v_count, v_who) }
+#[allow(unused_variables)]
+pub fn web_inbox_assignments_accept_in<T0: std::fmt::Display>(l: Lang, v_count: T0) -> String { match l { Lang::En => ["Accept ".to_string(), v_count.to_string()].concat(), Lang::De => [v_count.to_string(), " annehmen".to_string()].concat() } }
+pub fn web_inbox_assignments_accept<T0: std::fmt::Display>(v_count: T0) -> String { web_inbox_assignments_accept_in(lang(), v_count) }
+pub fn web_inbox_assignments_accept_all_in(l: Lang) -> &'static str { match l { Lang::En => "Accept all", Lang::De => "Alle annehmen" } }
+pub fn web_inbox_assignments_accept_all() -> &'static str { web_inbox_assignments_accept_all_in(lang()) }
+#[allow(unused_variables)]
+pub fn web_inbox_assignments_accepted_in(l: Lang, v_count: i64) -> String { match l { Lang::En => [{ if v_count.abs() == 1 { [int(l, v_count), " task accepted".to_string()].concat() } else { [int(l, v_count), " tasks accepted".to_string()].concat() } }].concat(), Lang::De => [{ if v_count.abs() == 1 { [int(l, v_count), " Aufgabe angenommen".to_string()].concat() } else { [int(l, v_count), " Aufgaben angenommen".to_string()].concat() } }].concat() } }
+pub fn web_inbox_assignments_accepted(v_count: i64) -> String { web_inbox_assignments_accepted_in(lang(), v_count) }
+#[allow(unused_variables)]
+pub fn web_inbox_assignments_hand_back_in<T0: std::fmt::Display>(l: Lang, v_count: T0) -> String { match l { Lang::En => ["Hand back ".to_string(), v_count.to_string()].concat(), Lang::De => [v_count.to_string(), " zurückgeben".to_string()].concat() } }
+pub fn web_inbox_assignments_hand_back<T0: std::fmt::Display>(v_count: T0) -> String { web_inbox_assignments_hand_back_in(lang(), v_count) }
+#[allow(unused_variables)]
+pub fn web_inbox_assignments_handed_back_in(l: Lang, v_count: i64) -> String { match l { Lang::En => [{ if v_count.abs() == 1 { [int(l, v_count), " task handed back".to_string()].concat() } else { [int(l, v_count), " tasks handed back".to_string()].concat() } }].concat(), Lang::De => [{ if v_count.abs() == 1 { [int(l, v_count), " Aufgabe zurückgegeben".to_string()].concat() } else { [int(l, v_count), " Aufgaben zurückgegeben".to_string()].concat() } }].concat() } }
+pub fn web_inbox_assignments_handed_back(v_count: i64) -> String { web_inbox_assignments_handed_back_in(lang(), v_count) }
+pub fn web_inbox_assignments_hint_in(l: Lang) -> &'static str { match l { Lang::En => "Tick tasks to accept or hand back only those. Space selects, 1 to 3 decides.", Lang::De => "Hake Aufgaben an, um nur diese anzunehmen oder zurückzugeben. Mit Space wählst du, mit 1 bis 3 entscheidest du." } }
+pub fn web_inbox_assignments_hint() -> &'static str { web_inbox_assignments_hint_in(lang()) }
 pub fn web_inbox_back_in(l: Lang) -> &'static str { match l { Lang::En => "Back", Lang::De => "Zurück" } }
 pub fn web_inbox_back() -> &'static str { web_inbox_back_in(lang()) }
 pub fn web_inbox_block_delivery_in(l: Lang) -> &'static str { match l { Lang::En => "Block delivery", Lang::De => "Lieferung sperren" } }
@@ -14322,6 +14355,8 @@ pub fn web_inbox_detail_question_in(l: Lang) -> &'static str { match l { Lang::E
 pub fn web_inbox_detail_question() -> &'static str { web_inbox_detail_question_in(lang()) }
 pub fn web_inbox_detail_reason_in(l: Lang) -> &'static str { match l { Lang::En => "Why it asks", Lang::De => "Warum gefragt" } }
 pub fn web_inbox_detail_reason() -> &'static str { web_inbox_detail_reason_in(lang()) }
+pub fn web_inbox_detail_session_in(l: Lang) -> &'static str { match l { Lang::En => "Where", Lang::De => "Wo" } }
+pub fn web_inbox_detail_session() -> &'static str { web_inbox_detail_session_in(lang()) }
 pub fn web_inbox_details_in(l: Lang) -> &'static str { match l { Lang::En => "Details", Lang::De => "Details" } }
 pub fn web_inbox_details() -> &'static str { web_inbox_details_in(lang()) }
 pub fn web_inbox_digest_dormant_in(l: Lang) -> &'static str { match l { Lang::En => "Dormant", Lang::De => "Ruhend" } }
@@ -14402,6 +14437,8 @@ pub fn web_inbox_eyebrow_ask_in(l: Lang) -> &'static str { match l { Lang::En =>
 pub fn web_inbox_eyebrow_ask() -> &'static str { web_inbox_eyebrow_ask_in(lang()) }
 pub fn web_inbox_eyebrow_assigned_in(l: Lang) -> &'static str { match l { Lang::En => "New for you", Lang::De => "Neu für dich" } }
 pub fn web_inbox_eyebrow_assigned() -> &'static str { web_inbox_eyebrow_assigned_in(lang()) }
+pub fn web_inbox_eyebrow_blocker_in(l: Lang) -> &'static str { match l { Lang::En => "Blocked on you", Lang::De => "Wartet auf dich" } }
+pub fn web_inbox_eyebrow_blocker() -> &'static str { web_inbox_eyebrow_blocker_in(lang()) }
 pub fn web_inbox_eyebrow_clarify_in(l: Lang) -> &'static str { match l { Lang::En => "Clarify the task", Lang::De => "Auftrag klären" } }
 pub fn web_inbox_eyebrow_clarify() -> &'static str { web_inbox_eyebrow_clarify_in(lang()) }
 pub fn web_inbox_eyebrow_draft_in(l: Lang) -> &'static str { match l { Lang::En => "Draft", Lang::De => "Entwurf" } }
@@ -14677,6 +14714,10 @@ pub fn web_inbox_option_pass_on_in(l: Lang) -> &'static str { match l { Lang::En
 pub fn web_inbox_option_pass_on() -> &'static str { web_inbox_option_pass_on_in(lang()) }
 pub fn web_inbox_option_put_on_plan_in(l: Lang) -> &'static str { match l { Lang::En => "Put on the plan", Lang::De => "Auf den Plan setzen" } }
 pub fn web_inbox_option_put_on_plan() -> &'static str { web_inbox_option_put_on_plan_in(lang()) }
+pub fn web_inbox_option_resolved_in(l: Lang) -> &'static str { match l { Lang::En => "Resolved", Lang::De => "Gelöst" } }
+pub fn web_inbox_option_resolved() -> &'static str { web_inbox_option_resolved_in(lang()) }
+pub fn web_inbox_option_resolved_hint_in(l: Lang) -> &'static str { match l { Lang::En => "work goes on", Lang::De => "geht weiter" } }
+pub fn web_inbox_option_resolved_hint() -> &'static str { web_inbox_option_resolved_hint_in(lang()) }
 pub fn web_inbox_option_sign_off_in(l: Lang) -> &'static str { match l { Lang::En => "Sign off", Lang::De => "Abnehmen" } }
 pub fn web_inbox_option_sign_off() -> &'static str { web_inbox_option_sign_off_in(lang()) }
 pub fn web_inbox_option_starts_nothing_in(l: Lang) -> &'static str { match l { Lang::En => "Starts nothing", Lang::De => "Startet nichts" } }
@@ -14903,6 +14944,8 @@ pub fn web_inbox_undo_kept_parked() -> &'static str { web_inbox_undo_kept_parked
 #[allow(unused_variables)]
 pub fn web_inbox_undo_passed_to_in<T0: std::fmt::Display>(l: Lang, v_to: T0) -> String { match l { Lang::En => ["Passed on to @".to_string(), v_to.to_string()].concat(), Lang::De => ["Weitergegeben an @".to_string(), v_to.to_string()].concat() } }
 pub fn web_inbox_undo_passed_to<T0: std::fmt::Display>(v_to: T0) -> String { web_inbox_undo_passed_to_in(lang(), v_to) }
+pub fn web_inbox_undo_resolved_in(l: Lang) -> &'static str { match l { Lang::En => "Blocker cleared", Lang::De => "Blockade gelöst" } }
+pub fn web_inbox_undo_resolved() -> &'static str { web_inbox_undo_resolved_in(lang()) }
 pub fn web_inbox_undo_suggestion_applied_in(l: Lang) -> &'static str { match l { Lang::En => "Suggestion accepted", Lang::De => "Vorschlag übernommen" } }
 pub fn web_inbox_undo_suggestion_applied() -> &'static str { web_inbox_undo_suggestion_applied_in(lang()) }
 pub fn web_inbox_undo_suggestion_dismissed_in(l: Lang) -> &'static str { match l { Lang::En => "Suggestion discarded", Lang::De => "Vorschlag verworfen" } }
@@ -14971,6 +15014,12 @@ pub fn web_inbox_why_approval<T0: std::fmt::Display>(v_who: T0) -> String { web_
 pub fn web_inbox_why_assigned_in<T0: std::fmt::Display>(l: Lang, v_who: T0) -> String { match l { Lang::En => [v_who.to_string(), " gave you this task.".to_string()].concat(), Lang::De => [v_who.to_string(), " hat dir diese Aufgabe gegeben.".to_string()].concat() } }
 pub fn web_inbox_why_assigned<T0: std::fmt::Display>(v_who: T0) -> String { web_inbox_why_assigned_in(lang(), v_who) }
 #[allow(unused_variables)]
+pub fn web_inbox_why_assignments_in<T0: std::fmt::Display>(l: Lang, v_who: T0) -> String { match l { Lang::En => [v_who.to_string(), " gave you these tasks. They are already on your list.".to_string()].concat(), Lang::De => [v_who.to_string(), " hat dir diese Aufgaben gegeben. Sie stehen schon in deiner Liste.".to_string()].concat() } }
+pub fn web_inbox_why_assignments<T0: std::fmt::Display>(v_who: T0) -> String { web_inbox_why_assignments_in(lang(), v_who) }
+#[allow(unused_variables)]
+pub fn web_inbox_why_blocker_in<T0: std::fmt::Display>(l: Lang, v_who: T0) -> String { match l { Lang::En => [v_who.to_string(), " can’t continue without you.".to_string()].concat(), Lang::De => [v_who.to_string(), " kommt ohne dich nicht weiter.".to_string()].concat() } }
+pub fn web_inbox_why_blocker<T0: std::fmt::Display>(v_who: T0) -> String { web_inbox_why_blocker_in(lang(), v_who) }
+#[allow(unused_variables)]
 pub fn web_inbox_why_clarify_in<T0: std::fmt::Display>(l: Lang, v_who: T0) -> String { match l { Lang::En => [v_who.to_string(), " needs a decision to continue.".to_string()].concat(), Lang::De => [v_who.to_string(), " braucht eine Entscheidung, bevor es weitergeht.".to_string()].concat() } }
 pub fn web_inbox_why_clarify<T0: std::fmt::Display>(v_who: T0) -> String { web_inbox_why_clarify_in(lang(), v_who) }
 #[allow(unused_variables)]
@@ -14995,6 +15044,9 @@ pub fn web_inbox_why_idea_suggestion<T0: std::fmt::Display>(v_who: T0) -> String
 pub fn web_inbox_why_irreversible_in<T0: std::fmt::Display>(l: Lang, v_who: T0) -> String { match l { Lang::En => [v_who.to_string(), " is waiting for you before taking an irreversible step.".to_string()].concat(), Lang::De => [v_who.to_string(), " will einen Schritt tun, der sich nicht zurücknehmen lässt, und wartet auf dich.".to_string()].concat() } }
 pub fn web_inbox_why_irreversible<T0: std::fmt::Display>(v_who: T0) -> String { web_inbox_why_irreversible_in(lang(), v_who) }
 #[allow(unused_variables)]
+pub fn web_inbox_why_late_in<T0: std::fmt::Display>(l: Lang, v_who: T0) -> String { match l { Lang::En => [v_who.to_string(), " went on without your reply. A late one still arrives.".to_string()].concat(), Lang::De => [v_who.to_string(), " hat ohne deine Antwort weitergemacht. Eine späte Antwort kommt noch an.".to_string()].concat() } }
+pub fn web_inbox_why_late<T0: std::fmt::Display>(v_who: T0) -> String { web_inbox_why_late_in(lang(), v_who) }
+#[allow(unused_variables)]
 pub fn web_inbox_why_mention_in<T0: std::fmt::Display>(l: Lang, v_who: T0) -> String { match l { Lang::En => [v_who.to_string(), " mentioned you. Nothing waits for you.".to_string()].concat(), Lang::De => [v_who.to_string(), " hat dich erwähnt. Nichts wartet auf dich.".to_string()].concat() } }
 pub fn web_inbox_why_mention<T0: std::fmt::Display>(v_who: T0) -> String { web_inbox_why_mention_in(lang(), v_who) }
 #[allow(unused_variables)]
@@ -15004,7 +15056,7 @@ pub fn web_inbox_why_note<T0: std::fmt::Display>(v_who: T0) -> String { web_inbo
 pub fn web_inbox_why_placed_in<T0: std::fmt::Display>(l: Lang, v_who: T0) -> String { match l { Lang::En => [v_who.to_string(), " created this for you. Nothing waits for you.".to_string()].concat(), Lang::De => [v_who.to_string(), " hat das für dich angelegt. Nichts wartet auf dich.".to_string()].concat() } }
 pub fn web_inbox_why_placed<T0: std::fmt::Display>(v_who: T0) -> String { web_inbox_why_placed_in(lang(), v_who) }
 #[allow(unused_variables)]
-pub fn web_inbox_why_prompt_in<T0: std::fmt::Display>(l: Lang, v_who: T0) -> String { match l { Lang::En => [v_who.to_string(), ": a session is running. Nothing is waiting for you.".to_string()].concat(), Lang::De => [v_who.to_string(), ": eine Sitzung läuft. Nichts wartet auf dich.".to_string()].concat() } }
+pub fn web_inbox_why_prompt_in<T0: std::fmt::Display>(l: Lang, v_who: T0) -> String { match l { Lang::En => [v_who.to_string(), ": a session is waiting in its terminal.".to_string()].concat(), Lang::De => [v_who.to_string(), ": eine Sitzung wartet in ihrem Terminal.".to_string()].concat() } }
 pub fn web_inbox_why_prompt<T0: std::fmt::Display>(v_who: T0) -> String { web_inbox_why_prompt_in(lang(), v_who) }
 #[allow(unused_variables)]
 pub fn web_inbox_why_proof_in<T0: std::fmt::Display>(l: Lang, v_who: T0) -> String { match l { Lang::En => [v_who.to_string(), " suggests recording this as a win.".to_string()].concat(), Lang::De => [v_who.to_string(), " schlägt vor, das als Erfolg festzuhalten.".to_string()].concat() } }
@@ -16749,6 +16801,9 @@ pub fn web_tasks_pull_request() -> &'static str { web_tasks_pull_request_in(lang
 #[allow(unused_variables)]
 pub fn web_tasks_pulse_done_in<T0: std::fmt::Display>(l: Lang, v_count: T0) -> String { match l { Lang::En => [v_count.to_string(), " done by agents".to_string()].concat(), Lang::De => [v_count.to_string(), " von Agents erledigt".to_string()].concat() } }
 pub fn web_tasks_pulse_done<T0: std::fmt::Display>(v_count: T0) -> String { web_tasks_pulse_done_in(lang(), v_count) }
+#[allow(unused_variables)]
+pub fn web_tasks_pulse_done_all_in<T0: std::fmt::Display>(l: Lang, v_count: T0) -> String { match l { Lang::En => [v_count.to_string(), " done for you".to_string()].concat(), Lang::De => [v_count.to_string(), " für dich erledigt".to_string()].concat() } }
+pub fn web_tasks_pulse_done_all<T0: std::fmt::Display>(v_count: T0) -> String { web_tasks_pulse_done_all_in(lang(), v_count) }
 pub fn web_tasks_pulse_done_group_in(l: Lang) -> &'static str { match l { Lang::En => "Done", Lang::De => "Erledigt" } }
 pub fn web_tasks_pulse_done_group() -> &'static str { web_tasks_pulse_done_group_in(lang()) }
 pub fn web_tasks_pulse_label_in(l: Lang) -> &'static str { match l { Lang::En => "Worked for you in the last 24 hours", Lang::De => "In den letzten 24 Stunden für dich erledigt" } }

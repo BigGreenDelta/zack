@@ -36,10 +36,12 @@ import {
   agentRun,
   event,
   type HandoffTurn,
+  harnessSession,
   inboxItem,
   keyBundle,
   request,
   type StandNotes,
+  sessionSubject,
   task,
 } from "../db/schema.ts";
 import {
@@ -50,9 +52,10 @@ import {
   validation,
 } from "../errors.ts";
 import { Audit } from "../events.ts";
-import { requestRole, takenOver } from "../inbox-cards.ts";
+import { requestExpired, requestRole, takenOver } from "../inbox-cards.ts";
 import {
   formatRequestWithdrawn,
+  promptWaiting,
   type RequestCopy,
   renderRequestCopy,
   renderSshApproval,
@@ -116,6 +119,7 @@ import {
   keyReviewBatch,
   publicHandoff,
   releasedRequestDecisions,
+  requestExpiredSql,
   requestParticipant,
   requestTaskAvailable,
   requestTaskVisibility,
@@ -133,7 +137,12 @@ import {
   sealCredential,
 } from "./request-secrets.ts";
 import { requestSlot } from "./request-slots.ts";
-import { cardNext, requestLine as line, requestText } from "./request-text.ts";
+import {
+  cardNext,
+  requestLine as line,
+  requestText,
+  stillWaiting,
+} from "./request-text.ts";
 import { outcomeCursor, waitForAgentEvents, waitForUpdate } from "./wait.ts";
 
 type Request = typeof request.$inferSelect;
@@ -187,7 +196,7 @@ const handoffAnswer = (description?: string) => {
 function state(row: Request, now: Date) {
   if (row.question.withdrawal) return "withdrawn";
   if (row.answeredAt) return "answered";
-  if (row.fallbackAt || Date.parse(row.deadline) <= +now) return "fallback";
+  if (requestExpired(row, now)) return "fallback";
   return "pending";
 }
 
@@ -288,14 +297,61 @@ function questionWithCopy(row: Request, copy: RequestCopy) {
 }
 
 /**
- * What an agent gets back when it asks a person: the request, its card's
- * link and what to do with it. The person answers on the card; the agent
- * waits and never answers its own request in their browser.
+ * This agent's own questions and takeovers a person has not answered yet,
+ * oldest first: what it lists before asking the same thing twice.
  */
-function asked(ctx: OpContext, row: Request) {
-  const shown = presentation(row, ctx.now, ctx.origin);
-  return { ...shown, next: cardNext([shown.url], row.id) };
+export async function openAsks(ctx: OpContext, except?: string) {
+  const rows = await ctx.db
+    .select()
+    .from(request)
+    .where(
+      and(
+        eq(request.requesterId, ctx.actor.id),
+        except ? ne(request.id, except) : undefined,
+        unanswered,
+        isNull(request.closedAt),
+        sql`not ${requestExpiredSql(ctx.now)}`,
+        isNull(request.handoff),
+        isNull(request.approval),
+        isNull(request.prompt),
+        isNull(request.recoveryRunId),
+        requestTaskAvailable(request.taskId),
+        requestTaskVisibility(ctx, request.taskId),
+      ),
+    )
+    .orderBy(asc(request.createdAt))
+    .limit(20);
+  return rows.map((row) => ({
+    id: row.id,
+    question:
+      row.clarify?.map(({ question }) => question).join(" / ") ??
+      row.question.question,
+    url: workspaceUrl(ctx, `/inbox?r=${row.id}`),
+    since: new Date(row.createdAt).toISOString(),
+  }));
 }
+
+/**
+ * What an agent gets back when a person decides its request: the request,
+ * its card's link and what to do with it. The person answers on the card;
+ * the agent waits and never answers its own request in their browser.
+ */
+function withCard(
+  ctx: OpContext,
+  row: Request,
+  stillOpen: Awaited<ReturnType<typeof openAsks>> = [],
+) {
+  const shown = presentation(row, ctx.now, ctx.origin);
+  return {
+    ...shown,
+    ...(stillOpen.length ? { stillOpen } : {}),
+    next: cardNext([shown.url], row.id, stillOpen.length),
+  };
+}
+
+/** A new question or takeover, with the agent's earlier ones still open. */
+const asked = async (ctx: OpContext, row: Request) =>
+  withCard(ctx, row, await openAsks(ctx, row.id));
 
 /**
  * Who answered each request, when and through which door (`ui` is the web
@@ -767,8 +823,9 @@ const reportPrompt = defineOp({
       "Safe prompt label. Omit command text and tool arguments.",
     ),
     choices: options.optional().describe("Claude single-select only."),
+    since: datetime.optional().describe("When the session began to wait."),
   }),
-  async handler(ctx, { key, label, choices, ...location }) {
+  async handler(ctx, { key, label, choices, since, ...location }) {
     const owner = await requestOwner(ctx);
     const [existing] = await ctx.db
       .select()
@@ -782,11 +839,23 @@ const reportPrompt = defineOp({
     for (const value of [label, ...(choices ?? []), ...Object.values(location)])
       requestText(value);
     await limitRequests(ctx);
+    const prompt = {
+      ...location,
+      interactive: !!choices,
+      ...(choices
+        ? {}
+        : {
+            label,
+            since: new Date(
+              Math.min(since ? Date.parse(since) : +ctx.now, +ctx.now),
+            ).toISOString(),
+          }),
+    };
     const row = await insertRequest(ctx, {
       ownerId: owner.id,
       requesterId: ctx.actor.id,
       promptKey: key,
-      prompt: { ...location, interactive: !!choices },
+      prompt,
       deadline: new Date(
         +ctx.now + (choices ? 30_000 : 3_600_000),
       ).toISOString(),
@@ -797,7 +866,8 @@ const reportPrompt = defineOp({
         },
         activity: t("en", "serverInbox.promptActivity"),
         blocker: `${location.harness} · ${location.machine}`,
-        question: label,
+        question:
+          promptWaiting(prompt, await languageOfActor(ctx.db, owner)) ?? label,
         options: choices ?? [],
         recommended: "",
         reason: "",
@@ -997,9 +1067,7 @@ const list = defineOp({
                 ),
                 unanswered,
                 isNull(request.closedAt),
-                isNull(request.fallbackAt),
-                gt(request.deadline, ctx.now.toISOString()),
-                isNull(request.action),
+                sql`not ${requestExpiredSql(ctx.now)}`,
                 isNull(request.approval),
                 isNull(request.prompt),
                 isNull(request.recoveryRunId),
@@ -1616,6 +1684,8 @@ async function persistFallback(ctx: RunContext, row: Request) {
 }
 
 type RequestWaitRow = ReturnType<typeof presentation> & {
+  /** On a takeover still open: that it is waited on, and not to ask again. */
+  next?: string;
   outcomeCursor: number | null;
   followUp?: Awaited<ReturnType<typeof unreadRequestFollowUps>>[number];
   followUps?: Awaited<ReturnType<typeof unreadRequestFollowUps>>;
@@ -1718,6 +1788,16 @@ export async function recordRequestFollowUp(
   );
 }
 
+/** Still open past its deadline: only a takeover is (`requestExpired`). */
+const overdue = (row: RequestWaitRow, now: Date) =>
+  row.state === "pending" && !!row.action && Date.parse(row.deadline) <= +now;
+/**
+ * The least one read of an overdue takeover takes. An installed CLI reads
+ * again at once when a pending deadline is behind it, for as long as the
+ * person has not acted.
+ */
+const overdueSeconds = 2;
+
 const wait = defineOp({
   name: "request.wait",
   kind: "read",
@@ -1776,41 +1856,50 @@ const wait = defineOp({
           batch.pending.length ? Date.parse(batch.deadline) - +now() : 0,
       );
     }
-    const result = await waitForUpdate(
-      ctx,
-      seconds,
-      (event) => event.entity === "request" && event.id === id,
-      () =>
-        writeTransaction(ctx.db, async (db): Promise<RequestWaitRow> => {
-          const snapshot = { ...ctx, db };
-          const row = await requestById(snapshot, id);
-          // The released receiver of a hand-over waits for the asker's replies too.
-          const role = await handoffRole(snapshot, row);
-          if (role !== "asker" && role !== "receiver" && role !== "returned")
-            forbidden("Only the requester can wait for this answer.");
-          const current: RequestWaitRow = {
-            ...presentation(row, now(), ctx.origin),
-            outcomeCursor: await outcomeCursor(snapshot, id),
-          };
-          const followUps = await unreadRequestFollowUps(
-            snapshot,
-            id,
-            since ?? 0,
-          );
-          if (followUps.length) {
-            current.followUp = followUps[0];
-            current.followUps = followUps;
-          }
-          return current;
-        }),
-      (row) =>
-        row.state === "pending" &&
-        row.status !== "rejected" &&
-        row.status !== "canceled" &&
-        !row.followUp
-          ? Date.parse(row.deadline) - +(ctx.clock?.() ?? ctx.now)
-          : 0,
-    );
+    const read = (limit: number) =>
+      waitForUpdate(
+        ctx,
+        limit,
+        (event) => event.entity === "request" && event.id === id,
+        current,
+        (row) =>
+          row.state === "pending" &&
+          row.status !== "rejected" &&
+          row.status !== "canceled" &&
+          !row.followUp
+            ? overdue(row, now())
+              ? Number.POSITIVE_INFINITY
+              : Date.parse(row.deadline) - +now()
+            : 0,
+      );
+    const current = () =>
+      writeTransaction(ctx.db, async (db): Promise<RequestWaitRow> => {
+        const snapshot = { ...ctx, db };
+        const row = await requestById(snapshot, id);
+        // The released receiver of a hand-over waits for the asker's replies too.
+        const role = await handoffRole(snapshot, row);
+        if (role !== "asker" && role !== "receiver" && role !== "returned")
+          forbidden("Only the requester can wait for this answer.");
+        const shown: RequestWaitRow = {
+          ...presentation(row, now(), ctx.origin),
+          outcomeCursor: await outcomeCursor(snapshot, id),
+        };
+        if (row.action && shown.state === "pending" && role === "asker")
+          shown.next = stillWaiting(id);
+        const followUps = await unreadRequestFollowUps(
+          snapshot,
+          id,
+          since ?? 0,
+        );
+        if (followUps.length) {
+          shown.followUp = followUps[0];
+          shown.followUps = followUps;
+        }
+        return shown;
+      });
+    let result = await read(seconds);
+    if (seconds < overdueSeconds && !result.followUp && overdue(result, now()))
+      result = await read(overdueSeconds);
     if (
       result.state === "fallback" &&
       !result.fallbackAt &&
@@ -1865,8 +1954,13 @@ const acknowledge = defineOp({
     let row = await requestById(ctx, id);
     if (row.requesterId !== ctx.actor.id)
       forbidden("Only the requester can acknowledge this outcome.");
-    if (state(row, ctx.now) !== outcome)
-      conflict("The outcome changed. Read the current request.");
+    const ended = state(row, ctx.now);
+    if (ended !== outcome)
+      conflict(
+        ended === "answered" || ended === "fallback"
+          ? `This request ended as ${ended}. Read it, then use zack request ack ${id} ${ended}.`
+          : "The outcome changed. Read the current request.",
+      );
     if (outcome === "fallback" && !row.fallbackAt)
       row = await persistFallback(ctx, row);
     if (row.acknowledged !== outcome)
@@ -1893,7 +1987,7 @@ export async function requestBriefing(ctx: OpContext) {
         or(
           and(
             unanswered,
-            lte(request.deadline, now),
+            requestExpiredSql(ctx.now),
             or(
               isNull(request.acknowledged),
               ne(
@@ -1934,6 +2028,36 @@ export async function requestBriefing(ctx: OpContext) {
       }),
     )
   ).filter((row) => row !== null);
+}
+
+/**
+ * Which of these requests (or key batches) another session of this agent
+ * filed that is still at it: that session gets the outcome itself, so no
+ * other one is told to use and acknowledge it.
+ */
+export async function filedElsewhere(ctx: OpContext, ids: string[]) {
+  if (!ids.length) return new Set<string>();
+  const here = ctx.harnessSession;
+  const rows = await ctx.db
+    .select({ id: sessionSubject.subject })
+    .from(sessionSubject)
+    .innerJoin(harnessSession, eq(harnessSession.id, sessionSubject.sessionId))
+    .where(
+      and(
+        eq(sessionSubject.agentId, ctx.actor.id),
+        eq(sessionSubject.condition, "filed"),
+        inArray(sessionSubject.subject, ids),
+        ne(harnessSession.state, "ended"),
+        gt(
+          harnessSession.lastSeen,
+          new Date(+ctx.now - 86_400_000).toISOString(),
+        ),
+        here
+          ? sql`${harnessSession.session} <> ${here} and ${harnessSession.thread} is distinct from ${here}`
+          : undefined,
+      ),
+    );
+  return new Set(rows.map(({ id }) => id));
 }
 
 /** A machine-specific release ends with its grant. Only a fresh owner decision may select another installation. */
@@ -2103,6 +2227,22 @@ export async function sweepRequests(ctx: RunContext) {
         isNull(request.fallbackAt),
         visibleRequest(areas),
         lte(request.deadline, ctx.now.toISOString()),
+        // A takeover ends with its deadline only when nobody is left who
+        // waits for it.
+        or(
+          isNull(request.action),
+          exists(
+            ctx.db
+              .select({ id: actor.id })
+              .from(actor)
+              .where(
+                and(
+                  eq(actor.id, request.requesterId),
+                  isNotNull(actor.disabledAt),
+                ),
+              ),
+          ),
+        ),
       ),
     )
     .limit(100);
@@ -2465,7 +2605,7 @@ function handedOff(ctx: OpContext, row: Request) {
   // tagged need and it went to the owner. An offline target is no card.
   const person =
     !row.decision && (row.targetId !== null || !!row.handoff?.ownerNotifiedAt);
-  if (person) return asked(ctx, row);
+  if (person) return withCard(ctx, row);
   // Agents take it from the open needs: no person's card to pass on yet.
   const { url: _card, ...shown } = presentation(row, ctx.now, ctx.origin);
   return shown;
@@ -3064,10 +3204,7 @@ async function withdraw(ctx: RunContext, row: Request, reason: string) {
     row.approval?.resource === "key-review"
       ? row.approval.review?.batch
       : undefined;
-  if (
-    !keyBatch &&
-    (row.action || row.approval || row.prompt || row.recoveryRunId)
-  )
+  if (!keyBatch && (row.approval || row.prompt || row.recoveryRunId))
     conflict(
       "This workflow is waiting for its own decision. Open its Inbox card.",
     );
@@ -3589,6 +3726,7 @@ const takeover = defineOp({
           and(
             eq(request.taskId, linked.id),
             eq(request.requesterId, ctx.actor.id),
+            isNull(request.stoppedAt),
             sql`${request.action}->>'previousRunId' = ${input.previousRunId}`,
           ),
         )

@@ -69,7 +69,12 @@ import {
   shouldSilence,
 } from "./hook-events.ts";
 import { deactivateHooks, runHook } from "./hook-runtime.ts";
-import { changeHooks, isHarness, reportHook } from "./hooks.ts";
+import {
+  changeHooks,
+  isHarness,
+  reportHook,
+  reportUnanswered,
+} from "./hooks.ts";
 import { keysHelp, keysUsage, localKeys } from "./keys.ts";
 import {
   completions,
@@ -373,6 +378,12 @@ async function main(argv: string[]) {
   if (argv[0] === "__zack-request-hook" && isHarness(harness)) {
     if (shouldSilence(harness === "claude" ? "claude-code" : harness)) return;
     if (argv[2]) process.env.ZACK_PROFILE = argv[2];
+    if (argv[3] === "unanswered") {
+      await stdin()
+        .then((raw) => reportUnanswered(JSON.parse(raw)))
+        .catch(() => undefined);
+      return;
+    }
     const output = await stdin()
       .then((raw) => reportHook(harness, raw))
       .catch(() => undefined);
@@ -924,8 +935,24 @@ Example: ${builtin.example}`);
         credentials,
         focused,
         signal,
-        (events) =>
-          print({ events }, signalReference, [], json, wakeMessage(events)),
+        (events, result) =>
+          print(
+            result === undefined ? { events } : { events, result },
+            signalReference,
+            [],
+            json,
+            [
+              result === undefined
+                ? ""
+                : formatResult(
+                    focused.family === "request" ? "request.wait" : "task.get",
+                    result,
+                  ),
+              events.length || result === undefined ? wakeMessage(events) : "",
+            ]
+              .filter(Boolean)
+              .join("\n"),
+          ),
         printListener,
       ),
     );

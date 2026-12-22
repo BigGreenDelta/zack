@@ -365,10 +365,11 @@ it("counts manual and automatic health only for active projects and caps the pul
 });
 
 it("does not count snoozed overflow cards on an inclusive page", async () => {
-  const { id } = await assigned();
-  await callOp(ctx(other), "task.create", {
-    title: "Read the notes",
-    assignee: owner.handle,
+  const { id, task } = await assigned();
+  // A mention is a card of its own beside the assignment.
+  await callOp(ctx(other), "comment.add", {
+    id: task.num,
+    text: `@${owner.handle} read the notes first`,
   });
   const all = await callOp(ctx(), "inbox.list", {});
   expect(all).toHaveLength(2);

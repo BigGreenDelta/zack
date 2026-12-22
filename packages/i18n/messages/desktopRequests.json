@@ -336,8 +336,8 @@
     "de": "Extern senden"
   },
   "desktopRequests.sessionRunning": {
-    "en": "{who}: a session is running. Nothing is waiting for you.",
-    "de": "{who}: eine Sitzung läuft. Nichts wartet auf dich."
+    "en": "{who}: a session is waiting in its terminal.",
+    "de": "{who}: eine Sitzung wartet in ihrem Terminal."
   },
   "desktopRequests.sessionWaiting": {
     "en": "Session waiting",
