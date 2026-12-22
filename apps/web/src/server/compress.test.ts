@@ -44,6 +44,9 @@ describe("compressed", () => {
   it.each([
     ["sign-in", "/api/auth/get-session", {}],
     ["MCP", "/mcp/code", {}],
+    ["a sign-in link", "/login/link?token=x", {}],
+    ["an invitation", "/willkommen", {}],
+    ["a revealed key", "/api/v1/op/key.reveal", {}],
     [
       "an event stream",
       "/api/v1/op/x",

@@ -1,11 +1,15 @@
 import { useLocation } from "@tanstack/react-router";
 import { useT } from "../i18n";
-import { part } from "../lib/part";
+import { EarlyField, part } from "../lib/part";
 import { useShell } from "../shell/shell-state";
 import { Dialog } from "../ui/Dialog";
 
-const ComposerForm = part(() =>
-  import("./Composer").then((m) => m.ComposerForm),
+const ComposerForm = part(
+  () => import("./Composer").then((m) => m.ComposerForm),
+  <EarlyField
+    label="capture.title"
+    className="mx-6 my-5 bg-transparent text-title text-text outline-none"
+  />,
 );
 
 /**

@@ -6,7 +6,6 @@ CREATE INDEX IF NOT EXISTS "source_search_de" ON "source" USING gin (to_tsvector
 CREATE INDEX IF NOT EXISTS "source_search_simple" ON "source" USING gin (to_tsvector('simple', ("title" || ' ' || "text"))) WHERE octet_length("source"."title") + coalesce(octet_length("source"."text"), 0) <= 250000;--> statement-breakpoint
 CREATE INDEX IF NOT EXISTS "timeline_entry_search_de" ON "timeline_entry" USING gin (to_tsvector('german', ("title" || ' ' || coalesce("body", '')))) WHERE octet_length("timeline_entry"."title") + coalesce(octet_length("timeline_entry"."body"), 0) <= 250000;--> statement-breakpoint
 CREATE INDEX IF NOT EXISTS "timeline_entry_search_simple" ON "timeline_entry" USING gin (to_tsvector('simple', ("title" || ' ' || coalesce("body", '')))) WHERE octet_length("timeline_entry"."title") + coalesce(octet_length("timeline_entry"."body"), 0) <= 250000;--> statement-breakpoint
-DROP INDEX IF EXISTS "relay_message_recipient_id_created_at_index";--> statement-breakpoint
 -- The visibility rules on history read as very expensive to the planner, so Postgres compiles them (JIT) for 100 ms and more to filter a few hundred rows in 10. New connections to this database skip that. A role that does not own the database keeps its setting.
 DO $$ BEGIN
 	EXECUTE format('ALTER DATABASE %I SET jit = off', current_database());

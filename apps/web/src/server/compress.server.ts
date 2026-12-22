@@ -3,9 +3,11 @@ import type { ReadableStream as NodeReadableStream } from "node:stream/web";
 import { constants, createBrotliCompress, createGzip } from "node:zlib";
 import { defineMiddleware } from "nitro/h3";
 
-// Pages and the operations they call. Sign-in, MCP and downloads keep their
-// bytes as they are, and an event stream has to arrive event by event.
-const paths = /^\/(?!api\/|mcp|\.well-known\/)|^\/api\/v1\/op\//;
+// Pages and the operations they call. What carries a sign-in token or a secret
+// keeps its length to itself, MCP and downloads keep their bytes, and an event
+// stream has to arrive event by event.
+const paths =
+  /^\/(?!api\/|mcp|\.well-known\/|login|willkommen|verbinden)|^\/api\/v1\/op\/(?!(?:key|secret|token|connection|invite)\.)/;
 const types = /^(?:text\/html|application\/json)\b/;
 const smallest = 1024;
 

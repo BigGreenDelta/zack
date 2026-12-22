@@ -14,6 +14,7 @@ import {
 import { useLanguage, useT } from "../i18n";
 import { useMac } from "../keyboard/registry";
 import { ApiError, errorText, op, opKey } from "../lib/api";
+import { forgetTyped, typedEarly } from "../lib/part";
 import { uploadFile } from "../lib/upload";
 import { useActors, useMe, useProjects } from "../shell/data";
 import { useOpenTask } from "../shell/shell-state";
@@ -286,7 +287,13 @@ export function ComposerForm({
   });
 
   const [restoredBanner, setRestoredBanner] = useState(initial.restored);
-  const [title, setTitle] = useState(initial.title);
+  const [title, setTitle] = useState(() => initial.title + typedEarly());
+  useEffect(() => {
+    forgetTyped();
+    // Go on where a restored or an early typed title ends.
+    const end = titleRef.current?.value.length ?? 0;
+    titleRef.current?.setSelectionRange(end, end);
+  }, []);
   const [body, setBody] = useState(initial.body);
   const [detailsOpen, setDetailsOpen] = useState(initial.detailsOpen);
   const [pasteNotice, setPasteNotice] = useState<string | null>(null);
@@ -322,7 +329,7 @@ export function ComposerForm({
   const [withOptions, setWithOptions] = useState(initial.withOptions);
   const [later, setLater] = useState(initial.later);
   const [answers, setAnswers] = useState(initial.answers);
-  const [caret, setCaret] = useState(initial.title.length);
+  const [caret, setCaret] = useState(title.length);
   const [active, setActive] = useState<ComposerField | null>(null);
   const [query, setQuery] = useState("");
   const [hover, setHover] = useState({ list: "", index: 0 });

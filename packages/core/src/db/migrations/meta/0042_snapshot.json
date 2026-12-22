@@ -2001,7 +2001,7 @@
         },
         "asset_state": {
           "name": "asset_state",
-          "value": "\n    (\"asset\".\"kind\" = 'produkt' and \"asset\".\"status\" is not null and \"asset\".\"status\" in ('aktiv', 'läuft von selbst', 'geparkt', 'eingestellt')) or\n    (\"asset\".\"kind\" = 'kontakt' and \"asset\".\"status\" is null) or\n    (\"asset\".\"kind\" = 'hebel' and \"asset\".\"status\" is not null and \"asset\".\"status\" in ('idee', 'läuft', 'automatisiert', 'beendet'))\n  "
+          "value": "\n    (\"asset\".\"kind\" = 'produkt' and \"asset\".\"status\" is not null and \"asset\".\"status\" in ('aktiv', 'l\u00e4uft von selbst', 'geparkt', 'eingestellt')) or\n    (\"asset\".\"kind\" = 'kontakt' and \"asset\".\"status\" is null) or\n    (\"asset\".\"kind\" = 'hebel' and \"asset\".\"status\" is not null and \"asset\".\"status\" in ('idee', 'l\u00e4uft', 'automatisiert', 'beendet'))\n  "
         }
       },
       "isRLSEnabled": false
@@ -11136,6 +11136,27 @@
             },
             {
               "expression": "id",
+              "isExpression": false,
+              "asc": false,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "relay_message_recipient_id_created_at_index": {
+          "name": "relay_message_recipient_id_created_at_index",
+          "columns": [
+            {
+              "expression": "recipient_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "created_at",
               "isExpression": false,
               "asc": false,
               "nulls": "last"

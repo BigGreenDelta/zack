@@ -304,13 +304,10 @@ const prime = (getManifest: () => readonly ManifestEntry[]) =>
         .describe("List project, person, agent, asset, page names too."),
     }),
     async handler(ctx, { since, project, topic, task, maxTokens, names }) {
-      const now = ctx.clock?.() ?? ctx.now;
-      const view = { ...ctx, now };
-      const areas = await readAreas(ctx.db);
       const agent = ctx.actor.kind === "agent";
-      // The briefing only reads, so it is built outside the workspace write
-      // lock and in parallel; the lock below covers just the checkpoint.
-      const read = async () => {
+      const read = async (db: RunContext["db"]) => {
+        const view = { ...ctx, db, now: ctx.clock?.() ?? ctx.now };
+        const areas = await readAreas(db);
         const [
           brief,
           tasks,
@@ -329,15 +326,15 @@ const prime = (getManifest: () => readonly ManifestEntry[]) =>
           known,
         ] = await Promise.all([
           areas.wiki && (project || topic || task !== undefined)
-            ? buildPrimeBrief(ctx, { project, topic, task, maxTokens })
+            ? buildPrimeBrief(view, { project, topic, task, maxTokens })
             : undefined,
-          listTasks(ctx, { mine: true, limit: 21 }),
+          listTasks(view, { mine: true, limit: 21 }),
           // The same cards the person's pile shows; records never count.
           waitingInbox(view),
           activeProjectHealth(view),
           taskPulse(view, areas, since),
           areas.ideas
-            ? ctx.db
+            ? db
                 .select({ stage: s.idea.stage })
                 .from(s.idea)
                 .where(
@@ -349,12 +346,12 @@ const prime = (getManifest: () => readonly ManifestEntry[]) =>
                 )
             : [],
           areas.ideas
-            ? ctx.db
+            ? db
                 .select({ dueOn: s.experiment.dueOn })
                 .from(s.experiment)
                 .where(eq(s.experiment.state, "laeuft"))
             : [],
-          ctx.db
+          db
             .select({
               task: s.task.num,
               by: s.task.assigneeId,
@@ -374,9 +371,9 @@ const prime = (getManifest: () => readonly ManifestEntry[]) =>
           agent ? assignedHandoffs(view) : [],
           agent ? availableHandoffs(view) : [],
           agent ? effectiveActionPolicy(view) : undefined,
-          languageOfActor(ctx.db, ctx.actor.ownerId ?? ctx.actor),
-          areas.time && isTimeOwner(ctx),
-          names ? knownNames(ctx, areas) : undefined,
+          languageOfActor(db, ctx.actor.ownerId ?? ctx.actor),
+          areas.time && isTimeOwner(view),
+          names ? knownNames(view, areas) : undefined,
         ]);
         const manual =
           agent && !brief
@@ -391,6 +388,7 @@ const prime = (getManifest: () => readonly ManifestEntry[]) =>
               })
             : undefined;
         return {
+          areas,
           brief,
           tasks,
           waiting,
@@ -409,7 +407,26 @@ const prime = (getManifest: () => readonly ManifestEntry[]) =>
           manual,
         };
       };
-      const [briefing] = await Promise.allSettled([read()]);
+      // Writers stamp their events under the write lock, so a new newest event
+      // means that something changed.
+      const newest = async (db: RunContext["db"]) =>
+        (
+          await db
+            .select({ id: s.event.id })
+            .from(s.event)
+            .where(ne(s.event.op, primeCheckpoint))
+            .orderBy(
+              desc(s.event.at),
+              desc(s.event.createdAt),
+              desc(s.event.id),
+            )
+            .limit(1)
+        )[0]?.id;
+      // The briefing only reads, so it is built outside the write lock and in
+      // parallel. Where something changed before the lock was held, it is read
+      // again there: the checkpoint may not pass a change nobody was shown.
+      const before = await newest(ctx.db);
+      let [briefing] = await Promise.allSettled([read(ctx.db)]);
       const checkpointed = async (db: RunContext["db"]) => {
         // Writers stamp their events under the same lock, so every event up
         // to this moment is committed and none is skipped next time.
@@ -438,6 +455,8 @@ const prime = (getManifest: () => readonly ManifestEntry[]) =>
           if (!current || current.disabledAt)
             forbidden("This actor is disabled or no longer exists.");
         }
+        if ((await newest(db)) !== before)
+          [briefing] = await Promise.allSettled([read(db)]);
         // Only now: a caller who lost access hears that first, and a
         // briefing nobody received does not move the checkpoint.
         if (briefing.status === "rejected") throw briefing.reason;
@@ -480,7 +499,7 @@ const prime = (getManifest: () => readonly ManifestEntry[]) =>
                   recent || undefined,
                   lte(s.event.at, at),
                   ne(s.event.op, primeCheckpoint),
-                  visibleAreaEvents(areas),
+                  visibleAreaEvents(briefing.value.areas),
                   ...mayRead,
                 ),
               )
@@ -529,6 +548,7 @@ const prime = (getManifest: () => readonly ManifestEntry[]) =>
         return { ...briefing.value, from, changes };
       };
       const {
+        areas,
         brief,
         tasks,
         waiting,

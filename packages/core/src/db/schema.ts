@@ -3549,6 +3549,7 @@ export const relayMessage = pgTable(
   },
   (t) => [
     index().on(t.channel, t.createdAt.desc()),
+    index().on(t.recipientId, t.createdAt.desc()),
     // Every open stream reads the newest messages across its channels.
     index().on(t.createdAt.desc(), t.id.desc()),
     check("relay_message_body", sql`char_length(${t.body}) between 1 and 4000`),

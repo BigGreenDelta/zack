@@ -250,13 +250,18 @@ impl Form {
             let index = field as usize;
             let next = field.of(contact);
             let text = self.text(field);
-            if (text == self.base[index] || self.sent[index].as_deref() == Some(text)) && self.texts[index].text != next {
+            // Typed again while a write was on its way, even back to the old text: that is newer.
+            let untouched = self.sent[index].as_ref().unwrap_or(&self.base[index]) == text;
+            if untouched && self.texts[index].text != next {
                 self.texts[index].replace_text(&next);
             }
             self.base[index] = next;
             self.sent[index] = None;
         }
-        let kept = !self.day.dirty() || matches!((&self.day.read, &self.sent_day), (Read::Day(day), Some(sent)) if day == sent);
+        let kept = match &self.sent_day {
+            Some(sent) => matches!(&self.day.read, Read::Day(day) if day == sent),
+            None => !self.day.dirty(),
+        };
         if kept {
             if self.day.base != contact.next_step_on || self.day.dirty() {
                 self.day = Day::on(contact.next_step_on.as_deref());
@@ -1260,6 +1265,22 @@ mod tests {
     fn type_day(state: &mut State, slot: DaySlot, text: &str, tx: &mut Tx) {
         state.projects.crm.day_edit(slot).replace_text(text);
         state.crm_day_typed(slot, tx);
+    }
+
+    #[test]
+    fn a_field_typed_back_while_its_write_is_on_the_way_keeps_the_newer_text() {
+        let (mut state, _) = crm_state();
+        let id = state.projects.crm.rows()[0].id.clone();
+        let mut contact = server(&mut state, &id).contact;
+        let mut form = Form::of(&contact);
+        let before = form.text(Field::Company).to_owned();
+        form.texts[Field::Company as usize].replace_text("Neue Firma");
+        assert_eq!(form.patch(None).company, Some(Some("Neue Firma".into())));
+        form.texts[Field::Company as usize].replace_text(&before);
+        contact.company = Some("Neue Firma".into());
+        form.refresh(&contact);
+        assert_eq!(form.text(Field::Company), before);
+        assert_eq!(form.patch(None).company, Some(Some(before)));
     }
 
     #[test]

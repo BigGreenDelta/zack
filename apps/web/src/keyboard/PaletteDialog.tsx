@@ -1,11 +1,17 @@
 import { useT } from "../i18n";
-import { part } from "../lib/part";
+import { EarlyField, part } from "../lib/part";
 import { useShell } from "../shell/shell-state";
 import { cx } from "../ui/cx";
 import { Dialog } from "../ui/Dialog";
 import { useTrackRecents } from "./recents";
 
-const Palette = part(() => import("./CommandPalette").then((m) => m.Palette));
+const Palette = part(
+  () => import("./CommandPalette").then((m) => m.Palette),
+  <EarlyField
+    label="webKeyboard.commandsAndSearch"
+    className="mx-5 h-[60px] bg-transparent text-[18px] font-medium text-text outline-none"
+  />,
+);
 
 /**
  * ⌘K: go anywhere, act on the focused/open task, find people, tasks, projects,

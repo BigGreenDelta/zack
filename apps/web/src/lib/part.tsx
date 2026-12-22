@@ -5,6 +5,39 @@ import {
   Suspense,
   useState,
 } from "react";
+import { type PlainKey, useT } from "../i18n";
+
+let typed = "";
+/** What was typed into `EarlyField` before the real field was there. */
+export const typedEarly = () => typed;
+export const forgetTyped = () => {
+  typed = "";
+};
+
+/**
+ * Stands in for a dialog's first field while its part is still on the way, so
+ * the first keys after a shortcut are not lost.
+ */
+export function EarlyField({
+  label,
+  className,
+}: {
+  label: PlainKey;
+  className: string;
+}) {
+  const t = useT();
+  return (
+    <input
+      // biome-ignore lint/a11y/noAutofocus: the dialog's own first field
+      autoFocus
+      aria-label={t(label)}
+      onChange={(event) => {
+        typed = event.target.value;
+      }}
+      className={className}
+    />
+  );
+}
 
 const parts = new Set<() => Promise<unknown>>();
 
