@@ -159,10 +159,15 @@ chosen only from meetings the viewer may see.
   lets Zack read it; "Verwerfen" (`meeting.discard` with `skip: true`) keeps nothing but the fact
   that it happened. Both are explicit answers: a button from an older card on a meeting that has
   moved on is refused.
-- When Google cannot say whether an event is private (no event found, or the lookup failed), the
-  private rule applies; a later look that cannot say keeps what an earlier full look found. A
-  meeting not read yet follows the rules as they apply now, also when only its metadata changed:
-  one that turns out private before it is read loses its text.
+- When Google cannot say whether a meeting is private (no event found, or the lookup failed), its
+  owner is asked and the card says so; the text waits unread. Only "process" as the private rule
+  reads it without asking. With external guests the stricter of the two rules applies, so "skip"
+  for guests still skips. A later look that cannot say keeps what an earlier full look found.
+- A meeting not read yet follows the rules as they apply now, also when only its metadata changed:
+  one that turns out private before it is read loses its text, and one whose calendar entry turns
+  up and is not private is read without an answer. Zack looks again for six hours after the end.
+- A question nobody answers stays open; the text behind it is deleted with the transcript
+  retention like any other.
 - Every audit event stores who may read it when it is written: the workspace, or a meeting's
   owner. History, `prime`, undo and live events read that and nothing else; a meeting's events are
   its owner's (the workspace's once it is shared) and stay so after it is deleted. The meeting's

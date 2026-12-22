@@ -10,7 +10,7 @@ import { ensureAiActor } from "../ops/ai-actor.ts";
 import type { OpContext, RunContext } from "../ops/define.ts";
 import { enqueue, processingMeta, startJobs } from "../ops/sources.ts";
 import { closeUnreadCard } from "./process.ts";
-import { meetingSettings } from "./settings.ts";
+import { meetingSettings, ruleFor } from "./settings.ts";
 import { inMeetingHistory, meetingEvents } from "./visibility.ts";
 
 export type MeetingDocument = {
@@ -31,8 +31,8 @@ export type MeetingArrival = {
   participants: (s.MeetingParticipant & { slackUserId?: string })[];
   private?: boolean;
   /**
-   * The platform could not say whether the meeting is private (a calendar
-   * lookup failed): the private-meeting rule applies until a full look.
+   * The platform could not say whether the meeting is private (no calendar
+   * event, or the lookup failed): asked about until a full look (`ruleFor`).
    */
   privacyUnknown?: boolean;
   /**
@@ -392,11 +392,17 @@ export async function arriveIn(
     : (existing?.participants ?? []);
   const external = people.some((person) => person.external);
   // A look that could not say keeps what a full look found, else counts the
-  // meeting as private: the private-meeting rule decides.
+  // meeting as private and remembers that nobody knows (`ruleFor`).
   const isPrivate = arrival.privacyUnknown
     ? (existing?.private ?? true)
     : !!arrival.private;
-  const meta: Record<string, unknown> = { ...existing?.meta, ...arrival.meta };
+  const unknown =
+    arrival.privacyUnknown && (!existing || existing.meta.privacyUnknown);
+  const meta: Record<string, unknown> = {
+    ...existing?.meta,
+    ...arrival.meta,
+    privacyUnknown: unknown ? true : undefined,
+  };
   const values = {
     title: arrival.title.slice(0, 200),
     startedAt: arrival.startedAt,
@@ -433,11 +439,7 @@ export async function arriveIn(
     if (!known.hash || known.hash === hash) return [];
     return [{ ...document, hash, revised: true }];
   });
-  const rule = meeting.private
-    ? settings.privateRule
-    : meeting.external
-      ? settings.externalRule
-      : "process";
+  const { rule } = ruleFor(meeting, settings);
   // A meeting not read yet follows the rules as they apply now, also when
   // only what Google says about it changed (it turned out private).
   const unread = meeting.state === "waiting" || meeting.state === "asking";
@@ -470,6 +472,12 @@ export async function arriveIn(
       state: "skipped",
       arrivedAt: meeting.arrivedAt ?? ctx.now.toISOString(),
     });
+  }
+  // Nothing to ask any more (the calendar entry was found, and the meeting is
+  // not private): it goes on like any other.
+  if (meeting.state === "asking" && rule === "process") {
+    await closeQuestion(ctx, meeting, "process");
+    meeting = await saveMeeting(ctx, meeting, { state: "waiting" });
   }
   if (
     !fresh.length &&
@@ -573,6 +581,25 @@ async function askFirst(ctx: RunContext, meeting: Meeting) {
     meetingId: meeting.id,
     title: meeting.title,
   });
+}
+
+/** The question whether to read a meeting is settled: its card goes. */
+export async function closeQuestion(
+  ctx: RunContext,
+  meeting: Meeting,
+  action: "process" | "skip",
+) {
+  const items = await ctx.db
+    .select()
+    .from(s.inboxItem)
+    .where(
+      and(eq(s.inboxItem.meetingId, meeting.id), isNull(s.inboxItem.clearedAt)),
+    );
+  for (const item of items)
+    await ctx.audit.update("inbox_item", item, {
+      clearedAt: ctx.now.toISOString(),
+      action,
+    });
 }
 
 /** Hands the meeting's source to the extraction worker. */

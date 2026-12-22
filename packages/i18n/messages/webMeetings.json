@@ -288,8 +288,8 @@
     "en": "Marked private"
   },
   "webMeetings.imKalenderAlsPrivat": {
-    "de": "Im Kalender als privat markiert.",
-    "en": "Marked private in the calendar."
+    "de": "Im Kalender als privat markiert. Ohne Kalendereintrag fragt Zack, statt zu überspringen.",
+    "en": "Marked private in the calendar. Without a calendar entry Zack asks instead of skipping."
   },
   "webMeetings.transkripteBehalten": {
     "de": "Transkripte behalten",

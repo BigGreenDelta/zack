@@ -14,6 +14,7 @@ import {
 } from "../meeting-health-copy.ts";
 import {
   arriveIn,
+  closeQuestion,
   removeSource,
   saveMeeting,
   scrubHistory,
@@ -39,7 +40,7 @@ import {
   previousMeeting,
   type Wording,
 } from "../meetings/process.ts";
-import { meetingSettings } from "../meetings/settings.ts";
+import { meetingSettings, ruleFor } from "../meetings/settings.ts";
 import { syncGoogle } from "../meetings/sync-google.ts";
 import {
   canSeeMeeting,
@@ -331,7 +332,11 @@ const settingsOp = defineOp({
   mcp: "code-only",
   input: z.strictObject({
     externalRule: rule.optional().describe("Meetings with external guests."),
-    privateRule: rule.optional().describe("Calendar events marked private."),
+    privateRule: rule
+      .optional()
+      .describe(
+        "Calendar events marked private. skip asks when no event is found.",
+      ),
     transcriptDays: z
       .number()
       .int()
@@ -519,6 +524,10 @@ const get = defineOp({
       yours: meeting.ownerId === viewer(ctx),
       shared: !!meeting.sharedAt,
       external: meeting.external,
+      // Why it is asked about: nobody knows whether it is private.
+      noCalendarEntry:
+        meeting.state === "asking" &&
+        ruleFor(meeting, await meetingSettings(ctx.db)).noCalendarEntry,
       project: project ?? null,
       filed: (meeting.meta.filedBy
         ? "person"
@@ -1001,7 +1010,7 @@ const add = defineOp({
   },
 });
 
-/** Whether Zack may read a meeting it asked about (external guests or private). */
+/** Whether Zack may read a meeting it asked about (`ruleFor`). */
 async function answerAsking(
   ctx: RunContext,
   meeting: Meeting,
@@ -1014,17 +1023,7 @@ async function answerAsking(
       "Zack fragt nicht mehr nach diesem Meeting.",
       "The meeting is not asking any more (not asking); read meeting.get.",
     );
-  const items = await ctx.db
-    .select()
-    .from(s.inboxItem)
-    .where(
-      and(eq(s.inboxItem.meetingId, meeting.id), isNull(s.inboxItem.clearedAt)),
-    );
-  for (const item of items)
-    await ctx.audit.update("inbox_item", item, {
-      clearedAt: stamp(ctx),
-      action: process ? "process" : "skip",
-    });
+  await closeQuestion(ctx, meeting, process ? "process" : "skip");
   if (!process) {
     await removeSource(ctx, meeting);
     await saveMeeting(ctx, meeting, {

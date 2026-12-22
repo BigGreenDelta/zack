@@ -1052,7 +1052,7 @@ fn meeting_page(state: &State, window: (f32, f32)) -> El {
     if meeting.state == "asking" && meeting.yours {
         let actions = meeting_actions(&id);
         body = body.child(card(col().key("meeting-asking").gap(12.0)
-            .child(label(if meeting.external { messages::desktop_meetings_ask_external() } else { messages::desktop_meetings_ask_analyse() }, BODY, text_1()).wrap())
+            .child(label(if meeting.no_calendar_entry { messages::web_inbox_meeting_ask_no_calendar() } else if meeting.external { messages::desktop_meetings_ask_external() } else { messages::desktop_meetings_ask_analyse() }, BODY, text_1()).wrap())
             .child(row().gap(8.0)
                 .child(actions.button(state, "meeting-read", messages::desktop_meetings_analyse(), Some(&icons::CHECK)))
                 .child(actions.button(state, "meeting-skip", messages::desktop_meetings_do_not_analyse(), None)))));

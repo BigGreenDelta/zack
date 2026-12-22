@@ -154,13 +154,21 @@ pub fn ask_line(state: &State, item: &InboxItem) -> Option<String> {
         return requests::until(request);
     }
     if let Some(card) = &item.meeting {
-        let external = card.data.as_ref().is_some_and(|m| m.external);
         if item.unread_meeting() {
             return Some(if item.action.as_deref() == Some("connect-agent") { m::web_inbox_meeting_unread_connect() } else { m::web_inbox_meeting_unread_retry() }.into());
         }
         return match card.asking() {
-            true if external => Some(m::web_inbox_meeting_ask_external().into()),
-            true => Some(m::web_inbox_meeting_ask_private().into()),
+            // Why it asks is on the meeting: nothing is claimed before it is read.
+            true => card.data.as_ref().map(|meeting| {
+                if meeting.no_calendar_entry {
+                    m::web_inbox_meeting_ask_no_calendar()
+                } else if meeting.external {
+                    m::web_inbox_meeting_ask_external()
+                } else {
+                    m::web_inbox_meeting_ask_private()
+                }
+                .into()
+            }),
             // Opened, the details are on screen: only what accepting means stays.
             false if card.open() > 0 && state.inbox_ui.open.as_deref() == Some(item.id.as_str()) => {
                 Some(m::desktop_inbox_meeting_ask_open().into())

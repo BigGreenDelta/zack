@@ -4073,7 +4073,7 @@ pub fn desktop_meetings_pending_transcript_in(l: Lang) -> &'static str { match l
 pub fn desktop_meetings_pending_transcript() -> &'static str { desktop_meetings_pending_transcript_in(lang()) }
 pub fn desktop_meetings_privacy_explanation_in(l: Lang) -> &'static str { match l { Lang::En => "A meeting belongs to one person, usually its organiser. The transcript, title, participants, project and suggestions stay private until they share it. Zack publishes only what they accept.", Lang::De => "Ein Meeting gehört einer Person, meist der, die es angesetzt hat. Bis sie es teilt, bekommt niemand sonst seinen Inhalt: Text, Titel, Personen, Projekt, Vorschläge. Nur was sie annimmt, veröffentlicht Zack daraus." } }
 pub fn desktop_meetings_privacy_explanation() -> &'static str { desktop_meetings_privacy_explanation_in(lang()) }
-pub fn desktop_meetings_private_on_calendar_in(l: Lang) -> &'static str { match l { Lang::En => "Marked private in the calendar.", Lang::De => "Im Kalender als privat markiert." } }
+pub fn desktop_meetings_private_on_calendar_in(l: Lang) -> &'static str { match l { Lang::En => "Marked private in the calendar. Without a calendar entry Zack asks instead of skipping.", Lang::De => "Im Kalender als privat markiert. Ohne Kalendereintrag fragt Zack, statt zu überspringen." } }
 pub fn desktop_meetings_private_on_calendar() -> &'static str { desktop_meetings_private_on_calendar_in(lang()) }
 pub fn desktop_meetings_private_visibility_in(l: Lang) -> &'static str { match l { Lang::En => "Only you can see the meeting itself. The team can see what you accept.", Lang::De => "Nur du. Was du annimmst, sieht das Team; das Meeting selbst bleibt bei dir." } }
 pub fn desktop_meetings_private_visibility() -> &'static str { desktop_meetings_private_visibility_in(lang()) }
@@ -14720,6 +14720,8 @@ pub fn web_inbox_meeting_ask_in(l: Lang) -> &'static str { match l { Lang::En =>
 pub fn web_inbox_meeting_ask() -> &'static str { web_inbox_meeting_ask_in(lang()) }
 pub fn web_inbox_meeting_ask_external_in(l: Lang) -> &'static str { match l { Lang::En => "External guests took part. Analyse?", Lang::De => "Externe waren dabei. Auswerten?" } }
 pub fn web_inbox_meeting_ask_external() -> &'static str { web_inbox_meeting_ask_external_in(lang()) }
+pub fn web_inbox_meeting_ask_no_calendar_in(l: Lang) -> &'static str { match l { Lang::En => "No calendar entry was found, so it may be private. Analyse?", Lang::De => "Kein Kalendereintrag gefunden, es könnte privat sein. Auswerten?" } }
+pub fn web_inbox_meeting_ask_no_calendar() -> &'static str { web_inbox_meeting_ask_no_calendar_in(lang()) }
 pub fn web_inbox_meeting_ask_private_in(l: Lang) -> &'static str { match l { Lang::En => "Marked as private. Analyse?", Lang::De => "Als privat markiert. Auswerten?" } }
 pub fn web_inbox_meeting_ask_private() -> &'static str { web_inbox_meeting_ask_private_in(lang()) }
 pub fn web_inbox_meeting_ask_team_in(l: Lang) -> &'static str { match l { Lang::En => "The team sees only what you accept.", Lang::De => "Das Team sieht nur, was du annimmst." } }
@@ -15871,7 +15873,7 @@ pub fn web_meetings_google_unavailable_in(l: Lang) -> &'static str { match l { L
 pub fn web_meetings_google_unavailable() -> &'static str { web_meetings_google_unavailable_in(lang()) }
 pub fn web_meetings_google_workspace_verbunden_in(l: Lang) -> &'static str { match l { Lang::En => "Google Workspace connected.", Lang::De => "Google Workspace verbunden." } }
 pub fn web_meetings_google_workspace_verbunden() -> &'static str { web_meetings_google_workspace_verbunden_in(lang()) }
-pub fn web_meetings_im_kalender_als_privat_in(l: Lang) -> &'static str { match l { Lang::En => "Marked private in the calendar.", Lang::De => "Im Kalender als privat markiert." } }
+pub fn web_meetings_im_kalender_als_privat_in(l: Lang) -> &'static str { match l { Lang::En => "Marked private in the calendar. Without a calendar entry Zack asks instead of skipping.", Lang::De => "Im Kalender als privat markiert. Ohne Kalendereintrag fragt Zack, statt zu überspringen." } }
 pub fn web_meetings_im_kalender_als_privat() -> &'static str { web_meetings_im_kalender_als_privat_in(lang()) }
 pub fn web_meetings_jetzt_abrufen_in(l: Lang) -> &'static str { match l { Lang::En => "Fetch now", Lang::De => "Jetzt abrufen" } }
 pub fn web_meetings_jetzt_abrufen() -> &'static str { web_meetings_jetzt_abrufen_in(lang()) }

@@ -22,7 +22,7 @@ import type { InboxItem } from "../model";
  * each. Accepting happens only next to the full, editable list: in the
  * details (ProposalReview, the same as on the meeting page). Collapsed, its
  * first option opens them; the other discards, which publishes nothing. When Zack asks first
- * (external guests, private) the card asks whether to read the meeting at
+ * (external guests, private, no calendar entry) the card asks whether to read the meeting at
  * all. When no model could read it and no agent of theirs will, it says why
  * and offers the one thing that helps. A meeting with nothing left is a record (inbox-cards.ts decides).
  * Accepting publishes, so it is never undone from here: the meeting page and
@@ -165,9 +165,15 @@ function useCards(items: InboxItem[]): Card[] {
         eyebrow: t("webInbox.meetingEyebrow"),
         why,
         title: name,
-        ask: data?.external
-          ? t("webInbox.meetingAskExternal")
-          : t("webInbox.meetingAskPrivate"),
+        ask:
+          data &&
+          t(
+            data.noCalendarEntry
+              ? "webInbox.meetingAskNoCalendar"
+              : data.external
+                ? "webInbox.meetingAskExternal"
+                : "webInbox.meetingAskPrivate",
+          ),
         project: data?.project?.slug,
         open,
         options: [
