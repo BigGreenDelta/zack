@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { setTimeout as delay } from "node:timers/promises";
 import type { OpOutput } from "@zack/core";
-import { listenerMode } from "@zack/core/access";
+import { listenerMode, threadIdPattern } from "@zack/core/access";
 import {
   type Credentials,
   directory,
@@ -79,9 +79,7 @@ export function sessionResume(args: string[]) {
   if (
     !id ||
     !(
-      harness === "t3"
-        ? /^[A-Za-z0-9][A-Za-z0-9:_-]{0,255}$/
-        : /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/
+      harness === "t3" ? threadIdPattern : /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/
     ).test(id) ||
     !["codex", "cursor", "claude", "gemini", "t3"].includes(harness)
   )

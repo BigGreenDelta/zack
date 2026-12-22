@@ -4,6 +4,7 @@ import { readdir, readFile, realpath, stat } from "node:fs/promises";
 import { homedir, hostname } from "node:os";
 import { dirname, join } from "node:path";
 import { operationPath } from "@zack/client/source";
+import { threadIdPattern } from "@zack/core/access";
 import type {
   Envelope,
   ErrorCode,
@@ -590,7 +591,7 @@ export function localSessionId() {
     process.env.CLAUDE_CODE_SESSION_ID ??
     process.env.GEMINI_SESSION_ID ??
     process.env.T3CODE_THREAD_ID;
-  return id && /^[A-Za-z0-9][A-Za-z0-9:_-]{0,255}$/.test(id) ? id : undefined;
+  return id && threadIdPattern.test(id) ? id : undefined;
 }
 
 export async function fetchApi(
