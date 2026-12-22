@@ -448,6 +448,22 @@ describe("work handed over", () => {
     );
   });
 
+  it("waits when a colleague hands over what the person's own agent made", async () => {
+    const make = (title: string, assignee: string) =>
+      callOp(ctx(agent), "task.create", { title, assignee, confirmed: true });
+    await make("Vom Agent", owner.handle);
+    const { num } = await make("Von Mara", agent.handle);
+    await callOp(ctx(outsider), "task.assign", {
+      id: num,
+      assignee: owner.handle,
+    });
+    const roles = (await list(owner)).map((row) => [row.title, row.role]);
+    expect(Object.fromEntries(roles)).toMatchObject({
+      "Vom Agent": "record",
+      "Von Mara": "blocker",
+    });
+  });
+
   it("names who assigned a task, not who made it", async () => {
     const give = async (title: string, by: Actor) => {
       const task = await callOp(ctx(owner), "task.create", { title });

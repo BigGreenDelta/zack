@@ -185,7 +185,7 @@ export function inboxRoleSql(
     action?: AnyColumn;
     actorId?: AnyColumn;
   },
-  task: { status: AnyColumn; sourceId: AnyColumn },
+  task: { status: AnyColumn; sourceId: AnyColumn; assignedBy: AnyColumn },
   creator: ActorColumns & { disabledAt: AnyColumn },
   assignee: ActorColumns,
 ): SQL<"blocker" | "record"> {
@@ -211,6 +211,11 @@ export function inboxRoleSql(
     ${ownDraft}
     when ${item.kind} = 'assigned' and ${item.commentId} is null
       and ${creator.kind} = 'agent' and ${creator.ownerId} is not null
-      and (${creator.ownerId} = ${assignee.id} or ${creator.ownerId} = ${assignee.ownerId}) then 'record'
+      and (${creator.ownerId} = ${assignee.id} or ${creator.ownerId} = ${assignee.ownerId})
+      and not exists (
+        select 1 from ${s.actor} colleague
+        where colleague.id = ${task.assignedBy} and colleague.kind = 'human'
+          and colleague.id <> ${creator.ownerId}
+      ) then 'record'
     else 'blocker' end`;
 }

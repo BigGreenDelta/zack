@@ -366,6 +366,9 @@ async function inboxReader(
   // inbox-cards.ts ownAgentDraft: a draft of this person's own agent waits for nobody.
   const creatorDisabled = sql<boolean>`(${creator.disabledAt} is not null)`;
   const ownAgentDraft = sql<boolean>`coalesce(${creator.kind} = 'agent' and ${creator.ownerId} = ${viewerId} and not ${creatorOwnerApproves} and not ${creatorDisabled}, false)`;
+  // Whoever put the task on this person's list, who need not have made it.
+  const assigner = alias(s.actor, "inbox_assigner");
+  const assignedByColleague = sql<boolean>`coalesce(${assigner.kind} = 'human' and ${assigner.id} <> ${creator.ownerId}, false)`;
   // SQL mirror of inboxRowRole (inbox-cards.ts), so waiting rows are selected
   // before non-waiting rows and never crowded out by settled/informational rows.
   const waitingSql = sql<boolean>`case
@@ -395,7 +398,8 @@ async function inboxReader(
       when ${s.inboxItem.kind} = 'draft' then not (${taskRecord} or ${ownAgentDraft})
       when ${s.inboxItem.kind} = 'assigned' and ${s.inboxItem.commentId} is null
         and ${creator.kind} = 'agent' and ${creator.ownerId} is not null
-        and (${creator.ownerId} = ${viewerId} or ${creator.ownerId} = ${assignee.ownerId}) then false
+        and (${creator.ownerId} = ${viewerId} or ${creator.ownerId} = ${assignee.ownerId})
+        and not ${assignedByColleague} then false
       else true
     end
     when ${s.inboxItem.kind} = 'time_submitted' then ${s.timeWeek.week} is not null
@@ -405,8 +409,6 @@ async function inboxReader(
   // names both); the sort still puts people's own items first.
   const assignmentOwner = alias(s.actor, "inbox_assignment_owner");
   const assignmentAgent = alias(s.actor, "inbox_assignment_agent");
-  // Whoever put the task on this person's list, who need not have made it.
-  const assigner = alias(s.actor, "inbox_assigner");
   const sortFromKind = sql`coalesce(${portfolioAuthor.kind}, ${author.kind}, ${assigner.kind}, ${creator.kind}, ${ideaCommentAuthor.kind}, ${ideaCreator.kind})`;
   const delegated = sql`${s.inboxItem.meta}->>'assignmentOwnerId' is not null`;
   const [areas, viewerLanguage] = await Promise.all([
@@ -534,6 +536,7 @@ async function inboxReader(
         snoozedUntil: s.inboxItem.snoozedUntil,
         action: s.inboxItem.action,
         // Facts the card's role depends on (inbox-cards.ts); not listed.
+        assignedByColleague,
         creatorKind: creator.kind,
         creatorOwnerId: creator.ownerId,
         assigneeOwnerId: assignee.ownerId,
@@ -857,6 +860,7 @@ export async function listInbox(
   const out = selectedCards.flatMap((card) =>
     card.rows.map(
       ({
+        assignedByColleague: _colleague,
         creatorKind: _kind,
         creatorOwnerId: _owner,
         assigneeOwnerId: _assignee,

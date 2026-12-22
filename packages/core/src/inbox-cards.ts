@@ -62,6 +62,8 @@ export type InboxRowFacts = {
   /** A question on the task itself, and its answer once there is one. */
   options?: readonly string[] | null;
   answer?: string | null;
+  /** Someone outside the maker's circle put the task on this list. */
+  assignedByColleague?: boolean | null;
   /** Who made the task the row is about, and for which person that maker works. */
   creatorKind?: string | null;
   creatorOwnerId?: string | null;
@@ -179,15 +181,16 @@ const minute = 60_000;
 /**
  * A task an agent made for the person it works for (or another agent of that
  * person) goes onto their list without asking: the row says so, it does not
- * wait. Not for a task someone else made, and not for one handed back with a
- * comment. The row does not tell whether the agent created the task
- * confirmed or assigned it later: both are the agent putting work on its own
- * person's list on their word (the circle rule, ops/records.ts).
+ * wait. Not for a task someone else made, one a colleague assigned, or one
+ * handed back with a comment. The row does not tell whether the agent created
+ * the task confirmed or assigned it later: both are the agent putting work on
+ * its own person's list on their word (the circle rule, ops/records.ts).
  */
 function ownAgentAssignment(row: InboxRowFacts, viewerId: string) {
   return (
     row.kind === "assigned" &&
     !row.commentId &&
+    !row.assignedByColleague &&
     row.creatorKind === "agent" &&
     !!row.creatorOwnerId &&
     (row.creatorOwnerId === viewerId ||
