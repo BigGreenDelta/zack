@@ -124,7 +124,7 @@ export type Card = {
    */
   group?: "pile" | "noted";
   /**
-   * Many cards of one origin (a harvest of drafts) that sit in Notiert as
+   * Many cards of one origin (one agent's drafts) that sit in Notiert as
    * one row with a "Durchsehen" instead of N rows.
    */
   batch?: { key: string; label: (count: number) => string };

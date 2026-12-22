@@ -517,6 +517,8 @@ pub struct InboxItem {
     pub from: Option<String>,
     pub from_kind: Option<String>,
     pub assignment_agent: Option<String>,
+    /// The conversation a draft was taken from: the title of its card.
+    pub source_title: Option<String>,
     pub comment: Option<String>,
     pub patch: Option<Value>,
     pub created_at: Option<String>,
@@ -538,8 +540,8 @@ pub struct InboxItem {
 }
 
 impl InboxItem {
-    /// A bundle, one card for all its rows: drafts one agent made for this person in one go, or
-    /// the tasks one sender put on their list ([`is_assignments`](Self::is_assignments)).
+    /// A bundle, one card for all its rows: the drafts of one conversation or that one agent
+    /// made for this person in one go, or the tasks one sender put on their list ([`is_assignments`](Self::is_assignments)).
     pub fn is_burst(&self) -> bool {
         bundled(&self.card)
     }
@@ -637,7 +639,9 @@ pub fn cards(items: Vec<InboxItem>) -> Vec<InboxItem> {
             let role = if group.iter().any(|item| item.role == Role::Blocker) { Role::Blocker } else { Role::Record };
             let oldest = group.iter().filter_map(|item| item.created_at.clone()).min();
             if bundled(&key) {
-                group.sort_by(|a, b| a.created_at.cmp(&b.created_at).then_with(|| a.id.cmp(&b.id)));
+                // Filed in one step they share their time: then as they were filed.
+                let num = |item: &InboxItem| item.task.as_ref().map(|task| task.num);
+                group.sort_by(|a, b| a.created_at.cmp(&b.created_at).then_with(|| num(a).cmp(&num(b))));
                 let mut card = group[0].clone();
                 card.id = key.clone();
                 card.card = key;
@@ -1495,6 +1499,7 @@ struct InboxRow {
     from_kind: Option<String>,
     assignment_agent: Option<String>,
     source_id: Option<String>,
+    source_title: Option<String>,
     comment: Option<String>,
     patch: Option<Value>,
     created_at: Option<String>,
@@ -1658,6 +1663,7 @@ impl Api for Http {
                     from: row.from.or(agent),
                     from_kind,
                     assignment_agent: row.assignment_agent,
+                    source_title: row.source_title,
                     comment: row.comment,
                     patch,
                     created_at: row.created_at,

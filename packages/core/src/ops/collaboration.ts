@@ -32,7 +32,11 @@ import {
 } from "../inbox-cards.ts";
 import { explainUnreadMeeting, localizeInboxRow } from "../inbox-copy.ts";
 import { languageOfActor } from "../language.ts";
-import { meetingReference, meetingVisible } from "../meetings/visibility.ts";
+import {
+  meetingReference,
+  meetingVisible,
+  sourceVisible,
+} from "../meetings/visibility.ts";
 import { agentCommentRule } from "../rules.ts";
 import { assetUpdate } from "./assets.ts";
 import { defineOp, idempotencyKey, type OpContext } from "./define.ts";
@@ -381,7 +385,7 @@ async function inboxReader(
   )`;
   // inbox-cards.ts ownAgentDraft: a draft of this person's own agent waits for nobody.
   const creatorDisabled = sql<boolean>`(${creator.disabledAt} is not null)`;
-  const ownAgentDraft = sql<boolean>`coalesce(${creator.kind} = 'agent' and ${creator.ownerId} = ${viewerId} and not ${creatorOwnerApproves} and not ${creatorDisabled}, false)`;
+  const ownAgentDraft = sql<boolean>`coalesce(${s.task.sourceId} is null and ${creator.kind} = 'agent' and ${creator.ownerId} = ${viewerId} and not ${creatorOwnerApproves} and not ${creatorDisabled}, false)`;
   // Whoever put the task on this person's list, who need not have made it.
   const assigner = alias(s.actor, "inbox_assigner");
   const assignedByColleague = sql<boolean>`coalesce(${assigner.kind} = 'human' and ${assigner.id} <> ${creator.ownerId}, false)`;
@@ -515,6 +519,10 @@ async function inboxReader(
         sourceId: sql<
           string | null
         >`coalesce(${s.task.sourceId}, ${s.idea.sourceId}, ${s.portfolioSuggestion.sourceId})`,
+        // The conversation a draft was taken from: its card's title.
+        sourceTitle: sql<
+          string | null
+        >`(select ${s.source.title} from ${s.source} where ${s.source.id} = ${s.task.sourceId} and ${sourceVisible(viewerId)})`,
         commentId: s.inboxItem.commentId,
         portfolioSuggestionId: s.inboxItem.portfolioSuggestionId,
         portfolioTitle: s.portfolioSuggestion.title,

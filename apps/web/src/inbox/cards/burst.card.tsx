@@ -1,8 +1,6 @@
-import { useQueries } from "@tanstack/react-query";
 import { isBurstCard } from "@zack/core/inbox-cards";
 import { useRef, useState } from "react";
 import { useFormat, useT } from "../../i18n";
-import { opQuery } from "../../lib/api";
 import { useActors } from "../../shell/data";
 import { useTaskActions } from "../../tasks/actions";
 import type { Card, CardOption, CardType } from "../contract";
@@ -10,10 +8,10 @@ import type { InboxItem } from "../model";
 import { PickList } from "../PickList";
 
 /**
- * A batch of drafts one agent made for this person in one go: one card, like
- * a harvest. Which rows belong together is the server's `card` key
- * (packages/core/src/inbox-cards.ts); this file draws it. The person sees who
- * made them, how many and from what, looks through them in place, takes all,
+ * A batch of drafts for this person: what one conversation held (its title is
+ * the card's), or what one agent made in one go. Which rows belong together is
+ * the server's `card` key (packages/core/src/inbox-cards.ts); this file draws
+ * it. The person sees who made them, looks through them in place, takes all,
  * takes the ticked ones or discards the rest. Every write is the ordinary
  * `task.approve` / `task.reject`, chained so that one Z takes the whole step
  * back. Its words are in the webInbox catalogue.
@@ -51,21 +49,16 @@ function useCards(items: InboxItem[]): Card[] {
     const key = groupKey(item);
     if (key) groups.set(key, [...(groups.get(key) ?? []), item]);
   }
-  const sourceIds = [
-    ...new Set(
-      [...groups.values()].flatMap(([row]) =>
-        row.sourceId ? [row.sourceId] : [],
-      ),
-    ),
-  ];
-  const sources = useQueries({
-    queries: sourceIds.map((id) => opQuery("source.get", { id })),
-  });
 
   const used = new Set<string>();
   return [...groups].map(([serverKey, group]) => {
+    // Filed in one step they share their time: then as they were filed.
     const rows = [...group].sort((a, b) =>
-      a.createdAt < b.createdAt ? -1 : a.createdAt > b.createdAt ? 1 : 0,
+      a.createdAt === b.createdAt
+        ? (a.task ?? 0) - (b.task ?? 0)
+        : a.createdAt < b.createdAt
+          ? -1
+          : 1,
     );
     const prior = rows
       .map((row) => keys.current.get(row.id))
@@ -83,18 +76,14 @@ function useCards(items: InboxItem[]): Card[] {
     const [first] = rows;
     const who = first.from ?? "";
     const sender = actors.byHandle.get(who);
-    const source = sources[sourceIds.indexOf(first.sourceId ?? "")]?.data;
     const when = rows.map((row) => new Date(row.createdAt));
     const startsAt = when[0];
     const endsAt = when[when.length - 1];
     const from = format.date(startsAt, clock);
     const to = format.date(endsAt, clock);
-    const origin = source
-      ? t("webInbox.fromSource", {
-          title: source.title,
-          day: format.date(source.occurredAt, day),
-        })
-      : from === to
+    const bundle = t("inbox.draftBundle", { count: rows.length, agent: who });
+    const proposed =
+      from === to
         ? t("webInbox.proposedAt", {
             day: format.date(startsAt, day),
             time: from,
@@ -204,8 +193,8 @@ function useCards(items: InboxItem[]): Card[] {
       chip: "draft",
       draft: true,
       from: who ? { handle: who, kind: sender?.kind ?? "agent" } : null,
-      title: t("inbox.draftBundle", { count: rows.length, agent: who }),
-      why: origin,
+      title: first.sourceTitle ?? bundle,
+      why: first.sourceTitle ? bundle : proposed,
       body: [
         ...rows.slice(0, PREVIEW).map((row) => `• ${row.title}`),
         rows.length > PREVIEW

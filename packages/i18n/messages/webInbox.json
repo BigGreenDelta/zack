@@ -907,10 +907,6 @@
     "en": "Proposed on {day}, {from} to {to}.",
     "de": "Vorgeschlagen am {day}, {from} bis {to} Uhr."
   },
-  "webInbox.fromSource": {
-    "en": "From “{title}” on {day}.",
-    "de": "Aus „{title}“ vom {day}."
-  },
   "webInbox.burstAsk": {
     "en": "Accept all or review first?",
     "de": "Alle übernehmen oder erst durchsehen?"

@@ -371,16 +371,16 @@ impl Model {
             .min_by(|a, b| crate::requests::compare(a, b, data))
     }
 
-    /// Harvests, one row each under Notiert ("N Vorschläge aus der Ernte"): the source and its
+    /// Harvests, one row each under Notiert ("N Entwürfe von @agent"): the agent and its
     /// noted drafts, as the web's `batch`. Records, never in the pile or the count.
     pub fn harvests(&self) -> Vec<(String, Vec<&InboxItem>)> {
         let Some(data) = &self.data else { return Vec::new() };
         let mut rows: Vec<(String, Vec<&InboxItem>)> = Vec::new();
         for item in data.inbox.iter().filter(|item| item.is_record()) {
-            let Some(source) = crate::requests::harvest(item) else { continue };
-            match rows.iter_mut().find(|(s, _)| *s == source) {
+            let Some(agent) = crate::requests::harvest(item) else { continue };
+            match rows.iter_mut().find(|(a, _)| *a == agent) {
                 Some((_, items)) => items.push(item),
-                None => rows.push((source, vec![item])),
+                None => rows.push((agent, vec![item])),
             }
         }
         rows

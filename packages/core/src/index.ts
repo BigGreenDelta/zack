@@ -102,7 +102,7 @@ export {
   mintAppSession,
   provisionActor,
 } from "./ops/people.ts";
-export { inboxRoleSql, taskIsRecord } from "./ops/records.ts";
+export { inboxRoleSql, sourceDrafts, taskIsRecord } from "./ops/records.ts";
 export { canSeeRequestTask, requestParticipant } from "./ops/request-access.ts";
 export { registerRequestSlot } from "./ops/request-slots.ts";
 export { requestText } from "./ops/request-text.ts";

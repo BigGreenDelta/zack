@@ -420,16 +420,23 @@ impl State {
     }
 }
 
-/// "47 drafts from @agent".
+/// The conversation the drafts were taken from, else "47 drafts from @agent".
 pub fn burst_title(item: &InboxItem) -> String {
     if item.is_assignments() {
         return m::web_inbox_assignments(item.rows.len() as i64, format!("@{}", item.from.as_deref().unwrap_or_default()));
     }
+    item.source_title.clone().unwrap_or_else(|| draft_bundle(item))
+}
+
+fn draft_bundle(item: &InboxItem) -> String {
     m::inbox_draft_bundle(item.from.as_deref().unwrap_or("agent"), item.rows.len() as i64)
 }
 
-/// Where a burst came from: its source, or when the agent made it.
+/// Where a burst came from: who took it from the conversation, or when the agent made it.
 pub fn burst_origin(item: &InboxItem) -> String {
+    if item.source_title.is_some() {
+        return draft_bundle(item);
+    }
     let times: Vec<chrono::DateTime<chrono::Local>> = item
         .rows
         .iter()
@@ -857,21 +864,21 @@ mod tests {
     }
 
     #[test]
-    fn morning_mix_is_two_cards_with_own_agent_drafts_and_clean_merges_in_notiert() {
+    fn morning_mix_is_three_cards_with_own_agent_drafts_and_clean_merges_in_notiert() {
         let mut state = State::new();
         let mut mock = Mock::new();
         crate::mock::inbox::morgen(&mut mock);
         state.model.replace(mock.snapshot().unwrap());
         state.mock = Some(mock);
         state.model.show(Screen::Inbox);
-        // Mara's task and Jonas's mention wait; the 57 + 3 drafts of Toni's own agent are
-        // one line each under Notiert (`ownAgentDraft`).
-        assert_eq!(state.model.waiting(), 2);
-        assert_eq!(state.model.inbox().len(), 2);
-        assert!(state.model.inbox().iter().all(|c| !c.is_burst()));
+        // Mara's task, Jonas's mention and the 3 promises Toni's own agent took from one
+        // conversation wait; its 57 other drafts are one line under Notiert (`ownAgentDraft`).
+        assert_eq!(state.model.waiting(), 3);
+        assert_eq!(state.model.inbox().len(), 3);
+        assert_eq!(burst(&state, 3).card, "burst:source:meeting-import");
         let harvests: Vec<(String, usize)> =
-            state.model.harvests().into_iter().map(|(source, rows)| (source, rows.len())).collect();
-        assert_eq!(harvests, vec![("harvest-notizen".to_string(), 57), ("meeting-import".to_string(), 3)]);
+            state.model.harvests().into_iter().map(|(agent, rows)| (agent, rows.len())).collect();
+        assert_eq!(harvests, vec![("claude-toni".to_string(), 57)]);
         assert_eq!(
             state.model.data.as_ref().and_then(|d| d.area_review.as_deref()),
             Some("m-areas")

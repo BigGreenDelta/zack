@@ -662,7 +662,7 @@ it("offers transcript proof in the uploader inbox and writes it only on approval
   ).toEqual([]);
 });
 
-it("holds back extracted drafts once the person's pile from this agent is full, and keeps them on the source", async () => {
+it("files what a conversation holds although this agent's other drafts fill the person's pile", async () => {
   const [listener] = await database.db
     .insert(schema.actor)
     .values({
@@ -674,87 +674,38 @@ it("holds back extracted drafts once the person's pile from this agent is full, 
     .returning();
   const asListener = (extra?: Partial<OpContext>) =>
     context({ actor: listener, ...extra });
-  for (let n = 1; n <= draftLimit - 2; n++)
-    await callOp(asListener(), "task.create", {
+  const single = (n: number) =>
+    callOp(asListener(), "task.create", {
       title: `Offener Punkt ${n}`,
       assignee: uploader.handle,
     });
+  for (let n = 1; n < draftLimit; n++) await single(n);
   const titles = [
     "Lieferantenliste aktualisieren",
     "Messestand reservieren",
     "Katalogfotos auswählen",
-    "Preisliste übersetzen",
   ];
-  const extractor = new FakeExtractor({
-    tasks: titles.map((title) => ({ title, evidence, confidence: 1 })),
-    timeline: [],
-  });
   const jobs: Promise<void>[] = [];
   const created = await callOp(
-    asListener({ extractor, background: (job) => jobs.push(job) }),
+    asListener({
+      extractor: new FakeExtractor({
+        tasks: titles.map((title) => ({ title, evidence, confidence: 1 })),
+        timeline: [],
+      }),
+      background: (job) => jobs.push(job),
+    }),
     "source.ingest",
     { kind: "transcript", title: "Messeplanung", text: evidence },
   );
   await Promise.all(jobs);
-  const source = await callOp(context(), "source.get", { id: created.id });
   const filed = await database.db
     .select({ title: schema.task.title })
     .from(schema.task)
     .where(eq(schema.task.sourceId, created.id));
-  expect(filed).toHaveLength(2);
-  const held = titles.filter(
-    (title) => !filed.some((task) => task.title === title),
-  );
-  expect(source.meta?.heldBack).toBe(
-    `2 not filed as drafts: @${uploader.handle} already has ${draftLimit} open drafts from this agent. Not filed: ${held.join("; ")}.`,
-  );
-  expect(source.meta).not.toHaveProperty("pendingTasks");
-});
-
-it("counts a draft assigned to a colleague against the pile it lands on: the agent's person's", async () => {
-  // The test above left @uploader with draftLimit drafts from this agent.
-  const [listener] = await database.db
-    .select()
-    .from(schema.actor)
-    .where(eq(schema.actor.handle, "zuhoerer"));
-  const extractor = new FakeExtractor({
-    tasks: [
-      {
-        title: "Standplan an die Messe schicken",
-        assignee: mara.handle,
-        weight: "easy",
-        evidence,
-        confidence: 1,
-      },
-    ],
-    timeline: [],
+  expect(filed.map(({ title }) => title).sort()).toEqual(titles.sort());
+  // They take no room from the agent's other drafts, which keep their ceiling.
+  await single(draftLimit);
+  await expect(single(draftLimit + 1)).rejects.toMatchObject({
+    code: "conflict",
   });
-  const jobs: Promise<void>[] = [];
-  const created = await callOp(
-    context({
-      actor: listener,
-      extractor,
-      background: (job) => jobs.push(job),
-    }),
-    "source.ingest",
-    { kind: "transcript", title: "Messeplanung, Teil 2", text: evidence },
-  );
-  await Promise.all(jobs);
-  const filed = await database.db
-    .select({ title: schema.task.title })
-    .from(schema.task)
-    .where(eq(schema.task.sourceId, created.id));
-  expect(filed).toEqual([]);
-  const waiting = await database.db
-    .select({ id: schema.inboxItem.id })
-    .from(schema.inboxItem)
-    .innerJoin(schema.task, eq(schema.task.id, schema.inboxItem.taskId))
-    .where(
-      and(
-        eq(schema.inboxItem.actorId, uploader.id),
-        eq(schema.inboxItem.kind, "draft"),
-        eq(schema.task.creatorId, listener.id),
-      ),
-    );
-  expect(waiting).toHaveLength(draftLimit);
 });

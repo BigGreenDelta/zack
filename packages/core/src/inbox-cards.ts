@@ -239,10 +239,14 @@ export function takenOver(
  * from a meeting never hide what an agent is blocked on. Unless the person
  * set their agents' autonomy to "approval": then every draft is the approval.
  * A removed agent's draft has nobody left to follow it up: the person decides.
+ * And what an agent took from a conversation (`sourceId`) is what was said
+ * there, a promise to a customer among it: the person decides, on one card
+ * per conversation (`groupBursts`).
  */
 function ownAgentDraft(row: InboxRowFacts, viewerId: string) {
   return (
     row.kind === "draft" &&
+    !row.sourceId &&
     row.creatorKind === "agent" &&
     row.creatorOwnerId === viewerId &&
     !row.creatorOwnerApproves &&
@@ -416,8 +420,9 @@ export function inboxRowRole(
 
 /**
  * Drafts that one agent made for this person in one go are one card (a
- * "burst"): the same maker, the rows of one source, or a stream with no gap
- * longer than `burstGapMinutes` and no longer than `burstSpanHours` in all.
+ * "burst"): the rows of one source, whoever filed them, or one maker's stream
+ * with no gap longer than `burstGapMinutes` and no longer than
+ * `burstSpanHours` in all.
  * A source is one go by definition however long its drafts took; a stream
  * breaks into two cards when the agent pauses or keeps going for hours, so
  * unrelated work from different hours is never glued. A single draft stays an
@@ -483,7 +488,7 @@ export function groupBursts<
       !row.createdAt
     )
       continue;
-    const key = `${row.from}\u0000${row.sourceId ?? ""}`;
+    const key = row.sourceId ? `source:${row.sourceId}` : `from:${row.from}`;
     parties.set(key, [...(parties.get(key) ?? []), row]);
   }
   const keys = new Map<string, string>();
@@ -495,7 +500,7 @@ export function groupBursts<
     if (first.sourceId) {
       if (party.length > 1)
         for (const row of party)
-          keys.set(row.id, `burst:${from}:source:${first.sourceId}`);
+          keys.set(row.id, `burst:source:${first.sourceId}`);
       continue;
     }
     const sorted = [...party].sort(

@@ -72,7 +72,8 @@ are one card) and whether that card waits (`inboxRowRole`; the draft decision it
 number a person sees is `waitingCards(rows).length`: the pile, the header, the rail, the app
 badge, the push badge, `prime` and Slack's digest. Card types do not carry a placement rule:
 the registry puts a card in Notiert when all its rows are records. A mention and a draft
-harvested from a source wait for a person, so they are pile cards.
+taken from a source wait for a person, so they are pile cards, also when the person's own agent
+took it: what was promised in a call must not lie unseen under Notiert.
 
 An `assigned` row for a task an **agent made for its own person** (or for another agent of
 that person) is a record as well ("Gesehen", the task stays as it is). It is the same circle
@@ -138,23 +139,26 @@ A credential card says next to its field where the value goes: stored encrypted 
 agent, fetched once within an hour, then gone.
 The free-text reply field accepts typed text.
 
-## Harvests
+## Noted drafts
 
-Cards with `batch: { key, label }` in Notiert are one row ("N Vorschläge aus der Ernte"). Its
-only action is "Durchsehen"; accepting in a group is offered after they are shown. Drafts
-harvested from a source are blockers on the server (a person reviews what was extracted), so
-today they are pile cards and the batch row applies only to noted cards.
+Cards with `batch: { key, label }` in Notiert are one row: the drafts a person's own agent made
+without a source ("44 Entwürfe von @agent"). Its only action is "Durchsehen"; accepting in a group
+is offered after they are shown.
 
 ## Bursts
 
 Drafts that one agent made for one person in one go are **one card**, "47 Entwürfe von
-@agent". Nothing is stored: `groupBursts` (`inbox-cards.ts`) re-keys the rows
+@agent", and what one conversation held is one card with its title (`sourceTitle`). Nothing is stored: `groupBursts` (`inbox-cards.ts`) re-keys the rows
 `listInbox` stamps, so the counters follow without knowing about it. Only drafts that wait
 for the person (`role: "blocker"`, with a task) take part.
 
-- **One go:** same agent, same person, and either the same `source` (however long it took),
-  or a stream with no gap over `burstGapMinutes` (20) and no more than `burstSpanHours` (2) in
-  all. A pause or a long stream starts a second card; hours apart are never glued.
+- **One go:** same person, and either the same `source` (however long it took and whoever filed
+  it), or one agent's stream with no gap over `burstGapMinutes` (20) and no more than
+  `burstSpanHours` (2) in all. A pause or a long stream starts a second card; hours apart are
+  never glued.
+- **One conversation** has no ceiling (`draftLimit` counts drafts without a source), sends one push
+  and one Slack message, and its drafts stay until the card is answered. What was filed from it is
+  not filed from it again, also when the person dropped it.
 - **One draft** is an ordinary card. A second one from the same agent turns it into a burst.
 - **New drafts while open:** they join the card (same key while the first draft stays); the
   stack keeps the first-seen key, so a partly taken burst does not jump.
@@ -163,7 +167,7 @@ for the person (`role: "blocker"`, with a task) take part.
   **k übernehmen** (Accept k) approves the checked ones. **Rest verwerfen** (Discard the rest) calls `task.reject` for the others.
   Every choice is `actions.run` with a chain, so one `Z` reverts the whole step. No new
   operation.
-- **Keys** as in the harvest: 1 to 4 pick an option, ←/→ decide, Enter opens the list, Space
+- **Keys:** 1 to 4 pick an option, ←/→ decide, Enter opens the list, Space
   ticks a draft.
 
 ## Who gets the card when work stops
