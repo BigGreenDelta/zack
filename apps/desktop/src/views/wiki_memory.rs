@@ -374,8 +374,8 @@ fn suggestion(state: &State, page: &Page, sug: &memory::Suggestion) -> El {
         .py(12.0)
         .gap(2.0)
         .radius(16.0)
-        .fill(if theme::is_classic() && theme::dark() { glut().alpha(0.08) } else { fill_1() })
-        .border(1.0, if theme::is_classic() && theme::dark() { glut().alpha(0.34) } else { line_strong() })
+        .fill(if theme::smoked() { glut().alpha(0.08) } else { fill_1() })
+        .border(1.0, if theme::smoked() { glut().alpha(0.34) } else { line_strong() })
         .child(head);
     if let Some(title) = sug.title.as_deref().filter(|t| *t != page.doc.title) {
         card = card.child(boxed(messages::desktop_wiki_memory_proposed_title(), label(title, BODY, text_1()).wrap()));

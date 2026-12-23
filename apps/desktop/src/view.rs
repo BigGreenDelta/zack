@@ -1,5 +1,5 @@
-//! How the app looks on this device: which design, light or dark, how dense, which accent, where
-//! it starts and what stands around the page. The rules are `packages/core/src/view.ts`'s, and
+//! How the app looks on this device: which design, glass or plain, light or dark, how dense, which
+//! accent, where it starts and what stands around the page. The rules are `packages/core/src/view.ts`'s, and
 //! both run the cases in `packages/core/test/view.cases.json`.
 //!
 //! Both designs draw the same state. A switch changes what is drawn and nothing else: the screen,
@@ -17,6 +17,29 @@ pub enum Design {
     #[default]
     Glass,
     Classic,
+}
+
+/// `Plain` is flat white or flat black: nothing behind it, nothing shines through.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Surface {
+    Glass,
+    Plain,
+    #[default]
+    Auto,
+}
+
+impl Surface {
+    /// `shownSurface`: glass or plain, once it is known whether light or dark is on screen. Who
+    /// never chose sees what each look always was: Classic in the light is plain white,
+    /// everything else is glass.
+    pub fn shown(self, design: Design, dark: bool) -> Self {
+        match self {
+            Self::Auto if design == Design::Classic && !dark => Self::Plain,
+            Self::Auto => Self::Glass,
+            chosen => chosen,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -95,9 +118,23 @@ impl Design {
 pub struct View {
     pub design: Design,
     pub look: Appearance,
+    pub surface: Surface,
     pub density: Density,
     pub accent: Accent,
     pub frame: Frame,
+}
+
+impl View {
+    /// What is on screen while the look on it is `dark` or light: `Glass` or `Plain`.
+    pub fn shown_surface(&self, dark: bool) -> Surface {
+        self.surface.shown(self.design, dark)
+    }
+
+    /// Whether the system may draw its own material behind the window: under Classic's glass
+    /// only, on a device that is dark (`system_dark`) or is not.
+    pub fn see_through(&self, system_dark: bool) -> bool {
+        self.design == Design::Classic && self.shown_surface(self.look.is_dark(system_dark)) == Surface::Glass
+    }
 }
 
 /// What of its frame a design was given; each has its own, so a switch and back changes nothing.
@@ -153,6 +190,8 @@ pub struct Choices {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub look: Option<Appearance>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub surface: Option<Surface>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub density: Option<Density>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub accent: Option<Accent>,
@@ -167,6 +206,7 @@ pub struct Choices {
 pub struct Change {
     pub design: Option<Design>,
     pub look: Option<Appearance>,
+    pub surface: Option<Surface>,
     pub density: Option<Density>,
     pub accent: Option<Accent>,
     pub own: Own,
@@ -191,6 +231,7 @@ impl Choices {
         View {
             design,
             look: self.look.unwrap_or_default(),
+            surface: self.surface.unwrap_or_default(),
             density: self.density.unwrap_or_default(),
             accent: self.accent.unwrap_or_default(),
             frame: Frame {
@@ -206,6 +247,7 @@ impl Choices {
     pub fn choose(mut self, change: Change) -> Self {
         self.design = change.design.or(self.design);
         self.look = change.look.or(self.look);
+        self.surface = change.surface.or(self.surface);
         self.density = change.density.or(self.density);
         self.accent = change.accent.or(self.accent);
         match self.design.unwrap_or_default() {
@@ -222,6 +264,7 @@ impl Choices {
         Self {
             design: beyond(self.design),
             look: beyond(self.look),
+            surface: beyond(self.surface),
             density: beyond(self.density),
             accent: beyond(self.accent),
             glass: self.glass.beyond(Design::Glass.frame()),
@@ -234,6 +277,7 @@ impl Choices {
         Self {
             design: one(value.get("design")),
             look: one(value.get("look")),
+            surface: one(value.get("surface")),
             density: one(value.get("density")),
             accent: one(value.get("accent")),
             glass: Own::read(value.get("glass")),
@@ -293,16 +337,27 @@ impl State {
         // The pile may just have gone: half an answer waits for it, unless it is a credential.
         self.inbox_ui.parked = answering;
         self.settle_view();
-        if before.design != after.design {
-            crate::window_material(after.design == Design::Classic, tx);
+        self.fit_window(tx);
+        if (before.design, before.look, before.surface) != (after.design, after.look, after.surface) {
             // Two whole pages fading through each other are a grey flash.
             tx.instant();
+        }
+        if before.design != after.design {
             // The page is drawn in another frame: whoever was typing goes on typing.
             if let Some(key) = tx.focused().map(str::to_owned) {
                 tx.focus_when_shown(key, true);
             }
         }
         true
+    }
+
+    /// The window behind the page as the view needs it; also after the device went dark or light.
+    pub fn fit_window(&mut self, tx: &mut Tx) {
+        let through = self.view().see_through(self.system_dark.get());
+        if self.see_through != through {
+            self.see_through = through;
+            crate::window_material(through, tx);
+        }
     }
 
     /// What the rest of the app keeps from the view: which lists there are, who sits in the room.
@@ -351,6 +406,15 @@ mod tests {
     #[derive(Deserialize)]
     struct Shared {
         cases: Vec<Case>,
+        surfaces: Vec<OnScreen>,
+    }
+
+    #[derive(Debug, Deserialize)]
+    struct OnScreen {
+        design: Design,
+        surface: Surface,
+        shown: Appearance,
+        shows: Surface,
     }
 
     #[derive(Deserialize)]
@@ -366,6 +430,7 @@ mod tests {
         Change {
             design: one(value.get("design")),
             look: one(value.get("look")),
+            surface: one(value.get("surface")),
             density: one(value.get("density")),
             accent: one(value.get("accent")),
             own: Own::read(Some(value)),
@@ -515,6 +580,43 @@ mod tests {
     }
 
     #[test]
+    fn a_change_of_the_surface_keeps_everything_and_reset_takes_it_back() {
+        let mut state = crate::team::tests::state();
+        state.preferences.view = Choices::parse(r#"{"look":"light"}"#);
+        let mut rt = window(state);
+        run(&mut rt, 0.0);
+        rt.update(|state, tx| state.open_task(48, tx));
+        run(&mut rt, 1.0);
+        rt.update(|state, tx| {
+            state.shell.view = true;
+            state.panel.as_mut().unwrap().input.insert("Halb geschrie");
+            tx.focus("comment-input", true);
+        });
+        run(&mut rt, 2.0);
+        let before = ["view-panel", "task-panel", "task-48", "shelf"].map(|key| rect(&rt, key));
+        let surface = |surface| Change { surface: Some(surface), ..Default::default() };
+        for (value, at) in [(Surface::Plain, 3.0), (Surface::Glass, 4.0), (Surface::Plain, 5.0)] {
+            switch(&mut rt, surface(value), at);
+            assert_eq!(crate::theme::flat(), value == Surface::Plain);
+            assert_eq!(["view-panel", "task-panel", "task-48", "shelf"].map(|key| rect(&rt, key)), before, "{value:?}");
+            assert_eq!(rt.state.panel.as_ref().unwrap().input.text, "Halb geschrie");
+            assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("comment-input") && e.focused), "{value:?}");
+        }
+        // Across the designs it stays, and the window is see-through under Classic's glass only.
+        switch(&mut rt, to(Design::Classic), 6.0);
+        assert!(crate::theme::flat() && !rt.state.see_through);
+        switch(&mut rt, surface(Surface::Glass), 7.0);
+        assert!(!crate::theme::flat() && rt.state.see_through);
+        rt.update(State::reset_view);
+        run(&mut rt, 8.0);
+        assert!(rt.state.preferences.view.is_default() && !rt.state.see_through);
+        assert_eq!(rt.state.view().surface, Surface::Auto);
+        rt.update(State::undo_last);
+        run(&mut rt, 9.0);
+        assert_eq!(rt.state.view().surface, Surface::Glass, "undo brings the choice back");
+    }
+
+    #[test]
     fn follows_the_shared_cases() {
         let shared: Shared = serde_json::from_str(include_str!("../../../packages/core/test/view.cases.json")).unwrap();
         assert!(!shared.cases.is_empty());
@@ -522,12 +624,16 @@ mod tests {
             let stored = case.stored.as_deref().map(Choices::parse).unwrap_or_default();
             let kept = case.change.as_ref().map_or(stored, |value| stored.choose(change(value)));
             assert_eq!(serde_json::to_value(kept).unwrap(), case.keeps, "{}", case.name);
-            let View { design, look, density, accent, frame } = kept.view();
+            let View { design, look, surface, density, accent, frame } = kept.view();
             let shows = serde_json::json!({
-                "design": design, "look": look, "density": density, "accent": accent,
+                "design": design, "look": look, "surface": surface, "density": density, "accent": accent,
                 "start": frame.start, "desks": frame.desks, "pile": frame.pile, "slim": frame.slim,
             });
             assert_eq!(shows, case.shows, "{}", case.name);
+        }
+        assert!(!shared.surfaces.is_empty());
+        for row in shared.surfaces {
+            assert_eq!(row.surface.shown(row.design, row.shown == Appearance::Dark), row.shows, "{row:?}");
         }
     }
 }

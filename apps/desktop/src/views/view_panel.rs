@@ -5,7 +5,7 @@
 
 use super::*;
 use crate::theme::Appearance;
-use crate::view::{Accent, Change, Density, Design, Own, StartView};
+use crate::view::{Accent, Change, Density, Design, Own, StartView, Surface};
 use rune::ScrollSpec;
 
 const WIDTH: f32 = 354.0;
@@ -15,7 +15,14 @@ const TOP: f32 = 68.0;
 pub(super) fn view(state: &State, look: Look) -> El {
     let view = state.view();
     let designs = row().w_full().gap(10.0).role("radiogroup").label(messages::view_design())
-        .children(Design::ALL.map(|design| design_tile(design, view.design == design)));
+        .children(Design::ALL.map(|design| design_tile(design, view.surface.shown(design, theme::dark()), view.design == design)));
+    // Two keys for three values: the one that is down is what is on screen.
+    let shown = view.shown_surface(theme::dark());
+    let surfaces = [
+        (Surface::Glass, "glass", messages::view_surface_glass()),
+        (Surface::Plain, "plain", messages::view_surface_plain()),
+    ];
+    let surfaces = surfaces.map(|(value, key, caption)| choice("surface", key, caption, shown == value, Change { surface: Some(value), ..Default::default() }));
     let looks = [
         (Appearance::Light, "light", messages::view_look_light()),
         (Appearance::Dark, "dark", messages::view_look_dark()),
@@ -48,6 +55,7 @@ pub(super) fn view(state: &State, look: Look) -> El {
         .scroll(ScrollSpec { stick_bottom: false })
         .child(designs)
         .child(col().w_full().gap(6.0)
+            .child(line_of(messages::view_surface(), bar::segments(surfaces.into())))
             .child(line_of(messages::view_look(), bar::segments(looks.into())))
             .child(line_of(messages::view_density(), bar::segments(densities.into())))
             .child(line_of(messages::view_accent(), accents))
@@ -94,7 +102,7 @@ fn switch(key: &str, name: &str, on: bool, own_: Own) -> El {
     settings::switch(&format!("view-{key}"), name, on, move |state: &mut State, tx| state.change_view(own(own_), tx)).preserve_focus_on_press(true)
 }
 
-fn design_tile(design: Design, on: bool) -> El {
+fn design_tile(design: Design, surface: Surface, on: bool) -> El {
     let (key, name, hint) = match design {
         Design::Glass => ("view-design-glass", messages::view_glass(), messages::view_glass_hint()),
         Design::Classic => ("view-design-classic", messages::view_classic(), messages::view_classic_hint()),
@@ -109,15 +117,15 @@ fn design_tile(design: Design, on: bool) -> El {
         .on_press_tx(move |state: &mut State, tx| {
             if !on { state.change_view(Change { design: Some(design), ..Default::default() }, tx); }
         })
-        .child(preview(design))
+        .child(preview(design, surface == Surface::Plain))
         .child(row().w_full().px(4.0).pb(2.0).gap(6.0).center_y()
             .child(label(name, META_STRONG, text_1()))
             .child(label(hint, EYEBROW, text_2()).truncate().min_w(0.0)))
 }
 
-/// The design in a few strokes, in the look that is on: a bar, two panes and the desks, or a
-/// rail beside one page under a large title.
-fn preview(design: Design) -> El {
+/// The design in a few strokes, in the look and on the surface it would show: a bar, two panes
+/// and the desks, or a rail beside one page under a large title.
+fn preview(design: Design, plain: bool) -> El {
     const HIGH: f32 = 84.0;
     let at = |x: f32, y: f32, w: f32, h: f32, radius: f32, color: Color| {
         el().absolute(x, y).size(w, h).radius(radius).fill(color)
@@ -126,16 +134,26 @@ fn preview(design: Design) -> El {
     let ink = |alpha: f32| theme::pick(Color::WHITE, hex("#17181b")).alpha(alpha);
     match design {
         Design::Glass => {
-            let pane = theme::pick(Color::WHITE.alpha(0.09), Color::WHITE.alpha(0.72));
-            let card = theme::pick(Color::WHITE.alpha(0.16), Color::WHITE);
-            let mut sheet = sheet.gradient(hex(theme::pick("#2b2f38", "#d9dee7")), hex(theme::pick("#14161b", "#b9c0cc")))
+            let glass = theme::pick([Color::WHITE.alpha(0.09), Color::WHITE.alpha(0.16), hex("#dfe4ec")], [Color::WHITE.alpha(0.72), Color::WHITE, hex("#aeb6c3")]);
+            let [pane, card, main] = if plain { [Color::TRANSPARENT, ink(0.12), ink(0.95)] } else { glass };
+            // On white and on black a hairline is all a pane has.
+            let at = |x: f32, y: f32, w: f32, h: f32, radius: f32, color: Color| {
+                let part = at(x, y, w, h, radius, color);
+                if plain && h > 7.0 { part.fill(Color::TRANSPARENT).border(1.0, ink(0.2)) } else { part }
+            };
+            let sheet = if plain {
+                sheet.fill(theme::pick(Color::BLACK, Color::WHITE))
+            } else {
+                sheet.gradient(hex(theme::pick("#2b2f38", "#d9dee7")), hex(theme::pick("#14161b", "#b9c0cc")))
+            };
+            let mut sheet = sheet
                 .child(at(8.0, 6.0, 16.0, 6.0, 1.5, ink(0.75)))
                 .child(at(30.0, 5.0, 50.0, 8.0, 4.0, pane))
                 .child(at(31.0, 6.0, 14.0, 6.0, 3.0, card))
                 .child(at(8.0, 17.0, 82.0, 42.0, 6.0, pane))
                 .child(at(94.0, 17.0, 46.0, 42.0, 6.0, card))
                 .child(at(99.0, 22.0, 30.0, 4.0, 2.0, ink(0.7)))
-                .child(at(99.0, 48.0, 36.0, 7.0, 3.0, theme::pick(hex("#dfe4ec"), hex("#aeb6c3"))))
+                .child(at(99.0, 48.0, 36.0, 7.0, 3.0, main))
                 .child(at(8.0, 63.0, 132.0, 16.0, 6.0, pane));
             for line in 0..4 {
                 sheet = sheet.child(at(14.0, 23.0 + line as f32 * 9.0, 4.0, 4.0, 2.0, ink(0.45)))
@@ -149,8 +167,20 @@ fn preview(design: Design) -> El {
         }
         Design::Classic => {
             let blue = hex(theme::pick("#6f9dff", "#1759a8"));
-            let mut sheet = sheet.gradient(hex(theme::pick("#0b1130", "#ffffff")), hex(theme::pick("#1a0d18", "#ffffff")))
-                .child(at(0.0, 0.0, 36.0, HIGH, 0.0, theme::pick(Color::WHITE.alpha(0.06), hex("#f1f1ee"))))
+            let sheet = if plain {
+                sheet.fill(theme::pick(Color::BLACK, Color::WHITE))
+            } else {
+                sheet.gradient(hex(theme::pick("#0b1130", "#dfe6fb")), hex(theme::pick("#1a0d18", "#f6e9f2")))
+            };
+            let rail = match (plain, theme::dark()) {
+                (true, true) => hex("#161616"),
+                (true, false) => hex("#f1f1ee"),
+                (false, true) => Color::WHITE.alpha(0.06),
+                (false, false) => hex("#b9caff"),
+            };
+            let blue = if plain && theme::dark() { hex("#60a8e8") } else { blue };
+            let mut sheet = sheet
+                .child(at(0.0, 0.0, 36.0, HIGH, 0.0, rail))
                 .child(at(6.0, 7.0, 16.0, 5.0, 1.0, ink(0.75)))
                 .child(at(4.0, 17.0, 28.0, 7.0, 3.0, ink(0.12)))
                 .child(at(50.0, 10.0, 34.0, 8.0, 2.0, ink(0.8)))
@@ -183,9 +213,14 @@ fn accent_dot(accent: Accent, on: bool) -> El {
         None if theme::is_classic() => (hex("#a9c4ff"), hex("#1759a8")),
         None => (hex("#f4f6fa"), hex("#17181b")),
     };
-    let drop = el().size(20.0, 20.0).radius(10.0)
-        .linear_gradient(std::f32::consts::PI * 0.75, [(0.0, light), (0.5, light.mix(deep, 0.25)), (0.5, light.mix(deep, 0.8)), (1.0, deep)])
-        .border(1.0, contrast().alpha(0.25));
+    let drop = el().size(20.0, 20.0).radius(10.0);
+    let drop = if theme::flat() && !theme::is_classic() {
+        // No metal on the plain surface: the ink itself, as it colours the main key.
+        drop.fill(accent.tones().map_or_else(text_1, |[on_dark, on_light, _]| hex(theme::pick(on_dark, on_light))))
+    } else {
+        drop.linear_gradient(std::f32::consts::PI * 0.75, [(0.0, light), (0.5, light.mix(deep, 0.25)), (0.5, light.mix(deep, 0.8)), (1.0, deep)])
+            .border(1.0, contrast().alpha(0.25))
+    };
     el().key(format!("view-accent-{key}")).role("radio").label(name).help(name).checked(on).focusable(true).press_on_return()
         .size(30.0, 30.0).center().radius(15.0)
         .border(if on { 2.0 } else { 0.0 }, if on { strom() } else { Color::TRANSPARENT })

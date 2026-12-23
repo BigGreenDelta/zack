@@ -1010,7 +1010,7 @@ fn stand(state: &State, data: &Snapshot, project: &Project) -> El {
 /// The choice that holds among a few beside it: a step up in tint, no colour.
 pub(super) fn selected_button(button: El, active: bool) -> El {
     let button = button.a11y_selected(active);
-    if active { button.fill(contrast().alpha(theme::pick(0.16, 0.1))).border(1.0, line_strong()) } else { button }
+    if active { button.fill(theme::chosen(0.16)).border(1.0, line_strong()) } else { button }
 }
 
 fn project_task_groups(

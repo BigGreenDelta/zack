@@ -32,10 +32,10 @@ pub fn window(state: &State, look: Look, root: El) -> El {
         root.fill(ink()).system_material(rune::SystemMaterial::Glass)
     } else if look.vibrancy && crate::material() == crate::Material::Blur {
         // Compositor blur has no tint of its own (Mica and Liquid Glass do): a deeper smoke
-        // keeps every text tone at 4.5:1 even over a white window behind.
-        root.fill(hex("#05060d").alpha(0.56))
+        // keeps every text tone at 4.5:1 even over a white window behind, or, by day, a black one.
+        root.fill(theme::pick(hex("#05060d").alpha(0.56), Color::WHITE.alpha(0.74)))
     } else if look.vibrancy {
-        root.fill(hex("#05060d").alpha(0.5))
+        root.fill(theme::pick(hex("#05060d").alpha(0.5), Color::WHITE.alpha(0.7)))
     } else {
         root.fill(ink())
     };
@@ -51,7 +51,7 @@ fn count_badge(count: usize, height: f32, size: f32) -> El {
         .radius(999.0)
         // Solid Strom in the plain looks: white on deep blue (light), dark ink on light blue
         // (dark), each ≥ 6.9:1. Flat chrome on the glass.
-        .fill(if !theme::dark() { strom() } else { silber() })
+        .fill(if theme::smoked() { silber() } else { strom() })
         .child(label(count.to_string(), TextStyle::new(size, 650.0).mono(), on_chrome()))
 }
 
@@ -130,7 +130,7 @@ pub fn rail(state: &State, look: Look, insets: rune::ChromeInsets, win_h: f32) -
         .center_y()
         .radius(12.0)
         // A well in the glass; on the plain grounds a shadow fill would read as a grey hole.
-        .fill(if !theme::dark() { fill_1() } else { shade(0.28) })
+        .fill(if theme::smoked() { shade(0.28) } else { fill_1() })
         .border(1.0, line())
         .hover_border(line_strong())
         .press_scale(0.98)

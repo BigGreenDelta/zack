@@ -52,6 +52,8 @@ SHOTS = {
     "aufgaben": ("alle", "1440x900", [], 3.5),
     "aufgaben-hell": ("alle", "1440x900", [], 3.5),
     "ansicht-hell": ("alle", "1440x900", [key(0.2, "v", shift=True)], 3.5),
+    "schlicht-weiss": ("alle", "1440x900", [], 3.5),
+    "schlicht-schwarz": ("alle", "1440x900", [], 3.5),
     "classic": ("today", "1440x900", None, None),
     "classic-hell": ("today", "1440x900", None, None),
     "classic-inbox": ("inbox", "1440x900", None, None),
@@ -150,6 +152,8 @@ SHOTS = {
 CLASSIC = {"design": "classic"}
 # Shots in another view than the new design's standard.
 VIEWS = {
+    "schlicht-weiss": {"surface": "plain"},
+    "schlicht-schwarz": {"surface": "plain"},
     "classic": CLASSIC,
     "classic-hell": CLASSIC,
     "classic-inbox": CLASSIC,
@@ -170,7 +174,7 @@ def main():
         for name in names:
             scene, size, events, at = SHOTS[name]
             shot_env = {**env, "ZACK_URL": "https://zack.farnquadrat.example"} if scene == "agents" else env
-            if name.endswith("-hell"):
+            if name.endswith(("-hell", "-weiss")):
                 shot_env = {**shot_env, "ZACK_LOOK": "light"}
             if name in VIEWS:
                 shot_env = {**shot_env, "ZACK_VIEW": json.dumps(VIEWS[name])}

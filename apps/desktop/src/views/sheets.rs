@@ -381,8 +381,13 @@ pub fn palette_entries(state: &State) -> Vec<Entry> {
             entries.push(Entry::Command(id, title));
         }
     }
+    // What somebody types who wants it white, black or without glass.
+    let surfaces = [
+        messages::view_surface(), messages::view_surface_plain(), messages::view_surface_glass(),
+        "schlicht", "weiß", "weiss", "schwarz", "glas", "plain", "white", "black", "glass", // i18n-ignore: search words of both languages
+    ];
     for (id, title) in [("view:panel", messages::view_title()), ("view:slim", messages::view_slim())] {
-        if hit(title) {
+        if hit(title) || id == "view:panel" && surfaces.iter().any(|word| hit(word)) {
             entries.push(Entry::Command(id, title));
         }
     }
