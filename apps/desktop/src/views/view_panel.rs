@@ -1,6 +1,7 @@
 //! "Ansicht anpassen": a small window at the top right that floats over the page and blocks
 //! nothing. Everything in it applies at once, so the page itself is the preview; it stays where
-//! it is while the design under it changes.
+//! it is while the design under it changes, and a press on it takes the keyboard from nobody:
+//! whoever was writing goes on writing.
 
 use super::*;
 use crate::theme::Appearance;
@@ -57,6 +58,7 @@ pub(super) fn view(state: &State, look: Look) -> El {
         .child(row().w_full().gap(10.0).center_y()
             .child(label(messages::view_device(), META, text_2()).wrap().grow(1.0).w(0.0).min_w(0.0))
             .child(ghost("view-reset", messages::view_reset(), None, State::reset_view)
+                .preserve_focus_on_press(true)
                 .disabled(state.preferences.view.is_default())
                 .opacity(if state.preferences.view.is_default() { 0.5 } else { 1.0 })));
     let panel = theme::floating_overlay(
@@ -66,7 +68,7 @@ pub(super) fn view(state: &State, look: Look) -> El {
     )
     .child(row().w_full().pl(16.0).pr(8.0).pt(8.0).pb(8.0).gap(8.0).center_y()
         .child(label(messages::view_title(), TITLE, text_1()).grow(1.0))
-        .child(round("view-close", messages::view_close(), &icons::CLOSE, State::toggle_view_panel)))
+        .child(round("view-close", messages::view_close(), &icons::CLOSE, State::toggle_view_panel).preserve_focus_on_press(true)))
     .child(content);
     el().key("view-layer").pin(None, Some(TOP), Some(18.0), None).child(panel)
 }
@@ -85,10 +87,11 @@ fn choice(group: &str, key: &str, caption: &str, on: bool, change: Change) -> El
     bar::segment(&format!("view-{group}-{key}"), caption, caption, on, move |state, tx| if !on { state.change_view(change, tx) })
         .px(11.0)
         .checked(on)
+        .preserve_focus_on_press(true)
 }
 
 fn switch(key: &str, name: &str, on: bool, own_: Own) -> El {
-    settings::switch(&format!("view-{key}"), name, on, move |state: &mut State, tx| state.change_view(own(own_), tx))
+    settings::switch(&format!("view-{key}"), name, on, move |state: &mut State, tx| state.change_view(own(own_), tx)).preserve_focus_on_press(true)
 }
 
 fn design_tile(design: Design, on: bool) -> El {
@@ -102,6 +105,7 @@ fn design_tile(design: Design, on: bool) -> El {
         .border(if on { 2.0 } else { 1.0 }, if on { strom() } else { line() })
         .hover_fill(fill_1()).press_scale(0.98).motion(rune::tok::motion::SNAPPY)
         .focus_ring(2.0, 2.0, strom().alpha(0.7))
+        .preserve_focus_on_press(true)
         .on_press_tx(move |state: &mut State, tx| {
             if !on { state.change_view(Change { design: Some(design), ..Default::default() }, tx); }
         })
@@ -187,6 +191,7 @@ fn accent_dot(accent: Accent, on: bool) -> El {
         .border(if on { 2.0 } else { 0.0 }, if on { strom() } else { Color::TRANSPARENT })
         .hover_fill(fill_2()).press_scale(0.92).motion(rune::tok::motion::SNAPPY)
         .focus_ring(2.0, 1.0, strom().alpha(0.7))
+        .preserve_focus_on_press(true)
         .on_press_tx(move |state: &mut State, tx| if !on { state.change_view(Change { accent: Some(accent), ..Default::default() }, tx) })
         .child(drop)
 }

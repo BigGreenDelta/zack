@@ -13,6 +13,11 @@ import wave
 ROOT = Path(__file__).resolve().parents[1]
 
 
+# Which design the run draws (`--classic`). What a scene shows and does is the same in both; where
+# it stands is not, and the helpers below know.
+CLASSIC = False
+
+
 def key(time, name, **mods):
     return {"t": time, "type": "key", "name": name, **mods}
 
@@ -30,8 +35,40 @@ def pointer(time, action, x, y):
 
 
 def place(time, screen):
-    """Everything besides the four places in the bar is one menu, behind your name."""
+    """Everything besides the four places in the bar is one menu, behind your name. Classic has
+    it in the rail, the backlog a shortcut away."""
+    if CLASSIC:
+        letter = {"backlog": "b", "pinnwand": "n", "asse": "s", "ideen": "d", "agents": "k"}[screen]
+        return [key(time, "g"), key(time + 0.1, letter)]
     return [tap(time, "menu-open"), tap(time + 0.25, f"nav-{screen}")]
+
+
+def my_day(time):
+    return [tap(time, "nav-today")] if CLASSIC else [tap(time, "nav-alle"), tap(time + 0.25, "list-day")]
+
+
+def settings_open(time):
+    return [tap(time, "settings-open")] if CLASSIC else [tap(time, "menu-open"), tap(time + 0.25, "settings-open")]
+
+
+def drop(name):
+    """Where a held task goes: what unfolds beside the page, or Classic's rail."""
+    if not CLASSIC:
+        return f"drop-{name}"
+    return "today-backlog" if name == "backlog" else f"nav-{name}"
+
+
+def bring(num):
+    """The card of a task on top of the pile: by its row, or, on Classic's Inbox, card by card."""
+    if not CLASSIC:
+        return [tap(0.1, f"task-{num}")]
+    return [key(0.1 + step * 0.12, "Down") for step in range({37: 2, 42: 3}[num])]
+
+
+def waiting(count, lang="de"):
+    if CLASSIC:
+        return f"{count} Karten warten auf dich" if lang == "de" else f"{count} cards wait for you"
+    return f"{count} für dich" if lang == "de" else f"{count} for you"
 
 
 def drag(source, destination, *, start=0.25, release=True):
@@ -82,7 +119,7 @@ def task_selection_scenes(capture, keys, texts):
     assert "2 selected" in texts(english)
     for language in ("de", "en"):
         empty = capture(f"empty-workspace-{language}", scene="empty-workspace",
-                        events=[tap(0.2, "list-day"), key(0.55, "a", ctrl=True)],
+                        events=[*my_day(0.1), key(0.55, "a", ctrl=True)],
                         extra_env={"ZACK_LANG": language})
         assert "list-empty" in keys(empty) and "selection-clear" not in keys(empty)
 
@@ -109,8 +146,8 @@ def task_drag_write_scenes(capture, keys, texts):
     assert "Nach Firma verschoben · Z-43" in texts(done) and "activity-undo" in keys(done)
 
     released = capture("task-drop-planned-pinboard", scene="backlog", events=[
-        *drag("task-37", "drop-today"), tap(0.95, "nav-alle"), tap(1.15, "list-day"),
-        *drag("task-37", "drop-pinnwand", start=1.5), *place(2.2, "pinnwand"),
+        *drag("task-37", drop("today")), *my_day(0.95),
+        *drag("task-37", drop("pinnwand"), start=1.5), *place(2.2, "pinnwand"),
     ], at=2.9)
     assert "task-37" in keys(released) and "Zurück an die Pinnwand · Z-37" in texts(released)
 
@@ -129,10 +166,10 @@ def task_drag_scenes(capture, keys, texts):
     size = "1280x1000"
 
     home = keys(capture("task-drop-baseline", scene="today", size=size))
-    assert project not in home and "drop-backlog" not in home, "nothing is in hand yet"
+    assert CLASSIC or project not in home and "drop-backlog" not in home, "nothing is in hand yet"
     held = keys(capture("task-drop-held-project", scene="today", size=size,
                         events=drag("task-48", project, release=False), at=0.6))
-    assert {"held-task-targets", "drop-today", "drop-pinnwand", "drop-backlog"} <= held.keys()
+    assert {drop("today"), drop("pinnwand"), drop("backlog")} <= held.keys()
     assert held[project]["fill"] != held["project-tonregal"]["fill"], "Project highlights under the held task"
     stale = keys(capture("task-drop-escape", scene="today", size=size, events=[
         *drag("task-48", project, release=False), key(0.65, "Escape"),
@@ -150,9 +187,9 @@ def task_drag_scenes(capture, keys, texts):
     # On Heute the link at the list's foot is a way to the Backlog, by drop too.
     for scene, source, target, there in [
         ("today", "task-48", "today-backlog", place(0.95, "backlog")),
-        ("backlog", "task-37", "drop-today", [tap(0.95, "nav-alle"), tap(1.2, "list-day")]),
-        ("pinnwand", "task-57", "drop-today", [tap(0.95, "nav-alle"), tap(1.2, "list-day")]),
-        ("today", "task-48", "drop-backlog", place(0.95, "backlog")),
+        ("backlog", "task-37", drop("today"), my_day(0.95)),
+        ("pinnwand", "task-57", drop("today"), my_day(0.95)),
+        ("today", "task-48", drop("backlog"), place(0.95, "backlog")),
     ]:
         events = drag(source, target)
         landed = keys(capture(f"task-drop-{scene}-to-{target}", scene=scene, events=[*events, *there], at=1.8))
@@ -165,9 +202,25 @@ def task_drag_scenes(capture, keys, texts):
     # Drafts are not on Heute, so none can be dropped there: their menu puts them away.
     assert "task-53" not in home
     draft = keys(capture("task-menu-draft-backlog", scene="alle", size="1280x1400", events=[
-        tap(0.1, "fold-6"), {"t": 0.5, "type": "secondary-click", "key": "task-53"}, tap(0.9, "context-2"),
+        *([] if CLASSIC else [tap(0.1, "fold-6")]), {"t": 0.5, "type": "secondary-click", "key": "task-53"}, tap(0.9, "context-2"),
     ], at=1.6))
     assert "activity-undo" in draft
+    (team_drag_scenes if CLASSIC else desk_drag_scenes)(capture, keys, texts, inside)
+
+    moved = keys(capture("task-drop-project-side", scene="project", size="740x700", events=[
+        *drag("task-48", "project-side-tab-sales"),
+    ]))
+    assert inside(moved, "task-48", "project-side-sales") and "activity-undo" in moved
+    board_drag_scene(capture, keys, texts)
+    wiki_drag_scene(capture, keys)
+    pipeline = keys(capture("task-drop-idea-pipeline", scene="ideas-pipeline", events=[
+        *drag("pipeline-card-1", "pipeline-col-auswahl"),
+    ]))
+    assert inside(pipeline, "pipeline-card-1", "pipeline-col-auswahl") and "activity-undo" in pipeline
+    print("Task drag smoke scenes passed")
+
+
+def desk_drag_scenes(capture, keys, texts, _):
     # A desk at the foot of the window takes a task; its person's list shows it.
     team = drag("task-48", "desk-jonas")
     landed = keys(capture("task-drop-desk-person", scene="today", events=[*team, tap(0.95, "desk-jonas")]))
@@ -182,17 +235,76 @@ def task_drag_scenes(capture, keys, texts):
     ], at=2.4))
     assert {"list-person", "task-47", "activity-undo"} <= agent.keys()
 
-    moved = keys(capture("task-drop-project-side", scene="project", size="740x700", events=[
-        *drag("task-48", "project-side-tab-sales"),
-    ]))
-    assert inside(moved, "task-48", "project-side-sales") and "activity-undo" in moved
-    board_drag_scene(capture, keys, texts)
-    wiki_drag_scene(capture, keys)
-    pipeline = keys(capture("task-drop-idea-pipeline", scene="ideas-pipeline", events=[
-        *drag("pipeline-card-1", "pipeline-col-auswahl"),
-    ]))
-    assert inside(pipeline, "pipeline-card-1", "pipeline-col-auswahl") and "activity-undo" in pipeline
-    print("Task drag smoke scenes passed")
+
+def team_drag_scenes(capture, keys, texts, inside):
+    # Only your own row is unfolded: what went to Jonas shows once his is too.
+    team = [*drag("team-48", "person-jonas"), tap(0.85, "person-row-jonas")]
+    landed = keys(capture("task-drop-team-person", scene="team", size="1180x1200", events=team))
+    assert inside(landed, "team-48", "person-jonas") and "activity-undo" in landed
+    restored = keys(capture("task-drop-team-undo", scene="team", size="1180x1200", events=[*team, key(1.05, "z", ctrl=True)]))
+    assert inside(restored, "team-48", "person-toni") and "activity-undo" not in restored
+    refusal = capture("task-drop-team-refusal", scene="team", size="1180x1200", events=drag("team-48", "agent-claude-toni"))
+    assert inside(keys(refusal), "team-48", "person-toni") and "activity-undo" not in keys(refusal)
+    assert "Schwere Aufgaben brauchen einen Menschen" in texts(refusal)
+    agent = keys(capture("task-drop-team-agent", scene="team", size="1180x1200", events=[
+        *drag("team-47", "person-jonas"), tap(0.85, "person-row-jonas"),
+        *drag("team-47", "agent-claude-toni", start=1.15),
+    ], at=1.9))
+    assert inside(agent, "team-47", "agent-claude-toni") and "activity-undo" in agent
+
+
+def view_scenes(capture, keys, texts):
+    """"Ansicht anpassen": every way in, and a switch that loses nothing."""
+    here, there = ("classic", "glass") if CLASSIC else ("glass", "classic")
+    rail = lambda tree: "rail" in keys(tree)
+    opened = capture("view-shortcut", scene="alle", events=[key(0.2, "v", shift=True)])
+    assert {"view-panel", f"view-design-{here}", "view-look-light", "view-density-airy", "view-accent-petrol",
+            "view-start-day", "view-desks", "view-pile", "view-slim", "view-reset"} <= keys(opened).keys()
+    assert {"Ansicht anpassen", "Männchen am Schreibtisch", "Frage, die zuerst kommt", "Kompakte Navigation"} <= texts(opened)
+    for name, events in [
+        ("button", [tap(0.2, "view-open")]),
+        ("palette", [key(0.2, "k", ctrl=True), typing(0.4, "Ansicht anpassen"), key(0.9, "Enter")]),
+        ("settings", [*settings_open(0.2), {"t": 0.7, "type": "wheel", "key": "settings-content", "dy": -1200}, tap(1.1, "settings-view")]),
+    ]:
+        tree = keys(capture(f"view-{name}", scene="today", events=events, at=1.8))
+        assert "view-panel" in tree and "settings" not in tree and "palette" not in tree, name
+    closed = keys(capture("view-closed", scene="today", events=[key(0.2, "v", shift=True), key(0.6, "Escape")]))
+    assert "view-panel" not in closed
+
+    # There and back with an open task and half a comment in its field.
+    written = [tap(0.2, "comment-input"), typing(0.4, "Halb geschrieben")]
+    typed = capture("view-typed", scene="detail", events=written, at=1.0)
+    panel = [key(0.1, "v", shift=True), *[{**event, "t": event["t"] + 0.2} for event in written]]
+    away = capture("view-switched", scene="detail", events=[*panel, tap(1.2, f"view-design-{there}")], at=1.8)
+    back = capture("view-switched-back", scene="detail", events=[
+        *panel, tap(1.2, f"view-design-{there}"), tap(1.7, f"view-design-{here}"), typing(2.0, " und weiter")], at=2.6)
+    assert rail(away) != rail(typed) and rail(back) == rail(typed)
+    for tree in (away, back):
+        assert "detail-overlay" in keys(tree) and "view-panel" in keys(tree)
+        assert keys(tree)["view-panel"]["rect"] == keys(back)["view-panel"]["rect"], "it stays in its place"
+    assert keys(away)["comment-input"]["text"] == "Halb geschrieben"
+    assert keys(back)["comment-input"]["text"] == "Halb geschrieben und weiter" and keys(back)["comment-input"]["focused"]
+    words = "Zum neuen Design wechseln" if CLASSIC else "Zu Classic wechseln"
+    assert rail(capture("view-palette-switch", scene="wiki-page", events=[
+        key(0.2, "k", ctrl=True), typing(0.4, words), key(0.9, "Enter")])) != rail(typed)
+
+    # The switches: `[` for the narrow navigation, the desks and the first question by hand.
+    slim = keys(capture("view-slim", scene="today", events=[key(0.2, "[")]))
+    wide = keys(capture("view-wide", scene="today", events=[key(0.2, "["), key(0.6, "[")]))
+    assert slim["nav-wiki"]["rect"][2] < wide["nav-wiki"]["rect"][2]
+    frame = keys(capture("view-frame", scene="alle", events=[
+        key(0.1, "v", shift=True), tap(0.4, "view-desks"), tap(0.7, "view-pile")]))
+    assert ("shelf" in frame) == CLASSIC and ("inbox-stack" in frame) == CLASSIC and "nav-inbox" in frame
+    airy = keys(capture("view-airy", scene="today", events=[key(0.1, "v", shift=True), tap(0.4, "view-density-airy")]))
+    compact = keys(capture("view-compact", scene="today", events=[key(0.1, "v", shift=True), tap(0.4, "view-density-compact")]))
+    assert compact["task-48"]["rect"][3] < wide["task-48"]["rect"][3] < airy["task-48"]["rect"][3]
+    # Everything back at once, and the way back from that.
+    change = [key(0.1, "v", shift=True), tap(0.4, "view-density-airy"), tap(0.7, "view-slim"), tap(1.0, "view-reset")]
+    reset = capture("view-reset", scene="today", events=change, at=1.6)
+    assert not rail(reset) and "Ansicht steht wieder auf Standard." in texts(reset) and "activity-undo" in keys(reset)
+    undone = capture("view-reset-undone", scene="today", events=[*change, tap(1.6, "activity-undo")], at=2.2)
+    assert rail(undone) == CLASSIC and keys(undone)["task-48"]["rect"][3] == airy["task-48"]["rect"][3]
+    print("View scenes passed")
 
 
 def inbox_link_scenes(capture, keys, texts):
@@ -654,6 +766,8 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("binary", type=Path)
     parser.add_argument("--out", type=Path, default=ROOT / "out")
+    parser.add_argument("--classic", action="store_true", help="Draw everything in Classic")
+    parser.add_argument("--view", action="store_true", help="Run only the scenes of \"Ansicht anpassen\"")
     parser.add_argument("--english-only", action="store_true")
     parser.add_argument("--task-selection", action="store_true")
     parser.add_argument("--task-drag", action="store_true", help="Run only task drops and nearby drag scenes")
@@ -673,9 +787,13 @@ def main():
     binary = options.binary.resolve()
     out = options.out.resolve()
     out.mkdir(exist_ok=True, parents=True)
+    global CLASSIC
+    CLASSIC = options.classic
     env = {**os.environ, "ZACK_LANG": "de"}
-    for name in ("ZACK_URL", "ZACK_TOKEN", "ZACK_MOCK"):
+    for name in ("ZACK_URL", "ZACK_TOKEN", "ZACK_MOCK", "ZACK_LOOK", "ZACK_VIEW"):
         env.pop(name, None)
+    if CLASSIC:
+        env["ZACK_VIEW"] = json.dumps({"design": "classic"})
 
     static_german = set()
 
@@ -820,6 +938,10 @@ def main():
         replacement_consent("en", "This replaces the agent’s existing connection when it finishes connecting.")
         print(f"{len(scenes)} English scenes captured. {out}")
 
+    if options.view:
+        view_scenes(capture, lambda tree: keys(n for n in tree if not n.get("exiting")), texts)
+        return
+
     if options.task_selection:
         task_selection_scenes(capture, keys, texts)
         return
@@ -879,7 +1001,7 @@ def main():
               "ideas-decision", "ideas-inbox", "ideas-prototype-start",
               "asse", "asse-produkte", "asse-kontakte", "asse-hebel", "asse-matrix",
               "asse-erfolge", "heute-routinen", "asse-detail", "asse-empty", "asse-error")
-    open_settings = [tap(0.1, "menu-open"), tap(0.35, "settings-open")]
+    open_settings = settings_open(0.1)
     settings_en = keys(capture("language-settings-en", scene="empty-workspace",
                                events=open_settings, extra_env={"ZACK_LANG": ""}))
     settings_de = keys(capture("language-settings-de", scene="empty-workspace",
@@ -891,8 +1013,8 @@ def main():
     ]:
         assert settings["settings-sign-out"]["label"] == sign_out
         assert settings["nav-alle"]["label"] == tasks
-        assert settings["nav-verlauf"]["label"] == history
-        assert settings["new-task"]["label"] == new_task
+        assert CLASSIC or settings["nav-verlauf"]["label"] == history
+        assert settings["rail-new-task" if CLASSIC else "new-task"]["label"] == new_task
         choices = [settings[f"settings-language-{code}"] for code in ("en", "de", "default")]
         selected = settings[f"settings-language-{personal}"]
         assert all(selected["fill"] != choice["fill"] for choice in choices if choice is not selected)
@@ -907,7 +1029,7 @@ def main():
     assert "nav-wiki" not in keys(area_tree)
     # With Asse off its menu entry goes; the routines under Heute stay, without a lever
     asse_off = capture("areas-asse-off", scene="settings",
-                       events=[scroll_to_areas, tap(0.45, "area-asse"), key(0.65, "Escape"), key(0.8, "g"), key(0.9, "h"), tap(1.2, "heute-routinen"), tap(1.6, "menu-open")],
+                       events=[scroll_to_areas, tap(0.45, "area-asse"), key(0.65, "Escape"), key(0.8, "g"), key(0.9, "h"), tap(1.2, "heute-routinen"), tap(1.6, "rail-tools" if CLASSIC else "menu-open")],
                        at=2.1)
     assert "nav-asse" not in keys(asse_off) and {"nav-ideen", "asse-routinen-page"} <= keys(asse_off).keys()
     for scene in scenes:
@@ -916,9 +1038,14 @@ def main():
             assert "Töpferei Flockentakt zur Übergabe schreiben" in texts(tree)
         if scene == "alle":
             # Grouped by status, and what an agent made says so.
-            assert {"Braucht dich", "In Arbeit", "Offen", "Wartet", "Backlog", "Entwürfe", "Heute erledigt"} <= texts(tree)
-            assert {"fold-5", "fold-6", "fold-7", "inbox-stack", "desk-me", "agent-scout-toni", "parcel", "open-team"} <= keys(tree).keys()
-            assert "hält 2 auf" in texts(tree) and "task-53" not in keys(tree)
+            if CLASSIC:
+                assert {"In Arbeit", "Offen", "Entwurf", "Backlog"} <= texts(tree)
+                assert any(node.get("label") == "Agent" for node in tree)
+                assert {"rail", "rail-projects", "project-firma"} <= keys(tree).keys() and not {"shelf", "beside"} & keys(tree).keys()
+            else:
+                assert {"Braucht dich", "In Arbeit", "Offen", "Wartet", "Backlog", "Entwürfe", "Heute erledigt"} <= texts(tree)
+                assert {"fold-5", "fold-6", "fold-7", "inbox-stack", "desk-me", "agent-scout-toni", "parcel", "open-team"} <= keys(tree).keys()
+                assert "hält 2 auf" in texts(tree) and "task-53" not in keys(tree)
             assert {"alle-view", "alle-mine", "alle-order", "alle-filter"} <= keys(tree).keys()
         if scene == "pinnwand":
             assert {"task-57", "task-59", "claim-57"} <= keys(tree).keys()
@@ -995,7 +1122,10 @@ def main():
         if scene == "trash":
             assert "toggle-trash" in keys(tree)
             assert "Der Papierkorb ist leer." in texts(tree)
-        if scene == "team":
+        if scene == "team" and CLASSIC:
+            assert {"person-row-jonas", "team-48", "team-tab-agents", "team-tab-history"} <= keys(tree).keys()
+            assert "Aktive Agent-Läufe" in texts(tree)
+        if scene == "team" and not CLASSIC:
             assert {"seat-jonas", "agent-codex-toni", "release-scout-toni", "room-me", "close-team"} <= keys(tree).keys() and "shelf" not in keys(tree)
             assert "1 Agent-Lauf" in texts(tree) and "Wartet auf dich: Wie lang sollen die Regaltexte werden?" in texts(tree)
         if scene == "transcript":
@@ -1009,7 +1139,7 @@ def main():
             # Somebody stands still until the hand-over is released, so it lies on top
             # (`order.ts`): "Freigeben" is its main answer, both agents stand in its head. The
             # draft Toni's own agent proposes is Notiert (`ownAgentDraft`).
-            assert says(tree, "7 für dich")
+            assert says(tree, waiting(7))
             assert {"card-in-d1", "inbox-tab-notiert", "inbox-option-1", "inbox-option-2"} <= keys(tree).keys()
             assert {"an codex-toni", "Freigeben", "Nur dieses Mal. codex-toni macht dann weiter.", "Ablehnen"} <= texts(tree)
         if scene == "ideas":
@@ -1080,11 +1210,14 @@ def main():
 
     # A shortcut to a view: the table takes the full width, the desks stay.
     navigated = keys(capture("shell-table", events=[key(0.3, "g"), key(0.5, "e")]))
-    assert {"alle-table", "nav-projekte", "menu-open", "alle-view", "shelf"} <= navigated.keys()
+    assert {"alle-table", "nav-projekte", "rail" if CLASSIC else "shelf", "alle-view"} <= navigated.keys()
     assert "beside" not in navigated
-    menu = keys(capture("shell-menu", scene="menu"))
-    assert {"nav-pinnwand", "nav-backlog", "nav-zeit", "nav-ideen", "nav-asse", "nav-schluessel", "nav-agents",
-            "settings-open"} <= menu.keys()
+    rest = {"nav-pinnwand", "nav-zeit", "nav-ideen", "nav-asse", "nav-schluessel", "nav-agents", "settings-open"}
+    if CLASSIC:
+        menu = keys(capture("shell-rail", scene="today", events=[tap(0.2, "rail-tools")]))
+        assert rest | {"nav-team", "nav-inbox"} <= menu.keys()
+    else:
+        assert rest | {"nav-backlog"} <= keys(capture("shell-menu", scene="menu")).keys()
 
     helped = capture("shell-help", events=[key(0.1, "?", shift=True)], size="420x680")
     # Help reads the one shortcut table: groups, rows by action id, the web's G K for Agents.
@@ -1188,28 +1321,29 @@ def main():
 
     # A row under "Braucht dich" brings its card to the top. A swipe to the right takes the
     # card's right-hand option (Z-37: Verlängern); Z takes it back.
-    brought = keys(capture("inbox-brought", scene="inbox", events=[tap(0.1, "task-37")]))
+    brought = keys(capture("inbox-brought", scene="inbox", events=bring(37)))
     assert "card-inbox-37" in brought and "detail-overlay" not in brought
-    drag = [
-        tap(0.1, "task-37"),
-        pointer(0.6, "down", 880, 250),
-        pointer(0.7, "move", 945, 253),
-        pointer(0.75, "move", 1080, 257),
-        pointer(0.78, "up", 1099, 258),
+    left = 560 if CLASSIC else 880
+    swipe = [
+        *bring(37),
+        pointer(0.6, "down", left, 250),
+        pointer(0.7, "move", left + 65, 253),
+        pointer(0.75, "move", left + 200, 257),
+        pointer(0.78, "up", left + 219, 258),
     ]
-    dismissed = capture("inbox-swiped", scene="inbox", events=drag)
-    assert "card-inbox-37" not in keys(dismissed) and says(dismissed, "6 für dich")
-    undone = keys(capture("inbox-undone", scene="inbox", events=drag + [key(1.35, "z")], at=2))
+    dismissed = capture("inbox-swiped", scene="inbox", events=swipe)
+    assert "card-inbox-37" not in keys(dismissed) and says(dismissed, waiting(6))
+    undone = keys(capture("inbox-undone", scene="inbox", events=swipe + [key(1.35, "z")], at=2))
     assert "card-inbox-37" in undone
 
     # Z-42's expiry notice, question and assignment are one card. → extends it, which clears only
     # the notice: its question stays as a card of its own. 1 answers that one, and the question
     # and the assignment go together.
-    through = [tap(0.1, "task-42"), key(0.5, "Right"), tap(1.0, "task-42")]
+    through = [*bring(42), key(0.65, "Right"), *([] if CLASSIC else [tap(1.0, "task-42")])]
     extended = keys(capture("inbox-extended", scene="inbox", events=through))
     assert "card-inbox-42-answer" in extended and "inbox-empty" not in extended
     answered = capture("inbox-answered", scene="inbox", events=through + [key(1.4, "1")], at=2)
-    assert "card-inbox-42-answer" not in keys(answered) and says(answered, "6 für dich")
+    assert "card-inbox-42-answer" not in keys(answered) and says(answered, waiting(6))
 
     # ↓ only moves a card behind the others; ↑ brings it back.
     later = keys(capture("inbox-later", scene="inbox", events=[key(0.1, "Down")]))
@@ -1220,14 +1354,15 @@ def main():
     # Released, the card goes and the receiver works on; the sender's desk is no longer handing over.
     released = capture("handoff-released", scene="inbox", events=[key(0.1, "1")])
     assert "card-in-d1" not in keys(released) and "Erlaubt · codex-toni arbeitet weiter" in texts(released)
-    # The team room and back: its button, then Esc.
-    room = keys(capture("room-open", scene="alle", events=[tap(0.1, "open-team")], at=3))
-    assert {"close-team", "card-in-d1"} <= room.keys() and "shelf" not in room
-    left = keys(capture("room-left", scene="alle", events=[tap(0.1, "open-team"), key(1.0, "Escape")]))
-    assert {"shelf", "alle-list"} <= left.keys() and "close-team" not in left
-    # A desk narrows the list to its person and says what an agent did lately.
-    person = keys(capture("desk-person", scene="alle", size="1440x900", events=[tap(0.1, "agent-claude-toni")]))
-    assert {"list-person", "task-47"} <= person.keys() and "task-51" not in person
+    if not CLASSIC:
+        # The team room and back: its button, then Esc.
+        room = keys(capture("room-open", scene="alle", events=[tap(0.1, "open-team")], at=3))
+        assert {"close-team", "card-in-d1"} <= room.keys() and "shelf" not in room
+        left = keys(capture("room-left", scene="alle", events=[tap(0.1, "open-team"), key(1.0, "Escape")]))
+        assert {"shelf", "alle-list"} <= left.keys() and "close-team" not in left
+        # A desk narrows the list to its person and says what an agent did lately.
+        person = keys(capture("desk-person", scene="alle", size="1440x900", events=[tap(0.1, "agent-claude-toni")]))
+        assert {"list-person", "task-47"} <= person.keys() and "task-51" not in person
 
     # An agent's question: after the person's card, on top, answered with one key; the pile
     # says where the answer went.
@@ -1236,7 +1371,7 @@ def main():
     assert "card-in-r1" in keys(question)
     assert {"Welche Variante der Startseite soll ich bauen?", "Breit mit Seitenleiste", "Empfohlen",
             "Etwas anderes …", "claude-toni", "Lichtpunkt"} <= texts(question)
-    assert says(question, "Frage an dich, Dein Agent, Lichtpunkt, Z-71")
+    assert says(question, "Dein Agent", "Z-71") if CLASSIC else says(question, "Frage an dich, Dein Agent, Lichtpunkt, Z-71")
     assert any((text or "").startswith("Ohne Antwort bis") for text in texts(question))
     assert {"answer-1", "answer-2", "answer-3", "request-reply-open"} <= keys(question).keys()
     by_key = capture("inbox-fragen-taste", scene="inbox-fragen", events=[key(0.1, "2")])
@@ -1258,7 +1393,7 @@ def main():
     assert "„Erst schmal, später breit“ · claude-toni arbeitet weiter" in texts(replied)
     # A click on the card (no travel) opens it as well.
     clicked = keys(capture("inbox-click", scene="inbox-fragen", events=[
-        pointer(0.1, "down", 960, 150), pointer(0.2, "up", 960, 150)]))
+        pointer(0.1, "down", left + 80, 260 if CLASSIC else 150), pointer(0.2, "up", left + 80, 260 if CLASSIC else 150)]))
     assert "card-opened" in clicked
     answered_scene = capture("inbox-antwort", scene="inbox-antwort")
     assert "inbox-receipt" in keys(answered_scene)
@@ -1270,7 +1405,7 @@ def main():
     # has the card's own options, the header the web's "Alle festschreiben".
     notiert = capture("inbox-notiert", scene="inbox-notiert")
     assert {"inbox-records", "records-keep-all", "record-in-77", "record-keep-in-77", "record-drop-in-77"} <= keys(notiert).keys()
-    assert {"Alle festschreiben", "Für dich · 9", "9 für dich", "Festschreiben"} <= texts(notiert)
+    assert {"Alle festschreiben", "Für dich · 9", waiting(9), "Festschreiben"} <= texts(notiert)
     kept = keys(capture("inbox-festgeschrieben", scene="inbox-notiert", events=[tap(0.1, "records-keep-all")]))
     assert "record-in-77" not in kept and "inbox-records" in kept
     one = keys(capture("inbox-notiert-zeile", scene="inbox-notiert", events=[tap(0.1, "record-keep-in-77")]))
@@ -1295,7 +1430,7 @@ def main():
     assert "geheim-123" not in json.dumps(escaped)
     # ... nor Einstellungen opened over it and closed again.
     covered = capture("inbox-zugang-modal", scene="inbox-zugang", events=[
-        tap(0.1, "request-credential"), typing(0.2, "geheim-123"), tap(0.6, "menu-open"), tap(0.85, "settings-open"), key(1.2, "Escape")], at=1.7)
+        tap(0.1, "request-credential"), typing(0.2, "geheim-123"), *settings_open(0.6), key(1.2, "Escape")], at=1.7)
     assert "card-in-r4" in keys(covered) and "request-credential" not in keys(covered)
     # As on the web, Notiert is a tab, not a key.
     switched = keys(capture("inbox-n", scene="inbox-fragen", events=[tap(0.1, "inbox-tab-notiert")]))
@@ -1303,19 +1438,19 @@ def main():
     # A person, your agent and a colleague's agent side by side.
     senders = capture("inbox-absender", scene="inbox-absender", size="1560x820")
     assert {"Mara Lindqvist", "claude-toni", "codex-mara"} <= texts(senders)
-    assert says(senders, "Dein Agent, Lichtpunkt", "Agent von Mara Lindqvist, Lichtpunkt")
+    assert CLASSIC or says(senders, "Dein Agent, Lichtpunkt", "Agent von Mara Lindqvist, Lichtpunkt")
     # The assigned task, takeover and two key requests need a reply. Group the thirty
     # agent drafts under Notiert and exclude withdrawn questions from the waiting count.
-    for lang, waiting, noted in (("de", "4 für dich", "Notiert · 16"), ("en", "4 for you", "Noted · 16")):
+    for lang, noted in (("de", "Notiert · 16"), ("en", "Noted · 16")):
         pile = capture(f"inbox-annahme-{lang}", scene="inbox-annahme", extra_env={"ZACK_LANG": lang})
-        assert {waiting, noted} <= texts(pile), lang
+        assert {waiting(4, lang), noted} <= texts(pile), lang
         assert "card-a-key-0" in keys(pile) and not any((k or "").startswith("card-a-d-") for k in keys(pile))
         bundle = texts(capture(f"inbox-annahme-notiert-{lang}", scene="inbox-annahme-notiert", extra_env={"ZACK_LANG": lang}))
         assert ("30 Entwürfe von @notes-toni" if lang == "de" else "30 drafts from @notes-toni") in bundle, lang
     inbox_link_scenes(capture, keys, texts)
     # The full pile: 54 rows, eight cards; the count is the server's.
     stapel = capture("inbox-stapel", scene="inbox-stapel")
-    assert "8 für dich" in texts(stapel)
+    assert waiting(8) in texts(stapel)
     # A burst, opened: every draft with a box; three ticked change the options.
     burst = capture("inbox-burst", scene="inbox-burst")
     assert {"burst-drafts", "burst-tick-all", "inbox-option-1", "inbox-option-2", "inbox-option-3"} <= keys(burst).keys()
@@ -1323,7 +1458,7 @@ def main():
             "3 ausgewählt, 22 weitere offen."} <= texts(burst)
     # 1 takes the three in one step: the card stays, with the rest; Z brings all three back.
     taken = capture("inbox-burst-genommen", scene="inbox-burst", events=[key(0.1, "1")])
-    assert "22 Entwürfe von @codex-mara" in texts(taken) and "8 für dich" in texts(taken)
+    assert "22 Entwürfe von @codex-mara" in texts(taken) and waiting(8) in texts(taken)
     undone = capture("inbox-burst-zurueck", scene="inbox-burst", events=[key(0.1, "1"), key(0.5, "z")])
     assert "25 Entwürfe von @codex-mara" in texts(undone)
     # ← arms "Rest verwerfen", a second ← discards the 22 others; the three stay as the card.
@@ -1345,7 +1480,7 @@ def main():
     assert {"card-in-k1", "inbox-option-2"} <= keys(empty).keys() and "inbox-option-1" not in keys(empty)
     declined = capture("inbox-schluessel-nein", scene="inbox-schluessel", events=[
         key(0.1, "r"), typing(0.3, "Bitte erst morgen"), key(0.9, "Enter")])
-    assert "card-in-k1" not in keys(declined) and "7 für dich" in texts(declined)
+    assert "card-in-k1" not in keys(declined) and waiting(7) in texts(declined)
     # The wiki digest: its lines, each decided in place. Only the nightly correction is taken
     # over here, and only where it is seen whole; the hints (unbacked, alike tasks) and the
     # overflow line do not count.
@@ -1958,10 +2093,10 @@ def main():
         ("project-header", "project", "project-header"),
         ("wiki", "wiki", "doc-onboarding"),
         ("wiki-collection", "wiki", "wiki-section-farnquadrat"),
-        ("person", "alle", "desk-jonas"),
+        ("person", "team", "person-toni") if CLASSIC else ("person", "alle", "desk-jonas"),
         ("agent", "agents", "agent-claude-toni"),
         ("token", "agents", "token-row-demo-token"),
-        ("agent-desk", "alle", "agent-scout-toni"),
+        *([] if CLASSIC else [("agent-desk", "alle", "agent-scout-toni")]),
         ("inbox", "inbox", "card-in-d1"),
         ("timeline", "timeline", "timeline-entry-demo-timeline-0"),
         ("history", "verlauf", "history-row-h-2"),
