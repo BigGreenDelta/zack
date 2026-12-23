@@ -71,7 +71,7 @@ export function Toggle({
         <span
           className={cx(
             "absolute top-[3px] left-[3px] size-5 rounded-full shadow-[0_1px_2px_rgb(0_0_0/0.25)] transition-[translate,background-color] duration-200 ease-[var(--ease-out)]",
-            checked ? "translate-x-[18px] bg-white" : "bg-text-2",
+            checked ? "translate-x-[18px] bg-(--knob,#fff)" : "bg-text-2",
           )}
         />
       </span>

@@ -5,6 +5,7 @@ import {
   densities,
   designs,
   looks,
+  type Surface,
   starts,
   type View,
 } from "@zack/core/view";
@@ -27,9 +28,12 @@ import {
 } from "./view";
 import { closeViewPanel, useViewPanel } from "./view-panel";
 
+const surfaces = ["glass", "plain"] as const satisfies Surface[];
+
 const words = {
   design: { glass: "view.glass", classic: "view.classic" },
   hint: { glass: "view.glassHint", classic: "view.classicHint" },
+  surface: { glass: "view.surfaceGlass", plain: "view.surfacePlain" },
   look: {
     light: "view.lookLight",
     dark: "view.lookDark",
@@ -115,7 +119,7 @@ function Floating() {
       tabIndex={-1}
       aria-label={t("view.title")}
       data-view-panel
-      className="glass-sheet rim rise-in fixed top-[66px] right-[18px] z-40 flex max-h-[calc(100dvh-84px)] w-[332px] flex-col rounded-stack outline-none"
+      className="glass-sheet rim rise-in fixed top-[66px] right-[18px] z-40 flex max-h-[calc(100dvh-84px)] w-[356px] flex-col rounded-stack outline-none"
     >
       <header className="flex shrink-0 items-center gap-2 pt-3.5 pr-3 pb-1 pl-5">
         <h2 className="flex-1 text-title font-semibold text-text">
@@ -173,52 +177,62 @@ function Choices() {
           </button>
         ))}
       </fieldset>
-      <Segments
-        label={t("view.look")}
-        name="look"
-        value={view.look}
-        options={looks.map((value) => [value, t(words.look[value])])}
-        onChange={(look) => set({ look })}
-      />
-      <Segments
-        label={t("view.density")}
-        name="density"
-        value={view.density}
-        options={densities.map((value) => [value, t(words.density[value])])}
-        onChange={(density) => set({ density })}
-      />
-      <Segments
-        label={t("view.start")}
-        name="start"
-        value={view.start}
-        options={starts.map((value) => [value, t(words.start[value])])}
-        onChange={(start) => set({ start })}
-      />
-      <Row label={t("view.accent")}>
-        <div className="flex h-9 items-center gap-2 pointer-coarse:gap-1">
-          {accents.map((accent) => (
-            <button
-              key={accent}
-              type="button"
-              data-choice={`accent:${accent}`}
-              aria-pressed={view.accent === accent}
-              aria-label={t(words.accent[accent])}
-              title={t(words.accent[accent])}
-              onClick={() => set({ accent })}
-              className="press grid size-8 place-items-center rounded-full outline-none focus-visible:outline-solid pointer-coarse:size-11"
-            >
-              <span
-                className={cx(
-                  "size-[22px] rounded-full shadow-[inset_0_1px_1px_rgb(255_255_255/0.8),inset_0_-1px_2px_rgb(0_0_0/0.35),0_0_0_1px_var(--color-line-strong)]",
-                  view.accent === accent &&
-                    "outline-2 outline-offset-2 outline-text",
-                )}
-                style={{ background: metal(view.design, accent) }}
-              />
-            </button>
-          ))}
-        </div>
-      </Row>
+      <div className="flex flex-col gap-2">
+        <Segments
+          label={t("view.surface")}
+          name="surface"
+          // What is on screen, also while nobody chose.
+          value={view.plain ? "plain" : "glass"}
+          options={surfaces.map((value) => [value, t(words.surface[value])])}
+          onChange={(surface) => set({ surface })}
+        />
+        <Segments
+          label={t("view.look")}
+          name="look"
+          value={view.look}
+          options={looks.map((value) => [value, t(words.look[value])])}
+          onChange={(look) => set({ look })}
+        />
+        <Segments
+          label={t("view.density")}
+          name="density"
+          value={view.density}
+          options={densities.map((value) => [value, t(words.density[value])])}
+          onChange={(density) => set({ density })}
+        />
+        <Segments
+          label={t("view.start")}
+          name="start"
+          value={view.start}
+          options={starts.map((value) => [value, t(words.start[value])])}
+          onChange={(start) => set({ start })}
+        />
+        <Row label={t("view.accent")}>
+          <div className="flex h-9 items-center gap-2 pointer-coarse:gap-1">
+            {accents.map((accent) => (
+              <button
+                key={accent}
+                type="button"
+                data-choice={`accent:${accent}`}
+                aria-pressed={view.accent === accent}
+                aria-label={t(words.accent[accent])}
+                title={t(words.accent[accent])}
+                onClick={() => set({ accent })}
+                className="press grid size-8 place-items-center rounded-full outline-none focus-visible:outline-solid pointer-coarse:size-11"
+              >
+                <span
+                  className={cx(
+                    "size-[22px] rounded-full shadow-[inset_0_1px_1px_rgb(255_255_255/0.8),inset_0_-1px_2px_rgb(0_0_0/0.35),0_0_0_1px_var(--color-line-strong)]",
+                    view.accent === accent &&
+                      "outline-2 outline-offset-2 outline-text",
+                  )}
+                  style={{ background: metal(view, accent) }}
+                />
+              </button>
+            ))}
+          </div>
+        </Row>
+      </div>
       <div className="flex flex-col border-t border-line pt-2">
         {(["desks", "pile", "slim"] as const).map((part) => (
           <Toggle
@@ -264,7 +278,10 @@ function Foot({ className }: { className: string }) {
 }
 
 /** A polished drop in the accent's metal. */
-function metal(design: Design, accent: Shown["accent"]) {
+function metal({ design, plain, shown }: Shown, accent: Shown["accent"]) {
+  // The new design's own plain accent is ink.
+  if (accent === "standard" && plain && design === "glass")
+    return shown === "dark" ? "#f1f2f4" : "#17181b";
   const tone =
     accent === "standard"
       ? design === "classic"
@@ -295,11 +312,11 @@ function Segments<Value extends string>({
   onChange: (value: Value) => void;
 }) {
   return (
-    <fieldset className="min-w-0">
-      <legend className="pb-1.5 text-meta font-medium text-text-2">
+    <fieldset className="flex min-w-0 items-center gap-3">
+      <legend className="float-left w-[76px] shrink-0 text-meta font-medium text-text-2">
         {label}
       </legend>
-      <div className="segmented w-full">
+      <div className="segmented min-w-0 flex-1">
         {options.map(([option, text]) => (
           <button
             key={option}
@@ -307,7 +324,7 @@ function Segments<Value extends string>({
             data-choice={`${name}:${option}`}
             aria-pressed={value === option}
             onClick={() => onChange(option)}
-            className="segment min-w-0 flex-1 justify-center px-2 outline-none focus-visible:outline-solid"
+            className="segment min-w-0 flex-1 justify-center px-1.5 outline-none focus-visible:outline-solid"
           >
             <span className="truncate">{text}</span>
           </button>
@@ -317,6 +334,24 @@ function Segments<Value extends string>({
   );
 }
 
+const night = {
+  ground: "#000000",
+  deep: "#000000",
+  pane: "#ffffff10",
+  line: "#ffffff38",
+  ink: "#f2f3f5",
+  dim: "#ffffff50",
+};
+const paper = {
+  ground: "#ffffff",
+  deep: "#ffffff",
+  pane: "#17181b08",
+  line: "#17181b2e",
+  ink: "#17181b",
+  dim: "#17181b40",
+};
+/** Flat, both designs lie on the same white or black. */
+const flat = { dark: night, light: paper };
 const inks = {
   glass: {
     dark: {
@@ -347,9 +382,9 @@ const inks = {
     },
     light: {
       ground: "#ffffff",
-      deep: "#f7f7f5",
-      pane: "#37352f0d",
-      line: "#37352f22",
+      deep: "#c9d6fb",
+      pane: "#ffffff90",
+      line: "#5a6eb430",
       ink: "#37352f",
       dim: "#37352f40",
     },
@@ -366,13 +401,16 @@ function Miniature({
   look: ShownLook;
   view: Shown;
 }) {
-  const ink = inks[design][look];
+  const { plain } = view;
+  const ink = plain ? flat[look] : inks[design][look];
   const tone =
-    view.accent === "standard"
-      ? design === "classic"
+    view.accent !== "standard"
+      ? accentTones[view.accent].metal
+      : design === "classic"
         ? "#6f9dff"
-        : "#cfd8e6"
-      : accentTones[view.accent].metal;
+        : plain
+          ? ink.ink
+          : "#cfd8e6";
   const id = `mini-${design}`;
   const rows = [0, 1, 2, 3];
   return (
@@ -496,8 +534,13 @@ function Miniature({
         </>
       ) : (
         <>
-          {look === "dark" && (
-            <rect width="132" height="84" fill={`url(#${id}-ember)`} />
+          {!plain && (
+            <rect
+              width="132"
+              height="84"
+              fill={`url(#${id}-ember)`}
+              opacity={look === "dark" ? 1 : 0.6}
+            />
           )}
           <rect width="32" height="84" fill={ink.pane} />
           <rect x="31.6" width="0.6" height="84" fill={ink.line} />

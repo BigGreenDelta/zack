@@ -4,6 +4,7 @@
 @import "../wiki/wiki.css";
 @import "../team/desks.css";
 @import "../view.css";
+@import "./plain.css";
 @import "./light.css";
 
 /*
@@ -359,14 +360,14 @@
  * read. Both only for "Glut im Glas"; the plain looks have their own.
  */
 @media (prefers-reduced-transparency: reduce) {
-  :root:not([data-look="light"]) {
+  :root[data-look="dark"][data-surface="glass"] {
     --look-glass-sheet-background-color: var(--color-raised);
     --look-glass-float-background-color: var(--color-raised);
     --look-glass-background-color: var(--color-raised);
   }
 }
 @media (prefers-contrast: more) {
-  :root:not([data-look="light"]) {
+  :root[data-look="dark"][data-surface="glass"] {
     --color-text-2: rgb(236 241 255 / 0.86);
     --color-text-3: rgb(236 241 255 / 0.76);
     --color-line: rgb(255 255 255 / 0.16);
@@ -529,8 +530,11 @@
   box-shadow:
     inset 0 0 0 1px var(--color-line),
     var(--specular);
-  :where(:root[data-look="light"]) & {
+  :where(:root[data-surface="plain"]) & {
     background-color: var(--color-deep);
+  }
+  :where(:root[data-look="light"][data-surface="glass"]) & {
+    background-color: rgb(255 255 255 / 0.62);
   }
 }
 @utility glass-dense {

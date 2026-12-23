@@ -5,6 +5,7 @@
 @import "./team/desks.css";
 @import "./view.css";
 @import "./looks.css";
+@import "./plain.css";
 
 /*
  * The new design. Zack has two, each a sheet of its own (`classic.css` is the
@@ -163,6 +164,10 @@
   --key-edge: #08090a;
   --key-specular: rgb(255 255 255 / 0.34);
   --key-light: rgb(255 255 255 / 0.24);
+  /* What is chosen in a capsule: a raised lens of the same metal. */
+  --chosen-shadow:
+    inset 0 1px 0 var(--key-specular), inset 0 0 0 1px rgb(128 132 140 / 0.16),
+    0 3px 9px -4px rgb(0 0 0 / 0.52);
   /* Panes: the glass a page lies in, and the denser one that floats over it. */
   --pane: rgb(22 24 29 / 0.5);
   --pane-dense: rgb(38 41 48 / 0.6);
@@ -423,16 +428,26 @@
  */
 @utility glass-pane {
   background-color: var(--pane);
-  -webkit-backdrop-filter: blur(9px) saturate(1.5)
-    brightness(var(--glass-light));
-  backdrop-filter: blur(9px) saturate(1.5) brightness(var(--glass-light));
+  -webkit-backdrop-filter: var(
+    --frost,
+    blur(9px) saturate(1.5) brightness(var(--glass-light))
+  );
+  backdrop-filter: var(
+    --frost,
+    blur(9px) saturate(1.5) brightness(var(--glass-light))
+  );
   box-shadow: var(--glass-rim), var(--pane-shadow);
 }
 @utility glass-dense {
   background-color: var(--pane-dense);
-  -webkit-backdrop-filter: blur(9px) saturate(1.5)
-    brightness(var(--glass-light));
-  backdrop-filter: blur(9px) saturate(1.5) brightness(var(--glass-light));
+  -webkit-backdrop-filter: var(
+    --frost,
+    blur(9px) saturate(1.5) brightness(var(--glass-light))
+  );
+  backdrop-filter: var(
+    --frost,
+    blur(9px) saturate(1.5) brightness(var(--glass-light))
+  );
   box-shadow: var(--glass-rim), var(--pane-shadow);
 }
 /* Phone dialogs sit directly over the page. Keep text underneath out of the sheet. */
@@ -443,28 +458,28 @@
 }
 @utility glass-sheet {
   background-color: var(--pane-solid);
-  -webkit-backdrop-filter: blur(24px) saturate(1.7);
-  backdrop-filter: blur(24px) saturate(1.7);
+  -webkit-backdrop-filter: var(--frost, blur(24px) saturate(1.7));
+  backdrop-filter: var(--frost, blur(24px) saturate(1.7));
   box-shadow: var(--glass-rim), var(--shadow-sheet);
 }
 @utility glass-float {
   background-color: var(--pane-solid);
-  -webkit-backdrop-filter: blur(20px) saturate(1.7);
-  backdrop-filter: blur(20px) saturate(1.7);
+  -webkit-backdrop-filter: var(--frost, blur(20px) saturate(1.7));
+  backdrop-filter: var(--frost, blur(20px) saturate(1.7));
   box-shadow: var(--glass-rim), var(--shadow-float);
 }
 /* The name older screens use for anything that floats. */
 @utility glass {
   background-color: var(--pane-solid);
-  -webkit-backdrop-filter: blur(24px) saturate(1.7);
-  backdrop-filter: blur(24px) saturate(1.7);
+  -webkit-backdrop-filter: var(--frost, blur(24px) saturate(1.7));
+  backdrop-filter: var(--frost, blur(24px) saturate(1.7));
   box-shadow: var(--glass-rim), var(--shadow-sheet);
 }
 /* A card or tile that lies on a pane: a lighter fill and a top highlight. */
 @utility glass-tile {
   background-color: var(--color-fill-1);
   box-shadow:
-    inset 0 1px 0 rgb(from var(--color-contrast) r g b / 0.1),
+    inset 0 1px 0 var(--lit-edge, rgb(from var(--color-contrast) r g b / 0.1)),
     inset 0 0 0 1px var(--color-line);
 }
 /* A native select dressed as a glass capsule (the option list stays native). */
@@ -482,7 +497,7 @@
     var(--color-fill-1);
   box-shadow:
     inset 0 0 0 1px var(--color-line),
-    inset 0 1px 0 rgb(from var(--color-contrast) r g b / 0.08);
+    inset 0 1px 0 var(--lit-edge, rgb(from var(--color-contrast) r g b / 0.08));
 }
 /* A native select inside a form: put it next to `well`. */
 @utility select-field {
@@ -542,13 +557,10 @@
     color: var(--color-text);
     background-image: linear-gradient(
       180deg,
-      var(--key-top),
-      var(--key-bottom)
+      var(--chosen-top, var(--key-top)),
+      var(--chosen-bottom, var(--key-bottom))
     );
-    box-shadow:
-      inset 0 1px 0 var(--key-specular),
-      inset 0 0 0 1px rgb(128 132 140 / 0.16),
-      0 3px 8px -4px rgb(0 0 0 / 0.5);
+    box-shadow: var(--chosen-shadow);
   }
 }
 /* The selected thing in a list: a lit strip of glass. */
@@ -558,7 +570,8 @@
     var(--color-fill-2),
     var(--color-fill-2)
   );
-  box-shadow: inset 0 1px 0 rgb(from var(--color-contrast) r g b / 0.08);
+  box-shadow: inset 0 1px 0
+    var(--lit-edge, rgb(from var(--color-contrast) r g b / 0.08));
 }
 /* A sunken field: inputs, search, wells. */
 @utility well {
@@ -573,7 +586,7 @@
   background-color: var(--color-fill-1);
   box-shadow:
     inset 0 0 0 1px var(--color-line),
-    inset 0 1px 0 rgb(from var(--color-contrast) r g b / 0.08);
+    inset 0 1px 0 var(--lit-edge, rgb(from var(--color-contrast) r g b / 0.08));
 }
 
 /*
@@ -648,11 +661,13 @@
     ),
     var(--brush), linear-gradient(180deg, var(--key-top), var(--key-bottom));
   background-blend-mode: normal, overlay, normal;
-  box-shadow:
+  box-shadow: var(
+    --key-shadow,
     inset 0 1px 0 var(--key-specular),
     inset 0 0 0 1px rgb(128 132 140 / 0.16),
     0 2px 0 var(--key-edge),
-    0 8px 14px -8px rgb(0 0 0 / 0.55);
+    0 8px 14px -8px rgb(0 0 0 / 0.55)
+  );
   &:active:not(:disabled) {
     box-shadow:
       inset 0 1px 2px rgb(0 0 0 / 0.25),
@@ -666,15 +681,22 @@
 }
 @utility chrome {
   color: var(--color-on-chrome);
-  background: #cfd8ea var(--chrome-texture) 30% 40% / 260% auto;
-  box-shadow:
+  background: var(
+    --polished,
+    #cfd8ea var(--chrome-texture) 30% 40% /
+    260% auto
+  );
+  box-shadow: var(
+    --polished-shadow,
     inset 0 1px 0 rgb(255 255 255 / 0.95),
     inset 0 -2px 3px rgb(0 0 12 / 0.4),
-    0 1px 1px rgb(0 0 10 / 0.4);
+    0 1px 1px rgb(0 0 10 / 0.4)
+  );
 }
 @utility chrome-face {
   color: var(--color-on-chrome);
-  background-image:
+  background-image: var(
+    --polished,
     radial-gradient(
       150px circle at var(--mx, -300px) var(--my, -300px),
       #fff,
@@ -682,10 +704,11 @@
     ),
     /* Polished: the texture shows, and dark text still reads above 7:1. */
     linear-gradient(
-      rgb(from var(--polish) r g b / 0.8),
-      rgb(from var(--polish) r g b / 0.55)
-    ),
-    var(--chrome-texture);
+        rgb(from var(--polish) r g b / 0.8),
+        rgb(from var(--polish) r g b / 0.55)
+      ),
+    var(--chrome-texture)
+  );
   background-size:
     auto,
     auto,
@@ -694,11 +717,13 @@
     0 0,
     0 0,
     62% 38%;
-  box-shadow:
+  box-shadow: var(
+    --polished-shadow,
     inset 0 1px 0 #fff,
     inset 0 0 0 1px rgb(128 132 140 / 0.22),
     0 2px 0 rgb(98 104 116),
-    0 10px 18px -10px rgb(0 0 0 / 0.6);
+    0 10px 18px -10px rgb(0 0 0 / 0.6)
+  );
   &:active:not(:disabled) {
     box-shadow:
       inset 0 1px 2px rgb(0 0 0 / 0.3),
@@ -707,18 +732,22 @@
 }
 @utility chrome-orb {
   color: var(--color-on-chrome);
-  background-image:
+  background-image: var(
+    --polished,
     radial-gradient(120% 70% at 50% 0%, #fff 0 28%, transparent 64%),
     linear-gradient(
       #fbfcfe,
       color-mix(in oklab, #dfe4ec, var(--accent-metal, #dfe4ec) 60%) 55%,
       color-mix(in oklab, #c9d0dc, var(--accent-metal, #c9d0dc) 60%)
-    );
-  box-shadow:
+    )
+  );
+  box-shadow: var(
+    --polished-shadow,
     inset 0 1px 0 #fff,
     inset 0 0 0 1px rgb(128 132 140 / 0.24),
     0 2px 0 rgb(98 104 116 / 0.9),
-    0 8px 14px -8px rgb(0 0 0 / 0.55);
+    0 8px 14px -8px rgb(0 0 0 / 0.55)
+  );
 }
 
 /* Page titles: plain ink. */
@@ -909,7 +938,10 @@
   @media (hover: hover) and (pointer: fine) {
     button:hover > .state-ring[data-state="open"] {
       color: rgb(from var(--color-contrast) r g b / 0.75);
-      background-color: rgb(from var(--color-contrast) r g b / 0.1);
+      background-color: var(
+        --lit-edge,
+        rgb(from var(--color-contrast) r g b / 0.1)
+      );
       /* Contrast, not white: on the light look a white ring would vanish. */
       box-shadow: inset 0 0 0 1.6px var(--color-contrast);
     }
