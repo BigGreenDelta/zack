@@ -889,12 +889,13 @@ pub fn index(state: &State, look: Look) -> El {
     super::pages::page(
         look,
         "projects",
-        COLUMN + 32.0,
+        column() + 32.0,
         col()
             .w_full()
             .grow(1.0)
             .min_h(0.0)
             .child(place_head(
+                messages::nav_projects(),
                 Some(hint),
                 Some(row().gap(14.0).center_y()
                     .child(bar::text_link("project-archive-view", messages::desktop_projects_archive_title(), State::toggle_archive))
@@ -1175,7 +1176,7 @@ pub fn view(state: &State, look: Look) -> El {
     let max = match state.projects.tab {
         Tab::Tasks if product => 1100.0,
         Tab::Graph => 1100.0,
-        _ => COLUMN + 32.0,
+        _ => column() + 32.0,
     };
     let body = match state.projects.tab {
         Tab::Crm => super::crm::view(state, bar::room(look, max) - 32.0),
@@ -1383,7 +1384,7 @@ fn archive(state: &State, look: Look) -> El {
         Some(Err(e)) => list = list.child(label(e.one_line(), BODY, glut_ink()).wrap()),
         None => list = list.child(label(messages::desktop_projects_loading(), BODY, text_2())),
     }
-    super::pages::page(look, "project-archive", COLUMN + 32.0,
+    super::pages::page(look, "project-archive", column() + 32.0,
         col().w_full().grow(1.0).min_h(0.0)
             .child(header(messages::desktop_projects_project_archive(), None, Some(bar::text_link("project-archive-back", messages::desktop_projects_active_projects(), State::toggle_archive))))
             .child(list))

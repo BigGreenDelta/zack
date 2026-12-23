@@ -99,20 +99,26 @@ impl State {
     /// Whether the pile is on screen: beside the start screen's list, beside the projects where
     /// the window has the width, and in the team room.
     pub fn pile_open(&self) -> bool {
+        let beside = self.view().frame.pile && self.team.side == Side::Pile;
         match self.model.screen {
             Screen::Inbox => true,
-            Screen::Team => true,
+            Screen::Team => self.in_room(),
             Screen::Alle | Screen::Today => {
-                self.team.side == Side::Pile && !self.model.full_width() && !self.heute_routines_shown()
+                beside && !self.model.full_width() && !self.heute_routines_shown()
             }
-            Screen::Projects | Screen::Project => self.team.side == Side::Pile && self.beside_projects(),
+            Screen::Projects | Screen::Project => beside && self.beside_projects(),
             _ => false,
         }
     }
 
+    /// The team room is on screen. Classic has a list of the team instead.
+    pub fn in_room(&self) -> bool {
+        self.model.screen == Screen::Team && !self.model.classic
+    }
+
     /// Projects keep the pile beside them, as the start screen does, where both fit.
     pub fn beside_projects(&self) -> bool {
-        self.team.window.get().0 >= 1280.0
+        self.team.window.get().0 - crate::views::rail_width(self) >= 1280.0
             && (self.model.screen == Screen::Projects || self.projects.tab == crate::views::projects::Tab::Tasks)
     }
 
@@ -123,7 +129,7 @@ impl State {
 
     /// The pile has the keyboard to itself: J, K and Enter go through its cards, not the list.
     pub fn pile_focused(&self) -> bool {
-        matches!(self.model.screen, Screen::Inbox | Screen::Team)
+        self.model.screen == Screen::Inbox || self.in_room()
     }
 
     /// A press on somebody's desk: the list shows only what they have; a second press shows
@@ -216,7 +222,7 @@ impl State {
         match self.team.back.take() {
             Some((Screen::Project, Some(slug))) => self.show_project(&slug, tx),
             Some((screen, _)) if screen != Screen::Team => self.show(screen, tx),
-            _ => self.show(Screen::Alle, tx),
+            _ => self.show(self.start_screen(), tx),
         }
     }
 
@@ -225,8 +231,8 @@ impl State {
         self.team.folk.clear();
         self.team.seats.clear();
         self.team.extra = None;
-        self.team.opened = (self.model.screen == Screen::Team).then_some(self.shell.clock);
-        if self.model.screen == Screen::Team {
+        self.team.opened = self.in_room().then_some(self.shell.clock);
+        if self.in_room() {
             self.inbox_ui.notiert = false;
             self.inbox_ui.close_link();
         }
@@ -292,7 +298,7 @@ impl State {
             changed = true;
         }
         let mut walking = false;
-        if self.model.screen == Screen::Team {
+        if self.in_room() {
             changed |= self.seat_everyone(clock, tx);
             if let Some(at) = self.team.opened.filter(|at| clock < at + SETTLE) {
                 tx.wake_at_key(BEAT_WAKE, at + SETTLE);
@@ -304,7 +310,7 @@ impl State {
             self.team.awake = clock + AWAKE;
         }
         let awake = self.focused && tx.window_visible() && !self.team.still.get() && clock < self.team.awake;
-        let typing = awake && self.desks().iter().any(|desk| matches!(desk.state, DeskState::Works | DeskState::Hands));
+        let typing = awake && (self.in_room() || self.view().frame.desks) && self.desks().iter().any(|desk| matches!(desk.state, DeskState::Works | DeskState::Hands));
         let last_step = self.team.folk.values().map(|walk| walk.until).fold(0.0, f64::max);
         if walking || typing {
             if clock >= self.team.next_beat {
@@ -326,13 +332,14 @@ impl State {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::{Key, KeyEvent, api::Api, mock::{Mock, desks}};
     use rune::{Env, Runtime};
 
-    fn state() -> State {
+    pub(crate) fn state() -> State {
         let mut state = State::new();
+        state.preferences.view = Default::default();
         let mut mock = Mock::new();
         desks::seed(&mut mock);
         state.model.replace(mock.snapshot().unwrap());
@@ -341,7 +348,7 @@ mod tests {
         state
     }
 
-    fn window(state: State, size: (f32, f32), still: bool) -> Runtime<State> {
+    pub(crate) fn window(state: State, size: (f32, f32), still: bool) -> Runtime<State> {
         let mut rt = Runtime::new(state, crate::views::root, size, Env::new(true, 1.0));
         rt.set_system_reduced_motion(still);
         rt.frame(0.0);

@@ -690,7 +690,7 @@ pub fn view(state: &State, look: Look, window: (f32, f32)) -> El {
         Some(_) => meeting_page(state, window),
         None => list_page(state),
     };
-    super::pages::page(look, "meetings", COLUMN + 32.0, body)
+    super::pages::page(look, "meetings", column() + 32.0, body)
 }
 
 fn list_page(state: &State) -> El {
@@ -1078,7 +1078,7 @@ fn meeting_page(state: &State, window: (f32, f32)) -> El {
             // measured at about 270 points; a little more keeps it on the safe side.
             tile(review(state, &id, &mine, true, Some(Seen {
                 height: (window.1 - 300.0).max(0.0),
-                width: COLUMN.min(window.0 - 240.0 - 56.0) - 28.0,
+                width: column().min(window.0 - super::rail_width(state) - 56.0) - 28.0,
                 above: 0.0,
             })).w_full().px(14.0).py(2.0).radius(18.0)),
         ));

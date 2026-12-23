@@ -887,7 +887,7 @@ pub fn view(state: &State, look: Look) -> El {
             }
         }
     }
-    super::pages::page(look, "keys", COLUMN + 32.0,
+    super::pages::page(look, "keys", column() + 32.0,
         col().w_full().grow(1.0).min_h(0.0)
             .child(header(messages::nav_keys(), Some(lede), Some(right)))
             .children(search_section)

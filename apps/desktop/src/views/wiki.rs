@@ -33,9 +33,10 @@ fn wide(cx: &Cx<State>) -> bool {
 /// Computes `(left, tree_w, page_area_w)` from the current window geometry: where the wiki's
 /// pane begins, how wide its tree is and what the page gets.
 fn layout_metrics(state: &State, cx: &Cx<State>) -> (f32, f32, f32) {
-    let left = super::frame::MARGIN;
+    let rail = super::rail_width(state);
+    let left = if rail > 0.0 { rail } else { super::frame::MARGIN };
     let tree_w = if wide(cx) && !state.wiki.tree_hidden { TREE } else { 0.0 };
-    let page_area_w = (cx.window_size().0 - 2.0 * left - tree_w).max(0.0);
+    let page_area_w = (cx.window_size().0 - if rail > 0.0 { rail } else { 2.0 * left } - tree_w).max(0.0);
     (left, tree_w, page_area_w)
 }
 
@@ -171,14 +172,14 @@ fn home(state: &State, _look: Look, is_wide: bool, show_tree: bool) -> El {
         .w_full()
         .px(16.0)
         .gap(16.0)
-        .child(place_head(Some(count), Some(right_controls)).px(0.0).mb(0.0));
+        .child(place_head(messages::nav_wiki(), Some(count), Some(right_controls)).px(0.0).mb(0.0));
 
     match &state.wiki.docs {
-        None => return column("wiki-home", COLUMN + 88.0, page.child(label(messages::desktop_wiki_loading(), LEDE, text_3()).pt(16.0))),
+        None => return column("wiki-home", super::column() + 88.0, page.child(label(messages::desktop_wiki_loading(), LEDE, text_3()).pt(16.0))),
         Some(Err(error)) => {
             return column(
                 "wiki-home",
-                COLUMN + 88.0,
+                super::column() + 88.0,
                 page.child(
                     col()
                         .key("wiki-error")
@@ -203,7 +204,7 @@ fn home(state: &State, _look: Look, is_wide: bool, show_tree: bool) -> El {
                 .child(label(messages::desktop_wiki_wiki_empty_hint(), LEDE, text_2()).wrap().max_w(460.0))
                 .child(primary(state, "wiki-first", messages::desktop_wiki_first_page(), 210.0, |s: &mut State, tx| s.wiki_new(tx))),
         );
-        return column("wiki-home", COLUMN + 88.0, page);
+        return column("wiki-home", super::column() + 88.0, page);
     }
 
     // Inline search box on Home whenever the Seitenbaum isn't docked beside it (`wiki-design.md:17`).
@@ -264,7 +265,7 @@ fn home(state: &State, _look: Look, is_wide: bool, show_tree: bool) -> El {
         );
     }
 
-    column("wiki-home", COLUMN + 88.0, page)
+    column("wiki-home", super::column() + 88.0, page)
 }
 
 fn home_search(state: &State) -> El {

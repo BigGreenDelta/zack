@@ -1127,12 +1127,16 @@ pub fn verlauf(state: &State, look: Look) -> El {
     page(
         look,
         "verlauf",
-        COLUMN + 32.0,
+        column() + 32.0,
         col()
             .w_full()
             .grow(1.0)
             .min_h(0.0)
-            .child(el().h(12.0))
+            .child(if theme::is_classic() {
+                classic::team::team_head(Screen::Verlauf, messages::web_routes_history_meta().into(), None)
+            } else {
+                el().h(12.0)
+            })
             .child(filters(state, data))
             .child(list),
     )

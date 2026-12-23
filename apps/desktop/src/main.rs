@@ -39,6 +39,7 @@ mod pulse;
 mod desks;
 mod team;
 mod gfx;
+mod view;
 
 use crate::i18n::messages;
 use api::{
@@ -401,9 +402,12 @@ impl State {
         url.text = config::default_url();
         let url_fixed = config::server_url(&url.text).is_ok();
         let mut preferences = if demo { preferences::Preferences::default() } else { preferences::Preferences::load() };
-        // `ZACK_LOOK` wins over what is saved, for screenshots.
+        // `ZACK_VIEW` (stored choices as JSON) and `ZACK_LOOK` win over what is saved, for screenshots.
+        if let Ok(view) = std::env::var("ZACK_VIEW") {
+            preferences.view = view::Choices::parse(&view);
+        }
         if let Ok(look) = std::env::var("ZACK_LOOK") {
-            preferences.look = theme::Appearance::parse(&look);
+            preferences.view.look = Some(theme::Appearance::parse(&look));
         }
         let wiki = match &mut mock {
             Some(mock) => wiki::Wiki::mock(mock, model.data.as_ref()),
@@ -486,6 +490,9 @@ impl State {
             state.time_connect();
             state.time_snapshot();
         }
+        state.model.classic = state.classic();
+        let start = state.start_screen();
+        state.model.show(start);
         state
     }
 
@@ -612,7 +619,7 @@ impl State {
             changed = true;
         }
         if !state.screen_visible(state.model.screen) {
-            state.show(Screen::Alle, tx);
+            state.show(state.start_screen(), tx);
             changed = true;
         }
         changed |= state.poll_snooze(tx);
@@ -918,7 +925,7 @@ impl State {
         self.lists.trash_focused = false;
         self.wiki_leave(tx);
         // Whatever is typed on a card stays with this screen's pile, a credential first of all.
-        if self.model.screen != screen { self.inbox_ui.close_field(); }
+        if self.model.screen != screen && !self.inbox_ui.parked { self.inbox_ui.close_field(); }
         // Heute opens on the day's tasks; its routines are one link away.
         self.asse.heute_routines = false;
         self.model.show(screen);
@@ -997,7 +1004,7 @@ impl State {
                     .is_some_and(|field| field != requests::Field::Credential && !self.inbox_ui.field_text(field).text.is_empty());
                 if draft || self.inbox_ui.close_field() || self.inbox_ui.open.take().is_some() {
                     tx.blur();
-                } else if self.model.screen == Screen::Team {
+                } else if self.in_room() {
                     self.close_room(tx);
                 } else if tx.text_focused() {
                     tx.blur();
@@ -2222,7 +2229,7 @@ fn capture(state: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
             return true;
         }
         if let Some(index) = keys::which(state, event, tx, "nav.jump") {
-            if let Some(screen) = Screen::NAV.into_iter().chain(Screen::MORE).nth(index).filter(|s| state.screen_visible(*s)) {
+            if let Some(screen) = Screen::places(state.classic()).nth(index).filter(|s| state.screen_visible(*s)) {
                 state.show(screen, tx);
             }
             return true;
@@ -2327,11 +2334,19 @@ fn capture(state: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
         && state.palette.is_none() && state.context.is_none() && state.task_selection_key(event, tx) {
         return true;
     }
+    if !tx.key_repeat() && hit(state, tx, "view") {
+        state.toggle_view_panel(tx);
+        return true;
+    }
     if tx.text_focused() || (ctrl && !hit(state, tx, "undo")) || event.mods.alt || (event.mods.shift && !hit(state, tx, "task.project")) {
         return false;
     }
     if state.capture.visible {
         return false;
+    }
+    if !state.composer && hit(state, tx, "rail") {
+        state.toggle_slim(tx);
+        return true;
     }
     if !ctrl && !state.composer && state.panel.is_none() && let Key::Text(text) = &event.key
         && let Some(key) = text.chars().next().filter(|_| text.len() == 1)
@@ -2513,7 +2528,7 @@ fn capture(state: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
             return true;
         }
     }
-    if !state.model.screen.lists_tasks() {
+    if !state.model.lists_tasks() {
         return false;
     }
     if state.model.screen == Screen::Alle && state.model.board {
@@ -2576,10 +2591,59 @@ fn enabled(name: &str) -> bool {
     std::env::var(name).as_deref() == Ok("1")
 }
 
-/// The window refracts its own backdrop (`gfx`): the GPU path is on and `ZACK_GLASS=0` has not
-/// opted out.
+/// The window may draw glass, its own (`gfx`) or the system's: the GPU path is on and
+/// `ZACK_GLASS=0` has not opted out.
 fn glass() -> bool {
     !PLAIN.get().copied().unwrap_or(true) && std::env::var("ZACK_GLASS").as_deref() != Ok("0")
+}
+
+/// What the system can draw behind the window. Classic's dark look stands on it; the design
+/// since 0.10 paints its own ground over the whole window.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Material {
+    /// macOS: NSGlassEffectView on macOS 26, vibrancy before.
+    Glass,
+    /// Windows 11. Rune falls back to an opaque clear where DWM refuses, and the view paints its
+    /// own backdrop whenever Mica is not live.
+    Mica,
+    /// Linux under Wayland: the compositor blurs what is behind a transparent window
+    /// (`ext_background_effect_v1` on KWin 6.7+, Mutter 51+, Hyprland, niri and COSMIC;
+    /// `org_kde_kwin_blur_manager` on older Plasma). Where it offers none, and on X11, the window
+    /// clears opaque and the view paints its own backdrop.
+    Blur,
+    None,
+}
+
+fn material() -> Material {
+    if !glass() {
+        Material::None
+    } else if cfg!(target_os = "macos") {
+        Material::Glass
+    } else if cfg!(target_os = "windows") {
+        Material::Mica
+    } else if cfg!(unix) && std::env::var_os("WAYLAND_DISPLAY").is_some_and(|display| !display.is_empty()) {
+        Material::Blur
+    } else {
+        Material::None
+    }
+}
+
+/// The window behind the page after a switch of the design: see-through with the system's
+/// material in Classic, opaque again after. In place, except that a Windows window would be made
+/// anew for it, so there it is see-through from the start and only the material comes and goes.
+fn window_material(classic: bool, tx: &mut Tx) {
+    let material = material();
+    if material == Material::None {
+        return;
+    }
+    if material != Material::Mica {
+        tx.set_window_transparent(classic);
+    }
+    match material {
+        Material::Mica => tx.set_window_backdrop(if classic { rune::WindowBackdrop::Mica } else { rune::WindowBackdrop::None }),
+        Material::Blur => tx.set_window_backdrop(if classic { rune::WindowBackdrop::Blur } else { rune::WindowBackdrop::None }),
+        _ => {}
+    }
 }
 
 fn tooling() -> bool {
@@ -2612,10 +2676,14 @@ fn main() {
     let plain = enabled("ZACK_PLAIN")
         || std::env::var("RUNE_CPU_FIRST").as_deref() == Ok("only");
     let _ = PLAIN.set(plain);
-    let look = std::env::var("ZACK_LOOK").ok().map_or_else(
-        || if tooling || enabled("ZACK_MOCK") { theme::Appearance::Auto } else { preferences::Preferences::load().look },
-        |value| theme::Appearance::parse(&value),
-    );
+    // The window is made for the design and the look it opens with.
+    let kept = match std::env::var("ZACK_VIEW") {
+        Ok(view) => view::Choices::parse(&view),
+        Err(_) if tooling || enabled("ZACK_MOCK") => Default::default(),
+        Err(_) => preferences::Preferences::load().view,
+    }.view();
+    let look = std::env::var("ZACK_LOOK").map_or(kept.look, |value| theme::Appearance::parse(&value));
+    let classic = kept.design == view::Design::Classic;
     let mut spec = AppSpec::new("Zack", (1280.0, 820.0), State::new, views::root);
     spec.min_size = Some((820.0, 560.0));
     spec.setup = Some(State::setup);
@@ -2624,6 +2692,14 @@ fn main() {
     spec.fonts = theme::FONTS;
     spec.families = theme::FAMILIES;
     let mut app = App::new(spec)
+        .window_options(rune::WindowOptions {
+            transparent: match material() {
+                Material::None => false,
+                Material::Mica => true,
+                _ => classic,
+            },
+            ..Default::default()
+        })
         .titlebar(rune::Titlebar::new(views::TITLEBAR))
         .color_scheme(look.color_scheme())
         .on_key_capture(capture)
@@ -2645,6 +2721,11 @@ fn main() {
     if let Some(placement) = desktop::saved_placement() {
         app = app.window_placement(placement);
     }
+    app = match material() {
+        Material::Mica if classic => app.window_backdrop(rune::WindowBackdrop::Mica),
+        Material::Blur if classic => app.window_backdrop(rune::WindowBackdrop::Blur),
+        _ => app,
+    };
     if !plain {
         app = app.compositor(gfx::Gfx::default());
     }

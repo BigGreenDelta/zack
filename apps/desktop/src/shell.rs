@@ -10,6 +10,10 @@ pub struct Shell {
     pub help: bool,
     /// The menu with your name is open.
     pub menu: bool,
+    /// "Ansicht anpassen" is open. It floats over the page and survives every switch.
+    pub view: bool,
+    /// Classic's "Mehr" (Ideen, Asse, Schlüssel, Agents) is unfolded.
+    pub tools_open: bool,
     navigate_until: Option<f64>,
     pub clock: f64,
 }

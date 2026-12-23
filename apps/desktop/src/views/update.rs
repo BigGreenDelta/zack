@@ -55,7 +55,7 @@ pub fn waits(state: &State) -> bool {
 pub fn notice(state: &State) -> Option<El> {
     // In the settings it is a line of the dialog, in the menu and before sign-in a card of its own.
     let group = col().key("desktop-update").gap(6.0).items_center();
-    let group = if state.settings.is_some() { group.w_full() } else { tile(group.padding(10.0).radius(14.0)) };
+    let group = if state.settings.is_some() { group.w_full() } else if theme::is_classic() { overlay_sheet(group.padding(10.0).radius(14.0)) } else { tile(group.padding(10.0).radius(14.0)) };
     content(state, group)
 }
 

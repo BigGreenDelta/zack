@@ -201,7 +201,7 @@ fn read_only_text(edit: &TextEdit, n: usize) -> El {
     let rich_style = RichStyle {
         code_fg: Some(text_1()),
         code_bg: contrast().alpha(0.08),
-        code_block_bg: contrast().alpha(0.05),
+        code_block_bg: theme::code_ground(),
         link: strom(),
         quote_bar: text_3(),
         marker: Some(text_3()),
@@ -336,7 +336,7 @@ pub fn body(state: &State, page: &Page, look: Look) -> El {
     let rich_style = RichStyle {
         code_fg: Some(text_1()),
         code_bg: contrast().alpha(0.08),
-        code_block_bg: contrast().alpha(0.05),
+        code_block_bg: theme::code_ground(),
         link: strom(),
         quote_bar: text_3(),
         marker: Some(text_3()),

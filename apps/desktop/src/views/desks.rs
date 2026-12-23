@@ -179,8 +179,15 @@ pub fn caption(state: DeskState) -> &'static str {
 }
 
 /// How high the shelf stands, its margins included. A short window gets smaller desks.
-pub fn shelf_height(look: Look) -> f32 {
-    if look.height < 760.0 { 112.0 } else { 152.0 }
+/// None in the team room, which has the desks itself, nor where the shelf is switched off.
+pub fn shelf_height(state: &State, window: f32) -> f32 {
+    if !state.view().frame.desks || state.in_room() || state.model.data.is_none() {
+        0.0
+    } else if window < 760.0 {
+        112.0
+    } else {
+        152.0
+    }
 }
 
 const DESK: f32 = 122.0;
@@ -261,7 +268,7 @@ fn divider() -> El {
 }
 
 pub fn shelf(state: &State, look: Look) -> El {
-    let height = shelf_height(look);
+    let height = look.shelf;
     let scale = if height < 152.0 { 0.62 } else { 1.0 };
     let waiting = state.model.waiting();
     let desks = state.desks();
@@ -272,7 +279,7 @@ pub fn shelf(state: &State, look: Look) -> El {
         .child(name_line(messages::desks_you()))
         .child(state_line(&messages::desks_yours(waiting as i64), false));
     let me = state.model.data.as_ref().map(|data| task_drag::target(mine, state, task_drag::Target::person(&data.me)));
-    let mut row_ = row().h_full().min_w((look.window - 2.0 * frame::MARGIN - 80.0).max(0.0)).gap(6.0).items_end().justify_between().px(12.0).pb(6.0).children(me).child(divider());
+    let mut row_ = row().h_full().min_w((look.work - 2.0 * frame::MARGIN - 80.0).max(0.0)).gap(6.0).items_end().justify_between().px(12.0).pb(6.0).children(me).child(divider());
     let people = desks.iter().take_while(|desk| !agent(desk)).count();
     for (index, one) in desks.iter().enumerate() {
         if index == people && index > 0 {
