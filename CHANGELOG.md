@@ -6,6 +6,10 @@ All notable changes to Zack are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.11.1] - 2026-12-23
+
+- Dragging a task in Classic on the desktop app no longer shows the new design's shelf as well. Classic drops it on its own places: the sidebar and the foot of Today.
+
 ## [0.11.0] - 2026-12-23
 
 - Classic is back, beside the new design. The look Zack had up to 0.9 (the sidebar, Today as the start, the Inbox and the team as pages of their own) and Liquid Glass are both there, and you switch between them whenever you like, without a reload. What you were reading or typing stays where it was. Everything new since 0.9 works in both: hand-overs you release with one press, the recommended answer, every approval.

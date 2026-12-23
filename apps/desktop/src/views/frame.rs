@@ -240,9 +240,10 @@ fn line(key: &str, caption: &str, glyph: Option<&'static Icon>, hint: Option<Str
 }
 
 /// Everything a held task can be put on that is not on screen: today's list, the pinboard, the
-/// backlog and every project. It lies over the right side of the page while something is held.
+/// backlog and every project. It lies over the right side of the page while something is held;
+/// Classic has these places in its rail and at the foot of Heute.
 pub fn shelf_for_held(state: &State, look: Look) -> Option<El> {
-    if !state.task_drag.holding() || state.panel.is_some() {
+    if !state.task_drag.holding() || state.panel.is_some() || state.classic() {
         return None;
     }
     let data = state.model.data.as_ref()?;

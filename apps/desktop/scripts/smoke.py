@@ -170,6 +170,7 @@ def task_drag_scenes(capture, keys, texts):
     held = keys(capture("task-drop-held-project", scene="today", size=size,
                         events=drag("task-48", project, release=False), at=0.6))
     assert {drop("today"), drop("pinnwand"), drop("backlog")} <= held.keys()
+    assert ("held-task-targets" in held) != CLASSIC
     assert held[project]["fill"] != held["project-tonregal"]["fill"], "Project highlights under the held task"
     stale = keys(capture("task-drop-escape", scene="today", size=size, events=[
         *drag("task-48", project, release=False), key(0.65, "Escape"),
@@ -2435,8 +2436,8 @@ def main():
     ], at=1.4, size=tall)
     assert {"uncertain-run", "run-acknowledge", "dispatch-agent", "dispatch-worker-1-claude"} <= keys(runner_task).keys()
     assert any("Compiling zack-desktop" in (t or "") for t in texts(runner_task))
-    waiting = capture("detail-waiting", scene="detail-waiting", size=tall)
-    assert {"run-answer-mock-run-47", "run-resume-mock-run-47"} <= keys(waiting).keys()
+    asked = capture("detail-waiting", scene="detail-waiting", size=tall)
+    assert {"run-answer-mock-run-47", "run-resume-mock-run-47"} <= keys(asked).keys()
 
     # Ideen: G D, the pipeline behind "Mehr Ansichten", I to capture, a deep link, the pipeline's
     # keys and undo, the folded sections, the inbox card and a narrow window.
