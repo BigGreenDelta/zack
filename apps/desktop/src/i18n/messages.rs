@@ -11441,16 +11441,6 @@ pub fn settings_language_follow_in(l: Lang) -> &'static str { match l { Lang::En
 pub fn settings_language_follow() -> &'static str { settings_language_follow_in(lang()) }
 pub fn settings_language_hint_in(l: Lang) -> &'static str { match l { Lang::En => "Menus, messages and e-mails to you. Agents always get English.", Lang::De => "Menüs, Meldungen und E-Mails an dich. Agents bekommen immer Englisch." } }
 pub fn settings_language_hint() -> &'static str { settings_language_hint_in(lang()) }
-pub fn settings_look_in(l: Lang) -> &'static str { match l { Lang::En => "Look", Lang::De => "Darstellung" } }
-pub fn settings_look() -> &'static str { settings_look_in(lang()) }
-pub fn settings_look_auto_in(l: Lang) -> &'static str { match l { Lang::En => "Like the device", Lang::De => "Wie das Gerät" } }
-pub fn settings_look_auto() -> &'static str { settings_look_auto_in(lang()) }
-pub fn settings_look_dark_in(l: Lang) -> &'static str { match l { Lang::En => "Dark", Lang::De => "Dunkel" } }
-pub fn settings_look_dark() -> &'static str { settings_look_dark_in(lang()) }
-pub fn settings_look_hint_in(l: Lang) -> &'static str { match l { Lang::En => "Glass over liquid metal, light or dark. By default it follows this device.", Lang::De => "Glas über flüssigem Metall, hell oder dunkel. Ohne Auswahl richtet es sich nach diesem Gerät." } }
-pub fn settings_look_hint() -> &'static str { settings_look_hint_in(lang()) }
-pub fn settings_look_light_in(l: Lang) -> &'static str { match l { Lang::En => "Light", Lang::De => "Hell" } }
-pub fn settings_look_light() -> &'static str { settings_look_light_in(lang()) }
 pub fn settings_meetings_in(l: Lang) -> &'static str { match l { Lang::En => "Meetings", Lang::De => "Meetings" } }
 pub fn settings_meetings() -> &'static str { settings_meetings_in(lang()) }
 pub fn settings_meetings_hint_in(l: Lang) -> &'static str { match l { Lang::En => "Connect Google Meet and Slack huddles. Manage rules.", Lang::De => "Google Meet und Slack-Huddles verbinden, Regeln." } }

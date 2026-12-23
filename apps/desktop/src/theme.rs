@@ -16,7 +16,7 @@ use std::cell::Cell;
 
 pub(crate) mod classic;
 
-/// How the app looks on this device, as on the web (`apps/web/src/settings/look.ts`).
+/// How the app looks on this device, as on the web (`apps/web/src/settings/view.ts`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Appearance {

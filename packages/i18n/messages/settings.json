@@ -218,25 +218,5 @@
   "settings.saved": {
     "de": "Gespeichert.",
     "en": "Saved."
-  },
-  "settings.look": {
-    "en": "Look",
-    "de": "Darstellung"
-  },
-  "settings.lookAuto": {
-    "en": "Like the device",
-    "de": "Wie das Gerät"
-  },
-  "settings.lookDark": {
-    "en": "Dark",
-    "de": "Dunkel"
-  },
-  "settings.lookLight": {
-    "en": "Light",
-    "de": "Hell"
-  },
-  "settings.lookHint": {
-    "en": "Glass over liquid metal, light or dark. By default it follows this device.",
-    "de": "Glas über flüssigem Metall, hell oder dunkel. Ohne Auswahl richtet es sich nach diesem Gerät."
   }
 }
