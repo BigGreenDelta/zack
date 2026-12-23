@@ -30,8 +30,9 @@ export function TopBar() {
   const newTask = useNewTask();
   const { pile } = useView();
   const waiting = useInboxCount();
-  // A phone's bar holds five things. A running timer and the Inbox take the
-  // place of what is one tap away anyway: the list's first line, the menu.
+  // A phone's bar is short. A running timer or the Inbox takes the place of
+  // "new task" (the list's first line does the same); with both the wordmark
+  // is down to its Z.
   const more = Number(!pile) + Number(!!useTimer()?.entry);
   return (
     <header className="relative z-30 flex h-[60px] shrink-0 items-center gap-[18px] pr-[18px] pl-[22px] max-md:h-auto max-md:flex-wrap max-md:gap-x-1 max-md:gap-y-0 max-md:px-2 max-md:pt-[calc(var(--safe-top)+4px)] max-md:pb-1.5 max-md:pl-4">
@@ -40,7 +41,22 @@ export function TopBar() {
         aria-label={t("shell.homeLabel")}
         className="rounded-[6px] outline-none focus-visible:outline-solid"
       >
-        <Wordmark height={24} />
+        <Wordmark
+          height={24}
+          className={cx(
+            more > 0 && "max-[379px]:hidden",
+            more > 1 && "max-md:hidden",
+          )}
+        />
+        <Wordmark
+          mark
+          height={24}
+          className={cx(
+            "hidden",
+            more > 0 && "max-[379px]:block",
+            more > 1 && "max-md:block",
+          )}
+        />
       </Link>
       <Tabs />
       <div className="ml-auto flex min-w-0 items-center gap-0.5">
@@ -79,7 +95,11 @@ export function TopBar() {
               className={barButton}
             >
               <IconInbox size={18} />
-              <CountBadge count={waiting} className={countOnIcon} />
+              <CountBadge
+                count={waiting}
+                unit="shell.open"
+                className={cx(countOnIcon, "max-md:top-0.5 max-md:right-0.5")}
+              />
             </Link>
           </Tooltip>
         )}
@@ -89,7 +109,7 @@ export function TopBar() {
             data-view-button
             onClick={toggleViewPanel}
             aria-label={t("view.title")}
-            className={cx(barButton, more > 1 && "max-md:hidden")}
+            className={cx(barButton, more > 1 && "max-[339px]:hidden")}
           >
             <IconView size={18} />
           </button>

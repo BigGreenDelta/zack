@@ -67,14 +67,15 @@ export function ViewPanel() {
         title={t("view.title")}
         // The app above it is the preview.
         clear
-        className="max-h-[64dvh]"
+        className="!max-h-[62dvh]"
       >
-        <div className="scroll-fade min-h-0 flex-1 overflow-y-auto overscroll-contain px-5 pt-2 pb-[max(20px,var(--safe-bottom))]">
-          <h2 className="pb-3 text-title font-semibold text-text">
-            {t("view.title")}
-          </h2>
+        <h2 className="shrink-0 px-5 pb-2 text-title font-semibold text-text">
+          {t("view.title")}
+        </h2>
+        <div className="scroll-fade min-h-0 flex-1 overflow-y-auto overscroll-contain px-5 pt-1 pb-3">
           <Choices />
         </div>
+        <Foot className="px-5 pb-[max(14px,var(--safe-bottom))]" />
       </BottomSheet>
     );
   return open ? <Floating /> : null;
@@ -121,9 +122,10 @@ function Floating() {
           onClick={closeViewPanel}
         />
       </header>
-      <div className="no-scrollbar min-h-0 overflow-y-auto overscroll-contain px-5 pt-2 pb-4">
+      <div className="scroll-fade no-scrollbar min-h-0 overflow-y-auto overscroll-contain px-5 pt-2 pb-2.5">
         <Choices />
       </div>
+      <Foot className="px-5 pb-3.5" />
     </section>
   );
 }
@@ -133,7 +135,7 @@ function Choices() {
   const view = useView();
   const set = (change: Partial<View>) => changeView(change);
   return (
-    <div className="flex flex-col gap-4">
+    <div className="flex flex-col gap-3.5">
       <fieldset className="grid min-w-0 grid-cols-2 gap-2.5">
         <legend className="sr-only">{t("view.design")}</legend>
         {designs.map((design) => (
@@ -209,7 +211,7 @@ function Choices() {
           ))}
         </div>
       </Row>
-      <div className="flex flex-col gap-1 border-t border-line pt-3">
+      <div className="flex flex-col border-t border-line pt-2">
         {(["desks", "pile", "slim"] as const).map((part) => (
           <Toggle
             key={part}
@@ -219,25 +221,36 @@ function Choices() {
           />
         ))}
       </div>
-      <div className="flex items-center justify-between gap-3 border-t border-line pt-3">
-        <p className="text-[12.5px] leading-4 text-text-2">
-          {t("view.device")}
-        </p>
-        <Button
-          size="sm"
-          data-choice="reset"
-          disabled={!view.chosen}
-          onClick={() => {
-            const back = resetView();
-            undoToast(t("view.resetDone"), () => {
-              back();
-              toast(t("webTasks.undone"));
-            });
-          }}
-        >
-          {t("view.reset")}
-        </Button>
-      </div>
+    </div>
+  );
+}
+
+/** Always in sight, however low the window: the way back to standard. */
+function Foot({ className }: { className: string }) {
+  const t = useT();
+  const { chosen } = useView();
+  return (
+    <div
+      className={cx(
+        "flex shrink-0 items-center justify-between gap-3 border-t border-line pt-3",
+        className,
+      )}
+    >
+      <p className="text-[12.5px] leading-4 text-text-2">{t("view.device")}</p>
+      <Button
+        size="sm"
+        data-choice="reset"
+        disabled={!chosen}
+        onClick={() => {
+          const back = resetView();
+          undoToast(t("view.resetDone"), () => {
+            back();
+            toast(t("webTasks.undone"));
+          });
+        }}
+      >
+        {t("view.reset")}
+      </Button>
     </div>
   );
 }

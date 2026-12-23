@@ -9,12 +9,14 @@ Start here:
 | Desktop                                | Phone                                 |
 | -------------------------------------- | ------------------------------------- |
 | ![Start](start-1440.jpg)               | ![Start](start-390.jpg)               |
+| ![Customize view](ansicht-1440.jpg)   | ![Customize view](ansicht-390.jpg)    |
+| ![Classic](classic-1440.jpg)           | ![Classic](classic-390.jpg)           |
 | ![Team room](team-1440.jpg)            | ![Team room](team-390.jpg)            |
 | ![Task panel](panel-1440.jpg)          | ![Task panel](panel-390.jpg)          |
 | ![Composer](composer-1440.jpg)         | ![Composer](composer-390.jpg)         |
 | ![Download page](desktop-app-1440.jpg) | ![Download page](desktop-app-390.jpg) |
 
-Then: `heute`, `inbox`, `alle-board`, `alle-table`, `graph`, `projekt`, `timeline`, `wiki`,
+Then: `classic-hell`, `classic-inbox`, `heute`, `inbox`, `alle-board`, `alle-table`, `graph`, `projekt`, `timeline`, `wiki`,
 `wiki-diagram`, `pinnwand`, `panel-blocked`,
 `palette`, `help`, `settings`, `transcript` (upload dialog), `filter`, `toast` (undo), `agents`,
 `verlauf`, `backlog`, `projekte`, `login`, `desktop-app-linux` (a system without an installer

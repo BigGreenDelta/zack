@@ -421,6 +421,7 @@ export function CardFrame({
         {card.replies?.map((reply, index) => (
           <ReplyRow
             key={reply.label}
+            draftKey={`${card.key}:${index}`}
             reply={reply}
             startClosed={keyChoices}
             disabled={!active}
@@ -627,7 +628,15 @@ function OptionRow({
   );
 }
 
+/**
+ * What was typed and not sent, per card and field. A card leaves the screen
+ * when the page changes or the pile is put away; its words are there again
+ * when it comes back. Never a secret.
+ */
+const drafts = new Map<string, string>();
+
 function ReplyRow({
+  draftKey,
   reply,
   startClosed,
   disabled,
@@ -636,6 +645,7 @@ function ReplyRow({
   inputRef,
   onSubmit,
 }: {
+  draftKey: string;
   reply: CardReply;
   startClosed: boolean;
   disabled: boolean;
@@ -646,7 +656,12 @@ function ReplyRow({
   onSubmit: (value: string) => void;
 }) {
   const t = useT();
-  const [value, setValue] = useState("");
+  const [value, setText] = useState(() => drafts.get(draftKey) ?? "");
+  const setValue = (next: string) => {
+    setText(next);
+    if (next) drafts.set(draftKey, next);
+    else drafts.delete(draftKey);
+  };
   // A secret is never held in React state: only whether something is typed.
   // It is read from the field at submit, sent exactly as typed, and wiped.
   const [filled, setFilled] = useState(false);
