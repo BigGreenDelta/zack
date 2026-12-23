@@ -80,14 +80,8 @@ pub fn pile(state: &State, look: Look) -> El {
     // The next cards show their lower edge under the top one, each a little narrower.
     for (depth, inset, foot) in [(2usize, 26.0, 0.0), (1, 13.0, 8.0)] {
         if cards.len() > depth {
-            let (body, amount) = Glass::Card.body();
-            stack = stack.child(
-                el().pin(Some(inset), None, Some(inset), Some(foot)).h(56.0).radius(RADIUS)
-                    .fill(body.alpha(amount * if depth == 1 { 0.75 } else { 0.5 }))
-                    .border(1.0, Color::WHITE.alpha(theme::pick(0.1, 0.6)))
-                    .shadow(3.0, 10.0, shade(0.2))
-                    .inert(),
-            );
+            let edge = el().pin(Some(inset), None, Some(inset), Some(foot)).h(56.0).radius(RADIUS).inert();
+            stack = stack.child(theme::under_card(edge, depth));
         }
     }
     let room = Room::of((look.work, look.height - above));

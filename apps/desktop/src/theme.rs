@@ -5,6 +5,8 @@
 //! refracts it (`pane`, `gfx.rs`), and brushed-metal keys (`key_face`), where the one that is
 //! recommended or releases something wears the chrome itself (`chrome`). The interface has no
 //! colour of its own: amber says that work is going on, the signal red that somebody waits for you.
+//! The plain surface leaves all of it out: flat white or flat black, a hairline around each pane,
+//! and the main key in full ink.
 //! Every colour below reads the look, so a view never asks which one is on. Classic has its own
 //! module: each function here hands over to it while Classic is on.
 
@@ -61,6 +63,7 @@ impl Appearance {
 struct Shown {
     dark: bool,
     classic: bool,
+    flat: bool,
     density: crate::view::Density,
     accent: crate::view::Accent,
     refracts: bool,
@@ -70,6 +73,7 @@ thread_local! {
     static SHOWN: Cell<Shown> = const { Cell::new(Shown {
         dark: true,
         classic: false,
+        flat: false,
         density: crate::view::Density::Standard,
         accent: crate::view::Accent::Standard,
         refracts: false,
@@ -84,7 +88,8 @@ fn shown() -> Shown {
 /// (`views::Look::blur`), for the sheets that are built without a look at hand.
 pub fn settle(view: &crate::view::View, dark: bool, refracts: bool) {
     let classic = view.design == crate::view::Design::Classic;
-    SHOWN.with(|shown| shown.set(Shown { dark, classic, density: view.density, accent: view.accent, refracts }));
+    let flat = view.shown_surface(dark) == crate::view::Surface::Plain;
+    SHOWN.with(|shown| shown.set(Shown { dark, classic, flat, density: view.density, accent: view.accent, refracts }));
 }
 
 /// Whether the look on screen is the dark one.
@@ -95,6 +100,17 @@ pub fn dark() -> bool {
 /// Whether Classic is on screen. What differs asks here; everything else is one code.
 pub fn is_classic() -> bool {
     shown().classic
+}
+
+/// Whether the surface on screen is the plain one: nothing shines through and nothing shines.
+pub fn flat() -> bool {
+    shown().flat
+}
+
+/// Classic's own glass, smoked and dark: chrome, glows and deep grounds are only there.
+pub fn smoked() -> bool {
+    let shown = shown();
+    shown.classic && shown.dark && !shown.flat
 }
 
 /// A height or a gap of the page's content at the chosen density. The bar, the rail, the desks
@@ -133,6 +149,7 @@ const CHROME_JPG: &[u8] = include_bytes!("../assets/images/chrome.jpg");
 const LIQUID_JPG: &[u8] = include_bytes!("../assets/images/liquid.jpg");
 /// Classic's light under the glass.
 const BACKDROP_JPG: &[u8] = include_bytes!("../assets/images/backdrop-wide.jpg");
+const BACKDROP_DAY_JPG: &[u8] = include_bytes!("../assets/images/backdrop-wide-light.jpg");
 const BRUSHED_PNG: &[u8] = include_bytes!("../assets/images/brushed.png");
 const WORDMARK_PNG: &[u8] = include_bytes!("../assets/images/wordmark-chrome.png");
 pub const ICON_PNG: &[u8] = include_bytes!("../assets/icon/icon-512.png");
@@ -160,7 +177,7 @@ pub fn hex(value: &str) -> Color {
 /// What the page looks like behind a glass pane, solid: for anything that has to cover it.
 pub fn ink() -> Color {
     if is_classic() { return classic::ink(); }
-    hex(pick("#1c1f25", "#eef1f5"))
+    hex(if flat() { pick("#000000", "#ffffff") } else { pick("#1c1f25", "#eef1f5") })
 }
 pub fn text_1() -> Color {
     if is_classic() { return classic::text_1(); }
@@ -180,10 +197,10 @@ pub fn agent_ink() -> Color {
     if is_classic() { return classic::agent_ink(); }
     text_2()
 }
-/// Text on chrome, which is bright in both looks.
+/// Text on chrome, which is bright in both looks; the plain light look's main key is dark.
 pub fn on_chrome() -> Color {
     if is_classic() { return classic::on_chrome(); }
-    hex("#0d0f14")
+    hex(if flat() { pick("#0d0f14", "#ffffff") } else { "#0d0f14" })
 }
 /// The accent: the chosen one, else ink itself (Classic: its blue). It marks focus, links,
 /// what is switched on and a ticked box.
@@ -257,12 +274,16 @@ pub fn scrim(alpha: f32) -> Color {
 /// Dialogs, the detail panel and the palette.
 pub fn sheet_fill() -> Color {
     if is_classic() { return classic::sheet_fill(); }
-    hex(pick("#272a30", "#f7f8fa"))
+    hex(if flat() { pick("#111113", "#ffffff") } else { pick("#272a30", "#f7f8fa") })
 }
 /// Menus, toasts and things held while dragging.
 pub fn popover() -> Color {
     if is_classic() { return classic::popover(); }
-    hex(pick("#30333a", "#fbfbfd"))
+    hex(if flat() { pick("#19191b", "#ffffff") } else { pick("#30333a", "#fbfbfd") })
+}
+/// A card of the plain looks.
+fn card() -> Color {
+    hex(pick("#0d0d0e", "#ffffff"))
 }
 /// A quiet lane behind columns of cards.
 pub fn lane() -> Color {
@@ -271,11 +292,16 @@ pub fn lane() -> Color {
 }
 /// Under a block of code.
 pub fn code_ground() -> Color {
-    if is_classic() && dark() { shade(0.42) } else { contrast().alpha(0.05) }
+    if smoked() { shade(0.42) } else { contrast().alpha(0.05) }
 }
 /// Under the segments of a switch.
 pub fn groove() -> Color {
-    if is_classic() && dark() { shade(0.3) } else { fill_1() }
+    if smoked() { shade(0.3) } else { fill_1() }
+}
+/// Under the segment or the tab that is on; `glass` is how much light it takes on dark glass.
+pub fn chosen(glass: f32) -> Color {
+    if flat() && !is_classic() { return fill_2(); }
+    contrast().alpha(pick(if flat() { glass - 0.02 } else { glass }, 0.1))
 }
 /// A deep ground under something urgent.
 pub fn glut_deep() -> Color {
@@ -325,7 +351,7 @@ fn over_ground(tint: Color) -> Color {
 
 /// A chip's ground in its colour.
 pub fn wash(glass: Color, color: Color) -> Color {
-    if is_classic() && dark() { return glass; }
+    if smoked() { return glass; }
     color.alpha(pick(0.16, 0.1))
 }
 
@@ -337,6 +363,7 @@ pub struct Art {
     chrome: rune::Image,
     liquid: rune::Image,
     backdrop: rune::Image,
+    backdrop_day: rune::Image,
     brushed: rune::Image,
     wordmark: rune::Image,
 }
@@ -348,6 +375,7 @@ impl Art {
             chrome: cache.load(CHROME_JPG),
             liquid: cache.load(LIQUID_JPG),
             backdrop: cache.load(BACKDROP_JPG),
+            backdrop_day: cache.load(BACKDROP_DAY_JPG),
             brushed: cache.load(BRUSHED_PNG),
             wordmark: cache.load(WORDMARK_PNG),
             _cache: cache,
@@ -355,7 +383,7 @@ impl Art {
     }
     /// How many images have decoded, so the view redraws as each one lands.
     pub fn loaded(&self) -> usize {
-        [&self.chrome, &self.liquid, &self.backdrop, &self.brushed, &self.wordmark]
+        [&self.chrome, &self.liquid, &self.backdrop, &self.backdrop_day, &self.brushed, &self.wordmark]
             .iter()
             .filter(|image| image.is_ready())
             .count()
@@ -370,7 +398,7 @@ impl Art {
         Self::ready(&self.liquid)
     }
     pub fn backdrop(&self) -> Option<&Pixels> {
-        Self::ready(&self.backdrop)
+        Self::ready(pick(&self.backdrop, &self.backdrop_day))
     }
     pub fn brushed(&self) -> Option<&Pixels> {
         Self::ready(&self.brushed)
@@ -465,6 +493,23 @@ pub fn pane(e: El, kind: Glass, radius: f32, blur: bool, content: impl IntoItera
             Glass::Card | Glass::Sheet => classic::sheet(e, false),
         };
     }
+    if flat() {
+        let e = e.radius(radius);
+        let e = match kind {
+            Glass::Pane => e,
+            Glass::Card => contact(e),
+            Glass::Sheet => off_page(e),
+        };
+        let ground = match kind {
+            Glass::Pane => ink(),
+            Glass::Card => card(),
+            Glass::Sheet => sheet_fill(),
+        };
+        return e
+            .child(layer().radius(radius).fill(ground).inert())
+            .children(content)
+            .child(layer().radius(radius).border(1.0, line()).inert());
+    }
     let (body, amount) = kind.body();
     let drop = |y: f32, blur: f32, spread: f32, color: Color| Shadow { y, blur, spread, color, ..Shadow::default() };
     let ground = if blur {
@@ -483,6 +528,29 @@ pub fn pane(e: El, kind: Glass, radius: f32, blur: bool, content: impl IntoItera
         .child(edges(radius))
 }
 
+/// The soft, short shadow under a card on white. On black a hairline carries the edge.
+fn contact(e: El) -> El {
+    if dark() { return e; }
+    e.box_shadow(Shadow { y: 1.0, blur: 2.0, color: Color::BLACK.alpha(0.05), ..Shadow::default() })
+        .box_shadow(Shadow { y: 6.0, blur: 18.0, spread: -6.0, color: Color::BLACK.alpha(0.12), ..Shadow::default() })
+}
+
+/// The shadow under a plain sheet or menu, which covers a page of text.
+fn off_page(e: El) -> El {
+    e.box_shadow(Shadow { y: 12.0, blur: 36.0, spread: -8.0, color: Color::BLACK.alpha(pick(0.7, 0.2)), ..Shadow::default() })
+}
+
+/// The lower edge of a card that lies under the first one, `depth` cards down.
+pub fn under_card(e: El, depth: usize) -> El {
+    if flat() && (dark() || !is_classic()) {
+        return e.fill(if is_classic() { classic::card() } else { card() }).border(1.0, line());
+    }
+    let (body, amount) = Glass::Card.body();
+    e.fill(body.alpha(amount * if depth == 1 { 0.75 } else { 0.5 }))
+        .border(1.0, Color::WHITE.alpha(pick(0.1, 0.6)))
+        .shadow(3.0, 10.0, shade(0.2))
+}
+
 /// Strong ease-out for anything that enters or leaves: it starts fast, so the surface answers
 /// the moment it is asked for, and lands softly (`cubic-bezier(0.23, 1, 0.32, 1)`).
 pub const EASE_OUT: Easing = Easing::cubic(0.23, 1.0, 0.32, 1.0);
@@ -492,6 +560,7 @@ pub const EASE_OUT: Easing = Easing::cubic(0.23, 1.0, 0.32, 1.0);
 /// while its overlay fades.
 pub fn overlay_sheet(e: El) -> El {
     if is_classic() { return classic::overlay_sheet(e); }
+    if flat() { return off_page(e.fill(sheet_fill()).border(1.0, line())); }
     lifted(thick(e, sheet_fill()), 40.0, 90.0, -24.0)
 }
 
@@ -514,6 +583,7 @@ pub fn sheet(e: El, blur: bool) -> El {
 /// The floating pill and in-page indicators.
 pub fn float(e: El, blur: bool) -> El {
     if is_classic() { return classic::float(e, blur); }
+    if flat() { return off_page(e.fill(popover()).border(1.0, line_strong())); }
     lifted(thick(e, popover()), 18.0, 40.0, -10.0)
 }
 
@@ -555,6 +625,7 @@ pub fn overlay_fade(e: El) -> El {
 /// Cards inside a pane: a thinner sheet lying on the glass.
 pub fn tile(e: El) -> El {
     if is_classic() { return classic::tile(e); }
+    if flat() { return e.fill(card()).border(1.0, line()); }
     e.fill(Color::WHITE.alpha(pick(0.05, 0.46)))
         .border_gradient(1.0, Color::WHITE.alpha(pick(0.14, 0.95)), pick(Color::WHITE.alpha(0.05), hex("#17181b").alpha(0.08)))
         .box_shadow(inset(0.0, 1.0, 0.0, 0.0, Color::WHITE.alpha(pick(0.05, 0.8))))
@@ -564,6 +635,7 @@ pub fn tile(e: El) -> El {
 /// The selected row or tab.
 pub fn lit(e: El) -> El {
     if is_classic() { return classic::lit(e); }
+    if flat() { return e.fill(fill_2()); }
     e.fill(contrast().alpha(pick(0.1, 0.07))).border(1.0, contrast().alpha(pick(0.09, 0.08)))
 }
 
@@ -571,11 +643,12 @@ pub fn lit(e: El) -> El {
 /// clips) never cuts it.
 pub fn well(e: El) -> El {
     if is_classic() { return classic::well(e); }
-    e.fill(contrast().alpha(pick(0.05, 0.05)))
+    let e = e.fill(contrast().alpha(0.05))
         .border(1.0, line())
         .hover_border(line_strong())
-        .box_shadow(inset(0.0, 1.0, 2.0, 0.0, Color::BLACK.alpha(pick(0.3, 0.12))))
-        .focus_ring(2.0, -2.0, strom().alpha(0.7))
+        .focus_ring(2.0, -2.0, strom().alpha(0.7));
+    if flat() { return e; }
+    e.box_shadow(inset(0.0, 1.0, 2.0, 0.0, Color::BLACK.alpha(pick(0.3, 0.12))))
 }
 
 // Metal. A key is a brushed plate, milled from one piece: lit along its top edge, two points
@@ -588,6 +661,7 @@ fn brushed(art: Option<&Art>, radius: f32, strength: f32) -> Option<El> {
 
 /// The raised lens of brushed metal under the open place in the bar.
 pub fn metal_lens(art: Option<&Art>, radius: f32) -> Vec<El> {
+    if flat() { return vec![layer().inert().radius(radius).fill(fill_2())]; }
     let plate = layer()
         .inert()
         .radius(radius)
@@ -601,6 +675,10 @@ pub fn metal_lens(art: Option<&Art>, radius: f32) -> Vec<El> {
 /// A key's face, `chrome` for the recommended one. Put it first in the key; `pressed` takes the
 /// thickness away while the key is down.
 pub fn key_face(art: Option<&Art>, size: [f32; 2], radius: f32, chrome: bool) -> Vec<El> {
+    if flat() {
+        let plate = layer().inert().radius(radius);
+        return vec![if chrome { plate.fill(strom()) } else { plate.fill(fill_1()).border(1.0, line()) }];
+    }
     let foot = hex(if chrome { pick("#8d929c", "#9da2ab") } else { pick("#08090a", "#a9adb5") });
     let solid = |y: f32| Shadow { y, color: foot, ..Shadow::default() };
     let plate = layer()
@@ -653,6 +731,7 @@ pub fn chrome_face(art: Option<&Art>, width: f32, height: f32) -> El {
 /// The round chrome orb with a highlight.
 pub fn orb(art: Option<&Art>, size: f32) -> El {
     if is_classic() { return classic::orb(art, size); }
+    if flat() { return el().size(size, size).radius(size / 2.0).center().fill(strom()); }
     el().size(size, size)
         .radius(size / 2.0)
         .center()
@@ -665,7 +744,7 @@ pub fn orb(art: Option<&Art>, size: f32) -> El {
 }
 
 pub fn wordmark(art: Option<&Art>, width: f32) -> El {
-    if !dark() {
+    if !dark() || flat() {
         return block_wordmark(width, text_1());
     }
     let height = (width * 656.0 / 2808.0).round();
@@ -839,6 +918,9 @@ pub fn weight_bars(weight: Option<&str>, color: Color) -> El {
 /// A quiet capsule control (a ghost button, a chip): a tint, one hairline and a catch light.
 pub fn capsule(e: El) -> El {
     if is_classic() { return classic::capsule(e); }
+    if flat() {
+        return e.fill(fill_1()).hover_fill(fill_2()).press_fill(contrast().alpha(0.14)).border(1.0, line()).hover_border(line_strong());
+    }
     e.fill(Color::WHITE.alpha(pick(0.06, 0.5)))
         .hover_fill(Color::WHITE.alpha(pick(0.12, 0.85)))
         .press_fill(contrast().alpha(0.12))
@@ -850,6 +932,7 @@ pub fn capsule(e: El) -> El {
 /// The liquid chrome under the glass: the brand's texture, softly blurred and toned down so
 /// that glass and text rule and the metal only shimmers through.
 pub fn backdrop(art: Option<&Art>) -> Vec<El> {
+    if flat() { return Vec::new(); }
     let mut layers = vec![layer().fill(hex(pick("#1b1e25", "#dfe4ec")))];
     if let Some(pixels) = art.and_then(Art::liquid) {
         layers.push(layer().pixels_fit(pixels, rune::SurfaceFit::Fill));
@@ -865,6 +948,100 @@ pub fn backdrop(art: Option<&Art>) -> Vec<El> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::view::{Accent, Choices, View};
+
+    fn show(design: &str, surface: &str, dark: bool, accent: Accent) {
+        let view = Choices::parse(&format!(r#"{{"design":"{design}","surface":"{surface}"}}"#)).view();
+        settle(&View { accent, ..view }, dark, true);
+    }
+
+    /// `top` as the window lays it over `ground`: on the encoded values, as CSS does.
+    fn over(ground: Color, top: Color) -> [f32; 3] {
+        let encode = |v: f32| if v <= 0.003_130_8 { v * 12.92 } else { 1.055 * v.powf(1.0 / 2.4) - 0.055 };
+        [(ground.r, top.r), (ground.g, top.g), (ground.b, top.b)]
+            .map(|(under, ink)| encode(under) + (encode(ink) - encode(under)) * top.a)
+    }
+
+    fn laid(ground: Color, top: Color) -> Color {
+        let part = |v: f32| (v * 255.0).round() as u8;
+        let [r, g, b] = over(ground, top);
+        hex(&format!("#{:02x}{:02x}{:02x}", part(r), part(g), part(b)))
+    }
+
+    fn contrast_of(ground: Color, ink: Color) -> f32 {
+        let (a, b) = (classic::luminance(ground), classic::luminance(laid(ground, ink)));
+        (a.max(b) + 0.05) / (a.min(b) + 0.05)
+    }
+
+    /// Everything that is read stands at 4.5:1 or more on `ground` and on a tint over it.
+    fn readable(ground: Color, tints: &[Color], place: &str) {
+        for ground in std::iter::once(ground).chain(tints.iter().map(|tint| laid(ground, *tint))) {
+            for (name, ink) in [
+                ("text_1", text_1()), ("text_2", text_2()), ("text_3", text_3()),
+                ("glut_ink", glut_ink()), ("bernstein", bernstein()), ("agent_ink", agent_ink()), ("strom", strom()),
+            ] {
+                let ratio = contrast_of(ground, ink);
+                assert!(ratio >= 4.5, "{name} on {place}: {ratio:.2}");
+            }
+        }
+    }
+
+    #[test]
+    fn plain_surfaces_and_classics_day_are_readable_with_every_accent() {
+        for (design, dark, grounds) in [
+            ("glass", false, ["#ffffff", "#ffffff"]),
+            ("glass", true, ["#000000", "#0d0d0e"]),
+            ("classic", false, ["#ffffff", "#ffffff"]),
+            ("classic", true, ["#000000", "#101010"]),
+        ] {
+            for accent in Accent::ALL {
+                show(design, "plain", dark, accent);
+                let place = format!("{design} plain dark={dark} {accent:?}");
+                assert_eq!(ink(), hex(grounds[0]), "{place}");
+                let tints = [fill_1(), if design == "glass" { fill_2() } else { contrast().alpha(pick(0.08, 0.06)) }];
+                for ground in [ink(), hex(grounds[1]), sheet_fill(), popover()] {
+                    readable(ground, &tints, &place);
+                }
+                if design == "classic" { readable(classic::deep(), &tints, &place); }
+                for ink in [on_chrome(), on_chrome().alpha(0.82), on_strom()] {
+                    let ratio = contrast_of(strom(), ink);
+                    assert!(ratio >= 4.5, "main key, {place}: {ratio:.2}");
+                }
+            }
+        }
+        for accent in Accent::ALL {
+            show("classic", "glass", false, accent);
+            // The deepest blue of `backdrop-wide-light.jpg`, and a black screen behind the window
+            // where the system draws the material (`views::classic::window`).
+            for (behind, name) in [(hex("#93aefb"), "fire"), (laid(Color::BLACK, Color::WHITE.alpha(0.7)), "black screen")] {
+                let tint = contrast().alpha(0.06);
+                readable(laid(behind, Color::WHITE.alpha(classic::DAY_PAGE)), &[tint], &format!("day page over {name}, {accent:?}"));
+                let rail = laid(behind, Color::WHITE.alpha(classic::DAY_RAIL));
+                for (what, ink) in [("text_1", text_1()), ("text_2", text_2()), ("text_3", text_3())] {
+                    for ground in [rail, laid(rail, tint)] {
+                        let ratio = contrast_of(ground, ink);
+                        assert!(ratio >= 4.5, "{what} on the day rail over {name}: {ratio:.2}");
+                    }
+                }
+            }
+            assert!(contrast_of(strom(), on_chrome()) >= 4.5, "main key by day, {accent:?}");
+        }
+    }
+
+    #[test]
+    fn the_plain_surface_shows_no_metal_and_no_light() {
+        for dark in [false, true] {
+            show("glass", "plain", dark, Accent::Standard);
+            assert!(flat() && !smoked() && backdrop(None).is_empty());
+            assert_eq!((metal_lens(None, 8.0).len(), key_face(None, [90.0, 40.0], 8.0, true).len()), (1, 1));
+            show("classic", "plain", dark, Accent::Standard);
+            assert!(flat() && !smoked() && classic::backdrop(None, true).is_empty());
+        }
+        show("classic", "auto", false, Accent::Standard);
+        assert!(flat(), "Classic in the light is plain unless glass was chosen");
+        show("classic", "auto", true, Accent::Standard);
+        assert!(smoked());
+    }
 
     #[test]
     fn bead_hues_match_the_web_hash() {

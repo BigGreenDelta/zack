@@ -2,6 +2,7 @@
 """Exercise the Rune debug binary and retain screenshots and semantic trees under out/."""
 import argparse
 import base64
+from collections import Counter
 import datetime
 import json
 import os
@@ -9,6 +10,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 import wave
+import zlib
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -16,6 +18,8 @@ ROOT = Path(__file__).resolve().parents[1]
 # Which design the run draws (`--classic`). What a scene shows and does is the same in both; where
 # it stands is not, and the helpers below know.
 CLASSIC = False
+# `--surface` and `--look`, where a run draws everything in one of them.
+SURFACE = LOOK = None
 
 
 def key(time, name, **mods):
@@ -313,6 +317,89 @@ def view_scenes(capture, keys, texts):
     undone = capture("view-reset-undone", scene="today", events=[*change, tap(1.6, "activity-undo")], at=2.2)
     assert rail(undone) == CLASSIC and keys(undone)["task-48"]["rect"][3] == airy["task-48"]["rect"][3]
     print("View scenes passed")
+
+
+def colours(path):
+    """How often each colour is in a PNG as Rune writes it: eight bits, RGB or RGBA."""
+    data, at, packed = Path(path).read_bytes(), 8, b""
+    while at < len(data):
+        size, kind = int.from_bytes(data[at:at + 4]), data[at + 4:at + 8]
+        body = data[at + 8:at + 8 + size]
+        if kind == b"IHDR":
+            width, height = int.from_bytes(body[:4]), int.from_bytes(body[4:8])
+            assert body[8] == 8 and body[9] in (2, 6) and body[12] == 0, "an eight-bit picture"
+            step = 3 if body[9] == 2 else 4
+        elif kind == b"IDAT":
+            packed += body
+        at += 12 + size
+    raw, stride = zlib.decompress(packed), width * step
+    above, found = bytearray(stride), Counter()
+    for line in range(height):
+        start = line * (stride + 1)
+        mode, row = raw[start], bytearray(raw[start + 1:start + 1 + stride])
+        if mode:
+            for i in range(stride):
+                left, up, corner = row[i - step] if i >= step else 0, above[i], above[i - step] if i >= step else 0
+                if mode == 1:
+                    guess = left
+                elif mode == 2:
+                    guess = up
+                elif mode == 3:
+                    guess = (left + up) // 2
+                else:
+                    near = left + up - corner
+                    away = abs(near - left), abs(near - up), abs(near - corner)
+                    guess = left if away[0] <= away[1] and away[0] <= away[2] else up if away[1] <= away[2] else corner
+                row[i] = (row[i] + guess) & 255
+        found.update(bytes(row[i:i + 3]).hex() for i in range(0, stride, step))
+        above = row
+    return found
+
+
+def flatness(found):
+    """The share of a picture its twelve commonest colours cover: nearly all of a plain one."""
+    return sum(count for _, count in found.most_common(12)) / found.total()
+
+
+def surface_scenes(capture, keys, out):
+    """Glass or plain: what "Ansicht anpassen" says is what the pixels are, in both looks."""
+    looks = [LOOK] if LOOK else ["light", "dark"]
+    for look in looks:
+        for surface in ([SURFACE] if SURFACE else ["plain", "glass"]):
+            view = {"design": "classic" if CLASSIC else "glass", "surface": surface, "look": look}
+            for scene in ("today", "wiki-page"):
+                name = f"surface-{surface}-{look}-{scene}"
+                capture(name, scene=scene, extra_env={"ZACK_VIEW": json.dumps(view)})
+                found = colours(out / f"{name}.png")
+                flat = flatness(found)
+                if surface == "plain":
+                    ground = "ffffff" if look == "light" else "000000"
+                    # One ground to the pixel, and nearly everything in a handful of flat colours.
+                    assert found.most_common(1)[0][0] == ground and flat > 0.85, (name, flat, found.most_common(3))
+                else:
+                    assert flat < 0.6, (name, flat)
+    # Both keys, there and back, with half a sentence in the open task.
+    view = {"design": "classic" if CLASSIC else "glass", "look": LOOK or "light"}
+    written = [key(0.1, "v", shift=True), tap(0.3, "comment-input"), typing(0.5, "Halb geschrieben")]
+    states = {}
+    for name, events in [
+        ("plain", [tap(0.9, "view-surface-plain")]),
+        ("glass", [tap(0.9, "view-surface-plain"), tap(1.3, "view-surface-glass")]),
+    ]:
+        tree = keys(capture(f"surface-to-{name}", scene="detail", at=2.2, extra_env={"ZACK_VIEW": json.dumps(view)},
+                            events=[*written, *events, typing(1.7, " und weiter")]))
+        down = {word for word in ("plain", "glass") if tree[f"view-surface-{word}"]["fill"] != "#00000000"}
+        assert down == {name} and "view-panel" in tree, (name, down)
+        assert tree["comment-input"]["text"] == "Halb geschrieben und weiter" and tree["comment-input"]["focused"], name
+        states[name] = tree
+    for part in ("task-panel", "view-panel", "comment-input"):
+        assert states["plain"][part]["rect"] == states["glass"][part]["rect"], part
+    flats = [flatness(colours(out / f"surface-to-{name}.png")) for name in ("plain", "glass")]
+    assert flats[0] > flats[1] + 0.2, flats
+    for word in ("schlicht", "weiß", "schwarz", "glas"):
+        tree = keys(capture(f"surface-word-{word}", scene="today", events=[key(0.1, "k", ctrl=True), typing(0.3, word), key(0.9, "Enter")]))
+        assert "view-panel" in tree and "palette" not in tree, word
+    print("Surface scenes passed")
 
 
 def inbox_link_scenes(capture, keys, texts):
@@ -775,6 +862,8 @@ def main():
     parser.add_argument("binary", type=Path)
     parser.add_argument("--out", type=Path, default=ROOT / "out")
     parser.add_argument("--classic", action="store_true", help="Draw everything in Classic")
+    parser.add_argument("--surface", choices=["plain", "glass"], help="Draw everything plain, or in glass")
+    parser.add_argument("--look", choices=["light", "dark"], help="Draw everything light, or dark")
     parser.add_argument("--view", action="store_true", help="Run only the scenes of \"Ansicht anpassen\"")
     parser.add_argument("--english-only", action="store_true")
     parser.add_argument("--task-selection", action="store_true")
@@ -795,13 +884,14 @@ def main():
     binary = options.binary.resolve()
     out = options.out.resolve()
     out.mkdir(exist_ok=True, parents=True)
-    global CLASSIC
-    CLASSIC = options.classic
+    global CLASSIC, SURFACE, LOOK
+    CLASSIC, SURFACE, LOOK = options.classic, options.surface, options.look
     env = {**os.environ, "ZACK_LANG": "de"}
     for name in ("ZACK_URL", "ZACK_TOKEN", "ZACK_MOCK", "ZACK_LOOK", "ZACK_VIEW"):
         env.pop(name, None)
-    if CLASSIC:
-        env["ZACK_VIEW"] = json.dumps({"design": "classic"})
+    view = {"design": CLASSIC and "classic", "surface": SURFACE, "look": LOOK}
+    if any(view.values()):
+        env["ZACK_VIEW"] = json.dumps({name: value for name, value in view.items() if value})
 
     static_german = set()
 
@@ -947,7 +1037,9 @@ def main():
         print(f"{len(scenes)} English scenes captured. {out}")
 
     if options.view:
-        view_scenes(capture, lambda tree: keys(n for n in tree if not n.get("exiting")), texts)
+        live = lambda tree: keys(n for n in tree if not n.get("exiting"))
+        view_scenes(capture, live, texts)
+        surface_scenes(capture, live, out)
         return
 
     if options.task_selection:
@@ -1456,6 +1548,9 @@ def main():
         bundle = texts(capture(f"inbox-annahme-notiert-{lang}", scene="inbox-annahme-notiert", extra_env={"ZACK_LANG": lang}))
         assert ("30 Entwürfe von @notes-toni" if lang == "de" else "30 drafts from @notes-toni") in bundle, lang
     inbox_link_scenes(capture, keys, texts)
+    live = lambda tree: keys(n for n in tree if not n.get("exiting"))
+    view_scenes(capture, live, texts)
+    surface_scenes(capture, live, out)
     # The full pile: 54 rows, eight cards; the count is the server's.
     stapel = capture("inbox-stapel", scene="inbox-stapel")
     assert waiting(8) in texts(stapel)

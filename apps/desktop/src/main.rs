@@ -347,6 +347,10 @@ struct State {
     handoffs: views::handoffs::Handoffs,
     dictate: dictate::Dictate,
     preferences: preferences::Preferences,
+    /// Whether the device is dark, as of the last frame (`views::Look::of`).
+    system_dark: std::cell::Cell<bool>,
+    /// Whether the window lets the system's material through (`view::State::fit_window`).
+    see_through: bool,
     sound_engine: preferences::SoundEngine,
     notifications_enabled: std::sync::Arc<std::sync::atomic::AtomicBool>,
     notification_permission: Option<rune_notify::Permission>,
@@ -455,6 +459,8 @@ impl State {
             notification_permission: None,
             notification_job: None,
             preferences,
+            system_dark: std::cell::Cell::new(true),
+            see_through: preferences.view.view().see_through(true),
             sound_engine: preferences::SoundEngine::default(),
             settings: None,
             projects: views::projects::Projects::default(),
@@ -543,6 +549,7 @@ impl State {
     fn poll(state: &mut Self, clock: f64, tx: &mut Tx) -> bool {
         state.shell.clock = clock;
         state.poll_tray(tx);
+        state.fit_window(tx);
         let mut changed = state.poll_auth(tx);
         changed |= state.poll_agents(clock, tx);
         changed |= state.poll_keys(clock, tx);
@@ -2597,8 +2604,8 @@ fn glass() -> bool {
     !PLAIN.get().copied().unwrap_or(true) && std::env::var("ZACK_GLASS").as_deref() != Ok("0")
 }
 
-/// What the system can draw behind the window. Classic's dark look stands on it; the design
-/// since 0.10 paints its own ground over the whole window.
+/// What the system can draw behind the window. Classic's glass stands on it; the design since 0.10
+/// and the plain surface paint their own ground over the whole window.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Material {
     /// macOS: NSGlassEffectView on macOS 26, vibrancy before.
@@ -2628,20 +2635,20 @@ fn material() -> Material {
     }
 }
 
-/// The window behind the page after a switch of the design: see-through with the system's
-/// material in Classic, opaque again after. In place, except that a Windows window would be made
+/// The window behind the page after a switch of the view: see-through with the system's
+/// material under Classic's glass, opaque otherwise. In place, except that a Windows window would be made
 /// anew for it, so there it is see-through from the start and only the material comes and goes.
-fn window_material(classic: bool, tx: &mut Tx) {
+fn window_material(through: bool, tx: &mut Tx) {
     let material = material();
     if material == Material::None {
         return;
     }
     if material != Material::Mica {
-        tx.set_window_transparent(classic);
+        tx.set_window_transparent(through);
     }
     match material {
-        Material::Mica => tx.set_window_backdrop(if classic { rune::WindowBackdrop::Mica } else { rune::WindowBackdrop::None }),
-        Material::Blur => tx.set_window_backdrop(if classic { rune::WindowBackdrop::Blur } else { rune::WindowBackdrop::None }),
+        Material::Mica => tx.set_window_backdrop(if through { rune::WindowBackdrop::Mica } else { rune::WindowBackdrop::None }),
+        Material::Blur => tx.set_window_backdrop(if through { rune::WindowBackdrop::Blur } else { rune::WindowBackdrop::None }),
         _ => {}
     }
 }
@@ -2683,7 +2690,8 @@ fn main() {
         Err(_) => preferences::Preferences::load().view,
     }.view();
     let look = std::env::var("ZACK_LOOK").map_or(kept.look, |value| theme::Appearance::parse(&value));
-    let classic = kept.design == view::Design::Classic;
+    // Whether the device is dark is known with the first frame; `State::fit_window` follows it.
+    let through = view::View { look, ..kept }.see_through(true);
     let mut spec = AppSpec::new("Zack", (1280.0, 820.0), State::new, views::root);
     spec.min_size = Some((820.0, 560.0));
     spec.setup = Some(State::setup);
@@ -2696,7 +2704,7 @@ fn main() {
             transparent: match material() {
                 Material::None => false,
                 Material::Mica => true,
-                _ => classic,
+                _ => through,
             },
             ..Default::default()
         })
@@ -2722,8 +2730,8 @@ fn main() {
         app = app.window_placement(placement);
     }
     app = match material() {
-        Material::Mica if classic => app.window_backdrop(rune::WindowBackdrop::Mica),
-        Material::Blur if classic => app.window_backdrop(rune::WindowBackdrop::Blur),
+        Material::Mica if through => app.window_backdrop(rune::WindowBackdrop::Mica),
+        Material::Blur if through => app.window_backdrop(rune::WindowBackdrop::Blur),
         _ => app,
     };
     if !plain {
