@@ -8,8 +8,8 @@
     "de": "Neu"
   },
   "view.glassHint": {
-    "en": "Liquid Glass",
-    "de": "Liquid Glass"
+    "en": "Since 0.10",
+    "de": "Seit 0.10"
   },
   "view.classic": {
     "en": "Classic",
@@ -22,6 +22,18 @@
   "view.design": {
     "en": "Design",
     "de": "Design"
+  },
+  "view.surface": {
+    "en": "Surface",
+    "de": "Oberfläche"
+  },
+  "view.surfaceGlass": {
+    "en": "Glass",
+    "de": "Glas"
+  },
+  "view.surfacePlain": {
+    "en": "Plain",
+    "de": "Schlicht"
   },
   "view.look": {
     "en": "Look",

@@ -1,6 +1,7 @@
 /**
- * How the app looks on one device: which design, light or dark, how dense,
- * which accent, where it starts and what is shown around the page.
+ * How the app looks on one device: which design, glass or plain, light or
+ * dark, how dense, which accent, where it starts and what is shown around
+ * the page.
  *
  * Pure and shared. The web keeps the choices in a cookie, so the server draws
  * the right frame at once; the desktop app keeps them in its preferences and
@@ -10,6 +11,8 @@
 /** `glass` is the frame since 0.10 (Neu), `classic` the one before it. */
 export const designs = ["glass", "classic"] as const;
 export const looks = ["light", "dark", "auto"] as const;
+/** `plain` is flat white or flat black: nothing behind it, nothing shines through. */
+export const surfaces = ["glass", "plain", "auto"] as const;
 export const densities = ["compact", "standard", "airy"] as const;
 export const accents = [
   "standard",
@@ -22,6 +25,7 @@ export const starts = ["all", "day"] as const;
 
 export type Design = (typeof designs)[number];
 export type Look = (typeof looks)[number];
+export type Surface = (typeof surfaces)[number];
 export type Density = (typeof densities)[number];
 export type Accent = (typeof accents)[number];
 /** What `/` opens with: everybody's open tasks, or my day. */
@@ -41,6 +45,7 @@ export type Frame = {
 export type View = {
   design: Design;
   look: Look;
+  surface: Surface;
   density: Density;
   accent: Accent;
 } & Frame;
@@ -49,6 +54,7 @@ export type View = {
 export type Choices = {
   design?: Design;
   look?: Look;
+  surface?: Surface;
   density?: Density;
   accent?: Accent;
 } & Partial<Record<Design, Partial<Frame>>>;
@@ -61,6 +67,7 @@ export const frames: Record<Design, Frame> = {
 const defaults = {
   design: "glass",
   look: "auto",
+  surface: "auto",
   density: "standard",
   accent: "standard",
 } as const satisfies Omit<View, keyof Frame>;
@@ -68,6 +75,7 @@ const defaults = {
 const shared = {
   design: designs,
   look: looks,
+  surface: surfaces,
   density: densities,
   accent: accents,
 } as const;
@@ -86,6 +94,19 @@ export const accentTones: Record<
   copper: { dark: "#d9a691", light: "#7d5140", metal: "#e2b7a3" },
   petrol: { dark: "#8fc4c8", light: "#1f5c63", metal: "#b2d3d6" },
 };
+
+/**
+ * Glass or plain, once it is known whether light or dark is on screen. Whoever
+ * never chose sees what each look always was: Classic in the light is plain
+ * white, everything else is glass.
+ */
+export function shownSurface(
+  { design, surface }: Pick<View, "design" | "surface">,
+  shown: "light" | "dark",
+): Exclude<Surface, "auto"> {
+  if (surface !== "auto") return surface;
+  return design === "classic" && shown === "light" ? "plain" : "glass";
+}
 
 /** Everything that applies now. */
 export function viewOf(choices: Choices): View {

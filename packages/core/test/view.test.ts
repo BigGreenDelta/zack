@@ -5,6 +5,7 @@ import {
   choose,
   isDefault,
   parseChoices,
+  shownSurface,
   type View,
   viewOf,
 } from "../src/view.ts";
@@ -19,6 +20,15 @@ describe("view choices", () => {
     expect(isDefault(choices)).toBe(Object.keys(keeps).length === 0);
     // What is kept reads back as the same choices.
     expect(parseChoices(JSON.stringify(choices))).toEqual(keeps);
+  });
+
+  it.each(shared.surfaces)("$design $surface in the $shown", (row) => {
+    expect(
+      shownSurface(
+        row as Parameters<typeof shownSurface>[0],
+        row.shown as never,
+      ),
+    ).toBe(row.shows);
   });
 
   it("keeps the choices it was given as they were", () => {

@@ -1,5 +1,5 @@
 {
-  "about": "The rules of packages/core/src/view.ts, run by the web and by apps/desktop/src/view.rs. `stored` is the text as it was kept, `change` one change after it, `keeps` what is kept then, `shows` what applies.",
+  "about": "The rules of packages/core/src/view.ts, run by the web and by apps/desktop/src/view.rs. `stored` is the text as it was kept, `change` one change after it, `keeps` what is kept then, `shows` what applies. `surfaces` is what is on screen once light or dark is known.",
   "cases": [
     {
       "name": "nothing chosen is the new design, everything on",
@@ -8,6 +8,7 @@
       "shows": {
         "design": "glass",
         "look": "auto",
+        "surface": "auto",
         "density": "standard",
         "accent": "standard",
         "start": "all",
@@ -19,11 +20,16 @@
     {
       "name": "classic brings its own frame: my day, no desks, no pile",
       "stored": null,
-      "change": { "design": "classic" },
-      "keeps": { "design": "classic" },
+      "change": {
+        "design": "classic"
+      },
+      "keeps": {
+        "design": "classic"
+      },
       "shows": {
         "design": "classic",
         "look": "auto",
+        "surface": "auto",
         "density": "standard",
         "accent": "standard",
         "start": "day",
@@ -35,11 +41,19 @@
     {
       "name": "desks switched on in classic stay with classic",
       "stored": "{\"design\":\"classic\"}",
-      "change": { "desks": true },
-      "keeps": { "design": "classic", "classic": { "desks": true } },
+      "change": {
+        "desks": true
+      },
+      "keeps": {
+        "design": "classic",
+        "classic": {
+          "desks": true
+        }
+      },
       "shows": {
         "design": "classic",
         "look": "auto",
+        "surface": "auto",
         "density": "standard",
         "accent": "standard",
         "start": "day",
@@ -51,11 +65,21 @@
     {
       "name": "back to the new design finds it as it was left",
       "stored": "{\"design\":\"classic\",\"glass\":{\"pile\":false},\"classic\":{\"desks\":true}}",
-      "change": { "design": "glass" },
-      "keeps": { "glass": { "pile": false }, "classic": { "desks": true } },
+      "change": {
+        "design": "glass"
+      },
+      "keeps": {
+        "glass": {
+          "pile": false
+        },
+        "classic": {
+          "desks": true
+        }
+      },
       "shows": {
         "design": "glass",
         "look": "auto",
+        "surface": "auto",
         "density": "standard",
         "accent": "standard",
         "start": "all",
@@ -67,7 +91,9 @@
     {
       "name": "look, density and accent hold in both designs",
       "stored": "{\"look\":\"dark\",\"density\":\"compact\",\"accent\":\"copper\"}",
-      "change": { "design": "classic" },
+      "change": {
+        "design": "classic"
+      },
       "keeps": {
         "design": "classic",
         "look": "dark",
@@ -77,6 +103,7 @@
       "shows": {
         "design": "classic",
         "look": "dark",
+        "surface": "auto",
         "density": "compact",
         "accent": "copper",
         "start": "day",
@@ -86,13 +113,63 @@
       }
     },
     {
+      "name": "the plain surface holds in both designs",
+      "stored": "{\"surface\":\"plain\",\"look\":\"dark\"}",
+      "change": {
+        "design": "classic"
+      },
+      "keeps": {
+        "design": "classic",
+        "look": "dark",
+        "surface": "plain"
+      },
+      "shows": {
+        "design": "classic",
+        "look": "dark",
+        "surface": "plain",
+        "density": "standard",
+        "accent": "standard",
+        "start": "day",
+        "desks": false,
+        "pile": false,
+        "slim": false
+      }
+    },
+    {
+      "name": "glass that was chosen is kept, it is not what classic does by itself",
+      "stored": "{\"design\":\"classic\",\"look\":\"light\"}",
+      "change": {
+        "surface": "glass"
+      },
+      "keeps": {
+        "design": "classic",
+        "look": "light",
+        "surface": "glass"
+      },
+      "shows": {
+        "design": "classic",
+        "look": "light",
+        "surface": "glass",
+        "density": "standard",
+        "accent": "standard",
+        "start": "day",
+        "desks": false,
+        "pile": false,
+        "slim": false
+      }
+    },
+    {
       "name": "what is back at its default is forgotten",
       "stored": "{\"look\":\"light\",\"glass\":{\"slim\":true}}",
-      "change": { "look": "auto", "slim": false },
+      "change": {
+        "look": "auto",
+        "slim": false
+      },
       "keeps": {},
       "shows": {
         "design": "glass",
         "look": "auto",
+        "surface": "auto",
         "density": "standard",
         "accent": "standard",
         "start": "all",
@@ -104,10 +181,15 @@
     {
       "name": "the start is chosen per design",
       "stored": "{\"glass\":{\"start\":\"day\"}}",
-      "keeps": { "glass": { "start": "day" } },
+      "keeps": {
+        "glass": {
+          "start": "day"
+        }
+      },
       "shows": {
         "design": "glass",
         "look": "auto",
+        "surface": "auto",
         "density": "standard",
         "accent": "standard",
         "start": "day",
@@ -119,10 +201,16 @@
     {
       "name": "unknown values are left out, the rest stays",
       "stored": "{\"design\":\"neon\",\"look\":\"dark\",\"accent\":7,\"glass\":{\"desks\":\"no\",\"slim\":true},\"extra\":1}",
-      "keeps": { "look": "dark", "glass": { "slim": true } },
+      "keeps": {
+        "look": "dark",
+        "glass": {
+          "slim": true
+        }
+      },
       "shows": {
         "design": "glass",
         "look": "dark",
+        "surface": "auto",
         "density": "standard",
         "accent": "standard",
         "start": "all",
@@ -138,6 +226,7 @@
       "shows": {
         "design": "glass",
         "look": "auto",
+        "surface": "auto",
         "density": "standard",
         "accent": "standard",
         "start": "all",
@@ -145,6 +234,56 @@
         "pile": true,
         "slim": false
       }
+    }
+  ],
+  "surfaces": [
+    {
+      "design": "glass",
+      "surface": "auto",
+      "shown": "dark",
+      "shows": "glass"
+    },
+    {
+      "design": "glass",
+      "surface": "auto",
+      "shown": "light",
+      "shows": "glass"
+    },
+    {
+      "design": "classic",
+      "surface": "auto",
+      "shown": "dark",
+      "shows": "glass"
+    },
+    {
+      "design": "classic",
+      "surface": "auto",
+      "shown": "light",
+      "shows": "plain"
+    },
+    {
+      "design": "glass",
+      "surface": "plain",
+      "shown": "light",
+      "shows": "plain"
+    },
+    {
+      "design": "glass",
+      "surface": "plain",
+      "shown": "dark",
+      "shows": "plain"
+    },
+    {
+      "design": "classic",
+      "surface": "plain",
+      "shown": "dark",
+      "shows": "plain"
+    },
+    {
+      "design": "classic",
+      "surface": "glass",
+      "shown": "light",
+      "shows": "glass"
     }
   ]
 }
