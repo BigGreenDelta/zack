@@ -26,7 +26,12 @@ Tailwind v4 theme variables. The palette is closed (`--color-*: initial`), so on
 
 Variants: `hover-fine:` (hover on real pointers only; use it instead of `hover:`),
 `pointer-coarse:` (touch sizes), `tall:` (a wide window at least 860 px high), `standalone:`
-(installed app).
+(installed app), `glass:` / `classic:` (only in the new design / only in Classic).
+
+There are two sheets with the same names in them: `src/styles.css` for the new design and
+`src/classic/classic.css` for Classic. A new token or utility goes in both. What differs in
+structure asks `useClassic()`; everything a person set is in `useView()` (`settings/view.ts`).
+See "What people set, and Classic" in `docs/DESIGN.md`.
 
 ## Materials
 
@@ -139,7 +144,7 @@ Every destination looks the same in these places, so the next screen should too:
 | Secondary actions | A ghost `…` button with `Menu` at the row's end (visible on touch, on hover with a mouse). Destructive entries use `tone: "danger"`; archiving is not destructive.                                                                    |
 | Undo              | Every reversible write offers `undoToast`/`useUndo()`; the toast says where the thing went.                                                                                                                                           |
 | Words             | Zack's own terms explain themselves where they appear: a tooltip or a quiet line from `shell/terms.ts`. Add new terms there.                                                                                                          |
-| Navigation        | A destination is one line in `shell/nav.ts` (`navTabs` for the four places, `navPlaces` for the menu) plus its key in `keyboard/shortcuts.ts`. The bar, the menu and the palette read it.                                             |
+| Navigation        | A destination is one line in `shell/nav.ts` (`navTabs` for the four places, `navPlaces` for the menu) plus its key in `keyboard/shortcuts.ts`. The bar, the menu and the palette read it. Classic's rail reads `classic/nav.ts`; a test keeps the two the same.                                             |
 
 - Lists of tasks: `TaskList` (keyboard selection, virtualized, done animation) or `TaskRow`.
 - A block of related things: a `glass-tile rounded-[18px]` card. A filter: the chips in
@@ -158,7 +163,7 @@ Every destination looks the same in these places, so the next screen should too:
 - Agent runs: `TaskRunStatus`, `TaskRunHistory` and `TeamRuns` in `tasks/AgentRuns.tsx`.
 - Detail goes in a `Sheet`, a short choice in a `Dialog` or `BottomSheet`; never a side column
   on phones (`usePhone()`).
-- Check it at 1440 x 900 and 390 x 844 before you call it done.
+- Check it at 1440 x 900 and 390 x 844, in both designs, before you call it done.
 
 ## Keyboard
 

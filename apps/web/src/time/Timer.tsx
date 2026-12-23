@@ -505,7 +505,7 @@ export function ShellTimer() {
           type="button"
           aria-label={t("webTime.timerStarten")}
           onClick={timer.openStart}
-          className="press flex size-9 shrink-0 items-center justify-center rounded-[12px] text-text-2 outline-none transition-[background-color,color] duration-150 hover-fine:bg-fill-2 hover-fine:text-text focus-visible:outline-solid pointer-coarse:size-11"
+          className="press flex size-9 shrink-0 items-center justify-center rounded-[12px] text-text-2 outline-none transition-[background-color,color] duration-150 hover-fine:bg-fill-2 hover-fine:text-text focus-visible:outline-solid pointer-coarse:size-11 max-[379px]:hidden"
         >
           <IconClock size={18} />
         </button>

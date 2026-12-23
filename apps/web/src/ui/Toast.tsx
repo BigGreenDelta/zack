@@ -8,6 +8,7 @@ import {
 } from "react";
 import { Toaster as SonnerToaster, toast as sonner } from "sonner";
 import { documentLanguage } from "../i18n";
+import { useClassic } from "../settings/view";
 import { Kbd } from "./Kbd";
 import { usePhone } from "./media";
 
@@ -72,7 +73,8 @@ function trackTransient(
 
 /**
  * The one toaster: above the desks on the left on desktop (away from the
- * composer, the pile and the panel), and above the desks on phones. Clears
+ * composer, the pile and the panel), in Classic on the right, and above the
+ * desks or the dock on phones. Clears
  * transient toasts on route navigation so stale notices never stick across pages.
  */
 export function Toaster() {
@@ -104,18 +106,31 @@ export function Toaster() {
   }, [pathname]);
 
   const topOnPhone = phone && (docked || modal);
+  const classic = useClassic();
   return (
     <SonnerToaster
       position={
-        topOnPhone ? "top-center" : phone ? "bottom-center" : "bottom-left"
+        topOnPhone
+          ? "top-center"
+          : phone
+            ? "bottom-center"
+            : classic
+              ? "bottom-right"
+              : "bottom-left"
       }
       offset={
         phone
           ? 16
-          : pathname === "/team"
-            ? // Clear of my desk and whoever stands there.
-              { bottom: 34, left: "calc(max(18px, 50vw - 680px) + 426px)" }
-            : { bottom: "calc(var(--desks) + 24px)", left: 34 }
+          : classic
+            ? {
+                bottom: "calc(var(--desks) + 24px)",
+                // Left of the open panel, which takes that corner.
+                right: panel ? 514 : 24,
+              }
+            : pathname === "/team"
+              ? // Clear of my desk and whoever stands there.
+                { bottom: 34, left: "calc(max(18px, 50vw - 680px) + 426px)" }
+              : { bottom: "calc(var(--desks) + 24px)", left: 34 }
       }
       mobileOffset={
         topOnPhone

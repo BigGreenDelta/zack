@@ -10,6 +10,21 @@
       "/verlauf": 1
     }
   },
+  "View choices": {
+    "limit": 8,
+    "target": 8,
+    "why": "How Zack looks fits on one small sheet; a new choice replaces one.",
+    "baseline": {
+      "design": 1,
+      "look": 1,
+      "density": 1,
+      "accent": 1,
+      "start": 1,
+      "desks": 1,
+      "pile": 1,
+      "slim": 1
+    }
+  },
   "Places in the menu": {
     "limit": 7,
     "target": 6,

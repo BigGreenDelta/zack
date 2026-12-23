@@ -2,10 +2,12 @@ import { useLocation, useNavigate } from "@tanstack/react-router";
 import { type ReactNode, useEffect } from "react";
 import { WinCapture } from "../asse/Wins";
 import { MessageLink } from "../chat/MessageLink";
+import { PhoneDock } from "../classic/Dock";
+import { Rail } from "../classic/Rail";
 import { QuickIdeaDialog } from "../ideas/QuickIdeaDialog";
 import "../asse/asse.css";
 import { useT } from "../i18n";
-import { Pile } from "../inbox/Pile";
+import { Pile, usePileShown } from "../inbox/Pile";
 import { HelpOverlay } from "../keyboard/HelpOverlay";
 import { CommandPalette } from "../keyboard/PaletteDialog";
 import { useActiveScope, useShortcut } from "../keyboard/registry";
@@ -18,8 +20,10 @@ import {
 import { useLiveInvalidation } from "../lib/api";
 import { fetchParts } from "../lib/part";
 import { undoWhileSaving } from "../projects/placement";
-import { useShownLook } from "../settings/look";
 import { SettingsDialog } from "../settings/SettingsDialog";
+import { ViewPanel } from "../settings/ViewPanel";
+import { changeView, useView } from "../settings/view";
+import { toggleViewPanel } from "../settings/view-panel";
 import { TranscriptDrop } from "../sources/TranscriptDrop";
 import { useTaskActions } from "../tasks/actions";
 import { Composer } from "../tasks/ComposerDialog";
@@ -33,12 +37,12 @@ import { useNarrow } from "../ui/media";
 import { toast, undoVisibleToast } from "../ui/Toast";
 import { useAreaOn, usePlaceVisible } from "./areas";
 import { DropTray } from "./DropTray";
-import { useInboxCount } from "./data";
 import { FileDrops } from "./FileDrops";
 import { useLastPlace } from "./last-place";
 import { allNav, type NavItem, navId } from "./nav";
 import { useNewTask } from "./new-task";
 import { ShellProvider, useShell } from "./shell-state";
+import { useNavTarget } from "./start";
 import { TopBar } from "./TopBar";
 
 function PortfolioCapture() {
@@ -67,6 +71,9 @@ function GlobalShortcuts() {
   useShortcut("search", () => shell.setPaletteOpen(true), both);
   useShortcut("newTask", () => newTask({ instant: true }), both);
   useShortcut("help", () => shell.setHelpOpen(true), both);
+  const { slim } = useView();
+  useShortcut("rail", () => changeView({ slim: !slim }), both);
+  useShortcut("view", toggleViewPanel, { scope: ["app", "panel"] });
   useShortcut(
     "undo",
     () => {
@@ -94,11 +101,10 @@ function GlobalShortcuts() {
 
 function NavShortcut({ id, item }: { id: ShortcutId; item: NavItem }) {
   const navigate = useNavigate();
-  useShortcut(
-    id,
-    () => void navigate({ to: item.to, search: item.search ?? {} }),
-    { scope: ["app", "panel"] },
-  );
+  const target = useNavTarget();
+  useShortcut(id, () => void navigate(target(item)), {
+    scope: ["app", "panel"],
+  });
   return null;
 }
 
@@ -143,9 +149,10 @@ function useKeyboardInset() {
 }
 
 /**
- * The app frame: the bar, the glass pane the page lies in, what waits for
- * you beside the tasks, and the desks. Around it the global overlays
- * (palette, composer, help, task panel, pickers).
+ * The app frame. New: the bar, the glass pane the page lies in, what waits
+ * for you beside the tasks, and the desks. Classic: the rail and the page, on
+ * a phone the dock. What a person switched on or off holds in both. Around it
+ * the global overlays (palette, composer, help, task panel, pickers).
  */
 export function AppShell({ children }: { children: ReactNode }) {
   useLiveInvalidation();
@@ -191,84 +198,97 @@ export function AppShell({ children }: { children: ReactNode }) {
     document.addEventListener("click", capture, true);
     return () => document.removeEventListener("click", capture, true);
   }, []);
-  // Subscribed here, so the page follows the device between day and night.
-  useShownLook();
-  useLens();
   useLastPlace();
+  const view = useView();
+  const classic = view.design === "classic";
+  useLens(!classic);
   const ideas = useAreaOn("ideas");
   const asse = useAreaOn("asse");
   const path = useLocation({ select: (location) => location.pathname });
   const phone = useNarrow();
-  // The pile lies beside the tasks, also beside a project's while something
-  // waits. A page that needs its width (a project's timeline) keeps it.
-  const projects = useLocation({
-    select: ({ pathname, search }) =>
-      /^\/projekte(\/[^/]+)?$/.test(pathname) && !("tab" in search),
-  });
-  const waiting = useInboxCount() > 0;
-  // On a phone the pile comes first on the start and nowhere else: my day and
-  // one person's tasks are what was asked for there.
-  const narrowed = useLocation({
-    select: ({ search }) => "heute" in search || "wer" in search,
-  });
-  const pile =
-    path === "/inbox" ||
-    (path === "/" && !(phone && narrowed)) ||
-    (projects && waiting && !phone);
+  const pile = usePileShown();
   // The room is its own floor of glass; every other page lies in one pane.
-  const room = path === "/team";
+  const room = !classic && path === "/team";
   return (
     <ShellProvider>
       <TimeProvider>
         <GlobalShortcuts />
-        <div className="flex h-dvh flex-col overflow-hidden">
-          <TopBar />
+        {/* One skeleton for both designs: `main` stays the same element, so a
+            page keeps its scroll, its drafts and what is open in it while the
+            frame around it changes. */}
+        <div
+          className={cx("flex h-dvh overflow-hidden", !classic && "flex-col")}
+        >
+          {classic ? (
+            <aside key="rail" className="glass-clear hidden shrink-0 md:block">
+              <Rail />
+            </aside>
+          ) : (
+            <TopBar key="bar" />
+          )}
           <div
-            id="workspace"
+            key="floor"
             className={cx(
-              "relative min-h-0 flex-1 md:grid md:grid-rows-[minmax(0,1fr)] md:gap-4 md:px-[18px] md:pb-1",
-              "max-md:overflow-y-auto max-md:overscroll-contain max-md:px-2",
-              // The desks float over the page on a phone; the room has its own.
-              room
-                ? "max-md:pb-[calc(var(--safe-bottom)+12px)]"
-                : "max-md:fade-dock max-md:scroll-pb-[calc(var(--dock)+1rem)] max-md:pb-[calc(var(--dock)+1rem)]",
-              pile
-                ? "md:grid-cols-[minmax(0,1fr)_clamp(340px,33vw,476px)]"
-                : "md:grid-cols-[minmax(0,1fr)]",
+              "flex min-h-0 min-w-0 flex-1 flex-col",
+              // One sheet of smoke under everything beside the rail.
+              classic &&
+                "md:glass-smoke md:shadow-[inset_1px_0_0_var(--color-line),var(--pane-depth)]",
             )}
           >
-            {pile && <Pile />}
-            {/* The glass lies behind the page, not around it: a pane that
-                filters its backdrop would hold every `fixed` child. */}
             <div
+              id="workspace"
               className={cx(
-                "relative min-w-0 md:order-first md:min-h-0",
-                path === "/inbox" && "max-md:hidden",
+                "relative min-h-0 flex-1 md:grid md:grid-rows-[minmax(0,1fr)]",
+                "max-md:overflow-y-auto max-md:overscroll-contain",
+                classic
+                  ? !view.desks && "max-md:pt-[var(--safe-top)]"
+                  : "max-md:px-2 md:gap-4 md:px-[18px] md:pb-1",
+                // The desks float over the page on a phone; the room has its own.
+                room
+                  ? "max-md:pb-[calc(var(--safe-bottom)+12px)]"
+                  : "max-md:fade-dock max-md:scroll-pb-[calc(var(--dock)+1rem)] max-md:pb-[calc(var(--dock)+1rem)]",
+                pile
+                  ? "md:grid-cols-[minmax(0,1fr)_clamp(340px,33vw,476px)]"
+                  : "md:grid-cols-[minmax(0,1fr)]",
               )}
             >
-              {!room && (
-                <div
-                  aria-hidden="true"
-                  data-lens={phone ? undefined : ""}
-                  className="glass-pane absolute inset-0 rounded-window max-md:rounded-[22px] max-md:backdrop-filter-none"
-                />
-              )}
-              <main
-                id="main"
-                data-file-drop="page"
+              {pile && <Pile key="pile" />}
+              {/* The glass lies behind the page, not around it: a pane that
+                  filters its backdrop would hold every `fixed` child. */}
+              <div
+                key="page"
                 className={cx(
-                  "relative md:h-full md:overflow-y-auto md:overscroll-contain",
-                  !room &&
-                    "rounded-window [scrollbar-gutter:stable] max-md:min-h-[60dvh]",
+                  "relative min-w-0 md:order-first md:min-h-0",
+                  !classic && path === "/inbox" && "max-md:hidden",
                 )}
               >
-                {children}
-              </main>
+                {!classic && !room && (
+                  <div
+                    key="glass"
+                    aria-hidden="true"
+                    data-lens={phone ? undefined : ""}
+                    className="glass-pane absolute inset-0 rounded-window max-md:rounded-[22px] max-md:backdrop-filter-none"
+                  />
+                )}
+                <main
+                  key="main"
+                  id="main"
+                  data-file-drop="page"
+                  className={cx(
+                    "relative md:h-full md:overflow-y-auto md:overscroll-contain",
+                    !room && "[scrollbar-gutter:stable]",
+                    !classic && !room && "rounded-window max-md:min-h-[60dvh]",
+                  )}
+                >
+                  {children}
+                </main>
+              </div>
             </div>
+            {view.desks && <Desks key="desks" />}
           </div>
-          <Desks />
         </div>
-        <DropTray />
+        {classic ? <PhoneDock key="dock" /> : <DropTray key="tray" />}
+        <ViewPanel />
         <TaskPanel />
         <Composer />
         {ideas && <QuickIdeaDialog />}

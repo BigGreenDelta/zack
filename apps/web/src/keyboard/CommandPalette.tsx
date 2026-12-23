@@ -17,10 +17,13 @@ import { opQuery } from "../lib/api";
 import { typedEarly } from "../lib/part";
 import { useSignOut } from "../lib/sign-out";
 import { openSettings } from "../settings/SettingsDialog";
+import { changeView, useView } from "../settings/view";
+import { openViewPanel } from "../settings/view-panel";
 import { useAreaOn, usePlaceVisible } from "../shell/areas";
 import { useActors, useMe, useProjects } from "../shell/data";
 import { allNav, navId } from "../shell/nav";
 import { useOpenTask, useShell } from "../shell/shell-state";
+import { useNavTarget } from "../shell/start";
 import { openTranscript } from "../sources/TranscriptDrop";
 import { useTaskActions } from "../tasks/actions";
 import { requestBlocker } from "../tasks/blocker-request";
@@ -52,10 +55,12 @@ import {
   IconPlus,
   IconSearch,
   IconSettings,
+  IconSidebar,
   IconToday,
   IconTranscript,
   IconTrash,
   IconUser,
+  IconView,
   IconWiki,
 } from "../ui/icons";
 import { Kbd } from "../ui/Kbd";
@@ -171,6 +176,8 @@ export function Palette({ close }: { close: () => void }) {
   const wiki = useAreaOn("wiki");
   const projects = useProjects();
   const navigate = useNavigate();
+  const target = useNavTarget();
+  const { design, slim } = useView();
   const pathname = useLocation({ select: (location) => location.pathname });
   const signOut = useSignOut();
   const openTask = useOpenTask();
@@ -567,6 +574,7 @@ export function Palette({ close }: { close: () => void }) {
           t,
           projects,
           navigate,
+          target,
           openTask,
           run,
         );
@@ -735,9 +743,7 @@ export function Palette({ close }: { close: () => void }) {
         category: "destination",
         icon: <item.icon size={14} />,
         shortcut: item.shortcut,
-        onSelect: run(
-          () => void navigate({ to: item.to, search: item.search ?? {} }),
-        ),
+        onSelect: run(() => void navigate(target(item))),
       });
     }
     // A place whose area is off is still findable: selecting it opens the
@@ -1008,6 +1014,56 @@ export function Palette({ close }: { close: () => void }) {
         icon: <IconKeyboard size={14} />,
         shortcut: "help",
         onSelect: run(() => shell.setHelpOpen(true)),
+      },
+    );
+
+    // How it looks, on this device.
+    entries.push(
+      {
+        id: "view:panel",
+        groupId: "actions",
+        groupLabel: actionsLabel,
+        label: t("view.title"),
+        keywords: [
+          "design",
+          "aussehen",
+          "hell",
+          "dunkel",
+          "dichte",
+          "akzent",
+          "startseite",
+          "theme",
+          "dark",
+          "light",
+          "appearance",
+        ],
+        category: "action",
+        icon: <IconView size={14} />,
+        shortcut: "view",
+        onSelect: run(openViewPanel),
+      },
+      {
+        id: "view:design",
+        groupId: "actions",
+        groupLabel: actionsLabel,
+        label: design === "classic" ? t("view.toGlass") : t("view.toClassic"),
+        keywords: ["design", "classic", "neu", "alt", "liquid glass"],
+        category: "action",
+        icon: <IconView size={14} />,
+        onSelect: run(() =>
+          changeView({ design: design === "classic" ? "glass" : "classic" }),
+        ),
+      },
+      {
+        id: "view:slim",
+        groupId: "actions",
+        groupLabel: actionsLabel,
+        label: t("view.slim"),
+        keywords: ["seitenleiste", "sidebar", "navigation", "schmal"],
+        category: "action",
+        icon: <IconSidebar size={14} />,
+        shortcut: "rail",
+        onSelect: run(() => changeView({ slim: !slim })),
       },
     );
 
@@ -1284,6 +1340,9 @@ export function Palette({ close }: { close: () => void }) {
     actions,
     shell,
     navigate,
+    target,
+    design,
+    slim,
     openTask,
     signOut,
     tomorrowIso,
@@ -1420,6 +1479,7 @@ function recentToEntry(
   t: Translate,
   projects: ReturnType<typeof useProjects>,
   navigate: ReturnType<typeof useNavigate>,
+  target: ReturnType<typeof useNavTarget>,
   openTask: ReturnType<typeof useOpenTask>,
   run: (fn: () => void) => () => void,
 ): PaletteEntry | null {
@@ -1436,9 +1496,7 @@ function recentToEntry(
         category: "destination",
         icon: <nav.icon size={14} />,
         shortcut: nav.shortcut,
-        onSelect: run(
-          () => void navigate({ to: nav.to, search: nav.search ?? {} }),
-        ),
+        onSelect: run(() => void navigate(target(nav))),
       };
     }
     case "project": {

@@ -90,6 +90,7 @@ export function Stack({
   beside = false,
   expanded = false,
   numbers = true,
+  page = false,
 }: {
   items: InboxItem[];
   focus?: string;
@@ -97,6 +98,12 @@ export function Stack({
   expanded?: boolean;
   /** 1 to 4 choose an answer; not where the page uses them for its tabs. */
   numbers?: boolean;
+  /**
+   * On a page of its own (Classic's Inbox): the way to the list above, the
+   * card as tall as it needs, the pile's controls and the notes below it.
+   * Otherwise it fills a column and the card carries all of that.
+   */
+  page?: boolean;
   /** A task list on the same page owns ↑ and ↓ (and J, K). */
   beside?: boolean;
 }) {
@@ -795,6 +802,7 @@ export function Stack({
 
   const notedList = (
     <Noted
+      page={page}
       cards={noted}
       open={notesOpen}
       onOpenChange={setNotesOpen}
@@ -809,7 +817,10 @@ export function Stack({
         <div
           data-lens="clear"
           className={cx(
-            "glass-dense flex flex-1 flex-col justify-center gap-1.5 rounded-stack px-[22px] py-8 md:mb-2",
+            "flex flex-1 flex-col justify-center gap-1.5 px-[22px] py-8",
+            page
+              ? "min-h-[50dvh] items-center text-center"
+              : "glass-dense rounded-stack md:mb-2",
             // Cleared in this sitting: the last card's place settles into "done".
             decided > 0 && "rise-in",
           )}
@@ -823,7 +834,10 @@ export function Stack({
           <p className="text-text-2">{t("webInbox.emptyHint")}</p>
           {canSetUpPush && (
             <Button
-              className="mt-3 self-start pointer-coarse:min-h-11"
+              className={cx(
+                "mt-3 pointer-coarse:min-h-11",
+                !page && "self-start",
+              )}
               onClick={() => openSettings()}
             >
               {t("webInbox.setUpPush")}
@@ -855,7 +869,7 @@ export function Stack({
   };
 
   const step =
-    queue.length > 1 && !readOnlyLink ? (
+    queue.length > 1 && !readOnlyLink && !page ? (
       <button
         type="button"
         onClick={() => setView("list")}
@@ -869,7 +883,12 @@ export function Stack({
       </button>
     ) : undefined;
   const foot = (
-    <div className="-mx-2 flex min-h-9 flex-wrap items-center justify-between gap-x-1 text-meta">
+    <div
+      className={cx(
+        "-mx-2 flex min-h-9 flex-wrap items-center justify-between gap-x-1 text-meta",
+        page && "[&>button]:min-h-11",
+      )}
+    >
       {opened && view === "list" ? (
         <FooterButton
           label={t("webInbox.toList")}
@@ -877,12 +896,22 @@ export function Stack({
           onClick={() => setOpened(null)}
         />
       ) : (
-        <FooterButton
-          label={t("webInbox.next")}
-          keys={beside ? [] : ["↓"]}
-          disabled={readOnlyLink || queue.length < 2}
-          onClick={goNext}
-        />
+        <>
+          {page && (
+            <FooterButton
+              label={t("webInbox.back")}
+              keys={["↑"]}
+              disabled={readOnlyLink || queue.length < 2}
+              onClick={goBack}
+            />
+          )}
+          <FooterButton
+            label={t("webInbox.next")}
+            keys={beside ? [] : ["↓"]}
+            disabled={readOnlyLink || queue.length < 2}
+            onClick={goNext}
+          />
+        </>
       )}
       <SnoozeMenu
         open={snoozeOpen}
@@ -920,8 +949,28 @@ export function Stack({
       ref={root}
       data-inbox
       tabIndex={-1}
-      className="flex w-full min-w-0 flex-col tabular-nums outline-none md:h-full md:min-h-0"
+      className={cx(
+        "flex w-full min-w-0 flex-col tabular-nums outline-none",
+        !page && "md:h-full md:min-h-0",
+      )}
     >
+      {page && (
+        <div className="segmented mb-4 self-start">
+          {(["stack", "list"] as const).map((entry) => (
+            <button
+              key={entry}
+              type="button"
+              aria-pressed={view === entry}
+              onClick={() => setView(entry)}
+              className="segment touch-manipulation outline-none focus-visible:outline-solid"
+            >
+              {t(
+                entry === "stack" ? "webInbox.viewStack" : "webInbox.viewList",
+              )}
+            </button>
+          ))}
+        </div>
+      )}
       {/* The desk names the count; a screen reader hears each new one. */}
       <span role="status" className="sr-only">
         {t("inbox.waiting", { count })}
@@ -953,21 +1002,30 @@ export function Stack({
       {inList ? (
         <div
           data-lens="clear"
-          className="glass-dense flex min-h-0 flex-1 flex-col overflow-hidden rounded-stack md:mb-2"
+          className={cx(
+            "flex min-h-0 flex-1 flex-col",
+            !page && "glass-dense overflow-hidden rounded-stack md:mb-2",
+          )}
         >
-          <div className="flex shrink-0 items-center gap-3 px-[22px] pt-4 pb-2 max-md:px-4">
-            <h2 className="min-w-0 flex-1 truncate font-semibold text-text">
-              {t("desks.allWaiting")}
-            </h2>
-            <button
-              type="button"
-              onClick={() => setView("stack")}
-              className={quiet}
-            >
-              {t("webInbox.viewStack")}
-            </button>
-          </div>
-          <div className="no-scrollbar min-h-0 overflow-y-auto px-2 pb-3">
+          {!page && (
+            <div className="flex shrink-0 items-center gap-3 px-[22px] pt-4 pb-2 max-md:px-4">
+              <h2 className="min-w-0 flex-1 truncate font-semibold text-text">
+                {t("desks.allWaiting")}
+              </h2>
+              <button
+                type="button"
+                onClick={() => setView("stack")}
+                className={quiet}
+              >
+                {t("webInbox.viewStack")}
+              </button>
+            </div>
+          )}
+          <div
+            className={cx(
+              !page && "no-scrollbar min-h-0 overflow-y-auto px-2 pb-3",
+            )}
+          >
             <List
               cards={queue}
               reduced={reduced}
@@ -986,7 +1044,14 @@ export function Stack({
       ) : (
         // The top card fills its column; the two behind take the same size
         // and look out below it, so the pile reads as one stack.
-        <div className="relative flex w-full flex-col max-md:min-h-[calc(100dvh-172px-var(--dock)-var(--safe-top))] max-md:pb-4 md:min-h-0 md:flex-1 md:pb-[18px]">
+        <div
+          className={cx(
+            "relative w-full",
+            page
+              ? "mb-11 min-h-[300px]"
+              : "flex flex-col max-md:min-h-[calc(100dvh-172px-var(--dock)-var(--safe-top))] max-md:pb-4 md:min-h-0 md:flex-1 md:pb-[18px]",
+          )}
+        >
           {[
             ...leaving.map((entry) => ({
               card: entry.card,
@@ -1001,6 +1066,7 @@ export function Stack({
           ].map(({ card, depth, leave }) => (
             <StackCard
               key={card.key}
+              page={page}
               depth={depth}
               leave={leave}
               interactive={!leave && depth === 0}
@@ -1018,6 +1084,7 @@ export function Stack({
               }
             >
               <CardFrame
+                page={page}
                 card={card}
                 active={!leave && depth === 0}
                 detailOpen={depth === 0 && !leave && detailOpen}
@@ -1031,7 +1098,7 @@ export function Stack({
                 onToggleDetail={() => toggleDetail(card)}
                 numbered={numbers}
                 step={depth === 0 && !leave ? step : undefined}
-                footer={depth === 0 && !leave ? foot : undefined}
+                footer={depth === 0 && !leave && !page ? foot : undefined}
                 replyRefs={(index) => (element) => {
                   if (element) replyEls.current.set(index, element);
                   else replyEls.current.delete(index);
@@ -1041,6 +1108,7 @@ export function Stack({
           ))}
         </div>
       )}
+      {page && foot}
 
       <Dialog
         open={!!picker}

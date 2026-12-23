@@ -1,5 +1,3 @@
-import type { ShownLook } from "../../settings/look";
-
 type Mermaid = typeof import("mermaid")["default"];
 export type MermaidResult = { svg: string; width: number } | { error: string };
 
@@ -7,6 +5,34 @@ let loading: Promise<Mermaid> | undefined;
 let queue: Promise<unknown> = Promise.resolve();
 let sequence = 0;
 const cache = new Map<string, MermaidResult>();
+
+/** Whose colours a diagram takes: Classic's dark has some of its own. */
+export type Ground = "light" | "dark" | "night";
+
+/** Glass over Classic's night: nodes are tinted panes with a cool edge. */
+const night = {
+  darkMode: true,
+  mainBkg: "#1c2242",
+  primaryColor: "#1c2242",
+  primaryTextColor: "#f6f8fc",
+  primaryBorderColor: "#5f77c4",
+  secondaryColor: "#231f45",
+  tertiaryColor: "#12162c",
+  lineColor: "#8ea5e8",
+  textColor: "#c9d2ec",
+  nodeBorder: "#5f77c4",
+  clusterBkg: "#10142a",
+  clusterBorder: "#39447a",
+  edgeLabelBackground: "#12162c",
+  noteBkgColor: "#231f45",
+  noteTextColor: "#f6f8fc",
+  noteBorderColor: "#6d5fc4",
+  actorBkg: "#1c2242",
+  actorBorder: "#5f77c4",
+  actorTextColor: "#f6f8fc",
+  signalColor: "#c9d2ec",
+  signalTextColor: "#f6f8fc",
+};
 
 /** Flat boxes in the page's own colours. */
 const colours = (dark: boolean) => {
@@ -41,10 +67,11 @@ const colours = (dark: boolean) => {
   };
 };
 
-/** The look on <html> (settings/look.ts), read when a diagram renders. */
-function currentLook(): ShownLook {
-  const look = document.documentElement.dataset.look;
-  return look === "light" ? "light" : "dark";
+/** What <html> says (settings/view.ts), read when a diagram renders. */
+function currentGround(): Ground {
+  const { look, design } = document.documentElement.dataset;
+  if (look === "light") return "light";
+  return design === "classic" ? "night" : "dark";
 }
 
 /** Mermaid is large; it loads the first time a diagram scrolls into view. */
@@ -53,8 +80,8 @@ function load() {
   return loading;
 }
 
-/** Mermaid keeps one global configuration; set it for the look before each render. */
-function configure(mermaid: Mermaid, look: ShownLook, flow = false) {
+/** Mermaid keeps one global configuration; set it for the ground before each render. */
+function configure(mermaid: Mermaid, ground: Ground, flow = false) {
   mermaid.initialize({
     startOnLoad: false,
     ...(flow && { htmlLabels: false }),
@@ -74,7 +101,7 @@ function configure(mermaid: Mermaid, look: ShownLook, flow = false) {
     themeVariables: {
       fontSize: "14.5px",
       background: "transparent",
-      ...colours(look === "dark"),
+      ...(ground === "night" ? night : colours(ground === "dark")),
     },
   });
 }
@@ -90,19 +117,19 @@ function message(error: unknown) {
  */
 export function renderMermaid(
   source: string,
-  look: ShownLook = currentLook(),
+  ground: Ground = currentGround(),
 ): Promise<MermaidResult> {
-  const key = `${look}\n${source}`;
+  const key = `${ground}\n${source}`;
   const cached = cache.get(key);
   if (cached) return Promise.resolve(cached);
   const job = queue.then(async (): Promise<MermaidResult> => {
     const mermaid = await load();
-    configure(mermaid, look);
+    configure(mermaid, ground);
     let result: MermaidResult;
     try {
       const parsed = await mermaid.parse(source);
       if (parsed.diagramType.startsWith("flowchart"))
-        configure(mermaid, look, true);
+        configure(mermaid, ground, true);
       const { svg } = await mermaid.render(
         `zack-mermaid-${++sequence}`,
         source,

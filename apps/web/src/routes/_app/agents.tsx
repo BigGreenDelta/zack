@@ -8,8 +8,10 @@ import { RecentAgentWork } from "../../agents/Connect";
 import { Connections } from "../../agents/Connections";
 import { PromptHero } from "../../agents/PromptHero";
 import { allAgentsQuery, promptQuery, tokensQuery } from "../../agents/queries";
+import { TeamTabs } from "../../classic/TeamTabs";
 import { useT } from "../../i18n";
 import { HandoffLog } from "../../inbox/RequestCards";
+import { useClassic } from "../../settings/view";
 import { PageColumn, PageHeader } from "../../shell/PageHeader";
 import { Fold } from "../../ui/Fold";
 
@@ -62,9 +64,14 @@ function Section({
 function Agents() {
   const t = useT();
   const { neu } = Route.useSearch();
+  const classic = useClassic();
   return (
     <PageColumn>
-      <PageHeader title={t("nav.agents")} meta={t("webAgents.intro")} />
+      <PageHeader
+        title={t("nav.agents")}
+        meta={t("webAgents.intro")}
+        tabs={classic ? <TeamTabs value="agents" /> : undefined}
+      />
       <div className="flex flex-col gap-10">
         <PromptHero />
         <Section

@@ -70,7 +70,7 @@ export function WikiLayout({
       {docked && (
         <aside
           aria-label={t("webWiki.seitenbaum")}
-          className="sticky top-0 flex h-[calc(100dvh-60px-var(--desks))] w-[240px] shrink-0 flex-col border-r border-line bg-lane pt-3 max-[1199px]:hidden"
+          className="sticky top-0 flex h-[calc(100dvh-var(--bar)-var(--desks))] w-[240px] shrink-0 flex-col border-r border-line bg-lane pt-3 max-[1199px]:hidden"
         >
           <DocTree
             current={current}

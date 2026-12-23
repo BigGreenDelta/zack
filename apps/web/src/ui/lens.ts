@@ -177,6 +177,9 @@ function watchPanes() {
   return () => {
     sizes.disconnect();
     added.disconnect();
+    // The sheet of the other design says what its panes look like.
+    for (const pane of document.querySelectorAll<HTMLElement>("[data-lens]"))
+      pane.style.backdropFilter = "";
   };
 }
 
@@ -203,17 +206,20 @@ function followPointer() {
   return () => {
     window.removeEventListener("pointermove", onMove);
     cancelAnimationFrame(frame);
+    const backdrop = document.querySelector<HTMLElement>(".backdrop");
+    if (backdrop) backdrop.style.transform = "";
   };
 }
 
-/** Mount once, in the app's frame. */
-export function useLens() {
+/** Mount once, in the app's frame. Classic's glass is flat: `on` is false. */
+export function useLens(on: boolean) {
   useEffect(() => {
+    if (!on) return;
     const stopPanes = watchPanes();
     const stopPointer = followPointer();
     return () => {
       stopPanes();
       stopPointer();
     };
-  }, []);
+  }, [on]);
 }

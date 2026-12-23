@@ -1226,7 +1226,7 @@ function DocView({
       {showToc && (
         <nav
           aria-label={t("webWiki.aufDieserSeite")}
-          className="sticky top-0 hidden max-h-[calc(100dvh-60px-var(--desks))] w-[200px] shrink-0 self-start overflow-y-auto pt-[72px] pb-10 @min-[1000px]:block"
+          className="sticky top-0 hidden max-h-[calc(100dvh-var(--bar)-var(--desks))] w-[200px] shrink-0 self-start overflow-y-auto pt-[72px] classic:pt-[124px] pb-10 @min-[1000px]:block"
         >
           <p className="mb-2 px-2 text-[12.5px] font-semibold text-text-3">
             {t("webWiki.aufDieserSeite")}

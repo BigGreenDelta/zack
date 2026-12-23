@@ -1,0 +1,102 @@
+/*
+ * ── Desks ───────────────────────────────────────────────────────────────
+ * The figures move by two frames, like a wordmark that types. Everything
+ * here is opacity and transform; with reduced motion only the first frame
+ * and the resting place remain.
+ */
+[data-figure] [data-frame="2"] {
+  opacity: 0;
+}
+@media (prefers-reduced-motion: no-preference) {
+  [data-figure] [data-frame="1"] {
+    animation: frame-1 var(--frame, 0.62s) steps(1) infinite;
+  }
+  [data-figure] [data-frame="2"] {
+    animation: frame-2 var(--frame, 0.62s) steps(1) infinite;
+  }
+  /* Nobody types in step with their neighbour. */
+  :nth-child(even) > [data-figure] [data-frame] {
+    animation-delay: -0.23s;
+  }
+  :nth-child(3n) > [data-figure] [data-frame] {
+    --frame: 0.74s;
+    animation-delay: -0.4s;
+  }
+  .parcel {
+    animation: parcel 1.5s ease-in-out infinite alternate;
+  }
+  .parcel-in {
+    animation: parcel-in 1.1s var(--ease-out) both;
+  }
+  .walker[data-pose="stand"] svg {
+    animation: breathe 2.6s ease-in-out infinite;
+  }
+  .walker[data-pose="walk"] {
+    --frame: 0.3s;
+  }
+  .walker[data-pose="walk"] svg {
+    animation: breathe 0.3s linear infinite;
+  }
+  .asks-mark {
+    animation: asks 1.6s ease-in-out infinite alternate;
+  }
+  .handover {
+    animation: handover 1s linear infinite;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .parcel-in {
+    display: none;
+  }
+}
+@keyframes frame-1 {
+  50% {
+    opacity: 0;
+  }
+}
+@keyframes frame-2 {
+  50% {
+    opacity: 1;
+  }
+}
+@keyframes parcel {
+  to {
+    transform: translateX(4px);
+  }
+}
+@keyframes parcel-in {
+  from {
+    transform: translateX(-92px);
+  }
+  80% {
+    opacity: 1;
+  }
+  to {
+    transform: none;
+    opacity: 0;
+  }
+}
+@keyframes breathe {
+  50% {
+    transform: translateY(-1.5px);
+  }
+}
+@keyframes asks {
+  to {
+    transform: translateY(-4px);
+  }
+}
+@keyframes handover {
+  to {
+    background-position: 11px 0;
+  }
+}
+/* The dotted way a parcel takes from one desk to the next. */
+.handover {
+  height: 3px;
+  background: repeating-linear-gradient(
+    90deg,
+    var(--color-glut) 0 3px,
+    transparent 3px 11px
+  );
+}

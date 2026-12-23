@@ -1,12 +1,60 @@
 import { useQuery } from "@tanstack/react-query";
-import { useLocation } from "@tanstack/react-router";
+import { useLocation, useNavigate } from "@tanstack/react-router";
 import { useEffect } from "react";
 import { useT } from "../i18n";
-import { inboxWhileOpen } from "../shell/data";
+import { useView } from "../settings/view";
+import { inboxWhileOpen, useInboxCount } from "../shell/data";
 import { pageScroller } from "../shell/scroller";
 import { useNarrow } from "../ui/media";
-import { useWanted } from "./pile-control";
+import { bringUp, useWanted } from "./pile-control";
 import { Stack } from "./Stack";
+
+/**
+ * Whether the pile lies beside this page: on the start and beside a project's
+ * tasks while something waits, unless the person switched it off. A page that
+ * needs its width (a project's timeline) keeps it.
+ */
+export function usePileBeside() {
+  const { pile, design } = useView();
+  const phone = useNarrow();
+  const waiting = useInboxCount() > 0;
+  const place = useLocation({
+    select: ({ pathname, search }) =>
+      pathname === "/"
+        ? // On a phone it comes first on the start and nowhere else: my day and
+          // one person's tasks are what was asked for there.
+          "heute" in search || "wer" in search
+          ? "narrowed"
+          : "start"
+        : /^\/projekte(\/[^/]+)?$/.test(pathname) && !("tab" in search)
+          ? "project"
+          : null,
+  });
+  if (!pile) return false;
+  if (place === "start") return design === "glass" || !phone || waiting;
+  return !phone && (place === "narrowed" || (place === "project" && waiting));
+}
+
+/** Whether the pile is on screen: beside the page, or as the new design's Inbox. */
+export function usePileShown() {
+  const beside = usePileBeside();
+  const { design } = useView();
+  const inbox = useLocation({
+    select: ({ pathname }) => pathname === "/inbox",
+  });
+  return beside || (design === "glass" && inbox);
+}
+
+/** Lays a request's card on top, and goes where it lies if it is not here. */
+export function useBringUp() {
+  const shown = usePileShown();
+  const { pile } = useView();
+  const navigate = useNavigate();
+  return (request: string) => {
+    bringUp(request);
+    if (!shown) void navigate({ to: pile ? "/" : "/inbox", search: {} });
+  };
+}
 
 /**
  * What waits for you, beside the tasks: one card, one question. It stays the
@@ -30,7 +78,7 @@ export function Pile() {
   return (
     <section
       aria-label={t("desks.questions")}
-      className="relative min-h-0 min-w-0 max-md:mb-2 md:h-full"
+      className="relative min-h-0 min-w-0 max-md:mb-2 md:h-full classic:max-md:mx-3.5 classic:max-md:mt-3 classic:md:py-4 classic:md:pr-4"
     >
       <Stack
         items={items}

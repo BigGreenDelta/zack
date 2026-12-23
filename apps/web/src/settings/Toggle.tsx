@@ -13,7 +13,7 @@ export function Toggle({
   after,
 }: {
   label: string;
-  hint: string;
+  hint?: string;
   checked: boolean;
   detail?: string;
   /** Shown under the row, outside the label (a link to what was switched on). */
@@ -25,12 +25,19 @@ export function Toggle({
   onChange: (value: boolean, event?: Event) => void;
 }) {
   const row = (
-    <label className="flex min-h-12 cursor-default items-center gap-4 rounded-control py-1.5">
+    <label
+      className={cx(
+        "flex cursor-default items-center gap-4 rounded-control py-1.5 pointer-coarse:min-h-12",
+        hint ? "min-h-12" : "min-h-10",
+      )}
+    >
       <span className="min-w-0 flex-1">
         <span className="block text-body font-medium text-text">{label}</span>
-        <span className="block text-meta leading-[18px] text-text-2">
-          {hint}
-        </span>
+        {hint && (
+          <span className="block text-meta leading-[18px] text-text-2">
+            {hint}
+          </span>
+        )}
         {detail && (
           <span className="mt-1 block text-[13px] leading-[17px] text-text-3">
             {detail}

@@ -1,11 +1,15 @@
 import { Link, useLocation } from "@tanstack/react-router";
 import { useT } from "../i18n";
-import { ShellTimer } from "../time/Timer";
+import { useView } from "../settings/view";
+import { toggleViewPanel } from "../settings/view-panel";
+import { ShellTimer, useTimer } from "../time/Timer";
+import { CountBadge, countOnIcon } from "../ui/CountBadge";
 import { cx } from "../ui/cx";
-import { IconPlus, IconSearch } from "../ui/icons";
+import { IconInbox, IconPlus, IconSearch, IconView } from "../ui/icons";
 import { Tooltip } from "../ui/Tooltip";
 import { Wordmark } from "../ui/Wordmark";
 import { usePlaceVisible } from "./areas";
+import { useInboxCount } from "./data";
 import { activeTab, navTabs } from "./nav";
 import { useNewTask } from "./new-task";
 import { Places } from "./Places";
@@ -16,14 +20,19 @@ export const barButton =
 
 /**
  * The bar: the wordmark, the four places in one capsule of glass, and at its
- * end what you reach for from anywhere (a new task, the timer, search, and
- * one menu with every other place). On a phone the places take a row of
+ * end what you reach for from anywhere (the timer, a new task, search, how it
+ * all looks, and one menu with every other place). On a phone the places take a row of
  * their own.
  */
 export function TopBar() {
   const t = useT();
   const { setPaletteOpen } = useShell();
   const newTask = useNewTask();
+  const { pile } = useView();
+  const waiting = useInboxCount();
+  // A phone's bar holds five things. A running timer and the Inbox take the
+  // place of what is one tap away anyway: the list's first line, the menu.
+  const more = Number(!pile) + Number(!!useTimer()?.entry);
   return (
     <header className="relative z-30 flex h-[60px] shrink-0 items-center gap-[18px] pr-[18px] pl-[22px] max-md:h-auto max-md:flex-wrap max-md:gap-x-1 max-md:gap-y-0 max-md:px-2 max-md:pt-[calc(var(--safe-top)+4px)] max-md:pb-1.5 max-md:pl-4">
       <Link
@@ -42,8 +51,11 @@ export function TopBar() {
             data-sound="press"
             onClick={newTask}
             aria-label={t("shell.newTask")}
-            // The list's first line does the same; a running timer needs the room.
-            className={cx(barButton, "max-[359px]:hidden")}
+            className={cx(
+              barButton,
+              "max-[359px]:hidden",
+              more > 0 && "max-md:hidden",
+            )}
           >
             <IconPlus size={19} strokeWidth={1.7} />
           </button>
@@ -58,6 +70,30 @@ export function TopBar() {
             <IconSearch size={18} />
           </button>
         </Tooltip>
+        {/* Without the pile beside the tasks, the bar says how many wait. */}
+        {!pile && (
+          <Tooltip content={t("nav.inbox")} shortcut="nav.inbox">
+            <Link
+              to="/inbox"
+              aria-label={`${t("nav.inbox")}: ${t("desks.yours", { count: waiting })}`}
+              className={barButton}
+            >
+              <IconInbox size={18} />
+              <CountBadge count={waiting} className={countOnIcon} />
+            </Link>
+          </Tooltip>
+        )}
+        <Tooltip content={t("view.title")} shortcut="view">
+          <button
+            type="button"
+            data-view-button
+            onClick={toggleViewPanel}
+            aria-label={t("view.title")}
+            className={cx(barButton, more > 1 && "max-md:hidden")}
+          >
+            <IconView size={18} />
+          </button>
+        </Tooltip>
         <Places />
       </div>
     </header>
@@ -70,6 +106,7 @@ function Tabs() {
   const path = useLocation({ select: (location) => location.pathname });
   const active = activeTab(path);
   const visible = usePlaceVisible();
+  const { slim } = useView();
   return (
     <nav
       aria-label={t("shell.mainNavigation")}
@@ -81,7 +118,7 @@ function Tabs() {
         .map((item) => (
           <Tooltip
             key={item.to}
-            content={item.hint ? t(item.hint) : t(item.label)}
+            content={item.hint && !slim ? t(item.hint) : t(item.label)}
             shortcut={item.shortcut}
           >
             <Link
@@ -94,7 +131,8 @@ function Tabs() {
                 "aria-[current=page]:scale-y-[1.06] aria-[current=page]:text-text aria-[current=page]:[background-image:linear-gradient(180deg,var(--key-top),var(--key-bottom))] aria-[current=page]:shadow-[inset_0_1px_0_var(--key-specular),inset_0_0_0_1px_rgb(128_132_140/0.16),0_3px_9px_-3px_rgb(0_0_0/0.55)]",
               )}
             >
-              {t(item.label)}
+              {slim && <item.icon size={18} />}
+              <span className={cx(slim && "sr-only")}>{t(item.label)}</span>
             </Link>
           </Tooltip>
         ))}

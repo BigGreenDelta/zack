@@ -677,8 +677,9 @@ export type DropPhase = "idle" | "ready" | "over" | "refused";
 /** The look of a target, the same everywhere: faint when it can take the held task, lit under it, red when it refuses. */
 export const dropClass: Record<DropPhase, string> = {
   idle: "",
-  ready: "shadow-[inset_0_0_0_1px_var(--color-line-strong)]",
-  over: "bg-lamp/22 shadow-[inset_0_0_0_1.5px_var(--color-lamp)]",
+  ready:
+    "glass:shadow-[inset_0_0_0_1px_var(--color-line-strong)] classic:shadow-[inset_0_0_0_1px_rgb(from_var(--color-strom)_r_g_b/0.4)]",
+  over: "glass:bg-lamp/22 glass:shadow-[inset_0_0_0_1.5px_var(--color-lamp)] classic:bg-strom/18 classic:shadow-[inset_0_0_0_1.5px_rgb(from_var(--color-strom)_r_g_b/0.75)]",
   refused:
     "bg-glut/12 shadow-[inset_0_0_0_1.5px_rgb(from_var(--color-glut)_r_g_b/0.6)]",
 };
