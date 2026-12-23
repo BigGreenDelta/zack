@@ -1356,7 +1356,9 @@ def main():
 
     selected = keys(capture("today-selected", scene="today", events=[key(0.1, "Down")], at=0.25))
     assert selected["task-51"]["fill"] != selected["task-48"]["fill"]
-    assert selected["task-51"]["fill"] > selected["task-48"]["fill"]
+    # By how much it covers: the tint is white on dark and ink on light.
+    strength = lambda num: int(selected[f"task-{num}"]["fill"][7:], 16)
+    assert strength(51) > strength(48)
 
     completed = keys(capture("today-completed", scene="today", events=[key(0.1, "Down"), key(0.25, "x")]))
     assert "task-51" not in completed and "task-48" in completed
