@@ -71,7 +71,7 @@ pub fn bar(state: &State, look: Look, insets: rune::ChromeInsets) -> El {
         .window_drag()
         .child(theme::wordmark(art, 112.0));
     if state.model.data.is_some() {
-        let places = Screen::nav(false).iter().filter(|screen| state.screen_visible(**screen)).map(|screen| place(state, *screen));
+        let places = Screen::NAV.iter().filter(|screen| state.screen_visible(**screen)).map(|screen| place(state, *screen));
         top = top.child(theme::pane(
             row().key("places").role("tablist").h(40.0),
             Glass::Pane,

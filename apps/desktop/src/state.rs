@@ -25,32 +25,28 @@ pub enum Screen {
 }
 
 impl Screen {
-    /// The bar's four places, as the web's `shell/nav.ts`, or Classic's rail from the top. Mod+1
-    /// onwards are these.
-    pub fn nav(classic: bool) -> &'static [Screen] {
-        if classic {
-            &[Screen::Today, Screen::Inbox, Screen::Alle, Screen::Wiki, Screen::Pinnwand, Screen::Zeit, Screen::Projects, Screen::Team]
-        } else {
-            &[Screen::Alle, Screen::Wiki, Screen::Projects, Screen::Verlauf]
-        }
-    }
-
+    /// The bar's four places, as the web's `shell/nav.ts`. Mod+1 to 4 are these.
+    pub const NAV: [Screen; 4] = [Screen::Alle, Screen::Wiki, Screen::Projects, Screen::Verlauf];
     /// Reached from the start screen (Heute, Inbox), by the Team button, or from the menu with
-    /// your name; in Classic through Heute, Team and "Mehr". Mod goes on counting here to 9.
-    pub fn more(classic: bool) -> &'static [Screen] {
-        if classic {
-            &[Screen::Backlog, Screen::Agents, Screen::Verlauf, Screen::Ideen, Screen::Asse, Screen::Keys]
-        } else {
-            &[
-                Screen::Today, Screen::Inbox, Screen::Team, Screen::Pinnwand, Screen::Zeit,
-                Screen::Backlog, Screen::Ideen, Screen::Asse, Screen::Keys, Screen::Agents,
-            ]
-        }
-    }
+    /// your name. Mod+5 to 9 go on counting here.
+    pub const MORE: [Screen; 10] = [
+        Screen::Today, Screen::Inbox, Screen::Team, Screen::Pinnwand, Screen::Zeit,
+        Screen::Backlog, Screen::Ideen, Screen::Asse, Screen::Keys, Screen::Agents,
+    ];
+    /// The same two in Classic: its rail, and what it reaches through Heute, Team and "Mehr".
+    pub const CLASSIC_NAV: [Screen; 8] = [
+        Screen::Today, Screen::Inbox, Screen::Alle, Screen::Wiki,
+        Screen::Pinnwand, Screen::Zeit, Screen::Projects, Screen::Team,
+    ];
+    pub const CLASSIC_MORE: [Screen; 6] = [
+        Screen::Backlog, Screen::Agents, Screen::Verlauf, Screen::Ideen, Screen::Asse, Screen::Keys,
+    ];
 
-    /// Both, in order.
+    /// Every place of a design, in the order Mod+1 to 9 count.
     pub fn places(classic: bool) -> impl Iterator<Item = Screen> {
-        Self::nav(classic).iter().chain(Self::more(classic)).copied()
+        let (nav, more): (&'static [Screen], &'static [Screen]) =
+            if classic { (&Self::CLASSIC_NAV, &Self::CLASSIC_MORE) } else { (&Self::NAV, &Self::MORE) };
+        nav.iter().chain(more).copied()
     }
 
     /// What the menu with your name lists. Meetings shows only where its area is on.

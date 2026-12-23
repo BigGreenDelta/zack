@@ -389,9 +389,9 @@ pub fn palette_entries(state: &State) -> Vec<Entry> {
     // "Classic" and "Neu" find the switch whichever is on.
     if [messages::view_to_glass(), messages::view_to_classic(), messages::view_design()].iter().any(|word| hit(word)) {
         entries.push(if state.classic() {
-            Entry::Command("view:design", messages::view_to_glass())
+            Entry::Command("view:glass", messages::view_to_glass())
         } else {
-            Entry::Command("view:design", messages::view_to_classic())
+            Entry::Command("view:classic", messages::view_to_classic())
         });
     }
     if hit(messages::desktop_palette_transcript()) {
@@ -518,7 +518,7 @@ pub fn run_palette(state: &mut State, index: usize, tx: &mut Tx) {
         Entry::Command("help", _) => state.open_help(tx),
         Entry::Command("view:panel", _) => if !state.shell.view { state.toggle_view_panel(tx) },
         Entry::Command("view:slim", _) => state.toggle_slim(tx),
-        Entry::Command("view:design", _) => state.switch_design(tx),
+        Entry::Command("view:glass" | "view:classic", _) => state.switch_design(tx),
         Entry::Command("new-doc", _) => state.wiki_new(tx),
         Entry::Command("new-idea", _) => state.open_quick_idea(tx),
         Entry::Command("new-win", _) => state.open_win_capture(None, None, tx),
