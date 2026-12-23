@@ -9,7 +9,7 @@ Start here:
 | Desktop                                | Phone                                 |
 | -------------------------------------- | ------------------------------------- |
 | ![Start](start-1440.jpg)               | ![Start](start-390.jpg)               |
-| ![Customize view](ansicht-1440.jpg)   | ![Customize view](ansicht-390.jpg)    |
+| ![Customize view](ansicht-1440.jpg)    | ![Customize view](ansicht-390.jpg)    |
 | ![Classic](classic-1440.jpg)           | ![Classic](classic-390.jpg)           |
 | ![Team room](team-1440.jpg)            | ![Team room](team-390.jpg)            |
 | ![Task panel](panel-1440.jpg)          | ![Task panel](panel-390.jpg)          |
