@@ -1,0 +1,134 @@
+{
+  "view.title": {
+    "en": "Customize view",
+    "de": "Ansicht anpassen"
+  },
+  "view.glass": {
+    "en": "New",
+    "de": "Neu"
+  },
+  "view.glassHint": {
+    "en": "Liquid Glass",
+    "de": "Liquid Glass"
+  },
+  "view.classic": {
+    "en": "Classic",
+    "de": "Classic"
+  },
+  "view.classicHint": {
+    "en": "As it was up to 0.9",
+    "de": "So wie bis 0.9"
+  },
+  "view.design": {
+    "en": "Design",
+    "de": "Design"
+  },
+  "view.look": {
+    "en": "Look",
+    "de": "Helligkeit"
+  },
+  "view.lookLight": {
+    "en": "Light",
+    "de": "Hell"
+  },
+  "view.lookDark": {
+    "en": "Dark",
+    "de": "Dunkel"
+  },
+  "view.lookAuto": {
+    "en": "System",
+    "de": "System"
+  },
+  "view.density": {
+    "en": "Density",
+    "de": "Dichte"
+  },
+  "view.densityCompact": {
+    "en": "Compact",
+    "de": "Kompakt"
+  },
+  "view.densityStandard": {
+    "en": "Standard",
+    "de": "Standard"
+  },
+  "view.densityAiry": {
+    "en": "Airy",
+    "de": "Luftig"
+  },
+  "view.accent": {
+    "en": "Accent",
+    "de": "Akzent"
+  },
+  "view.accentStandard": {
+    "en": "Standard",
+    "de": "Standard"
+  },
+  "view.accentGraphite": {
+    "en": "Graphite",
+    "de": "Graphit"
+  },
+  "view.accentTitan": {
+    "en": "Titanium",
+    "de": "Titan"
+  },
+  "view.accentCopper": {
+    "en": "Copper",
+    "de": "Kupfer"
+  },
+  "view.accentPetrol": {
+    "en": "Petrol",
+    "de": "Petrol"
+  },
+  "view.start": {
+    "en": "Start with",
+    "de": "Startseite"
+  },
+  "view.startAll": {
+    "en": "All tasks",
+    "de": "Alle Aufgaben"
+  },
+  "view.startDay": {
+    "en": "My day",
+    "de": "Mein Tag"
+  },
+  "view.show": {
+    "en": "Show",
+    "de": "Anzeigen"
+  },
+  "view.desks": {
+    "en": "People at their desks",
+    "de": "Männchen am Schreibtisch"
+  },
+  "view.pile": {
+    "en": "Question that comes first",
+    "de": "Frage, die zuerst kommt"
+  },
+  "view.slim": {
+    "en": "Compact navigation",
+    "de": "Kompakte Navigation"
+  },
+  "view.reset": {
+    "en": "Reset",
+    "de": "Zurücksetzen"
+  },
+  "view.resetDone": {
+    "en": "The view is back to standard.",
+    "de": "Ansicht steht wieder auf Standard."
+  },
+  "view.device": {
+    "en": "Applies on this device, at once.",
+    "de": "Gilt sofort, auf diesem Gerät."
+  },
+  "view.close": {
+    "en": "Close",
+    "de": "Schließen"
+  },
+  "view.toClassic": {
+    "en": "Switch to Classic",
+    "de": "Zu Classic wechseln"
+  },
+  "view.toGlass": {
+    "en": "Switch to the new design",
+    "de": "Zum neuen Design wechseln"
+  }
+}

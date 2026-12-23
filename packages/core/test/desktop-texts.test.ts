@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { deskOrder, desks } from "../src/desks.ts";
 import { parseEnvBlock } from "../src/env.ts";
+import { choose, parseChoices, viewOf } from "../src/view.ts";
 
 // The desktop app (apps/desktop, Rust) keeps its own copies of a few server
 // texts, for when the server sends none. Its cargo tests compare them byte for
@@ -61,6 +62,23 @@ const copies = [
           ),
           name,
         ).toEqual(expected);
+    },
+  },
+  {
+    name: "the choices of the view, run by both apps",
+    server: "packages/core/test/view.cases.json",
+    check() {
+      const shared = JSON.parse(read("packages/core/test/view.cases.json"));
+      expect(shared.cases.length).toBeGreaterThan(0);
+      for (const { name, stored, change, shows } of shared.cases)
+        expect(
+          viewOf(
+            change
+              ? choose(parseChoices(stored), change)
+              : parseChoices(stored),
+          ),
+          name,
+        ).toEqual(shows);
     },
   },
   {

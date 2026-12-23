@@ -16,6 +16,7 @@
     "./inbox-copy": "./src/inbox-copy.ts",
     "./inbox-cards": "./src/inbox-cards.ts",
     "./desks": "./src/desks.ts",
+    "./view": "./src/view.ts",
     "./desk-figures": "./src/desk-figures.json",
     "./audio": "./src/audio.ts",
     "./access": "./src/access.ts",

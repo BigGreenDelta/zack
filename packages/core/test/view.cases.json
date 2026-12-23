@@ -1,0 +1,150 @@
+{
+  "about": "The rules of packages/core/src/view.ts, run by the web and by apps/desktop/src/view.rs. `stored` is the text as it was kept, `change` one change after it, `keeps` what is kept then, `shows` what applies.",
+  "cases": [
+    {
+      "name": "nothing chosen is the new design, everything on",
+      "stored": null,
+      "keeps": {},
+      "shows": {
+        "design": "glass",
+        "look": "auto",
+        "density": "standard",
+        "accent": "standard",
+        "start": "all",
+        "desks": true,
+        "pile": true,
+        "slim": false
+      }
+    },
+    {
+      "name": "classic brings its own frame: my day, no desks, no pile",
+      "stored": null,
+      "change": { "design": "classic" },
+      "keeps": { "design": "classic" },
+      "shows": {
+        "design": "classic",
+        "look": "auto",
+        "density": "standard",
+        "accent": "standard",
+        "start": "day",
+        "desks": false,
+        "pile": false,
+        "slim": false
+      }
+    },
+    {
+      "name": "desks switched on in classic stay with classic",
+      "stored": "{\"design\":\"classic\"}",
+      "change": { "desks": true },
+      "keeps": { "design": "classic", "classic": { "desks": true } },
+      "shows": {
+        "design": "classic",
+        "look": "auto",
+        "density": "standard",
+        "accent": "standard",
+        "start": "day",
+        "desks": true,
+        "pile": false,
+        "slim": false
+      }
+    },
+    {
+      "name": "back to the new design finds it as it was left",
+      "stored": "{\"design\":\"classic\",\"glass\":{\"pile\":false},\"classic\":{\"desks\":true}}",
+      "change": { "design": "glass" },
+      "keeps": { "glass": { "pile": false }, "classic": { "desks": true } },
+      "shows": {
+        "design": "glass",
+        "look": "auto",
+        "density": "standard",
+        "accent": "standard",
+        "start": "all",
+        "desks": true,
+        "pile": false,
+        "slim": false
+      }
+    },
+    {
+      "name": "look, density and accent hold in both designs",
+      "stored": "{\"look\":\"dark\",\"density\":\"compact\",\"accent\":\"copper\"}",
+      "change": { "design": "classic" },
+      "keeps": {
+        "design": "classic",
+        "look": "dark",
+        "density": "compact",
+        "accent": "copper"
+      },
+      "shows": {
+        "design": "classic",
+        "look": "dark",
+        "density": "compact",
+        "accent": "copper",
+        "start": "day",
+        "desks": false,
+        "pile": false,
+        "slim": false
+      }
+    },
+    {
+      "name": "what is back at its default is forgotten",
+      "stored": "{\"look\":\"light\",\"glass\":{\"slim\":true}}",
+      "change": { "look": "auto", "slim": false },
+      "keeps": {},
+      "shows": {
+        "design": "glass",
+        "look": "auto",
+        "density": "standard",
+        "accent": "standard",
+        "start": "all",
+        "desks": true,
+        "pile": true,
+        "slim": false
+      }
+    },
+    {
+      "name": "the start is chosen per design",
+      "stored": "{\"glass\":{\"start\":\"day\"}}",
+      "keeps": { "glass": { "start": "day" } },
+      "shows": {
+        "design": "glass",
+        "look": "auto",
+        "density": "standard",
+        "accent": "standard",
+        "start": "day",
+        "desks": true,
+        "pile": true,
+        "slim": false
+      }
+    },
+    {
+      "name": "unknown values are left out, the rest stays",
+      "stored": "{\"design\":\"neon\",\"look\":\"dark\",\"accent\":7,\"glass\":{\"desks\":\"no\",\"slim\":true},\"extra\":1}",
+      "keeps": { "look": "dark", "glass": { "slim": true } },
+      "shows": {
+        "design": "glass",
+        "look": "dark",
+        "density": "standard",
+        "accent": "standard",
+        "start": "all",
+        "desks": true,
+        "pile": true,
+        "slim": true
+      }
+    },
+    {
+      "name": "broken text is no choice",
+      "stored": "{\"design\":\"classic\"",
+      "keeps": {},
+      "shows": {
+        "design": "glass",
+        "look": "auto",
+        "density": "standard",
+        "accent": "standard",
+        "start": "all",
+        "desks": true,
+        "pile": true,
+        "slim": false
+      }
+    }
+  ]
+}
