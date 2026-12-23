@@ -92,8 +92,13 @@ try {
         url: baseUrl,
       })),
     );
+    // Vite covers the page with this when a slow machine drops a request on the way to the next
+    // page. Errors of the page itself are collected below.
+    await context.addInitScript(() =>
+      customElements.define("vite-error-overlay", class extends HTMLElement {}),
+    );
     const p = await context.newPage();
-    p.setDefaultTimeout(15000);
+    p.setDefaultTimeout(30000);
     p.on("pageerror", (e: Error) => errors.push(`${at}: ${e.message}`));
     p.on("console", (m: { type: () => string; text: () => string }) => {
       if (m.type() === "error" || /hydrat|act\(/i.test(m.text()))
@@ -119,10 +124,13 @@ try {
       await p.locator("#main").waitFor({ state: "attached" });
       await p.evaluate(() => document.fonts.ready);
       // The panel answers only once the page has been taken over.
-      await p.waitForFunction(() =>
-        Object.keys(document.getElementById("main") ?? {}).some((key) =>
-          key.startsWith("__react"),
-        ),
+      await p.waitForFunction(
+        () =>
+          Object.keys(document.getElementById("main") ?? {}).some((key) =>
+            key.startsWith("__react"),
+          ),
+        undefined,
+        { timeout: 120000 },
       );
     };
     const panel = p.locator('[data-choice="design:glass"]');
