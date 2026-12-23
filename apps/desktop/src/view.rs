@@ -295,6 +295,8 @@ impl State {
         self.settle_view();
         if before.design != after.design {
             crate::window_material(after.design == Design::Classic, tx);
+            // Two whole pages fading through each other are a grey flash.
+            tx.instant();
             // The page is drawn in another frame: whoever was typing goes on typing.
             if let Some(key) = tx.focused().map(str::to_owned) {
                 tx.focus_when_shown(key, true);

@@ -1843,10 +1843,13 @@ fn archive_sheet(state: &State, look: Look, cx: &Cx<State>) -> El {
         .child(sheet)
 }
 
-pub fn overlays(state: &State, look: Look, cx: &Cx<State>) -> Vec<El> {
+/// What floats beside the text (menus, the editor's handle and its pickers), and what covers
+/// the window.
+pub fn overlays(state: &State, look: Look, cx: &Cx<State>) -> (Vec<El>, Vec<El>) {
     let mut out = Vec::new();
+    let mut covers = Vec::new();
     if state.wiki.archive_open && !state.wiki.archived.is_empty() {
-        out.push(archive_sheet(state, look, cx));
+        covers.push(archive_sheet(state, look, cx));
     }
     let (rail_w, tree_w, page_area_w) = layout_metrics(state, cx);
 
@@ -1866,7 +1869,7 @@ pub fn overlays(state: &State, look: Look, cx: &Cx<State>) -> Vec<El> {
         if !look.reduced {
             drawer = super::sheets::overlay_motion(drawer, look, Transition::offset(-36.0, 0.0));
         }
-        out.push(
+        covers.push(
             super::file_drop::Place::Refuse.target(overlay_fade(el().key("wiki-drawer-overlay")).modal_trap())
                 .on_escape(State::dismiss_wiki_drawer)
                 .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
@@ -2028,15 +2031,15 @@ pub fn overlays(state: &State, look: Look, cx: &Cx<State>) -> Vec<El> {
         }
 
         if page.history.is_some() {
-            out.push(versions(state, page, look, cx));
+            covers.push(versions(state, page, look, cx));
         }
     }
 
     if let Some(modal) = move_picker_modal(state, look) {
-        out.push(modal);
+        covers.push(modal);
     }
 
-    out
+    (out, covers)
 }
 
 /// The demo scenes for headless screenshots and smoke tests.

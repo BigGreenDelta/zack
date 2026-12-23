@@ -818,10 +818,13 @@ pub fn root(state: &State, cx: &mut Cx<State>) -> El {
     };
     let mut root = window(state, look, el().key("zack").w_full().h_full()).child(frame);
     root = root.children(frame::shelf_for_held(state, look));
+    // These cover the window: the last one carries the notices, so they stay in reach.
     let mut overlays = Vec::new();
     overlays.extend(frame::menu(state, look));
     if state.model.screen == Screen::Wiki && state.model.data.is_some() {
-        overlays.extend(wiki::overlays(state, look, cx));
+        let (beside, covers) = wiki::overlays(state, look, cx);
+        root = root.children(beside);
+        overlays.extend(covers);
     }
     if state.model.data.is_some() {
         overlays.extend(asse::overlays(state, look, cx));

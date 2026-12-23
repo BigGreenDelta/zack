@@ -288,6 +288,13 @@ def view_scenes(capture, keys, texts):
     assert rail(capture("view-palette-switch", scene="wiki-page", events=[
         key(0.2, "k", ctrl=True), typing(0.4, words), key(0.9, "Enter")])) != rail(typed)
 
+    # In a wiki page the caret stays where it is, and the window does not hang on the text's handle.
+    wiki = keys(capture("view-wiki", scene="wiki-page", events=[
+        tap(0.2, "wiki-title"), key(0.4, "Enter"), typing(0.6, "Halber "), tap(0.9, "view-open"), typing(1.2, "Satz "),
+        tap(1.5, f"view-design-{there}"), typing(1.9, "bleibt "), tap(2.2, f"view-design-{here}"), typing(2.6, "stehen ")], at=3.0))
+    assert "Halber Satz bleibt stehen " in wiki["wiki-body"]["text"]
+    assert wiki["view-panel"]["rect"] == keys(back)["view-panel"]["rect"]
+
     # The switches: `[` for the narrow navigation, the desks and the first question by hand.
     slim = keys(capture("view-slim", scene="today", events=[key(0.2, "[")]))
     wide = keys(capture("view-wide", scene="today", events=[key(0.2, "["), key(0.6, "[")]))
@@ -1339,7 +1346,7 @@ def main():
     # Z-42's expiry notice, question and assignment are one card. → extends it, which clears only
     # the notice: its question stays as a card of its own. 1 answers that one, and the question
     # and the assignment go together.
-    through = [*bring(42), key(0.65, "Right"), *([] if CLASSIC else [tap(1.0, "task-42")])]
+    through = [*bring(42), key(0.65, "Right"), *([key(0.75 + 0.1 * step, "Down") for step in range(3)] if CLASSIC else [tap(1.0, "task-42")])]
     extended = keys(capture("inbox-extended", scene="inbox", events=through))
     assert "card-inbox-42-answer" in extended and "inbox-empty" not in extended
     answered = capture("inbox-answered", scene="inbox", events=through + [key(1.4, "1")], at=2)
@@ -1422,7 +1429,7 @@ def main():
     assert {"card-in-r2", "approval-incomplete"} <= keys(broken).keys() and "inbox-receipt" not in keys(broken)
     # A typed credential does not survive another place in the bar.
     away = capture("inbox-zugang-weg", scene="inbox-zugang", size="1180x860", events=[
-        tap(0.1, "request-credential"), typing(0.2, "geheim-123"), tap(0.6, "nav-projekte"), tap(1.0, "nav-alle")])
+        tap(0.1, "request-credential"), typing(0.2, "geheim-123"), tap(0.6, "nav-projekte"), tap(1.0, "nav-inbox" if CLASSIC else "nav-alle")])
     assert "card-in-r4" in keys(away) and "request-credential" not in keys(away)
     escaped = capture("inbox-zugang-esc", scene="inbox-zugang", events=[
         tap(0.1, "request-credential"), typing(0.2, "geheim-123"), key(0.6, "Escape")])

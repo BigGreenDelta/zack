@@ -99,7 +99,7 @@ fn design_tile(design: Design, on: bool) -> El {
         Design::Glass => ("view-design-glass", messages::view_glass(), messages::view_glass_hint()),
         Design::Classic => ("view-design-classic", messages::view_classic(), messages::view_classic_hint()),
     };
-    col().key(key).role("radio").label(name).help(hint).checked(on).focusable(true).press_on_return()
+    col().key(key).role("radio").label(name).checked(on).focusable(true).press_on_return()
         .grow(1.0).w(0.0).min_w(0.0).padding(6.0).gap(7.0).radius(14.0)
         .fill(if on { fill_1() } else { Color::TRANSPARENT })
         .border(if on { 2.0 } else { 1.0 }, if on { strom() } else { line() })

@@ -100,7 +100,9 @@ pub fn bar(state: &State, look: Look, insets: rune::ChromeInsets) -> El {
         })));
     }
     right = right.child(tool("search", messages::shell_search(), "palette", &icons::SEARCH, State::open_palette));
-    right = right.child(tool("view-open", messages::view_title(), "view", &icons::VIEW, State::toggle_view_panel));
+    right = right.child(tool("view-open", messages::view_title(), "view", &icons::VIEW, State::toggle_view_panel)
+        // Whoever is typing goes on typing.
+        .preserve_focus_on_press(true));
     top.child(right.child(me(state, data, wide, update::in_bar(state, look.window))))
 }
 

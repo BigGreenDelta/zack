@@ -605,6 +605,8 @@ pub fn palette(state: &State, palette: &Palette, look: Look, width: f32) -> El {
             Entry::Command("new-win", title) => (icon(&icons::FLAG, 15.0, text_2()), (*title).into(), None),
             Entry::Command("timer-start" | "timer-switch" | "timer-stop", title) => (icon(&icons::CLOCK, 15.0, text_2()), (*title).into(), None),
             Entry::Command("time-log", title) => (icon(&icons::CLOCK, 15.0, text_2()), (*title).into(), None),
+            Entry::Command("view:slim", title) => (icon(&icons::SIDEBAR, 15.0, text_2()), (*title).into(), None),
+            Entry::Command("view:panel" | "view:glass" | "view:classic", title) => (icon(&icons::VIEW, 15.0, text_2()), (*title).into(), None),
             Entry::Command(_, title) => (icon(&icons::EXTERNAL, 15.0, text_2()), (*title).into(), None),
             Entry::Task(num, title, status) => (
                 ring(

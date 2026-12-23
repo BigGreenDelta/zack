@@ -540,6 +540,8 @@ fn slim_rail(state: &State, look: Look, insets: rune::ChromeInsets) -> El {
 /// "Ansicht anpassen", beside the account.
 fn view_button() -> El {
     round("view-open", messages::view_title(), &icons::VIEW, State::toggle_view_panel)
+        // Whoever is typing goes on typing.
+        .preserve_focus_on_press(true)
         .help(format!("{} · {}", messages::view_title(), crate::keys::hint("view")))
 }
 
