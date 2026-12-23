@@ -180,6 +180,10 @@
     :root[data-surface="plain"] body {
       background: var(--color-deep);
     }
+    /* At night the page and what lies around it are one black. */
+    :root[data-surface="plain"][data-look="dark"] body {
+      background: var(--color-bg);
+    }
   }
   :root[data-surface="plain"]
     :is(.state-ring[data-state="doing"], .state-ring[data-state="review"]) {

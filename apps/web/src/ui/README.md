@@ -31,6 +31,8 @@ Variants: `hover-fine:` (hover on real pointers only; use it instead of `hover:`
 There are two sheets with the same names in them: `src/styles.css` for the new design and
 `src/classic/classic.css` for Classic. A new token or utility goes in both. What differs in
 structure asks `useClassic()`; everything a person set is in `useView()` (`settings/view.ts`).
+The plain surface (white, black) gives the same variables flat values in `src/plain.css` and
+`src/classic/plain.css`, so a component that uses the utilities below needs nothing for it.
 See "What people set, and Classic" in `docs/DESIGN.md`.
 
 ## Materials

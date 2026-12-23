@@ -30,7 +30,7 @@ const flat = (p: { evaluate: <T>(run: () => T) => Promise<T> }) =>
       element = element.parentElement
     ) {
       const { backgroundColor } = getComputedStyle(element);
-      if (!/, 0\)$|transparent/.test(backgroundColor)) {
+      if (!/^rgba\(.*, 0\)$|transparent/.test(backgroundColor)) {
         ground = backgroundColor;
         break;
       }

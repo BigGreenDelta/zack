@@ -182,6 +182,13 @@
     }
   }
 }
+/* The dock and the peek by day: rows scroll under them and must not show. */
+:root[data-look="light"][data-surface="glass"] .dock-pane {
+  background-color: rgb(252 252 254 / 0.94);
+}
+:root[data-look="light"][data-surface="glass"] .peek-sheet {
+  background-color: rgb(252 252 254 / 0.97);
+}
 @media (prefers-reduced-transparency: reduce) {
   :root[data-look="light"][data-surface="glass"] {
     --look-glass-sheet-background-color: var(--color-raised);
