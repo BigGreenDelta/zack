@@ -9,6 +9,9 @@ use crate::{
 use rune::ScrollSpec;
 
 pub fn view(state: &State, look: Look) -> El {
+    if theme::is_classic() {
+        return classic::lists::view(state, look);
+    }
     let screen = state.model.screen;
     let tasks = state.model.tasks();
     let data = state.model.data.as_ref();
@@ -171,7 +174,7 @@ fn list(state: &State, tasks: &[&Task], look: Look) -> El {
         return list.child(col().key("all-task-rows").w_full()
             .growth(rune::GrowthSpec::default())
             .virtual_selected_row(selected.as_deref())
-            .virtual_rows(lines.len(), ROW,
+            .virtual_rows(lines.len(), theme::roomy(ROW),
                 move |_: &State, index| match &keys[index] {
                     Line::Group { group, .. } => format!("group-{group}").into(),
                     Line::Task { key, .. } => key.clone().into(),
@@ -194,7 +197,7 @@ fn list(state: &State, tasks: &[&Task], look: Look) -> El {
         if next != group {
             group = next;
             let count = tasks.iter().filter(|t| state.model.group(t) == next).count();
-            list = list.child(section(state.model.group_title(next), Some(count)).pt(14.0).h(38.0).px(8.0));
+            list = list.child(section(state.model.group_title(next), Some(count)).pt(theme::roomy(14.0)).h(theme::roomy(38.0)).px(8.0));
         }
         list = list.child(task_row(state, task, index, look));
         if shown == Screen::Pinnwand {
@@ -219,7 +222,7 @@ fn group_head(state: &State, group: u16, count: usize, first: bool) -> El {
     let words = row().gap(7.0).center_y()
         .child(label(title, rune::TextStyle::new(14.0, 600.0).lh(19.0), ink))
         .child(label(count.to_string(), rune::TextStyle::new(14.0, 600.0).lh(19.0), ink));
-    let line = row().w_full().h(30.0).px(6.0).center_y().radius(9.0).child(words);
+    let line = row().w_full().h(theme::roomy(30.0)).px(6.0).center_y().radius(9.0).child(words);
     let line = if g::folds(group) {
         let open = !state.model.folded(group);
         line.key(format!("fold-{group}")).role("button").label(title).expanded(open).focusable(true).press_on_return()
@@ -230,11 +233,11 @@ fn group_head(state: &State, group: u16, count: usize, first: bool) -> El {
     } else {
         line
     };
-    col().w_full().px(8.0).pt(if first { 0.0 } else { 10.0 }).child(line)
+    col().w_full().px(8.0).pt(if first { 0.0 } else { theme::roomy(10.0) }).child(line)
 }
 
 /// The foot of today's list, as on the web: what was put off is one link away.
-fn to_backlog(state: &State) -> El {
+pub(super) fn to_backlog(state: &State) -> El {
     let link = bar::text_link("today-backlog", messages::nav_later_open_backlog(), |s, tx| s.show(Screen::Backlog, tx));
     col().key("today-foot").w_full().px(16.0).pt(16.0).gap(8.0)
         .child(el().w_full().h(1.0).fill(line()))
@@ -279,6 +282,9 @@ fn facts(state: &State, task: &Task, board: bool) -> Vec<El> {
 }
 
 pub fn task_row(state: &State, task: &Task, index: usize, look: Look) -> El {
+    if theme::is_classic() {
+        return classic::lists::task_row(state, task, index, look);
+    }
     line_of(state, task, index, look, false, 0)
 }
 
@@ -301,8 +307,8 @@ fn line_of(state: &State, task: &Task, index: usize, look: Look, needs: bool, ho
         .focus_ring(2.0, -1.0, strom().alpha(0.7))
         .a11y_selected(selected)
         .w_full()
-        .min_h(if one_line { ROW } else { 50.0 })
-        .py(3.0)
+        .min_h(theme::roomy(if one_line { ROW } else { 50.0 }))
+        .py(theme::roomy(3.0))
         .pl(10.0)
         .pr(12.0)
         .gap(10.0)
@@ -455,7 +461,7 @@ pub fn capsule(caption: &str, color: Color) -> El {
 
 /// One row for every view of "Aufgaben", as on the web: the view, "Meine", the order and one
 /// menu with everything a list can be narrowed by.
-fn tools(state: &State, width: f32) -> El {
+pub(super) fn tools(state: &State, width: f32) -> El {
     let wide = width >= 640.0;
     let model = &state.model;
     let f = &model.filter;
@@ -467,7 +473,8 @@ fn tools(state: &State, width: f32) -> El {
         ('r', "alle.graph", messages::desktop_lists_graph(), model.graph),
     ];
     let open = views.iter().find(|view| view.3).unwrap_or(&views[0]).2;
-    let mut line = row().key("alle-tools").gap(2.0).center_y().child(bar::quiet(bar::menu("alle-view", open, false, None, move |_| {
+    let line = if theme::is_classic() { bar::toolbar("alle-tools").px(16.0) } else { row().key("alle-tools").gap(2.0).center_y() };
+    let mut line = line.child(bar::quiet(bar::menu("alle-view", open, false, None, move |_| {
         views.iter().map(|(key, id, caption, on)| {
             let key = *key;
             Item::new(*caption, move |s, tx| s.alle_view(key, tx)).shortcut(id).checked(*on)
@@ -493,12 +500,12 @@ fn tools(state: &State, width: f32) -> El {
     if !model.table && !(named && !wide) {
         // A list by importance stands under its states; only the board has no headings to offer.
         let named = |model: &crate::state::Model, order| match order {
-            Order::Importance if !model.board => messages::desks_by_state(),
+            Order::Importance if !model.board && !model.classic => messages::desks_by_state(),
             order => order.label(),
         };
         let order = if model.board && model.order == Order::Project { Order::Importance } else { model.order };
         let caption = match order {
-            Order::Due | Order::Changed if wide => messages::web_views_sort_by(order.label()),
+            Order::Importance | Order::Due | Order::Changed if wide && (model.classic || order != Order::Importance) => messages::web_views_sort_by(order.label()),
             order => named(model, order).to_string(),
         };
         line = line.child(bar::quiet(bar::menu("alle-order", &caption, false, None, move |state| {
@@ -562,7 +569,7 @@ fn filters(state: &State) -> Vec<(Pick, &'static str, Option<String>)> {
     all
 }
 
-fn board(state: &State, tasks: &[&Task]) -> El {
+pub(super) fn board(state: &State, tasks: &[&Task]) -> El {
     let columns = [
         (Status::Backlog, messages::labels_status_backlog()),
         (Status::Todo, messages::labels_status_todo()),
@@ -588,7 +595,7 @@ fn board(state: &State, tasks: &[&Task]) -> El {
             // Narrower than this a word no longer fits a line: the board scrolls sideways.
             .min_w(176.0)
             .h_full()
-            .gap(8.0)
+            .gap(theme::roomy(8.0))
             .pb(16.0)
             .scroll(ScrollSpec { stick_bottom: false })
             .scroll_fade(rune::ScrollFade::strength(16.0))
@@ -611,8 +618,8 @@ fn board(state: &State, tasks: &[&Task]) -> El {
                     .focusable(true)
                     .press_on_return()
                     .w_full()
-                    .padding(12.0)
-                    .gap(8.0)
+                    .padding(theme::roomy(12.0))
+                    .gap(theme::roomy(8.0))
                     .radius(14.0),
             )
             .hover_border(line_strong())
@@ -632,7 +639,11 @@ fn board(state: &State, tasks: &[&Task]) -> El {
                 row()
                     .gap(8.0)
                     .center_y()
-                    .child(row().w(0.0).grow(1.0).gap(8.0).center_y().flex_wrap().children(facts(state, task, true)))
+                    .child(if theme::is_classic() {
+                        col().w(0.0).grow(1.0).children(classic::lists::meta_line(state, task, true))
+                    } else {
+                        row().w(0.0).grow(1.0).gap(8.0).center_y().flex_wrap().children(facts(state, task, true))
+                    })
                     .child(avatar(
                         data.and_then(|d| d.actor(task.assignee_id.as_deref(), task.assignee.as_deref())),
                         20.0,

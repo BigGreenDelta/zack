@@ -111,6 +111,10 @@ pub fn compare(
 
 #[derive(Default)]
 pub struct Lists {
+    /// On Classic's Team page: whose row a task was picked in, and who is folded the other way
+    /// from their default (you open, others closed).
+    pub team_owner: Option<String>,
+    pub team_toggled: std::collections::HashSet<String>,
     pub trash_focused: bool,
     pub selection: crate::task_selection::Selection,
     pub trash_open: bool,

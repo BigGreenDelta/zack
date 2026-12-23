@@ -212,6 +212,13 @@ impl State {
             rows.sort_by(|a, b| b.trashed_at.cmp(&a.trashed_at));
             return rows;
         }
+        if self.classic_team() {
+            let Some(data) = self.model.data.as_ref() else {
+                return Vec::new();
+            };
+            let owner = self.lists.team_owner.as_ref().and_then(|owner| data.actors.iter().find(|p| &p.id == owner));
+            return owner.map(|person| crate::views::classic::team::person_rows(data, person)).unwrap_or_default();
+        }
         let tasks = self.model.tasks();
         if self.model.screen == Screen::Project
             && let (Some(data), Some(project)) = (&self.model.data, self.model.current_project())
@@ -295,9 +302,14 @@ impl State {
         }
     }
 
+    /// Classic's Team page is a list of tasks, too.
+    pub fn classic_team(&self) -> bool {
+        self.model.classic && self.model.screen == Screen::Team
+    }
+
     pub fn task_selection_key(&mut self, event: &KeyEvent, tx: &mut Tx) -> bool {
         if tx.text_focused()
-            || !self.model.screen.lists_tasks()
+            || !(self.model.lists_tasks() || self.classic_team())
             || (self.model.screen == Screen::Alle && self.model.graph)
             || (self.model.screen == Screen::Project
                 && self.projects.tab != crate::views::projects::Tab::Tasks)
@@ -318,6 +330,15 @@ impl State {
                 self.lists.trash_focused = false;
             }
         }
+        if self.classic_team()
+            && let Some(key) = tx.focused().and_then(|k| k.strip_prefix("team-"))
+            && let Some(data) = &self.model.data
+            && let Some(task) = data.tasks.iter().find(|t| t.id == key)
+            && let Some(actor) = data.actor(task.assignee_id.as_deref(), task.assignee.as_deref())
+        {
+            self.lists.team_owner = Some(actor.owner_id.as_ref().unwrap_or(&actor.id).clone());
+            self.lists.board_selected = Some(task.num);
+        }
         let order = self.selection_order();
         if self.model.screen != Screen::Project || !self.projects.loading_tasks {
             self.lists.selection.reconcile(&order);
@@ -326,6 +347,7 @@ impl State {
             return false;
         };
         let current = if (self.model.screen == Screen::Alle && self.model.board)
+            || self.classic_team()
             || self.trash_list_focused()
         {
             self.lists.board_selected
@@ -388,6 +410,8 @@ impl State {
         if let Some(task) = self.selection_rows().into_iter().find(|t| t.num == next) {
             let key = if self.trash_list_focused() {
                 format!("trash-open-{}", task.num)
+            } else if self.classic_team() {
+                format!("team-{}", task.id)
             } else if self.model.screen == Screen::Alle && self.model.board {
                 format!("board-{}", task.id)
             } else {

@@ -5,13 +5,16 @@
 //! refracts it (`pane`, `gfx.rs`), and brushed-metal keys (`key_face`), where the one that is
 //! recommended or releases something wears the chrome itself (`chrome`). The interface has no
 //! colour of its own: amber says that work is going on, the signal red that somebody waits for you.
-//! Every colour below reads the look, so a view never asks which one is on.
+//! Every colour below reads the look, so a view never asks which one is on. Classic has its own
+//! module: each function here hands over to it while Classic is on.
 
 use crate::api::{Actor, Project, Snapshot, Status, Task};
 use rune::{Color, Curve, Easing, El, Pixels, PixelsWrap, Shadow, TextStyle, Transition, el, text};
 use serde::{Deserialize, Serialize};
 use std::f32::consts::PI;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::cell::Cell;
+
+pub(crate) mod classic;
 
 /// How the app looks on this device, as on the web (`apps/web/src/settings/look.ts`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -25,22 +28,12 @@ pub enum Appearance {
 }
 
 impl Appearance {
-    pub const ALL: [Self; 3] = [Self::Auto, Self::Light, Self::Dark];
-
     /// The old "glut" and anything unknown follow the device.
     pub fn parse(value: &str) -> Self {
         match value {
             "dark" => Self::Dark,
             "light" => Self::Light,
             _ => Self::Auto,
-        }
-    }
-
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::Auto => "auto",
-            Self::Dark => "dark",
-            Self::Light => "light",
         }
     }
 
@@ -62,23 +55,67 @@ impl Appearance {
     }
 }
 
-static DARK: AtomicBool = AtomicBool::new(true);
+/// What `views::Look::of` settled for the frame that is being drawn: the look, and what
+/// "Ansicht anpassen" chose. Every window draws on one thread.
+#[derive(Clone, Copy)]
+struct Shown {
+    dark: bool,
+    classic: bool,
+    density: crate::view::Density,
+    accent: crate::view::Accent,
+    refracts: bool,
+}
 
-/// Whether the look on screen is the dark one. `views::root` settles it once per frame.
+thread_local! {
+    static SHOWN: Cell<Shown> = const { Cell::new(Shown {
+        dark: true,
+        classic: false,
+        density: crate::view::Density::Standard,
+        accent: crate::view::Accent::Standard,
+        refracts: false,
+    }) };
+}
+
+fn shown() -> Shown {
+    SHOWN.with(Cell::get)
+}
+
+/// Once per frame, before anything is drawn. `refracts` says whether the window can draw glass
+/// (`views::Look::blur`), for the sheets that are built without a look at hand.
+pub fn settle(view: &crate::view::View, dark: bool, refracts: bool) {
+    let classic = view.design == crate::view::Design::Classic;
+    SHOWN.with(|shown| shown.set(Shown { dark, classic, density: view.density, accent: view.accent, refracts }));
+}
+
+/// Whether the look on screen is the dark one.
 pub fn dark() -> bool {
-    DARK.load(Ordering::Relaxed)
+    shown().dark
 }
 
-pub fn set_dark(dark: bool) {
-    DARK.store(dark, Ordering::Relaxed);
+/// Whether Classic is on screen. What differs asks here; everything else is one code.
+pub fn is_classic() -> bool {
+    shown().classic
 }
 
-static REFRACTS: AtomicBool = AtomicBool::new(false);
+/// A height or a gap of the page's content at the chosen density. The bar, the rail, the desks
+/// and the text keep their size.
+pub fn roomy(points: f32) -> f32 {
+    match shown().density {
+        crate::view::Density::Compact => (points * 0.8).round(),
+        crate::view::Density::Standard => points,
+        crate::view::Density::Airy => (points * 1.24).round(),
+    }
+}
 
-/// Whether the window can draw glass this frame (`views::Look::blur`), for the sheets that are
-/// built without a look at hand.
-pub fn set_refracts(on: bool) {
-    REFRACTS.store(on, Ordering::Relaxed);
+/// The chosen accent's ink on this look and what it tints metal with.
+fn accent() -> Option<(Color, Color)> {
+    let [on_dark, on_light, metal] = shown().accent.tones()?;
+    Some((hex(pick(on_dark, on_light)), hex(metal)))
+}
+
+/// A light on the polished key, in the accent's metal.
+fn tinted(light: Color) -> Color {
+    accent().map_or(light, |(_, metal)| light.mix(metal, 0.8))
 }
 
 /// A value for each look.
@@ -94,6 +131,8 @@ pub const FAMILIES: (&str, &str) = ("Instrument Sans", "Geist Mono"); // i18n-ig
 
 const CHROME_JPG: &[u8] = include_bytes!("../assets/images/chrome.jpg");
 const LIQUID_JPG: &[u8] = include_bytes!("../assets/images/liquid.jpg");
+/// Classic's light under the glass.
+const BACKDROP_JPG: &[u8] = include_bytes!("../assets/images/backdrop-wide.jpg");
 const BRUSHED_PNG: &[u8] = include_bytes!("../assets/images/brushed.png");
 const WORDMARK_PNG: &[u8] = include_bytes!("../assets/images/wordmark-chrome.png");
 pub const ICON_PNG: &[u8] = include_bytes!("../assets/icon/icon-512.png");
@@ -120,94 +159,127 @@ pub fn hex(value: &str) -> Color {
 
 /// What the page looks like behind a glass pane, solid: for anything that has to cover it.
 pub fn ink() -> Color {
+    if is_classic() { return classic::ink(); }
     hex(pick("#1c1f25", "#eef1f5"))
 }
 pub fn text_1() -> Color {
+    if is_classic() { return classic::text_1(); }
     hex(pick("#f1f2f4", "#17181b"))
 }
 // The quieter inks hold 4.5:1 on the glass over the brightest and the darkest chrome.
 pub fn text_2() -> Color {
+    if is_classic() { return classic::text_2(); }
     hex(pick("#b4b8bf", "#41454c"))
 }
 pub fn text_3() -> Color {
+    if is_classic() { return classic::text_3(); }
     hex(pick("#a3a7af", "#565a62"))
 }
 /// An agent at work, as text.
 pub fn agent_ink() -> Color {
+    if is_classic() { return classic::agent_ink(); }
     text_2()
 }
 /// Text on chrome, which is bright in both looks.
 pub fn on_chrome() -> Color {
+    if is_classic() { return classic::on_chrome(); }
     hex("#0d0f14")
 }
-/// The accent: ink itself. It marks focus, selection and a ticked box.
+/// The accent: the chosen one, else ink itself (Classic: its blue). It marks focus, links,
+/// what is switched on and a ticked box.
 pub fn strom() -> Color {
-    text_1()
+    accent().map_or_else(|| if is_classic() { classic::strom() } else { text_1() }, |(ink, _)| ink)
 }
 /// Text on a surface filled with the accent.
 pub fn on_strom() -> Color {
+    if is_classic() && accent().is_none() { return on_chrome(); }
     hex(pick("#131417", "#ffffff"))
 }
 /// The signal: it waits for you, or it burns.
 pub fn glut() -> Color {
+    if is_classic() { return classic::glut(); }
     hex(pick("#ff8d68", "#b8380c"))
 }
 /// The signal as text.
 pub fn glut_ink() -> Color {
+    if is_classic() { return classic::glut_ink(); }
     hex(pick("#ff8d68", "#a5330a"))
 }
 /// The lamp: work is going on.
 pub fn lamp() -> Color {
+    if is_classic() { return classic::bernstein(); }
     hex(pick("#ffc04a", "#eea21a"))
 }
 /// The lamp as text: standing still, a warning that is not urgent.
 pub fn bernstein() -> Color {
+    if is_classic() { return classic::bernstein(); }
     hex(pick("#f0bd62", "#7d4f06"))
 }
 pub fn minze() -> Color {
+    if is_classic() { return classic::minze(); }
     hex(pick("#7fd0ae", "#22694d"))
 }
 pub fn silber() -> Color {
+    if is_classic() { return classic::silber(); }
     hex(pick("#c8cbd1", "#5f636b"))
 }
 /// What tints and hairlines are mixed from: white on the dark look, ink on the light one.
 pub fn contrast() -> Color {
+    if is_classic() { return classic::contrast(); }
     pick(Color::WHITE, hex("#17181b"))
 }
 pub fn fill_1() -> Color {
+    if is_classic() { return classic::fill_1(); }
     contrast().alpha(pick(0.065, 0.055))
 }
 pub fn fill_2() -> Color {
+    if is_classic() { return classic::fill_2(); }
     contrast().alpha(pick(0.12, 0.1))
 }
 pub fn line() -> Color {
+    if is_classic() { return classic::line(); }
     contrast().alpha(pick(0.09, 0.1))
 }
 pub fn line_strong() -> Color {
+    if is_classic() { return classic::line_strong(); }
     contrast().alpha(pick(0.17, 0.17))
 }
 /// Shadows and dimming; lighter on the light look.
 pub fn shade(alpha: f32) -> Color {
+    if is_classic() { return classic::shade(alpha); }
     pick(Color::BLACK.alpha(alpha), hex("#17181b").alpha(alpha * 0.4))
 }
 /// The scrim under a drawer or a dialog.
 pub fn scrim(alpha: f32) -> Color {
+    if is_classic() { return classic::scrim(alpha); }
     hex("#0a0b0d").alpha(alpha * pick(0.8, 0.5))
 }
 /// Dialogs, the detail panel and the palette.
 pub fn sheet_fill() -> Color {
+    if is_classic() { return classic::sheet_fill(); }
     hex(pick("#272a30", "#f7f8fa"))
 }
 /// Menus, toasts and things held while dragging.
 pub fn popover() -> Color {
+    if is_classic() { return classic::popover(); }
     hex(pick("#30333a", "#fbfbfd"))
 }
 /// A quiet lane behind columns of cards.
 pub fn lane() -> Color {
+    if is_classic() { return classic::lane(); }
     contrast().alpha(pick(0.035, 0.03))
+}
+/// Under a block of code.
+pub fn code_ground() -> Color {
+    if is_classic() && dark() { shade(0.42) } else { contrast().alpha(0.05) }
+}
+/// Under the segments of a switch.
+pub fn groove() -> Color {
+    if is_classic() && dark() { shade(0.3) } else { fill_1() }
 }
 /// A deep ground under something urgent.
 pub fn glut_deep() -> Color {
+    if is_classic() { return classic::glut_deep(); }
     pick(hex("#48271b"), hex("#fbe2d8"))
 }
 /// Lets a chain hand its element to a look-aware helper (`.apply(|e| chrome_drop(e, …))`).
@@ -222,17 +294,20 @@ impl Apply for El {
 }
 
 /// A badge or a done mark: a drop of ink.
-pub fn chrome_drop(e: El, _bottom: &str, _glow: f32, _glow_alpha: f32) -> El {
+pub fn chrome_drop(e: El, bottom: &str, glow: f32, glow_alpha: f32) -> El {
+    if is_classic() { return classic::chrome_drop(e, bottom, glow, glow_alpha); }
     e.fill(strom())
 }
 
 /// A ticked checkbox's face.
 pub fn checked_fill() -> Color {
+    if is_classic() { return classic::checked_fill(); }
     strom()
 }
 
 /// Mermaid diagrams in the wiki, in the web's colours (`apps/web/src/wiki/editor/mermaid.ts`).
 pub fn diagram_style(max_width: f32) -> rune_mermaid::DiagramStyle {
+    if is_classic() { return classic::diagram_style(max_width); }
     let mut style = rune_mermaid::DiagramStyle::neutral(dark());
     style.max_width = max_width;
     style.text = text_1();
@@ -249,7 +324,8 @@ fn over_ground(tint: Color) -> Color {
 }
 
 /// A chip's ground in its colour.
-pub fn wash(_glass: Color, color: Color) -> Color {
+pub fn wash(glass: Color, color: Color) -> Color {
+    if is_classic() && dark() { return glass; }
     color.alpha(pick(0.16, 0.1))
 }
 
@@ -260,6 +336,7 @@ pub struct Art {
     _cache: rune::ImageCache,
     chrome: rune::Image,
     liquid: rune::Image,
+    backdrop: rune::Image,
     brushed: rune::Image,
     wordmark: rune::Image,
 }
@@ -270,6 +347,7 @@ impl Art {
         Self {
             chrome: cache.load(CHROME_JPG),
             liquid: cache.load(LIQUID_JPG),
+            backdrop: cache.load(BACKDROP_JPG),
             brushed: cache.load(BRUSHED_PNG),
             wordmark: cache.load(WORDMARK_PNG),
             _cache: cache,
@@ -277,7 +355,7 @@ impl Art {
     }
     /// How many images have decoded, so the view redraws as each one lands.
     pub fn loaded(&self) -> usize {
-        [&self.chrome, &self.liquid, &self.brushed, &self.wordmark]
+        [&self.chrome, &self.liquid, &self.backdrop, &self.brushed, &self.wordmark]
             .iter()
             .filter(|image| image.is_ready())
             .count()
@@ -290,6 +368,9 @@ impl Art {
     }
     pub fn liquid(&self) -> Option<&Pixels> {
         Self::ready(&self.liquid)
+    }
+    pub fn backdrop(&self) -> Option<&Pixels> {
+        Self::ready(&self.backdrop)
     }
     pub fn brushed(&self) -> Option<&Pixels> {
         Self::ready(&self.brushed)
@@ -375,6 +456,15 @@ fn edges(radius: f32) -> El {
 /// A sheet of glass with `content` behind its edges. `blur` is false where the window cannot
 /// refract (the CPU path, *Reduce transparency*): then the pane is solid.
 pub fn pane(e: El, kind: Glass, radius: f32, blur: bool, content: impl IntoIterator<Item = El>) -> El {
+    if is_classic() {
+        // The same children in the same places, so nothing on the page is new to the window
+        // after a switch.
+        let e = e.radius(radius).child(layer().inert()).children(content).child(layer().inert());
+        return match kind {
+            Glass::Pane => classic::tile(e),
+            Glass::Card | Glass::Sheet => classic::sheet(e, false),
+        };
+    }
     let (body, amount) = kind.body();
     let drop = |y: f32, blur: f32, spread: f32, color: Color| Shadow { y, blur, spread, color, ..Shadow::default() };
     let ground = if blur {
@@ -401,11 +491,12 @@ pub const EASE_OUT: Easing = Easing::cubic(0.23, 1.0, 0.32, 1.0);
 /// refracts the chrome, not the page under it, so text on it stays readable and nothing pops
 /// while its overlay fades.
 pub fn overlay_sheet(e: El) -> El {
+    if is_classic() { return classic::overlay_sheet(e); }
     lifted(thick(e, sheet_fill()), 40.0, 90.0, -24.0)
 }
 
 fn thick(e: El, solid: Color) -> El {
-    if !REFRACTS.load(Ordering::Relaxed) {
+    if !shown().refracts {
         return e.fill(solid);
     }
     e.effect(crate::gfx::GLASS)
@@ -415,12 +506,14 @@ fn thick(e: El, solid: Color) -> El {
         .effect_applies_opacity(true)
 }
 
-pub fn sheet(e: El, _blur: bool) -> El {
+pub fn sheet(e: El, blur: bool) -> El {
+    if is_classic() { return classic::sheet(e, blur); }
     overlay_sheet(e)
 }
 
 /// The floating pill and in-page indicators.
-pub fn float(e: El, _blur: bool) -> El {
+pub fn float(e: El, blur: bool) -> El {
+    if is_classic() { return classic::float(e, blur); }
     lifted(thick(e, popover()), 18.0, 40.0, -10.0)
 }
 
@@ -443,6 +536,7 @@ fn lifted(e: El, y: f32, blur: f32, spread: f32) -> El {
 /// Menus and toasts: they materialise, a short fade with a slight grow, even when Rune mounts
 /// them without explicit travel. Under Reduce Motion Rune drops the grow and keeps the fade.
 pub fn floating_overlay(e: El) -> El {
+    if is_classic() { return classic::floating_overlay(e); }
     float(e, false).transition(Transition::scale(0.97)).transition_motion(
         Curve::tween_proportional(0.18, EASE_OUT),
         Curve::tween_proportional(0.13, EASE_OUT),
@@ -460,6 +554,7 @@ pub fn overlay_fade(e: El) -> El {
 
 /// Cards inside a pane: a thinner sheet lying on the glass.
 pub fn tile(e: El) -> El {
+    if is_classic() { return classic::tile(e); }
     e.fill(Color::WHITE.alpha(pick(0.05, 0.46)))
         .border_gradient(1.0, Color::WHITE.alpha(pick(0.14, 0.95)), pick(Color::WHITE.alpha(0.05), hex("#17181b").alpha(0.08)))
         .box_shadow(inset(0.0, 1.0, 0.0, 0.0, Color::WHITE.alpha(pick(0.05, 0.8))))
@@ -468,12 +563,14 @@ pub fn tile(e: El) -> El {
 
 /// The selected row or tab.
 pub fn lit(e: El) -> El {
+    if is_classic() { return classic::lit(e); }
     e.fill(contrast().alpha(pick(0.1, 0.07))).border(1.0, contrast().alpha(pick(0.09, 0.08)))
 }
 
 /// Inputs. The focus ring lies inside the field's edge, so a dialog or list that scrolls (and
 /// clips) never cuts it.
 pub fn well(e: El) -> El {
+    if is_classic() { return classic::well(e); }
     e.fill(contrast().alpha(pick(0.05, 0.05)))
         .border(1.0, line())
         .hover_border(line_strong())
@@ -535,24 +632,27 @@ fn chrome_texture(art: Option<&Art>, size: [f32; 2], radius: f32) -> Vec<El> {
     }
     layers.push(layer().inert().radius(radius).linear_gradient(
         PI,
-        [(0.0, Color::WHITE.alpha(0.78)), (1.0, Color::WHITE.alpha(0.52))],
+        [(0.0, tinted(Color::WHITE).alpha(0.78)), (1.0, tinted(Color::WHITE).alpha(0.52))],
     ));
     layers
 }
 
 /// Chrome for the one primary action.
 pub fn chrome(art: Option<&Art>, size: [f32; 2], radius: f32) -> Vec<El> {
+    if is_classic() { return classic::chrome(art, size, radius); }
     key_face(art, size, radius, true)
 }
 
 /// A chrome button face with room for a label on top.
 pub fn chrome_face(art: Option<&Art>, width: f32, height: f32) -> El {
+    if is_classic() { return classic::chrome_face(art, width, height); }
     let radius = (height * 0.36).min(15.0);
     el().size(width, height).radius(radius).center().children(chrome(art, [width, height], radius))
 }
 
 /// The round chrome orb with a highlight.
 pub fn orb(art: Option<&Art>, size: f32) -> El {
+    if is_classic() { return classic::orb(art, size); }
     el().size(size, size)
         .radius(size / 2.0)
         .center()
@@ -667,12 +767,14 @@ pub fn project_hue(data: Option<&Snapshot>, project: &Project) -> Color {
 }
 
 pub fn bead(color: Color, size: f32) -> El {
+    if is_classic() { return classic::bead(color, size); }
     el().size(size, size).radius(size / 2.0).fill(color)
 }
 
 /// A person's initial in a quiet disc, or an agent's quiet tile with the robot, as the web's
 /// `Avatar`: the shape says person or agent, the desk below says what they do.
 pub fn avatar(actor: Option<&Actor>, size: f32) -> El {
+    if is_classic() { return classic::avatar(actor, size); }
     let Some(actor) = actor else {
         return el()
             .size(size, size)
@@ -695,9 +797,10 @@ pub fn avatar(actor: Option<&Actor>, size: f32) -> El {
 /// The state ring before a task: its status at a glance. A lamp burns in what is being worked
 /// on, what stands still is dashed, what is done is a filled drop.
 pub fn ring(task: &Task, size: f32, finishing: bool) -> El {
+    if is_classic() { return classic::ring(task, size, finishing); }
     let base = el().size(size, size).radius(size / 2.0).center();
     if finishing || task.status == Status::Done {
-        return base.fill(strom()).child(rune::icon(&crate::icons::CHECK, size * 0.74).color(on_strom()));
+        return base.fill(text_1()).child(rune::icon(&crate::icons::CHECK, size * 0.74).color(hex(pick("#131417", "#ffffff"))));
     }
     if task.blocked() {
         return base.border(1.6, text_2()).border_dash(3.2, 2.6);
@@ -735,6 +838,7 @@ pub fn weight_bars(weight: Option<&str>, color: Color) -> El {
 
 /// A quiet capsule control (a ghost button, a chip): a tint, one hairline and a catch light.
 pub fn capsule(e: El) -> El {
+    if is_classic() { return classic::capsule(e); }
     e.fill(Color::WHITE.alpha(pick(0.06, 0.5)))
         .hover_fill(Color::WHITE.alpha(pick(0.12, 0.85)))
         .press_fill(contrast().alpha(0.12))

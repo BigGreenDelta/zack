@@ -96,6 +96,9 @@ pub struct Actor {
     pub kind: String,
     #[serde(default)]
     pub disabled_at: Option<String>,
+    /// The colour of a person's face in Classic.
+    #[serde(default)]
+    pub color: Option<String>,
     #[serde(default)]
     pub owner_id: Option<String>,
     #[serde(default)]

@@ -9,13 +9,25 @@ use std::rc::Rc;
 pub(super) const CONTROL: f32 = 34.0;
 
 /// A page's left edge inside its pane: rows keep 16 points of their own beside it.
-pub(super) fn edge(_look: Look) -> f32 {
-    8.0
+/// Classic's stands in the middle of the window's side of the rail, and what is wider starts at
+/// the same place and grows to the right.
+pub(super) fn edge(look: Look) -> f32 {
+    if theme::is_classic() { ((look.width - 760.0 - 32.0) / 2.0).max(classic_margin(look)) } else { 8.0 }
+}
+
+fn classic_margin(look: Look) -> f32 {
+    if look.width < 560.0 { 10.0 } else { 28.0 }
 }
 
 /// What a page of `max` points really gets, the 16 pt beside its text included.
 pub(super) fn room(look: Look, max: f32) -> f32 {
-    max.min(look.width - 2.0 * edge(look)).max(0.0)
+    let right = if theme::is_classic() { classic_margin(look) } else { edge(look) };
+    max.min(look.width - edge(look) - right).max(0.0)
+}
+
+/// Classic says its facts in the size of a lede.
+pub(super) fn fact_style() -> TextStyle {
+    if theme::is_classic() { LEDE } else { META }
 }
 
 /// Facts in one line with a middot between them. Each carries its dot in front, and the dot of
@@ -23,18 +35,18 @@ pub(super) fn room(look: Look, max: f32) -> f32 {
 pub(super) fn meta(facts: Vec<El>) -> El {
     const DOT: f32 = 20.0;
     let facts = facts.into_iter().map(|fact| {
-        row().min_w(0.0).center_y().child(row().w(DOT).min_w(DOT).justify_center().child(label("·", META, text_3()))).child(fact)
+        row().min_w(0.0).center_y().child(row().w(DOT).min_w(DOT).justify_center().child(label("·", fact_style(), text_3()))).child(fact)
     });
     col().w_full().clip_rounded(0.0).child(row().ml(-DOT).w_full().min_h(26.0).center_y().flex_wrap().children(facts))
 }
 
 pub(super) fn fact(text: impl AsRef<str>) -> El {
-    label(text, META, text_2()).truncate().min_w(0.0)
+    label(text, fact_style(), text_2()).truncate().min_w(0.0)
 }
 
 /// A fact that answers a press: plain text, underlined by a tint on hover.
 pub(super) fn meta_link(key: &str, caption: &str, press: impl Fn(&mut State, &mut Tx) + 'static) -> El {
-    link_frame(key, caption, press).child(label(caption, META, text_2()).truncate().min_w(0.0))
+    link_frame(key, caption, press).child(label(caption, fact_style(), text_2()).truncate().min_w(0.0))
 }
 
 pub(super) fn link_frame(key: &str, caption: &str, press: impl Fn(&mut State, &mut Tx) + 'static) -> El {
@@ -87,7 +99,7 @@ pub(super) fn segments(children: Vec<El>) -> El {
         .gap(2.0)
         .center_y()
         .radius(999.0)
-        .fill(fill_1())
+        .fill(theme::groove())
         .border(1.0, line())
         .children(children)
 }
@@ -180,7 +192,7 @@ pub(super) fn control(key: &str, caption: &str, on: bool) -> El {
 
 /// The same without its own ground, for a line that already has one: only what is on is lit.
 pub(super) fn quiet(control: El, on: bool) -> El {
-    if on { control } else { control.px(10.0).fill(Color::TRANSPARENT).border(0.0, Color::TRANSPARENT).hover_fill(fill_1()) }
+    if on || theme::is_classic() { control } else { control.px(10.0).fill(Color::TRANSPARENT).border(0.0, Color::TRANSPARENT).hover_fill(fill_1()) }
 }
 
 /// A control that opens a menu: what is chosen, then a chevron.

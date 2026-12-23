@@ -50,6 +50,8 @@ mod desks;
 pub(crate) mod room;
 pub(crate) mod context;
 pub(crate) mod asse;
+pub(crate) mod classic;
+mod view_panel;
 mod asse_detail;
 mod asse_connections;
 mod asse_routines;
@@ -70,7 +72,10 @@ use rune::{Color, Cx, El, Icon, TextEdit, TextStyle, Transition, Tx, col, el, ro
 
 /// The height of the band the window controls sit in.
 pub const TITLEBAR: f32 = frame::BAR;
-pub const COLUMN: f32 = 828.0;
+/// How wide a column of text and rows is.
+pub fn column() -> f32 {
+    if theme::is_classic() { 760.0 } else { 828.0 }
+}
 
 pub fn icon(glyph: &'static Icon, size: f32, color: Color) -> El {
     rune::icon(glyph, size).color(color)
@@ -82,9 +87,15 @@ pub struct Look {
     /// The glass refracts what is behind it. Without it (the CPU path, *Reduce transparency*,
     /// `ZACK_GLASS=0`) panes are solid.
     pub blur: bool,
+    /// The system draws real material behind the window: Classic only, whose dark look is see-through.
+    pub vibrancy: bool,
     pub reduced: bool,
     /// What the page's pane is wide.
     pub width: f32,
+    /// The window beside Classic's rail, or the whole of it.
+    pub work: f32,
+    /// How high the desks at the foot stand; 0 without them.
+    pub shelf: f32,
     /// The window.
     pub window: f32,
     pub height: f32,
@@ -92,20 +103,33 @@ pub struct Look {
 
 impl Look {
     pub fn of(state: &State, cx: &Cx<State>) -> Self {
-        let dark = state.preferences.look.is_dark(cx.system_dark());
-        theme::set_dark(dark);
+        let view = state.view();
+        let reduced_transparency = cx.system_reduced_transparency();
+        let blur = crate::glass() && !cx.renderer_kind().is_cpu() && !reduced_transparency;
+        theme::settle(&view, view.look.is_dark(cx.system_dark()), blur);
         let reduced = cx.is_reduced_motion();
         state.sound_engine.set_reduced_motion(reduced);
         let (window, height) = cx.window_size();
         state.team.window.set((window, height));
         state.team.still.set(reduced);
-        let pile = if beside(state) { frame::pile_width(window) + frame::GAP } else { 0.0 };
-        let blur = crate::glass() && !cx.renderer_kind().is_cpu() && !cx.system_reduced_transparency();
-        theme::set_refracts(blur);
+        let classic = theme::is_classic();
+        let work = window - rail_width(state);
+        let pile = if beside(state) { frame::pile_width(work) + frame::GAP } else { 0.0 };
+        let material = match crate::material() {
+            crate::Material::Glass => true,
+            // Mica lives only while the window is in front. Wayland blur is surface state:
+            // compositors keep blurring an unfocused window.
+            crate::Material::Mica => cx.window_backdrop().is_active() && state.focused,
+            crate::Material::Blur => cx.window_backdrop() == rune::WindowBackdrop::Blur,
+            crate::Material::None => false,
+        };
         Self {
             blur,
+            vibrancy: classic && theme::dark() && material && !reduced_transparency,
             reduced,
-            width: (window - 2.0 * frame::MARGIN - pile).max(0.0),
+            width: (work - if classic { 0.0 } else { 2.0 * frame::MARGIN } - pile).max(0.0),
+            work,
+            shelf: desks::shelf_height(state, height),
             window,
             height,
         }
@@ -116,17 +140,38 @@ impl Look {
     /// Without glass or motion, for what is drawn outside a frame's own look.
     pub fn plain(state: &State) -> Self {
         let (window, height) = state.team.window.get();
-        Self { blur: false, reduced: true, width: window, window, height }
+        Self { blur: false, vibrancy: false, reduced: true, width: window, work: window - rail_width(state), shelf: 0.0, window, height }
     }
 }
 
-/// Whether something stands beside the page's pane: the pile, an opened desk or the free one.
+/// What Classic's rail takes from the window.
+pub fn rail_width(state: &State) -> f32 {
+    if !state.classic() {
+        0.0
+    } else if rail_slim(state) {
+        classic::SLIM
+    } else {
+        classic::RAIL
+    }
+}
+
+/// Classic's rail is narrow because somebody wants it so, or because a small window has the
+/// question beside the tasks and both need the room.
+fn rail_slim(state: &State) -> bool {
+    let window = state.team.window.get().0;
+    state.view().frame.slim
+        || window > 0.0 && window < 1120.0 && matches!(state.model.screen, Screen::Alle | Screen::Today) && beside(state)
+}
+
+/// Whether something stands beside the page: the pile, an opened desk or the free one.
 fn beside(state: &State) -> bool {
-    use crate::team::Side;
+    let pile = state.team.side == crate::team::Side::Pile;
     match state.model.screen {
-        Screen::Inbox => true,
-        Screen::Alle | Screen::Today => !state.model.full_width() && !state.heute_routines_shown(),
-        Screen::Projects | Screen::Project => state.team.side == Side::Pile && state.beside_projects(),
+        Screen::Inbox => !state.model.classic,
+        Screen::Alle | Screen::Today => {
+            (!pile || state.view().frame.pile) && !state.model.full_width() && !state.heute_routines_shown()
+        }
+        Screen::Projects | Screen::Project => state.pile_open(),
         _ => false,
     }
 }
@@ -289,7 +334,7 @@ pub fn chip(content: El) -> El {
 pub fn section(title: &str, count: Option<usize>) -> El {
     row()
         .w_full()
-        .h(34.0)
+        .h(theme::roomy(34.0))
         .px(16.0)
         .gap(8.0)
         .items_end()
@@ -675,6 +720,9 @@ pub const SCENES: &[(&str, fn(&mut State))] = &[
 /// The window's ground: the brand's liquid chrome, and right above it the copy every pane of
 /// glass refracts.
 pub fn window(state: &State, look: Look, root: El) -> El {
+    if theme::is_classic() {
+        return classic::window(state, look, root);
+    }
     let root = root.fill(ink()).children(theme::backdrop(state.art.as_ref()));
     if look.blur {
         root.child(layer().effect(crate::gfx::SOURCE).effect_backdrop(true).inert())
@@ -703,6 +751,8 @@ pub fn root(state: &State, cx: &mut Cx<State>) -> El {
         col().key("connecting").grow(1.0).w_full().center().child(label(status, LEDE, text_2()))
     } else {
         match screen {
+            Screen::Inbox if state.model.classic => classic::inbox::view(state, look),
+            Screen::Team if state.model.classic => classic::team::view(state, look),
             Screen::Team => el(),
             Screen::Verlauf => history::verlauf(state, look),
             Screen::Wiki => wiki::view(state, look, cx),
@@ -717,8 +767,14 @@ pub fn root(state: &State, cx: &mut Cx<State>) -> El {
             _ => lists::view(state, look),
         }
     };
-    let mut body = row().key("body").w_full().grow(1.0).min_h(0.0).px(frame::MARGIN).pb(4.0).gap(frame::GAP);
-    if screen == Screen::Team && state.model.data.is_some() {
+    // Both designs put the page in the same place in the tree (`frame`, `work`, `body`, `main`,
+    // `page`): a switch keeps its scroll position, its focus and what is being written.
+    let classic = theme::is_classic();
+    let mut body = row().key("body").w_full().grow(1.0).min_h(0.0).gap(frame::GAP);
+    if !classic {
+        body = body.px(frame::MARGIN).pb(4.0);
+    }
+    if state.in_room() && state.model.data.is_some() {
         body = col().key("body").w_full().grow(1.0).min_h(0.0).child(room::view(state, look));
     } else {
         let page = match screen {
@@ -726,8 +782,11 @@ pub fn root(state: &State, cx: &mut Cx<State>) -> El {
             Screen::Keys if state.model.data.is_some() => file_drop::Place::Keys.target(page),
             _ => page,
         };
-        let mut inside = col().w_full().grow(1.0).min_h(0.0).clip_rounded(frame::PANE).child(page);
-        if screen.lists_tasks()
+        let mut inside = col().key("page").w_full().grow(1.0).min_h(0.0).child(page);
+        if !classic {
+            inside = inside.clip_rounded(frame::PANE);
+        }
+        if (state.model.lists_tasks() || state.classic_team())
             && state.panel.is_none()
             && !state.lists.selection.ids.is_empty()
             && !state.heute_routines_shown()
@@ -736,31 +795,36 @@ pub fn root(state: &State, cx: &mut Cx<State>) -> El {
         {
             inside = inside.children(context::selection_bar(state));
         }
-        body = body.child(theme::pane(
-            col().key("main").grow(1.0).w(0.0).min_w(0.0).h_full(),
-            Glass::Pane,
-            frame::PANE,
-            look.blur,
-            [inside],
-        ));
+        let main = col().key("main").grow(1.0).w(0.0).min_w(0.0).h_full();
+        body = body.child(if classic { main.child(inside) } else { theme::pane(main, Glass::Pane, frame::PANE, look.blur, [inside]) });
         if state.model.data.is_some() && beside(state) {
-            body = body.child(col().key("beside").w(frame::pile_width(look.window)).min_w(frame::pile_width(look.window)).h_full().min_h(0.0)
-                .child(desks::beside(state, look)));
+            let width = frame::pile_width(look.work);
+            let mut column = col().key("beside").w(width).min_w(width).h_full().min_h(0.0).child(desks::beside(state, look));
+            if classic {
+                column = column.mr(20.0).pt(6.0).pb(if look.shelf > 0.0 { 4.0 } else { 20.0 });
+            }
+            body = body.child(column);
         }
     }
-    let mut root = window(state, look, el().key("zack").w_full().h_full()).child(
-        col()
-            .w_full()
-            .h_full()
-            .child(frame::bar(state, look, insets))
-            .child(body)
-            .children((screen != Screen::Team && state.model.data.is_some()).then(|| desks::shelf(state, look))),
-    );
+    let mut work = col().key("work").grow(1.0).w_full().min_w(0.0).min_h(0.0);
+    if classic {
+        work = classic::work(state, look, insets, work);
+    }
+    let work = work.child(body).children((look.shelf > 0.0).then(|| desks::shelf(state, look)));
+    let frame = if classic {
+        row().key("frame").w_full().h_full().child(classic::rail(state, look, insets, look.height)).child(work.w(0.0).h_full())
+    } else {
+        col().key("frame").w_full().h_full().child(frame::bar(state, look, insets)).child(work)
+    };
+    let mut root = window(state, look, el().key("zack").w_full().h_full()).child(frame);
     root = root.children(frame::shelf_for_held(state, look));
+    // These cover the window: the last one carries the notices, so they stay in reach.
     let mut overlays = Vec::new();
     overlays.extend(frame::menu(state, look));
     if state.model.screen == Screen::Wiki && state.model.data.is_some() {
-        overlays.extend(wiki::overlays(state, look, cx));
+        let (beside, covers) = wiki::overlays(state, look, cx);
+        root = root.children(beside);
+        overlays.extend(covers);
     }
     if state.model.data.is_some() {
         overlays.extend(asse::overlays(state, look, cx));
@@ -809,7 +873,9 @@ pub fn root(state: &State, cx: &mut Cx<State>) -> El {
     } else {
         error.map(|message| toast(message, look))
     };
-    let toasts = [Some(top_toasts), activity_toast(state, cx, look, !overlays.is_empty()), error]
+    // It floats over everything and blocks nothing: whatever is open under it goes on.
+    let view = state.shell.view.then(|| view_panel::view(state, look));
+    let toasts = [view, Some(top_toasts), activity_toast(state, cx, look, !overlays.is_empty()), error]
         .into_iter().flatten();
     if let Some(top) = overlays.last_mut().filter(|top| top.key_ref().is_none()) {
         top.set_key("context-modal-scope");
@@ -854,7 +920,7 @@ fn error_toast(message: &str, look: Look, upload_exit: bool) -> El {
         toast = sheets::overlay_motion(toast, look, Transition::offset(0.0, 10.0));
     }
     overlay_fade(row())
-        .pin(Some(0.0), None, Some(0.0), Some(desks::shelf_height(look) + 8.0))
+        .pin(Some(0.0), None, Some(0.0), Some(look.shelf.max(16.0) + 8.0))
         .justify_center()
         .child(toast)
 }
@@ -862,27 +928,32 @@ fn error_toast(message: &str, look: Look, upload_exit: bool) -> El {
 /// The header every page shares: its name, a line of facts under it and what sits on the right.
 /// The bar already says which place this is, so the name is no headline.
 pub fn header(title: &str, lede: Option<String>, right: Option<El>) -> El {
-    header_with(title, lede.map(|lede| label(lede, META, text_2()).w_full().wrap()), right)
+    header_with(title, lede.map(|lede| label(lede, bar::fact_style(), text_2()).w_full().wrap()), right)
 }
 
 /// [`header`] with a line under the title that holds more than words (`bar::meta`). What sits on
 /// the right stands beside the title, so neither pushes the line under it around.
 fn header_with(title: &str, under: Option<El>, right: Option<El>) -> El {
+    // Classic stands under a large title.
+    let (top, foot, gap, style) = if theme::is_classic() { (0.0, 18.0, 6.0, theme::classic::PAGE) } else { (16.0, 14.0, 3.0, PAGE) };
     col()
         .w_full()
         .px(16.0)
-        .pt(16.0)
-        .pb(14.0)
-        .gap(3.0)
+        .pt(top)
+        .pb(theme::roomy(foot))
+        .gap(gap)
         .child(row().w_full().gap(16.0).center_y()
-            .child(label(title, PAGE, text_1()).wrap().max_lines(2).grow(1.0).w(0.0).min_w(0.0))
+            .child(label(title, style, text_1()).wrap().max_lines(2).grow(1.0).w(0.0).min_w(0.0))
             .children(right))
         .children(under)
 }
 
 /// What a place in the bar has at its top instead of a header: the bar says its name already, so
-/// there is one line of facts and what can be done.
-pub fn place_head(facts: Option<String>, right: Option<El>) -> El {
+/// there is one line of facts and what can be done. Classic has no bar and says it here.
+pub fn place_head(title: &str, facts: Option<String>, right: Option<El>) -> El {
+    if theme::is_classic() {
+        return header(title, facts, right);
+    }
     row().w_full().min_h(34.0).px(16.0).mt(12.0).mb(8.0).gap(16.0).center_y()
         .child(label(facts.unwrap_or_default(), META, text_2()).wrap().grow(1.0).w(0.0).min_w(0.0))
         .children(right)
@@ -894,7 +965,7 @@ fn activity_toast(state: &State, cx: &Cx<State>, look: Look, sheet: bool) -> Opt
     let (caption, undo) = state.activity.notice.as_ref()?;
     // The pile says the same above its next card, whose foot takes it back.
     let told = state.inbox_ui.receipt.as_ref().is_some_and(|receipt| !receipt.sending && receipt.text == *caption);
-    if told && !sheet && beside(state) && state.team.side == crate::team::Side::Pile && !state.model.inbox().is_empty() {
+    if told && !sheet && state.pile_open() && !state.in_room() && !state.model.inbox().is_empty() {
         return None;
     }
     let mut width = 440.0_f32;
@@ -905,13 +976,14 @@ fn activity_toast(state: &State, cx: &Cx<State>, look: Look, sheet: bool) -> Opt
             }
         }
     }
+    let rail = rail_width(state);
     let (left, mut bottom) = if sheet {
         (18.0, 18.0)
-    } else if state.model.screen == Screen::Team {
+    } else if state.in_room() {
         // The room's own cards stand at the left: beside them.
         (room::left_width(look.window) + 24.0, 28.0)
     } else {
-        (34.0, desks::shelf_height(look) + 8.0)
+        (if rail > 0.0 { rail + 20.0 } else { 34.0 }, look.shelf.max(20.0) + 8.0)
     };
     if !sheet && let Some([bar, top]) = cx.layout_with("selection-bar", |[x, y, _, _]| [x, y]) {
         width = width.min((bar - left - 8.0).max(0.0));

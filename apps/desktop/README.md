@@ -9,12 +9,15 @@ operations (`POST /api/v1/op/<name>`), with SSE for live refresh.
 
 ![Dasselbe im dunklen Look](docs/aufgaben.png)
 
+The design up to 0.9 is still here as **Classic**, and one small window switches between the two while
+you work. See [Two designs, one window](#two-designs-one-window).
+
 ## What is native
 
 The bar has four places: **Aufgaben**, **Wiki**, **Projekte** and **Verlauf** (Ctrl/Cmd+1–4). On the right are
 **Neue Aufgabe**, the timer (with the Zeit area), search and the menu with your name. The menu holds
 everything else: **Pinnwand**, **Backlog**, **Zeit**, **Ideen**, **Asse**, **Schlüssel**, **Agents** and **Meetings**
-under the same area rules as before, the look, the settings and the account. An update that is ready stands in the
+under the same area rules as before, the settings and the account. An update that is ready stands in the
 bar, in a narrow window as a dot at your name. [See the menu](docs/menue.png).
 
 - **Aufgaben** is the start. On the left everybody's open tasks: **Braucht dich**, **In Arbeit**, **Wartet auf
@@ -44,7 +47,36 @@ bar, in a narrow window as a dot at your name. [See the menu](docs/menue.png).
 
 ![Nach der Freigabe: das Paket ist unterwegs](docs/raum-danach.png)
 
-Every page stands in one pane of glass (`views/bar.rs`): its title, one line of facts, at most one row of
+## Two designs, one window
+
+**Ansicht anpassen** (Shift+V, the half circle in the bar or beside your name in Classic, the palette, the settings)
+floats at the top right and blocks nothing. What you choose shows at once and stays on this device:
+
+| | |
+| --- | --- |
+| **Neu / Classic** | The whole design. The screen, the selected and the open task, half-typed text, the wiki's caret and the scroll position stay. |
+| **Helligkeit** | Hell, Dunkel, or as the system. |
+| **Dichte** | Kompakt, Standard or Luftig: the height of rows and the gaps in the content. |
+| **Akzent** | Five metals for focus, links and switches, and a tint on the main key. Red, amber and green keep their meaning. |
+| **Startseite** | Alle Aufgaben or Mein Tag. |
+| **Anzeigen** | The desks, the question that comes first, and the narrow navigation (`[`). Each design keeps its own. |
+
+**Zurücksetzen** puts everything back to standard, and the notice after it offers **Rückgängig**. Without the question
+card the navigation counts the cards that wait, and the Inbox is a page of its own; without the desks **Team** stands in
+the menu.
+
+![Ansicht anpassen](docs/ansicht-hell.png)
+
+![Classic, hell](docs/classic-hell.png)
+
+![Classic, dunkel](docs/classic.png)
+
+Classic has its sidebar with the project tree and the counters, Heute as its start, the Inbox as a page and the team as
+a list ([Inbox](docs/classic-inbox.png) · [with desks and question](docs/classic-tische.png)). Both designs draw the
+same state with the same actions: `src/view.rs` holds the choices, held to the web's by the shared cases in
+`packages/core/test/view.cases.json`; `src/theme/classic.rs` and `src/views/classic/` hold what only Classic draws.
+
+In the new design every page stands in one pane of glass (`views/bar.rs`): its title, one line of facts, at most one row of
 controls of one height, then the content. Tabs, menus and choices are the same three parts everywhere. What can be done
 with a row shows on hover and keyboard focus.
 
@@ -171,8 +203,8 @@ with a row shows on hover and keyboard focus.
   Only HTML artifacts stay a card that opens in the browser.
 - **Agents** connects agents with a copyable prompt, creates agents, manages personal and agent
   tokens, and shows recent agent activity. A new token is displayed once and masked by default.
-- **Einstellungen** edits your profile and sets, for this device, the **Darstellung** (**Wie das Gerät**, the default, follows the
-  system while Zack runs; **Hell** and **Dunkel** stay; `ZACK_LOOK=dark|light` overrides it for screenshots), interface sounds and system notifications.
+- **Einstellungen** edits your profile, opens **Ansicht anpassen** and sets, for this device, interface sounds and
+  system notifications.
 - **Verlauf** filters the audit trail by project and actor, loads older entries, shows changes
   and restores the previous state with confirmation. A desk leads to what its agent did.
 - **Projekte** has a **Neues Projekt** button on the page.
@@ -290,6 +322,8 @@ shared the CLI credential. Sign in again on first launch of this release to crea
 | `ZACK_URL` | Override the default origin at runtime, useful for local development. |
 | `--mock` or `ZACK_MOCK=1` | Use an in-memory demo with German sample tasks, inbox cards and comments. |
 | `ZACK_PLAIN=1` | Select Rune’s CPU rendering path for the native window. Zack also selects it when GPU initialization fails. |
+| `ZACK_VIEW='{"design":"classic"}'` | The view for this run, as the web's `zack_view` cookie holds it; for screenshots and checks. |
+| `ZACK_LOOK=dark\|light` | The look for this run. |
 | `ZACK_GLASS=0` | Draw solid panes instead of glass that bends and blurs what lies behind it. |
 | `ZACK_DESKTOP_VERSION` | Version override for local update tests. Release builds use the shared product version. |
 | `ZACK_DOWNLOADS_URL` | Build-time release feed, matching the web server's public release base. |
@@ -305,11 +339,15 @@ shared the CLI credential. Sign in again on first launch of this release to crea
 | Linux | The compositor's or Rune's buttons, the bar drags the window. |
 | No GPU | Rune’s CPU path: the same chrome with solid panes. |
 
-The window paints its own ground on every platform: the brand's liquid chrome, blurred and tinted for the look
+The new design paints its own ground on every platform: the brand's liquid chrome, blurred and tinted for the look
 (`scripts/textures.py` makes the textures). Each pane is one lens over it (`src/gfx.rs`): it blurs, bends the ground at
 its edge and catches light there. The system's own window material is not used, since it would hide the chrome.
 
-With *Reduce transparency* on, the panes are solid; with *Reduce motion* on, springs become instant and nobody walks.
+Classic uses it, as before: system glass on macOS (`NSGlassEffectView` on macOS 26, vibrancy before), Mica on
+Windows 11 and the compositor's blur on Wayland where it is offered; elsewhere it paints its backdrop. A switch of the
+design turns the material on or off in the open window.
+
+With *Reduce transparency* on, the panes are solid and the system material is off; with *Reduce motion* on, springs become instant and nobody walks.
 Keyboard actions never animate.
 
 - **Fonts:** Instrument Sans and Geist Mono are bundled (`assets/fonts`, SIL OFL 1.1).
@@ -409,7 +447,8 @@ Ctrl means Cmd on macOS.
 
 - **Everywhere:** Ctrl+K or / opens the palette, C or Ctrl+N/Ctrl+T a new task, T the transcript form,
   Z undoes the last action, ? shows shortcuts, and Esc closes the topmost overlay.
-  Use G then a letter to navigate, Ctrl+1–4 for the bar's places and Ctrl+5–9 for Heute, Inbox, Team, Pinnwand and Zeit. Ctrl+Shift+O opens the current page in the browser.
+  Use G then a letter to navigate, Ctrl+1–4 for the bar's places and Ctrl+5–9 for Heute, Inbox, Team, Pinnwand and Zeit;
+  in Classic Ctrl+1–9 go down its sidebar. Shift+V opens Ansicht anpassen, [ narrows the navigation. Ctrl+Shift+O opens the current page in the browser.
 - **Context menus:** Right-click a row or card, or press the context-menu key or Shift+F10 on the
   focused item. Use arrows or type the beginning of a command to select it. Esc closes the menu.
 - **Lists:** Up/Down or J/K select, Space peeks, Enter opens details. X completes, S starts, B moves to Backlog. For a
@@ -458,6 +497,7 @@ Rune debug builds include snapshot and scripted input tooling. The smoke script 
 the mock scenes and checks them through the semantic tree. Pass `--task-drag` to run the focused
 task drop scenes and the adjacent board, product side, idea pipeline and wiki drag scenes.
 The full suite runs the scripted German checks and opens every registered scene in both languages.
+`--classic` runs it, or any focused part, in Classic; `--view` checks the switch between the designs.
 Use `--english-only --out <directory>` for just the English pass. The scripted checks exercise selection,
 completion, repeated keyboard creation, pointer swipe and undo, ↓ and ↑ through the pile, Weitergeben, answer
 keys, a card grouping three items (extend, then answer), a burst taken in part, undone and discarded, a

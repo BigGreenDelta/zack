@@ -96,6 +96,8 @@ pub const KEYS: &[Binding] = &[
     Binding { id: "search", keys: &["[Shift]+/"], label: messages::desktop_shortcuts_search, group: Group::Allgemein, scope: Scope::Keys },
     Binding { id: "help", keys: &["[Shift]+?"], label: messages::desktop_shortcuts_help, group: Group::Allgemein, scope: Scope::Keys },
     Binding { id: "undo", keys: &["$mod+z", "z"], label: messages::desktop_shortcuts_undo, group: Group::Allgemein, scope: Scope::Keys },
+    Binding { id: "view", keys: &["Shift+V"], label: messages::view_title, group: Group::Allgemein, scope: Scope::Keys }, // i18n-ignore: shortcut notation
+    Binding { id: "rail", keys: &["["], label: messages::view_slim, group: Group::Allgemein, scope: Scope::Keys },
     Binding { id: "close", keys: &["Escape"], label: messages::common_close, group: Group::Allgemein, scope: Scope::Always }, // i18n-ignore: shortcut notation
     Binding { id: "time.toggle", keys: &["Shift+T"], label: messages::desktop_shortcuts_timer, group: Group::Allgemein, scope: Scope::Keys }, // i18n-ignore: shortcut notation
     Binding { id: "transcript", keys: &["t"], label: messages::desktop_shortcuts_transcript, group: Group::Allgemein, scope: Scope::Keys },
