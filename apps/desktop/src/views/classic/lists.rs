@@ -193,7 +193,7 @@ pub fn meta_line(state: &State, task: &Task, board: bool) -> Option<El> {
     }
     facts.extend(time::task_row_meta(state, task, board));
     if let Some(decision) = &task.decision {
-        facts.push(label(&decision.label(), META, bernstein()).min_w(0.0).truncate());
+        facts.push(label(decision.label(), META, bernstein()).min_w(0.0).truncate());
     }
     let reason = task.blocker_text();
     let note = reason

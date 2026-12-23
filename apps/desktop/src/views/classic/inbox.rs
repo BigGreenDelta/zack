@@ -47,7 +47,7 @@ pub fn view(state: &State, look: Look) -> El {
                 .grow(1.0).min_w(0.0).h(32.0).px(10.0).gap(10.0).center_y().radius(999.0)
                 .hover_fill(fill_2())
                 .child(el().size(6.0, 6.0).radius(3.0).fill(glut()))
-                .child(label(m::inbox_waiting_line(&cards::title(waiting), &who), META_STRONG, text_2()).grow(1.0).min_w(0.0).truncate())
+                .child(label(m::inbox_waiting_line(cards::title(waiting), &who), META_STRONG, text_2()).grow(1.0).min_w(0.0).truncate())
                 .child(keycap("F"))
                 .child(label(m::inbox_waiting_forward(), META_STRONG, text_2()))
                 .on_press_tx(move |state: &mut State, _| { state.bring_card(&id); }),

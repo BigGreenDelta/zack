@@ -381,12 +381,18 @@ pub fn palette_entries(state: &State) -> Vec<Entry> {
             entries.push(Entry::Command(id, title));
         }
     }
-    let switch = if state.classic() { messages::view_to_glass() } else { messages::view_to_classic() };
-    for (id, title) in [("view", messages::view_title()), ("slim", messages::view_slim()), ("design", switch)] {
-        // "Classic" and "Neu" find the switch whichever is on.
-        if hit(title) || id == "design" && (hit(messages::view_classic()) || hit(messages::view_glass()) || hit(messages::view_design())) {
+    for (id, title) in [("view:panel", messages::view_title()), ("view:slim", messages::view_slim())] {
+        if hit(title) {
             entries.push(Entry::Command(id, title));
         }
+    }
+    // "Classic" and "Neu" find the switch whichever is on.
+    if [messages::view_to_glass(), messages::view_to_classic(), messages::view_design()].iter().any(|word| hit(word)) {
+        entries.push(if state.classic() {
+            Entry::Command("view:design", messages::view_to_glass())
+        } else {
+            Entry::Command("view:design", messages::view_to_classic())
+        });
     }
     if hit(messages::desktop_palette_transcript()) {
         entries.push(Entry::Command("transcript", messages::desktop_palette_transcript()));
@@ -510,9 +516,9 @@ pub fn run_palette(state: &mut State, index: usize, tx: &mut Tx) {
         }
         Entry::Command("transcript", _) => state.open_transcripts(tx),
         Entry::Command("help", _) => state.open_help(tx),
-        Entry::Command("view", _) => if !state.shell.view { state.toggle_view_panel(tx) },
-        Entry::Command("slim", _) => state.toggle_slim(tx),
-        Entry::Command("design", _) => state.switch_design(tx),
+        Entry::Command("view:panel", _) => if !state.shell.view { state.toggle_view_panel(tx) },
+        Entry::Command("view:slim", _) => state.toggle_slim(tx),
+        Entry::Command("view:design", _) => state.switch_design(tx),
         Entry::Command("new-doc", _) => state.wiki_new(tx),
         Entry::Command("new-idea", _) => state.open_quick_idea(tx),
         Entry::Command("new-win", _) => state.open_win_capture(None, None, tx),
