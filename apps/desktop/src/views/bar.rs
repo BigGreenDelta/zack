@@ -126,7 +126,7 @@ fn segment_frame(key: &str, caption: &str, help: &str, active: bool) -> El {
         .radius(999.0)
         .hover_fill(fill_1())
         .focus_ring(2.0, 0.0, strom().alpha(0.7));
-    if active { button.fill(contrast().alpha(theme::pick(0.14, 0.1))) } else { button }
+    if active { button.fill(theme::chosen(0.14)) } else { button }
 }
 
 /// A page's tabs, with the rare views behind "…" at the end. When one of those is open the last

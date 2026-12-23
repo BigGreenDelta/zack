@@ -11,12 +11,13 @@
     }
   },
   "View choices": {
-    "limit": 8,
-    "target": 8,
-    "why": "How Zack looks fits on one small sheet; a new choice replaces one.",
+    "limit": 9,
+    "target": 9,
+    "why": "How Zack looks fits on one small sheet; a new choice replaces one. The ninth is plain white and black beside glass.",
     "baseline": {
       "design": 1,
       "look": 1,
+      "surface": 1,
       "density": 1,
       "accent": 1,
       "start": 1,

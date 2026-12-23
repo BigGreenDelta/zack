@@ -201,7 +201,7 @@ export function AppShell({ children }: { children: ReactNode }) {
   useLastPlace();
   const view = useView();
   const classic = view.design === "classic";
-  useLens(!classic);
+  useLens(!classic && !view.plain);
   const ideas = useAreaOn("ideas");
   const asse = useAreaOn("asse");
   const path = useLocation({ select: (location) => location.pathname });

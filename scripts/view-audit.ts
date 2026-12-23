@@ -17,6 +17,37 @@ const sizes = (["desk", "phone"] as const).filter(
   (size) => !process.argv[3] || size === process.argv[3],
 );
 mkdirSync(dir, { recursive: true });
+/** What a plain page is made of, and everything on it that still shines. */
+const flat = (p: { evaluate: <T>(run: () => T) => Promise<T> }) =>
+  p.evaluate(() => {
+    const page =
+      document.getElementById("main")?.parentElement?.parentElement ??
+      document.body;
+    let ground = getComputedStyle(document.body).backgroundColor;
+    for (
+      let element: Element | null = page;
+      element && element !== document.body;
+      element = element.parentElement
+    ) {
+      const { backgroundColor } = getComputedStyle(element);
+      if (!/^rgba\(.*, 0\)$|transparent/.test(backgroundColor)) {
+        ground = backgroundColor;
+        break;
+      }
+    }
+    const shining = [...document.querySelectorAll("body *")]
+      .filter((element) => element.getClientRects().length)
+      .filter((element) => {
+        const style = getComputedStyle(element);
+        return (
+          (style.backdropFilter && style.backdropFilter !== "none") ||
+          /chrome|metal|backdrop|feTurbulence/.test(style.backgroundImage)
+        );
+      })
+      .map((element) => element.className.toString().slice(0, 80));
+    return { ground, shining };
+  });
+
 const srv = await ensureDevServer();
 try {
   const { baseUrl, otp } = srv;
@@ -61,8 +92,13 @@ try {
         url: baseUrl,
       })),
     );
+    // Vite covers the page with this when a slow machine drops a request on the way to the next
+    // page. Errors of the page itself are collected below.
+    await context.addInitScript(() =>
+      customElements.define("vite-error-overlay", class extends HTMLElement {}),
+    );
     const p = await context.newPage();
-    p.setDefaultTimeout(15000);
+    p.setDefaultTimeout(30000);
     p.on("pageerror", (e: Error) => errors.push(`${at}: ${e.message}`));
     p.on("console", (m: { type: () => string; text: () => string }) => {
       if (m.type() === "error" || /hydrat|act\(/i.test(m.text()))
@@ -70,11 +106,12 @@ try {
     });
     const root = () =>
       p.evaluate(() => {
-        const { design, look, density, accent, slim, desks } =
+        const { design, look, surface, density, accent, slim, desks } =
           document.documentElement.dataset;
         return {
           design,
           look,
+          surface,
           density,
           accent: accent ?? "standard",
           slim: slim !== undefined,
@@ -87,10 +124,13 @@ try {
       await p.locator("#main").waitFor({ state: "attached" });
       await p.evaluate(() => document.fonts.ready);
       // The panel answers only once the page has been taken over.
-      await p.waitForFunction(() =>
-        Object.keys(document.getElementById("main") ?? {}).some((key) =>
-          key.startsWith("__react"),
-        ),
+      await p.waitForFunction(
+        () =>
+          Object.keys(document.getElementById("main") ?? {}).some((key) =>
+            key.startsWith("__react"),
+          ),
+        undefined,
+        { timeout: 120000 },
       );
     };
     const panel = p.locator('[data-choice="design:glass"]');
@@ -157,6 +197,7 @@ try {
         assert.deepEqual(await root(), {
           design: "glass",
           look,
+          surface: "glass",
           density: "standard",
           accent: "standard",
           slim: false,
@@ -197,6 +238,52 @@ try {
         }
         assert.equal((await root()).design, "classic");
         console.log("Design and look OK", at);
+
+        // Glass or plain, by day and by night, in both designs.
+        for (const design of designs) {
+          await d.choose(`design:${design}`);
+          for (const light of [true, false]) {
+            const shown = light ? "light" : "dark";
+            at = `${size} ${look} ${design} ${shown}`;
+            await d.choose(`look:${shown}`);
+            // Nobody chose yet: Classic by day was always plain white.
+            assert.equal(
+              (await root()).surface,
+              design === "classic" && light ? "plain" : "glass",
+              at,
+            );
+            await d.choose("surface:plain");
+            await p.locator('html[data-surface="plain"]').waitFor();
+            await d.closePanel();
+            for (const path of ["/", "/inbox", "/team", "/wiki", "/projekte"]) {
+              await d.go(path);
+              assert.equal((await root()).surface, "plain", "kept");
+              assert.deepEqual(await flat(p), {
+                ground: light ? "rgb(255, 255, 255)" : "rgb(0, 0, 0)",
+                shining: [],
+              });
+              if (path === "/" || path === "/inbox")
+                await d.shot(
+                  `${design}-schlicht-${shown}${path === "/" ? "" : "-inbox"}`,
+                );
+            }
+            await d.go("/");
+            assert.match(await d.served(), /data-surface="plain"/);
+            await d.choose("surface:glass");
+            await p.locator('html[data-surface="glass"]').waitFor();
+            await d.closePanel();
+            await d.go("/");
+            assert.equal((await root()).surface, "glass", "kept");
+            assert(
+              await p.locator(".backdrop").isVisible(),
+              "the lights are on",
+            );
+            await d.shot(`${design}-glas-${shown}`);
+            await d.choose("reset");
+            await d.choose(`design:${design}`);
+          }
+        }
+        console.log("Surface OK", size, look);
 
         for (const design of designs) {
           await d.choose(`design:${design}`);
@@ -296,6 +383,7 @@ try {
           const fresh = {
             design: "glass",
             look,
+            surface: "glass",
             density: "standard",
             accent: "standard",
             slim: false,

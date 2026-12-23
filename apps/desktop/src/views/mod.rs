@@ -85,9 +85,9 @@ pub fn icon(glyph: &'static Icon, size: f32, color: Color) -> El {
 #[derive(Clone, Copy)]
 pub struct Look {
     /// The glass refracts what is behind it. Without it (the CPU path, *Reduce transparency*,
-    /// `ZACK_GLASS=0`) panes are solid.
+    /// `ZACK_GLASS=0`) panes are solid, and so is the plain surface.
     pub blur: bool,
-    /// The system draws real material behind the window: Classic only, whose dark look is see-through.
+    /// The system draws real material behind the window: under Classic's glass only.
     pub vibrancy: bool,
     pub reduced: bool,
     /// What the page's pane is wide.
@@ -105,8 +105,11 @@ impl Look {
     pub fn of(state: &State, cx: &Cx<State>) -> Self {
         let view = state.view();
         let reduced_transparency = cx.system_reduced_transparency();
-        let blur = crate::glass() && !cx.renderer_kind().is_cpu() && !reduced_transparency;
-        theme::settle(&view, view.look.is_dark(cx.system_dark()), blur);
+        state.system_dark.set(cx.system_dark());
+        let dark = view.look.is_dark(cx.system_dark());
+        let glass = view.shown_surface(dark) == crate::view::Surface::Glass;
+        let blur = glass && crate::glass() && !cx.renderer_kind().is_cpu() && !reduced_transparency;
+        theme::settle(&view, dark, blur);
         let reduced = cx.is_reduced_motion();
         state.sound_engine.set_reduced_motion(reduced);
         let (window, height) = cx.window_size();
@@ -125,7 +128,7 @@ impl Look {
         };
         Self {
             blur,
-            vibrancy: classic && theme::dark() && material && !reduced_transparency,
+            vibrancy: classic && glass && material && !reduced_transparency,
             reduced,
             width: (work - if classic { 0.0 } else { 2.0 * frame::MARGIN } - pile).max(0.0),
             work,
@@ -718,7 +721,7 @@ pub const SCENES: &[(&str, fn(&mut State))] = &[
 ];
 
 /// The window's ground: the brand's liquid chrome, and right above it the copy every pane of
-/// glass refracts.
+/// glass refracts. Plain white or black without the glass.
 pub fn window(state: &State, look: Look, root: El) -> El {
     if theme::is_classic() {
         return classic::window(state, look, root);

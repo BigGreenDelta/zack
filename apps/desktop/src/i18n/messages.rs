@@ -11832,7 +11832,7 @@ pub fn view_device_in(l: Lang) -> &'static str { match l { Lang::En => "Applies 
 pub fn view_device() -> &'static str { view_device_in(lang()) }
 pub fn view_glass_in(l: Lang) -> &'static str { match l { Lang::En => "New", Lang::De => "Neu" } }
 pub fn view_glass() -> &'static str { view_glass_in(lang()) }
-pub fn view_glass_hint_in(l: Lang) -> &'static str { match l { Lang::En => "Liquid Glass", Lang::De => "Liquid Glass" } }
+pub fn view_glass_hint_in(l: Lang) -> &'static str { match l { Lang::En => "Since 0.10", Lang::De => "Seit 0.10" } }
 pub fn view_glass_hint() -> &'static str { view_glass_hint_in(lang()) }
 pub fn view_look_in(l: Lang) -> &'static str { match l { Lang::En => "Look", Lang::De => "Helligkeit" } }
 pub fn view_look() -> &'static str { view_look_in(lang()) }
@@ -11858,6 +11858,12 @@ pub fn view_start_all_in(l: Lang) -> &'static str { match l { Lang::En => "All t
 pub fn view_start_all() -> &'static str { view_start_all_in(lang()) }
 pub fn view_start_day_in(l: Lang) -> &'static str { match l { Lang::En => "My day", Lang::De => "Mein Tag" } }
 pub fn view_start_day() -> &'static str { view_start_day_in(lang()) }
+pub fn view_surface_in(l: Lang) -> &'static str { match l { Lang::En => "Surface", Lang::De => "Oberfläche" } }
+pub fn view_surface() -> &'static str { view_surface_in(lang()) }
+pub fn view_surface_glass_in(l: Lang) -> &'static str { match l { Lang::En => "Glass", Lang::De => "Glas" } }
+pub fn view_surface_glass() -> &'static str { view_surface_glass_in(lang()) }
+pub fn view_surface_plain_in(l: Lang) -> &'static str { match l { Lang::En => "Plain", Lang::De => "Schlicht" } }
+pub fn view_surface_plain() -> &'static str { view_surface_plain_in(lang()) }
 pub fn view_title_in(l: Lang) -> &'static str { match l { Lang::En => "Customize view", Lang::De => "Ansicht anpassen" } }
 pub fn view_title() -> &'static str { view_title_in(lang()) }
 pub fn view_to_classic_in(l: Lang) -> &'static str { match l { Lang::En => "Switch to Classic", Lang::De => "Zu Classic wechseln" } }

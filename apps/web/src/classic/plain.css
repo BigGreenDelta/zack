@@ -1,0 +1,267 @@
+/*
+ * Classic without the glass: flat white, or flat and truly black. No lights
+ * or grain, no blur, no chrome texture; the lights keep their meanings, toned
+ * for the ground. The ink on white is light.css.
+ */
+
+:root[data-surface="plain"][data-look="dark"] {
+  --color-ink: #000;
+  --color-bg: #000;
+  --color-surface: rgb(255 255 255 / 0.05);
+  --color-raised: #121212;
+  --color-well: rgb(255 255 255 / 0.045);
+  --color-fill-1: rgb(255 255 255 / 0.045);
+  --color-fill-2: rgb(255 255 255 / 0.075);
+  --color-fill-3: rgb(255 255 255 / 0.12);
+  --color-line: rgb(255 255 255 / 0.12);
+  --color-line-strong: rgb(255 255 255 / 0.2);
+  --color-text: #ebebea;
+  --color-text-2: rgb(255 255 255 / 0.66);
+  --color-text-3: rgb(255 255 255 / 0.5);
+  /*
+   * What you press is a solid light Strom with dark ink on it: 7.4:1 for the
+   * label, and still 6:1 for a hint at 90 %. White on Strom was 3:1.
+   */
+  --color-on-chrome: #0b111a;
+  --color-strom-solid: #60a8e8;
+
+  --color-strom: #529cca;
+  --color-glut: #e5534b;
+  --color-bernstein: #dfab45;
+  --color-minze: #4dab9a;
+  --color-silber: #c8c8c6;
+  --color-ok: #4dab9a;
+  --color-warn: #dfab45;
+  --color-danger: #e5534b;
+  --color-chrome: #c8c8c6;
+  --color-gold: #e5534b;
+  --color-rose: #e07aa0;
+  --color-gunmetal: #9b9b9b;
+
+  --color-contrast: #fff;
+  --color-glut-ink: #f0877f;
+  --color-glut-ink-soft: #f3aaa4;
+  --color-strom-ink: #9cc6e4;
+  --color-sheet: #121212;
+  --color-popover: #1a1a1a;
+  --color-scrim: rgb(0 0 0);
+  --color-control: rgb(255 255 255 / 0.07);
+  --color-control-hover: rgb(255 255 255 / 0.11);
+  --color-control-active: rgb(255 255 255 / 0.05);
+  --color-well-focus: rgb(255 255 255 / 0.06);
+  --color-lane: rgb(255 255 255 / 0.025);
+  --color-deep: #000;
+  --color-glut-deep: rgb(229 83 75 / 0.16);
+
+  /*
+   * Elevation like a lit desk at night: a crisp hairline, a short contact
+   * shadow and a long soft one. Raised surfaces catch a faint top edge.
+   */
+  --shadow-float:
+    0 0 0 1px rgb(255 255 255 / 0.07), 0 1px 2px rgb(0 0 0 / 0.4),
+    0 10px 28px -10px rgb(0 0 0 / 0.65);
+  --shadow-sheet:
+    0 0 0 1px rgb(255 255 255 / 0.08), 0 2px 6px rgb(0 0 0 / 0.35),
+    0 28px 64px -18px rgb(0 0 0 / 0.75);
+  --look-top-edge: inset 0 1px 0 rgb(255 255 255 / 0.06);
+  --color-lamp: #dfab45;
+
+  --fig-h: #f2f2f1;
+  --fig-f: #8f8f8d;
+  --fig-b: #b9b9b7;
+  --fig-m: #858583;
+  --fig-d: #6b6b69;
+  --fig-c: #525250;
+  --fig-o: #5c5c5a;
+}
+:root[data-surface="plain"][data-look="dark"] ::selection {
+  background: rgb(82 156 202 / 0.42);
+}
+
+:root[data-surface="plain"] {
+  --rim: none;
+  --grain: none;
+  --pane-depth: 0 0 #0000;
+  --card-face: var(--color-raised);
+  --card-shadow: var(--shadow-sheet);
+  --vignette: none;
+  --vignette-wide: none;
+  /* No liquid glass: no sheen, no specular line, no refraction. */
+  --specular: 0 0 #0000;
+  --sheen: none;
+  --refract: 0 0 #0000;
+}
+
+/*
+ * The glass utilities read these (classic.css); unset, they keep the glass.
+ * Variables reach every variant of a utility (`md:glass-smoke`,
+ * `data-[status=active]:glass-lit`).
+ */
+:root[data-surface="plain"] {
+  --look-glass-clear-background-color: var(--color-bg);
+  --look-glass-clear-background-image: none;
+  --look-glass-smoke-background-color: var(--color-bg);
+  --look-glass-smoke-background-image: none;
+  --look-glass-sheet-background-color: var(--color-raised);
+  --look-glass-sheet-wk-backdrop-filter: none;
+  --look-glass-sheet-backdrop-filter: none;
+  --look-glass-sheet-background-image: none;
+  --look-glass-sheet-box-shadow: var(--look-top-edge), var(--shadow-sheet);
+  --look-glass-background-color: var(--color-raised);
+  --look-glass-wk-backdrop-filter: none;
+  --look-glass-backdrop-filter: none;
+  --look-glass-box-shadow: var(--look-top-edge), var(--shadow-sheet);
+  --look-glass-float-background-color: var(--color-raised);
+  --look-glass-float-wk-backdrop-filter: none;
+  --look-glass-float-backdrop-filter: none;
+  --look-glass-float-background-image: none;
+  --look-glass-float-box-shadow: var(--look-top-edge), var(--shadow-float);
+  --look-glass-tile-background-color: var(--color-surface);
+  --look-glass-tile-background-image: none;
+  --look-glass-tile-box-shadow: inset 0 0 0 1px var(--color-line);
+  --look-glass-lit-background-image: linear-gradient(
+    var(--color-fill-2),
+    var(--color-fill-2)
+  );
+  --look-glass-lit-box-shadow: var(--look-top-edge);
+  --look-well-box-shadow: inset 0 0 0 1px var(--color-line);
+  --look-glass-chip-box-shadow: inset 0 0 0 1px var(--color-line);
+}
+
+/*
+ * What you press by day and on a plain ground: a flat button in Strom.
+ * Polished chrome is for the night.
+ */
+:root:is([data-look="light"], [data-surface="plain"]) {
+  --look-segmented-background-color: var(--color-fill-1);
+  --look-segment-background-image: linear-gradient(
+    rgb(from var(--color-contrast) r g b / 0.14),
+    rgb(from var(--color-contrast) r g b / 0.14)
+  );
+  --look-segment-box-shadow:
+    0 1px 2px rgb(0 0 0 / 0.12), inset 0 0 0 1px var(--color-line);
+  /* Chrome is what you press: in the plain looks a flat button in Strom. */
+  --look-chrome-background-color: var(--color-strom-solid);
+  --look-chrome-background-image: none;
+  --look-chrome-box-shadow: none;
+  --look-chrome-face-background-color: var(--color-strom-solid);
+  --look-chrome-face-background-image: none;
+  --look-chrome-face-box-shadow: none;
+  --look-chrome-orb-background-color: var(--color-strom-solid);
+  --look-chrome-orb-background-image: none;
+  --look-chrome-orb-box-shadow: none;
+  --look-text-lit-background: none;
+  --look-text-lit-color: var(--color-text);
+  --wordmark-top: var(--color-text);
+  --wordmark-bottom: var(--color-text);
+  --wordmark-shadow: none;
+}
+
+@layer utilities {
+  /* A suggestion waits quietly for its person: a neutral box, not an alarm. */
+  :root:is([data-look="light"], [data-surface="plain"]) .wiki-suggestion {
+    background: var(--color-surface);
+    box-shadow: inset 0 0 0 1px var(--color-line-strong);
+  }
+  :where(:root[data-surface="plain"]) .rim::before {
+    content: none;
+  }
+}
+
+@layer components {
+  :root[data-surface="plain"] .backdrop {
+    display: none;
+  }
+  :root[data-surface="plain"] body {
+    background: var(--color-bg);
+  }
+  /* Like a notebook: by day the rail on a slightly deeper ground, at night on the same black. */
+  @media (min-width: 768px) {
+    :root[data-surface="plain"] body {
+      background: var(--color-deep);
+    }
+  }
+  :root[data-surface="plain"]
+    :is(.state-ring[data-state="doing"], .state-ring[data-state="review"]) {
+    filter: none;
+  }
+  /* Lights keep their meaning, without the glow around them. */
+  :root[data-surface="plain"] .state-ring[data-state="doing"] {
+    box-shadow: inset 0 0 0 1.6px var(--color-strom);
+  }
+  :root[data-surface="plain"] .state-ring[data-state="review"] {
+    box-shadow: inset 0 0 0 1.6px var(--color-glut);
+  }
+  :root[data-surface="plain"] .live-dot {
+    box-shadow: none;
+  }
+  :root[data-surface="plain"] .bead {
+    background: var(--h);
+    box-shadow: none;
+  }
+  /* The wiki like a notebook: flat code, flat blocks, a plain filled check. */
+  :root[data-surface="plain"] :is(.wiki-code, .wiki-prose pre) {
+    background: var(--color-fill-1);
+    box-shadow: none;
+    border-radius: 8px;
+  }
+  :root[data-surface="plain"] .wiki-block {
+    background-image: none;
+    background-color: var(--color-surface);
+    box-shadow: inset 0 0 0 1px var(--color-line);
+    border-radius: 10px;
+  }
+  :root[data-surface="plain"] .wiki-prose input[type="checkbox"] {
+    border-radius: 4px;
+  }
+  :root[data-surface="plain"] .wiki-prose input[type="checkbox"]:checked {
+    background: var(--color-strom);
+    box-shadow: none;
+  }
+  :root[data-surface="plain"] :is(.edge-glut, .edge-bernstein) {
+    box-shadow: none;
+  }
+  :root[data-surface="plain"] .edge-glut {
+    background: var(--color-glut);
+  }
+  :root[data-surface="plain"] .edge-bernstein {
+    background: var(--color-bernstein);
+  }
+  :root[data-surface="plain"] .metal-sheen::after {
+    content: none;
+  }
+  /* Done is a filled check, not a drop of chrome. */
+  :root:is([data-look="light"], [data-surface="plain"])
+    .state-ring[data-state="done"] {
+    background: var(--color-strom-solid);
+    box-shadow: none;
+    color: var(--color-on-chrome);
+  }
+  :root:is([data-look="light"], [data-surface="plain"])
+    .state-ring[data-state="done"]::after {
+    content: none;
+  }
+}
+
+/*
+ * Key caps on a solid Strom button read in the button's own ink, on a
+ * translucent plate of it, never dark grey on blue. Unlayered, so it wins
+ * over the chrome key caps the component sets for "Glut im Glas".
+ */
+:root:is([data-look="light"], [data-surface="plain"])
+  :is(.chrome-face, .chrome-orb, .chrome)
+  kbd {
+  background: rgb(from var(--color-on-chrome) r g b / 0.18);
+  color: var(--color-on-chrome);
+  box-shadow: inset 0 0 0 1px rgb(from var(--color-on-chrome) r g b / 0.28);
+}
+
+/* The dock and the peek on paper: solid surfaces with a crisp hairline. */
+:root[data-surface="plain"] .peek-sheet {
+  background-color: var(--color-raised);
+}
+:root[data-surface="plain"] .dock-pane {
+  background-color: var(--color-raised);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}

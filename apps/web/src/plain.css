@@ -1,0 +1,128 @@
+/*
+ * The new design without the glass: pure white, or pure black. The same
+ * frame, sizes, ink and signals, but nothing lies behind the page, nothing
+ * shines through and no metal: a pane is the ground itself with a hairline,
+ * a key is flat, and the one answer that is meant is solid ink.
+ */
+:root[data-surface="plain"] {
+  --color-ink: #000;
+  --color-bg: #000;
+  --color-raised: #111113;
+  --color-sheet: #111113;
+  --color-popover: #19191b;
+  --color-deep: #000;
+  --color-surface: rgb(255 255 255 / 0.05);
+  --color-fill-1: rgb(255 255 255 / 0.065);
+  --color-fill-2: rgb(255 255 255 / 0.11);
+  --color-fill-3: rgb(255 255 255 / 0.16);
+  --color-line: rgb(255 255 255 / 0.13);
+  --color-line-strong: rgb(255 255 255 / 0.22);
+  --color-well: rgb(255 255 255 / 0.06);
+  --color-well-focus: rgb(255 255 255 / 0.03);
+  /* Nothing has a colour of its own here: what is on is ink. */
+  --color-strom: var(--accent-dark, #f1f2f4);
+  --color-strom-ink: var(--accent-dark, #f1f2f4);
+  --color-strom-solid: var(--accent-dark, #f1f2f4);
+  --knob: #0a0b0d;
+  --color-text-2: #b4b8bf;
+  --color-text-3: #979ba3;
+
+  --pane: var(--color-bg);
+  --pane-dense: #0d0d0e;
+  --pane-solid: var(--color-raised);
+  --card-face: #0d0d0e;
+  --edge: var(--color-line);
+  --shine: transparent;
+  --glass-rim: inset 0 0 0 1px var(--color-line);
+  --pane-shadow: 0 0 #0000;
+  --frost: none;
+  --rim: none;
+  --rim-top: none;
+  --sheen: none;
+  --refract: 0 0 #0000;
+  --grain: none;
+  --vignette: none;
+  --vignette-wide: none;
+
+  --lit-edge: transparent;
+  --brush: none;
+  --key-top: var(--color-fill-1);
+  --key-bottom: var(--color-fill-1);
+  --key-edge: transparent;
+  --key-specular: transparent;
+  --key-light: transparent;
+  --key-shadow: inset 0 0 0 1px var(--color-line-strong);
+  --chosen-top: var(--color-fill-3);
+  --chosen-bottom: var(--color-fill-3);
+  --chosen-shadow: 0 0 #0000;
+  /* Solid ink, or the solid accent. */
+  --face: var(--accent-dark, #f1f2f4);
+  --polished: linear-gradient(var(--face), var(--face));
+  --polished-shadow: 0 0 #0000;
+  --color-on-chrome: #0a0b0d;
+
+  --wordmark-top: var(--color-text);
+  --wordmark-bottom: var(--color-text);
+  --wordmark-shadow: none;
+}
+:root[data-surface="plain"][data-look="light"] {
+  --color-ink: #fff;
+  --color-bg: #fff;
+  --color-raised: #fff;
+  --color-sheet: #fff;
+  --color-popover: #fff;
+  --color-deep: #fff;
+  --color-surface: rgb(23 24 27 / 0.03);
+  --color-fill-1: rgb(23 24 27 / 0.045);
+  --color-fill-2: rgb(23 24 27 / 0.075);
+  --color-fill-3: rgb(23 24 27 / 0.11);
+  --color-line: rgb(23 24 27 / 0.12);
+  --color-line-strong: rgb(23 24 27 / 0.2);
+  --color-well: rgb(23 24 27 / 0.035);
+  --color-well-focus: #fff;
+  --color-strom: var(--accent-light, #17181b);
+  --color-strom-ink: var(--accent-light, #17181b);
+  --color-strom-solid: var(--accent-light, #17181b);
+  --knob: #fff;
+  --color-text-2: #44484f;
+  --color-text-3: #5c6169;
+
+  --pane-dense: #fff;
+  --card-face: #fff;
+  --pane-solid: #fff;
+  --chosen-top: #fff;
+  --chosen-bottom: #fff;
+  --chosen-shadow:
+    inset 0 0 0 1px var(--color-line), 0 1px 2px rgb(23 24 27 / 0.1);
+  --face: var(--accent-light, #17181b);
+  --color-on-chrome: #fff;
+  /* The card on the pile is the one thing that stands off the page. */
+  --card-shadow:
+    inset 0 0 0 1px var(--color-line), 0 14px 30px -20px rgb(23 24 27 / 0.32);
+}
+
+@layer components {
+  :root[data-surface="plain"] .backdrop {
+    display: none;
+  }
+  :root[data-surface="plain"] body {
+    background: var(--color-bg);
+  }
+}
+@layer utilities {
+  :where(:root[data-surface="plain"]) .rim::before {
+    content: none;
+  }
+}
+/* Key caps on solid ink read in the key's own colour. */
+:root[data-surface="plain"] :is(.chrome-face, .chrome-orb, .chrome) kbd {
+  background: rgb(from var(--color-on-chrome) r g b / 0.16);
+  color: var(--color-on-chrome);
+  box-shadow: none;
+}
+@media (prefers-contrast: more) {
+  :root[data-surface="plain"] {
+    --color-line: rgb(from var(--color-contrast) r g b / 0.3);
+    --color-line-strong: rgb(from var(--color-contrast) r g b / 0.5);
+  }
+}

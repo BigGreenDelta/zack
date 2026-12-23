@@ -6,6 +6,12 @@ All notable changes to Zack are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.12.0] - 2026-12-23
+
+- **Surface** is a new choice in **Customize view** (`Shift+V`), on the web and in the desktop app: **Glass** or **Plain**. Plain is pure white by day and pure black at night, with no picture, blur, chrome or glow behind anything. It works in both designs, changes at once, stays on that device, and **Reset** puts it back.
+- Classic has its plain night again, which 0.10 had left out, now on true black. By day Classic can also be glass; unless you choose, it stays the plain white it always was.
+- On light and plain ground the download page writes Zack in ink instead of silver, which was hard to read there.
+
 ## [0.11.1] - 2026-12-23
 
 - Dragging a task in Classic on the desktop app no longer shows the new design's shelf as well. Classic drops it on its own places: the sidebar and the foot of Today.

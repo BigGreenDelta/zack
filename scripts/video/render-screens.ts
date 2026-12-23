@@ -77,6 +77,18 @@ const SCREENS: Screen[] = [
     },
   },
   {
+    id: "schlicht",
+    sizes: both,
+    route: () => "/",
+    view: { surface: "plain" },
+  },
+  {
+    id: "schlicht-hell",
+    sizes: both,
+    route: () => "/",
+    view: { surface: "plain", look: "light" },
+  },
+  {
     id: "classic",
     sizes: both,
     route: () => "/",
@@ -87,6 +99,12 @@ const SCREENS: Screen[] = [
     sizes: both,
     route: () => "/",
     view: { design: "classic", look: "light" },
+  },
+  {
+    id: "classic-schlicht",
+    sizes: both,
+    route: () => "/",
+    view: { design: "classic", surface: "plain" },
   },
   {
     id: "classic-inbox",

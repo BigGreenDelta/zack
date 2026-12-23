@@ -6,8 +6,8 @@ let queue: Promise<unknown> = Promise.resolve();
 let sequence = 0;
 const cache = new Map<string, MermaidResult>();
 
-/** Whose colours a diagram takes: Classic's dark has some of its own. */
-export type Ground = "light" | "dark" | "night";
+/** Whose colours a diagram takes: plain black and Classic's night have their own. */
+export type Ground = "light" | "dark" | "black" | "night";
 
 /** Glass over Classic's night: nodes are tinted panes with a cool edge. */
 const night = {
@@ -67,10 +67,23 @@ const colours = (dark: boolean) => {
   };
 };
 
+/** The same boxes on a truly black page. */
+const black = {
+  ...colours(true),
+  mainBkg: "#161617",
+  primaryColor: "#161617",
+  secondaryColor: "#1d1d1f",
+  tertiaryColor: "#0d0d0e",
+  clusterBkg: "#0d0d0e",
+  edgeLabelBackground: "#0d0d0e",
+  actorBkg: "#161617",
+};
+
 /** What <html> says (settings/view.ts), read when a diagram renders. */
 function currentGround(): Ground {
-  const { look, design } = document.documentElement.dataset;
+  const { look, design, surface } = document.documentElement.dataset;
   if (look === "light") return "light";
+  if (surface === "plain") return "black";
   return design === "classic" ? "night" : "dark";
 }
 
@@ -101,7 +114,11 @@ function configure(mermaid: Mermaid, ground: Ground, flow = false) {
     themeVariables: {
       fontSize: "14.5px",
       background: "transparent",
-      ...(ground === "night" ? night : colours(ground === "dark")),
+      ...(ground === "night"
+        ? night
+        : ground === "black"
+          ? black
+          : colours(ground === "dark")),
     },
   });
 }

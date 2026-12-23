@@ -211,7 +211,8 @@ function followPointer() {
   };
 }
 
-/** Mount once, in the app's frame. Classic's glass is flat: `on` is false. */
+/** Mount once, in the app's frame. Classic's glass is flat and
+ * a plain surface has none: `on` is false. */
 export function useLens(on: boolean) {
   useEffect(() => {
     if (!on) return;

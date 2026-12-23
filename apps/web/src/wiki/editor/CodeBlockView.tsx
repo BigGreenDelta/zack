@@ -69,8 +69,15 @@ function Mermaid({ source, onEdit }: { source: string; onEdit: () => void }) {
   const settled = useSettled(source, 250);
   const [result, setResult] = useState<MermaidResult | null>(null);
   // Drawn in the look's colours, and again when the look changes.
-  const { design, shown } = useView();
-  const ground = design === "classic" && shown === "dark" ? "night" : shown;
+  const { design, shown, plain } = useView();
+  const ground =
+    shown === "light"
+      ? "light"
+      : plain
+        ? "black"
+        : design === "classic"
+          ? "night"
+          : "dark";
   useEffect(() => {
     if (!seen) return;
     let live = true;

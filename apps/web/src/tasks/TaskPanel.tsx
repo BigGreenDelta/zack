@@ -501,7 +501,7 @@ function PanelContent({ task }: { task: TaskDetail }) {
       {/* The project's light falls in from the top corner. */}
       <span
         aria-hidden="true"
-        className="pointer-events-none absolute inset-x-0 top-0 h-72 bg-[radial-gradient(80%_100%_at_85%_-20%,color-mix(in_oklab,var(--h)_30%,transparent),transparent_72%)] [:root[data-look]_&]:hidden"
+        className="pointer-events-none absolute inset-x-0 top-0 h-72 bg-[radial-gradient(80%_100%_at_85%_-20%,color-mix(in_oklab,var(--h)_30%,transparent),transparent_72%)] glass:hidden [:root[data-surface=plain]_&]:hidden"
         style={
           {
             "--h": project ? projects.hue(project.slug) : "var(--color-strom)",

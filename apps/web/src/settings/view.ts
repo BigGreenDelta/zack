@@ -4,6 +4,7 @@ import {
   choose,
   isDefault,
   parseChoices,
+  shownSurface,
   type View,
   viewOf,
 } from "@zack/core/view";
@@ -32,12 +33,18 @@ const LIGHT = "(prefers-color-scheme: light)";
 
 export type ShownLook = "dark" | "light";
 /** Everything that applies now, and whether light or dark is on screen. */
-export type Shown = View & { shown: ShownLook; chosen: boolean };
+export type Shown = View & {
+  shown: ShownLook;
+  /** Flat white or black is on screen, not glass. */
+  plain: boolean;
+  chosen: boolean;
+};
 
 /** The browser's own bars around the app follow the ground colour. */
 const grounds = {
   glass: { dark: "#0c0d10", light: "#dfe3e9" },
-  classic: { dark: "#04050b", light: "#ffffff" },
+  classic: { dark: "#04050b", light: "#e9eef9" },
+  plain: { dark: "#000000", light: "#ffffff" },
 };
 
 export const viewCookie = COOKIE;
@@ -46,7 +53,7 @@ export const viewCookie = COOKIE;
  * Runs in <head> before the body paints: only the browser knows whether the
  * device is light or dark, and what it kept before there was a cookie.
  */
-export const lookScript = `(function(){var r=document.documentElement,l=r.dataset.look0;if(!l){try{l=localStorage.getItem("${OLD_LOOK}")}catch(e){}}if(l!=="dark"&&l!=="light")l=matchMedia("${LIGHT}").matches?"light":"dark";r.dataset.look=l;var g=${JSON.stringify(grounds)}[r.dataset.design]||{},m=document.querySelector('meta[name="theme-color"]');if(m&&g[l])m.content=g[l]})()`;
+export const lookScript = `(function(){var r=document.documentElement,l=r.dataset.look0;if(!l){try{l=localStorage.getItem("${OLD_LOOK}")}catch(e){}}if(l!=="dark"&&l!=="light")l=matchMedia("${LIGHT}").matches?"light":"dark";r.dataset.look=l;if(!r.dataset.surface0)r.dataset.surface=r.dataset.design==="classic"&&l==="light"?"plain":"glass";var g=${JSON.stringify(grounds)}[r.dataset.surface==="plain"?"plain":r.dataset.design]||{},m=document.querySelector('meta[name="theme-color"]');if(m&&g[l])m.content=g[l]})()`;
 
 const read = (storage: () => string | null | undefined) => {
   try {
@@ -213,9 +220,11 @@ export function useRootView(initial: Choices): Shown {
   );
   const view = useMemo((): Shown => {
     const view = viewOf(choices);
+    const shown = view.look === "auto" ? device : view.look;
     return {
       ...view,
-      shown: view.look === "auto" ? device : view.look,
+      shown,
+      plain: shownSurface(view, shown) === "plain",
       chosen: !isDefault(choices),
     };
   }, [choices, device]);
@@ -226,8 +235,11 @@ export function useRootView(initial: Choices): Shown {
   useEffect(() => {
     document
       .querySelector('meta[name="theme-color"]')
-      ?.setAttribute("content", grounds[view.design][view.shown]);
-  }, [view.design, view.shown]);
+      ?.setAttribute(
+        "content",
+        grounds[view.plain ? "plain" : view.design][view.shown],
+      );
+  }, [view.design, view.plain, view.shown]);
   return view;
 }
 
@@ -240,6 +252,8 @@ export function viewAttributes(view: Shown) {
     "data-look": view.shown,
     // Only a choice; without one the script asks the device.
     "data-look0": view.look === "auto" ? undefined : view.look,
+    "data-surface": view.plain ? "plain" : "glass",
+    "data-surface0": view.surface === "auto" ? undefined : view.surface,
     "data-density": view.density,
     "data-accent": tone && view.accent,
     "data-slim": view.slim ? "" : undefined,
@@ -258,6 +272,7 @@ export function viewAttributes(view: Shown) {
 export const ViewContext = createContext<Shown>({
   ...viewOf({}),
   shown: "dark",
+  plain: false,
   chosen: false,
 });
 export const useView = () => useContext(ViewContext);

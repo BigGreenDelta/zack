@@ -150,7 +150,7 @@ function Tabs() {
               aria-current={active === item.to ? "page" : undefined}
               className={cx(
                 "flex h-8 items-center justify-center rounded-[16px] px-3.5 text-[14.5px] font-medium whitespace-nowrap text-text-2 outline-none transition-[color] duration-150 hover-fine:text-text focus-visible:outline-solid max-md:h-[38px] max-md:flex-1 max-md:rounded-[19px] max-md:px-0 max-md:text-[15px]",
-                "aria-[current=page]:scale-y-[1.06] aria-[current=page]:text-text aria-[current=page]:[background-image:linear-gradient(180deg,var(--key-top),var(--key-bottom))] aria-[current=page]:shadow-[inset_0_1px_0_var(--key-specular),inset_0_0_0_1px_rgb(128_132_140/0.16),0_3px_9px_-3px_rgb(0_0_0/0.55)]",
+                "aria-[current=page]:scale-y-[1.06] aria-[current=page]:text-text aria-[current=page]:[background-image:linear-gradient(180deg,var(--chosen-top,var(--key-top)),var(--chosen-bottom,var(--key-bottom)))] aria-[current=page]:shadow-(--chosen-shadow)",
               )}
             >
               {slim && <item.icon size={18} />}

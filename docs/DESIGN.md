@@ -47,6 +47,8 @@ card, 24 window, 26 card, 999 capsule. Easing: `--ease-out` for everything that 
 
 ## Materials
 
+On the plain surface every one of them is flat: a hairline and an even fill, nothing behind it.
+
 | Material | Utility | Where |
 | --- | --- | --- |
 | Pane | `glass-pane` | What a page lies in, the desks |
@@ -177,32 +179,41 @@ the metal. The app icon is `docs/brand/app-icon-1024.png`.
 
 ## What people set, and Classic
 
-"Ansicht anpassen" is one small sheet: design, look, density, start page, accent, and three
-switches (desks, the question that comes first, compact navigation). It is not modal, so the app
-itself is the preview, and one press puts everything back. Eight choices is the limit
+"Ansicht anpassen" is one small sheet: design, surface, look, density, start page, accent, and
+three switches (desks, the question that comes first, compact navigation). It is not modal, so the
+app itself is the preview, and one press puts everything back. Nine choices is the limit
 (`simplicity-budget.json`); a new one replaces one.
 
 - **The rules** are in `packages/core/src/view.ts`, once for web and desktop, with shared cases in
   `packages/core/test/view.cases.json`. Each design keeps its own frame (start page, desks, pile,
-  compact); look, density and accent hold for both.
+  compact); surface, look, density and accent hold for both.
 - **Kept per device**, never on the account: on the web in the cookie `zack_view`, so the server
   draws the right frame and nothing jumps, in the desktop app in its settings file.
+- **Surface** is glass or plain. Plain is pure white by day and pure black at night: no picture, no
+  blur, no chrome, no glow, only hairlines and, by day, one soft shadow under what lies on top.
+  Nothing moves when it changes, because it is only other values for the same variables
+  (`apps/web/src/plain.css`, `classic/plain.css`, under `[data-surface="plain"]`). Until somebody
+  chooses, it is glass, except in Classic by day, which was always plain white. The sheet shows
+  what is on the screen, never the word "automatic". Meaning keeps its colour on plain ground:
+  Glut, Bernstein, Minze and the lamp.
 - **Density** moves rows and the space inside the page (`--row`, `--spacing` in `view.css`); the
   frame keeps its size, and a thumb keeps its 44 px.
 - **Accents** are metals (graphite, titanium, copper, petrol), muted on purpose. They tint Strom
   and the polished key. Glut, lamp, Bernstein and Minze never change: they mean something.
 
 **Classic** is the design up to 0.9: the rail, Heute as the start, the Inbox and the team as
-pages, night with coloured lights or plain white. It is not a skin on top of the new one: it has
-its own sheet (`apps/web/src/classic/classic.css`, `light.css`) with the same token and utility
+pages. Glass is night with coloured lights, or the same lights by day; plain is black or white. It is not a skin on top of the new one: it has
+its own sheet (`apps/web/src/classic/classic.css`, `light.css`, `plain.css`) with the same token and utility
 names, and only one of the two sheets applies at a time. Shared components are written once.
 Where they differ:
 
-- A detail of style is a class with `glass:` or `classic:` in front; each sheet knows both.
+- A detail of style is a class with `glass:` or `classic:` in front; each sheet knows both. `glass:` means
+  the new design here, whatever its surface.
 - Another structure is a branch on `useClassic()`, and Classic's part lies in
   `apps/web/src/classic/`.
 - `main` is the same element in both frames, so switching keeps scroll, drafts and open rows.
 - What Zack can do is the same in both. A new place needs a line in `shell/nav.ts` and in
   `classic/nav.ts` (a test compares them), a new screen a look at both designs, and
-  `scripts/view-audit.ts` walks every page, choice and size in a real browser.
+  `scripts/view-audit.ts` walks every page, choice and size in a real browser. It also checks
+  that plain ground is exactly `#fff` or `#000` and that nothing on it shines.
 - Classic got no chat and no sparkles back: rule 8 and "no assistant in the app" hold there too.

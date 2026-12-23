@@ -6,6 +6,7 @@ import { getDesktopRelease, useDesktopPlatform } from "../lib/desktop-release";
 import { copyTick, playSound } from "../settings/sound";
 import { Button, ButtonLink } from "../ui/Button";
 import { IconCheck, IconCopy, IconDownload } from "../ui/icons";
+import { Wordmark } from "../ui/Wordmark";
 
 export const Route = createFileRoute("/desktop-app")({
   loader: () => getDesktopRelease(),
@@ -236,23 +237,28 @@ function Downloads() {
               aria-hidden="true"
               alt=""
               src="/brand/app-icon.webp"
-              className="absolute inset-0 size-full translate-y-5 scale-[1.2] opacity-75 blur-[34px] saturate-150"
+              className="absolute inset-0 size-full translate-y-5 scale-[1.2] opacity-75 blur-[34px] saturate-150 [:root[data-look=light]_&]:hidden [:root[data-surface=plain]_&]:hidden"
             />
             <img
               alt=""
               src="/brand/app-icon.webp"
               width={124}
               height={124}
-              className="relative size-full drop-shadow-[0_16px_26px_rgb(0_0_10/0.6)]"
+              className="relative size-full drop-shadow-[0_16px_26px_rgb(0_0_10/0.6)] [:root[data-look=light]_&]:drop-shadow-[0_12px_20px_rgb(0_0_10/0.24)] [:root[data-surface=plain]_&]:drop-shadow-none"
             />
           </div>
           <div className="min-w-0">
+            {/* Chrome needs the dark glass; anywhere else the letters are ink. */}
             <img
               alt="Zack"
               src="/brand/wordmark-chrome.webp"
               width={256}
               height={60}
-              className="h-[60px] w-auto max-sm:h-[46px]"
+              className="h-[60px] w-auto max-sm:h-[46px] [:root[data-look=light]_&]:hidden [:root[data-surface=plain]_&]:hidden"
+            />
+            <Wordmark
+              height={60}
+              className="hidden max-sm:h-[46px] max-sm:w-auto [:root[data-look=light]_&]:block [:root[data-surface=plain]_&]:block"
             />
             <h1 className="mt-3.5 text-[26px] leading-[30px] font-semibold tracking-[-0.025em] max-sm:mt-2.5 max-sm:text-[22px] max-sm:leading-[26px]">
               {t("shell.desktopApp")}

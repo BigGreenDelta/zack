@@ -55,6 +55,7 @@ floats at the top right and blocks nothing. What you choose shows at once and st
 | | |
 | --- | --- |
 | **Neu / Classic** | The whole design. The screen, the selected and the open task, half-typed text, the wiki's caret and the scroll position stay. |
+| **Oberfläche** | Glas, or Schlicht: flat white or flat black with hairlines, without metal, blur or anything behind the page. Holds in both designs. Until you choose, Classic in the light is plain and everything else is glass. |
 | **Helligkeit** | Hell, Dunkel, or as the system. |
 | **Dichte** | Kompakt, Standard or Luftig: the height of rows and the gaps in the content. |
 | **Akzent** | Five metals for focus, links and switches, and a tint on the main key. Red, amber and green keep their meaning. |
@@ -66,6 +67,10 @@ card the navigation counts the cards that wait, and the Inbox is a page of its o
 the menu.
 
 ![Ansicht anpassen](docs/ansicht-hell.png)
+
+![Schlicht, weiß](docs/schlicht-weiss.png)
+
+![Schlicht, schwarz](docs/schlicht-schwarz.png)
 
 ![Classic, hell](docs/classic-hell.png)
 
@@ -343,9 +348,11 @@ The new design paints its own ground on every platform: the brand's liquid chrom
 (`scripts/textures.py` makes the textures). Each pane is one lens over it (`src/gfx.rs`): it blurs, bends the ground at
 its edge and catches light there. The system's own window material is not used, since it would hide the chrome.
 
-Classic uses it, as before: system glass on macOS (`NSGlassEffectView` on macOS 26, vibrancy before), Mica on
+Under **Schlicht** the ground is pure white or black and the window opaque.
+
+Classic's glass, dark or light, uses it: system glass on macOS (`NSGlassEffectView` on macOS 26, vibrancy before), Mica on
 Windows 11 and the compositor's blur on Wayland where it is offered; elsewhere it paints its backdrop. A switch of the
-design turns the material on or off in the open window.
+design or the surface turns the material on or off in the open window.
 
 With *Reduce transparency* on, the panes are solid and the system material is off; with *Reduce motion* on, springs become instant and nobody walks.
 Keyboard actions never animate.
@@ -497,7 +504,9 @@ Rune debug builds include snapshot and scripted input tooling. The smoke script 
 the mock scenes and checks them through the semantic tree. Pass `--task-drag` to run the focused
 task drop scenes and the adjacent board, product side, idea pipeline and wiki drag scenes.
 The full suite runs the scripted German checks and opens every registered scene in both languages.
-`--classic` runs it, or any focused part, in Classic; `--view` checks the switch between the designs.
+`--classic`, `--surface plain|glass` and `--look light|dark` run it, or any focused part, in that view; without them it
+draws what the app opens with. `--view` checks the switches of "Ansicht anpassen" alone, and that a plain ground is one
+colour to the pixel. Before a release all eight combinations run, each with its own `--out`.
 Use `--english-only --out <directory>` for just the English pass. The scripted checks exercise selection,
 completion, repeated keyboard creation, pointer swipe and undo, ↓ and ↑ through the pile, Weitergeben, answer
 keys, a card grouping three items (extend, then answer), a burst taken in part, undone and discarded, a
