@@ -285,4 +285,3 @@ fn person_row(state: &State, person: &Actor, _look: Look) -> El {
         move |_| context::references(id.clone(), "/team".into()).into(),
     )
 }
-

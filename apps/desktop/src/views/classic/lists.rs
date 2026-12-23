@@ -358,4 +358,3 @@ pub fn task_row(state: &State, task: &Task, index: usize, look: Look) -> El {
     });
     context::task(task_drag::source(item, state, task), task)
 }
-

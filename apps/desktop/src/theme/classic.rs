@@ -598,4 +598,3 @@ pub fn backdrop(art: Option<&Art>, photo: bool) -> Vec<El> {
     ));
     layers
 }
-
