@@ -1,6 +1,6 @@
 /*
  * The light look: the same glass and metal in daylight. `data-look` on <html>
- * is set before first paint (settings/look.ts), from the person's choice or
+ * is set before first paint (settings/view.ts), from the person's choice or
  * from the device; without it the page is dark (styles.css). A screen stays
  * correct in both looks when it uses tokens.
  */

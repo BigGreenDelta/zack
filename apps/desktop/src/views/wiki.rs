@@ -33,9 +33,10 @@ fn wide(cx: &Cx<State>) -> bool {
 /// Computes `(left, tree_w, page_area_w)` from the current window geometry: where the wiki's
 /// pane begins, how wide its tree is and what the page gets.
 fn layout_metrics(state: &State, cx: &Cx<State>) -> (f32, f32, f32) {
-    let left = super::frame::MARGIN;
+    let rail = super::rail_width(state);
+    let left = if rail > 0.0 { rail } else { super::frame::MARGIN };
     let tree_w = if wide(cx) && !state.wiki.tree_hidden { TREE } else { 0.0 };
-    let page_area_w = (cx.window_size().0 - 2.0 * left - tree_w).max(0.0);
+    let page_area_w = (cx.window_size().0 - if rail > 0.0 { rail } else { 2.0 * left } - tree_w).max(0.0);
     (left, tree_w, page_area_w)
 }
 
@@ -171,14 +172,14 @@ fn home(state: &State, _look: Look, is_wide: bool, show_tree: bool) -> El {
         .w_full()
         .px(16.0)
         .gap(16.0)
-        .child(place_head(Some(count), Some(right_controls)).px(0.0).mb(0.0));
+        .child(place_head(messages::nav_wiki(), Some(count), Some(right_controls)).px(0.0).mb(0.0));
 
     match &state.wiki.docs {
-        None => return column("wiki-home", COLUMN + 88.0, page.child(label(messages::desktop_wiki_loading(), LEDE, text_3()).pt(16.0))),
+        None => return column("wiki-home", super::column() + 88.0, page.child(label(messages::desktop_wiki_loading(), LEDE, text_3()).pt(16.0))),
         Some(Err(error)) => {
             return column(
                 "wiki-home",
-                COLUMN + 88.0,
+                super::column() + 88.0,
                 page.child(
                     col()
                         .key("wiki-error")
@@ -203,7 +204,7 @@ fn home(state: &State, _look: Look, is_wide: bool, show_tree: bool) -> El {
                 .child(label(messages::desktop_wiki_wiki_empty_hint(), LEDE, text_2()).wrap().max_w(460.0))
                 .child(primary(state, "wiki-first", messages::desktop_wiki_first_page(), 210.0, |s: &mut State, tx| s.wiki_new(tx))),
         );
-        return column("wiki-home", COLUMN + 88.0, page);
+        return column("wiki-home", super::column() + 88.0, page);
     }
 
     // Inline search box on Home whenever the Seitenbaum isn't docked beside it (`wiki-design.md:17`).
@@ -264,7 +265,7 @@ fn home(state: &State, _look: Look, is_wide: bool, show_tree: bool) -> El {
         );
     }
 
-    column("wiki-home", COLUMN + 88.0, page)
+    column("wiki-home", super::column() + 88.0, page)
 }
 
 fn home_search(state: &State) -> El {
@@ -370,7 +371,7 @@ fn project_card(section: &model::Section, data: Option<&crate::api::Snapshot>) -
                 .focusable(true)
                 .press_on_return()
                 .w_full()
-                .h(28.0)
+                .h(theme::roomy(28.0))
                 .px(8.0)
                 .gap(7.0)
                 .center_y()
@@ -407,7 +408,7 @@ fn recent_tile(state: &State, doc: &model::DocItem, data: Option<&crate::api::Sn
         .focusable(true)
         .press_on_return()
         .w_full()
-        .min_h(52.0)
+        .min_h(theme::roomy(52.0))
         .py(6.0)
         .gap(12.0)
         .center_y()
@@ -510,7 +511,7 @@ fn search_hit_row(state: &State, slug: &str, title: &str, snippet: Option<&str>,
         .focusable(true)
         .press_on_return()
         .w_full()
-        .min_h(ROW)
+        .min_h(theme::roomy(ROW))
         .px(10.0)
         .py(if has_snippet { 6.0 } else { 0.0 })
         .gap(8.0)
@@ -612,7 +613,7 @@ fn rows(state: &State) -> El {
                 .role("link")
                 .label(&doc.title)
                 .w_full()
-                .h(ROW)
+                .h(theme::roomy(ROW))
                 .px(10.0)
                 .gap(7.0)
                 .center_y()
@@ -637,7 +638,7 @@ fn rows(state: &State) -> El {
         let mut head = row()
             .key(format!("wiki-section-{section_key}"))
             .w_full()
-            .h(28.0)
+            .h(theme::roomy(28.0))
             .pl(10.0)
             .pr(4.0)
             .center_y()
@@ -746,7 +747,7 @@ fn tree_row(state: &State, section: &str, row_: &model::Row<'_>, current: Option
         .focusable(focused == Some(doc.slug.as_str()))
         .press_on_return()
         .w_full()
-        .h(ROW)
+        .h(theme::roomy(ROW))
         .pl(4.0 + indent)
         .pr(6.0)
         .gap(2.0)
@@ -1842,10 +1843,13 @@ fn archive_sheet(state: &State, look: Look, cx: &Cx<State>) -> El {
         .child(sheet)
 }
 
-pub fn overlays(state: &State, look: Look, cx: &Cx<State>) -> Vec<El> {
+/// What floats beside the text (menus, the editor's handle and its pickers), and what covers
+/// the window.
+pub fn overlays(state: &State, look: Look, cx: &Cx<State>) -> (Vec<El>, Vec<El>) {
     let mut out = Vec::new();
+    let mut covers = Vec::new();
     if state.wiki.archive_open && !state.wiki.archived.is_empty() {
-        out.push(archive_sheet(state, look, cx));
+        covers.push(archive_sheet(state, look, cx));
     }
     let (rail_w, tree_w, page_area_w) = layout_metrics(state, cx);
 
@@ -1865,7 +1869,7 @@ pub fn overlays(state: &State, look: Look, cx: &Cx<State>) -> Vec<El> {
         if !look.reduced {
             drawer = super::sheets::overlay_motion(drawer, look, Transition::offset(-36.0, 0.0));
         }
-        out.push(
+        covers.push(
             super::file_drop::Place::Refuse.target(overlay_fade(el().key("wiki-drawer-overlay")).modal_trap())
                 .on_escape(State::dismiss_wiki_drawer)
                 .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
@@ -2027,15 +2031,15 @@ pub fn overlays(state: &State, look: Look, cx: &Cx<State>) -> Vec<El> {
         }
 
         if page.history.is_some() {
-            out.push(versions(state, page, look, cx));
+            covers.push(versions(state, page, look, cx));
         }
     }
 
     if let Some(modal) = move_picker_modal(state, look) {
-        out.push(modal);
+        covers.push(modal);
     }
 
-    out
+    (out, covers)
 }
 
 /// The demo scenes for headless screenshots and smoke tests.

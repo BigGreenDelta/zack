@@ -381,6 +381,19 @@ pub fn palette_entries(state: &State) -> Vec<Entry> {
             entries.push(Entry::Command(id, title));
         }
     }
+    for (id, title) in [("view:panel", messages::view_title()), ("view:slim", messages::view_slim())] {
+        if hit(title) {
+            entries.push(Entry::Command(id, title));
+        }
+    }
+    // "Classic" and "Neu" find the switch whichever is on.
+    if [messages::view_to_glass(), messages::view_to_classic(), messages::view_design()].iter().any(|word| hit(word)) {
+        entries.push(if state.classic() {
+            Entry::Command("view:glass", messages::view_to_glass())
+        } else {
+            Entry::Command("view:classic", messages::view_to_classic())
+        });
+    }
     if hit(messages::desktop_palette_transcript()) {
         entries.push(Entry::Command("transcript", messages::desktop_palette_transcript()));
     }
@@ -411,7 +424,7 @@ pub fn palette_entries(state: &State) -> Vec<Entry> {
     if state.area_on("asse") && [messages::desktop_palette_record_win(), "asse", "aces", "lob", "anhaltspunkt", "win"].iter().any(|word| hit(word)) {
         entries.push(Entry::Command("new-win", messages::desktop_palette_record_win()));
     }
-    for screen in Screen::NAV.into_iter().chain(Screen::MORE).filter(|screen| state.screen_visible(*screen)) {
+    for screen in Screen::places(state.classic()).filter(|screen| state.screen_visible(*screen)) {
         if hit(screen.label()) {
             entries.push(Entry::Screen(screen));
         }
@@ -503,6 +516,9 @@ pub fn run_palette(state: &mut State, index: usize, tx: &mut Tx) {
         }
         Entry::Command("transcript", _) => state.open_transcripts(tx),
         Entry::Command("help", _) => state.open_help(tx),
+        Entry::Command("view:panel", _) => if !state.shell.view { state.toggle_view_panel(tx) },
+        Entry::Command("view:slim", _) => state.toggle_slim(tx),
+        Entry::Command("view:glass" | "view:classic", _) => state.switch_design(tx),
         Entry::Command("new-doc", _) => state.wiki_new(tx),
         Entry::Command("new-idea", _) => state.open_quick_idea(tx),
         Entry::Command("new-win", _) => state.open_win_capture(None, None, tx),
@@ -589,6 +605,8 @@ pub fn palette(state: &State, palette: &Palette, look: Look, width: f32) -> El {
             Entry::Command("new-win", title) => (icon(&icons::FLAG, 15.0, text_2()), (*title).into(), None),
             Entry::Command("timer-start" | "timer-switch" | "timer-stop", title) => (icon(&icons::CLOCK, 15.0, text_2()), (*title).into(), None),
             Entry::Command("time-log", title) => (icon(&icons::CLOCK, 15.0, text_2()), (*title).into(), None),
+            Entry::Command("view:slim", title) => (icon(&icons::SIDEBAR, 15.0, text_2()), (*title).into(), None),
+            Entry::Command("view:panel" | "view:glass" | "view:classic", title) => (icon(&icons::VIEW, 15.0, text_2()), (*title).into(), None),
             Entry::Command(_, title) => (icon(&icons::EXTERNAL, 15.0, text_2()), (*title).into(), None),
             Entry::Task(num, title, status) => (
                 ring(

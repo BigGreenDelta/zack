@@ -2,11 +2,13 @@ import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { fieldLimits } from "@zack/core/text-limits";
 import { formatDayMonth, type Language, t as translate } from "@zack/i18n";
 import { useCallback, useEffect } from "react";
+import { TeamTabs } from "../../classic/TeamTabs";
 import { HistoryFeed } from "../../history/HistoryFeed";
 import { historyQuery } from "../../history/queries";
 import { useLanguage, useT } from "../../i18n";
 import { useEchoGuard } from "../../lib/draft";
 import { taskIndexQuery } from "../../projects/data";
+import { useClassic } from "../../settings/view";
 import { useActors, useProjects } from "../../shell/data";
 import { PageColumn, PageHeader } from "../../shell/PageHeader";
 import { IconClose, IconSearch } from "../../ui/icons";
@@ -166,6 +168,7 @@ function Verlauf() {
       }),
     [navigate],
   );
+  const classic = useClassic();
   const range = formatRangeLabel(language, ab, bis, zeit);
   const actors = useActors();
   const from = von ? actors.byHandle.get(von) : undefined;
@@ -208,7 +211,11 @@ function Verlauf() {
   ].filter((chip) => chip !== null);
   return (
     <PageColumn>
-      <PageHeader title={t("nav.history")} meta={t("webRoutes.historyMeta")} />
+      <PageHeader
+        title={t("nav.history")}
+        meta={t("webRoutes.historyMeta")}
+        tabs={classic ? <TeamTabs value="verlauf" /> : undefined}
+      />
       <div className="mb-4 flex flex-wrap items-center gap-2 max-sm:justify-between">
         <SearchField value={suche} onChange={setSearch} />
         {/* biome-ignore lint/a11y/useSemanticElements: a segmented control of buttons. */}

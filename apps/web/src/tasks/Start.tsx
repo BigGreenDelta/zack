@@ -1,14 +1,22 @@
 import { useQuery } from "@tanstack/react-query";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { cardOrder, compareCards, waitingCards } from "@zack/core/inbox-cards";
-import { useCallback, useMemo, useSyncExternalStore } from "react";
+import {
+  type ReactNode,
+  useCallback,
+  useMemo,
+  useSyncExternalStore,
+} from "react";
 import { useT } from "../i18n";
 import type { InboxItem } from "../inbox/model";
-import { bringUp } from "../inbox/pile-control";
+import { useBringUp } from "../inbox/Pile";
 import { opQuery } from "../lib/api";
+import { useClassic } from "../settings/view";
 import { shellQueries, useActors, useProjects } from "../shell/data";
 import { FirstSteps } from "../shell/FirstSteps";
 import { useNewTask } from "../shell/new-task";
+import { PageHeader, pageColumn } from "../shell/PageHeader";
+import { useAllTasks } from "../shell/start";
 import { openWorkQuery, seatName } from "../team/use-desks";
 import {
   IconAll,
@@ -22,7 +30,6 @@ import {
 } from "../ui/icons";
 import { Kbd } from "../ui/Kbd";
 import { Menu } from "../ui/Menu";
-import { useNarrow } from "../ui/media";
 import { isoDate, type TaskCard } from "./model";
 import { byProject, byState, type Fold, holdsUp } from "./start-groups";
 import { TaskList } from "./TaskList";
@@ -114,7 +121,8 @@ export function Start({
 }) {
   const t = useT();
   const navigate = useNavigate();
-  const narrow = useNarrow();
+  const bringUp = useBringUp();
+  const everybody = useAllTasks();
   const { data: all = [] } = useQuery(openWorkQuery);
   const { data: finished = [] } = useQuery(finishedQuery);
   const { byHandle } = useActors();
@@ -147,14 +155,12 @@ export function Start({
   }, [all, finished, today, asked, who, by, folds, projects.list, t, setFolds]);
   const holds = useMemo(() => holdsUp(all), [all]);
   return (
-    <div className="px-[22px] pt-1 pb-8 max-md:px-4">
-      <h1 className="sr-only">{t("nav.tasks")}</h1>
+    <Frame>
       <div className="flex items-center gap-2">
         <NewTaskLine />
         {who ? (
           <Link
-            to="/"
-            search={{}}
+            {...everybody}
             className={quietButton}
             aria-label={t("desks.showAll")}
             title={t("desks.showAll")}
@@ -232,11 +238,28 @@ export function Start({
           const request = asked.get(task.num);
           if (!request) return false;
           bringUp(request);
-          // On a phone one person's list stands alone: its card is on the start.
-          if (narrow && who) void navigate({ to: "/", search: {} });
           return true;
         }}
       />
+    </Frame>
+  );
+}
+
+/**
+ * The new design's list needs no headline: its tab in the bar is lit. One
+ * element in both, so a switch keeps the list and how far it was scrolled.
+ */
+function Frame({ children }: { children: ReactNode }) {
+  const t = useT();
+  const classic = useClassic();
+  return (
+    <div className={classic ? pageColumn : "px-[22px] pt-1 pb-8 max-md:px-4"}>
+      {classic ? (
+        <PageHeader title={t("nav.tasks")} meta={t("nav.allHint")} />
+      ) : (
+        <h1 className="sr-only">{t("nav.tasks")}</h1>
+      )}
+      <div>{children}</div>
     </div>
   );
 }

@@ -9,30 +9,30 @@ import {
   useDesktopPlatform,
 } from "../lib/desktop-release";
 import { useSignOut } from "../lib/sign-out";
-import { switchLook, useShownLook } from "../settings/look";
 import { openSettings } from "../settings/SettingsDialog";
 import { copyVersion } from "../settings/VersionLine";
+import { openViewPanel } from "../settings/view-panel";
 import { Avatar } from "../ui/Avatar";
 import {
   IconCopy,
   IconDownload,
   IconKeyboard,
   IconLogout,
-  IconMoon,
   IconSettings,
-  IconToday,
+  IconView,
 } from "../ui/icons";
 import { Menu, type MenuEntry } from "../ui/Menu";
 import { usePlaceVisible } from "./areas";
 import { useMe } from "./data";
 import { navId, navPlaces } from "./nav";
 import { useShell } from "./shell-state";
+import { useNavTarget } from "./start";
 import { barButton } from "./TopBar";
 
 /**
  * Your face at the end of the bar, and behind it everything that is not one
- * of the four places: the other places (only those switched on), light or
- * dark, settings, shortcuts, the app for this computer and signing out.
+ * of the four places: the other places (only those switched on), how it looks,
+ * settings, shortcuts, the app for this computer and signing out.
  */
 export function Places() {
   const t = useT();
@@ -40,8 +40,8 @@ export function Places() {
   const language = useLanguage();
   const visible = usePlaceVisible();
   const navigate = useNavigate();
+  const target = useNavTarget();
   const signOut = useSignOut();
-  const look = useShownLook();
   const { setHelpOpen } = useShell();
   const [open, setOpen] = useState(false);
   const platform = useDesktopPlatform();
@@ -59,8 +59,7 @@ export function Places() {
         label: t(item.label),
         icon: <item.icon size={15} />,
         shortcut: item.shortcut,
-        onSelect: () =>
-          void navigate({ to: item.to, search: item.search ?? {} }),
+        onSelect: () => void navigate(target(item)),
       }),
     );
   return (
@@ -77,10 +76,11 @@ export function Places() {
         ...places,
         "separator",
         {
-          id: "look",
-          label: t(look === "dark" ? "desks.lookLight" : "desks.lookDark"),
-          icon: look === "dark" ? <IconToday /> : <IconMoon />,
-          onSelect: () => switchLook(look === "dark" ? "light" : "dark"),
+          id: "view",
+          label: t("view.title"),
+          icon: <IconView />,
+          shortcut: "view",
+          onSelect: openViewPanel,
         },
         {
           label: t("shell.settings"),

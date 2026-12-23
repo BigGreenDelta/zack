@@ -6,6 +6,14 @@ All notable changes to Zack are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.11.0] - 2026-12-23
+
+- Classic is back, beside the new design. The look Zack had up to 0.9 (the sidebar, Today as the start, the Inbox and the team as pages of their own) and Liquid Glass are both there, and you switch between them whenever you like, without a reload. What you were reading or typing stays where it was. Everything new since 0.9 works in both: hand-overs you release with one press, the recommended answer, every approval.
+- **Customize view** (the half-filled circle in the bar, in Classic beside your name, or `Shift+V`) puts everything about the look on one small sheet, and the app behind it changes while you choose: design, light or dark, density, start page (all tasks or my day), accent, and whether the desks, the question that comes first and the full navigation are shown. **Reset** puts it all back, and the notice takes that back too.
+- The accents are metals: graphite, titanium, copper and petrol. They colour the focus, links, switches and the polished key, never a warning.
+- `[` makes the navigation compact, in both designs. The command palette has the same choices.
+- What you choose stays on that device, in the browser and in the desktop app, and each design keeps its own start page and parts.
+
 ## [0.10.0] - 2026-12-23
 
 - Zack has a new face, on the web and in the desktop app. Four places are on top: Tasks, Wiki, Projects and History. Everything else (my day, backlog, pinboard, agents, time, ideas, aces, keys, settings) is in one menu behind your face, with the same addresses and the same `g` keys as before. The sidebar is gone.

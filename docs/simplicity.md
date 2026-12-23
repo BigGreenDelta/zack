@@ -10,8 +10,8 @@ expanded contributors. The target records where the product should end up. Run
 `bun run simplicity` for a Markdown table. Distance is the current count minus
 the target.
 
-The UI counts the tabs in the bar and the places in its menu, the largest visible tab
-set for a member and for an owner, capture metadata before any “more” control,
+The UI counts the tabs in the bar and the places in its menu, the choices in "Ansicht
+anpassen", the largest visible tab set for a member and for an owner, capture metadata before any “more” control,
 first-page keyboard shortcuts, the Inbox card stack and adjacent boxes, and the
 sections a member sees in settings. The test reads the navigation and shortcut
 registries, tab definitions and JSX. Capture counts use a

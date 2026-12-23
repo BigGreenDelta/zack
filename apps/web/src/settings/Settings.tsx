@@ -10,25 +10,19 @@ import { shellQueries, useMe } from "../shell/data";
 import { Button } from "../ui/Button";
 import { cx } from "../ui/cx";
 import { FieldMessage, Input } from "../ui/Input";
-import { IconChevron, IconLogout } from "../ui/icons";
+import { IconChevron, IconLogout, IconView } from "../ui/icons";
 import { toast } from "../ui/Toast";
 import { Areas } from "./Areas";
-import { type Look, looks, setLook, useLook } from "./look";
 import { PushSettings } from "./PushSettings";
 import { setPref, usePrefs } from "./prefs";
 import { playSound, unlockSoundFromGesture } from "./sound";
 import { Toggle } from "./Toggle";
 import { VersionLine } from "./VersionLine";
+import { openViewPanel } from "./view-panel";
 
 /** The server's rule for handles (`slug` in packages/core). */
 export const handlePattern = /^[a-z0-9][a-z0-9-]{0,79}$/;
 export const handleRule = "settings.handleRule" satisfies PlainKey;
-
-const lookLabels = {
-  auto: "settings.lookAuto",
-  light: "settings.lookLight",
-  dark: "settings.lookDark",
-} as const satisfies Record<Look, PlainKey>;
 
 /** What the settings dialog shows: the workspace's areas for its owner, then your own. */
 export function SettingsBody({ close }: { close: () => void }) {
@@ -147,7 +141,7 @@ function SettingsForm({ close }: { close: () => void }) {
 
       <LanguageSettings />
 
-      <DeviceSettings />
+      <DeviceSettings close={close} />
 
       {me.role === "owner" && (
         <section aria-labelledby="workspace" className="flex flex-col gap-1">
@@ -200,10 +194,9 @@ function SettingsForm({ close }: { close: () => void }) {
  * sounds and push messages. One section, so device settings are found in one
  * place.
  */
-function DeviceSettings() {
+function DeviceSettings({ close }: { close: () => void }) {
   const t = useT();
   const prefs = usePrefs();
-  const look = useLook();
   const toggleSounds = (value: boolean, event?: Event) => {
     setPref("sounds", value);
     if (value) {
@@ -216,22 +209,16 @@ function DeviceSettings() {
       <h3 id="device" className="text-eyebrow font-semibold text-text-3">
         {t("settings.thisDevice")}
       </h3>
-      <div className="flex flex-col gap-1.5">
-        <span className="text-meta font-medium text-text-2">
-          {t("settings.look")}
-        </span>
-        <Choice
-          disabled={false}
-          label={t("settings.look")}
-          value={look}
-          onChange={(value) => setLook(value)}
-          options={looks.map((value) => ({
-            value,
-            label: t(lookLabels[value]),
-          }))}
-        />
-        <p className="text-[12px] text-text-3">{t("settings.lookHint")}</p>
-      </div>
+      <Button
+        className="self-start"
+        icon={<IconView />}
+        onClick={() => {
+          close();
+          openViewPanel();
+        }}
+      >
+        {t("view.title")}
+      </Button>
       <Toggle
         label={t("sounds.interface")}
         hint={t("sounds.interfaceHint")}

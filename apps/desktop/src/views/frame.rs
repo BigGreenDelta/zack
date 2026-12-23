@@ -19,6 +19,7 @@ pub fn pile_width(window: f32) -> f32 {
 
 fn place(state: &State, screen: Screen) -> El {
     let open = state.model.screen.place() == Some(screen);
+    let slim = state.view().frame.slim;
     // The place is named for what is there: "Aufgaben", not "Alle".
     let caption = if screen == Screen::Alle { messages::nav_tasks() } else { screen.label() };
     let mut tab = row()
@@ -29,14 +30,15 @@ fn place(state: &State, screen: Screen) -> El {
         .focusable(true)
         .press_on_return()
         .h(32.0)
-        .px(14.0)
+        .px(if slim { 11.0 } else { 14.0 })
         .center()
         .radius(LENS)
         .press_scale(0.97)
         .motion(rune::tok::motion::SNAPPY)
         .focus_ring(2.0, 1.0, strom().alpha(0.7))
         .on_press_tx(move |state: &mut State, tx| {
-            state.show(screen, tx);
+            // "Aufgaben" opens with what was chosen to start with.
+            state.show(if screen == Screen::Alle { state.start_screen() } else { screen }, tx);
         });
     if open {
         // The lens stands a little proud of the capsule, as a loupe lying on it.
@@ -47,9 +49,11 @@ fn place(state: &State, screen: Screen) -> El {
         tab = tab.hover_fill(fill_1());
     }
     if let Some(id) = crate::keys::nav_id(screen) {
-        tab = tab.help(crate::keys::hint(id));
+        let hint = crate::keys::hint(id);
+        tab = tab.help(if slim { format!("{caption} · {hint}") } else { hint });
     }
-    let tab = tab.child(label(caption, theme::STRONG.lh(20.0), if open { text_1() } else { text_2() }));
+    let ink = if open { text_1() } else { text_2() };
+    let tab = tab.child(if slim { icon(label_for(screen), 17.0, ink) } else { label(caption, theme::STRONG.lh(20.0), ink) });
     if screen == Screen::Alle { task_drag::nav_target(tab, state, Screen::Today) } else { tab }
 }
 
@@ -67,7 +71,7 @@ pub fn bar(state: &State, look: Look, insets: rune::ChromeInsets) -> El {
         .window_drag()
         .child(theme::wordmark(art, 112.0));
     if state.model.data.is_some() {
-        let places = Screen::NAV.into_iter().filter(|screen| state.screen_visible(*screen)).map(|screen| place(state, screen));
+        let places = Screen::NAV.iter().filter(|screen| state.screen_visible(**screen)).map(|screen| place(state, *screen));
         top = top.child(theme::pane(
             row().key("places").role("tablist").h(40.0),
             Glass::Pane,
@@ -84,7 +88,21 @@ pub fn bar(state: &State, look: Look, insets: rune::ChromeInsets) -> El {
         state.open_composer(tx);
     }));
     right = right.children(time::shell_timer(state, wide));
+    // Without the question beside the tasks, how many wait stands here, and the way to them.
+    if !state.view().frame.pile {
+        let waiting = state.model.waiting();
+        let caption = if waiting > 0 { messages::rail_inbox_waiting(waiting) } else { messages::nav_inbox().into() };
+        let inbox = tool("nav-inbox", &caption, "nav.inbox", &icons::INBOX, |state, tx| state.show(Screen::Inbox, tx));
+        let inbox = if state.model.screen == Screen::Inbox { inbox.fill(fill_2()) } else { inbox };
+        right = right.child(inbox.children((waiting > 0).then(|| {
+            el().pin(None, Some(1.0), Some(0.0), None).min_w(16.0).h(16.0).px(4.0).center().radius(8.0).fill(text_1()).inert()
+                .child(label(waiting.to_string(), TextStyle::new(10.5, 650.0), ink()))
+        })));
+    }
     right = right.child(tool("search", messages::shell_search(), "palette", &icons::SEARCH, State::open_palette));
+    right = right.child(tool("view-open", messages::view_title(), "view", &icons::VIEW, State::toggle_view_panel)
+        // Whoever is typing goes on typing.
+        .preserve_focus_on_press(true));
     top.child(right.child(me(state, data, wide, update::in_bar(state, look.window))))
 }
 
@@ -128,14 +146,16 @@ fn me(state: &State, data: &crate::api::Snapshot, wide: bool, in_bar: bool) -> E
     button
 }
 
-/// The menu with your name: the places the bar does not show, the look, the settings, the account
+/// The menu with your name: the places the bar does not show, the settings, the account
 /// and an update that waits.
 pub fn menu(state: &State, look: Look) -> Option<El> {
     if !state.shell.menu {
         return None;
     }
     let data = state.model.data.as_ref()?;
-    let places = Screen::MENU.into_iter().filter(|screen| {
+    // The team's button stands with the desks; without them its place is here.
+    let team = (!state.view().frame.desks).then_some(Screen::Team);
+    let places = team.into_iter().chain(Screen::MENU).filter(|screen| {
         // Meetings needs its area, and has no shortcut of its own.
         state.screen_visible(*screen) && (*screen != Screen::Meetings || data.me.role == "owner")
     });
@@ -144,11 +164,10 @@ pub fn menu(state: &State, look: Look) -> Option<El> {
         let hint = crate::keys::nav_id(screen).map(crate::keys::hint);
         let row = line(&format!("nav-{}", screen.key()), screen.label(), Some(label_for(screen)), hint, move |state, tx| {
             state.shell.menu = false;
-            state.show(screen, tx);
+            if screen == Screen::Team { state.open_room(tx) } else { state.show(screen, tx) }
         });
         list = list.child(if state.model.screen == screen { lit(row) } else { row });
     }
-    let looks = theme::Appearance::ALL.into_iter().map(|choice| settings::look_choice(state, choice, "menu-look")).collect();
     let mut foot = col().w_full().gap(1.0).child(line("settings-open", messages::shell_settings(), Some(&icons::SETTINGS), Some(crate::keys::hint("settings.open")), |state, tx| {
         state.shell.menu = false;
         state.open_settings(tx);
@@ -179,10 +198,6 @@ pub fn menu(state: &State, look: Look) -> Option<El> {
         )
         .children(update::notice(state).filter(|_| !update::in_bar(state, look.window)).map(|notice| col().w_full().px(4.0).pb(6.0).child(notice.w_full())))
         .child(list)
-        .child(rule())
-        .child(col().w_full().px(10.0).pb(4.0).gap(6.0)
-            .child(label(messages::settings_look(), EYEBROW, text_2()))
-            .child(row().child(bar::segments(looks))))
         .child(rule())
         .child(foot);
     Some(
@@ -251,7 +266,7 @@ pub fn shelf_for_held(state: &State, look: Look) -> Option<El> {
     let sheet = theme::overlay_sheet(
         col().key("held-task-targets").w(248.0).radius(20.0)
             .pin(None, Some(BAR), Some(MARGIN), None)
-            .max_h((look.height - BAR - super::desks::shelf_height(look) - 4.0).max(160.0)),
+            .max_h((look.height - BAR - look.shelf - 4.0).max(160.0)),
     )
     .child(col().w_full().padding(10.0).scroll(ScrollSpec { stick_bottom: false }).child(list));
     Some(sheet)

@@ -2,6 +2,7 @@ import { useLocation, useSearch } from "@tanstack/react-router";
 import { useEffect, useSyncExternalStore } from "react";
 import { useMe, useProjects } from "../shell/data";
 import { allNav, navId } from "../shell/nav";
+import { useDayShown } from "../shell/start";
 import { useTask } from "../tasks/queries";
 
 export type RecentPlaceInput =
@@ -86,6 +87,7 @@ export function useTrackRecents() {
   const me = useMe();
   const projects = useProjects();
   const pathname = useLocation({ select: (location) => location.pathname });
+  const day = useDayShown();
   const { t } = useSearch({ strict: false });
   const task = useTask(t).data;
 
@@ -126,7 +128,12 @@ export function useTrackRecents() {
       });
       return;
     }
-    const nav = allNav.find((item) => item.to === pathname);
+    // `/` is my day or everybody's tasks.
+    const nav = allNav.find(
+      (item) =>
+        item.to === pathname &&
+        (pathname !== "/" || Boolean(item.search) === day),
+    );
     if (nav) {
       recordRecent(me.handle, {
         id: `page:${navId(nav)}`,
@@ -135,7 +142,7 @@ export function useTrackRecents() {
         label: nav.label,
       });
     }
-  }, [me.handle, pathname, projects.bySlug]);
+  }, [me.handle, pathname, day, projects.bySlug]);
 
   useEffect(() => {
     if (!task) return;

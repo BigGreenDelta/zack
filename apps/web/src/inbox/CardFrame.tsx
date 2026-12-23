@@ -1,5 +1,7 @@
 import { type ReactNode, useEffect, useRef, useState } from "react";
+import { ClassicHead, ClassicOption, type Source } from "../classic/CardParts";
 import { useLanguage, useT } from "../i18n";
+import { useClassic } from "../settings/view";
 import { useActors, useMe, useProjects } from "../shell/data";
 import { type Actor, timeAgo } from "../tasks/model";
 import { Avatar } from "../ui/Avatar";
@@ -15,6 +17,7 @@ import type { Card, CardOption, CardReply } from "./contract";
  * scroll above the decisions so the actions stay reachable.
  */
 export function CardFrame({
+  page = false,
   card,
   active,
   detailOpen,
@@ -27,6 +30,8 @@ export function CardFrame({
   footer,
   numbered = true,
 }: {
+  /** On a page of its own (Classic's Inbox): as tall as it needs. */
+  page?: boolean;
   card: Card;
   /** The top card: its controls work. */
   active: boolean;
@@ -47,6 +52,7 @@ export function CardFrame({
   numbered?: boolean;
 }) {
   const t = useT();
+  const classic = useClassic();
   const actors = useActors();
   const projects = useProjects();
   const me = useMe();
@@ -179,9 +185,22 @@ export function CardFrame({
   const short = card.options.filter((option) => !wide(option)).length;
   return (
     <div
-      className="relative flex h-full min-h-[inherit] min-w-0 flex-col gap-3 overflow-y-auto max-md:max-h-[max(400px,calc(100dvh-118px-var(--dock)-var(--safe-top)-var(--card-top,0px)))] md:overscroll-contain px-[22px] pt-5 pb-3 tabular-nums wrap-anywhere no-scrollbar max-md:gap-2.5 max-md:px-4 max-md:pt-4 [&_button]:touch-manipulation"
+      className={cx(
+        "relative flex min-w-0 flex-col gap-3 overflow-y-auto tabular-nums wrap-anywhere [&_button]:touch-manipulation",
+        page
+          ? "max-h-[max(360px,calc(100dvh-220px-var(--dock,0px)-var(--desks)))] overscroll-contain [scrollbar-gutter:stable_both-edges] px-4 pt-4 pb-[18px] max-md:gap-2"
+          : "no-scrollbar h-full min-h-[inherit] px-[22px] pt-5 pb-3 max-md:max-h-[max(400px,calc(100dvh-118px-var(--dock)-var(--safe-top)-var(--card-top,0px)))] max-md:gap-2.5 max-md:px-4 max-md:pt-4 md:overscroll-contain",
+      )}
       data-form={card.question ? "question" : undefined}
     >
+      {/* Someone is stopped until you act: Classic lights the card from its top edge. */}
+      {classic && (!!card.question || !!card.waiting) && (
+        <span
+          aria-hidden="true"
+          className="edge-glut pointer-events-none absolute top-0 left-1/2 h-[3px] w-28 -translate-x-1/2 rounded-b-full"
+        />
+      )}
+
       {/* biome-ignore lint/a11y/noStaticElementInteractions: keyboard users can scroll the request without moving the stack */}
       <div
         ref={request ? body : undefined}
@@ -199,56 +218,74 @@ export function CardFrame({
             : "contents"
         }
       >
-        <div
-          className="relative flex shrink-0 items-center gap-[11px]"
-          data-source={source}
-        >
-          <Face
-            handle={card.from?.handle}
-            actor={sender}
-            me={card.from?.handle === me.handle}
+        {classic ? (
+          <ClassicHead
+            card={card}
+            source={source}
+            sender={sender}
+            owner={owner?.name}
+            keyChoices={keyChoices}
+            step={step}
           />
-          {card.to && (
-            <>
-              <IconArrowRight
-                size={14}
-                aria-hidden="true"
-                className="-mx-1 shrink-0 text-text-2"
-              />
-              <Face handle={card.to.handle} actor={receiver} />
-            </>
-          )}
-          <div className="grid min-w-0 flex-1 gap-px">
-            <span className="flex h-5 min-w-0 items-center gap-2 text-body leading-5 text-text">
-              <span className="min-w-0 flex-1 truncate font-semibold">
-                {name}
-                {card.to && (
-                  <span className="font-normal text-text-2">
-                    {" "}
-                    {t("desks.handsShort", { to: card.to.handle })}
-                  </span>
-                )}
-              </span>
-              {step}
-            </span>
-            <Sub
-              card={card}
-              active={active}
-              project={project?.name}
-              owner={source === "other" ? owner?.name : undefined}
+        ) : (
+          <div
+            className="relative flex shrink-0 items-center gap-[11px]"
+            data-source={source}
+          >
+            <Face
+              handle={card.from?.handle}
+              actor={sender}
+              me={card.from?.handle === me.handle}
             />
+            {card.to && (
+              <>
+                <IconArrowRight
+                  size={14}
+                  aria-hidden="true"
+                  className="-mx-1 shrink-0 text-text-2"
+                />
+                <Face handle={card.to.handle} actor={receiver} />
+              </>
+            )}
+            <div className="grid min-w-0 flex-1 gap-px">
+              <span className="flex h-5 min-w-0 items-center gap-2 text-body leading-5 text-text">
+                <span className="min-w-0 flex-1 truncate font-semibold">
+                  {name}
+                  {card.to && (
+                    <span className="font-normal text-text-2">
+                      {" "}
+                      {t("desks.handsShort", { to: card.to.handle })}
+                    </span>
+                  )}
+                </span>
+                {step}
+              </span>
+              <Sub
+                card={card}
+                active={active}
+                project={project?.name}
+                owner={source === "other" ? owner?.name : undefined}
+              />
+            </div>
           </div>
-        </div>
+        )}
 
         <h2
           className={cx(
-            "relative mt-1 shrink-0 font-semibold tracking-[-0.024em] text-balance hyphens-auto text-text",
+            "relative shrink-0 font-semibold tracking-[-0.024em] text-balance hyphens-auto text-text glass:mt-1",
             !request && "line-clamp-4",
-            keyChoices
-              ? "text-[21px] leading-[25px]"
-              : card.title.length > 90
-                ? "text-[21px] leading-[26px] tall:text-[24px] tall:leading-[29px]"
-                : "text-[24px] leading-[28px] tall:text-[29px] tall:leading-[33px]",
+            classic
+              ? keyChoices
+                ? "text-[20px] leading-6"
+                : cx(
+                    "text-[25px] leading-[29px]",
+                    request && "max-sm:text-[20px] max-sm:leading-6",
+                  )
+              : keyChoices
+                ? "text-[21px] leading-[25px]"
+                : card.title.length > 90
+                  ? "text-[21px] leading-[26px] tall:text-[24px] tall:leading-[29px]"
+                  : "text-[24px] leading-[28px] tall:text-[29px] tall:leading-[33px]",
           )}
         >
           {card.title}
@@ -303,7 +340,7 @@ export function CardFrame({
           ) : (
             <>
               {card.body && (
-                <p className="text-[16px] leading-6 whitespace-pre-line text-text-2">
+                <p className="whitespace-pre-line leading-6 glass:text-[16px] glass:text-text-2 classic:text-[16.5px] classic:text-contrast/90">
                   {card.body}
                 </p>
               )}
@@ -334,7 +371,7 @@ export function CardFrame({
                 tabIndex={active ? 0 : -1}
                 onClick={onToggleDetail}
                 aria-expanded={detailOpen}
-                className="press touch-hit flex min-h-7 shrink-0 items-center gap-1.5 rounded-control px-2 text-meta font-medium text-text-2 underline decoration-line-strong underline-offset-4 outline-none hover-fine:text-text focus-visible:outline-2 focus-visible:outline-strom"
+                className="press touch-hit flex min-h-7 shrink-0 items-center gap-1.5 rounded-control px-2 text-meta font-medium outline-none focus-visible:outline-2 focus-visible:outline-strom glass:text-text-2 glass:underline glass:decoration-line-strong glass:underline-offset-4 glass:hover-fine:text-text classic:text-strom-ink"
               >
                 {detailOpen ? t("webInbox.less") : t("webInbox.details")}
                 <Kbd keys={["D"]} />
@@ -346,10 +383,28 @@ export function CardFrame({
         {!keyChoices && choices}
         {keyChoices && detailOpen && card.detail}
       </div>
-      <div className="relative mt-auto grid shrink-0 grid-cols-2 gap-[9px] pt-1">
+      <div
+        className={cx(
+          "relative mt-auto grid shrink-0 grid-cols-2",
+          classic
+            ? cx("gap-2", request && "border-t border-line pt-2")
+            : "gap-[9px] pt-1",
+        )}
+      >
         {card.options.map((option, index) =>
           // Open already: the way to the details has done its job.
-          option.details && detailOpen ? null : (
+          option.details && detailOpen ? null : classic ? (
+            <ClassicOption
+              key={option.label}
+              option={option}
+              index={index}
+              numbered={numbered}
+              tall={!!card.question}
+              armed={armed === option.label}
+              disabled={!active || !!option.disabled}
+              onChoose={() => onChoose(option)}
+            />
+          ) : (
             <OptionRow
               key={option.label}
               option={option}
@@ -366,11 +421,12 @@ export function CardFrame({
         {card.replies?.map((reply, index) => (
           <ReplyRow
             key={reply.label}
+            draftKey={`${card.key}:${index}`}
             reply={reply}
             startClosed={keyChoices}
             disabled={!active}
             first={index === 0}
-            named={!!reply.secret || (card.replies?.length ?? 0) > 1}
+            named={classic || !!reply.secret || (card.replies?.length ?? 0) > 1}
             inputRef={active ? replyRefs?.(index) : undefined}
             onSubmit={(value) => onReply(reply, value)}
           />
@@ -480,8 +536,6 @@ function Sub({
   );
 }
 
-type Source = "person" | "own" | "other" | "system";
-
 const optionTone = {
   plain: "key hover-fine:brightness-[1.08]",
   primary: "chrome-face hover-fine:brightness-[1.04]",
@@ -574,7 +628,15 @@ function OptionRow({
   );
 }
 
+/**
+ * What was typed and not sent, per card and field. A card leaves the screen
+ * when the page changes or the pile is put away; its words are there again
+ * when it comes back. Never a secret.
+ */
+const drafts = new Map<string, string>();
+
 function ReplyRow({
+  draftKey,
   reply,
   startClosed,
   disabled,
@@ -583,6 +645,7 @@ function ReplyRow({
   inputRef,
   onSubmit,
 }: {
+  draftKey: string;
   reply: CardReply;
   startClosed: boolean;
   disabled: boolean;
@@ -593,7 +656,12 @@ function ReplyRow({
   onSubmit: (value: string) => void;
 }) {
   const t = useT();
-  const [value, setValue] = useState("");
+  const [value, setText] = useState(() => drafts.get(draftKey) ?? "");
+  const setValue = (next: string) => {
+    setText(next);
+    if (next) drafts.set(draftKey, next);
+    else drafts.delete(draftKey);
+  };
   // A secret is never held in React state: only whether something is typed.
   // It is read from the field at submit, sent exactly as typed, and wiped.
   const [filled, setFilled] = useState(false);
@@ -646,7 +714,8 @@ function ReplyRow({
   return (
     <div className="col-span-2">
       <form
-        className="well relative flex min-h-[46px] items-center rounded-[15px] transition-[box-shadow,background-color] duration-150 ease-out focus-within:bg-well-focus focus-within:shadow-[inset_0_0_0_1.5px_var(--color-strom)]"
+        // One field with its button inside; Classic sets the two side by side.
+        className="relative flex items-center glass:well glass:min-h-[46px] glass:rounded-[15px] glass:transition-[box-shadow,background-color] glass:duration-150 glass:ease-out glass:focus-within:bg-well-focus glass:focus-within:shadow-[inset_0_0_0_1.5px_var(--color-strom)] classic:min-h-12 classic:gap-2"
         onKeyDownCapture={(event) => {
           if (!secret || event.key !== "Escape") return;
           event.preventDefault();
@@ -707,13 +776,13 @@ function ReplyRow({
               )
                 event.stopPropagation();
             }}
-            className="h-[46px] w-full min-w-0 rounded-[15px] bg-transparent pr-2 pl-4 text-[15.5px] text-text outline-none placeholder:text-text-3"
+            className="w-full min-w-0 rounded-[15px] text-text outline-none placeholder:text-text-3 glass:h-[46px] glass:bg-transparent glass:pr-2 glass:pl-4 glass:text-[15.5px] classic:well classic:h-12 classic:pr-12 classic:pl-4 classic:text-base classic:transition-[box-shadow,background-color] classic:duration-150 classic:focus:bg-well-focus classic:focus:shadow-[inset_0_0_0_1.5px_var(--color-strom),0_0_0_4px_rgb(from_var(--color-strom)_r_g_b/0.22)] classic:max-md:px-2"
           />
           {first && (
             <Kbd
               keys={["R"]}
               className={cx(
-                "pointer-events-none absolute right-1",
+                "pointer-events-none absolute right-1 classic:right-3",
                 (filled || !!value) && "opacity-0",
               )}
             />
@@ -727,7 +796,7 @@ function ReplyRow({
             disabled || (secret ? !filled : !value.trim() && !reply.optional)
           }
           className={cx(
-            "press m-1 grid min-h-[38px] shrink-0 place-items-center rounded-[11px] text-text outline-none hover-fine:bg-fill-2 focus-visible:outline-2 focus-visible:outline-strom disabled:text-text-3",
+            "press grid shrink-0 place-items-center text-text outline-none focus-visible:outline-2 focus-visible:outline-strom glass:m-1 glass:min-h-[38px] glass:rounded-[11px] glass:hover-fine:bg-fill-2 glass:disabled:text-text-3 classic:min-h-12 classic:rounded-[15px] classic:bg-fill-2 classic:shadow-[inset_0_0_0_1px_var(--color-line)] classic:hover-fine:bg-fill-3 classic:disabled:opacity-40",
             named
               ? "max-w-1/2 px-3 text-[14.5px] font-semibold"
               : "w-[38px] pointer-coarse:w-11",

@@ -11,17 +11,17 @@ export const kbdOnChrome =
   "[&_kbd]:bg-[rgb(10_16_50/0.12)] [&_kbd]:text-[#1a2038] [&_kbd]:shadow-[inset_0_1px_0_rgb(255_255_255/0.5),inset_0_-1px_0_rgb(10_16_50/0.18)]";
 
 const base =
-  "press relative inline-flex shrink-0 items-center justify-center gap-2 whitespace-nowrap rounded-[12px] select-none transition-[background-color,color,box-shadow,filter,transform] duration-150 ease-out disabled:pointer-events-none disabled:opacity-45 disabled:saturate-50";
+  "press relative inline-flex shrink-0 items-center justify-center gap-2 whitespace-nowrap rounded-button select-none transition-[background-color,color,box-shadow,filter,transform] duration-150 ease-out disabled:pointer-events-none disabled:opacity-45 disabled:saturate-50";
 
 const variants: Record<Variant, string> = {
   // Chrome is what you press: one primary action per view.
   primary:
     "chrome-face font-semibold hover-fine:brightness-[1.06] hover-fine:saturate-[1.1] active:brightness-[0.92]",
-  // Milled metal, like every key.
+  // Milled metal, like every key; in Classic a control of glass.
   secondary: "key font-semibold hover-fine:brightness-[1.08]",
   ghost:
     "font-medium text-text-2 hover-fine:bg-fill-2 hover-fine:text-text active:bg-fill-1",
-  danger: "key font-semibold !text-glut-ink hover-fine:brightness-[1.08]",
+  danger: "key-danger font-semibold hover-fine:brightness-[1.08]",
 };
 
 const sizes: Record<Size, string> = {
@@ -86,6 +86,7 @@ export function Button({
 const orbSizes = {
   sm: "size-[34px]",
   md: "size-[38px]",
+  dock: "size-[52px]",
   lg: "size-14",
   xl: "size-16",
 } as const;

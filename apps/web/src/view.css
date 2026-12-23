@@ -1,0 +1,77 @@
+/*
+ * What a person sets for this device (settings/view.ts), for both designs:
+ * how dense the content is and which accent it wears. The attributes and the
+ * accent's tones sit on <html>; the tones come from packages/core/src/view.ts.
+ */
+
+/* Density: rows and the space inside the page. The frame keeps its size. */
+:root {
+  --row: 42px;
+  --row-narrow: 54px;
+  --row-text: 15.5px;
+}
+:root[data-density="compact"] {
+  --row: 34px;
+  --row-narrow: 46px;
+  --row-text: 14.5px;
+}
+:root[data-density="compact"] #workspace {
+  --spacing: 0.21rem;
+  --text-body: 14px;
+  --text-body--line-height: 20px;
+  --text-meta: 13px;
+  --text-meta--line-height: 17px;
+  --text-title: 15px;
+  --text-title--line-height: 19px;
+}
+:root[data-density="airy"] {
+  --row: 52px;
+  --row-narrow: 64px;
+  --row-text: 16.5px;
+}
+:root[data-density="airy"] #workspace {
+  --spacing: 0.29rem;
+  --text-body: 16px;
+  --text-body--line-height: 25px;
+  --text-meta: 14px;
+  --text-meta--line-height: 20px;
+  --text-title: 17.5px;
+  --text-title--line-height: 23px;
+}
+/* A thumb needs its 44 px, however dense the rest is. */
+@media (pointer: coarse) {
+  :root[data-density="compact"] {
+    --row: 46px;
+    --row-narrow: 50px;
+    --row-text: 15px;
+  }
+  :root[data-density="compact"] #workspace {
+    --spacing: 0.235rem;
+  }
+}
+
+/* What polished metal reflects: white, or the accent's own metal. */
+:root {
+  --polish: color-mix(in oklab, #fff, var(--accent-metal, #fff) 60%);
+}
+/* The accent: focus, links and what is switched on. */
+:root[data-accent][data-look] {
+  --color-strom: var(--accent-dark);
+  --color-strom-ink: var(--accent-dark);
+  --color-strom-solid: var(--accent-dark);
+}
+:root[data-accent][data-look="light"] {
+  --color-strom: var(--accent-light);
+  --color-strom-ink: var(--accent-light);
+  --color-strom-solid: var(--accent-light);
+}
+:root[data-accent] ::selection {
+  background: rgb(from var(--color-strom) r g b / 0.34);
+}
+
+/* One look turning into another: the whole picture fades, nothing jumps. */
+::view-transition-old(root),
+::view-transition-new(root) {
+  animation-duration: 180ms;
+  animation-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
+}

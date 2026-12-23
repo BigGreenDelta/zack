@@ -10,6 +10,7 @@ import {
 } from "react";
 import { useT } from "../i18n";
 import { pass, useShortcut } from "../keyboard/registry";
+import { useClassic } from "../settings/view";
 import { useActors, useMe, useProjects } from "../shell/data";
 import { pageScroller } from "../shell/scroller";
 import { useOpenTask, useShell } from "../shell/shell-state";
@@ -155,6 +156,7 @@ export function TaskList({
 }) {
   const t = useT();
   const me = useMe();
+  const classic = useClassic();
   const actors = useActors();
   const projects = useProjects();
   const actions = useTaskActions();
@@ -237,7 +239,8 @@ export function TaskList({
   const virtualizer = useVirtualizer({
     count: virtual ? items.length : 0,
     getScrollElement: pageScroller,
-    estimateSize: (index) => (items[index]?.type === "header" ? 40 : 44),
+    estimateSize: (index) =>
+      items[index]?.type === "header" ? 40 : classic ? 58 : 44,
     getItemKey: (index) => items[index]?.key ?? index,
     overscan: 12,
     rangeExtractor: (range) => {
@@ -471,7 +474,7 @@ export function TaskList({
       <h2
         data-group={item.key.slice(2)}
         className={cx(
-          "px-3.5 pt-3.5 pb-1 text-[14px] leading-5 font-semibold [div:first-child>&]:pt-1.5",
+          "px-3.5 pt-3.5 pb-1 [div:first-child>&]:pt-1.5 glass:text-[14px] glass:leading-5 glass:font-semibold classic:text-meta classic:font-medium classic:sm:px-4",
           item.tone === "needs" ? "text-glut-ink" : "text-text-2",
         )}
       >
@@ -522,6 +525,7 @@ export function TaskList({
         project={
           item.task.project ? projects.bySlug.get(item.task.project) : undefined
         }
+        hue={item.task.project ? projects.hue(item.task.project) : undefined}
         meHandle={me.handle}
         timingActors={item.task.timing.flatMap(
           (handle) => actors.byHandle.get(handle) ?? [],
@@ -554,7 +558,7 @@ export function TaskList({
       aria-label={t("nav.tasks")}
       aria-multiselectable="true"
       ref={listRef}
-      className="-mx-3.5 flex flex-col"
+      className="-mx-3.5 flex flex-col classic:gap-0.5 classic:sm:-mx-4"
       onFocus={
         onMoveSide
           ? (event) => {
@@ -581,7 +585,7 @@ export function TaskList({
                   virtualizer.measureElement(element);
                   return dragRef(item)?.(element);
                 }}
-                className="absolute top-0 left-0 w-full"
+                className="absolute top-0 left-0 w-full classic:pb-0.5"
                 style={{
                   transform: `translateY(${row.start - scrollMargin}px)`,
                 }}

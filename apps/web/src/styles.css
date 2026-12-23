@@ -2,7 +2,17 @@
 @import "@fontsource-variable/geist-mono";
 @import "tailwindcss";
 @import "./wiki/wiki.css";
+@import "./team/desks.css";
+@import "./view.css";
 @import "./looks.css";
+
+/*
+ * The new design. Zack has two, each a sheet of its own (`classic.css` is the
+ * other); the root switches one on, so neither has to undo the other. What
+ * differs in one place only is written with `glass:` or `classic:`.
+ */
+@custom-variant glass (&);
+@custom-variant classic (&:not(*));
 
 /*
  * "Glas über Metall" (docs/DESIGN.md). Liquid chrome lies behind everything,
@@ -103,6 +113,7 @@
   --radius-key: 6px;
   --radius-control: 12px;
   --radius-card: 14px;
+  --radius-button: 12px;
   --radius-panel: 18px;
   --radius-window: 24px;
   --radius-stack: 26px;
@@ -648,6 +659,11 @@
       0 0 0 1px rgb(128 132 140 / 0.2);
   }
 }
+/* The one that is hard to take back. */
+@utility key-danger {
+  @apply key;
+  color: var(--color-glut-ink);
+}
 @utility chrome {
   color: var(--color-on-chrome);
   background: #cfd8ea var(--chrome-texture) 30% 40% / 260% auto;
@@ -665,7 +681,10 @@
       transparent
     ),
     /* Polished: the texture shows, and dark text still reads above 7:1. */
-    linear-gradient(rgb(255 255 255 / 0.8), rgb(255 255 255 / 0.55)),
+    linear-gradient(
+      rgb(from var(--polish) r g b / 0.8),
+      rgb(from var(--polish) r g b / 0.55)
+    ),
     var(--chrome-texture);
   background-size:
     auto,
@@ -690,7 +709,11 @@
   color: var(--color-on-chrome);
   background-image:
     radial-gradient(120% 70% at 50% 0%, #fff 0 28%, transparent 64%),
-    linear-gradient(#fbfcfe, #dfe4ec 55%, #c9d0dc);
+    linear-gradient(
+      #fbfcfe,
+      color-mix(in oklab, #dfe4ec, var(--accent-metal, #dfe4ec) 60%) 55%,
+      color-mix(in oklab, #c9d0dc, var(--accent-metal, #c9d0dc) 60%)
+    );
   box-shadow:
     inset 0 1px 0 #fff,
     inset 0 0 0 1px rgb(128 132 140 / 0.24),
@@ -1244,11 +1267,16 @@
  * (content ends above them), on a wide screen they are a row of the frame.
  */
 :root {
-  --dock: calc(112px + max(8px, var(--safe-bottom)));
+  --dock: 0px;
+  /* What stands above the page. */
+  --bar: 60px;
   --desks: 0px;
 }
+:root[data-desks] {
+  --dock: calc(112px + max(8px, var(--safe-bottom)));
+}
 @media (min-width: 768px) {
-  :root {
+  :root[data-desks] {
     --dock: 0px;
     --desks: 152px;
   }
@@ -1337,107 +1365,4 @@
 /* The peek sits over the very rows it describes: dense enough that none show through. */
 .peek-sheet {
   background-color: color-mix(in oklab, var(--color-raised) 96%, transparent);
-}
-
-/*
- * ── Desks ───────────────────────────────────────────────────────────────
- * The figures move by two frames, like a wordmark that types. Everything
- * here is opacity and transform; with reduced motion only the first frame
- * and the resting place remain.
- */
-[data-figure] [data-frame="2"] {
-  opacity: 0;
-}
-@media (prefers-reduced-motion: no-preference) {
-  [data-figure] [data-frame="1"] {
-    animation: frame-1 var(--frame, 0.62s) steps(1) infinite;
-  }
-  [data-figure] [data-frame="2"] {
-    animation: frame-2 var(--frame, 0.62s) steps(1) infinite;
-  }
-  /* Nobody types in step with their neighbour. */
-  :nth-child(even) > [data-figure] [data-frame] {
-    animation-delay: -0.23s;
-  }
-  :nth-child(3n) > [data-figure] [data-frame] {
-    --frame: 0.74s;
-    animation-delay: -0.4s;
-  }
-  .parcel {
-    animation: parcel 1.5s ease-in-out infinite alternate;
-  }
-  .parcel-in {
-    animation: parcel-in 1.1s var(--ease-out) both;
-  }
-  .walker[data-pose="stand"] svg {
-    animation: breathe 2.6s ease-in-out infinite;
-  }
-  .walker[data-pose="walk"] {
-    --frame: 0.3s;
-  }
-  .walker[data-pose="walk"] svg {
-    animation: breathe 0.3s linear infinite;
-  }
-  .asks-mark {
-    animation: asks 1.6s ease-in-out infinite alternate;
-  }
-  .handover {
-    animation: handover 1s linear infinite;
-  }
-}
-@media (prefers-reduced-motion: reduce) {
-  .parcel-in {
-    display: none;
-  }
-}
-@keyframes frame-1 {
-  50% {
-    opacity: 0;
-  }
-}
-@keyframes frame-2 {
-  50% {
-    opacity: 1;
-  }
-}
-@keyframes parcel {
-  to {
-    transform: translateX(4px);
-  }
-}
-@keyframes parcel-in {
-  from {
-    transform: translateX(-92px);
-  }
-  80% {
-    opacity: 1;
-  }
-  to {
-    transform: none;
-    opacity: 0;
-  }
-}
-@keyframes breathe {
-  50% {
-    transform: translateY(-1.5px);
-  }
-}
-@keyframes asks {
-  to {
-    transform: translateY(-4px);
-  }
-}
-@keyframes handover {
-  to {
-    background-position: 11px 0;
-  }
-}
-/* The dotted way a parcel takes from one desk to the next. */
-.handover {
-  height: 3px;
-  background: repeating-linear-gradient(
-    90deg,
-    var(--color-glut) 0 3px,
-    transparent 3px 11px
-  );
 }

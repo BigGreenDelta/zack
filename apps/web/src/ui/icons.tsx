@@ -210,6 +210,13 @@ export const IconTranscript = (p: IconProps) => (
     <path d="M9.2 2.8v3.2h3.2M5.8 8.4h4.4M5.8 10.8h2.8" />
   </Icon>
 );
+/** How it looks: light and dark in one disc. */
+export const IconView = (p: IconProps) => (
+  <Icon {...p}>
+    <circle cx="8" cy="8" r="5.6" />
+    <path d="M8 2.4a5.6 5.6 0 0 1 0 11.2z" fill="currentColor" stroke="none" />
+  </Icon>
+);
 export const IconSettings = (p: IconProps) => (
   <Icon {...p}>
     <path d="M2.6 4.6h6.6M12.2 4.6h1.2M2.6 11.4h1.2M6.8 11.4h6.6" />
@@ -279,11 +286,6 @@ export const IconForward = (p: IconProps) => (
   <Icon {...p}>
     <path d="M9.2 3.6 13.4 8l-4.2 4.4" />
     <path d="M13.2 8H6.4a3.8 3.8 0 0 0-3.8 3.8v.6" />
-  </Icon>
-);
-export const IconMoon = (p: IconProps) => (
-  <Icon {...p}>
-    <path d="M13.2 9.6A5.6 5.6 0 1 1 6.4 2.8a4.6 4.6 0 0 0 6.8 6.8z" />
   </Icon>
 );
 export const IconBoard = (p: IconProps) => (

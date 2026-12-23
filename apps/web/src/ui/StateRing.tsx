@@ -1,6 +1,6 @@
 import type { CSSProperties } from "react";
 import { cx } from "./cx";
-import { IconCheck } from "./icons";
+import { IconAgent, IconCheck } from "./icons";
 
 export type RingState =
   | "open"
@@ -14,7 +14,8 @@ export type RingState =
 /**
  * The ring carries a task's state: empty (open), a lamp (in progress, breathing
  * while an agent is on it), a pause (blocked), a Glut dot (waits for
- * approval), dashed (draft), filled (done). Styles live in styles.css.
+ * approval), dashed (draft), filled (done). Styles live in styles.css, and in
+ * classic/classic.css, where the agent itself stands in the ring.
  */
 export function StateRing({
   state,
@@ -34,6 +35,8 @@ export function StateRing({
     >
       {state === "done" || state === "open" ? (
         <IconCheck strokeWidth={2.4} />
+      ) : state === "agent" ? (
+        <IconAgent className="glass:hidden" />
       ) : null}
     </span>
   );

@@ -172,7 +172,7 @@ function TaskRunHistoryContent({ task }: { task: number }) {
         {data.map((run) => (
           <li
             key={run.id}
-            className="relative pl-3.5 text-meta text-text-2 before:absolute before:inset-y-0.5 before:left-0 before:w-0.5 before:rounded-full before:bg-line-strong"
+            className="relative pl-3.5 text-meta text-text-2 before:absolute before:inset-y-0.5 before:left-0 before:w-0.5 before:rounded-full glass:before:bg-line-strong classic:before:[background:var(--schimmer-line)]"
           >
             {run.active ? (
               <RunStatus run={run} />
@@ -292,7 +292,7 @@ function TeamRunsContent() {
   if (!data?.length) return null;
   return (
     <section
-      className="glass-tile mb-4 rounded-[18px] px-5 pt-4 pb-3"
+      className="glass-tile mb-4 px-5 pt-4 pb-3 glass:rounded-[18px] classic:relative classic:overflow-hidden classic:rounded-[22px] classic:before:absolute classic:before:inset-x-0 classic:before:top-0 classic:before:h-0.5 classic:before:[background:var(--schimmer-line)]"
       aria-labelledby="team-runs-heading"
     >
       <h2

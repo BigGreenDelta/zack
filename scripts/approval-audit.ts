@@ -1,5 +1,5 @@
 /**
- * PW=/path/to/playwright bun --no-env-file scripts/approval-audit.ts [output directory]
+ * PW=/path/to/playwright bun --no-env-file scripts/approval-audit.ts [output directory] [glass|classic]
  * Uses only the video demo's throwaway Postgres database and local app.
  */
 import assert from "node:assert/strict";
@@ -11,6 +11,8 @@ import { launchDemoBrowser } from "./video/lib/playwright";
 import { ensureDevServer } from "./video/lib/server";
 
 const dir = process.argv[2] ?? "/tmp/zack-approval-audit";
+const design = process.argv[3] ?? "glass";
+assert(["glass", "classic"].includes(design), design);
 const srv = await ensureDevServer();
 try {
   const { baseUrl, otp } = srv;
@@ -67,10 +69,13 @@ try {
           url: baseUrl,
         })),
       );
-      await context.addInitScript(
-        (theme: string) => localStorage.setItem("zack.look", theme),
-        look,
-      );
+      await context.addCookies([
+        {
+          name: "zack_view",
+          value: encodeURIComponent(JSON.stringify({ design, look })),
+          url: baseUrl,
+        },
+      ]);
       const p = await context.newPage();
       p.setDefaultTimeout(10000);
       p.on("pageerror", (e: Error) => errors.push(e.message));
@@ -170,7 +175,7 @@ try {
       assert((await response.json()).ok, `failed ${name}`);
     };
     await open("/inbox", /Alle freigeben|Freigeben/);
-    await button(/^1 von \d+$/).click();
+    await button(design === "classic" ? /^Liste$/ : /^1 von \d+$/).click();
     const list = p.getByRole("list", { name: "Karten" });
     await list.getByText(/STAGING_API_KEY/).waitFor();
     const rows = await list.getByRole("listitem").allTextContents();
@@ -340,7 +345,7 @@ try {
     );
     await context.close();
     assert.deepEqual(errors, []);
-    console.log("OK", dir);
+    console.log("OK", design, dir);
   } finally {
     await browser.close();
   }

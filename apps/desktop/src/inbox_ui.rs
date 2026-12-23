@@ -57,6 +57,9 @@ pub struct InboxUi {
     pub unticked: HashMap<String, Vec<String>>,
     /// The expanded free-text field of the top card.
     pub field: Option<(String, Field)>,
+    /// Half an answer whose card went out of sight because the view was changed, not the card:
+    /// it waits in its field until the card shows again. A credential never does.
+    pub parked: bool,
     pub reply: TextEdit,
     pub change: TextEdit,
     /// Masked, never kept: emptied (and wiped) the moment it is sent or the card changes.
@@ -125,6 +128,7 @@ impl InboxUi {
         self.credential.replace_text("");
         self.decline.replace_text("");
         self.give_back.replace_text("");
+        self.parked = false;
         self.field.take().is_some()
     }
 
@@ -900,7 +904,8 @@ impl State {
         // The field stays only on the card on screen, only while that card still offers it (a
         // refresh that lost the request's payload takes the field away, and its text), and only
         // while nothing covers it: a modal or the task panel is leaving the card, too.
-        let field_kept = !self.covers_inbox()
+        self.inbox_ui.parked &= !shown;
+        let field_kept = self.inbox_ui.parked || !self.covers_inbox()
             && self.inbox_ui.field.as_ref().is_none_or(|(id, field)| {
                 top.as_ref().is_some_and(|item| item.id == *id && self.request_choices(item).1.contains(field))
             });

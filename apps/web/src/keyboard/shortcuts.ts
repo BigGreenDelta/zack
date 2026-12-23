@@ -77,6 +77,8 @@ export const shortcuts = {
     help: true,
   },
 
+  rail: { keys: ["["], label: "view.slim", group: "general" },
+  view: { keys: ["Shift+V"], label: "view.title", group: "general" },
   "time.toggle": {
     keys: ["Shift+T"],
     label: "webKeyboard.timerToggle",

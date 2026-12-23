@@ -21,7 +21,7 @@ pub(super) fn fact(state: &State) -> Option<El> {
     Some(
         bar::link_frame("pulse-toggle", &summary, |state: &mut State, _| state.pulse.open = !state.pulse.open)
             .expanded(open)
-            .child(label(&summary, META, if open { text_1() } else { text_2() }).truncate().min_w(0.0)),
+            .child(label(&summary, bar::fact_style(), if open { text_1() } else { text_2() }).truncate().min_w(0.0)),
     )
 }
 

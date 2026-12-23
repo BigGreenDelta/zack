@@ -42,3 +42,5 @@ pub static MORE: Icon = Icon { name: "zack-more", view: 16.0, body: r#"<g fill="
 pub static DOWNLOAD: Icon = Icon { name: "zack-download", view: 16.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M8 2.4v7.6M5.2 7.4 8 10.2l2.8-2.8M2.8 12.6h10.4"/></g>"# };
 pub static COPY: Icon = Icon { name: "zack-copy", view: 16.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><rect x="5.2" y="5.2" width="8.2" height="8.2" rx="1.6"/><path d="M10.8 5.2V3.8A1.4 1.4 0 0 0 9.4 2.4H3.8a1.4 1.4 0 0 0-1.4 1.4v5.6a1.4 1.4 0 0 0 1.4 1.4h1.4"/></g>"# };
 pub static ARROW: Icon = Icon { name: "zack-arrow", view: 16.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M2.8 8h10M9 4.2 12.8 8 9 11.8"/></g>"# };
+/// The web's `IconView`: "Ansicht anpassen".
+pub static VIEW: Icon = Icon { name: "zack-view", view: 16.0, body: r#"<circle cx="8" cy="8" r="5.6" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M8 2.4a5.6 5.6 0 0 1 0 11.2z" fill="currentColor"/>"# };

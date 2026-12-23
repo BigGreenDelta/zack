@@ -23,12 +23,15 @@ const dropOf = (card: Card): CardOption | undefined =>
  * row ("44 Entwürfe von @agent") with "Durchsehen", not 44 rows.
  */
 export function Noted({
+  page = false,
   cards,
-  open: unfolded,
+  open,
   onOpenChange: setUnfolded,
   onChoose,
   onKeepAll,
 }: {
+  /** On a page there is room below: always unfolded, in the page's flow. */
+  page?: boolean;
   cards: Card[];
   /** Unfolded over the pile. */
   open: boolean;
@@ -38,6 +41,7 @@ export function Noted({
 }) {
   const t = useT();
   const actors = useActors();
+  const unfolded = page || open;
   if (!cards.length) return null;
   const batches = new Map<string, Card[]>();
   const groups = new Map<string, Card[]>();
@@ -62,36 +66,54 @@ export function Noted({
       aria-label={t("webInbox.noted")}
       data-noted
       className={cx(
-        "w-full min-w-0 shrink-0 wrap-anywhere tabular-nums [&_button]:touch-manipulation",
-        unfolded &&
+        // Over the shadow of the cards behind the first one.
+        "relative z-[11] w-full min-w-0 shrink-0 wrap-anywhere tabular-nums [&_button]:touch-manipulation",
+        page && "mt-10 border-t border-line pt-5 max-md:mb-24",
+        open &&
+          !page &&
           // Open, it lies over the pile; folded again, the card is back.
           "glass-sheet mt-1 flex min-h-0 flex-col rounded-stack pt-1 md:absolute md:inset-0 md:z-30 md:mt-0 md:mb-2",
       )}
     >
-      <h2>
-        <button
-          type="button"
-          aria-expanded={unfolded}
-          onClick={() => setUnfolded(!unfolded)}
-          className="press flex min-h-9 w-full items-center gap-2 rounded-control px-[22px] text-left text-meta font-medium text-text-2 outline-none hover-fine:text-text focus-visible:outline-solid pointer-coarse:min-h-11 max-md:px-4"
-        >
-          <IconChevron
-            size={11}
-            className={cx(
-              "shrink-0 transition-transform duration-150 ease-[var(--ease-out)] motion-reduce:transition-none",
-              unfolded && "rotate-90",
-            )}
-          />
-          {t("webInbox.noted")}
-          <span className="font-normal text-text-3">{cards.length}</span>
-        </button>
-      </h2>
+      {!page && (
+        <h2>
+          <button
+            type="button"
+            aria-expanded={unfolded}
+            onClick={() => setUnfolded(!unfolded)}
+            className="press flex min-h-9 w-full items-center gap-2 rounded-control px-[22px] text-left text-meta font-medium text-text-2 outline-none hover-fine:text-text focus-visible:outline-solid pointer-coarse:min-h-11 max-md:px-4"
+          >
+            <IconChevron
+              size={11}
+              className={cx(
+                "shrink-0 transition-transform duration-150 ease-[var(--ease-out)] motion-reduce:transition-none",
+                unfolded && "rotate-90",
+              )}
+            />
+            {t("webInbox.noted")}
+            <span className="font-normal text-text-3">{cards.length}</span>
+          </button>
+        </h2>
+      )}
       {unfolded && (
-        <div className="no-scrollbar min-h-0 overflow-y-auto px-[22px] pb-4 max-md:px-4">
+        <div
+          className={cx(
+            !page &&
+              "no-scrollbar min-h-0 overflow-y-auto px-[22px] pb-4 max-md:px-4",
+          )}
+        >
           <header className="flex flex-wrap items-start justify-between gap-3">
-            <p className="min-w-0 flex-1 basis-44 pt-1 text-meta text-text-2">
-              {t("webInbox.notedSentence")}
-            </p>
+            <div className="min-w-0 flex-1 basis-44 pt-1 text-meta text-text-2">
+              {page && (
+                <h2 className="flex items-baseline gap-2 font-medium">
+                  {t("webInbox.noted")}
+                  <span className="font-normal text-text-3">
+                    {cards.length}
+                  </span>
+                </h2>
+              )}
+              <p>{t("webInbox.notedSentence")}</p>
+            </div>
             {single.length > 0 && (
               <button
                 type="button"

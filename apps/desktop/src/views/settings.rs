@@ -8,7 +8,6 @@ use crate::{
         profile::ProfileEdit,
     },
     preferences::{Preferences, Sound},
-    theme::Appearance,
 };
 use rune_notify::{Notification, Permission};
 use std::sync::atomic::Ordering;
@@ -96,7 +95,7 @@ impl State {
         self.submit(Edit::Language(language, workspace), Submitted::Language(id), tx);
     }
 
-    fn update_prefs(&mut self, next: Preferences) -> bool {
+    pub(crate) fn update_prefs(&mut self, next: Preferences) -> bool {
         if self.mock.is_none() && next.save().is_err() {
             if let Some(settings) = &mut self.settings {
                 settings.device_error =
@@ -215,6 +214,27 @@ pub(super) fn toggle(
     })
 }
 
+/// The switch itself.
+fn knob(on: bool) -> El {
+    (if on { row().justify_end() } else { row().justify_start() })
+        .size(43.0, 25.0)
+        .px(3.0)
+        .center_y()
+        .radius(999.0)
+        .fill(if on { strom() } else { fill_2() })
+        .border(1.0, if on { strom() } else { line_strong() })
+        .child(el().size(19.0, 19.0).radius(999.0).fill(if on { on_strom() } else { text_1() }))
+}
+
+/// A switch on one short line, without a hint.
+pub(super) fn switch(key: &str, name: &str, on: bool, action: impl Fn(&mut State, &mut Tx) + 'static) -> El {
+    row().key(key).role("switch").label(name).checked(on).focusable(true).press_on_return()
+        .focus_ring(2.0, 3.0, strom().alpha(0.8)).on_press_tx(action)
+        .w_full().min_h(34.0).center_y().gap(10.0).radius(10.0)
+        .child(label(name, BODY, text_1()).grow(1.0).w(0.0).min_w(0.0).wrap())
+        .child(knob(on))
+}
+
 fn toggle_raw(
     key: &str,
     name: &str,
@@ -244,47 +264,7 @@ fn toggle_raw(
                 .child(label(name, STRONG, text_1()).wrap())
                 .child(label(hint, META, text_2()).wrap()),
         )
-        .child(
-            (if on {
-                row().justify_end()
-            } else {
-                row().justify_start()
-            })
-            .size(43.0, 25.0)
-            .px(3.0)
-            .center_y()
-            .radius(999.0)
-            .fill(if on { strom() } else { fill_2() })
-            .border(1.0, if on { strom() } else { line_strong() })
-            .child(el().size(19.0, 19.0).radius(999.0).fill(if on { on_strom() } else { text_1() })),
-        )
-}
-
-/// "Darstellung" for this device (the web's `settings/look.ts`): like the device, light or dark.
-/// It applies at once; the window's own controls follow.
-fn look_choices(state: &State) -> El {
-    row().child(super::bar::segments(Appearance::ALL.into_iter().map(|look| look_choice(state, look, "settings-look")).collect()))
-}
-
-/// One of the three looks, in the settings and in the menu with your name.
-pub(super) fn look_choice(state: &State, look: Appearance, key: &str) -> El {
-    let active = state.preferences.look == look;
-    let caption = match look {
-        Appearance::Auto => messages::settings_look_auto(),
-        Appearance::Dark => messages::settings_look_dark(),
-        Appearance::Light => messages::settings_look_light(),
-    };
-    super::bar::segment(&format!("{key}-{}", look.name()), caption, caption, active, move |s, tx| {
-        if s.preferences.look == look {
-            return;
-        }
-        let next = Preferences { look, ..s.preferences };
-        if s.update_prefs(next) {
-            tx.set_color_scheme(look.color_scheme());
-            s.play_user_sound(Sound::Toggle);
-        }
-    })
-    .checked(active)
+        .child(knob(on))
 }
 
 fn language_choices(state: &State, selected: Option<&str>, workspace: bool) -> El {
@@ -447,9 +427,13 @@ pub fn view(state: &State, settings: &Settings, look: Look, height: f32) -> El {
                 .w_full()
                 .gap(4.0)
                 .child(label(messages::settings_this_device(), EYEBROW, text_2()))
-                .child(label(messages::settings_look(), META_STRONG, text_2()).pt(4.0))
-                .child(look_choices(state))
-                .child(label(messages::settings_look_hint(), META, text_3()).wrap().pb(4.0))
+                // How it looks has a window of its own, which stays open beside the page.
+                .child(row().pt(4.0).child(ghost("settings-view", messages::view_title(), Some(&icons::VIEW), |state: &mut State, tx| {
+                    state.settings = None;
+                    tx.blur();
+                    if !state.shell.view { state.toggle_view_panel(tx); }
+                })))
+                .child(label(messages::view_device(), META, text_3()).wrap().pb(4.0))
                 .child(toggle_raw(
                     "ui-sounds",
                     messages::sounds_interface(),

@@ -1,6 +1,7 @@
 # Zack design: glass over metal
 
-For everyone building UI, web and desktop. The system lives in `apps/web/src/styles.css` (tokens
+For everyone building UI, web and desktop. This is the new design; "Classic" at the end says how
+the one from before 0.10 lives beside it. The system lives in `apps/web/src/styles.css` (tokens
 and materials) and `apps/web/src/ui` (components); every piece is on `/styleguide`. Brand assets
 are in `docs/brand`; the wordmark is never redrawn.
 
@@ -19,8 +20,8 @@ Zack has no assistant and no chat in the app. AI is only the agents people conne
 
 ## Tokens
 
-Two looks, dark and light, and by default the device decides (Settings → On this device, or the
-menu behind your face). `apps/web/src/looks.css` redefines the tokens below for the light one; on
+Two looks, dark and light, and by default the device decides ("Ansicht anpassen", `Shift+V`).
+`apps/web/src/looks.css` redefines the tokens below for the light one; on
 the desktop every token in `apps/desktop/src/theme.rs` reads the look (`theme::pick`). A screen
 stays correct in both when it uses tokens: `contrast` for overlays (`border-contrast/35`),
 `sheet`, `popover`, `control`, `scrim` for surfaces, `glut-ink` and `strom-ink` for tinted text.
@@ -91,8 +92,9 @@ Reduced transparency turns every pane solid.
 ## Layout
 
 - **Bar.** The wordmark, four places in one capsule of glass (Aufgaben, Wiki, Projekte, Verlauf)
-  and at the end the timer, new task (`C`), search and one menu with everything else: the other
-  places, light or dark, settings, shortcuts, the desktop app, signing out. A new destination is
+  and at the end the timer, new task (`C`), search, "Ansicht anpassen" and one menu with
+  everything else: the other places, settings, shortcuts, the desktop app, signing out. Compact
+  (`[`), the places show their icons only. A new destination is
   one line in `shell/nav.ts`; the budget in `docs/simplicity.md` keeps both lists short.
 - **Start (`/`).** Everybody's open work in groups: Braucht dich, In Arbeit, In Review, Offen,
   Wartet; Backlog, Entwürfe and Heute erledigt are folded. By project instead, my day
@@ -172,3 +174,35 @@ The desktop app (Rune) follows the same frame, words, keys and rules; the figure
 `packages/core/test/desks.cases.json`. It paints the metal and bends it with Rune's own lens, the
 same on macOS, Windows and Linux; the system's window material stays off, because it would cover
 the metal. The app icon is `docs/brand/app-icon-1024.png`.
+
+## What people set, and Classic
+
+"Ansicht anpassen" is one small sheet: design, look, density, start page, accent, and three
+switches (desks, the question that comes first, compact navigation). It is not modal, so the app
+itself is the preview, and one press puts everything back. Eight choices is the limit
+(`simplicity-budget.json`); a new one replaces one.
+
+- **The rules** are in `packages/core/src/view.ts`, once for web and desktop, with shared cases in
+  `packages/core/test/view.cases.json`. Each design keeps its own frame (start page, desks, pile,
+  compact); look, density and accent hold for both.
+- **Kept per device**, never on the account: on the web in the cookie `zack_view`, so the server
+  draws the right frame and nothing jumps, in the desktop app in its settings file.
+- **Density** moves rows and the space inside the page (`--row`, `--spacing` in `view.css`); the
+  frame keeps its size, and a thumb keeps its 44 px.
+- **Accents** are metals (graphite, titanium, copper, petrol), muted on purpose. They tint Strom
+  and the polished key. Glut, lamp, Bernstein and Minze never change: they mean something.
+
+**Classic** is the design up to 0.9: the rail, Heute as the start, the Inbox and the team as
+pages, night with coloured lights or plain white. It is not a skin on top of the new one: it has
+its own sheet (`apps/web/src/classic/classic.css`, `light.css`) with the same token and utility
+names, and only one of the two sheets applies at a time. Shared components are written once.
+Where they differ:
+
+- A detail of style is a class with `glass:` or `classic:` in front; each sheet knows both.
+- Another structure is a branch on `useClassic()`, and Classic's part lies in
+  `apps/web/src/classic/`.
+- `main` is the same element in both frames, so switching keeps scroll, drafts and open rows.
+- What Zack can do is the same in both. A new place needs a line in `shell/nav.ts` and in
+  `classic/nav.ts` (a test compares them), a new screen a look at both designs, and
+  `scripts/view-audit.ts` walks every page, choice and size in a real browser.
+- Classic got no chat and no sparkles back: rule 8 and "no assistant in the app" hold there too.

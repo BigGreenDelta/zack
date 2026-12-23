@@ -10,12 +10,19 @@ import {
 } from "@tanstack/react-router";
 import { t } from "@zack/i18n";
 import { useEffect } from "react";
+import classicSheet from "../classic/classic.css?url";
 import { LanguageProvider } from "../i18n";
 import { languagePreload, requestLanguage } from "../i18n/request";
 import { useKeyboardRoot } from "../keyboard/registry";
-import { lookScript } from "../settings/look";
 import { bindUiSound } from "../settings/sound";
-import styles from "../styles.css?url";
+import {
+  lookScript,
+  useRootView,
+  ViewContext,
+  viewAttributes,
+} from "../settings/view";
+import { requestChoices } from "../settings/view-request";
+import glass from "../styles.css?url";
 import { Toaster } from "../ui/Toast";
 import { TooltipProvider } from "../ui/Tooltip";
 
@@ -27,6 +34,7 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
     // The language is chosen once per request (see i18n/request.ts).
     beforeLoad: async ({ location }) => ({
       language: await requestLanguage(location.pathname),
+      choices: requestChoices(),
     }),
     headers: ({ match }) => languagePreload(match.context.language),
     head: ({ match }) => ({
@@ -63,7 +71,6 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
         { title: "Zack" },
       ],
       links: [
-        { rel: "stylesheet", href: styles },
         {
           rel: "preload",
           href: sans,
@@ -87,25 +94,50 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
 function Root() {
   useKeyboardRoot();
   useEffect(() => bindUiSound(), []);
-  const { language } = Route.useRouteContext();
+  const { language, choices } = Route.useRouteContext();
+  const view = useRootView(choices);
+  const classic = view.design === "classic";
   return (
-    <html lang={language} suppressHydrationWarning>
+    <html lang={language} {...viewAttributes(view)} suppressHydrationWarning>
       <head>
         <HeadContent />
+        {/* Two designs, two sheets. The one that is off is fetched when the
+            browser has nothing better to do, so a switch is instant. */}
+        <link
+          rel="stylesheet"
+          data-sheet="glass"
+          href={glass}
+          media={classic ? "not all" : "all"}
+        />
+        <link
+          rel="stylesheet"
+          data-sheet="classic"
+          href={classicSheet}
+          media={classic ? "all" : "not all"}
+        />
         {/* biome-ignore lint/security/noDangerouslySetInnerHtml: static inline script, no user input */}
         <script dangerouslySetInnerHTML={{ __html: lookScript }} />
         {/* biome-ignore lint/security/noDangerouslySetInnerHtml: static inline script, no user input */}
         <script dangerouslySetInnerHTML={{ __html: swScript }} />
       </head>
       <body>
-        {/* The liquid chrome everything lies on. */}
-        <div className="backdrop" aria-hidden="true" />
-        <LanguageProvider language={language}>
-          <TooltipProvider>
-            <Outlet />
-          </TooltipProvider>
-          <Toaster />
-        </LanguageProvider>
+        {/* What everything lies on: liquid chrome, or Classic's two lights. */}
+        <div className="backdrop" aria-hidden="true">
+          {classic && (
+            <>
+              <i className="light-a" />
+              <i className="light-b" />
+            </>
+          )}
+        </div>
+        <ViewContext.Provider value={view}>
+          <LanguageProvider language={language}>
+            <TooltipProvider>
+              <Outlet />
+            </TooltipProvider>
+            <Toaster />
+          </LanguageProvider>
+        </ViewContext.Provider>
         <Scripts />
       </body>
     </html>

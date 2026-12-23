@@ -13,6 +13,7 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { SQL } from "bun";
+import type { Choices } from "../../packages/core/src/view";
 import { showDemoValues } from "./lib/demo-values.ts";
 import { withCaptureSignals } from "./lib/lifecycle.ts";
 import { launchDemoBrowser } from "./lib/playwright.ts";
@@ -30,6 +31,8 @@ type Screen = {
   route: (n: Numbers) => string;
   signedOut?: boolean;
   userAgent?: string;
+  /** What this person set in "Ansicht anpassen". */
+  view?: Choices;
   prepare?: (page: Page, mobile: boolean) => Promise<void>;
   /** Undoes what prepare changed, so later screens see the same workspace. */
   after?: (page: Page) => Promise<void>;
@@ -63,6 +66,34 @@ const taskPanel = (page: Page) =>
 
 const SCREENS: Screen[] = [
   { id: "start", sizes: both, route: () => "/" },
+  {
+    id: "ansicht",
+    sizes: both,
+    route: () => "/",
+    prepare: async (page) => {
+      await page.locator("[data-view-button]").first().click();
+      await page.locator('[data-choice="design:classic"]').waitFor();
+      await page.waitForTimeout(600);
+    },
+  },
+  {
+    id: "classic",
+    sizes: both,
+    route: () => "/",
+    view: { design: "classic" },
+  },
+  {
+    id: "classic-hell",
+    sizes: both,
+    route: () => "/",
+    view: { design: "classic", look: "light" },
+  },
+  {
+    id: "classic-inbox",
+    sizes: both,
+    route: () => "/inbox",
+    view: { design: "classic" },
+  },
   { id: "heute", sizes: both, route: () => "/?heute=true" },
   { id: "inbox", sizes: both, route: () => "/inbox" },
   {
@@ -366,6 +397,14 @@ await withCaptureSignals(async () => {
               server.ownerEmail,
               server.otp,
             );
+          if (screen.view)
+            await context.addCookies([
+              {
+                name: "zack_view",
+                value: encodeURIComponent(JSON.stringify(screen.view)),
+                url: server.baseUrl,
+              },
+            ]);
           const page = await context.newPage();
           await page.goto(`${server.baseUrl}${screen.route(numbers)}`, {
             waitUntil: "load",

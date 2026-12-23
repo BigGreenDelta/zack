@@ -51,6 +51,11 @@ SHOTS = {
     "sign-in": ("setup", None, None, None),
     "aufgaben": ("alle", "1440x900", [], 3.5),
     "aufgaben-hell": ("alle", "1440x900", [], 3.5),
+    "ansicht-hell": ("alle", "1440x900", [key(0.2, "v", shift=True)], 3.5),
+    "classic": ("today", "1440x900", None, None),
+    "classic-hell": ("today", "1440x900", None, None),
+    "classic-inbox": ("inbox", "1440x900", None, None),
+    "classic-tische": ("alle", "1440x900", [], 3.5),
     "raum": ("team", "1440x900", [], 3.9),
     "raum-hell": ("team", "1440x900", [], 3.9),
     "raum-danach": ("team", "1440x900", [key(4.0, "1")], 4.6),
@@ -142,6 +147,16 @@ SHOTS = {
 }
 
 
+CLASSIC = {"design": "classic"}
+# Shots in another view than the new design's standard.
+VIEWS = {
+    "classic": CLASSIC,
+    "classic-hell": CLASSIC,
+    "classic-inbox": CLASSIC,
+    "classic-tische": {**CLASSIC, "classic": {"desks": True, "pile": True}},
+}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("binary", type=Path)
@@ -157,6 +172,8 @@ def main():
             shot_env = {**env, "ZACK_URL": "https://zack.farnquadrat.example"} if scene == "agents" else env
             if name.endswith("-hell"):
                 shot_env = {**shot_env, "ZACK_LOOK": "light"}
+            if name in VIEWS:
+                shot_env = {**shot_env, "ZACK_VIEW": json.dumps(VIEWS[name])}
             args = [str(options.binary.resolve()), "--mock", "--scale", "1", "--settle",
                     "--scene", scene, "--snap", str(DOCS / f"{name}.png")]
             if name == "voice":

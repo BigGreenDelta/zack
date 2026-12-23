@@ -17,6 +17,7 @@ import {
 import { createZackMcp, zackVersion } from "@zack/core/mcp";
 import { formatResult } from "@zack/core/output";
 import { createTestDb } from "@zack/core/testing";
+import { viewOf } from "@zack/core/view";
 import ts from "typescript";
 import { defaultInboxKinds } from "../../../../packages/core/src/ops/collaboration";
 import { groupedAddress } from "../../../../packages/core/src/tools";
@@ -130,9 +131,11 @@ function barDestinations(destinations: readonly NavItem[]) {
   const links = jsx(bar)
     .filter((element) => /^(a|Link|NavLink)$/.test(tag(element)))
     .map((element) => jsxAttribute(element, "to")?.getText());
-  // The wordmark leads home; every other link is a tab.
+  // The wordmark leads home, and the Inbox has a button only for someone who
+  // put the pile away; every other link is a tab.
   if (
-    links.join("|") !== '"/"|{item.to}' ||
+    links.join("|") !== '"/"|"/inbox"|{item.to}' ||
+    !compactSource(bar.text).includes("{!pile&&(<Tooltip") ||
     !compactSource(bar.text).includes(
       "navTabs.filter((item)=>visible(item.to)).map(",
     )
@@ -588,6 +591,7 @@ export async function measureSimplicity(
   const links = barDestinations(destinations);
   const measures: Record<string, Measure> = {
     "Bar tabs": links.tabs,
+    "View choices": count(Object.keys(viewOf({}))),
     "Places in the menu": links.places,
     "Page tabs (member)": tabs(false),
     "Page tabs (owner)": tabs(true),

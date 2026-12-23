@@ -22,14 +22,17 @@ const settle = { type: "spring", duration: 0.45, bounce: 0 } as const;
 
 const stampPlace: Record<Swipe, string> = {
   // On the trailing edge, which stays on screen while the card moves.
-  right: "top-[18px] left-[18px]",
-  left: "top-[18px] right-[18px]",
+  right: "top-[18px] left-[18px] classic:-rotate-[7deg]",
+  left: "top-[18px] right-[18px] classic:rotate-[7deg]",
 };
 /** What letting go does: the meant answer in full ink, the rest under the lamp. */
 const stampTone = {
-  primary: "bg-text text-bg",
-  plain: "bg-lamp text-on-chrome",
-  danger: "bg-lamp text-on-chrome",
+  primary:
+    "glass:bg-text glass:text-bg classic:bg-minze classic:text-[#06231a]",
+  plain:
+    "glass:bg-lamp glass:text-on-chrome classic:bg-silber classic:text-[#0a0f24]",
+  danger:
+    "glass:bg-lamp glass:text-on-chrome classic:bg-glut classic:text-[#2a0b03]",
 };
 export type StampLabel = {
   label: string;
@@ -72,6 +75,7 @@ function Stamp({
  * the leave away mid-flight (undo) springs it back from where it is.
  */
 export function StackCard({
+  page = false,
   depth,
   leave,
   interactive,
@@ -84,6 +88,8 @@ export function StackCard({
   onGone,
   children,
 }: {
+  /** On a page of its own: as tall as it needs, the pile fanned out below. */
+  page?: boolean;
   depth: number;
   leave: Leave | null;
   interactive: boolean;
@@ -178,9 +184,11 @@ export function StackCard({
         "origin-bottom",
         // As tall as the column it lies in; on a phone as tall as it needs.
         top
-          ? "relative flex min-h-[inherit] flex-1 flex-col md:min-h-0"
+          ? page
+            ? "relative flex min-h-[300px] flex-col"
+            : "relative flex min-h-[inherit] flex-1 flex-col md:min-h-0"
           : // Only its lower edge looks out; the rest would shine through the glass.
-            "absolute inset-x-0 top-0 h-full [clip-path:inset(calc(100%-36px)_-8px_-8px)]",
+            "absolute inset-x-0 top-0 h-full glass:[clip-path:inset(calc(100%-36px)_-8px_-8px)]",
         // A card that is leaving must not catch the next press.
         !interactive && "pointer-events-none",
       )}
@@ -190,8 +198,8 @@ export function StackCard({
       }}
       initial={false}
       animate={{
-        scale: 1 - depth * 0.035,
-        y: depth * 8,
+        scale: 1 - depth * (page ? 0.055 : 0.035),
+        y: depth * (page ? 20 : 8),
         opacity: depth > 1 ? 0.7 : 1,
       }}
       // Only a hand's swipe settles the cards behind; a key or a tap is instant.
@@ -215,9 +223,11 @@ export function StackCard({
         data-lens={top ? "clear" : undefined}
         className={cx(
           "relative min-h-0 flex-1 touch-pan-y touch-pinch-zoom overflow-hidden rounded-stack select-none",
+          // No backdrop blur in Classic: the card moves under the finger every frame.
+          "classic:rim classic:[background:var(--card-face)] classic:shadow-[var(--card-shadow)]",
           top || leave
-            ? "glass-dense"
-            : "h-full bg-(--pane) shadow-[inset_0_1px_0_var(--shine),inset_0_0_0_1px_var(--edge)]",
+            ? "glass:glass-dense"
+            : "h-full glass:bg-(--pane) glass:shadow-[inset_0_1px_0_var(--shine),inset_0_0_0_1px_var(--edge)]",
           // A draft is not real yet: a dashed line runs inside its edge.
           draft &&
             "after:pointer-events-none after:absolute after:inset-[7px] after:rounded-[20px] after:border-[1.2px] after:border-dashed after:border-contrast/40",
@@ -238,6 +248,13 @@ export function StackCard({
               />
             ) : null;
           })}
+        <span
+          aria-hidden="true"
+          className={cx(
+            "pointer-events-none absolute inset-0 bg-ink transition-opacity duration-300 motion-reduce:duration-150 glass:hidden",
+            ["opacity-0", "opacity-20", "opacity-[0.38]"][Math.min(depth, 2)],
+          )}
+        />
         <div
           className={cx(
             "h-full min-h-[inherit] transition-opacity duration-150",

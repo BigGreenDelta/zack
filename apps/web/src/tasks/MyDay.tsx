@@ -5,11 +5,14 @@ import { useMemo } from "react";
 import { useLanguage, useT } from "../i18n";
 import { useShortcut } from "../keyboard/registry";
 import { part } from "../lib/part";
+import { useClassic, useView } from "../settings/view";
 import { useAreaOn } from "../shell/areas";
-import { useMe } from "../shell/data";
+import { useInboxCount, useMe } from "../shell/data";
+import { FirstSteps } from "../shell/FirstSteps";
 import { useNewTask } from "../shell/new-task";
 import { PageColumn, PageHeader } from "../shell/PageHeader";
 import { useOpenTask, useShell } from "../shell/shell-state";
+import { useAllTasks } from "../shell/start";
 import { TodayTime } from "../time/Timer";
 import { cx } from "../ui/cx";
 import { IconChevron, IconPlus } from "../ui/icons";
@@ -85,7 +88,7 @@ export function MyDay() {
     [backlog, me.handle],
   );
   const today = isoDate(new Date());
-  const all = useTasks(dayFilter).tasks;
+  const { tasks: all, isPending: loading } = useTasks(dayFilter);
   // Planned for a later day: it shows up on that day, not before.
   const tasks = useMemo(
     () => all.filter((task) => !plannedLater(task, today)),
@@ -110,6 +113,10 @@ export function MyDay() {
       resetScroll: false,
     });
   useLaterKeys(spaeter === true);
+  const { start, pile } = useView();
+  const classic = useClassic();
+  const everybody = useAllTasks();
+  const waiting = useInboxCount();
   const time = useAreaOn("time");
   // Everything of today finished, not simply nothing planned: say so.
   const { data: finished } = useQuery(doneTodayQuery);
@@ -123,16 +130,24 @@ export function MyDay() {
       <PageHeader
         title={t("nav.today")}
         actions={
-          <Link
-            to="/"
-            search={(previous) => ({
-              ...previous,
-              routinen: routinen ? undefined : true,
-            })}
-            className="press -mr-2 flex min-h-9 items-center rounded-full px-2 text-meta font-medium text-text-2 outline-none transition-colors duration-150 ease-[var(--ease-out)] hover-fine:text-text focus-visible:outline-solid pointer-coarse:min-h-11 max-md:text-text"
-          >
-            {routinen ? t("shell.goToday") : t("webRoutes.todayRoutines")}
-          </Link>
+          <>
+            {/* The bar's tab leads here: everybody's tasks are one step on. */}
+            {start === "day" && !classic && (
+              <Link {...everybody} className={quietLink}>
+                {t("view.startAll")}
+              </Link>
+            )}
+            <Link
+              to="/"
+              search={(previous) => ({
+                ...previous,
+                routinen: routinen ? undefined : true,
+              })}
+              className={quietLink}
+            >
+              {routinen ? t("shell.goToday") : t("webRoutes.todayRoutines")}
+            </Link>
+          </>
         }
         meta={
           <MetaLine>
@@ -156,11 +171,13 @@ export function MyDay() {
         </div>
       ) : (
         <>
+          {start === "day" && <FirstSteps />}
           <TaskList
             sections={sections}
             hideAssignee
             empty={
-              caughtUp ? (
+              // Nothing is said before the answer is there.
+              loading ? null : caughtUp ? (
                 <span className="rise-in flex flex-col items-center">
                   <span className="mb-3">
                     <StateRing state="done" size={44} />
@@ -172,6 +189,16 @@ export function MyDay() {
               ) : (
                 t("webRoutes.todayEmpty")
               )
+            }
+            emptyHint={
+              waiting > 0 && !pile && !loading ? (
+                <Link
+                  to="/inbox"
+                  className="text-text underline underline-offset-4"
+                >
+                  {t("inbox.waiting", { count: waiting })}
+                </Link>
+              ) : undefined
             }
           />
           <QuickAdd />
@@ -185,6 +212,9 @@ export function MyDay() {
     </PageColumn>
   );
 }
+
+const quietLink =
+  "press -mr-2 flex min-h-9 items-center rounded-full px-2 text-meta font-medium text-text-2 outline-none transition-colors duration-150 ease-[var(--ease-out)] hover-fine:text-text focus-visible:outline-solid pointer-coarse:min-h-11 max-md:text-text";
 
 /** On Heute, a selected task from Später moves with the Backlog's keys. */
 function useLaterKeys(enabled: boolean) {

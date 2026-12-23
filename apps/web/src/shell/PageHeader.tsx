@@ -25,25 +25,38 @@ export function PageHeader({
   className?: string;
 }) {
   return (
-    <header className={cx("pt-[22px] pb-4 max-md:pt-5", className)}>
+    <header
+      className={cx(
+        "glass:pt-[22px] glass:pb-4 glass:max-md:pt-5 classic:pt-[30px] classic:pb-5 classic:max-md:pt-6 classic:max-md:pb-4",
+        className,
+      )}
+    >
       <div className="flex flex-wrap items-start gap-x-4 gap-y-2">
-        <h1 className="text-lit min-w-0 flex-[1_1_auto] pb-1 hyphens-auto [overflow-wrap:anywhere] text-balance text-page font-semibold">
+        <h1 className="text-lit min-w-0 flex-[1_1_auto] pb-1 hyphens-auto [overflow-wrap:anywhere] text-balance text-page font-semibold classic:max-md:text-[42px] classic:max-md:leading-[46px]">
           {title}
         </h1>
         {actions && (
-          <div className="flex shrink-0 items-center gap-2">{actions}</div>
+          <div className="flex shrink-0 items-center gap-2 classic:pt-2 classic:max-md:pt-1.5">
+            {actions}
+          </div>
         )}
       </div>
       {(meta || aside) && (
-        <div className="mt-0.5 flex flex-wrap items-center justify-between gap-x-6 gap-y-3 text-body text-text-2">
+        <div className="mt-0.5 flex flex-wrap items-center justify-between gap-x-6 gap-y-3 text-body text-text-2 classic:mt-1 classic:max-md:text-lede">
           {meta && <p className="min-w-0 text-pretty">{meta}</p>}
           {aside}
         </div>
       )}
-      {tabs && <div className="mt-4">{tabs}</div>}
+      {tabs && <div className="mt-4 classic:md:mt-5">{tabs}</div>}
     </header>
   );
 }
+
+const columnSpace =
+  "px-[22px] sm:px-8 glass:pb-16 glass:max-md:px-4 classic:pb-32";
+const columnWidth = "mx-auto w-full max-w-[824px]";
+/** The page column for an element that is more than that. */
+export const pageColumn = `${columnSpace} ${columnWidth}`;
 
 /**
  * The page column. Every destination starts at the same left edge: the one
@@ -63,10 +76,10 @@ export function PageColumn({
   return (
     <div
       className={cx(
-        "px-[22px] pb-16 sm:px-8 max-md:px-4",
+        columnSpace,
         wide
           ? "ml-[max(0px,calc((100%-824px)/2))] max-w-[1264px]"
-          : "mx-auto w-full max-w-[824px]",
+          : columnWidth,
         className,
       )}
     >

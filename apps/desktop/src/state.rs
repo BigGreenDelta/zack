@@ -25,7 +25,7 @@ pub enum Screen {
 }
 
 impl Screen {
-    /// The four places in the bar, as the web's `shell/nav.ts`. Mod+1 to 4 are these.
+    /// The bar's four places, as the web's `shell/nav.ts`. Mod+1 to 4 are these.
     pub const NAV: [Screen; 4] = [Screen::Alle, Screen::Wiki, Screen::Projects, Screen::Verlauf];
     /// Reached from the start screen (Heute, Inbox), by the Team button, or from the menu with
     /// your name. Mod+5 to 9 go on counting here.
@@ -33,11 +33,36 @@ impl Screen {
         Screen::Today, Screen::Inbox, Screen::Team, Screen::Pinnwand, Screen::Zeit,
         Screen::Backlog, Screen::Ideen, Screen::Asse, Screen::Keys, Screen::Agents,
     ];
+    /// The same two in Classic: its rail, and what it reaches through Heute, Team and "Mehr".
+    pub const CLASSIC_NAV: [Screen; 8] = [
+        Screen::Today, Screen::Inbox, Screen::Alle, Screen::Wiki,
+        Screen::Pinnwand, Screen::Zeit, Screen::Projects, Screen::Team,
+    ];
+    pub const CLASSIC_MORE: [Screen; 6] = [
+        Screen::Backlog, Screen::Agents, Screen::Verlauf, Screen::Ideen, Screen::Asse, Screen::Keys,
+    ];
+
+    /// Every place of a design, in the order Mod+1 to 9 count.
+    pub fn places(classic: bool) -> impl Iterator<Item = Screen> {
+        let (nav, more): (&'static [Screen], &'static [Screen]) =
+            if classic { (&Self::CLASSIC_NAV, &Self::CLASSIC_MORE) } else { (&Self::NAV, &Self::MORE) };
+        nav.iter().chain(more).copied()
+    }
+
     /// What the menu with your name lists. Meetings shows only where its area is on.
     pub const MENU: [Screen; 8] = [
         Screen::Pinnwand, Screen::Backlog, Screen::Zeit, Screen::Ideen,
         Screen::Asse, Screen::Keys, Screen::Agents, Screen::Meetings,
     ];
+
+    /// The place in Classic's rail that is lit while this screen shows.
+    pub fn rail_place(self) -> Screen {
+        match self {
+            Self::Backlog => Self::Today,
+            Self::Agents | Self::Verlauf => Self::Team,
+            screen => screen,
+        }
+    }
 
     /// The place in the bar that is lit while this screen shows. The menu's screens light none.
     pub fn place(self) -> Option<Screen> {
@@ -191,6 +216,8 @@ pub mod group {
     pub const REVIEW: u16 = 2;
     pub const OPEN: u16 = 3;
     pub const WAITS: u16 = 4;
+    /// Classic lists drafts before the backlog and has no group for what waits.
+    pub const CLASSIC_DRAFT: u16 = 4;
     pub const BACKLOG: u16 = 5;
     pub const DRAFT: u16 = 6;
     pub const DONE: u16 = 7;
@@ -225,6 +252,9 @@ pub struct Model {
     pub all_done: Vec<Task>,
     /// The start screen's list is Heute, not everybody's: what stays beside the pile on Inbox.
     pub day: bool,
+    /// Classic is on (`State::settle_view`): the Inbox has a page of its own, and Aufgaben goes
+    /// by plain status.
+    pub classic: bool,
     /// The folded groups that were opened.
     pub unfolded: std::collections::BTreeSet<u16>,
 }
@@ -233,10 +263,16 @@ impl Model {
     /// The list on screen: the Inbox keeps the one that was open beside its pile.
     pub fn list(&self) -> Screen {
         match self.screen {
+            screen if self.classic => screen,
             Screen::Inbox if self.day => Screen::Today,
             Screen::Inbox => Screen::Alle,
             screen => screen,
         }
+    }
+
+    /// Whether a list of tasks is on screen: Classic's Inbox has none beside its pile.
+    pub fn lists_tasks(&self) -> bool {
+        self.screen.lists_tasks() && !(self.classic && self.screen == Screen::Inbox)
     }
 
     /// "Aufgaben" shows its board, table or graph, which take the window's full width.
@@ -264,7 +300,7 @@ impl Model {
     }
 
     pub fn folded(&self, group: u16) -> bool {
-        self.by_status() && group::folds(group) && !self.unfolded.contains(&group) && !self.asked_for(group)
+        self.by_status() && !self.classic && group::folds(group) && !self.unfolded.contains(&group) && !self.asked_for(group)
     }
 
     /// A status filter shows its group: nobody asks for drafts to see them folded.
@@ -287,7 +323,7 @@ impl Model {
     /// The tasks a card of my pile is about: "Braucht dich". A bundle of drafts stands for
     /// proposals, not for tasks that wait.
     pub fn needed(&self) -> Vec<u32> {
-        let Some(data) = self.data.as_ref().filter(|_| self.grouped()) else { return Vec::new() };
+        let Some(data) = self.data.as_ref().filter(|_| self.grouped() && !self.classic) else { return Vec::new() };
         // In the pile's own order, whatever card was brought to the top since.
         let mut cards: Vec<_> = data.items().filter(|item| !item.is_record() && !item.kind.is_time_kind() && !item.is_burst()).collect();
         cards.sort_by(|a, b| crate::requests::compare(a, b, data));
@@ -306,7 +342,7 @@ impl Model {
         let all_done = list == Screen::Alle && !(self.board && self.full_width())
             && (self.filter.show_done || self.filter.status == Some(Status::Done));
         // What I finished today closes the list, unless the filter already lists everything done.
-        let done_today = self.by_status() && !all_done && self.filter.status.is_none();
+        let done_today = self.by_status() && !self.classic && !all_done && self.filter.status.is_none();
         let mut tasks: Vec<_> = data
             .tasks
             .iter()
@@ -369,6 +405,14 @@ impl Model {
         match (self.list(), task.status) {
             (Screen::Backlog, _) if task.due_on.is_some() => 1,
             (Screen::Today, Status::Review) => 1,
+            (Screen::Alle, status) if self.by_status() && self.classic => match status {
+                Status::Doing => group::DOING,
+                Status::Review => group::REVIEW,
+                Status::Todo => group::OPEN,
+                Status::Draft => group::CLASSIC_DRAFT,
+                Status::Backlog => group::BACKLOG,
+                _ => group::DONE,
+            },
             (Screen::Alle, status) if self.by_status() => match status {
                 Status::Done => group::DONE,
                 _ if needed.contains(&task.num) => group::NEED,
@@ -412,6 +456,15 @@ impl Model {
             return project.map_or(messages::desks_no_project(), |project| &project.name);
         }
         match (self.list(), group) {
+            // Classic says the plain status.
+            (Screen::Alle, group) if self.classic => match group {
+                group::DOING => Status::Doing.label(),
+                group::REVIEW => Status::Review.label(),
+                group::OPEN => Status::Todo.label(),
+                group::CLASSIC_DRAFT => Status::Draft.label(),
+                group::BACKLOG => Status::Backlog.label(),
+                _ => Status::Done.label(),
+            },
             (Screen::Alle, group::NEED) => messages::desks_needs_you(),
             (Screen::Alle, group::DOING) => messages::labels_status_doing(),
             (Screen::Alle, group::OPEN) => messages::labels_status_todo(),
@@ -692,7 +745,7 @@ impl Model {
 
     /// Runs `change` and keeps the same task selected even when rows above it come or go. When
     /// the selected task itself leaves the list, the row that takes its place is selected.
-    fn keeping_selection(&mut self, change: impl FnOnce(&mut Self)) {
+    pub fn keeping_selection(&mut self, change: impl FnOnce(&mut Self)) {
         let selected = self.tasks().get(self.selected).map(|t| t.id.clone());
         change(self);
         if let Some(index) =

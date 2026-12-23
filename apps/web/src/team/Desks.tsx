@@ -6,6 +6,8 @@ import { promptQuery } from "../agents/queries";
 import { useLanguage, useT } from "../i18n";
 import { bringUp } from "../inbox/pile-control";
 import { copyTick } from "../settings/sound";
+import { useClassic, useView } from "../settings/view";
+import { useAllTasks } from "../shell/start";
 import { dropClass, type TaskDrop, useTaskDrop } from "../tasks/task-drag";
 import { cx } from "../ui/cx";
 import { IconArrowUp } from "../ui/icons";
@@ -65,18 +67,22 @@ function Labels({
  * The shelf at the foot of every page: you, the people, the agents, each at
  * their desk, and a free one. It says at a glance who works, who hands over
  * to whom and who stands still until you act. A desk opens that person's
- * tasks; a task dropped on it is theirs. The last button opens the room.
+ * tasks; a task dropped on it is theirs. The last button opens the room. On a
+ * phone the shelf floats at the foot; in Classic the dock is there, so it
+ * stands above the page.
  */
 export function Desks() {
   const t = useT();
   const { me, seats, waiting } = useDesks();
   const line = useSeatLine();
+  const classic = useClassic();
   const room = useLocation({ select: ({ pathname }) => pathname === "/team" });
   const who = useLocation({
     select: ({ pathname, search }) =>
       pathname === "/" ? (search as { wer?: string }).wer : undefined,
   });
-  if (room) return null;
+  // The room has the same desks, larger; Classic shows the team as a list.
+  if (room && !classic) return null;
   const people = seats.filter((seat) => seat.actor.kind === "human");
   const agents = seats.filter((seat) => seat.actor.kind === "agent");
   const awaited = new Set(seats.flatMap((seat) => seat.to ?? []));
@@ -84,7 +90,7 @@ export function Desks() {
     <nav
       aria-label={t("desks.label")}
       data-lens="clear"
-      className="desks glass-pane relative z-20 mx-[18px] mt-1 mb-3 flex shrink-0 items-end rounded-[26px] px-3 pt-1.5 pb-2 max-md:fixed max-md:inset-x-2 max-md:bottom-[max(8px,var(--safe-bottom))] max-md:m-0 max-md:rounded-[22px] max-md:px-2 max-md:pt-1 max-md:pb-1.5"
+      className="desks glass-pane relative z-20 mx-[18px] mt-1 mb-3 flex shrink-0 items-end rounded-[26px] px-3 pt-1.5 pb-2 max-md:fixed max-md:inset-x-2 max-md:bottom-[max(8px,var(--safe-bottom))] max-md:m-0 max-md:rounded-[22px] max-md:px-2 max-md:pt-1 max-md:pb-1.5 classic:max-md:static classic:max-md:order-first classic:max-md:mx-2 classic:max-md:mt-[calc(var(--safe-top)+8px)]"
     >
       {/* More desks than fit slide under a soft edge, never under the key. */}
       <div className="no-scrollbar flex min-w-0 flex-1 items-end overflow-x-auto overscroll-x-contain [mask-image:linear-gradient(to_right,#000_calc(100%-22px),transparent)]">
@@ -155,17 +161,22 @@ function DeskLink({
   awaits?: boolean;
 }) {
   const drop = useTaskDrop<HTMLAnchorElement>(seatDrop(seat));
+  const everybody = useAllTasks();
+  const { pile } = useView();
+  // With the pile put away, the question itself is where the press leads.
+  const card = !open && !pile && !!seat.asks?.request;
   const name = seatName(seat.actor);
   const narrow = useNarrow();
   const arrived = useArrived(awaits);
   return (
     <Link
       ref={drop.ref}
-      to="/"
-      search={open ? {} : { wer: seat.handle }}
+      to={card ? "/inbox" : "/"}
+      search={card ? {} : open ? everybody.search : { wer: seat.handle }}
       // Whoever waits for you brings their question along.
       onClick={() => {
-        if (!open && !narrow && seat.asks?.request) bringUp(seat.asks.request);
+        if (!open && (card || !narrow) && seat.asks?.request)
+          bringUp(seat.asks.request);
       }}
       aria-current={open || undefined}
       title={`${name}: ${seat.about?.title ?? line}`}

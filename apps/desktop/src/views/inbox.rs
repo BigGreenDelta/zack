@@ -90,7 +90,7 @@ pub fn pile(state: &State, look: Look) -> El {
             );
         }
     }
-    let room = Room::of((look.window, look.height - above));
+    let room = Room::of((look.work, look.height - above));
     let mut card = card_face(state, item, Place::Pile, look, room)
         .w_full()
         .grow(1.0)
@@ -173,7 +173,7 @@ fn nobody_waits(state: &State, timed: bool) -> El {
 }
 
 /// Whether the card shows its options as answers (a question's), with the keys `answer-1` on.
-fn options_inside(state: &State, item: &InboxItem) -> bool {
+pub(super) fn options_inside(state: &State, item: &InboxItem) -> bool {
     if item.kind == InboxKind::Request {
         let (choices, _) = state.request_choices(item);
         return choices.len() > 1
@@ -240,6 +240,9 @@ pub(super) struct Key<'a> {
 
 /// One metal key: its number, its words, and what it does in small under them.
 pub(super) fn metal_key(state: &State, id: &str, width: f32, key: Key) -> El {
+    if theme::is_classic() {
+        return answer_row(id, key);
+    }
     let tall = key.chrome || key.hint.is_some();
     let height = if key.chrome { 60.0 } else if tall { 52.0 } else { 44.0 };
     let ink = if key.chrome { on_chrome() } else if key.danger { glut_ink() } else { text_1() };
@@ -262,6 +265,27 @@ pub(super) fn metal_key(state: &State, id: &str, width: f32, key: Key) -> El {
         .child(words)
         .children(key.arrow.map(|dir| label(arrow(dir), META_STRONG, quiet)));
     if key.armed { face.child(layer().radius(radius).border(2.0, if key.chrome { on_chrome() } else { strom() }).inert()) } else { face }
+}
+
+/// The same in Classic: a flat row with its number on a keycap, the main one in the accent.
+fn answer_row(id: &str, key: Key) -> El {
+    let ink = if key.danger { glut_ink() } else { text_1() };
+    row()
+        .key(id)
+        .w_full()
+        .min_h(44.0)
+        .px(14.0)
+        .py(6.0)
+        .gap(12.0)
+        .center_y()
+        .radius(12.0)
+        .fill(if key.chrome { strom().alpha(0.2) } else { contrast().alpha(0.05) })
+        .border(if key.armed { 1.6 } else { 1.0 }, if key.armed { strom() } else if key.chrome { strom().alpha(0.65) } else { line_strong() })
+        .children(key.number.map(|number| keycap(&number.to_string())))
+        .child(col().grow(1.0).min_w(0.0)
+            .child(label(key.caption, if key.chrome { STRONG } else { BODY }, ink).wrap().w_full())
+            .children(key.hint.map(|hint| label(hint, META, text_2()).w_full().wrap().max_lines(2))))
+        .children(key.arrow.map(|dir| keycap(arrow(dir))))
 }
 
 /// What pressing a metal key feels like, wherever it is.
@@ -418,16 +442,9 @@ impl Room {
     }
 }
 
-fn card_face(state: &State, item: &InboxItem, place: Place, look: Look, room: Room) -> El {
-    let data = state.model.data.as_ref();
-    let interactive = place != Place::Still;
-    let open = interactive && state.inbox_ui.open.as_deref() == Some(item.id.as_str());
-    // A nightly correction is read whole before it is taken over: beyond the card's height its
-    // content scrolls, with no fade over the text. An opened meeting card is read the same way:
-    // its proposals are accepted only where they are in view.
-    let correcting = item.digest.as_ref().is_some_and(|d| d.lines.iter().any(|l| l.correction.is_some() && !l.resolved))
-        || (open && item.meeting.as_ref().is_some_and(|m| m.open() > 0));
-    let caption = if item.blocker_names_you() {
+/// What kind of card this is, in a word or two.
+pub(super) fn card_caption(item: &InboxItem) -> &'static str {
+    if item.blocker_names_you() {
         m::web_inbox_eyebrow_blocker()
     } else if item.is_burst() && !item.is_assignments() {
         m::web_inbox_drafts_eyebrow()
@@ -441,10 +458,27 @@ fn card_face(state: &State, item: &InboxItem, place: Place, look: Look, room: Ro
         m::web_inbox_off_eyebrow()
     } else {
         eyebrow(item.kind)
-    };
+    }
+}
+
+/// A nightly correction is read whole before it is taken over: beyond the card's height its
+/// content scrolls, with no fade over the text. An opened meeting card is read the same way: its
+/// proposals are accepted only where they are in view.
+pub(super) fn correcting(item: &InboxItem, open: bool) -> bool {
+    item.digest.as_ref().is_some_and(|d| d.lines.iter().any(|l| l.correction.is_some() && !l.resolved))
+        || (open && item.meeting.as_ref().is_some_and(|m| m.open() > 0))
+}
+
+fn card_face(state: &State, item: &InboxItem, place: Place, look: Look, room: Room) -> El {
+    let data = state.model.data.as_ref();
+    let interactive = place != Place::Still;
+    let open = interactive && state.inbox_ui.open.as_deref() == Some(item.id.as_str());
+    let correcting = correcting(item, open);
+    let caption = card_caption(item);
     let question = cards::title(item);
     let style = match place {
         Place::Room => TextStyle::new(20.5, 650.0).lh(25.0).tracking(-0.4),
+        _ if theme::is_classic() => theme::classic::CARD,
         _ if look.height >= 860.0 && question.chars().count() <= 90 => theme::CARD_TALL,
         _ if look.height < 760.0 || question.chars().count() > 90 => TextStyle::new(20.5, 650.0).lh(25.0).tracking(-0.4),
         _ => CARD,
@@ -496,6 +530,8 @@ fn card_face(state: &State, item: &InboxItem, place: Place, look: Look, room: Ro
         .child(if place == Place::Room {
             let total = state.model.inbox().len();
             cards::sender_head(state, item, &if total > 1 { m::desks_step(1, total) } else { String::new() }, 26.0, false)
+        } else if theme::is_classic() {
+            classic::inbox::sender_head(state, item, caption)
         } else {
             let narrow = room.text_width < 380.0;
             cards::sender_head(state, item, caption, if narrow { 32.0 } else { 36.0 }, narrow)
@@ -531,25 +567,25 @@ fn gallery(state: &State, look: Look) -> El {
     }
     let mut cards = col().key("inbox-gallery").w_full().h_full().gap(14.0).scroll(ScrollSpec { stick_bottom: false });
     for item in picked {
-        cards = cards.child(card_face(state, item, Place::Still, look, Room::of((look.window, look.height))).w_full());
+        cards = cards.child(card_face(state, item, Place::Still, look, Room::of((look.work, look.height))).w_full());
     }
     cards
 }
 
 fn outgoing(state: &State, flight: &Flight) -> El {
     let look = Look { blur: false, reduced: true, width: 0.0, ..Look::plain(state) };
-    card_face(state, &flight.item, Place::Still, look, Room::of((look.window, look.height)))
+    card_face(state, &flight.item, Place::Still, look, Room::of((look.work, look.height)))
         .pin(Some(0.0), Some(0.0), Some(0.0), None)
         .max_h(620.0)
         .key(format!("flight-{}", flight.item.id))
         .live_offset(flight.offset.smooth(Spring::new(0.3, 0.0)))
 }
 
-fn undo() -> El {
+pub(super) fn undo() -> El {
     link("undo-inbox", m::web_inbox_undo(), Some(crate::keys::hint_at("undo", 1))).on_press_tx(State::undo_last)
 }
 
-fn drag_card(state: &mut State, drag: &mut Drag, tx: &mut Tx, reduced: bool) {
+pub(super) fn drag_card(state: &mut State, drag: &mut Drag, tx: &mut Tx, reduced: bool) {
     let delta = [drag.dx, drag.dy];
     match drag.phase {
         Phase::Down => {

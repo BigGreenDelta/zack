@@ -21,8 +21,8 @@ static LOADED_PALETTE: OnceLock<Option<LoadedPalette>> = OnceLock::new();
 pub struct Preferences {
     pub sounds: bool,
     pub notifications: bool,
-    /// "Darstellung": like the device, light or dark.
-    pub look: crate::theme::Appearance,
+    /// "Ansicht anpassen": only what was chosen (`view.rs`).
+    pub view: crate::view::Choices,
 }
 
 impl Default for Preferences {
@@ -30,7 +30,7 @@ impl Default for Preferences {
         Self {
             sounds: true,
             notifications: true,
-            look: crate::theme::Appearance::Auto,
+            view: Default::default(),
         }
     }
 }
@@ -41,7 +41,9 @@ struct RawPreferences {
     completion_sound: Option<bool>,
     copy_sound: Option<bool>,
     notifications: Option<bool>,
+    /// Until 0.10 only the look was kept.
     look: Option<String>,
+    view: Option<serde_json::Value>,
 }
 
 impl<'de> Deserialize<'de> for Preferences {
@@ -64,7 +66,13 @@ impl Preferences {
         Self {
             sounds,
             notifications: raw.notifications.unwrap_or(true),
-            look: raw.look.as_deref().map_or_else(Default::default, crate::theme::Appearance::parse),
+            view: match raw.view {
+                Some(view) => crate::view::Choices::read(&view),
+                None => crate::view::Choices::default().choose(crate::view::Change {
+                    look: raw.look.as_deref().map(crate::theme::Appearance::parse),
+                    ..Default::default()
+                }),
+            },
         }
     }
 
@@ -636,10 +644,18 @@ mod tests {
         let saved = Preferences {
             sounds: false,
             notifications: true,
-            look: crate::theme::Appearance::Light,
+            view: crate::view::Choices::parse(r#"{"design":"classic","look":"light","classic":{"desks":true}}"#),
         };
         saved.save_to(dir.path()).unwrap();
         assert_eq!(Preferences::load_from(dir.path()), saved);
+        assert!(!saved.view.is_default());
+
+        // Until 0.10 only the look was kept: it stays. The old "glut" was the look of its time.
+        let path = dir.path().join("desktop-preferences.json");
+        for (kept, view) in [("dark", r#"{"look":"dark"}"#), ("light", r#"{"look":"light"}"#), ("glut", "{}"), ("auto", "{}")] {
+            std::fs::write(&path, format!(r#"{{"sounds":true,"notifications":true,"look":"{kept}"}}"#)).unwrap();
+            assert_eq!(Preferences::load_from(dir.path()).view, crate::view::Choices::parse(view), "{kept}");
+        }
 
         // Legacy copy opt-out wins even when completion_sound was true, and persists migrated schema once
         let path = dir.path().join("desktop-preferences.json");

@@ -1056,7 +1056,7 @@ fn contact_row(state: &State, contact: &Contact, table: bool, neighbours: [Optio
             .press_on_return()
             .w_full()
             .hover_group()
-            .py(11.0)
+            .py(theme::roomy(11.0))
             .radius(12.0)
             .hover_fill(fill_1())
             .focus_ring(2.0, -1.0, strom().alpha(0.7))

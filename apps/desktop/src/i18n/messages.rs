@@ -11441,16 +11441,6 @@ pub fn settings_language_follow_in(l: Lang) -> &'static str { match l { Lang::En
 pub fn settings_language_follow() -> &'static str { settings_language_follow_in(lang()) }
 pub fn settings_language_hint_in(l: Lang) -> &'static str { match l { Lang::En => "Menus, messages and e-mails to you. Agents always get English.", Lang::De => "Menüs, Meldungen und E-Mails an dich. Agents bekommen immer Englisch." } }
 pub fn settings_language_hint() -> &'static str { settings_language_hint_in(lang()) }
-pub fn settings_look_in(l: Lang) -> &'static str { match l { Lang::En => "Look", Lang::De => "Darstellung" } }
-pub fn settings_look() -> &'static str { settings_look_in(lang()) }
-pub fn settings_look_auto_in(l: Lang) -> &'static str { match l { Lang::En => "Like the device", Lang::De => "Wie das Gerät" } }
-pub fn settings_look_auto() -> &'static str { settings_look_auto_in(lang()) }
-pub fn settings_look_dark_in(l: Lang) -> &'static str { match l { Lang::En => "Dark", Lang::De => "Dunkel" } }
-pub fn settings_look_dark() -> &'static str { settings_look_dark_in(lang()) }
-pub fn settings_look_hint_in(l: Lang) -> &'static str { match l { Lang::En => "Glass over liquid metal, light or dark. By default it follows this device.", Lang::De => "Glas über flüssigem Metall, hell oder dunkel. Ohne Auswahl richtet es sich nach diesem Gerät." } }
-pub fn settings_look_hint() -> &'static str { settings_look_hint_in(lang()) }
-pub fn settings_look_light_in(l: Lang) -> &'static str { match l { Lang::En => "Light", Lang::De => "Hell" } }
-pub fn settings_look_light() -> &'static str { settings_look_light_in(lang()) }
 pub fn settings_meetings_in(l: Lang) -> &'static str { match l { Lang::En => "Meetings", Lang::De => "Meetings" } }
 pub fn settings_meetings() -> &'static str { settings_meetings_in(lang()) }
 pub fn settings_meetings_hint_in(l: Lang) -> &'static str { match l { Lang::En => "Connect Google Meet and Slack huddles. Manage rules.", Lang::De => "Google Meet und Slack-Huddles verbinden, Regeln." } }
@@ -11808,6 +11798,72 @@ pub fn task_selection_failed_in<T0: std::fmt::Display, T1: std::fmt::Display, T2
 pub fn task_selection_failed<T0: std::fmt::Display, T1: std::fmt::Display, T2: std::fmt::Display>(v_changed: T0, v_failed: T1, v_reason: T2) -> String { task_selection_failed_in(lang(), v_changed, v_failed, v_reason) }
 pub fn task_selection_no_change_in(l: Lang) -> &'static str { match l { Lang::En => "No tasks changed", Lang::De => "Keine Aufgaben geändert" } }
 pub fn task_selection_no_change() -> &'static str { task_selection_no_change_in(lang()) }
+pub fn view_accent_in(l: Lang) -> &'static str { match l { Lang::En => "Accent", Lang::De => "Akzent" } }
+pub fn view_accent() -> &'static str { view_accent_in(lang()) }
+pub fn view_accent_copper_in(l: Lang) -> &'static str { match l { Lang::En => "Copper", Lang::De => "Kupfer" } }
+pub fn view_accent_copper() -> &'static str { view_accent_copper_in(lang()) }
+pub fn view_accent_graphite_in(l: Lang) -> &'static str { match l { Lang::En => "Graphite", Lang::De => "Graphit" } }
+pub fn view_accent_graphite() -> &'static str { view_accent_graphite_in(lang()) }
+pub fn view_accent_petrol_in(l: Lang) -> &'static str { match l { Lang::En => "Petrol", Lang::De => "Petrol" } }
+pub fn view_accent_petrol() -> &'static str { view_accent_petrol_in(lang()) }
+pub fn view_accent_standard_in(l: Lang) -> &'static str { match l { Lang::En => "Standard", Lang::De => "Standard" } }
+pub fn view_accent_standard() -> &'static str { view_accent_standard_in(lang()) }
+pub fn view_accent_titan_in(l: Lang) -> &'static str { match l { Lang::En => "Titanium", Lang::De => "Titan" } }
+pub fn view_accent_titan() -> &'static str { view_accent_titan_in(lang()) }
+pub fn view_classic_in(l: Lang) -> &'static str { match l { Lang::En => "Classic", Lang::De => "Classic" } }
+pub fn view_classic() -> &'static str { view_classic_in(lang()) }
+pub fn view_classic_hint_in(l: Lang) -> &'static str { match l { Lang::En => "As it was up to 0.9", Lang::De => "So wie bis 0.9" } }
+pub fn view_classic_hint() -> &'static str { view_classic_hint_in(lang()) }
+pub fn view_close_in(l: Lang) -> &'static str { match l { Lang::En => "Close", Lang::De => "Schließen" } }
+pub fn view_close() -> &'static str { view_close_in(lang()) }
+pub fn view_density_in(l: Lang) -> &'static str { match l { Lang::En => "Density", Lang::De => "Dichte" } }
+pub fn view_density() -> &'static str { view_density_in(lang()) }
+pub fn view_density_airy_in(l: Lang) -> &'static str { match l { Lang::En => "Airy", Lang::De => "Luftig" } }
+pub fn view_density_airy() -> &'static str { view_density_airy_in(lang()) }
+pub fn view_density_compact_in(l: Lang) -> &'static str { match l { Lang::En => "Compact", Lang::De => "Kompakt" } }
+pub fn view_density_compact() -> &'static str { view_density_compact_in(lang()) }
+pub fn view_density_standard_in(l: Lang) -> &'static str { match l { Lang::En => "Standard", Lang::De => "Standard" } }
+pub fn view_density_standard() -> &'static str { view_density_standard_in(lang()) }
+pub fn view_design_in(l: Lang) -> &'static str { match l { Lang::En => "Design", Lang::De => "Design" } }
+pub fn view_design() -> &'static str { view_design_in(lang()) }
+pub fn view_desks_in(l: Lang) -> &'static str { match l { Lang::En => "People at their desks", Lang::De => "Männchen am Schreibtisch" } }
+pub fn view_desks() -> &'static str { view_desks_in(lang()) }
+pub fn view_device_in(l: Lang) -> &'static str { match l { Lang::En => "Applies on this device, at once.", Lang::De => "Gilt sofort, auf diesem Gerät." } }
+pub fn view_device() -> &'static str { view_device_in(lang()) }
+pub fn view_glass_in(l: Lang) -> &'static str { match l { Lang::En => "New", Lang::De => "Neu" } }
+pub fn view_glass() -> &'static str { view_glass_in(lang()) }
+pub fn view_glass_hint_in(l: Lang) -> &'static str { match l { Lang::En => "Liquid Glass", Lang::De => "Liquid Glass" } }
+pub fn view_glass_hint() -> &'static str { view_glass_hint_in(lang()) }
+pub fn view_look_in(l: Lang) -> &'static str { match l { Lang::En => "Look", Lang::De => "Helligkeit" } }
+pub fn view_look() -> &'static str { view_look_in(lang()) }
+pub fn view_look_auto_in(l: Lang) -> &'static str { match l { Lang::En => "System", Lang::De => "System" } }
+pub fn view_look_auto() -> &'static str { view_look_auto_in(lang()) }
+pub fn view_look_dark_in(l: Lang) -> &'static str { match l { Lang::En => "Dark", Lang::De => "Dunkel" } }
+pub fn view_look_dark() -> &'static str { view_look_dark_in(lang()) }
+pub fn view_look_light_in(l: Lang) -> &'static str { match l { Lang::En => "Light", Lang::De => "Hell" } }
+pub fn view_look_light() -> &'static str { view_look_light_in(lang()) }
+pub fn view_pile_in(l: Lang) -> &'static str { match l { Lang::En => "Question that comes first", Lang::De => "Frage, die zuerst kommt" } }
+pub fn view_pile() -> &'static str { view_pile_in(lang()) }
+pub fn view_reset_in(l: Lang) -> &'static str { match l { Lang::En => "Reset", Lang::De => "Zurücksetzen" } }
+pub fn view_reset() -> &'static str { view_reset_in(lang()) }
+pub fn view_reset_done_in(l: Lang) -> &'static str { match l { Lang::En => "The view is back to standard.", Lang::De => "Ansicht steht wieder auf Standard." } }
+pub fn view_reset_done() -> &'static str { view_reset_done_in(lang()) }
+pub fn view_show_in(l: Lang) -> &'static str { match l { Lang::En => "Show", Lang::De => "Anzeigen" } }
+pub fn view_show() -> &'static str { view_show_in(lang()) }
+pub fn view_slim_in(l: Lang) -> &'static str { match l { Lang::En => "Compact navigation", Lang::De => "Kompakte Navigation" } }
+pub fn view_slim() -> &'static str { view_slim_in(lang()) }
+pub fn view_start_in(l: Lang) -> &'static str { match l { Lang::En => "Start with", Lang::De => "Startseite" } }
+pub fn view_start() -> &'static str { view_start_in(lang()) }
+pub fn view_start_all_in(l: Lang) -> &'static str { match l { Lang::En => "All tasks", Lang::De => "Alle Aufgaben" } }
+pub fn view_start_all() -> &'static str { view_start_all_in(lang()) }
+pub fn view_start_day_in(l: Lang) -> &'static str { match l { Lang::En => "My day", Lang::De => "Mein Tag" } }
+pub fn view_start_day() -> &'static str { view_start_day_in(lang()) }
+pub fn view_title_in(l: Lang) -> &'static str { match l { Lang::En => "Customize view", Lang::De => "Ansicht anpassen" } }
+pub fn view_title() -> &'static str { view_title_in(lang()) }
+pub fn view_to_classic_in(l: Lang) -> &'static str { match l { Lang::En => "Switch to Classic", Lang::De => "Zu Classic wechseln" } }
+pub fn view_to_classic() -> &'static str { view_to_classic_in(lang()) }
+pub fn view_to_glass_in(l: Lang) -> &'static str { match l { Lang::En => "Switch to the new design", Lang::De => "Zum neuen Design wechseln" } }
+pub fn view_to_glass() -> &'static str { view_to_glass_in(lang()) }
 pub fn web_access_connect_agent_name_label_in(l: Lang) -> &'static str { match l { Lang::En => "Agent name", Lang::De => "Name des Agents" } }
 pub fn web_access_connect_agent_name_label() -> &'static str { web_access_connect_agent_name_label_in(lang()) }
 pub fn web_access_connect_already_approved_in(l: Lang) -> &'static str { match l { Lang::En => "This request was already approved.", Lang::De => "Diese Anfrage wurde bereits bestätigt." } }

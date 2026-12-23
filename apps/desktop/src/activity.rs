@@ -18,6 +18,8 @@ pub struct Activity {
     notice_receipt: Option<u64>,
     notice_until: Option<f64>,
     error: Option<(String, f64)>,
+    /// How the app looked before "Zurücksetzen", while its notice shows.
+    pub view: Option<crate::view::Choices>,
 }
 
 impl Edit {
@@ -180,6 +182,7 @@ impl Edit {
 impl State {
     pub fn notice(&mut self, message: impl Into<String>, undo: bool) {
         self.activity.notice = Some((message.into(), undo));
+        self.activity.view = None;
         self.activity.notice_receipt = None;
         self.activity.notice_until = None;
     }
@@ -209,6 +212,11 @@ impl State {
     }
 
     pub fn undo_last(&mut self, tx: &mut Tx) {
+        if let Some(before) = self.activity.view.take().filter(|_| self.activity.notice.is_some()) {
+            self.clear_activity_notice();
+            self.present_view(before, tx);
+            return;
+        }
         if self.activity.running.is_some() {
             self.notice(messages::desktop_activity_undo_in_progress(), false);
             return;

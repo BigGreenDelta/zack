@@ -783,9 +783,9 @@ pub fn view(state: &State, look: Look) -> El {
     let mut right = row().gap(8.0).center_y();
     let mut search_section: Option<El> = None;
     match &state.keys.overview {
-        None => body = body.gap(28.0).child(label(messages::desktop_keys_loading(), META, text_2()).key("keys-loading").px(16.0)),
+        None => body = body.gap(theme::roomy(28.0)).child(label(messages::desktop_keys_loading(), META, text_2()).key("keys-loading").px(16.0)),
         Some(Err(_)) => {
-            body = body.gap(28.0).child(label(messages::desktop_keys_load_error(), BODY, text_2()).role("alert").key("keys-error").px(16.0).wrap());
+            body = body.gap(theme::roomy(28.0)).child(label(messages::desktop_keys_load_error(), BODY, text_2()).role("alert").key("keys-error").px(16.0).wrap());
         }
         Some(Ok(overview)) => {
             let mut bundles: Vec<Bundle> = overview.bundles.iter()
@@ -807,7 +807,7 @@ pub fn view(state: &State, look: Look) -> El {
                 }, prefix);
                 right = right.child(ghost("keys-add", messages::desktop_keys_add(), Some(&icons::PLUS), State::open_add_keys));
             } else {
-                body = body.gap(28.0).child(
+                body = body.gap(theme::roomy(28.0)).child(
                     tile(col().w_full().padding(22.0).gap(12.0).items_center().radius(20.0))
                         .key("keys-empty")
                         .child(label(messages::desktop_keys_no_keys(), TITLE, text_1()))
@@ -880,14 +880,14 @@ pub fn view(state: &State, look: Look) -> El {
                     body = body.child(compact_group(bundle, keys, &me, open, searching && !*header_matched));
                 }
             } else {
-                body = body.gap(28.0);
+                body = body.gap(theme::roomy(28.0));
                 for (bundle, keys, _) in &filtered {
                     body = body.child(group(bundle, keys, &me));
                 }
             }
         }
     }
-    super::pages::page(look, "keys", COLUMN + 32.0,
+    super::pages::page(look, "keys", column() + 32.0,
         col().w_full().grow(1.0).min_h(0.0)
             .child(header(messages::nav_keys(), Some(lede), Some(right)))
             .children(search_section)
@@ -1025,7 +1025,7 @@ fn compact_group(bundle: &Bundle, keys: &[keys::KeyRow], me: &str, open: bool, f
         .press_on_return()
         .grow(1.0)
         .min_w(0.0)
-        .min_h(52.0)
+        .min_h(theme::roomy(52.0))
         .px(16.0)
         .py(8.0)
         .gap(10.0)
@@ -1144,7 +1144,7 @@ fn key_line(bundle: &Bundle, key: &keys::KeyRow, me: &str) -> El {
         .focusable(true)
         .press_on_return()
         .w_full()
-        .min_h(44.0)
+        .min_h(theme::roomy(44.0))
         .px(16.0)
         .gap(12.0)
         .center_y()

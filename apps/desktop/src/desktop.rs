@@ -254,8 +254,7 @@ pub fn parse_link(url: &str) -> Option<Target> {
             };
             Some(Target::Zeit(tab, layout, settings))
         }
-        _ => Screen::NAV.into_iter()
-            .chain(Screen::MORE)
+        _ => Screen::places(false)
             .find(|screen| screen.key() == head || (head == "heute" && *screen == Screen::Today))
             .map(Target::Screen),
     }
@@ -298,7 +297,7 @@ pub fn menus(app: App<State>) -> App<State> {
     let mut app = app.standard_menus();
     #[cfg(target_os = "macos")]
     MENU_APP.with(|slot| *slot.borrow_mut() = Some(app.handle()));
-    for item in menu_items(|screen| screen.area().is_none()) {
+    for item in menu_items(false, |screen| screen.area().is_none()) {
         app = app.menu_item(item);
     }
     app
@@ -319,7 +318,7 @@ pub fn refresh_menus(state: &State) {
     {
         let visible = |screen: Screen| screen.area().is_none()
             || (state.model.data.is_some() && state.screen_visible(screen));
-        let screens: Vec<_> = Screen::NAV.into_iter().chain(Screen::MORE)
+        let screens: Vec<_> = Screen::places(state.classic())
             .filter(|screen| visible(*screen)).collect();
         let menu_state = Some((i18n::lang(), screens));
         let menu_changed = MENU_STATE.with(|previous| {
@@ -332,14 +331,14 @@ pub fn refresh_menus(state: &State) {
         if menu_changed {
             MENU_APP.with(|slot| {
                 if let Some(app) = slot.borrow().as_ref() {
-                    let _ = app.set_menu(menu_items(visible));
+                    let _ = app.set_menu(menu_items(state.classic(), visible));
                 }
             });
         }
     }
 }
 
-fn menu_items(visible: impl Fn(Screen) -> bool) -> Vec<MenuItem<State>> {
+fn menu_items(classic: bool, visible: impl Fn(Screen) -> bool) -> Vec<MenuItem<State>> {
     let mut items = vec![item(messages::desktop_native_new_task(), messages::desktop_native_file(), "mod+n", |s, tx| s.open_composer(tx))];
     // The timer is part of the time area; off, its menu item goes with it.
     if visible(Screen::Zeit) {
@@ -352,7 +351,7 @@ fn menu_items(visible: impl Fn(Screen) -> bool) -> Vec<MenuItem<State>> {
         MenuItem::separator().menu(messages::desktop_native_file()),
         item(messages::settings_sign_out(), messages::desktop_native_file(), "", |s, tx| s.sign_out(tx)),
     ]);
-    for (index, screen) in Screen::NAV.into_iter().chain(Screen::MORE).enumerate() {
+    for (index, screen) in Screen::places(classic).enumerate() {
         if !visible(screen) { continue; }
         let shortcut = (index < 9).then(|| format!("mod+{}", index + 1));
         let entry = MenuItem::with_action(screen.label(), move |s: &mut State, tx: &mut Tx| {

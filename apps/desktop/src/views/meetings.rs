@@ -690,12 +690,12 @@ pub fn view(state: &State, look: Look, window: (f32, f32)) -> El {
         Some(_) => meeting_page(state, window),
         None => list_page(state),
     };
-    super::pages::page(look, "meetings", COLUMN + 32.0, body)
+    super::pages::page(look, "meetings", column() + 32.0, body)
 }
 
 fn list_page(state: &State) -> El {
     let owner = state.owner();
-    let mut body = col().key("meetings-list").w_full().grow(1.0).min_h(0.0).px(16.0).gap(32.0).pb(48.0)
+    let mut body = col().key("meetings-list").w_full().grow(1.0).min_h(0.0).px(16.0).gap(theme::roomy(32.0)).pb(48.0)
         .scroll(rune::ScrollSpec { stick_bottom: false });
     if let Some(error) = &state.meetings.error {
         body = body.child(error_line(error));
@@ -906,7 +906,7 @@ fn recent_row(state: &State, meeting: &Row) -> El {
         )),
         _ => None,
     };
-    let mut line = row().key(format!("meeting-row-{}", meeting.id)).w_full().min_h(48.0).px(8.0).gap(10.0).center_y().radius(12.0);
+    let mut line = row().key(format!("meeting-row-{}", meeting.id)).w_full().min_h(theme::roomy(48.0)).px(8.0).gap(10.0).center_y().radius(12.0);
     let text = col().grow(1.0).min_w(0.0)
         .child(if meeting.orphan {
             label(messages::desktop_meetings_former_member_private(), BODY, text_2()).wrap()
@@ -1044,7 +1044,7 @@ fn meeting_page(state: &State, window: (f32, f32)) -> El {
     let id = meeting.id.clone();
     let people: Vec<String> = meeting.people.iter().map(|p| if p.external { messages::desktop_meetings_external_person(&p.name) } else { p.name.clone() }).collect();
     let lede = format!("{} · {} · {}", provider_name(&meeting.provider), when(&meeting.started_at), people.join(", "));
-    let mut body = col().key("meeting-page").w_full().grow(1.0).min_h(0.0).px(16.0).gap(30.0).pb(48.0)
+    let mut body = col().key("meeting-page").w_full().grow(1.0).min_h(0.0).px(16.0).gap(theme::roomy(30.0)).pb(48.0)
         .scroll(rune::ScrollSpec { stick_bottom: false });
     if let Some(error) = &state.meetings.error {
         body = body.child(error_line(error));
@@ -1078,7 +1078,7 @@ fn meeting_page(state: &State, window: (f32, f32)) -> El {
             // measured at about 270 points; a little more keeps it on the safe side.
             tile(review(state, &id, &mine, true, Some(Seen {
                 height: (window.1 - 300.0).max(0.0),
-                width: COLUMN.min(window.0 - 240.0 - 56.0) - 28.0,
+                width: column().min(window.0 - super::rail_width(state) - 56.0) - 28.0,
                 above: 0.0,
             })).w_full().px(14.0).py(2.0).radius(18.0)),
         ));
