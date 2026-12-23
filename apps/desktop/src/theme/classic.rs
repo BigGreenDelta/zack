@@ -143,9 +143,10 @@ pub fn card() -> Color {
     hex(pick("#101010", "#ffffff"))
 }
 
-/// The rail's ground in the plain looks, a shade off the page, like a notebook.
+/// The rail's ground in the plain looks: by day a shade off the page, like a notebook, at night
+/// the same black as the page.
 pub fn deep() -> Color {
-    hex(tone("#04050b", "#0c0c0c", "#f7f7f5"))
+    hex(tone("#04050b", "#000000", "#f7f7f5"))
 }
 
 /// A quiet lane behind columns of cards.

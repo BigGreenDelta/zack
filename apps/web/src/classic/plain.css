@@ -50,7 +50,7 @@
   --color-control-active: rgb(255 255 255 / 0.05);
   --color-well-focus: rgb(255 255 255 / 0.06);
   --color-lane: rgb(255 255 255 / 0.025);
-  --color-deep: #0c0c0c;
+  --color-deep: #000;
   --color-glut-deep: rgb(229 83 75 / 0.16);
 
   /*
@@ -175,14 +175,10 @@
   :root[data-surface="plain"] body {
     background: var(--color-bg);
   }
-  /* Like a notebook: the rail on a slightly deeper ground, the page on white. */
+  /* Like a notebook: by day the rail on a slightly deeper ground, at night on the same black. */
   @media (min-width: 768px) {
     :root[data-surface="plain"] body {
       background: var(--color-deep);
-    }
-    /* At night the page and what lies around it are one black. */
-    :root[data-surface="plain"][data-look="dark"] body {
-      background: var(--color-bg);
     }
   }
   :root[data-surface="plain"]
