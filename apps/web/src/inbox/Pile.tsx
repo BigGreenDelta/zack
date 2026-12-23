@@ -45,14 +45,19 @@ export function usePileShown() {
   return beside || (design === "glass" && inbox);
 }
 
-/** Lays a request's card on top, and goes where it lies if it is not here. */
-export function useBringUp() {
+/**
+ * Lays a request's card on top, and goes where it lies if it is not here:
+ * the start, or the Inbox for whoever put the pile away. `here` says so for
+ * a page that shows the pile itself (the team room).
+ */
+export function useBringUp(here?: boolean) {
   const shown = usePileShown();
   const { pile } = useView();
   const navigate = useNavigate();
   return (request: string) => {
     bringUp(request);
-    if (!shown) void navigate({ to: pile ? "/" : "/inbox", search: {} });
+    if (!(here ?? shown))
+      void navigate({ to: pile ? "/" : "/inbox", search: {} });
   };
 }
 

@@ -1,6 +1,7 @@
 import { Link, useLocation } from "@tanstack/react-router";
 import { useState } from "react";
 import { useT } from "../i18n";
+import { useView } from "../settings/view";
 import { openViewPanel } from "../settings/view-panel";
 import { useInboxCount } from "../shell/data";
 import type { NavItem } from "../shell/nav";
@@ -8,6 +9,7 @@ import { useNewTask } from "../shell/new-task";
 import { useDayShown, useNavTarget } from "../shell/start";
 import { Orb } from "../ui/Button";
 import { CountBadge, countOnTab } from "../ui/CountBadge";
+import { cx } from "../ui/cx";
 import { BottomSheet } from "../ui/Dialog";
 import {
   IconAll,
@@ -37,6 +39,7 @@ function Dock({ onMore, more }: { onMore: () => void; more: boolean }) {
   const t = useT();
   const newTask = useNewTask();
   const inbox = useInboxCount();
+  const { slim } = useView();
   const target = useNavTarget();
   const day = useDayShown();
   const pathname = useLocation({ select: (location) => location.pathname });
@@ -49,7 +52,12 @@ function Dock({ onMore, more }: { onMore: () => void; more: boolean }) {
       aria-label={t("shell.navigation")}
       className="fixed inset-x-3.5 bottom-[var(--dock-bottom)] z-20 flex items-center gap-2.5 md:hidden"
     >
-      <div className="glass-float dock-pane relative grid h-16 flex-1 grid-cols-4 rounded-full p-[5px]">
+      <div
+        className={cx(
+          "glass-float dock-pane relative grid flex-1 grid-cols-4 rounded-full p-[5px]",
+          slim ? "h-[52px]" : "h-16",
+        )}
+      >
         <span
           aria-hidden="true"
           className="glass-lit absolute top-[5px] bottom-[5px] left-[5px] w-[calc((100%-10px)/4)] rounded-full transition-transform duration-[280ms] ease-[var(--ease-out)] motion-reduce:transition-none"
@@ -64,7 +72,7 @@ function Dock({ onMore, more }: { onMore: () => void; more: boolean }) {
             className={tabItem}
           >
             <tab.icon size={22} />
-            {t(tab.label)}
+            <span className={cx(slim && "sr-only")}>{t(tab.label)}</span>
             {tab.to === "/inbox" && (
               <CountBadge
                 count={inbox}
@@ -81,11 +89,11 @@ function Dock({ onMore, more }: { onMore: () => void; more: boolean }) {
           className={tabItem}
         >
           <IconMore size={22} />
-          {t("shell.more")}
+          <span className={cx(slim && "sr-only")}>{t("shell.more")}</span>
         </button>
       </div>
       <Orb
-        size="xl"
+        size={slim ? "dock" : "xl"}
         data-sound="press"
         onClick={newTask}
         aria-label={t("shell.newTask")}

@@ -74,6 +74,14 @@ function readView(id: string): View {
   }
 }
 
+type Carried = {
+  opened: string | null;
+  session: Session | null;
+  detail: string | null;
+};
+/** The pile on screen. Its successor in the other design is drawn before it leaves. */
+let onScreen: (Carried & { owner: object }) | null = null;
+
 /**
  * The Inbox: a pile of cards, one on top. Right takes the affirmative or
  * recommended option, left the negative or "not now" one; the same by finger
@@ -115,13 +123,20 @@ export function Stack({
   const me = useMe();
   const client = useQueryClient();
 
-  const [view, setViewState] = useState<View>("stack");
+  // The other design draws the pile elsewhere: it goes on where it was.
+  const [carried] = useState<Carried | null>(() => onScreen);
+  const owner = useRef({}).current;
+  const [view, setViewState] = useState<View>(() =>
+    carried ? readView(me.id) : "stack",
+  );
   // biome-ignore lint/correctness/useExhaustiveDependencies: the view is read once per person
   useEffect(() => {
     const next = readView(me.id);
     setViewState(next);
-    // In the list, the card a link opened is open, not one line among many.
-    if (next === "list" && focus) setOpened(`request:${focus}`);
+    // In the list, the card a link opened or a task brought up is open, not
+    // one line among many.
+    const asked = focus ?? brought?.request;
+    if (next === "list" && asked) setOpened(`request:${asked}`);
   }, [me.id]);
   const setView = (next: View) => {
     setViewState(next);
@@ -166,10 +181,12 @@ export function Stack({
   );
   // List view: which row is selected, and whether its card is open.
   const [selectedKey, setSelectedKey] = useState<string | undefined>();
-  const [opened, setOpened] = useState<string | null>(null);
+  const [opened, setOpened] = useState<string | null>(carried?.opened ?? null);
   // The order of this Inbox session, set by the first cards shown and kept
   // after every refetch: cards that leave drop out, new ones join the end.
-  const [session, setSession] = useState<Session | null>(null);
+  const [session, setSession] = useState<Session | null>(
+    carried?.session ?? null,
+  );
   // A request link (`?r=`) brings its card to the top once, also a later one,
   // and the card open or selected follows it.
   const link = focus ? `request:${focus}` : undefined;
@@ -178,7 +195,16 @@ export function Stack({
   // Detail is per card: a new top card starts closed, except the card a link
   // from outside opened, which starts expanded.
   const [detail, setDetail] = useState<string | null>(
-    expanded && link ? link : null,
+    carried?.detail ?? (expanded && link ? link : null),
+  );
+  useEffect(() => {
+    onScreen = { owner, opened, session, detail };
+  });
+  useEffect(
+    () => () => {
+      if (onScreen?.owner === owner) onScreen = null;
+    },
+    [owner],
   );
   const [notesOpen, setNotesOpen] = useState(false);
   const bring = (key: string) => {

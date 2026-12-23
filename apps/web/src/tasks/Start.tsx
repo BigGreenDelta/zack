@@ -15,7 +15,7 @@ import { useClassic } from "../settings/view";
 import { shellQueries, useActors, useProjects } from "../shell/data";
 import { FirstSteps } from "../shell/FirstSteps";
 import { useNewTask } from "../shell/new-task";
-import { PageColumn, PageHeader } from "../shell/PageHeader";
+import { PageHeader, pageColumn } from "../shell/PageHeader";
 import { useAllTasks } from "../shell/start";
 import { openWorkQuery, seatName } from "../team/use-desks";
 import {
@@ -245,20 +245,21 @@ export function Start({
   );
 }
 
-/** The new design's list needs no headline: its tab in the bar is lit. */
+/**
+ * The new design's list needs no headline: its tab in the bar is lit. One
+ * element in both, so a switch keeps the list and how far it was scrolled.
+ */
 function Frame({ children }: { children: ReactNode }) {
   const t = useT();
-  if (useClassic())
-    return (
-      <PageColumn>
-        <PageHeader title={t("nav.tasks")} meta={t("nav.allHint")} />
-        {children}
-      </PageColumn>
-    );
+  const classic = useClassic();
   return (
-    <div className="px-[22px] pt-1 pb-8 max-md:px-4">
-      <h1 className="sr-only">{t("nav.tasks")}</h1>
-      {children}
+    <div className={classic ? pageColumn : "px-[22px] pt-1 pb-8 max-md:px-4"}>
+      {classic ? (
+        <PageHeader title={t("nav.tasks")} meta={t("nav.allHint")} />
+      ) : (
+        <h1 className="sr-only">{t("nav.tasks")}</h1>
+      )}
+      <div>{children}</div>
     </div>
   );
 }

@@ -30,10 +30,11 @@ export function TopBar() {
   const newTask = useNewTask();
   const { pile } = useView();
   const waiting = useInboxCount();
-  // A phone's bar is short. A running timer or the Inbox takes the place of
-  // "new task" (the list's first line does the same); with both the wordmark
-  // is down to its Z.
-  const more = Number(!pile) + Number(!!useTimer()?.entry);
+  // Below a laptop's width the bar is short. A running timer or the Inbox
+  // takes the place of "new task" (the list's first line does the same), and
+  // the wordmark is down to its Z where the places stand beside it.
+  const running = !!useTimer()?.entry;
+  const more = Number(!pile) + Number(running);
   return (
     <header className="relative z-30 flex h-[60px] shrink-0 items-center gap-[18px] pr-[18px] pl-[22px] max-md:h-auto max-md:flex-wrap max-md:gap-x-1 max-md:gap-y-0 max-md:px-2 max-md:pt-[calc(var(--safe-top)+4px)] max-md:pb-1.5 max-md:pl-4">
       <Link
@@ -44,7 +45,7 @@ export function TopBar() {
         <Wordmark
           height={24}
           className={cx(
-            more > 0 && "max-[379px]:hidden",
+            more > 0 && "max-[379px]:hidden md:max-lg:hidden",
             more > 1 && "max-md:hidden",
           )}
         />
@@ -53,7 +54,7 @@ export function TopBar() {
           height={24}
           className={cx(
             "hidden",
-            more > 0 && "max-[379px]:block",
+            more > 0 && "max-[379px]:block md:max-lg:block",
             more > 1 && "max-md:block",
           )}
         />
@@ -71,6 +72,7 @@ export function TopBar() {
               barButton,
               "max-[359px]:hidden",
               more > 0 && "max-md:hidden",
+              running && "md:max-lg:hidden",
             )}
           >
             <IconPlus size={19} strokeWidth={1.7} />

@@ -6,6 +6,7 @@ import { promptQuery } from "../agents/queries";
 import { useLanguage, useT } from "../i18n";
 import { bringUp } from "../inbox/pile-control";
 import { copyTick } from "../settings/sound";
+import { useClassic, useView } from "../settings/view";
 import { useAllTasks } from "../shell/start";
 import { dropClass, type TaskDrop, useTaskDrop } from "../tasks/task-drag";
 import { cx } from "../ui/cx";
@@ -74,12 +75,14 @@ export function Desks() {
   const t = useT();
   const { me, seats, waiting } = useDesks();
   const line = useSeatLine();
+  const classic = useClassic();
   const room = useLocation({ select: ({ pathname }) => pathname === "/team" });
   const who = useLocation({
     select: ({ pathname, search }) =>
       pathname === "/" ? (search as { wer?: string }).wer : undefined,
   });
-  if (room) return null;
+  // The room has the same desks, larger; Classic shows the team as a list.
+  if (room && !classic) return null;
   const people = seats.filter((seat) => seat.actor.kind === "human");
   const agents = seats.filter((seat) => seat.actor.kind === "agent");
   const awaited = new Set(seats.flatMap((seat) => seat.to ?? []));
@@ -159,17 +162,21 @@ function DeskLink({
 }) {
   const drop = useTaskDrop<HTMLAnchorElement>(seatDrop(seat));
   const everybody = useAllTasks();
+  const { pile } = useView();
+  // With the pile put away, the question itself is where the press leads.
+  const card = !open && !pile && !!seat.asks?.request;
   const name = seatName(seat.actor);
   const narrow = useNarrow();
   const arrived = useArrived(awaits);
   return (
     <Link
       ref={drop.ref}
-      to="/"
-      search={open ? everybody.search : { wer: seat.handle }}
+      to={card ? "/inbox" : "/"}
+      search={card ? {} : open ? everybody.search : { wer: seat.handle }}
       // Whoever waits for you brings their question along.
       onClick={() => {
-        if (!open && !narrow && seat.asks?.request) bringUp(seat.asks.request);
+        if (!open && (card || !narrow) && seat.asks?.request)
+          bringUp(seat.asks.request);
       }}
       aria-current={open || undefined}
       title={`${name}: ${seat.about?.title ?? line}`}

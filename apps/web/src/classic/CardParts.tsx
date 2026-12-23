@@ -234,7 +234,7 @@ export function ClassicOption({
       data-option={option.tone ?? "plain"}
       aria-keyshortcuts={numbered ? String(index + 1) : undefined}
       className={cx(
-        "press col-span-2 flex w-full items-center gap-3 rounded-[15px] px-4 text-left text-title font-medium outline-none transition-[background-color,filter,transform] duration-150 ease-out focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-strom",
+        "press @container col-span-2 flex w-full items-center gap-3 rounded-[15px] px-4 text-left text-title font-medium outline-none transition-[background-color,filter,transform] duration-150 ease-out focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-strom",
         tall ? "min-h-14" : "min-h-12",
         optionTone[option.tone ?? "plain"],
         option.disabled && "opacity-50",
@@ -242,8 +242,8 @@ export function ClassicOption({
       )}
     >
       {numbered && <Kbd keys={[String(index + 1)]} />}
-      {/* On a phone the hint goes under the words instead of beside them. */}
-      <span className="flex min-w-0 flex-1 items-center gap-3 py-1 max-sm:flex-col max-sm:items-start max-sm:gap-0 max-sm:py-2">
+      {/* Where it is narrow, the hint goes under the words instead of beside them. */}
+      <span className="flex min-w-0 flex-1 items-center gap-3 py-1 @max-[380px]:flex-col @max-[380px]:items-start @max-[380px]:gap-0 @max-[380px]:py-2">
         <span className="min-w-0 flex-1 wrap-anywhere" title={option.label}>
           {option.label}
         </span>
@@ -254,7 +254,7 @@ export function ClassicOption({
         ) : (
           option.hint && (
             <span
-              className="wrap-anywhere text-meta font-medium opacity-90 sm:max-w-2/5 sm:text-right"
+              className="wrap-anywhere text-meta font-medium opacity-90 @min-[380px]:max-w-2/5 @min-[380px]:text-right"
               title={option.hint}
             >
               {option.hint}

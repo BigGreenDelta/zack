@@ -86,6 +86,7 @@ export function Button({
 const orbSizes = {
   sm: "size-[34px]",
   md: "size-[38px]",
+  dock: "size-[52px]",
   lg: "size-14",
   xl: "size-16",
 } as const;

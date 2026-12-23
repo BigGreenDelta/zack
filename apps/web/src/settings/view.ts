@@ -16,6 +16,7 @@ import {
   useSyncExternalStore,
 } from "react";
 import { flushSync } from "react-dom";
+import { errorText } from "../lib/api";
 
 /**
  * How Zack looks on this device (`packages/core/src/view.ts` has the rules).
@@ -104,7 +105,9 @@ function subscribe(listener: () => void) {
   const onStorage = (event: StorageEvent) => {
     if (event.key !== COPY && event.key !== null) return;
     const next = parseChoices(event.newValue);
-    void Promise.resolve(sheet(viewOf(next).design)).then(() => show(next));
+    void Promise.resolve(sheet(viewOf(next).design)).then(
+      (there) => there && show(next),
+    );
   };
   window.addEventListener("storage", onStorage);
   return () => {
@@ -119,47 +122,79 @@ function onDevice(listener: () => void) {
   return () => device.removeEventListener("change", listener);
 }
 
-/** The sheet of a design, once the browser has it; the other one waits its turn. */
-function sheet(design: Shown["design"]) {
-  const link = document.querySelector<HTMLLinkElement>(
-    `link[data-sheet="${design}"]`,
-  );
-  if (!link || link.sheet) return undefined;
-  return new Promise<void>((ready) => {
-    link.addEventListener("load", () => ready(), { once: true });
-    link.addEventListener("error", () => ready(), { once: true });
-  });
+/** A sheet that failed to load is an object too, but one without rules. */
+function usable({ sheet }: HTMLLinkElement) {
+  try {
+    return !!sheet?.cssRules.length;
+  } catch {
+    return false;
+  }
 }
 
 /**
- * Shows a change at once. A change of the whole picture fades over; the rest
- * is instant, so a switch answers under the finger.
+ * Whether the sheet of a design is there, once the browser knows; the other
+ * one waits its turn. One that did not arrive is asked for again.
+ */
+function sheet(design: Shown["design"]): true | Promise<boolean> {
+  const link = document.querySelector<HTMLLinkElement>(
+    `link[data-sheet="${design}"]`,
+  );
+  if (!link || usable(link)) return true;
+  return new Promise((ready) => {
+    link.addEventListener("load", () => ready(true), { once: true });
+    link.addEventListener("error", () => ready(false), { once: true });
+    const [tried] = performance.getEntriesByName(link.href).slice(-1);
+    // Failed, not on its way: a new address asks again, the same one does not.
+    if (link.sheet || (tried as PerformanceResourceTiming)?.responseEnd) {
+      const { href } = link;
+      link.removeAttribute("href");
+      link.setAttribute("href", href);
+    }
+  });
+}
+
+/** What was chosen last, also while its sheet is still on the way. */
+let chosen: Choices | undefined;
+
+/**
+ * Shows a change at once. Another design fades over; the rest is instant, so
+ * the next press is never lost under a fade.
  */
 function present(next: Choices) {
-  const before = viewOf(now());
-  const after = viewOf(next);
-  keep(next);
-  const picture =
-    before.design !== after.design ||
-    before.look !== after.look ||
-    before.accent !== after.accent;
+  chosen = next;
+  const { design } = viewOf(next);
   const change = () => {
+    chosen = undefined;
+    keep(next);
     if (
-      !picture ||
+      viewOf(now()).design === design ||
       !document.startViewTransition ||
       window.matchMedia("(prefers-reduced-motion: reduce)").matches
     )
       return show(next);
-    document.startViewTransition(() => flushSync(() => show(next)));
+    const fade = document.startViewTransition(() =>
+      flushSync(() => show(next)),
+    );
+    // A second change cuts the first fade short; nobody waits for it.
+    for (const step of [fade.ready, fade.finished, fade.updateCallbackDone])
+      step.catch(() => undefined);
   };
-  // Never without a sheet: on a slow line the old picture stays that long.
-  const loading = sheet(after.design);
-  if (loading) void loading.then(change);
-  else change();
+  const there = sheet(design);
+  if (there === true) return change();
+  void there.then((arrived) => {
+    // Something else was chosen meanwhile: that one shows itself.
+    if (chosen !== next) return;
+    if (arrived) return change();
+    // Never a page without its sheet: the design on screen stays.
+    chosen = undefined;
+    void import("../ui/Toast").then(({ toast }) =>
+      toast.error(errorText(new TypeError("Failed to fetch"))),
+    );
+  });
 }
 
 export const changeView = (change: Partial<View>) =>
-  present(choose(now(), change));
+  present(choose(chosen ?? now(), change));
 
 /** Back to standard, everything at once. Returns the way back. */
 export function resetView() {
@@ -209,6 +244,7 @@ export function viewAttributes(view: Shown) {
     "data-accent": tone && view.accent,
     "data-slim": view.slim ? "" : undefined,
     "data-desks": view.desks ? "" : undefined,
+    "data-pile": view.pile ? "" : undefined,
     style: tone
       ? ({
           "--accent-dark": tone.dark,

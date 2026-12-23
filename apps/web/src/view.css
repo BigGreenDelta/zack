@@ -72,6 +72,6 @@
 /* One look turning into another: the whole picture fades, nothing jumps. */
 ::view-transition-old(root),
 ::view-transition-new(root) {
-  animation-duration: 260ms;
+  animation-duration: 180ms;
   animation-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
 }

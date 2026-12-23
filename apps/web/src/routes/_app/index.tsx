@@ -1,6 +1,7 @@
-import { createFileRoute } from "@tanstack/react-router";
+import { createFileRoute, useRouter } from "@tanstack/react-router";
 import { viewOf } from "@zack/core/view";
 import { t as translate } from "@zack/i18n";
+import { useEffect, useRef } from "react";
 import { opQuery } from "../../lib/api";
 import { useView } from "../../settings/view";
 import { areasQuery } from "../../shell/areas";
@@ -40,9 +41,9 @@ export const Route = createFileRoute("/_app/")({
       ...(search.spaeter === true ? { spaeter: true } : {}),
     };
   },
-  loaderDeps: ({ search }) => ({ day: search.heute }),
-  loader: async ({ context: { queryClient }, deps }) => {
-    if (!deps.day) return;
+  loaderDeps: ({ search: { heute, alle, wer } }) => ({ heute, alle, wer }),
+  loader: async ({ context: { queryClient, choices }, deps }) => {
+    if (!showsDay(deps, viewOf(choices).start)) return;
     const areas = queryClient.getQueryData(areasQuery.queryKey);
     const me = queryClient.getQueryData(shellQueries.me.queryKey);
     await Promise.all([
@@ -81,5 +82,14 @@ function Home() {
   useTranscriptPage();
   const search = Route.useSearch();
   const { start } = useView();
+  // Another start page was chosen while this one was open: its title and what
+  // it reads ahead come from the route.
+  const router = useRouter();
+  const opened = useRef(start);
+  useEffect(() => {
+    if (opened.current === start) return;
+    opened.current = start;
+    void router.invalidate();
+  }, [start, router]);
   return showsDay(search, start) ? <MyDay /> : <Start who={search.wer} />;
 }

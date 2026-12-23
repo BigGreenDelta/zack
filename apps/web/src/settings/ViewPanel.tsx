@@ -88,8 +88,21 @@ function Floating() {
   // The keyboard goes in with it and back out to where it was.
   useEffect(() => {
     const before = document.activeElement;
-    panel.current?.focus({ preventScroll: true });
+    const sheet = panel.current;
+    sheet?.focus({ preventScroll: true });
+    // Heard on the sheet itself, before anything on the page: an arrow or a
+    // number in here must not answer the card behind it, and Esc closes this
+    // sheet, not the task that may be open under it.
+    const onKey = (event: KeyboardEvent) => {
+      if (event.metaKey || event.ctrlKey || event.key === "[") return;
+      event.stopPropagation();
+      if (event.key !== "Escape" && event.key !== "V") return;
+      event.preventDefault();
+      closeViewPanel();
+    };
+    sheet?.addEventListener("keydown", onKey);
     return () => {
+      sheet?.removeEventListener("keydown", onKey);
       const button = document.querySelector<HTMLElement>("[data-view-button]");
       const back =
         before instanceof HTMLElement && before.isConnected ? before : button;
@@ -102,11 +115,6 @@ function Floating() {
       tabIndex={-1}
       aria-label={t("view.title")}
       data-view-panel
-      // An arrow or a number in here must not answer the card behind it.
-      onKeyDown={(event) => {
-        if (event.key !== "Escape" && !event.metaKey && !event.ctrlKey)
-          event.stopPropagation();
-      }}
       className="glass-sheet rim rise-in fixed top-[66px] right-[18px] z-40 flex max-h-[calc(100dvh-84px)] w-[332px] flex-col rounded-stack outline-none"
     >
       <header className="flex shrink-0 items-center gap-2 pt-3.5 pr-3 pb-1 pl-5">

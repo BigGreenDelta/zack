@@ -248,7 +248,11 @@ export function AppShell({ children }: { children: ReactNode }) {
                   ? "max-md:pb-[calc(var(--safe-bottom)+12px)]"
                   : "max-md:fade-dock max-md:scroll-pb-[calc(var(--dock)+1rem)] max-md:pb-[calc(var(--dock)+1rem)]",
                 pile
-                  ? "md:grid-cols-[minmax(0,1fr)_clamp(340px,33vw,476px)]"
+                  ? cx(
+                      "md:grid-cols-[minmax(0,1fr)_clamp(340px,33vw,476px)]",
+                      classic &&
+                        "md:max-lg:grid-cols-[minmax(0,1fr)_minmax(0,300px)]",
+                    )
                   : "md:grid-cols-[minmax(0,1fr)]",
               )}
             >

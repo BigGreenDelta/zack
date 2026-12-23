@@ -52,6 +52,12 @@ export function PageHeader({
   );
 }
 
+const columnSpace =
+  "px-[22px] sm:px-8 glass:pb-16 glass:max-md:px-4 classic:pb-32";
+const columnWidth = "mx-auto w-full max-w-[824px]";
+/** The page column for an element that is more than that. */
+export const pageColumn = `${columnSpace} ${columnWidth}`;
+
 /**
  * The page column. Every destination starts at the same left edge: the one
  * of the centred 824 px column. A `wide` page (boards, tables, the team)
@@ -70,10 +76,10 @@ export function PageColumn({
   return (
     <div
       className={cx(
-        "px-[22px] sm:px-8 glass:pb-16 glass:max-md:px-4 classic:pb-32",
+        columnSpace,
         wide
           ? "ml-[max(0px,calc((100%-824px)/2))] max-w-[1264px]"
-          : "mx-auto w-full max-w-[824px]",
+          : columnWidth,
         className,
       )}
     >

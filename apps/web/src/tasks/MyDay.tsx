@@ -88,7 +88,7 @@ export function MyDay() {
     [backlog, me.handle],
   );
   const today = isoDate(new Date());
-  const all = useTasks(dayFilter).tasks;
+  const { tasks: all, isPending: loading } = useTasks(dayFilter);
   // Planned for a later day: it shows up on that day, not before.
   const tasks = useMemo(
     () => all.filter((task) => !plannedLater(task, today)),
@@ -176,7 +176,8 @@ export function MyDay() {
             sections={sections}
             hideAssignee
             empty={
-              caughtUp ? (
+              // Nothing is said before the answer is there.
+              loading ? null : caughtUp ? (
                 <span className="rise-in flex flex-col items-center">
                   <span className="mb-3">
                     <StateRing state="done" size={44} />
@@ -190,7 +191,7 @@ export function MyDay() {
               )
             }
             emptyHint={
-              waiting > 0 && !pile ? (
+              waiting > 0 && !pile && !loading ? (
                 <Link
                   to="/inbox"
                   className="text-text underline underline-offset-4"

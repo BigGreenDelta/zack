@@ -339,6 +339,59 @@ try {
             await p.getByRole("dialog").waitFor({ state: "detached" });
           }
 
+          // Nothing typed, open or scrolled is lost by a switch.
+          at = `${size} ${look} switch`;
+          await d.go(`/inbox?r=${request}`);
+          const answer = p
+            .locator("[data-inbox] input[type=text]:not([disabled])")
+            .first();
+          await answer.fill("Beides, bitte");
+          for (const design of ["classic", "glass"]) {
+            await d.choose(`design:${design}`);
+            await p.locator(`html[data-design="${design}"]`).waitFor();
+            assert.equal(await answer.inputValue(), "Beides, bitte");
+          }
+          await answer.fill("");
+          await d.go("/?alle=true");
+          const scrolled = () =>
+            p.evaluate(() => document.getElementById("main")?.scrollTop ?? 0);
+          await p.evaluate(() => {
+            const main = document.getElementById("main");
+            if (main) main.scrollTop = 500;
+          });
+          for (const design of ["classic", "glass"]) {
+            await d.choose(`design:${design}`);
+            await p.locator(`html[data-design="${design}"]`).waitFor();
+            assert((await scrolled()) > 300, `${at}: ${await scrolled()}`);
+          }
+          // Two quick presses: the last one holds.
+          await d.choose("accent:copper");
+          await d.choose("accent:petrol");
+          assert.equal((await root()).accent, "petrol");
+          await d.choose("reset");
+          await d.closePanel();
+
+          // Esc closes this sheet, not the task that is open under it.
+          await p.locator("[data-task] [data-row-open]").first().click();
+          await p.waitForURL(/[?&]t=\d+/);
+          await p.keyboard.press("Shift+V");
+          await d.choose("density:airy");
+          await p.keyboard.press("Escape");
+          await p.locator("[data-view-panel]").waitFor({ state: "detached" });
+          assert.match(p.url(), /[?&]t=\d+/, "the task stays open");
+          await p.keyboard.press("Escape");
+          await p.waitForURL((url: URL) => !url.searchParams.has("t"));
+
+          // Without the pile, a press on whoever waits leads to the question.
+          await d.toggle("Frage, die zuerst kommt");
+          await d.closePanel();
+          await p.locator('[data-seat][data-state="asks"]').first().click();
+          await p.waitForURL(/\/inbox/);
+          await p.getByText("Sollen Belege per E-Mail").first().waitFor();
+          await d.choose("reset");
+          await d.closePanel();
+          await d.go("/");
+
           // A second tab follows without a reload.
           at = `${size} ${look} tabs`;
           const second = await d.context.newPage();

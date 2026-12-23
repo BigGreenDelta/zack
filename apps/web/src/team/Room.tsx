@@ -12,8 +12,8 @@ import {
 import { InvitationsDialog } from "../access/Invitations";
 import { promptQuery } from "../agents/queries";
 import { useLanguage, useT } from "../i18n";
-import { Pile } from "../inbox/Pile";
-import { bringUp, release, useTopRequest } from "../inbox/pile-control";
+import { Pile, useBringUp } from "../inbox/Pile";
+import { release, useTopRequest } from "../inbox/pile-control";
 import { useShortcut } from "../keyboard/registry";
 import { useMe } from "../shell/data";
 import { lastPlace } from "../shell/last-place";
@@ -64,9 +64,10 @@ export function Room() {
   const close = () => router.history.push(lastPlace());
   useShortcut("close", close);
 
+  const bringUp = useBringUp(!phone);
   const meet = (seat: Seat) => {
     if (seat.asks?.request) bringUp(seat.asks.request);
-    if (phone || !seat.asks?.request) void navigate({ to: "/" });
+    else void navigate({ to: "/" });
   };
 
   return (
@@ -326,7 +327,8 @@ function SeatPlace({
 /** The parcel on its way to the next desk: it goes when you release it. */
 function Handover({ request }: { request: string }) {
   const t = useT();
-  const navigate = useNavigate();
+  // Without the pile on screen, its card says what is released.
+  const bringUp = useBringUp();
   return (
     <>
       <span
@@ -337,10 +339,7 @@ function Handover({ request }: { request: string }) {
         type="button"
         data-release={request}
         onClick={() => {
-          // Without the pile on screen, its card says what is released.
-          if (release(request)) return;
-          bringUp(request);
-          void navigate({ to: "/" });
+          if (!release(request)) bringUp(request);
         }}
         className="glass-dense press absolute top-[-22px] right-[-10px] z-10 grid justify-items-center gap-1 rounded-[16px] px-3 pt-2 pb-1.5 text-meta font-semibold text-text outline-none focus-visible:outline-solid max-md:right-0"
       >
