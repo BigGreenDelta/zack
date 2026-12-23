@@ -724,7 +724,7 @@ fn project_row(state: &State, data: &Snapshot, project: &Project, nested: bool) 
         .grow(1.0)
         .min_w(0.0)
         .px(16.0)
-        .py(9.0)
+        .py(theme::roomy(9.0))
         .gap(12.0)
         .radius(14.0)
         .center_y()
@@ -852,7 +852,7 @@ fn new_project_row(state: &State, form: &NewProject) -> El {
 pub fn index(state: &State, look: Look) -> El {
     if state.projects.archive_open { return archive(state, look); }
     let data = state.model.data.as_ref().unwrap();
-    let mut list = super::pages::scroller("projects-list").gap(24.0);
+    let mut list = super::pages::scroller("projects-list").gap(theme::roomy(24.0));
     for tier in TIERS {
         let caption = if tier == "produkt" { messages::labels_tier_products() } else { tier_caption(tier) };
         let roots: Vec<_> = roots(data, tier).collect();
@@ -980,7 +980,7 @@ fn stand(state: &State, data: &Snapshot, project: &Project) -> El {
         .focusable(true)
         .press_on_return()
         .w_full()
-        .min_h(48.0)
+        .min_h(theme::roomy(48.0))
         .px(16.0)
         .py(12.0)
         .gap(14.0)
@@ -1079,7 +1079,7 @@ fn project_task_groups(
                 .focusable(true)
                 .press_on_return()
                 .w_full()
-                .h(44.0)
+                .h(theme::roomy(44.0))
                 .pl(12.0)
                 .pr(16.0)
                 .gap(10.0)

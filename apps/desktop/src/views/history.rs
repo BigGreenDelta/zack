@@ -924,7 +924,7 @@ pub fn verlauf(state: &State, look: Look) -> El {
             .key(format!("event-{}", event.id))
             .grow(1.0)
             .min_w(0.0)
-            .h(36.0)
+            .h(theme::roomy(36.0))
             .gap(10.0)
             .radius(8.0)
             .center_y()

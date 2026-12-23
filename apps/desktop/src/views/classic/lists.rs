@@ -139,7 +139,7 @@ fn list(state: &State, tasks: &[&Task], look: Look) -> El {
                         .map_or_else(el, |task| task_row(state, task, index, look));
                     match heading {
                         Some((title, count, spaced)) => col().w_full()
-                            .child(section(title, Some(*count)).pt(if *spaced { 18.0 } else { 0.0 }).h(if *spaced { 46.0 } else { 28.0 }))
+                            .child(section(title, Some(*count)).pt(if *spaced { theme::roomy(18.0) } else { 0.0 }).h(if *spaced { theme::roomy(46.0) } else { theme::roomy(28.0) }))
                             .child(row),
                         None => row,
                     }

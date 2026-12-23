@@ -695,7 +695,7 @@ pub fn view(state: &State, look: Look, window: (f32, f32)) -> El {
 
 fn list_page(state: &State) -> El {
     let owner = state.owner();
-    let mut body = col().key("meetings-list").w_full().grow(1.0).min_h(0.0).px(16.0).gap(32.0).pb(48.0)
+    let mut body = col().key("meetings-list").w_full().grow(1.0).min_h(0.0).px(16.0).gap(theme::roomy(32.0)).pb(48.0)
         .scroll(rune::ScrollSpec { stick_bottom: false });
     if let Some(error) = &state.meetings.error {
         body = body.child(error_line(error));
@@ -906,7 +906,7 @@ fn recent_row(state: &State, meeting: &Row) -> El {
         )),
         _ => None,
     };
-    let mut line = row().key(format!("meeting-row-{}", meeting.id)).w_full().min_h(48.0).px(8.0).gap(10.0).center_y().radius(12.0);
+    let mut line = row().key(format!("meeting-row-{}", meeting.id)).w_full().min_h(theme::roomy(48.0)).px(8.0).gap(10.0).center_y().radius(12.0);
     let text = col().grow(1.0).min_w(0.0)
         .child(if meeting.orphan {
             label(messages::desktop_meetings_former_member_private(), BODY, text_2()).wrap()
@@ -1044,7 +1044,7 @@ fn meeting_page(state: &State, window: (f32, f32)) -> El {
     let id = meeting.id.clone();
     let people: Vec<String> = meeting.people.iter().map(|p| if p.external { messages::desktop_meetings_external_person(&p.name) } else { p.name.clone() }).collect();
     let lede = format!("{} · {} · {}", provider_name(&meeting.provider), when(&meeting.started_at), people.join(", "));
-    let mut body = col().key("meeting-page").w_full().grow(1.0).min_h(0.0).px(16.0).gap(30.0).pb(48.0)
+    let mut body = col().key("meeting-page").w_full().grow(1.0).min_h(0.0).px(16.0).gap(theme::roomy(30.0)).pb(48.0)
         .scroll(rune::ScrollSpec { stick_bottom: false });
     if let Some(error) = &state.meetings.error {
         body = body.child(error_line(error));

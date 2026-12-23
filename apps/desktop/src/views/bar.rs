@@ -12,12 +12,16 @@ pub(super) const CONTROL: f32 = 34.0;
 /// Classic's stands in the middle of the window's side of the rail, and what is wider starts at
 /// the same place and grows to the right.
 pub(super) fn edge(look: Look) -> f32 {
-    if theme::is_classic() { ((look.width - 760.0 - 32.0) / 2.0).max(28.0) } else { 8.0 }
+    if theme::is_classic() { ((look.width - 760.0 - 32.0) / 2.0).max(classic_margin(look)) } else { 8.0 }
+}
+
+fn classic_margin(look: Look) -> f32 {
+    if look.width < 560.0 { 10.0 } else { 28.0 }
 }
 
 /// What a page of `max` points really gets, the 16 pt beside its text included.
 pub(super) fn room(look: Look, max: f32) -> f32 {
-    let right = if theme::is_classic() { 28.0 } else { edge(look) };
+    let right = if theme::is_classic() { classic_margin(look) } else { edge(look) };
     max.min(look.width - edge(look) - right).max(0.0)
 }
 

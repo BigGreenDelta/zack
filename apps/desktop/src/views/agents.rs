@@ -1268,7 +1268,7 @@ pub fn view(state: &State, look: Look) -> El {
             } else {
                 header(messages::nav_agents(), Some(messages::desktop_agents_agents_intro().into()), None)
             })
-            .child(col().key("agents-list").w_full().grow(1.0).min_h(0.0).px(16.0).gap(28.0).pb(48.0)
+            .child(col().key("agents-list").w_full().grow(1.0).min_h(0.0).px(16.0).gap(theme::roomy(28.0)).pb(48.0)
                 .scroll(rune::ScrollSpec { stick_bottom: false })
                 .child(hero)
                 .children(super::agents_connect::consent(state))

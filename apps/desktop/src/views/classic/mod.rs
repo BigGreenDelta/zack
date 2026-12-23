@@ -91,7 +91,7 @@ fn nav_item(state: &State, screen: Screen, active: bool, badge: Option<usize>) -
 }
 
 pub fn rail(state: &State, look: Look, insets: rune::ChromeInsets, win_h: f32) -> El {
-    if state.view().frame.slim {
+    if rail_slim(state) {
         return slim_rail(state, look, insets);
     }
     let art = state.art.as_ref();

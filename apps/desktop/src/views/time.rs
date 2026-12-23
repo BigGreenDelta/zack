@@ -1620,7 +1620,7 @@ pub fn entry_line_on_day(
     let mut item = col()
         .key(format!("entry-{}", entry.id))
         .w_full()
-        .py(10.0)
+        .py(theme::roomy(10.0))
         .px(if is_focused || is_selected { 8.0 } else { 0.0 })
         .radius(if is_focused || is_selected { 12.0 } else { 0.0 })
         .gap(6.0)

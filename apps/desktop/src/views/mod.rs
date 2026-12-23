@@ -146,12 +146,21 @@ impl Look {
 
 /// What Classic's rail takes from the window.
 pub fn rail_width(state: &State) -> f32 {
-    let view = state.view();
-    match (view.design, view.frame.slim) {
-        (crate::view::Design::Glass, _) => 0.0,
-        (_, true) => classic::SLIM,
-        (_, false) => classic::RAIL,
+    if !state.classic() {
+        0.0
+    } else if rail_slim(state) {
+        classic::SLIM
+    } else {
+        classic::RAIL
     }
+}
+
+/// Classic's rail is narrow because somebody wants it so, or because a small window has the
+/// question beside the tasks and both need the room.
+fn rail_slim(state: &State) -> bool {
+    let window = state.team.window.get().0;
+    state.view().frame.slim
+        || window > 0.0 && window < 1120.0 && matches!(state.model.screen, Screen::Alle | Screen::Today) && beside(state)
 }
 
 /// Whether something stands beside the page: the pile, an opened desk or the free one.
@@ -325,7 +334,7 @@ pub fn chip(content: El) -> El {
 pub fn section(title: &str, count: Option<usize>) -> El {
     row()
         .w_full()
-        .h(34.0)
+        .h(theme::roomy(34.0))
         .px(16.0)
         .gap(8.0)
         .items_end()
