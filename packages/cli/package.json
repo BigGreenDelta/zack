@@ -1,6 +1,6 @@
 {
   "name": "@zack/cli",
-  "version": "0.11.0",
+  "version": "0.11.1",
   "description": "CLI and stdio MCP for Zack tasks and wiki",
   "type": "module",
   "engines": {
