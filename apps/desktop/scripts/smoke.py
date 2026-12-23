@@ -1365,8 +1365,8 @@ def main():
         # The team room and back: its button, then Esc.
         room = keys(capture("room-open", scene="alle", events=[tap(0.1, "open-team")], at=3))
         assert {"close-team", "card-in-d1"} <= room.keys() and "shelf" not in room
-        left = keys(capture("room-left", scene="alle", events=[tap(0.1, "open-team"), key(1.0, "Escape")]))
-        assert {"shelf", "alle-list"} <= left.keys() and "close-team" not in left
+        room_left = keys(capture("room-left", scene="alle", events=[tap(0.1, "open-team"), key(1.0, "Escape")]))
+        assert {"shelf", "alle-list"} <= room_left.keys() and "close-team" not in room_left
         # A desk narrows the list to its person and says what an agent did lately.
         person = keys(capture("desk-person", scene="alle", size="1440x900", events=[tap(0.1, "agent-claude-toni")]))
         assert {"list-person", "task-47"} <= person.keys() and "task-51" not in person
