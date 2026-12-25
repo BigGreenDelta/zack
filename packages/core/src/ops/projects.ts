@@ -1779,7 +1779,7 @@ function siblingDocs(
 
 const docMove = defineOp({
   name: "doc.move",
-  summary: "Move or reorder a page. Its subpages go along.",
+  summary: "Move or reorder a page and its subpages.",
   kind: "write",
   positional: ["slug"],
   input: z.strictObject({
@@ -1789,12 +1789,12 @@ const docMove = defineOp({
     sort: docFields.sort,
     before: slug.optional().describe("Place before this sibling."),
     after: slug.optional().describe("Place after this sibling."),
-    dryRun: z
-      .boolean()
-      .optional()
-      .describe("Only say how many pages would move and if readers change."),
+    dryRun,
   }),
-  async handler(ctx, { slug, project, parent, sort, before, after, dryRun }) {
+  async handler(
+    ctx,
+    { slug, project, parent, sort, before, after, dryRun: dry },
+  ) {
     const doc = await getDoc(ctx, slug);
     const anchorSlug = before ?? after;
     if (before && after) validation("Use before or after, not both.");
@@ -1860,11 +1860,11 @@ const docMove = defineOp({
           ),
         ),
       );
-    if (dryRun)
+    if (dry)
       return {
         ...(await docView(ctx, doc)),
         ...(await previewMove(ctx, doc, target.projectId)),
-        dryRun,
+        dryRun: dry,
       };
     // Moving changes no text: no version, and an open editor keeps its base.
     const changed = await ctx.audit.update("doc", doc, target);
