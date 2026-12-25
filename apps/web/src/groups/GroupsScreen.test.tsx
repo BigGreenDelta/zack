@@ -156,3 +156,24 @@ it("shows a member nothing of the groups", () => {
   expect(html).not.toContain("Management");
   expect(html).not.toContain("Budget");
 });
+
+it("gives the only person one calm sentence, not a warning for each project", () => {
+  const alone: Overview = {
+    ...overview,
+    people: overview.people.map((person) => ({
+      ...person,
+      disabled: person.handle === "lea",
+    })),
+    groups: overview.groups.map((group) => ({ ...group, projects: [] })),
+  };
+  for (const tab of [undefined, "projects"] as const) {
+    const html = show({ tab }, alone);
+    expect(html.match(/You are the only person here/g)).toHaveLength(1);
+    expect(html).toContain("Budget");
+    expect(html).not.toContain("Only workspace owners");
+    expect(html).not.toContain("text-bernstein");
+  }
+  const two = show({ tab: "projects" });
+  expect(two).not.toContain("You are the only person here");
+  expect(two).toContain("text-bernstein");
+});
