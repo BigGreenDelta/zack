@@ -7,6 +7,7 @@ import {
   type PlainKey,
   translator,
 } from "@zack/i18n";
+import { describeGroups } from "../groups/history";
 import { priorityKey, sideKey, statusKey, weightKey } from "../tasks/labels";
 import { type Actor, type Project, taskId } from "../tasks/model";
 
@@ -199,6 +200,8 @@ export function describe(
   const before = event.before as Snapshot | null;
   const after = event.after as Snapshot | null;
   const row = after ?? before ?? {};
+  if (event.op.startsWith("group."))
+    return describeGroups(event.op, before, after, language);
 
   const taskTarget = (): Description["target"] => {
     const num = typeof row.num === "number" ? row.num : undefined;

@@ -1,0 +1,30 @@
+import type { ErrorCode, ErrorDetails } from "@zack/core";
+
+/** Asks the person whether these projects may open; set by OpenProjects.tsx. */
+let ask: ((projects: string[]) => Promise<boolean>) | undefined;
+
+export function askWith(next: typeof ask) {
+  ask = next;
+  return () => {
+    if (ask === next) ask = undefined;
+  };
+}
+
+const wantsYes = (error?: ErrorDetails) =>
+  !!error?.next?.some((call) => call.input.openToEveryone === true);
+
+/** The person was asked and kept the project closed: nothing to report. */
+export const saidNo = (error: Error & { details?: ErrorDetails }) =>
+  wantsYes(error.details);
+
+/**
+ * The server refuses a write that would make a closed project visible to
+ * everyone, and names the projects. True when the person said yes to that, so
+ * the call may be repeated with `openToEveryone`.
+ */
+export async function secondYes(
+  error: { code: ErrorCode } & ErrorDetails,
+): Promise<boolean> {
+  if (error.code !== "conflict" || !wantsYes(error) || !ask) return false;
+  return ask(error.blockers?.flatMap((blocker) => blocker.examples) ?? []);
+}

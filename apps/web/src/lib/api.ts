@@ -15,6 +15,7 @@ import type {
 import { t } from "@zack/i18n";
 import { useEffect } from "react";
 import { channelsQuery, threadUnread } from "../chat/relay";
+import { secondYes } from "../groups/second-yes";
 import { documentLanguage } from "../i18n";
 import { translateError } from "./errors";
 import { serverOp } from "./server-op";
@@ -96,7 +97,9 @@ export async function opWithEvents<N extends OpName>(
   name: N,
   input: OpInput<N>,
 ) {
-  const result = await transport(name, input);
+  let result = await transport(name, input);
+  if (!result.ok && (await secondYes(result.error)))
+    result = await transport(name, { ...input, openToEveryone: true });
   if (!result.ok)
     throw new ApiError(
       result.error.code,

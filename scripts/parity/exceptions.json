@@ -88,5 +88,19 @@
     "side": "desktop",
     "reason": "Both apps read typed dates. The web does it in the browser with the same parser (@zack/core/parse-date); the desktop asks the server.",
     "items": ["operation time.parse"]
+  },
+  {
+    "side": "web",
+    "reason": "Ours: groups and rights are changed in the browser only. The native client follows them, it has no screen for them.",
+    "items": [
+      "route /groups",
+      "operation access.explain",
+      "operation group.create",
+      "operation group.delete",
+      "operation group.list",
+      "operation group.member",
+      "operation group.project",
+      "operation group.rename"
+    ]
   }
 ]

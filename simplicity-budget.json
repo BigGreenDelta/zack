@@ -132,7 +132,7 @@
     }
   },
   "Operations": {
-    "limit": 160,
+    "limit": 167,
     "target": 80,
     "why": "A recipient can return a handoff with its reason in one additional operation.",
     "baseline": {
@@ -907,6 +907,27 @@
       "session.touch": 1,
       "session.receive": 1,
       "session.receipt": 1
+    }
+  },
+  "Operations / group": {
+    "limit": 6,
+    "target": 6,
+    "why": "Ours: groups decide who sees a project. All code-only, for the workspace owner.",
+    "baseline": {
+      "group.list": 1,
+      "group.create": 1,
+      "group.rename": 1,
+      "group.delete": 1,
+      "group.member": 1,
+      "group.project": 1
+    }
+  },
+  "Operations / access": {
+    "limit": 1,
+    "target": 1,
+    "why": "Ours: groups decide who sees a project. All code-only, for the workspace owner.",
+    "baseline": {
+      "access.explain": 1
     }
   }
 }

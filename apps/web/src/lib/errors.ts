@@ -1,6 +1,7 @@
 import type { ErrorCode } from "@zack/core";
 import { timeAfterNowHint } from "@zack/core/errors";
 import { type Language, translator } from "@zack/i18n";
+import { groupErrors } from "../groups/errors";
 import type { PlainKey } from "../i18n";
 
 /**
@@ -286,6 +287,7 @@ const known: Known[] = [
   ],
   [/^Upload failed[.!]?$/, "errors.uploadFailed"],
   [/^Nothing left to undo[.!]?$/, "errors.nothingToUndo"],
+  ...groupErrors,
   [/^Only the workspace owner can/, "errors.ownerOnly"],
   [/^The workspace owner cannot be disabled/, "errors.ownerNotDisabled"],
   [/^A human must perform this operation/, "errors.humansOnly"],
