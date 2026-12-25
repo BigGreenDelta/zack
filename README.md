@@ -55,7 +55,7 @@ docker compose logs zack | grep -A6 "Zack mail"
 
 The first person to sign in owns the workspace and can invite others from **Team**. To sign in with other addresses, set `ZACK_ALLOWED_EMAILS` (comma-separated) before `docker compose up`. `docker compose down` stops Zack; `docker compose down -v` also deletes its data.
 
-Printing mails to the log (`ZACK_MAIL_LOG=1` in `compose.yml`) works only while no mail account is configured and Zack's address is `localhost`. Keep the port bound to `127.0.0.1` as the compose file does, and do not put this setup behind a proxy or open it to a network: the log holds every sign-in code. For a server other people reach, remove the switch and follow [Deploy Zack](docs/deploy.md): it needs a mail account with [Resend](https://resend.com) and a public HTTPS address.
+Printing mails to the log (`ZACK_MAIL_LOG=1` in `compose.yml`) works only while no mail account is configured and Zack's address is `localhost`. Keep the port bound to `127.0.0.1` as the compose file does, and do not put this setup behind a proxy or open it to a network: the log holds every sign-in code. For a server other people reach, remove the switch and follow [Deploy Zack](docs/deploy.md): it needs an SMTP server or a [Resend](https://resend.com) account, and a public HTTPS address.
 
 ## Connect an agent
 

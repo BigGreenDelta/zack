@@ -68,8 +68,8 @@ const hints: Record<string, string> = {
   EABORT: "no result within 10 seconds",
 };
 
-/** The failure in one line for the log, without the password in any form a server may echo. */
-function reason(error: unknown, login: Smtp["login"]) {
+/** The failure in one line for the log, without the password, code or link token a server may echo. */
+function reason(error: unknown, login: Smtp["login"], mail: Mail) {
   const { code = "", message = "" } = error as { code?: string } & Error;
   let text = message;
   if (login)
@@ -79,6 +79,8 @@ function reason(error: unknown, login: Smtp["login"]) {
       Buffer.from(`\0${login.user}\0${login.pass}`).toString("base64"),
     ])
       text = text.replaceAll(secret, "[password]");
+  for (const secret of mail.text.match(/(?<=token=)[\w-]+|\d{6}/g) ?? [])
+    text = text.replaceAll(secret, "[code]");
   text = text.replace(/\s+/g, " ").trim();
   return hints[code] ? `${hints[code]} (${text})` : text;
 }
@@ -105,11 +107,16 @@ export async function sendOverSmtp(
   const { host, port, from, domain, login } = smtp;
   try {
     await createTransport({
-      host,
+      // nodemailer asks DNS even for localhost, and the answer could be another
+      // machine, which would then get the mail without encryption.
+      host: host === "localhost" ? "127.0.0.1" : host,
       port,
       secure: port === 465,
       requireTLS: !loopback(host),
-      tls: { rejectUnauthorized: true },
+      tls: {
+        rejectUnauthorized: true,
+        ...(host === "localhost" ? { servername: host } : {}),
+      },
       // Without forceAuth a server that offers no login would get the mail anyway.
       ...(login ? { auth: login, forceAuth: true } : {}),
     }).sendMail({
@@ -130,7 +137,7 @@ export async function sendOverSmtp(
     });
   } catch (error) {
     console.error(
-      `Zack could not send a mail through ${host}:${port}: ${reason(error, login)}`,
+      `Zack could not send a mail through ${host}:${port}: ${reason(error, login, mail)}`,
     );
     throw new MailError(
       "ZACK_MAIL_DELIVERY_FAILED",

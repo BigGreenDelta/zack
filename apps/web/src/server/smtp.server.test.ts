@@ -18,7 +18,7 @@ vi.mock("../mail/render", () => ({
 
 vi.stubEnv("NODE_ENV", "production");
 const { webMailer } = await import("./mail.server");
-const { mailSetupProblem } = await import("./smtp.server");
+const { mailSetupProblem, sendOverSmtp } = await import("./smtp.server");
 vi.unstubAllEnvs();
 
 const host = "mail.example.test";
@@ -35,15 +35,17 @@ beforeAll(() => {
       "-subj",
       `/CN=${host}`,
       "-addext",
-      `subjectAltName=DNS:${host}`,
+      `subjectAltName=DNS:${host},DNS:localhost`,
     ],
     { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] },
   );
-  // A name that is not a loopback address, but leads to the test server.
+  // The mail host is not a loopback address, but leads to the test server. For
+  // localhost this DNS names another machine.
   vi.spyOn(dns.Resolver.prototype, "resolve4").mockImplementation(((
-    _: string,
+    name: string,
     done: (error: null, addresses: string[]) => void,
-  ) => done(null, ["127.0.0.1"])) as never);
+  ) =>
+    done(null, [name === "localhost" ? "192.0.2.1" : "127.0.0.1"])) as never);
   vi.spyOn(dns.Resolver.prototype, "resolve6").mockImplementation(((
     _: string,
     done: (error: null, addresses: string[]) => void,
@@ -65,6 +67,8 @@ async function server(options: {
   tls?: boolean;
   auth?: boolean;
   silent?: boolean;
+  /** Refuses every mail and repeats it in the answer. */
+  refuse?: boolean;
 }) {
   const seen = { plain: [] as string[], secure: [] as string[] };
   const mails: string[] = [];
@@ -85,7 +89,11 @@ async function server(options: {
         if (data) {
           mails.push(line);
           data = false;
-          say("250 stored");
+          say(
+            options.refuse
+              ? `554 5.7.1 rejected: ${line.replace(/\s+/g, " ")}`
+              : "250 stored",
+          );
           continue;
         }
         (secure ? seen.secure : seen.plain).push(line);
@@ -263,6 +271,43 @@ it.each(["127.0.0.1", "localhost"])(
     expect(smtp.mails).toHaveLength(1);
   },
 );
+
+it("never asks DNS where localhost is, and checks its certificate by that name", async () => {
+  const smtp = await server({ starttls: true });
+  trustTestServer();
+  configure({
+    SMTP_HOST: "localhost",
+    SMTP_PORT: smtp.port,
+    SMTP_FROM: "zack@example.test",
+  });
+  const elsewhere = vi.mocked(dns.Resolver.prototype.resolve4);
+  elsewhere.mockClear();
+  await send();
+  expect(elsewhere).not.toHaveBeenCalled();
+  expect(smtp.mails).toHaveLength(1);
+  expect(smtp.seen.secure).toContain("RCPT TO:<jonas@example.test>");
+});
+
+it("keeps the sign-in code and link out of the log when a server repeats the mail", async () => {
+  const smtp = await server({ refuse: true });
+  configure({
+    SMTP_HOST: "127.0.0.1",
+    SMTP_PORT: smtp.port,
+    SMTP_FROM: "zack@example.test",
+  });
+  const log = vi.spyOn(console, "error").mockImplementation(() => {});
+  await expect(
+    sendOverSmtp("jonas@example.test", {
+      subject: "Your code 428193",
+      html: "<b>428193</b>",
+      text: "Sign in: https://zack.example.com/login/link?token=t0k-en_1&next=x\nCode: 428193",
+    }),
+  ).rejects.toMatchObject({ code: "ZACK_MAIL_DELIVERY_FAILED" });
+  const line = log.mock.calls.join("\n");
+  expect(line).toContain("Subject: Your code [code]");
+  expect(line).not.toContain("428193");
+  expect(line).not.toContain("t0k-en_1");
+});
 
 it("reads the password from a file, without its last line break", async () => {
   const smtp = await server({ starttls: true, auth: true });
