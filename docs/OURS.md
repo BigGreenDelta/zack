@@ -257,7 +257,8 @@ A member chats with their own agent from Telegram and answers their inbox there.
 - When a program is gone from the computer, the next `zack connect` removes the team skills it installed for it. If no program is left at all, `zack connect --remove` does it. Connect still owns a folder that is away for a while, and it never removes through a link.
 - Team skills of another workspace in the same folder are replaced, and the output lists them. Files a person changed are kept.
 - Without playbooks nothing happens. A failure is one line in the output, and the connection stands. It gets 8 seconds at most.
-- At the start of a session the hook compares the playbooks with those installed last, and says in one line when they are old. It asks the server only if team skills are installed. The receipt is for the whole computer: an install or uninstall for one program looks at the folders of the others first (`team-folders.ts`).
+- At the start of a session the hook compares the playbooks with those installed last, and says in one line when they are old. It asks the server only if team skills are installed. The receipt `team-skills.json` is for the whole computer and has an entry for each folder with its workspace (`team-folders.ts`).
+- The line names the workspace, the programs and a command for exactly those folders. If `CLAUDE_CONFIG_DIR`, `CODEX_HOME` or `GEMINI_CLI_HOME` is set, or was changed since the install, the command brings the value that leads to the old folder. A session asks only its own workspace, so folders of another one are reported in sessions of that one.
 - Anyone who may edit a playbook writes text that agents on other computers follow, after their next `zack connect` or `zack skills install --team`.
 
 ## The listener of the Telegram line
