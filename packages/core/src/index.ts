@@ -80,7 +80,7 @@ export type {
   GrantService,
   OpContext,
 } from "./ops/define.ts";
-export type { OpInput, OpName, OpOutput } from "./ops/index.ts";
+export type { OpCall, OpInput, OpName, OpOutput } from "./ops/index.ts";
 export {
   callOp,
   invokeOp,

@@ -32,7 +32,7 @@ vi.mock("./code-worker.server", async () => {
   return { executeInWorker: executeCode };
 });
 
-type Db = Awaited<ReturnType<typeof createTestDb>>["db"];
+export type Db = Awaited<ReturnType<typeof createTestDb>>["db"];
 export let database: Awaited<ReturnType<typeof createTestDb>>;
 let server: Server;
 export let origin = "";
@@ -41,7 +41,7 @@ export let home = "";
 let sourceAddress = 0;
 export const cliRoot = resolve(__dirname, "../../../../packages/cli");
 export let cli = join(cliRoot, "src/main.ts");
-let cliRuntime = "bun";
+export let cliRuntime = "bun";
 let cliPath = process.env.PATH;
 let preload: string[] = [];
 

@@ -3,7 +3,7 @@ import { readFile, realpath } from "node:fs/promises";
 import { homedir, hostname, userInfo } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import type { OpInput, OpName, OpOutput } from "@zack/core";
+import type { OpCall, OpInput, OpOutput } from "@zack/core";
 import { type Language, t } from "@zack/i18n";
 import {
   bridgeCredentials,
@@ -86,10 +86,6 @@ async function identity() {
   return (await readFile(path, "utf8")).trim();
 }
 
-type Api = <N extends OpName>(
-  name: N,
-  input: OpInput<N>,
-) => Promise<OpOutput<N>>;
 // Starting the interval before the request charges its full round trip to the lease.
 export const localLeaseEnd = (requestStarted: number, remainingMs: number) =>
   requestStarted + remainingMs - 1500;
@@ -164,7 +160,7 @@ async function workspace(
   return { cwd: worktree, branch, repo, base };
 }
 
-async function runnerContext(api: Api, project: string | null) {
+async function runnerContext(api: OpCall, project: string | null) {
   // A bounded project status; a full brief would be `prime` with a project.
   const prime = await api("prime", {});
   return (
@@ -326,7 +322,7 @@ export async function runManaged(
   const workerId = await identity();
   const root = workerHome();
   const lock = await claimRunner(root);
-  const api: Api = (name, input) =>
+  const api: OpCall = (name, input) =>
     fresh().then(
       (latest) => invoke(latest, name, input) as Promise<OpOutput<typeof name>>,
     );

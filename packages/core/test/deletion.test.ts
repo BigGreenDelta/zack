@@ -5,10 +5,12 @@ import {
   type Actor,
   authenticateToken,
   callOp,
+  invokeOp,
   invokeOpWithEvents,
   loginRemoved,
   type OpInput,
   type OpName,
+  type OpOutput,
   provisionActor,
   schema as s,
   storeFile,
@@ -24,7 +26,7 @@ const ctx = (actor = owner) => ({
   via: "api" as const,
 });
 const op = <N extends OpName>(name: N, input: OpInput<N>) =>
-  callOp(ctx(), name, input);
+  invokeOp(ctx(), name, input) as Promise<OpOutput<N>>;
 const undo = (id: string | null) => op("history.revert", { id: id ?? "" });
 
 beforeAll(async () => {

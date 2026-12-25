@@ -5,7 +5,7 @@ import { type Call, runKey } from "../../cli/src/keys.ts";
 import { createTestDb, enableTestAreas } from "../src/db/testing.ts";
 import {
   type Actor,
-  callOp,
+  invokeOp,
   type OpContext,
   provisionActor,
   schema,
@@ -28,7 +28,7 @@ function client(actor: Actor): Call {
     now,
     background: (job) => jobs.push(job),
   });
-  return (name, input) => callOp(ctx(), name, input);
+  return (name, input) => invokeOp(ctx(), name, input) as Promise<never>;
 }
 beforeAll(async () => {
   database = await createTestDb();

@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { OpInput, OpName, OpOutput } from "@zack/core";
+import type { OpCall } from "@zack/core";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { RemoteError } from "./client.ts";
 import { resolveCheckout } from "./executor.ts";
@@ -158,7 +158,9 @@ it("dispatches mapped eligible work once, then reattaches to an existing worker 
 });
 
 it("reconciles a launch failure through the real run operation without a worker Stand", async () => {
-  const { callOp, provisionActor, schema } = await import("@zack/core");
+  const { callOp, invokeOp, provisionActor, schema } = await import(
+    "@zack/core"
+  );
   const { createTestDb } = await import("@zack/core/testing");
   const { RemoteError } = await import("./client.ts");
   const database = await createTestDb();
@@ -193,12 +195,13 @@ it("reconciles a launch failure through the real run operation without a worker 
       assignee: agent.handle,
       project: "launch",
     });
-    const api = async <N extends OpName>(
-      name: N,
-      input: OpInput<N>,
-    ): Promise<OpOutput<N>> => {
+    const api: OpCall = async (name, input) => {
       try {
-        return await callOp({ ...context, actor: agent }, name, input);
+        return (await invokeOp(
+          { ...context, actor: agent },
+          name,
+          input,
+        )) as never;
       } catch (error) {
         if (error instanceof Error && "code" in error)
           throw new RemoteError(error.code as "validation", error.message);

@@ -6,8 +6,10 @@ import {
   callOp,
   type InvitationMail,
   invited,
+  invokeOp,
   type OpInput,
   type OpName,
+  type OpOutput,
   peekInvitation,
   provisionActor,
   recipientLanguage,
@@ -44,7 +46,7 @@ const ctx = (actor = owner) => ({
 });
 async function op<N extends OpName>(name: N, input: OpInput<N>, actor = owner) {
   try {
-    return await callOp(ctx(actor), name, input);
+    return (await invokeOp(ctx(actor), name, input)) as OpOutput<N>;
   } finally {
     await Promise.all(jobs.splice(0));
   }

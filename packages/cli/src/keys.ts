@@ -8,16 +8,13 @@ import { basename, dirname, join } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { type Readable, Writable } from "node:stream";
 import { pipeline } from "node:stream/promises";
-import type { OpInput, OpName, OpOutput } from "@zack/core";
+import type { OpCall, OpOutput } from "@zack/core";
 import { parseEnvBlock } from "@zack/core/env";
 import { type Credentials, invoke } from "./client.ts";
 import { Usage } from "./commands.ts";
 import { link, open, rename, unlinkSync } from "./home-fs.ts";
 
-export type Call = <N extends OpName>(
-  name: N,
-  input: OpInput<N>,
-) => Promise<OpOutput<N>>;
+export type Call = OpCall;
 export const keysUsage = `One collection per project; run a project with its environment: zack keys run orchard -- bun run dev
 zack keys set [COLLECTION/]NAME | import <file> --collection COLLECTION [--overwrite] | run <collection | collection/NAME | NAME…> -- <program> | run [COLLECTION/]NAME --file <new path> | reveal [COLLECTION/]NAME`;
 /** What each local subcommand does, for `zack keys <action> --help`. */

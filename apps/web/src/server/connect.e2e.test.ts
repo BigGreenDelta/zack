@@ -7,6 +7,7 @@ import { expect, it, vi } from "vitest";
 import {
   cookie,
   copyPrompt,
+  type Db,
   database,
   decide,
   finish,

@@ -12,6 +12,7 @@ import {
   type Actor,
   callOp,
   EventBus,
+  invokeOp,
   type OpContext,
   provisionActor,
   recordRequestFollowUp,
@@ -56,7 +57,7 @@ function client(
   });
   return (name, input) => {
     trace.push(name);
-    const result = callOp(ctx(), name, input);
+    const result = invokeOp(ctx(), name, input) as Promise<never>;
     result.then(
       (data) => {
         if (!["key.fetch", "key.reveal"].includes(name)) trace.push(data);
