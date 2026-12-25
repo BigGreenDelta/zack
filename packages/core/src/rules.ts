@@ -40,6 +40,7 @@ export const writingRules = [
   questionRule,
   "Use request.ask for a necessary decision. Link the existing task if there is one. Keep working while it is open.",
   "Suggest edits to human-written tasks in comments; the text stays theirs.",
+  "When a wiki page is wrong or incomplete and you do not know the right answer, or a search for something the team should know finds nothing, send one doc.report with where you looked. When you do know it, write it with doc.remember instead.",
   "Look in Zack before asking a person: prime with project, topic or task adds a brief, search finds the rest. Write what you learn back with doc.remember and its source, so nobody has to answer twice.",
 ] as const;
 

@@ -47,6 +47,7 @@ import { languageOps } from "./language.ts";
 import { meetingOps } from "./meetings.ts";
 import { memoryOps } from "./memory.ts";
 import { recordProjectActivity } from "./memory-core.ts";
+import { pageReviewOps } from "./page-review.ts";
 import { currentWriter, peopleOps } from "./people.ts";
 import { planOps } from "./plan.ts";
 import { portfolioEvidenceOps } from "./portfolio-evidence.ts";
@@ -121,6 +122,7 @@ export const operations = [
   getSecret,
   revokeSecret,
   ...meetingOps,
+  ...pageReviewOps,
 ] as const;
 type Operation = (typeof operations)[number];
 export type OpName = Operation["name"];

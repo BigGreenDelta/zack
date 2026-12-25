@@ -6,7 +6,9 @@ import {
 } from "../area-definitions.ts";
 import { areaForEntity, requireEnabled } from "../areas.ts";
 import { googleMeetNotice } from "../meetings/google-problem.ts";
+import { pageCard } from "../page-cards.ts";
 import type { Db } from "./index.ts";
+import { notAPageCard } from "./page-card-rows.ts";
 import * as s from "./schema.ts";
 
 const runApproval = "run-task";
@@ -119,6 +121,7 @@ export function visibleInboxRecord(
           sql`(${field("meta")})::jsonb->>'kind' is distinct from ${googleMeetNotice}`,
         ),
     areas.wiki ? undefined : sql`${field("kind")}::text <> 'doc_change'`,
+    areas.wiki ? undefined : notAPageCard(field("meta")),
     areas.runner && areas.keys
       ? undefined
       : sql`not exists (select 1 from ${s.request}
@@ -147,7 +150,9 @@ async function inboxAreas(db: Db, row: s.Snapshot) {
       ? ("ideas" as const)
       : undefined,
     row.kind === "key_ended" ? ("keys" as const) : undefined,
-    row.kind === "doc_change" ? ("wiki" as const) : undefined,
+    row.kind === "doc_change" || pageCard(row.meta)
+      ? ("wiki" as const)
+      : undefined,
     request && requestArea(request),
     ...(suggestion ? suggestionAreas(suggestion) : []),
   ];

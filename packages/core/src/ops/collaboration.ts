@@ -197,8 +197,15 @@ function resolveSuggestion<N extends "suggestion.apply" | "suggestion.dismiss">(
       : "Dismiss a suggested task or page edit.",
     kind: "write",
     positional: ["id"],
-    input: z.strictObject({ id: recordId.describe("Suggestion ID.") }),
-    async handler(ctx, { id }) {
+    input: z.strictObject({
+      id: recordId.describe("Suggestion ID."),
+      shown: z
+        .string()
+        .max(64)
+        .optional()
+        .describe("From suggestion.preview: apply only that difference."),
+    }),
+    async handler(ctx, { id, shown }) {
       human(ctx);
       const [portfolio] = await ctx.db
         .select()
@@ -252,7 +259,7 @@ function resolveSuggestion<N extends "suggestion.apply" | "suggestion.dismiss">(
         .from(s.docSuggestion)
         .where(eq(s.docSuggestion.id, id));
       if (docSug) {
-        const resolved = await resolveDocSuggestion(ctx, docSug, apply);
+        const resolved = await resolveDocSuggestion(ctx, docSug, apply, shown);
         await markDigestLineResolved(
           ctx,
           "doc_suggestion",

@@ -1,0 +1,28 @@
+{
+  "pageReview.suggestionsTitle": {
+    "en": "Suggested changes to “{page}”",
+    "de": "Vorgeschlagene Änderungen an „{page}“"
+  },
+  "pageReview.reportTitle": {
+    "en": "Something is missing or wrong on “{page}”",
+    "de": "Auf „{page}“ fehlt etwas oder stimmt etwas nicht"
+  },
+  "pageReview.reportTitleNoPage": {
+    "en": "Somebody searched and found nothing",
+    "de": "Jemand hat gesucht und nichts gefunden"
+  },
+  "pageReview.noReason": {
+    "en": "No reason given",
+    "de": "Ohne Begründung"
+  },
+  "pageReview.stepWeight": {
+    "en": "Weight: {weight}",
+    "de": "Gewicht: {weight}"
+  },
+  "pageReview.stepWho": { "en": "For: {who}", "de": "Für: {who}" },
+  "pageReview.stepDay": { "en": "Day {day}", "de": "Tag {day}" },
+  "pageReview.stepApproval": {
+    "en": "Needs approval",
+    "de": "Braucht Freigabe"
+  }
+}

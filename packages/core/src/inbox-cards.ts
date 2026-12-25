@@ -23,6 +23,10 @@
  * Pure and free of database imports, so the browser loads the same file.
  */
 
+import { pageCardActions } from "./page-cards.ts";
+
+export * from "./page-cards.ts";
+
 export type InboxRole = "blocker" | "record";
 
 /**
@@ -33,7 +37,11 @@ export const reconnectAction = "reconnect";
 /** The `action` of the row that says what stands still since someone was switched off. */
 export const reassignAction = "reassign";
 /** An `agent_connected` row or a `notice` with one of these waits for its person. */
-export const waitingActions = [reconnectAction, reassignAction];
+export const waitingActions = [
+  reconnectAction,
+  reassignAction,
+  ...pageCardActions,
+];
 
 /**
  * The `action` of a meeting's row while nobody has read the meeting: the

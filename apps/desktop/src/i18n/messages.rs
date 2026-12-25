@@ -9757,6 +9757,27 @@ pub fn nav_wiki_in(l: Lang) -> &'static str { match l { Lang::En => "Wiki", Lang
 pub fn nav_wiki() -> &'static str { nav_wiki_in(lang()) }
 pub fn nav_wiki_hint_in(l: Lang) -> &'static str { match l { Lang::En => "The team's knowledge, for people and agents.", Lang::De => "Wissen des Teams, für Menschen und Agents." } }
 pub fn nav_wiki_hint() -> &'static str { nav_wiki_hint_in(lang()) }
+pub fn page_review_no_reason_in(l: Lang) -> &'static str { match l { Lang::En => "No reason given", Lang::De => "Ohne Begründung" } }
+pub fn page_review_no_reason() -> &'static str { page_review_no_reason_in(lang()) }
+#[allow(unused_variables)]
+pub fn page_review_report_title_in<T0: std::fmt::Display>(l: Lang, v_page: T0) -> String { match l { Lang::En => ["Something is missing or wrong on “".to_string(), v_page.to_string(), "”".to_string()].concat(), Lang::De => ["Auf „".to_string(), v_page.to_string(), "“ fehlt etwas oder stimmt etwas nicht".to_string()].concat() } }
+pub fn page_review_report_title<T0: std::fmt::Display>(v_page: T0) -> String { page_review_report_title_in(lang(), v_page) }
+pub fn page_review_report_title_no_page_in(l: Lang) -> &'static str { match l { Lang::En => "Somebody searched and found nothing", Lang::De => "Jemand hat gesucht und nichts gefunden" } }
+pub fn page_review_report_title_no_page() -> &'static str { page_review_report_title_no_page_in(lang()) }
+pub fn page_review_step_approval_in(l: Lang) -> &'static str { match l { Lang::En => "Needs approval", Lang::De => "Braucht Freigabe" } }
+pub fn page_review_step_approval() -> &'static str { page_review_step_approval_in(lang()) }
+#[allow(unused_variables)]
+pub fn page_review_step_day_in<T0: std::fmt::Display>(l: Lang, v_day: T0) -> String { match l { Lang::En => ["Day ".to_string(), v_day.to_string()].concat(), Lang::De => ["Tag ".to_string(), v_day.to_string()].concat() } }
+pub fn page_review_step_day<T0: std::fmt::Display>(v_day: T0) -> String { page_review_step_day_in(lang(), v_day) }
+#[allow(unused_variables)]
+pub fn page_review_step_weight_in<T0: std::fmt::Display>(l: Lang, v_weight: T0) -> String { match l { Lang::En => ["Weight: ".to_string(), v_weight.to_string()].concat(), Lang::De => ["Gewicht: ".to_string(), v_weight.to_string()].concat() } }
+pub fn page_review_step_weight<T0: std::fmt::Display>(v_weight: T0) -> String { page_review_step_weight_in(lang(), v_weight) }
+#[allow(unused_variables)]
+pub fn page_review_step_who_in<T0: std::fmt::Display>(l: Lang, v_who: T0) -> String { match l { Lang::En => ["For: ".to_string(), v_who.to_string()].concat(), Lang::De => ["Für: ".to_string(), v_who.to_string()].concat() } }
+pub fn page_review_step_who<T0: std::fmt::Display>(v_who: T0) -> String { page_review_step_who_in(lang(), v_who) }
+#[allow(unused_variables)]
+pub fn page_review_suggestions_title_in<T0: std::fmt::Display>(l: Lang, v_page: T0) -> String { match l { Lang::En => ["Suggested changes to “".to_string(), v_page.to_string(), "”".to_string()].concat(), Lang::De => ["Vorgeschlagene Änderungen an „".to_string(), v_page.to_string(), "“".to_string()].concat() } }
+pub fn page_review_suggestions_title<T0: std::fmt::Display>(v_page: T0) -> String { page_review_suggestions_title_in(lang(), v_page) }
 pub fn project_task_side_move_failed_in(l: Lang) -> &'static str { match l { Lang::En => "Could not move the task.", Lang::De => "Die Aufgabe konnte nicht verschoben werden." } }
 pub fn project_task_side_move_failed() -> &'static str { project_task_side_move_failed_in(lang()) }
 pub fn project_task_side_move_product_in(l: Lang) -> &'static str { match l { Lang::En => "Move to Product", Lang::De => "Nach Produkt verschieben" } }

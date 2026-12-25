@@ -1,0 +1,59 @@
+{
+  "id": "3ab1b520-01e7-45a2-bcf8-421820c07f03",
+  "prevId": "b8e0297d-32cd-4ed1-bc3c-3e8f921987f3",
+  "version": "7",
+  "dialect": "postgresql",
+  "tables": {
+    "public.ours_inbox_setting": {
+      "name": "ours_inbox_setting",
+      "schema": "",
+      "columns": {
+        "actor_id": {
+          "name": "actor_id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "suggestions": {
+          "name": "suggestions",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'now'"
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {
+        "ours_inbox_setting_actor_id_actor_id_fk": {
+          "name": "ours_inbox_setting_actor_id_actor_id_fk",
+          "tableFrom": "ours_inbox_setting",
+          "tableTo": "actor",
+          "columnsFrom": [
+            "actor_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {},
+      "isRLSEnabled": false
+    }
+  },
+  "enums": {},
+  "schemas": {},
+  "sequences": {},
+  "roles": {},
+  "policies": {},
+  "views": {},
+  "_meta": {
+    "columns": {},
+    "schemas": {},
+    "tables": {}
+  }
+}
