@@ -136,10 +136,10 @@ A text of the workspace owner that every agent reads after the built-in manual. 
 
 - They are in a folder `zack-team` beside the other skills. Own and changed files are kept. `zack connect --remove` takes away only what connect installed first, not what a person installed with the command above.
 - A playbook with the address of a built-in skill, such as `zack`, is left out. A person's own skill with the name of a team skill is named in the output. Both are in `team-names.ts`.
-- When a program is gone from the computer, the next `zack connect` removes the team skills it installed for it. If no program is left at all, `zack connect --remove` does it.
+- When a program is gone from the computer, the next `zack connect` removes the team skills it installed for it. If no program is left at all, `zack connect --remove` does it. Connect still owns a folder that is away for a while, and it never removes through a link.
 - Team skills of another workspace in the same folder are replaced, and the output lists them. Files a person changed are kept.
 - Without playbooks nothing happens. A failure is one line in the output, and the connection stands. It gets 8 seconds at most.
-- At the start of a session the hook compares the playbooks with those installed last, and says in one line when they are old. It asks the server only if team skills are installed.
+- At the start of a session the hook compares the playbooks with those installed last, and says in one line when they are old. It asks the server only if team skills are installed. The receipt is for the whole computer: an install or uninstall for one program looks at the folders of the others first (`team-folders.ts`).
 - Anyone who may edit a playbook writes text that agents on other computers follow, after their next `zack connect` or `zack skills install --team`.
 
 ## Merge a release from the author
