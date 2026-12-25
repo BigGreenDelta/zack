@@ -33,6 +33,7 @@ import {
   listAgents,
   listenerOf,
   listeningChanged,
+  noCredential,
   type Place,
   placeOf,
   sendInput,
@@ -149,12 +150,6 @@ export const line = createLineHandler(getRuntime);
 // i18n-ignore-start: stable agent or HTTP protocol text
 const noRoute = () =>
   new LineError("unknown", "Unknown address under /api/v1/line/.");
-const noCredential = () =>
-  new LineError(
-    "credential",
-    "The credential of the Telegram line is missing, wrong or replaced.",
-    "A workspace owner makes a new one in Zack under Settings.",
-  );
 // i18n-ignore-end
 
 async function botRoute(ctx: LineContext, request: Request, route: string) {
@@ -170,7 +165,7 @@ async function botRoute(ctx: LineContext, request: Request, route: string) {
   };
   switch (route) {
     case "GET stream":
-      return botStream(ctx, request, () => isLineCredential(db, credential));
+      return botStream(ctx, request, credential);
     case "POST bot": {
       const { username } = await read(
         request,
@@ -181,7 +176,7 @@ async function botRoute(ctx: LineContext, request: Request, route: string) {
             .pipe(z.string().regex(/^[A-Za-z0-9_]{3,64}$/)),
         }),
       );
-      await lineSeen(ctx, username);
+      await lineSeen(ctx, credential, username);
       return ok({
         username,
         textLimit: relayBodyLimit,
@@ -191,7 +186,7 @@ async function botRoute(ctx: LineContext, request: Request, route: string) {
     }
     case "POST link": {
       const { chat, ...input } = await read(request, chatAnd(linkInput));
-      const one = await linkChat(ctx, chat, input);
+      const one = await linkChat(ctx, chat, input, credential);
       const settings = await lineSettings(db, one);
       const { handle, name } = one.member;
       return ok({
@@ -205,7 +200,7 @@ async function botRoute(ctx: LineContext, request: Request, route: string) {
         if (error instanceof LineError) return undefined;
         throw error;
       });
-      if (one) await unlink(ctx, one.member.id);
+      if (one) await unlink(ctx, one.member.id, one.link.id);
       return ok({ unlinked: true });
     }
     case "POST send": {
@@ -380,11 +375,8 @@ function sse(
   });
 }
 
-function botStream(
-  ctx: LineContext,
-  request: Request,
-  stillValid: () => Promise<boolean>,
-) {
+function botStream(ctx: LineContext, request: Request, credential: string) {
+  const stillValid = () => isLineCredential(ctx.db, credential);
   return sse(request, stillValid, (stream) => {
     /** What this bot knows: each member's chat, and how far it was sent. */
     const known = new Map<string, { chat: Chat; link: string; place: Place }>();
@@ -456,7 +448,8 @@ function botStream(
     lineOpen.bot = mine;
 
     stream.next(async () => {
-      await lineSeen(ctx);
+      // Replaced since the sign-in: this ends the stream.
+      await lineSeen(ctx, credential);
       for (const one of await linkedChats(now())) learn(one);
       stream.event("ready", {
         heartbeatMs: lineHeartbeat.ms,

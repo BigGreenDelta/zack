@@ -3,11 +3,12 @@ import { t } from "@zack/i18n";
 import { and, asc, eq, inArray, isNull, or, type SQL, sql } from "drizzle-orm";
 import { z } from "zod";
 import { readFor } from "./acl/recipients.ts";
+import type { LiveEvent } from "./contract.ts";
 import { type Db, writeTransaction } from "./db/index.ts";
 import * as s from "./db/schema.ts";
 import * as ours from "./db/schema-ours.ts";
 import { OpError } from "./errors.ts";
-import { Audit, type EventBus } from "./events.ts";
+import { Audit, EventBus } from "./events.ts";
 import { languageOfActor } from "./language.ts";
 import type { Actor, OpContext } from "./ops/define.ts";
 import {
@@ -128,11 +129,28 @@ export async function isLineCredential(db: Db, credential: string) {
   );
 }
 
-/** The bot is there; with `bot`, under this name. */
-export async function lineSeen(ctx: LineContext, bot?: string) {
-  await ctx.db
+export const noCredential = () =>
+  new LineError(
+    "credential",
+    "The credential of the Telegram line is missing, wrong or replaced.",
+    "A workspace owner makes a new one in Zack under Settings.",
+  );
+
+/**
+ * The bot is there; with `bot`, under this name. Bound to the credential in
+ * the same statement: this may wait here while another one replaces it.
+ */
+export async function lineSeen(
+  ctx: LineContext,
+  credential: string,
+  bot?: string,
+) {
+  const seen = await ctx.db
     .update(ours.line)
-    .set({ seenAt: ctx.now.toISOString(), ...(bot && { bot }) });
+    .set({ seenAt: ctx.now.toISOString(), ...(bot && { bot }) })
+    .where(eq(ours.line.tokenHash, hex(credential)))
+    .returning({ id: ours.line.id });
+  if (!seen.length) throw noCredential();
 }
 
 // ----------------------------------------------------- who is connected now
@@ -432,12 +450,14 @@ export function sendToAgent(
       );
     const { id: agentId } = agent;
     const answer = await result("", agent);
-    const { id } = await store(ctx, member, agentId, fromTelegram, {
-      text: input.text,
-      ref: input.ref,
-      link: link.id,
-      replyTo: input.replyTo,
-    });
+    const { id } = await whileLinked(ctx, link, (ctx) =>
+      store(ctx, member, agentId, fromTelegram, {
+        text: input.text,
+        ref: input.ref,
+        link: link.id,
+        replyTo: input.replyTo,
+      }),
+    );
     if (answer.online) {
       const timer = setTimeout(() => {
         void isTaken(ctx.db, agentId, id)
@@ -591,21 +611,23 @@ export async function delivered(
   const agents = (await ownAgents(ctx.db, member.id)).map(({ id }) => id);
   if (message?.recipientId !== member.id || !agents.includes(message.senderId))
     throw new LineError("unknown", "There is no such message in this chat.");
-  await ctx.db.execute(
-    sql`update ${ours.telegramLink} set place_at = m.created_at, place_id = m.id from relay_message m where ${ours.telegramLink.id} = ${link.id} and m.id = ${id} and ${beyond(ours.telegramLink)}`,
-  );
-  // Read in Telegram is read: the browser does not count it any more.
-  const read = await direct(ctx.db, {
-    to: member.id,
-    from: agents,
-    after: placeOf(link),
-    upTo: { at: message.createdAt, id },
-  });
-  if (read.length)
-    await markRelayRead(
-      { ...ctx, actor: member, via: "api" },
-      read.map(({ id }) => id),
+  await whileLinked(ctx, link, async (ctx) => {
+    await ctx.db.execute(
+      sql`update ${ours.telegramLink} set place_at = m.created_at, place_id = m.id from relay_message m where ${ours.telegramLink.id} = ${link.id} and m.id = ${id} and ${beyond(ours.telegramLink)}`,
     );
+    // Read in Telegram is read: the browser does not count it any more.
+    const read = await direct(ctx.db, {
+      to: member.id,
+      from: agents,
+      after: placeOf(link),
+      upTo: { at: message.createdAt, id },
+    });
+    if (read.length)
+      await markRelayRead(
+        { ...ctx, actor: member, via: "api" },
+        read.map(({ id }) => id),
+      );
+  });
 }
 
 // ------------------------------------------------------- the listener's side
@@ -735,7 +757,7 @@ export async function linkedChats(ctx: LineContext): Promise<Linked[]> {
   const live: Linked[] = [];
   for (const row of rows)
     if (row.member.disabledAt || row.member.removedAt)
-      await unlink(ctx, row.member.id);
+      await unlink(ctx, row.member.id, row.link.id);
     else live.push(row);
   return live;
 }
@@ -749,7 +771,7 @@ const linkedBy = async (ctx: LineContext, link: SQL | undefined) => {
   if (!row) return undefined;
   if (!row.member.disabledAt && !row.member.removedAt) return row;
   // Whoever comes back connects again.
-  await unlink(ctx, row.member.id);
+  await unlink(ctx, row.member.id, row.link.id);
   return undefined;
 };
 export const linkOfMember = (ctx: LineContext, memberId: string) =>
@@ -764,19 +786,55 @@ export async function linkOfChat(ctx: LineContext, chat: Chat) {
       eq(ours.telegramLink.chatId, chat.id),
     ),
   );
-  if (!row)
-    throw new LineError(
-      "not_linked",
-      "This chat is not connected to Zack.",
-      "Connect it in Zack under Settings.",
-    );
+  if (!row) throw notLinked();
   return row;
 }
+const notLinked = () =>
+  new LineError(
+    "not_linked",
+    "This chat is not connected to Zack.",
+    "Connect it in Zack under Settings.",
+  );
 
-export async function unlink(ctx: LineContext, memberId: string) {
+/**
+ * Writes for a chat in one transaction with its link, which cannot end
+ * meanwhile; if it is gone, nothing is written. Events follow the commit.
+ */
+async function whileLinked<T>(
+  ctx: LineContext,
+  link: Link,
+  write: (ctx: LineContext) => Promise<T>,
+) {
+  const events: LiveEvent[] = [];
+  const bus = new EventBus();
+  bus.subscribe((event) => events.push(event));
+  const result = await ctx.db.transaction(async (db) => {
+    const [row] = await db
+      .select({ id: ours.telegramLink.id })
+      .from(ours.telegramLink)
+      .where(eq(ours.telegramLink.id, link.id))
+      .for("update");
+    if (!row) throw notLinked();
+    return write({ ...ctx, db, bus });
+  });
+  ctx.bus?.publish(events);
+  return result;
+}
+
+/** Ends a member's link; with `linkId` only that one, not a newer one. */
+export async function unlink(
+  ctx: LineContext,
+  memberId: string,
+  linkId?: string,
+) {
   const gone = await ctx.db
     .delete(ours.telegramLink)
-    .where(eq(ours.telegramLink.actorId, memberId))
+    .where(
+      and(
+        eq(ours.telegramLink.actorId, memberId),
+        linkId ? eq(ours.telegramLink.id, linkId) : undefined,
+      ),
+    )
     .returning({ id: ours.telegramLink.id });
   if (gone.length) tell(ctx.bus, "line.link", memberId);
 }
@@ -819,8 +877,11 @@ export async function linkChat(
   ctx: LineContext,
   chat: Chat,
   { code, name, username = null }: z.output<typeof linkInput>,
+  credential: string,
 ): Promise<Linked> {
   const changed = await writeTransaction(ctx.db, async (db) => {
+    // Again under the lock that a replacement holds too.
+    if (!(await isLineCredential(db, credential))) throw noCredential();
     const [row] = await db
       .select({ code: ours.telegramCode, member: s.actor })
       .from(ours.telegramCode)
@@ -968,5 +1029,6 @@ export async function changeSettings(
     .set(set)
     .where(eq(ours.telegramLink.id, link.id))
     .returning();
-  return { link: changed ?? link, member };
+  if (!changed) throw notLinked();
+  return { link: changed, member };
 }
