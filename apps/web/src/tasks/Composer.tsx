@@ -11,7 +11,7 @@ import {
   useRef,
   useState,
 } from "react";
-import { ComposerFields } from "../fields/ComposerFields";
+import { ComposerFields, unfinishedField } from "../fields/ComposerFields";
 import { useTaskFields, valuesFor } from "../fields/data";
 import { useLanguage, useT } from "../i18n";
 import { useMac } from "../keyboard/registry";
@@ -225,6 +225,7 @@ export function ComposerForm({
   const titleRef = useRef<HTMLTextAreaElement>(null);
   const bodyRef = useRef<HTMLTextAreaElement>(null);
   const optionBoxRef = useRef<HTMLDivElement>(null);
+  const ownFieldsRef = useRef<HTMLDivElement>(null);
 
   const [initial] = useState(() => {
     const draft = loadComposerDraft(me.handle);
@@ -711,6 +712,16 @@ export function ComposerForm({
   const titleTooLong = titleCount > titleLimit;
   const bodyTooLong = bodyCount > bodyLimit;
 
+  /** Half a number has no value: says so instead of losing it. */
+  const halfNumber = () => {
+    const input = unfinishedField(ownFieldsRef.current);
+    if (!input) return false;
+    setError(t("fields.unfinished", { field: input.ariaLabel ?? "" }));
+    setCanRetry(false);
+    input.focus();
+    return true;
+  };
+
   const submit = async (stay: boolean) => {
     const final = effective;
     if (recording) return;
@@ -730,6 +741,7 @@ export function ComposerForm({
       } else titleRef.current?.focus();
       return;
     }
+    if (halfNumber()) return;
     const optionList = answers.map((a) => a.trim()).filter(Boolean);
     if (withOptions && optionList.length === 1) {
       setError(t("capture.answerOptionsRule"));
@@ -1405,7 +1417,7 @@ export function ComposerForm({
           <button
             type="button"
             aria-expanded={detailsOpen}
-            onClick={() => setDetailsOpen((open) => !open)}
+            onClick={() => halfNumber() || setDetailsOpen((open) => !open)}
             className={cx(
               "press ml-auto flex h-8 shrink-0 items-center gap-1.5 rounded-full px-2.5 text-meta font-medium whitespace-nowrap outline-none transition-colors duration-150 focus-visible:outline-solid pointer-coarse:h-11 pointer-coarse:px-3.5",
               detailsOpen
@@ -1550,7 +1562,11 @@ export function ComposerForm({
           <ComposerFields
             fields={ownFields}
             values={customFields}
-            onChange={setCustomFields}
+            onChange={(values) => {
+              setCustomFields(values);
+              setError(null);
+            }}
+            ref={ownFieldsRef}
             onEnter={(event) => {
               event.preventDefault();
               void submit(event.metaKey || event.ctrlKey);

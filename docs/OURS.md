@@ -115,4 +115,4 @@ Set `ZACK_TEST_POSTGRES_URL` for the tests, as CONTRIBUTING.md describes. Withou
 
 After CI passes for a commit on `main`, `.github/workflows/ours-image.yml` publishes the server image as `ghcr.io/biggreendelta/zack:sha-<full commit>`, and as `latest` if that commit is still the newest. The job summary shows the digest; deploy by digest. You can also start the workflow by hand on `main`; it still requires a passed CI run for that commit.
 
-`GET /api/health` reports the running commit in `data.meta.commit`.
+`GET /api/health` reports the first seven characters of the running commit in `data.meta.commit`.

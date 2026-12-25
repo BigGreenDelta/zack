@@ -172,6 +172,78 @@ it("takes cards about a page away with the page", async () => {
   });
 });
 
+it("notes the page of a card in history, also while nothing is closed", async () => {
+  await takenBack(async (tx) => {
+    const [card] = await cards(tx, w.founder);
+    const { docId, doc: slug } = card.meta as { docId: string; doc: string };
+    const refs = async (after: object | null) => {
+      const [event] = await tx
+        .insert(s.event)
+        .values({
+          actorId: w.founder.id,
+          via: "ui",
+          at: new Date().toISOString(),
+          op: "inbox.clear",
+          entity: "inbox_item",
+          entityId: card.id,
+          changes: [
+            { entity: "inbox_item", id: card.id, before: null, after },
+          ] as never,
+          summary: "Cleared a card",
+        })
+        .returning({ id: s.event.id });
+      const [row] = resultRows<{ refs: string[]; projects: string[] }>(
+        await tx.execute(
+          sql`select acl_refs as refs, acl_projects as projects from event where id = ${event.id}`,
+        ),
+      );
+      return row;
+    };
+    // An entry without the card itself: the trigger has to ask the card.
+    expect((await refs(null)).refs).toContain(docId);
+    await tx.execute(sql`delete from ours_group_project`);
+    await tx.execute(sql`delete from ours_agent_set`);
+    expect((await refs(null)).refs).toEqual([card.id]);
+    // As they are written: by id, and older ones by the address alone.
+    for (const meta of [{ docId, doc: slug }, { doc: slug }]) {
+      const { refs: found, projects } = await refs({ id: card.id, meta });
+      expect(found).toContain(docId);
+      expect(projects).toEqual([w.management.project]);
+    }
+  });
+});
+
+it("finds the pages of many cards without comparing each with each", async () => {
+  await takenBack(async (tx) => {
+    await tx.execute(
+      sql`insert into doc (slug, title, created_by, updated_by, owner_id) select 'bulk-' || i, 'Bulk', ${w.boss.id}::uuid, ${w.boss.id}::uuid, ${w.boss.id}::uuid from generate_series(1, 1500) i`,
+    );
+    await tx.execute(
+      sql`insert into inbox_item (actor_id, kind, title, meta) select ${w.boss.id}::uuid, 'notice', 'Bulk', jsonb_build_object('docId', d.id, 'doc', d.slug) from doc d, generate_series(1, 2) where d.slug like 'bulk-%'`,
+    );
+    await tx.execute(sql`analyze doc`);
+    await tx.execute(sql`analyze inbox_item`);
+    const [{ body }] = resultRows<{ body: string }>(
+      await tx.execute(
+        sql`select prosrc as body from pg_proc where oid = 'acl.below_page'::regproc`,
+      ),
+    );
+    const query = /return query ([^;]+);/.exec(body)?.[1];
+    if (!query) throw new Error("No query in acl.below_page");
+    await tx.execute(
+      sql`select set_config('zack.hidden', ${`{${w.management.project}}`}, true), set_config('zack.outside', 'true', true)`,
+    );
+    const plan = resultRows<{ "QUERY PLAN": string }>(
+      await tx.execute(
+        sql.raw(`explain ${query.replaceAll("(below)", "(1)")}`),
+      ),
+    ).map((row) => row["QUERY PLAN"]);
+    // A nested loop is fine with an index, not with a condition on each pair.
+    expect(plan.join("\n")).toContain("Anti Join");
+    expect(plan.filter((line) => line.includes("Join Filter"))).toEqual([]);
+  });
+});
+
 it("tells the workspace owner when a page's owner may not read it", async () => {
   await takenBack(async (tx) => {
     const call = caller(tx);

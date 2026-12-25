@@ -205,14 +205,14 @@ afterAll(async () => {
   vi.unstubAllEnvs();
   await new Promise((done) => server?.close(done));
   await database?.close();
-  if (home)
-    await rm(home, {
-      recursive: true,
-      force: true,
-      maxRetries: 5,
-      retryDelay: 200,
-    });
+  if (home) await removed(home);
 });
+
+/** A command's background process may still write there: tries again. */
+const removed = (path: string) =>
+  rm(path, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+/** Signs every profile out, as on a new computer. */
+export const removeConfig = () => removed(join(home, ".config"));
 
 /** Toni requests a preapproved code through the legacy operation. */
 export async function copyPrompt() {

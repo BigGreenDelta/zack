@@ -499,6 +499,7 @@ Unter Windows oder ohne Shell lies ${p.origin}/setup.md. Frag nie nach einem Pas
   "fields.titleOf": (p: { project: string | number }) => `Eigene Felder von ${p.project}`,
   "fields.to": (p: { field: string | number }) => `${p.field} bis`,
   "fields.toShort": "Bis",
+  "fields.unfinished": (p: { field: string | number }) => `„${p.field}“ ist noch keine vollständige Zahl. Vervollständige sie oder leere das Feld.`,
   "fields.valueChanged": (p: { field: string | number }) => `${p.field} geändert`,
   "fields.valueCleared": (p: { field: string | number }) => `${p.field} geleert`,
   "fields.withValue": (p: { field: string | number; value: string | number }) => `${p.field}: ${p.value}`,
