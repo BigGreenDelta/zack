@@ -65,6 +65,8 @@ const references = [
   { table: "portfolio_link", column: "to_ref" },
   { table: "win", column: "of_ref" },
 ];
+/** A chat is kept as text too: "project:<slug>" or "task:<number>". */
+const chat = { table: "relay_message", column: "channel", target: "channel" };
 const referenced = ["project", "idea", "asset", "experiment", "task", "doc"];
 
 /** The rights themselves and our bookkeeping: closed to limited callers. */
@@ -145,6 +147,12 @@ async function graph(db: Db) {
       .filter((item) => columns.has(`${item.table}.${item.column}`))
       .map((item) => ({ ...item, target: "ref" })),
   );
+  if (columns.has(`${chat.table}.${chat.column}`))
+    keys.push(
+      { table: "channel", column: "project", target: "project" },
+      { table: "channel", column: "task", target: "task" },
+      chat,
+    );
   // Everything that reaches a project through its keys, parents first.
   const edges = new Map<string, Edge[]>([["project", []]]);
   const guarded = new Set(["project"]);
@@ -174,6 +182,7 @@ async function graph(db: Db) {
     }
   }
   edges.delete("ref");
+  edges.delete("channel");
   return { edges, files, pointed };
 }
 
@@ -273,6 +282,35 @@ const base = [
    end $$`,
   `create or replace function acl.own_projects() returns setof uuid language sql stable security definer set search_path = public, pg_temp as $$
      select project_id from ours_agent_project where agent_id = current_setting('zack.actor')::uuid $$`,
+
+  // For what the server sends or reads on its own (recipients.ts).
+  `create or replace function acl.hides(who uuid) returns boolean language plpgsql stable security definer set search_path = public, pg_temp as $$ begin
+     if not exists (select 1 from ours_group_project) and not acl.own_set(who) then return false; end if;
+     return exists (select 1 from acl.levels(who) where level = 0); end $$`,
+  `create or replace function acl.locked_for(who uuid) returns setof uuid language plpgsql stable security definer set search_path = public, pg_temp as $$ begin
+     if not exists (select 1 from ours_group_project) and not acl.own_set(who) then return; end if;
+     return query select project_id from acl.levels(who) where level < 2; end $$`,
+  `create or replace function acl.may_read(who uuid, kind text, ref text) returns boolean language plpgsql volatile security definer set search_path = public, pg_temp as $$
+   declare names constant text[] := '{zack.actor,zack.hidden,zack.locked,zack.outside}'; kept text[]; answer boolean;
+   begin
+     if not acl.hides(who) then return true; end if;
+     kept := array(select coalesce(current_setting(n, true), '') from unnest(names) with ordinality x(n, i) order by i);
+     perform acl.enter(who);
+     execute format('select not exists (select 1 from acl.%I(1) x where x::text = $1)', 'below_' || kind) into answer using ref;
+     perform set_config(names[i], kept[i], true) from generate_subscripts(names, 1) i;
+     return answer; end $$`,
+
+  // A digest keeps its lines as text. "ref" is a page's or project's address.
+  `create or replace function acl.readable_lines(lines jsonb) returns jsonb language plpgsql stable security definer set search_path = public, pg_temp as $$ begin
+     if coalesce(current_setting('zack.hidden', true), '') in ('', '{}') or lines is null then return lines; end if;
+     return (select coalesce(jsonb_agg(l order by i), '[]') from jsonb_array_elements(lines) with ordinality x(l, i)
+       where not case when l->>'kind' = 'dormant_project'
+         then exists (select 1 from project where slug = l->>'ref' and id in (select acl.below_project(1)))
+         else exists (select 1 from doc where slug = l->>'ref' and id in (select acl.below_doc(1))) end); end $$`,
+  `create or replace function acl.readable_summary(summary text, lines jsonb) returns text language plpgsql stable security definer set search_path = public, pg_temp as $$
+   declare open jsonb := acl.readable_lines(lines); begin
+     if open is not distinct from lines then return summary; end if;
+     return (select coalesce(string_agg('• ' || (l->>'label'), e'\n' order by i), '') from jsonb_array_elements(open) with ordinality x(l, i)); end $$`,
 
   // A deleted project keeps its place, so its rules still hold for its history.
   `create or replace function acl.project_deleted() returns trigger language plpgsql security definer set search_path = public, pg_temp as $$ begin
@@ -425,6 +463,15 @@ async function build(db: Db) {
        return query select 'project:' || slug from project where id in (select acl.below_project(below))
        ${referenced.map((table) => `union all select '${table}:' || x from acl.below_${table}(below) x`).join(" ")};
      end $$`,
+    // Nobody can open the chat of a task or project that is gone, so it stays
+    // out of sight of those from whom something is hidden.
+    `create or replace function acl.below_channel(below int) returns setof text language plpgsql stable security definer set search_path = public, pg_temp as $$ begin
+       if cardinality(acl.projects(below)) = 0 then return; end if;
+       return query select 'project:' || slug from project where id in (select acl.below_project(below))
+         union all select 'task:' || num from task where id in (select acl.below_task(below))
+         union all select distinct m.channel from relay_message m where (m.channel like 'task:%' and not exists (select 1 from task t where 'task:' || t.num = m.channel))
+           or (m.channel like 'project:%' and not exists (select 1 from project p where 'project:' || p.slug = m.channel));
+     end $$`,
   ];
   for (const [table, keys] of edges) {
     if (table === "project") continue;
@@ -520,6 +567,24 @@ async function build(db: Db) {
     }
   }
 
+  statements.push(...addresses(edges));
+  // What a suggestion would change is named in its input only.
+  if (edges.has("portfolio_suggestion"))
+    statements.push(
+      `drop policy if exists acl_input on public.portfolio_suggestion`,
+      `create policy acl_input on public.portfolio_suggestion as restrictive to ${memberRole} using (
+         (input->>'of' is null or input->>'of' not in (select acl.below_ref(1)))
+         and (input->>'id' is null or input->>'id' not in (${["asset", "win", "routine"].map((table) => `select x::text from acl.below_${table}(1) x`).join(" union all ")})))`,
+    );
+  // An old import batch names the pages of what it held back.
+  if (edges.has("memory_import"))
+    statements.push(
+      `create or replace function acl.names_hidden_page(sidecar jsonb) returns boolean language plpgsql stable security definer set search_path = public, pg_temp as $$ begin
+         if sidecar = '[]' then return false; end if;
+         return exists (select 1 from jsonb_array_elements(sidecar) x join doc d on d.slug = x->>'doc' where d.id in (select acl.below_doc(1))); end $$`,
+      `drop policy if exists acl_sidecar on public.memory_import`,
+      `create policy acl_sidecar on public.memory_import as restrictive to ${memberRole} using (not acl.names_hidden_page(sidecar))`,
+    );
   statements.push(...detaching(edges, ids));
   statements.push(
     // Which of these ids, found in an answer, are out of the caller's sight.
@@ -637,6 +702,24 @@ async function build(db: Db) {
            )
            .join(" ")} end);
      end $$`,
+    // Used by a row that this caller cannot see (files.ts).
+    `create or replace function acl.file_used(file uuid) returns boolean
+     language plpgsql stable security definer set search_path = public, pg_temp as $$ begin
+       if coalesce(current_setting('zack.hidden', true), '') in ('', '{}') then return false; end if;
+       return exists (select 1 from ours_file_ref r where r.file_id = file and case r.source ${embedding
+         .map(
+           (table) =>
+             `when '${table}' then r.row_id in (select acl.below_${table}(1))`,
+         )
+         .join(" ")} end)
+       ${files
+         .filter(({ table }) => embedding.includes(table))
+         .map(
+           ({ table, column }) =>
+             `or exists (select 1 from public.${q(table)} where ${q(column)} = file and id in (select acl.below_${table}(1)))`,
+         )
+         .join(" ")};
+     end $$`,
     `alter table public.file enable row level security`,
     `drop policy if exists acl_all on public.file`,
     `create policy acl_all on public.file to ${memberRole} using (acl.file_visible(id, created_by)) with check (true)`,
@@ -656,6 +739,27 @@ async function build(db: Db) {
         cause: error,
       });
     }
+}
+
+/**
+ * An address is unique in the whole workspace. One that a hidden record holds
+ * would be refused, and the refusal would tell of it: a new record of a
+ * limited caller gets the next free address instead. Renaming: address.ts.
+ */
+function addresses(edges: Map<string, Edge[]>) {
+  return ["project", "doc"]
+    .filter((table) => edges.has(table))
+    .flatMap((table) => [
+      `create or replace function acl.address_${table}() returns trigger language plpgsql security definer set search_path = public, pg_temp as $$
+       declare base text := rtrim(left(new.slug, 72), '-'); n int := 2; begin
+         if exists (select 1 from ${table} where slug = new.slug and id in (select acl.below_${table}(1))) then
+           while exists (select 1 from ${table} where slug = base || '-' || n) loop n := n + 1; end loop;
+           new.slug := base || '-' || n;
+         end if;
+         return new; end $$`,
+      `drop trigger if exists acl_address on public.${table}`,
+      `create trigger acl_address before insert on public.${table} for each row when (current_user = '${memberRole}') execute function acl.address_${table}()`,
+    ]);
 }
 
 /**
@@ -693,6 +797,7 @@ function detaching(
      #variable_conflict use_column
      declare hidden text := current_setting('zack.hidden', true); outside text := current_setting('zack.outside', true); answer jsonb;
      begin
+       if not exists (select 1 from ours_group_project) then return null; end if;
        perform set_config('zack.outside', 'true', true), set_config('zack.hidden', coalesce((
          select array_agg(project_id) from acl.levels('${unknown}') where level = 0), '{}')::text, true);`;
   const tail = `perform set_config('zack.outside', coalesce(outside, ''), true), set_config('zack.hidden', coalesce(hidden, ''), true);

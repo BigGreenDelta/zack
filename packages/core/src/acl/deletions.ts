@@ -58,7 +58,7 @@ export async function keepClosed<T>(
 async function refuseOpened(db: Db, before: string, name: string) {
   const [row] = resultRows<{ found: string }>(
     await db.execute(
-      sql`select acl.detached(${before}::text::jsonb)::text as found`,
+      sql`select coalesce(acl.detached(${before}::text::jsonb), '[]')::text as found`,
     ),
   );
   const found: { kind: string; ref: string | null }[] = JSON.parse(row.found);
