@@ -745,6 +745,8 @@ Unter Windows oder ohne Shell lies ${p.origin}/setup.md. Frag nie nach einem Pas
   "listener.nothingRuns": "Es läuft gerade nichts.",
   "listener.programFailed": "Ich konnte nicht antworten: Mein Programm endete auf dem Computer mit einem Fehler. Der Grund steht im Log von zack line.",
   "listener.stopped": "Gestoppt. Teile können schon erledigt sein.",
+  "listener.stoppedAll": "Gestoppt, und was noch gewartet hat, wird auch nicht mehr gemacht. Teile können schon erledigt sein.",
+  "listener.stoppedWaiting": "Gestoppt. Was noch gewartet hat, wird nicht mehr gemacht.",
   "listener.tooLong": (p: { minutes: number }) => `Ich habe nach ${h.plural(p.minutes, { "one": `${h.num(p.minutes)} Minute`, "other": `${h.num(p.minutes)} Minuten` })} ohne Antwort aufgehört. Teile können schon erledigt sein.`,
   "listener.tooMuchText": "Ich konnte nicht antworten: Das Programm schrieb mehr Text, als in einen Chat passt.",
   "login.busy": "Einen Moment …",

@@ -745,6 +745,8 @@ On Windows or without a shell, read ${p.origin}/setup.md. Never ask me for a pas
   "listener.nothingRuns": "Nothing is running.",
   "listener.programFailed": "I could not answer: my program ended with an error on the computer. The reason is in the log of zack line.",
   "listener.stopped": "Stopped. Parts may be done already.",
+  "listener.stoppedAll": "Stopped, and what was waiting will not be done either. Parts may be done already.",
+  "listener.stoppedWaiting": "Stopped. What was waiting will not be done.",
   "listener.tooLong": (p: { minutes: number }) => `I stopped after ${h.plural(p.minutes, { "one": `${h.num(p.minutes)} minute`, "other": `${h.num(p.minutes)} minutes` })} without an answer. Parts may be done already.`,
   "listener.tooMuchText": "I could not answer: the program wrote more text than a chat can take.",
   "login.busy": "One moment …",

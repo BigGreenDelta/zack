@@ -40,6 +40,13 @@ export function lineCommandIn(text: string) {
     | undefined;
 }
 
+/**
+ * A text over this length may be the first piece of a longer one: Telegram
+ * and the bot cut at 4,096 and 4,000 characters, or at a line end after the
+ * middle of that.
+ */
+export const pieceLength = 2_000;
+
 const quote = (text: string) =>
   text
     .split("\n")
