@@ -424,6 +424,8 @@ On Windows or without a shell, read ${p.origin}/setup.md. On my computer, set up
   "fileDrop.refused": (p: { wiki: string }) => `${h.select(p.wiki, { "on": `Files can't go here: transcripts go on Today, images and files into a wiki page.`, "other": `Files can't go here: transcripts go on Today.` })}`,
   "fileDrop.unreadable": "The file could not be read. Try again or choose another file.",
   "groups.agentLine": (p: { projects: string | number }) => `Projects · ${p.projects}`,
+  "groups.agentLoadFailed": "Your projects could not be loaded, so this agent cannot be connected yet.",
+  "groups.agentLoading": "Loading your projects...",
   "groups.agentNoProjects": "none",
   "groups.agentNone": "No project chosen, so it sees none.",
   "groups.agentOnly": "Only these projects",

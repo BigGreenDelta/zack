@@ -6,7 +6,7 @@ import { t as translate } from "@zack/i18n";
 import { type FormEvent, useEffect, useId, useState } from "react";
 import { accessLevelKey } from "../access/copy";
 import { agentProjectsQuery, type Choice } from "../groups/agent-model";
-import { ProjectChoice } from "../groups/ProjectChoice";
+import { ConnectProjects, projectsKnown } from "../groups/ConnectProjects";
 import { type PlainKey, useLanguage, useT } from "../i18n";
 import { ApiError, errorText, op, opQuery } from "../lib/api";
 import { useSignOut } from "../lib/sign-out";
@@ -150,7 +150,7 @@ function Consent({ request, name }: { request: RequestRef; name: string }) {
   const [days, setDays] = useState<number | null>(90);
   /** Undefined until the person chooses: then nothing changes. */
   const [projects, setProjects] = useState<Choice>();
-  const own = useQuery(agentProjectsQuery(agent || undefined)).data;
+  const own = useQuery(agentProjectsQuery(agent || undefined));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [done, setDone] = useState<null | {
@@ -404,18 +404,7 @@ function Consent({ request, name }: { request: RequestRef; name: string }) {
         ))}
       </fieldset>
 
-      {own?.enforced && (
-        <fieldset className="mt-5 min-w-0">
-          <legend className="mb-2 text-meta font-semibold text-text">
-            {t("groups.agentWhich")}
-          </legend>
-          <ProjectChoice
-            data={own}
-            value={projects === undefined ? own.chosen : projects}
-            onChange={setProjects}
-          />
-        </fieldset>
-      )}
+      <ConnectProjects query={own} value={projects} onChange={setProjects} />
 
       <fieldset className="mt-5">
         <legend className="mb-2 text-meta font-semibold text-text">
@@ -449,7 +438,7 @@ function Consent({ request, name }: { request: RequestRef; name: string }) {
           variant="primary"
           size="lg"
           // An empty name takes the harness name on the server.
-          disabled={busy}
+          disabled={busy || !projectsKnown(own)}
           onClick={() => void decide("approve")}
         >
           {t("webAccess.connectApprove")}

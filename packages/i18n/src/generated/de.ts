@@ -424,6 +424,8 @@ Unter Windows oder ohne Shell lies ${p.origin}/setup.md. Richte auf meinem Rechn
   "fileDrop.refused": (p: { wiki: string }) => `${h.select(p.wiki, { "on": `Hier lassen sich keine Dateien ablegen: Transkripte gehören auf Heute, Bilder und Dateien in eine Wiki-Seite.`, "other": `Hier lassen sich keine Dateien ablegen: Transkripte gehören auf Heute.` })}`,
   "fileDrop.unreadable": "Die Datei ließ sich nicht lesen. Versuch es noch einmal oder nimm eine andere Datei.",
   "groups.agentLine": (p: { projects: string | number }) => `Projekte · ${p.projects}`,
+  "groups.agentLoadFailed": "Deine Projekte konnten nicht geladen werden. Der Agent lässt sich deshalb noch nicht verbinden.",
+  "groups.agentLoading": "Deine Projekte werden geladen...",
   "groups.agentNoProjects": "keine",
   "groups.agentNone": "Kein Projekt gewählt, also sieht er keins.",
   "groups.agentOnly": "Nur diese Projekte",

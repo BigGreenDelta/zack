@@ -9301,6 +9301,10 @@ pub fn file_drop_unreadable() -> &'static str { file_drop_unreadable_in(lang()) 
 #[allow(unused_variables)]
 pub fn groups_agent_line_in<T0: std::fmt::Display>(l: Lang, v_projects: T0) -> String { match l { Lang::En => ["Projects · ".to_string(), v_projects.to_string()].concat(), Lang::De => ["Projekte · ".to_string(), v_projects.to_string()].concat() } }
 pub fn groups_agent_line<T0: std::fmt::Display>(v_projects: T0) -> String { groups_agent_line_in(lang(), v_projects) }
+pub fn groups_agent_load_failed_in(l: Lang) -> &'static str { match l { Lang::En => "Your projects could not be loaded, so this agent cannot be connected yet.", Lang::De => "Deine Projekte konnten nicht geladen werden. Der Agent lässt sich deshalb noch nicht verbinden." } }
+pub fn groups_agent_load_failed() -> &'static str { groups_agent_load_failed_in(lang()) }
+pub fn groups_agent_loading_in(l: Lang) -> &'static str { match l { Lang::En => "Loading your projects...", Lang::De => "Deine Projekte werden geladen..." } }
+pub fn groups_agent_loading() -> &'static str { groups_agent_loading_in(lang()) }
 pub fn groups_agent_no_projects_in(l: Lang) -> &'static str { match l { Lang::En => "none", Lang::De => "keine" } }
 pub fn groups_agent_no_projects() -> &'static str { groups_agent_no_projects_in(lang()) }
 pub fn groups_agent_none_in(l: Lang) -> &'static str { match l { Lang::En => "No project chosen, so it sees none.", Lang::De => "Kein Projekt gewählt, also sieht er keins." } }

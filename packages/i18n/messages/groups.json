@@ -183,6 +183,14 @@
     "en": "Which projects?",
     "de": "Welche Projekte?"
   },
+  "groups.agentLoading": {
+    "en": "Loading your projects...",
+    "de": "Deine Projekte werden geladen..."
+  },
+  "groups.agentLoadFailed": {
+    "en": "Your projects could not be loaded, so this agent cannot be connected yet.",
+    "de": "Deine Projekte konnten nicht geladen werden. Der Agent lässt sich deshalb noch nicht verbinden."
+  },
   "groups.agentSame": {
     "en": "Same as me",
     "de": "Wie ich"
