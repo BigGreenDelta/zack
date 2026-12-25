@@ -1,7 +1,6 @@
 import { is, sql } from "drizzle-orm";
 import { PgTransaction } from "drizzle-orm/pg-core";
 import { type Db, resultRows } from "../db/index.ts";
-import { OpError } from "../errors.ts";
 import type { OpContext } from "../ops/define.ts";
 import { memberRole, pointerFields } from "./install.ts";
 import { needsLevel } from "./words.ts";
