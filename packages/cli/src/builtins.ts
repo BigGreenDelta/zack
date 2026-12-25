@@ -87,8 +87,9 @@ export const builtins = {
     example: "zack completions bash",
   },
   update: {
-    usage: "update",
-    summary: "Update the CLI from the configured Zack server.",
+    usage: "update [--yes]",
+    summary:
+      "Show the installed and the offered version, then update the CLI after a yes. It never updates by itself.",
     example: "zack update",
   },
   runner: {

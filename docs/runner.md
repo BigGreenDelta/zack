@@ -1,6 +1,6 @@
 # Background workers
 
-Connected machines maintain their CLI and Zack-owned hooks automatically. On a legacy installation, follow the maintenance line in your Zack manual once. To refresh now, run `zack update`. An installation without a runner keeps using `zack wait`. `session.list` returns the sessions and a separate list of connection statuses, including when a connection has no sessions. After three automatic hook-write failures for a release, correct the affected configuration and run `zack update` to retry.
+Connected machines keep the Zack-owned hooks of their installed CLI current. The CLI itself never updates on its own: `zack update` shows the installed and the offered version and changes it after a yes. Your person decides when; an older CLI works on. An installation without a runner keeps using `zack wait`. `session.list` returns the sessions and a separate list of connection statuses, including when a connection has no sessions. After three automatic hook-write failures for a release, correct the affected configuration and run `zack update` to retry.
 
 <!-- operations: worker run session -->
 
@@ -149,10 +149,11 @@ using **Sitzung fortsetzen** or the resume operation. The same machine receives 
 answer once and starts a new leased turn in the same session and directory. This is the hook
 the requests integration can use. The answer is excluded from audit snapshots.
 
-The daemon checks for CLI and skill updates over HTTPS between runs. Loopback HTTP is supported for local development. Update failures appear in Agents and doctor.
-The CLI checks the release checksum and restarts the script-installed service. Package-managed
+Between runs the daemon keeps the hooks and skills of its installed CLI current. It checks for new CLI releases only with `"autoUpdate": true`, over HTTPS (loopback HTTP is supported for local development). Update failures appear in Agents and doctor.
+It then checks the release checksum and restarts the script-installed service. Package-managed
 installations use their package manager. Managed skill folders from this host update in place.
-Set `"autoUpdate": false` for immutable images or locally pinned versions.
+Set `"autoUpdate": false` for immutable images: it also turns the hook and skill upkeep off.
+After `zack update`, restart the runner service: a running worker keeps the version it started with.
 
 ## Use an existing Safari session on a Mac
 

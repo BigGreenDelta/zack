@@ -251,20 +251,22 @@ export async function doctor() {
       `${manifest.length} operations; cache ${fresh ? "current" : "refreshed"}.`,
     );
     const match = version === zackVersion;
-    add(
-      "version",
-      match
+    // Another server version is no failure: this CLI works on as it is.
+    checks.push({
+      name: "version",
+      advisory: true,
+      ok: match,
+      detail: match
         ? `CLI and server are both on ${versionLabel(zackVersion)}.`
         : version
           ? `CLI ${versionLabel(zackVersion)}, server ${versionLabel(version)}. They differ.`
           : `CLI ${versionLabel(zackVersion)}. The server did not supply a version.`,
-      match ? 0 : 5,
-      match
+      fix: match
         ? undefined
         : version
-          ? "Run zack update."
+          ? "Your person can compare and update with zack update."
           : "Update the Zack server to a build that reports its version.",
-    );
+    });
   } catch {
     add(
       "manifest",

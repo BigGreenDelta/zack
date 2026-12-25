@@ -256,6 +256,26 @@ async function privateToken() {
   }
 }
 
+/** Both versions first, then a person's yes in a terminal, or --yes. */
+async function confirmUpdate(origin: string, offered: string, yes: boolean) {
+  process.stderr.write(
+    `Installed: ${zackVersion}\nOffered by ${origin}: ${offered}\n`,
+  );
+  if (yes) return true;
+  if (!process.stdin.isTTY) return false;
+  const reader = createInterface({
+    input: process.stdin,
+    output: process.stderr,
+  });
+  try {
+    return /^y(es)?$/i.test(
+      (await reader.question("Replace the installed CLI? [y/N] ")).trim(),
+    );
+  } finally {
+    reader.close();
+  }
+}
+
 /** Erasing a key cannot be undone: a person types the name, a script says --yes. */
 async function confirmErase(name: string) {
   if (!process.stdin.isTTY)
@@ -414,8 +434,7 @@ async function main(argv: string[]) {
   // Refresh before it answers that check: connect terminates the bridge afterwards.
   if (first === "mcp" || first === "runner")
     await updateStandingBlocks(true, "hooks").catch(() => undefined);
-  const detached = first === "__zack-auto-update";
-  if (!detached && !["connect", "update", "hook", "logout"].includes(first))
+  if (!["connect", "update", "hook", "logout"].includes(first))
     void updateStandingBlocks(true, "background").catch(() => undefined);
   // Zack's own flags end at "--": after it come a program's arguments
   // (zack keys run PGPASSWORD -- psql -h db) or literal values.
@@ -782,14 +801,17 @@ Example: ${builtin.example}`);
     );
     return;
   }
-  if (first === "open" || first === "update" || detached) {
+  if (first === "open" || first === "update") {
     const { url } = await getConfig();
     if (!url) throw new Usage("Set ZACK_URL or sign in with zack login.");
     const origin = normalizeUrl(url);
-    if (first === "update" || detached) {
-      if (inputArgs.length) throw new Usage("Use zack update.");
-      const data = await update(origin, undefined, detached);
-      if (!data.updated && !detached) await updateStandingBlocks();
+    if (first === "update") {
+      const yes = inputArgs.join() === "--yes";
+      if (inputArgs.length && !yes) throw new Usage("Use zack update [--yes].");
+      const data = await update(origin, undefined, false, (offered) =>
+        confirmUpdate(origin, offered, yes),
+      );
+      if (!data.updated) await updateStandingBlocks();
       if (
         data.updated &&
         spawnSync(

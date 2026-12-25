@@ -1,9 +1,9 @@
-import { execFile, spawn } from "node:child_process";
+import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { access, stat } from "node:fs/promises";
 import { hostname } from "node:os";
 import { join } from "node:path";
-import { isDeepStrictEqual, promisify } from "node:util";
+import { isDeepStrictEqual } from "node:util";
 import { capabilityLimit } from "@zack/core/access";
 import { isPairingCode, pairingRelayFallback } from "@zack/core/pairing";
 import { parseStart } from "@zack/core/start";
@@ -1045,16 +1045,13 @@ export async function finishConnect(
     credentials.cacheKey === `${profile()}:${current.oauth?.clientId}`;
   const ownsOptions = ownsProfile(saved);
   const cli: ConnectReport["cli"] = { version: embeddedVersion };
-  let replaced = false;
-  const updateCli = async () => {
+  // Connecting never replaces the CLI; it says when the server has another one.
+  const checkCli = async () => {
     signal?.throwIfAborted();
     try {
-      const result = await update(url, signal);
-      replaced = result.updated;
-      cli.version = result.version;
+      const result = await update(url, signal, false, async () => false);
       if (result.note) cli.note = result.note;
       else if (result.command) cli.note = `Update with: ${result.command}`;
-      else if (result.updated) cli.note = `Updated to ${result.version}.`;
     } catch (error) {
       cli.note =
         error instanceof Usage
@@ -1065,7 +1062,7 @@ export async function finishConnect(
     }
     signal?.throwIfAborted();
   };
-  if (!options.approval) await updateCli();
+  if (!options.approval) await checkCli();
   signal?.throwIfAborted();
   const harnesses = await detectHarnesses(signal);
   signal?.throwIfAborted();
@@ -1085,28 +1082,14 @@ export async function finishConnect(
       const current = await readProfile();
       if (!ownsProfile(current) || current.approvedCode !== options.approval)
         throw new SetupSuperseded();
-      await updateCli();
+      await checkCli();
     }
     const identity = {
       url,
       handle: actor.handle,
       person: typeof person === "string" ? person : undefined,
     };
-    if (!replaced)
-      return installConnection(identity, harnesses, { signal, deadline });
-    // The parent retains its profile lock and cancellation deadline across the handover.
-    const { stdout } = await promisify(execFile)(
-      process.execPath,
-      [
-        process.argv[1],
-        "__zack-install-connection",
-        JSON.stringify({ identity, harnesses, deadline }),
-        "--profile",
-        profile(),
-      ],
-      { signal },
-    );
-    return JSON.parse(stdout);
+    return installConnection(identity, harnesses, { signal, deadline });
   };
   const { skills, mcp, changes, hooks } = options.approval
     ? await withProfileLock(install, deadline)

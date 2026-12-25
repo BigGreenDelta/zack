@@ -146,10 +146,17 @@ export async function update(
   url: string,
   signal?: AbortSignal,
   detached = false,
+  /** Asked with the offered version before any code is downloaded. */
+  confirm?: (offered: string) => Promise<boolean>,
 ) {
   const claim = await executableClaim(true, detached);
   try {
-    return await replaceRelease(url, signal, await realpath(process.argv[1]));
+    return await replaceRelease(
+      url,
+      signal,
+      await realpath(process.argv[1]),
+      confirm,
+    );
   } finally {
     claim?.close();
   }
@@ -159,6 +166,7 @@ async function replaceRelease(
   url: string,
   signal: AbortSignal | undefined,
   path: string,
+  confirm?: (offered: string) => Promise<boolean>,
 ): Promise<{
   version: string;
   updated: boolean;
@@ -219,6 +227,12 @@ async function replaceRelease(
       .digest("hex") === data.sha256
   )
     return { version: data.version, updated: true };
+  if (confirm && !(await confirm(data.version)))
+    return {
+      version: embeddedVersion,
+      updated: false,
+      note: `Nothing changed: still ${embeddedVersion}. ${origin} offers ${data.version}.${process.stdin.isTTY ? "" : " A person who wants it runs zack update in a terminal, or zack update --yes."}`,
+    };
   const artifact = await fetchApi(url, data.bundle, { signal });
   if (!artifact.ok) throw new Error("Could not download the CLI release.");
   const bytes = Buffer.from(await artifact.arrayBuffer());
