@@ -47,6 +47,30 @@ it("never replaces a CLI installed from another server", async () => {
   );
 });
 
+it("leaves an installed CLI of the same server to zack update", async () => {
+  const home = join(root, "home-same");
+  await mkdir(join(home, ".local", "bin"), { recursive: true });
+  await mkdir(join(home, ".config", "zack"), { recursive: true });
+  const installed = join(home, ".local", "bin", "zack");
+  await writeFile(installed, "the installed CLI", { mode: 0o755 });
+  await writeFile(
+    join(home, ".config", "zack", "origin"),
+    "https://zack.example.test\n",
+  );
+  const script = await installer("https://zack.example.test", "sh").text();
+  const run = spawnSync("sh", ["-c", script], {
+    encoding: "utf8",
+    env: { PATH: process.env.PATH, HOME: home },
+  });
+  expect(run.status, run.stderr).toBe(0);
+  expect(run.stdout).toContain("already installed");
+  expect(run.stdout).toContain("zack update");
+  expect(run.stdout).toContain(
+    "Next: zack connect --url https://zack.example.test",
+  );
+  expect(await readFile(installed, "utf8")).toBe("the installed CLI");
+});
+
 it("keeps an installed CLI that has no record of its server", async () => {
   const home = join(root, "home-unpinned");
   await mkdir(join(home, ".local", "bin"), { recursive: true });

@@ -126,8 +126,12 @@ export async function runnerConfig() {
     concurrency: limit(config.concurrency, 1, 20, "concurrency"),
     dailyCap: limit(config.dailyCap, 20, 500, "dailyCap"),
     minutes: limit(config.minutes, 45, 45, "minutes"),
-    autoUpdate:
+    // Upkeep of this CLI's own hooks and skills. New code is a separate,
+    // explicit choice: without it a person runs `zack update`.
+    maintain:
       process.env.ZACK_RUNNER_IMMUTABLE !== "1" && config.autoUpdate !== false,
+    autoUpdate:
+      process.env.ZACK_RUNNER_IMMUTABLE !== "1" && config.autoUpdate === true,
   };
 }
 

@@ -21,7 +21,7 @@ export const en = (h: Helpers) => ({
   "agentsConnect.prompt": (p: { origin: string | number }) => `Connect to Zack (${p.origin}). I’ll approve once in my browser.
 With a Unix shell, run \`curl -fsS ${p.origin}/install.sh | sh && ~/.local/bin/zack connect --url ${p.origin} --begin --wait 0\`.
 If Zack prints an approval link, show it to me immediately in a progress message. Stay in the same turn and run the continuation Zack prints using \`~/.local/bin/zack\`. Keep its profile, URL and approval code. Follow each new command Zack prints. For short shell timeouts, add \`--wait 0\` to the approval check and leave five seconds between checks. After I click, run the printed setup command.
-On Windows or without a shell, read ${p.origin}/setup.md. On my computer, set up the runner too. Never ask me for a password, token or code. Tell me whether you connected. If the link expires, tell me once how to get a new link and stop.`,
+On Windows or without a shell, read ${p.origin}/setup.md. Never ask me for a password, token or code. Tell me whether you connected. If the link expires, tell me once how to get a new link and stop.`,
   "agentsConnect.quickHint": "Then sign in once in the browser. In Claude Code: run /mcp and choose zack.",
   "agentsConnect.quickTitle": "Connect directly",
   "agentsConnect.replacesConnection": "This replaces the agent’s existing connection when it finishes connecting.",
@@ -1680,7 +1680,7 @@ On Windows or without a shell, read ${p.origin}/setup.md. On my computer, set up
   "webAgents.noCapabilities": "No capabilities listed",
   "webAgents.noDefault": "No default",
   "webAgents.noHarness": "No harness found",
-  "webAgents.noMachine": (p: { command: string | number }) => `No connected machine yet. Run ${p.command} with the agent account.`,
+  "webAgents.noMachine": (p: { link: string | number }) => `No background worker connected. It runs only in its container, never directly on a computer. Guide: ${p.link}`,
   "webAgents.noMachineOnline": "No machine is online. Set a default in Agents.",
   "webAgents.noOwner": "no owner",
   "webAgents.notUsedYet": "not used yet",

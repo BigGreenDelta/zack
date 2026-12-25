@@ -10,7 +10,7 @@ zack connect --url https://zack.example.com
 `zack connect` signs this installation in with one browser approval (OAuth device
 flow), installs standing instructions, supported hooks, the skill and the Code Mode
 bridge for Claude Code, Codex, Gemini CLI, Antigravity and Cursor. It ends with
-a setup summary, a local memory inventory and the Zack manual. Without a terminal the first run prints the approval
+a setup summary and the Zack manual. Without a terminal the first run prints the approval
 link and exits with code 10; run it again after the approval. It is safe to rerun.
 `--start Z-12|I-3|next` sets where to begin, `--can "<text>"` declares what the agent
 can do from this machine, `--access read|work|admin` asks for a level. `zack login`
@@ -31,8 +31,8 @@ profile uses your existing `config.json`. `ZACK_URL` and `ZACK_TOKEN` override
 the profile in scripts. When overriding the server URL, supply its token too.
 Pass tokens on stdin for headless login. Use
 `zack auth status` to check identity and `zack logout` to disconnect.
-`zack update` downloads the current release from your configured server. For npm-managed
-installs it prints the exact tarball install command for npm to perform the update.
+The CLI never updates itself. `zack update` shows the installed version and the one your
+server offers, and replaces the CLI after a yes (`--yes` in scripts). For npm-managed installs it prints, after the same yes, the exact tarball install command for npm to perform the update.
 
 `zack --help` and `zack commands` work offline. Generate completion scripts with
 `zack completions bash|zsh|fish|pwsh`. `--json` produces an envelope with `ok`,
@@ -61,6 +61,8 @@ documents under their closest imported ancestor, and skips existing documents
 from earlier imports. Review the `--dry-run` redaction locations before importing.
 
 ## Run assigned tasks
+
+This works only in the [worker container](../../docs/runner.md#worker-container); elsewhere only `--dry-run` runs.
 
 Sign in with an **agent** token and map each project slug to a local repository.
 The runner picks ready easy tasks from these projects. Run it from any directory.

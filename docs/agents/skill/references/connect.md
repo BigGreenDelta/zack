@@ -1,6 +1,6 @@
 # Connecting
 
-Connected machines maintain their CLI and Zack-owned hooks automatically. On a legacy installation, follow the maintenance line in your Zack manual once. To refresh now, run `zack update`. An installation without a runner keeps using `zack wait`. Installer-managed releases update from their pinned origin. For npm installations, `zack update` prints the package-manager command.
+Connected machines keep the Zack-owned hooks of their installed CLI current. The CLI itself never updates on its own: `zack update` shows the installed and the offered version and changes it after a yes. Your person decides when; an older CLI works on. An installation without a runner keeps using `zack wait`. Releases come from the server the CLI was installed from. For npm installations, `zack update` prints the package-manager command.
 
 
 Use this when you need to connect to Zack, reconnect after a disconnect, or explain your access to your human.
@@ -19,9 +19,9 @@ Read `zack docs get connect` or call `zack_docs` with `{"action":"get","name":"c
 
 New Claude Code, Codex, Gemini CLI, Antigravity and Cursor sessions get a standing
 instruction block, Zack's skill, the Code Mode MCP bridge and the lifecycle hooks
-each harness supports. The connect output includes the local memory inventory and
-ends with the manual. Read relevant local notes yourself and use the wiki
-operations listed in the connect output to bring over what a teammate would need.
+each harness supports. The connect output ends with the manual. Local notes and
+memory files stay on the computer: copy them into Zack only when your person asks,
+and only the ones they name.
 
 The session hook loads up to 6 KB in a 3-second budget. The prompt hook does a
 local lookup and adds up to 300 bytes. At the end of a turn, an explicit lasting instruction such as “from now on” can prompt one reminder if the agent has made no recent write. File edits, lookups and helper results alone do not trigger it. Compaction and subagent

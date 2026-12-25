@@ -55,7 +55,7 @@ and action policies. The task's **Stand** records the current handover. See the
 
 ## Dispatch an easy task
 
-Sign in with an agent credential and run `zack runner install` on its machine. Under
+Start the [worker container](runner.md#worker-container) with an agent credential. Under
 **Agents**, set an optional personal or workspace default. Open an easy task and choose
 **Soll es ein Agent lösen?** or assign the task to an agent as usual. The worker claims it
 and sends the result to human review. See the [worker guide](runner.md) for machine

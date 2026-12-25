@@ -15,7 +15,8 @@ if (!relative(userInfo().homedir, home).startsWith(".."))
 process.env.ZACK_TEST_HOME = home;
 export default defineConfig({
   test: {
-    env: { ZACK_TEST_HOME: home, TMPDIR: home },
+    // Worker tests run fixtures in place of an AI tool, in a temporary home.
+    env: { ZACK_TEST_HOME: home, TMPDIR: home, ZACK_RUNNER_CONTAINER: "1" },
     globalSetup: ["./vitest.teardown.ts"],
   },
 });

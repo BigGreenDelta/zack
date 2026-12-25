@@ -29,6 +29,8 @@ const env = {
   XDG_STATE_HOME: join(fixture, "state"),
   ZACK_PROFILE: profile,
   ZACK_RUNNER_CONFIG: join(fixture, "runner.json"),
+  // The smoke test runs a fixture in place of an AI tool.
+  ZACK_RUNNER_CONTAINER: "1",
 };
 for (const key of ["ZACK_URL", "ZACK_TOKEN", "ZACK_TOKEN_FILE"])
   delete env[key as keyof typeof env];

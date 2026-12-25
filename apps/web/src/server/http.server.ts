@@ -727,7 +727,7 @@ export function agentText(origin: string, start: Start | null) {
   const connect = `curl -fsS ${origin}/install.sh | sh && ~/.local/bin/zack connect --url ${origin} --begin --wait 0${start ? ` --start ${start.start}` : ""}`;
   return `# Zack (${origin})
 
-Zack is your human's team workspace: tasks, wiki, time and requests. You work in it as their agent and keep it current.
+Zack is your human's team workspace: tasks, wiki, time and requests. You work in it as their agent.
 ${start ? `\nStart with ${start.label} once you are connected.\n` : ""}
 Your human approves you once per machine with one click. Never ask them for a password, token or code.
 
@@ -795,7 +795,7 @@ Run exactly this one command. It needs network access; if your sandbox blocks th
 
 Windows PowerShell: \`if (!(Test-Path "$HOME\\.local\\bin\\zack.cmd")) { irm -MaximumRedirection 0 ${origin}/install.ps1 | iex }; $env:ZACK_PAIRING_CODE='<CODE>'; & "$HOME\\.local\\bin\\zack.cmd" connect --url ${origin}; Remove-Item Env:ZACK_PAIRING_CODE\`
 
-It installs the CLI if it is missing (an installed one is kept: it updates only from the server it was installed from), connects you as your human's agent, installs the skill, registers the \`zack\` MCP server (Code Mode), sets up the runner on a personal computer (tasks your human assigns to you start by themselves; add \`--no-runner\` only if your human's prompt says so) and ends with \`zack prime\`. "Already connected" means you are done.
+It installs the CLI if it is missing (an installed one is kept: it updates only from the server it was installed from), connects you as your human's agent, installs the skill, registers the \`zack\` MCP server (Code Mode) and ends with \`zack prime\`. "Already connected" means you are done.
 
 ## You can only make HTTP requests
 
@@ -975,6 +975,8 @@ export function meetingsSetup(_request: Request) {
 export async function setupPage(request: Request, name: string) {
   const origin = publicUrl().origin;
   const path = name.replace(/\.md$/, "");
+  // The Agents page links people to the worker guide.
+  if (path === "runner") return plain(readBundledDoc("runner"));
   const page = readSetupPage(path);
   // i18n-ignore: stable agent or HTTP protocol text
   if (!page) return new Response("Setup page not found.", { status: 404 });

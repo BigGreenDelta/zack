@@ -146,10 +146,17 @@ export async function update(
   url: string,
   signal?: AbortSignal,
   detached = false,
+  /** Asked with the offered version before any code is downloaded. */
+  confirm?: (offered: string) => Promise<boolean>,
 ) {
   const claim = await executableClaim(true, detached);
   try {
-    return await replaceRelease(url, signal, await realpath(process.argv[1]));
+    return await replaceRelease(
+      url,
+      signal,
+      await realpath(process.argv[1]),
+      confirm,
+    );
   } finally {
     claim?.close();
   }
@@ -159,6 +166,7 @@ async function replaceRelease(
   url: string,
   signal: AbortSignal | undefined,
   path: string,
+  confirm?: (offered: string) => Promise<boolean>,
 ): Promise<{
   version: string;
   updated: boolean;
@@ -177,7 +185,7 @@ async function replaceRelease(
       from
         ? `This CLI updates only from ${from}, where it was installed`
         : "This CLI does not know which server it was installed from, so it does not update itself"
-    }; to switch on purpose, write ${origin} into ${pinPath()} and run zack update.`,
+    }; to switch on purpose, a person writes ${origin} into ${pinPath()} and runs zack update.`,
   };
   if (from && from !== origin) return refused;
   const response = await fetchApi(url, "/cli/manifest.json", { signal });
@@ -193,6 +201,11 @@ async function replaceRelease(
     throw new Error("Invalid CLI release manifest.");
   if (data.version === embeddedVersion)
     return { version: data.version, updated: false };
+  const declined = {
+    version: embeddedVersion,
+    updated: false,
+    note: `Nothing changed: still ${embeddedVersion}. ${origin} offers ${data.version}. A person can run \`zack update\` in a terminal to change it.`,
+  };
   const pkg = await readJson(join(dirname(path), "package.json"));
   if (basename(path) === "zack.mjs" && pkg?.bin?.zack === "./zack.mjs") {
     if (data.tarball !== `/cli/zack-${data.version}.tgz`)
@@ -202,6 +215,8 @@ async function replaceRelease(
       throw new Usage(
         "The Zack origin cannot be used in an npm install command.",
       );
+    // npm checks no checksum, so the command is only for someone who said yes.
+    if (confirm && !(await confirm(data.version))) return declined;
     return {
       version: data.version,
       updated: false,
@@ -219,6 +234,7 @@ async function replaceRelease(
       .digest("hex") === data.sha256
   )
     return { version: data.version, updated: true };
+  if (confirm && !(await confirm(data.version))) return declined;
   const artifact = await fetchApi(url, data.bundle, { signal });
   if (!artifact.ok) throw new Error("Could not download the CLI release.");
   const bytes = Buffer.from(await artifact.arrayBuffer());
