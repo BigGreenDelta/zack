@@ -63,6 +63,8 @@ export function RowWindow<T>({
   useMeasure(() => {
     const element = scrollElement();
     if (!long || !start.current || !element) return;
+    // Rows replace empty space of the same height: nothing to make up for.
+    (element as HTMLElement).style.overflowAnchor = "none";
     setOffset(
       Math.round(
         start.current.getBoundingClientRect().top -
