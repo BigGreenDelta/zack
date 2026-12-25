@@ -1,9 +1,12 @@
 import { sql } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { mayHear } from "../../src/acl/identity.ts";
 import {
   type Actor,
   callOp,
+  EventBus,
   invokeOpWithEvents,
+  type LiveEvent,
   type OpContext,
   OpError,
   type OpInput,
@@ -164,6 +167,51 @@ describe.skipIf(process.env.ZACK_ACL === "always")("page trees", () => {
     await op(fee, "history.revert", { id: event });
     expect(await seen(tom, "qa")).toEqual([]);
     expect(await seen(boss, "qa")).toEqual(all("vault"));
+  });
+
+  it("tells those who lose a page to look again, and nothing else", async () => {
+    const { boss, fee, tom } = people;
+    await tree("ta", "shed");
+    const bus = new EventBus();
+    const heard: LiveEvent[] = [];
+    bus.subscribe((event) => heard.push(event));
+    const signals = async <N extends OpName>(name: N, input: OpInput<N>) => {
+      heard.length = 0;
+      const { events } = await invokeOpWithEvents(
+        { ...ctx(boss), bus },
+        name,
+        input,
+      );
+      return {
+        event: events?.[0] ?? "",
+        again: heard.filter(({ op }) => op === "doc.changed"),
+      };
+    };
+    const lookAgain = {
+      entity: "doc",
+      id: "",
+      op: "doc.changed",
+      actorId: null,
+      audience: [tom.id],
+    };
+    const hidden = await signals("doc.move", { slug: "ta", project: "vault" });
+    expect(hidden.again).toEqual([lookAgain]);
+    expect(await mayHear(ctx(tom), lookAgain)).toBe(true);
+    // An agent has no tree on a screen, and can have fewer projects than people.
+    expect(await mayHear(ctx(people.aide), lookAgain)).toBe(false);
+    // Fee still sees it; between hidden projects Tom has nothing to lose.
+    expect(
+      (await signals("doc.move", { slug: "ta", project: "cellar" })).again,
+    ).toEqual([]);
+    const shown = await signals("doc.move", { slug: "ta", project: "shed" });
+    expect(shown.again).toEqual([]);
+    expect(await seen(tom, "ta")).toEqual(all("shed"));
+    // The undo hides it again.
+    expect(
+      (await signals("history.revert", { id: shown.event })).again,
+    ).toEqual([lookAgain]);
+    expect(await seen(tom, "ta")).toEqual([]);
+    expect(await seen(fee, "ta")).toEqual(all("cellar"));
   });
 
   it("opens a closed tree to everyone only with the owner's second yes", async () => {

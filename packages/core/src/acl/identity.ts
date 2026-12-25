@@ -173,6 +173,9 @@ export function mayHear(
   const agent = ctx.actor.kind === "agent";
   // Who may see what is not for agents, not even that it changed.
   if (agent && aboutRights.test(event.op)) return Promise.resolve(false);
+  // "Look again" after a page was hidden is for a person's screen. An agent with
+  // fewer projects would learn that something moved between closed ones.
+  if (agent && event.op === "doc.changed") return Promise.resolve(false);
   // An audience is people. An agent hears its person's updates, but can have
   // fewer projects.
   if ((event.audience && !agent) || !/^[0-9a-f]{8}-/.test(event.id))

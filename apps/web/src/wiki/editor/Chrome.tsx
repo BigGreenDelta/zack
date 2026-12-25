@@ -315,6 +315,19 @@ const looksLikeUrl = (value: string) =>
   /^[\w-]+(\.[\w-]+)+(\/\S*)?$/.test(value);
 
 /**
+ * The field may not show the address yet, and showing it later would put the
+ * cursor behind it: typing would then add to the old address.
+ */
+export function selectAddress(
+  field: Pick<HTMLInputElement, "value" | "select"> | null,
+  address = "",
+) {
+  if (!field) return;
+  field.value = address;
+  field.select();
+}
+
+/**
  * ⌘K: a field over the selection that takes a web address or finds a page.
  * Enter links the selection (or inserts the page title as a link).
  */
@@ -348,7 +361,7 @@ export function LinkEditor({
     if (!open) return;
     setValue(existing ?? "");
     setSelected(0);
-    requestAnimationFrame(() => input.current?.select());
+    requestAnimationFrame(() => selectAddress(input.current, existing));
   }, [open, existing]);
 
   const fits = useMemo(() => {

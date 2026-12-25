@@ -88,6 +88,8 @@ export async function undoSubpages(
     )
     .map(({ id }) => id);
   await bringSubpages(ctx, roots);
+  for (const { id, before, after } of changes)
+    if (roots.includes(id)) await tellFormerReaders(ctx, after, before);
   if (!along.length) return;
   const old = new Map(along.map(({ id, before }) => [id, before?.projectId]));
   const pages = await ctx.db
@@ -122,21 +124,55 @@ export async function previewMove(
   };
 }
 
-/** Compares who can read two projects; null is no project: everyone. */
-async function readers(db: Db, from: string | null, to: string | null) {
-  if (process.env.ZACK_ACL === "off")
-    return { readersChange: false, forEveryone: true };
-  const sees = (project: string | null) =>
-    project
-      ? sql`exists (select 1 from l where l.who = a.id and l.project_id = ${project}::uuid and l.level > 0)`
-      : sql`true`;
-  const [row] = resultRows<{ change: boolean; open: boolean }>(
-    await asServer(db, () =>
-      db.execute(sql`with a as (
+/** People, their levels, and whether one of them reads a project; null is no project: everyone. */
+const people = sql`a as (
           select id from actor where kind = 'human' and disabled_at is null and removed_at is null
         ), l as (
           select a.id as who, x.* from a cross join lateral acl.levels(a.id) x
-        ) select exists (select 1 from a where ${sees(from)} <> ${sees(to)}) as change,
+        )`;
+const sees = (project: string | null) =>
+  project
+    ? sql`exists (select 1 from l where l.who = a.id and l.project_id = ${project}::uuid and l.level > 0)`
+    : sql`true`;
+
+/**
+ * Nobody hears of a page they may not see, so those who could read it before
+ * this move would keep its title on the screen. They are told to look again:
+ * no name, no id, not who moved it.
+ */
+export async function tellFormerReaders(
+  ctx: RunContext,
+  from: s.Snapshot | null,
+  to: s.Snapshot | null,
+) {
+  const [was, now] = [from, to].map(
+    (row) => (row?.projectId ?? null) as string | null,
+  );
+  if (was === now || !now || process.env.ZACK_ACL === "off") return;
+  const lost = resultRows<{ id: string }>(
+    await asServer(ctx.db, () =>
+      ctx.db.execute(
+        sql`with ${people} select a.id from a where ${sees(was)} and not ${sees(now)}`,
+      ),
+    ),
+  );
+  if (lost.length)
+    ctx.audit.events.push({
+      entity: "doc",
+      id: "",
+      op: "doc.changed",
+      actorId: null,
+      audience: lost.map(({ id }) => id),
+    });
+}
+
+/** Compares who can read two projects. */
+async function readers(db: Db, from: string | null, to: string | null) {
+  if (process.env.ZACK_ACL === "off")
+    return { readersChange: false, forEveryone: true };
+  const [row] = resultRows<{ change: boolean; open: boolean }>(
+    await asServer(db, () =>
+      db.execute(sql`with ${people} select exists (select 1 from a where ${sees(from)} <> ${sees(to)}) as change,
           not exists (select acl.in_project(${to}::uuid)) as open`),
     ),
   );

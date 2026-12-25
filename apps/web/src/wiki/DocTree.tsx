@@ -52,20 +52,25 @@ import {
 } from "./model";
 import { ReportMissing } from "./ReportDialog";
 import { RowWindow } from "./RowWindow";
+import { leaveSearch, useShowCurrent } from "./show-current";
 
 const COLLAPSED_KEY = "zack.wiki.collapsed";
 const DRAG_TYPE = "application/x-zack-doc";
 
 type Drop = { id: string; zone: "before" | "inside" | "after" } | null;
 
+/** Until the browser's storage was read. */
+const unread: ReadonlySet<string> = new Set();
+
 function useCollapsed() {
-  const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(new Set());
+  const [collapsed, setCollapsed] = useState(unread);
   useEffect(() => {
     try {
       const stored = JSON.parse(localStorage.getItem(COLLAPSED_KEY) ?? "[]");
-      if (Array.isArray(stored)) setCollapsed(new Set(stored.map(String)));
+      setCollapsed(new Set(Array.isArray(stored) ? stored.map(String) : []));
     } catch {
       // Unreadable storage: everything starts expanded.
+      setCollapsed(new Set());
     }
   }, []);
   const update = (next: ReadonlySet<string>) => {
@@ -131,6 +136,7 @@ export function DocTree({
   const [menuFor, setMenuFor] = useState<string | null>(null);
   const archived = useArchived();
   const treeRef = useRef<HTMLDivElement>(null);
+  const listRef = useRef<HTMLDivElement>(null);
   const ownSearch = useRef<HTMLInputElement>(null);
   const searchField = searchRef ?? ownSearch;
 
@@ -162,9 +168,13 @@ export function DocTree({
   // unfold. Once per opened page; folding any of them afterwards is the
   // reader's call, like in Notion, even while a subpage is open.
   const unfolded = useRef<string | undefined>(undefined);
+  const show = useShowCurrent(treeRef, current, {
+    ready: collapsed !== unread,
+    dragging: Boolean(dragging),
+  });
   // biome-ignore lint/correctness/useExhaustiveDependencies: runs per opened page
   useEffect(() => {
-    if (!current) return;
+    if (!current || collapsed === unread) return;
     setFocused(current);
     const doc = docs.find((d) => d.slug === current);
     if (!doc || unfolded.current === current) return;
@@ -172,7 +182,7 @@ export function DocTree({
     const ids = [...ancestors(docs, doc).map((d) => d.id), doc.id];
     if (ids.some((id) => collapsed.has(id)))
       setCollapsed(new Set([...collapsed].filter((id) => !ids.includes(id))));
-  }, [current, docs.length]);
+  }, [current, docs.length, collapsed === unread, !query]);
 
   const focusRow = (slug: string | undefined) => {
     if (!slug) return;
@@ -591,18 +601,11 @@ export function DocTree({
                 else event.currentTarget.blur();
                 event.stopPropagation();
               }
-              if (event.key === "ArrowDown" || event.key === "Enter") {
-                const first = event.currentTarget
-                  .closest("[data-doc-tree]")
-                  ?.querySelector<HTMLElement>(
-                    query ? "[data-result]" : '[role="treeitem"]',
-                  );
-                if (first) {
-                  event.preventDefault();
-                  if (event.key === "Enter" && query) first.click();
-                  else first.focus();
-                }
-              }
+              leaveSearch(
+                event,
+                listRef.current?.querySelector<HTMLElement>("[data-result]"),
+                trimmed ? undefined : () => focusRow(rows[0]?.node.slug),
+              );
             }}
             type="search"
             enterKeyHint="search"
@@ -614,13 +617,17 @@ export function DocTree({
         </label>
       </div>
 
-      <div data-doc-tree className="flex min-h-0 flex-1 flex-col">
+      <div ref={listRef} data-doc-tree className="flex min-h-0 flex-1 flex-col">
         {trimmed ? (
           <SearchResults
             query={trimmed}
             current={current}
-            onNavigate={() => {
+            onNavigate={(slug) => {
               setQuery("");
+              if (slug === current) {
+                unfolded.current = undefined;
+                show.again();
+              }
               onNavigate?.();
             }}
           />
@@ -631,6 +638,8 @@ export function DocTree({
             aria-label={t("webWiki.seitenbaum")}
             tabIndex={-1}
             onKeyDown={onKeyDown}
+            onScroll={show.onScroll}
+            onClickCapture={show.onClickCapture}
             className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto overscroll-contain px-2 pb-6"
           >
             {pinned.length > 0 && (
@@ -712,7 +721,7 @@ export function SearchResults({
 }: {
   query: string;
   current?: string;
-  onNavigate?: () => void;
+  onNavigate?: (slug: string) => void;
 }) {
   const t = useT();
   const { docs } = useSections();
@@ -751,11 +760,11 @@ export function SearchResults({
       data-result
       to="/wiki/$slug"
       params={{ slug }}
-      onClick={onNavigate}
+      onClick={() => onNavigate?.(slug)}
       onKeyDown={(event) => {
         if (event.key === "Enter") {
           event.preventDefault();
-          onNavigate?.();
+          onNavigate?.(slug);
           void navigate({ to: "/wiki/$slug", params: { slug } });
         }
       }}
