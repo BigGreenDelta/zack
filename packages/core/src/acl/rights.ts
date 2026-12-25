@@ -19,8 +19,9 @@ export const openToEveryone = z
 
 /** Rights are for the owner in person: no agent, and nothing an agent prepared. */
 export const ownerInPerson = (ctx: Who) =>
+  ctx.actor.role === "owner" && inPerson(ctx);
+export const inPerson = (ctx: Who) =>
   ctx.actor.kind === "human" &&
-  ctx.actor.role === "owner" &&
   ctx.via !== "slack" &&
   !ctx.connectionId &&
   !ctx.proposed;
@@ -130,6 +131,6 @@ const accessEntity = "access";
 export function rightsChanged(event: LiveEvent, actor: OpContext["actor"]) {
   return (
     event.entity === accessEntity &&
-    !!event.audience?.includes(actor.ownerId ?? actor.id)
+    !!event.audience?.some((id) => id === actor.id || id === actor.ownerId)
   );
 }

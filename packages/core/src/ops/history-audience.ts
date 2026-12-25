@@ -88,6 +88,10 @@ export function historyAudience(
     visiblePinEvent(ctx.actor.id),
     visibleRequestEvent(ctx),
     eventVisible(ctx.actor.ownerId ?? ctx.actor.id),
+    // Who may see which project is for people (acl/).
+    ctx.actor.kind === "agent"
+      ? sql`${s.event.op} !~ '^(group|access)[.]'`
+      : undefined,
     // Background AI (budget, models, notices with amounts) is the human
     // owner's: nobody else, not even the owner's agents, reads it.
     ctx.actor.kind === "human" && ctx.actor.role === "owner"

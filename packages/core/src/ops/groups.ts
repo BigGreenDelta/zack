@@ -77,16 +77,17 @@ type Entry = {
   after: Side;
 };
 /**
- * The history entry, for workspace owners only. Our tables are not among the
+ * The history entry, for workspace owners only, and whom it concerns (`also`). Our tables are not among the
  * author's audited ones, so it is written here; "irreversible" keeps
  * history.revert away from it.
  */
-async function record(
+export async function record(
   ctx: RunContext,
   op: keyof typeof summaries,
   entries: Entry[],
+  also: string[] = [],
 ) {
-  const owners = await workspaceOwners(ctx.db);
+  const owners = [...new Set([...(await workspaceOwners(ctx.db)), ...also])];
   const [first] = entries;
   const [row] = await ctx.db
     .insert(s.event)
@@ -119,6 +120,7 @@ const summaries = {
   "group.delete": "Deleted a group.",
   "group.member": "Changed who is in a group.",
   "group.project": "Changed what a group may do in a project.",
+  "access.limit": "Changed which projects an agent may use.",
 };
 
 const publicGroup = ({ id, name }: Group) => ({ id, name });

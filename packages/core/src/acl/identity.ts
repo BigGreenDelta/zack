@@ -125,13 +125,20 @@ function explain(error: unknown): unknown {
     : error;
 }
 
+/** Operations that change who may see which project. */
+export const aboutRights = /^(group|access)\./;
+
 /** Whether this reader may learn that something changed (the live stream). */
 export function mayHear(
   ctx: Who,
-  event: { id: string; audience?: readonly string[] },
+  event: { id: string; op: string; audience?: readonly string[] },
 ) {
-  // Chat names its readers itself.
-  if (event.audience || !/^[0-9a-f]{8}-/.test(event.id))
+  const agent = ctx.actor.kind === "agent";
+  // Who may see what is not for agents, not even that it changed.
+  if (agent && aboutRights.test(event.op)) return Promise.resolve(false);
+  // An audience is people. An agent hears its person's updates, but can have
+  // fewer projects.
+  if ((event.audience && !agent) || !/^[0-9a-f]{8}-/.test(event.id))
     return Promise.resolve(true);
   return readAs(ctx, async (db) => {
     // Back on the pool: nothing is closed to this reader.
@@ -141,6 +148,29 @@ export function mayHear(
     );
     return row?.open === true;
   });
+}
+
+/**
+ * Runs one step with the server's rights: limited callers cannot read the
+ * tables of rights. The step decides itself what its caller may do.
+ */
+export async function asServer<T>(db: Db, run: () => Promise<T>): Promise<T> {
+  const [before] = resultRows<{ role: string }>(
+    await db.execute(sql`select current_setting('role') as role`),
+  );
+  if (before?.role !== memberRole) return run();
+  const as = (role: string) =>
+    db.execute(sql`select set_config('role', ${role}, true)`);
+  await as("none");
+  try {
+    const result = await run();
+    await as(memberRole);
+    return result;
+  } catch (error) {
+    // After a failed statement the transaction rolls the role back.
+    await as(memberRole).catch(() => undefined);
+    throw error;
+  }
 }
 
 /** Runs one step of a transaction with the caller's own rights. */

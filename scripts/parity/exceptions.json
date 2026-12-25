@@ -95,6 +95,8 @@
     "items": [
       "route /groups",
       "operation access.explain",
+      "operation access.limit",
+      "operation access.projects",
       "operation group.create",
       "operation group.delete",
       "operation group.list",

@@ -223,13 +223,17 @@ const base = [
             else coalesce((select case o.level when 'edit' then 2 else 1 end from own o where o.id = k.project_id), 0) end)
      from chain k left join acl.ruled() r on r.project_id = k.project_id where k.depth = 0 $$`,
 
+  // Whether an agent has projects of its own; without, it has its person's.
+  `create or replace function acl.own_set(who uuid) returns boolean language sql stable security definer set search_path = public, pg_temp as $$
+     select exists (select 1 from ours_agent_set where agent_id = who) $$`,
+
   // Before anything changes who may see what, the state so far is kept for the
   // rest of the transaction: rights.ts compares it once the operation is done.
   `create or replace function acl.rights() returns text[] language sql stable security definer set search_path = public, pg_temp as $$
      select coalesce(array_agg(x), '{}') from (
        select 'closed:' || project_id as x from acl.ruled()
        union all select a.id || ':' || l.project_id || ':' || l.level from actor a cross join lateral acl.levels(a.id) l
-         where a.kind = 'human' and l.level < 2) y $$`,
+         where l.level < 2 and (a.kind = 'human' or acl.own_set(a.id))) y $$`,
   `create or replace function acl.keep_rights() returns trigger language plpgsql security definer set search_path = public, pg_temp as $$ begin
      if coalesce(current_setting('zack.rights', true), '') = '' then
        perform set_config('zack.rights', acl.rights()::text, true);
@@ -240,6 +244,8 @@ const base = [
     ["ours_group", "delete"],
     ["ours_group_member", "insert or delete"],
     ["ours_group_project", "insert or update or delete"],
+    ["ours_agent_set", "insert or delete"],
+    ["ours_agent_project", "insert or update or delete"],
   ].flatMap(([table, events]) => [
     `drop trigger if exists acl_rights on public.${table}`,
     `create trigger acl_rights before ${events} on public.${table} for each statement execute function acl.keep_rights()`,

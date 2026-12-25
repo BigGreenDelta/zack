@@ -3,6 +3,7 @@ import { defaultLanguage, matchLanguage } from "@zack/i18n";
 import { and, eq, inArray, isNull, lt, or, sql } from "drizzle-orm";
 import { z } from "zod";
 import { harnessHooks, levelOf, requireAccess } from "../access.ts";
+import { ownProjects, requireOwnProjects } from "../acl/agents.ts";
 import { ensureAgentPage } from "../agent-page.ts";
 import { aiProvider } from "../ai/provider.ts";
 import { areaDisabled, initializeAreas, isAreaOn } from "../areas.ts";
@@ -86,6 +87,7 @@ export async function currentWriter(
   aboutItself = false,
 ) {
   const actor = await currentWriteActor(ctx, db);
+  if (!aboutItself) await requireOwnProjects(db, actor, name, kind);
   if (!ctx.currentScopes) {
     if (!aboutItself) requireAccess(ctx, name, kind);
     return { actor, scopes: ctx.scopes };
@@ -335,6 +337,7 @@ const me = defineOp({
   input: z.strictObject({}),
   async handler(ctx) {
     const workspace = await workspaceLanguage(ctx.db);
+    const projects = await ownProjects(ctx.db, ctx.actor);
     const recipient =
       ctx.actor.kind === "agent" && ctx.actor.ownerId
         ? await ctx.db.query.actor.findFirst({
@@ -376,6 +379,8 @@ const me = defineOp({
             },
           }
         : {}),
+      // Only for an agent that has fewer projects than its person.
+      ...(projects ? { projects } : {}),
     };
   },
 });

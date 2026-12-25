@@ -71,6 +71,9 @@ the workspace owner, in person, manages this, in the browser or with
 `group.list`, `group.create`, `group.rename`, `group.delete`,
 `group.member` and `group.project`. `access.explain` tells the owner who
 sees a project and why. Agents cannot call these. An agent sees what its
-person sees: a hidden project answers as if it did not exist. A write that
+person sees, or only the projects its person chose for it: `me` then lists
+them under `projects`, with view or edit. It writes only there. People choose
+with `access.projects` and `access.limit`, or in the browser under Agents.
+A hidden project answers as if it did not exist. A write that
 would show a hidden project to everyone is refused and names the projects;
 only the owner can repeat it with `openToEveryone`.

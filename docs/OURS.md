@@ -36,6 +36,8 @@ PostgreSQL itself hides projects from people and agents who may not see them. No
 | The caller of one operation | `packages/core/src/acl/identity.ts`, called in `ops/index.ts`             |
 | Changing groups             | `packages/core/src/ops/groups.ts`, for the workspace owner in person, never through an agent |
 | After every write           | `packages/core/src/acl/rights.ts`, called in `ops/index.ts`: who gained or lost a project |
+| An agent's projects         | `packages/core/src/ops/agent-projects.ts`: chosen on the connect screen or the Agents page |
+| What such an agent may write | the list in `packages/core/src/acl/agents.ts`                            |
 | The screen                  | `apps/web/src/groups`, and the line "Visible to" on a project's page     |
 | Tests                       | `packages/core/test/hidden-projects`: every operation, called by people who may not see a project |
 
@@ -43,8 +45,11 @@ PostgreSQL itself hides projects from people and agents who may not see them. No
 - A write that would make a closed project visible to everyone is refused and names the projects: deleting a group, taking away a project's last group, moving or deleting a project, undoing. The workspace owner repeats it with `openToEveryone: true`; the browser asks first. Nobody else can.
 - Every change of rights is in the history of the workspace owner. It ends the open live streams and waits of the people concerned, so they load everything again.
 - Someone from whom nothing is hidden also reads old history entries whose project is no longer known. Someone from whom a project is hidden does not.
+- An agent sees what its person sees, or only the projects its person chose. It never has more than its person, whatever was chosen. The workspace owner can take projects away from anybody's agent, not add any.
+- The choice belongs to the agent, so all its connections and tokens share it. It works at once, also for open streams and waits.
+- An agent with projects of its own may write only with the operations listed in `acl/agents.ts`. A new operation of the author's is refused for it until it is added there. Content without a project (loose tasks, clients, playbooks) it can read, not change.
 - Push notifications, chat and AI jobs do not follow the groups yet.
-- Keep `groupOps` last in the list of operations in `ops/index.ts`.
+- Keep `groupOps` and `agentProjectOps` last in the list of operations in `ops/index.ts`.
 - The desktop app has no screen for groups.
 - The rules follow foreign keys. A new table is covered at the next start if it has a primary key of one column and a key of one column to a project, task, page or another covered table. A reference kept as text is not covered: add it in `install.ts`.
 - Two tables that refer to each other stop the start with "circular keys". Add one of the two keys to `pointers` in `install.ts`.

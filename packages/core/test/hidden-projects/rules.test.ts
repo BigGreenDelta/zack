@@ -244,8 +244,9 @@ it("hides files and live updates of the hidden project", async () => {
   const [task] = await w.query<{ id: string }>(
     `select id from task where project_id = '${w.management.project}'`,
   );
-  expect(await mayHear(w.ctx(w.founder), task)).toBe(true);
-  expect(await mayHear(w.ctx(w.tom), task)).toBe(false);
+  const event = { ...task, op: "task.update" };
+  expect(await mayHear(w.ctx(w.founder), event)).toBe(true);
+  expect(await mayHear(w.ctx(w.tom), event)).toBe(false);
 });
 
 it("keeps the file of a page only as long as the page embeds it", async () => {

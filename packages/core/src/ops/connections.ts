@@ -47,6 +47,7 @@ import {
 import { configuredPush, type PushService, sendPush } from "../push.ts";
 import { fieldLimits } from "../text-limits.ts";
 import { harnessName } from "./agent-machines.ts";
+import { agentProjects, limitAgent } from "./agent-projects.ts";
 import {
   type Actor,
   type DeviceRequest,
@@ -427,6 +428,7 @@ async function connect<T>(
     name?: string;
     level: Access;
     days: 1 | 30 | 90 | null;
+    projects?: z.output<typeof agentProjects>;
   },
   approve: (scope: string) => Promise<T>,
   /** The exact grant this approval is for, known once approved. */
@@ -462,6 +464,9 @@ async function connect<T>(
       ),
     });
   }
+  // Before anything is approved: the agent never has more for a moment.
+  if (choice.projects !== undefined)
+    await limitAgent(ctx, agent, choice.projects);
   // One active connection per client and person, and per agent and
   // harness on one machine: approving or pairing again replaces it.
   const replacement = await replacementFor(ctx, info);
@@ -554,6 +559,11 @@ const decide = defineOp({
       .describe("Name for a new agent (default: the harness name)."),
     access: access.optional(),
     days: days.optional(),
+    projects: agentProjects
+      .optional()
+      .describe(
+        "The agent's projects, as in access.limit. Without it nothing changes: a new agent sees what I see.",
+      ),
   }),
   async handler(ctx, input) {
     browser(ctx);
@@ -593,6 +603,7 @@ const decide = defineOp({
         name: input.name,
         level,
         days: input.days === undefined ? defaultDays : input.days,
+        projects: input.projects,
       },
       async (scope) =>
         request.kind === "device"

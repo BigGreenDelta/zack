@@ -4,6 +4,8 @@ import { createTestDb, enableTestAreas } from "../../src/db/testing.ts";
 import {
   type Actor,
   callOp,
+  type DeviceRequest,
+  type GrantService,
   invokeOp,
   type OpContext,
   OpError,
@@ -80,6 +82,65 @@ export async function rights<N extends OpName>(name: N, input: OpInput<N>) {
   }
 }
 
+/** Whether the agent had its projects at the moment it was approved. */
+export let approvedWithOwn: boolean | undefined;
+/** A person approves an agent on the connect screen. */
+export async function connect(
+  person: Actor,
+  choice: Pick<
+    OpInput<"connection.decide">,
+    "agent" | "name" | "projects" | "access"
+  >,
+  db: OpContext["db"] = database.db,
+) {
+  // The one installation of a reconnected agent; a new agent has its own.
+  const known = (await db.execute(
+    sql`select id from actor where handle = ${choice.agent ?? ""}`,
+  )) as unknown as { rows: { id: string }[] };
+  const clientId = known.rows[0]?.id ?? crypto.randomUUID();
+  if (!choice.agent)
+    await db.execute(
+      sql`insert into oauth_client (id, client_id, redirect_uris) values (${clientId}, ${clientId}, '{}')`,
+    );
+  const request: DeviceRequest = {
+    clientId,
+    clientName: null,
+    verifiedHost: null,
+    requestedScopes: ["zack:work"],
+    requestedAt: null,
+    expiresAt: null,
+    ip: null,
+    userAgent: null,
+    status: "pending",
+  };
+  const grants: GrantService = {
+    deviceRequest: async () => request,
+    decideDevice: async (_code, _decision, tx) => {
+      const { rows } = (await tx.execute(
+        sql`select acl.own_set(agent_id) as own from agent_connection where client_id = ${clientId} and revoked_at is null`,
+      )) as unknown as { rows: { own: boolean }[] };
+      approvedWithOwn = rows[0]?.own;
+      return crypto.randomUUID();
+    },
+    authorizationRequest: async () => request,
+    decideAuthorization: async () => "http://localhost/callback?code=c",
+    revoke: async () => undefined,
+  };
+  const result = await callOp(
+    { ...ctx(person), db, grants },
+    "connection.decide",
+    {
+      code: "WXYZ-EFGH",
+      decision: "approve",
+      ...choice,
+    },
+  );
+  await db.execute(
+    sql`update agent_connection set issued_at = now() where issued_at is null`,
+  );
+  return result.agent as unknown as Actor;
+}
+
 /** One of everything in one project, with a word in it nobody else uses. */
 async function fill(
   actor: Actor,
@@ -100,9 +161,10 @@ async function fill(
   )[0].id;
   for (const group of groups)
     await rights("group.project", { group, project: slug, level: "edit" });
-  await query(
-    `insert into ours_agent_project values ('${agent.id}', '${projectId}', 'edit')`,
-  );
+  await connect(actor, {
+    agent: agent.handle,
+    projects: [{ project: slug, level: "edit" }],
+  });
   const task = await callOp(c, "task.create", {
     title: text("Prepare the figures"),
     body: text("Body"),
@@ -552,9 +614,6 @@ export async function createWorld(compare?: Viewer) {
     await rights("group.create", { name: group });
     await rights("group.member", { group, person, member: true });
   }
-  await query(
-    `insert into ours_agent_set values ('${agentA.id}'), ('${agentB.id}')`,
-  );
   regular = await fill(founder, agentB, "kolibriwort", ["Founders", "Team"]);
   if (compare) before = await everything(compare, regular);
   management = await fill(founder, agentA, "quarzmond", ["Founders"]);
@@ -612,6 +671,26 @@ const bookkeeping = new Set([
   "session_signal",
 ]);
 export const writes = operations.filter((op) => op.kind !== "read");
+
+/** Calls a write in this transaction, which the caller takes back. */
+export async function call(
+  tx: OpContext["db"],
+  actor: Actor,
+  name: string,
+  input: Record<string, unknown>,
+) {
+  const jobs: Promise<void>[] = [];
+  const background = (job: Promise<void>) => void jobs.push(job);
+  try {
+    await tx.transaction((inner) =>
+      invokeOp({ ...ctx(actor), db: inner, background }, name, input),
+    );
+    await Promise.allSettled(jobs);
+    return { refused: false };
+  } catch {
+    return { refused: true };
+  }
+}
 
 /** Calls a write, reports what it did to the project, and takes it back. */
 export async function attempt(

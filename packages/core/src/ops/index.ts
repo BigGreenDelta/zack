@@ -30,6 +30,7 @@ import { report } from "../time/report.ts";
 import { signalOps } from "../time/signals.ts";
 import { trackingOps } from "../time/tracking.ts";
 import { workflowOps } from "../time/workflow.ts";
+import { agentProjectOps } from "./agent-projects.ts";
 import { aiOps } from "./ai.ts";
 import { areaOps } from "./areas.ts";
 import { assetOps } from "./assets.ts";
@@ -126,6 +127,7 @@ export const operations = [
   revokeSecret,
   ...meetingOps,
   ...groupOps,
+  ...agentProjectOps,
 ] as const;
 type Operation = (typeof operations)[number];
 export type OpName = Operation["name"];

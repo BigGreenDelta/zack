@@ -132,7 +132,7 @@
     }
   },
   "Operations": {
-    "limit": 167,
+    "limit": 169,
     "target": 80,
     "why": "A recipient can return a handoff with its reason in one additional operation.",
     "baseline": {
@@ -923,11 +923,13 @@
     }
   },
   "Operations / access": {
-    "limit": 1,
-    "target": 1,
-    "why": "Ours: groups decide who sees a project. All code-only, for the workspace owner.",
+    "limit": 3,
+    "target": 3,
+    "why": "Ours: groups decide who sees a project. All code-only, for people.",
     "baseline": {
-      "access.explain": 1
+      "access.explain": 1,
+      "access.projects": 1,
+      "access.limit": 1
     }
   }
 }
