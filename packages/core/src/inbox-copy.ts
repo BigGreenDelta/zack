@@ -911,7 +911,11 @@ export function promptWaiting(
     time: formatDate(language, prompt.since, {
       hour: "2-digit",
       minute: "2-digit",
-      timeZone: "Europe/Berlin",
+      // The reader's zone in a browser; the workspace's in pushes and Slack.
+      timeZone:
+        typeof window === "undefined"
+          ? (process.env.ZACK_TZ ?? "Europe/Berlin")
+          : undefined,
     }),
     label: prompt.label,
   });

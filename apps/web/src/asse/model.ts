@@ -4,6 +4,7 @@ import { formatDate, formatNumber } from "@zack/i18n";
 import { useState } from "react";
 import { useUndo } from "../history/undo";
 import { type Language, useT } from "../i18n";
+import { readerZone } from "../i18n/zone";
 import { errorText, op, opWithEvents } from "../lib/api";
 import { toast } from "../ui/Toast";
 
@@ -59,10 +60,17 @@ const calendar = {
   day: "numeric",
   month: "short",
   year: "numeric",
-  timeZone: "Europe/Berlin",
+  get timeZone() {
+    return readerZone();
+  },
 } as const;
+/** A moment on the reader's calendar; a plain day (YYYY-MM-DD) stays that day. */
 export const formatDay = (at: string, language: Language) =>
-  formatDate(language, at, calendar);
+  formatDate(
+    language,
+    at,
+    at.length === 10 ? { ...calendar, timeZone: "UTC" } : calendar,
+  );
 export const weekdays = ["Mo", "Di", "Mi", "Do", "Fr", "Sa", "So"];
 export const refFor = (id: string) => `asset:${id}`;
 export const shortTitle = (title: string) =>

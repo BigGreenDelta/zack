@@ -3,6 +3,7 @@ import { useNavigate } from "@tanstack/react-router";
 import type { OpOutput } from "@zack/core";
 import { unreadMeeting } from "@zack/core/inbox-cards";
 import { type Translate, useFormat, useLanguage, useT } from "../../i18n";
+import { readerZone } from "../../i18n/zone";
 import { opQuery } from "../../lib/api";
 import {
   decision,
@@ -33,7 +34,9 @@ const day: Intl.DateTimeFormatOptions = {
   weekday: "long",
   day: "numeric",
   month: "numeric",
-  timeZone: "Europe/Berlin",
+  get timeZone() {
+    return readerZone();
+  },
 };
 const PREVIEW = 3;
 

@@ -7,6 +7,7 @@ import {
   type PlainKey,
   translator,
 } from "@zack/i18n";
+import { readerZone } from "../i18n/zone";
 import { priorityKey, sideKey, statusKey, weightKey } from "../tasks/labels";
 import { type Actor, type Project, taskId } from "../tasks/model";
 
@@ -1078,7 +1079,7 @@ function describeKey(
           hour: "2-digit",
           minute: "2-digit",
           hourCycle: "h23",
-          timeZone: "Europe/Berlin",
+          timeZone: readerZone(),
         }),
       })
     : "";

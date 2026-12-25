@@ -1,6 +1,7 @@
 import { isBurstCard } from "@zack/core/inbox-cards";
 import { useRef, useState } from "react";
 import { useFormat, useT } from "../../i18n";
+import { readerZone } from "../../i18n/zone";
 import { useActors } from "../../shell/data";
 import { useTaskActions } from "../../tasks/actions";
 import type { Card, CardOption, CardType } from "../contract";
@@ -20,12 +21,16 @@ import { PickList } from "../PickList";
 const day: Intl.DateTimeFormatOptions = {
   day: "numeric",
   month: "numeric",
-  timeZone: "Europe/Berlin",
+  get timeZone() {
+    return readerZone();
+  },
 };
 const clock: Intl.DateTimeFormatOptions = {
   hour: "2-digit",
   minute: "2-digit",
-  timeZone: "Europe/Berlin",
+  get timeZone() {
+    return readerZone();
+  },
 };
 const PREVIEW = 3;
 
