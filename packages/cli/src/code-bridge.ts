@@ -1,5 +1,6 @@
 import { createInterface } from "node:readline";
 import { type Credentials, localSessionId } from "./client.ts";
+import { sseFrames } from "./relay-command.ts";
 
 /** Code runs on the server; give it as long as the server allows. */
 const timeout = 5 * 60_000;
@@ -14,11 +15,17 @@ export async function serveCodeBridge(current: () => Promise<Credentials>) {
   let protocol: string | undefined;
   const write = (message: unknown) =>
     process.stdout.write(`${JSON.stringify(message)}\n`);
+  // A subscription stays open until the client ends it, or its input ends.
+  const open = new Map<unknown, AbortController>();
   const forward = async (line: string): Promise<void> => {
     let message: {
       id?: string | number;
       method?: string;
-      params?: { name?: string; _meta?: Record<string, unknown> };
+      params?: {
+        name?: string;
+        requestId?: unknown;
+        _meta?: Record<string, unknown>;
+      };
     };
     try {
       message = JSON.parse(line);
@@ -32,6 +39,17 @@ export async function serveCodeBridge(current: () => Promise<Credentials>) {
         id: message.id,
         error: { code: -32000, message: text },
       });
+    if (message.method === "notifications/cancelled")
+      open.get(message.params?.requestId)?.abort();
+    const lasting =
+      message.method === "subscriptions/listen"
+        ? new AbortController()
+        : undefined;
+    if (lasting) {
+      // An id used again takes the place of the older subscription.
+      open.get(message.id)?.abort();
+      open.set(message.id, lasting);
+    }
     try {
       const { url, token } = await current();
       const session = localSessionId();
@@ -60,13 +78,26 @@ export async function serveCodeBridge(current: () => Promise<Credentials>) {
         },
         body: line,
         redirect: "error",
-        signal: AbortSignal.timeout(timeout),
+        signal: lasting?.signal ?? AbortSignal.timeout(timeout),
       });
       if (message.id === undefined) return;
-      const text = await response.text();
-      const payloads = (response.headers.get("content-type") ?? "").includes(
+      const stream = (response.headers.get("content-type") ?? "").includes(
         "event-stream",
-      )
+      );
+      if (lasting && stream && response.body) {
+        // Pass each message on as it comes: the client waits for the first.
+        const feed = sseFrames(({ data }) => write(JSON.parse(data)));
+        const reader = response.body
+          .pipeThrough(new TextDecoderStream())
+          .getReader();
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) return;
+          feed(value);
+        }
+      }
+      const text = await response.text();
+      const payloads = stream
         ? text
             .split("\n")
             .filter((part) => part.startsWith("data: "))
@@ -91,7 +122,12 @@ export async function serveCodeBridge(current: () => Promise<Credentials>) {
         write(answer);
       }
     } catch (error) {
-      fail(error instanceof Error ? error.message : String(error));
+      if (!lasting?.signal.aborted)
+        fail(error instanceof Error ? error.message : String(error));
+    } finally {
+      // Also after a broken frame: a stream left open keeps this process alive.
+      lasting?.abort();
+      if (open.get(message.id) === lasting) open.delete(message.id);
     }
   };
   const pending = new Set<Promise<void>>();
@@ -102,5 +138,6 @@ export async function serveCodeBridge(current: () => Promise<Credentials>) {
     pending.add(call);
     if (line.includes('"initialize"')) await call;
   }
+  for (const lasting of open.values()) lasting.abort();
   await Promise.all(pending);
 }
