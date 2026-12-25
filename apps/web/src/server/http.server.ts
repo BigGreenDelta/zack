@@ -15,15 +15,18 @@ import {
   languageOfActor,
   manifest,
   maxFileSize,
+  mayHear,
   normalizeOpError,
   type OpContext,
   OpError,
   permits,
   readAreas,
+  readAs,
   readBundledDoc,
   readSetupPage,
   readSlackManifest,
   requireAccess,
+  rightsChanged,
   skillBundle,
   skillSetBundle,
   storeFile,
@@ -147,7 +150,13 @@ export function install(_request: Request, type: "sh" | "ps1") {
 }
 async function context(
   request: Request,
-  { bearerOnly = false, revalidate = false, readOnlyAuth = false } = {},
+  {
+    bearerOnly = false,
+    revalidate = false,
+    readOnlyAuth = false,
+    // Only for operations: they check what a limited token may do.
+    limited = false,
+  } = {},
 ): Promise<OpContext> {
   const { db, bus } = await getRuntime();
   const header = request.headers.get("authorization");
@@ -157,18 +166,22 @@ async function context(
   let connectionId: string | undefined;
   let currentScopes: OpContext["currentScopes"];
   let app = false;
+  let tokenLimit: OpContext["tokenLimit"];
   // OAuth tokens come as Bearer or DPoP (RFC 9449); zk_ tokens only as Bearer.
   const [, scheme, token] = /^(Bearer|DPoP) (\S+)$/i.exec(header ?? "") ?? [];
   const bearer = scheme?.toLowerCase() === "bearer";
   if (header) {
     if (token && bearer && isApiToken(token)) {
-      revalidateCredential = (tx) => authenticateToken(tx, token, null);
+      revalidateCredential = (tx) =>
+        authenticateToken(tx, token, null, limited);
       const record = await authenticateTokenRecord(
         db,
         token,
         readOnlyAuth ? null : undefined,
+        limited,
       );
       actor = record?.actor ?? null;
+      tokenLimit = record?.tokenLimit ?? undefined;
       // What counts as the signed-in app: a browser session (via "ui") or
       // the desktop app's own sign-in, the app session its email-code
       // verification returns (mintAppSession), used within the last 30 days
@@ -229,7 +242,11 @@ async function context(
     clock: () => new Date(),
     signal: request.signal,
     revalidate: async () => {
-      const current = await context(request, { bearerOnly, revalidate: true });
+      const current = await context(request, {
+        bearerOnly,
+        revalidate: true,
+        limited,
+      });
       if (current.actor.id !== actor.id)
         // i18n-ignore: stable agent or HTTP protocol text
         throw new OpError("unauthorized", "Sign in again.");
@@ -237,6 +254,7 @@ async function context(
     readonly: !!header && via === "mcp-readonly",
     app,
     scopes,
+    tokenLimit,
     connectionId,
     currentScopes,
     distributionVersion: distributionVersion(),
@@ -295,7 +313,7 @@ export function postOp(request: Request, name: string) {
         // i18n-ignore: stable agent or HTTP protocol text
         throw new OpError("forbidden", "Use HTTPS for private key transfers.");
     }
-    const ctx = await context(request);
+    const ctx = await context(request, { limited: true });
     if (isGroupedBridge(request)) {
       const area = namespaceArea(name);
       const areas = await readAreas(ctx.db);
@@ -428,7 +446,8 @@ export function upload(request: Request) {
 }
 export function download(request: Request, id: string) {
   return run(async () => {
-    const file = await getFile(await context(request), id);
+    const ctx = await context(request);
+    const file = await readAs(ctx, (db) => getFile({ ...ctx, db }, id));
     const audio = new URL(request.url).searchParams.has("play")
       ? audioFormat(file)
       : null;
@@ -475,6 +494,7 @@ export function stream(request: Request) {
       start(controller) {
         let closed = false;
         let checking = false;
+        let line: Promise<unknown> = Promise.resolve();
         const send = (text: string) => {
           if (closed) return;
           if (
@@ -492,7 +512,15 @@ export function stream(request: Request) {
           if (event.audience && !event.audience.includes(viewer)) return;
           // Chat is personal: an agent does not learn that its person writes.
           if (event.entity === "relay" && viewer !== ctx.actor.id) return;
-          send(`data: ${JSON.stringify(streamedEvent(event))}\n\n`);
+          // Checked one after another, so updates keep their order.
+          line = line
+            .then(() => mayHear(ctx, event))
+            .then(
+              (may) =>
+                may &&
+                send(`data: ${JSON.stringify(streamedEvent(event))}\n\n`),
+              abort,
+            );
         }
         async function revalidate() {
           if (checking || closed) return;
@@ -518,6 +546,8 @@ export function stream(request: Request) {
           // Pins are personal: nobody else learns who pinned what.
           if (event.entity === "doc_pin" && event.actorId !== ctx.actor.id)
             return;
+          // Connecting again reads everything with the new rights.
+          if (rightsChanged(event, ctx.actor)) return abort();
           if (checking || event.accessChanged) {
             if (pending.length >= 100) return abort();
             pending.push(event);

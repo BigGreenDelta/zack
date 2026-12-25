@@ -1,4 +1,5 @@
-import { and, eq, inArray, notInArray } from "drizzle-orm";
+import { and, eq, inArray, notInArray, sql } from "drizzle-orm";
+import { refuseHiddenValues } from "../acl/fields.ts";
 import * as s from "../db/schema.ts";
 import { taskField, taskFieldValue } from "../db/schema-ours.ts";
 import { conflict } from "../errors.ts";
@@ -26,6 +27,12 @@ export async function checkChoicesAfterUndo(
     .from(taskField)
     .where(and(inArray(taskField.id, ids), eq(taskField.kind, "choice")));
   for (const { id, name, choices } of fields) {
+    await refuseHiddenValues(
+      ctx.db,
+      choices?.length
+        ? sql`v.field_id = ${id} and v.value not in ${choices}`
+        : sql`v.field_id = ${id}`,
+    );
     const lost = await ctx.db
       .select({ num: s.task.num, value: taskFieldValue.value })
       .from(taskFieldValue)

@@ -19,6 +19,9 @@ import {
 } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { z } from "zod";
+import { aboutRights } from "../acl/identity.ts";
+import { openToEveryone } from "../acl/rights.ts";
+import { throughToken, tokenEnds } from "../acl/tokens.ts";
 import { readAgentPage } from "../agent-page.ts";
 import {
   type AreaState,
@@ -1371,7 +1374,8 @@ const historyList = defineOp({
         runIdentities.filter((run) => run !== undefined),
       ),
     ]);
-    return rows.map(({ before, after, changes: _changes, ...row }, i) => {
+    const ends = await tokenEnds(ctx.db, rows);
+    return rows.map(({ before, after, changes, ...row }, i) => {
       const run = runIdentities[i];
       const outputReadable =
         row.entity !== "agent_run" || (!!run && mayReadOutput(run));
@@ -1379,10 +1383,13 @@ const historyList = defineOp({
       return {
         ...row,
         ...(forOwnerId ? { forOwnerId } : {}),
+        ...throughToken(changes),
+        ...ends(row),
         // Key events name what happened; none of them can be undone here.
         ...(facts[i] ? { keys: facts[i], undoable: false } : {}),
         ...((forOwnerId && ctx.actor.kind === "agent") ||
         meetingRecord({ ...row, before, after }) ||
+        aboutRights.test(row.op) ||
         (row.entity === "workspace_settings" && ctx.actor.role !== "owner") ||
         (row.entity === "actor" &&
           row.op === "language.set" &&
@@ -1480,7 +1487,10 @@ const revert = defineOp({
   summary: "Reverse an audited change.",
   kind: "destructive",
   positional: ["id"],
-  input: z.strictObject({ id: recordId.describe("Event ID.") }),
+  input: z.strictObject({
+    id: recordId.describe("Event ID."),
+    openToEveryone,
+  }),
   async handler(ctx, { id }) {
     const [row] = await ctx.db
       .select({ event: s.event, author: s.actor.kind })
@@ -1504,6 +1514,8 @@ const revert = defineOp({
         "Ein Meeting wird nicht über den Verlauf rückgängig gemacht.",
         "Delete the meeting with meeting.delete instead.",
       );
+    if (aboutRights.test(event.op))
+      validation("Change groups with the group operations instead.");
     // The reversal is read by whoever could read what it reverses.
     ctx.audit.restrictTo(event.audience);
     // Approvals, access and disconnects belong to their owner on the Agents

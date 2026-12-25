@@ -13,6 +13,7 @@ import {
   sql,
 } from "drizzle-orm";
 import { z } from "zod";
+import { mayEditPage } from "../acl/agents.ts";
 import type { Db } from "../db/index.ts";
 import * as s from "../db/schema.ts";
 import { conflict, forbidden, found, OpError, validation } from "../errors.ts";
@@ -29,7 +30,11 @@ import { dayAt, localDateTime, midnight, timezone } from "../time/calendar.ts";
 import type { OpContext, RunContext } from "./define.ts";
 import { checkText, getProject, getTask, stamp, title } from "./fields.ts";
 import { memoryVisibility } from "./memory-visibility.ts";
-import { cardForSuggestion, settleSuggestionsCard } from "./page-notices.ts";
+import {
+  cardForSuggestion,
+  pageRecipient,
+  settleSuggestionsCard,
+} from "./page-notices.ts";
 import { shownChange } from "./suggestion-changes.ts";
 import {
   awaitingDecision,
@@ -359,7 +364,11 @@ export async function recordAppliedChange(
     undefined,
     { entity: "doc", id: after.id },
   );
-  const recipientId = await docEffectiveOwnerId(ctx, after);
+  const recipientId = await pageRecipient(
+    ctx.db,
+    await docEffectiveOwnerId(ctx, after),
+    after.id,
+  );
   if (recipientId === ctx.actor.id) return;
   const recipientLanguage = await languageOfActor(ctx.db, recipientId);
   await ctx.audit.insert("inbox_item", {
@@ -367,6 +376,7 @@ export async function recordAppliedChange(
     kind: "doc_change",
     title: formatDocEdited(ctx.actor.handle, after.title, recipientLanguage),
     meta: {
+      docId: after.id,
       doc: after.slug,
       docTitle: after.title,
       agent: ctx.actor.handle,
@@ -514,11 +524,13 @@ export async function ownerAutonomy(
  */
 export async function agentMayApply(
   ctx: OpContext,
-  doc: Pick<Doc, "ownerId" | "createdBy">,
+  doc: Pick<Doc, "id" | "ownerId" | "createdBy">,
 ) {
   if (ctx.actor.kind !== "agent" || !ctx.actor.ownerId) return false;
   const ownerId = await docEffectiveOwnerId(ctx, doc);
   if (ownerId !== ctx.actor.ownerId) return false;
+  // It may only read this page: its change waits as a suggestion.
+  if (!(await mayEditPage(ctx.db, doc.id))) return false;
   return (await ownerAutonomy(ctx, ownerId)) !== "approval";
 }
 
@@ -633,7 +645,11 @@ export async function createDocSuggestion(
       .where(eq(s.doc.id, options.mergeDocId));
     if (duplicate) base.mergeUpdatedAt = duplicate.updatedAt;
   }
-  const recipientId = await docEffectiveOwnerId(ctx, doc);
+  const recipientId = await pageRecipient(
+    ctx.db,
+    await docEffectiveOwnerId(ctx, doc),
+    doc.id,
+  );
   const suggestion = await ctx.audit.insert("doc_suggestion", {
     docId: doc.id,
     authorId: ctx.actor.id,

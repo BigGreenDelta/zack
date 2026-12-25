@@ -8,6 +8,7 @@ import {
   translator,
 } from "@zack/i18n";
 import { describeField, describeValues } from "../fields/history";
+import { describeGroups } from "../groups/history";
 import { readerZone } from "../i18n/zone";
 import { priorityKey, sideKey, statusKey, weightKey } from "../tasks/labels";
 import { type Actor, type Project, taskId } from "../tasks/model";
@@ -201,6 +202,8 @@ export function describe(
   const before = event.before as Snapshot | null;
   const after = event.after as Snapshot | null;
   const row = after ?? before ?? {};
+  if (/^(group|access)\./.test(event.op))
+    return describeGroups(event.op, before, after, language);
 
   const taskTarget = (): Description["target"] => {
     const num = typeof row.num === "number" ? row.num : undefined;

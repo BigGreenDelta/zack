@@ -1,6 +1,7 @@
 import { and, desc, eq, gte, isNull, lte, or } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { z } from "zod";
+import { renameInJson } from "../acl/names.ts";
 import { isAreaOn, readAreas } from "../areas.ts";
 import { requireRecordChange, visibleReference } from "../db/record-areas.ts";
 import * as s from "../db/schema.ts";
@@ -120,6 +121,7 @@ export async function renamePortfolioProject(
     .update(s.relayMessage)
     .set({ channel: to })
     .where(eq(s.relayMessage.channel, from));
+  await renameInJson(ctx.db, fromSlug, toSlug);
 }
 const linkList = defineOp({
   name: "link.list",

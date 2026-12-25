@@ -31,6 +31,7 @@ export const fieldLimits = {
   /** A person's, an agent's or a token's name. */
   displayName: 120,
   projectName: 120,
+  groupName: 40,
   clientName: 120,
   invoiceRef: 120,
   answerOption: 120,

@@ -8,6 +8,7 @@ import {
   normalizeOpError,
   type OpContext,
   OpError,
+  readAs,
   requireAccess,
 } from "@zack/core";
 import { getSessionCookie } from "better-auth/cookies";
@@ -219,6 +220,9 @@ export function createRelayHandler(runtime: () => Promise<RelayRuntime>) {
         connectionId: who.connectionId,
         now: new Date(),
       };
+      // Every read of a chat has the reader's own rights.
+      const own = <T>(run: (ctx: RelayContext) => Promise<T>) =>
+        readAs(ctx, (db) => run({ ...ctx, db }));
       const url = new URL(request.url);
       const query = (name: string) => text(url.searchParams.get(name));
       const route = `${request.method} ${path.replace(/^\/+|\/+$/g, "")}`;
@@ -226,11 +230,15 @@ export function createRelayHandler(runtime: () => Promise<RelayRuntime>) {
         case "POST send": {
           requireAccess(who, "relay send", "write");
           const input = await jsonBody(request);
-          const message = await sendRelayMessage(ctx, {
+          const to = {
             to: text(input.to),
             channel: text(input.channel),
             task:
               typeof input.task === "number" ? input.task : text(input.task),
+          };
+          await own((ctx) => resolveRelayTarget(ctx, to));
+          const message = await sendRelayMessage(ctx, {
+            ...to,
             body: input.body,
             replyToId: text(input.replyToId),
             metadata: input.metadata,
@@ -239,7 +247,7 @@ export function createRelayHandler(runtime: () => Promise<RelayRuntime>) {
         }
         case "GET channels": {
           requireAccess(who, "relay channels", "read");
-          const result = await listRelayChannels(ctx);
+          const result = await own(listRelayChannels);
           return ok({
             ...result,
             actors: result.actors.map((a) => ({
@@ -251,31 +259,35 @@ export function createRelayHandler(runtime: () => Promise<RelayRuntime>) {
         case "GET messages": {
           requireAccess(who, "relay messages", "read");
           return ok(
-            await listRelayMessages(ctx, {
-              channel: query("channel"),
-              with: query("with"),
-              since: query("since"),
-              before: query("before"),
-              limit: Number(query("limit") ?? 50),
-            }),
+            await own((ctx) =>
+              listRelayMessages(ctx, {
+                channel: query("channel"),
+                with: query("with"),
+                since: query("since"),
+                before: query("before"),
+                limit: Number(query("limit") ?? 50),
+              }),
+            ),
           );
         }
         case "POST messages": {
           requireAccess(who, "relay messages", "read");
           const input = await jsonBody(request);
           return ok(
-            await listRelayMessages(ctx, {
-              channel: text(input.channel),
-              with: text(input.with),
-              since: text(input.since),
-              before: text(input.before),
-              limit: typeof input.limit === "number" ? input.limit : 50,
-            }),
+            await own((ctx) =>
+              listRelayMessages(ctx, {
+                channel: text(input.channel),
+                with: text(input.with),
+                since: text(input.since),
+                before: text(input.before),
+                limit: typeof input.limit === "number" ? input.limit : 50,
+              }),
+            ),
           );
         }
         case "GET unread": {
           requireAccess(who, "relay unread", "read");
-          return ok({ unread: await listRelayUnread(ctx) });
+          return ok({ unread: await own(async (ctx) => listRelayUnread(ctx)) });
         }
         case "POST read": {
           requireAccess(who, "relay read", "write");
@@ -316,10 +328,15 @@ async function stream(
   const channel =
     filter.channel || filter.with
       ? (
-          await resolveRelayTarget(ctx, {
-            to: filter.with,
-            channel: filter.with ? undefined : filter.channel,
-          })
+          await readAs(ctx, (db) =>
+            resolveRelayTarget(
+              { ...ctx, db },
+              {
+                to: filter.with,
+                channel: filter.with ? undefined : filter.channel,
+              },
+            ),
+          )
         ).channel
       : null;
   if (channel && !canSeeChannel(ctx.actor.id, channel))
@@ -353,10 +370,12 @@ async function stream(
   // Establish the starting cursor before subscribing, then catch up from
   // it after subscribing. Commits in either gap are included. Bus events
   // are wakeups only: their publication order is independent of commit order.
-  let cursor = await relayTail(
-    ctx,
-    text(request.headers.get("last-event-id")),
-    filter.since,
+  let cursor = await readAs(ctx, (db) =>
+    relayTail(
+      { ...ctx, db },
+      text(request.headers.get("last-event-id")),
+      filter.since,
+    ),
   );
   const filters = { channel, senderId: fromId };
   let pending = false;
@@ -479,7 +498,9 @@ async function readBacklog(
     const limit = Math.min(relayPageLimit, relayBacklogCap - backlog.length);
     // The filters are in the query, so the last row is the last one sent:
     // a client that reconnects from it resumes exactly there.
-    const page = await relayBacklog(ctx, { since: cursor, ...filter, limit });
+    const page = await readAs(ctx, (db) =>
+      relayBacklog({ ...ctx, db }, { since: cursor, ...filter, limit }),
+    );
     backlog.push(...page);
     if (page.length < limit) return { backlog, truncated: false };
     if (backlog.length >= relayBacklogCap) return { backlog, truncated: true };

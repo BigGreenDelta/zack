@@ -5,6 +5,8 @@ import { fieldLimits } from "@zack/core/text-limits";
 import { t as translate } from "@zack/i18n";
 import { type FormEvent, useEffect, useId, useState } from "react";
 import { accessLevelKey } from "../access/copy";
+import { agentProjectsQuery, type Choice } from "../groups/agent-model";
+import { ConnectProjects, projectsKnown } from "../groups/ConnectProjects";
 import { type PlainKey, useLanguage, useT } from "../i18n";
 import { ApiError, errorText, op, opQuery } from "../lib/api";
 import { useSignOut } from "../lib/sign-out";
@@ -146,6 +148,9 @@ function Consent({ request, name }: { request: RequestRef; name: string }) {
   const [agentName, setAgentName] = useState("");
   const [access, setAccess] = useState<Access>("work");
   const [days, setDays] = useState<number | null>(90);
+  /** Undefined until the person chooses: then nothing changes. */
+  const [projects, setProjects] = useState<Choice>();
+  const own = useQuery(agentProjectsQuery(agent || undefined));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [done, setDone] = useState<null | {
@@ -160,6 +165,10 @@ function Consent({ request, name }: { request: RequestRef; name: string }) {
     setDays(info.data.days);
   }, [info.data]);
   const nameId = useId();
+  const pickAgent = (next: string) => {
+    setAgent(next);
+    setProjects(undefined);
+  };
 
   if (info.error)
     return (
@@ -232,6 +241,7 @@ function Consent({ request, name }: { request: RequestRef; name: string }) {
               access,
               days: days as 1 | 30 | 90 | null,
               ...(agent ? { agent } : { name: agentName.trim() || undefined }),
+              projects,
             }
           : {}),
       });
@@ -328,7 +338,7 @@ function Consent({ request, name }: { request: RequestRef; name: string }) {
             type="radio"
             name="agent"
             checked={agent === ""}
-            onChange={() => setAgent("")}
+            onChange={() => pickAgent("")}
             className="accent-[var(--color-strom)]"
           />
           <span className="text-body">{t("webAccess.connectNewAgent")}</span>
@@ -356,7 +366,7 @@ function Consent({ request, name }: { request: RequestRef; name: string }) {
               type="radio"
               name="agent"
               checked={agent === item.handle}
-              onChange={() => setAgent(item.handle)}
+              onChange={() => pickAgent(item.handle)}
               className="accent-[var(--color-strom)]"
             />
             <span className="min-w-0 text-body break-words">
@@ -394,6 +404,8 @@ function Consent({ request, name }: { request: RequestRef; name: string }) {
         ))}
       </fieldset>
 
+      <ConnectProjects query={own} value={projects} onChange={setProjects} />
+
       <fieldset className="mt-5">
         <legend className="mb-2 text-meta font-semibold text-text">
           {t("webAccess.connectHowLong")}
@@ -426,7 +438,7 @@ function Consent({ request, name }: { request: RequestRef; name: string }) {
           variant="primary"
           size="lg"
           // An empty name takes the harness name on the server.
-          disabled={busy}
+          disabled={busy || !projectsKnown(own)}
           onClick={() => void decide("approve")}
         >
           {t("webAccess.connectApprove")}

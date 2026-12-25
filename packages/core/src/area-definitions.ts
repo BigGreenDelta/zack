@@ -156,6 +156,7 @@ export function disabledAreaMessage(area: Area, language: Language) {
 // The namespace is the first segment, including for single-word operations.
 export const operationNamespaces = {
   core: [
+    "access",
     "actor",
     "agent",
     "ai",
@@ -166,6 +167,7 @@ export const operationNamespaces = {
     "docs",
     "field",
     "file",
+    "group",
     "history",
     "inbox",
     "invite",

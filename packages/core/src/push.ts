@@ -2,6 +2,7 @@ import { createECDH, createHash } from "node:crypto";
 import type { Language } from "@zack/i18n";
 import { and, eq, isNull } from "drizzle-orm";
 import { sendNotification, WebPushError } from "web-push";
+import { mayPush, readFor } from "./acl/recipients.ts";
 import type { Db } from "./db/index.ts";
 import * as s from "./db/schema.ts";
 import { languageOfActor } from "./language.ts";
@@ -201,15 +202,14 @@ export async function sendPush(
   if (!person) return;
   const language = await languageOfActor(db, person);
   const text = typeof message === "function" ? message(language) : message;
+  if (!(await mayPush(db, actorId, text.tag))) return;
   // The badge is the number of cards in the pile (inbox-cards.ts), the same
   // waiting cards the listing slices, without reading a record row. Loaded
   // lazily: the listing lives with the operations, which send pushes.
   const { countWaitingInbox } = await import("./ops/collaboration.ts");
-  const unread = await countWaitingInbox({
-    db,
-    actor: person,
-    now: new Date(),
-  });
+  const unread = await readFor(db, actorId, (db) =>
+    countWaitingInbox({ db, actor: person, now: new Date() }),
+  );
   const payload = JSON.stringify({
     web_push: 8030,
     notification: {

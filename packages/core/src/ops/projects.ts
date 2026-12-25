@@ -16,6 +16,7 @@ import {
   sql,
 } from "drizzle-orm";
 import { z } from "zod";
+import { openToEveryone } from "../acl/rights.ts";
 import { guardAgentPage } from "../agent-page.ts";
 import { isAreaOn, readAreas, requireEnabled } from "../areas.ts";
 import type { Db } from "../db/index.ts";
@@ -581,10 +582,20 @@ const update = defineOp({
     before: projectRef.optional().describe("Place before this sibling slug."),
     after: projectRef.optional().describe("Place after this sibling slug."),
     newSlug: slug.optional().describe("New project slug."),
+    openToEveryone,
   }),
   async handler(
     ctx,
-    { slug, newSlug, parent, before, after, client, ...values },
+    {
+      slug,
+      newSlug,
+      parent,
+      before,
+      after,
+      client,
+      openToEveryone: _open,
+      ...values
+    },
   ) {
     if (
       [

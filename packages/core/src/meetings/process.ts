@@ -1,5 +1,7 @@
 import { formatDate, type Language, t } from "@zack/i18n";
 import { and, desc, eq, inArray, isNull, ne, sql } from "drizzle-orm";
+import { asServer } from "../acl/identity.ts";
+import { readFor } from "../acl/recipients.ts";
 import { queueSignal } from "../agent-signals.ts";
 import {
   extractBatches,
@@ -121,8 +123,15 @@ export async function extractMeeting(
   let result: ExtractionResult | undefined;
   if (meeting && "extractor" in model) {
     try {
-      const { projects, ...work } = await catalog(ctx.db, ctx.now);
-      const previous = await previousMeeting(ctx.db, meeting, meeting.ownerId);
+      const { projects, ...work } = await catalog(
+        ctx.db,
+        ctx.now,
+        meeting.ownerId,
+        meeting.projectId,
+      );
+      const previous = await readFor(ctx.db, meeting.ownerId, (db) =>
+        previousMeeting(db, meeting, meeting.ownerId),
+      );
       const handles = new Map(
         (
           await ctx.db
@@ -146,7 +155,11 @@ export async function extractMeeting(
             ...(person.external ? { external: true } : {}),
           })),
           previousOpen: previous
-            ? (await meetingTasks(ctx.db, previous))
+            ? (
+                await readFor(ctx.db, meeting.ownerId, (db) =>
+                  meetingTasks(db, previous),
+                )
+              )
                 .filter((task) => task.status !== "done")
                 .map(({ num, title, assignee }) => ({ num, title, assignee }))
             : [],
@@ -342,7 +355,12 @@ export async function applyResult(
   const db = ctx.db;
   // Notes written into a shared proposal follow the workspace language.
   const language = await resolvedWorkspaceLanguage(db);
-  const { projects } = await catalog(db, ctx.now);
+  const { projects, openTasks } = await catalog(
+    db,
+    ctx.now,
+    meeting.ownerId,
+    meeting.projectId,
+  );
   const bySlug = new Map(projects.map((project) => [project.slug, project]));
   const actorRows = await db
     .select()
@@ -387,10 +405,13 @@ export async function applyResult(
   }
   const meetingProject = projects.find((project) => project.id === projectId);
 
-  const known = await db
-    .select()
-    .from(s.meetingProposal)
-    .where(eq(s.meetingProposal.meetingId, meeting.id));
+  // All of them: one out of the reader's sight is not proposed again either.
+  const known = await asServer(db, () =>
+    db
+      .select()
+      .from(s.meetingProposal)
+      .where(eq(s.meetingProposal.meetingId, meeting.id)),
+  );
   const keys = new Set(known.map((row) => `${row.kind}:${row.key}`));
   // The tasks this meeting already became are not talked about "again".
   const own = new Set(known.flatMap((row) => (row.taskId ? [row.taskId] : [])));
@@ -401,10 +422,13 @@ export async function applyResult(
     keys.add(`${kind}:${key}`);
     titles.add(`${kind}:${titleKey}`);
   };
-  const open = await db
-    .select()
-    .from(s.task)
-    .where(inArray(s.task.status, [...openStates]));
+  const readable = new Set(openTasks.map(({ num }) => num));
+  const open = (
+    await db
+      .select()
+      .from(s.task)
+      .where(inArray(s.task.status, [...openStates]))
+  ).filter(({ num }) => readable.has(num));
   const openByTitle = new Map(
     open.map((task) => [normalizeEvidence(task.title), task]),
   );

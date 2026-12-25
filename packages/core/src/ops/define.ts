@@ -1,5 +1,6 @@
 import type { Language } from "@zack/i18n";
 import { z } from "zod";
+import type { TokenLimit } from "../acl/tokens.ts";
 import type { Extractor } from "../ai/index.ts";
 import type { MemoryModel } from "../ai/memory.ts";
 import type { Transcriber } from "../ai/transcribe.ts";
@@ -23,6 +24,8 @@ export type OpContext = {
   cliVersion?: string;
   now: Date;
   clock?: () => Date;
+  /** Set for reads: waits without holding the read's transaction open. */
+  pause?: <T>(wait: () => Promise<T>) => Promise<T>;
   signal?: AbortSignal;
   revalidate?: () => Promise<void>;
   readonly?: boolean;
@@ -38,6 +41,8 @@ export type OpContext = {
    * `zk_` token. Checked by `permits` in access.ts.
    */
   scopes?: readonly string[];
+  /** The limit of the token a request came with (acl/tokens.ts), if any. */
+  tokenLimit?: TokenLimit;
   /** The agent connection a request came through, if any. */
   connectionId?: string;
   harnessSession?: string;

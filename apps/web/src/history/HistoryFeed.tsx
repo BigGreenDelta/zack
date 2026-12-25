@@ -7,6 +7,7 @@ import {
 import { useNavigate } from "@tanstack/react-router";
 import { formatDate, type Language, t as translate } from "@zack/i18n";
 import { memo, useMemo, useState } from "react";
+import { useTokenEnd } from "../agents/BotToken";
 import { type PlainKey, useLanguage, useT } from "../i18n";
 import { readerZone } from "../i18n/zone";
 import { errorText, op, opQuery } from "../lib/api";
@@ -110,8 +111,11 @@ const Entry = memo(function Entry({
     event.entity !== "agent_run" &&
     event.entity !== "source";
   // An automatic entry says so itself.
-  const via =
-    !automatic && viaKey[event.via] ? t(viaKey[event.via]) : undefined;
+  const via = event.through
+    ? t("botToken.through", { name: event.through })
+    : !automatic && viaKey[event.via]
+      ? t(viaKey[event.via])
+      : undefined;
   const owner = event.forOwnerId && actors.byId.get(event.forOwnerId)?.name;
   const delegation =
     event.forOwnerId &&
@@ -134,9 +138,11 @@ const Entry = memo(function Entry({
         (event.via === "system" ? "Zack" : t("webHistory.someone"))}
     </span>
   );
+  const tokenEnd = useTokenEnd(event.tokenEnds);
   const meta = [
     reverted && t("webHistory.revertedBadge"),
     description.detail,
+    event.tokenEnds && t("botToken.until", { date: tokenEnd }),
     via,
   ].filter(Boolean);
   const showChange = t(

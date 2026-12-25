@@ -1,6 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { useRef, useState } from "react";
+import { VisibleTo } from "../groups/VisibleTo";
 import { useT } from "../i18n";
 import { useFocusBack } from "../lib/draft";
 import { inputLimit } from "../lib/limits";
@@ -195,6 +196,7 @@ export function ProjectHeader({
             </span>
             <ProjectHealthPicker project={project} />
             <ProjectDocs project={project} />
+            <VisibleTo project={project} />
           </MetaLine>
         }
         tabs={

@@ -6,6 +6,7 @@
  */
 import { and, asc, eq, inArray, isNull, or, type SQL, sql } from "drizzle-orm";
 import { z } from "zod";
+import { refuseHiddenValues } from "../acl/fields.ts";
 import type { Db } from "../db/index.ts";
 import * as s from "../db/schema.ts";
 import {
@@ -407,6 +408,10 @@ export async function planTaskFieldRemoval(
     .select()
     .from(taskField)
     .where(inArray(taskField.projectId, projectIds));
+  await refuseHiddenValues(
+    ctx.db,
+    sql`(v.task_id = any(${sql.param(`{${taskIds}}`)}::uuid[]) or v.field_id = any(${sql.param(`{${fields.map(({ id }) => id)}}`)}::uuid[]))`,
+  );
   const values = await ctx.db
     .select()
     .from(taskFieldValue)
@@ -622,6 +627,11 @@ const update = defineOp({
         moves.set(old, null);
       } else if (name !== old) moves.set(old, name);
     }
+    if (moves.size)
+      await refuseHiddenValues(
+        ctx.db,
+        sql`v.field_id = ${field.id} and v.value in ${[...moves.keys()]}`,
+      );
     const used = moves.size
       ? await ctx.db
           .select({ value: taskFieldValue, num: s.task.num })

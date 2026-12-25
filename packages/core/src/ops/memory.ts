@@ -16,6 +16,12 @@ import {
   sql,
 } from "drizzle-orm";
 import { z } from "zod";
+import {
+  hidesFrom,
+  quotableOn,
+  readFor,
+  sameReaders,
+} from "../acl/recipients.ts";
 import { guardAgentPage } from "../agent-page.ts";
 import {
   type FactSource,
@@ -1221,6 +1227,7 @@ async function factSources(ctx: RunContext, doc: Doc): Promise<FactSource[]> {
               inArray(s.task.num, [...nums].sort((a, b) => a - b).slice(0, 10)),
               ne(s.task.status, "trash"),
               vis.canSeeTask(),
+              quotableOn("task", s.task.id, doc.id),
             ),
           )
       : [],
@@ -1228,7 +1235,12 @@ async function factSources(ctx: RunContext, doc: Doc): Promise<FactSource[]> {
       ? ctx.db
           .select()
           .from(s.source)
-          .where(inArray(s.source.id, take(cited.source, 5)))
+          .where(
+            and(
+              inArray(s.source.id, take(cited.source, 5)),
+              quotableOn("source", s.source.id, doc.id),
+            ),
+          )
       : [],
     cited.comment.size
       ? ctx.db
@@ -1238,6 +1250,7 @@ async function factSources(ctx: RunContext, doc: Doc): Promise<FactSource[]> {
           .where(
             and(
               inArray(s.comment.id, take(cited.comment, 5)),
+              quotableOn("comment", s.comment.id, doc.id),
               ne(s.task.status, "trash"),
               vis.canSeeTask(),
             ),
@@ -1251,6 +1264,7 @@ async function factSources(ctx: RunContext, doc: Doc): Promise<FactSource[]> {
           .where(
             and(
               inArray(s.docEntry.id, take(cited.entry, 5)),
+              quotableOn("doc_entry", s.docEntry.id, doc.id),
               eq(s.docEntry.reviewState, "accepted"),
               vis.canSeeDoc(),
             ),
@@ -1322,7 +1336,10 @@ export async function runMemoryUpkeep(
     (!prior && (!options.scheduled || hour >= settings.upkeepHourBerlin));
   const summary = runPass
     ? await upkeepPass(ctx, settings, !options.scheduled)
-    : ((prior?.summary as UpkeepSummary | undefined) ?? null);
+    : // It names pages of every project.
+      ctx.via !== "system" && (await hidesFrom(ctx.db, ctx.actor.id))
+      ? null
+      : ((prior?.summary as UpkeepSummary | undefined) ?? null);
   if (runPass && summary) {
     if (prior)
       await ctx.db
@@ -1640,6 +1657,8 @@ async function upkeepPass(
     const first = byId.get(pair.a);
     const second = byId.get(pair.b);
     if (!first || !second) continue;
+    // A proposal puts the text of one page on the other.
+    if (!(await sameReaders(ctx.db, first.id, second.id))) continue;
     if (
       autoMergesRemaining > 0 &&
       (await tryDeterministicMerge(ctx, first.id, second.id))
@@ -1875,90 +1894,101 @@ async function deliverDigests(
         ? or(eq(s.doc.ownerId, person.id), isNull(s.doc.ownerId))
         : eq(s.doc.ownerId, person.id);
     const take = digestMaxLines + 1;
-    const [suggestions, drafts, stale, unbacked, dormant] = await Promise.all([
-      ctx.db
-        .select({
-          id: s.docSuggestion.id,
-          slug: s.doc.slug,
-          title: s.doc.title,
-          author: s.actor.handle,
-          merge: s.docSuggestion.mergeDocId,
-          correction: s.docSuggestion.correction,
-        })
-        .from(s.docSuggestion)
-        .innerJoin(s.doc, eq(s.doc.id, s.docSuggestion.docId))
-        .innerJoin(s.actor, eq(s.actor.id, s.docSuggestion.authorId))
-        .where(
-          and(
-            vis.canSeeDoc(),
-            eq(s.docSuggestion.recipientId, person.id),
-            isNull(s.docSuggestion.resolvedAt),
-            not(suggestionHadCard()),
-            isNull(s.doc.archivedAt),
-          ),
-        )
-        // The night's corrections first, then the newest.
-        .orderBy(
-          sql`${s.docSuggestion.correction} is null`,
-          desc(s.docSuggestion.createdAt),
-        )
-        .limit(take),
-      ctx.db
-        .select({
-          slug: s.doc.slug,
-          title: s.doc.title,
-          author: s.actor.handle,
-        })
-        .from(s.doc)
-        .innerJoin(s.actor, eq(s.actor.id, s.doc.createdBy))
-        .where(
-          and(
-            vis.canSeeDoc(),
-            owns,
-            eq(s.doc.draft, true),
-            isNull(s.doc.archivedAt),
-          ),
-        )
-        .orderBy(desc(s.doc.createdAt))
-        .limit(take),
-      ctx.db
-        .select()
-        .from(s.doc)
-        .where(
-          and(
-            vis.canSeeDoc(),
-            owns,
-            isNotNull(s.doc.staleFlaggedAt),
-            isNull(s.doc.fadedAt),
-            isNull(s.doc.archivedAt),
-            eq(s.doc.draft, false),
-          ),
-        )
-        .orderBy(s.doc.staleFlaggedAt)
-        .limit(take),
-      // What the source check could not back, until the page changes.
-      ctx.db
-        .select({ slug: s.doc.slug, title: s.doc.title, flag: s.doc.factFlag })
-        .from(s.doc)
-        .where(
-          and(
-            vis.canSeeDoc(),
-            owns,
-            isNotNull(s.doc.factFlag),
-            gte(s.doc.factCheckedAt, s.doc.updatedAt),
-            isNull(s.doc.archivedAt),
-          ),
-        )
-        .orderBy(desc(s.doc.factCheckedAt))
-        .limit(take),
-      person.id === workspaceOwner?.id
-        ? ctx.db
-            .select({ slug: s.project.slug, name: s.project.name })
-            .from(s.project)
-            .where(and(vis.canSeeProject(), gte(s.project.dormantAt, since)))
-            .limit(take)
-        : [],
-    ]);
+    const [suggestions, drafts, stale, unbacked, dormant] = await readFor(
+      ctx.db,
+      person.id,
+      (db) =>
+        Promise.all([
+          db
+            .select({
+              id: s.docSuggestion.id,
+              slug: s.doc.slug,
+              title: s.doc.title,
+              author: s.actor.handle,
+              merge: s.docSuggestion.mergeDocId,
+              correction: s.docSuggestion.correction,
+            })
+            .from(s.docSuggestion)
+            .innerJoin(s.doc, eq(s.doc.id, s.docSuggestion.docId))
+            .innerJoin(s.actor, eq(s.actor.id, s.docSuggestion.authorId))
+            .where(
+              and(
+                vis.canSeeDoc(),
+                eq(s.docSuggestion.recipientId, person.id),
+                isNull(s.docSuggestion.resolvedAt),
+                not(suggestionHadCard()),
+                isNull(s.doc.archivedAt),
+              ),
+            )
+            // The night's corrections first, then the newest.
+            .orderBy(
+              sql`${s.docSuggestion.correction} is null`,
+              desc(s.docSuggestion.createdAt),
+            )
+            .limit(take),
+          db
+            .select({
+              slug: s.doc.slug,
+              title: s.doc.title,
+              author: s.actor.handle,
+            })
+            .from(s.doc)
+            .innerJoin(s.actor, eq(s.actor.id, s.doc.createdBy))
+            .where(
+              and(
+                vis.canSeeDoc(),
+                owns,
+                eq(s.doc.draft, true),
+                isNull(s.doc.archivedAt),
+              ),
+            )
+            .orderBy(desc(s.doc.createdAt))
+            .limit(take),
+          db
+            .select()
+            .from(s.doc)
+            .where(
+              and(
+                vis.canSeeDoc(),
+                owns,
+                isNotNull(s.doc.staleFlaggedAt),
+                isNull(s.doc.fadedAt),
+                isNull(s.doc.archivedAt),
+                eq(s.doc.draft, false),
+              ),
+            )
+            .orderBy(s.doc.staleFlaggedAt)
+            .limit(take),
+          // What the source check could not back, until the page changes.
+          db
+            .select({
+              slug: s.doc.slug,
+              title: s.doc.title,
+              flag: s.doc.factFlag,
+            })
+            .from(s.doc)
+            .where(
+              and(
+                vis.canSeeDoc(),
+                owns,
+                isNotNull(s.doc.factFlag),
+                gte(s.doc.factCheckedAt, s.doc.updatedAt),
+                isNull(s.doc.archivedAt),
+              ),
+            )
+            .orderBy(desc(s.doc.factCheckedAt))
+            .limit(take),
+          person.id === workspaceOwner?.id
+            ? db
+                .select({ slug: s.project.slug, name: s.project.name })
+                .from(s.project)
+                .where(
+                  and(vis.canSeeProject(), gte(s.project.dormantAt, since)),
+                )
+                .limit(take)
+            : [],
+        ]),
+    );
     const personLanguage = await languageOfActor(ctx.db, person);
     const candidates: Omit<s.MemoryDigestLine, "id">[] = [
       ...suggestions.map((row) => {

@@ -25,6 +25,64 @@ Never add files to `packages/core/src/db/migrations`: that numbering is the auth
 
 At startup the author's migrations run first and ours right after, under the same lock. A new database gets all of the author's migrations before our first one; an existing one gets them interleaved over time. Write ours so that both orders work: add our own tables, and avoid altering the author's. The production build copies both folders. If you set `ZACK_MIGRATIONS_DIR`, our folder must sit beside it, with `-ours` added to its name.
 
+## Hidden projects
+
+PostgreSQL itself hides projects from people and agents who may not see them. Nothing is closed as long as no group has a project. The workspace owner sets up groups in the browser: Settings, Workspace, Groups.
+
+| What                        | Where                                                                    |
+| --------------------------- | ------------------------------------------------------------------------ |
+| Who may see what            | `ours_group`, `ours_group_member`, `ours_group_project`, `ours_agent_set`, `ours_agent_project` |
+| The rules                   | `packages/core/src/acl/install.ts`, rebuilt at every start, after both migration folders |
+| The caller of one operation | `packages/core/src/acl/identity.ts`, called in `ops/index.ts`             |
+| Changing groups             | `packages/core/src/ops/groups.ts`, for the workspace owner in person, never through an agent |
+| After every write           | `packages/core/src/acl/rights.ts`, called in `ops/index.ts`: who gained or lost a project |
+| An agent's projects         | `packages/core/src/ops/agent-projects.ts`: chosen on the connect screen or the Agents page |
+| What such an agent may write | the list in `packages/core/src/acl/agents.ts`                            |
+| The screen                  | `apps/web/src/groups`, and the line "Visible to" on a project's page     |
+| What the server sends or reads on its own | `packages/core/src/acl/recipients.ts`: pushes, Slack, chat, digests, what a model is shown |
+| A limited token for a bot   | `packages/core/src/acl/tokens.ts`, `apps/web/src/agents/BotToken.tsx`     |
+| Tests                       | `packages/core/test/hidden-projects`: every operation, called by people who may not see a project |
+
+- A project without a group is open to everyone. A subproject's own groups replace its parent's. The workspace owner sees everything.
+- A write that would make a closed project, or anything in it, visible to everyone is refused and names the projects. This holds for every operation, an undo too: the database notes each row that leaves the closed projects (`opening` in `install.ts`). The workspace owner repeats the call with `openToEveryone: true`, which every write accepts; the browser asks first. Nobody else can.
+- So a member cannot move a task or page from a closed project to an open one. Between closed projects, and from an open to a closed one, they can.
+- Moving a project so that other people see it than before, more or fewer, is for the workspace owner. So is undoing such a move.
+- "In person" means no agent, no agent connection, no Slack and nothing an agent prepared. A personal token of the owner counts as the owner: a script or an agent that was given this token can change groups. Do not give it to an agent.
+- For a chat bot, a person makes a token with "Only my inbox" on the Agents page. It reads that person's inbox and answers in their name, and ends after 90 days (one year at most) or with "End now". It is refused everywhere else: `authenticateToken` rejects it unless the caller asks for limited tokens, and only `/api/v1/op/<name>` does. A new address is closed to it without any change.
+- What such a token may call is the list `presets` in `acl/tokens.ts`. It sees only what is open: `inbox.list` without `cleared`, and `request.list` only with `open` set to true and no other field than `id`, `before` and `limit`. A task or page it can read only while an open inbox item is about it. It cannot give a credential or approve the release of a key. It can approve every other request in the inbox.
+- What a stolen token is worth: the text of that person's open items, the names of the keys on an open key review, and answers in their name. An answer is free text to an agent that has the person's rights, so a thief can steer that agent through an open question ("look at page X and quote it"). That is the purpose of the token and cannot be closed. End a lost token at once.
+- History shows when a limited token ends, and the token's name on every entry made through it, to everyone who may read that entry. Choose a name that others may see.
+- An older image refuses such a token, because it is one character longer than the author's.
+- Every change of rights is in the history of the workspace owner, and not of the owner's agents. It ends the open live streams and waits of the people concerned, so they load everything again.
+- Someone from whom nothing is hidden also reads old history entries whose project is no longer known. Someone from whom a project is hidden does not.
+- An agent sees what its person sees, or only the projects its person chose. It never has more than its person, whatever was chosen. The workspace owner can take projects away from anybody's agent, not add any.
+- The choice belongs to the agent, so all its connections and tokens share it. It works at once, also for open streams and waits.
+- An agent with projects of its own may write only with the operations listed in `acl/agents.ts`. A new operation of the author's is refused for it until it is added there. Content without a project (loose tasks, clients, playbooks) it can read, not change.
+- Pushes, Slack messages, chat, digests and AI jobs follow the groups. The server asks `mayRead` before it tells someone, and reads with `readFor` as the person it works for.
+- A new kind of push must be added to `tags` in `acl/recipients.ts`, with what it is about. Until then it goes only to people from whom nothing is hidden. A test names every tag in the source that is missing.
+- A new job for a model must read with `readFor`. What a model finds in a source of a closed project stays in that project (`acl/extraction.ts`).
+- Code that runs an operation without `callOp` or `invokeOp`, as `slack/task.ts` does, needs `actAs` around it. Without it the full rights of the server apply.
+- An address is unique in the whole workspace. If a hidden project or page holds it, a new one gets `-2` at the end. A rename is refused with "Choose another address.", whoever holds it (`acl/address.ts`).
+- Who loses a project also loses the stored answers of their last calls (`acl/loss.ts`). A retry of such a call is refused and writes nothing.
+- These stay visible on purpose: gaps in the numbers of tasks and ideas, text that people type into open pages, rooms or shared Slack threads, and Slack messages sent before a change of rights.
+- Keep `groupOps` and `agentProjectOps` last in the list of operations in `ops/index.ts`.
+- The desktop app has no screen for groups.
+- The rules follow foreign keys. A new table is covered at the next start if it has a primary key of one column and a key of one column to a project, task, page or another covered table. A reference kept as text is not covered: add it in `install.ts`, as the page of an inbox card is (`card`).
+- A custom field's value belongs to its task and to its field, and shows only to those who see both projects: a task keeps the values of a project it has left. A step that would delete or orphan a value its caller cannot see (deleting the task, removing a choice, undoing either) is refused (`acl/fields.ts`).
+- A card about a page is seen only by those who may read the page. If the page's owner may not, suggestions and reports go to the workspace owner (`pageRecipient` in `ops/page-notices.ts`).
+- Reading a page is enough to suggest a change or to report it, also for an agent that may only view. Custom fields themselves are not for agents with projects of their own; they may set values.
+- A name inside a JSON column has no key either. Rows that name a record there (a meeting's proposals, suggestions for the portfolio, the card about someone switched off) are hidden with it, and so is their history: `naming` in `install.ts`. A model's suggestions on a source and ids kept in JSON are taken out of each answer (`conceal` in `acl/identity.ts`). `stored-json.test.ts` fails for a new JSON column until it has a decision.
+- A meeting is compared only with the tasks its owner may see. Deleting or skipping a meeting of a closed project also deletes the portfolio suggestions made from it.
+- Two tables that refer to each other stop the start with "circular keys". Add one of the two keys to `pointers` in `install.ts`.
+- A deletion is refused when it would open something: a row that outlives its closed project or asset would belong to nothing, so everyone could read it. The refusal names what to move first (`packages/core/src/acl/deletions.ts`). Which rows, the foreign keys say: a new table is covered too. Tables whose rows may stay behind are listed as `personal` and `derived` in `install.ts`.
+- An answer never carries the id of a hidden record another one points at: the columns in `pointers` come back as null.
+- The rules add two columns to the author's `event` table, `acl_refs` and `acl_projects`.
+- The database login must be a superuser, as in the usual container. Otherwise the start stops and prints the statements a superuser has to run once. They count for one database, not for the whole server: after a restore into a new database, run them there again.
+- `ZACK_ACL=off` starts without the rules, as an emergency exit. It refuses to start while a group or an agent with projects of its own exists.
+- An image from before the rules still starts on the same database, but it shows every project to everyone.
+- A start with nothing to migrate replaces the rules in one step, so another server on the same database keeps working. A start that migrates takes them off first: stop the other server before it.
+- Before you restore a dump on a new server, run `create role zack_member nologin;`.
+
 ## Merge a release from the author
 
 1. Fetch the author's repository, make a branch from our `main` and merge the release into it. Merge, do not rebase.

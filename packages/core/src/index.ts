@@ -1,4 +1,8 @@
 export { browserOnly, permits, requireAccess, scopesFor } from "./access.ts";
+export { actAs, mayHear, readAs } from "./acl/identity.ts";
+export { readPulse } from "./acl/pulse.ts";
+export { mayRead, nobody, readFor } from "./acl/recipients.ts";
+export { rightsChanged } from "./acl/rights.ts";
 export { agentPageSlug, ensureAgentPage } from "./agent-page.ts";
 export { settleStale } from "./ai/budget.ts";
 export type {
@@ -113,7 +117,6 @@ export {
 } from "./ops/requests.ts";
 export { sendWorkNotices, type WorkNotice } from "./ops/runner-delivery.ts";
 export { resumeSources, startJobs } from "./ops/sources.ts";
-export { readPulse } from "./ops/system.ts";
 export type { SlackReceipt } from "./slack-health.ts";
 export {
   GERMAN_STATES,

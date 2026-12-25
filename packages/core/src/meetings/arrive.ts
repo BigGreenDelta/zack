@@ -1,6 +1,8 @@
 import { createHash } from "node:crypto";
 import { formatDate, type Language, t } from "@zack/i18n";
 import { and, asc, eq, inArray, isNull, lt, ne, or, sql } from "drizzle-orm";
+import { asServer } from "../acl/identity.ts";
+import { releaseSource } from "../acl/names.ts";
 import { isAreaOn } from "../areas.ts";
 import { type Db, writeTransaction } from "../db/index.ts";
 import * as s from "../db/schema.ts";
@@ -681,7 +683,7 @@ export async function scrubHistory(
     sql.raw(
       `case when jsonb_typeof(${column}) = 'object' then ${column} - '${field}' else ${column} end`,
     );
-  await db.execute(sql`
+  const scrub = sql`
     update ${s.event} set
       before = case when ${s.event.entityId} = ${id} then ${strip("before")} else before end,
       after = case when ${s.event.entityId} = ${id} then ${strip("after")} else after end,
@@ -694,7 +696,9 @@ export async function scrubHistory(
               'after', case when jsonb_typeof(c->'after') = 'object' then (c->'after') - ${field} else c->'after' end)
             else c end), '[]'::jsonb)
         from jsonb_array_elements(${s.event.changes}) c)
-    where ${s.event.changes} @> ${JSON.stringify([{ entity, id }])}::jsonb`);
+    where ${s.event.changes} @> ${JSON.stringify([{ entity, id }])}::jsonb`;
+  // Also in entries that are out of the caller's sight.
+  await asServer(db, () => db.execute(scrub));
 }
 
 /** Removes a meeting's text: its proposals and its source, also from history. */
@@ -715,6 +719,9 @@ export async function removeSource(ctx: RunContext, meeting: Meeting) {
       ctx.audit,
     );
   }
+  // What the caller does not see hangs on it too.
+  for (const { id } of await releaseSource(ctx.db, meeting))
+    await scrubHistory(ctx.db, "meeting_proposal", id, "payload");
   if (!meeting.sourceId) return;
   const sourceId = meeting.sourceId;
   await ctx.db

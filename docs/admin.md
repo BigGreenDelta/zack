@@ -1,6 +1,7 @@
 # Projects, identities and history
 
 <!-- operations: project timeline actor agent person token invite history me prime push area language -->
+<!-- operations: group access -->
 
 Read `project.list` and `project.get` for project slugs, focus and status.
 Use `project.create` with a slug, name and tier. Pass the new project slug
@@ -15,7 +16,10 @@ A human creates an agent with `agent.create`, then mints a credential with
 can inspect or revoke it with `token.list` or `token.revoke`. Use the token
 at the read-only MCP endpoint to limit tools in a particular connection.
 Tokens themselves inherit the actor’s permissions and remain valid until
-revoked or the actor is disabled. A human uses `agent.autonomy` to set the base action
+revoked or the actor is disabled.
+A person can make a limited token for their own chat bot with
+`token.create`, `only: "inbox"` and `days` (90 by default, 365 at most). It
+covers only that person's open inbox and its answers, and ends on its date. A human uses `agent.autonomy` to set the base action
 policy for their own agents and `agent.action-policy` for a category on one agent.
 
 The workspace owner invites a person by e-mail with `invite.create`
@@ -64,3 +68,16 @@ each person’s browser or desktop system language.
 Agent-facing responses are in English. Use `prime.recipientLanguage` for the
 agent’s person. `search`, `actor.list` and the person rows in `prime --names`
 include `recipientLanguage` for other people.
+
+A project can be hidden from people who are not in one of its groups. Only
+the workspace owner, in person, manages this, in the browser or with
+`group.list`, `group.create`, `group.rename`, `group.delete`,
+`group.member` and `group.project`. `access.explain` tells the owner who
+sees a project and why. Agents cannot call these. An agent sees what its
+person sees, or only the projects its person chose for it: `me` then lists
+them under `projects`, with view or edit. It writes only there. People choose
+with `access.projects` and `access.limit`, or in the browser under Agents.
+A hidden project answers as if it did not exist. A write that
+would show a hidden project, or a task or page from one, to everyone is refused
+and names the projects; only the owner can repeat it with `openToEveryone`.
+Moving a project so that other people see it than before is also for the owner.

@@ -154,6 +154,12 @@ async function grid(
         : null,
     ),
     rows: [...rows.values()]
+      // A kept row whose project or task the reader may not see.
+      .filter(
+        ({ projectId, taskId }) =>
+          (!projectId || projects.some(({ id }) => id === projectId)) &&
+          (!taskId || tasks.some(({ id }) => id === taskId)),
+      )
       .map((row) => ({
         ...row,
         project:

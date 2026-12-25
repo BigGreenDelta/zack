@@ -1,6 +1,7 @@
 import {
   type Actor,
   Audit,
+  actAs,
   operations,
   schema,
   writeTransaction,
@@ -66,16 +67,20 @@ export async function slackTask(
       audit,
       afterCommit: [],
     };
-    const task = (await byName("task.create").run(run, {
-      ...input,
-      confirmed: true,
-    })) as typeof schema.task.$inferSelect;
-    if (link)
-      await byName("comment.add").run(run, {
-        id: task.num,
-        // Stored for everyone and read by API clients: it stays as written.
-        text: `Aus Slack: ${link}`, // i18n-ignore
-      });
+    // With this person's own rights, as an operation would run.
+    const task = await actAs(run, async () => {
+      const task = (await byName("task.create").run(run, {
+        ...input,
+        confirmed: true,
+      })) as typeof schema.task.$inferSelect;
+      if (link)
+        await byName("comment.add").run(run, {
+          id: task.num,
+          // Stored for everyone and read by API clients: it stays as written.
+          text: `Aus Slack: ${link}`, // i18n-ignore
+        });
+      return task;
+    });
     await db.update(jobs).set({ taskNum: task.num }).where(eq(jobs.id, job.id));
     await audit.flush("Aufgabe aus Slack erstellt."); // i18n-ignore
     return { task, events: audit.events };

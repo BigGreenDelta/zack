@@ -1,5 +1,10 @@
 import { z } from "zod";
 import { requireAccess } from "../access.ts";
+import { addressTaken } from "../acl/address.ts";
+import { keepClosed } from "../acl/deletions.ts";
+import { actAs, readAs } from "../acl/identity.ts";
+import { settleRights, takeYes } from "../acl/rights.ts";
+import { markToken, requireTokenLimit } from "../acl/tokens.ts";
 import { namespaceArea } from "../area-definitions.ts";
 import { areaDisabled, isAreaOn, readAreas } from "../areas.ts";
 import type { ManifestEntry } from "../contract.ts";
@@ -27,6 +32,7 @@ import { report } from "../time/report.ts";
 import { signalOps } from "../time/signals.ts";
 import { trackingOps } from "../time/tracking.ts";
 import { workflowOps } from "../time/workflow.ts";
+import { agentProjectOps } from "./agent-projects.ts";
 import { aiOps } from "./ai.ts";
 import { areaOps } from "./areas.ts";
 import { assetOps } from "./assets.ts";
@@ -39,6 +45,7 @@ import { deleteIdeaOps } from "./delete-ideas.ts";
 import { deletePortfolioOps } from "./delete-portfolio.ts";
 import { docsOps } from "./docs.ts";
 import { stamp } from "./fields.ts";
+import { groupOps } from "./groups.ts";
 import { ideaOps } from "./ideas.ts";
 import { fingerprint, remember, replay, requestedKey } from "./idempotency.ts";
 import { invitationOps } from "./invitations.ts";
@@ -125,6 +132,8 @@ export const operations = [
   ...meetingOps,
   ...taskFieldOps,
   ...pageReviewOps,
+  ...groupOps,
+  ...agentProjectOps,
 ] as const;
 type Operation = (typeof operations)[number];
 export type OpName = Operation["name"];
@@ -237,7 +246,7 @@ export async function invokeOp(
 export async function invokeOpWithEvents(
   ctx: OpContext,
   name: string,
-  input: unknown,
+  given: unknown,
 ) {
   const operation = byName.get(name);
   if (!operation) {
@@ -250,6 +259,7 @@ export async function invokeOpWithEvents(
         : 'Read docs.get with {"name":"operations"} or GET /api/v1/ops to choose an operation.',
     );
   }
+  const { input, yes } = takeYes(operation, given);
   if (ctx.actor.disabledAt)
     throw new OpError("forbidden", "This actor is disabled.");
   const area = namespaceArea(name);
@@ -279,6 +289,7 @@ export async function invokeOpWithEvents(
             key === "wakeCheck",
         )));
   if (!aboutItself) requireAccess(ctx, name, operation.kind);
+  await requireTokenLimit(ctx, name, input);
   try {
     if (ctx.deadline) remainingTime(ctx.deadline);
     const identity = (at: string) => ({
@@ -299,13 +310,20 @@ export async function invokeOpWithEvents(
     const key = print ? requested : undefined;
     if (operation.kind === "read") {
       await checkArea(ctx.db);
-      const data = await operation.run(
-        {
-          ...ctx,
-          audit: new Audit(ctx.db, identity(stamp(ctx)), desktop),
-          afterCommit,
-        },
-        input,
+      const data = await readAs<unknown>(
+        ctx,
+        (db, pause) =>
+          operation.run(
+            {
+              ...ctx,
+              db,
+              pause,
+              audit: new Audit(db, identity(stamp(ctx)), desktop),
+              afterCommit,
+            },
+            input,
+          ),
+        name,
       );
       return { data };
     }
@@ -340,21 +358,38 @@ export async function invokeOpWithEvents(
           : undefined;
         if (first) return { ...first, events: [], liveEvents: [] };
         const prepared = new Audit(db, identity(now.toISOString()), desktop);
-        await operation.prepareWrite?.(
-          { ...opContext, audit: prepared },
-          input,
-        );
+        if (operation.prepareWrite)
+          await actAs(opContext, async () =>
+            operation.prepareWrite?.({ ...opContext, audit: prepared }, input),
+          );
         const run = async (tx: OpContext["db"]) => {
           const audit = new Audit(tx, identity(now.toISOString()), desktop);
           const session = await writingSession({ ...opContext, db: tx });
-          const data = await operation.run(
-            { ...opContext, db: tx, audit },
+          const data = await keepClosed<unknown>(
+            tx,
+            operation,
             input,
+            (db, input, trial) =>
+              actAs<unknown>({ ...opContext, db }, () =>
+                operation.run(
+                  trial
+                    ? {
+                        ...opContext,
+                        db,
+                        audit: new Audit(db, identity(now.toISOString())),
+                        afterCommit: [],
+                      }
+                    : { ...opContext, db, audit },
+                  input,
+                ),
+              ),
           );
+          await settleRights({ ...opContext, db: tx }, name, input, yes, audit);
           // Scheduler runs and upkeep never count as a project being worked on.
           if (ctx.via !== "system" && name !== "sweep" && name !== "doc.upkeep")
             await recordProjectActivity(tx, audit, now.toISOString());
           await audit.flush(operation.summary);
+          await markToken(tx, ctx.tokenLimit, audit.eventIds);
           await recordSessionSubjects({ ...opContext, db: tx }, audit, session);
           const result =
             name.startsWith("task.") &&
@@ -404,7 +439,10 @@ export async function invokeOpWithEvents(
     return { data: result.data, events: result.events };
   } catch (error) {
     const normalized =
-      (await identifierCollision(ctx, error, name, input)) ??
+      (await addressTaken(ctx, error, name, input)) ??
+      (await readAs(ctx, (db) =>
+        identifierCollision({ ...ctx, db }, error, name, input),
+      )) ??
       normalizeOpError(error, name);
     if (normalized.code === "internal") throw error;
     throw normalized;

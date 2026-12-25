@@ -1,5 +1,6 @@
 import { type Language, t } from "@zack/i18n";
 import { and, count, eq, isNull, sql } from "drizzle-orm";
+import { mayRead } from "../acl/recipients.ts";
 import type { Db } from "../db/index.ts";
 import * as s from "../db/schema.ts";
 import { inboxSetting } from "../db/schema-ours.ts";
@@ -27,7 +28,19 @@ export async function mayReadPage(db: Db, personId: string, docId: string) {
     .where(
       and(eq(s.doc.id, docId), memoryVisibility({ id: personId }).canSeeDoc()),
     );
-  return Boolean(row);
+  return Boolean(row) && (await mayRead(db, personId, "doc", docId));
+}
+
+/** Who hears about a page: its owner, or the workspace owner if they may not read it. */
+export async function pageRecipient(db: Db, ownerId: string, docId: string) {
+  if (await mayRead(db, ownerId, "doc", docId)) return ownerId;
+  const [boss] = await db
+    .select({ id: s.actor.id })
+    .from(s.actor)
+    .where(and(eq(s.actor.role, "owner"), eq(s.actor.kind, "human")))
+    .orderBy(s.actor.createdAt, s.actor.id)
+    .limit(1);
+  return boss?.id ?? ownerId;
 }
 
 /** This person's open cards of one kind; `meta` narrows them. */

@@ -33,6 +33,7 @@ import { Route as AppAgentsRouteImport } from './routes/_app/agents'
 import { Route as AppAlleRouteImport } from './routes/_app/alle'
 import { Route as AppAsseRouteImport } from './routes/_app/asse'
 import { Route as AppBacklogRouteImport } from './routes/_app/backlog'
+import { Route as AppGroupsRouteImport } from './routes/_app/groups'
 import { Route as AppInboxRouteImport } from './routes/_app/inbox'
 import { Route as AppPinnwandRouteImport } from './routes/_app/pinnwand'
 import { Route as AppSchluesselRouteImport } from './routes/_app/schluessel'
@@ -197,6 +198,11 @@ const AppAsseRoute = AppAsseRouteImport.update({
 const AppBacklogRoute = AppBacklogRouteImport.update({
   id: '/backlog',
   path: '/backlog',
+  getParentRoute: () => AppRoute,
+} as any)
+const AppGroupsRoute = AppGroupsRouteImport.update({
+  id: '/groups',
+  path: '/groups',
   getParentRoute: () => AppRoute,
 } as any)
 const AppInboxRoute = AppInboxRouteImport.update({
@@ -447,6 +453,7 @@ export interface FileRoutesByFullPath {
   '/alle': typeof AppAlleRoute
   '/asse': typeof AppAsseRoute
   '/backlog': typeof AppBacklogRoute
+  '/groups': typeof AppGroupsRoute
   '/inbox': typeof AppInboxRoute
   '/pinnwand': typeof AppPinnwandRoute
   '/schluessel': typeof AppSchluesselRoute
@@ -515,6 +522,7 @@ export interface FileRoutesByTo {
   '/alle': typeof AppAlleRoute
   '/asse': typeof AppAsseRoute
   '/backlog': typeof AppBacklogRoute
+  '/groups': typeof AppGroupsRoute
   '/inbox': typeof AppInboxRoute
   '/pinnwand': typeof AppPinnwandRoute
   '/schluessel': typeof AppSchluesselRoute
@@ -586,6 +594,7 @@ export interface FileRoutesById {
   '/_app/alle': typeof AppAlleRoute
   '/_app/asse': typeof AppAsseRoute
   '/_app/backlog': typeof AppBacklogRoute
+  '/_app/groups': typeof AppGroupsRoute
   '/_app/inbox': typeof AppInboxRoute
   '/_app/pinnwand': typeof AppPinnwandRoute
   '/_app/schluessel': typeof AppSchluesselRoute
@@ -658,6 +667,7 @@ export interface FileRouteTypes {
     | '/alle'
     | '/asse'
     | '/backlog'
+    | '/groups'
     | '/inbox'
     | '/pinnwand'
     | '/schluessel'
@@ -726,6 +736,7 @@ export interface FileRouteTypes {
     | '/alle'
     | '/asse'
     | '/backlog'
+    | '/groups'
     | '/inbox'
     | '/pinnwand'
     | '/schluessel'
@@ -796,6 +807,7 @@ export interface FileRouteTypes {
     | '/_app/alle'
     | '/_app/asse'
     | '/_app/backlog'
+    | '/_app/groups'
     | '/_app/inbox'
     | '/_app/pinnwand'
     | '/_app/schluessel'
@@ -1055,6 +1067,13 @@ declare module '@tanstack/react-router' {
       path: '/backlog'
       fullPath: '/backlog'
       preLoaderRoute: typeof AppBacklogRouteImport
+      parentRoute: typeof AppRoute
+    }
+    '/_app/groups': {
+      id: '/_app/groups'
+      path: '/groups'
+      fullPath: '/groups'
+      preLoaderRoute: typeof AppGroupsRouteImport
       parentRoute: typeof AppRoute
     }
     '/_app/inbox': {
@@ -1374,6 +1393,7 @@ interface AppRouteChildren {
   AppAlleRoute: typeof AppAlleRoute
   AppAsseRoute: typeof AppAsseRoute
   AppBacklogRoute: typeof AppBacklogRoute
+  AppGroupsRoute: typeof AppGroupsRoute
   AppInboxRoute: typeof AppInboxRoute
   AppPinnwandRoute: typeof AppPinnwandRoute
   AppSchluesselRoute: typeof AppSchluesselRoute
@@ -1398,6 +1418,7 @@ const AppRouteChildren: AppRouteChildren = {
   AppAlleRoute: AppAlleRoute,
   AppAsseRoute: AppAsseRoute,
   AppBacklogRoute: AppBacklogRoute,
+  AppGroupsRoute: AppGroupsRoute,
   AppInboxRoute: AppInboxRoute,
   AppPinnwandRoute: AppPinnwandRoute,
   AppSchluesselRoute: AppSchluesselRoute,
