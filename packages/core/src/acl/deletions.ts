@@ -32,6 +32,8 @@ export async function keepClosed<T>(
   operation: { name: string; kind: string },
   input: unknown,
   run: (db: Db, input: unknown, trial: boolean) => Promise<T>,
+  /** What is asked after every write (rights.ts), here for the trial. */
+  settle: (db: Db) => Promise<void>,
 ): Promise<T> {
   const deletes =
     operation.kind === "destructive" || operation.name.endsWith(".delete");
@@ -40,7 +42,6 @@ export async function keepClosed<T>(
     await db.execute(sql`select acl.attached()::text as before`),
   );
   const wins = await sharedWins(db);
-  if (!row?.before && !wins) return run(db, input, false);
   const check = async (db: Db) => {
     if (row?.before) await refuseOpened(db, row.before, operation.name);
     if (wins) await refuseShown(db, wins, operation.name);
@@ -50,16 +51,23 @@ export async function keepClosed<T>(
     await db
       .transaction(async (tx) => {
         await run(tx, { ...(input as object), dryRun: false }, true);
-        await check(tx).catch((error) => {
-          refusal = error;
-        });
+        await check(tx)
+          .then(() => settle(tx))
+          .catch((error) => {
+            refusal = error;
+          });
         throw takenBack;
       })
-      // What the caller does not see, only trying finds. Whatever else stops
-      // the deletion, the preview itself reports.
+      // What the caller does not see and which level is missing, only trying
+      // finds. Whatever else stops the deletion, the preview itself reports.
       .catch((error) => {
         const code = (error?.cause ?? error)?.code;
-        if (code === "23503" || error?.message === stillNamed) refusal = error;
+        if (
+          code === "23503" ||
+          code === "forbidden" ||
+          error?.message === stillNamed
+        )
+          refusal = error;
       });
     if (refusal) throw refusal;
     return run(db, input, false);

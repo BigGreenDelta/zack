@@ -644,7 +644,7 @@ async function build(db: Db) {
     }
   }
 
-  statements.push(...addresses(edges), ...naming(edges));
+  statements.push(...addresses(edges), ...naming(edges, ids));
   // An old import batch names the pages of what it held back. Two questions
   // here too: with "or" neither index is used.
   if (edges.has("memory_import"))
@@ -715,7 +715,8 @@ async function build(db: Db) {
        select coalesce(array_agg(id), case tg_op when 'UPDATE' then new.acl_projects end, '{}') into new.acl_projects
          from (select id from project union select id from ours_deleted_project) p where id = any(found);
        -- Undoing such an entry shows the same rows.
-       if tg_op = 'INSERT' and exists (select 1 from event where id = new.reverts_id and acl_projects @> '{${unknown}}') then
+       if not new.acl_projects @> '{${unknown}}' and (acl.names_gone(new.changes)
+         or tg_op = 'INSERT' and exists (select 1 from event where id = new.reverts_id and acl_projects @> '{${unknown}}')) then
          new.acl_projects := new.acl_projects || '${unknown}'::uuid;
        end if;
        return new;
@@ -834,7 +835,10 @@ async function build(db: Db) {
  * hidden from those from whom something is hidden: nobody can tell any more.
  * test/hidden-projects/stored-json.test.ts asks for a decision on each new one.
  */
-const naming = (edges: Map<string, Edge[]>) => {
+const naming = (
+  edges: Map<string, Edge[]>,
+  ids: Awaited<ReturnType<typeof identities>>,
+) => {
   const inside: Record<string, string[]> = {
     meeting_proposal: ["payload"],
     portfolio_suggestion: ["input", "base"],
@@ -845,12 +849,21 @@ const naming = (edges: Map<string, Edge[]>) => {
   const known = ["task", "routine", "asset", "win", "idea"].filter((table) =>
     edges.has(table),
   );
+  const idIn = (text: string) =>
+    `substring(${text} from '([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$')::uuid`;
+  const there = [
+    "ours_deleted_project",
+    ...[...edges.keys()].filter((table) => {
+      const id = ids.get(table);
+      return id?.type === "uuid" && id.column === "id";
+    }),
+  ];
   return [
-    // The ids a row of this table names. An inbox card lists the tasks and
-    // routines of someone switched off, or tells of a change by its event.
-    `create or replace function acl.named(kind text, x jsonb) returns setof uuid language sql stable security definer set search_path = public, pg_temp as $$
-       select coalesce(case when v.key = 'project' or v.value like 'project:%' then (select id from project where slug = regexp_replace(v.value, '^project:', ''))
-           else substring(v.value from '([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$')::uuid end, '${unknown}')
+    // What a row of this table names: "project:<address>", or a text that ends
+    // in an id. An inbox card lists the tasks and routines of someone switched
+    // off, or tells of a change by its event.
+    `create or replace function acl.names(kind text, x jsonb) returns setof text language sql stable security definer set search_path = public, pg_temp as $$
+       select case when v.key = 'project' then 'project:' || regexp_replace(v.value, '^project:', '') else v.value end
          from jsonb_path_query(case kind ${Object.entries(inside)
            .map(
              ([table, columns]) =>
@@ -862,9 +875,27 @@ const naming = (edges: Map<string, Edge[]>) => {
            )
            .join(" ")} end, 'strict $.**') o
          cross join lateral jsonb_each_text(case jsonb_typeof(o) when 'object' then o else '{}' end) v
-         where v.key in ('id', 'taskId', 'projectId', 'project', 'contactId', 'assetId', 'of') and v.value is not null
+         where v.key in ('id', 'taskId', 'projectId', 'project', 'contactId', 'assetId', 'of') and v.value is not null $$`,
+    `create or replace function acl.named(kind text, x jsonb) returns setof uuid language sql stable security definer set search_path = public, pg_temp as $$
+       select coalesce(case when said like 'project:%' then (select id from project where slug = substr(said, 9)) else ${idIn("said")} end, '${unknown}') from acl.names(kind, x) said
        union all select unnest(acl_projects) from event
          where kind = 'inbox_item' and id = (x->'meta'->>'eventId')::uuid $$`,
+    // Whether a row in this history entry names what is gone: the row is hidden,
+    // so the entry is too. Not what the entry itself deletes or renames: it
+    // carries that record, and with it the project. Not the lists of a card:
+    // only its person reads that entry. 0008_history_gone.sql marks old entries.
+    `create or replace function acl.names_gone(changes jsonb) returns boolean language sql stable security definer set search_path = public, pg_temp as $$
+       with side as materialized (
+         select item->>'entity' as kind, item->>'id' as id, x from jsonb_array_elements(changes) item cross join lateral (values (item->'before'), (item->'after')) sides(x)
+       ) select exists (select 1 from side cross join lateral acl.names(kind, x) said where kind in ('meeting_proposal', 'portfolio_suggestion') and case when said like 'project:%'
+           then not exists (select 1 from project where slug = substr(said, 9)) and not exists (select 1 from side own where own.kind = 'project' and 'project:' || (own.x->>'slug') = said)
+           else ${idIn("said")} is null or not exists (select 1 from side own where own.id = ${idIn("said")}::text ${there
+             .map(
+               (table) =>
+                 `union all select 1 from ${table} where id = ${idIn("said")}`,
+             )
+             .join(" ")}) end)
+         or exists (select 1 from side join event e on e.id = (x->'meta'->>'eventId')::uuid where side.kind = 'inbox_item' and e.acl_projects @> '{${unknown}}') $$`,
     `create or replace function acl.names_hidden(kind text, x jsonb) returns boolean language plpgsql stable security definer set search_path = public, pg_temp as $$
        declare names uuid[] := array(select acl.named(kind, x)); begin
        if names = '{}' or cardinality(acl.projects(1)) = 0 then return false; end if;
