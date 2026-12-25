@@ -219,8 +219,8 @@ it("ends what a stopped program started itself", async () => {
 
 /** Gone or not, a process the program left running must not hold the answer. */
 it.each([
-  ["a plain background child", "sleep 30 & echo started"],
-  ["a child in a session of its own", "setsid sleep 30 & echo started"],
+  ["a plain background child", "sleep 30 2>/dev/null & echo started"],
+  ["a child in a session of its own", "setsid sleep 30 2>/dev/null & echo started"],
 ])("does not wait for %s", { timeout: 10_000 }, async (_, command) => {
   const begin = Date.now();
   expect(await talk(execAgent(command, folder)).say("x")).toBe("started\n");

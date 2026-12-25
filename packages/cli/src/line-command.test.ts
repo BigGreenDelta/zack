@@ -134,7 +134,7 @@ it("goes on after a program that left something running, and after /stop", async
   const line = zack(
     "line",
     "--exec",
-    'read x; case $x in *bg) setsid sleep 30 & esac; [ "$x" = "stay bg" ] && sleep 30; echo "re: $x"',
+    'read x; case $x in *bg) setsid sleep 30 2>/dev/null & esac; [ "$x" = "stay bg" ] && sleep 30; echo "re: $x"',
   );
   await until(() => door.connected());
   door.say("bg");
