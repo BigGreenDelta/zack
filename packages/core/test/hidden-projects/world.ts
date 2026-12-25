@@ -424,6 +424,7 @@ const dates: Record<string, unknown> = {
 };
 /** What an operation needs besides the value under test. */
 const examples: Record<string, Record<string, unknown>> = {
+  "access.sees": { actor: "tom" },
   "time.phrase": { text: "2h yesterday" },
   "time.parse": { text: "yesterday" },
   "docs.get": { name: "operations" },
