@@ -5,7 +5,7 @@ import { homedir, hostname, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { parseArgs } from "node:util";
-import type { OpInput, OpName, OpOutput } from "@zack/core";
+import type { OpCall, OpOutput } from "@zack/core";
 import {
   type Credentials,
   directory,
@@ -38,10 +38,6 @@ type WorkConfig = {
 };
 type Candidate = OpOutput<"task.list">[number];
 type Active = OpOutput<"run.list">[number];
-type WorkApi = <N extends OpName>(
-  name: N,
-  input: OpInput<N>,
-) => Promise<OpOutput<N>>;
 type Options = {
   executor: ExecutorName;
   concurrency: number;
@@ -67,10 +63,7 @@ export async function mapProject(project: string, path: string) {
   return { project, path: root };
 }
 
-async function mappedCandidates(
-  api: WorkApi,
-  projects: Record<string, string>,
-) {
+async function mappedCandidates(api: OpCall, projects: Record<string, string>) {
   const batches = await Promise.all(
     Object.entries(projects).map(async ([project, repo]) => {
       const tasks = await api("task.list", {
@@ -182,7 +175,7 @@ function ended(error: unknown) {
 }
 
 export async function dispatch(
-  api: WorkApi,
+  api: OpCall,
   options: Options,
   projects: Record<string, string>,
   state: { root: string; runner: string; url: string },
@@ -626,7 +619,7 @@ export async function work(
   const claim = options.dryRun ? undefined : await claimRunner(root);
   if (!options.once && !options.dryRun)
     console.error(`Zack runner listening (${executor}).`);
-  const api: WorkApi = (name, input) =>
+  const api: OpCall = (name, input) =>
     invoke(credentials, name, input) as Promise<OpOutput<typeof name>>;
   let activity: Awaited<ReturnType<typeof executableClaim>>;
   try {

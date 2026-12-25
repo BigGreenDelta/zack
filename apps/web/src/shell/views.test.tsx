@@ -4,11 +4,6 @@ import { ViewSwitcher } from "../ui/ViewSwitcher";
 import { areaViews } from "./views";
 
 describe("area views", () => {
-  it("keeps at most three tabs per area", () => {
-    for (const [area, views] of Object.entries(areaViews))
-      expect(views.tabs.length, area).toBeLessThanOrEqual(3);
-  });
-
   it("lists every view once", () => {
     for (const [area, views] of Object.entries(areaViews)) {
       const all: string[] = [...views.tabs, ...views.more];

@@ -1,125 +1,46 @@
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
-import { deskOrder, desks } from "../src/desks.ts";
+import { expect, it } from "vitest";
 import { parseEnvBlock } from "../src/env.ts";
-import { choose, parseChoices, viewOf } from "../src/view.ts";
+import envCases from "./env-cases.json";
 
-// The desktop app (apps/desktop, Rust) keeps its own copies of a few server
-// texts, for when the server sends none. Its cargo tests compare them byte for
-// byte, but CI runs no cargo tests: this test runs those comparisons in the
-// normal test run, so changing a text here without the desktop fails here.
-
+// The desktop app (apps/desktop, Rust) embeds these server files in its cargo
+// tests and runs the same cases. Each has its test on this side too, so both
+// readers of a file are checked; the desktop job runs when one changes.
 const repo = new URL("../../../", import.meta.url);
 const desktop = new URL("apps/desktop/src/", repo);
-const read = (path: string) => readFileSync(new URL(path, repo), "utf8");
+const listed = new Set([
+  "packages/core/src/desk-figures.json", // desks.test.ts
+  "packages/core/test/desks.cases.json", // desks.test.ts
+  "packages/core/test/env-cases.json", // below
+  "packages/core/test/view.cases.json", // view.test.ts
+]);
 
-/**
- * Every server text the desktop copies: the server source it follows and a
- * comparison of the two. A new copy guarded by a cargo test belongs here.
- */
-const copies = [
-  {
-    name: "the shared .env cases (parseEnvBlock)",
-    server: "packages/core/test/env-cases.json",
-    check() {
-      const cases = JSON.parse(read("packages/core/test/env-cases.json")) as {
-        name: string;
-        input: string;
-        entries: [string, string][];
-        empty: string[];
-        invalid: string[];
-      }[];
-      expect(cases.length).toBeGreaterThan(0);
-      for (const fixture of cases) {
-        const parsed = parseEnvBlock(fixture.input);
-        expect(
-          parsed.entries.map((e) => [e.name, e.value]),
-          fixture.name,
-        ).toEqual(fixture.entries);
-        expect(parsed.empty, fixture.name).toEqual(fixture.empty);
-        expect(parsed.invalid, fixture.name).toEqual(fixture.invalid);
-      }
-    },
-  },
-  {
-    name: "who sits where (desks), run by both apps",
-    server: "packages/core/test/desks.cases.json",
-    check() {
-      const shared = JSON.parse(read("packages/core/test/desks.cases.json"));
-      expect(shared.cases.length).toBeGreaterThan(0);
-      for (const { name, tasks, cards, desks: expected } of shared.cases)
-        expect(
-          deskOrder(
-            desks({
-              me: shared.me,
-              actors: shared.actors,
-              tasks,
-              cards,
-              now: new Date(shared.now),
-            }),
-            shared.actors,
-          ),
-          name,
-        ).toEqual(expected);
-    },
-  },
-  {
-    name: "the choices of the view, run by both apps",
-    server: "packages/core/test/view.cases.json",
-    check() {
-      const shared = JSON.parse(read("packages/core/test/view.cases.json"));
-      expect(shared.cases.length).toBeGreaterThan(0);
-      for (const { name, stored, change, shows } of shared.cases)
-        expect(
-          viewOf(
-            change
-              ? choose(parseChoices(stored), change)
-              : parseChoices(stored),
-          ),
-          name,
-        ).toEqual(shows);
-    },
-  },
-  {
-    // The desktop draws these rows themselves; there is no copy to compare.
-    name: "the figures at the desks",
-    server: "packages/core/src/desk-figures.json",
-    check() {
-      const { columns, free } = JSON.parse(
-        read("packages/core/src/desk-figures.json"),
-      ) as { columns: number; free: string[] };
-      expect(free.every((row) => row.length === columns)).toBe(true);
-    },
-  },
-];
+it.each(envCases)("reads a .env as the desktop does: $name", (fixture) => {
+  const parsed = parseEnvBlock(fixture.input);
+  expect(parsed.entries.map((e) => [e.name, e.value])).toEqual(fixture.entries);
+  expect(parsed.empty).toEqual(fixture.empty);
+  expect(parsed.invalid).toEqual(fixture.invalid);
+});
 
-describe("the desktop's copies of server texts", () => {
-  for (const copy of copies)
-    it(`match the server: ${copy.name}`, () => copy.check());
-
-  it("are all listed here", () => {
-    // A desktop file that embeds a server source compares a copy against it;
-    // that comparison has to run here too.
-    const files: string[] = [];
-    const walk = (dir: string) => {
-      for (const name of readdirSync(dir)) {
-        const path = join(dir, name);
-        if (statSync(path).isDirectory()) walk(path);
-        else if (path.endsWith(".rs")) files.push(path);
-      }
-    };
-    walk(desktop.pathname);
-    const embedded = new Set<string>();
-    for (const file of files)
-      for (const [, path] of readFileSync(file, "utf8").matchAll(
-        /include_str!\("(?:\.\.\/)+((?:packages|apps\/web)\/[^"]+)"\)/g,
-      ))
-        embedded.add(path);
-    const listed = new Set(copies.map((copy) => copy.server));
-    expect(
-      [...embedded].filter((path) => !listed.has(path)),
-      "server sources the desktop embeds but this test does not compare",
-    ).toEqual([]);
-  });
+it("names every server file the desktop embeds", () => {
+  const files: string[] = [];
+  const walk = (dir: string) => {
+    for (const name of readdirSync(dir)) {
+      const path = join(dir, name);
+      if (statSync(path).isDirectory()) walk(path);
+      else if (path.endsWith(".rs")) files.push(path);
+    }
+  };
+  walk(desktop.pathname);
+  const embedded = new Set<string>();
+  for (const file of files)
+    for (const [, path] of readFileSync(file, "utf8").matchAll(
+      /include_str!\("(?:\.\.\/)+((?:packages|apps\/web)\/[^"]+)"\)/g,
+    ))
+      embedded.add(path);
+  expect(
+    [...embedded].filter((path) => !listed.has(path)),
+    "server files the desktop embeds without a test on this side",
+  ).toEqual([]);
 });

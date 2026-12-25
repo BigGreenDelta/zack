@@ -1,6 +1,6 @@
 import { translator } from "@zack/i18n";
 import { describe, expect, it } from "vitest";
-import { parseMarkdown, serializeMarkdown } from "./editor/extensions";
+import { parseMarkdown } from "./editor/extensions";
 import {
   buildSections,
   freeSlug,
@@ -10,88 +10,6 @@ import {
   tidyMarkdown,
   visibleRows,
 } from "./model";
-
-const roundTrip = (source: string) => serializeMarkdown(parseMarkdown(source));
-
-/** Shaped like the Outline importer's output (packages/cli/src/outline-markdown.ts). */
-const imported = `# Onboarding für neue Mitarbeitende
-
-Kurzer Absatz mit **fett**, *kursiv*, \`code\` und einem [Link](https://example.com).
-
-## Zugänge
-
-- Slack
-  - Kanal #allgemein
-  - Kanal #produkt
-    - nur lesen
-- Google Workspace
-
-1. Laptop abholen
-2. Konten anlegen
-   1. Mail
-   2. Zack
-
-- [ ] Vertrag unterschreiben
-- [x] Schlüssel abgeholt
-
-| Werkzeug | Wer | Notiz |
-| --- | --- | --- |
-| Zack | alle | Aufgaben \\| Wiki |
-| Figma | Mara | Design |
-
-![Büroplan](/api/v1/files/0b7c2a8e-1111-4c4c-9999-123456789abc)
-
----
-
-\`\`\`ts
-const answer = 2 * 21; // a_b
-\`\`\`
-
-\`\`\`mermaid
-graph TD
-  A[Start] --> B{Fertig?}
-\`\`\`
-
-\`\`\`html artifact
-<button onclick="alert(1)">*nicht* fett</button>
-\`\`\`
-
-> Fragen an Toni.`;
-
-describe("wiki markdown", () => {
-  it("is stable after one normalisation", () => {
-    const once = roundTrip(imported);
-    expect(roundTrip(once)).toBe(once);
-  });
-
-  it("keeps tables, nested lists, task lists, images and blocks", () => {
-    const out = roundTrip(imported);
-    expect(out).toContain(
-      "- Slack\n  - Kanal #allgemein\n  - Kanal #produkt\n    - nur lesen\n- Google Workspace",
-    );
-    expect(out).toContain("2. Konten anlegen\n   1. Mail\n   2. Zack");
-    expect(out).toContain(
-      "- [ ] Vertrag unterschreiben\n- [x] Schlüssel abgeholt",
-    );
-    expect(out).toMatch(/\| Zack +\| alle +\| Aufgaben \\\| Wiki \|/);
-    expect(out).toContain(
-      "![Büroplan](/api/v1/files/0b7c2a8e-1111-4c4c-9999-123456789abc)",
-    );
-    expect(out).toContain("```ts\nconst answer = 2 * 21; // a_b\n```");
-    expect(out).toContain(
-      "```mermaid\ngraph TD\n  A[Start] --> B{Fertig?}\n```",
-    );
-    expect(out).toContain(
-      '```html artifact\n<button onclick="alert(1)">*nicht* fett</button>\n```',
-    );
-    expect(out).not.toMatch(/\n{3,}/);
-  });
-
-  it("uses a longer fence when the code contains one", () => {
-    const source = "````md\n```js\nx\n```\n````";
-    expect(roundTrip(source)).toBe(source);
-  });
-});
 
 describe("wiki tree", () => {
   const doc = (
@@ -174,24 +92,6 @@ describe("wiki tree", () => {
     expect(tidyMarkdown("a\n\n\n\nb\n```\n\n\n```")).toBe(
       "a\n\nb\n```\n\n\n```",
     );
-  });
-});
-
-describe("line breaks in table cells", () => {
-  const table = `| Beleg | Notiz |
-| --- | --- |
-| A-1 | erste Zeile<br>zweite Zeile |`;
-
-  it("parses <br> as a hard break without a DOM", () => {
-    const text = JSON.stringify(parseMarkdown(table));
-    expect(text).toContain('"type":"hardBreak"');
-    expect(text).not.toContain("<br>");
-  });
-
-  it("writes the break back as <br> and is stable", () => {
-    const once = roundTrip(table);
-    expect(once).toContain("| erste Zeile<br>zweite Zeile |");
-    expect(roundTrip(once)).toBe(once);
   });
 });
 

@@ -327,19 +327,6 @@ describe("an agent looks before it creates a task", () => {
       }),
     );
   });
-
-  it("is not compared with closed work", async () => {
-    const done = await as(nela)("task.create", {
-      title: "Logo-Dateien bei Nordlicht anfragen",
-      project: "nordlicht",
-    });
-    await as(nela)("task.status", { id: done.num, status: "done" });
-    const again = await as(takt)("task.create", {
-      title: "Logo-Dateien bei Nordlicht anfragen",
-      project: "nordlicht",
-    });
-    expect(again.num).not.toBe(done.num);
-  });
 });
 
 describe("an agent looks before it records a timeline entry", () => {

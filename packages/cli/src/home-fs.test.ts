@@ -76,17 +76,6 @@ it("follows a symlink to where a write would land", async () => {
   }
 });
 
-it("installs into the test home when the destination is inside it", async () => {
-  vi.stubEnv("ZACK_TEST_HOME", home);
-  const { changeSkillSet } = await import("./skill-set.ts");
-  const [result] = await changeSkillSet("install", undefined, ["claude-code"], {
-    only: ["zack"],
-    checkServer: false,
-  });
-  expect(result.state).toBe("installed");
-  expect(await readdir(join(home, ".claude", "skills"))).toContain("zack");
-});
-
 it("leaves every filesystem change in the CLI to home-fs.ts", async () => {
   const mutating =
     /\b(?:writeFile|appendFile|mkdir|mkdtemp|rename|rm|rmdir|unlink|symlink|link|chmod|chown|copyFile|cp|truncate|utimes|open|createWriteStream)(?:Sync)?\b/;

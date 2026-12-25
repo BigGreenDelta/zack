@@ -127,6 +127,14 @@ export type OpName = Operation["name"];
 type Op<N extends OpName> = Extract<Operation, { name: N }>;
 export type OpInput<N extends OpName> = z.input<Op<N>["input"]>;
 export type OpOutput<N extends OpName> = Awaited<ReturnType<Op<N>["handler"]>>;
+/**
+ * Any operation by its name. Use this one type: comparing two written-out
+ * copies of it makes the compiler go through every operation, seconds each.
+ */
+export type OpCall = <N extends OpName>(
+  name: N,
+  input: OpInput<N>,
+) => Promise<OpOutput<N>>;
 
 const byName = new Map<string, Operation>(
   operations.map((op) => [op.name, op]),

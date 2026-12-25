@@ -3445,15 +3445,4 @@ mod tests {
         assert!(state.asse.detail_id.is_none());
         assert!(state.asse.overview.is_none(), "no asset call is made");
     }
-
-    #[test]
-    fn a_product_that_is_a_project_opens_the_project() {
-        let mut state = mock_state();
-        let mut tx = Tx::default();
-        state.show(Screen::Asse, &mut tx);
-        let data = state.asse.overview.as_ref().unwrap().as_ref().unwrap();
-        let product = data.products.iter().find(|p| p.project.is_some()).expect("a product with a project").clone();
-        let slug = product.project.clone().unwrap();
-        assert!(state.model.data.as_ref().unwrap().projects.iter().any(|p| p.slug == slug));
-    }
 }

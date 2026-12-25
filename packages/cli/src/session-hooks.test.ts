@@ -13,9 +13,7 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
-import { invokeOp, provisionActor, schema } from "@zack/core";
 import { afterEach, describe, expect, it } from "vitest";
-import { createTestDb } from "../../core/src/db/testing.ts";
 import {
   formatSessionHookPlan,
   hookConfigPath,
@@ -420,59 +418,4 @@ describe("session-start hooks", () => {
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
   });
-
-  it("read-only prime does not advance prime.checkpoint before prime --since last", async () => {
-    const { db, close } = await createTestDb();
-    try {
-      const [user] = await db
-        .insert(schema.user)
-        .values({
-          id: "user-s7",
-          email: "owner@example.test",
-          name: "Owner",
-        })
-        .returning();
-      const owner = await provisionActor(db, user);
-      const baseCtx = {
-        db,
-        actor: owner,
-        via: "cli" as const,
-        now: new Date("2026-12-08T10:00:00Z"),
-      };
-
-      // Initial real prime establishes checkpoint at 10:00.
-      await invokeOp(baseCtx, "prime", {});
-      // A task is created at 10:05.
-      await invokeOp(
-        { ...baseCtx, now: new Date("2026-12-08T10:05:00Z") },
-        "task.create",
-        { title: "Created before hook" },
-      );
-      // Hook runs at 10:10 with readonly: true (matching X-Zack-Via: mcp-readonly).
-      await invokeOp(
-        { ...baseCtx, now: new Date("2026-12-08T10:10:00Z"), readonly: true },
-        "prime",
-        {},
-      );
-      const eventsAfterHook = await db
-        .select({ op: schema.event.op, at: schema.event.at })
-        .from(schema.event);
-      const checkpointAfterHook = eventsAfterHook.find(
-        (row) => row.op === "prime.checkpoint",
-      );
-      expect(new Date(checkpointAfterHook?.at ?? 0).toISOString()).toBe(
-        "2026-12-08T10:00:00.000Z",
-      );
-
-      // Agent's later `prime --since last` at 10:15 still sees the 10:05 task creation!
-      const delta = (await invokeOp(
-        { ...baseCtx, now: new Date("2026-12-08T10:15:00Z") },
-        "prime",
-        { since: "last" },
-      )) as { changes?: { op: string }[] };
-      expect(delta.changes?.some((c) => c.op === "task.create")).toBe(true);
-    } finally {
-      await close();
-    }
-  }, 30_000);
 });

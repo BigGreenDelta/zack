@@ -197,34 +197,6 @@ pub fn diff_splice(old: &str, new: &str, caret: (usize, usize)) -> Splice {
     Splice { start: prefix, end: old.len() - suffix, text: new[prefix..new.len() - suffix].to_string(), caret }
 }
 
-/// Toggles the checkbox on line `line` (0-based) of raw Markdown `text`, if it is a checklist item.
-#[allow(dead_code)]
-pub fn toggle_check(text: &str, line: usize) -> Option<String> {
-    let mut offset = 0;
-    for (index, content) in text.split('\n').enumerate() {
-        if index == line {
-            let indent = content.len() - content.trim_start().len();
-            let rest = &content[indent..];
-            let flipped = if let Some(after) = rest.strip_prefix("- [ ]").or_else(|| rest.strip_prefix("* [ ]")) {
-                format!("{}[x]{after}", &rest[..2])
-            } else if let Some(after) = rest
-                .strip_prefix("- [x]")
-                .or_else(|| rest.strip_prefix("- [X]"))
-                .or_else(|| rest.strip_prefix("* [x]"))
-                .or_else(|| rest.strip_prefix("* [X]"))
-            {
-                format!("{}[ ]{after}", &rest[..2])
-            } else {
-                return None;
-            };
-            let start = offset + indent;
-            return Some(format!("{}{}{}", &text[..start], flipped, &text[offset + content.len()..]));
-        }
-        offset += content.len() + 1;
-    }
-    None
-}
-
 /// Markdown for an uploaded file: an image for the formats the web shows inline, otherwise a
 /// link to the download.
 pub fn file_markdown(name: &str, id: &str, image: bool) -> String {
@@ -315,13 +287,5 @@ mod tests {
         assert_eq!(file_markdown("Plan [v2].png", "f1", true), "![Plan \\[v2\\].png](/api/v1/files/f1)");
         assert_eq!(file_markdown("a.pdf", "f2", false), "[a.pdf](/api/v1/files/f2)");
         assert!(showable(mime_for("x.JPG")) && !showable(mime_for("x.svg")));
-    }
-
-    #[test]
-    fn toggles_checkboxes_by_line() {
-        let text = "# A\n- [ ] eins\n  - [x] zwei";
-        assert_eq!(toggle_check(text, 1).unwrap(), "# A\n- [x] eins\n  - [x] zwei");
-        assert_eq!(toggle_check(text, 2).unwrap(), "# A\n- [ ] eins\n  - [ ] zwei");
-        assert!(toggle_check(text, 0).is_none());
     }
 }

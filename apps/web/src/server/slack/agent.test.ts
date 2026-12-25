@@ -694,6 +694,7 @@ describe("reliability", () => {
     script = () => text("Kurz und gut.");
     slack.failOnce("chat.postMessage", 429, 1);
     const ts = slack.say("C6", "ULEA", "<@UZACK> kurz?");
+    const sent = Date.now();
     await send({
       type: "app_mention",
       user: "ULEA",
@@ -707,7 +708,8 @@ describe("reliability", () => {
       .from(schema.slackJob)
       .where(eq(schema.slackJob.id, `T1:turn:C6:${ts}`));
     expect(job.payload).not.toBeNull();
-    await new Promise((resolve) => setTimeout(resolve, 1_100));
+    expect(Date.parse(job.availableAt)).toBeGreaterThan(sent + 900);
+    await due(job.id);
     await drain();
     expect(finalReplies("C6", ts).map((message) => message.text)).toEqual([
       "Kurz und gut.",
@@ -1144,7 +1146,6 @@ describe("Slack message delivery and stored results", () => {
       .update(schema.slackJob)
       .set({ availableAt: new Date().toISOString() })
       .where(sql`${schema.slackJob.payload} is not null`);
-    await new Promise((resolve) => setTimeout(resolve, 1_100));
     await drain();
     const last = slack.called("chat.update").at(-1);
     expect(slack.called("chat.update")).toHaveLength(updates + 2);

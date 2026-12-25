@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { addAbortSignal } from "node:stream";
 import { promisify } from "node:util";
-import type { OpInput, OpName, OpOutput } from "@zack/core";
+import type { OpCall, OpOutput } from "@zack/core";
 import { liveClaude } from "./claude-rewake.ts";
 import { readJson, saveJson } from "./client.ts";
 import { childEnvironment } from "./executor.ts";
@@ -14,10 +14,6 @@ import type { Harness } from "./hook-events.ts";
 import { executableClaim } from "./local.ts";
 import { runnerConfig, workerHome } from "./worker-config.ts";
 
-type Api = <N extends OpName>(
-  name: N,
-  input: OpInput<N>,
-) => Promise<OpOutput<N>>;
 export type LocalSession = {
   harness: Harness;
   session: string;
@@ -352,7 +348,7 @@ export async function resumeRegistered(
 }
 
 export async function wakeLocalSessions(
-  api: Api,
+  api: OpCall,
   signal: AbortSignal,
   timeoutMs = 60_000,
 ) {
@@ -393,7 +389,7 @@ export async function wakeLocalSessions(
 }
 
 export async function replayDispatches(
-  api: Api,
+  api: OpCall,
   local: LocalSession,
   id: string,
   signal: AbortSignal,
@@ -429,7 +425,7 @@ type DispatchResult = {
 // A listener and the service use the same per-dispatch lock, journal and fence.
 // Session ownership and the decision to launch stay on the server.
 export async function dispatchSessionBatch(
-  api: Api,
+  api: OpCall,
   local: LocalSession,
   id: string,
   batch: string,
@@ -466,7 +462,7 @@ export async function dispatchSessionBatch(
 }
 
 async function dispatchPending(
-  api: Api,
+  api: OpCall,
   local: LocalSession,
   dir: string,
   batch: string,

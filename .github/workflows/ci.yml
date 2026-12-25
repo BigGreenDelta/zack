@@ -42,7 +42,7 @@ jobs:
       # A failing shard does not hide what the others would report.
       fail-fast: false
       matrix:
-        shard: [1/4, 2/4, 3/4, 4/4]
+        shard: [1/6, 2/6, 3/6, 4/6, 5/6, 6/6]
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     services:
@@ -122,14 +122,22 @@ jobs:
           trap 'kill "$server" 2>/dev/null || true' EXIT
           bun scripts/smoke-runner.ts || { cat "$log"; exit 1; }
       - run: bun run build
-      # The image is built from a filtered context (.dockerignore), so a file
-      # the build reads can be present here and missing in production.
+
+  # The image is built from a filtered context (.dockerignore), so a file the
+  # build reads can be present in the checkout and missing in production.
+  image:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
       - run: docker build --pull --build-arg "ZACK_GIT_SHA=$GITHUB_SHA" .
 
   # The check that main requires. It runs even when a part failed or was
   # cancelled, because GitHub counts a skipped required check as passed.
   check:
-    needs: [static, test, build]
+    needs: [static, test, build, image]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -137,13 +145,15 @@ jobs:
     steps:
       - name: Every part passed
         env:
-          RESULTS: static=${{ needs.static.result }} test=${{ needs.test.result }} build=${{ needs.build.result }}
+          RESULTS: static=${{ needs.static.result }} test=${{ needs.test.result }} build=${{ needs.build.result }} image=${{ needs.image.result }}
         run: |
           echo "$RESULTS"
-          [ "$RESULTS" = "static=success test=success build=success" ]
+          [ "$RESULTS" = "static=success test=success build=success image=success" ]
 
-  # Same commands as the release's Linux build, so a desktop test fails
-  # before the merge and not at release time.
+  # The release's Linux tests, so a desktop test fails before the merge and not
+  # at release time. Only the app's own crate is compiled without optimisation
+  # here: that takes 30 seconds instead of over two minutes, and the tests run
+  # as fast. The release tests the optimised app before it signs anything.
   desktop:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
@@ -207,7 +217,8 @@ jobs:
           export XDG_DATA_HOME="$(mktemp -d "$RUNNER_TEMP/keyring-data.XXXXXX")"
           dbus-run-session -- bash -euc '
             printf "%s" "local-test" | gnome-keyring-daemon --unlock --components=secrets > /dev/null
-            ZACK_TEST_KEYRING=1 cargo +"$RUST_VERSION" test --locked --release
+            ZACK_TEST_KEYRING=1 cargo +"$RUST_VERSION" test --locked --release \
+              --config profile.release.package.zack-desktop.opt-level=0
           '
       - name: Keep the app itself out of the cache
         if: steps.paths.outputs.run == 'true' && steps.deps.outputs.cache-hit != 'true'

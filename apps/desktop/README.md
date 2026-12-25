@@ -491,7 +491,7 @@ Ctrl means Cmd on macOS.
 ## Headless checks
 
 A pull request that changes `apps/desktop` or the JSON files from `packages/core` it embeds runs the tests in CI
-(job `desktop`), with the release's own command. Smoke and parity still run locally.
+(job `desktop`), with the app's own crate unoptimised; the release tests the optimised build. Smoke and parity still run locally.
 
 ```sh
 cargo test --locked

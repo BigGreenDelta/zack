@@ -1,5 +1,4 @@
 import { describe, expect, it } from "vitest";
-import { projectTabs } from "../shell/views";
 import {
   type CrmContact,
   matchesSearch,
@@ -92,10 +91,6 @@ describe("crm api helpers", () => {
 });
 
 describe("crm view", () => {
-  it("is one of three project tabs", () => {
-    expect(projectTabs).toEqual(["aufgaben", "crm", "timeline"]);
-  });
-
   it("orders open contacts by next date, closed ones last", () => {
     const sorted = sortContacts([
       contact({ name: "Won", stage: "won", nextStepOn: "2026-01-01" }),

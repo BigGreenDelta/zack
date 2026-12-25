@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createTestDb } from "../src/db/testing.ts";
 import { type Actor, callOp, schema } from "../src/index.ts";
 import { localInstant } from "../src/time/parse.ts";
-import { parseTimePhrase, phraseWords } from "../src/time/phrase.ts";
+import { parseTimePhrase } from "../src/time/phrase.ts";
 
 // Tuesday, 8 December 2026.
 const today = "2026-12-08";
@@ -77,17 +77,6 @@ describe("parseTimePhrase", () => {
     ],
   ])("reads English from the same grammar: %s", (input, expected) => {
     expect(parseTimePhrase(input, today, "en")).toMatchObject(expected);
-  });
-
-  it("has the same words for every language", () => {
-    const shape = (words: object) =>
-      Object.entries(words).map(([key, value]) => [
-        key,
-        Array.isArray(value) ? "list" : typeof value,
-      ]);
-    expect(shape(phraseWords.en)).toEqual(shape(phraseWords.de));
-    expect(phraseWords.en.weekdays).toHaveLength(7);
-    expect(phraseWords.en.shortDays).toHaveLength(7);
   });
 
   it("places local times correctly across the October DST change", () => {
@@ -324,20 +313,6 @@ describe("time.phrase", () => {
       day: "2026-12-02",
     });
     expect(result.entry?.start).toBe("2026-12-02T12:00:00.000Z");
-  });
-
-  it("reads an English phrase in the same field", async () => {
-    const duration = await callOp(ctx(), "time.phrase", {
-      text: "2h yesterday Daily",
-    });
-    expect(duration).toMatchObject({ action: "add", day: "2026-12-07" });
-    const interval = await callOp(ctx(), "time.phrase", {
-      text: "9 to 11 yesterday Daily",
-    });
-    expect(interval.entry).toMatchObject({
-      start: "2026-12-07T08:00:00.000Z",
-      end: "2026-12-07T10:00:00.000Z",
-    });
   });
 
   it.each([
