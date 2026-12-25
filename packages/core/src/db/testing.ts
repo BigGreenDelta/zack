@@ -6,6 +6,7 @@ import { PGlite } from "@electric-sql/pglite";
 import { pg_trgm } from "@electric-sql/pglite/contrib/pg_trgm";
 import { drizzle } from "drizzle-orm/pglite";
 import { migrate } from "drizzle-orm/pglite/migrator";
+import { installAcl } from "../acl/install.ts";
 import { areaIds } from "../area-definitions.ts";
 import { initializeAreas } from "../areas.ts";
 import { installBuiltInPlaybooks } from "../ops/playbooks-install.ts";
@@ -37,6 +38,7 @@ async function migratedClient() {
     });
   const client = new PGlite({ extensions: { pg_trgm } });
   await migrate(drizzle(client), { migrationsFolder });
+  await installAcl(drizzle(client, { schema }));
   if (copy) {
     // Written aside and renamed: another worker never reads half a file.
     const draft = `${copy}.${randomUUID()}`;

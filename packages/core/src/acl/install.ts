@@ -1,0 +1,379 @@
+import { sql } from "drizzle-orm";
+import type { Db } from "../db/index.ts";
+
+/**
+ * Trial: hidden projects enforced by PostgreSQL (row level security).
+ *
+ * The rules are not written per table. They follow the foreign keys: a row
+ * that refers to a hidden project, task, page, idea ... is hidden too. A new
+ * table with such a key is covered the next time this runs, without an edit
+ * here. Only the exceptions are listed.
+ */
+
+export const memberRole = "zack_member";
+
+/** Keys that only point at something; the row does not belong to it. */
+const pointers = new Set([
+  "project.parent_id",
+  "doc.parent_id",
+  "idea.promoted_project_id",
+  "idea.source_id",
+  "task.source_id",
+  "task.playbook_doc_id",
+  "routine.playbook_doc_id",
+  "crm_contact.next_task_id",
+  "request.recovery_run_id",
+]);
+const pointerColumns = new Set(["import_id"]);
+
+/** A person's own bookkeeping: reading the subject is enough to write it. */
+const personal = new Set([
+  "agent_signal",
+  "ai_usage",
+  "doc_pin",
+  "harness_session",
+  "inbox_item",
+  "relay_message",
+  "relay_unread",
+  "run_signal_receipt",
+  "session_signal",
+  "session_subject",
+  "session_wake",
+  "time_favourite",
+  "worker_delivery",
+]);
+
+/** Text that can embed a file as /api/v1/files/<id>. */
+const texts = [
+  ["task", "body"],
+  ["comment", "body"],
+  ["doc", "body_md"],
+  ["doc", "stand_md"],
+  ["doc_entry", "body_md"],
+  ["project", "description"],
+  ["idea_comment", "body"],
+  ["relay_message", "body"],
+] as const;
+
+type Edge = { table: string; column: string; target: string };
+
+function rows<T>(result: unknown): T[] {
+  return Array.isArray(result)
+    ? (result as T[])
+    : ((result as { rows?: T[] })?.rows ?? []);
+}
+
+async function graph(db: Db) {
+  const keys = rows<Edge>(
+    await db.execute(sql`
+      select c.relname as "table", a.attname as "column", t.relname as "target"
+      from pg_constraint k
+      join pg_class c on c.oid = k.conrelid
+      join pg_class t on t.oid = k.confrelid
+      join pg_attribute a on a.attrelid = c.oid and a.attnum = k.conkey[1]
+      where k.contype = 'f' and cardinality(k.conkey) = 1
+        and c.relnamespace = 'public'::regnamespace
+      order by 1, 2`),
+  ).filter(
+    (key) =>
+      key.table !== "event" &&
+      !pointers.has(`${key.table}.${key.column}`) &&
+      !pointerColumns.has(key.column) &&
+      key.table !== key.target,
+  );
+  // Everything that reaches a project through its keys, parents first.
+  const edges = new Map<string, Edge[]>([["project", []]]);
+  const guarded = new Set(["project"]);
+  for (let size = 0; size !== guarded.size; ) {
+    size = guarded.size;
+    for (const key of keys) if (guarded.has(key.target)) guarded.add(key.table);
+  }
+  const open = new Set(guarded);
+  open.delete("project");
+  while (open.size) {
+    const next = [...open].filter((table) =>
+      keys.every(
+        (key) =>
+          key.table !== table ||
+          !guarded.has(key.target) ||
+          edges.has(key.target),
+      ),
+    );
+    if (!next.length)
+      throw new Error(`Access rules: circular keys in ${[...open].join(", ")}`);
+    for (const table of next) {
+      edges.set(
+        table,
+        keys.filter((key) => key.table === table && guarded.has(key.target)),
+      );
+      open.delete(table);
+    }
+  }
+  return edges;
+}
+
+const base = [
+  `create schema if not exists acl`,
+  `do $$ begin create role ${memberRole} nologin; exception when duplicate_object or unique_violation then null; end $$`,
+  `create table if not exists acl.team (id uuid primary key default gen_random_uuid(), name text not null unique)`,
+  `create table if not exists acl.team_member (team_id uuid not null references acl.team on delete cascade, actor_id uuid not null references public.actor on delete cascade, primary key (team_id, actor_id))`,
+  `create table if not exists acl.team_project (team_id uuid not null references acl.team on delete cascade, project_id uuid not null references public.project on delete cascade, level text not null check (level in ('view', 'edit')), primary key (team_id, project_id))`,
+  // subject: an agent's actor id, or one of its connections. A row in
+  // agent_set means "its own set"; no row means the rights of its person.
+  `create table if not exists acl.agent_set (subject uuid primary key)`,
+  `create table if not exists acl.agent_project (subject uuid not null references acl.agent_set on delete cascade, project_id uuid not null references public.project on delete cascade, level text not null check (level in ('view', 'edit')), primary key (subject, project_id))`,
+  `alter table public.event add column if not exists acl_refs uuid[]`,
+  `alter table public.event add column if not exists acl_projects uuid[]`,
+  `create index if not exists event_acl_refs on public.event using gin (acl_refs)`,
+
+  // 0 hidden, 1 view, 2 edit, for every project. A project without a rule
+  // takes its parent's; with no rule at all it is open to everyone.
+  `create or replace function acl.levels(who uuid, connection uuid)
+   returns table (project_id uuid, level int) language sql stable security definer set search_path = public as $$
+     with recursive me as (
+       select coalesce(case when a.kind = 'agent' then a.owner_id end, a.id) person, a.id agent
+       from actor a where a.id = who
+     ), chain as (
+       select id, id as at, parent_id as up from project
+       union all select c.id, p.id, p.parent_id from chain c join project p on p.id = c.up
+     ), ruled as (
+       select distinct on (c.id) c.id, c.at from chain c
+       where exists (select 1 from acl.team_project r where r.project_id = c.at)
+       order by c.id, (c.at = c.id) desc
+     ), own as (
+       select s.subject from acl.agent_set s where s.subject in (who, connection)
+     )
+     select p.id, least(
+       case when exists (select 1 from me join actor a on a.id = me.person where a.role = 'owner' and a.kind = 'human') then 2
+            when r.at is null then 2
+            else coalesce((select max(case t.level when 'edit' then 2 else 1 end) from acl.team_project t
+              join acl.team_member m on m.team_id = t.team_id
+              where t.project_id = r.at and m.actor_id = (select person from me)), 0) end,
+       coalesce((select min(coalesce((select max(case g.level when 'edit' then 2 else 1 end) from acl.agent_project g
+              join chain c on c.at = g.project_id where c.id = p.id and g.subject = own.subject), 0)) from own), 2))
+     from project p left join ruled r on r.id = p.id $$`,
+
+  // Runs with the full role, once per operation, and hands over to the
+  // limited one. Returns what was set before, for a nested call to restore.
+  `create or replace function acl.enter(who uuid, connection uuid) returns void
+   language plpgsql security definer set search_path = public as $$
+   declare hidden uuid[]; locked uuid[];
+   begin
+     select coalesce(array_agg(project_id) filter (where level = 0), '{}'), coalesce(array_agg(project_id) filter (where level < 2), '{}')
+       into hidden, locked from acl.levels(who, connection);
+     perform set_config('zack.actor', who::text, true), set_config('zack.connection', coalesce(connection::text, ''), true),
+       set_config('zack.hidden', hidden::text, true), set_config('zack.locked', locked::text, true),
+       set_config('zack.outside', (not exists (select 1 from acl.agent_set where subject in (who, connection)))::text, true);
+   end $$`,
+
+  // No setting means no answer: a query outside an operation fails.
+  `create or replace function acl.projects(below int) returns uuid[] language sql stable as $$
+     select current_setting(case below when 1 then 'zack.hidden' else 'zack.locked' end)::uuid[] $$`,
+  `create or replace function acl.outside() returns boolean language sql stable as $$
+     select current_setting('zack.outside')::boolean $$`,
+  `create or replace function acl.below_project(below int) returns setof uuid language sql stable as $$
+     select unnest(acl.projects(below)) $$`,
+];
+
+/** The column other tables refer to, with its type: "id" almost everywhere. */
+async function identities(db: Db) {
+  return new Map(
+    rows<{ table: string; column: string; type: string }>(
+      await db.execute(sql`
+        select c.relname as "table", a.attname as "column", format_type(a.atttypid, null) as "type"
+        from pg_index i join pg_class c on c.oid = i.indrelid
+        join pg_attribute a on a.attrelid = c.oid and a.attnum = i.indkey[0]
+        where i.indisprimary and i.indnkeyatts = 1 and c.relnamespace = 'public'::regnamespace`),
+    ).map((row) => [row.table, row]),
+  );
+}
+
+const q = (name: string) => `"${name}"`;
+
+export async function installAcl(db: Db) {
+  for (const statement of base) await db.execute(sql.raw(statement));
+  const edges = await graph(db);
+  const ids = await identities(db);
+  const statements: string[] = [];
+  for (const [table, keys] of edges) {
+    if (table === "project") continue;
+    const noProject = keys.map((key) => `${q(key.column)} is null`).join(" and ");
+    // plpgsql keeps its plans, and nothing hidden costs one comparison.
+    const id = ids.get(table);
+    if (id)
+      statements.push(
+        `create or replace function acl.below_${table}(below int) returns setof ${id.type}
+         language plpgsql stable security definer set search_path = public as $$ begin
+           if cardinality(acl.projects(below)) = 0 and (below = 1 or acl.outside()) then return; end if;
+           return query select ${q(id.column)} from public.${q(table)} where ${keys
+             .map(
+               (key) =>
+                 `${q(key.column)} in (select acl.below_${key.target}(below))`,
+             )
+             .join(" or ")} or (below = 2 and not acl.outside() and ${noProject});
+         end $$`,
+      );
+  }
+  const check = (keys: Edge[], below: 1 | 2, row = "") =>
+    keys
+      .map(
+        (key) =>
+          `(${row}${q(key.column)} is null or ${row}${q(key.column)} not in (select acl.below_${key.target}(${below})))`,
+      )
+      .join(" and ");
+  for (const [table, own] of edges) {
+    const keys =
+      table === "project"
+        ? [{ table, column: "id", target: "project" }]
+        : own;
+    const visible = check(keys, 1);
+    // A new project is not in the list yet: its parent decides.
+    const inside =
+      table === "project"
+        ? `(parent_id is not null or id in (select project_id from acl.agent_project) or (select acl.outside()))
+           and (parent_id is null or parent_id not in (select acl.below_project(2)))`
+        : `((select acl.outside()) or not (${keys.map((key) => `${q(key.column)} is null`).join(" and ")}))`;
+    const editable = personal.has(table)
+      ? visible
+      : `${check(keys, 2)} and ${inside}`;
+    const full = `public.${q(table)}`;
+    for (const command of ["select", "insert", "update", "delete"]) {
+      const name = `acl_${command}`;
+      statements.push(`drop policy if exists ${name} on ${full}`);
+      statements.push(
+        `create policy ${name} on ${full} for ${command} to ${memberRole} ${
+          command === "insert"
+            ? `with check (${editable})`
+            : command === "update"
+              ? `using (${visible}) with check (${editable})`
+              : `using (${visible})`
+        }`,
+      );
+    }
+    statements.push(`alter table ${full} enable row level security`);
+    statements.push(`drop trigger if exists acl_locked on ${full}`);
+    if (!personal.has(table)) {
+      // The policy sees only the new row of an update and skips a delete
+      // silently: this refuses both by the old row.
+      statements.push(
+        `create or replace function acl.locked_${table}() returns trigger language plpgsql as $$ begin
+           if cardinality(acl.projects(2)) > 0 and not (${check(keys, 2, "old.")}) then
+             raise insufficient_privilege using message = 'acl: read only';
+           end if;
+           return case tg_op when 'DELETE' then old else new end;
+         end $$`,
+        `create trigger acl_locked before update or delete on ${full} for each row when (current_user = '${memberRole}') execute function acl.locked_${table}()`,
+      );
+    }
+  }
+
+  // History: one event can touch several rows. It carries the projects they
+  // belong to; a move adds the new project to the row's earlier events.
+  const kinds = [...edges].filter(([table]) => table !== "project");
+  const parents = [];
+  for (const [table, keys] of kinds)
+    for (const key of keys)
+      if (ids.get(table)?.type === "uuid" && ids.get(key.target)?.type === "uuid")
+        parents.push(
+          `select ${q(key.column)} from public.${q(table)} where id = any(found)`,
+        );
+  statements.push(
+    `create or replace function acl.event_refs() returns trigger language plpgsql security definer set search_path = public as $$
+     declare found uuid[]; size int := -1; uuids constant text := '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$';
+     begin
+       select array_agg(distinct value::uuid) into found from (
+         select new.entity_id::text as value
+         union all select item->>'id' from jsonb_array_elements(new.changes) item
+         union all select v.value from jsonb_array_elements(new.changes) item
+           cross join lateral (select item->'before' as side union all select item->'after') sides
+           cross join lateral jsonb_each_text(case jsonb_typeof(side) when 'object' then side else '{}' end) v
+           where v.key in ('projectId','taskId','docId','ideaId','experimentId','sourceId','requestId','runId','meetingId','seriesId','assetId','contactId','routineId','commentId','fromId','toId','targetDocId','targetProjectId','targetTaskId','mergeDocId','timeEntryId','parentId')
+       ) x where value ~ uuids;
+       while cardinality(found) <> size loop
+         size := cardinality(found);
+         select array_agg(distinct r) into found from (select unnest(found) r union all ${parents.join(" union all ")}) y where r is not null;
+       end loop;
+       new.acl_refs := found;
+       select coalesce(array_agg(id), '{}') into new.acl_projects from project where id = any(found);
+       return new;
+     end $$`,
+    `drop trigger if exists acl_refs on public.event`,
+    `create trigger acl_refs before insert on public.event for each row execute function acl.event_refs()`,
+    `create or replace function acl.moved() returns trigger language plpgsql security definer set search_path = public as $$ begin
+       update event set acl_projects = acl_projects || new.project_id where acl_refs @> array[new.id] and not acl_projects @> array[new.project_id];
+       return null; end $$`,
+    `alter table public.event enable row level security`,
+    ...["select", "update", "delete"].flatMap((command) => [
+      `drop policy if exists acl_${command} on public.event`,
+      `create policy acl_${command} on public.event for ${command} to ${memberRole} using (acl_projects is null or not acl_projects && (select acl.projects(1)))`,
+    ]),
+    `drop policy if exists acl_insert on public.event`,
+    `create policy acl_insert on public.event for insert to ${memberRole} with check (true)`,
+  );
+  for (const [table, keys] of kinds)
+    if (keys.some((key) => key.column === "project_id"))
+      statements.push(
+        `drop trigger if exists acl_moved on public.${q(table)}`,
+        `create trigger acl_moved after update of project_id on public.${q(table)} for each row when (new.project_id is not null and new.project_id is distinct from old.project_id) execute function acl.moved()`,
+      );
+
+  // Links by text reference ("task:12") and files: checked by what they name.
+  const existing = new Set(
+    rows<{ at: string }>(
+      await db.execute(
+        sql`select table_name || '.' || column_name as at from information_schema.columns where table_schema = 'public'`,
+      ),
+    ).map((row) => row.at),
+  );
+  const embedded = texts
+    .filter(([table, column]) => existing.has(`${table}.${column}`))
+    .map(
+      ([table, column]) =>
+        `exists (select 1 from public.${q(table)} where ${column} like '%/files/' || file || '%'${
+          edges.has(table)
+            ? ` and id not in (select acl.below_${table}(1))`
+            : ""
+        })`,
+    );
+  statements.push(
+    `create or replace function acl.file_visible(file uuid, author uuid) returns boolean
+     language plpgsql stable security definer set search_path = public as $$ begin
+       return cardinality(acl.projects(1)) = 0
+         or author = current_setting('zack.actor')::uuid
+         or exists (select 1 from source where voice_file_id = file and id not in (select acl.below_source(1)))
+         or exists (select 1 from evidence where file_id = file and id not in (select acl.below_evidence(1)))
+         or ${embedded.join(" or ")};
+     end $$`,
+    `alter table public.file enable row level security`,
+    `drop policy if exists acl_all on public.file`,
+    `create policy acl_all on public.file to ${memberRole} using (acl.file_visible(id, created_by)) with check (true)`,
+
+    `grant usage on schema public, acl to ${memberRole}`,
+    `grant select, insert, update, delete on all tables in schema public to ${memberRole}`,
+    `grant usage, select, update on all sequences in schema public to ${memberRole}`,
+    `grant select on acl.agent_project to ${memberRole}`,
+    `revoke all on function acl.levels(uuid, uuid), acl.enter(uuid, uuid) from public`,
+  );
+  for (const statement of statements)
+    try {
+      await db.execute(sql.raw(statement));
+    } catch (error) {
+      throw new Error(`Access rules failed at: ${statement.slice(0, 1500)}`, {
+        cause: error,
+      });
+    }
+  return edges;
+}
+
+/**
+ * Policies hold on to the columns they name: a later migration could not drop
+ * or retype one. Taken off before migrations run, put back after.
+ */
+export async function uninstallAcl(db: Db) {
+  await db.execute(sql`
+    do $$ declare p record; begin
+      for p in select tablename, policyname from pg_policies where schemaname = 'public' and policyname like 'acl\\_%' loop
+        execute format('drop policy %I on public.%I', p.policyname, p.tablename);
+      end loop;
+    end $$`);
+}

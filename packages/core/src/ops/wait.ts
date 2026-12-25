@@ -94,7 +94,8 @@ export async function waitForUpdate<T>(
         return result;
       }
       if (changed) continue;
-      await new Promise<void>((resolve) => {
+      const pause = ctx.pause ?? ((wait) => wait());
+      const sleep = new Promise<void>((resolve) => {
         const finish = () => {
           clearTimeout(timer);
           signal?.removeEventListener("abort", finish);
@@ -105,6 +106,7 @@ export async function waitForUpdate<T>(
         wake = finish;
         signal?.addEventListener("abort", finish, { once: true });
       });
+      await pause(() => sleep);
     }
   } finally {
     unsubscribe?.();

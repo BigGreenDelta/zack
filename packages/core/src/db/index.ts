@@ -4,6 +4,7 @@ import type { PgDatabase, PgQueryResultHKT } from "drizzle-orm/pg-core";
 import { drizzle } from "drizzle-orm/postgres-js";
 import { migrate } from "drizzle-orm/postgres-js/migrator";
 import postgres from "postgres";
+import { installAcl, uninstallAcl } from "../acl/install.ts";
 import { type DispatchDeadline, remainingTime } from "../deadline.ts";
 import { OpError } from "../errors.ts";
 import { installBuiltInPlaybooks } from "../ops/playbooks-install.ts";
@@ -32,7 +33,9 @@ export function createDb(url: string) {
       const lockDb = drizzle(connection);
       try {
         await lockDb.execute(sql`select pg_advisory_lock(60217001)`);
+        await uninstallAcl(db);
         await migrate(db, { migrationsFolder: folder });
+        await installAcl(db);
         await installBuiltInPlaybooks(db);
       } finally {
         await connection.end();
