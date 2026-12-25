@@ -199,6 +199,7 @@ function NewToken({
   };
   return (
     <form onSubmit={submit} className="flex flex-col gap-1 pt-1">
+      {own && <TokenScope value={days} onChange={setDays} />}
       <div className="flex flex-wrap items-center gap-2">
         <Input
           autoFocus
@@ -226,7 +227,6 @@ function NewToken({
         </Button>
       </div>
       <FieldMessage>{error}</FieldMessage>
-      {own && <TokenScope value={days} onChange={setDays} />}
     </form>
   );
 }

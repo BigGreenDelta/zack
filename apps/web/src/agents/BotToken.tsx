@@ -21,7 +21,7 @@ export function TokenScope({
   const t = useT();
   const name = useId();
   return (
-    <fieldset className="flex flex-col gap-2">
+    <fieldset className="flex flex-col gap-2 pb-2">
       <legend className="sr-only">{t("botToken.scope")}</legend>
       {(["all", "inbox"] as const).map((scope) => (
         <label
@@ -80,7 +80,7 @@ export function TokenEnd({ expiresAt }: { expiresAt: string }) {
   return (
     <span
       className={cx(
-        "block text-[12px]",
+        "block text-[12px] whitespace-normal",
         ended ? "text-glut-ink" : "text-text-3",
       )}
       suppressHydrationWarning

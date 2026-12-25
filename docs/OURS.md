@@ -39,6 +39,7 @@ PostgreSQL itself hides projects from people and agents who may not see them. No
 | An agent's projects         | `packages/core/src/ops/agent-projects.ts`: chosen on the connect screen or the Agents page |
 | What such an agent may write | the list in `packages/core/src/acl/agents.ts`                            |
 | The screen                  | `apps/web/src/groups`, and the line "Visible to" on a project's page     |
+| A limited token for a bot   | `packages/core/src/acl/tokens.ts`, `apps/web/src/agents/BotToken.tsx`     |
 | Tests                       | `packages/core/test/hidden-projects`: every operation, called by people who may not see a project |
 
 - A project without a group is open to everyone. A subproject's own groups replace its parent's. The workspace owner sees everything.
@@ -46,6 +47,9 @@ PostgreSQL itself hides projects from people and agents who may not see them. No
 - So a member cannot move a task or page from a closed project to an open one. Between closed projects, and from an open to a closed one, they can.
 - Moving a project so that other people see it than before, more or fewer, is for the workspace owner. So is undoing such a move.
 - "In person" means no agent, no agent connection, no Slack and nothing an agent prepared. A personal token of the owner counts as the owner: a script or an agent that was given this token can change groups. Do not give it to an agent.
+- For a chat bot, a person makes a token with "Only my inbox" on the Agents page. It reads that person's inbox and answers in their name, and ends after 90 days (one year at most) or with "End now". It is refused everywhere else: `authenticateToken` rejects it unless the caller asks for limited tokens, and only `/api/v1/op/<name>` does. A new address is closed to it without any change.
+- What such a token may call is the list `presets` in `acl/tokens.ts`. A task or page it can read only while an open inbox item is about it. It cannot give a credential or approve the release of a key. It can approve every other request in the inbox.
+- An older image refuses such a token, because it is one character longer than the author's.
 - Every change of rights is in the history of the workspace owner, and not of the owner's agents. It ends the open live streams and waits of the people concerned, so they load everything again.
 - Someone from whom nothing is hidden also reads old history entries whose project is no longer known. Someone from whom a project is hidden does not.
 - An agent sees what its person sees, or only the projects its person chose. It never has more than its person, whatever was chosen. The workspace owner can take projects away from anybody's agent, not add any.

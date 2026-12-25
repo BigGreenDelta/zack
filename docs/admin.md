@@ -16,7 +16,10 @@ A human creates an agent with `agent.create`, then mints a credential with
 can inspect or revoke it with `token.list` or `token.revoke`. Use the token
 at the read-only MCP endpoint to limit tools in a particular connection.
 Tokens themselves inherit the actor’s permissions and remain valid until
-revoked or the actor is disabled. A human uses `agent.autonomy` to set the base action
+revoked or the actor is disabled.
+A person can make a limited token for their own chat bot with
+`token.create`, `only: "inbox"` and `days` (90 by default, 365 at most). It
+covers only that person's inbox and its answers, and ends on its date. A human uses `agent.autonomy` to set the base action
 policy for their own agents and `agent.action-policy` for a category on one agent.
 
 The workspace owner invites a person by e-mail with `invite.create`
