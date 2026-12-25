@@ -10,17 +10,18 @@ export function OpenProjects() {
   const [open, setOpen] = useState(false);
   const [question, setQuestion] = useState<{
     projects: string[];
+    content: boolean;
     answer: (yes: boolean) => void;
   }>();
   useEffect(
     () =>
       askWith(
-        (projects) =>
+        (asked) =>
           new Promise((resolve) => {
             // One question at a time: a newer one answers the older with no.
             setQuestion((previous) => {
               previous?.answer(false);
-              return { projects, answer: resolve };
+              return { ...asked, answer: resolve };
             });
             setOpen(true);
           }),
@@ -35,10 +36,16 @@ export function OpenProjects() {
     <Dialog
       open={open}
       onOpenChange={(next) => !next && answer(false)}
-      title={t("groups.openTitle", { count: question?.projects.length ?? 1 })}
-      description={t("groups.openBody", {
-        count: question?.projects.length ?? 1,
-      })}
+      title={
+        question?.content
+          ? t("groups.openContentTitle")
+          : t("groups.openTitle", { count: question?.projects.length ?? 1 })
+      }
+      description={
+        question?.content
+          ? t("groups.openContentBody")
+          : t("groups.openBody", { count: question?.projects.length ?? 1 })
+      }
       className="sm:w-[min(460px,calc(100vw-32px))]"
     >
       <div className="flex flex-col gap-5 px-6 pt-2 pb-6">

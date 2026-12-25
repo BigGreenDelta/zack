@@ -727,7 +727,7 @@ export interface Zack {
   };
   readonly group: {
     /** Workspace owner only. List groups with their members, and which group may see or edit which project. */
-    list(input?: Record<string, never>): Promise<{ "enforced": false | true; "people": Array<{ "handle": string; "name": string; "owner": false | true; }>; "groups": Array<{ "members": Array<string>; "projects": Array<{ "slug": string; "level": "edit" | "view"; }>; "id": string; "name": string; }>; "projects": Array<{ "parent": null | string; "slug": string; "name": string; "archived": false | true; }>; }>;
+    list(input?: Record<string, never>): Promise<{ "enforced": false | true; "people": Array<{ "handle": string; "name": string; "owner": false | true; "disabled": false | true; }>; "groups": Array<{ "members": Array<string>; "projects": Array<{ "slug": string; "level": "edit" | "view"; }>; "id": string; "name": string; }>; "projects": Array<{ "parent": null | string; "slug": string; "name": string; "archived": false | true; }>; }>;
     /** Workspace owner only. Create a group of people. It closes nothing until it gets a project. */
     create(input: { /** Group name, unique in the workspace. */ "name": string; }): Promise<{ "id": string; "name": string; }>;
     /** Workspace owner only. Rename a group. */

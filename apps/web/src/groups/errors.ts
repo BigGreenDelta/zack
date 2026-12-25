@@ -11,6 +11,14 @@ export const groupErrors: [
 ][] = [
   [/^This would make .+ visible to everyone/, "groups.errorNotOpened"],
   [
+    /^Only a workspace owner may make content of (.+) visible to everyone/,
+    (m, t) => t("groups.errorOwnerContent", { projects: m[1] }),
+  ],
+  [
+    /^Only a workspace owner may change who sees (.+)\.$/,
+    (m, t) => t("groups.errorOwnerMoves", { projects: m[1] }),
+  ],
+  [
     /^Only a workspace owner may make (.+) visible to everyone/,
     (m, t) => t("groups.errorOwnerOpens", { projects: m[1] }),
   ],

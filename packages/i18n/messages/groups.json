@@ -42,6 +42,10 @@
     "en": "Workspace owner, sees everything anyway",
     "de": "Inhaber des Workspace, sieht ohnehin alles"
   },
+  "groups.disabledHint": {
+    "en": "Access is switched off. You can only take them out.",
+    "de": "Zugang ist abgeschaltet. Du kannst die Person nur entfernen."
+  },
   "groups.rename": { "en": "Rename", "de": "Umbenennen" },
   "groups.renameTitle": { "en": "Rename group", "de": "Gruppe umbenennen" },
   "groups.delete": { "en": "Delete", "de": "Löschen" },
@@ -114,6 +118,14 @@
     "en": "{count, plural, one {No group would have it any more. Everyone in the workspace, and their agents, could see and change it.} other {No group would have them any more. Everyone in the workspace, and their agents, could see and change them.}}",
     "de": "{count, plural, one {Keine Gruppe hätte es mehr. Alle im Workspace und ihre Agents könnten es sehen und ändern.} other {Keine Gruppe hätte sie mehr. Alle im Workspace und ihre Agents könnten sie sehen und ändern.}}"
   },
+  "groups.openContentTitle": {
+    "en": "Show this content to everyone?",
+    "de": "Diese Inhalte allen zeigen?"
+  },
+  "groups.openContentBody": {
+    "en": "It would move to a place that everyone in the workspace, and their agents, can see and change. So far it is hidden, in:",
+    "de": "Sie kämen an einen Ort, den alle im Workspace und ihre Agents sehen und ändern können. Bisher sind sie verborgen, in:"
+  },
   "groups.openConfirm": { "en": "Show to everyone", "de": "Allen zeigen" },
   "groups.errorNotOpened": {
     "en": "Nothing was changed.",
@@ -122,6 +134,14 @@
   "groups.errorOwnerOpens": {
     "en": "This would show {projects} to everyone. Only a workspace owner can do that.",
     "de": "Damit wäre {projects} für alle sichtbar. Das können nur Inhaber des Workspace."
+  },
+  "groups.errorOwnerContent": {
+    "en": "This would show something from {projects} to everyone. Only a workspace owner can do that.",
+    "de": "Damit wäre etwas aus {projects} für alle sichtbar. Das können nur Inhaber des Workspace."
+  },
+  "groups.errorOwnerMoves": {
+    "en": "This would change who sees {projects}. Only a workspace owner can do that.",
+    "de": "Damit würde sich ändern, wer {projects} sieht. Das können nur Inhaber des Workspace."
   },
   "groups.errorOwner": {
     "en": "Only workspace owners can see and change groups.",

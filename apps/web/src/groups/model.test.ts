@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { levelOf, type Overview, projectRows } from "./model";
+import { candidates, levelOf, type Overview, projectRows } from "./model";
 
 const project = (
   slug: string,
@@ -60,4 +60,20 @@ it("lists projects as a tree and names the rule that counts for each", () => {
     hiring: ["none", "view"],
     budget: ["edit", "none"],
   });
+});
+
+it("offers a disabled person only where they still are a member", () => {
+  const person = (handle: string, disabled = false) => ({
+    handle,
+    name: handle,
+    owner: false,
+    disabled,
+  });
+  const people = [person("mara"), person("lea", true), person("jonas", true)];
+  const [group] = overview.groups;
+  expect(
+    candidates({ ...group, members: ["lea"] }, { ...overview, people }).map(
+      ({ handle }) => handle,
+    ),
+  ).toEqual(["mara", "lea"]);
 });
