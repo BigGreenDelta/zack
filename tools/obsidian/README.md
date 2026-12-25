@@ -21,21 +21,21 @@ refused: its pages would be drafts and its changes suggestions.
 
 ## What becomes what
 
-| Obsidian | Zack |
-| --- | --- |
-| Folder | Parent page |
-| `title`, else the file name | Title; a first heading that repeats it is left out |
-| `aliases`, title, file name | Aliases (at most 20 of 80 characters; names used twice are not added) |
-| `tags`, `status`, `type`, dates | A line in the box at the top of the page |
-| Other properties | Not shown, kept for the export |
-| `[[Note\|label]]`, `[label](Note.md)` | `[label](/wiki/note)` |
-| `[[Note#Heading]]` | The same with `#Heading`; Zack opens the page at its top |
-| `[[Nothing]]` | The same text, escaped, so Zack does not report a broken link |
-| `![[image.png\|300]]` | The uploaded image with its width |
-| `![[Note]]`, `![[file.pdf]]` | A link to the page or file |
-| Callouts | Zack's five kinds; the title is a bold first line |
-| Files no note links to (canvas, base ...) | Uploaded and listed on their folder's page |
-| `%% comments %%`, `^block-ids`, maths | Shown as written |
+| Obsidian                                  | Zack                                                                  |
+| ----------------------------------------- | --------------------------------------------------------------------- |
+| Folder                                    | Parent page                                                           |
+| `title`, else the file name               | Title; a first heading that repeats it is left out                    |
+| `aliases`, title, file name               | Aliases (at most 20 of 80 characters; names used twice are not added) |
+| `tags`, `status`, `type`, dates           | A line in the box at the top of the page                              |
+| Other properties                          | Not shown, kept for the export                                        |
+| `[[Note\|label]]`, `[label](Note.md)`     | `[label](/wiki/note)`                                                 |
+| `[[Note#Heading]]`                        | The same with `#Heading`; Zack opens the page at its top              |
+| `[[Nothing]]`                             | The same text, escaped, so Zack does not report a broken link         |
+| `![[image.png\|300]]`                     | The uploaded image with its width                                     |
+| `![[Note]]`, `![[file.pdf]]`              | A link to the page or file                                            |
+| Callouts                                  | Zack's five kinds; the title is a bold first line                     |
+| Files no note links to (canvas, base ...) | Uploaded and listed on their folder's page                            |
+| `%% comments %%`, `^block-ids`, maths     | Shown as written                                                      |
 
 Names starting with a dot (`.obsidian`), symbolic links and files over 10 MB are
 not carried; the report lists them.
