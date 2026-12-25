@@ -4,6 +4,12 @@ use super::{Lang, int, lang};
 
 pub fn agent_rules_budget_hint_in(l: Lang) -> &'static str { match l { Lang::En => "Monthly budget and models of Zack’s own analyses.", Lang::De => "Monatsbudget und Modelle für Zacks eigene Auswertungen." } }
 pub fn agent_rules_budget_hint() -> &'static str { agent_rules_budget_hint_in(lang()) }
+pub fn agent_rules_changed_empty_in(l: Lang) -> &'static str { match l { Lang::En => "The rules were removed.", Lang::De => "Die Regeln wurden entfernt." } }
+pub fn agent_rules_changed_empty() -> &'static str { agent_rules_changed_empty_in(lang()) }
+pub fn agent_rules_changed_hint_in(l: Lang) -> &'static str { match l { Lang::En => "This text was saved after you started writing. If you save yours, it replaces this one.", Lang::De => "Dieser Text wurde gespeichert, nachdem du angefangen hast zu schreiben. Wenn du deinen speicherst, ersetzt er diesen." } }
+pub fn agent_rules_changed_hint() -> &'static str { agent_rules_changed_hint_in(lang()) }
+pub fn agent_rules_changed_title_in(l: Lang) -> &'static str { match l { Lang::En => "The rules were changed meanwhile", Lang::De => "Die Regeln wurden inzwischen geändert" } }
+pub fn agent_rules_changed_title() -> &'static str { agent_rules_changed_title_in(lang()) }
 #[allow(unused_variables)]
 pub fn agent_rules_count_in<T0: std::fmt::Display, T1: std::fmt::Display>(l: Lang, v_limit: T0, v_used: T1) -> String { match l { Lang::En => [v_used.to_string(), " of ".to_string(), v_limit.to_string(), " characters".to_string()].concat(), Lang::De => [v_used.to_string(), " von ".to_string(), v_limit.to_string(), " Zeichen".to_string()].concat() } }
 pub fn agent_rules_count<T0: std::fmt::Display, T1: std::fmt::Display>(v_limit: T0, v_used: T1) -> String { agent_rules_count_in(lang(), v_limit, v_used) }
@@ -15,6 +21,8 @@ pub fn agent_rules_history_removed_in(l: Lang) -> &'static str { match l { Lang:
 pub fn agent_rules_history_removed() -> &'static str { agent_rules_history_removed_in(lang()) }
 pub fn agent_rules_placeholder_in(l: Lang) -> &'static str { match l { Lang::En => "For example: Write dates as 2026-12-10. Ask before a release.", Lang::De => "Zum Beispiel: Schreib Daten als 2026-12-10. Frag vor einem Release." } }
 pub fn agent_rules_placeholder() -> &'static str { agent_rules_placeholder_in(lang()) }
+pub fn agent_rules_replace_in(l: Lang) -> &'static str { match l { Lang::En => "Replace with my text", Lang::De => "Durch meinen Text ersetzen" } }
+pub fn agent_rules_replace() -> &'static str { agent_rules_replace_in(lang()) }
 pub fn agent_rules_save_in(l: Lang) -> &'static str { match l { Lang::En => "Save rules", Lang::De => "Regeln speichern" } }
 pub fn agent_rules_save() -> &'static str { agent_rules_save_in(lang()) }
 pub fn agent_rules_saved_in(l: Lang) -> &'static str { match l { Lang::En => "Rules for agents saved", Lang::De => "Regeln für Agents gespeichert" } }
