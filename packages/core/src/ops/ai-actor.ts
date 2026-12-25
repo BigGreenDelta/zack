@@ -22,6 +22,6 @@ export async function ensureAiActor(db: Db, audit: Audit) {
     name: systemName,
     kind: "agent",
   });
-  await audit.flush("KI-Autor eingerichtet.");
+  await audit.flush("Set up the AI author.");
   return created;
 }

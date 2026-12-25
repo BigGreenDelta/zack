@@ -32,6 +32,7 @@ import {
   memoryModelAvailable,
   runMemoryJob,
 } from "../ai/memory.ts";
+import { inUpkeepSlot } from "../ai/upkeep-slots.ts";
 import { type Db, resultRows, writeTransaction } from "../db/index.ts";
 import { suggestionHadCard } from "../db/page-card-rows.ts";
 import * as s from "../db/schema.ts";
@@ -105,6 +106,7 @@ import {
   DraftCeiling,
   notFiledNote,
 } from "./tasks.ts";
+import { keepApart, keptApart, pagesWithNewEntries } from "./upkeep-checks.ts";
 
 export { docPlaybookSchema, docPlaybookStepSchema } from "./memory-core.ts";
 
@@ -705,11 +707,8 @@ function queueModelWork(ctx: RunContext, work: ModelWork, manual: boolean) {
   const day = workspaceDay(ctx);
   ctx.afterCommit.push(async (db: Db) => {
     // A provider or schema failure is a result too: "failed".
-    const result = await runMemoryJob(
-      db,
-      work.job,
-      work.input,
-      memoryModel(ctx),
+    const result = await inUpkeepSlot(() =>
+      runMemoryJob(db, work.job, work.input, memoryModel(ctx)),
     ).catch(() => null);
     await writeTransaction(db, async (tx) => {
       const at = (ctx.clock?.() ?? ctx.now).toISOString();
@@ -766,6 +765,7 @@ function queueModelWork(ctx: RunContext, work: ModelWork, manual: boolean) {
                 doc,
                 work.duplicate,
                 result as MemoryJobOutput["merge_proposal"],
+                day,
               );
             const proposal = result as MemoryJobOutput["stand_refresh"];
             await createDocSuggestion(
@@ -1038,6 +1038,7 @@ async function writeMergeProposal(
   doc: Doc,
   expectedDuplicate: Doc,
   proposal: MemoryJobOutput["merge_proposal"],
+  day: string,
 ): Promise<FactOutcome> {
   const [duplicate] = await run.db
     .select()
@@ -1053,6 +1054,10 @@ async function writeMergeProposal(
     (await hasOpenSuggestion(run, duplicate.id))
   )
     return "discarded";
+  if (proposal.standMd === null) {
+    await keepApart(run.db, day, doc.id, duplicate.id);
+    return "discarded";
+  }
   await createDocSuggestion(
     run,
     doc,
@@ -1150,7 +1155,10 @@ async function writeFactCheck(
     run,
     doc,
     { standMd },
-    clipLine(`Laut ${source.label}: „${quote}“`, 300),
+    clipLine(
+      t(wsLanguage, "upkeepChecks.reason", { source: source.label, quote }),
+      300,
+    ),
     {
       correction: {
         passage,
@@ -1216,6 +1224,7 @@ async function factSources(ctx: RunContext, doc: Doc): Promise<FactSource[]> {
     if (bareId.test(e.sourceRef ?? ""))
       cited.source.add(String(e.sourceRef).toLowerCase());
   const take = (set: Set<string>, n: number) => [...set].sort().slice(0, n);
+  const wsLanguage = await resolvedWorkspaceLanguage(ctx.db);
   const vis = memoryVisibility({ id: await docEffectiveOwnerId(ctx, doc) });
   const [tasks, meetings, comments, others] = await Promise.all([
     nums.size
@@ -1304,13 +1313,16 @@ async function factSources(ctx: RunContext, doc: Doc): Promise<FactSource[]> {
         ref: `comment:${comment.id}`,
         kind: "comment" as const,
         at: comment.createdAt,
-        label: `Kommentar an Z-${num}`,
+        label: t(wsLanguage, "upkeepChecks.comment", { task: `Z-${num}` }),
         content: comment.body.slice(0, 2000),
       })),
     ...others
       .sort((a, b) => a.entry.id.localeCompare(b.entry.id))
       .map(({ entry, slug }) =>
-        entrySource(entry, `${entry.source} (in „${slug}“)`),
+        entrySource(
+          entry,
+          t(wsLanguage, "upkeepChecks.entry", { source: entry.source, slug }),
+        ),
       ),
   ];
 }
@@ -1592,6 +1604,7 @@ async function upkeepPass(
             and orig.changes @> jsonb_build_array(jsonb_build_object('entity', 'doc', 'id', a.id::text))
             and orig.changes @> jsonb_build_array(jsonb_build_object('entity', 'doc', 'id', b.id::text))
         )
+        and not ${keptApart}
       order by similarity desc limit 10`),
   );
 
@@ -1716,10 +1729,12 @@ async function upkeepPass(
   // long ago it changed. Pages waiting on a person or without sources are
   // counted, not capped.
   const agentsConnected = manual && (await hasConnectedAgent(ctx));
+  const newEntries = await pagesWithNewEntries(ctx.db);
   const checkDue = (doc: Doc) =>
     doc.standMd &&
     (!doc.factCheckedAt ||
       doc.updatedAt > doc.factCheckedAt ||
+      newEntries.has(doc.id) ||
       staleFlagged.includes(doc.slug) ||
       (doc.staleFlaggedAt && doc.factCheckedAt < doc.staleFlaggedAt));
   let factChecksQueued = 0;

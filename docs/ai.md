@@ -9,8 +9,9 @@ and meeting helpers. All of them go through one module
 against one monthly budget, treats every text it sends as data, and says in
 plain words when it cannot run.
 
-The server needs `ANTHROPIC_API_KEY`. Nothing else is configured by
-environment: the owner sets the budget and optional model pins in
+The server needs `ANTHROPIC_API_KEY`, or the `ZACK_AI_*` variables for another
+provider or a model server of your own ([Local AI server](OURS.md#local-ai-server)).
+The rest is not configured by environment: the owner sets the budget and optional model pins in
 **Agents → KI im Hintergrund** (shown to the owner only) or through
 `ai.settings`.
 

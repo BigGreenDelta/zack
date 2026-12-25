@@ -1,0 +1,14 @@
+{
+  "upkeepChecks.reason": {
+    "en": "According to {source}: “{quote}”",
+    "de": "Laut {source}: „{quote}“"
+  },
+  "upkeepChecks.comment": {
+    "en": "Comment on {task}",
+    "de": "Kommentar an {task}"
+  },
+  "upkeepChecks.entry": {
+    "en": "{source} (in “{slug}”)",
+    "de": "{source} (in „{slug}“)"
+  }
+}
