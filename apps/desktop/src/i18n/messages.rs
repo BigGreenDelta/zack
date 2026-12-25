@@ -132,6 +132,40 @@ pub fn areas_wiki_hides_in(l: Lang) -> &'static str { match l { Lang::En => "Doc
 pub fn areas_wiki_hides() -> &'static str { areas_wiki_hides_in(lang()) }
 pub fn areas_wiki_name_in(l: Lang) -> &'static str { match l { Lang::En => "Wiki", Lang::De => "Wiki" } }
 pub fn areas_wiki_name() -> &'static str { areas_wiki_name_in(lang()) }
+pub fn bot_token_all_in(l: Lang) -> &'static str { match l { Lang::En => "Everything I may do", Lang::De => "Alles, was ich darf" } }
+pub fn bot_token_all() -> &'static str { bot_token_all_in(lang()) }
+pub fn bot_token_all_detail_in(l: Lang) -> &'static str { match l { Lang::En => "For your own scripts. Works until you revoke it.", Lang::De => "Für deine eigenen Skripte. Gilt, bis du ihn widerrufst." } }
+pub fn bot_token_all_detail() -> &'static str { bot_token_all_detail_in(lang()) }
+pub fn bot_token_end_in(l: Lang) -> &'static str { match l { Lang::En => "End now", Lang::De => "Jetzt beenden" } }
+pub fn bot_token_end() -> &'static str { bot_token_end_in(lang()) }
+#[allow(unused_variables)]
+pub fn bot_token_end_label_in<T0: std::fmt::Display>(l: Lang, v_name: T0) -> String { match l { Lang::En => ["End “".to_string(), v_name.to_string(), "” now".to_string()].concat(), Lang::De => ["„".to_string(), v_name.to_string(), "“ jetzt beenden".to_string()].concat() } }
+pub fn bot_token_end_label<T0: std::fmt::Display>(v_name: T0) -> String { bot_token_end_label_in(lang(), v_name) }
+#[allow(unused_variables)]
+pub fn bot_token_ended_in<T0: std::fmt::Display>(l: Lang, v_date: T0) -> String { match l { Lang::En => ["Only the inbox, ended on ".to_string(), v_date.to_string()].concat(), Lang::De => ["Nur die Inbox, beendet am ".to_string(), v_date.to_string()].concat() } }
+pub fn bot_token_ended<T0: std::fmt::Display>(v_date: T0) -> String { bot_token_ended_in(lang(), v_date) }
+pub fn bot_token_ends_in(l: Lang) -> &'static str { match l { Lang::En => "Ends after", Lang::De => "Endet nach" } }
+pub fn bot_token_ends() -> &'static str { bot_token_ends_in(lang()) }
+pub fn bot_token_inbox_in(l: Lang) -> &'static str { match l { Lang::En => "Only my inbox", Lang::De => "Nur meine Inbox" } }
+pub fn bot_token_inbox() -> &'static str { bot_token_inbox_in(lang()) }
+pub fn bot_token_inbox_detail_in(l: Lang) -> &'static str { match l { Lang::En => "For a chat bot. It reads your inbox and answers in your name. It cannot see passwords or keys, or release them.", Lang::De => "Für einen Chat-Bot. Er liest deine Inbox und antwortet in deinem Namen. Passwörter und Schlüssel kann er weder sehen noch freigeben." } }
+pub fn bot_token_inbox_detail() -> &'static str { bot_token_inbox_detail_in(lang()) }
+pub fn bot_token_month_in(l: Lang) -> &'static str { match l { Lang::En => "30 days", Lang::De => "30 Tagen" } }
+pub fn bot_token_month() -> &'static str { bot_token_month_in(lang()) }
+pub fn bot_token_once_in(l: Lang) -> &'static str { match l { Lang::En => "The token is shown only once. Put it in your bot's settings, never in a chat.", Lang::De => "Der Token wird nur jetzt angezeigt. Trag ihn in den Einstellungen deines Bots ein, nie in einem Chat." } }
+pub fn bot_token_once() -> &'static str { bot_token_once_in(lang()) }
+pub fn bot_token_quarter_in(l: Lang) -> &'static str { match l { Lang::En => "90 days", Lang::De => "90 Tagen" } }
+pub fn bot_token_quarter() -> &'static str { bot_token_quarter_in(lang()) }
+pub fn bot_token_scope_in(l: Lang) -> &'static str { match l { Lang::En => "What may it do?", Lang::De => "Was darf der Token?" } }
+pub fn bot_token_scope() -> &'static str { bot_token_scope_in(lang()) }
+#[allow(unused_variables)]
+pub fn bot_token_through_in<T0: std::fmt::Display>(l: Lang, v_name: T0) -> String { match l { Lang::En => ["through “".to_string(), v_name.to_string(), "”".to_string()].concat(), Lang::De => ["über „".to_string(), v_name.to_string(), "“".to_string()].concat() } }
+pub fn bot_token_through<T0: std::fmt::Display>(v_name: T0) -> String { bot_token_through_in(lang(), v_name) }
+#[allow(unused_variables)]
+pub fn bot_token_until_in<T0: std::fmt::Display>(l: Lang, v_date: T0) -> String { match l { Lang::En => ["Only the inbox, until ".to_string(), v_date.to_string()].concat(), Lang::De => ["Nur die Inbox, bis ".to_string(), v_date.to_string()].concat() } }
+pub fn bot_token_until<T0: std::fmt::Display>(v_date: T0) -> String { bot_token_until_in(lang(), v_date) }
+pub fn bot_token_year_in(l: Lang) -> &'static str { match l { Lang::En => "1 year", Lang::De => "1 Jahr" } }
+pub fn bot_token_year() -> &'static str { bot_token_year_in(lang()) }
 pub fn capture_and_next_in(l: Lang) -> &'static str { match l { Lang::En => "and next", Lang::De => "und weiter" } }
 pub fn capture_and_next() -> &'static str { capture_and_next_in(lang()) }
 pub fn capture_answer_options_in(l: Lang) -> &'static str { match l { Lang::En => "Answer options", Lang::De => "Antwortoptionen" } }

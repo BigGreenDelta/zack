@@ -150,7 +150,13 @@ export function install(_request: Request, type: "sh" | "ps1") {
 }
 async function context(
   request: Request,
-  { bearerOnly = false, revalidate = false, readOnlyAuth = false } = {},
+  {
+    bearerOnly = false,
+    revalidate = false,
+    readOnlyAuth = false,
+    // Only for operations: they check what a limited token may do.
+    limited = false,
+  } = {},
 ): Promise<OpContext> {
   const { db, bus } = await getRuntime();
   const header = request.headers.get("authorization");
@@ -160,18 +166,22 @@ async function context(
   let connectionId: string | undefined;
   let currentScopes: OpContext["currentScopes"];
   let app = false;
+  let tokenLimit: OpContext["tokenLimit"];
   // OAuth tokens come as Bearer or DPoP (RFC 9449); zk_ tokens only as Bearer.
   const [, scheme, token] = /^(Bearer|DPoP) (\S+)$/i.exec(header ?? "") ?? [];
   const bearer = scheme?.toLowerCase() === "bearer";
   if (header) {
     if (token && bearer && isApiToken(token)) {
-      revalidateCredential = (tx) => authenticateToken(tx, token, null);
+      revalidateCredential = (tx) =>
+        authenticateToken(tx, token, null, limited);
       const record = await authenticateTokenRecord(
         db,
         token,
         readOnlyAuth ? null : undefined,
+        limited,
       );
       actor = record?.actor ?? null;
+      tokenLimit = record?.tokenLimit ?? undefined;
       // What counts as the signed-in app: a browser session (via "ui") or
       // the desktop app's own sign-in, the app session its email-code
       // verification returns (mintAppSession), used within the last 30 days
@@ -232,7 +242,11 @@ async function context(
     clock: () => new Date(),
     signal: request.signal,
     revalidate: async () => {
-      const current = await context(request, { bearerOnly, revalidate: true });
+      const current = await context(request, {
+        bearerOnly,
+        revalidate: true,
+        limited,
+      });
       if (current.actor.id !== actor.id)
         // i18n-ignore: stable agent or HTTP protocol text
         throw new OpError("unauthorized", "Sign in again.");
@@ -240,6 +254,7 @@ async function context(
     readonly: !!header && via === "mcp-readonly",
     app,
     scopes,
+    tokenLimit,
     connectionId,
     currentScopes,
     distributionVersion: distributionVersion(),
@@ -298,7 +313,7 @@ export function postOp(request: Request, name: string) {
         // i18n-ignore: stable agent or HTTP protocol text
         throw new OpError("forbidden", "Use HTTPS for private key transfers.");
     }
-    const ctx = await context(request);
+    const ctx = await context(request, { limited: true });
     if (isGroupedBridge(request)) {
       const area = namespaceArea(name);
       const areas = await readAreas(ctx.db);

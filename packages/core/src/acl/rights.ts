@@ -8,7 +8,10 @@ import type { Audit } from "../events.ts";
 import type { OpContext } from "../ops/define.ts";
 import { forget } from "./loss.ts";
 
-type Who = Pick<OpContext, "actor" | "via" | "proposed" | "connectionId">;
+type Who = Pick<
+  OpContext,
+  "actor" | "via" | "proposed" | "connectionId" | "tokenLimit"
+>;
 
 /** The second yes: the call that opens a project is refused without it. */
 export const openToEveryone = z
@@ -18,13 +21,14 @@ export const openToEveryone = z
     "Workspace owner only: confirm that the projects named in the refusal become visible to everyone.",
   );
 
-/** Rights are for the owner in person: no agent, and nothing an agent prepared. */
+/** Rights are for the owner in person: no agent, no limited token, and nothing an agent prepared. */
 export const ownerInPerson = (ctx: Who) =>
   ctx.actor.role === "owner" && inPerson(ctx);
 export const inPerson = (ctx: Who) =>
   ctx.actor.kind === "human" &&
   ctx.via !== "slack" &&
   !ctx.connectionId &&
+  !ctx.tokenLimit &&
   !ctx.proposed;
 
 export async function workspaceOwners(db: Db) {
