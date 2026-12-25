@@ -1,6 +1,7 @@
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { t as translate } from "@zack/i18n";
 import { Fragment, useCallback, useEffect, useMemo, useState } from "react";
+import { GroupsButton } from "../../groups/GroupsButton";
 import { useT } from "../../i18n";
 import { useShortcut } from "../../keyboard/registry";
 import { ProjectArchive, useArchivedProjects } from "../../projects/Archive";
@@ -159,15 +160,18 @@ function Projects() {
           </MetaLine>
         }
         actions={
-          <Button
-            id="project-create"
-            variant="primary"
-            icon={<IconPlus size={14} />}
-            shortcut="project.new"
-            onClick={() => setCreating("root")}
-          >
-            {t("shell.newProject")}
-          </Button>
+          <>
+            <GroupsButton />
+            <Button
+              id="project-create"
+              variant="primary"
+              icon={<IconPlus size={14} />}
+              shortcut="project.new"
+              onClick={() => setCreating("root")}
+            >
+              {t("shell.newProject")}
+            </Button>
+          </>
         }
       />
       {creating === "root" && (

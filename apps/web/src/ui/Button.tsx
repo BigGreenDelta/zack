@@ -65,7 +65,8 @@ export function Button({
         base,
         variants[variant],
         sizes[size],
-        square && "aspect-square px-0",
+        // px-0 alone loses to the px-4 of the size in the built CSS.
+        square && "aspect-square px-0!",
         wide && "w-full",
         className,
       )}

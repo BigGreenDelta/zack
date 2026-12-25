@@ -122,9 +122,9 @@
     }
   },
   "Member settings sections": {
-    "limit": 5,
+    "limit": 6,
     "target": 3,
-    "why": "Keep personal settings small enough to scan in one dialog. Ours: a member connects their own Telegram.",
+    "why": "Keep personal settings small enough to scan in one dialog. Ours: a member connects their own Telegram; notifications left the device section, and the window shows one section at a time.",
     "baseline": {
       "Profile": 1,
       "LanguageSettings": 1,
@@ -133,9 +133,9 @@
     }
   },
   "Operations": {
-    "limit": 183,
+    "limit": 184,
     "target": 80,
-    "why": "A recipient can return a handoff with its reason in one additional operation. Ours: the five of the Telegram line.",
+    "why": "A recipient can return a handoff with its reason in one additional operation. Ours: the five of the Telegram line, and what one person sees.",
     "baseline": {
       "language.get": 1,
       "language.set": 1,
@@ -937,13 +937,14 @@
     }
   },
   "Operations / access": {
-    "limit": 3,
-    "target": 3,
+    "limit": 4,
+    "target": 4,
     "why": "Ours: groups decide who sees a project. All code-only, for people.",
     "baseline": {
       "access.explain": 1,
       "access.projects": 1,
-      "access.limit": 1
+      "access.limit": 1,
+      "access.sees": 1
     }
   }
 }

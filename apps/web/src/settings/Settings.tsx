@@ -1,24 +1,22 @@
 import { useQueryClient } from "@tanstack/react-query";
-import { Link } from "@tanstack/react-router";
 import { fieldLimits } from "@zack/core/text-limits";
 import { languageNames, languages } from "@zack/i18n";
 import { type FormEvent, useId, useState } from "react";
-import { AgentRules, BackgroundAiLink } from "../agent-rules/AgentRules";
-import { GroupsLink } from "../groups/GroupsLink";
 import { clearLanguageOverride, type PlainKey, useT } from "../i18n";
 import { errorText, op, opKey } from "../lib/api";
 import { useSignOut } from "../lib/sign-out";
-import { TelegramBot, TelegramLine } from "../line/TelegramLine";
+import { TelegramLine } from "../line/TelegramLine";
 import { shellQueries, useMe } from "../shell/data";
 import { Button } from "../ui/Button";
 import { cx } from "../ui/cx";
 import { FieldMessage, Input } from "../ui/Input";
-import { IconChevron, IconLogout, IconView } from "../ui/icons";
+import { IconLogout, IconView } from "../ui/icons";
 import { toast } from "../ui/Toast";
 import { Areas } from "./Areas";
 import { PushSettings } from "./PushSettings";
 import { setPref, usePrefs } from "./prefs";
 import { SuggestionSettings } from "./SuggestionSettings";
+import type { SettingsSection } from "./section-ids";
 import { playSound, unlockSoundFromGesture } from "./sound";
 import { Toggle } from "./Toggle";
 import { VersionLine } from "./VersionLine";
@@ -28,12 +26,14 @@ import { openViewPanel } from "./view-panel";
 export const handlePattern = /^[a-z0-9][a-z0-9-]{0,79}$/;
 export const handleRule = "settings.handleRule" satisfies PlainKey;
 
-/** What the settings dialog shows: the workspace's areas for its owner, then your own. */
-export function SettingsBody({ close }: { close: () => void }) {
+type Shown = { close: () => void; only: SettingsSection };
+
+/** One section of the settings window (SettingsWindow.tsx): `only` says which. */
+export function SettingsBody({ close, only }: Shown) {
   return (
     <>
-      <OwnerAreas />
-      <SettingsForm close={close} />
+      {only === "areas" && <OwnerAreas />}
+      <SettingsForm close={close} only={only} />
     </>
   );
 }
@@ -47,7 +47,7 @@ function OwnerAreas() {
   ) : null;
 }
 
-function SettingsForm({ close }: { close: () => void }) {
+function SettingsForm({ close, only }: Shown) {
   const t = useT();
   const me = useMe();
   const client = useQueryClient();
@@ -92,7 +92,11 @@ function SettingsForm({ close }: { close: () => void }) {
 
   return (
     <div className="flex flex-col gap-7 px-6 pt-5 pb-6">
-      <form onSubmit={save} className="flex flex-col gap-4">
+      <form
+        onSubmit={save}
+        hidden={only !== "profile"}
+        className="flex flex-col gap-4"
+      >
         <div className="flex flex-col gap-1.5">
           <label htmlFor={nameId} className="text-meta font-medium text-text-2">
             {t("settings.name")}
@@ -143,44 +147,20 @@ function SettingsForm({ close }: { close: () => void }) {
         </div>
       </form>
 
-      <LanguageSettings />
+      {only === "language" && <LanguageSettings />}
 
-      <SuggestionSettings />
+      {only === "notifications" && <PushSettings />}
 
-      <TelegramLine />
+      {only === "notifications" && <SuggestionSettings />}
 
-      <DeviceSettings close={close} />
+      {only === "telegram" && <TelegramLine />}
 
-      {me.role === "owner" && (
-        <section aria-labelledby="workspace" className="flex flex-col gap-1">
-          <h3
-            id="workspace"
-            className="pb-1 text-eyebrow font-semibold text-text-3"
-          >
-            {t("settings.workspace")}
-          </h3>
-          <Link
-            to="/meetings"
-            className="flex min-h-12 items-center justify-between gap-4 rounded-control text-body"
-          >
-            <span>
-              <span className="block font-medium text-text">
-                {t("settings.meetings")}
-              </span>
-              <span className="block text-meta text-text-2">
-                {t("settings.meetingsHint")}
-              </span>
-            </span>
-            <IconChevron className="shrink-0 text-text-2" />
-          </Link>
-          <GroupsLink />
-          <BackgroundAiLink />
-          <AgentRules />
-          <TelegramBot />
-        </section>
-      )}
+      {only === "device" && <DeviceSettings close={close} />}
 
-      <div className="flex items-center justify-between border-t border-line pt-4">
+      <div
+        hidden={only !== "profile"}
+        className="flex items-center justify-between border-t border-line pt-4"
+      >
         <span className="min-w-0 truncate text-meta text-text-3">
           {t("settings.signedInAs", { handle: me.handle })}
         </span>
@@ -195,7 +175,7 @@ function SettingsForm({ close }: { close: () => void }) {
           {t("settings.signOut")}
         </Button>
       </div>
-      <VersionLine />
+      {only === "profile" && <VersionLine />}
     </div>
   );
 }
@@ -237,9 +217,6 @@ function DeviceSettings({ close }: { close: () => void }) {
         masterSound
         onChange={toggleSounds}
       />
-      <div className="mt-2 border-t border-line pt-4">
-        <PushSettings />
-      </div>
     </section>
   );
 }

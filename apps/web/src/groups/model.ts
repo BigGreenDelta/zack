@@ -5,7 +5,28 @@ export const groupsQuery = opQuery("group.list", {});
 
 export type Overview = OpOutput<"group.list">;
 export type Group = Overview["groups"][number];
-export type Level = "none" | "view" | "edit";
+/** Every level there is, as the menus list them, with its word on the screen. */
+export const levels = ["edit", "view", "none"] as const;
+export type Level = (typeof levels)[number];
+export const levelKey = {
+  none: "groups.levelNone",
+  view: "groups.levelView",
+  edit: "groups.levelEdit",
+} as const satisfies Record<Level, string>;
+
+/**
+ * The sentences that explain the rules: what a group is, and who sees a
+ * project without one. All of them are here, so a change of the rules finds
+ * every sentence that has to follow.
+ */
+export const ruleText = {
+  group: "groups.whatIs",
+  noGroups: "groups.empty",
+  firstGroup: "groups.emptyHint",
+  perProject: "groups.perProject",
+  projects: "groups.projectsHint",
+  open: "groups.openRow",
+} as const;
 
 export type ProjectRow = Overview["projects"][number] & {
   /** 1 for a subproject. */
@@ -52,3 +73,59 @@ export const candidates = (group: Group, { people }: Overview) =>
   people.filter(
     ({ handle, disabled }) => !disabled || group.members.includes(handle),
   );
+
+/** The people a project is hidden from; a workspace owner sees everything. */
+export function hiddenFrom(row: ProjectRow, { people, groups }: Overview) {
+  if (!row.rule) return [];
+  const inside = new Set(
+    groups
+      .filter((group) => levelOf(group, row) !== "none")
+      .flatMap((group) => group.members),
+  );
+  return people.filter(
+    ({ handle, owner, disabled }) => !owner && !disabled && !inside.has(handle),
+  );
+}
+
+/** What a group can do, in numbers. */
+export function countLevels(group: Group, rows: ProjectRow[]) {
+  const levels = rows.map((row) => levelOf(group, row));
+  return {
+    edit: levels.filter((level) => level === "edit").length,
+    view: levels.filter((level) => level === "view").length,
+  };
+}
+
+const plain = (text: string) =>
+  text.toLowerCase().normalize("NFD").replace(/\p{M}/gu, "");
+
+/** Whether every typed word is in one of the texts. */
+export function matches(query: string, ...texts: string[]) {
+  const text = plain(texts.join(" "));
+  return plain(query)
+    .split(/\s+/)
+    .every((word) => text.includes(word));
+}
+
+/** Where the screen is: its view, and what is chosen there. */
+export type GroupsPlace = {
+  tab?: "projects" | "who";
+  group?: string;
+  project?: string;
+  who?: string;
+};
+
+/** The same, read from an address. */
+export function groupsPlace(search: Record<string, unknown>): GroupsPlace {
+  const text = (value: unknown) =>
+    typeof value === "string" && value ? value : undefined;
+  return {
+    tab:
+      search.tab === "projects" || search.tab === "who"
+        ? search.tab
+        : undefined,
+    group: text(search.group),
+    project: text(search.project),
+    who: text(search.who),
+  };
+}

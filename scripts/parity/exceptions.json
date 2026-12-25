@@ -97,6 +97,7 @@
       "operation access.explain",
       "operation access.limit",
       "operation access.projects",
+      "operation access.sees",
       "operation agent.rules",
       "operation group.create",
       "operation group.delete",

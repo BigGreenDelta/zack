@@ -1,75 +1,55 @@
 import { useRouter, useSearch } from "@tanstack/react-router";
-import { useCallback, useEffect } from "react";
+import { useCallback, useEffect, useRef } from "react";
 import { useT } from "../i18n";
 import { part } from "../lib/part";
 import { Dialog } from "../ui/Dialog";
+import { useNarrow } from "../ui/media";
+import { answerSettings, closeSettings, showSettings } from "./settings-place";
 
 const SettingsBody = part(() =>
-  import("./Settings").then((m) => m.SettingsBody),
+  import("./SettingsWindow").then((m) => m.SettingsWindow),
 );
-
-declare module "@tanstack/react-router" {
-  interface HistoryState {
-    settingsPushed?: true;
-  }
-}
 
 let requestOpen: (() => void) | undefined;
 
 /** Opens Settings from the rail, command palette, or an Inbox action. */
 export const openSettings = () => requestOpen?.();
 
-function useSetSettingsOpen() {
-  const router = useRouter();
-  return useCallback(
-    (open: boolean) => {
-      if (open && router.latestLocation.search.settings === true) return;
-      if (!open && router.history.location.state.settingsPushed) {
-        router.history.back();
-        return;
-      }
-
-      void router.navigate({
-        to: ".",
-        search: (previous) => ({
-          ...previous,
-          settings: open ? true : undefined,
-        }),
-        hash: true,
-        state: (previous) => ({
-          ...previous,
-          settingsPushed: open ? true : undefined,
-        }),
-        replace: !open,
-        resetScroll: false,
-      });
-    },
-    [router],
-  );
-}
-
 /** Settings: name and handle (stored on the actor), look and sounds (this device), push, sign out. */
 export function SettingsDialog() {
   const t = useT();
+  const router = useRouter();
+  const search = useRef<HTMLInputElement>(null);
+  // A phone would raise its keyboard over the list.
+  const narrow = useNarrow();
   const isOpen = useSearch({
     strict: false,
-    select: (search) => search.settings === true,
+    select: (search) => search.settings !== undefined,
   });
-  const setOpen = useSetSettingsOpen();
+  const setOpen = useCallback(
+    (open: boolean) =>
+      open ? showSettings(router, true) : closeSettings(router),
+    [router],
+  );
   useEffect(() => {
     requestOpen = () => setOpen(true);
+    const quiet = answerSettings((section, mark) =>
+      showSettings(router, section, mark),
+    );
     return () => {
       requestOpen = undefined;
+      quiet();
     };
-  }, [setOpen]);
+  }, [router, setOpen]);
   return (
     <Dialog
       open={isOpen}
       onOpenChange={setOpen}
       title={t("settings.title")}
-      className="w-[min(460px,calc(100vw-32px))]"
+      initialFocus={narrow ? undefined : search}
+      className="h-[760px] sm:w-[min(1040px,calc(100vw-32px))]"
     >
-      {isOpen && <SettingsBody close={() => setOpen(false)} />}
+      {isOpen && <SettingsBody close={() => setOpen(false)} search={search} />}
     </Dialog>
   );
 }

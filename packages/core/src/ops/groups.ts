@@ -367,6 +367,11 @@ const project = defineOp({
   input: z.strictObject({
     group: groupRef,
     project: projectRef,
+    more: z
+      .array(projectRef)
+      .max(500)
+      .optional()
+      .describe("More projects that get the same level, all or none."),
     level: z
       .enum(["none", "view", "edit"])
       .describe("What the group may do in the project."),
@@ -375,14 +380,21 @@ const project = defineOp({
   async handler(ctx, input) {
     mayChange(ctx);
     const group = await getGroup(ctx, input.group);
-    const target = await getProject(ctx, input.project);
-    const at = and(
-      eq(ours.groupProject.groupId, group.id),
-      eq(ours.groupProject.projectId, target.id),
-    );
-    const [row] = await ctx.db.select().from(ours.groupProject).where(at);
-    const before: Level = row?.level ?? "none";
-    if (before !== input.level) {
+    const state = (project: string, level: Level) => ({
+      group: group.name,
+      project,
+      level,
+    });
+    const entries: Entry[] = [];
+    for (const slug of new Set([input.project, ...(input.more ?? [])])) {
+      const target = await getProject(ctx, slug);
+      const at = and(
+        eq(ours.groupProject.groupId, group.id),
+        eq(ours.groupProject.projectId, target.id),
+      );
+      const [row] = await ctx.db.select().from(ours.groupProject).where(at);
+      const before: Level = row?.level ?? "none";
+      if (before === input.level) continue;
       if (input.level === "none")
         await ctx.db.delete(ours.groupProject).where(at);
       else
@@ -397,21 +409,16 @@ const project = defineOp({
             target: [ours.groupProject.groupId, ours.groupProject.projectId],
             set: { level: input.level },
           });
-      const state = (level: Level) => ({
-        group: group.name,
-        project: target.name,
-        level,
+      entries.push({
+        entity: "project",
+        id: target.id,
+        before: state(target.name, before),
+        after: state(target.name, input.level),
       });
-      await record(ctx, "group.project", [
-        {
-          entity: "project",
-          id: target.id,
-          before: state(before),
-          after: state(input.level),
-        },
-      ]);
     }
-    return { group: group.name, project: target.slug, level: input.level };
+    // One entry per project, so each one's history tells of it.
+    for (const entry of entries) await record(ctx, "group.project", [entry]);
+    return { group: group.name, project: input.project, level: input.level };
   },
 });
 
@@ -498,6 +505,102 @@ const explain = defineOp({
   },
 });
 
+const sees = defineOp({
+  name: "access.sees",
+  mcp: "code-only",
+  summary:
+    "Workspace owner only. List what one person or agent sees: every project with its level (none, view or edit) and why.",
+  kind: "read",
+  positional: ["actor"],
+  input: z.strictObject({ actor: actorRef }),
+  async handler(ctx, input) {
+    ownerOnly(ctx);
+    const actor = await getActor(ctx, input.actor);
+    // An agent has the rights of its person, or fewer.
+    const person =
+      actor.kind === "agent" && actor.ownerId
+        ? await ctx.db.query.actor.findFirst({
+            where: eq(s.actor.id, actor.ownerId),
+          })
+        : actor;
+    const on = enforced();
+    const [projects, levels, ruled, rules, members, own] = await Promise.all([
+      ctx.db
+        .select({
+          id: s.project.id,
+          slug: s.project.slug,
+          name: s.project.name,
+          parentId: s.project.parentId,
+          archived: sql<boolean>`${s.project.archivedAt} is not null`,
+        })
+        .from(s.project)
+        .orderBy(asc(s.project.sort), asc(s.project.name)),
+      // The rules themselves say it, nothing is worked out again here.
+      on
+        ? ctx.db
+            .execute(
+              sql`select project_id as id, level from acl.levels(${actor.id}::uuid)`,
+            )
+            .then(resultRows<{ id: string; level: number }>)
+        : [],
+      on
+        ? ctx.db
+            .execute(sql`select project_id as id, at from acl.ruled()`)
+            .then(resultRows<{ id: string; at: string }>)
+        : [],
+      ctx.db
+        .select({ projectId: ours.groupProject.projectId, group: ours.group })
+        .from(ours.groupProject)
+        .innerJoin(ours.group, eq(ours.group.id, ours.groupProject.groupId))
+        .orderBy(asc(ours.group.createdAt)),
+      ctx.db
+        .select({ groupId: ours.groupMember.groupId })
+        .from(ours.groupMember)
+        .where(eq(ours.groupMember.actorId, person?.id ?? actor.id)),
+      on
+        ? ctx.db
+            .select()
+            .from(ours.agentSet)
+            .where(eq(ours.agentSet.agentId, actor.id))
+        : [],
+    ]);
+    const byId = new Map(projects.map((project) => [project.id, project]));
+    const level = new Map(levels.map((row) => [row.id, row.level]));
+    const at = new Map(ruled.map((row) => [row.id, row.at]));
+    const mine = new Set(members.map(({ groupId }) => groupId));
+    return {
+      actor: { handle: actor.handle, name: actor.name, kind: actor.kind },
+      /** Whose rights an agent has. */
+      person: actor.kind === "agent" ? (person?.name ?? null) : null,
+      /** An agent with projects of its own sees only those. */
+      own: own.length > 0,
+      projects: projects.map(({ id, parentId, ...project }) => {
+        const rule = at.get(id);
+        return {
+          ...project,
+          parent: (parentId && byId.get(parentId)?.slug) || null,
+          level: (["none", "view", "edit"] as const)[
+            on ? (level.get(id) ?? 0) : 2
+          ],
+          /** Why its person may see it, or may not. */
+          why: !rule
+            ? ("open" as const)
+            : person?.kind === "human" && person.role === "owner"
+              ? ("owner" as const)
+              : ("groups" as const),
+          /** The groups of that person that have it. */
+          groups: rules
+            .filter(
+              ({ projectId, group }) =>
+                projectId === rule && mine.has(group.id),
+            )
+            .map(({ group }) => group.name),
+        };
+      }),
+    };
+  },
+});
+
 export const groupOps = [
   list,
   create,
@@ -506,4 +609,5 @@ export const groupOps = [
   member,
   project,
   explain,
+  sees,
 ] as const;

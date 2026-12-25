@@ -31,7 +31,12 @@ export function VisibleTo({ project }: { project: Project }) {
           : people.map(({ name }) => name).join(", ")
       }
     >
-      <Link to="/groups" data-own-enter className={cx(metaLink, "truncate")}>
+      <Link
+        to="/groups"
+        search={{ tab: "projects", project: project.slug }}
+        data-own-enter
+        className={cx(metaLink, "truncate")}
+      >
         {t("groups.visibleTo", {
           who: data.open
             ? t("groups.everyone")
