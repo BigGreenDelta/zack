@@ -346,6 +346,15 @@ const base = [
      execute format('select not exists (select 1 from acl.%I($2) x where x::text = $1)', 'below_' || kind) into answer using ref, below;
      perform set_config(names[i], kept[i], true) from generate_subscripts(names, 1) i;
      return answer; end $$`,
+  // Which of these rows this person or agent cannot read.
+  `create or replace function acl.out_of_sight(who uuid, kind text, among text[]) returns text[] language plpgsql volatile security definer set search_path = public, pg_temp as $$
+   declare names constant text[] := '{zack.actor,zack.hidden,zack.locked,zack.fixed,zack.known,zack.outside,zack.free}'; kept text[]; answer text[];
+   begin
+     kept := array(select coalesce(current_setting(n, true), '') from unnest(names) with ordinality x(n, i) order by i);
+     perform acl.enter(who);
+     execute format('select array(select x::text from acl.%I(1) x where x::text = any($1))', 'below_' || kind) into answer using among;
+     perform set_config(names[i], kept[i], true) from generate_subscripts(names, 1) i;
+     return answer; end $$`,
 
   // A digest keeps its lines as text. "ref" is a page's or project's address.
   // One that nobody has any more says nothing about who may read the line.

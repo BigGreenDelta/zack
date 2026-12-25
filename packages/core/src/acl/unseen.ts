@@ -1,6 +1,16 @@
-import { inArray, or, sql } from "drizzle-orm";
+import {
+  eq,
+  getTableColumns,
+  getTableName,
+  inArray,
+  or,
+  sql,
+} from "drizzle-orm";
+import type { AnyPgColumn, AnyPgTable } from "drizzle-orm/pg-core";
 import { resultRows } from "../db/index.ts";
 import * as s from "../db/schema.ts";
+import { conflict } from "../errors.ts";
+import type { Entity, Row } from "../events.ts";
 import type { RunContext } from "../ops/define.ts";
 import { asServer } from "./identity.ts";
 
@@ -54,41 +64,99 @@ export function releaseUnseen(
   });
 }
 
+type Named = AnyPgTable & { id: AnyPgColumn };
+/** What can name a record by a key of its own while it hangs on another project. */
+const naming: { [E in Entity]?: [Entity, Named, string][] } = {
+  source: [
+    ["win", s.win, "sourceId"],
+    ["idea", s.idea, "sourceId"],
+    ["portfolio_suggestion", s.portfolioSuggestion, "sourceId"],
+    ["task", s.task, "sourceId"],
+    ["timeline", s.timelineEntry, "sourceId"],
+  ],
+  asset: [
+    ["win", s.win, "contactId"],
+    ["routine", s.routine, "assetId"],
+  ],
+  idea: [["task", s.task, "ideaId"]],
+  experiment: [["task", s.task, "experimentId"]],
+  playbook: [["experiment", s.experiment, "playbookId"]],
+  project: [["idea", s.idea, "promotedProjectId"]],
+  doc: [
+    ["task", s.task, "playbookDocId"],
+    ["routine", s.routine, "playbookDocId"],
+  ],
+  task: [
+    ["task_link", s.taskLink, "fromId"],
+    ["task_link", s.taskLink, "toId"],
+    ["timeline", s.timelineEntry, "taskId"],
+    ["routine_run", s.routineRun, "taskId"],
+  ],
+};
+/** Nothing else is lost with one of these. */
+const removable = new Set<Entity>(["win", "portfolio_suggestion", "timeline"]);
+
 /**
- * The same for the wins that have it as their contact or source: the database
- * would refuse the deletion, and tell of them. They let go of it, or are
- * removed where somebody could read them only then.
+ * The same for what names it by a key: the database would refuse the deletion,
+ * and tell of it. It lets go, or is removed where it cannot be without. A row
+ * that somebody could read only then is removed too, or, when more hangs on
+ * it, still stops the deletion. What the caller sees is the caller's to clear.
  */
-export function detachUnseen(
+export async function detachUnseen(
   ctx: Pick<RunContext, "db" | "audit">,
-  field: "contactId" | "sourceId",
+  entity: Entity,
   ids: string[],
 ) {
-  return asServer(ctx.db, async () => {
-    const wins = await ctx.db.query.win.findMany({
-      where: inArray(s.win[field], ids),
-    });
-    if (!wins.length) return;
-    const audit = ctx.audit.sibling(true);
-    // Who can read which of them. Other agents see what their person sees.
-    const readers = async () =>
-      resultRows<{ win: string; who: string }>(
-        await ctx.db.execute(sql`select w.id as win, a.id as who from win w cross join actor a
-          where w.id in ${wins.map(({ id }) => id)} and (a.kind = 'human' or acl.own_set(a.id))
-            and acl.may(a.id, 'win', w.id::text, 1)`),
+  if (!ids.length || !naming[entity]) return;
+  const audit = ctx.audit.sibling(true);
+  for (const [kind, table, field] of naming[entity]) {
+    const column = getTableColumns(table)[field] as AnyPgColumn;
+    const find = async () =>
+      (await ctx.db
+        .select()
+        .from(table)
+        .where(inArray(column, ids))) as Row<Entity>[];
+    const seen = new Set((await find()).map(({ id }) => id));
+    await asServer(ctx.db, async () => {
+      const rows = (await find()).filter(({ id }) => !seen.has(id));
+      if (!rows.length) return;
+      if (column.notNull) {
+        for (const row of rows) await audit.remove(kind, row);
+        return;
+      }
+      const values = {
+        [field]: null,
+        ...(kind === "routine_run" && { skipped: "reverted" }),
+      };
+      const list = rows.map(({ id }) => String(id));
+      // Who cannot read which of them. Other agents see what their person sees.
+      const hidden = async () =>
+        resultRows<{ row: string }>(
+          await ctx.db.execute(sql`select x || ' ' || a.id as row from actor a cross join lateral
+              unnest(acl.out_of_sight(a.id, ${getTableName(table)}, ${`{${list.join(",")}}`}::text[])) x
+              where a.kind = 'human' or acl.own_set(a.id)`),
+        ).map(({ row }) => row);
+      const before = await hidden();
+      await ctx.db.update(table).set(values).where(inArray(table.id, list));
+      const after = new Set(await hidden());
+      const opened = new Set(
+        before.filter((row) => !after.has(row)).map((row) => row.split(" ")[0]),
       );
-    const key = (row: { win: string; who: string }) => `${row.win} ${row.who}`;
-    const before = new Set((await readers()).map(key));
-    const free = ctx.db.update(s.win).set({ [field]: null });
-    await free.where(inArray(s.win[field], ids));
-    const opened = new Set(
-      (await readers())
-        .filter((row) => !before.has(key(row)))
-        .map(({ win }) => win),
-    );
-    for (const win of wins)
-      if (opened.has(win.id)) await audit.remove("win", win);
-      else await audit.update("win", win, { [field]: null });
-    await audit.flush("Moved what else named a deleted record.");
-  });
+      for (const row of rows) {
+        const id = String(row.id);
+        if (!opened.has(id)) await audit.update(kind, row, values as object);
+        else if (removable.has(kind)) {
+          if (kind === "portfolio_suggestion")
+            for (const card of await ctx.db.query.inboxItem.findMany({
+              where: eq(s.inboxItem.portfolioSuggestionId, id),
+            }))
+              await audit.remove("inbox_item", card);
+          await audit.remove(kind, row);
+        } else conflict("Other records depend on this change.");
+      }
+    });
+  }
+  await asServer(ctx.db, () =>
+    audit.flush("Moved what else named a deleted record."),
+  );
 }

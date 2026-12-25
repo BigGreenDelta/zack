@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { detachUnseen } from "../acl/unseen.ts";
 import { readAreas } from "../areas.ts";
 import type { Blocker, NextCall } from "../contract.ts";
 import { requireRecordChange } from "../db/record-areas.ts";
@@ -128,6 +129,11 @@ export class Deletion {
     )
       this.removalPrimary = { entity, id: String(first.id) };
     this.add("deleted", entity, rows.map(ref), async () => {
+      await detachUnseen(
+        this.ctx,
+        entity,
+        rows.map(({ id }) => String(id)),
+      );
       for (const row of rows)
         await this.ctx.audit.remove(entity, row, irreversible);
     });
