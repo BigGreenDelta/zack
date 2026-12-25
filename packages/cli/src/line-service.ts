@@ -18,6 +18,8 @@ const unitPath = () =>
     lineUnit(),
   );
 const quoted = (value: string) => JSON.stringify(value.replaceAll("%", "%%"));
+const reason = (error: unknown) =>
+  String((error as { stderr?: string }).stderr || error).trim();
 const systemctl = async (...args: string[]) =>
   exec("systemctl", ["--user", ...args], { env: await linuxServiceEnv() });
 
@@ -32,6 +34,11 @@ export async function serviceProgram(args: string[]) {
     ...args,
   ];
 }
+
+const proxies = "HTTP_PROXY HTTPS_PROXY http_proxy https_proxy".split(" ");
+/** The service's file is no place for a password. */
+const secretProxies = (env = process.env) =>
+  proxies.filter((name) => env[name]?.includes("@"));
 
 /**
  * The service does not read the member's shell settings: it gets the folders
@@ -48,6 +55,10 @@ export function serviceEnv(programs: string[], env = process.env) {
     "CLAUDE_CONFIG_DIR",
     "CODEX_HOME",
     "NODE_EXTRA_CA_CERTS",
+    "NODE_USE_ENV_PROXY",
+    "NO_PROXY",
+    "no_proxy",
+    ...proxies.filter((name) => !secretProxies(env).includes(name)),
   ].flatMap((name) => (env[name] ? [[name, env[name]]] : []));
   return {
     PATH: [...new Set(path)].join(delimiter),
@@ -132,7 +143,7 @@ export async function installLine(program: string[], programs: string[]) {
     await systemctl("restart", lineUnit());
   } catch (error) {
     throw new Usage(
-      `Wrote ${path}, but systemd did not start it: ${String((error as { stderr?: string }).stderr || error).trim()}`,
+      `Wrote ${path}, but systemd did not start it: ${reason(error)}`,
     );
   }
   return {
@@ -141,6 +152,10 @@ export async function installLine(program: string[], programs: string[]) {
       `Installed and started ${lineUnit()}. It starts when you sign in to this computer.`,
       `Log: journalctl --user -u ${lineUnit()} -f`,
       "To keep it running without anybody signed in: loginctl enable-linger",
+      ...secretProxies().map(
+        (name) =>
+          `Not taken over, because it holds a password: ${name}. Set it with systemctl --user edit ${lineUnit()}`,
+      ),
     ].join("\n"),
   };
 }
@@ -151,9 +166,16 @@ export async function uninstallLine() {
     return process.platform === "linux"
       ? "No zack line service is installed."
       : "Nothing was installed by zack line. Remove what you set up by hand.";
-  await systemctl("disable", "--now", lineUnit()).catch(() => undefined);
+  const failed = await systemctl("disable", "--now", lineUnit()).then(
+    () => undefined,
+    reason,
+  );
   await rm(path, { force: true });
   await systemctl("daemon-reload").catch(() => undefined);
+  if (failed !== undefined)
+    throw new Usage(
+      `Removed ${path}, but systemd did not stop the service: ${failed}\nzack line status shows whether it still listens. If so: systemctl --user stop ${lineUnit()}`,
+    );
   return `Stopped and removed ${lineUnit()}. The agent's folder and its place stay.`;
 }
 

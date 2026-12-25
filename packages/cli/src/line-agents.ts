@@ -1,9 +1,10 @@
 import { type ChildProcess, spawn } from "node:child_process";
-import { access, constants, realpath } from "node:fs/promises";
+import { access, constants, readdir, realpath } from "node:fs/promises";
 import { homedir } from "node:os";
 import { delimiter, isAbsolute, join, relative, sep } from "node:path";
 import { createInterface } from "node:readline";
-import { directory, getConfig, profile } from "./client.ts";
+import { type PlainKey, t } from "@zack/i18n";
+import { directory, getConfig, profile, readJson, saveJson } from "./client.ts";
 import { Usage } from "./commands.ts";
 import { bridgeCommand } from "./connect-harnesses.ts";
 import { chmod, mkdir } from "./home-fs.ts";
@@ -25,10 +26,10 @@ export type LineAgent = {
 /** The one sentence for the person; `detail` is for the log. */
 export class AgentFailed extends Error {
   constructor(
-    message: string,
+    readonly sentence: PlainKey,
     readonly detail = "",
   ) {
-    super(message);
+    super(t("en", sentence));
   }
 }
 
@@ -52,7 +53,7 @@ const passed = [
   "XDG_CONFIG_HOME XDG_STATE_HOME XDG_DATA_HOME XDG_CACHE_HOME",
   // The bridge asks the system keychain for the agent's sign-in.
   "XDG_RUNTIME_DIR DBUS_SESSION_BUS_ADDRESS",
-  "HTTP_PROXY HTTPS_PROXY NO_PROXY http_proxy https_proxy no_proxy",
+  "HTTP_PROXY HTTPS_PROXY NO_PROXY http_proxy https_proxy no_proxy NODE_USE_ENV_PROXY",
   "NODE_EXTRA_CA_CERTS SSL_CERT_FILE SSL_CERT_DIR",
   "SystemRoot SystemDrive ComSpec PATHEXT USERPROFILE APPDATA LOCALAPPDATA",
   "ZACK_URL ZACK_TOKEN_FILE ZACK_KEYCHAIN",
@@ -80,7 +81,9 @@ const within = (parent: string, child: string) => {
 /**
  * Makes the agent's folder and returns its real path. It must not hold or lie
  * in what the agent may never change: our state, the CLI's sign-in, and the
- * settings of the AI programs.
+ * settings of the AI programs. Nor may it hold anything of the member: only an
+ * empty folder is taken, or one that was taken before. Which ones were is
+ * noted with our state, where the agent can neither write nor remove it.
  */
 export async function agentFolder(folder: string, state: string) {
   await mkdir(folder, { recursive: true, mode: 0o700 });
@@ -103,6 +106,15 @@ export async function agentFolder(folder: string, state: string) {
     throw new Usage(
       `The agent's folder cannot be ${real}: it holds your home folder. Choose a folder of its own with --folder.`,
     );
+  const marker = join(state, "folders.json");
+  const ours: string[] = (await readJson(marker)) ?? [];
+  if (!ours.includes(real)) {
+    if ((await readdir(real)).length)
+      throw new Usage(
+        `The agent's folder cannot be ${real}: it holds files that are not from zack line. Choose a new or an empty folder with --folder.`,
+      );
+    await saveJson(marker, [...ours, real]);
+  }
   if (folder.startsWith(join(homedir(), "zack-line"))) await chmod(real, 0o700);
   return real;
 }
@@ -142,6 +154,8 @@ function killAll(child: ChildProcess, signal: NodeJS.Signals) {
   }
 }
 
+/** For the last output of a program whose children still hold its pipes. */
+const lastOutput = 1_000;
 type Ended = { code: number | null; stderr: string };
 /** Runs a program with the text on standard input, never as an argument. */
 export async function runProgram(
@@ -168,6 +182,7 @@ export async function runProgram(
     windowsHide: true,
   });
   let force: ReturnType<typeof setTimeout> | undefined;
+  let grace: ReturnType<typeof setTimeout> | undefined;
   const stop = () => {
     killAll(child, "SIGTERM");
     force ??= setTimeout(() => killAll(child, "SIGKILL"), 3_000);
@@ -184,14 +199,21 @@ export async function runProgram(
     const code = await new Promise<number | null>((resolve, reject) => {
       child.once("error", reject);
       child.once("close", resolve);
+      // "close" waits for everybody who holds the pipes, and a child in a
+      // session of its own is out of our reach.
+      child.once("exit", (code) => {
+        grace = setTimeout(() => resolve(code), lastOutput);
+      });
     });
     options.signal.throwIfAborted();
     return { code, stderr };
   } finally {
     options.signal.removeEventListener("abort", stop);
     clearTimeout(force);
+    clearTimeout(grace);
     // Nothing it left behind goes on working after its answer.
     killAll(child, "SIGKILL");
+    for (const pipe of child.stdio) pipe?.destroy();
   }
 }
 
@@ -343,7 +365,7 @@ export async function claudeAgent(options: AgentOptions): Promise<LineAgent> {
     await saved;
     if (extra.length)
       throw new AgentFailed(
-        "I did not start: this version of Claude Code gives me more tools than zack line allows. Please look at the log of zack line on the computer.",
+        "listener.moreTools",
         `not allowed: ${extra.join(", ")}`,
       );
     if (began && ended.code === 0 && result?.is_error === false)
@@ -362,7 +384,7 @@ export async function claudeAgent(options: AgentOptions): Promise<LineAgent> {
       }
       if (typeof answer === "string") return answer;
       throw new AgentFailed(
-        "I could not answer: Claude Code ended with an error on the computer. The reason is in the log of zack line.",
+        "listener.claudeFailed",
         `exit ${answer.code}: ${answer.detail.trim().slice(-300)}`,
       );
     },
@@ -433,6 +455,9 @@ export function codexArgs(
     "-c",
     'permissions.line.filesystem={":root"="deny",":minimal"="read",":tmpdir"="deny",":slash_tmp"="deny"}',
     ...set("permissions.line.network.enabled", false),
+    // Its shell gets no API key: by itself Codex would pass them on.
+    ...set("shell_environment_policy.inherit", "core"),
+    ...set("shell_environment_policy.ignore_default_excludes", false),
     ...set("project_doc_max_bytes", 0),
     ...set("developer_instructions", lineInstruction),
     ...set("mcp_servers.zack.command", bridge.command),
@@ -490,11 +515,11 @@ export async function codexAgent(options: AgentOptions): Promise<LineAgent> {
       if (ended.code === 0 && !failed) return answer;
       if (/no rollout found/i.test(ended.stderr))
         throw new AgentFailed(
-          "I could not answer: my conversation is gone from the computer. Send /new, then your message again.",
+          "listener.codexLost",
           "Codex does not know the conversation",
         );
       throw new AgentFailed(
-        "I could not answer: Codex ended with an error on the computer. The reason is in the log of zack line.",
+        "listener.codexFailed",
         `exit ${ended.code}: ${`${ended.stderr}\n${failed}`.trim().slice(-300)}`,
       );
     },
@@ -531,14 +556,11 @@ export function execAgent(command: string, folder: string): LineAgent {
       );
       if (tooLong)
         throw new AgentFailed(
-          "I could not answer: the program wrote more text than a chat can take.",
+          "listener.tooMuchText",
           `more than ${answerLimit} characters`,
         );
       if (ended.code === 0) return answer;
-      throw new AgentFailed(
-        "I could not answer: my program ended with an error on the computer. The reason is in the log of zack line.",
-        `exit ${ended.code}`,
-      );
+      throw new AgentFailed("listener.programFailed", `exit ${ended.code}`);
     },
   };
 }

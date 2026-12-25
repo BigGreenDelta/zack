@@ -162,10 +162,15 @@ zack line install --agent claude    # the same as a user service (systemd)
 | Tests, with a stand-in for the server and for `claude` | `line-*.test.ts`, `packages/cli/test` |
 
 - A message is written to disk, then confirmed to Zack, then run. The answer is written to disk before it is sent. After a crash each step can be repeated: Zack knows a message by its id and an answer by its `ref`. A run that was cut off starts again with a note to check what is already done.
+- An answer that does not come from Zack itself (a proxy's 404 during an update) counts as a lost connection. Only Zack's own words end the listener.
+- An answer is ready one second after its program has ended, whatever that program left running. A child in a session of its own (`setsid`) is not ended by zack line.
+- The listener's own sentences to the person are in `packages/i18n/messages/listener.json`, in the person's language.
 - The text of a message leaves this folder once it is answered. Claude Code keeps its own conversation in its own files.
 - Claude Code starts from nothing: `--restricted`, no settings files of the member, no hooks, plugins, skills or other MCP servers, and only the tools named in `claudeArgs`. It may use Zack as this agent, read the web, and use files in `~/zack-line/<profile>`. It has no shell. If it reports another tool at its start, the run is ended. Settings that an administrator manages for the computer still apply. The flags follow the documentation of Claude Code; the tests check that we pass them, not that Claude Code keeps to them.
+- The agent's folder must be new, empty, or one that this profile's listener had before. Those are noted in `folders.json` beside the state, out of the agent's reach. A link counts as its target. `--exec` takes any folder, because its program has your rights anyway.
 - The agent's sign-in is not handed over. Claude Code starts `zack mcp --code --profile <name>`, and that program reads the saved sign-in itself, as after `zack connect`. No file, argument or environment variable of ours holds it; `ZACK_TOKEN` in the environment is refused.
-- Codex keeps a shell, and we cannot check its limits from outside. It needs `--allow-broader-permissions`.
+- Codex keeps a shell, and we cannot check its limits from outside. We tell it to give that shell no API keys. It needs `--allow-broader-permissions`.
+- The service takes over the proxy variables you have at `zack line install`, but none that holds a password: the install names it and says where to set it. As everywhere in the CLI, Node uses them only with `NODE_USE_ENV_PROXY=1`, which is taken over too.
 - When you merge a release, check that `sseFrames` in `relay-command.ts`, `bridgeCommand` in `connect-harnesses.ts` and `linuxServiceEnv` in `runner-service.ts` are still there.
 
 ## Merge a release from the author

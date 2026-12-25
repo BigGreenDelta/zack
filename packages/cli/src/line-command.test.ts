@@ -4,6 +4,7 @@ import {
   mkdir,
   mkdtemp,
   readFile,
+  stat,
   symlink,
   writeFile,
 } from "node:fs/promises";
@@ -83,8 +84,13 @@ it("answers once across a kill in the middle of a run", async () => {
   await until(() => door.answers.length === 1);
   expect(door.answers[0].text).toBe("Done");
 
-  const other = zack("line", "--exec", "cat");
+  const kept = join(home, ".local/state/zack/line/default/state.json");
+  const before = await stat(kept);
+  const other = zack("line", "--exec", "cat", "--folder", join(home, "new"));
   expect(await other.ended).toBe(5);
+  // It wrote nothing: neither the state nor a folder.
+  expect((await stat(kept)).ino).toBe(before.ino);
+  await expect(stat(join(home, "new"))).rejects.toThrow("ENOENT");
   expect(other.output()).toContain("already running on this computer");
   const status = zack("line", "status", "--json");
   await status.ended;
@@ -120,7 +126,31 @@ it("keeps Claude's conversation across a restart", async () => {
     await readFile(join(home, "last-run.json"), "utf8"),
   );
   expect(cwd).toBe(join(home, "zack-line", "default"));
+  expect(first.output()).toContain(`the agent's folder is ${cwd}`);
   expect(JSON.stringify({ env, args })).not.toContain(door.token);
+}, 60_000);
+
+it("goes on after a program that left something running, and after /stop", async () => {
+  const line = zack(
+    "line",
+    "--exec",
+    'read x; case $x in *bg) setsid sleep 30 & esac; [ "$x" = "stay bg" ] && sleep 30; echo "re: $x"',
+  );
+  await until(() => door.connected());
+  door.say("bg");
+  await until(() => door.answers.length === 1);
+  door.say("stay bg");
+  await new Promise((resolve) => setTimeout(resolve, 500));
+  door.say("/stop");
+  door.say("after");
+  await until(() => door.answers.length === 3);
+  expect(door.answers.map((a) => a.text)).toEqual([
+    "re: bg",
+    "Stopped. Parts may be done already.",
+    "re: after",
+  ]);
+  line.child.kill("SIGTERM");
+  expect(await line.ended).toBe(0);
 }, 60_000);
 
 it("stops with a clear sentence when the sign-in is refused", async () => {
@@ -150,12 +180,17 @@ it.runIf(process.platform === "linux")(
     expect(await readFile(calls, "utf8")).toBe(
       "--user daemon-reload\n--user enable zack-line-default.service\n--user restart zack-line-default.service\n",
     );
+    const path = join(home, ".config/systemd/user/zack-line-default.service");
+    await writeFile(systemctl, "#!/bin/sh\necho No bus >&2; exit 1\n");
+    const failing = zack("line", "uninstall");
+    expect(await failing.ended).toBe(2);
+    expect(failing.output()).toContain("did not stop the service: No bus");
+    await writeFile(path, unit);
+    await writeFile(systemctl, `#!/bin/sh\necho "$@" >> ${calls}\n`);
     const remove = zack("line", "uninstall");
     expect(await remove.ended).toBe(0);
     expect(await readFile(calls, "utf8")).toContain("disable --now");
-    await expect(
-      readFile(join(home, ".config/systemd/user/zack-line-default.service")),
-    ).rejects.toThrow("ENOENT");
+    await expect(readFile(path)).rejects.toThrow("ENOENT");
   },
   60_000,
 );

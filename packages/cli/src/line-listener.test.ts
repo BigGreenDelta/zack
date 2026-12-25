@@ -171,6 +171,61 @@ it("gives up on a message that was cut off three times", async () => {
   expect(runs).toHaveLength(3);
 });
 
+it("gives up on an old message that was cut off three times, and answers the rest", async () => {
+  reply = forever;
+  const at = new Date(Date.now() - 25 * 60 * 60_000).toISOString();
+  const id = door.say("Old crash", { at });
+  for (let i = 1; i <= 3; i += 1) {
+    const line = await start();
+    await until(() => runs.length === i);
+    await line.stop();
+  }
+  reply = () => "Listed.";
+  door.say("Old, but new here", { at });
+  await start();
+  await until(() => door.answers.length === 2);
+  expect(door.answers[0]).toMatchObject({ replyTo: id });
+  expect(texts()[0]).toContain("cut off three times");
+  expect(texts()[1]).toBe("Listed.");
+  expect(runs[3].prompt).not.toContain("Old crash");
+});
+
+it("speaks the language of its person, also before it is connected", async () => {
+  door.language = "de";
+  const line = await start();
+  await until(() => door.connected());
+  door.say("/stop");
+  await until(() => door.answers.length === 1);
+  expect(texts()[0]).toBe("Es läuft gerade nichts.");
+  await line.stop();
+  expect((await LineStore.open(home)).data.language).toBe("de");
+});
+
+it("takes an answer that is not Zack's own for a lost connection", async () => {
+  door.away = 404;
+  const line = await start();
+  await until(() => door.calls.length >= 3);
+  expect(line.log[0]).toMatch(/connection lost.*HTTP 404/);
+  door.away = undefined;
+  await until(() => door.connected());
+  reply = () => {
+    door.away = 403;
+    setTimeout(() => {
+      door.away = undefined;
+    }, 100);
+    return "Kept.";
+  };
+  door.say("Hello");
+  await until(() => door.answers.length === 1);
+  expect(texts()).toEqual(["Kept."]);
+});
+
+it("ends when Zack itself says that there is no such door", async () => {
+  door.refuse = { status: 404, reason: undefined };
+  const line = await start();
+  expect((await line.ended)?.message).toContain("has no Telegram line");
+});
+
 it("connects again after a lost connection and gets what came meanwhile", async () => {
   await start();
   await until(() => door.connected());
@@ -299,7 +354,8 @@ it("hands over the message a person replied to", async () => {
 
 it("tells the person in one sentence when a run fails, and goes on", async () => {
   reply = (input) => {
-    if (input.prompt === "Fail") throw new AgentFailed("I could not.", "why");
+    if (input.prompt === "Fail")
+      throw new AgentFailed("listener.programFailed", "why");
     if (input.prompt === "Missing") throw new Error("spawn ENOENT");
     return input.prompt === "Quiet" ? "" : "Fine.";
   };
@@ -307,7 +363,7 @@ it("tells the person in one sentence when a run fails, and goes on", async () =>
   const line = await start();
   await until(() => door.answers.length === 4);
   expect(texts()).toEqual([
-    "I could not.",
+    expect.stringContaining("my program ended with an error"),
     expect.stringContaining("could not be started"),
     expect.stringContaining("without an answer in words"),
     "Fine.",

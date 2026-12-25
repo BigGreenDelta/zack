@@ -1,5 +1,6 @@
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
+import { isLanguage, type PlainKey, t } from "@zack/i18n";
 import {
   type Credentials,
   fetchApi,
@@ -98,7 +99,12 @@ async function refusal(response: Response): Promise<Error> {
   const body = await response.json().catch(() => null);
   if (response.status >= 500 || response.status === 429)
     return new NetworkError(`Zack answered HTTP ${response.status}.`);
-  const error = body?.error;
+  const error = body?.ok === false ? body.error : undefined;
+  // Not Zack's own words: a proxy speaks while Zack is away or being updated.
+  if (!error?.code && response.status !== 401)
+    return new NetworkError(
+      `HTTP ${response.status} without an answer from Zack. If this stays, this Zack may have no Telegram line yet.`,
+    );
   const reason =
     typeof error?.reason === "string"
       ? error.reason
@@ -258,6 +264,7 @@ export async function runLine(options: LineOptions) {
     });
     ring("send");
   };
+  const own = (key: PlainKey) => t(data.language, key);
   const isOld = (message: LineMessage) =>
     Date.now() - Date.parse(message.at) > day;
 
@@ -285,7 +292,7 @@ export async function runLine(options: LineOptions) {
           ZACK_LINE_MESSAGE: ids[ids.length - 1],
         },
       });
-      if (!text.trim()) text = "I finished, but without an answer in words.";
+      if (!text.trim()) text = own("listener.noWords");
       log(
         `answered after ${Math.round((Date.now() - started) / 1000)} s, ${text.length} characters`,
       );
@@ -294,13 +301,15 @@ export async function runLine(options: LineOptions) {
       // the listener: the message stays and is taken up again at the start.
       if (abort.signal.aborted || signal.aborted) return;
       if (limit.aborted) {
-        text = `I stopped after ${options.minutes} minutes without an answer. Nothing goes on in the background, but parts may be done already.`;
+        text = t(data.language, "listener.tooLong", {
+          minutes: options.minutes,
+        });
         log(`stopped after ${options.minutes} minutes`);
       } else if (error instanceof AgentFailed) {
-        text = error.message;
+        text = own(error.sentence);
         log(`failed: ${error.detail}`);
       } else {
-        text = `I could not answer: ${agent.name} could not be started on the computer. The reason is in the log of zack line.`;
+        text = own("listener.notStarted");
         log(`failed: ${error instanceof Error ? error.message : error}`);
       }
     } finally {
@@ -323,7 +332,13 @@ export async function runLine(options: LineOptions) {
         const next = data.queue.findIndex((m) => !m.confirmed || !isOld(m));
         const old = data.queue.slice(0, next < 0 ? undefined : next);
         const asked = old.filter((m) => !lineCommandIn(m.text));
-        if (asked.length) await answer(old, oldPrompt(asked));
+        const spent = asked.filter((m) => m.runs >= 3);
+        if (spent.length)
+          await finish(
+            spent.map((m) => m.id),
+            own("listener.cutOff"),
+          );
+        else if (asked.length) await answer(old, oldPrompt(asked));
         else
           await store.change((state) => {
             state.queue = state.queue.filter((m) => !old.includes(m));
@@ -331,15 +346,9 @@ export async function runLine(options: LineOptions) {
           });
       } else if (command === "new") {
         await store.freshSession();
-        await finish(
-          [head.id],
-          "New conversation. I no longer know the old one.",
-        );
+        await finish([head.id], own("listener.newConversation"));
       } else if (head.runs >= 3) {
-        await finish(
-          [head.id],
-          "I could not answer: this message was cut off three times on the computer. Parts may be done already.",
-        );
+        await finish([head.id], own("listener.cutOff"));
       } else {
         const prompt = plainPrompt(head);
         await answer([head], head.runs ? `${cutOffNote}\n\n${prompt}` : prompt);
@@ -404,9 +413,7 @@ export async function runLine(options: LineOptions) {
         state.outbox.push(
           ...parts(
             [message.id],
-            running
-              ? "Stopped. Parts may be done already."
-              : "Nothing is running.",
+            own(running ? "listener.stopped" : "listener.nothingRuns"),
           ),
         );
       });
@@ -438,6 +445,7 @@ export async function runLine(options: LineOptions) {
         if (Date.now() - heard > timings.silent) connection.abort();
       }, timings.check);
       let taking: Promise<void> = Promise.resolve();
+      let why = "";
       try {
         const query = new URLSearchParams({ instance: data.instance });
         if (options.take && first) query.set("take", "1");
@@ -460,6 +468,15 @@ export async function runLine(options: LineOptions) {
               `${first ? "listening" : "connected again"} as @${row.agent?.handle} for @${row.person?.handle}${row.linked === false ? ". No Telegram is connected yet: your person does that in Zack" : ""}`,
             );
             first = false;
+            const language = row.person?.language;
+            if (isLanguage(language) && language !== data.language) {
+              taking = taking.then(() =>
+                store.change((state) => {
+                  state.language = language;
+                }),
+              );
+              taking.catch(fail);
+            }
             failures = 0;
             void status({
               connected: true,
@@ -501,6 +518,7 @@ export async function runLine(options: LineOptions) {
       } catch (error) {
         if (!signal.aborted && error instanceof Refused)
           log(`Zack refused the connection (${error.reason})`);
+        if (error instanceof NetworkError) why = ` ${error.message}`;
       } finally {
         clearInterval(watchdog);
         await taking.catch(() => undefined);
@@ -509,7 +527,9 @@ export async function runLine(options: LineOptions) {
       failures += 1;
       const wait = backoff(failures);
       if (failures === 1 || failures % 10 === 0)
-        log(`connection lost, trying again in ${Math.ceil(wait / 1000)} s`);
+        log(
+          `connection lost, trying again in ${Math.ceil(wait / 1000)} s.${why}`,
+        );
       if (failures === 1) void status({ connected: false });
       await pause(wait);
     }

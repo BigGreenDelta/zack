@@ -33,8 +33,11 @@ export async function startDoor() {
     streams: 0,
     /** Next requests to `path` fail: before they count, or after. */
     broken: [] as { path: string; how: "before" | "after" | "slow_down" }[],
-    refuse: undefined as { status: number; reason: string } | undefined,
+    refuse: undefined as { status: number; reason?: string } | undefined,
     silent: false,
+    language: "en",
+    /** Answers like a proxy whose server is away. */
+    away: undefined as number | undefined,
     say(text: string, more: Partial<Message> = {}) {
       count += 1;
       const message: Message = {
@@ -85,11 +88,12 @@ export async function startDoor() {
       response
         .writeHead(status, { "content-type": "application/json" })
         .end(JSON.stringify(value));
-    const no = (status: number, reason: string) =>
+    const no = (status: number, reason?: string) =>
       reply(status, {
         ok: false,
         error: { code: "x", reason, message: "No.", hint: "" },
       });
+    if (door.away) return response.writeHead(door.away).end("Not here");
     if (request.headers.authorization !== `Bearer ${token}`)
       return no(401, "sign_in");
     if (door.refuse) return no(door.refuse.status, door.refuse.reason);
@@ -116,7 +120,7 @@ export async function startDoor() {
       send(response, "ready", {
         heartbeatMs: 20_000,
         agent: { handle: "desk", name: "Desk" },
-        person: { handle: "mia", name: "Mia" },
+        person: { handle: "mia", name: "Mia", language: door.language },
         linked: true,
       });
       for (const message of messages.slice(place + 1))

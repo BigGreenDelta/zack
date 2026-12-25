@@ -1,4 +1,11 @@
-import { chmod, mkdir, mkdtemp, readFile, symlink } from "node:fs/promises";
+import {
+  chmod,
+  mkdir,
+  mkdtemp,
+  readFile,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -159,6 +166,30 @@ it("keeps the agent's folder apart from the state and the sign-ins", async () =>
     await expect(agentFolder(wrong, state)).rejects.toThrow("cannot be");
 });
 
+it("takes an empty folder or its own, never one with other files", async () => {
+  const state = join(home, "state");
+  expect(await agentFolder(join(home, "new", "one"), state)).toBe(
+    join(home, "new", "one"),
+  );
+  expect(await agentFolder(folder, state)).toBe(folder);
+  // What the agent puts there later does not matter, also behind a link.
+  await writeFile(join(folder, "note.txt"), "x");
+  await symlink(folder, join(home, "to-folder"));
+  expect(await agentFolder(folder, state)).toBe(folder);
+  expect(await agentFolder(join(home, "to-folder"), state)).toBe(folder);
+  const papers = join(home, "papers");
+  await mkdir(papers);
+  await writeFile(join(papers, "folders.json"), JSON.stringify([papers]));
+  await symlink(papers, join(home, "to-papers"));
+  for (const wrong of [papers, join(home, "to-papers")])
+    await expect(agentFolder(wrong, state)).rejects.toThrow(
+      `${papers}: it holds files`,
+    );
+  await expect(agentFolder(join(home, ".."), state)).rejects.toThrow(
+    "cannot be",
+  );
+});
+
 it("runs any program with the text on standard input", async () => {
   const chat = talk(
     execAgent('printf "%s|" "$ZACK_LINE_SESSION"; cat', folder),
@@ -186,6 +217,19 @@ it("ends what a stopped program started itself", async () => {
   await expect(readFile(join(folder, "late"))).rejects.toThrow("ENOENT");
 });
 
+/** Gone or not, a process the program left running must not hold the answer. */
+it.each([
+  ["a plain background child", "sleep 30 & echo started"],
+  ["a child in a session of its own", "setsid sleep 30 & echo started"],
+])("does not wait for %s", { timeout: 10_000 }, async (_, command) => {
+  const begin = Date.now();
+  expect(await talk(execAgent(command, folder)).say("x")).toBe("started\n");
+  const stop = AbortSignal.timeout(300);
+  const run = talk(execAgent(`${command}; sleep 30`, folder)).say("x", stop);
+  await expect(run).rejects.toThrow();
+  expect(Date.now() - begin).toBeLessThan(6_000);
+});
+
 it("starts Codex without the member's configuration", () => {
   const bridge = { command: "node", args: ["zack", "mcp"] };
   const session = { id: "abc", started: true };
@@ -195,6 +239,10 @@ it("starts Codex without the member's configuration", () => {
   expect(args).toContain("--ignore-user-config");
   expect(args).toContain('default_permissions="line"');
   expect(args).toContain("permissions.line.network.enabled=false");
+  expect(args).toContain('shell_environment_policy.inherit="core"');
+  expect(args).toContain(
+    "shell_environment_policy.ignore_default_excludes=false",
+  );
 });
 
 it("checks its flags", async () => {
@@ -221,8 +269,15 @@ it("writes a service that needs no shell settings", () => {
   const env = serviceEnv(["/opt/ai/claude", "/opt/node/node"], {
     PATH: "/usr/bin:relative:/opt/ai",
     ANTHROPIC_API_KEY: "invented-key",
+    HTTPS_PROXY: "http://proxy.example.com:8080",
+    HTTP_PROXY: "http://mia:invented@proxy.example.com:8080",
+    NO_PROXY: "localhost",
   });
-  expect(env).toEqual({ PATH: "/opt/ai:/opt/node:/usr/bin" });
+  expect(env).toEqual({
+    PATH: "/opt/ai:/opt/node:/usr/bin",
+    HTTPS_PROXY: "http://proxy.example.com:8080",
+    NO_PROXY: "localhost",
+  });
   const unit = unitText(["/opt/node/node", "/x/zack", '50% $a "b"'], env);
   expect(unit).toContain('Environment="PATH=/opt/ai:/opt/node:/usr/bin"');
   expect(unit).toContain(

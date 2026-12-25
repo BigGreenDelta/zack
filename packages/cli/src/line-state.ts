@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { homedir, uptime } from "node:os";
 import { dirname, join } from "node:path";
+import { defaultLanguage, type Language } from "@zack/i18n";
 import { profile, readJson } from "./client.ts";
 import { chmod, mkdir, open, rename, rm } from "./home-fs.ts";
 
@@ -38,6 +39,8 @@ export type LineData = {
   outbox: Part[];
   /** Ids only: an answered message that comes again is not run again. */
   done: string[];
+  /** Of the person, for the listener's own sentences. */
+  language: Language;
 };
 
 const newSession = () => ({ id: randomUUID(), started: false });
@@ -96,6 +99,7 @@ export class LineStore {
       queue: saved.queue ?? [],
       outbox: saved.outbox ?? [],
       done: saved.done ?? [],
+      language: saved.language ?? defaultLanguage,
     });
     await store.change(() => undefined);
     return store;
@@ -152,6 +156,7 @@ export const listenerAlive = async (home: string) =>
 /** One listener per profile: both would call themselves the same to Zack. */
 export async function lockLine(home: string) {
   const path = join(home, "lock");
+  await mkdir(home, { recursive: true, mode: 0o700 });
   for (let tries = 0; tries < 2; tries += 1) {
     try {
       const file = await open(path, "wx", 0o600);

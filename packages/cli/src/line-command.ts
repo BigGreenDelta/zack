@@ -1,3 +1,4 @@
+import { realpath } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import {
   getConfig,
@@ -58,8 +59,10 @@ In the chat, /new starts a new conversation and /stop ends the running answer.
                    needs --allow-broader-permissions.
   --exec <program> Any program, run in a shell with your own rights. Message on
                    standard input, answer on standard output. ZACK_LINE_SESSION
-                   names the conversation and changes with /new.
+                   names the conversation and changes with /new. The answer
+                   does not wait for what the program leaves running.
   --folder <path>  The agent's own folder. Default: ~/zack-line/<profile>
+                   For --agent: a new or an empty one, or the one it had.
   --minutes <n>    Longest time for one answer. Default: 15
   --web <name>=<url>  An MCP server for reading web pages, instead of the
                    agent's own page reader. All its tools are allowed. The
@@ -141,20 +144,20 @@ function checked({ flags, switches }: Parsed) {
 async function prepare(parsed: Parsed) {
   const { flags } = parsed;
   const { minutes, web, folder: wanted } = checked(parsed);
-  const home = lineHome();
   if (flags.exec) {
     await mkdir(wanted, { recursive: true, mode: 0o700 });
-    const agent: LineAgent = execAgent(flags.exec, wanted);
-    return { agent, home, minutes, folder: wanted, program: undefined };
+    const folder = await realpath(wanted);
+    const agent: LineAgent = execAgent(flags.exec, folder);
+    return { agent, minutes, folder, program: undefined };
   }
   await requireSavedSignIn();
-  const folder = await agentFolder(wanted, home);
+  const folder = await agentFolder(wanted, lineHome());
   const name = flags.agent as "claude" | "codex";
   const program = await findProgram(flags.program ?? name);
   if (name === "claude") await requireClaudeLimits(program);
   const make = name === "claude" ? claudeAgent : codexAgent;
   const agent = await make({ folder, program, model: flags.model, web });
-  return { agent, home, minutes, folder, program };
+  return { agent, minutes, folder, program };
 }
 
 /** The flags again, with the paths as they were found. */
@@ -233,11 +236,12 @@ export async function runLineCommand(
       ...(found.program ? [found.program] : []),
       process.execPath,
     ]);
-    return console.log(text);
+    return console.log(`${text}\nThe agent's folder: ${found.folder}`);
   }
 
-  const { agent, home, minutes } = await prepare(parsed);
-  const store = await LineStore.open(home);
+  checked(parsed);
+  const home = lineHome();
+  // First of all: a second one must not write over what the first one keeps.
   const unlock = await lockLine(home);
   if (!unlock)
     throw new RemoteError(
@@ -245,7 +249,11 @@ export async function runLineCommand(
       "zack line is already running on this computer for this profile.",
       "See zack line status.",
     );
+  const log = (line: string) => console.error(`zack line: ${line}`);
   try {
+    const { agent, minutes, folder } = await prepare(parsed);
+    const store = await LineStore.open(home);
+    log(`the agent's folder is ${folder}`);
     await untilStopped((signal) =>
       runLine({
         store,
@@ -256,7 +264,7 @@ export async function runLineCommand(
         credentials: () => getCredentials(),
         recheck: recheckSignIn,
         signal,
-        log: (line) => console.error(`zack line: ${line}`),
+        log,
       }),
     );
   } finally {
