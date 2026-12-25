@@ -181,7 +181,9 @@ it("reads one large file at a time and frees the turn before it is sent", async 
   expect(answers.map(({ status }) => status)).toEqual([200, 200, 200, 200]);
   expect(state.most).toBe(1);
   // A file that cannot be read gives its turn back too.
-  await database.db.update(schema.file).set({ deletedAt: new Date() });
+  await database.db
+    .update(schema.file)
+    .set({ deletedAt: new Date().toISOString() });
   expect((await fetchFile(file.id)).status).toBe(404);
   await database.db.update(schema.file).set({ deletedAt: null });
   expect((await fetchFile(file.id)).status).toBe(200);
