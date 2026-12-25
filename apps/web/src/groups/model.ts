@@ -176,9 +176,7 @@ export function sideEffects(
     split:
       choice === "parent"
         ? []
-        : chosen.filter(
-            (row) => row.rule && follows(row) && !picked.has(row.parent ?? ""),
-          ),
+        : chosen.filter((row) => follows(row) && !picked.has(row.parent ?? "")),
   };
 }
 

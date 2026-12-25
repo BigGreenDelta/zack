@@ -89,7 +89,7 @@ export function QuestionBody({
           rows={split.map((row) => ({
             row,
             detail: t("groups.severalFollowed", {
-              project: names.get(row.rule ?? "") ?? "",
+              project: names.get(row.parent ?? "") ?? "",
             }),
           }))}
         />

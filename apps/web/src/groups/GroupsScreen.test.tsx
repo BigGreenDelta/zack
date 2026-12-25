@@ -114,7 +114,9 @@ it("lists the groups with their numbers and says what a group is", () => {
 
 it("shows Everyone first, built in, with nothing to rename, delete or switch", () => {
   const html = show();
-  expect(html).toMatch(/<ul aria-label="Groups"[^>]*><li>.*?Everyone.*?Management/);
+  expect(html).toMatch(
+    /<ul aria-label="Groups"[^>]*><li>.*?Everyone.*?Management/,
+  );
   expect(html).toContain("built in");
   expect(html).toContain("All people of the workspace are in it");
   expect(html).not.toContain("Rename");

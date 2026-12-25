@@ -27,7 +27,7 @@ import {
 import { type LevelQuestion, SetLevels } from "./SetLevels";
 import { saidNo } from "./second-yes";
 
-export function useChange<I>(mutationFn: (input: I) => Promise<unknown>) {
+export function useChange<I, O>(mutationFn: (input: I) => Promise<O>) {
   const queries = useQueryClient();
   return useMutation({
     mutationFn,
@@ -72,7 +72,7 @@ export function useSetLevel(
           ? { more: rows.slice(1).map(({ slug }) => slug) }
           : {}),
         level,
-        keepOthers: true,
+        ...(level === "parent" ? { everyGroup: true } : { keepOthers: true }),
       }),
   );
   const run = (
@@ -85,8 +85,19 @@ export function useSetLevel(
     change.mutate(
       { group, rows, level },
       {
-        onSuccess: () => {
+        onSuccess: ({ lostAccess }) => {
           done?.();
+          // Asked before with their names, except where the parent is unknown.
+          if (parentUnknown && lostAccess.length)
+            return toast(
+              t("groups.lostAccess", {
+                groups: lostAccess
+                  .map((name) =>
+                    name === "Everyone" ? t("groups.everyone") : name,
+                  )
+                  .join(", "),
+              }),
+            );
           if (split.length)
             toast(
               t("groups.splitDone", {

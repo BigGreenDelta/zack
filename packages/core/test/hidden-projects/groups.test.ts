@@ -109,10 +109,11 @@ describe.skipIf(process.env.ZACK_ACL === "always")("groups", () => {
     }
   });
 
-  it("asks a second time before a deleted group opens a project", async () => {
+  it("keeps a subproject closed when its only group is deleted", async () => {
     await takenBack(async (tx) => {
       const call = caller(tx);
-      // A subproject that only its own group keeps from Everyone.
+      // Subprojects that only their own group keeps from the parent's groups
+      // and from Everyone; one has a second group, one is deleted meanwhile.
       await share(tx, regular, "view");
       await call(w.boss, "project.create", {
         slug: "inner",
@@ -124,27 +125,40 @@ describe.skipIf(process.env.ZACK_ACL === "always")("groups", () => {
         project: "inner",
         level: "edit",
       });
-      expect(await sees(tx, w.tom, "inner")).toBe(false);
-      const error = await refusal(
-        call(w.boss, "group.delete", { group: "Founders" }),
-      );
-      expect(error?.code).toBe("conflict");
-      expect(error?.message).toContain("Inner");
-      // This one only loses its people: it stays hidden.
-      expect(error?.message).not.toContain("quarzmond");
-      expect(error?.hint).toContain("openToEveryone");
-      expect(error?.details?.next).toEqual([
-        {
-          op: "group.delete",
-          input: { group: "Founders", openToEveryone: true },
-        },
-      ]);
-      expect(await sees(tx, w.tom, "inner")).toBe(false);
-      await call(w.boss, "group.delete", {
-        group: "Founders",
-        openToEveryone: true,
+      for (const slug of ["second", "shared", "gone"]) {
+        await call(w.boss, "project.create", {
+          slug,
+          name: slug,
+          parent: regular,
+        });
+        await call(w.boss, "group.project", {
+          group: "Founders",
+          project: slug,
+          level: "view",
+        });
+      }
+      await call(w.boss, "group.project", {
+        group: "Team",
+        project: "shared",
+        level: "view",
       });
-      expect(await sees(tx, w.tom, "inner")).toBe(true);
+      await call(w.boss, "project.delete", { slug: "gone" });
+      const deletion = (
+        await call(w.boss, "history.list", { limit: 200 })
+      ).find(({ op }) => op === "project.delete");
+      expect(await sees(tx, w.tom, "inner")).toBe(false);
+      const deleted = await call(w.boss, "group.delete", {
+        group: "Founders",
+      });
+      expect(deleted.closed).toEqual([
+        { slug: "inner", name: "Inner" },
+        { slug: "second", name: "second" },
+      ]);
+      await call(w.boss, "history.revert", { id: deletion?.id as string });
+      for (const slug of ["inner", "second", "gone"])
+        for (const actor of [w.tom, w.founder])
+          expect(await sees(tx, actor, slug), slug).toBe(false);
+      expect(await sees(tx, w.tom, "shared")).toBe(true);
       expect(await sees(tx, w.tom, management)).toBe(false);
       expect(await sees(tx, w.founder, management)).toBe(false);
       expect(
@@ -173,7 +187,7 @@ describe.skipIf(process.env.ZACK_ACL === "always")("groups", () => {
       expect(await sees(tx, w.tom, regular)).toBe(false);
       await share(tx, regular, "view");
       expect(await sees(tx, w.founder, regular)).toBe(true);
-      // A subproject whose own groups go falls back to its parent's.
+      // A subproject whose own groups go does not fall back to its parent's.
       await call(w.boss, "project.create", {
         slug: "inner",
         name: "Inner",
@@ -188,7 +202,7 @@ describe.skipIf(process.env.ZACK_ACL === "always")("groups", () => {
       expect(await sees(tx, w.founder, "inner")).toBe(false);
       await off("Team", "inner");
       expect(await sees(tx, w.tom, "inner")).toBe(false);
-      expect(await sees(tx, w.founder, "inner")).toBe(true);
+      expect(await sees(tx, w.founder, "inner")).toBe(false);
     });
   });
 
@@ -457,6 +471,7 @@ describe.skipIf(process.env.ZACK_ACL === "always")("groups", () => {
     await takenBack(async (tx) => {
       const call = caller(tx);
       await call(w.boss, "project.create", { slug: "free", name: "Free" });
+      await share(tx, "free", "edit");
       const seen = async (actor: string) => {
         const { projects, ...rest } = await call(w.boss, "access.sees", {
           actor,
@@ -478,12 +493,12 @@ describe.skipIf(process.env.ZACK_ACL === "always")("groups", () => {
         },
       });
       expect((await seen("fee")).projects[management]).toEqual([
-        "edit",
+        "admin",
         "groups",
         "Founders",
       ]);
       expect((await seen("boss")).projects[management].slice(0, 2)).toEqual([
-        "edit",
+        "admin",
         "owner",
       ]);
       const agent = await seen("agent-a");
@@ -542,15 +557,9 @@ describe.skipIf(process.env.ZACK_ACL === "always")("groups", () => {
       expect(
         written.filter(({ after }) => JSON.stringify(after).includes("Guests")),
       ).toHaveLength(3);
-      // One question for all that would open.
-      const open = await refusal(set("none", ["two", "three"]));
-      expect(open?.code).toBe("conflict");
-      for (const name of ["One", "Two", "Three"])
-        expect(open?.message).toContain(name);
-      expect(await has()).toEqual(["one", "three", "two"]);
-      await set("none", ["two", "three"], true);
+      await set("none", ["two", "three"]);
       expect(await has()).toEqual([]);
-      expect(await sees(tx, w.tom, "two")).toBe(true);
+      expect(await sees(tx, w.tom, "two")).toBe(false);
     });
   });
 
@@ -612,7 +621,7 @@ describe.skipIf(process.env.ZACK_ACL === "always")("groups", () => {
           (after as { project?: string }).project === "low",
       );
       expect(entry).toMatchObject({
-        before: { group: "Guests", project: "low", level: "view" },
+        before: { group: "Guests", project: "low", level: "parent" },
         after: { group: "Guests", project: "low", level: "edit" },
       });
 
@@ -623,6 +632,98 @@ describe.skipIf(process.env.ZACK_ACL === "always")("groups", () => {
         Team: ["low=edit", "next=edit", "own=view", "top=edit"],
         Guests: ["low=edit", "own=view", "top=view"],
       });
+    });
+  });
+
+  it("sets admin, none, parent and Everyone in several projects at once", async () => {
+    await takenBack(async (tx) => {
+      const call = caller(tx);
+      const create = (slug: string, parent?: string) =>
+        call(w.boss, "project.create", { slug, name: slug, parent });
+      await create("top");
+      await create("other");
+      for (const slug of ["low", "next"]) await create(slug, "top");
+      const set = (
+        group: string,
+        level: "none" | "view" | "edit" | "admin" | "parent",
+        [project, ...more]: string[],
+        options: { everyGroup?: true; openToEveryone?: true } = {},
+      ) =>
+        call(w.boss, "group.project", {
+          group,
+          project,
+          more,
+          level,
+          keepOthers: true,
+          ...options,
+        });
+      const has = async (actor: Actor) =>
+        Object.fromEntries(
+          (await call(actor, "project.list", {}))
+            .filter(({ slug }) =>
+              ["top", "other", "low", "next"].includes(slug),
+            )
+            .map(({ slug, level }) => [slug, level]),
+        );
+      await set("Founders", "admin", ["top", "other"]);
+      await set("Team", "edit", ["top", "low", "next"]);
+      const all = { top: "admin", low: "admin", next: "admin" };
+      expect(await has(w.founder)).toEqual({ ...all, other: "admin" });
+      expect(await has(w.tom)).toEqual({
+        top: "edit",
+        low: "edit",
+        next: "edit",
+      });
+
+      // None stays none, though the parent has the group.
+      const closed = await set("Team", "none", ["low", "next"]);
+      expect(closed).toMatchObject({ level: "none", lostAccess: [] });
+      expect(await has(w.tom)).toEqual({ top: "edit" });
+      expect(await has(w.founder)).toMatchObject(all);
+      // "parent" for one group leaves the levels of the others.
+      expect(await set("Team", "parent", ["low"])).toMatchObject({
+        level: "none",
+      });
+      expect(await has(w.tom)).toEqual({ top: "edit" });
+      // For every group: both follow again, and nobody loses anything.
+      expect(
+        await set("Team", "parent", ["low", "next"], { everyGroup: true }),
+      ).toMatchObject({ level: "parent", lostAccess: [] });
+      expect(await has(w.tom)).toEqual({
+        top: "edit",
+        low: "edit",
+        next: "edit",
+      });
+      // A group that only the subproject had is named.
+      await set("Team", "none", ["top"]);
+      await set("Team", "view", ["low"]);
+      expect(
+        await set("Everyone", "parent", ["low"], { everyGroup: true }),
+      ).toMatchObject({ level: "parent", lostAccess: ["Team"] });
+
+      // All or none: one of them cannot follow anything.
+      const top = await refusal(set("Team", "parent", ["low", "top"]));
+      expect(top?.code).toBe("validation");
+      const admin = await refusal(set("Everyone", "admin", ["top", "other"]));
+      expect(admin?.message).toBe("Everyone has Edit at most.");
+      // One question for all that would open.
+      const question = await refusal(set("Everyone", "view", ["top", "other"]));
+      expect(question?.details?.blockers?.[0].examples).toEqual([
+        "low",
+        "next",
+        "other",
+        "top",
+      ]);
+      expect(await has(w.tom)).toEqual({});
+      await set("Everyone", "view", ["top", "other"], { openToEveryone: true });
+      expect(await has(w.tom)).toEqual({
+        top: "view",
+        other: "view",
+        low: "view",
+        next: "view",
+      });
+      await set("Everyone", "none", ["low", "other"]);
+      expect(await has(w.tom)).toEqual({ top: "view", next: "view" });
     });
   });
 

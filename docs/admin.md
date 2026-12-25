@@ -76,7 +76,8 @@ changes the content; admin also changes the project itself, its custom fields
 and its groups. The workspace owner, in person, manages groups in the browser or
 with `group.list`, `group.create`, `group.rename`, `group.delete` and
 `group.member`. `group.project` gives a group its level in a project, for the
-owner and for an Admin of that project; `access.explain` tells them who
+owner and for an Admin of that project. In a subproject `none` closes it and
+`parent` makes it follow its parent again; `access.explain` tells them who
 sees a project and why, `access.sees` tells the owner what one person or agent
 sees. Agents cannot call these. An agent sees what its
 person sees, or only the projects its person chose for it: `me` then lists

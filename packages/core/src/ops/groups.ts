@@ -320,10 +320,10 @@ const remove = defineOp({
   name: "group.delete",
   mcp: "code-only",
   summary:
-    "Workspace owner only. Delete a group. Its people lose what only this group gave them. A subproject left without a setting of its own follows its parent; if Everyone sees that one, the call is refused, names the projects, and works when repeated with openToEveryone=true.",
+    "Workspace owner only. Delete a group. Its people lose what only this group gave them. A subproject where it was the only group does not follow its parent afterwards: it is closed, and named in the answer.",
   kind: "destructive",
   positional: ["group"],
-  input: z.strictObject({ group: groupRef, openToEveryone }),
+  input: z.strictObject({ group: groupRef }),
   async handler(ctx, input) {
     mayChange(ctx);
     const group = await getGroup(ctx, input.group);
@@ -337,6 +337,7 @@ const remove = defineOp({
       .from(ours.groupProject)
       .leftJoin(s.project, eq(s.project.id, ours.groupProject.projectId))
       .where(eq(ours.groupProject.groupId, group.id));
+    const closed = await closeOrphans(ctx, group.id);
     await ctx.db.delete(ours.group).where(eq(ours.group.id, group.id));
     await record(ctx, "group.delete", [
       {
@@ -351,10 +352,40 @@ const remove = defineOp({
         before: { group: group.name, project: name, level },
         after: null,
       })),
+      ...closed.map(({ id, name }) => ({
+        entity: "project" as const,
+        id,
+        before: null,
+        after: { group: "Everyone", project: name, level: "none" },
+      })),
     ]);
-    return publicGroup(group);
+    return {
+      ...publicGroup(group),
+      /** Subprojects that only the workspace owner sees now. */
+      closed: closed.flatMap(({ slug, name }) =>
+        slug && name ? [{ slug, name }] : [],
+      ),
+    };
   },
 });
+
+/**
+ * Subprojects where this group has the only setting would follow their parent
+ * without it, and let the parent's groups in: Everyone gets "none" there. One
+ * that was deleted for good counts too, as undoing the deletion brings it back.
+ */
+async function closeOrphans(ctx: RunContext, group: string) {
+  return resultRows<{ id: string; slug: string | null; name: string | null }>(
+    await ctx.db.execute(sql`with closed as (
+        insert into ours_group_project (group_id, project_id, level)
+        select ${ours.everyoneId}, r.project_id, 'none' from ours_group_project r
+          left join project p on p.id = r.project_id left join ours_deleted_project d on d.id = r.project_id and p.id is null
+          where r.group_id = ${group} and coalesce(p.parent_id, d.parent_id) is not null
+            and not exists (select 1 from ours_group_project o where o.project_id = r.project_id and o.group_id <> r.group_id)
+        returning project_id
+      ) select c.project_id as id, p.slug, p.name from closed c left join project p on p.id = c.project_id order by p.name`),
+  );
+}
 
 const member = defineOp({
   name: "group.member",
@@ -419,7 +450,7 @@ const project = defineOp({
   name: "group.project",
   mcp: "code-only",
   summary:
-    "For a workspace owner, or a person with admin in the project: set what a group may do there. Everyone is the built-in group of all people; with none, only the other groups and the owner see the project. A subproject follows its parent until it has a level of its own; those then replace the parent's. Only the owner can let Everyone into a hidden project: such a call is refused, names the projects, and works when repeated with openToEveryone=true.",
+    "For a workspace owner, or a person with admin in the project: set what a group may do there. Everyone is the built-in group of all people; with none, only the other groups and the owner see the project. A subproject follows its parent until any level is set in it, none too; its own levels then replace all of the parent's, and the answer names the groups that lose access by that (lostAccess). Only the owner can let Everyone into a hidden project: such a call is refused, names the projects, and works when repeated with openToEveryone=true.",
   kind: "write",
   positional: ["group", "project", "level"],
   input: z.strictObject({
@@ -435,13 +466,19 @@ const project = defineOp({
     level: z
       .enum([...levelNames, "parent"])
       .describe(
-        "none, view, edit, or admin (not for Everyone). parent: the subproject follows its parent again, and all its own settings go.",
+        "none, view, edit, or admin (not for Everyone). parent: take this group's own level off a subproject; once no group has one there, it follows its parent again.",
+      ),
+    everyGroup: z
+      .boolean()
+      .optional()
+      .describe(
+        "true, with parent: take the levels of all groups off, so the subproject follows its parent again at once.",
       ),
     keepOthers: z
       .boolean()
       .optional()
       .describe(
-        "true: a subproject that followed its parent keeps what the other groups had there. Otherwise its own settings replace them.",
+        "true: a subproject that followed its parent keeps what the other groups had there. Otherwise its own levels replace them.",
       ),
     openToEveryone,
   }),
@@ -480,112 +517,129 @@ const project = defineOp({
           projectId: ours.groupProject.projectId,
           groupId: ours.groupProject.groupId,
           level: ours.groupProject.level,
-          name: ours.group.name,
         })
-        .from(ours.groupProject)
-        .innerJoin(ours.group, eq(ours.group.id, ours.groupProject.groupId));
-      const names = new Map(rules.map((rule) => [rule.groupId, rule.name]));
-      names.set(group.id, group.name);
-      const levels = (project: string | null) =>
+        .from(ours.groupProject);
+      const levelsOf = (project: string) =>
         new Map<string, Level>(
           rules
             .filter(({ projectId }) => projectId === project)
             .map(({ groupId, level }) => [groupId, level]),
         );
-      for (const target of targets.values()) {
-        const own = levels(target.id);
-        const above = own.size ? null : target.parentId;
-        // It follows a project of this call. Settings of its own would cut it
+      const names = new Map(
+        (await ctx.db.select().from(ours.group)).map(({ id, name }) => [
+          id,
+          name,
+        ]),
+      );
+      const lostAccess = new Set<string>();
+      let level: Level | "parent" = input.level;
+      for (const project of targets.values()) {
+        const was = levelsOf(project.id);
+        const above = was.size ? null : project.parentId;
+        const stateIn = (levels: typeof was, id: string) =>
+          levels.get(id) ??
+          (project.parentId && !levels.size ? "parent" : "none");
+        // It follows a project of this call. Levels of its own would cut it
         // off and take it away from the other groups of that project.
-        if (above && targets.has(above)) continue;
-        const next = settingsAfter(own, {
-          kept: input.keepOthers && above ? levels(above) : own,
-          group: group.id,
-          level: input.level,
-          sub: !!target.parentId,
-        });
-        const changed = [...new Set([...own.keys(), ...next.keys()])].filter(
-          (id) => own.get(id) !== next.get(id),
+        if (above && targets.has(above)) {
+          if (project === target) level = "parent";
+          continue;
+        }
+        const next =
+          input.level === "parent" && input.everyGroup
+            ? new Map<string, Level>()
+            : ownLevels(
+                above && input.keepOthers && input.level !== "parent"
+                  ? levelsOf(above)
+                  : was,
+                group.id,
+                input.level,
+                !!project.parentId,
+              );
+        if (project === target) level = stateIn(next, group.id);
+        const changed = [...new Set([...was.keys(), ...next.keys()])].filter(
+          (id) => was.get(id) !== next.get(id),
         );
         if (!changed.length) continue;
-        const at = eq(ours.groupProject.projectId, target.id);
-        await ctx.db.delete(ours.groupProject).where(at);
+        const sawIt = await settingsOf(ctx.db, project.id);
+        await ctx.db
+          .delete(ours.groupProject)
+          .where(eq(ours.groupProject.projectId, project.id));
         if (next.size)
           await ctx.db.insert(ours.groupProject).values(
             [...next].map(([groupId, level]) => ({
               groupId,
-              projectId: target.id,
+              projectId: project.id,
               level,
             })),
           );
-        if (!owner) await keepsAdmin(ctx, target.id);
-        const entry = (
-          id: string,
-          before: Level,
-          after: Level | "parent",
-        ): Entry => {
-          const about = { group: names.get(id), project: target.name };
-          return {
-            entity: "project",
-            id: target.id,
-            before: { ...about, level: before },
-            after: { ...about, level: after },
-          };
-        };
-        // One entry per project, so each one's history tells of it.
-        await record(ctx, "group.project", [
-          entry(
-            group.id,
-            (above && input.keepOthers ? levels(above) : own).get(group.id) ??
-              "none",
-            input.level,
-          ),
-          ...changed
-            .filter((id) => id !== group.id && names.has(id))
-            .map((id) =>
-              entry(id, own.get(id) ?? "none", next.get(id) ?? "none"),
-            ),
-        ]);
+        if (!owner) await keepsAdmin(ctx, project.id);
+        // One entry per project, so each one's history tells of it. The group
+        // that was asked for comes first: the history shows that one.
+        await record(
+          ctx,
+          "group.project",
+          [group.id, ...changed.filter((id) => id !== group.id)].map((id) => {
+            const state = (levels: typeof was) => ({
+              group: names.get(id),
+              project: project.name,
+              level: stateIn(levels, id),
+            });
+            return {
+              entity: "project",
+              id: project.id,
+              before: state(was),
+              after: state(next),
+            };
+          }),
+        );
+        const seesIt = (await settingsOf(ctx.db, project.id)).filter(
+          ({ level }) => level !== "none",
+        );
+        for (const { id, name, level } of sawIt)
+          if (
+            level !== "none" &&
+            id !== group.id &&
+            !seesIt.some((row) => row.id === id)
+          )
+            lostAccess.add(name);
       }
       return {
         group: group.name,
         project: target.slug,
-        level: input.level,
+        /** "parent": the project follows its parent now. */
+        level,
         visibility: await whoSees(ctx.db, target.id),
+        /** The other groups that had a level in one of these projects until now and have none any more. */
+        lostAccess: [...lostAccess],
       };
     });
   },
 });
 
 /**
- * The settings of a project after a change. A subproject left without any
- * would follow its parent: only "parent" does that, so None stays as a
- * setting of its own. Elsewhere no row says the same as None.
+ * A project's own levels after one is set. In a subproject no level at all
+ * means that it follows its parent, so a "none" that leaves nothing behind is
+ * kept as Everyone's "none", and only "parent" takes that one away again.
  */
-function settingsAfter(
-  own: Map<string, Level>,
-  {
-    kept,
-    group,
-    level,
-    sub,
-  }: {
-    kept: Map<string, Level>;
-    group: string;
-    level: Level | "parent";
-    sub: boolean;
-  },
+function ownLevels(
+  was: Map<string, Level>,
+  group: string,
+  level: Level | "parent",
+  subproject: boolean,
 ) {
-  if (level === "parent") return new Map<string, Level>();
-  const next = new Map([...kept, ...own]);
-  if (level === "none") next.delete(group);
+  const next = new Map(was);
+  if (level === "none" || level === "parent") next.delete(group);
   else next.set(group, level);
-  if (
-    sub &&
-    !next.has(ours.everyoneId) &&
-    (group === ours.everyoneId || !next.size)
-  )
+  if (!subproject) return next;
+  if (level === "none" && (group === ours.everyoneId || !next.size))
     next.set(ours.everyoneId, "none");
+  if (
+    level === "parent" &&
+    next.size === 1 &&
+    next.get(ours.everyoneId) === "none"
+  )
+    next.clear();
   return next;
 }
 

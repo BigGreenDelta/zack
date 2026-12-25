@@ -102,7 +102,7 @@ export async function settleRights(
   const { db } = ctx;
   const [state] = resultRows<{ before: string; moved: string }>(
     await db.execute(
-      sql`select coalesce(current_setting('zack.rights', true), '') as before, coalesce(current_setting('zack.opened', true), '') as moved`,
+      sql`select coalesce(current_setting('zack.rights', true), '') as before, acl.opened() as moved`,
     ),
   );
   if (!state.before && !state.moved) return;
@@ -111,7 +111,7 @@ export async function settleRights(
   >(
     await db.execute(sql`with b as (select unnest(nullif(${state.before}, '')::text[]) x), a as (select unnest(acl.rights()) x where ${state.before} <> '')
       select array(select x from b except select x from a) as gone, array(select x from a except select x from b) as came,
-        array(select unnest(nullif(${state.moved}, '')::text[])) as left, set_config('zack.rights', '', true), set_config('zack.opened', '', true)`),
+        array(select unnest(nullif(${state.moved}, '')::text[])) as left, set_config('zack.rights', '', true)`),
   );
   const opened = gone
     .filter((x) => x.startsWith("closed:"))

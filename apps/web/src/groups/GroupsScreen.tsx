@@ -14,6 +14,7 @@ import { IconPlus } from "../ui/icons";
 import { PageTabs } from "../ui/PageTabs";
 import { toast } from "../ui/Toast";
 import { GroupPane } from "./GroupPane";
+import { landFocus } from "./land-focus";
 import { type Group, type GroupsPlace, groupsQuery, ruleText } from "./model";
 import { ProjectAccess } from "./ProjectAccess";
 import { ProjectsOverview } from "./ProjectsOverview";
@@ -65,13 +66,13 @@ export function GroupsScreen({
   useEffect(() => {
     if (!toFocus || toFocus.gone === shownId) return;
     if (toFocus.group && toFocus.group !== shownId) return;
-    // The settings window first takes back the focus that went with the button.
-    const timer = setTimeout(() => {
-      (heading.current ?? screen.current)?.focus();
-      setToFocus(undefined);
-    }, 100);
-    return () => clearTimeout(timer);
-  }, [toFocus, shownId]);
+    // Somebody opened the next name dialog already: the focus is theirs.
+    if (naming) return setToFocus(undefined);
+    return landFocus(
+      () => heading.current ?? screen.current,
+      () => setToFocus(undefined),
+    );
+  }, [toFocus, shownId, naming]);
   const remove = useChange((input: OpInput<"group.delete">) =>
     op("group.delete", input),
   );
@@ -169,8 +170,20 @@ export function GroupsScreen({
                 remove.mutate(
                   { group: group.id },
                   {
-                    onSuccess: () => {
-                      toast(t("groups.deleted", { group: group.name }));
+                    onSuccess: ({ closed }) => {
+                      toast(
+                        [
+                          t("groups.deleted", { group: group.name }),
+                          closed.length &&
+                            t("groups.staysClosed", {
+                              projects: closed
+                                .map(({ name }) => name)
+                                .join(", "),
+                            }),
+                        ]
+                          .filter(Boolean)
+                          .join(" "),
+                      );
                       setToFocus({ gone: group.id });
                     },
                     onError: (failure) =>

@@ -9730,6 +9730,9 @@ pub fn groups_level_view() -> &'static str { groups_level_view_in(lang()) }
 pub fn groups_levels_hint_in(l: Lang) -> &'static str { match l { Lang::En => "View: read and suggest. Edit: change tasks and pages too. Admin: also the project's settings and who has it.", Lang::De => "Ansehen: lesen und vorschlagen. Bearbeiten: auch Aufgaben und Seiten ändern. Admin: auch die Einstellungen des Projekts und wer es hat." } }
 pub fn groups_levels_hint() -> &'static str { groups_levels_hint_in(lang()) }
 #[allow(unused_variables)]
+pub fn groups_lost_access_in<T0: std::fmt::Display>(l: Lang, v_groups: T0) -> String { match l { Lang::En => ["These groups lost access: ".to_string(), v_groups.to_string()].concat(), Lang::De => ["Diese Gruppen haben den Zugang verloren: ".to_string(), v_groups.to_string()].concat() } }
+pub fn groups_lost_access<T0: std::fmt::Display>(v_groups: T0) -> String { groups_lost_access_in(lang(), v_groups) }
+#[allow(unused_variables)]
 pub fn groups_made_in<T0: std::fmt::Display>(l: Lang, v_project: T0) -> String { match l { Lang::En => ["Only workspace owners see ".to_string(), v_project.to_string(), " so far.".to_string()].concat(), Lang::De => [v_project.to_string(), " sehen bisher nur die Inhaber des Workspace.".to_string()].concat() } }
 pub fn groups_made<T0: std::fmt::Display>(v_project: T0) -> String { groups_made_in(lang(), v_project) }
 #[allow(unused_variables)]
@@ -9835,6 +9838,9 @@ pub fn groups_show_all_groups<T0: std::fmt::Display>(v_count: T0) -> String { gr
 #[allow(unused_variables)]
 pub fn groups_split_done_in<T0: std::fmt::Display>(l: Lang, v_count: i64, v_project: T0) -> String { match l { Lang::En => [{ if v_count.abs() == 1 { [v_project.to_string(), " has levels of its own now and no longer follows its parent.".to_string()].concat() } else { [v_count.to_string(), " subprojects have levels of their own now and no longer follow their parents.".to_string()].concat() } }].concat(), Lang::De => [{ if v_count.abs() == 1 { [v_project.to_string(), " hat jetzt eigene Stufen und folgt nicht mehr dem übergeordneten Projekt.".to_string()].concat() } else { [v_count.to_string(), " Unterprojekte haben jetzt eigene Stufen und folgen nicht mehr den übergeordneten.".to_string()].concat() } }].concat() } }
 pub fn groups_split_done<T0: std::fmt::Display>(v_count: i64, v_project: T0) -> String { groups_split_done_in(lang(), v_count, v_project) }
+#[allow(unused_variables)]
+pub fn groups_stays_closed_in<T0: std::fmt::Display>(l: Lang, v_projects: T0) -> String { match l { Lang::En => ["Only workspace owners see ".to_string(), v_projects.to_string(), " now.".to_string()].concat(), Lang::De => [v_projects.to_string(), " sehen jetzt nur noch die Inhaber des Workspace.".to_string()].concat() } }
+pub fn groups_stays_closed<T0: std::fmt::Display>(v_projects: T0) -> String { groups_stays_closed_in(lang(), v_projects) }
 pub fn groups_tab_projects_in(l: Lang) -> &'static str { match l { Lang::En => "All projects", Lang::De => "Alle Projekte" } }
 pub fn groups_tab_projects() -> &'static str { groups_tab_projects_in(lang()) }
 pub fn groups_tab_who_in(l: Lang) -> &'static str { match l { Lang::En => "Who sees what", Lang::De => "Wer sieht was" } }

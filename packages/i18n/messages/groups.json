@@ -558,5 +558,13 @@
   "groups.viewOnlyPage": {
     "en": "You can view this page. A change to its title or text is sent as a suggestion.",
     "de": "Du kannst diese Seite ansehen. Änderst du Titel oder Text, wird daraus ein Vorschlag."
+  },
+  "groups.lostAccess": {
+    "en": "These groups lost access: {groups}",
+    "de": "Diese Gruppen haben den Zugang verloren: {groups}"
+  },
+  "groups.staysClosed": {
+    "en": "Only workspace owners see {projects} now.",
+    "de": "{projects} sehen jetzt nur noch die Inhaber des Workspace."
   }
 }
