@@ -222,7 +222,7 @@ export async function plant() {
     id: moved.num,
     project: regular,
     openToEveryone: true,
-  });
+  } as never);
   expect(
     await w.query(
       `select v.id from ours_task_field_value v join task t on t.id = v.task_id
