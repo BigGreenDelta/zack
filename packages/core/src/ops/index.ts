@@ -296,7 +296,7 @@ export async function invokeOpWithEvents(
     const key = print ? requested : undefined;
     if (operation.kind === "read") {
       await checkArea(ctx.db);
-      const data = await readAs(ctx, (db, pause) =>
+      const data = await readAs<unknown>(ctx, (db, pause) =>
         operation.run(
           {
             ...ctx,
@@ -347,7 +347,7 @@ export async function invokeOpWithEvents(
         const run = async (tx: OpContext["db"]) => {
           const audit = new Audit(tx, identity(now.toISOString()), desktop);
           const session = await writingSession({ ...opContext, db: tx });
-          const data = await actAs({ ...opContext, db: tx }, () =>
+          const data = await actAs<unknown>({ ...opContext, db: tx }, () =>
             operation.run({ ...opContext, db: tx, audit }, input),
           );
           // Scheduler runs and upkeep never count as a project being worked on.

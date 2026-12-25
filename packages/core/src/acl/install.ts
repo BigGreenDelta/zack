@@ -55,6 +55,14 @@ const texts = [
   ["relay_message", "body"],
 ] as const;
 
+/** References kept as text, "asset:<id>" or "project:<slug>". */
+const references = [
+  { table: "portfolio_link", column: "from_ref" },
+  { table: "portfolio_link", column: "to_ref" },
+  { table: "win", column: "of_ref" },
+];
+const referenced = ["project", "idea", "asset", "experiment", "task", "doc"];
+
 type Edge = { table: string; column: string; target: string };
 
 function rows<T>(result: unknown): T[] {
@@ -80,6 +88,20 @@ async function graph(db: Db) {
       !pointers.has(`${key.table}.${key.column}`) &&
       !pointerColumns.has(key.column) &&
       key.table !== key.target,
+  );
+  const columns = new Set(
+    rows<{ at: string }>(
+      await db.execute(
+        sql`select table_name || '.' || column_name as at from information_schema.columns where table_schema = 'public'`,
+      ),
+    ).map((row) => row.at),
+  );
+  // "ref" stands for everything a text reference can name.
+  keys.push(
+    ...referenced.map((target) => ({ table: "ref", column: target, target })),
+    ...references
+      .filter((item) => columns.has(`${item.table}.${item.column}`))
+      .map((item) => ({ ...item, target: "ref" })),
   );
   // Everything that reaches a project through its keys, parents first.
   const edges = new Map<string, Edge[]>([["project", []]]);
@@ -109,6 +131,7 @@ async function graph(db: Db) {
       open.delete(table);
     }
   }
+  edges.delete("ref");
   return edges;
 }
 
@@ -194,7 +217,13 @@ export async function installAcl(db: Db) {
   for (const statement of base) await db.execute(sql.raw(statement));
   const edges = await graph(db);
   const ids = await identities(db);
-  const statements: string[] = [];
+  const statements: string[] = [
+    `create or replace function acl.below_ref(below int) returns setof text language plpgsql stable security definer set search_path = public as $$ begin
+       if cardinality(acl.projects(below)) = 0 then return; end if;
+       return query select 'project:' || slug from project where id in (select acl.below_project(below))
+       ${referenced.map((table) => `union all select '${table}:' || x from acl.below_${table}(below) x`).join(" ")};
+     end $$`,
+  ];
   for (const [table, keys] of edges) {
     if (table === "project") continue;
     const noProject = keys.map((key) => `${q(key.column)} is null`).join(" and ");
@@ -272,7 +301,7 @@ export async function installAcl(db: Db) {
   const kinds = [...edges].filter(([table]) => table !== "project");
   const parents = [];
   for (const [table, keys] of kinds)
-    for (const key of keys)
+    for (const key of keys.filter((key) => key.target !== "ref"))
       if (ids.get(table)?.type === "uuid" && ids.get(key.target)?.type === "uuid")
         parents.push(
           `select ${q(key.column)} from public.${q(table)} where id = any(found)`,
@@ -284,10 +313,10 @@ export async function installAcl(db: Db) {
        select array_agg(distinct value::uuid) into found from (
          select new.entity_id::text as value
          union all select item->>'id' from jsonb_array_elements(new.changes) item
-         union all select v.value from jsonb_array_elements(new.changes) item
+         union all select coalesce((select id::text from project where 'project:' || slug = v.value), substring(v.value from '^[a-z]+:([0-9a-f-]{36})$'), v.value) from jsonb_array_elements(new.changes) item
            cross join lateral (select item->'before' as side union all select item->'after') sides
            cross join lateral jsonb_each_text(case jsonb_typeof(side) when 'object' then side else '{}' end) v
-           where v.key in ('projectId','taskId','docId','ideaId','experimentId','sourceId','requestId','runId','meetingId','seriesId','assetId','contactId','routineId','commentId','fromId','toId','targetDocId','targetProjectId','targetTaskId','mergeDocId','timeEntryId','parentId')
+           where v.key in ('projectId','taskId','docId','ideaId','experimentId','sourceId','requestId','runId','meetingId','seriesId','assetId','contactId','routineId','commentId','fromId','toId','targetDocId','targetProjectId','targetTaskId','mergeDocId','timeEntryId','parentId','of','from','to')
        ) x where value ~ uuids;
        while cardinality(found) <> size loop
          size := cardinality(found);

@@ -1,0 +1,379 @@
+import { sql } from "drizzle-orm";
+import { createTestDb, enableTestAreas } from "../../src/db/testing.ts";
+import {
+  type Actor,
+  callOp,
+  invokeOp,
+  type OpContext,
+  OpError,
+  operations,
+  schema as s,
+} from "../../src/index.ts";
+
+/**
+ * Two groups and two projects. Founders edit both, the Team only "regular".
+ * Agent A of a founder has its own set (management only), agent B of the same
+ * founder too (regular only). Every operation in the registry is called, so
+ * one the author adds tomorrow is checked without an edit here.
+ */
+const now = new Date("2026-06-10T09:00:00Z");
+export let database: Awaited<ReturnType<typeof createTestDb>>;
+export let boss: Actor;
+export let founder: Actor;
+export let tom: Actor;
+export let agentA: Actor;
+export let agentB: Actor;
+export const ctx = (actor: Actor): OpContext => ({
+  db: database.db,
+  actor,
+  via: actor.kind === "agent" ? "mcp" : "ui",
+  now,
+  tz: "Europe/Berlin",
+  memoryModel: null,
+  transcriber: null,
+  background: database.background,
+});
+export const query = async <T>(text: string) =>
+  ((await database.db.execute(sql.raw(text))) as unknown as { rows: T[] }).rows;
+
+export type World = { word: string; ids: Set<string>; values: Record<string, unknown[]> };
+/** Every id reachable from a project, read with the full role. */
+async function idsOf(project: string) {
+  await query(`begin`);
+  try {
+    await query(
+      `select set_config('zack.hidden', '{${project}}', true), set_config('zack.locked', '{${project}}', true), set_config('zack.outside', 'true', true)`,
+    );
+    const functions = await query<{ name: string }>(
+      `select proname as name from pg_proc where pronamespace = 'acl'::regnamespace and proname like 'below\\_%'`,
+    );
+    const byTable: Record<string, string[]> = {};
+    for (const { name } of functions)
+      byTable[name.slice(6)] = (
+        await query<{ id: string }>(`select x::text as id from acl.${name}(1) x`)
+      ).map((row) => row.id);
+    return byTable;
+  } finally {
+    await query(`rollback`);
+  }
+}
+
+/** One of everything in one project, with a word in it nobody else uses. */
+async function fill(
+  actor: Actor,
+  agent: Actor,
+  word: string,
+  groups: string,
+): Promise<World> {
+  const c = ctx(actor);
+  const slug = `plan-${word}`;
+  const text = (what: string) => `${what} ${word}`;
+  await callOp(c, "project.create", {
+    slug,
+    name: text("Project"),
+    note: text("Note"),
+  });
+  const projectId = (
+    await query<{ id: string }>(`select id from project where slug = '${slug}'`)
+  )[0].id;
+  await query(`insert into acl.team_project select id, '${projectId}', 'edit' from acl.team where name in (${groups})`);
+  await query(`insert into acl.agent_project values ('${agent.id}', '${projectId}', 'edit')`);
+  const task = await callOp(c, "task.create", {
+    title: text("Prepare the figures"),
+    body: text("Body"),
+    project: slug,
+    assignee: agent.handle,
+    tags: [word],
+    status: "todo",
+    dueOn: "2026-06-08",
+    plannedOn: "2026-06-10",
+  });
+  const second = await callOp(c, "task.create", {
+    title: text("Call the bank"),
+    project: slug,
+    status: "todo",
+  });
+  const num = (task as { num: number }).num;
+  await callOp(c, "task.link", {
+    id: num,
+    to: (second as { num: number }).num,
+    kind: "blocks",
+  });
+  await callOp(c, "comment.add", {
+    id: num,
+    text: `${text("Comment")} @${tom.handle} @${agentB.handle}`,
+  });
+  const doc = `page-${word}`;
+  await callOp(c, "doc.create", {
+    slug: doc,
+    title: text("Page"),
+    bodyMd: text("Long body"),
+    standMd: text("Stand"),
+    aliases: [text("Alias")],
+    project: slug,
+  });
+  await callOp(c, "doc.edit", {
+    slug: doc,
+    old: "Long body",
+    new: "Longer body, see [[handbook]]",
+  });
+  await callOp(c, "doc.create", {
+    slug: `second-${word}`,
+    title: text("Second page"),
+    bodyMd: `${text("See")} [[${doc}]] and [[handbook]], Z-${num}`,
+    project: slug,
+  });
+  await callOp(c, "timeline.add", {
+    title: text("Milestone"),
+    project: slug,
+    kind: "milestone",
+  });
+  await callOp(c, "source.ingest", {
+    kind: "manual",
+    title: text("Source"),
+    text: text("Source text long enough to keep"),
+    project: slug,
+    extract: "agent",
+  });
+  const idea = await callOp(c, "idea.create", {
+    title: text("Idea"),
+    summary: text("Summary"),
+    project: slug,
+    owner: actor.handle,
+  });
+  const ideaNum = (idea as { num: number }).num;
+  await callOp(c, "idea.vote", { id: ideaNum });
+  await callOp(c, "assumption.add", {
+    idea: ideaNum,
+    statement: text("They pay"),
+    kind: "zahlen",
+  });
+  const asset = await callOp(c, "asset.create", {
+    title: text("Product"),
+    kind: "produkt",
+    status: "aktiv",
+    project: slug,
+    tags: [word],
+  });
+  await callOp(c, "time.add", {
+    task: num,
+    description: text("Worked"),
+    date: "2026-06-09",
+    duration: "2h",
+  });
+  await callOp(c, "win.add", {
+    sentence: text("Win"),
+    of: `asset:${(asset as { id: string }).id}`,
+  }).catch(() => undefined);
+  await callOp(ctx(agent), "request.ask", {
+    activity: text("Activity"),
+    blocker: text("Blocker"),
+    question: text("Question"),
+    options: [text("One"), text("Two")],
+    recommended: text("One"),
+    reason: text("Reason"),
+    fallback: text("One"),
+    deadline: "2026-06-11T09:00:00Z",
+    task: num,
+  } as never).catch((error) => {
+    problems.push(`request.ask: ${(error as Error).message}`);
+  });
+  // The rest: one row per table that follows a project and is still empty.
+  for (let round = 0; round < 3; round++) await fillTables(projectId, word, agent);
+  const byTable = await idsOf(projectId);
+  const ids = new Set(Object.values(byTable).flat().filter((id) => id.length > 30));
+  ids.add(projectId);
+  // A registration carries its person's id.
+  for (const { id } of await query<{ id: string }>(`select id from actor`)) ids.delete(id);
+  const first = (table: string) => byTable[table]?.[0];
+  return {
+    word,
+    ids,
+    values: {
+      slug: [slug, doc],
+      text: [word, slug, doc, text("Project"), text("Page"), text("Alias")],
+      number: [num, ideaNum],
+      id: [projectId, ...Object.keys(byTable).map(first).filter(Boolean)] as string[],
+      ref: [`task:${num}`, `idea:${ideaNum}`, `asset:${first("asset")}`, `Z-${num}`],
+    },
+  };
+}
+export const problems: string[] = [];
+const seen = new Set<string>();
+
+type Column = {
+  name: string;
+  type: string;
+  required: boolean;
+  target: string | null;
+  label: string | null;
+};
+async function fillTables(projectId: string, word: string, agent: Actor) {
+  const byTable = await idsOf(projectId);
+  const tables = Object.keys(byTable).filter((table) => table !== "project");
+  for (const table of tables) {
+    if (byTable[table].length) continue;
+    const columns = await query<Column>(`
+      select a.attname as name, format_type(a.atttypid, a.atttypmod) as type,
+        a.attnotnull and not a.atthasdef and a.attidentity = '' as required,
+        (select t.relname from pg_constraint k join pg_class t on t.oid = k.confrelid
+          where k.conrelid = a.attrelid and k.contype = 'f' and k.conkey = array[a.attnum]) as target,
+        (select e.enumlabel from pg_enum e where e.enumtypid = a.atttypid order by e.enumsortorder limit 1) as label
+      from pg_attribute a where a.attrelid = 'public.${table}'::regclass and a.attnum > 0 and not a.attisdropped`);
+    const values: Record<string, string> = {};
+    for (const column of columns) {
+      const parent = column.target === "project" ? projectId : column.target && byTable[column.target]?.[0];
+      if (column.name === "id" && !column.target) continue;
+      if (/_on$|^skipped$/.test(column.name) && !column.required) continue;
+      if (parent && !/parent|recovery|reply/.test(column.name)) values[column.name] = `'${parent}'`;
+      else if (column.target === "actor" && column.name !== "id" && column.required)
+        // Everything personal is Tom's: the hardest case for the hidden project.
+        values[column.name] = `'${/owner|creator|agent|requester/.test(column.name) ? (column.name === "agent_id" ? agent.id : founder.id) : tom.id}'`;
+      else if (column.target && column.name === "id") values[column.name] = `(select a.id from public."${column.target}" a where not exists (select 1 from public."${table}" t where t.id = a.id) limit 1)`;
+      else if (column.target && column.required) values[column.name] = `(select id from public."${column.target}" limit 1)`;
+      else if (column.target) continue;
+      else if (column.type === "text" && !/_ref$|state|status|op$|stage/.test(column.name)) values[column.name] = `'${column.name} ${word}'`;
+      else if (!column.required) continue;
+      else if (table === "crm_interaction" && column.name === "kind") values[column.name] = "'note'";
+      else if (column.name === "stage") values[column.name] = "'lead'";
+      else if (column.name === "from_ref") values[column.name] = `'project:plan-${word}'`;
+      else if (column.name === "to_ref") values[column.name] = `'asset:${byTable.asset?.[0]}'`;
+      else if (column.label) values[column.name] = `'${column.label}'`;
+      else if (column.type === "text") values[column.name] = `'${word}'`;
+      else if (column.type === "uuid") values[column.name] = "gen_random_uuid()";
+      else if (column.type === "jsonb") values[column.name] = "'{}'";
+      else if (column.type === "boolean") values[column.name] = "false";
+      else if (column.type.endsWith("[]")) values[column.name] = "'{}'";
+      else if (/int|numeric|double/.test(column.type)) values[column.name] = column.name === "threshold" ? "75" : "1";
+      else values[column.name] = `'${now.toISOString()}'`;
+    }
+    const insert = `insert into public."${table}" (${Object.keys(values).map((name) => `"${name}"`).join(", ")}) values (${Object.values(values).join(", ")}) returning *`;
+    try {
+      const [row] = await query<{ id?: string; cursor?: number }>(insert);
+      byTable[table] = [String(row.id ?? row.cursor)];
+      seen.add(table);
+    } catch (error) {
+      seen.delete(table);
+      problems.push(`${table}: ${((error as { cause?: Error }).cause ?? (error as Error)).message}`);
+    }
+  }
+}
+
+const dates: Record<string, unknown> = {
+  from: "2026-06-01", to: "2026-06-30", week: "2026-06-08", groupBy: ["project", "task"],
+};
+/** What an operation needs besides the value under test. */
+const examples: Record<string, Record<string, unknown>> = {
+  "time.phrase": { text: "2h yesterday" },
+  "time.parse": { text: "yesterday" },
+  "docs.get": { name: "operations" },
+  "run.preview": { executor: "codex", runner: "runner", repo: "repo", baseCommit: "a".repeat(40) },
+};
+/** Inputs that point every field at the given project's rows. */
+export function* inputs(op: (typeof operations)[number], world: World) {
+  const shape = op.input.shape as Record<string, { safeParse(v: unknown): { success: boolean } ; isOptional?(): boolean }>;
+  const names = Object.keys(shape);
+  const accepts = (name: string, value: unknown) => shape[name].safeParse(value).success;
+  const candidates = (name: string) =>
+    [
+      ...world.values.text,
+      ...world.values.number,
+      ...world.values.ref,
+      // Only an id field gets one row id of every table.
+      ...(/id$/i.test(name) || !accepts(name, "word") ? world.values.id : world.values.id.slice(0, 1)),
+      world.values.text.slice(0, 1),
+      [world.values.slug[0]],
+      dates[name],
+      examples[op.name]?.[name],
+      true,
+    ].filter((value) => value !== undefined && accepts(name, value));
+  const required = names.filter((name) => !shape[name].safeParse(undefined).success);
+  const base: Record<string, unknown> = {};
+  for (const name of required) base[name] = examples[op.name]?.[name] ?? dates[name] ?? candidates(name)[0];
+  const tried = new Set<string>();
+  const give = (input: Record<string, unknown>) => {
+    const key = JSON.stringify(input);
+    if (tried.has(key) || !op.input.safeParse(input).success) return false;
+    tried.add(key);
+    return true;
+  };
+  if (give(base)) yield base;
+  for (const name of names) {
+    if (["seconds", "clear", "idempotencyKey"].includes(name)) continue;
+    for (const value of candidates(name)) {
+      const input = { ...base, [name]: value };
+      if (give(input)) yield input;
+    }
+  }
+}
+
+export async function answer(actor: Actor, name: string, input: Record<string, unknown>) {
+  try {
+    const extra = name === "request.wait" ? { seconds: 0 } : {};
+    return JSON.stringify(await invokeOp(ctx(actor), name, { ...input, ...extra })) ?? "";
+  } catch (error) {
+    if (!(error instanceof OpError))
+      return `CRASH ${(error as { cause?: Error }).cause?.message ?? (error as Error).message}`;
+    return JSON.stringify([error.code, error.message, error.hint, error.details]);
+  }
+}
+/** The answer may repeat what the caller typed; everything else counts. */
+export function trace(text: string, input: Record<string, unknown>, world: World) {
+  // This one repeats single words of the sentence it could not place.
+  if (text.startsWith('{"action"') && typeof input.text === "string")
+    for (const word of input.text.split(" ")) text = text.replaceAll(` ${word} `, " ").replaceAll(`"${word}"`, '""');
+  let rest = text;
+  for (const value of Object.values(input).flat().map(String).sort((a, b) => b.length - a.length))
+    if (value.length > 2) rest = rest.split(value).join("");
+  const at = rest.toLowerCase().indexOf(world.word);
+  if (at >= 0) return rest.slice(Math.max(0, at - 80), at + 40);
+  for (const id of world.ids) if (rest.includes(id)) return `id ${id} ${rest.slice(Math.max(0, rest.indexOf(id) - 60), rest.indexOf(id))}`;
+}
+
+export const reads = operations.filter((op) => op.kind === "read");
+export let regular: World;
+export let management: World;
+export let before: Map<string, string>;
+export const viewers = () => [["a Team member", tom], ["agent B", agentB]] as const;
+export async function everything(world: World) {
+  const all = new Map<string, string>();
+  for (const [who, actor] of viewers())
+    for (const op of reads)
+      for (const input of inputs(op, world))
+        all.set(`${who} ${op.name} ${JSON.stringify(input)}`, await answer(actor, op.name, input));
+  return all;
+}
+
+/** `compare`: also answer every read once before the hidden project exists. */
+export async function createWorld(compare = false) {
+  process.env.ZACK_REQUEST_SECRET_KEY = Buffer.alloc(32, 7).toString("base64");
+  database = await createTestDb();
+  await enableTestAreas(database.db);
+  const people = await database.db
+    .insert(s.actor)
+    .values([
+      { kind: "human", role: "owner", handle: "boss", name: "Bo" },
+      { kind: "human", role: "member", handle: "fee", name: "Fee" },
+      { kind: "human", role: "member", handle: "tom", name: "Tom" },
+    ])
+    .returning();
+  [boss, founder, tom] = people;
+  [agentA, agentB] = await database.db
+    .insert(s.actor)
+    .values([
+      { kind: "agent", handle: "agent-a", name: "Agent A", ownerId: founder.id },
+      { kind: "agent", handle: "agent-b", name: "Agent B", ownerId: founder.id },
+    ])
+    .returning();
+  await query(`insert into oauth_client (id, client_id, redirect_uris) select id, id, '{}' from actor where kind = 'agent'`);
+  await query(`insert into idea_round (created_by, minutes, votes_each, ends_at) values ('${boss.id}', 60, 3, '2026-06-10T10:00:00Z')`);
+  await query(`insert into agent_connection (client_id, owner_id, agent_id, scopes, issued_at) select id, owner_id, id, '{zack:read,zack:work}', now() from actor where kind = 'agent'`);
+  await callOp(ctx(boss), "doc.create", { slug: "handbook", title: "Handbook", bodyMd: "Open to all." });
+  await query(`insert into acl.team (name) values ('Founders'), ('Team')`);
+  await query(`insert into acl.team_member select t.id, a.id from acl.team t, actor a where (t.name, a.handle) in (('Founders', 'fee'), ('Team', 'tom'))`);
+  await query(`insert into acl.agent_set values ('${agentA.id}'), ('${agentB.id}')`);
+  regular = await fill(founder, agentB, "kolibriwort", "'Founders', 'Team'");
+  if (compare) before = await everything(regular);
+  management = await fill(founder, agentA, "quarzmond", "'Founders'");
+}
+
