@@ -22,7 +22,6 @@ import {
 } from "./session-hooks.ts";
 import {
   type BundledSkillSet,
-  bundledSkillSet,
   changeSkillSet,
   computeSkillSetDigest,
   inspectSkillSet,
@@ -539,13 +538,14 @@ async function runTeamCommand(
   const results: TeamResult[] = [];
   for (const client of clients)
     results.push(await applyTeam(client, await teamRoot(client), team));
-  await noteTeamSkills(source, results);
+  const others = await noteTeamSkills(source, results, team.bundle.version);
   return {
     data: results,
     summary: "Team skill status.",
     text: [
       ...results.flatMap((row) => [formatClientResult(row), ...row.notes]),
       ...leftOutLines(source?.leftOut ?? []),
+      ...others,
     ].join("\n"),
     next: ["zack skills doctor"],
     ok: results.every((row) => row.state !== "failed"),
@@ -558,8 +558,9 @@ export async function teamBundle(source: TeamSource | null) {
   const skills = source?.manifest.skills ?? [];
   // Isolate team ownership from the bundled installer and its automatic updates.
   // Its validator requires a base entry, which is excluded from the selection.
+  // It is empty, so the version depends on the team skills alone, not on the CLI.
   const entries: BundledSkillSet["skills"] = {
-    zack: bundledSkillSet().skills.zack,
+    zack: { name: "zack", description: "", files: { "SKILL.md": "" } },
   };
   const only = skills.map((skill) => localName(skill.slug));
   if (source)
