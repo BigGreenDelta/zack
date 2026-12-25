@@ -3,6 +3,14 @@
     "en": "Stopped. Parts may be done already.",
     "de": "Gestoppt. Teile können schon erledigt sein."
   },
+  "listener.stoppedAll": {
+    "en": "Stopped, and what was waiting will not be done either. Parts may be done already.",
+    "de": "Gestoppt, und was noch gewartet hat, wird auch nicht mehr gemacht. Teile können schon erledigt sein."
+  },
+  "listener.stoppedWaiting": {
+    "en": "Stopped. What was waiting will not be done.",
+    "de": "Gestoppt. Was noch gewartet hat, wird nicht mehr gemacht."
+  },
   "listener.nothingRuns": {
     "en": "Nothing is running.",
     "de": "Es läuft gerade nichts."

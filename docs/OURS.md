@@ -188,6 +188,9 @@ zack line install --agent claude    # the same as a user service (systemd)
 | Tests, with a stand-in for the server and for `claude` | `line-*.test.ts`, `packages/cli/test` |
 
 - A message is written to disk, then confirmed to Zack, then run. The answer is written to disk before it is sent. After a crash each step can be repeated: Zack knows a message by its id and an answer by its `ref`. A run that was cut off starts again with a note to check what is already done.
+- `/stop` ends the running answer and drops every message that waited before it, except `/new`.
+- Telegram and the bot cut a long text. After a message of more than 2,000 characters the listener waits until nothing has come for a second, and makes one question of all that reached Zack within 2 seconds of each other.
+- A connection that was good is made anew at once, then with pauses of up to 12 seconds. For its first 25 seconds the server calls no agent offline that has not been back yet (`returnMs` in `packages/core/src/line.ts`). Change both together.
 - An answer that does not come from Zack itself (a proxy's 404 during an update) counts as a lost connection. Only Zack's own words end the listener.
 - An answer is ready one second after its program has ended, whatever that program left running. A child in a session of its own (`setsid`) is not ended by zack line.
 - The listener's own sentences to the person are in `packages/i18n/messages/listener.json`, in the person's language.

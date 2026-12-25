@@ -20,7 +20,7 @@ import {
   it,
   vi,
 } from "vitest";
-import { lineTiming } from "../../../../packages/core/src/line";
+import { lineOpen, lineTiming } from "../../../../packages/core/src/line";
 import { lineHeartbeat } from "./line.server";
 import { chat, doorOf, quiet } from "./line-test";
 
@@ -107,6 +107,8 @@ beforeAll(() => {
 
 beforeEach(async () => {
   database = await createTestDb();
+  // As if this server had been running for long.
+  lineTiming.startedAt = 0;
   bus = new EventBus();
   state.runtime = { db: database.db, bus };
   const { db } = database;
@@ -150,6 +152,7 @@ beforeEach(async () => {
 afterEach(async () => {
   state.push = undefined;
   lineTiming.awayMs = 10_000;
+  lineTiming.returnMs = 25_000;
   lineHeartbeat.ms = 20_000;
   await database.close();
 });
@@ -604,6 +607,86 @@ it("says when an open listener does not take a message", async () => {
   await stream.until(() => stream.of("taken").length === 2);
   expect(stream.of("taken").map(({ ref }) => ref)).toEqual(["1", "2"]);
   await Promise.all([desk.close(), stream.close()]);
+});
+
+it("calls nobody offline before a listener had time to come back", async () => {
+  await connect("mia", miasChat);
+  await agentStream("desk").then((one) => one.close());
+  const stream = await listen(credential, "stream");
+  const send = (ref: string) =>
+    bot("send", { chat: chat(miasChat), ref, text: "Are you there?" });
+  expect((await send("1")).data.online).toBe(false);
+  // The server starts now; the bot is back before the listener.
+  lineTiming.awayMs = 60;
+  lineTiming.returnMs = 1_500;
+  lineTiming.startedAt = Date.now();
+  lineOpen.returned.clear();
+  const sent = await send("2");
+  expect(sent.data.online).toBe(true);
+  // Zack knew this one from before its stop: it gets its word too, once.
+  expect((await send("1")).data.online).toBe(true);
+  expect((await send("1")).data.online).toBe(true);
+  await new Promise((resolve) => setTimeout(resolve, 400));
+  expect(stream.of("away")).toEqual([]);
+  await stream.until(() => stream.of("away").length === 2);
+  await quiet();
+  expect(
+    stream
+      .of("away")
+      .map(({ ref }) => ref)
+      .sort(),
+  ).toEqual(["1", "2"]);
+  expect((await send("3")).data.online).toBe(false);
+  // One that was back and left again gets no more time.
+  lineTiming.returnMs = 60_000;
+  expect((await send("4")).data.online).toBe(true);
+  await agentStream("desk").then((one) => one.close());
+  expect((await send("5")).data.online).toBe(false);
+  await stream.close();
+});
+
+it("says in the answer of send that something was made unreadable", async () => {
+  await connect("mia", miasChat);
+  await agentStream("desk").then((one) => one.close());
+  const send = async (ref: string, text: string) =>
+    (await bot("send", { chat: chat(miasChat), ref, text })).data.redacted;
+  expect(await send("1", "The door is green.")).toBe(false);
+  const secret = "See http://a:b@example.test/";
+  expect(await send("2", secret)).toBe(true);
+  // The same when the bot asks again.
+  expect(await send("2", secret)).toBe(true);
+});
+
+it("words Zack's own sentences on a card in the member's language", async () => {
+  await connect("mia", miasChat);
+  await op("mia", "language.set", { language: "de" });
+  await op(
+    "desk",
+    "request.approval",
+    {
+      payload: {
+        kind: "send-external",
+        target: "Letter to the plumber",
+        values: [{ name: "text", value: "Please come on Monday." }],
+      },
+      deadline: new Date(Date.now() + 3_600_000).toISOString(),
+    } as never,
+    { via: "api" },
+  );
+  const { requests } = (await bot("cards", { chat: chat(miasChat) })).data;
+  expect(requests).toMatchObject([
+    {
+      from: "desk",
+      question: {
+        question: "Letter to the plumber",
+        activity: "Warte auf deine Freigabe.",
+        fallback: "Ich führe den Schritt nicht aus.",
+      },
+      approval: {
+        payload: { values: [{ value: "Please come on Monday." }] },
+      },
+    },
+  ]);
 });
 
 it("ends for a member who is switched off, for good", async () => {

@@ -4,6 +4,8 @@ import { asServer, readAs } from "./acl/identity.ts";
 import * as s from "./db/schema.ts";
 import * as ours from "./db/schema-ours.ts";
 import type { OpError } from "./errors.ts";
+import { renderRequestCopy, renderSshApproval } from "./inbox-copy.ts";
+import { languageOfActor } from "./language.ts";
 import {
   isLineCredential,
   type LineContext,
@@ -97,9 +99,15 @@ export async function lineCards(ctx: LineContext, linked: Linked) {
       );
       if (page) pages.push(page);
     }
+  // Zack's own sentences are stored in English; its inbox words them the same way.
+  const language = await languageOfActor(ctx.db, linked.member);
   return {
     rows,
-    requests: requests.filter(({ id }) => wanted.has(id)),
+    requests: requests
+      .filter(({ id }) => wanted.has(id))
+      .map((request) =>
+        renderSshApproval(renderRequestCopy(request, language), language),
+      ),
     pages,
   };
 }

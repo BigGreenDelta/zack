@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { type Door, startDoor } from "../test/line-door.ts";
 import { AgentFailed, type RunInput } from "./line-agents.ts";
-import { runLine } from "./line-listener.ts";
+import { type lineTimings, runLine } from "./line-listener.ts";
 import { LineStore } from "./line-state.ts";
 
 const quick = {
@@ -14,6 +14,7 @@ const quick = {
   retryMax: 40,
   slowDown: 30,
   gather: 50,
+  steady: 100,
 };
 let door: Door;
 let home: string;
@@ -39,6 +40,7 @@ async function start(
     take?: boolean;
     minutes?: number;
     token?: string;
+    timings?: Partial<typeof lineTimings>;
   } = {},
 ) {
   const controller = new AbortController();
@@ -66,7 +68,7 @@ async function start(
     recheck: async () => false,
     signal: controller.signal,
     log: (line) => log.push(line),
-    timings: quick,
+    timings: { ...quick, ...options.timings },
   }).then(
     () => undefined,
     (error: Error) => error,
@@ -288,11 +290,9 @@ it("answers one after the other, while /stop ends the running one at once", asyn
   await start();
   await until(() => door.connected());
   door.say("Long");
-  door.say("Next");
   await until(() => runs.length === 1);
-  await settled();
-  expect(runs).toHaveLength(1);
   door.say("/stop");
+  door.say("Next");
   await until(() => door.answers.length === 2);
   expect(runs[0].signal.aborted).toBe(true);
   expect(texts()).toEqual([
@@ -302,6 +302,85 @@ it("answers one after the other, while /stop ends the running one at once", asyn
   door.say("/stop");
   await until(() => door.answers.length === 3);
   expect(texts()[2]).toBe("Nothing is running.");
+});
+
+it("takes the messages that wait out of the queue with /stop", async () => {
+  reply = (input) =>
+    input.prompt === "Long" ? forever(input) : `Answer to: ${input.prompt}`;
+  await start();
+  await until(() => door.connected());
+  door.say("Long");
+  door.say("Second");
+  door.say("/new");
+  door.say("Third");
+  await until(() => runs.length === 1);
+  await settled();
+  door.say("/stop");
+  door.say("After it");
+  await until(() => door.answers.length === 3);
+  await settled();
+  expect(runs.map((r) => r.prompt)).toEqual(["Long", "After it"]);
+  expect(texts()).toEqual([
+    "Stopped, and what was waiting will not be done either. Parts may be done already.",
+    "New conversation. I no longer know the old one.",
+    "Answer to: After it",
+  ]);
+});
+
+it("does not run a message that was stopped while the listener was away", async () => {
+  door.say("Do not do this");
+  door.say("/stop");
+  // Confirming is held up, so both are there before anything can run.
+  door.broken = [{ path: "taken", how: "before" }];
+  await start({ timings: { retry: 200, retryMax: 200 } });
+  await until(() => door.answers.length === 1);
+  await settled();
+  expect(texts()).toEqual(["Stopped. What was waiting will not be done."]);
+  expect(runs).toEqual([]);
+});
+
+it("makes one question of a long text that arrives in pieces", async () => {
+  const at = (ms: number) => new Date(Date.now() - 60_000 + ms).toISOString();
+  const long = "rose ".repeat(799).trim();
+  await start();
+  await until(() => door.connected());
+  door.say(long, { at: at(0) });
+  door.say("the end of it", { at: at(300) });
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  door.say(`${long}?`, { at: at(600) });
+  const last = door.say("What do you think?", { at: at(900) });
+  door.say("Something else", { at: at(9_000) });
+  await until(() => door.answers.length >= 2);
+  await settled();
+  expect(runs.map((r) => r.prompt)).toEqual([
+    [long, "the end of it", `${long}?`, "What do you think?"].join("\n"),
+    "Something else",
+  ]);
+  expect(door.answers[0].replyTo).toBe(last);
+});
+
+it("stops a long text while it waits for the rest", async () => {
+  await start({ timings: { gather: 300 } });
+  await until(() => door.connected());
+  door.say("rose ".repeat(700));
+  await until(() => door.taken().length === 1);
+  door.say("/stop");
+  await until(() => door.answers.length === 1);
+  await new Promise((resolve) => setTimeout(resolve, 700));
+  expect(texts()).toEqual(["Stopped. What was waiting will not be done."]);
+  expect(runs).toEqual([]);
+});
+
+it("connects again at once after a good connection, but not in a tight loop", async () => {
+  await start({ timings: { retry: 60_000, retryMax: 60_000 } });
+  await until(() => door.connected());
+  await settled();
+  door.drop();
+  await vi.waitFor(() => expect(door.streams).toBe(2), { timeout: 1_000 });
+  // This one ended as soon as it was made: now it waits.
+  door.drop();
+  await settled();
+  expect(door.streams).toBe(2);
 });
 
 it("starts a new conversation with /new and keeps one until then", async () => {

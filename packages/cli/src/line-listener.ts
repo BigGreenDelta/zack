@@ -14,6 +14,7 @@ import {
   cutOffNote,
   lineCommandIn,
   oldPrompt,
+  pieceLength,
   plainPrompt,
   splitAnswer,
 } from "./line-text.ts";
@@ -25,10 +26,15 @@ export const lineTimings = {
   silent: 60_000,
   check: 5_000,
   retry: 1_000,
-  retryMax: 30_000,
+  /** With the 20 % more of `backoff`: the server counts on it (`returnMs`). */
+  retryMax: 10_000,
+  /** A connection that lasted this long is made anew without a pause. */
+  steady: 5_000,
   slowDown: 60_000,
-  /** Time for further old messages to arrive, so they make one list. */
+  /** Time for further old messages, or the rest of a long text, to arrive. */
   gather: 1_000,
+  /** The pieces of one text reach Zack at most this far apart. */
+  apart: 2_000,
 };
 
 export type LineOptions = {
@@ -327,6 +333,29 @@ export async function runLine(options: LineOptions) {
     if (!abort.signal.aborted) await finish(ids, text);
   }
 
+  /** The rest of a long text that was cut on its way here, waited for. */
+  async function withPieces(head: Queued) {
+    const pieces = [head];
+    if (head.text.length <= pieceLength) return pieces;
+    for (let seen = 0; seen !== data.queue.length && !signal.aborted; ) {
+      seen = data.queue.length;
+      await pause(timings.gather);
+    }
+    for (const next of data.queue.slice(1)) {
+      const gap =
+        Date.parse(next.at) - Date.parse(pieces[pieces.length - 1].at);
+      if (
+        !next.confirmed ||
+        lineCommandIn(next.text) ||
+        gap > timings.apart ||
+        (next.replyTo && next.replyTo.id !== head.replyTo?.id)
+      )
+        break;
+      pieces.push(next);
+    }
+    return pieces;
+  }
+
   async function workLoop() {
     while (!signal.aborted) {
       const [head] = data.queue;
@@ -356,11 +385,20 @@ export async function runLine(options: LineOptions) {
       } else if (command === "new") {
         await store.freshSession();
         await finish([head.id], own("listener.newConversation"));
-      } else if (head.runs >= 3) {
-        await finish([head.id], own("listener.cutOff"));
       } else {
-        const prompt = plainPrompt(head);
-        await answer([head], head.runs ? `${cutOffNote}\n\n${prompt}` : prompt);
+        const pieces = await withPieces(head);
+        // Stopped, by the person or the computer, while this waited.
+        if (signal.aborted || data.queue[0] !== head) continue;
+        if (head.runs >= 3) {
+          await finish(
+            pieces.map((m) => m.id),
+            own("listener.cutOff"),
+          );
+          continue;
+        }
+        const text = pieces.map((m) => m.text).join("\n");
+        const prompt = plainPrompt({ ...head, text });
+        await answer(pieces, head.runs ? `${cutOffNote}\n\n${prompt}` : prompt);
       }
     }
   }
@@ -416,16 +454,26 @@ export async function runLine(options: LineOptions) {
     if (lineCommandIn(message.text) === "stop" && !isOld(message)) {
       const running = current;
       running?.abort.abort();
+      // All that waits came before this. A /new among it still counts.
+      const waiting = data.queue.filter(
+        (m) => !running?.ids.includes(m.id) && lineCommandIn(m.text) !== "new",
+      );
+      const said = waiting.length
+        ? running || waiting.some((m) => m.runs)
+          ? "listener.stoppedAll"
+          : "listener.stoppedWaiting"
+        : running
+          ? "listener.stopped"
+          : "listener.nothingRuns";
       await store.change((state) => {
-        const ids = [...(running?.ids ?? []), message.id];
+        const ids = [
+          ...(running?.ids ?? []),
+          ...waiting.map((m) => m.id),
+          message.id,
+        ];
         state.queue = state.queue.filter((m) => !ids.includes(m.id));
         state.done.push(...ids);
-        state.outbox.push(
-          ...parts(
-            [message.id],
-            own(running ? "listener.stopped" : "listener.nothingRuns"),
-          ),
-        );
+        state.outbox.push(...parts([message.id], own(said)));
       });
       ring("send");
     } else
@@ -456,6 +504,7 @@ export async function runLine(options: LineOptions) {
       }, timings.check);
       let taking: Promise<void> = Promise.resolve();
       let why = "";
+      let since: number | undefined;
       try {
         const query = new URLSearchParams({ instance: data.instance });
         if (options.take && first) query.set("take", "1");
@@ -488,6 +537,7 @@ export async function runLine(options: LineOptions) {
               taking.catch(fail);
             }
             failures = 0;
+            since = Date.now();
             void status({
               connected: true,
               since: new Date().toISOString(),
@@ -534,6 +584,8 @@ export async function runLine(options: LineOptions) {
         await taking.catch(() => undefined);
       }
       if (signal.aborted) break;
+      // At once after a good connection: its sign-in ran out, or Zack restarts.
+      if (since && Date.now() - since >= timings.steady) continue;
       failures += 1;
       const wait = backoff(failures);
       if (failures === 1 || failures % 10 === 0)
