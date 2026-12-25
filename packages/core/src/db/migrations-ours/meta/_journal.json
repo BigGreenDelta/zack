@@ -57,6 +57,13 @@
       "when": 1798207013811,
       "tag": "0007_everyone",
       "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "7",
+      "when": 1798241068532,
+      "tag": "0008_history_gone",
+      "breakpoints": true
     }
   ]
 }

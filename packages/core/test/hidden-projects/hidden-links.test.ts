@@ -1,7 +1,9 @@
-import { eq } from "drizzle-orm";
+import { readFile } from "node:fs/promises";
+import { eq, sql } from "drizzle-orm";
 import type { AnyPgColumn, AnyPgTable } from "drizzle-orm/pg-core";
 import { afterAll, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { readAs } from "../../src/acl/identity.ts";
+import { unknown } from "../../src/acl/install.ts";
 import {
   type Actor,
   callOp,
@@ -634,4 +636,102 @@ it("deletes a project with an unseen event in it", async () => {
     await rowOf(s.timelineEntry, entry),
     await rowOf(s.task, task.id),
   ]).toEqual(before);
+});
+
+/** One entry of the history whose first record is the suggestion. */
+it("does not show an entry that names a project or an asset that is gone", async () => {
+  const { boss, fee, ann } = people;
+  const told = async (actor: Actor) =>
+    JSON.stringify([
+      await history(actor),
+      await op(actor, "history.list", { query: secret }),
+      await reads(actor, s.event),
+    ]);
+  const cases = ["project", "asset"] as const;
+  for (const kind of cases) {
+    const slug = `fern-${kind}`;
+    await share(slug, "Money");
+    const asset = await op(ann, "asset.create", {
+      kind: "produkt",
+      title: "Pot",
+      project: slug,
+    });
+    const { id } = await make.suggestion(
+      await make.source(),
+      kind === "asset" ? `asset:${asset.id}` : `project:${slug}`,
+    );
+    await op(ann, "suggestion.dismiss", { id });
+    const dismissed = await last(ann, "suggestion.dismiss");
+    await op(ann, "asset.archive", { id: asset.id });
+    await op(ann, "asset.delete", { id: asset.id });
+    if (kind === "project") await op(ann, "project.delete", { slug });
+    expect(await told(fee)).not.toContain(id);
+    // What Ann could read of it, she still can.
+    expect(await history(ann)).toContainEqual(
+      expect.objectContaining(dismissed),
+    );
+    if (kind === "project")
+      expect((await last(ann, "project.delete")).id).toBeTruthy();
+
+    // The suggestion is out of sight for her now; the owner opens it again.
+    await op(boss, "history.revert", dismissed);
+    const [entry] = await history(boss);
+    expect(entry).toMatchObject({ op: "history.revert" });
+    expect(await told(boss)).toContain(entry.id);
+    for (const actor of [fee, ann])
+      expect(await told(actor)).not.toContain(entry.id);
+    await op(boss, "history.revert", { id: entry.id });
+    for (const actor of [fee, ann])
+      expect(await told(actor)).not.toContain((await history(boss))[0].id);
+  }
+
+  // Entries from before the mark get it once, and no others do.
+  const marked = sql`acl_projects @> ${`{${unknown}}`}::uuid[]`;
+  const marks = async () =>
+    (await database.db.select({ id: s.event.id }).from(s.event).where(marked))
+      .map(({ id }) => id)
+      .sort();
+  const before = await marks();
+  await database.db.execute(
+    sql`update event set acl_projects = array_remove(acl_projects, ${unknown}::uuid) where entity = 'portfolio_suggestion' and summary not like 'Moved what else%'`,
+  );
+  expect((await marks()).length).toBeLessThan(before.length);
+  await database.db.execute(
+    sql.raw(
+      await readFile(
+        new URL(
+          "../../src/db/migrations-ours/0008_history_gone.sql",
+          import.meta.url,
+        ),
+        "utf8",
+      ),
+    ),
+  );
+  expect(await marks()).toEqual(before);
+});
+
+/** A deletion that names the gone project itself says whose it was. */
+it("keeps an entry readable that deletes or renames what it names", async () => {
+  const { boss, fee, ann } = people;
+  await share("moss", "Money");
+  const asset = await op(ann, "asset.create", {
+    kind: "produkt",
+    title: "Pot",
+    project: "moss",
+  });
+  const about = [
+    await make.suggestion(await make.source(), "project:moss"),
+    await make.suggestion(await make.source(), `asset:${asset.id}`),
+  ];
+  await op(ann, "project.update", { slug: "moss", newSlug: "lichen" } as never);
+  const renamed = await last(ann, "project.update");
+  await op(ann, "asset.archive", { id: asset.id });
+  await op(boss, "asset.delete", { id: asset.id });
+  await op(boss, "project.delete", { slug: "lichen", content: "delete" });
+  const removed = await last(boss, "project.delete");
+  for (const { id } of [renamed, removed]) {
+    expect(JSON.stringify(await history(ann))).toContain(id);
+    expect(JSON.stringify(await history(fee))).not.toContain(id);
+  }
+  expect(await rowOf(s.portfolioSuggestion, about[0].id)).toBeUndefined();
 });
