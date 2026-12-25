@@ -38,7 +38,7 @@ async function enter(tx: Db, ctx: Who, path = "public") {
   );
   const [after] = resultRows<{ role: string }>(
     await tx.execute(
-      sql`select set_config('role', case when acl.enter(${ctx.actor.id}::uuid, ${ctx.connectionId ?? null}::uuid) or ${process.env.ZACK_ACL === "always"} then ${memberRole} else 'none' end, true) as role, set_config('search_path', ${path}, true)`,
+      sql`select set_config('role', case when acl.enter(${ctx.actor.id}::uuid, ${ctx.connectionId ?? null}::uuid) then ${memberRole} when ${process.env.ZACK_ACL === "always"} then ${memberRole} else 'none' end, true) as role, set_config('search_path', ${path}, true)`,
     ),
   );
   const leave = () =>

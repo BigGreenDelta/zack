@@ -1,6 +1,7 @@
 import { and, eq, sql } from "drizzle-orm";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { actAs, mayHear, readAs } from "../../src/acl/identity.ts";
+import { installAcl } from "../../src/acl/install.ts";
 import {
   callOp,
   getFile,
@@ -245,4 +246,20 @@ it("hides files and live updates of the hidden project", async () => {
   );
   expect(await mayHear(w.ctx(w.founder), task)).toBe(true);
   expect(await mayHear(w.ctx(w.tom), task)).toBe(false);
+});
+
+it("covers history written before the rules existed", async () => {
+  await w.query(`update event set acl_projects = null`);
+  const seen = (word: string) =>
+    readAs(
+      w.ctx(w.tom),
+      async (db) =>
+        rows<{ row: string }>(
+          await db.execute(sql`select e::text as row from event e`),
+        ).filter(({ row }) => row.includes(word)).length,
+    );
+  expect(await seen(w.regular.word)).toBe(0);
+  await installAcl(w.database.db);
+  expect(await seen(w.regular.word)).toBeGreaterThan(0);
+  expect(await seen(w.management.word)).toBe(0);
 });

@@ -377,14 +377,16 @@ export async function installAcl(db: Db) {
        return new;
      end $$`,
     `drop trigger if exists acl_refs on public.event`,
-    `create trigger acl_refs before insert on public.event for each row execute function acl.event_refs()`,
+    `create trigger acl_refs before insert or update of acl_refs on public.event for each row execute function acl.event_refs()`,
     `create or replace function acl.moved() returns trigger language plpgsql security definer set search_path = public as $$ begin
        update event set acl_projects = acl_projects || new.project_id where acl_refs @> array[new.id] and not acl_projects @> array[new.project_id];
        return null; end $$`,
+    // History from before these rules: the trigger stamps it.
+    `update public.event set acl_refs = null where acl_projects is null`,
     `alter table public.event enable row level security`,
     ...["select", "update", "delete"].flatMap((command) => [
       `drop policy if exists acl_${command} on public.event`,
-      `create policy acl_${command} on public.event for ${command} to ${memberRole} using (acl_projects is null or not acl_projects && (select acl.projects(1)))`,
+      `create policy acl_${command} on public.event for ${command} to ${memberRole} using (not acl_projects && (select acl.projects(1)))`,
     ]),
     `drop policy if exists acl_insert on public.event`,
     `create policy acl_insert on public.event for insert to ${memberRole} with check (true)`,
