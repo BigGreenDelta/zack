@@ -37,7 +37,7 @@ export function reportNumbers(report: Report) {
     ["Callouts converted", report.callouts],
     ["Notes with %% comments %% (Zack shows them)", report.comments.length],
     [
-      "Aliases left out (over 20 or 80 characters)",
+      "Names too long or too many for an alias (kept for the way back)",
       report.aliasesLeftOut.length,
     ],
     ["Notes kept whole for the way back", report.keptWhole.length],

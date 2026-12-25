@@ -81,8 +81,7 @@ export async function readVault(root: string): Promise<Vault> {
     if (/\.md$/i.test(path)) {
       let text: string | undefined;
       try {
-        // PostgreSQL text cannot hold a zero byte.
-        if (!data.includes(0)) text = utf8.decode(data);
+        text = utf8.decode(data);
       } catch {}
       if (text === undefined) vault.notText.push(path);
       // The page goes out as JSON, which has the same limit as a file.

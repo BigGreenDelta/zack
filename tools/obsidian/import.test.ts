@@ -26,6 +26,7 @@ it("brings the sample vault in and back without losing a byte", async () => {
   expect(report.failed).toEqual([]);
   expect(report.conflicts).toEqual([]);
   expect(report.notText).toEqual(["Odd/Not text.md"]);
+  expect(report.keptWhole).toEqual(["Odd/Zero byte.md"]);
   expect(report.skipped).toEqual([".obsidian"]);
   expect(report.unresolved.map(({ target }) => target)).toEqual([
     "Greenhouse ideas",

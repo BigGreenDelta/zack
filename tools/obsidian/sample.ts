@@ -170,6 +170,7 @@ Already Zack style: [x](/wiki/basil) and \\[\\[escaped\\]\\].
   "Odd/A & B, 100%.md":
     "Signs. [[A & B, 100%]] [link](A%20&%20B,%20100%25.md)\n",
   "Odd/fuer-agenten.md": "The address of this one is taken in Zack.\n",
+  "Odd/Zero byte.md": "One \0 byte and [[Basil]].\n",
   "Odd/Not text.md": Buffer.from([0x54, 0xff, 0xfe, 0x00, 0x41]),
   "Files/tomato.png": png(200),
   "Files/leaf shape.png": png(20),

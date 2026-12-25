@@ -482,7 +482,8 @@ export function convertNote(
     ...(callouts.length ? { callouts } : {}),
   };
   const top = banner(path, readFields(note));
-  const page = text ? `${top}\n\n${text}` : top;
+  // PostgreSQL text cannot hold a zero byte; such a note is kept whole.
+  const page = (text ? `${top}\n\n${text}` : top).replaceAll("\0", "\uFFFD");
   return {
     page,
     kept: restorePage(page, kept, links) === note ? kept : { head, full: note },
