@@ -131,10 +131,6 @@
     "en": "Email from 7 Dec",
     "de": "Mail vom 07.12."
   },
-  "desktopMockWiki.moveChildrenBeforeProject": {
-    "en": "Move child documents before changing the project.",
-    "de": "Move child documents before changing the project."
-  },
   "desktopMockWiki.moveUnderItself": {
     "en": "A document cannot be moved under itself.",
     "de": "A document cannot be moved under itself."

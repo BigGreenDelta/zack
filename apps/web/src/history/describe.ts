@@ -717,7 +717,10 @@ export function describe(
         "doc.restore": "webHistory.docRestore",
       } as const;
       return {
-        text: t(docKey[event.op], { title }),
+        text:
+          event.op === "doc.move" && typeof row.subpages === "number"
+            ? t("groups.historyTreeMoved", { title, count: row.subpages })
+            : t(docKey[event.op], { title }),
         target:
           typeof row.slug === "string" && event.op !== "doc.archive"
             ? { to: "doc", slug: row.slug }

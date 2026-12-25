@@ -5530,8 +5530,6 @@ pub fn desktop_mock_wiki_labels_printed_in(l: Lang) -> &'static str { match l { 
 pub fn desktop_mock_wiki_labels_printed() -> &'static str { desktop_mock_wiki_labels_printed_in(lang()) }
 pub fn desktop_mock_wiki_mail_source_in(l: Lang) -> &'static str { match l { Lang::En => "Email from 7 Dec", Lang::De => "Mail vom 07.12." } }
 pub fn desktop_mock_wiki_mail_source() -> &'static str { desktop_mock_wiki_mail_source_in(lang()) }
-pub fn desktop_mock_wiki_move_children_before_project_in(l: Lang) -> &'static str { match l { Lang::En => "Move child documents before changing the project.", Lang::De => "Move child documents before changing the project." } }
-pub fn desktop_mock_wiki_move_children_before_project() -> &'static str { desktop_mock_wiki_move_children_before_project_in(lang()) }
 pub fn desktop_mock_wiki_move_under_itself_in(l: Lang) -> &'static str { match l { Lang::En => "A document cannot be moved under itself.", Lang::De => "A document cannot be moved under itself." } }
 pub fn desktop_mock_wiki_move_under_itself() -> &'static str { desktop_mock_wiki_move_under_itself_in(lang()) }
 pub fn desktop_mock_wiki_not_adjacent_to_itself_in(l: Lang) -> &'static str { match l { Lang::En => "A page cannot be placed next to itself.", Lang::De => "A page cannot be placed next to itself." } }
@@ -8465,8 +8463,6 @@ pub fn desktop_wiki_core_mock_my_edit_in(l: Lang) -> &'static str { match l { La
 pub fn desktop_wiki_core_mock_my_edit() -> &'static str { desktop_wiki_core_mock_my_edit_in(lang()) }
 pub fn desktop_wiki_core_mock_other_edit_in(l: Lang) -> &'static str { match l { Lang::En => "# Onboarding\n\nJonas has written something else here in the meantime.", Lang::De => "# Onboarding\n\nJonas hat hier inzwischen etwas anderes geschrieben." } }
 pub fn desktop_wiki_core_mock_other_edit() -> &'static str { desktop_wiki_core_mock_other_edit_in(lang()) }
-pub fn desktop_wiki_core_move_children_first_in(l: Lang) -> &'static str { match l { Lang::En => "Move the subpages before changing projects.", Lang::De => "Erst die Unterseiten verschieben, dann das Projekt wechseln." } }
-pub fn desktop_wiki_core_move_children_first() -> &'static str { desktop_wiki_core_move_children_first_in(lang()) }
 pub fn desktop_wiki_core_move_under_self_in(l: Lang) -> &'static str { match l { Lang::En => "A page can't be moved under itself.", Lang::De => "Eine Seite kann nicht unter sich selbst liegen." } }
 pub fn desktop_wiki_core_move_under_self() -> &'static str { desktop_wiki_core_move_under_self_in(lang()) }
 pub fn desktop_wiki_core_moved_in(l: Lang) -> &'static str { match l { Lang::En => "Moved", Lang::De => "Verschoben" } }
@@ -9224,8 +9220,6 @@ pub fn errors_meeting_slack_not_configured_in(l: Lang) -> &'static str { match l
 pub fn errors_meeting_slack_not_configured() -> &'static str { errors_meeting_slack_not_configured_in(lang()) }
 pub fn errors_missing_title_in(l: Lang) -> &'static str { match l { Lang::En => "Enter a title first.", Lang::De => "Gib zuerst einen Titel ein." } }
 pub fn errors_missing_title() -> &'static str { errors_missing_title_in(lang()) }
-pub fn errors_move_subpages_in(l: Lang) -> &'static str { match l { Lang::En => "Move the subpages first, then change the project.", Lang::De => "Erst die Unterseiten verschieben, dann das Projekt wechseln." } }
-pub fn errors_move_subpages() -> &'static str { errors_move_subpages_in(lang()) }
 pub fn errors_move_subprojects_in(l: Lang) -> &'static str { match l { Lang::En => "This project has subprojects. Move them first, then you can nest it.", Lang::De => "Dieses Projekt hat Unterprojekte. Verschieb die zuerst, dann kannst du es einordnen." } }
 pub fn errors_move_subprojects() -> &'static str { errors_move_subprojects_in(lang()) }
 pub fn errors_nest_one_level_in(l: Lang) -> &'static str { match l { Lang::En => "Projects nest only one level deep.", Lang::De => "Projekte lassen sich nur eine Ebene tief einordnen." } }
@@ -9714,6 +9708,9 @@ pub fn groups_history_parent<T0: std::fmt::Display>(v_project: T0) -> String { g
 pub fn groups_history_rename_in<T0: std::fmt::Display, T1: std::fmt::Display>(l: Lang, v_from: T0, v_group: T1) -> String { match l { Lang::En => ["renamed the group “".to_string(), v_from.to_string(), "” to “".to_string(), v_group.to_string(), "”".to_string()].concat(), Lang::De => ["hat die Gruppe „".to_string(), v_from.to_string(), "“ in „".to_string(), v_group.to_string(), "“ umbenannt".to_string()].concat() } }
 pub fn groups_history_rename<T0: std::fmt::Display, T1: std::fmt::Display>(v_from: T0, v_group: T1) -> String { groups_history_rename_in(lang(), v_from, v_group) }
 #[allow(unused_variables)]
+pub fn groups_history_tree_moved_in<T0: std::fmt::Display>(l: Lang, v_count: i64, v_title: T0) -> String { match l { Lang::En => ["moved ".to_string(), v_title.to_string(), " and ".to_string(), { if v_count.abs() == 1 { [int(l, v_count), " subpage".to_string()].concat() } else { [int(l, v_count), " subpages".to_string()].concat() } }].concat(), Lang::De => ["hat ".to_string(), v_title.to_string(), " und ".to_string(), { if v_count.abs() == 1 { [int(l, v_count), " Unterseite".to_string()].concat() } else { [int(l, v_count), " Unterseiten".to_string()].concat() } }, " verschoben".to_string()].concat() } }
+pub fn groups_history_tree_moved<T0: std::fmt::Display>(v_count: i64, v_title: T0) -> String { groups_history_tree_moved_in(lang(), v_count, v_title) }
+#[allow(unused_variables)]
 pub fn groups_history_view_in<T0: std::fmt::Display, T1: std::fmt::Display>(l: Lang, v_group: T0, v_project: T1) -> String { match l { Lang::En => ["let “".to_string(), v_group.to_string(), "” view ".to_string(), v_project.to_string()].concat(), Lang::De => ["lässt „".to_string(), v_group.to_string(), "“ ".to_string(), v_project.to_string(), " ansehen".to_string()].concat() } }
 pub fn groups_history_view<T0: std::fmt::Display, T1: std::fmt::Display>(v_group: T0, v_project: T1) -> String { groups_history_view_in(lang(), v_group, v_project) }
 pub fn groups_level_admin_in(l: Lang) -> &'static str { match l { Lang::En => "Admin", Lang::De => "Admin" } }
@@ -9748,6 +9745,25 @@ pub fn groups_members_title<T0: std::fmt::Display>(v_group: T0) -> String { grou
 #[allow(unused_variables)]
 pub fn groups_menu_in<T0: std::fmt::Display>(l: Lang, v_group: T0) -> String { match l { Lang::En => ["Actions for ".to_string(), v_group.to_string()].concat(), Lang::De => ["Aktionen für ".to_string(), v_group.to_string()].concat() } }
 pub fn groups_menu<T0: std::fmt::Display>(v_group: T0) -> String { groups_menu_in(lang(), v_group) }
+pub fn groups_move_pages_confirm_in(l: Lang) -> &'static str { match l { Lang::En => "Move", Lang::De => "Verschieben" } }
+pub fn groups_move_pages_confirm() -> &'static str { groups_move_pages_confirm_in(lang()) }
+#[allow(unused_variables)]
+pub fn groups_move_pages_everyone_in(l: Lang, v_count: i64) -> String { match l { Lang::En => [{ if v_count.abs() == 1 { ["Everyone in the workspace, and their agents, can read it then.".to_string()].concat() } else { ["Everyone in the workspace, and their agents, can read them then.".to_string()].concat() } }].concat(), Lang::De => [{ if v_count.abs() == 1 { ["Alle im Workspace und ihre Agents können sie dann lesen.".to_string()].concat() } else { ["Alle im Workspace und ihre Agents können sie dann lesen.".to_string()].concat() } }].concat() } }
+pub fn groups_move_pages_everyone(v_count: i64) -> String { groups_move_pages_everyone_in(lang(), v_count) }
+#[allow(unused_variables)]
+pub fn groups_move_pages_groups_in<T0: std::fmt::Display>(l: Lang, v_count: i64, v_who: T0) -> String { match l { Lang::En => [{ if v_count.abs() == 1 { ["These groups can read it then: ".to_string(), v_who.to_string(), ". Workspace owners can, too.".to_string()].concat() } else { ["These groups can read them then: ".to_string(), v_who.to_string(), ". Workspace owners can, too.".to_string()].concat() } }].concat(), Lang::De => [{ if v_count.abs() == 1 { ["Diese Gruppen können sie dann lesen: ".to_string(), v_who.to_string(), ". Inhaber des Workspace auch.".to_string()].concat() } else { ["Diese Gruppen können sie dann lesen: ".to_string(), v_who.to_string(), ". Inhaber des Workspace auch.".to_string()].concat() } }].concat() } }
+pub fn groups_move_pages_groups<T0: std::fmt::Display>(v_count: i64, v_who: T0) -> String { groups_move_pages_groups_in(lang(), v_count, v_who) }
+pub fn groups_move_pages_open_in(l: Lang) -> &'static str { match l { Lang::En => "Move and show to everyone", Lang::De => "Verschieben und allen zeigen" } }
+pub fn groups_move_pages_open() -> &'static str { groups_move_pages_open_in(lang()) }
+#[allow(unused_variables)]
+pub fn groups_move_pages_owner_in(l: Lang, v_count: i64) -> String { match l { Lang::En => [{ if v_count.abs() == 1 { ["Only workspace owners can read it then.".to_string()].concat() } else { ["Only workspace owners can read them then.".to_string()].concat() } }].concat(), Lang::De => [{ if v_count.abs() == 1 { ["Nur Inhaber des Workspace können sie dann lesen.".to_string()].concat() } else { ["Nur Inhaber des Workspace können sie dann lesen.".to_string()].concat() } }].concat() } }
+pub fn groups_move_pages_owner(v_count: i64) -> String { groups_move_pages_owner_in(lang(), v_count) }
+#[allow(unused_variables)]
+pub fn groups_move_pages_project_in<T0: std::fmt::Display>(l: Lang, v_count: i64, v_place: T0) -> String { match l { Lang::En => [{ if v_count.abs() == 1 { ["Everyone in ".to_string(), v_place.to_string(), " can read it then, and nobody else.".to_string()].concat() } else { ["Everyone in ".to_string(), v_place.to_string(), " can read them then, and nobody else.".to_string()].concat() } }].concat(), Lang::De => [{ if v_count.abs() == 1 { ["Alle in ".to_string(), v_place.to_string(), " können sie dann lesen, sonst niemand.".to_string()].concat() } else { ["Alle in ".to_string(), v_place.to_string(), " können sie dann lesen, sonst niemand.".to_string()].concat() } }].concat() } }
+pub fn groups_move_pages_project<T0: std::fmt::Display>(v_count: i64, v_place: T0) -> String { groups_move_pages_project_in(lang(), v_count, v_place) }
+#[allow(unused_variables)]
+pub fn groups_move_pages_title_in<T0: std::fmt::Display>(l: Lang, v_count: i64, v_place: T0) -> String { match l { Lang::En => [{ if v_count.abs() == 1 { ["Move this page to ".to_string(), v_place.to_string(), "?".to_string()].concat() } else { ["Move ".to_string(), int(l, v_count), " pages to ".to_string(), v_place.to_string(), "?".to_string()].concat() } }].concat(), Lang::De => [{ if v_count.abs() == 1 { ["Diese Seite nach ".to_string(), v_place.to_string(), " verschieben?".to_string()].concat() } else { [int(l, v_count), " Seiten nach ".to_string(), v_place.to_string(), " verschieben?".to_string()].concat() } }].concat() } }
+pub fn groups_move_pages_title<T0: std::fmt::Display>(v_count: i64, v_place: T0) -> String { groups_move_pages_title_in(lang(), v_count, v_place) }
 pub fn groups_name_placeholder_in(l: Lang) -> &'static str { match l { Lang::En => "Management", Lang::De => "Leitung" } }
 pub fn groups_name_placeholder() -> &'static str { groups_name_placeholder_in(lang()) }
 pub fn groups_new_in(l: Lang) -> &'static str { match l { Lang::En => "New group", Lang::De => "Neue Gruppe" } }
@@ -9862,6 +9878,9 @@ pub fn groups_the_parent_in(l: Lang) -> &'static str { match l { Lang::En => "th
 pub fn groups_the_parent() -> &'static str { groups_the_parent_in(lang()) }
 pub fn groups_title_in(l: Lang) -> &'static str { match l { Lang::En => "Groups", Lang::De => "Gruppen" } }
 pub fn groups_title() -> &'static str { groups_title_in(lang()) }
+#[allow(unused_variables)]
+pub fn groups_tree_moved_in<T0: std::fmt::Display>(l: Lang, v_count: i64, v_title: T0) -> String { match l { Lang::En => ["Moved “".to_string(), v_title.to_string(), "” and ".to_string(), { if v_count.abs() == 1 { [int(l, v_count), " subpage".to_string()].concat() } else { [int(l, v_count), " subpages".to_string()].concat() } }].concat(), Lang::De => ["„".to_string(), v_title.to_string(), "“ und ".to_string(), { if v_count.abs() == 1 { [int(l, v_count), " Unterseite".to_string()].concat() } else { [int(l, v_count), " Unterseiten".to_string()].concat() } }, " verschoben".to_string()].concat() } }
+pub fn groups_tree_moved<T0: std::fmt::Display>(v_count: i64, v_title: T0) -> String { groups_tree_moved_in(lang(), v_count, v_title) }
 pub fn groups_unshared_in(l: Lang) -> &'static str { match l { Lang::En => "Only workspace owners see it", Lang::De => "Nur Inhaber des Workspace sehen es" } }
 pub fn groups_unshared() -> &'static str { groups_unshared_in(lang()) }
 pub fn groups_unshared_share_in(l: Lang) -> &'static str { match l { Lang::En => "Only workspace owners see it. Share", Lang::De => "Nur Inhaber des Workspace sehen es. Teilen" } }

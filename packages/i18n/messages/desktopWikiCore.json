@@ -227,10 +227,6 @@
     "en": "\\# Onboarding\n\nJonas has written something else here in the meantime.",
     "de": "\\# Onboarding\n\nJonas hat hier inzwischen etwas anderes geschrieben."
   },
-  "desktopWikiCore.moveChildrenFirst": {
-    "en": "Move the subpages before changing projects.",
-    "de": "Erst die Unterseiten verschieben, dann das Projekt wechseln."
-  },
   "desktopWikiCore.moveUnderSelf": {
     "en": "A page can't be moved under itself.",
     "de": "Eine Seite kann nicht unter sich selbst liegen."

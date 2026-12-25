@@ -977,11 +977,8 @@ fn store_collapsed(collapsed: &HashSet<String>) {
     }
 }
 
-/// Local wording for the two server move errors.
+/// Local wording for the server's move error.
 fn move_error(error: &ApiError) -> String {
-    if error.message.starts_with("Move child documents") { // i18n-ignore: diagnostic or server error discriminator
-        return messages::desktop_wiki_core_move_children_first().into();
-    }
     if error.message.starts_with("A document cannot be moved under itself") || error.message.contains("parent cycle") { // i18n-ignore: diagnostic or server error discriminator
         return messages::desktop_wiki_core_move_under_self().into();
     }
@@ -2447,14 +2444,20 @@ impl State {
             }
         }
         let parent_id = plan.parent.as_ref().and_then(|p| self.wiki.list().iter().find(|d| &d.slug == p)).map(|d| d.id.clone());
+        // The subpages go to the project of their page.
+        let tree: HashSet<String> = model::find(&sections, slug)
+            .map(|node| model::subtree(node).into_iter().map(|n| n.doc.id.clone()).collect())
+            .unwrap_or_default();
         if let Some(Ok(docs)) = &mut self.wiki.docs {
             for doc in docs.iter_mut() {
+                if tree.contains(&doc.id) {
+                    doc.project = plan.project.clone();
+                }
                 if let Some((_, sort)) = plan.changes.iter().find(|(s, _)| *s == doc.slug) {
                     doc.sort = *sort;
                 }
                 if doc.slug == slug {
                     doc.parent_id = parent_id.clone();
-                    doc.project = plan.project.clone();
                 }
             }
             docs.sort_by(|a, b| a.sort.cmp(&b.sort).then(a.title.cmp(&b.title)));
@@ -5658,7 +5661,18 @@ mod tests {
         api.call("history.revert", json!({ "id": events[0] })).unwrap();
         let back: DocDetail = api::call(api, "doc.get", json!({ "slug": "onboarding" })).unwrap();
         assert_eq!(back.body_md, "neu");
-        let error = api.call("doc.move", json!({ "slug": "farnquadrat-handbuch", "project": null, "parent": null })).unwrap_err();
-        assert_eq!(move_error(&error), "Erst die Unterseiten verschieben, dann das Projekt wechseln.");
+        // A page takes its subpages to the other project, and the undo brings them back.
+        let projects = |api: &mut dyn Backend| -> Vec<Option<String>> {
+            let docs: Vec<DocItem> = api::call(api, "doc.list", json!({ "limit": 500 })).unwrap();
+            let root = docs.iter().find(|d| d.slug == "farnquadrat-handbuch").unwrap();
+            let below = docs.iter().filter(|d| d.parent_id.as_ref() == Some(&root.id));
+            std::iter::once(root).chain(below).map(|d| d.project.clone()).collect()
+        };
+        let before = projects(api);
+        assert!(before.len() > 1 && before.iter().all(|p| p.is_some() && *p == before[0]));
+        let (_, events) = api.call("doc.move", json!({ "slug": "farnquadrat-handbuch", "project": null, "parent": null })).unwrap();
+        assert!(projects(api).iter().all(Option::is_none));
+        api.call("history.revert", json!({ "id": events[0] })).unwrap();
+        assert_eq!(projects(api), before);
     }
 }

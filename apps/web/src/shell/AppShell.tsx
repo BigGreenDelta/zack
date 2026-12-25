@@ -37,6 +37,7 @@ import { cx } from "../ui/cx";
 import { useLens } from "../ui/lens";
 import { useNarrow } from "../ui/media";
 import { toast, undoVisibleToast } from "../ui/Toast";
+import { MoveQuestion } from "../wiki/MoveQuestion";
 import { useAreaOn, usePlaceVisible } from "./areas";
 import { DropTray } from "./DropTray";
 import { FileDrops } from "./FileDrops";
@@ -307,6 +308,7 @@ export function AppShell({ children }: { children: ReactNode }) {
         <SettingsDialog />
         <ShareProject />
         <OpenProjects />
+        <MoveQuestion />
         <MessageLink />
       </TimeProvider>
     </ShellProvider>

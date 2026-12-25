@@ -239,7 +239,6 @@ const known: Known[] = [
   [/^Projects can nest one level/, "errors.nestOneLevel"],
   [/^Move the subprojects before nesting/, "errors.moveSubprojects"],
   [/^The document changed since it was read/, "errors.pageChanged"],
-  [/^Move child documents/, "errors.moveSubpages"],
   [/^A document cannot be (moved|placed)/, "errors.pageUnderItself"],
   [/^Hard tasks require a human assignee/, "errors.hardNeedsHuman"],
   [/^Only trashed tasks can be restored/, "errors.notInTrash"],

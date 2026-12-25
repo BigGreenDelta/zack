@@ -23,6 +23,7 @@ import {
   subtree,
   type TreeNode,
 } from "./model";
+import { settleMove } from "./move-question";
 
 export const docsQuery = opQuery("doc.list", { limit: 500 });
 export const docQuery = (slug: string) => opQuery("doc.get", { slug });
@@ -218,8 +219,27 @@ export function useWikiActions() {
           : target.kind === "section"
             ? { slug: node.slug, parent: null, project: target.project }
             : { slug: node.slug, [target.kind]: target.sibling.slug };
+      const project =
+        target.kind === "section"
+          ? target.project
+          : (target.kind === "inside" ? target.parent : target.sibling).project;
+      let call: typeof input | null = input;
+      if (project !== node.project)
+        try {
+          call = await settleMove(input, project);
+        } catch (error) {
+          if (dropped) playSound("error");
+          toast.error(errorText(error));
+          return;
+        }
+      if (!call) return;
+      const tree = new Set(subtree(node).map(({ id }) => id));
       // Optimistic: the page appears where it lands right away.
-      const restore = patchList((list) => {
+      const restore = patchList((docs) => {
+        // The subpages go to the project of their page.
+        const list = docs.map((doc) =>
+          tree.has(doc.id) ? { ...doc, project } : doc,
+        );
         const rest = list.filter((doc) => doc.id !== node.id);
         const moved =
           rest.length < list.length
@@ -252,12 +272,20 @@ export function useWikiActions() {
         return rest.map((doc, i) => ({ ...doc, sort: i }));
       });
       try {
-        const { events } = await opWithEvents("doc.move", input);
+        const { data, events } = await opWithEvents("doc.move", call);
         if (dropped) playSound("drop");
-        offerUndo(t("webWiki.pageMoved", { title: node.title }), async () => {
-          await revertEvents(events);
-          await refresh();
-        });
+        offerUndo(
+          data.pages > 1
+            ? t("groups.treeMoved", {
+                title: node.title,
+                count: data.pages - 1,
+              })
+            : t("webWiki.pageMoved", { title: node.title }),
+          async () => {
+            await revertEvents(events);
+            await refresh();
+          },
+        );
       } catch (error) {
         restore();
         if (dropped) playSound("error");
