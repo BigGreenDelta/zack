@@ -137,6 +137,8 @@ export type DeviceRequest = {
 export type RunContext = OpContext & {
   audit: Audit;
   deletion?: { operation: string; parameters: Record<string, unknown> };
+  /** A preview tries the deletion (acl/deletions.ts) and asks for no approval. */
+  trial?: true;
   afterCommit: ((db: Db) => Promise<void>)[];
 };
 // Described once in the MCP server instructions and the docs rather than on
@@ -180,7 +182,7 @@ export function defineOp<const N extends string, S extends z.ZodObject, O>(op: {
       // The registry consumes the key (see idempotent); handlers never see it.
       if (idempotent(op))
         delete (parsed as Record<string, unknown>).idempotencyKey;
-      if (op.kind !== "destructive" || ctx.actor.kind !== "agent")
+      if (op.kind !== "destructive" || ctx.actor.kind !== "agent" || ctx.trial)
         return op.handler(ctx, parsed);
       const { dryRun: _dryRun, ...parameters } = parsed;
       return op.handler(

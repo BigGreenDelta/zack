@@ -735,3 +735,73 @@ it("keeps an entry readable that deletes or renames what it names", async () => 
   }
   expect(await rowOf(s.portfolioSuggestion, about[0].id)).toBeUndefined();
 });
+
+it("says in the preview which level or whose yes a deletion needs", async () => {
+  const { boss, fee, ann } = people;
+  await share("reed", "Money");
+  // Fee only views reed; everyone sees what the group Birds has in it.
+  await setUp(() =>
+    op(boss, "group.project", {
+      group: "Birds",
+      project: "reed",
+      level: "view",
+    }),
+  );
+  const refused = async <N extends OpName>(
+    actor: Actor,
+    name: N,
+    input: OpInput<N>,
+    message: string,
+  ) => {
+    for (const dryRun of [true, false])
+      await expect(
+        op(actor, name, { ...input, dryRun } as never),
+      ).rejects.toThrow(message);
+  };
+  const [reed] = await database.db
+    .select()
+    .from(s.project)
+    .where(eq(s.project.slug, "reed"));
+  // The source is everyone's, the idea made from it is in reed.
+  const id = await make.source();
+  await make.idea(reed.id, { sourceId: id });
+  await refused(
+    fee,
+    "source.delete",
+    { id },
+    "This needs the level Edit in its project.",
+  );
+  await op(ann, "source.delete", { id, dryRun: true });
+
+  // Its subproject would follow heron, which other people see.
+  await op(fee, "project.create", {
+    slug: "marsh",
+    name: "marsh",
+    parent: "heron",
+  });
+  await share("dune", "Birds");
+  await op(fee, "project.create", {
+    slug: "dune-a",
+    name: "dune-a",
+    parent: "dune",
+  });
+  await setUp(() =>
+    op(boss, "group.project", {
+      group: "Money",
+      project: "dune",
+      level: "view",
+    }),
+  );
+  await refused(
+    fee,
+    "project.delete",
+    { slug: "dune", content: "move", target: "heron" },
+    "Only a workspace owner may change who sees dune-a.",
+  );
+  await op(boss, "project.delete", {
+    slug: "dune",
+    content: "move",
+    target: "heron",
+    dryRun: true,
+  });
+});

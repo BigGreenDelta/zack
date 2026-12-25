@@ -386,10 +386,19 @@ export async function invokeOpWithEvents(
                         db,
                         audit: new Audit(db, identity(now.toISOString())),
                         afterCommit: [],
+                        trial: true,
                       }
                     : { ...opContext, db, audit },
                   input,
                 ),
+              ),
+            (db) =>
+              settleRights(
+                { ...opContext, db },
+                name,
+                input,
+                yes,
+                new Audit(db, identity(now.toISOString())),
               ),
           );
           await settleRights({ ...opContext, db: tx }, name, input, yes, audit);
