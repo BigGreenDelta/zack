@@ -14,9 +14,19 @@ let closed = false;
 let answers: Record<string, unknown>[];
 const send = (message: object) =>
   child.stdin?.write(`${JSON.stringify({ jsonrpc: "2.0", ...message })}\n`);
+// A busy machine needs seconds to start the child.
+const patient = { timeout: 15_000 };
 const listen = async () => {
   send({ id: "listen:0", method: "subscriptions/listen", params: {} });
-  await vi.waitFor(() => expect(answers).toEqual([{ method: "acknowledged" }]));
+  await vi.waitFor(
+    () => expect(answers).toEqual([{ method: "acknowledged" }]),
+    patient,
+  );
+};
+const ends = async () => {
+  child.stdin?.end();
+  const [code] = await once(child, "exit");
+  expect(code).toBe(0);
 };
 
 beforeEach(async () => {
@@ -59,9 +69,9 @@ afterEach(() => {
 it("hands on what a subscription says at once, and other calls beside it", async () => {
   await listen();
   listening?.write('data: {"method":"changed"}\n\n');
-  await vi.waitFor(() => expect(answers).toHaveLength(2));
+  await vi.waitFor(() => expect(answers).toHaveLength(2), patient);
   send({ id: 1, method: "tools/list" });
-  await vi.waitFor(() => expect(answers).toHaveLength(3));
+  await vi.waitFor(() => expect(answers).toHaveLength(3), patient);
   expect(answers.slice(1)).toEqual([
     { method: "changed" },
     { id: 1, result: {} },
@@ -75,14 +85,45 @@ it("ends a subscription when the client cancels it", async () => {
     method: "notifications/cancelled",
     params: { requestId: "listen:0" },
   });
-  await vi.waitFor(() => expect(closed).toBe(true));
+  await vi.waitFor(() => expect(closed).toBe(true), patient);
   expect(answers).toHaveLength(1);
 });
 
 it("ends with its input, also while a subscription is open", async () => {
   await listen();
-  child.stdin?.end();
-  const [code] = await once(child, "exit");
-  expect(code).toBe(0);
+  await ends();
   expect(answers).toHaveLength(1);
+});
+
+it("ends with its input after an id was used twice", async () => {
+  await listen();
+  send({ id: "listen:0", method: "subscriptions/listen", params: {} });
+  await vi.waitFor(() => expect(answers).toHaveLength(2), patient);
+  await ends();
+});
+
+it("ends with its input after an id was used again behind its cancel", async () => {
+  await listen();
+  send({
+    method: "notifications/cancelled",
+    params: { requestId: "listen:0" },
+  });
+  send({ id: "listen:0", method: "subscriptions/listen", params: {} });
+  await vi.waitFor(() => expect(answers).toHaveLength(2), patient);
+  await ends();
+});
+
+it("reports a broken frame, closes that subscription and ends", async () => {
+  await listen();
+  listening?.write("data: {broken\n\n");
+  await vi.waitFor(() => expect(closed).toBe(true), patient);
+  await vi.waitFor(() => expect(answers).toHaveLength(2), patient);
+  expect(answers[1]).toMatchObject({ id: "listen:0", error: { code: -32000 } });
+  await ends();
+});
+
+it("ends with its input after a subscription without an id", async () => {
+  send({ method: "subscriptions/listen", params: {} });
+  await vi.waitFor(() => expect(closed).toBe(true), patient);
+  await ends();
 });

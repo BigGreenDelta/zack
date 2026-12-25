@@ -45,7 +45,11 @@ export async function serveCodeBridge(current: () => Promise<Credentials>) {
       message.method === "subscriptions/listen"
         ? new AbortController()
         : undefined;
-    if (lasting) open.set(message.id, lasting);
+    if (lasting) {
+      // An id used again takes the place of the older subscription.
+      open.get(message.id)?.abort();
+      open.set(message.id, lasting);
+    }
     try {
       const { url, token } = await current();
       const session = localSessionId();
@@ -121,7 +125,9 @@ export async function serveCodeBridge(current: () => Promise<Credentials>) {
       if (!lasting?.signal.aborted)
         fail(error instanceof Error ? error.message : String(error));
     } finally {
-      if (lasting) open.delete(message.id);
+      // Also after a broken frame: a stream left open keeps this process alive.
+      lasting?.abort();
+      if (open.get(message.id) === lasting) open.delete(message.id);
     }
   };
   const pending = new Set<Promise<void>>();
