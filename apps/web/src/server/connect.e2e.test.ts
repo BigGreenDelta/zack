@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs";
-import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { callOp } from "@zack/core";
 import { eq } from "drizzle-orm";
@@ -15,6 +15,7 @@ import {
   humanSteps,
   origin,
   playbookCommand,
+  removeConfig,
   resultBody,
   resume,
   startApproval,
@@ -96,7 +97,7 @@ it("relays one sentence and never asks for a token when a code is spent", async 
     }),
     origin,
   );
-  await rm(join(home, ".config"), { recursive: true, force: true });
+  await removeConfig();
   const result = await zack(["connect", ...args], {
     ZACK_PAIRING_CODE: copied.code,
   });
@@ -116,7 +117,7 @@ it("leaves a person's own sign-in alone and connects the agent in its own profil
     "token.create",
     { name: "Tonis Skripte" },
   )) as { token: string };
-  await rm(join(home, ".config"), { recursive: true, force: true });
+  await removeConfig();
   const copied = await copyPrompt();
   const args = await playbookCommand(`${origin}/a/pair`);
   const result = await zack(["connect", ...args], {
@@ -146,7 +147,7 @@ it("leaves a person's own sign-in alone and connects the agent in its own profil
 }, 180_000);
 
 it("never overwrites a sign-in saved in a named profile", async () => {
-  await rm(join(home, ".config"), { recursive: true, force: true });
+  await removeConfig();
   const dir = join(home, ".config", "zack");
   await mkdir(dir, { recursive: true });
   const saved = { url: origin, token: "zk_saved_by_a_person" };
