@@ -26,6 +26,7 @@ import {
   readSetupPage,
   readSlackManifest,
   requireAccess,
+  rightsChanged,
   skillBundle,
   skillSetBundle,
   storeFile,
@@ -530,6 +531,8 @@ export function stream(request: Request) {
           // Pins are personal: nobody else learns who pinned what.
           if (event.entity === "doc_pin" && event.actorId !== ctx.actor.id)
             return;
+          // Connecting again reads everything with the new rights.
+          if (rightsChanged(event, ctx.actor)) return abort();
           if (checking || event.accessChanged) {
             if (pending.length >= 100) return abort();
             pending.push(event);

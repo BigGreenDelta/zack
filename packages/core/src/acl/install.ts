@@ -160,38 +160,66 @@ const base = [
   `alter table public.event add column if not exists acl_projects uuid[]`,
   `create index if not exists event_acl_refs on public.event using gin (acl_refs)`,
 
-  // 0 hidden, 1 view, 2 edit, for every project, deleted ones too. The
-  // nearest rule counts: a project's own, else its parent's. With no rule at
-  // all it is open to everyone.
-  `create or replace function acl.levels(who uuid)
-   returns table (project_id uuid, level int) language sql stable security definer set search_path = public as $$
-     with recursive me as (
-       select a.id agent, p.id person, p.role = 'owner' and p.kind = 'human' boss
-       from actor a join actor p on p.id = coalesce(case when a.kind = 'agent' then a.owner_id end, a.id)
-       where a.id = who
-     ), known as (
+  // Every project, deleted ones too, with itself (depth 0) and its parents.
+  `create or replace function acl.chain() returns table (project_id uuid, at uuid, depth int)
+   language sql stable security definer set search_path = public as $$
+     with recursive known as (
        select id, parent_id from project
        union all select id, parent_id from ours_deleted_project d where not exists (select 1 from project p where p.id = d.id)
      ), chain as (
        select id, id as at, parent_id as up, 0 as depth from known
        union all select c.id, k.id, k.parent_id, c.depth + 1 from chain c join known k on k.id = c.up where c.depth < 10
-     ), ruled as (
-       select distinct on (c.id) c.id, c.at from chain c
-       where exists (select 1 from ours_group_project r where r.project_id = c.at)
-       order by c.id, c.depth
+     ) select id, at, depth from chain $$`,
+  // Which project's groups count for a closed project: the nearest with any,
+  // its own first, else its parent's. One that is not listed is open to all.
+  `create or replace function acl.ruled() returns table (project_id uuid, at uuid)
+   language sql stable security definer set search_path = public as $$
+     select distinct on (c.project_id) c.project_id, c.at from acl.chain() c
+     where exists (select 1 from ours_group_project r where r.project_id = c.at)
+     order by c.project_id, c.depth $$`,
+  // 0 hidden, 1 view, 2 edit, for every project, deleted ones too.
+  `create or replace function acl.levels(who uuid)
+   returns table (project_id uuid, level int) language sql stable security definer set search_path = public as $$
+     with me as (
+       select a.id agent, p.id person, p.role = 'owner' and p.kind = 'human' boss
+       from actor a join actor p on p.id = coalesce(case when a.kind = 'agent' then a.owner_id end, a.id)
+       where a.id = who
+     ), chain as materialized (select * from acl.chain()
      ), own as (
-       select distinct on (c.id) c.id, r.level from chain c
+       select distinct on (c.project_id) c.project_id as id, r.level from chain c
        join ours_agent_project r on r.project_id = c.at and r.agent_id = who
-       order by c.id, c.depth
+       order by c.project_id, c.depth
      )
-     select k.id, least(
+     select k.project_id, least(
        case when r.at is null or (select boss from me) then 2
             else coalesce((select max(case g.level when 'edit' then 2 else 1 end) from ours_group_project g
               join ours_group_member m on m.group_id = g.group_id
               where g.project_id = r.at and m.actor_id = (select person from me)), 0) end,
        case when not exists (select 1 from ours_agent_set where agent_id = who) then 2
-            else coalesce((select case o.level when 'edit' then 2 else 1 end from own o where o.id = k.id), 0) end)
-     from known k left join ruled r on r.id = k.id $$`,
+            else coalesce((select case o.level when 'edit' then 2 else 1 end from own o where o.id = k.project_id), 0) end)
+     from chain k left join acl.ruled() r on r.project_id = k.project_id where k.depth = 0 $$`,
+
+  // Before anything changes who may see what, the state so far is kept for the
+  // rest of the transaction: rights.ts compares it once the operation is done.
+  `create or replace function acl.rights() returns text[] language sql stable security definer set search_path = public as $$
+     select coalesce(array_agg(x), '{}') from (
+       select 'closed:' || project_id as x from acl.ruled()
+       union all select a.id || ':' || l.project_id || ':' || l.level from actor a cross join lateral acl.levels(a.id) l
+         where a.kind = 'human' and l.level < 2) y $$`,
+  `create or replace function acl.keep_rights() returns trigger language plpgsql security definer set search_path = public as $$ begin
+     if coalesce(current_setting('zack.rights', true), '') = '' then
+       perform set_config('zack.rights', acl.rights()::text, true);
+     end if;
+     return null; end $$`,
+  ...[
+    ["project", "update of parent_id or delete"],
+    ["ours_group", "delete"],
+    ["ours_group_member", "insert or delete"],
+    ["ours_group_project", "insert or update or delete"],
+  ].flatMap(([table, events]) => [
+    `drop trigger if exists acl_rights on public.${table}`,
+    `create trigger acl_rights before ${events} on public.${table} for each statement execute function acl.keep_rights()`,
+  ]),
 
   // Runs with the full role, once per operation. False: nothing is closed to
   // this caller, so the operation can keep the full role and costs nothing.
@@ -203,9 +231,9 @@ const base = [
      if ruled or own then
        select coalesce(array_agg(project_id) filter (where level = 0), '{}'), coalesce(array_agg(project_id) filter (where level < 2), '{}')
          into hidden, locked from acl.levels(who);
-       -- Old history that no longer says which project it was about.
-       if own or not exists (select 1 from actor a join actor p on p.id = coalesce(case when a.kind = 'agent' then a.owner_id end, a.id)
-           where a.id = who and p.role = 'owner' and p.kind = 'human') then
+       -- Old history that no longer says which project it was about: only for
+       -- those from whom nothing is hidden.
+       if own or cardinality(hidden) > 0 then
          hidden := hidden || '${unknown}'::uuid; locked := locked || '${unknown}'::uuid;
        end if;
      end if;
@@ -487,7 +515,8 @@ async function build(db: Db) {
        update event set acl_projects = acl_projects || new.project_id where acl_refs @> array[new.id] and not acl_projects @> array[new.project_id];
        return null; end $$`,
     // History from before these rules: the trigger stamps it. Where the
-    // subject is gone and names no project, only the workspace owner reads on.
+    // subject is gone and names no project, only those from whom nothing is
+    // hidden read on.
     `update public.event set acl_projects = '{${unknown}}' where acl_projects is null and entity_id not in (${[
       ...ids.values(),
     ]

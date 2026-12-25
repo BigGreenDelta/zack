@@ -7,6 +7,8 @@ import {
   invokeOp,
   type OpContext,
   OpError,
+  type OpInput,
+  type OpName,
   operations,
   schema as s,
 } from "../../src/index.ts";
@@ -67,12 +69,23 @@ async function idsOf(project: string) {
   }
 }
 
+/** Sets rights as the workspace owner, who needs the full role for it. */
+export async function rights<N extends OpName>(name: N, input: OpInput<N>) {
+  const mode = process.env.ZACK_ACL;
+  delete process.env.ZACK_ACL;
+  try {
+    return await callOp(ctx(boss), name, input);
+  } finally {
+    if (mode !== undefined) process.env.ZACK_ACL = mode;
+  }
+}
+
 /** One of everything in one project, with a word in it nobody else uses. */
 async function fill(
   actor: Actor,
   agent: Actor,
   word: string,
-  groups: string,
+  groups: string[],
 ): Promise<World> {
   const c = ctx(actor);
   const slug = `plan-${word}`;
@@ -85,9 +98,8 @@ async function fill(
   const projectId = (
     await query<{ id: string }>(`select id from project where slug = '${slug}'`)
   )[0].id;
-  await query(
-    `insert into ours_group_project select id, '${projectId}', 'edit' from ours_group where name in (${groups})`,
-  );
+  for (const group of groups)
+    await rights("group.project", { group, project: slug, level: "edit" });
   await query(
     `insert into ours_agent_project values ('${agent.id}', '${projectId}', 'edit')`,
   );
@@ -533,16 +545,19 @@ export async function createWorld(compare?: Viewer) {
     title: "Handbook",
     bodyMd: "Open to all.",
   });
-  await query(`insert into ours_group (name) values ('Founders'), ('Team')`);
-  await query(
-    `insert into ours_group_member select t.id, a.id from ours_group t, actor a where (t.name, a.handle) in (('Founders', 'fee'), ('Team', 'tom'))`,
-  );
+  for (const [group, person] of [
+    ["Founders", "fee"],
+    ["Team", "tom"],
+  ]) {
+    await rights("group.create", { name: group });
+    await rights("group.member", { group, person, member: true });
+  }
   await query(
     `insert into ours_agent_set values ('${agentA.id}'), ('${agentB.id}')`,
   );
-  regular = await fill(founder, agentB, "kolibriwort", "'Founders', 'Team'");
+  regular = await fill(founder, agentB, "kolibriwort", ["Founders", "Team"]);
   if (compare) before = await everything(compare, regular);
-  management = await fill(founder, agentA, "quarzmond", "'Founders'");
+  management = await fill(founder, agentA, "quarzmond", ["Founders"]);
 }
 
 /** A fingerprint of everything in a project, and of what is in none. */

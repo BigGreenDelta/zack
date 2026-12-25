@@ -19,6 +19,7 @@ import {
 } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { z } from "zod";
+import { openToEveryone } from "../acl/rights.ts";
 import { readAgentPage } from "../agent-page.ts";
 import {
   type AreaState,
@@ -1382,6 +1383,7 @@ const historyList = defineOp({
         ...(facts[i] ? { keys: facts[i], undoable: false } : {}),
         ...((forOwnerId && ctx.actor.kind === "agent") ||
         meetingRecord({ ...row, before, after }) ||
+        row.op.startsWith("group.") ||
         (row.entity === "workspace_settings" && ctx.actor.role !== "owner") ||
         (row.entity === "actor" &&
           row.op === "language.set" &&
@@ -1479,7 +1481,10 @@ const revert = defineOp({
   summary: "Reverse an audited change.",
   kind: "destructive",
   positional: ["id"],
-  input: z.strictObject({ id: recordId.describe("Event ID.") }),
+  input: z.strictObject({
+    id: recordId.describe("Event ID."),
+    openToEveryone,
+  }),
   async handler(ctx, { id }) {
     const [row] = await ctx.db
       .select({ event: s.event, author: s.actor.kind })
@@ -1503,6 +1508,8 @@ const revert = defineOp({
         "Ein Meeting wird nicht über den Verlauf rückgängig gemacht.",
         "Delete the meeting with meeting.delete instead.",
       );
+    if (event.op.startsWith("group."))
+      validation("Change groups with the group operations instead.");
     // The reversal is read by whoever could read what it reverses.
     ctx.audit.restrictTo(event.audience);
     // Approvals, access and disconnects belong to their owner on the Agents

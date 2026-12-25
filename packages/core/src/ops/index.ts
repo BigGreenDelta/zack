@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { requireAccess } from "../access.ts";
 import { actAs, readAs } from "../acl/identity.ts";
+import { settleRights } from "../acl/rights.ts";
 import { namespaceArea } from "../area-definitions.ts";
 import { areaDisabled, isAreaOn, readAreas } from "../areas.ts";
 import type { ManifestEntry } from "../contract.ts";
@@ -40,6 +41,7 @@ import { deleteIdeaOps } from "./delete-ideas.ts";
 import { deletePortfolioOps } from "./delete-portfolio.ts";
 import { docsOps } from "./docs.ts";
 import { stamp } from "./fields.ts";
+import { groupOps } from "./groups.ts";
 import { ideaOps } from "./ideas.ts";
 import { fingerprint, remember, replay, requestedKey } from "./idempotency.ts";
 import { invitationOps } from "./invitations.ts";
@@ -122,6 +124,7 @@ export const operations = [
   getSecret,
   revokeSecret,
   ...meetingOps,
+  ...groupOps,
 ] as const;
 type Operation = (typeof operations)[number];
 export type OpName = Operation["name"];
@@ -353,6 +356,13 @@ export async function invokeOpWithEvents(
           const session = await writingSession({ ...opContext, db: tx });
           const data = await actAs<unknown>({ ...opContext, db: tx }, () =>
             operation.run({ ...opContext, db: tx, audit }, input),
+          );
+          await settleRights(
+            { ...opContext, db: tx },
+            name,
+            input,
+            data,
+            audit,
           );
           // Scheduler runs and upkeep never count as a project being worked on.
           if (ctx.via !== "system" && name !== "sweep" && name !== "doc.upkeep")

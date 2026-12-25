@@ -1,5 +1,6 @@
 import { and, eq, inArray, isNull, or, sql } from "drizzle-orm";
 import { z } from "zod";
+import { openToEveryone } from "../acl/rights.ts";
 import { readAreas } from "../areas.ts";
 import type { NextCall } from "../contract.ts";
 import { requireRecordChange } from "../db/record-areas.ts";
@@ -313,6 +314,7 @@ const projectDelete = defineOp({
       .optional()
       .describe("Active destination project for content=move."),
     dryRun,
+    openToEveryone,
   }),
   async handler(ctx, input) {
     human(ctx);

@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { and, asc, desc, eq, getTableColumns, gt, sql } from "drizzle-orm";
+import { rightsChanged } from "../acl/rights.ts";
 import type { LiveEvent } from "../contract.ts";
 import { agentSignal, event, request, task } from "../db/schema.ts";
 import { remainingTime } from "../deadline.ts";
@@ -78,7 +79,13 @@ export async function waitForUpdate<T>(
       : (ctx.deadline?.signal ?? ctx.signal);
   let wake: (() => void) | undefined;
   let changed = false;
+  // The reader's rights changed: what comes next needs the new ones.
+  let ended = false;
   const unsubscribe = ctx.bus?.subscribe((event) => {
+    if (rightsChanged(event, ctx.actor)) {
+      ended = true;
+      wake?.();
+    }
     if (matches(event)) {
       changed = true;
       wake?.();
@@ -89,7 +96,7 @@ export async function waitForUpdate<T>(
       changed = false;
       const result = await read();
       const ms = Math.min(end - Date.now(), remaining(result));
-      if (ms <= 0 || signal?.aborted) {
+      if (ms <= 0 || ended || signal?.aborted) {
         await ctx.revalidate?.();
         return result;
       }
@@ -107,6 +114,7 @@ export async function waitForUpdate<T>(
         signal?.addEventListener("abort", finish, { once: true });
       });
       await pause(() => sleep);
+      if (ended) return result;
     }
   } finally {
     unsubscribe?.();

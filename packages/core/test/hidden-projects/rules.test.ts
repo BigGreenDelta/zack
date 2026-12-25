@@ -455,9 +455,10 @@ it("covers history written before the rules existed", async () => {
   await installAcl(w.database.db);
   expect(await seen(w.regular.word)).toBeGreaterThan(0);
   expect(await seen(w.management.word)).toBe(0);
-  // Nobody can say whose this was: only the workspace owner reads it.
-  expect(await seen("verlorenwort", w.boss)).toBe(1);
-  for (const actor of [w.tom, w.founder, w.agentA, w.agentB])
+  // Nobody can say whose this was: read by those from whom nothing is hidden.
+  for (const actor of [w.boss, w.founder])
+    expect(await seen("verlorenwort", actor)).toBe(1);
+  for (const actor of [w.tom, w.agentA, w.agentB])
     expect(await seen("verlorenwort", actor)).toBe(0);
   await installAcl(w.database.db);
   expect(await seen("verlorenwort")).toBe(0);
