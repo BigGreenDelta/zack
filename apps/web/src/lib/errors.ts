@@ -284,7 +284,10 @@ const known: Known[] = [
   [/^Remove emoji from the title/, "errors.noEmoji"],
   [/^Too many bullets/, "errors.tooManyBullets"],
   [/^Too much prose/, "errors.tooMuchProse"],
-  [/^Files must be 10 MB or smaller/, "errors.fileTooLarge"],
+  [
+    /^Files must be (\d+) MB or smaller/,
+    (m, t) => t("errors.fileTooLarge", { mb: m[1] }),
+  ],
   [
     /^Configure (\w+) with 32 random bytes/,
     (m, t) => t("errors.keysNotSetUp", { setting: m[1] }),

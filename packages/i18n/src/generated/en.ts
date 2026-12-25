@@ -344,7 +344,7 @@ On Windows or without a shell, read ${p.origin}/setup.md. Never ask me for a pas
   "errors.fieldTimelineBody": "Description",
   "errors.fieldTimelineTitle": "Title",
   "errors.fieldTitle": "Title",
-  "errors.fileTooLarge": "Files can be 10 MB at most.",
+  "errors.fileTooLarge": (p: { mb: string | number }) => `Files can be ${p.mb} MB at most.`,
   "errors.focusProductsOnly": "Only products have a focus.",
   "errors.gone": "That no longer exists. It may have just been deleted or archived.",
   "errors.grantConfirmInBrowser": "Confirm this request in your browser: open your agent’s link there.",

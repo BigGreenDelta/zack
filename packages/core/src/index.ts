@@ -55,7 +55,7 @@ export {
 } from "./docs.ts";
 export { OpError } from "./errors.ts";
 export { Audit, EventBus, streamedEvent } from "./events.ts";
-export { getFile, maxFileSize, storeFile } from "./files.ts";
+export { fileSize, getFile, maxFileSize, storeFile } from "./files.ts";
 export type { Language } from "./language.ts";
 export {
   languageHint,

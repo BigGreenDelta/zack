@@ -8,6 +8,7 @@ import {
   browserOnly,
   type Envelope,
   type ErrorCode,
+  fileSize,
   getFile,
   invokeOp,
   invokeOpWithEvents,
@@ -37,6 +38,7 @@ import {
 import { namespaceArea } from "@zack/core/area-definitions";
 import { audioFormat } from "@zack/core/audio";
 import { codeInput } from "@zack/core/code";
+import { tooLargeText } from "@zack/core/file-limit";
 import {
   createZackMcp,
   groupedMcpManifest,
@@ -64,6 +66,7 @@ import {
   oauthActor,
 } from "./oauth.server";
 import { getRuntime } from "./runtime.server";
+import { fileTurn, uploadPlace } from "./turns";
 
 const status: Record<ErrorCode, number> = {
   unauthorized: 401,
@@ -273,7 +276,12 @@ async function context(
   };
 }
 
-export async function boundedBody(request: Request, max: number) {
+export async function boundedBody(
+  request: Request,
+  max: number,
+  // i18n-ignore: stable agent or HTTP protocol text
+  refusal = "Request body exceeds the allowed size.",
+) {
   const reader = request.body?.getReader();
   if (!reader) return Buffer.alloc(0);
   const chunks: Uint8Array[] = [];
@@ -285,11 +293,7 @@ export async function boundedBody(request: Request, max: number) {
       size += value.byteLength;
       if (size > max) {
         void reader.cancel();
-        throw new OpError(
-          "validation",
-          // i18n-ignore: stable agent or HTTP protocol text
-          "Request body exceeds the allowed size.",
-        );
+        throw new OpError("validation", refusal);
       }
       chunks.push(value);
     }
@@ -423,7 +427,13 @@ export function upload(request: Request) {
         // i18n-ignore: stable agent or HTTP protocol text
         "Send a multipart file field named file.",
       );
-    const body = await boundedBody(request, maxFileSize + 64 * 1024);
+    using _place = await uploadPlace(request);
+    const body = await boundedBody(
+      request,
+      maxFileSize + 64 * 1024,
+      tooLargeText(maxFileSize),
+    );
+    using _turn = await fileTurn(body.length);
     const form = await new Response(new Uint8Array(body), {
       headers: { "content-type": type },
     })
@@ -444,10 +454,15 @@ export function upload(request: Request) {
     return json(metadata, 201);
   });
 }
+/** The turn ends with the read: a slow receiver does not hold up others. */
+async function readFile(ctx: OpContext, id: string) {
+  using _turn = await fileTurn(await fileSize(ctx, id));
+  return await readAs(ctx, (db) => getFile({ ...ctx, db }, id));
+}
 export function download(request: Request, id: string) {
   return run(async () => {
     const ctx = await context(request);
-    const file = await readAs(ctx, (db) => getFile({ ...ctx, db }, id));
+    const file = await readFile(ctx, id);
     const audio = new URL(request.url).searchParams.has("play")
       ? audioFormat(file)
       : null;

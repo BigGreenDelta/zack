@@ -3,6 +3,7 @@ import {
   type Zack,
   ZackRequestError,
 } from "../../packages/client/src/index.ts";
+import { fileTransferMs } from "../../packages/core/src/file-limit.ts";
 
 /** Everything the tool uses of Zack: its public operations and its files. */
 export type Remote = {
@@ -16,12 +17,12 @@ export const errorCode = (error: unknown) =>
 
 export function connect(url: string, token: string): Remote {
   const origin = url.replace(/\/+$/, "");
-  const send = async (path: string, init: RequestInit) => {
+  const send = async (path: string, init: RequestInit, timeout = 120_000) => {
     const response = await fetch(`${origin}${path}`, {
       ...init,
       headers: { ...init.headers, authorization: `Bearer ${token}` },
       redirect: "error",
-      signal: AbortSignal.timeout(120_000),
+      signal: AbortSignal.timeout(timeout),
     });
     if (response.ok) return response;
     const { error } = await response.json().catch(() => ({ error: undefined }));
@@ -43,11 +44,15 @@ export function connect(url: string, token: string): Remote {
     async upload(name, type, data) {
       const body = new FormData();
       body.set("file", new File([new Uint8Array(data)], name, { type }));
-      const response = await send("/api/v1/files", { method: "POST", body });
+      const response = await send(
+        "/api/v1/files",
+        { method: "POST", body },
+        fileTransferMs,
+      );
       return (await response.json()).data.id;
     },
     async download(id) {
-      const response = await send(`/api/v1/files/${id}`, {});
+      const response = await send(`/api/v1/files/${id}`, {}, fileTransferMs);
       const name = /filename\*=UTF-8''(\S+)/.exec(
         response.headers.get("content-disposition") ?? "",
       )?.[1];
