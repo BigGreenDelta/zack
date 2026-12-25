@@ -358,9 +358,8 @@ export type OpenAiCompatibleOptions = {
   fetch?: typeof globalThis.fetch;
 };
 
-/** Attribution OpenRouter shows for requests from Zack. */
+/** The name OpenRouter shows for requests from Zack; no address goes along. */
 export const openRouterHeaders = {
-  "HTTP-Referer": "https://github.com/duozokker/zack",
   "X-Title": "Zack",
 };
 
