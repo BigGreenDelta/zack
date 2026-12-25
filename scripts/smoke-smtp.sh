@@ -93,8 +93,8 @@ pass
 step="invitation arrives in HTML and text"
 op invite.create '{"email":"jonas@example.test"}' >/dev/null
 until_ok mail $((port + 1)) jonas@example.test
-mail $((port + 1)) jonas@example.test | jq -e --arg link "$origin/willkommen?token=" \
-  '(.Text | contains($link)) and (.HTML | contains("/willkommen?token=")) and (.MessageID | endswith("@example.test"))' >/dev/null
+mail $((port + 1)) jonas@example.test | jq -e --arg link "$origin/welcome?token=" \
+  '(.Text | contains($link)) and (.HTML | contains("/welcome?token=")) and (.MessageID | endswith("@example.test"))' >/dev/null
 sent() { op invite.list '{}' | jq -e '.data.invitations[0].delivery == "sent"'; }
 until_ok sent
 pass

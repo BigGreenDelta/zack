@@ -208,7 +208,7 @@ it("logs in and sends after STARTTLS, with the same Message-ID for a repeat, and
   expect(first).toContain("From: Zack <zack@example.test>");
   expect(first).toContain("text/plain");
   expect(first).toContain("text/html");
-  expect(first).toContain("https://zack.example.com/willkommen?token=t0ken");
+  expect(first).toContain("https://zack.example.com/welcome?token=t0ken");
   const id = (mail: string) => /^Message-ID: (.+)$/im.exec(mail)?.[1];
   expect(id(first)).toMatch(/^<[0-9a-f]{32}@example\.test>/);
   expect(id(second)).toBe(id(first));
