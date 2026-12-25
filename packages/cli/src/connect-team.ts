@@ -1,10 +1,10 @@
-import { join } from "node:path";
+import { stat } from "node:fs/promises";
+import { dirname } from "node:path";
 import type { Credentials } from "./client.ts";
 import { skillClient, skillRoot } from "./connect-harnesses.ts";
 import {
   type ConnectLedger,
   readConnectLedger,
-  readLocal,
   saveConnectLedger,
   withConnectLock,
 } from "./connect-ledger.ts";
@@ -14,22 +14,25 @@ import { changeSkillSet, type SkillSetClientResult } from "./skill-set.ts";
 import {
   applyTeam,
   checkedPath,
+  type TeamResult,
   teamBundle,
   teamManifest,
   teamRoot,
 } from "./skills-command.ts";
+import { leftOutLines, readTeamLedger } from "./team-names.ts";
 import { noteTeamSkills } from "./team-notice.ts";
 
 /** Team skills get this long; the rest of the setup matters more. */
 const teamTimeout = 8_000;
 
-function describe(harness: Harness, result: SkillSetClientResult) {
+function describe(harness: Harness, result: TeamResult) {
   const names = result.skills?.length ? ` · ${result.skills.join(", ")}` : "";
   return [
     `${harness} team skills · ${result.error ?? `${result.state}${names} · ${result.path}`}`,
     ...(result.modified ?? []).map(
       (path) => `Kept changed skill file ${path}.`,
     ),
+    ...result.notes,
   ];
 }
 
@@ -54,14 +57,22 @@ export async function connectTeamSkills(
     const signal = AbortSignal.timeout(Math.max(0, until - Date.now()));
     const source = await teamManifest({ ...credentials, signal });
     const owned = (await readConnectLedger())?.teamSkills ?? [];
-    if (!source.manifest.skills.length && !owned.length) return [];
+    const leftOut = leftOutLines(source.leftOut);
+    if (!source.manifest.skills.length && !owned.length) return leftOut;
     const team = await teamBundle(source);
     return await withConnectLock(async () => {
       const ledger = await readConnectLedger();
       if (!ledger) return [];
-      const messages: string[] = [];
+      const messages = leftOut;
       if (!team.only.length) messages.push(...(await removeTeamSkills(ledger)));
       else {
+        // A program that is gone from this computer loses its folder.
+        messages.push(
+          ...(await removeTeamSkills(
+            ledger,
+            ({ harness }) => !harnesses.includes(harness),
+          )),
+        );
         const results: SkillSetClientResult[] = [];
         for (const harness of harnesses) {
           const client = skillClient(harness);
@@ -73,7 +84,7 @@ export async function connectTeamSkills(
             ledger.teamSkills ??= [];
             if (
               !ledger.teamSkills.some((entry) => entry.root === root) &&
-              (await readLocal(join(root, ".zack-skills-ledger.json"))) === null
+              (await readTeamLedger(root)) === null
             ) {
               ledger.teamSkills.push({ harness, root });
               await saveConnectLedger(ledger);
@@ -82,12 +93,15 @@ export async function connectTeamSkills(
             results.push(result);
             messages.push(...describe(harness, result));
           } catch (error) {
-            messages.push(
-              `${harness} team skills · ${error instanceof Error ? error.message : error}`,
-            );
+            // Counts as failed, so the receipt does not call this folder current.
+            const reason = error instanceof Error ? error.message : `${error}`;
+            results.push({ client, path: "", state: "failed", error: reason });
+            messages.push(`${harness} team skills · ${reason}`);
           }
         }
-        await noteTeamSkills(source, results);
+        messages.push(
+          ...(await noteTeamSkills(source, results, team.bundle.version)),
+        );
       }
       await saveConnectLedger(ledger);
       return messages;
@@ -100,10 +114,21 @@ export async function connectTeamSkills(
 }
 
 /** Removes what connect installed. The caller holds the lock and saves. */
-export async function removeTeamSkills(ledger: ConnectLedger) {
+export async function removeTeamSkills(
+  ledger: ConnectLedger,
+  include: (entry: { harness: Harness }) => boolean = () => true,
+) {
   if (!ledger.teamSkills) return [];
   const messages: string[] = [];
-  for (const { harness, root } of [...ledger.teamSkills]) {
+  for (const { harness, root } of ledger.teamSkills.filter(include)) {
+    try {
+      await checkedPath(dirname(root), "zack-team");
+    } catch (error) {
+      messages.push(
+        `${harness} team skills · ${error instanceof Error ? error.message : error}`,
+      );
+      continue;
+    }
     const [result] = await changeSkillSet(
       "remove",
       undefined,
@@ -118,14 +143,18 @@ export async function removeTeamSkills(ledger: ConnectLedger) {
       messages.push(`Could not remove team skills at ${root}.`);
       continue;
     }
+    // The program's folder may only be away for a while: still ours when back.
+    if (
+      result.state === "missing" &&
+      !(await stat(dirname(root)).catch(() => null))
+    )
+      continue;
     await rmdir(root).catch(() => undefined);
     ledger.teamSkills = ledger.teamSkills.filter(
       (entry) => entry.root !== root,
     );
   }
-  if (!ledger.teamSkills.length) {
-    delete ledger.teamSkills;
-    await noteTeamSkills(null, []);
-  }
+  if (!ledger.teamSkills.length) delete ledger.teamSkills;
+  await noteTeamSkills(null, []);
   return messages;
 }

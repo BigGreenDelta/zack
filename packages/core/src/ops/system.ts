@@ -1515,7 +1515,6 @@ const revert = defineOp({
         ),
       );
     const { event, author } = found(row, "Event");
-    if (event.entityId === agentRulesId) return undoAgentRules(ctx, event);
     if (ctx.actor.kind === "agent" && delegatedTaskOwner(event))
       forbidden("Only humans can undo a delegated task write.");
     // A meeting has its own delete; its records are not undone one by one.
@@ -1549,6 +1548,8 @@ const revert = defineOp({
       if (!result) throw new Error("Missing revert audit record.");
       return { id: result.id, revertsId: id, ...outcome };
     }
+    if (event.entityId === agentRulesId)
+      return { id: await undoAgentRules(ctx, event), revertsId: id };
     if (ctx.actor.kind === "agent")
       for (const change of event.changes) {
         if (change.entity !== "doc") continue;

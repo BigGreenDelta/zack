@@ -2,8 +2,10 @@ import {
   mkdir,
   mkdtemp,
   readFile,
+  rename,
   rm,
   stat,
+  symlink,
   writeFile,
 } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
@@ -171,4 +173,144 @@ it("tells a new session when the installed team skills are old, not when a perso
   expect(await notice()).toContain("`zack skills install --team`");
   await team();
   expect(await notice()).toBeUndefined();
+});
+
+it("leaves out playbooks with the name of a built-in skill, and says so", async () => {
+  const { team } = await setup(["claude-code"]);
+  const { billing } = skills;
+  skills = { zack: billing, "zack-plan": billing };
+  const line =
+    "Team skills left out, Zack has its own with this name: zack, zack-plan.";
+  expect(await team()).toEqual([line]);
+  skills.billing = billing;
+  const changes = await team();
+  expect(changes).toContain(line);
+  expect(changes.join("\n")).toContain("installed · billing ·");
+  await expect(
+    stat(join(home, ".claude/skills/zack-team/zack")),
+  ).rejects.toThrow();
+  const { runSkillsCommand } = await import("./skills-command.ts");
+  const manual = ["install", "--team", "--client", "claude-code"];
+  expect((await runSkillsCommand(manual, { json: false })).text).toContain(
+    line,
+  );
+});
+
+it("names a person's own skill with the name of a team skill", async () => {
+  const { team } = await setup(["claude-code", "codex"]);
+  skills["3d-print"] = { "SKILL.md": "Level the bed\n" };
+  const own = [
+    ".claude/skills/billing/SKILL.md",
+    ".agents/skills/3d-print/SKILL.md",
+  ].map((path) => join(home, path));
+  for (const path of own) {
+    await mkdir(dirname(path), { recursive: true });
+    await writeFile(path, "Mine");
+  }
+  const lines = (await team()).filter((line) => line.includes("same name"));
+  expect(lines).toHaveLength(2);
+  expect(lines[0]).toContain(`${own[0]} has the same name`);
+  expect(lines[1]).toContain(`${own[1]} has the same name`);
+  expect(await readFile(own[0], "utf8")).toBe("Mine");
+});
+
+it("removes the team skills of a program that is gone", async () => {
+  const { team } = await setup(["claude-code", "antigravity"]);
+  await team();
+  const { connectTeamSkills } = await import("./connect-team.ts");
+  const changes = await connectTeamSkills(credentials, ["antigravity"]);
+  expect(changes[0]).toBe(`Removed skill file ${join(home, claude)}.`);
+  expect(changes[1]).toContain("antigravity team skills · current");
+  expect(await read(claude)).toBeNull();
+});
+
+it("does not call the skills current when a folder is refused", async () => {
+  const { team } = await setup(["claude-code", "antigravity"]);
+  await mkdir(join(home, ".claude/skills"), { recursive: true });
+  await symlink(home, join(home, ".claude/skills/zack-team"));
+  const changes = await team();
+  expect(changes[0]).toContain("Refusing symlinked");
+  expect(changes[1]).toContain("installed");
+  expect(await read(".config/zack/team-skills.json")).toBeNull();
+});
+
+it("lists the team skills of another workspace that it replaces", async () => {
+  const { team } = await setup(["claude-code"]);
+  await team();
+  skills = { travel: { "SKILL.md": "Book trains\n" } };
+  const { connectTeamSkills } = await import("./connect-team.ts");
+  const other = { ...credentials, url: "https://other.example.test" };
+  expect(await connectTeamSkills(other, ["claude-code"])).toContain(
+    `Replaced the team skills of ${credentials.url} in ${join(home, ".claude/skills/zack-team")}: billing.`,
+  );
+  expect(await connectTeamSkills(other, ["claude-code"])).toHaveLength(1);
+});
+
+it("still owns the team skills of a program whose folder was away for a while", async () => {
+  const { team, remove } = await setup(["claude-code", "antigravity"]);
+  await team();
+  const { connectTeamSkills } = await import("./connect-team.ts");
+  await rename(join(home, ".claude"), join(home, "away"));
+  await connectTeamSkills(credentials, ["antigravity"]);
+  await rename(join(home, "away"), join(home, ".claude"));
+  expect(await remove()).toContain(`Removed skill file ${join(home, claude)}.`);
+  expect(await read(claude)).toBeNull();
+  expect(await read(".config/zack/team-skills.json")).toBeNull();
+});
+
+it("does not remove team skills through a link", async () => {
+  const { team, remove } = await setup(["claude-code", "antigravity"]);
+  await team();
+  const root = join(home, ".claude/skills/zack-team");
+  await rename(root, join(home, "moved"));
+  await symlink(join(home, "moved"), root);
+  const { connectTeamSkills } = await import("./connect-team.ts");
+  const line = `claude-code team skills · Refusing symlinked team skill path ${root}.`;
+  const changes = await connectTeamSkills(credentials, ["antigravity"]);
+  expect(changes.filter((change) => change === line)).toHaveLength(1);
+  expect((await remove()).filter((change) => change === line)).toHaveLength(1);
+  expect(await read("moved/billing/SKILL.md")).toBe(
+    "Send invoices on Friday\n",
+  );
+});
+
+it("counts the other programs before it calls the computer current or empty", async () => {
+  const { runSkillsCommand } = await import("./skills-command.ts");
+  const { teamSkillsNotice } = await import("./team-notice.ts");
+  const run = async (action: string, client: string) =>
+    (
+      await runSkillsCommand([action, "--team", "--client", client], {
+        json: false,
+      })
+    ).text;
+  const notice = () => teamSkillsNotice(AbortSignal.timeout(3_000));
+  const receipt = () => read(".config/zack/team-skills.json");
+  await run("install", "claude-code");
+  await run("install", "codex");
+  skills.billing["SKILL.md"] = "Send invoices on Monday\n";
+  const codex = join(home, ".codex/skills/zack-team");
+  expect(await run("install", "claude-code")).toContain(
+    `The team skills in ${codex} have another version. Update them with \`zack skills install --team --client codex\`.`,
+  );
+  expect(await notice()).toContain("out of date");
+  expect(await run("install", "codex")).not.toContain("another version");
+  expect(await notice()).toBeUndefined();
+  await run("uninstall", "claude-code");
+  expect(await receipt()).not.toBeNull();
+  skills.billing["SKILL.md"] = "Send invoices on Tuesday\n";
+  expect(await notice()).toContain("out of date");
+  await run("uninstall", "codex");
+  expect(await receipt()).toBeNull();
+});
+
+it("counts the folder of a program only connect knows", async () => {
+  const { team, remove } = await setup(["antigravity"]);
+  await team();
+  const { runSkillsCommand } = await import("./skills-command.ts");
+  const manual = ["install", "--team", "--client", "claude-code"];
+  skills.billing["SKILL.md"] = "Send invoices on Monday\n";
+  const { text } = await runSkillsCommand(manual, { json: false });
+  expect(text).toContain("another version. Update them with `zack connect`.");
+  await remove();
+  expect(await read(".config/zack/team-skills.json")).not.toBeNull();
 });

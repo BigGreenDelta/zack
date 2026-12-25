@@ -168,4 +168,38 @@ it("cuts only what a harness would drop, at a line, and says so", () => {
   const cut = withAgentRules("Manual", rules, 500);
   expect(cut.length).toBeLessThanOrEqual(500);
   expect(cut).toMatch(/One short rule\.\n\(Cut here\. .*`zack prime`\.\)$/);
+  // Every length: whole lines only, also when the limit is right at their end.
+  for (let limit = 200; limit < 240; limit++) {
+    const lines = withAgentRules("Manual", rules, limit).split("\n").slice(4);
+    expect(lines.pop()).toMatch(/^\(Cut here/);
+    expect(new Set(lines)).toEqual(new Set(["One short rule."]));
+  }
+  // A rule that does not fit is left out whole.
+  const long = withAgentRules(
+    "Manual",
+    `## Rules\n\n${"word ".repeat(99)}`,
+    300,
+  );
+  expect(long).toMatch(/^Manual\n\n## Rules\n\(Cut here/);
+});
+
+it("is not saved over a newer text without a word", async () => {
+  await set("Mine.");
+  await set("Newer.");
+  const save = (text: string, replaces: string) =>
+    callOp(as(boss), "agent.rules", { text, replaces });
+  await expect(save("Older draft.", "Mine.")).rejects.toMatchObject({
+    code: "conflict",
+  });
+  expect(await current()).toBe("Newer.");
+  // The same text twice is no conflict.
+  expect((await save("Newer.", "Mine.")).text).toBe("Newer.");
+  expect((await save("Older draft.", "Newer.")).text).toBe("Older draft.");
+});
+
+it("keeps no control characters but line breaks and tabs", async () => {
+  await set(
+    "\u001b[31mRed\u0007\u0000\r\n\tIndented\u009b \u{1f680} für alle\u007f",
+  );
+  expect(await current()).toBe("[31mRed\n\tIndented \u{1f680} für alle");
 });

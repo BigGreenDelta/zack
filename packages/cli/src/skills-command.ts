@@ -22,7 +22,6 @@ import {
 } from "./session-hooks.ts";
 import {
   type BundledSkillSet,
-  bundledSkillSet,
   changeSkillSet,
   computeSkillSetDigest,
   inspectSkillSet,
@@ -33,6 +32,13 @@ import {
   skillSetClients,
   skillsRootFor,
 } from "./skill-set.ts";
+import {
+  leftOutLines,
+  otherWorkspaceLines,
+  readTeamLedger,
+  sameNameLines,
+  withoutBuiltIns,
+} from "./team-names.ts";
 import { noteTeamSkills } from "./team-notice.ts";
 
 export type SkillsCommandOutput = {
@@ -478,7 +484,8 @@ export async function teamManifest(given?: Credentials) {
       throw new Error("Invalid team skill or file path.");
     seen.add(skill.slug);
   }
-  return { auth, manifest };
+  const { skills, leftOut } = withoutBuiltIns(manifest.skills);
+  return { auth, manifest: { ...manifest, skills }, leftOut };
 }
 
 // The bundled ledger requires names starting with a letter. Escape digit-leading
@@ -519,21 +526,27 @@ async function runTeamCommand(
     return {
       data: dryRun ? { dryRun, action, clients, skills } : source?.manifest,
       summary,
-      text: [summary, ...lines].join("\n"),
+      text: [summary, ...lines, ...leftOutLines(source?.leftOut ?? [])].join(
+        "\n",
+      ),
       next: ["zack skills install --team"],
       ok: true,
     };
   }
 
   const team = await teamBundle(source);
-  const results: SkillSetClientResult[] = [];
+  const results: TeamResult[] = [];
   for (const client of clients)
     results.push(await applyTeam(client, await teamRoot(client), team));
-  await noteTeamSkills(source, results);
+  const others = await noteTeamSkills(source, results, team.bundle.version);
   return {
     data: results,
     summary: "Team skill status.",
-    text: results.map(formatClientResult).join("\n"),
+    text: [
+      ...results.flatMap((row) => [formatClientResult(row), ...row.notes]),
+      ...leftOutLines(source?.leftOut ?? []),
+      ...others,
+    ].join("\n"),
     next: ["zack skills doctor"],
     ok: results.every((row) => row.state !== "failed"),
   };
@@ -545,8 +558,9 @@ export async function teamBundle(source: TeamSource | null) {
   const skills = source?.manifest.skills ?? [];
   // Isolate team ownership from the bundled installer and its automatic updates.
   // Its validator requires a base entry, which is excluded from the selection.
+  // It is empty, so the version depends on the team skills alone, not on the CLI.
   const entries: BundledSkillSet["skills"] = {
-    zack: bundledSkillSet().skills.zack,
+    zack: { name: "zack", description: "", files: { "SKILL.md": "" } },
   };
   const only = skills.map((skill) => localName(skill.slug));
   if (source)
@@ -577,21 +591,32 @@ export async function teamBundle(source: TeamSource | null) {
     skills: entries,
     prompts: {},
   };
-  return { only, bundle, url: source?.auth.url };
+  const slugs = skills.map(({ slug }) => slug);
+  return { only, bundle, url: source?.auth.url, slugs };
 }
+
+export type TeamResult = SkillSetClientResult & { notes: string[] };
 
 export async function applyTeam(
   client: SkillSetClient,
   root: string,
-  { only, bundle, url }: Awaited<ReturnType<typeof teamBundle>>,
-) {
+  { only, bundle, url, slugs }: Awaited<ReturnType<typeof teamBundle>>,
+): Promise<TeamResult> {
+  const before = await readTeamLedger(root);
   const [result] = await changeSkillSet(
     only.length ? "install" : "uninstall",
     url,
     [client],
     { root, bundle, only, checkServer: false },
   );
-  return result;
+  if (result.state === "failed") return { ...result, notes: [] };
+  return {
+    ...result,
+    notes: [
+      ...otherWorkspaceLines(root, before, url),
+      ...(await sameNameLines(client, root, slugs)),
+    ],
+  };
 }
 
 async function inspectTeam(clients: SkillSetClient[]) {
