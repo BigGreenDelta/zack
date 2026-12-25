@@ -9,8 +9,8 @@
     "de": "Schreib deinem Agent aus Telegram und beantworte dort deinen Posteingang."
   },
   "line.privacy": {
-    "en": "Whoever has access to the server can read these messages, in the database, in its backups and on their way through the bot; other members cannot read them in Zack.",
-    "de": "Wer Zugang zum Server hat, kann diese Nachrichten lesen, in der Datenbank, in ihren Backups und auf dem Weg durch den Bot; andere Mitglieder können sie in Zack nicht lesen."
+    "en": "Whoever has access to the server can read these messages, in the database, in its backups and on their way through the bot. A workspace owner can get to them too; other members cannot.",
+    "de": "Wer Zugang zum Server hat, kann diese Nachrichten lesen, in der Datenbank, in ihren Backups und auf dem Weg durch den Bot. Auch ein Inhaber des Workspaces kann an sie herankommen; andere Mitglieder nicht."
   },
   "line.noBot": {
     "en": "The bot of this workspace is not running yet. A workspace owner sets it up.",
@@ -60,11 +60,15 @@
   "line.morningAt": { "en": "Sent at", "de": "Kommt um" },
   "line.bot": { "en": "Telegram bot", "de": "Telegram-Bot" },
   "line.botHint": {
-    "en": "The credential the bot signs in with. It opens nothing but the Telegram line.",
-    "de": "Der Schlüssel, mit dem sich der Bot anmeldet. Er öffnet nur die Verbindung zu Telegram."
+    "en": "The credential the bot signs in with. It opens nothing but the Telegram line, but there it reads and writes for every connected member.",
+    "de": "Der Schlüssel, mit dem sich der Bot anmeldet. Er öffnet nur die Verbindung zu Telegram, liest und schreibt dort aber für jedes verbundene Mitglied."
   },
   "line.botMake": { "en": "Create credential", "de": "Schlüssel erstellen" },
   "line.botReplace": { "en": "Replace credential", "de": "Schlüssel ersetzen" },
+  "line.botReplaceHint": {
+    "en": "Replacing it disconnects Telegram for everybody. Each member then connects again.",
+    "de": "Ein neuer Schlüssel trennt Telegram bei allen. Danach verbindet sich jedes Mitglied neu."
+  },
   "line.botNever": {
     "en": "Credential created {when}, not used yet.",
     "de": "Schlüssel erstellt {when}, noch nicht benutzt."

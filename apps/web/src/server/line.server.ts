@@ -105,7 +105,10 @@ async function body<T extends z.ZodType>(request: Request, shape: T) {
   const text = (await boundedBody(request, maxBody)).toString("utf8");
   let value: unknown;
   try {
-    value = JSON.parse(text);
+    // PostgreSQL stores no NUL character; without this it would be a 5xx.
+    value = JSON.parse(text, (_, part) =>
+      typeof part === "string" ? part.replaceAll("\0", "") : part,
+    );
   } catch {
     // i18n-ignore: stable agent or HTTP protocol text
     throw new OpError("validation", "Invalid JSON.");
@@ -159,11 +162,17 @@ async function botRoute(ctx: LineContext, request: Request, route: string) {
   if (!(await isLineCredential(ctx.db, credential))) throw noCredential();
   const { db } = ctx;
   const linked = (chat: Chat) => linkOfChat(ctx, chat);
+  /** Asks again: a body may arrive long after the credential was replaced. */
+  const read = async <T extends z.ZodType>(from: Request, shape: T) => {
+    const input = await body(from, shape);
+    if (!(await isLineCredential(db, credential))) throw noCredential();
+    return input;
+  };
   switch (route) {
     case "GET stream":
       return botStream(ctx, request, () => isLineCredential(db, credential));
     case "POST bot": {
-      const { username } = await body(
+      const { username } = await read(
         request,
         z.object({
           username: z
@@ -181,7 +190,7 @@ async function botRoute(ctx: LineContext, request: Request, route: string) {
       });
     }
     case "POST link": {
-      const { chat, ...input } = await body(request, chatAnd(linkInput));
+      const { chat, ...input } = await read(request, chatAnd(linkInput));
       const one = await linkChat(ctx, chat, input);
       const settings = await lineSettings(db, one);
       const { handle, name } = one.member;
@@ -191,7 +200,7 @@ async function botRoute(ctx: LineContext, request: Request, route: string) {
       });
     }
     case "POST unlink": {
-      const { chat } = await body(request, withChat);
+      const { chat } = await read(request, withChat);
       const one = await linked(chat).catch((error) => {
         if (error instanceof LineError) return undefined;
         throw error;
@@ -200,21 +209,21 @@ async function botRoute(ctx: LineContext, request: Request, route: string) {
       return ok({ unlinked: true });
     }
     case "POST send": {
-      const { chat, ...input } = await body(request, chatAnd(sendInput));
+      const { chat, ...input } = await read(request, chatAnd(sendInput));
       return ok(await sendToAgent(ctx, await linked(chat), input));
     }
     case "POST delivered": {
-      const { chat, id } = await body(request, chatAnd(byId));
+      const { chat, id } = await read(request, chatAnd(byId));
       await delivered(ctx, await linked(chat), id);
       return ok({ delivered: true });
     }
     case "POST agents": {
-      const { chat } = await body(request, withChat);
+      const { chat } = await read(request, withChat);
       const { link, member } = await linked(chat);
       return ok({ agents: await listAgents(db, member.id, link.agentId) });
     }
     case "POST settings": {
-      const { chat, set } = await body(
+      const { chat, set } = await read(
         request,
         chatAnd(z.object({ set: settingsInput.optional() })),
       );
@@ -226,15 +235,15 @@ async function botRoute(ctx: LineContext, request: Request, route: string) {
       return ok(await lineSettings(db, one));
     }
     case "POST today": {
-      const { chat } = await body(request, withChat);
+      const { chat } = await read(request, withChat);
       return ok(await lineToday(ctx, await linked(chat)));
     }
     case "POST cards": {
-      const { chat } = await body(request, withChat);
+      const { chat } = await read(request, withChat);
       return ok(await lineCards(ctx, await linked(chat)));
     }
     case "POST press": {
-      const { chat, ...press } = await body(request, chatAnd(pressInput));
+      const { chat, ...press } = await read(request, chatAnd(pressInput));
       return ok({
         result: await pressCard(ctx, await linked(chat), press, credential),
       });

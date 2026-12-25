@@ -14,6 +14,7 @@ import {
   dmChannel,
   markRelayRead,
   relayBodyLimit,
+  scrubSecrets,
   sendRelayMessage,
 } from "./relay.ts";
 import { timezone } from "./time/calendar.ts";
@@ -89,15 +90,28 @@ const hex = (text: string) => hashOf(text).toString("hex");
 
 const credentialPattern = /^zl_[A-Za-z0-9_-]{43}$/;
 
-/** Makes the credential, or replaces it: the old one ends with this. */
+/**
+ * Makes the credential, or replaces it. Whoever had the old one could name
+ * another bot and connect an account of their own, so everything made with it
+ * ends too: the bot's name, open codes and every link. Call it in a transaction.
+ */
 export async function makeLineCredential(db: Db, now: Date) {
   const credential = `zl_${randomBytes(32).toString("base64url")}`;
-  const values = { tokenHash: hex(credential), madeAt: now.toISOString() };
+  const values = {
+    tokenHash: hex(credential),
+    madeAt: now.toISOString(),
+    bot: null,
+    seenAt: null,
+  };
   await db
     .insert(ours.line)
     .values(values)
     .onConflictDoUpdate({ target: ours.line.id, set: values });
-  return credential;
+  await db.delete(ours.telegramCode);
+  const gone = await db
+    .delete(ours.telegramLink)
+    .returning({ actorId: ours.telegramLink.actorId });
+  return { credential, disconnected: gone.map(({ actorId }) => actorId) };
 }
 
 export async function readLine(db: Db) {
@@ -311,6 +325,7 @@ async function repeated(
   ctx: LineContext,
   senderId: string,
   marks: Record<string, string>,
+  recipientId?: string,
 ) {
   const since = new Date(+ctx.now - repeatDays * 86_400_000).toISOString();
   const [row] = await ctx.db
@@ -319,6 +334,7 @@ async function repeated(
     .where(
       and(
         eq(s.relayMessage.senderId, senderId),
+        recipientId ? eq(s.relayMessage.recipientId, recipientId) : undefined,
         sql`${s.relayMessage.createdAt} > ${since}::timestamptz`,
         sql`${s.relayMessage.metadata} @> ${JSON.stringify(marks)}::text::jsonb`,
       ),
@@ -340,7 +356,8 @@ async function store(
       { ...ctx, actor: from, via: via as OpContext["via"] },
       {
         channel: dmChannel(from.id, to),
-        body: input.text,
+        // "[redacted]" can be longer than what it replaces.
+        body: scrubSecrets(input.text).slice(0, relayBodyLimit),
         replyToId: input.replyTo,
         metadata: { ref: input.ref, ...(input.link && { link: input.link }) },
       },
@@ -461,15 +478,17 @@ export function sendToPerson(
       .select()
       .from(ours.telegramLink)
       .where(eq(ours.telegramLink.actorId, person.id));
-    const before = await repeated(ctx, agent.id, {
-      via: fromListener,
-      ref: input.ref,
-    });
+    const before = await repeated(
+      ctx,
+      agent.id,
+      { via: fromListener, ref: input.ref },
+      person.id,
+    );
     const { id } =
       before ??
       (await store(
-        // Telegram tells this person already; no second push.
-        link ? { ...ctx, push: silent } : ctx,
+        // Telegram tells this person already; no second push, unless the bot is away.
+        link && lineOpen.bot ? { ...ctx, push: silent } : ctx,
         agent,
         person.id,
         fromListener,

@@ -1,5 +1,5 @@
 // biome-ignore-all lint/suspicious/noExplicitAny: what came over the wire, as each test expects it
-import type { Db, EventBus } from "@zack/core";
+import type { Db, EventBus, OpContext } from "@zack/core";
 import { expect } from "vitest";
 import { createLineHandler } from "./line.server";
 
@@ -9,7 +9,9 @@ export type Answer = { status: number; data: any; error: any };
 const origin = "https://zack.example.test";
 export const chat = (id: string) => ({ kind: "private", id });
 
-export function doorOf(runtime: () => { db: Db; bus: EventBus }) {
+export function doorOf(
+  runtime: () => { db: Db; bus: EventBus; push?: OpContext["push"] },
+) {
   const line = createLineHandler(async () => runtime());
   const request = (
     token: string | null,

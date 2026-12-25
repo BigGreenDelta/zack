@@ -9963,7 +9963,7 @@ pub fn line_agent_online_in<T0: std::fmt::Display>(l: Lang, v_name: T0) -> Strin
 pub fn line_agent_online<T0: std::fmt::Display>(v_name: T0) -> String { line_agent_online_in(lang(), v_name) }
 pub fn line_bot_in(l: Lang) -> &'static str { match l { Lang::En => "Telegram bot", Lang::De => "Telegram-Bot" } }
 pub fn line_bot() -> &'static str { line_bot_in(lang()) }
-pub fn line_bot_hint_in(l: Lang) -> &'static str { match l { Lang::En => "The credential the bot signs in with. It opens nothing but the Telegram line.", Lang::De => "Der Schlüssel, mit dem sich der Bot anmeldet. Er öffnet nur die Verbindung zu Telegram." } }
+pub fn line_bot_hint_in(l: Lang) -> &'static str { match l { Lang::En => "The credential the bot signs in with. It opens nothing but the Telegram line, but there it reads and writes for every connected member.", Lang::De => "Der Schlüssel, mit dem sich der Bot anmeldet. Er öffnet nur die Verbindung zu Telegram, liest und schreibt dort aber für jedes verbundene Mitglied." } }
 pub fn line_bot_hint() -> &'static str { line_bot_hint_in(lang()) }
 pub fn line_bot_make_in(l: Lang) -> &'static str { match l { Lang::En => "Create credential", Lang::De => "Schlüssel erstellen" } }
 pub fn line_bot_make() -> &'static str { line_bot_make_in(lang()) }
@@ -9978,6 +9978,8 @@ pub fn line_bot_online_in<T0: std::fmt::Display>(l: Lang, v_bot: T0) -> String {
 pub fn line_bot_online<T0: std::fmt::Display>(v_bot: T0) -> String { line_bot_online_in(lang(), v_bot) }
 pub fn line_bot_replace_in(l: Lang) -> &'static str { match l { Lang::En => "Replace credential", Lang::De => "Schlüssel ersetzen" } }
 pub fn line_bot_replace() -> &'static str { line_bot_replace_in(lang()) }
+pub fn line_bot_replace_hint_in(l: Lang) -> &'static str { match l { Lang::En => "Replacing it disconnects Telegram for everybody. Each member then connects again.", Lang::De => "Ein neuer Schlüssel trennt Telegram bei allen. Danach verbindet sich jedes Mitglied neu." } }
+pub fn line_bot_replace_hint() -> &'static str { line_bot_replace_hint_in(lang()) }
 pub fn line_connect_in(l: Lang) -> &'static str { match l { Lang::En => "Connect Telegram", Lang::De => "Telegram verbinden" } }
 pub fn line_connect() -> &'static str { line_connect_in(lang()) }
 #[allow(unused_variables)]
@@ -10023,7 +10025,7 @@ pub fn line_open() -> &'static str { line_open_in(lang()) }
 #[allow(unused_variables)]
 pub fn line_open_hint_in<T0: std::fmt::Display>(l: Lang, v_minutes: T0) -> String { match l { Lang::En => ["Press Start in Telegram. The link works once and for ".to_string(), v_minutes.to_string(), " minutes. It is only for you: whoever uses it writes in your name.".to_string()].concat(), Lang::De => ["Drück in Telegram auf Start. Der Link gilt einmal und ".to_string(), v_minutes.to_string(), " Minuten lang. Er ist nur für dich: Wer ihn benutzt, schreibt in deinem Namen.".to_string()].concat() } }
 pub fn line_open_hint<T0: std::fmt::Display>(v_minutes: T0) -> String { line_open_hint_in(lang(), v_minutes) }
-pub fn line_privacy_in(l: Lang) -> &'static str { match l { Lang::En => "Whoever has access to the server can read these messages, in the database, in its backups and on their way through the bot; other members cannot read them in Zack.", Lang::De => "Wer Zugang zum Server hat, kann diese Nachrichten lesen, in der Datenbank, in ihren Backups und auf dem Weg durch den Bot; andere Mitglieder können sie in Zack nicht lesen." } }
+pub fn line_privacy_in(l: Lang) -> &'static str { match l { Lang::En => "Whoever has access to the server can read these messages, in the database, in its backups and on their way through the bot. A workspace owner can get to them too; other members cannot.", Lang::De => "Wer Zugang zum Server hat, kann diese Nachrichten lesen, in der Datenbank, in ihren Backups und auf dem Weg durch den Bot. Auch ein Inhaber des Workspaces kann an sie herankommen; andere Mitglieder nicht." } }
 pub fn line_privacy() -> &'static str { line_privacy_in(lang()) }
 pub fn line_title_in(l: Lang) -> &'static str { match l { Lang::En => "Telegram", Lang::De => "Telegram" } }
 pub fn line_title() -> &'static str { line_title_in(lang()) }

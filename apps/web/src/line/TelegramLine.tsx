@@ -313,6 +313,11 @@ export function TelegramBot() {
           <span className="block text-meta text-text-2">
             {t("line.botHint")}
           </span>
+          {madeAt && (
+            <span className="mt-1 block text-meta text-text-2">
+              {t("line.botReplaceHint")}
+            </span>
+          )}
           {status && (
             <span className="mt-1 block text-[13px] text-text-3">{status}</span>
           )}

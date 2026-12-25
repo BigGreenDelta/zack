@@ -754,7 +754,7 @@ export interface Zack {
     update(input?: { "agent"?: string | null; "from"?: string; "to"?: string; "morning"?: string | null; "timeZone"?: string; }): Promise<{ "agent": null | string; "from": string; "to": string; "morning": null | string; "timeZone": string; "language": "en" | "de"; }>;
     /** Signed-in app only. End my Telegram connection at once. */
     disconnect(input?: Record<string, never>): Promise<{ "account": null; }>;
-    /** Workspace owner only, in the signed-in app. Make the credential of the Telegram bot, shown once. It replaces the one before. */
+    /** Workspace owner only, in the signed-in app. Make the credential of the Telegram bot, shown once. It replaces the one before and disconnects every member. */
     credential(input?: Record<string, never>): Promise<{ "secret": string; }>;
   };
   readonly group: {

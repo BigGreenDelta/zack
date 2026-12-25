@@ -157,7 +157,7 @@ const credential = defineOp({
   name: "line.credential",
   mcp: "code-only",
   summary:
-    "Workspace owner only, in the signed-in app. Make the credential of the Telegram bot, shown once. It replaces the one before.",
+    "Workspace owner only, in the signed-in app. Make the credential of the Telegram bot, shown once. It replaces the one before and disconnects every member.",
   kind: "write",
   input: z.strictObject({}),
   async handler(ctx) {
@@ -166,7 +166,7 @@ const credential = defineOp({
       forbidden(
         "Only a workspace owner can make the credential of the Telegram bot.",
       );
-    const secret = await server(ctx, () => makeLineCredential(ctx.db, ctx.now));
+    const made = await server(ctx, () => makeLineCredential(ctx.db, ctx.now));
     // For the owners' history; there is nothing to undo and nothing secret in it.
     const audience = await workspaceOwners(ctx.db);
     const entry = {
@@ -197,9 +197,10 @@ const credential = defineOp({
       id: entry.id,
       op: "line.credential",
       actorId: ctx.actor.id,
-      audience,
+      // Whoever was connected sees in their settings that it ended.
+      audience: [...new Set([...audience, ...made.disconnected])],
     });
-    return { secret };
+    return { secret: made.credential };
   },
 });
 

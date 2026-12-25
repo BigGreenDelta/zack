@@ -30,7 +30,10 @@ import { chat, doorOf, quiet } from "./line-test";
  * The messages go through the author's relay, so this also fails when an
  * update takes the relay away.
  */
-const state = vi.hoisted(() => ({ runtime: undefined as unknown }));
+const state = vi.hoisted(() => ({
+  runtime: undefined as unknown,
+  push: undefined as OpContext["push"],
+}));
 vi.mock("./runtime.server", () => ({ getRuntime: async () => state.runtime }));
 
 let database: Awaited<ReturnType<typeof createTestDb>>;
@@ -38,7 +41,11 @@ let bus: EventBus;
 let credential: string;
 const actors: Record<string, Actor> = {};
 const tokens: Record<string, string> = {};
-const { post, listen, request } = doorOf(() => ({ db: database.db, bus }));
+const { post, listen, request } = doorOf(() => ({
+  db: database.db,
+  bus,
+  push: state.push,
+}));
 
 const ctx = (who: string, more: Partial<OpContext> = {}): OpContext => ({
   db: database.db,
@@ -141,6 +148,7 @@ beforeEach(async () => {
   });
 }, 60_000);
 afterEach(async () => {
+  state.push = undefined;
   lineTiming.awayMs = 10_000;
   lineHeartbeat.ms = 20_000;
   await database.close();
@@ -622,6 +630,15 @@ it("ends for a member who is switched off, for good", async () => {
   await stream.close();
 });
 
+it("ends for a member who was switched off while the bot was away", async () => {
+  await connect("mia", miasChat);
+  for (const disabled of [true, false])
+    await op("ada", "actor.update", { handle: "mia", disabled });
+  expect(await bot("agents", { chat: chat(miasChat) })).toMatchObject(
+    refusedWith(403, "not_linked"),
+  );
+});
+
 it("ends an old credential with a new one, made by the owner alone", async () => {
   const stream = await listen(credential, "stream");
   const old = credential;
@@ -654,8 +671,10 @@ it("ends an old credential with a new one, made by the owner alone", async () =>
     refusedWith(401, "credential"),
   );
   expect((await request(old, "stream")).status).toBe(401);
-  // The bot of before is still known, so nobody has to connect again.
-  expect((await op("ada", "line.show", {})).bot).toBe("example_zack_bot");
+  expect((await op("ada", "line.show", {})).credential).toMatchObject({
+    connected: false,
+    seenAt: null,
+  });
   // Undo does not bring an old one back.
   const { rows } = (await database.db.execute(
     sql`select id from event where op = 'line.credential' order by at desc limit 1`,
@@ -674,6 +693,142 @@ it("ends an old credential with a new one, made by the owner alone", async () =>
     expect(kept).not.toContain(secret);
     expect(events).not.toContain(secret);
   }
+});
+
+it("leaves nothing to whoever had a replaced credential", async () => {
+  await connect("mia", miasChat);
+  await connect("leo", leosChat);
+  // With only the stolen credential: Mia out, another bot's name, her new code.
+  await bot("unlink", { chat: chat(miasChat) });
+  await bot("bot", { username: "thief_bot" });
+  const thief = chat("700100666");
+  const { link } = await op("mia", "line.connect", {});
+  expect(link).toContain("https://t.me/thief_bot?");
+  expect(
+    (await bot("link", { chat: thief, code: codeOf(link), name: "Mia" }))
+      .status,
+  ).toBe(200);
+  const spare = await newCode("leo");
+
+  // Two calls of the thief that wait with their body until it is replaced.
+  const old = credential;
+  const late = ["bot", "link"].map((path) => {
+    let send = (_: unknown) => {};
+    const body = new ReadableStream({
+      start(controller) {
+        send = (value) => {
+          controller.enqueue(new TextEncoder().encode(JSON.stringify(value)));
+          controller.close();
+        };
+      },
+    });
+    const answer = request(old, path, "", {
+      body,
+      duplex: "half",
+    } as RequestInit);
+    return { answer, send };
+  });
+  await quiet();
+  const events: LiveEvent[] = [];
+  bus.subscribe((event) => events.push(event));
+  credential = (await op("ada", "line.credential", {})).secret;
+  // The apps of everybody who was connected look again.
+  expect(
+    events.find((event) => event.op === "line.credential")?.audience?.sort(),
+  ).toEqual([actors.ada.id, actors.mia.id, actors.leo.id].sort());
+
+  // Until the real bot is back nobody can connect, and nobody is.
+  for (const who of ["mia", "leo"])
+    expect(await op(who, "line.show", {})).toMatchObject({
+      bot: null,
+      account: null,
+    });
+  await expect(op("mia", "line.connect", {})).rejects.toMatchObject({
+    code: "conflict",
+  });
+  await bot("bot", { username: "example_zack_bot" });
+  const code = await newCode("mia");
+  late[0].send({ username: "thief_bot" });
+  late[1].send({ chat: thief, code, name: "Mia" });
+  for (const { answer } of late) expect((await answer).status).toBe(401);
+  expect((await op("mia", "line.show", {})).bot).toBe("example_zack_bot");
+
+  for (const one of [thief, chat(miasChat), chat(leosChat)])
+    expect(await bot("cards", { chat: one })).toMatchObject(
+      refusedWith(403, "not_linked"),
+    );
+  expect(
+    await bot("link", { chat: thief, code: spare, name: "Leo" }),
+  ).toMatchObject(refusedWith(404, "code"));
+  const stream = await listen(credential, "stream");
+  expect(stream.of("ready")[0].chats).toEqual([]);
+  await stream.close();
+  // Members connect again as before.
+  expect(
+    (await bot("link", { chat: chat(miasChat), code, name: "Mia" })).status,
+  ).toBe(200);
+});
+
+it("stores texts the database or the limit would refuse", async () => {
+  await connect("mia", miasChat);
+  const desk = await agentStream("desk");
+  const stream = await listen(credential, "stream");
+  const mia = chat(miasChat);
+  const send = (ref: string, text: string) =>
+    bot("send", { chat: mia, ref, text });
+  const answer = (ref: string, text: string) =>
+    post(tokens.desk, "agent/answer", { ref, text });
+  // A NUL character is left out, on both sides.
+  expect((await send("1", "a\0b")).status).toBe(200);
+  expect((await answer("1", "c\0d")).status).toBe(200);
+  await desk.until(() => desk.texts().length === 1);
+  await stream.until(() => stream.texts().length === 1);
+  expect([desk.texts(), stream.texts()]).toEqual([["ab"], ["cd"]]);
+  for (const say of [send, answer])
+    expect(await say("2", "\0")).toMatchObject(refusedWith(422, "input"));
+  // "[redacted]" is longer than this password.
+  const long = `${"x".repeat(3980)} http://a:b@example`;
+  expect((await answer("3", long)).status).toBe(200);
+  await stream.until(() => stream.texts().length === 2);
+  expect(stream.texts()[1]).toHaveLength(4000);
+  expect(stream.texts()[1]).not.toContain("a:b");
+  await Promise.all([desk.close(), stream.close()]);
+});
+
+it("does not take a new person's answer for a repeated one", async () => {
+  const answer = async () =>
+    (await post(tokens.desk, "agent/answer", { ref: "same", text: "Hi" })).data;
+  const first = await answer();
+  expect((await answer()).id).toBe(first.id);
+  await database.db
+    .update(schema.actor)
+    .set({ ownerId: actors.leo.id })
+    .where(eq(schema.actor.id, actors.desk.id));
+  expect((await answer()).id).not.toBe(first.id);
+});
+
+it("leaves web push to Telegram only while the bot is there", async () => {
+  await connect("mia", miasChat);
+  await database.db.insert(schema.pushSubscription).values({
+    actorId: actors.mia.id,
+    endpoint: "https://web.push.apple.com/invented",
+    p256dh: "invented",
+    auth: "invented",
+    device: "Browser",
+  });
+  const pushed = vi.fn(async () => 201);
+  state.push = {
+    publicKey: "invented",
+    origin: "https://zack.example.test",
+    send: pushed,
+  };
+  const stream = await listen(credential, "stream");
+  await post(tokens.desk, "agent/answer", { ref: "1", text: "One" });
+  await quiet();
+  expect(pushed).not.toHaveBeenCalled();
+  await stream.close();
+  await post(tokens.desk, "agent/answer", { ref: "2", text: "Two" });
+  await vi.waitFor(() => expect(pushed).toHaveBeenCalledTimes(1));
 });
 
 it("brings the day and the cards of the member, and presses as them", async () => {

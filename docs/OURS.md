@@ -143,8 +143,9 @@ A member chats with their own agent from Telegram and answers their inbox there.
 | Tables | `ours_line`, `ours_telegram_link`, `ours_telegram_code`, `ours_line_agent` |
 | Tests | `line.test.ts`, `line-hidden.test.ts` and `bot-token.test.ts` in `apps/web/src/server` |
 
-- The bot signs in with a credential of its own, `zl_...`. The workspace owner makes it under Settings, Workspace, "Telegram bot". It is shown once, only its hash is stored, and a new one ends the old one at once. It is refused everywhere outside `/api/v1/line/`; `bot-token.test.ts` calls every route of the app with it, also one the author adds later.
-- What a stolen credential is worth: the messages and open cards of every connected member, answers in their name, and through a message their agent, with that person's rights. Replace a lost one at once.
+- The bot signs in with a credential of its own, `zl_...`. The workspace owner makes it under Settings, Workspace, "Telegram bot". It is shown once, only its hash is stored. It is refused everywhere outside `/api/v1/line/`; `bot-token.test.ts` calls every route of the app with it, also one the author adds later.
+- What a stolen credential is worth: the messages and open cards of every connected member, answers in their name, and through a message their agent, with that person's rights. It can also name another bot and so connect an account of the thief. Replace a lost one at once.
+- A new credential ends the old one and everything made with it, in one transaction: the name of the bot, open links to connect and every connected account. So nobody who had the old one stays connected. Each member connects again and sets their hours and agent again, also after a routine replacement; the settings say so beside the button.
 - A member connects with a link that works once and for 10 minutes. A notice in their inbox names the account. Disconnecting, switching the member off or removing them ends it at once, and switching them on again does not bring it back.
 - An agent listens with its own sign-in. A member's message reaches only an agent that belongs to them, and an agent reaches only its own person: its route has no field for a recipient.
 - Every call of the bot runs as the connected member, so hidden projects stay hidden. The buttons may do what a token "Only my inbox" may do, no more (`acl/tokens.ts`), and history names "Telegram" beside them.
@@ -152,7 +153,7 @@ A member chats with their own agent from Telegram and answers their inbox there.
 - How far each side has read is kept in Zack. After a restart the bot and the listener get everything they have not confirmed again.
 - A message to an agent is also a signal for its other open sessions, as any direct message is. So a session that waits with `zack wait` may see it too.
 - Open streams are kept in memory. The line needs one Zack server, not several behind a balancer.
-- Whoever has access to the server can read the messages in the database and its backups. The settings page says so.
+- Whoever has access to the server can read the messages in the database and its backups. A workspace owner can get to them without that: they may make a token for any agent, also for one of another member, and a new credential for the bot. Other members cannot. The settings page says so.
 - The log gets the name of an error, never a text, a code or the credential.
 
 ## Team skills on connect
