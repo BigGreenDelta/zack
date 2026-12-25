@@ -7,6 +7,7 @@ import { inboxSetting } from "../db/schema-ours.ts";
 import { conflict } from "../errors.ts";
 import { languageOfActor } from "../language.ts";
 import type { ReportCard } from "../page-cards.ts";
+import { fieldLimits } from "../text-limits.ts";
 import { defineOp, idempotencyKey, type OpContext } from "./define.ts";
 import { human, slug } from "./fields.ts";
 import {
@@ -205,14 +206,14 @@ const report = defineOp({
       .string()
       .trim()
       .min(1)
-      .max(600)
+      .max(fieldLimits.pageReport)
       .describe("What is missing or wrong."),
     doc: slug.optional(),
     looked: z
       .string()
       .trim()
       .min(1)
-      .max(400)
+      .max(fieldLimits.pageReportLooked)
       .optional()
       .describe("Where you looked: searches, pages, files."),
     idempotencyKey: idempotencyKey.optional(),

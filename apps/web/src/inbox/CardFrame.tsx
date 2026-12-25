@@ -60,7 +60,7 @@ export function CardFrame({
   const kind = sender?.kind ?? card.from?.kind ?? null;
   const agent = kind === "agent";
   const project = card.project ? projects.bySlug.get(card.project) : undefined;
-  const hasDetail = !!card.detail;
+  const hasDetail = !!card.detail && !card.unfolded;
   // Requests can contain whole key collections. Keep the decision buttons
   // together outside a single scrolling region, even on a short phone.
   const request = card.type === "request";

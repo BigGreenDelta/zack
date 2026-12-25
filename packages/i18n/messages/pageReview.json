@@ -19,10 +19,144 @@
     "en": "Weight: {weight}",
     "de": "Gewicht: {weight}"
   },
-  "pageReview.stepWho": { "en": "For: {who}", "de": "Für: {who}" },
-  "pageReview.stepDay": { "en": "Day {day}", "de": "Tag {day}" },
+  "pageReview.stepWho": {
+    "en": "For: {who}",
+    "de": "Für: {who}"
+  },
+  "pageReview.stepDay": {
+    "en": "Day {day}",
+    "de": "Tag {day}"
+  },
   "pageReview.stepApproval": {
     "en": "Needs approval",
     "de": "Braucht Freigabe"
+  },
+  "pageReview.unchangedLines": {
+    "en": "{count, plural, one {# unchanged line} other {# unchanged lines}}",
+    "de": "{count, plural, one {# unveränderte Zeile} other {# unveränderte Zeilen}}"
+  },
+  "pageReview.alreadyThere": {
+    "en": "The page already says this.",
+    "de": "So steht es schon auf der Seite."
+  },
+  "pageReview.showAll": {
+    "en": "Show everything",
+    "de": "Alles anzeigen"
+  },
+  "pageReview.showLess": {
+    "en": "Show less",
+    "de": "Weniger anzeigen"
+  },
+  "pageReview.pageChanged": {
+    "en": "The page changed after this was suggested. Accepting replaces the lines marked in red.",
+    "de": "Die Seite wurde nach diesem Vorschlag geändert. Übernehmen ersetzt die rot markierten Zeilen."
+  },
+  "pageReview.merges": {
+    "en": "Accepting also archives the page “{page}”.",
+    "de": "Übernehmen archiviert auch die Seite „{page}“."
+  },
+  "pageReview.suggestionEyebrow": {
+    "en": "Suggestion",
+    "de": "Vorschlag"
+  },
+  "pageReview.suggestionOf": {
+    "en": "Suggestion {number} of {count}",
+    "de": "Vorschlag {number} von {count}"
+  },
+  "pageReview.previewFailed": {
+    "en": "The difference could not be loaded. Open the page to decide.",
+    "de": "Der Unterschied konnte nicht geladen werden. Öffne die Seite, um zu entscheiden."
+  },
+  "pageReview.next": {
+    "en": "Next one",
+    "de": "Nächster"
+  },
+  "pageReview.openPage": {
+    "en": "Open page",
+    "de": "Seite öffnen"
+  },
+  "pageReview.report": {
+    "en": "Report missing or wrong",
+    "de": "Fehlendes oder Falsches melden"
+  },
+  "pageReview.reportLabel": {
+    "en": "What is missing or wrong?",
+    "de": "Was fehlt oder stimmt nicht?"
+  },
+  "pageReview.missingLabel": {
+    "en": "What were you looking for?",
+    "de": "Was hast du gesucht?"
+  },
+  "pageReview.reportMissing": {
+    "en": "Report that this is missing",
+    "de": "Melden, dass das fehlt"
+  },
+  "pageReview.searchedWiki": {
+    "en": "Wiki search for “{query}”",
+    "de": "Wiki-Suche nach „{query}“"
+  },
+  "pageReview.send": {
+    "en": "Send",
+    "de": "Senden"
+  },
+  "pageReview.reportSent": {
+    "en": "Sent to @{who}.",
+    "de": "An @{who} gesendet."
+  },
+  "pageReview.reportEyebrow": {
+    "en": "Missing or wrong",
+    "de": "Fehlt oder falsch"
+  },
+  "pageReview.reportedTimes": {
+    "en": "Reported {count} times, by {who}",
+    "de": "{count}-mal gemeldet, von {who}"
+  },
+  "pageReview.looked": {
+    "en": "Where they looked",
+    "de": "Wo gesucht wurde"
+  },
+  "pageReview.writeTask": {
+    "en": "Write a task",
+    "de": "Aufgabe anlegen"
+  },
+  "pageReview.taskTitle": {
+    "en": "Correct the page “{page}”",
+    "de": "Seite „{page}“ korrigieren"
+  },
+  "pageReview.taskTitleNoPage": {
+    "en": "Add to the wiki: {text}",
+    "de": "Im Wiki ergänzen: {text}"
+  },
+  "pageReview.taskWritten": {
+    "en": "Task written.",
+    "de": "Aufgabe angelegt."
+  },
+  "pageReview.dismiss": {
+    "en": "Dismiss",
+    "de": "Verwerfen"
+  },
+  "pageReview.dismissed": {
+    "en": "Report dismissed.",
+    "de": "Meldung verworfen."
+  },
+  "pageReview.settingLabel": {
+    "en": "Suggestions for my pages at once",
+    "de": "Vorschläge zu meinen Seiten sofort"
+  },
+  "pageReview.settingHint": {
+    "en": "Off: they come together in the daily digest.",
+    "de": "Aus: Sie kommen gesammelt in der täglichen Übersicht."
+  },
+  "pageReview.changedSinceShown": {
+    "en": "The page has changed in the meantime. Look at the difference again.",
+    "de": "Die Seite wurde inzwischen geändert. Sieh dir den Unterschied noch einmal an."
+  },
+  "pageReview.changedSinceFiled": {
+    "en": "The page has changed since this was suggested. Open the page to decide.",
+    "de": "Die Seite wurde seit dem Vorschlag geändert. Öffne die Seite, um zu entscheiden."
+  },
+  "pageReview.noRecipient": {
+    "en": "Nobody who can read this page is there to receive the report.",
+    "de": "Es gibt niemanden, der diese Seite lesen und die Meldung bekommen kann."
   }
 }

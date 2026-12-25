@@ -1,5 +1,9 @@
 import { useNavigate } from "@tanstack/react-router";
-import { reconnectAction, unreadMeeting } from "@zack/core/inbox-cards";
+import {
+  pageCard,
+  reconnectAction,
+  unreadMeeting,
+} from "@zack/core/inbox-cards";
 import { useT } from "../../i18n";
 import { openSettings } from "../../settings/SettingsDialog";
 import { useTaskActions } from "../../tasks/actions";
@@ -15,7 +19,8 @@ import type { InboxItem } from "../model";
  */
 
 /** A meeting nobody has read is listed as a notice for older apps; its card is the meeting's. */
-const own = (item: InboxItem) => item.kind === "notice" && !unreadMeeting(item);
+const own = (item: InboxItem) =>
+  item.kind === "notice" && !unreadMeeting(item) && !pageCard(item.meta);
 
 function groupKey(item: InboxItem) {
   return own(item) ? item.card : null;

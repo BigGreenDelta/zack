@@ -173,6 +173,8 @@ export type Card = {
   replies?: CardReply[];
   /** Opens in place with Enter; the card keeps its size. */
   detail?: ReactNode;
+  /** The details are what is decided: shown at once, without a way to fold them. */
+  unfolded?: boolean;
   /**
    * On a record that still takes an answer (a question past its deadline):
    * opens it on top of the pile with its answers. The row says `ask` too.

@@ -64,6 +64,9 @@ A new agent connection is a record. An `agent_connected` row whose `action` is o
 `waitingActions` is a blocker: an agent that lost its connection (`reconnect`) stands still until
 its person pastes the prompt again, and so does the work of someone who was switched off
 (`reassign`, below). A `notice` with `reconnect` says that Google Meet brings no meetings any more.
+A `notice` with `review-suggestions` or `review-report` is a card about a wiki page
+(`packages/core/src/page-cards.ts`): suggestions that wait on it, or a report that something is
+missing or wrong. Such a card sets `unfolded`, so its `detail` is shown at once.
 
 One shared answer, `packages/core/src/inbox-cards.ts` (`@zack/core/inbox-cards`), says for
 every row which card it belongs to (`inboxCardKey`: an assigned and an answer row of one task

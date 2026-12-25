@@ -16,6 +16,10 @@ let owner: Actor;
 let anna: Actor;
 let helper: Actor;
 let clock = Date.UTC(2026, 5, 1, 8);
+const tick = () => {
+  clock += 60_000;
+  return new Date(clock);
+};
 const jobs: Promise<void>[] = [];
 const send = vi.fn<NonNullable<OpContext["push"]>["send"]>(async () => 201);
 
@@ -23,7 +27,7 @@ const ctx = (actor = owner) => ({
   db: database.db,
   actor,
   via: (actor.kind === "agent" ? "mcp" : "ui") as "mcp" | "ui",
-  now: new Date((clock += 60_000)),
+  now: tick(),
   memoryModel: null,
   push: { publicKey: "test-key", origin: "https://zack.example.test", send },
   background: (job: Promise<void>) => {

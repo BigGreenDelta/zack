@@ -73,6 +73,9 @@ export const fieldLimits = {
   meetingQuery: 200,
   sourceInstruction: 4000,
   relayBody: 4000,
+  /** What is missing or wrong on a page, and where the reporter looked. */
+  pageReport: 600,
+  pageReportLooked: 400,
 } as const;
 
 export type TextField = keyof typeof textLimits;

@@ -94,6 +94,7 @@ export {
   peekInvitation,
   redeemInvitation,
 } from "./ops/invitations.ts";
+export { mayReadPage } from "./ops/page-notices.ts";
 export {
   actorForUser,
   authenticateToken,
