@@ -189,8 +189,17 @@ describe.skipIf(process.env.ZACK_ACL === "always")("addresses", () => {
     );
     await unseen();
     expect(await at(ids)).toEqual(["project:crane", "project:crane"]);
-    expect(JSON.stringify(await history(fee))).not.toContain(ids.win);
-    expect(JSON.stringify(await history(boss))).toContain(ids.win);
+    // An entry of its own, for those who see both projects. Undone after the
+    // deletion, it puts them back.
+    expect(JSON.stringify(await history(fee))).not.toContain(ids.link);
+    const entry = (await history(boss)).find(
+      (item) => item.op === "project.delete" && item.entityId === ids.link,
+    );
+    await op(fee, "history.revert", await last(fee, "project.delete"));
+    await unseen();
+    await op(boss, "history.revert", { id: entry?.id as string });
+    await unseen();
+    expect(await at(ids)).toEqual(["project:heron", "project:heron"]);
   });
 
   it("removes the unseen connections of a deleted project", async () => {
