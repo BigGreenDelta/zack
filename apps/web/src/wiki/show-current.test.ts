@@ -64,6 +64,28 @@ it("leaves the tree alone while a person scrolls or drags in it", () => {
   expect(look(finder, 200, top)).toBe(200 * 31 + 15 - 300);
 });
 
+it("looks once more after the router has put the tree back", () => {
+  const finder = rowFinder();
+  finder.opened("page-1000", 5000);
+  const top = look(finder, 1000, 400);
+  finder.putBack(400, 5002);
+  finder.scrolled(400, 5010);
+  expect(finder.wanted()).toBe("page-1000");
+  expect(look(finder, 1000, 400)).toBe(top);
+  // Only then: opening a window over the page later changes nothing.
+  finder.putBack(400, 5500);
+  expect(finder.wanted()).toBeUndefined();
+  finder.opened("page-3", 9000);
+  look(finder, 3);
+  finder.putBack(0, 60_000);
+  expect(finder.wanted()).toBeUndefined();
+  // A row clicked in the tree is not looked for at all.
+  finder.clicked("page-4");
+  finder.opened("page-4", 70_000);
+  finder.putBack(0, 70_010);
+  expect(finder.wanted()).toBeUndefined();
+});
+
 it("goes from the search to the first page, or to the first result", () => {
   const press = (
     key: string,

@@ -1,8 +1,10 @@
+import { useRouter } from "@tanstack/react-router";
 import {
   type KeyboardEvent,
   type MouseEvent,
   type RefObject,
   useEffect,
+  useRef,
   useState,
 } from "react";
 
@@ -18,6 +20,7 @@ type Span = { top: number; bottom: number };
  */
 export function rowFinder() {
   let wanted: { slug: string; at: number } | undefined;
+  let last: typeof wanted;
   let clicked: string | undefined;
   let byHand = Number.NEGATIVE_INFINITY;
   let own: number | undefined;
@@ -26,7 +29,17 @@ export function rowFinder() {
     opened(slug: string | undefined, at: number) {
       const here = slug !== undefined && clicked === slug;
       wanted = slug === undefined || here ? undefined : { slug, at };
+      last = wanted;
       clicked = undefined;
+    },
+    /**
+     * With a new page the router puts the tree back to where it was, which
+     * may be after its row was found: then the row is looked for once more.
+     */
+    putBack(top: number, at: number) {
+      own = top;
+      if (last && at - last.at < 1000) wanted = last;
+      last = undefined;
     },
     clicked(slug: string | undefined) {
       clicked = slug;
@@ -63,10 +76,8 @@ export function useShowCurrent(
   { ready, dragging }: { ready: boolean; dragging: boolean },
 ) {
   const [finder] = useState(rowFinder);
-  useEffect(() => finder.opened(current, performance.now()), [finder, current]);
-  // After every render: the row comes with the list, its open parents or the
-  // end of a search.
-  useEffect(() => {
+  const router = useRouter();
+  const find = () => {
     const slug = finder.wanted();
     const tree = treeRef.current;
     if (!ready || !slug || !tree?.clientHeight) return;
@@ -85,7 +96,24 @@ export function useShowCurrent(
       dragging,
     );
     if (top !== undefined) tree.scrollTop = top;
+  };
+  const latest = useRef(find);
+  useEffect(() => finder.opened(current, performance.now()), [finder, current]);
+  // After every render: the row comes with the list, its open parents or the
+  // end of a search.
+  useEffect(() => {
+    latest.current = find;
+    find();
   });
+  useEffect(
+    () =>
+      router.subscribe("onRendered", () => {
+        if (treeRef.current)
+          finder.putBack(treeRef.current.scrollTop, performance.now());
+        latest.current();
+      }),
+    [router, finder, treeRef],
+  );
   return {
     /** The page that is open already was chosen again. */
     again: () => finder.opened(current, performance.now()),
