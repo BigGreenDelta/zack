@@ -142,6 +142,16 @@ describe.skipIf(process.env.ZACK_ACL === "always")("groups", () => {
         project: "shared",
         level: "view",
       });
+      // Everyone has None here beside the group: closed all the same.
+      await call(w.boss, "project.create", {
+        slug: "beside",
+        name: "beside",
+        parent: regular,
+      });
+      await tx.execute(
+        sql`insert into ours_group_project select g.id, p.id, case g.name when 'Founders' then 'view' else 'none' end
+          from ours_group g, project p where g.name in ('Founders', 'Everyone') and p.slug = 'beside'`,
+      );
       await call(w.boss, "project.delete", { slug: "gone" });
       const deletion = (
         await call(w.boss, "history.list", { limit: 200 })
@@ -152,6 +162,7 @@ describe.skipIf(process.env.ZACK_ACL === "always")("groups", () => {
       });
       expect(deleted.closed).toEqual([
         { slug: "inner", name: "Inner" },
+        { slug: "beside", name: "beside" },
         { slug: "second", name: "second" },
       ]);
       await call(w.boss, "history.revert", { id: deletion?.id as string });

@@ -22,6 +22,7 @@ import { z } from "zod";
 import { aboutRights } from "../acl/identity.ts";
 import { openToEveryone } from "../acl/rights.ts";
 import { throughToken, tokenEnds } from "../acl/tokens.ts";
+import { releaseUnseen } from "../acl/unseen.ts";
 import { readAgentPage } from "../agent-page.ts";
 import { renderAgentRules } from "../agent-rules.ts";
 import {
@@ -1782,6 +1783,7 @@ const revert = defineOp({
           await requireRecordChange(ctx.db, async () => areas, "win", win);
         if (links.length || wins.length)
           conflict("Remove dependent portfolio connections and wins first.");
+        await releaseUnseen(ctx, [ref]);
       }
       if (change.entity === "file" && !change.before) {
         const [memo] = await ctx.db

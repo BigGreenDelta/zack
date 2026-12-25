@@ -1,7 +1,8 @@
 import { and, desc, eq, gte, isNull, lte, or } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { z } from "zod";
-import { renameInJson } from "../acl/names.ts";
+import { asServer } from "../acl/identity.ts";
+import { renameReferences } from "../acl/names.ts";
 import { isAreaOn, readAreas } from "../areas.ts";
 import { requireRecordChange, visibleReference } from "../db/record-areas.ts";
 import * as s from "../db/schema.ts";
@@ -108,20 +109,23 @@ export async function renamePortfolioProject(
     .select()
     .from(s.portfolioLink)
     .where(linksOf(from));
-  for (const link of links)
-    await ctx.audit.update("portfolio_link", link, {
-      from: link.from === from ? to : link.from,
-      to: link.to === from ? to : link.to,
-    });
   const wins = await ctx.db.select().from(s.win).where(eq(s.win.of, from));
-  for (const win of wins) await ctx.audit.update("win", win, { of: to });
-  // Its chat moves along, or nobody could open it again. Not in the history:
-  // who writes there is nobody's record.
-  await ctx.db
-    .update(s.relayMessage)
-    .set({ channel: to })
-    .where(eq(s.relayMessage.channel, from));
-  await renameInJson(ctx.db, fromSlug, toSlug);
+  // The caller's history gets what the caller sees. The rest follows unseen.
+  await asServer(ctx.db, async () => {
+    for (const link of links)
+      await ctx.audit.update("portfolio_link", link, {
+        from: link.from === from ? to : link.from,
+        to: link.to === from ? to : link.to,
+      });
+    for (const win of wins) await ctx.audit.update("win", win, { of: to });
+    // Its chat moves along, or nobody could open it again. Not in the history:
+    // who writes there is nobody's record.
+    await ctx.db
+      .update(s.relayMessage)
+      .set({ channel: to })
+      .where(eq(s.relayMessage.channel, from));
+  });
+  await renameReferences(ctx.db, fromSlug, toSlug);
 }
 const linkList = defineOp({
   name: "link.list",

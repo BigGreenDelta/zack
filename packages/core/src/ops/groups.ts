@@ -372,7 +372,8 @@ const remove = defineOp({
 /**
  * Subprojects where this group has the only setting would follow their parent
  * without it, and let the parent's groups in: Everyone gets "none" there. One
- * that was deleted for good counts too, as undoing the deletion brings it back.
+ * that was deleted for good counts too, as undoing the deletion brings it back,
+ * and one where Everyone had "none" already: only the owner sees it now.
  */
 async function closeOrphans(ctx: RunContext, group: string) {
   return resultRows<{ id: string; slug: string | null; name: string | null }>(
@@ -381,7 +382,8 @@ async function closeOrphans(ctx: RunContext, group: string) {
         select ${ours.everyoneId}, r.project_id, 'none' from ours_group_project r
           left join project p on p.id = r.project_id left join ours_deleted_project d on d.id = r.project_id and p.id is null
           where r.group_id = ${group} and coalesce(p.parent_id, d.parent_id) is not null
-            and not exists (select 1 from ours_group_project o where o.project_id = r.project_id and o.group_id <> r.group_id)
+            and not exists (select 1 from ours_group_project o where o.project_id = r.project_id and o.group_id <> r.group_id and o.level <> 'none')
+        on conflict (group_id, project_id) do update set level = 'none'
         returning project_id
       ) select c.project_id as id, p.slug, p.name from closed c left join project p on p.id = c.project_id order by p.name`),
   );

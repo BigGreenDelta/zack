@@ -230,7 +230,46 @@ describe.skipIf(!admin)("a start on an existing database", () => {
           await client`insert into ours_agent_set values (${agent.id})`;
           await client`insert into ours_agent_project values (${agent.id}, ${project.id}, 'view')`;
           await client`insert into ours_group_project values (${everyoneId}, ${project.id}, 'none')`;
+          // A closed project that goes while the rules are off, and a
+          // subproject whose only group goes meanwhile.
+          const [goes, child] = await db
+            .insert(s.project)
+            .values([
+              { slug: "newt", name: "Newt", tier: "produkt" },
+              {
+                slug: "pup",
+                name: "Pup",
+                tier: "produkt",
+                parentId: project.id,
+              },
+            ] as const)
+            .returning();
+          const [task] = await db
+            .insert(s.task)
+            .values({
+              title: "Silent newt",
+              projectId: goes.id,
+              creatorId: boss.id,
+              status: "todo",
+            })
+            .returning();
+          await db.insert(s.event).values({
+            at: new Date().toISOString(),
+            actorId: boss.id,
+            via: "ui",
+            op: "task.create",
+            entity: "task",
+            entityId: task.id,
+            changes: [
+              { entity: "task", id: task.id, before: null, after: task },
+            ],
+            summary: "Silent newt",
+          } as never);
+          expect(await history(db, tom)).not.toContain("Silent newt");
           const before = await kept();
+          const [pack] =
+            await client`insert into ours_group (name) values ('Pack') returning id`;
+          await client`insert into ours_group_project values (${pack.id}, ${child.id}, 'view')`;
           // Two tables that refer to each other: "circular keys".
           await client.unsafe(
             `create table one (id uuid primary key, project_id uuid references project(id));
@@ -243,10 +282,21 @@ describe.skipIf(!admin)("a start on an existing database", () => {
           await client.unsafe(open);
           await connection.migrate();
           expect(await titles(db, tom)).toContain(secret);
+          await client`delete from task where project_id = ${goes.id}`;
+          await client`delete from project where id = ${goes.id}`;
+          await client`delete from ours_group where id = ${pack.id}`;
           await client.unsafe(`drop table one, two cascade`);
           await client.unsafe(restore);
           vi.unstubAllEnvs();
           await connection.migrate();
+          expect(await history(db, tom)).not.toContain("Silent newt");
+          expect([
+            ...(await client`select id, parent_id from ours_deleted_project`),
+          ]).toEqual([{ id: goes.id, parent_id: null }]);
+          // It does not follow its parent now.
+          const added =
+            await client`delete from ours_group_project where project_id = ${child.id} returning group_id, level`;
+          expect([...added]).toEqual([{ group_id: everyoneId, level: "none" }]);
           expect(await kept()).toBe(before);
           expect(await titles(db, tom)).not.toContain(secret);
         } finally {
