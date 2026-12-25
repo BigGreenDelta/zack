@@ -41,6 +41,7 @@ export async function dropClientGrants(
   db: Db,
   clientId: string,
   ownerUserId: string,
+  keepConsent = false,
 ) {
   // Approved but unredeemed codes belong to this approval and die with
   // it; a later redemption must not mint tokens for its successor.
@@ -76,6 +77,7 @@ export async function dropClientGrants(
         eq(s.oauthRefreshToken.userId, ownerUserId),
       ),
     );
+  if (keepConsent) return;
   await db
     .delete(s.oauthConsent)
     .where(
@@ -162,6 +164,7 @@ export async function createGrants(
       throw new OpError("not_found", t("de", "errors.grantUnknownClient"));
     const exp = Number(params.get("exp"));
     const verified = URL.parse(clientId);
+    deciding = clientId;
     return {
       clientId,
       clientName: clientName(found),
@@ -177,8 +180,13 @@ export async function createGrants(
       status: "pending",
     };
   }
-  const revoke = (clientId: string, ownerUserId: string) =>
-    dropClientGrants(db, clientId, ownerUserId);
+  /** The client whose browser authorization this request decides, if any. */
+  let deciding: string | undefined;
+  // Better Auth writes the new consent on a connection of its own, over the
+  // earlier one. Deleting that row here first would make it wait for this
+  // very operation, so it stays and is overwritten.
+  const revoke = (clientId: string, ownerUserId: string, tx: Db) =>
+    dropClientGrants(tx, clientId, ownerUserId, clientId === deciding);
   if (appUser) {
     const [person] = await db
       .select({ email: s.user.email })
