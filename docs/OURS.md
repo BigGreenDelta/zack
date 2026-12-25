@@ -61,7 +61,10 @@ PostgreSQL itself hides projects from people and agents who may not see them. No
 - These stay visible on purpose: gaps in the numbers of tasks and ideas, text that people type into open pages, rooms or shared Slack threads, and Slack messages sent before a change of rights.
 - Keep `groupOps` and `agentProjectOps` last in the list of operations in `ops/index.ts`.
 - The desktop app has no screen for groups.
-- The rules follow foreign keys. A new table is covered at the next start if it has a primary key of one column and a key of one column to a project, task, page or another covered table. A reference kept as text is not covered: add it in `install.ts`.
+- The rules follow foreign keys. A new table is covered at the next start if it has a primary key of one column and a key of one column to a project, task, page or another covered table. A reference kept as text is not covered: add it in `install.ts`, as the page of an inbox card is (`card`).
+- A custom field's value belongs to its task and to its field, and shows only to those who see both projects: a task keeps the values of a project it has left. A step that would delete or orphan a value its caller cannot see (deleting the task, removing a choice, undoing either) is refused (`acl/fields.ts`).
+- A card about a page is seen only by those who may read the page. If the page's owner may not, suggestions and reports go to the workspace owner (`pageRecipient` in `ops/page-notices.ts`).
+- Reading a page is enough to suggest a change or to report it, also for an agent that may only view. Custom fields themselves are not for agents with projects of their own; they may set values.
 - Two tables that refer to each other stop the start with "circular keys". Add one of the two keys to `pointers` in `install.ts`.
 - A deletion is refused when it would open something: a row that outlives its closed project or asset would belong to nothing, so everyone could read it. The refusal names what to move first (`packages/core/src/acl/deletions.ts`). Which rows, the foreign keys say: a new table is covered too. Tables whose rows may stay behind are listed as `personal` and `derived` in `install.ts`.
 - An answer never carries the id of a hidden record another one points at: the columns in `pointers` come back as null.
