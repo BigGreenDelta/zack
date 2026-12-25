@@ -174,7 +174,7 @@ it("links two members and carries their messages both ways, apart", async () => 
   const desk = await agentStream("desk");
   expect(desk.of("ready")[0]).toMatchObject({
     agent: { handle: "desk" },
-    person: { handle: "mia" },
+    person: { handle: "mia", language: "en" },
     linked: true,
   });
   const scout = await agentStream("scout");

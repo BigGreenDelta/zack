@@ -634,7 +634,11 @@ export async function startListening(
     .select({ id: ours.telegramLink.id })
     .from(ours.telegramLink)
     .where(eq(ours.telegramLink.actorId, person.id));
-  return { place: placeOf(row), linked: !!link };
+  return {
+    place: placeOf(row),
+    linked: !!link,
+    language: await languageOfActor(ctx.db, person),
+  };
 }
 /** The apps of an agent's person show whether it listens. */
 export const listeningChanged = (

@@ -521,7 +521,11 @@ async function agentStream(
     stream.event("ready", {
       heartbeatMs: lineHeartbeat.ms,
       agent: { handle: agent.handle, name: agent.name },
-      person: { handle: person.handle, name: person.name },
+      person: {
+        handle: person.handle,
+        name: person.name,
+        language: start.language,
+      },
       linked: start.linked,
     });
     stream.next(send);
