@@ -310,7 +310,7 @@ export async function seedEnglishWorkspace(h: SeedHelpers) {
       slug: "onboarding",
       title: "Team & Agent Onboarding",
       bodyMd:
-        "First week: access, one small task per day, and plug in your agent with one prompt.\n\n## Who helps with what\n\n| Area | Person | When |\n| --- | --- | --- |\n| Workspace & keys | Toni | Day 1 |\n| Code & architecture | Jonas | Day 2 |\n| Pilot theatres & ops | Mara | Week 1 |\n| Docs & onboarding | Lea | Week 1 |\n\n## Human + agent loop\n\n```mermaid\nflowchart TD\n  A[Paste 1 prompt] --> B[Agent reads prime + wiki]\n  B --> C{Blocker?}\n  C -->|yes| D[1-click Inbox card]\n  C -->|no| E[Write Stand & hand over]\n  D --> E\n```\n",
+        "First week: access, one small task per day, and plug in your agent with one prompt.\n\n## Who helps with what\n\n| Area | Person | When |\n| --- | --- | --- |\n| Workspace & keys | Toni | Day 1 |\n| Code & architecture | Jonas | Day 2 |\n| Pilot theatres & ops | Mara | Week 1 |\n| Docs & onboarding | Lea | Week 1 |\n\n## Human + agent loop\n\n```mermaid\nflowchart TD\n  A[Paste 1 prompt] --> B[Agent reads prime + wiki]\n  B --> C{Blocker?}\n  C -->|yes| D[1-click Inbox card]\n  C -->|no| E[Write status & hand over]\n  D --> E\n```\n",
     }),
   );
   await exists(
