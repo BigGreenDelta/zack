@@ -137,6 +137,32 @@ A text of the workspace owner that every agent reads after the built-in manual. 
 - At the start of a session the hook compares the playbooks with those installed last, and says in one line when they are old. It asks the server only if team skills are installed.
 - Anyone who may edit a playbook writes text that agents on other computers follow, after their next `zack connect` or `zack skills install --team`.
 
+## The listener of the Telegram line
+
+`zack line` runs on a member's computer. It waits for messages of the agent's own person, has an AI program answer them, and sends the answers. It uses the routes under `/api/v1/line/agent/` with the sign-in the agent already has. `zack line --help` lists the flags.
+
+```sh
+zack line --agent claude            # Claude Code, limited as below
+zack line --exec './answer.sh'     # any program: message in, answer out
+zack line install --agent claude    # the same as a user service (systemd)
+```
+
+| What | Where, in `packages/cli/src` |
+| --- | --- |
+| Command, flags, help | `line-command.ts`, `line-text.ts` |
+| Stream, confirming, running, sending | `line-listener.ts` |
+| Claude Code, Codex, any program, and their limits | `line-agents.ts` |
+| What is kept on disk | `line-state.ts`, in `~/.local/state/zack/line/<profile>` |
+| The service | `line-service.ts` |
+| Tests, with a stand-in for the server and for `claude` | `line-*.test.ts`, `packages/cli/test` |
+
+- A message is written to disk, then confirmed to Zack, then run. The answer is written to disk before it is sent. After a crash each step can be repeated: Zack knows a message by its id and an answer by its `ref`. A run that was cut off starts again with a note to check what is already done.
+- The text of a message leaves this folder once it is answered. Claude Code keeps its own conversation in its own files.
+- Claude Code starts from nothing: `--restricted`, no settings files of the member, no hooks, plugins, skills or other MCP servers, and only the tools named in `claudeArgs`. It may use Zack as this agent, read the web, and use files in `~/zack-line/<profile>`. It has no shell. If it reports another tool at its start, the run is ended. Settings that an administrator manages for the computer still apply.
+- The agent's sign-in is not handed over. Claude Code starts `zack mcp --code --profile <name>`, and that program reads the saved sign-in itself, as after `zack connect`. No file, argument or environment variable of ours holds it; `ZACK_TOKEN` in the environment is refused.
+- Codex keeps a shell, and we cannot check its limits from outside. It needs `--allow-broader-permissions`.
+- When you merge a release, check that `sseFrames` in `relay-command.ts`, `bridgeCommand` in `connect-harnesses.ts` and `linuxServiceEnv` in `runner-service.ts` are still there.
+
 ## Merge a release from the author
 
 1. Fetch the author's repository, make a branch from our `main` and merge the release into it. Merge, do not rebase.
