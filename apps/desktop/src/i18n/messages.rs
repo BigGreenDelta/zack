@@ -9836,6 +9836,8 @@ pub fn groups_share() -> &'static str { groups_share_in(lang()) }
 #[allow(unused_variables)]
 pub fn groups_share_project_in<T0: std::fmt::Display>(l: Lang, v_project: T0) -> String { match l { Lang::En => ["Share ".to_string(), v_project.to_string()].concat(), Lang::De => [v_project.to_string(), " teilen".to_string()].concat() } }
 pub fn groups_share_project<T0: std::fmt::Display>(v_project: T0) -> String { groups_share_project_in(lang(), v_project) }
+pub fn groups_share_this_in(l: Lang) -> &'static str { match l { Lang::En => "Share this project", Lang::De => "Dieses Projekt teilen" } }
+pub fn groups_share_this() -> &'static str { groups_share_this_in(lang()) }
 #[allow(unused_variables)]
 pub fn groups_show_all_groups_in<T0: std::fmt::Display>(l: Lang, v_count: T0) -> String { match l { Lang::En => ["Show all ".to_string(), v_count.to_string(), " groups".to_string()].concat(), Lang::De => ["Alle ".to_string(), v_count.to_string(), " Gruppen zeigen".to_string()].concat() } }
 pub fn groups_show_all_groups<T0: std::fmt::Display>(v_count: T0) -> String { groups_show_all_groups_in(lang(), v_count) }

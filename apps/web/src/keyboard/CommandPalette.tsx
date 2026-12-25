@@ -960,7 +960,7 @@ export function Palette({ close }: { close: () => void }) {
         id: "action:project-share",
         groupId: "actions",
         groupLabel: actionsLabel,
-        label: t("groups.shareProject", { project: currentProject.name }),
+        label: t("groups.shareThis"),
         keywords: t("settingsWindow.wordsGroups").split(/,\s*/),
         category: "action",
         icon: <IconTeam size={14} />,

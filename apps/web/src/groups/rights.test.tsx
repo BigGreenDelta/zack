@@ -2,9 +2,11 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { beforeEach, expect, it, vi } from "vitest";
+import { ProjectCrm } from "../crm/ProjectCrm";
 import { LanguageProvider } from "../i18n";
 import { opKey } from "../lib/api";
 import { ProjectArchive } from "../projects/Archive";
+import { Timeline } from "../timeline/Timeline";
 import { SuggestChange } from "../wiki/SuggestChange";
 import { MadeProject } from "./MadeProject";
 import { ProjectAccess } from "./ProjectAccess";
@@ -146,4 +148,19 @@ it("shows an Admin who has the project, with levels to set and no groups to mana
   expect(html).toContain("Everyone");
   expect(html).not.toContain("Delete");
   expect(html).not.toContain("Rename");
+});
+
+it("offers no new contact and no new entry where a project may only be read", () => {
+  const areas = (project: never) =>
+    show(
+      <>
+        <ProjectCrm project={project} selected={null} onSelect={() => {}} />
+        <Timeline project={project} subprojects={[]} />
+      </>,
+    );
+  const [view, edit] = list.map((project) => areas(project as never));
+  for (const words of ["New contact", "Entry"]) {
+    expect(edit).toContain(words);
+    expect(view).not.toContain(words);
+  }
 });

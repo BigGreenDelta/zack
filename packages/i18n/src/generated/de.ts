@@ -646,6 +646,7 @@ Unter Windows oder ohne Shell lies ${p.origin}/setup.md. Frag nie nach einem Pas
   "groups.severalSplit": (p: { count: number }) => `${h.plural(p.count, { "one": `Dieses Unterprojekt bekommt eigene Stufen und folgt nicht mehr dem übergeordneten. Die anderen Gruppen behalten, was sie dort jetzt dürfen:`, "other": `Diese Unterprojekte bekommen eigene Stufen und folgen nicht mehr dem übergeordneten. Die anderen Gruppen behalten, was sie dort jetzt dürfen:` })}`,
   "groups.share": "Teilen",
   "groups.shareProject": (p: { project: string | number }) => `${p.project} teilen`,
+  "groups.shareThis": "Dieses Projekt teilen",
   "groups.showAllGroups": (p: { count: string | number }) => `Alle ${p.count} Gruppen zeigen`,
   "groups.splitDone": (p: { count: number; project: string | number }) => `${h.plural(p.count, { "one": `${p.project} hat jetzt eigene Stufen und folgt nicht mehr dem übergeordneten Projekt.`, "other": `${p.count} Unterprojekte haben jetzt eigene Stufen und folgen nicht mehr den übergeordneten.` })}`,
   "groups.staysClosed": (p: { projects: string | number }) => `${p.projects} sehen jetzt nur noch die Inhaber des Workspace.`,

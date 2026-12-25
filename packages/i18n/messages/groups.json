@@ -586,5 +586,9 @@
   "groups.suggestionFirst": {
     "en": "Send your suggestion or discard it first.",
     "de": "Sende deinen Vorschlag oder verwirf ihn zuerst."
+  },
+  "groups.shareThis": {
+    "en": "Share this project",
+    "de": "Dieses Projekt teilen"
   }
 }

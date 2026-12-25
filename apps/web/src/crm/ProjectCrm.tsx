@@ -8,6 +8,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { useRights } from "../groups/rights";
 import { useLanguage } from "../i18n";
 import { useActors, useMe } from "../shell/data";
 import { type Project, timeAgo } from "../tasks/model";
@@ -64,6 +65,7 @@ export function ProjectCrm({
   const [archived, setArchived] = useState(false);
   const [creating, setCreating] = useState(false);
   const query = useQuery(contactsQuery(project.slug, archived));
+  const canAdd = useRights().mayEdit(project.slug);
   const contacts = query.data?.contacts ?? [];
   const pipeline = query.data?.pipeline;
 
@@ -98,7 +100,7 @@ export function ProjectCrm({
         <EmptyCrm
           project={project}
           copy={copy}
-          onAdd={() => setCreating(true)}
+          onAdd={canAdd ? () => setCreating(true) : undefined}
         />
       ) : (
         <>
@@ -125,17 +127,19 @@ export function ProjectCrm({
             {searching && (
               <SearchField value={search} onChange={setSearch} copy={copy} />
             )}
-            <Button
-              variant="primary"
-              icon={<IconPlus />}
-              onClick={() => setCreating(true)}
-              aria-label={copy.newTitle}
-              className="ml-auto h-bar max-sm:px-3.5"
-            >
-              <span className={cx(searching && "max-sm:hidden")}>
-                {copy.add}
-              </span>
-            </Button>
+            {canAdd && (
+              <Button
+                variant="primary"
+                icon={<IconPlus />}
+                onClick={() => setCreating(true)}
+                aria-label={copy.newTitle}
+                className="ml-auto h-bar max-sm:px-3.5"
+              >
+                <span className={cx(searching && "max-sm:hidden")}>
+                  {copy.add}
+                </span>
+              </Button>
+            )}
           </div>
           <ContactTable
             rows={rows}
@@ -323,6 +327,7 @@ function ContactTable({
   const { byHandle } = useActors();
   const me = useMe();
   const update = useUpdateContact();
+  const { mayEdit } = useRights();
   const due = today();
   return (
     <div className="min-w-0">
@@ -406,8 +411,14 @@ function ContactTable({
                   plain
                   label={`${copy.stage}: ${contact.name}`}
                   value={contact.stage}
-                  onChange={(next) =>
-                    update.mutate({ id: contact.id, patch: { stage: next } })
+                  onChange={
+                    mayEdit(contact.projectId)
+                      ? (next) =>
+                          update.mutate({
+                            id: contact.id,
+                            patch: { stage: next },
+                          })
+                      : undefined
                   }
                   className="z-[1] -my-[3px] -ml-2.5 max-md:order-4 max-md:w-fit md:w-[8rem] max-md:my-0"
                 />
@@ -484,7 +495,8 @@ function EmptyCrm({
 }: {
   project: Project;
   copy: CrmCopy;
-  onAdd: () => void;
+  /** None for somebody who may only read the project. */
+  onAdd?: () => void;
 }) {
   return (
     <div className="flex min-h-64 flex-col items-center justify-center gap-5 px-6 py-10 text-center">
@@ -494,15 +506,19 @@ function EmptyCrm({
         </p>
         <p className="text-body text-balance text-text-3">{copy.emptyHint}</p>
       </div>
-      <Button variant="primary" icon={<IconPlus />} onClick={onAdd}>
-        {copy.addFirst}
-      </Button>
-      <p className="text-[12.5px] text-text-3">
-        {copy.cliHint}{" "}
-        <code className="rounded-[6px] bg-fill-1 px-1.5 py-0.5 font-mono text-text-2">
-          {copy.cli(project.slug)}
-        </code>
-      </p>
+      {onAdd && (
+        <>
+          <Button variant="primary" icon={<IconPlus />} onClick={onAdd}>
+            {copy.addFirst}
+          </Button>
+          <p className="text-[12.5px] text-text-3">
+            {copy.cliHint}{" "}
+            <code className="rounded-[6px] bg-fill-1 px-1.5 py-0.5 font-mono text-text-2">
+              {copy.cli(project.slug)}
+            </code>
+          </p>
+        </>
+      )}
     </div>
   );
 }

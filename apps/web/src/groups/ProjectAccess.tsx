@@ -42,7 +42,8 @@ export function ProjectAccess({ project }: { project: Place }) {
   );
   const groups = useQuery({ ...groupsQuery, enabled: owner });
   const failed = error ?? groups.error;
-  if (failed)
+  // What is on screen stays there when only a later refresh fails.
+  if (failed && !(data && (groups.data || !owner)))
     return (
       <p role="alert" className="px-6 pt-2 pb-6 text-body">
         {errorText(failed)}

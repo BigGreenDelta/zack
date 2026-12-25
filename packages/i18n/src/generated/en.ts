@@ -646,6 +646,7 @@ On Windows or without a shell, read ${p.origin}/setup.md. Never ask me for a pas
   "groups.severalSplit": (p: { count: number }) => `${h.plural(p.count, { "one": `This subproject gets levels of its own and no longer follows its parent. The other groups keep what they have there now:`, "other": `These subprojects get levels of their own and no longer follow their parent. The other groups keep what they have there now:` })}`,
   "groups.share": "Share",
   "groups.shareProject": (p: { project: string | number }) => `Share ${p.project}`,
+  "groups.shareThis": "Share this project",
   "groups.showAllGroups": (p: { count: string | number }) => `Show all ${p.count} groups`,
   "groups.splitDone": (p: { count: number; project: string | number }) => `${h.plural(p.count, { "one": `${p.project} has levels of its own now and no longer follows its parent.`, "other": `${p.count} subprojects have levels of their own now and no longer follow their parents.` })}`,
   "groups.staysClosed": (p: { projects: string | number }) => `Only workspace owners see ${p.projects} now.`,
