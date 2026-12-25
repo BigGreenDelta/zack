@@ -83,7 +83,7 @@ export const columns = () =>
   w.query<{ table: string; column: string; list: boolean }>(
     `select table_name as "table", column_name as "column", coalesce(column_default like '''[%', false) as list
      from information_schema.columns
-     where table_schema = 'public' and table_name not like 'ours\\_%' and data_type in ('json', 'jsonb') order by 1, 2`,
+     where table_schema = 'public' and data_type in ('json', 'jsonb') order by 1, 2`,
   );
 
 /** One of each writer that names something hidden on a record others read. */
@@ -201,6 +201,35 @@ export async function plant() {
     old: "Longer body",
     new: "Longest body",
   });
+  // With the world's report and suggestion: every kind of card about a page.
+  const kinds = await w.query<{ kind: string }>(
+    `select distinct coalesce(meta->>'kind', kind::text) as kind from inbox_item
+     where actor_id = '${w.founder.id}' and meta->>'doc' like '%-${hidden}' order by 1`,
+  );
+  expect(kinds.map(({ kind }) => kind)).toEqual([
+    "doc_change",
+    "doc_report",
+    "doc_suggestions",
+  ]);
+  // A task that left the project keeps the value of its field, also in JSON
+  // in its history.
+  const moved = await as(w.founder, "task.create", {
+    title: "Loose errand",
+    project: management,
+    customFields: { [`Field ${hidden}`]: `Red ${hidden}` },
+  });
+  await as(w.founder, "task.update", {
+    id: moved.num,
+    project: regular,
+    openToEveryone: true,
+  });
+  expect(
+    await w.query(
+      `select v.id from ours_task_field_value v join task t on t.id = v.task_id
+       where t.num = ${moved.num} and t.project_id = '${w.regular.project}'`,
+    ),
+  ).toHaveLength(1);
+  ids.push(`Z-${moved.num}`, moved.id);
   // The rows of a week.
   await as(w.founder, "time.copy_week", {
     from: "2026-06-08",

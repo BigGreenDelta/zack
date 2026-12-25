@@ -70,6 +70,7 @@ const decisions: Record<string, Decision> = {
   "event.changes": "own",
   "idea_comment.patch": "row",
   "idempotency_key.result": "own",
+  // A card about a page goes with the page: `card` in install.ts.
   "inbox_item.meta": "names",
   "key_bundle.aliases": "none",
   "key_bundle.rules": "none",
