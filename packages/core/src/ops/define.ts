@@ -107,8 +107,12 @@ export type GrantService = {
     query: string,
     decision: { approve: true; scope: string } | { approve: false },
   ): Promise<string>;
-  /** Drop every token and stored consent of this client for this person. */
-  revoke(clientId: string, userId: string): Promise<void>;
+  /**
+   * Drop every token and stored consent of this client for this person, in
+   * the operation's transaction `tx`: a connection of its own would wait for
+   * the caller's token row, which the operation holds until it ends.
+   */
+  revoke(clientId: string, userId: string, tx: Db): Promise<void>;
 };
 export type DeviceRequest = {
   clientId: string;

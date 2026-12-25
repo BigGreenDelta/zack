@@ -38,6 +38,8 @@ Zack compresses what it sends (Brotli or gzip), so the proxy in front does not h
 
 Migrations set `jit = off` on Zack's database: Postgres otherwise spends 100 ms and more compiling a query that runs in 10. If the `DATABASE_URL` role does not own the database, run `ALTER DATABASE <name> SET jit = off` as its owner.
 
+With your own Postgres, also set a lock timeout, as [compose.yml](../compose.yml) does: `ALTER DATABASE <name> SET lock_timeout = '60s'`. A write that waits that long for a lock then fails and can be repeated, instead of holding up every other write. Do not use `idle_in_transaction_session_timeout` for this: it ends the connection itself, which stops the Zack server process.
+
 Run a single instance: live updates and the periodic clean-up run in-process. Put it behind a proxy that appends the caller's address to `X-Forwarded-For`; the pairing exchange limits each address by that entry, and a direct deployment relies only on its overall cap of 600 tries a minute.
 
 ## Web Push

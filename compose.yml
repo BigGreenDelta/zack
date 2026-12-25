@@ -16,6 +16,9 @@ name: zack
 services:
   db:
     image: postgres:18
+    # A write that waits a minute for a lock fails instead of waiting forever,
+    # so one stuck request cannot hold up everybody else's writes for good.
+    command: ["postgres", "-c", "lock_timeout=60s"]
     environment:
       POSTGRES_USER: zack
       POSTGRES_PASSWORD: zack
