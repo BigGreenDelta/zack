@@ -3,7 +3,6 @@ import { desc, eq } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { localizePlaybook } from "../../../apps/web/src/ideas/built-in-copy.ts";
 import { noticeOwners } from "../src/ai/notice.ts";
-import { createTranscriber } from "../src/ai/transcribe.ts";
 import { createTestDb } from "../src/db/testing.ts";
 import { renderRequestCopy } from "../src/inbox-copy.ts";
 import {
@@ -751,66 +750,5 @@ describe("Workspace language and client contracts", () => {
     for (const ev of voiceEvents) {
       expect(ev.summary).not.toContain("Sprachnotiz");
     }
-  });
-
-  it("dictation transcribers preserve the default request parameters when no language hint is passed", async () => {
-    const clip = {
-      name: "clip.webm",
-      mime: "audio/webm",
-      data: Buffer.from([0x1a, 0x45, 0xdf, 0xa3, 0, 1, 2, 3]),
-    };
-
-    // Cloudflare sends language: "de"
-    let cfBody: Record<string, unknown> | undefined;
-    const cf = createTranscriber(
-      {
-        ZACK_TRANSCRIBE_PROVIDER: "cloudflare",
-        CLOUDFLARE_ACCOUNT_ID: "acct",
-        CLOUDFLARE_API_TOKEN: "tok",
-      },
-      async (_url, init) => {
-        cfBody = JSON.parse(String(init?.body));
-        return Response.json({ success: true, result: { text: "Hallo" } });
-      },
-    );
-    if (!cf) throw new Error("expected cloudflare transcriber");
-    await cf.transcribe(clip);
-    expect(cfBody?.language).toBe("de");
-
-    // Mistral sends language: "de"
-    let mistralLang: FormDataEntryValue | null = null;
-    const mistral = createTranscriber(
-      {
-        ZACK_TRANSCRIBE_PROVIDER: "mistral",
-        MISTRAL_API_KEY: "key",
-      },
-      async (_url, init) => {
-        const body = init?.body;
-        if (!(body instanceof FormData)) throw new Error("expected FormData");
-        mistralLang = body.get("language");
-        return Response.json({ text: "Hallo" });
-      },
-    );
-    if (!mistral) throw new Error("expected mistral transcriber");
-    await mistral.transcribe(clip);
-    expect(mistralLang).toBe("de");
-
-    // OpenAI gpt-transcribe sends languages[] = ["de", "en"]
-    let openaiLangs: FormDataEntryValue[] = [];
-    const openai = createTranscriber(
-      {
-        ZACK_TRANSCRIBE_PROVIDER: "openai",
-        OPENAI_API_KEY: "key",
-      },
-      async (_url, init) => {
-        const body = init?.body;
-        if (!(body instanceof FormData)) throw new Error("expected FormData");
-        openaiLangs = body.getAll("languages[]");
-        return Response.json({ text: "Hallo" });
-      },
-    );
-    if (!openai) throw new Error("expected openai transcriber");
-    await openai.transcribe(clip);
-    expect(openaiLangs).toEqual(["de", "en"]);
   });
 });

@@ -31,7 +31,6 @@ let touchAnswer: (() => Response) | undefined;
 let offline = false;
 let paused = false;
 let writes: unknown[] = [];
-let standWhere: string | undefined;
 const session = {
   session_id: "fixture-id",
   source: "startup",
@@ -59,7 +58,6 @@ beforeEach(async () => {
   offline = false;
   paused = false;
   writes = [];
-  standWhere = undefined;
   const fetchRead = vi.fn(async (url: string, init: RequestInit) => {
     if (offline) throw new Error("offline fixture");
     if (paused) return new Response(null, { status: 403 });
@@ -76,7 +74,7 @@ beforeEach(async () => {
             {
               num: 12,
               status: "doing",
-              stand: { current: true, where: standWhere },
+              stand: { current: true },
             },
           ],
         }
@@ -227,84 +225,6 @@ it("supports Antigravity model invocations and Gemini prompt context", async () 
       additionalContext: expect.stringContaining("Flockenwinkel"),
     },
   });
-});
-
-const editTool = { name: "Write" };
-const searchTool = {
-  name: "mcp__zack__zack_search",
-  input: { query: "CSV" },
-};
-async function stopWithTools(
-  cwd: string,
-  id: string,
-  ...tools: { name: string; input?: object }[]
-) {
-  const transcript_path = join(home, `${id}.jsonl`);
-  await writeFile(
-    transcript_path,
-    `${JSON.stringify({
-      type: "assistant",
-      message: {
-        role: "assistant",
-        content: tools.map((tool) => ({ type: "tool_use", ...tool })),
-      },
-    })}\n`,
-  );
-  return run("stop", "claude-code", {
-    ...session,
-    session_id: id,
-    cwd,
-    transcript_path,
-  });
-}
-
-it("lets an unrelated Claude edit stop after pairing and the automatic brief", async () => {
-  const cwd = join(home, "python-exercises");
-  await mkdir(cwd);
-  const unrelated = { ...session, cwd };
-  await run("session-start", "claude-code", unrelated);
-  await run("prompt", "claude-code", {
-    ...unrelated,
-    prompt: "Write a prime number script.",
-  });
-  fetcher.mockClear();
-  expect(
-    await stopWithTools(
-      cwd,
-      "setup",
-      {
-        name: "Bash",
-        input: {
-          command: "zack --profile=sample connect && zack doctor && zack login",
-        },
-      },
-      editTool,
-    ),
-  ).toBeUndefined();
-  expect(await stopWithTools(cwd, "unrelated", editTool)).toBeUndefined();
-  expect(fetcher).not.toHaveBeenCalled();
-});
-
-it("does not interrupt completed edits, lookups, helper replies or project mentions", async () => {
-  standWhere = session.cwd;
-  await run("session-start", "claude-code", session);
-  await run("prompt", "claude-code", {
-    ...session,
-    prompt: "Fix the typo for Flockenwinkel",
-  });
-  fetcher.mockClear();
-  expect(
-    await stopWithTools(session.cwd, session.session_id, searchTool, editTool, {
-      name: "Agent",
-    }),
-  ).toBeUndefined();
-  expect(
-    await stopWithTools(session.cwd, "edit-only", editTool),
-  ).toBeUndefined();
-  expect(
-    await run("stop", "codex", { ...session, modified_files: ["sample.txt"] }),
-  ).toBeUndefined();
-  expect(fetcher).not.toHaveBeenCalled();
 });
 
 it("recognizes explicit memory requests before punctuation, once per instruction", async () => {

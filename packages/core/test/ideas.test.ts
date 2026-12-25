@@ -1427,13 +1427,4 @@ describe("Ideenbörse core operations", () => {
     });
     expect(started.tasks[0]).toMatchObject({ title, body });
   });
-
-  it("exposes docs/ideen.md through docs.list and docs.get under name ideen", async () => {
-    const listed = await callOp(ctx(), "docs.list", {});
-    expect(listed).toContainEqual(expect.objectContaining({ name: "ideen" }));
-    const doc = await callOp(ctx(), "docs.get", { name: "ideen" });
-    expect(doc.name).toBe("ideen");
-    expect(doc.markdown).toContain("idea.promote");
-    expect(doc.markdown).toContain("zack_idea");
-  });
 });

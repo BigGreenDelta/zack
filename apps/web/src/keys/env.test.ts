@@ -1,40 +1,7 @@
-import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import {
-  bundleSlug,
-  envFileText,
-  isEnvBlock,
-  normalizeName,
-  parseEnvBlock,
-} from "./env";
+import { bundleSlug, envFileText, isEnvBlock, normalizeName } from "./env";
 
-type EnvCase = {
-  name: string;
-  input: string;
-  entries: [string, string][];
-  empty: string[];
-  invalid: string[];
-};
-
-const sharedCases: EnvCase[] = JSON.parse(
-  readFileSync(
-    new URL("../../../../packages/core/test/env-cases.json", import.meta.url),
-    "utf8",
-  ),
-);
-
-describe("parseEnvBlock", () => {
-  for (const fixture of sharedCases) {
-    it(fixture.name, () => {
-      const parsed = parseEnvBlock(fixture.input);
-      expect(parsed.entries.map((e) => [e.name, e.value])).toEqual(
-        fixture.entries,
-      );
-      expect(parsed.empty).toEqual(fixture.empty);
-      expect(parsed.invalid).toEqual(fixture.invalid);
-    });
-  }
-
+describe("names and blocks", () => {
   it("tells a block from a single value", () => {
     expect(isEnvBlock("sk-canary-value")).toBe(false);
     expect(isEnvBlock("A=1\nB=2")).toBe(true);

@@ -298,10 +298,10 @@ export PROOF_ROOT="$proof_dir" ZACK_REAL_HARNESS_TEST=1
 python3 scripts/fixtures/wake-model.py &
 model_pid=$!
 trap 'kill "$model_pid"' EXIT
-bun run test apps/web/src/server/connect.e2e.test.ts -t 'real harness continues a takeover' --maxWorkers=1
-ZACK_WAKE_TEST_WEEKEND=1 bun run test apps/web/src/server/connect.e2e.test.ts -t 'real harness continues a takeover' --maxWorkers=1
-bun run test apps/web/src/server/connect.e2e.test.ts -t 'real harness continues a busy Claude' --maxWorkers=1
-bun run test apps/web/src/server/connect.e2e.test.ts -t 'real harness continues an idle Claude' --maxWorkers=1
-ZACK_WAKE_TEST_TYPING=1 bun run test apps/web/src/server/connect.e2e.test.ts -t 'real harness continues an idle Claude' --maxWorkers=1
-ZACK_WAKE_TEST_CLOSED=1 bun run test apps/web/src/server/connect.e2e.test.ts -t 'real harness continues an idle Claude' --maxWorkers=1
+bun run test apps/web/src/server/connect-agents.e2e.test.ts -t 'real harness continues a takeover' --maxWorkers=1
+ZACK_WAKE_TEST_WEEKEND=1 bun run test apps/web/src/server/connect-agents.e2e.test.ts -t 'real harness continues a takeover' --maxWorkers=1
+bun run test apps/web/src/server/connect-agents.e2e.test.ts -t 'real harness continues a busy Claude' --maxWorkers=1
+bun run test apps/web/src/server/connect-agents.e2e.test.ts -t 'real harness continues an idle Claude' --maxWorkers=1
+ZACK_WAKE_TEST_TYPING=1 bun run test apps/web/src/server/connect-agents.e2e.test.ts -t 'real harness continues an idle Claude' --maxWorkers=1
+ZACK_WAKE_TEST_CLOSED=1 bun run test apps/web/src/server/connect-agents.e2e.test.ts -t 'real harness continues an idle Claude' --maxWorkers=1
 ```

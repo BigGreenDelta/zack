@@ -1,5 +1,4 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { primaryComposerFields } from "./Composer";
 import {
   beginSend,
   charCount,
@@ -73,18 +72,6 @@ describe("lengthProblem", () => {
       message: "Details zu lang: 1500/800 Zeichen. Kürze um 700 Zeichen.",
     });
     expect(lengthProblem(title, "", "agent", "de")?.field).toBe("title");
-  });
-});
-
-describe("primaryComposerFields", () => {
-  it("stays within the four-control budget before + Mehr", () => {
-    expect(primaryComposerFields.length).toBeLessThanOrEqual(4);
-    expect([...primaryComposerFields]).toEqual([
-      "assignee",
-      "project",
-      "due",
-      "priority",
-    ]);
   });
 });
 

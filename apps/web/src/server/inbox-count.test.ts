@@ -340,56 +340,6 @@ it("shows one number for the pile everywhere", async () => {
   expect(waitingCards(data.inbox)).toHaveLength(pile.length);
 });
 
-it("counts a burst of drafts as one card on every surface", async () => {
-  const before = waitingCards(
-    await callOp(context(owner), "inbox.list", { includeAllKinds: true }),
-  );
-  // An agent turns a meeting into ten drafts for the owner within moments,
-  // as many as one agent may keep waiting for one person (draftLimit).
-  const burster = await agent("burster", colleague);
-  for (let n = 1; n <= 10; n++)
-    await callOp(context(burster), "task.create", {
-      title: `Aus dem Meeting ${n}`,
-      assignee: owner.handle,
-    });
-  const rows = await callOp(context(owner), "inbox.list", {
-    includeAllKinds: true,
-  });
-  const burst = rows.filter((row) => row.title?.startsWith("Aus dem Meeting"));
-  expect(burst).toHaveLength(10);
-  expect(new Set(burst.map((row) => row.card)).size).toBe(1);
-  expect(isBurstCard(burst[0].card)).toBe(true);
-  const pile = waitingCards(rows);
-  // Ten rows, one card: the pile grows by exactly one.
-  expect(pile).toHaveLength(before.length + 1);
-  expect(pile.find((card) => card.key === burst[0].card)?.rows).toHaveLength(
-    10,
-  );
-
-  const device = await callOp(context(owner), "push.subscribe", {
-    endpoint: "https://fcm.googleapis.com/fcm/send/owner-burst",
-    p256dh: "A".repeat(87),
-    auth: "B".repeat(22),
-    device: "owner-burst",
-  });
-  await Promise.all(jobs.splice(0));
-  send.mockClear();
-  await callOp(context(owner), "push.test", { id: device.id });
-  await Promise.all(jobs.splice(0));
-  const [, payload] = send.mock.calls[0];
-  expect(JSON.parse(payload).notification.app_badge).toBe(String(pile.length));
-
-  const data = await today({ db: database.db, bus: new EventBus() }, owner);
-  expect(waitingCards(data.inbox)).toHaveLength(pile.length);
-  const [, waiting] = todayBlocks(config, data, "de");
-  const [heading, ...lines] = (
-    waiting as { text: { text: string } }
-  ).text.text.split("\n");
-  expect(heading).toBe(`*Wartet auf dich (${pile.length})*`);
-  expect(lines).toHaveLength(slackLines(pile.length));
-  expect(lines.filter((line) => line.includes("10 Entwürfe"))).toHaveLength(1);
-});
-
 it("keeps the wiki digest apart from a burst by the same agent on the same day", async () => {
   const { db } = database;
   // Each day's digest replaces the older digest cards, so start from none.

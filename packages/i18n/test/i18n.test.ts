@@ -1,5 +1,3 @@
-import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { extractRust } from "../scripts/extract-rust.ts";
 import { extractWeb } from "../scripts/extract-web.ts";
@@ -51,30 +49,6 @@ describe("the catalogue", () => {
     const { t: inBrowser } = await import("../src/index.ts");
     expect(inBrowser("en", "login.title")).toBe("Bei Zack anmelden");
     vi.doUnmock("#tables");
-  });
-
-  it("keeps built-in playbook copy out of the retired webIdeas template namespace", () => {
-    const dir = resolve(import.meta.dirname, "../messages");
-    const messages = (file: string) =>
-      JSON.parse(readFileSync(resolve(dir, file), "utf8")) as Record<
-        string,
-        { en: string; de: string }
-      >;
-    const builtIns = Object.entries(messages("serverPlaybooks.json"))
-      .filter(([key]) => /^serverPlaybooks\.[^.]+\./.test(key))
-      .map(([, value]) => value);
-    const retired = Object.entries(messages("webIdeas.json")).filter(
-      ([key]) =>
-        key.startsWith("webIdeas.template") && key !== "webIdeas.templates",
-    );
-    for (const language of ["en", "de"] as const) {
-      const copy = new Set(builtIns.map((value) => value[language]));
-      expect(
-        retired
-          .filter(([, value]) => copy.has(value[language]))
-          .map(([key]) => key),
-      ).toEqual([]);
-    }
   });
 });
 

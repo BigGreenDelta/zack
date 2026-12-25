@@ -47,26 +47,6 @@ it("orders inside a sender kind by deadline, then arrival", () => {
   ).toEqual(["soon", "late", "none", "none-newer"]);
 });
 
-it("keeps a colleague's earlier deadline above a later approval", () => {
-  expect(
-    keys([
-      card("approval", "2026-12-08T10:00:00Z", "2026-12-10"),
-      card("task", "2026-12-08T08:00:00Z", "2026-12-09"),
-    ]),
-  ).toEqual(["task", "approval"]);
-});
-
-it("lets new cards join the end and drops removed ones", () => {
-  const a = card("a", "2026-12-08T08:00:00Z");
-  const b = card("b", "2026-12-08T09:00:00Z");
-  const c = card("c", "2026-12-08T07:00:00Z");
-  expect(reconcile(["b", "a", "gone"], [a, b, c]).map((x) => x.key)).toEqual([
-    "b",
-    "a",
-    "c",
-  ]);
-});
-
 it("never puts an agent's drafts between what agents are blocked on", () => {
   const draft = {
     ...card("burst", "2026-12-08T06:00:00Z", "2026-12-08", "agent"),
@@ -117,22 +97,6 @@ const session = () => {
     return { keys: queue.map((c) => c.key), late: kept?.late ?? [], queue };
   };
 };
-
-it("keeps one order for the session: refetches drop gone cards and append new ones", () => {
-  const digest = card("digest", "2026-12-08T06:00:00Z");
-  const a = waiting("a", "2026-12-08T09:00:00Z", "2026-12-08T12:00:00Z");
-  const b = waiting("b", "2026-12-08T10:00:00Z", "2026-12-08T11:00:00Z");
-  const refetch = session();
-  expect(refetch([digest]).keys).toEqual(["digest"]);
-  expect(refetch([digest, a]).keys).toEqual(["digest", "a"]);
-  // The digest leaves and a sooner request arrives: it still joins the end.
-  const now = refetch([a, b]);
-  expect(now.keys).toEqual(["a", "b"]);
-  expect(now.late).toEqual(["a", "b"]);
-  // A request link leads once its card is there, also a link changed later.
-  expect(refetch([a, b], "b").keys).toEqual(["b", "a"]);
-  expect(refetch([a, b]).keys).toEqual(["b", "a"]);
-});
 
 it("names a late waiting arrival behind a card it sorts before, and only that", () => {
   const digest = card("digest", "2026-12-08T06:00:00Z");

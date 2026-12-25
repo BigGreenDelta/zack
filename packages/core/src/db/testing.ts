@@ -1,3 +1,7 @@
+import { createHash, randomUUID } from "node:crypto";
+import { existsSync, openAsBlob } from "node:fs";
+import { readdir, readFile, rename, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import { PGlite } from "@electric-sql/pglite";
 import { pg_trgm } from "@electric-sql/pglite/contrib/pg_trgm";
 import { drizzle } from "drizzle-orm/pglite";
@@ -9,14 +13,46 @@ import type { Db } from "./index.ts";
 import { migrationsFolder } from "./index.ts";
 import * as schema from "./schema.ts";
 
-export async function createTestDb() {
+/**
+ * An empty database after all migrations. The first test file of a run that
+ * needs one migrates it and leaves a copy in the run's own ZACK_TEST_HOME
+ * (vitest.config.ts); the others start from the copy, which halves their
+ * setup. Its name carries the migrations, so an edited one is run again.
+ */
+async function migratedClient() {
+  const home = process.env.ZACK_TEST_HOME;
+  const hash = createHash("sha256");
+  const files = (await readdir(migrationsFolder)).filter((file) =>
+    file.endsWith(".sql"),
+  );
+  for (const file of [...files.sort(), "meta/_journal.json"])
+    hash.update(await readFile(join(migrationsFolder, file)));
+  const copy =
+    home && join(home, `migrated-${hash.digest("hex").slice(0, 16)}.tar`);
+  if (copy && existsSync(copy))
+    return new PGlite({
+      extensions: { pg_trgm },
+      loadDataDir: await openAsBlob(copy),
+    });
   const client = new PGlite({ extensions: { pg_trgm } });
+  await migrate(drizzle(client), { migrationsFolder });
+  if (copy) {
+    // Written aside and renamed: another worker never reads half a file.
+    const draft = `${copy}.${randomUUID()}`;
+    const data = await client.dumpDataDir("none");
+    await writeFile(draft, Buffer.from(await data.arrayBuffer()));
+    await rename(draft, copy);
+  }
+  return client;
+}
+
+export async function createTestDb() {
+  const client = await migratedClient();
   let sent: string[] | undefined;
   const db = drizzle(client, {
     schema,
     logger: { logQuery: (query) => sent?.push(query) },
   });
-  await migrate(db, { migrationsFolder });
   await installBuiltInPlaybooks(db);
   // Tests that schedule work after commit must settle it before closing PGlite.
   const jobs: Promise<void>[] = [];

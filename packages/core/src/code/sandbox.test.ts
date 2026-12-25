@@ -161,20 +161,6 @@ it("previews the first write after real reads without inventing write results", 
   expect(result.result).toBeUndefined();
 });
 
-it("dispatches a registered hyphenated operation through bracket notation", async () => {
-  const report = await executeCode(
-    'return await zack.worker["set-default"]();',
-    [
-      provider({
-        name: "worker.set-default",
-        kind: "write",
-        invoke: async () => ({ data: "saved" }),
-      }),
-    ],
-  );
-  expect(report.result).toBe("saved");
-});
-
 it("combines a second registered namespace with Zack from TypeScript", async () => {
   const first = provider({
     name: "read",

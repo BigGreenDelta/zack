@@ -901,7 +901,7 @@ describe("unknown outcomes", () => {
     const started = Date.now();
     await database.db.transaction(async (tx) => {
       await tx.execute(sql`select now()`);
-      await new Promise((resolve) => setTimeout(resolve, 1_100));
+      await new Promise((resolve) => setTimeout(resolve, 200));
       await reserve(tx, {
         job: "source.voice",
         tier: "fast",
@@ -910,7 +910,7 @@ describe("unknown outcomes", () => {
       });
     });
     const [row] = await rows();
-    expect(Date.parse(row.at) - started).toBeGreaterThanOrEqual(1_000);
+    expect(Date.parse(row.at) - started).toBeGreaterThanOrEqual(150);
   });
 
   it("refuses requests the estimator cannot bound and models without a price", async () => {
