@@ -9,6 +9,7 @@ import {
 } from "drizzle-orm";
 import type { AnyPgColumn, AnyPgTable } from "drizzle-orm/pg-core";
 import { refuseHiddenValues } from "./acl/fields.ts";
+import { detachUnseen } from "./acl/unseen.ts";
 import { addressAgentChanges } from "./agent-signals.ts";
 import { readAreas } from "./areas.ts";
 import type { LiveEvent } from "./contract.ts";
@@ -704,6 +705,7 @@ export class Audit {
           });
       } else {
         await assertNoDependents(this.db, entity, id);
+        await detachUnseen({ db: this.db, audit: this }, entity, [id]);
         await this.db.delete(table).where(eq(table.id, id));
         this.remember(entity, actual, null);
       }

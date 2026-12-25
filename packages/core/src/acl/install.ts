@@ -96,7 +96,7 @@ const rights = [
   "ours_telegram_code",
 ];
 /** Stands for "some project, nobody knows which" in the history. */
-const unknown = "00000000-0000-0000-0000-000000000000";
+export const unknown = "00000000-0000-0000-0000-000000000000";
 /** What a project looks like, not what is in it: only its Admin changes these. */
 const settings = new Set(["ours_task_field"]);
 /** Columns of a project that daily work moves; all others need Admin. */
@@ -344,6 +344,15 @@ const base = [
      kept := array(select coalesce(current_setting(n, true), '') from unnest(names) with ordinality x(n, i) order by i);
      perform acl.enter(who);
      execute format('select not exists (select 1 from acl.%I($2) x where x::text = $1)', 'below_' || kind) into answer using ref, below;
+     perform set_config(names[i], kept[i], true) from generate_subscripts(names, 1) i;
+     return answer; end $$`,
+  // Which of these rows this person or agent cannot read.
+  `create or replace function acl.out_of_sight(who uuid, kind text, among text[]) returns text[] language plpgsql volatile security definer set search_path = public, pg_temp as $$
+   declare names constant text[] := '{zack.actor,zack.hidden,zack.locked,zack.fixed,zack.known,zack.outside,zack.free}'; kept text[]; answer text[];
+   begin
+     kept := array(select coalesce(current_setting(n, true), '') from unnest(names) with ordinality x(n, i) order by i);
+     perform acl.enter(who);
+     execute format('select array(select x::text from acl.%I(1) x where x::text = any($1))', 'below_' || kind) into answer using among;
      perform set_config(names[i], kept[i], true) from generate_subscripts(names, 1) i;
      return answer; end $$`,
 
@@ -705,6 +714,10 @@ async function build(db: Db) {
        -- unless it names a project after all.
        select coalesce(array_agg(id), case tg_op when 'UPDATE' then new.acl_projects end, '{}') into new.acl_projects
          from (select id from project union select id from ours_deleted_project) p where id = any(found);
+       -- Undoing such an entry shows the same rows.
+       if tg_op = 'INSERT' and exists (select 1 from event where id = new.reverts_id and acl_projects @> '{${unknown}}') then
+         new.acl_projects := new.acl_projects || '${unknown}'::uuid;
+       end if;
        return new;
      end $$`,
     `drop trigger if exists acl_refs on public.event`,

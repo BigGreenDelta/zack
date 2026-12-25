@@ -218,6 +218,8 @@ export async function planProjectReferences(
     deps,
     target && `project:${target.slug}`,
   );
+  if (target)
+    plan.quietly(() => detachUnseen(ctx, "project", [...slugs.keys()], target));
   await removePendingSuggestions(ctx, plan, deps.suggestions);
   // Meetings stay; their filing follows the move or is cleared, each in its
   // owner's history with its source. Only meetings the caller may see are
@@ -391,7 +393,6 @@ export async function planSourceReferences(
       }
     },
   );
-  plan.quietly(() => detachUnseen(ctx, "sourceId", sourceIds));
   plan.add(
     "moved",
     "suggestions detached from source",
@@ -457,7 +458,6 @@ const assetDelete = defineOp({
         }
       },
     );
-    plan.quietly(() => detachUnseen(ctx, "contactId", [id]));
     plan.add(
       "moved",
       "routines detached from asset",
