@@ -4,6 +4,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { formatDay } from "../asse/model";
 import { linkedOutcome } from "../inbox/cards/request.card";
 import { until } from "../keys/model";
+import { clockTime } from "../projects/time";
 import { readerZone } from "./zone";
 
 // A person in New York, on a server that counts its days in Berlin.
@@ -37,6 +38,10 @@ it("shows an answered request in the reader's time zone", () => {
     "en",
   );
   expect(shown.status).toContain("07/12/2026, 18:30");
+});
+
+it("shows the history on the reader's clock", () => {
+  expect(clockTime("2026-12-07 23:30:00.75+00", "en")).toBe("18:30");
 });
 
 it("shows when a key ends on the reader's clock and day", () => {
