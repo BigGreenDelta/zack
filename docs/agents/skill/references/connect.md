@@ -23,7 +23,7 @@ each harness supports. The connect output ends with the manual. Local notes and
 memory files stay on the computer: copy them into Zack only when your person asks,
 and only the ones they name.
 
-The session hook loads up to 6 KB in a 3-second budget. The prompt hook does a
+The session hook loads up to 6 KB, plus the rules the workspace owner set, in a 3-second budget. The prompt hook does a
 local lookup and adds up to 300 bytes. At the end of a turn, an explicit lasting instruction such as “from now on” can prompt one reminder if the agent has made no recent write. File edits, lookups and helper results alone do not trigger it. Compaction and subagent
 guidance are each under 500 bytes where supported. `ZACK_HOOKS=off` silences
 hooks in one shell. `zack doctor` checks setup and hook trust.

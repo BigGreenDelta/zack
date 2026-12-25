@@ -1,3 +1,4 @@
+import { agentRulesOf, withAgentRules } from "@zack/core/agent-rules";
 import { standingBlock as instructions } from "@zack/core/rules";
 
 export type StandingIdentity = { url: string; handle: string; person?: string };
@@ -50,5 +51,5 @@ export function manualText(value: unknown): string | undefined {
     typeof value.manual === "string" &&
     !("brief" in value)
   )
-    return value.manual;
+    return withAgentRules(value.manual, agentRulesOf(value));
 }

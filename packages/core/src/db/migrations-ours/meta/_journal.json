@@ -29,6 +29,13 @@
       "when": 1798183254611,
       "tag": "0003_project_rights",
       "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1798189517083,
+      "tag": "0004_agent_rules",
+      "breakpoints": true
     }
   ]
 }

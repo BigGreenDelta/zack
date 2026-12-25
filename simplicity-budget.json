@@ -504,9 +504,9 @@
     }
   },
   "Operations / people": {
-    "limit": 18,
+    "limit": 19,
     "target": 12,
-    "why": "Make growth in this operation group an explicit decision.",
+    "why": "Make growth in this operation group an explicit decision. Ours: agent.rules, code-only, for the workspace owner.",
     "baseline": {
       "language.get": 1,
       "language.set": 1,
@@ -525,7 +525,8 @@
       "agent.delete": 1,
       "agent.autonomy": 1,
       "agent.profile": 1,
-      "agent.action-policy": 1
+      "agent.action-policy": 1,
+      "agent.rules": 1
     }
   },
   "Operations / client": {

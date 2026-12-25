@@ -33,6 +33,7 @@ import { signalOps } from "../time/signals.ts";
 import { trackingOps } from "../time/tracking.ts";
 import { workflowOps } from "../time/workflow.ts";
 import { agentProjectOps } from "./agent-projects.ts";
+import { agentRulesOps } from "./agent-rules.ts";
 import { aiOps } from "./ai.ts";
 import { areaOps } from "./areas.ts";
 import { assetOps } from "./assets.ts";
@@ -132,6 +133,7 @@ export const operations = [
   ...meetingOps,
   ...taskFieldOps,
   ...pageReviewOps,
+  ...agentRulesOps,
   ...groupOps,
   ...agentProjectOps,
 ] as const;
