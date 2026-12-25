@@ -473,8 +473,6 @@ async function build(db: Db) {
     }
   }
 
-  statements.push(...opening(edges, ids));
-
   // History: one event can touch several rows. It carries the projects they
   // belong to; a move adds the new project to the row's earlier events.
   const kinds = [...edges].filter(([table]) => table !== "project");
@@ -541,6 +539,8 @@ async function build(db: Db) {
         `create trigger acl_moved after update of project_id on public.${q(table)} for each row when (new.project_id is not null and new.project_id is distinct from old.project_id) execute function acl.moved()`,
       );
 
+  statements.push(...opening(edges, ids));
+
   // A file belongs to the rows that refer to it or embed its address.
   const embedding = [...edges.keys()].filter((table) => {
     const id = ids.get(table);
@@ -596,6 +596,35 @@ async function build(db: Db) {
         cause: error,
       });
     }
+}
+
+/**
+ * Takes the rules off. Policies hold on to the columns they name, so a later
+ * migration could not drop or retype one. The tables stay closed to limited
+ * callers meanwhile. Run before the migrations.
+ */
+export async function uninstallAcl(db: Db) {
+  if (off() && (await limited(db)))
+    refuse(
+      "ZACK_ACL=off would open every hidden project to everyone. Remove ZACK_ACL, or first delete the groups' projects and the agents' own projects.",
+    );
+  await db.execute(sql`drop schema if exists acl, acl_read cascade`);
+}
+
+/** Whether any project is closed to anyone. */
+async function limited(db: Db) {
+  const [tables] = rows<{ exist: boolean }>(
+    await db.execute(
+      sql`select to_regclass('public.ours_group_project') is not null as exist`,
+    ),
+  );
+  if (!tables.exist) return false;
+  const [row] = rows<{ limited: boolean }>(
+    await db.execute(
+      sql`select exists (select 1 from ours_group_project) or exists (select 1 from ours_agent_set) as limited`,
+    ),
+  );
+  return row.limited;
 }
 
 /**
@@ -667,33 +696,4 @@ function opening(
     );
   }
   return statements;
-}
-
-/**
- * Takes the rules off. Policies hold on to the columns they name, so a later
- * migration could not drop or retype one. The tables stay closed to limited
- * callers meanwhile. Run before the migrations.
- */
-export async function uninstallAcl(db: Db) {
-  if (off() && (await limited(db)))
-    refuse(
-      "ZACK_ACL=off would open every hidden project to everyone. Remove ZACK_ACL, or first delete the groups' projects and the agents' own projects.",
-    );
-  await db.execute(sql`drop schema if exists acl, acl_read cascade`);
-}
-
-/** Whether any project is closed to anyone. */
-async function limited(db: Db) {
-  const [tables] = rows<{ exist: boolean }>(
-    await db.execute(
-      sql`select to_regclass('public.ours_group_project') is not null as exist`,
-    ),
-  );
-  if (!tables.exist) return false;
-  const [row] = rows<{ limited: boolean }>(
-    await db.execute(
-      sql`select exists (select 1 from ours_group_project) or exists (select 1 from ours_agent_set) as limited`,
-    ),
-  );
-  return row.limited;
 }
