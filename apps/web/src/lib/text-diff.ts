@@ -65,7 +65,8 @@ const plain = (text: string, changed = false): DiffPart[] => [
 
 /** Marks the words that differ, unless the two lines have little in common. */
 function words(before: string, after: string): [DiffPart[], DiffPart[]] {
-  const split = (line: string) => line.match(/\s+|[\p{L}\p{N}_]+|./gu) ?? [];
+  const split = (line: string) =>
+    line.match(/\s+|[\p{L}\p{N}_]+(?:[.:,]\p{N}+)*|./gu) ?? [];
   const steps = compare(split(before), split(after), 400_000);
   const same = steps.reduce(
     (sum, { type, value }) =>

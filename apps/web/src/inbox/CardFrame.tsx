@@ -326,7 +326,7 @@ export function CardFrame({
                 ? "max-h-[clamp(160px,calc(100dvh-440px),440px)] min-h-24 touch-pan-y overflow-y-auto"
                 : "max-h-[clamp(96px,calc(100dvh-560px),300px)] overflow-hidden",
             !request &&
-              !detailOpen &&
+              (!detailOpen || card.unfolded) &&
               !card.facts &&
               clipped &&
               "[mask-image:linear-gradient(to_bottom,#000_calc(100%-28px),transparent)]",
