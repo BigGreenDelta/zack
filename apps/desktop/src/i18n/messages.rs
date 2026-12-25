@@ -9942,6 +9942,9 @@ pub fn labels_weight_hard_in(l: Lang) -> &'static str { match l { Lang::En => "H
 pub fn labels_weight_hard() -> &'static str { labels_weight_hard_in(lang()) }
 pub fn labels_weight_hard_hint_in(l: Lang) -> &'static str { match l { Lang::En => "Human", Lang::De => "Mensch" } }
 pub fn labels_weight_hard_hint() -> &'static str { labels_weight_hard_hint_in(lang()) }
+#[allow(unused_variables)]
+pub fn line_notice_in<T0: std::fmt::Display>(l: Lang, v_account: T0) -> String { match l { Lang::En => ["Telegram is connected: ".to_string(), v_account.to_string(), ". If this was not you, disconnect it in the settings.".to_string()].concat(), Lang::De => ["Telegram ist verbunden: ".to_string(), v_account.to_string(), ". Wenn du das nicht warst, trenn es in den Einstellungen.".to_string()].concat() } }
+pub fn line_notice<T0: std::fmt::Display>(v_account: T0) -> String { line_notice_in(lang(), v_account) }
 pub fn login_busy_in(l: Lang) -> &'static str { match l { Lang::En => "One moment …", Lang::De => "Einen Moment …" } }
 pub fn login_busy() -> &'static str { login_busy_in(lang()) }
 pub fn login_code_label_in(l: Lang) -> &'static str { match l { Lang::En => "Sign-in code", Lang::De => "Anmeldecode" } }

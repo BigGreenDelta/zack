@@ -1,0 +1,949 @@
+import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
+import { t } from "@zack/i18n";
+import { and, asc, eq, inArray, isNull, or, type SQL, sql } from "drizzle-orm";
+import { z } from "zod";
+import { readFor } from "./acl/recipients.ts";
+import { type Db, writeTransaction } from "./db/index.ts";
+import * as s from "./db/schema.ts";
+import * as ours from "./db/schema-ours.ts";
+import { OpError } from "./errors.ts";
+import { Audit, type EventBus } from "./events.ts";
+import { languageOfActor } from "./language.ts";
+import type { Actor, OpContext } from "./ops/define.ts";
+import {
+  dmChannel,
+  markRelayRead,
+  relayBodyLimit,
+  sendRelayMessage,
+} from "./relay.ts";
+import { timezone } from "./time/calendar.ts";
+
+/**
+ * The Telegram line: a member's chat with a bot, carried to the member's own
+ * agent and back. This file is the only one that knows both our tables and
+ * the author's relay (cards are in line-cards.ts); the routes are in `apps/web/src/server/line.server.ts`.
+ *
+ * Two rules hold here and not in the bot: a member's message reaches only an
+ * agent of theirs, and an agent reaches only its own person.
+ */
+
+export const lineReasons = {
+  credential: ["unauthorized", 401],
+  sign_in: ["unauthorized", 401],
+  not_linked: ["forbidden", 403],
+  not_agent: ["forbidden", 403],
+  read_only: ["forbidden", 403],
+  not_yours: ["forbidden", 403],
+  refused: ["forbidden", 403],
+  code: ["not_found", 404],
+  unknown: ["not_found", 404],
+  no_agent: ["conflict", 409],
+  listening: ["conflict", 409],
+  slow_down: ["conflict", 409],
+  settled: ["conflict", 409],
+  input: ["validation", 422],
+  internal: ["internal", 500],
+} as const;
+export type LineReason = keyof typeof lineReasons;
+
+/** A refusal with a word the bot and the listener decide by. */
+export class LineError extends OpError {
+  constructor(
+    public reason: LineReason,
+    message: string,
+    hint?: string,
+  ) {
+    super(lineReasons[reason][0], message, hint);
+  }
+}
+
+export type LineContext = {
+  db: Db;
+  bus?: EventBus;
+  now: Date;
+  push?: OpContext["push"];
+  background?: OpContext["background"];
+};
+type Link = typeof ours.telegramLink.$inferSelect;
+/** A linked chat and the member it belongs to. */
+export type Linked = { link: Link; member: Actor };
+export type Chat = { kind: "private"; id: string };
+export const chatOf = ({ chatId }: Link): Chat => ({
+  kind: "private",
+  id: chatId,
+});
+
+/** How long a listener may take to confirm a message before it counts as away. */
+export const lineTiming = { awayMs: 10_000 };
+export const codeMinutes = 10;
+/** A repeated call with the same `ref` gets the first result for this long. */
+const repeatDays = 2;
+/** What a message is stored with as `via`; no other caller can set it. */
+const fromTelegram = "telegram";
+const fromListener = "line";
+
+const hashOf = (text: string) => createHash("sha256").update(text).digest();
+const hex = (text: string) => hashOf(text).toString("hex");
+
+// ------------------------------------------------------------ the credential
+
+const credentialPattern = /^zl_[A-Za-z0-9_-]{43}$/;
+
+/** Makes the credential, or replaces it: the old one ends with this. */
+export async function makeLineCredential(db: Db, now: Date) {
+  const credential = `zl_${randomBytes(32).toString("base64url")}`;
+  const values = { tokenHash: hex(credential), madeAt: now.toISOString() };
+  await db
+    .insert(ours.line)
+    .values(values)
+    .onConflictDoUpdate({ target: ours.line.id, set: values });
+  return credential;
+}
+
+export async function readLine(db: Db) {
+  const [row] = await db.select().from(ours.line);
+  return row;
+}
+
+export async function isLineCredential(db: Db, credential: string) {
+  if (!credentialPattern.test(credential)) return false;
+  const row = await readLine(db);
+  return (
+    !!row &&
+    timingSafeEqual(hashOf(credential), Buffer.from(row.tokenHash, "hex"))
+  );
+}
+
+/** The bot is there; with `bot`, under this name. */
+export async function lineSeen(ctx: LineContext, bot?: string) {
+  await ctx.db
+    .update(ours.line)
+    .set({ seenAt: ctx.now.toISOString(), ...(bot && { bot }) });
+}
+
+// ----------------------------------------------------- who is connected now
+
+type Open = { instance: string; close: (replaced?: boolean) => void };
+/** Open streams on this server: one per agent, one bot. */
+export const lineOpen: { bot?: Open; agents: Map<string, Open> } = {
+  agents: new Map(),
+};
+
+/**
+ * Live events of the line. One about a message is for the bot's stream alone
+ * (nobody in its audience); one about a link also refreshes its member's apps.
+ */
+const tell = (
+  bus: EventBus | undefined,
+  op: "line.taken" | "line.away" | "line.link" | "line.agent",
+  member: string,
+  id = member,
+) =>
+  bus?.publish([
+    {
+      entity: "line",
+      id,
+      op,
+      actorId: member,
+      audience: op === "line.taken" || op === "line.away" ? [] : [member],
+    },
+  ]);
+
+// ------------------------------------------------------------------- agents
+
+const active = and(isNull(s.actor.disabledAt), isNull(s.actor.removedAt));
+
+export type LineAgent = Pick<Actor, "id" | "handle" | "name"> & {
+  firstAt: string | null;
+};
+/** A member's own agents; those that listened come first, the oldest before. */
+export function ownAgents(db: Db, memberId: string): Promise<LineAgent[]> {
+  return db
+    .select({
+      id: s.actor.id,
+      handle: s.actor.handle,
+      name: s.actor.name,
+      firstAt: ours.lineAgent.firstAt,
+    })
+    .from(s.actor)
+    .leftJoin(ours.lineAgent, eq(ours.lineAgent.agentId, s.actor.id))
+    .where(
+      and(eq(s.actor.kind, "agent"), eq(s.actor.ownerId, memberId), active),
+    )
+    .orderBy(
+      sql`${ours.lineAgent.firstAt} asc nulls last`,
+      asc(s.actor.handle),
+    );
+}
+
+/** Who answers: the chosen agent, else the first one that listened. */
+export const answering = (agents: LineAgent[], chosen: string | null) =>
+  agents.find((agent) => agent.id === chosen && agent.firstAt) ??
+  agents.find((agent) => agent.firstAt);
+
+const brief = ({ handle, name }: LineAgent) => ({ handle, name });
+
+/** Connected, and nothing has waited for it longer than a moment. */
+export async function isOnline(db: Db, agentId: string, memberId: string) {
+  if (!lineOpen.agents.has(agentId)) return false;
+  const [place] = await db
+    .select()
+    .from(ours.lineAgent)
+    .where(eq(ours.lineAgent.agentId, agentId));
+  if (!place) return false;
+  const [oldest] = await direct(db, {
+    to: agentId,
+    from: [memberId],
+    after: placeOf(place),
+    limit: 1,
+  });
+  return (
+    !oldest || Date.now() - Date.parse(oldest.createdAt) < lineTiming.awayMs
+  );
+}
+
+export const listAgents = async (
+  db: Db,
+  memberId: string,
+  chosen: string | null,
+) => {
+  const agents = await ownAgents(db, memberId);
+  const current = answering(agents, chosen);
+  return Promise.all(
+    agents.map(async (agent) => ({
+      ...brief(agent),
+      online: await isOnline(db, agent.id, memberId),
+      chosen: agent.id === current?.id,
+      listened: !!agent.firstAt,
+    })),
+  );
+};
+
+// ----------------------------------------------------------------- messages
+
+/** A place in a conversation: everything up to it is confirmed. */
+export type Place = { at: string; id: string };
+export const placeOf = (row: { placeAt: string; placeId: string }): Place => ({
+  at: row.placeAt,
+  id: row.placeId,
+});
+/** Now, after every message there is. */
+const here = {
+  placeAt: sql`clock_timestamp()`,
+  placeId: "ffffffff-ffff-ffff-ffff-ffffffffffff",
+};
+const pageSize = 200;
+
+const messageFields = {
+  id: s.relayMessage.id,
+  body: s.relayMessage.body,
+  // With its microseconds: the place in the conversation depends on them.
+  createdAt: sql<string>`to_char(${s.relayMessage.createdAt} at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`,
+  senderId: s.relayMessage.senderId,
+  recipientId: s.relayMessage.recipientId,
+  replyToId: s.relayMessage.replyToId,
+  metadata: s.relayMessage.metadata,
+};
+type Message = {
+  id: string;
+  body: string;
+  createdAt: string;
+  senderId: string;
+  recipientId: string | null;
+  replyToId: string | null;
+  metadata: Record<string, string>;
+};
+
+/** Direct messages from some to one, oldest first. */
+async function direct(
+  db: Db,
+  {
+    to,
+    from,
+    after,
+    upTo,
+    limit = pageSize,
+  }: { to: string; from: string[]; after: Place; upTo?: Place; limit?: number },
+): Promise<Message[]> {
+  if (!from.length) return [];
+  const at = sql`(${s.relayMessage.createdAt}, ${s.relayMessage.id})`;
+  return db
+    .select(messageFields)
+    .from(s.relayMessage)
+    .where(
+      and(
+        eq(s.relayMessage.recipientId, to),
+        inArray(s.relayMessage.senderId, from),
+        sql`${at} > (${after.at}::timestamptz, ${after.id}::uuid)`,
+        upTo && sql`${at} <= (${upTo.at}::timestamptz, ${upTo.id}::uuid)`,
+      ),
+    )
+    .orderBy(asc(s.relayMessage.createdAt), asc(s.relayMessage.id))
+    .limit(limit);
+}
+
+const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+async function messageById(db: Db, id: string) {
+  if (!uuid.test(id)) return undefined;
+  const [row] = await db
+    .select(messageFields)
+    .from(s.relayMessage)
+    .where(eq(s.relayMessage.id, id));
+  return row as Message | undefined;
+}
+
+/** One after the other per key, so a repeated call finds the first one's row. */
+const turns = new Map<string, Promise<unknown>>();
+async function inTurn<T>(key: string, run: () => Promise<T>): Promise<T> {
+  const turn = (turns.get(key) ?? Promise.resolve())
+    .catch(() => undefined)
+    .then(run);
+  turns.set(key, turn);
+  try {
+    return await turn;
+  } finally {
+    if (turns.get(key) === turn) turns.delete(key);
+  }
+}
+
+/** What this sender stored for the same `ref` before. */
+async function repeated(
+  ctx: LineContext,
+  senderId: string,
+  marks: Record<string, string>,
+) {
+  const since = new Date(+ctx.now - repeatDays * 86_400_000).toISOString();
+  const [row] = await ctx.db
+    .select(messageFields)
+    .from(s.relayMessage)
+    .where(
+      and(
+        eq(s.relayMessage.senderId, senderId),
+        sql`${s.relayMessage.createdAt} > ${since}::timestamptz`,
+        sql`${s.relayMessage.metadata} @> ${JSON.stringify(marks)}::text::jsonb`,
+      ),
+    )
+    .limit(1);
+  return row as Message | undefined;
+}
+
+/** Stores a message in the author's relay, in the words of this door. */
+async function store(
+  ctx: LineContext,
+  from: Actor,
+  to: string,
+  via: string,
+  input: { text: string; ref: string; link?: string; replyTo?: string },
+) {
+  try {
+    return await sendRelayMessage(
+      { ...ctx, actor: from, via: via as OpContext["via"] },
+      {
+        channel: dmChannel(from.id, to),
+        body: input.text,
+        replyToId: input.replyTo,
+        metadata: { ref: input.ref, ...(input.link && { link: input.link }) },
+      },
+    );
+  } catch (error) {
+    if (error instanceof OpError && /^Slow down/.test(error.message))
+      throw new LineError("slow_down", error.message, error.hint);
+    throw error;
+  }
+}
+
+const ref = z.string().regex(/^[A-Za-z0-9_.:-]{1,64}$/);
+const messageId = z.string().regex(uuid);
+const messageText = z
+  .string()
+  .max(relayBodyLimit)
+  .refine((text) => text.trim() !== "", "Write a text.");
+
+export const sendInput = z.object({
+  ref,
+  text: messageText,
+  replyTo: messageId.optional(),
+  agent: z.string().max(80).optional(),
+});
+/** From the member's chat to one of their own agents. */
+export function sendToAgent(
+  ctx: LineContext,
+  { link, member }: Linked,
+  input: z.output<typeof sendInput>,
+) {
+  return inTurn(member.id, async () => {
+    const agents = await ownAgents(ctx.db, member.id);
+    const result = async (id: string, agent: LineAgent) => ({
+      id,
+      agent: brief(agent),
+      online: await isOnline(ctx.db, agent.id, member.id),
+    });
+    const before = await repeated(ctx, member.id, {
+      via: fromTelegram,
+      link: link.id,
+      ref: input.ref,
+    });
+    const same = agents.find(({ id }) => id === before?.recipientId);
+    if (before && same) return result(before.id, same);
+
+    let agent: LineAgent | undefined;
+    if (input.replyTo) {
+      const parent = await messageById(ctx.db, input.replyTo);
+      const other =
+        parent?.recipientId === member.id
+          ? parent.senderId
+          : parent?.senderId === member.id
+            ? parent.recipientId
+            : undefined;
+      agent = agents.find(({ id }) => id === other);
+      if (!agent)
+        throw new LineError(
+          "not_yours",
+          "The message this replies to is not from an agent of yours.",
+        );
+    } else if (input.agent) {
+      const handle = input.agent.replace(/^@/, "").toLowerCase();
+      agent = agents.find((one) => one.handle === handle);
+      if (!agent)
+        throw new LineError("not_yours", "This is not an agent of yours.");
+    } else agent = answering(agents, link.agentId);
+    if (!agent?.firstAt)
+      throw new LineError(
+        "no_agent",
+        "None of your agents listens yet.",
+        "Run zack line on the machine where your agent lives.",
+      );
+    const { id: agentId } = agent;
+    const answer = await result("", agent);
+    const { id } = await store(ctx, member, agentId, fromTelegram, {
+      text: input.text,
+      ref: input.ref,
+      link: link.id,
+      replyTo: input.replyTo,
+    });
+    if (answer.online) {
+      const timer = setTimeout(() => {
+        void isTaken(ctx.db, agentId, id)
+          .then((taken) => !taken && tell(ctx.bus, "line.away", member.id, id))
+          .catch(() => undefined);
+      }, lineTiming.awayMs);
+      timer.unref?.();
+    }
+    return { ...answer, id };
+  });
+}
+
+async function isTaken(db: Db, agentId: string, id: string) {
+  const [row] = await db
+    .select({
+      taken: sql<boolean>`(${s.relayMessage.createdAt}, ${s.relayMessage.id}) <= (${ours.lineAgent.placeAt}, ${ours.lineAgent.placeId})`,
+    })
+    .from(s.relayMessage)
+    .innerJoin(ours.lineAgent, eq(ours.lineAgent.agentId, agentId))
+    .where(eq(s.relayMessage.id, id));
+  // A message that is gone waits for nobody.
+  return row?.taken ?? true;
+}
+
+export const answerInput = z.object({
+  ref,
+  text: messageText,
+  replyTo: messageId.optional(),
+});
+/** From an agent to its own person. There is no other recipient. */
+export function sendToPerson(
+  ctx: LineContext,
+  { agent, person }: Listener,
+  input: z.output<typeof answerInput>,
+) {
+  return inTurn(agent.id, async () => {
+    const [link] = await ctx.db
+      .select()
+      .from(ours.telegramLink)
+      .where(eq(ours.telegramLink.actorId, person.id));
+    const before = await repeated(ctx, agent.id, {
+      via: fromListener,
+      ref: input.ref,
+    });
+    const { id } =
+      before ??
+      (await store(
+        // Telegram tells this person already; no second push.
+        link ? { ...ctx, push: silent } : ctx,
+        agent,
+        person.id,
+        fromListener,
+        input,
+      ));
+    return { id, linked: !!link };
+  });
+}
+const silent: NonNullable<OpContext["push"]> = {
+  publicKey: "",
+  origin: "https://localhost",
+  send: async () => 201,
+};
+
+// --------------------------------------------------------- the bot's stream
+
+/** What an agent of theirs wrote to a member after `after`, for the chat. */
+export async function forMember(
+  db: Db,
+  { link, member }: Linked,
+  after: Place,
+) {
+  const agents = await ownAgents(db, member.id);
+  const listened = agents.filter(({ firstAt }) => firstAt);
+  const current = answering(agents, link.agentId);
+  const byId = new Map(agents.map((agent) => [agent.id, agent]));
+  const { rows, parents } = await readFor(db, member.id, async (db) => {
+    const rows = await direct(db, {
+      to: member.id,
+      from: [...byId.keys()],
+      after,
+    });
+    return { rows, parents: await repliedTo(db, rows) };
+  });
+  return {
+    full: rows.length === pageSize,
+    messages: rows.map((row) => {
+      const agent = byId.get(row.senderId) as LineAgent;
+      const parent = parents.get(row.replyToId ?? "");
+      return {
+        place: { at: row.createdAt, id: row.id },
+        data: {
+          chat: chatOf(link),
+          id: row.id,
+          agent: brief(agent),
+          several: listened.length > 1 || agent.id !== current?.id,
+          text: row.body,
+          at: row.createdAt,
+          replyTo: parent
+            ? { id: parent.id, ref: telegramRef(parent, link) }
+            : null,
+        },
+      };
+    }),
+  };
+}
+
+async function repliedTo(db: Db, rows: Message[]) {
+  const ids = rows.flatMap(({ replyToId }) => (replyToId ? [replyToId] : []));
+  const parents = ids.length
+    ? await db
+        .select(messageFields)
+        .from(s.relayMessage)
+        .where(inArray(s.relayMessage.id, ids))
+    : [];
+  return new Map((parents as Message[]).map((row) => [row.id, row]));
+}
+/** Telegram's number of a message that came from this very chat. */
+const telegramRef = ({ metadata }: Message, link: Link) =>
+  metadata.via === fromTelegram && metadata.link === link.id
+    ? metadata.ref
+    : null;
+
+/** What `taken` and `away` say about a message; nothing for one from elsewhere. */
+export async function aboutMessage(
+  db: Db,
+  { link, member }: Linked,
+  id: string,
+) {
+  const row = await messageById(db, id);
+  const agent = (await ownAgents(db, member.id)).find(
+    (one) => one.id === row?.recipientId,
+  );
+  const number = row && row.senderId === member.id && telegramRef(row, link);
+  return number && agent
+    ? { chat: chatOf(link), id, ref: number, agent: brief(agent) }
+    : undefined;
+}
+
+const beyond = (at: typeof ours.lineAgent | typeof ours.telegramLink) =>
+  sql`(${at.placeAt}, ${at.placeId}) < (m.created_at, m.id)`;
+
+/** Telegram has this message and all before it. */
+export async function delivered(
+  ctx: LineContext,
+  { link, member }: Linked,
+  id: string,
+) {
+  const message = await messageById(ctx.db, id);
+  const agents = (await ownAgents(ctx.db, member.id)).map(({ id }) => id);
+  if (message?.recipientId !== member.id || !agents.includes(message.senderId))
+    throw new LineError("unknown", "There is no such message in this chat.");
+  await ctx.db.execute(
+    sql`update ${ours.telegramLink} set place_at = m.created_at, place_id = m.id from relay_message m where ${ours.telegramLink.id} = ${link.id} and m.id = ${id} and ${beyond(ours.telegramLink)}`,
+  );
+  // Read in Telegram is read: the browser does not count it any more.
+  const read = await direct(ctx.db, {
+    to: member.id,
+    from: agents,
+    after: placeOf(link),
+    upTo: { at: message.createdAt, id },
+  });
+  if (read.length)
+    await markRelayRead(
+      { ...ctx, actor: member, via: "api" },
+      read.map(({ id }) => id),
+    );
+}
+
+// ------------------------------------------------------- the listener's side
+
+/** An agent that listens, and the only person it talks to. */
+export type Listener = { agent: Actor; person: Actor };
+
+export async function listenerOf(db: Db, agent: Actor): Promise<Listener> {
+  const [person] =
+    agent.kind === "agent" && agent.ownerId
+      ? await db
+          .select()
+          .from(s.actor)
+          .where(
+            and(
+              eq(s.actor.id, agent.ownerId),
+              eq(s.actor.kind, "human"),
+              active,
+            ),
+          )
+      : [];
+  if (!person)
+    throw new LineError(
+      "not_agent",
+      "Only an agent that belongs to a person can use the line.",
+      "Run zack connect on this machine, then try again.",
+    );
+  return { agent, person };
+}
+
+/** Remembers the agent. Its first listener starts without old messages. */
+export async function startListening(
+  ctx: LineContext,
+  { agent, person }: Listener,
+) {
+  await ctx.db
+    .insert(ours.lineAgent)
+    .values({ agentId: agent.id, firstAt: ctx.now.toISOString(), ...here })
+    .onConflictDoNothing();
+  const [row] = await ctx.db
+    .select()
+    .from(ours.lineAgent)
+    .where(eq(ours.lineAgent.agentId, agent.id));
+  const [link] = await ctx.db
+    .select({ id: ours.telegramLink.id })
+    .from(ours.telegramLink)
+    .where(eq(ours.telegramLink.actorId, person.id));
+  return { place: placeOf(row), linked: !!link };
+}
+/** The apps of an agent's person show whether it listens. */
+export const listeningChanged = (
+  bus: EventBus | undefined,
+  { agent, person }: Listener,
+) => tell(bus, "line.agent", person.id, agent.id);
+
+/** What its own person wrote to an agent after `after`. */
+export async function forAgent(
+  db: Db,
+  { agent, person }: Listener,
+  after: Place,
+) {
+  const { rows, parents } = await readFor(db, agent.id, async (db) => {
+    const rows = await direct(db, { to: agent.id, from: [person.id], after });
+    return { rows, parents: await repliedTo(db, rows) };
+  });
+  return {
+    full: rows.length === pageSize,
+    messages: rows.map((row) => {
+      const parent = parents.get(row.replyToId ?? "");
+      return {
+        place: { at: row.createdAt, id: row.id },
+        data: {
+          id: row.id,
+          text: row.body,
+          at: row.createdAt,
+          from: row.metadata.via === fromTelegram ? "telegram" : "zack",
+          replyTo: parent ? { id: parent.id, text: parent.body } : null,
+        },
+      };
+    }),
+  };
+}
+
+/** The listener has this message and all before it. */
+export function taken(
+  ctx: LineContext,
+  { agent, person }: Listener,
+  id: string,
+) {
+  return inTurn(`taken:${agent.id}`, async () => {
+    const message = await messageById(ctx.db, id);
+    const [row] = await ctx.db
+      .select()
+      .from(ours.lineAgent)
+      .where(eq(ours.lineAgent.agentId, agent.id));
+    if (
+      !row ||
+      message?.recipientId !== agent.id ||
+      message.senderId !== person.id
+    )
+      throw new LineError("unknown", "There is no such message for you.");
+    const covered = await direct(ctx.db, {
+      to: agent.id,
+      from: [person.id],
+      after: placeOf(row),
+      upTo: { at: message.createdAt, id },
+    });
+    await ctx.db.execute(
+      sql`update ${ours.lineAgent} set place_at = m.created_at, place_id = m.id from relay_message m where ${ours.lineAgent.agentId} = ${agent.id} and m.id = ${id} and ${beyond(ours.lineAgent)}`,
+    );
+    for (const one of covered) tell(ctx.bus, "line.taken", person.id, one.id);
+  });
+}
+
+// ------------------------------------------------------------------ linking
+
+/** Every linked chat. One whose member was switched off or removed ends here. */
+export async function linkedChats(ctx: LineContext): Promise<Linked[]> {
+  const rows = await ctx.db
+    .select({ link: ours.telegramLink, member: s.actor })
+    .from(ours.telegramLink)
+    .innerJoin(s.actor, eq(s.actor.id, ours.telegramLink.actorId));
+  const live: Linked[] = [];
+  for (const row of rows)
+    if (row.member.disabledAt || row.member.removedAt)
+      await unlink(ctx, row.member.id);
+    else live.push(row);
+  return live;
+}
+
+const linkedBy = async (ctx: LineContext, link: SQL | undefined) => {
+  const [row] = await ctx.db
+    .select({ link: ours.telegramLink, member: s.actor })
+    .from(ours.telegramLink)
+    .innerJoin(s.actor, eq(s.actor.id, ours.telegramLink.actorId))
+    .where(link);
+  if (!row) return undefined;
+  if (!row.member.disabledAt && !row.member.removedAt) return row;
+  // Whoever comes back connects again.
+  await unlink(ctx, row.member.id);
+  return undefined;
+};
+export const linkOfMember = (ctx: LineContext, memberId: string) =>
+  linkedBy(ctx, eq(ours.telegramLink.actorId, memberId));
+
+/** The member behind a chat. Every call of the bot runs as this member. */
+export async function linkOfChat(ctx: LineContext, chat: Chat) {
+  const row = await linkedBy(
+    ctx,
+    and(
+      eq(ours.telegramLink.kind, chat.kind),
+      eq(ours.telegramLink.chatId, chat.id),
+    ),
+  );
+  if (!row)
+    throw new LineError(
+      "not_linked",
+      "This chat is not connected to Zack.",
+      "Connect it in Zack under Settings.",
+    );
+  return row;
+}
+
+export async function unlink(ctx: LineContext, memberId: string) {
+  const gone = await ctx.db
+    .delete(ours.telegramLink)
+    .where(eq(ours.telegramLink.actorId, memberId))
+    .returning({ id: ours.telegramLink.id });
+  if (gone.length) tell(ctx.bus, "line.link", memberId);
+}
+
+/** A code for the member's own Start in Telegram. A new one ends the last. */
+export async function makeLinkCode(
+  db: Db,
+  now: Date,
+  memberId: string,
+  timeZone?: string,
+) {
+  const code = randomBytes(24).toString("base64url");
+  const values = {
+    codeHash: hex(code),
+    timeZone: timeZone ?? null,
+    expiresAt: new Date(+now + codeMinutes * 60_000).toISOString(),
+  };
+  await db
+    .insert(ours.telegramCode)
+    .values({ actorId: memberId, ...values })
+    .onConflictDoUpdate({ target: ours.telegramCode.actorId, set: values });
+  return { code, expiresAt: values.expiresAt };
+}
+
+const oneLine = (max: number) =>
+  z
+    .string()
+    .transform((text) => text.replace(/[\s\p{C}]+/gu, " ").trim())
+    .transform((text) => text.slice(0, max));
+export const linkInput = z.object({
+  code: z.string().max(200),
+  name: oneLine(100).transform((name) => name || "Telegram"),
+  username: z
+    .string()
+    .regex(/^[A-Za-z0-9_]{1,64}$/)
+    .nullish(),
+});
+/** Uses a code: from now on this chat is its member's, and only theirs. */
+export async function linkChat(
+  ctx: LineContext,
+  chat: Chat,
+  { code, name, username = null }: z.output<typeof linkInput>,
+): Promise<Linked> {
+  const changed = await writeTransaction(ctx.db, async (db) => {
+    const [row] = await db
+      .select({ code: ours.telegramCode, member: s.actor })
+      .from(ours.telegramCode)
+      .innerJoin(s.actor, eq(s.actor.id, ours.telegramCode.actorId))
+      .where(and(eq(ours.telegramCode.codeHash, hex(code)), active));
+    if (!row || Date.parse(row.code.expiresAt) <= +ctx.now)
+      throw new LineError(
+        "code",
+        "This code is not valid any more.",
+        "Press Connect Telegram in Zack again.",
+      );
+    const { member } = row;
+    await db
+      .delete(ours.telegramCode)
+      .where(eq(ours.telegramCode.actorId, member.id));
+    const old = await db
+      .select()
+      .from(ours.telegramLink)
+      .where(
+        or(
+          eq(ours.telegramLink.actorId, member.id),
+          and(
+            eq(ours.telegramLink.kind, chat.kind),
+            eq(ours.telegramLink.chatId, chat.id),
+          ),
+        ),
+      );
+    if (old.length)
+      await db.delete(ours.telegramLink).where(
+        inArray(
+          ours.telegramLink.id,
+          old.map(({ id }) => id),
+        ),
+      );
+    // What the member chose before stays; the account and the place are new.
+    const own = old.find(({ actorId }) => actorId === member.id);
+    const [link] = await db
+      .insert(ours.telegramLink)
+      .values({
+        ...own,
+        id: undefined,
+        ...here,
+        linkedAt: ctx.now.toISOString(),
+        kind: chat.kind,
+        chatId: chat.id,
+        actorId: member.id,
+        name,
+        username,
+        timeZone: row.code.timeZone ?? own?.timeZone ?? null,
+      })
+      .returning();
+    const audit = new Audit(db, {
+      actorId: member.id,
+      via: "api",
+      op: "line.link",
+      proposed: false,
+      at: ctx.now.toISOString(),
+    });
+    audit.restrictTo([member.id]);
+    await audit.insert("inbox_item", {
+      actorId: member.id,
+      kind: "notice",
+      action: "telegram",
+      title: t(await languageOfActor(db, member), "line.notice", {
+        account: username ? `${name} (@${username})` : name,
+      }),
+    });
+    await audit.flush("Connected Telegram.");
+    return { link, member, others: old, events: audit.events };
+  });
+  ctx.bus?.publish(changed.events);
+  for (const id of new Set([
+    changed.member.id,
+    ...changed.others.map(({ actorId }) => actorId),
+  ]))
+    tell(ctx.bus, "line.link", id);
+  return { link: changed.link, member: changed.member };
+}
+
+// ----------------------------------------------------------------- settings
+
+const clock = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, "Write HH:MM.");
+export const timeZoneInput = z
+  .string()
+  .max(64)
+  .refine((zone) => {
+    try {
+      new Intl.DateTimeFormat("en", { timeZone: zone });
+      return true;
+    } catch {
+      return false;
+    }
+  }, "Unknown time zone.");
+export const settingsInput = z.strictObject({
+  agent: z.string().max(80).nullable().optional(),
+  from: clock.optional(),
+  to: clock.optional(),
+  morning: clock.nullable().optional(),
+  timeZone: timeZoneInput.optional(),
+});
+
+export async function lineSettings(db: Db, { link, member }: Linked) {
+  const agents = await ownAgents(db, member.id);
+  return {
+    agent: answering(agents, link.agentId)?.handle ?? null,
+    from: link.wakeFrom,
+    to: link.wakeTo,
+    morning: link.morning,
+    timeZone: link.timeZone ?? timezone({} as OpContext),
+    language: await languageOfActor(db, member),
+  };
+}
+
+export async function changeSettings(
+  db: Db,
+  { link, member }: Linked,
+  input: z.output<typeof settingsInput>,
+): Promise<Linked> {
+  let agentId: string | null | undefined;
+  if (typeof input.agent === "string") {
+    const handle = input.agent.replace(/^@/, "").toLowerCase();
+    const agent = (await ownAgents(db, member.id)).find(
+      (one) => one.handle === handle,
+    );
+    if (!agent)
+      throw new LineError("not_yours", "This is not an agent of yours.");
+    if (!agent.firstAt)
+      throw new LineError(
+        "no_agent",
+        "This agent has never listened.",
+        "Run zack line on the machine where it lives.",
+      );
+    agentId = agent.id;
+  } else agentId = input.agent;
+  const set = {
+    ...(agentId !== undefined && { agentId }),
+    ...(input.from && { wakeFrom: input.from }),
+    ...(input.to && { wakeTo: input.to }),
+    ...(input.morning !== undefined && { morning: input.morning }),
+    ...(input.timeZone && { timeZone: input.timeZone }),
+  };
+  if (!Object.keys(set).length) return { link, member };
+  const [changed] = await db
+    .update(ours.telegramLink)
+    .set(set)
+    .where(eq(ours.telegramLink.id, link.id))
+    .returning();
+  return { link: changed ?? link, member };
+}

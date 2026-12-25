@@ -1,0 +1,6 @@
+{
+  "line.notice": {
+    "en": "Telegram is connected: {account}. If this was not you, disconnect it in the settings.",
+    "de": "Telegram ist verbunden: {account}. Wenn du das nicht warst, trenn es in den Einstellungen."
+  }
+}

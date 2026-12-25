@@ -695,6 +695,7 @@ Unter Windows oder ohne Shell lies ${p.origin}/setup.md. Frag nie nach einem Pas
   "labels.weightEasyHint": "Agent",
   "labels.weightHard": "Schwer",
   "labels.weightHardHint": "Mensch",
+  "line.notice": (p: { account: string | number }) => `Telegram ist verbunden: ${p.account}. Wenn du das nicht warst, trenn es in den Einstellungen.`,
   "login.busy": "Einen Moment …",
   "login.codeLabel": "Anmeldecode",
   "login.codePlaceholder": "Sechsstelliger Code",

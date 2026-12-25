@@ -695,6 +695,7 @@ On Windows or without a shell, read ${p.origin}/setup.md. Never ask me for a pas
   "labels.weightEasyHint": "Agent",
   "labels.weightHard": "Hard",
   "labels.weightHardHint": "Human",
+  "line.notice": (p: { account: string | number }) => `Telegram is connected: ${p.account}. If this was not you, disconnect it in the settings.`,
   "login.busy": "One moment …",
   "login.codeLabel": "Sign-in code",
   "login.codePlaceholder": "Six-digit code",
