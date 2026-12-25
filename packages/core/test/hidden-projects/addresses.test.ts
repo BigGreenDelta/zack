@@ -126,6 +126,7 @@ describe.skipIf(process.env.ZACK_ACL === "always")("addresses", () => {
   beforeEach(async () => {
     await database.db.delete(s.portfolioLink);
     await database.db.delete(s.win);
+    await database.db.delete(s.source);
     await database.db.execute(sql`delete from project where slug <> 'vault'`);
     await make("heron", "Birds");
   });
