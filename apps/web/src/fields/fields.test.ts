@@ -194,4 +194,11 @@ it("translates the refusals a person can meet", () => {
   expect(
     text("2 tasks use a choice this removes (High): Z-1, Z-2 and more."),
   ).toBe("2 tasks use a choice you remove (High): Z-1, Z-2 …");
+  expect(
+    text(
+      "After this undo, tasks would hold a value that is not a choice of Season (Cold): Z-1, Z-2 and more.",
+    ),
+  ).toBe(
+    "Not undone: Season no longer has this choice (Cold): Z-1, Z-2 …. Add it again, or change these tasks first.",
+  );
 });

@@ -270,5 +270,13 @@
   "fields.errorInUse": {
     "en": "{count, plural, one {# task uses} other {# tasks use}} a choice you remove ({choices}): {tasks}",
     "de": "{count, plural, one {# Aufgabe nutzt} other {# Aufgaben nutzen}} eine Option, die du entfernst ({choices}): {tasks}"
+  },
+  "fields.errorUndoChoice": {
+    "en": "Not undone: {name} no longer has this choice ({choices}): {tasks}. Add it again, or change these tasks first.",
+    "de": "Nicht rückgängig gemacht: {name} hat diese Option nicht mehr ({choices}): {tasks}. Füge sie wieder hinzu oder ändere zuerst diese Aufgaben."
+  },
+  "fields.errorUndoProject": {
+    "en": "This project has custom fields now, so its creation cannot be undone.",
+    "de": "Dieses Projekt hat inzwischen eigene Felder. Das Anlegen lässt sich nicht mehr rückgängig machen."
   }
 }

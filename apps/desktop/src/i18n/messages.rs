@@ -9341,6 +9341,11 @@ pub fn fields_error_too_many<T0: std::fmt::Display>(v_limit: T0) -> String { fie
 #[allow(unused_variables)]
 pub fn fields_error_too_many_total_in<T0: std::fmt::Display>(l: Lang, v_limit: T0) -> String { match l { Lang::En => ["A project holds up to ".to_string(), v_limit.to_string(), " fields with the archived ones. Restore and rename an archived one.".to_string()].concat(), Lang::De => ["Ein Projekt fasst mit den archivierten bis zu ".to_string(), v_limit.to_string(), " Felder. Stelle ein archiviertes wieder her und benenne es um.".to_string()].concat() } }
 pub fn fields_error_too_many_total<T0: std::fmt::Display>(v_limit: T0) -> String { fields_error_too_many_total_in(lang(), v_limit) }
+#[allow(unused_variables)]
+pub fn fields_error_undo_choice_in<T0: std::fmt::Display, T1: std::fmt::Display, T2: std::fmt::Display>(l: Lang, v_choices: T0, v_name: T1, v_tasks: T2) -> String { match l { Lang::En => ["Not undone: ".to_string(), v_name.to_string(), " no longer has this choice (".to_string(), v_choices.to_string(), "): ".to_string(), v_tasks.to_string(), ". Add it again, or change these tasks first.".to_string()].concat(), Lang::De => ["Nicht rückgängig gemacht: ".to_string(), v_name.to_string(), " hat diese Option nicht mehr (".to_string(), v_choices.to_string(), "): ".to_string(), v_tasks.to_string(), ". Füge sie wieder hinzu oder ändere zuerst diese Aufgaben.".to_string()].concat() } }
+pub fn fields_error_undo_choice<T0: std::fmt::Display, T1: std::fmt::Display, T2: std::fmt::Display>(v_choices: T0, v_name: T1, v_tasks: T2) -> String { fields_error_undo_choice_in(lang(), v_choices, v_name, v_tasks) }
+pub fn fields_error_undo_project_in(l: Lang) -> &'static str { match l { Lang::En => "This project has custom fields now, so its creation cannot be undone.", Lang::De => "Dieses Projekt hat inzwischen eigene Felder. Das Anlegen lässt sich nicht mehr rückgängig machen." } }
+pub fn fields_error_undo_project() -> &'static str { fields_error_undo_project_in(lang()) }
 pub fn fields_filter_add_in(l: Lang) -> &'static str { match l { Lang::En => "Filter by a field …", Lang::De => "Nach einem Feld filtern …" } }
 pub fn fields_filter_add() -> &'static str { fields_filter_add_in(lang()) }
 pub fn fields_filter_by_in(l: Lang) -> &'static str { match l { Lang::En => "Custom field", Lang::De => "Eigenes Feld" } }

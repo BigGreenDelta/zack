@@ -331,6 +331,19 @@ const known: Known[] = [
         tasks: m[4] ? `${m[3]} …` : m[3],
       }),
   ],
+  [
+    /^After this undo, tasks would hold .+? a choice of (.+) \((.+)\): (.+?)( and more)?\.$/,
+    (m, t) =>
+      t("fields.errorUndoChoice", {
+        name: m[1],
+        choices: m[2],
+        tasks: m[4] ? `${m[3]} …` : m[3],
+      }),
+  ],
+  [
+    /^Cannot undo project creation while dependent fields/,
+    "fields.errorUndoProject",
+  ],
   // What the person saw is what gets billed or booked: say what to look at again.
   [
     /^The open time for (.+) changed after you looked at the draft/,

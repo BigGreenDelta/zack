@@ -434,3 +434,69 @@ it("loads the values of a page with one query, however many tasks it has", async
   const large = await database.statements(() => op("task.list", { project }));
   expect(large).toHaveLength(small.length);
 });
+
+it("takes a field's id wherever it takes the name", async () => {
+  await standardFields();
+  await task("small", { Estimate: 1 });
+  await task("large", { Estimate: 7 });
+  const id = (await op("field.list", { project }))[1].id;
+  expect(
+    await titles({ customFields: { [id]: 7 }, sortField: "Estimate" }),
+  ).toEqual(["large"]);
+  expect(await titles({ sortField: id, descending: true })).toEqual([
+    "large",
+    "small",
+  ]);
+});
+
+it("refuses numbers it cannot keep and text the database cannot store", async () => {
+  await standardFields();
+  const { num } = await task("Exact");
+  const set = (customFields: Record<string, string | number>) =>
+    op("task.update", { id: num, customFields });
+  for (const text of ["0x10", "0b1", "Infinity", "1,5", "1e400"])
+    await expect(set({ Estimate: text })).rejects.toThrow("takes a number");
+  for (const large of ["12345678901234567890", -1e20])
+    await expect(set({ Estimate: large })).rejects.toThrow("is too large");
+  await set({ Estimate: "-.5e1" });
+  expect(await fields(num)).toMatchObject({ Estimate: -5 });
+  for (const text of ["a\0b", "a\ud800b"]) {
+    await expect(set({ Customer: text })).rejects.toMatchObject({
+      code: "validation",
+    });
+    for (const input of [
+      { name: text, kind: "text" as const },
+      { name: "Colour", kind: "choice" as const, choices: [text] },
+    ])
+      await expect(op("field.add", { project, ...input })).rejects.toThrow(
+        "characters that cannot be stored",
+      );
+  }
+  await set({ Customer: "Pear \u{1f350}" });
+});
+
+it("refuses a field name that every object already has", async () => {
+  for (const name of ["__proto__", "constructor"])
+    await expect(
+      op("field.add", { project, name, kind: "text" }),
+    ).rejects.toThrow("Choose another name");
+});
+
+it("gives a removed choice's name to a renamed one in one change", async () => {
+  await standardFields();
+  const { num: summer } = await task("Summer", { Season: "Summer" });
+  const { num: winter } = await task("Winter", { Season: "Winter" });
+  const swap = {
+    project,
+    field: "Season",
+    renameChoices: { Winter: "Summer" },
+  };
+  await expect(op("field.update", swap)).rejects.toThrow("the same name");
+  const change = { ...swap, choices: ["Spring", "Summer"] };
+  await expect(op("field.update", change)).rejects.toThrow(
+    `1 tasks use a choice this removes (Summer): Z-${summer}.`,
+  );
+  await op("field.update", { ...change, clearRemoved: true });
+  expect(await fields(summer)).toMatchObject({ Season: null });
+  expect(await fields(winter)).toMatchObject({ Season: "Summer" });
+});

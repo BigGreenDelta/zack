@@ -756,7 +756,9 @@ async function assertNoDependents(db: Db, entity: Entity, id: string) {
               ? [["experiments", s.experiment, s.experiment.playbookId]]
               : entity === "task_field"
                 ? [["values", taskFieldValue, taskFieldValue.fieldId]]
-                : [];
+                : entity === "project"
+                  ? [["fields", taskField, taskField.projectId]]
+                  : [];
   if (checks.length === 0) return;
   const found: string[] = [];
   for (const [label, table, column] of checks) {

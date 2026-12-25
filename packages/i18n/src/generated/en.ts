@@ -441,6 +441,8 @@ On Windows or without a shell, read ${p.origin}/setup.md. On my computer, set up
   "fields.errorTakenArchived": (p: { name: string | number }) => `An archived field is called “${p.name}”. Restore it or choose another name.`,
   "fields.errorTooMany": (p: { limit: string | number }) => `A project holds up to ${p.limit} fields. Archive one first.`,
   "fields.errorTooManyTotal": (p: { limit: string | number }) => `A project holds up to ${p.limit} fields with the archived ones. Restore and rename an archived one.`,
+  "fields.errorUndoChoice": (p: { choices: string | number; name: string | number; tasks: string | number }) => `Not undone: ${p.name} no longer has this choice (${p.choices}): ${p.tasks}. Add it again, or change these tasks first.`,
+  "fields.errorUndoProject": "This project has custom fields now, so its creation cannot be undone.",
   "fields.filterAdd": "Filter by a field …",
   "fields.filterBy": "Custom field",
   "fields.filterRemove": (p: { field: string | number }) => `Remove filter ${p.field}`,

@@ -32,14 +32,24 @@ type Project = typeof s.project.$inferSelect;
 export type FieldValue = string | number | boolean | null;
 type Values = Record<string, FieldValue>;
 
+/** A NUL or half a surrogate pair: PostgreSQL refuses both. */
+const unstorable = /[\0\p{Surrogate}]/u;
+const decimal = /^[+-]?(\d+\.?\d*|\.\d+)(e[+-]?\d+)?$/i;
 const line = (max: number) =>
   z
     .string()
     .trim()
     .min(1)
     .max(max)
-    .regex(/^[^\r\n]+$/, "Use one line without line breaks.");
-const fieldName = line(taskFieldLimits.name).describe("Field name.");
+    .regex(/^[^\r\n]+$/, "Use one line without line breaks.")
+    .refine(
+      (text) => !unstorable.test(text),
+      "This has characters that cannot be stored.",
+    );
+const fieldName = line(taskFieldLimits.name)
+  // Values are kept by name in plain objects, which have these already.
+  .refine((name) => !(name in {}), "Choose another name for the field.")
+  .describe("Field name.");
 const fieldRef = z.string().trim().min(1).max(taskFieldLimits.name);
 const field = fieldRef.describe("Field name or UUID.");
 const key = (name: string) => name.trim().toLowerCase();
@@ -108,12 +118,19 @@ function stored(ctx: OpContext, field: Field, raw: FieldValue) {
         validation(
           `${field.name} is too long: ${length}/${taskFieldLimits.text} characters.`,
         );
+      if (unstorable.test(text))
+        validation(`${field.name} has characters that cannot be stored.`);
       if (ctx.actor.kind === "agent") rejectCredential(text, field.name);
       return text || null;
     }
     case "number":
-      if (typeof raw === "boolean" || !text || !Number.isFinite(Number(text)))
+      if (!decimal.test(text) || !Number.isFinite(Number(text)))
         validation(`${field.name} takes a number, for example 12.5.`);
+      // Beyond this, digits would change without a word.
+      if (Math.abs(Number(text)) > Number.MAX_SAFE_INTEGER)
+        validation(
+          `${text.slice(0, 40)} is too large for ${field.name}. Use a text field for long digits.`,
+        );
       return String(Number(text));
     case "date":
       if (!z.iso.date().safeParse(text).success)
@@ -300,7 +317,9 @@ export async function taskFieldQuery(
       .orderBy(asc(taskField.sort))
   ).map((item) => item.field);
   const named = (name: string) => {
-    const matches = fields.filter((item) => key(item.name) === key(name));
+    const matches = fields.filter(
+      (item) => item.id === name || key(item.name) === key(name),
+    );
     if (matches.length) return matches;
     const names = [...new Set(fields.map((item) => item.name))];
     throw new OpError(
@@ -584,17 +603,24 @@ const update = defineOp({
         return [old, to] as const;
       }),
     );
-    const kept = field.choices?.map((item) => renamed.get(item) ?? item);
-    if (kept && !distinct(kept))
+    // With a full list of choices, a renamed one may take a removed one's name.
+    const taken = new Set(input.choices && [...renamed.values()].map(key));
+    const kept = field.choices?.map(
+      (item) => renamed.get(item) ?? (taken.has(key(item)) ? null : item),
+    );
+    const names = kept?.filter((item) => item !== null);
+    if (names && !distinct(names))
       validation("Two choices would have the same name.");
-    const next = input.choices ?? kept ?? null;
-    const removed = (kept ?? []).filter((item) => !next?.includes(item));
+    const next = input.choices ?? names ?? null;
+    const removed: string[] = [];
     // What each stored value becomes: a new name, or nothing.
     const moves = new Map<string, string | null>();
     for (const [index, old] of (field.choices ?? []).entries()) {
-      const name = kept?.[index] ?? old;
-      if (removed.includes(name)) moves.set(old, null);
-      else if (name !== old) moves.set(old, name);
+      const name = kept?.[index] ?? null;
+      if (name === null || !next?.includes(name)) {
+        removed.push(name ?? old);
+        moves.set(old, null);
+      } else if (name !== old) moves.set(old, name);
     }
     const used = moves.size
       ? await ctx.db

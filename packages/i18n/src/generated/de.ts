@@ -441,6 +441,8 @@ Unter Windows oder ohne Shell lies ${p.origin}/setup.md. Richte auf meinem Rechn
   "fields.errorTakenArchived": (p: { name: string | number }) => `Ein archiviertes Feld heißt „${p.name}“. Stelle es wieder her oder wähle einen anderen Namen.`,
   "fields.errorTooMany": (p: { limit: string | number }) => `Ein Projekt fasst bis zu ${p.limit} Felder. Archiviere zuerst eines.`,
   "fields.errorTooManyTotal": (p: { limit: string | number }) => `Ein Projekt fasst mit den archivierten bis zu ${p.limit} Felder. Stelle ein archiviertes wieder her und benenne es um.`,
+  "fields.errorUndoChoice": (p: { choices: string | number; name: string | number; tasks: string | number }) => `Nicht rückgängig gemacht: ${p.name} hat diese Option nicht mehr (${p.choices}): ${p.tasks}. Füge sie wieder hinzu oder ändere zuerst diese Aufgaben.`,
+  "fields.errorUndoProject": "Dieses Projekt hat inzwischen eigene Felder. Das Anlegen lässt sich nicht mehr rückgängig machen.",
   "fields.filterAdd": "Nach einem Feld filtern …",
   "fields.filterBy": "Eigenes Feld",
   "fields.filterRemove": (p: { field: string | number }) => `Filter ${p.field} entfernen`,
