@@ -199,7 +199,7 @@ it("knows the subject of every push in the source", () => {
       ),
     )
     .filter((tag) =>
-      /^zack-(task|idea|request|relay|meeting|budget|time|off|agent|pairing|key|push)-/.test(
+      /^zack-(task|idea|request|relay|meeting|budget|time|page|off|agent|pairing|key|push)-/.test(
         tag,
       ),
     );

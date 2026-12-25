@@ -53,6 +53,8 @@ afterAll(() => w.database.close());
  */
 const bookkeeping = new Set([
   "agent_signal",
+  // Proposed on a page it may read: the page itself changes with a yes only.
+  "doc_suggestion",
   "event",
   "harness_session",
   "idempotency_key",

@@ -277,6 +277,12 @@ it("tells nobody in Slack about a project they do not see", async () => {
   // Both go to Fee, and to Tom, who is put on them behind the rules' back.
   const secret = await assigned(management, `Count ${hidden}`);
   const open = await assigned(regular, "Count the open crates");
+  // Cards about a page name it, and a report carries its text.
+  await w.database.db.execute(
+    sql`insert into inbox_item (actor_id, kind, action, title, meta)
+      select ${w.tom.id}, kind, action, title, meta from inbox_item
+      where meta->>'kind' in ('doc_report', 'doc_suggestions') and cleared_at is null`,
+  );
   for (const { num } of [secret, open])
     await w.database.db.execute(
       sql`update inbox_item set actor_id = ${w.tom.id} where task_id = (select id from task where num = ${num})`,
@@ -288,6 +294,7 @@ it("tells nobody in Slack about a project they do not see", async () => {
       await runNotify(runtime(), config, job, job.payload);
   const told = JSON.stringify(slack.replies("UTOM"));
   expect(told).toContain("Count the open crates");
+  expect(told).toContain("The price is missing kolibriwort");
   expect(told).not.toContain(hidden);
 });
 

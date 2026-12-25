@@ -59,6 +59,12 @@ const personal = new Set([
   "worker_delivery",
 ]);
 
+/**
+ * Proposals wait for someone else's yes: reading the page is enough to make
+ * one. Applying it changes the page, which has rules of its own.
+ */
+const proposals = new Set(["doc_suggestion"]);
+
 /** References kept as text, "asset:<id>" or "project:<slug>". */
 const references = [
   { table: "portfolio_link", column: "from_ref" },
@@ -67,6 +73,10 @@ const references = [
 ];
 /** A chat is kept as text too: "project:<slug>" or "task:<number>". */
 const chat = { table: "relay_message", column: "channel", target: "channel" };
+/** A card about a page keeps it in its `meta`: the id, older ones the address. */
+const card = { table: "inbox_item", column: "meta", target: "page" };
+const cardPage = (row = "") =>
+  `coalesce(${row}"meta"->>'docId', ${row}"meta"->>'doc')`;
 const referenced = ["project", "idea", "asset", "experiment", "task", "doc"];
 
 /** The rights themselves and our bookkeeping: closed to limited callers. */
@@ -153,6 +163,8 @@ async function graph(db: Db) {
       { table: "channel", column: "task", target: "task" },
       chat,
     );
+  if (columns.has(`${card.table}.${card.column}`))
+    keys.push({ table: "page", column: "doc", target: "doc" }, card);
   // Everything that reaches a project through its keys, parents first.
   const edges = new Map<string, Edge[]>([["project", []]]);
   const guarded = new Set(["project"]);
@@ -183,6 +195,7 @@ async function graph(db: Db) {
   }
   edges.delete("ref");
   edges.delete("channel");
+  edges.delete("page");
   return { edges, files, pointed };
 }
 
@@ -438,6 +451,9 @@ async function identities(db: Db) {
 }
 
 const q = (name: string) => `"${name}"`;
+/** What a row holds of the thing it belongs to. */
+const held = (key: Edge, row = "") =>
+  key.target === card.target ? cardPage(row) : `${row}${q(key.column)}`;
 
 /** The emergency exit: ZACK_ACL=off starts without any rule. */
 const off = () => process.env.ZACK_ACL === "off";
@@ -473,11 +489,19 @@ async function build(db: Db) {
            or (m.channel like 'project:%' and not exists (select 1 from project p where 'project:' || p.slug = m.channel));
      end $$`,
   ];
+  // A card's page by id and by address. One that is gone counts as hidden.
+  if (edges.has(card.table))
+    statements.push(
+      `create or replace function acl.below_page(below int) returns setof text language plpgsql stable security definer set search_path = public, pg_temp as $$ begin
+         if cardinality(acl.projects(below)) = 0 then return; end if;
+         return query select unnest(array[id::text, slug]) from doc where id in (select acl.below_doc(below))
+           union all select ${cardPage("i.")} from inbox_item i where ${cardPage("i.")} is not null
+             and not exists (select 1 from doc d where ${cardPage("i.")} in (d.id::text, d.slug));
+       end $$`,
+    );
   for (const [table, keys] of edges) {
     if (table === "project") continue;
-    const noProject = keys
-      .map((key) => `${q(key.column)} is null`)
-      .join(" and ");
+    const noProject = keys.map((key) => `${held(key)} is null`).join(" and ");
     // plpgsql keeps its plans, and nothing hidden costs one comparison.
     const id = ids.get(table);
     if (id)
@@ -488,7 +512,7 @@ async function build(db: Db) {
            return query select ${q(id.column)} from public.${q(table)} where ${keys
              .map(
                (key) =>
-                 `${q(key.column)} in (select acl.below_${key.target}(below))`,
+                 `${held(key)} in (select acl.below_${key.target}(below))`,
              )
              .join(
                " or ",
@@ -500,9 +524,15 @@ async function build(db: Db) {
     keys
       .map(
         (key) =>
-          `(${row}${q(key.column)} is null or ${row}${q(key.column)} not in (select acl.below_${key.target}(${below})))`,
+          `(${held(key, row)} is null or ${held(key, row)} not in (select acl.below_${key.target}(${below})))`,
       )
       .join(" and ");
+  // A link in a page is the page's own: where it leads need only be readable.
+  const changeable = (table: string, keys: Edge[], row = "") => {
+    if (table !== "doc_link") return check(keys, 2, row);
+    const page = keys.filter((key) => key.column === "from_doc_id");
+    return `${check(page, 2, row)} and ${check(keys, 1, row)}`;
+  };
   for (const [table, own] of edges) {
     const keys =
       table === "project" ? [{ table, column: "id", target: "project" }] : own;
@@ -512,10 +542,9 @@ async function build(db: Db) {
       table === "project"
         ? `(parent_id is not null or id in (select acl.own_projects()) or (select acl.outside()))
            and (parent_id is null or parent_id not in (select acl.below_project(2)))`
-        : `((select acl.outside()) or not (${keys.map((key) => `${q(key.column)} is null`).join(" and ")}))`;
-    const editable = personal.has(table)
-      ? visible
-      : `${check(keys, 2)} and ${inside}`;
+        : `((select acl.outside()) or not (${keys.map((key) => `${held(key)} is null`).join(" and ")}))`;
+    const readable = personal.has(table) || proposals.has(table);
+    const editable = readable ? visible : `${changeable(table, keys)} and ${inside}`;
     // A subproject with rules of its own can be edited under a parent that is
     // out of reach: only a new parent counts, which the trigger checks.
     const updatable =
@@ -545,12 +574,12 @@ async function build(db: Db) {
         `create or replace view acl_read.${q(table)} as select * from ${full} where ${visible}`,
       );
     statements.push(`drop trigger if exists acl_locked on ${full}`);
-    if (!personal.has(table)) {
+    if (!readable) {
       // The policy sees only the new row of an update and skips a delete
       // silently: this refuses both by the old row.
       statements.push(
         `create or replace function acl.locked_${table}() returns trigger language plpgsql as $$ begin
-           if cardinality(acl.projects(2)) > 0 and not (${check(keys, 2, "old.")}) then
+           if cardinality(acl.projects(2)) > 0 and not (${changeable(table, keys, "old.")}) then
              raise insufficient_privilege using message = 'acl: read only';
            end if;${
              table === "project"
@@ -611,6 +640,10 @@ async function build(db: Db) {
         parents.push(
           `select ${q(key.column)} from public.${q(table)} where id = any(found)`,
         );
+  if (edges.has(card.table))
+    parents.push(
+      `select d.id from inbox_item i join doc d on ${cardPage("i.")} in (d.id::text, d.slug) where i.id = any(found)`,
+    );
   statements.push(
     `create or replace function acl.event_refs() returns trigger language plpgsql security definer set search_path = public, pg_temp as $$
      declare found uuid[]; size int := -1; uuids constant text := '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$';
@@ -618,10 +651,12 @@ async function build(db: Db) {
        select array_agg(distinct value::uuid) into found from (
          select new.entity_id::text as value
          union all select item->>'id' from jsonb_array_elements(new.changes) item
+         union all select side->'meta'->>'docId' from jsonb_array_elements(new.changes) item
+           cross join lateral (values (item->'before'), (item->'after')) sides(side)
          union all select coalesce((select id::text from project where 'project:' || slug = v.value), substring(v.value from '^[a-z]+:([0-9a-f-]{36})$'), v.value) from jsonb_array_elements(new.changes) item
            cross join lateral (select item->'before' as side union all select item->'after') sides
            cross join lateral jsonb_each_text(case jsonb_typeof(side) when 'object' then side else '{}' end) v
-           where not (v.key = 'parentId' and item->>'entity' = 'project') and v.key in ('projectId','taskId','docId','ideaId','experimentId','sourceId','requestId','runId','meetingId','seriesId','assetId','contactId','routineId','commentId','fromId','toId','targetDocId','targetProjectId','targetTaskId','mergeDocId','timeEntryId','parentId','of','from','to')
+           where not (v.key = 'parentId' and item->>'entity' = 'project') and v.key in ('projectId','taskId','docId','ideaId','experimentId','sourceId','requestId','runId','meetingId','seriesId','assetId','contactId','routineId','commentId','fromId','toId','targetDocId','targetProjectId','targetTaskId','mergeDocId','timeEntryId','fieldId','parentId','of','from','to')
        ) x where value ~ uuids;
        while cardinality(found) <> size loop
          size := cardinality(found);

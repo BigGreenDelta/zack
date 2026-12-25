@@ -8,6 +8,7 @@ import {
   sql,
 } from "drizzle-orm";
 import type { AnyPgColumn, AnyPgTable } from "drizzle-orm/pg-core";
+import { refuseHiddenValues } from "./acl/fields.ts";
 import { addressAgentChanges } from "./agent-signals.ts";
 import { readAreas } from "./areas.ts";
 import type { LiveEvent } from "./contract.ts";
@@ -760,6 +761,8 @@ async function assertNoDependents(db: Db, entity: Entity, id: string) {
                   ? [["fields", taskField, taskField.projectId]]
                   : [];
   if (checks.length === 0) return;
+  if (entity === "task_field")
+    await refuseHiddenValues(db, sql`v.field_id = ${id}`);
   const found: string[] = [];
   for (const [label, table, column] of checks) {
     if (await hasRow(db, table, column, id)) found.push(label);

@@ -21,7 +21,7 @@ export const allowed = new Set([
   ...of("project", "create update status archive restore"),
   ...of("timeline", "add remove"),
   ...of("doc", "create update edit move archive restore remember verify"),
-  ...of("doc", "import playbook"),
+  ...of("doc", "import playbook report"),
   ...of("source", "ingest voice retry"),
   ...of("time", "start stop add update delete split bulk_update bulk_delete"),
   ...of("idea", "create update stage reopen vote unvote rate unrate"),
@@ -88,6 +88,21 @@ export async function requireOwnProjects(
     `This agent works only in its own projects; ${name} changes something outside them.`,
     "Call me to see your projects, or leave this step to your human.",
   );
+}
+
+/**
+ * Whether the caller of this operation may change a page, not only read it.
+ * Under the rules of the operation itself: see `enter` in identity.ts.
+ */
+export async function mayEditPage(db: Db, docId: string) {
+  if (!on()) return true;
+  const [row] = resultRows<{ may: boolean }>(
+    await db.execute(
+      sql`select case when coalesce(current_setting('zack.locked', true), '') = '' then true
+        else not exists (select 1 from acl.below_doc(2) x where x = ${docId}::uuid) end as may`,
+    ),
+  );
+  return row?.may === true;
 }
 
 /** The projects of an agent that has its own, for the agent itself. */

@@ -211,6 +211,29 @@ async function fill(
     bodyMd: `${text("See")} [[${doc}]] and [[handbook]], Z-${num}, [one](/wiki/${doc}), [two](/wiki/handbook)`,
     project: slug,
   });
+  await callOp(c, "field.add", {
+    project: slug,
+    name: text("Field"),
+    kind: "choice",
+    choices: [text("Red"), text("Blue")],
+  });
+  await callOp(c, "task.update", {
+    id: num,
+    customFields: { [text("Field")]: text("Red") },
+  });
+  // Both land on a card of the page's owner.
+  await callOp(ctx(agent), "doc.report", {
+    doc,
+    text: text("The price is missing"),
+    looked: text("Searched"),
+  });
+  await callOp(ctx(agent), "doc.update", {
+    slug: `second-${word}`,
+    title: text("Better title"),
+    // A person decides about the kind, so this waits.
+    kind: "entity",
+    reason: text("Clearer"),
+  });
   await callOp(c, "timeline.add", {
     title: text("Milestone"),
     project: slug,

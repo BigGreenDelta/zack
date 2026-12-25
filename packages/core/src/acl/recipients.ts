@@ -93,6 +93,7 @@ const tags: [RegExp, Subject | "num:task" | "num:idea" | null][] = [
   [/^zack-relay-(.+)$/, "channel"],
   [/^zack-meeting-([0-9a-f-]{36})$/, "meeting"],
   [/^zack-budget-([0-9a-f-]{36})-/, "project"],
+  [/^zack-page-([0-9a-f-]{36})$/, "inbox_item"],
   [/^zack-time-runaway-([0-9a-f-]{36})$/, "time_entry"],
   // Its text names only what the person may read (preferences.ts).
   [/^zack-time-reminder-()/, null],
