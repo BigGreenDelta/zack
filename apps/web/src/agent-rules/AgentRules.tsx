@@ -89,7 +89,7 @@ export function AgentRules() {
           id={id}
           rows={4}
           value={text}
-          disabled={!data}
+          disabled={!data || busy}
           placeholder={t("agentRules.placeholder")}
           aria-invalid={tooLong || undefined}
           aria-describedby={`${id}-hint ${id}-count ${id}-error`}
