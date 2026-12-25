@@ -1,4 +1,8 @@
-/** Times the most used reads with the access rules off and on. Usage: DATABASE_URL=... bun packages/core/eval/hidden-projects-bench.ts */
+/**
+ * Times the most used reads without the access rules, with rules but no group,
+ * and with four of 40 projects closed. Use an empty database of its own:
+ * DATABASE_URL=... bun packages/core/eval/hidden-projects-bench.ts
+ */
 import { sql } from "drizzle-orm";
 import {
   type Actor,
@@ -43,13 +47,6 @@ if (!(await db.select().from(s.actor)).length)
     select now() - (t.num || ' minutes')::interval, a.id, 'ui', 'task.update', 'task', t.id, null, jsonb_build_object('id', t.id, 'projectId', t.project_id, 'title', t.title),
       jsonb_build_array(jsonb_build_object('entity', 'task', 'id', t.id, 'before', null, 'after', jsonb_build_object('id', t.id, 'projectId', t.project_id, 'title', t.title))), 'Changed a task'
     from task t join actor a on a.handle = 'boss', generate_series(1, 3)`);
-    await run(`insert into ours_group (name) values ('Founders'), ('Team')`);
-    await run(
-      `insert into ours_group_member select t.id, a.id from ours_group t, actor a where (t.name, a.handle) in (('Founders','fee'),('Team','tom'))`,
-    );
-    await run(
-      `insert into ours_group_project select t.id, p.id, 'edit' from ours_group t, project p where t.name = 'Founders' and p.slug in ('project-1','project-2','project-3','project-4')`,
-    );
   });
 await run(`analyze`);
 const everyone = await db.select().from(s.actor);
@@ -70,50 +67,51 @@ const calls: [OpName, Record<string, unknown>][] = [
   ["history.list", { limit: 50 }],
   ["prime", {}],
 ];
-const time = async (
+const n = Number(process.env.N ?? 11);
+type Mode = { name: string; acl: string; actor: Actor };
+const off = { name: "off", acl: "off", actor: tom };
+const median = (times: number[]) =>
+  times.sort((a, b) => a - b)[Math.floor(times.length / 2)].toFixed(1);
+async function time(
   name: OpName,
   input: Record<string, unknown>,
-  n: number,
-) => {
+  modes: Mode[],
+) {
   // One after another in turn, so a busy machine hits all of them alike.
-  const took: Record<string, number[]> = { off: [], owner: [], team: [] };
+  const took = modes.map((): number[] => []);
   for (let i = 0; i < n + 2; i++)
-    for (const mode of Object.keys(took)) {
-      process.env.ZACK_ACL = mode === "off" ? "off" : "on";
+    for (const [index, { acl, actor }] of modes.entries()) {
+      process.env.ZACK_ACL = acl;
       const start = performance.now();
-      await callOp(
-        { ...ctx, actor: mode === "owner" ? boss : tom },
-        name as "task.list",
-        input,
-      );
-      if (i >= 2) took[mode].push(performance.now() - start);
+      await callOp({ ...ctx, actor }, name as "task.list", input);
+      if (i >= 2) took[index].push(performance.now() - start);
     }
   return Object.fromEntries(
-    Object.entries(took).map(([mode, times]) => [
-      mode,
-      times.sort((a, b) => a - b)[Math.floor(n / 2)].toFixed(1),
-    ]),
-  );
-};
-const n = Number(process.env.N ?? 11);
-for (const [name, input] of calls) {
-  const row = await time(name, input, n);
-  console.log(
-    `${name} ${JSON.stringify(input)}`.padEnd(36),
-    JSON.stringify(row),
+    modes.map(({ name }, index) => [name, median(took[index])]),
   );
 }
-const write = async () => {
-  const took: number[] = [];
-  for (let i = 0; i < n; i++) {
-    const start = performance.now();
-    await callOp(ctx, "comment.add", { id: 8, text: `Hello ${i}` });
-    took.push(performance.now() - start);
-  }
-  return took.sort((a, b) => a - b)[Math.floor(n / 2)].toFixed(1);
-};
-process.env.ZACK_ACL = "off";
-const off = await write();
-process.env.ZACK_ACL = "on";
-console.log("comment.add off", off, "on", await write());
+async function all(title: string, modes: Mode[]) {
+  console.log(title);
+  for (const [name, input] of [
+    ...calls,
+    ["comment.add", { id: 8, text: "Hello" }] as (typeof calls)[number],
+  ])
+    console.log(
+      `${name} ${JSON.stringify(input)}`.padEnd(36),
+      JSON.stringify(await time(name, input, modes)),
+    );
+}
+await all("No group", [off, { name: "on", acl: "on", actor: tom }]);
+await run(`insert into ours_group (name) values ('Founders'), ('Team')`);
+await run(
+  `insert into ours_group_member select t.id, a.id from ours_group t, actor a where (t.name, a.handle) in (('Founders','fee'),('Team','tom'))`,
+);
+await run(
+  `insert into ours_group_project select t.id, p.id, 'edit' from ours_group t, project p where t.name = 'Founders' and p.slug in ('project-1','project-2','project-3','project-4')`,
+);
+await all("Four projects closed", [
+  off,
+  { name: "owner", acl: "on", actor: boss },
+  { name: "team", acl: "on", actor: tom },
+]);
 await connection.close();
