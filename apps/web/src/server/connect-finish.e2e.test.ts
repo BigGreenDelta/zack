@@ -234,17 +234,17 @@ it("prints the same finish command when the shared setup budget runs out", async
   state.beforeRoute = async (path) => {
     if (path === "/api/v1/op/me") validatingAt ||= Date.now();
     if (path === "/api/v1/op/me" || path === "/cli/manifest.json")
-      await new Promise((resolve) => setTimeout(resolve, 3_000));
+      await new Promise((resolve) => setTimeout(resolve, 5_000));
   };
   try {
-    // Two slow answers of three seconds each do not fit into five.
+    // Two slow answers of five seconds each do not fit into eight.
     const deferred = await finish(name, code, {
-      ZACK_FINISH_TIMEOUT_MS: "5000",
+      ZACK_FINISH_TIMEOUT_MS: "8000",
     });
     expect(deferred.code, deferred.out).toBe(10);
     expect(validatingAt).toBeGreaterThan(0);
     expect(Date.now() - validatingAt).toBeLessThan(
-      30_000 - finishLimit + 5_000,
+      30_000 - finishLimit + 8_000,
     );
     expect(resultBody(deferred.out).next).toEqual([
       `zack --profile ${name} connect --url "${origin}" --finish ${code} --no-runner`,

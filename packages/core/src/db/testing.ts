@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { existsSync, openAsBlob } from "node:fs";
+import { existsSync } from "node:fs";
 import { readdir, readFile, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { PGlite } from "@electric-sql/pglite";
@@ -32,7 +32,8 @@ async function migratedClient() {
   if (copy && existsSync(copy))
     return new PGlite({
       extensions: { pg_trgm },
-      loadDataDir: await openAsBlob(copy),
+      // Read whole: another worker may put its own copy in place meanwhile.
+      loadDataDir: new Blob([await readFile(copy)]),
     });
   const client = new PGlite({ extensions: { pg_trgm } });
   await migrate(drizzle(client), { migrationsFolder });
