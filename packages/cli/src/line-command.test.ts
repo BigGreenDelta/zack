@@ -85,6 +85,13 @@ it("answers once across a kill in the middle of a run", async () => {
   expect(door.answers[0].text).toBe("Done");
 
   const kept = join(home, ".local/state/zack/line/default/state.json");
+  // The first one is done writing.
+  await vi.waitFor(async () =>
+    expect(JSON.parse(await readFile(kept, "utf8"))).toMatchObject({
+      queue: [],
+      outbox: [],
+    }),
+  );
   const before = await stat(kept);
   const other = zack("line", "--exec", "cat", "--folder", join(home, "new"));
   expect(await other.ended).toBe(5);
