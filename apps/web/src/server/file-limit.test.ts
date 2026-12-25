@@ -13,8 +13,26 @@ import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import { errorText } from "../lib/api";
 import { uploadFile } from "../lib/upload";
 import { download, upload } from "./http.server";
+import { fileTurn, turns } from "./turns";
 
-const state = vi.hoisted(() => ({ runtime: null as unknown }));
+const state = vi.hoisted(() => ({
+  runtime: null as unknown,
+  reading: 0,
+  most: 0,
+}));
+// Counts how many files are read from the database at the same time.
+vi.mock("@zack/core", async (load) => {
+  const core = await load<typeof import("@zack/core")>();
+  const getFile: typeof core.getFile = async (...input) => {
+    state.most = Math.max(state.most, ++state.reading);
+    try {
+      return await core.getFile(...input);
+    } finally {
+      state.reading--;
+    }
+  };
+  return { ...core, getFile };
+});
 vi.mock("./runtime.server", () => ({ getRuntime: async () => state.runtime }));
 
 const origin = "https://zack.example.test";
@@ -56,14 +74,29 @@ afterAll(async () => {
   await database?.close();
 });
 
+const fetchFile = (id: string) =>
+  download(
+    new Request(`${origin}/api/v1/files/${id}`, { headers: { authorization } }),
+    id,
+  );
+/** Long enough for an answer that does not have to wait. */
+const soon = () => new Promise((resolve) => setTimeout(resolve, 300, "waits"));
+
 async function send(data: Uint8Array<ArrayBuffer>, name = "plan.pdf") {
   const body = new FormData();
   body.set("file", new File([data], name));
+  // Clients say the length; a Request made here does not have it by itself.
+  const form = new Response(body);
+  const bytes = await form.arrayBuffer();
   const response = await upload(
     new Request(`${origin}/api/v1/files`, {
       method: "POST",
-      headers: { authorization },
-      body,
+      headers: {
+        authorization,
+        "content-type": form.headers.get("content-type") ?? "",
+        "content-length": String(bytes.byteLength),
+      },
+      body: bytes,
     }),
   );
   return { status: response.status, ...(await response.json()) };
@@ -75,12 +108,7 @@ it("takes a file of exactly 50 MB and gives back the same bytes", async () => {
   const sent = await send(data);
   expect(sent.status).toBe(201);
   expect(sent.data.size).toBe(maxFileSize);
-  const response = await download(
-    new Request(`${origin}/api/v1/files/${sent.data.id}`, {
-      headers: { authorization },
-    }),
-    sent.data.id,
-  );
+  const response = await fetchFile(sent.data.id);
   expect(response.headers.get("content-length")).toBe(String(maxFileSize));
   expect(Buffer.from(await response.arrayBuffer()).equals(data)).toBe(true);
 }, 120_000);
@@ -88,6 +116,11 @@ it("takes a file of exactly 50 MB and gives back the same bytes", async () => {
 it("refuses one byte more, in the server and in the database", async () => {
   const data = new Uint8Array(maxFileSize + 1);
   expect(await send(data)).toMatchObject({
+    status: 422,
+    error: { message: "Files must be 50 MB or smaller." },
+  });
+  // Far over the limit, the body is not read to its end.
+  expect(await send(new Uint8Array(maxFileSize + mb))).toMatchObject({
     status: 422,
     error: { message: "Files must be 50 MB or smaller." },
   });
@@ -115,6 +148,104 @@ it("keeps recordings at 10 MB", async () => {
   await expect(
     callOp(ctx(), "source.voice", { fileId: data.id }),
   ).rejects.toThrow("Files must be 10 MB or smaller.");
+  const transcribe = vi.fn(async () => "Hello");
+  await expect(
+    callOp({ ...ctx(), transcriber: { transcribe } }, "source.transcribe", {
+      fileId: data.id,
+    }),
+  ).rejects.toThrow("Files must be 10 MB or smaller.");
+  expect(transcribe).not.toHaveBeenCalled();
+}, 60_000);
+
+it("lets as many through as there are turns, in the order they came", async () => {
+  const take = turns(2);
+  const order: number[] = [];
+  const first = await take();
+  const second = await take();
+  const later = [3, 4].map((n) => take().then(() => order.push(n)));
+  await soon();
+  expect(order).toEqual([]);
+  first[Symbol.dispose]();
+  await later[0];
+  expect(order).toEqual([3]);
+  second[Symbol.dispose]();
+  await later[1];
+  expect(order).toEqual([3, 4]);
+});
+
+it("reads one large file at a time and frees the turn before it is sent", async () => {
+  const { data: file } = await send(new Uint8Array(2 * mb));
+  state.most = 0;
+  // Nobody takes the bodies here, and still every answer comes.
+  const answers = await Promise.all([1, 2, 3, 4].map(() => fetchFile(file.id)));
+  expect(answers.map(({ status }) => status)).toEqual([200, 200, 200, 200]);
+  expect(state.most).toBe(1);
+  // A file that cannot be read gives its turn back too.
+  await database.db.update(schema.file).set({ deletedAt: new Date() });
+  expect((await fetchFile(file.id)).status).toBe(404);
+  await database.db.update(schema.file).set({ deletedAt: null });
+  expect((await fetchFile(file.id)).status).toBe(200);
+}, 60_000);
+
+it("shares the turn between uploads and downloads; small files do not wait", async () => {
+  const { data: large } = await send(new Uint8Array(2 * mb));
+  const { data: little } = await send(new Uint8Array(1000));
+  const turn = await fileTurn(maxFileSize);
+  const waiting = [
+    fetchFile(large.id).then(({ status }) => status),
+    send(new Uint8Array(2 * mb)).then(({ status }) => status),
+  ];
+  expect((await fetchFile(little.id)).status).toBe(200);
+  expect((await send(new Uint8Array(1000))).status).toBe(201);
+  expect(await Promise.race([...waiting, soon()])).toBe("waits");
+  turn?.[Symbol.dispose]();
+  expect(await Promise.all(waiting)).toEqual([200, 201]);
+}, 60_000);
+
+it("leaves the body of a fifth large upload unread until one is done", async () => {
+  const uploads = [1, 2, 3, 4, 5].map(() => {
+    const state = { read: false, end: () => {}, status: 0 };
+    const body = new ReadableStream<Uint8Array>(
+      {
+        pull(controller) {
+          state.read = true;
+          return new Promise<void>((resolve) => {
+            state.end = () => {
+              state.end = () => {};
+              controller.close();
+              resolve();
+            };
+          });
+        },
+      },
+      { highWaterMark: 0 },
+    );
+    const done = upload(
+      new Request(`${origin}/api/v1/files`, {
+        method: "POST",
+        headers: { authorization, "content-type": "multipart/form-data; b=1" },
+        body,
+        duplex: "half",
+      } as RequestInit),
+    ).then(({ status }) => {
+      state.status = status;
+    });
+    return { state, done };
+  });
+  await soon();
+  const read = () => uploads.map(({ state }) => state.read);
+  expect(read().filter(Boolean)).toHaveLength(4);
+  // Small ones pass.
+  expect((await send(new Uint8Array(1000))).status).toBe(201);
+  const first = uploads.find(({ state }) => state.read);
+  first?.state.end();
+  await first?.done;
+  await soon();
+  expect(read()).toEqual([true, true, true, true, true]);
+  for (const { state } of uploads) state.end();
+  await Promise.all(uploads.map(({ done }) => done));
+  // An empty body is no file: refused, and its place is free again.
+  expect(uploads.map(({ state }) => state.status)).toEqual(Array(5).fill(422));
 }, 60_000);
 
 it("says the limit in the browser before anything is sent", async () => {

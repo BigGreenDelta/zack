@@ -1105,8 +1105,10 @@ const transcribe = defineOp({
         "Transcription is not configured on this server.",
         "Ask the owner to set a transcription key (Mistral, OpenAI or Cloudflare).",
       );
+    // The bytes come last: a file refused here may have 50 MB.
+    const { data, ...facts } = getTableColumns(s.file);
     const [file] = await ctx.db
-      .select()
+      .select(facts)
       .from(s.file)
       .where(and(eq(s.file.id, fileId), isNull(s.file.deletedAt)));
     const audio = found(file, "File");
@@ -1117,9 +1119,15 @@ const transcribe = defineOp({
       validation(
         "Choose an audio file in WebM, MP4, M4A, MP3, WAV, Ogg or FLAC format.",
       );
+    const [bytes] = await ctx.db
+      .select({ data })
+      .from(s.file)
+      .where(eq(s.file.id, fileId));
     let text: string;
     try {
-      text = (await provider.transcribe(audio)).trim();
+      text = (
+        await provider.transcribe({ ...audio, ...found(bytes, "File") })
+      ).trim();
     } catch {
       throw new OpError("internal", "Transcription failed. Try again.");
     }

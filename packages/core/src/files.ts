@@ -45,6 +45,15 @@ export async function storeFile(
   ctx.bus?.publish(result.events);
   return result.metadata;
 }
+/** For the server's own planning, before it reads a file; no rights checked. */
+export async function fileSize(ctx: OpContext, id: string) {
+  if (!z.uuid().safeParse(id).success) return 0;
+  const [file] = await ctx.db
+    .select({ size: s.file.size })
+    .from(s.file)
+    .where(eq(s.file.id, id));
+  return file?.size ?? 0;
+}
 export async function getFile(ctx: OpContext, id: string) {
   if (!z.uuid().safeParse(id).success) found(undefined, "File");
   const [file] = await ctx.db
