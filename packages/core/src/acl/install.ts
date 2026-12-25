@@ -598,15 +598,7 @@ async function build(db: Db) {
     }
   }
 
-  statements.push(...addresses(edges));
-  // What a suggestion would change is named in its input only.
-  if (edges.has("portfolio_suggestion"))
-    statements.push(
-      `drop policy if exists acl_input on public.portfolio_suggestion`,
-      `create policy acl_input on public.portfolio_suggestion as restrictive to ${memberRole} using (
-         (input->>'of' is null or input->>'of' not in (select acl.below_ref(1)))
-         and (input->>'id' is null or input->>'id' not in (${["asset", "win", "routine"].map((table) => `select x::text from acl.below_${table}(1) x`).join(" union all ")})))`,
-    );
+  statements.push(...addresses(edges), ...naming(edges));
   // An old import batch names the pages of what it held back.
   if (edges.has("memory_import"))
     statements.push(
@@ -659,6 +651,9 @@ async function build(db: Db) {
            cross join lateral (select item->'before' as side union all select item->'after') sides
            cross join lateral jsonb_each_text(case jsonb_typeof(side) when 'object' then side else '{}' end) v
            where not (v.key = 'parentId' and item->>'entity' = 'project') and v.key in ('projectId','taskId','docId','ideaId','experimentId','sourceId','requestId','runId','meetingId','seriesId','assetId','contactId','routineId','commentId','fromId','toId','targetDocId','targetProjectId','targetTaskId','mergeDocId','timeEntryId','fieldId','parentId','of','from','to')
+         union all select n::text from jsonb_array_elements(new.changes) item
+           cross join lateral (select item->'before' as side union all select item->'after') sides
+           cross join lateral acl.named(item->>'entity', side) n where n <> '${unknown}'
        ) x where value ~ uuids;
        while cardinality(found) <> size loop
          size := cardinality(found);
@@ -777,6 +772,58 @@ async function build(db: Db) {
       });
     }
 }
+
+/**
+ * Rows that name a record inside a JSON column, where no key says so: the
+ * columns to look into, by table. Such a row, and its history, is hidden from
+ * everyone who may not see all it names. What names a record that is gone is
+ * hidden from those from whom something is hidden: nobody can tell any more.
+ * test/hidden-projects/stored-json.test.ts asks for a decision on each new one.
+ */
+const naming = (edges: Map<string, Edge[]>) => {
+  const inside: Record<string, string[]> = {
+    meeting_proposal: ["payload"],
+    portfolio_suggestion: ["input", "base"],
+    inbox_item: ["meta"],
+  };
+  const row = (columns: string[]) =>
+    `jsonb_build_object(${columns.map((name) => `'${name}', ${name}`).join(", ")})`;
+  const known = ["task", "routine", "asset", "win", "idea"].filter((table) =>
+    edges.has(table),
+  );
+  return [
+    // The ids a row of this table names. An inbox card lists the tasks and
+    // routines of someone switched off, or tells of a change by its event.
+    `create or replace function acl.named(kind text, x jsonb) returns setof uuid language sql stable security definer set search_path = public, pg_temp as $$
+       select coalesce(case when v.key = 'project' or v.value like 'project:%' then (select id from project where slug = regexp_replace(v.value, '^project:', ''))
+           else substring(v.value from '([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$')::uuid end, '${unknown}')
+         from jsonb_path_query(case kind ${Object.entries(inside)
+           .map(
+             ([table, columns]) =>
+               `when '${table}' then ${
+                 table === "inbox_item"
+                   ? "jsonb_build_array(x->'meta'->'tasks', x->'meta'->'routines')"
+                   : `jsonb_build_array(${columns.map((name) => `x->'${name}'`).join(", ")})`
+               }`,
+           )
+           .join(" ")} end, 'strict $.**') o
+         cross join lateral jsonb_each_text(case jsonb_typeof(o) when 'object' then o else '{}' end) v
+         where v.key in ('id', 'taskId', 'projectId', 'project', 'contactId', 'assetId', 'of') and v.value is not null
+       union all select unnest(acl_projects) from event
+         where kind = 'inbox_item' and id = (x->'meta'->>'eventId')::uuid $$`,
+    `create or replace function acl.names_hidden(kind text, x jsonb) returns boolean language plpgsql stable security definer set search_path = public, pg_temp as $$ begin
+       if cardinality(acl.projects(1)) = 0 then return false; end if;
+       return exists (select 1 from acl.named(kind, x) n where not exists (
+         select 1 from project where id = n and id not in (select acl.below_project(1))
+         ${known.map((table) => `union all select 1 from ${table} where id = n and id not in (select acl.below_${table}(1))`).join(" ")})); end $$`,
+    ...Object.entries(inside)
+      .filter(([table]) => edges.has(table))
+      .flatMap(([table, columns]) => [
+        `drop policy if exists acl_named on public.${table}`,
+        `create policy acl_named on public.${table} as restrictive to ${memberRole} using (not acl.names_hidden('${table}', ${row(columns)}))`,
+      ]),
+  ];
+};
 
 /**
  * An address is unique in the whole workspace. One that a hidden record holds

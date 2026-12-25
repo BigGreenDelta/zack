@@ -1,5 +1,6 @@
 import { formatDate, type Language, t } from "@zack/i18n";
 import { and, desc, eq, inArray, isNull, ne, sql } from "drizzle-orm";
+import { asServer } from "../acl/identity.ts";
 import { readFor } from "../acl/recipients.ts";
 import { queueSignal } from "../agent-signals.ts";
 import {
@@ -354,7 +355,7 @@ export async function applyResult(
   const db = ctx.db;
   // Notes written into a shared proposal follow the workspace language.
   const language = await resolvedWorkspaceLanguage(db);
-  const { projects } = await catalog(
+  const { projects, openTasks } = await catalog(
     db,
     ctx.now,
     meeting.ownerId,
@@ -404,10 +405,13 @@ export async function applyResult(
   }
   const meetingProject = projects.find((project) => project.id === projectId);
 
-  const known = await db
-    .select()
-    .from(s.meetingProposal)
-    .where(eq(s.meetingProposal.meetingId, meeting.id));
+  // All of them: one out of the reader's sight is not proposed again either.
+  const known = await asServer(db, () =>
+    db
+      .select()
+      .from(s.meetingProposal)
+      .where(eq(s.meetingProposal.meetingId, meeting.id)),
+  );
   const keys = new Set(known.map((row) => `${row.kind}:${row.key}`));
   // The tasks this meeting already became are not talked about "again".
   const own = new Set(known.flatMap((row) => (row.taskId ? [row.taskId] : [])));
@@ -418,10 +422,13 @@ export async function applyResult(
     keys.add(`${kind}:${key}`);
     titles.add(`${kind}:${titleKey}`);
   };
-  const open = await db
-    .select()
-    .from(s.task)
-    .where(inArray(s.task.status, [...openStates]));
+  const readable = new Set(openTasks.map(({ num }) => num));
+  const open = (
+    await db
+      .select()
+      .from(s.task)
+      .where(inArray(s.task.status, [...openStates]))
+  ).filter(({ num }) => readable.has(num));
   const openByTitle = new Map(
     open.map((task) => [normalizeEvidence(task.title), task]),
   );
