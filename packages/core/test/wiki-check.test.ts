@@ -141,3 +141,18 @@ describe("two pages with similar titles", () => {
     ]);
   });
 });
+
+it("checks a page again after a new history entry, once", async () => {
+  await page("market-stall", "Market stall", "Open on Thursday.");
+  await remember(0, "market-stall", "Open on Thursday.");
+  const calls = model();
+  await night(1);
+  expect(calls).toHaveLength(1);
+  await night(2);
+  expect(calls).toHaveLength(1);
+  await remember(3, "market-stall", "Moved to Tuesday.");
+  await night(4);
+  expect(calls).toHaveLength(2);
+  await night(5);
+  expect(calls).toHaveLength(2);
+});

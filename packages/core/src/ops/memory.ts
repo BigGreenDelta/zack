@@ -105,7 +105,7 @@ import {
   DraftCeiling,
   notFiledNote,
 } from "./tasks.ts";
-import { keepApart, keptApart } from "./upkeep-checks.ts";
+import { keepApart, keptApart, pagesWithNewEntries } from "./upkeep-checks.ts";
 
 export { docPlaybookSchema, docPlaybookStepSchema } from "./memory-core.ts";
 
@@ -1724,10 +1724,12 @@ async function upkeepPass(
   // long ago it changed. Pages waiting on a person or without sources are
   // counted, not capped.
   const agentsConnected = manual && (await hasConnectedAgent(ctx));
+  const newEntries = await pagesWithNewEntries(ctx.db);
   const checkDue = (doc: Doc) =>
     doc.standMd &&
     (!doc.factCheckedAt ||
       doc.updatedAt > doc.factCheckedAt ||
+      newEntries.has(doc.id) ||
       staleFlagged.includes(doc.slug) ||
       (doc.staleFlaggedAt && doc.factCheckedAt < doc.staleFlaggedAt));
   let factChecksQueued = 0;
