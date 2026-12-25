@@ -226,7 +226,7 @@ const report = defineOp({
       .min(1)
       .max(fieldLimits.pageReportLooked)
       .optional()
-      .describe("Where you looked: searches, pages, files."),
+      .describe("Searches and pages you tried in Zack."),
     idempotencyKey: idempotencyKey.optional(),
   }),
   async handler(ctx, { text, looked, doc: ref }) {
