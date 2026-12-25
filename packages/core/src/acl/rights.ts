@@ -33,6 +33,34 @@ export async function workspaceOwners(db: Db) {
   return rows.map(({ id }) => id);
 }
 
+/** Entries about groups are for the owner in person, not for their agents. */
+export const visibleGroupEvent = (ctx: Who) =>
+  ownerInPerson(ctx) ? sql`true` : sql`${s.event.op} not like 'group.%'`;
+
+/**
+ * Any write may be asked for a second yes, because any may move content out of
+ * a closed project. Most operations do not know the field: it is taken out
+ * before they check their input.
+ */
+export function takeYes(
+  operation: { kind: string; input: z.ZodObject },
+  input: unknown,
+): { input: unknown; yes: boolean } {
+  if (
+    operation.kind === "read" ||
+    !input ||
+    typeof input !== "object" ||
+    !("openToEveryone" in input) ||
+    input.openToEveryone !== true
+  )
+    return { input, yes: false };
+  const { openToEveryone: _yes, ...rest } = input;
+  return {
+    input: "openToEveryone" in operation.input.shape ? input : rest,
+    yes: true,
+  };
+}
+
 /** Names for people; a project deleted for good is named by its history. */
 async function names(db: Db, ids: string[]) {
   return resultRows<{ name: string }>(
@@ -45,68 +73,81 @@ async function names(db: Db, ids: string[]) {
 
 /**
  * Runs after every write, with the full role. If the write changed who may see
- * what (the triggers `acl_rights` in install.ts know), it
- * - refuses to open a closed project without a second yes, and
+ * what (the triggers `acl_rights` and `acl_opened` in install.ts know), it
+ * - refuses to open a closed project, or content of one, without a second yes,
+ * - leaves every other change of who sees a project to the workspace owner, and
  * - ends the open streams and waits of the people it concerns.
  */
 export async function settleRights(
   ctx: Who & { db: Db },
   op: string,
   input: unknown,
-  result: unknown,
+  yes: boolean,
   audit: Audit,
 ) {
   if (process.env.ZACK_ACL === "off") return;
   const { db } = ctx;
-  const [state] = resultRows<{ before: string | null }>(
+  const [state] = resultRows<{ before: string; moved: string }>(
     await db.execute(
-      sql`select current_setting('zack.rights', true) as before`,
+      sql`select coalesce(current_setting('zack.rights', true), '') as before, coalesce(current_setting('zack.opened', true), '') as moved`,
     ),
   );
-  if (!state?.before) return;
-  const [{ gone, came }] = resultRows<{ gone: string[]; came: string[] }>(
-    await db.execute(sql`with b as (select unnest(${state.before}::text[]) x), a as (select unnest(acl.rights()) x)
+  if (!state.before && !state.moved) return;
+  const [{ gone, came, left }] = resultRows<
+    Record<"gone" | "came" | "left", string[]>
+  >(
+    await db.execute(sql`with b as (select unnest(nullif(${state.before}, '')::text[]) x), a as (select unnest(acl.rights()) x where ${state.before} <> '')
       select array(select x from b except select x from a) as gone, array(select x from a except select x from b) as came,
-        set_config('zack.rights', '', true)`),
+        array(select unnest(nullif(${state.moved}, '')::text[])) as left, set_config('zack.rights', '', true), set_config('zack.opened', '', true)`),
   );
-  const values = (input ?? {}) as Record<string, unknown>;
   const opened = gone
     .filter((x) => x.startsWith("closed:"))
     .map((x) => x.slice("closed:".length));
-  // Its content moves on to a project that everyone sees.
-  if (op === "project.delete" && typeof values.target === "string") {
-    const { id } = result as { id: string };
-    const [row] = resultRows<{ opens: boolean }>(
-      await db.execute(
-        sql`select ${`closed:${id}`} = any(${state.before}::text[]) and not exists (select 1 from acl.ruled() r join project p on p.id = r.project_id where p.slug = ${values.target}) as opens`,
-      ),
-    );
-    if (row?.opens) opened.push(id);
-  }
-  const sure = values.openToEveryone === true && ownerInPerson(ctx);
-  if (opened.length && !sure) {
+  // Still closed, but some of its content is now where everyone sees it.
+  const content = left.filter((id) => !opened.includes(id));
+  const inPerson = ownerInPerson(ctx);
+  if ((opened.length || content.length) && !(yes && inPerson)) {
     const projects = await names(db, opened);
-    if (!ownerInPerson(ctx))
+    const contentOf = await names(db, content);
+    const what = [
+      ...projects,
+      ...(contentOf.length ? [`content of ${contentOf.join(", ")}`] : []),
+    ].join(", ");
+    if (!inPerson)
       throw new OpError(
         "forbidden",
-        `Only a workspace owner may make ${projects.join(", ")} visible to everyone.`,
+        `Only a workspace owner may make ${what} visible to everyone.`,
         "Ask a workspace owner to do this.",
       );
-    const next = { op, input: { ...values, openToEveryone: true } };
+    const next = {
+      op,
+      input: { ...(input as object), openToEveryone: true },
+    };
     throw new OpError(
       "conflict",
-      `This would make ${projects.join(", ")} visible to everyone.`,
+      `This would make ${what} visible to everyone.`,
       `If that is what you want, repeat the call with "openToEveryone": true.`,
       {
         blockers: [
-          {
-            kind: "projects that would open",
-            count: projects.length,
-            examples: projects,
-          },
-        ],
+          { kind: "projects that would open", examples: projects },
+          { kind: contentWouldOpen, examples: contentOf },
+        ]
+          .filter(({ examples }) => examples.length)
+          .map((item) => ({ ...item, count: item.examples.length })),
         next: [next],
       },
+    );
+  }
+  // "<person>:<project>:0" stands for someone who does not see the project.
+  const seen = [...gone, ...came]
+    .map((x) => x.split(":"))
+    .filter(([who, , level]) => who !== "closed" && level === "0");
+  if (seen.length && !inPerson) {
+    const projects = await names(db, [...new Set(seen.map(([, id]) => id))]);
+    throw new OpError(
+      "forbidden",
+      `Only a workspace owner may change who sees ${projects.join(", ")}.`,
+      "Other people see the place it would move to. Ask a workspace owner to move it.",
     );
   }
   const people = new Set(
@@ -125,6 +166,8 @@ export async function settleRights(
 }
 
 const accessEntity = "access";
+/** The browser asks another question for these (second-yes.ts). */
+const contentWouldOpen = "projects whose content would open";
 
 /** Whether this live event says that the reader's own rights changed. */
 export function rightsChanged(event: LiveEvent, actor: OpContext["actor"]) {

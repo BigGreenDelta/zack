@@ -40,8 +40,11 @@ PostgreSQL itself hides projects from people and agents who may not see them. No
 | Tests                       | `packages/core/test/hidden-projects`: every operation, called by people who may not see a project |
 
 - A project without a group is open to everyone. A subproject's own groups replace its parent's. The workspace owner sees everything.
-- A write that would make a closed project visible to everyone is refused and names the projects: deleting a group, taking away a project's last group, moving or deleting a project, undoing. The workspace owner repeats it with `openToEveryone: true`; the browser asks first. Nobody else can.
-- Every change of rights is in the history of the workspace owner. It ends the open live streams and waits of the people concerned, so they load everything again.
+- A write that would make a closed project, or anything in it, visible to everyone is refused and names the projects. This holds for every operation, an undo too: the database notes each row that leaves the closed projects (`opening` in `install.ts`). The workspace owner repeats the call with `openToEveryone: true`, which every write accepts; the browser asks first. Nobody else can.
+- So a member cannot move a task or page from a closed project to an open one. Between closed projects, and from an open to a closed one, they can.
+- Moving a project so that other people see it than before, more or fewer, is for the workspace owner. So is undoing such a move.
+- "In person" means no agent, no agent connection, no Slack and nothing an agent prepared. A personal token of the owner counts as the owner: a script or an agent that was given this token can change groups. Do not give it to an agent.
+- Every change of rights is in the history of the workspace owner, and not of the owner's agents. It ends the open live streams and waits of the people concerned, so they load everything again.
 - Someone from whom nothing is hidden also reads old history entries whose project is no longer known. Someone from whom a project is hidden does not.
 - Push notifications, chat and AI jobs do not follow the groups yet.
 - Keep `groupOps` last in the list of operations in `ops/index.ts`.

@@ -473,6 +473,8 @@ async function build(db: Db) {
     }
   }
 
+  statements.push(...opening(edges, ids));
+
   // History: one event can touch several rows. It carries the projects they
   // belong to; a move adds the new project to the row's earlier events.
   const kinds = [...edges].filter(([table]) => table !== "project");
@@ -594,6 +596,77 @@ async function build(db: Db) {
         cause: error,
       });
     }
+}
+
+/**
+ * Content that leaves a closed project. Whichever operation moves a row to
+ * another project, task, page ... (an undo too), the row's own trigger notes
+ * the closed projects it was in when it is in none any more. rights.ts reads
+ * the note once the operation is done.
+ */
+function opening(
+  edges: Map<string, Edge[]>,
+  ids: Awaited<ReturnType<typeof identities>>,
+) {
+  // A bare link or a proposal shows nothing of what it pointed at.
+  const exempt = new Set([...personal, "doc_link", "meeting_proposal"]);
+  const head = `language plpgsql security definer set search_path = public, pg_temp as $$`;
+  const uuid = (table: string) =>
+    table === "project" || ids.get(table)?.type === "uuid";
+  const within = (keys: Edge[], row: string) =>
+    keys
+      .map(
+        ({ target, column }) => `select acl.in_${target}(${row}.${q(column)})`,
+      )
+      .join(" union ");
+  const statements = [
+    // The closed projects a project, or a row below it, belongs to: itself,
+    // when it or one above it has a group. Deleted ones count too.
+    `create or replace function acl.in_project(x uuid) returns setof uuid stable ${head} begin
+       return query with recursive up as (
+         select x as at, 0 as depth
+         union all select coalesce(p.parent_id, d.parent_id), depth + 1 from up
+           left join project p on p.id = up.at left join ours_deleted_project d on d.id = up.at and p.id is null
+           where up.at is not null and depth < 10
+       ) select x where exists (select 1 from up join ours_group_project r on r.project_id = up.at);
+     end $$`,
+    `create or replace function acl.in_ref(x text) returns setof uuid stable ${head} begin
+       return query select acl.in_project(id) from project where 'project:' || slug = x ${referenced
+         .filter((table) => table !== "project" && uuid(table))
+         .map(
+           (table) =>
+             `union select acl.in_${table}(id) from public.${q(table)} where '${table}:' || id = x`,
+         )
+         .join(" ")};
+     end $$`,
+  ];
+  for (const [table, own] of edges) {
+    if (table === "project") continue;
+    const keys = own.filter(({ target }) => target === "ref" || uuid(target));
+    if (!keys.length) continue;
+    const id = ids.get(table);
+    if (uuid(table) && id)
+      statements.push(
+        `create or replace function acl.in_${table}(x uuid) returns setof uuid stable ${head} begin
+           return query select y from public.${q(table)} t cross join lateral (${within(keys, "t")}) z(y) where t.${q(id.column)} = x;
+         end $$`,
+      );
+    statements.push(`drop trigger if exists acl_opened on public.${q(table)}`);
+    if (exempt.has(table)) continue;
+    statements.push(
+      `create or replace function acl.opened_${table}() returns trigger ${head}
+         declare was uuid[]; begin
+           if not exists (select 1 from ours_group_project) then return null; end if;
+           was := array(${within(keys, "old")});
+           if cardinality(was) > 0 and not exists (${within(keys, "new")}) then
+             perform set_config('zack.opened', array(select unnest(coalesce(nullif(current_setting('zack.opened', true), ''), '{}')::uuid[]) union select unnest(was))::text, true);
+           end if;
+           return null; end $$`,
+      `create trigger acl_opened after update of ${keys.map(({ column }) => q(column)).join(", ")} on public.${q(table)} for each row
+         when (${keys.map(({ column }) => `old.${q(column)} is distinct from new.${q(column)}`).join(" or ")}) execute function acl.opened_${table}()`,
+    );
+  }
+  return statements;
 }
 
 /**

@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { requireAccess } from "../access.ts";
 import { actAs, readAs } from "../acl/identity.ts";
-import { settleRights } from "../acl/rights.ts";
+import { settleRights, takeYes } from "../acl/rights.ts";
 import { namespaceArea } from "../area-definitions.ts";
 import { areaDisabled, isAreaOn, readAreas } from "../areas.ts";
 import type { ManifestEntry } from "../contract.ts";
@@ -237,7 +237,7 @@ export async function invokeOp(
 export async function invokeOpWithEvents(
   ctx: OpContext,
   name: string,
-  input: unknown,
+  given: unknown,
 ) {
   const operation = byName.get(name);
   if (!operation) {
@@ -250,6 +250,7 @@ export async function invokeOpWithEvents(
         : 'Read docs.get with {"name":"operations"} or GET /api/v1/ops to choose an operation.',
     );
   }
+  const { input, yes } = takeYes(operation, given);
   if (ctx.actor.disabledAt)
     throw new OpError("forbidden", "This actor is disabled.");
   const area = namespaceArea(name);
@@ -357,13 +358,7 @@ export async function invokeOpWithEvents(
           const data = await actAs<unknown>({ ...opContext, db: tx }, () =>
             operation.run({ ...opContext, db: tx, audit }, input),
           );
-          await settleRights(
-            { ...opContext, db: tx },
-            name,
-            input,
-            data,
-            audit,
-          );
+          await settleRights({ ...opContext, db: tx }, name, input, yes, audit);
           // Scheduler runs and upkeep never count as a project being worked on.
           if (ctx.via !== "system" && name !== "sweep" && name !== "doc.upkeep")
             await recordProjectActivity(tx, audit, now.toISOString());

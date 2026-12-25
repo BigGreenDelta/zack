@@ -72,5 +72,6 @@ the workspace owner, in person, manages this, in the browser or with
 `group.member` and `group.project`. `access.explain` tells the owner who
 sees a project and why. Agents cannot call these. An agent sees what its
 person sees: a hidden project answers as if it did not exist. A write that
-would show a hidden project to everyone is refused and names the projects;
-only the owner can repeat it with `openToEveryone`.
+would show a hidden project, or a task or page from one, to everyone is refused
+and names the projects; only the owner can repeat it with `openToEveryone`.
+Moving a project so that other people see it than before is also for the owner.
