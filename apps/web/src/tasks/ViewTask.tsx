@@ -86,27 +86,24 @@ export function ViewTask({
           </p>
         )}
         <div className="flex flex-wrap items-center gap-1.5">
-          <Chip>
-            <StateRing state={ringState(task)} size={14} />
+          <Chip icon={<StateRing state={ringState(task)} size={14} />}>
             {t(statusKey[task.status])}
           </Chip>
-          <Chip>
-            {assignee ? (
-              <>
+          <Chip
+            icon={
+              assignee && (
                 <Avatar
                   actor={assignee}
                   size="xs"
                   me={assignee.handle === me.handle}
                 />
-                <ActorName actor={assignee} />
-              </>
-            ) : (
-              t("webTasks.noOneYet")
-            )}
+              )
+            }
+          >
+            {assignee ? <ActorName actor={assignee} /> : t("webTasks.noOneYet")}
           </Chip>
           {project && (
-            <Chip>
-              <Bead hue={projects.hue(project.slug)} />
+            <Chip icon={<Bead hue={projects.hue(project.slug)} />}>
               {project.name}
             </Chip>
           )}

@@ -31,7 +31,7 @@ import { ViewSwitcher } from "../ui/ViewSwitcher";
 import { docsQuery } from "../wiki/actions";
 import { useProjectActions } from "./data";
 import { ProjectTimeDialog } from "./ProjectGlance";
-import { ProjectHealthPicker, ProjectHealthPill } from "./ProjectHealth";
+import { HealthDot, healthKey, ProjectHealthPicker } from "./ProjectHealth";
 import { ProjectSettings } from "./ProjectSettings";
 import { StandText, useStandDraft } from "./Stand";
 
@@ -211,7 +211,10 @@ export function ProjectHeader({
             {mayEdit(project.slug) ? (
               <ProjectHealthPicker project={project} />
             ) : (
-              <ProjectHealthPill project={project} />
+              <span className="flex items-center gap-1.5 whitespace-nowrap">
+                <HealthDot health={project.health} />
+                {t(healthKey[project.health])}
+              </span>
             )}
             <ProjectDocs project={project} />
             <VisibleTo project={project} />

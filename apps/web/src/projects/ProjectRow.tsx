@@ -127,7 +127,7 @@ export const ProjectRow = memo(function ProjectRow({
                 ? t("webProjects.openCount", { count: count.total })
                 : t("webProjects.noneOpenLower")}
             </span>
-            {edits && (
+            {edits ? (
               <Menu
                 label={t("webProjects.actionsFor", { name: project.name })}
                 trigger={
@@ -178,6 +178,9 @@ export const ProjectRow = memo(function ProjectRow({
                     : []),
                 ]}
               />
+            ) : (
+              // As wide as the menu, so the counts still line up.
+              <span className="w-[30px]" />
             )}
           </div>
         </div>
