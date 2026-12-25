@@ -105,6 +105,7 @@ import {
   DraftCeiling,
   notFiledNote,
 } from "./tasks.ts";
+import { keepApart, keptApart } from "./upkeep-checks.ts";
 
 export { docPlaybookSchema, docPlaybookStepSchema } from "./memory-core.ts";
 
@@ -766,6 +767,7 @@ function queueModelWork(ctx: RunContext, work: ModelWork, manual: boolean) {
                 doc,
                 work.duplicate,
                 result as MemoryJobOutput["merge_proposal"],
+                day,
               );
             const proposal = result as MemoryJobOutput["stand_refresh"];
             await createDocSuggestion(
@@ -1038,6 +1040,7 @@ async function writeMergeProposal(
   doc: Doc,
   expectedDuplicate: Doc,
   proposal: MemoryJobOutput["merge_proposal"],
+  day: string,
 ): Promise<FactOutcome> {
   const [duplicate] = await run.db
     .select()
@@ -1053,6 +1056,10 @@ async function writeMergeProposal(
     (await hasOpenSuggestion(run, duplicate.id))
   )
     return "discarded";
+  if (proposal.standMd === null) {
+    await keepApart(run.db, day, doc.id, duplicate.id);
+    return "discarded";
+  }
   await createDocSuggestion(
     run,
     doc,
@@ -1592,6 +1599,7 @@ async function upkeepPass(
             and orig.changes @> jsonb_build_array(jsonb_build_object('entity', 'doc', 'id', a.id::text))
             and orig.changes @> jsonb_build_array(jsonb_build_object('entity', 'doc', 'id', b.id::text))
         )
+        and not ${keptApart}
       order by similarity desc limit 10`),
   );
 

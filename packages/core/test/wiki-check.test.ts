@@ -1,0 +1,143 @@
+import { sql } from "drizzle-orm";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  type CreateParams,
+  FakeAiProvider,
+  registerAiProvider,
+  textReply,
+} from "../src/ai/provider.ts";
+import { createTestDb } from "../src/db/testing.ts";
+import { type Actor, callOp, provisionActor, schema } from "../src/index.ts";
+import { testModels } from "./ai-models.ts";
+
+/**
+ * The nightly wiki check through the AI module, with a fake provider: what a
+ * model may answer, when a page is due again, how many calls run at once and
+ * the language of what is written. Demo data only.
+ */
+
+let database: Awaited<ReturnType<typeof createTestDb>>;
+let owner: Actor;
+const jobs: Promise<void>[] = [];
+const start = Date.parse("2026-03-02T20:00:00Z");
+const ctx = (day: number) => ({
+  db: database.db,
+  actor: owner,
+  via: "ui" as const,
+  now: new Date(start + day * 86_400_000),
+  background: (job: Promise<void>) => {
+    jobs.push(job);
+  },
+});
+const settle = async () => {
+  while (jobs.length) await jobs.shift();
+};
+type Answer = Record<string, unknown>;
+const supported: Answer = {
+  verdict: "supported",
+  passage: null,
+  replacement: null,
+  ref: null,
+  quote: null,
+  reason: "Fine.",
+  unsupported: null,
+};
+const isMerge = (params: CreateParams) =>
+  JSON.stringify(params.system).includes("Two pages of a team wiki");
+const asked = (params: CreateParams) => String(params.messages[0].content);
+/** Answers the merge job and the source check; returns the calls. */
+const model = (
+  answers: {
+    merge?: Answer;
+    check?: (sent: string) => Answer | Promise<Answer>;
+  } = {},
+) => {
+  const provider = new FakeAiProvider(testModels, async (params) =>
+    textReply(
+      JSON.stringify(
+        isMerge(params)
+          ? answers.merge
+          : ((await answers.check?.(asked(params))) ?? supported),
+      ),
+      params.model,
+    ),
+  );
+  registerAiProvider(() => provider);
+  return provider.calls;
+};
+const night = async (day: number) => {
+  const run = await callOp(ctx(day), "doc.upkeep", {});
+  await settle();
+  return run;
+};
+const page = (slug: string, title: string, standMd: string, day = 0) =>
+  callOp(ctx(day), "doc.create", { slug, title, kind: "entity", standMd });
+const remember = async (
+  day: number,
+  doc: string,
+  text: string,
+  more: { source?: string; sourceRef?: string } = {},
+) => {
+  await callOp(ctx(day), "doc.remember", {
+    doc,
+    text,
+    source: "Workshop log",
+    ...more,
+  });
+  // The database clock writes created_at; the invented dates are in `at`.
+  await database.db.execute(sql`update doc_entry set created_at = at`);
+};
+
+beforeEach(async () => {
+  database = await createTestDb();
+  const [person] = await database.db
+    .insert(schema.user)
+    .values({ id: "check-owner", name: "Toni", email: "toni@check.test" })
+    .returning();
+  owner = await provisionActor(database.db, person);
+  await callOp(ctx(0), "language.set", { language: "en", workspace: true });
+}, 30_000);
+afterEach(async () => {
+  registerAiProvider(undefined);
+  vi.unstubAllEnvs();
+  await settle();
+  await database.close();
+});
+
+describe("two pages with similar titles", () => {
+  const twoKilns = async () => {
+    await page("kiln-hall-one", "Kiln in hall 1", "Electric, 1200 degrees.");
+    await page("kiln-hall-two", "Kiln in hall 2", "Gas, bought in 2019.");
+  };
+  const suggestions = () => database.db.select().from(schema.docSuggestion);
+
+  it("get no suggestion when the model says they are different things", async () => {
+    await twoKilns();
+    const calls = model({
+      merge: { standMd: null, reason: "Two different kilns." },
+    });
+    await night(1);
+    expect(calls.filter(isMerge)).toHaveLength(1);
+    expect(await suggestions()).toEqual([]);
+    expect(await database.db.select().from(schema.task)).toEqual([]);
+
+    // The answer holds until one of the pages changes.
+    await night(2);
+    expect(calls.filter(isMerge)).toHaveLength(1);
+    await callOp(ctx(3), "doc.update", {
+      slug: "kiln-hall-two",
+      standMd: "Electric, 1200 degrees, stands in hall 1.",
+    });
+    await night(3.1);
+    expect(calls.filter(isMerge)).toHaveLength(2);
+  });
+
+  it("still get one when it writes a common text", async () => {
+    await twoKilns();
+    model({ merge: { standMd: "One kiln.", reason: "The same kiln." } });
+    await night(1);
+    expect(await suggestions()).toMatchObject([
+      { standMd: "One kiln.", reason: "The same kiln." },
+    ]);
+  });
+});
