@@ -1,5 +1,4 @@
 import type { OpOutput } from "@zack/core";
-import { agentPageAddress } from "@zack/core/page-addresses";
 import { formatClock, formatDate, type Language, translator } from "@zack/i18n";
 import type { Project } from "../tasks/model";
 
@@ -139,8 +138,7 @@ export function slugify(title: string) {
 export function freeSlug(title: string, taken: ReadonlySet<string>) {
   const base = slugify(title);
   let slug = base;
-  for (let n = 2; taken.has(slug) || slug === agentPageAddress; n++)
-    slug = `${base}-${n}`;
+  for (let n = 2; taken.has(slug); n++) slug = `${base}-${n}`;
   return slug;
 }
 

@@ -16,10 +16,6 @@ const pages: Record<string, string> = {
   zeit: "time",
 };
 
-/** The team's page for agents: its slug is fixed, its address is not. */
-export const agentPageAddress = "for-agents";
-const wikiPages: Record<string, string> = { "fuer-agenten": agentPageAddress };
-
 /**
  * Pages that show or take a one-time token: English leads there, and the
  * browser goes on to the route's own name, which the sign-in code knows.
@@ -28,6 +24,9 @@ const entrances: Record<string, string> = {
   verbinden: "connect",
   willkommen: "welcome",
 };
+
+/** Names no route may take: the table would lead its address elsewhere. */
+export const englishNames = Object.values({ ...pages, ...entrances });
 
 /** The words after the `?`, on every page but the entrances. */
 const params: Record<string, string> = {
@@ -86,14 +85,11 @@ const values: Record<string, Record<string, string>> = {
 
 const flip = (table: Record<string, string>) =>
   Object.fromEntries(Object.entries(table).map(([from, to]) => [to, from]));
-const pick = <Key extends string | undefined>(
-  table: Record<string, string>,
-  key: Key,
-) => (key !== undefined && Object.hasOwn(table, key) ? table[key] : key);
+const pick = (table: Record<string, string>, key: string) =>
+  Object.hasOwn(table, key) ? table[key] : key;
 
 const fromEnglish = {
   pages: flip(pages),
-  wikiPages: flip(wikiPages),
   entrances: flip(entrances),
   params: flip(params),
 };
@@ -104,16 +100,14 @@ const english = ["", "agents", "backlog", "inbox", "meetings", "team", "wiki"];
 /** The same address with English names, or with the routes' own (`inward`). */
 function rewrite(from: URL, inward: boolean) {
   const url = new URL(from);
-  const table = inward ? fromEnglish : { pages, wikiPages, params };
-  const [, first, second, ...rest] = url.pathname.split("/");
+  const table = inward ? fromEnglish : { pages, params };
+  const [, first, ...rest] = url.pathname.split("/");
   if (inward && Object.hasOwn(fromEnglish.entrances, first))
     url.pathname = `/${fromEnglish.entrances[first]}`;
   const page = pick(table.pages, first);
   const route = inward ? page : first;
   if (!english.includes(first) && !Object.hasOwn(pages, route)) return url;
-  const slug = first === "wiki" ? pick(table.wikiPages, second) : second;
-  if (page !== first || slug !== second)
-    url.pathname = `/${[page, slug, ...rest].filter((part) => part !== undefined).join("/")}`;
+  if (page !== first) url.pathname = `/${[page, ...rest].join("/")}`;
   const query = [...url.searchParams].map(([key, value]) => {
     const name = pick(table.params, key);
     const choices = values[inward ? name : key] ?? {};

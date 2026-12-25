@@ -1,4 +1,8 @@
-import { pageAddress, pageAddresses } from "@zack/core/page-addresses";
+import {
+  englishNames,
+  pageAddress,
+  pageAddresses,
+} from "@zack/core/page-addresses";
 import { expect, it } from "vitest";
 import { getRouter } from "./router";
 
@@ -33,7 +37,6 @@ const pairs = [
   ["/pinnwand", "/pinboard"],
   ["/backlog?tab=papierkorb", "/backlog?tab=trash"],
   ["/?heute=true&t=12", "/?today=true&t=12"],
-  ["/wiki/fuer-agenten", "/wiki/for-agents"],
 ] as const;
 
 it.each(pairs)("shows %s as %s and leads back", (route, english) => {
@@ -47,6 +50,8 @@ it("leaves every other address alone", () => {
   for (const path of [
     "/wiki/alle",
     "/wiki/kiln-notes?t=3",
+    "/wiki/fuer-agenten",
+    "/wiki/for-agents",
     "/projekte-alt",
     "/login?next=%2Fverlauf%3Fvon%3Dmia",
     "/verbinden?client_id=a%20b&sig=x%2By&von=1",
@@ -78,4 +83,12 @@ it("names only routes that exist, and shows links in English", () => {
   });
   expect(built.publicHref).toBe("/projects/kiln");
   expect(built.pathname).toBe("/projekte/kiln");
+});
+
+it("hides no route behind an English name", () => {
+  const firsts = Object.keys(getRouter().routesByPath).map(
+    (path) => path.split("/")[1],
+  );
+  expect(firsts).toContain("projekte");
+  expect(englishNames.filter((name) => firsts.includes(name))).toEqual([]);
 });
