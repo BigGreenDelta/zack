@@ -2,7 +2,6 @@ import { eq } from "drizzle-orm";
 import type { AnyPgColumn, AnyPgTable } from "drizzle-orm/pg-core";
 import { afterAll, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { readAs } from "../../src/acl/identity.ts";
-import { createTestDb, hideProjects } from "../../src/db/testing.ts";
 import {
   type Actor,
   callOp,
@@ -11,6 +10,7 @@ import {
   type OpName,
   schema as s,
 } from "../../src/index.ts";
+import { realRules } from "../any-db.ts";
 
 /**
  * Something the caller cannot see names what the caller deletes. It may not
@@ -19,7 +19,7 @@ import {
  * Boss owns the workspace. Fee has the project heron, Ann has vault. What is
  * in no project, everyone sees.
  */
-let database: Awaited<ReturnType<typeof createTestDb>>;
+let database: Awaited<ReturnType<typeof realRules>>;
 const people = {} as Record<"boss" | "fee" | "ann", Actor>;
 const projects = {} as Record<"heron" | "vault", string>;
 let step = 0;
@@ -50,8 +50,7 @@ const share = (slug: string, group: string) =>
   });
 
 beforeAll(async () => {
-  database = await createTestDb();
-  await hideProjects(database.db);
+  database = await realRules();
   for (const handle of ["boss", "fee", "ann"] as const)
     [people[handle]] = await database.db
       .insert(s.actor)
