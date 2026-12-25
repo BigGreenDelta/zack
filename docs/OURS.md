@@ -1,0 +1,60 @@
+# Working on this fork
+
+This is a fork of [Zack](https://github.com/duozokker/zack). The author releases often, and every release is merged into our `main`. Each line we change in one of the author's files can conflict in that merge, so keep our changes small. For setup and code structure, read [CONTRIBUTING.md](../CONTRIBUTING.md) first.
+
+## Keep changes small
+
+- Put our code in new files. Call it from the author's file with a few lines at one clear place.
+- Do not reformat, rename or tidy the author's code. A general fix is better sent to the author.
+- Do not edit the author's workflows. Ours start with `ours-` in `.github/workflows`.
+- The fork is public. Use invented names and data in code, tests and commits.
+
+## Database changes
+
+Never add files to `packages/core/src/db/migrations`: that numbering is the author's.
+
+| What           | Where                                                 |
+| -------------- | ----------------------------------------------------- |
+| Our tables     | `packages/core/src/db/schema-ours.ts`                 |
+| Our migrations | `packages/core/src/db/migrations-ours`                |
+| Our journal    | `drizzle.__drizzle_migrations_ours` in the database   |
+
+1. Declare the table in `schema-ours.ts`, with a name that starts with `ours_`. It may reference a table imported from `schema.ts`, but must not export one.
+2. Run `bun run db:generate:ours --name=<what>`. For hand-written SQL, add `--custom`.
+3. Commit the SQL file and the `meta` folder.
+
+At startup the author's migrations run first and ours right after, under the same lock. A new database gets all of the author's migrations before our first one; an existing one gets them interleaved over time. Write ours so that both orders work: add our own tables, and avoid altering the author's. The production build copies both folders. If you set `ZACK_MIGRATIONS_DIR`, our folder must sit beside it, with `-ours` added to its name.
+
+## Merge a release from the author
+
+1. Fetch the author's repository, make a branch from our `main` and merge the release into it. Merge, do not rebase.
+2. In a conflict, take the author's version and put our few lines back.
+3. Read the diff of the files below line by line before you merge. They run on people's computers, not only on the server, and background workers update themselves from our server.
+4. Look through the new SQL in `packages/core/src/db/migrations` for changes to tables that ours reference.
+5. Run the checks, then open a pull request against our `main`.
+
+| Read closely      | Files                                                                                                                     |
+| ----------------- | ------------------------------------------------------------------------------------------------------------------------- |
+| Installer         | `apps/web/src/server/cli.server.ts`, `apps/web/src/server/desktop-downloads.server.ts`                                    |
+| CLI and updates   | `packages/cli/build.ts`, `packages/cli/src`, above all `local.ts`, `home-fs.ts`, `connect*.ts`, `hook*.ts`                |
+| Background worker | `packages/cli/src/managed-runner.ts`, `runner-service.ts`, `executor.ts`, `harness.ts`, `scripts/runner-entrypoint.sh`     |
+| Agent texts       | `docs/setup.md`, `docs/setup`, `docs/agents`: agents follow these as instructions                                        |
+| Build and supply  | `Dockerfile`, `package.json` files, `bun.lock`, `.github/workflows`                                                       |
+
+## Checks
+
+```sh
+bun run typecheck
+bun run lint
+bun run i18n check
+bun run test --maxWorkers=4
+bun run build
+```
+
+Set `ZACK_TEST_POSTGRES_URL` for the tests, as CONTRIBUTING.md describes. Without it, the tests of our migrations on a real Postgres are skipped.
+
+## The image
+
+After CI passes for a commit on `main`, `.github/workflows/ours-image.yml` publishes the server image as `ghcr.io/biggreendelta/zack:sha-<full commit>`, and as `latest` if that commit is still the newest. The job summary shows the digest; deploy by digest. You can also start the workflow by hand on `main`; it still requires a passed CI run for that commit.
+
+`GET /api/health` reports the running commit in `data.meta.commit`.
