@@ -542,7 +542,7 @@ export function DocTree({
                 onClick={() => newPage(null, section.project)}
                 className={cx(
                   rowAction,
-                  "opacity-0 transition-opacity duration-150 group-hover/section:opacity-100 focus-visible:opacity-100",
+                  "opacity-0 transition-opacity duration-150 group-hover/section:opacity-100 focus-visible:opacity-100 pointer-coarse:opacity-100",
                 )}
               >
                 <IconPlus size={14} />
@@ -674,8 +674,7 @@ export function DocTree({
                 ))}
               </section>
             )}
-            {sections.map(renderSection)}
-            {sections.length === 0 && (
+            {docs.length === 0 && (
               <div className="flex flex-col items-start gap-2 px-2.5 pt-2 text-meta text-text-3">
                 {t("webWiki.nochKeineSeiten")}
                 <button
@@ -687,6 +686,7 @@ export function DocTree({
                 </button>
               </div>
             )}
+            {sections.map(renderSection)}
           </div>
         )}
       </div>

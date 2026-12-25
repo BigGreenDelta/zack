@@ -57,9 +57,9 @@ export function buildSections(
       nodes: general,
     });
   for (const project of projects) {
-    const nodes = groups.get(project.slug);
-    if (nodes)
-      sections.push({ project: project.slug, label: project.name, nodes });
+    // Also without pages: its heading is where the first one is made.
+    const nodes = groups.get(project.slug) ?? [];
+    sections.push({ project: project.slug, label: project.name, nodes });
   }
   for (const [slug, nodes] of groups)
     if (slug && !projects.some((p) => p.slug === slug))

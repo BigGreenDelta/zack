@@ -146,6 +146,7 @@ PostgreSQL itself hides projects from people and agents who may not see them. A 
 - Change the shown list only through `patchPages`. It keeps the server's list beside it, because the next answer builds on that one.
 - An opened page's row is scrolled into view by `apps/web/src/wiki/show-current.ts`, once per opened page. The router puts the tree back to its old place after a page change, so the row is looked for again after that.
 - Whoever loses a page through a move gets the event `doc.changed` without an id (`tellFormerReaders` in `packages/core/src/ops/doc-tree.ts`): look again.
+- The sidebar lists every project of `project.list`, with or without pages (`buildSections` in `model.ts`). A project that is not in that list, an archived one, is there only while it has pages.
 - `RowWindow` needs rows of one height, one pixel apart (`gap-px`).
 - The desktop app still reads 500 pages.
 
