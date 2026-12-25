@@ -1,6 +1,6 @@
 import { sql } from "drizzle-orm";
 import { type Db, resultRows } from "../db/index.ts";
-import { blocked, counted } from "../ops/deletion.ts";
+import { OpError } from "../errors.ts";
 
 const kinds: Record<string, string> = {
   idea: "ideas",
@@ -66,17 +66,23 @@ async function refuseOpened(db: Db, before: string, name: string) {
   const byKind = new Map<string, (string | null)[]>();
   for (const { kind, ref } of found)
     byKind.set(kind, [...(byKind.get(kind) ?? []), ref]);
-  blocked(
+  // In the form of the author's own refusals (ops/deletion.ts), which this
+  // file cannot import: the operations load it first.
+  const blockers = [...byKind].map(([kind, refs]) => ({
+    kind: kinds[kind] ?? kind,
+    count: refs.length,
+    examples: refs.filter((ref) => ref !== null).slice(0, 5),
+  }));
+  const list = blockers.map(
+    ({ kind, count, examples }) =>
+      `${count} ${kind}${examples.length ? ` (${examples.join(", ")})` : ""}`,
+  );
+  throw new OpError(
+    "conflict",
     `This would open content of a closed project to everyone. Move it to another project or delete it first${
       name === "project.delete" ? ", or move all content with a target" : ""
-    }:`,
-    [...byKind].map(([kind, refs]) => ({
-      ...counted(
-        kinds[kind] ?? kind,
-        refs.filter((ref) => ref !== null),
-      ),
-      count: refs.length,
-    })),
-    [],
+    }: ${list.join("; ")}.`,
+    undefined,
+    { blockers, next: [] },
   );
 }
