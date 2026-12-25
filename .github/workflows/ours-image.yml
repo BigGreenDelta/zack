@@ -1,5 +1,5 @@
 # This fork's own workflow: the server image on the GitHub registry, see
-# docs/ours.md. It publishes a commit of main only after every CI job passed
+# docs/OURS.md. It publishes a commit of main only after every CI job passed
 # for exactly that commit. A manual run has to pass the same gate.
 name: Our image
 
