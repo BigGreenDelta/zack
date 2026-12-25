@@ -1,10 +1,11 @@
 import { useQueries } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import { pageCard, type SuggestionsCard } from "@zack/core/inbox-cards";
-import { useState } from "react";
+import { type ReactNode, useEffect, useState } from "react";
 import { useT } from "../../i18n";
 import { opQuery } from "../../lib/api";
 import {
+  lookMs,
   SuggestionBy,
   SuggestionDiff,
   type SuggestionPreview,
@@ -22,6 +23,29 @@ import type { InboxItem } from "../model";
 const own = (item: InboxItem) =>
   pageCard(item.meta)?.kind === "doc_suggestions";
 
+/** What is on screen: another suggestion, or the same one with another difference. */
+const lookOf = ({ id, shown }: SuggestionPreview) => `${id}:${shown}`;
+
+/** Drawn on the top card only: says so once `look` has been on screen a moment. */
+function Look({
+  look,
+  onSeen,
+  children,
+}: {
+  look: string;
+  onSeen: (look: string | null) => void;
+  children: ReactNode;
+}) {
+  useEffect(() => {
+    const timer = setTimeout(() => onSeen(look), lookMs);
+    return () => {
+      clearTimeout(timer);
+      onSeen(null);
+    };
+  }, [look, onSeen]);
+  return <div className="flex flex-col gap-3">{children}</div>;
+}
+
 function useCards(items: InboxItem[]): Card[] {
   const t = useT();
   const navigate = useNavigate();
@@ -29,6 +53,9 @@ function useCards(items: InboxItem[]): Card[] {
   // Decided here and still in the list until it has been read again.
   const [decided, setDecided] = useState<ReadonlySet<string>>(new Set());
   const [later, setLater] = useState<ReadonlySet<string>>(new Set());
+  // The next suggestion takes the place of the last one, under the same finger:
+  // it can be decided only once it was there to be seen.
+  const [seen, setSeen] = useState<string | null>(null);
   const rows = items.filter(own);
   const previews = useQueries({
     queries: rows.map((item) =>
@@ -60,6 +87,7 @@ function useCards(items: InboxItem[]): Card[] {
     const suggestion =
       waiting.find(({ id }) => !later.has(id)) ?? waiting.at(0);
     const more = waiting.length > 1;
+    const writing = waiting.length < (data?.suggestions.length ?? 0);
     const option = (
       accept: boolean,
       shown: SuggestionPreview | undefined,
@@ -67,14 +95,16 @@ function useCards(items: InboxItem[]): Card[] {
       label: t(accept ? "webWiki.uebernehmen" : "webWiki.verwerfen"),
       tone: accept ? "primary" : "danger",
       swipe: accept ? "right" : "left",
-      disabled: !shown,
+      disabled: !shown || writing || seen !== lookOf(shown),
       step: more,
       run: async () => {
         if (!shown) return;
         // While others wait the card stays and shows the next one.
         if (!more) return decide(accept, shown);
         mark(shown.id, true);
-        await decide(accept, shown).catch(() => mark(shown.id, false));
+        // Read again by then: it is gone, or it waits again (also after an undo).
+        await decide(accept, shown).catch(() => undefined);
+        mark(shown.id, false);
       },
     });
     return {
@@ -90,10 +120,10 @@ function useCards(items: InboxItem[]): Card[] {
       title: data?.title ?? docTitle,
       body: isError ? t("pageReview.previewFailed") : undefined,
       detail: suggestion && (
-        <div key={suggestion.id} className="flex flex-col gap-3">
-          <SuggestionBy suggestion={suggestion} />
+        <Look key={suggestion.id} look={lookOf(suggestion)} onSeen={setSeen}>
+          <SuggestionBy suggestion={suggestion} clip />
           <SuggestionDiff suggestion={suggestion} />
-        </div>
+        </Look>
       ),
       unfolded: true,
       rowSwipe: false,

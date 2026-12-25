@@ -330,3 +330,32 @@ it("limits how many reports one agent files in a day", async () => {
     agentMaxSuggestionsPerDay: settings.agentMaxSuggestionsPerDay,
   });
 });
+
+it("lists a report while its page is there, and keeps every place somebody looked", async () => {
+  await page("racks");
+  const report = { doc: "racks", text: "The load limit is missing." };
+  for (const looked of ["search: load", "search: load", "the shelf plan"])
+    await callOp(ctx(helper), "doc.report", { ...report, looked });
+  const found = async () =>
+    (await cards(anna, "doc_report")).filter(
+      (row) => row.meta?.doc === "racks",
+    );
+  expect((await found())[0].meta).toMatchObject({
+    count: 3,
+    looked: "search: load\nthe shelf plan",
+  });
+  await callOp(ctx(anna), "doc.archive", { slug: "racks" });
+  expect(await found()).toEqual([]);
+  await callOp(ctx(anna), "doc.restore", { slug: "racks" });
+  expect(await found()).toHaveLength(1);
+});
+
+it("shows no page text while the wiki is switched off", async () => {
+  await suggest("racks", { title: "Rack plan" });
+  await callOp(ctx(), "area.set", { area: "wiki", enabled: false });
+  await expect(preview(anna, "racks")).rejects.toMatchObject({
+    code: "area_disabled",
+  });
+  await callOp(ctx(), "area.set", { area: "wiki", enabled: true });
+  expect((await preview(anna, "racks")).suggestions).toHaveLength(1);
+});

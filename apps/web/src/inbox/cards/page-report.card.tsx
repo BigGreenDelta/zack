@@ -31,6 +31,9 @@ function useCards(items: InboxItem[]): Card[] {
     });
     const about = [
       text,
+      t("pageReview.reportedBy", {
+        who: by.map((handle) => `@${handle}`).join(", "),
+      }),
       looked && `${t("pageReview.looked")}: ${looked}`,
       doc && `[[${doc}]]`,
     ]

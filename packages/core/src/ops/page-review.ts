@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { type Language, t } from "@zack/i18n";
 import { and, asc, count, eq, gte, inArray, isNull, sql } from "drizzle-orm";
 import { z } from "zod";
+import { areaDisabled, isAreaOn } from "../areas.ts";
 import * as s from "../db/schema.ts";
 import { inboxSetting } from "../db/schema-ours.ts";
 import { conflict } from "../errors.ts";
@@ -66,6 +67,8 @@ const preview = defineOp({
   positional: ["doc"],
   input: z.strictObject({ doc: slug }),
   async handler(ctx, input) {
+    // `suggestion` is not a wiki name, but this one reads a page.
+    if (!(await isAreaOn(ctx.db, "wiki"))) throw areaDisabled("wiki");
     const vis = memoryVisibility(ctx.actor);
     const doc = await findDoc(ctx, input.doc);
     const rows = await ctx.db
@@ -172,6 +175,14 @@ const reportKey = (docId: string | undefined, text: string) =>
     .digest("base64url")
     .slice(0, 22);
 
+/** Where everybody looked, one place per line, as long as it fits. */
+function allLooked(before: string | undefined, looked: string | undefined) {
+  if (!before || !looked || before.split("\n").includes(looked))
+    return before ?? looked;
+  const all = `${before}\n${looked}`;
+  return all.length <= fieldLimits.pageReportLooked ? all : before;
+}
+
 /** The active person who hears about it: the page's owner, else the workspace owner. */
 async function reportRecipient(
   ctx: OpContext,
@@ -239,7 +250,7 @@ const report = defineOp({
         ? { docId: doc.id, doc: doc.slug, docTitle: doc.title }
         : undefined),
       text: before?.text ?? text,
-      looked: before?.looked ?? looked,
+      looked: allLooked(before?.looked, looked),
       count: (before?.count ?? 0) + 1,
       by: [...new Set([...(before?.by ?? []), ctx.actor.handle])],
     };

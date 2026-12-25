@@ -9759,6 +9759,8 @@ pub fn nav_wiki_hint_in(l: Lang) -> &'static str { match l { Lang::En => "The te
 pub fn nav_wiki_hint() -> &'static str { nav_wiki_hint_in(lang()) }
 pub fn page_review_already_there_in(l: Lang) -> &'static str { match l { Lang::En => "The page already says this.", Lang::De => "So steht es schon auf der Seite." } }
 pub fn page_review_already_there() -> &'static str { page_review_already_there_in(lang()) }
+pub fn page_review_banner_failed_in(l: Lang) -> &'static str { match l { Lang::En => "The suggestions for this page could not be loaded. Reload the page.", Lang::De => "Die Vorschläge zu dieser Seite konnten nicht geladen werden. Lade die Seite neu." } }
+pub fn page_review_banner_failed() -> &'static str { page_review_banner_failed_in(lang()) }
 pub fn page_review_changed_since_filed_in(l: Lang) -> &'static str { match l { Lang::En => "The page has changed since this was suggested. Open the page to decide.", Lang::De => "Die Seite wurde seit dem Vorschlag geändert. Öffne die Seite, um zu entscheiden." } }
 pub fn page_review_changed_since_filed() -> &'static str { page_review_changed_since_filed_in(lang()) }
 pub fn page_review_changed_since_shown_in(l: Lang) -> &'static str { match l { Lang::En => "The page has changed in the meantime. Look at the difference again.", Lang::De => "Die Seite wurde inzwischen geändert. Sieh dir den Unterschied noch einmal an." } }
@@ -9802,6 +9804,9 @@ pub fn page_review_report_title_in<T0: std::fmt::Display>(l: Lang, v_page: T0) -
 pub fn page_review_report_title<T0: std::fmt::Display>(v_page: T0) -> String { page_review_report_title_in(lang(), v_page) }
 pub fn page_review_report_title_no_page_in(l: Lang) -> &'static str { match l { Lang::En => "Somebody searched and found nothing", Lang::De => "Jemand hat gesucht und nichts gefunden" } }
 pub fn page_review_report_title_no_page() -> &'static str { page_review_report_title_no_page_in(lang()) }
+#[allow(unused_variables)]
+pub fn page_review_reported_by_in<T0: std::fmt::Display>(l: Lang, v_who: T0) -> String { match l { Lang::En => ["Reported by ".to_string(), v_who.to_string()].concat(), Lang::De => ["Gemeldet von ".to_string(), v_who.to_string()].concat() } }
+pub fn page_review_reported_by<T0: std::fmt::Display>(v_who: T0) -> String { page_review_reported_by_in(lang(), v_who) }
 #[allow(unused_variables)]
 pub fn page_review_reported_times_in<T0: std::fmt::Display, T1: std::fmt::Display>(l: Lang, v_count: T0, v_who: T1) -> String { match l { Lang::En => ["Reported ".to_string(), v_count.to_string(), " times, by ".to_string(), v_who.to_string()].concat(), Lang::De => [v_count.to_string(), "-mal gemeldet, von ".to_string(), v_who.to_string()].concat() } }
 pub fn page_review_reported_times<T0: std::fmt::Display, T1: std::fmt::Display>(v_count: T0, v_who: T1) -> String { page_review_reported_times_in(lang(), v_count, v_who) }

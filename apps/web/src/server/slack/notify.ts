@@ -526,6 +526,8 @@ export async function runNotify(
       item.action &&
       waitingActions.includes(item.action)
     ) {
+      // Filed in bulk by an import: listed, but no message.
+      if (page?.kind === "doc_suggestions" && page.quiet) return true;
       const cause = await causeOf(runtime, item.id);
       if (cause?.actorId === recipient.id && cause.via !== "system")
         return true;

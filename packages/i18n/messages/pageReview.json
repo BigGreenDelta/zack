@@ -67,6 +67,10 @@
     "en": "The difference could not be loaded. Open the page to decide.",
     "de": "Der Unterschied konnte nicht geladen werden. Öffne die Seite, um zu entscheiden."
   },
+  "pageReview.bannerFailed": {
+    "en": "The suggestions for this page could not be loaded. Reload the page.",
+    "de": "Die Vorschläge zu dieser Seite konnten nicht geladen werden. Lade die Seite neu."
+  },
   "pageReview.next": {
     "en": "Next one",
     "de": "Nächster"
@@ -110,6 +114,10 @@
   "pageReview.reportedTimes": {
     "en": "Reported {count} times, by {who}",
     "de": "{count}-mal gemeldet, von {who}"
+  },
+  "pageReview.reportedBy": {
+    "en": "Reported by {who}",
+    "de": "Gemeldet von {who}"
   },
   "pageReview.looked": {
     "en": "Where they looked",

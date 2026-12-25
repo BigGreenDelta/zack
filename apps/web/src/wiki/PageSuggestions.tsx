@@ -3,15 +3,23 @@ import { useState } from "react";
 import { useT } from "../i18n";
 import { opQuery } from "../lib/api";
 import { Button } from "../ui/Button";
-import { SuggestionBy, SuggestionDiff } from "./SuggestionDiff";
+import { lookMs, SuggestionBy, SuggestionDiff } from "./SuggestionDiff";
 import { useDecideSuggestion } from "./suggestions";
 
 /** The page's banner: what waits on the viewer, each with its difference. */
 export function PageSuggestions({ slug }: { slug: string }) {
   const t = useT();
   const decide = useDecideSuggestion();
-  const { data } = useQuery(opQuery("suggestion.preview", { doc: slug }));
+  const { data, isError } = useQuery(
+    opQuery("suggestion.preview", { doc: slug }),
+  );
   const [busy, setBusy] = useState(false);
+  if (isError && !data)
+    return (
+      <p role="alert" className="text-meta text-text-2">
+        {t("pageReview.bannerFailed")}
+      </p>
+    );
   if (!data?.suggestions.length) return null;
   const run = async (
     accept: boolean,
@@ -19,7 +27,8 @@ export function PageSuggestions({ slug }: { slug: string }) {
   ) => {
     setBusy(true);
     await decide(accept, suggestion).catch(() => undefined);
-    setBusy(false);
+    // The next one moves up under the same finger: a double tap must not take it.
+    setTimeout(() => setBusy(false), lookMs);
   };
   return (
     <section

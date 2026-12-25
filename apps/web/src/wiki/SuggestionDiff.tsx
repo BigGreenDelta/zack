@@ -9,6 +9,9 @@ import { cx } from "../ui/cx";
 export type SuggestionPreview =
   OpOutput<"suggestion.preview">["suggestions"][number];
 
+/** How long a suggestion is on screen before it can be decided: longer than a double tap. */
+export const lookMs = 700;
+
 const fieldName: Record<string, PlainKey> = {
   title: "webInbox.fieldTitle",
   standMd: "webInbox.fieldStand",
@@ -98,7 +101,7 @@ function Field({ field, before, after }: SuggestionPreview["fields"][number]) {
       <div className="mb-1 text-[12px] font-semibold text-text-3">
         {fieldName[field] ? t(fieldName[field]) : field}
       </div>
-      {before === after ? (
+      {rows.every(({ type }) => type === "same" || type === "gap") ? (
         <p className="text-meta text-text-2">{t("pageReview.alreadyThere")}</p>
       ) : (
         <div className="overflow-hidden rounded-[10px] bg-well text-[13.5px] leading-[21px]">
@@ -131,17 +134,19 @@ function Field({ field, before, after }: SuggestionPreview["fields"][number]) {
   );
 }
 
-/** Who suggests it and why. */
+/** Who suggests it and why; `clip` keeps a long reason from hiding the difference. */
 export function SuggestionBy({
   suggestion,
+  clip = false,
 }: {
   suggestion: SuggestionPreview;
+  clip?: boolean;
 }) {
   const t = useT();
   const { byHandle } = useActors();
   const author = byHandle.get(suggestion.author);
   return (
-    <p className="min-w-0 text-meta text-text-2">
+    <p className={cx("min-w-0 text-meta text-text-2", clip && "line-clamp-3")}>
       <span className="font-semibold text-text">
         {t("webWiki.vorschlagVon")}{" "}
         {author ? <ActorName actor={author} /> : `@${suggestion.author}`}

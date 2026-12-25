@@ -4,10 +4,18 @@ import * as s from "./schema.ts";
 /**
  * A suggestions card is listed only while a suggestion waits on its page, so
  * one that expired, was taken back or came back by an undo needs no extra step.
+ * A report on a page is listed while the page is there.
  */
 export const visibleSuggestionsCard = () =>
   or(
-    sql`${s.inboxItem.meta}->>'kind' is distinct from 'doc_suggestions'`,
+    sql`${s.inboxItem.meta}->>'kind' is distinct from 'doc_suggestions'
+      and (${s.inboxItem.meta}->>'kind' is distinct from 'doc_report'
+        or ${s.inboxItem.meta}->>'docId' is null
+        or exists (
+          select 1 from ${s.doc} page
+          where page.id::text = ${s.inboxItem.meta}->>'docId'
+            and page.archived_at is null
+        ))`,
     isNotNull(s.inboxItem.clearedAt),
     sql`exists (
       select 1 from ${s.docSuggestion} waiting
