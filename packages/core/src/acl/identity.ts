@@ -5,19 +5,21 @@ import { OpError } from "../errors.ts";
 import type { OpContext } from "../ops/define.ts";
 import { memberRole } from "./install.ts";
 
-type Who = Pick<OpContext, "db" | "actor" | "via" | "connectionId">;
+type Who = Pick<OpContext, "db" | "actor" | "via">;
 
 /** Reads that need the text indexes: see acl_read in install.ts. */
 const searches = new Set(["search"]);
 
-/** The scheduler works for everyone; so does the trial's "off" switch. */
+/**
+ * The scheduler works for everyone. ZACK_ACL=off is the emergency exit (see
+ * install.ts); "always" is for tests: everyone runs with the limited role.
+ */
 const unlimited = (ctx: Who) =>
   ctx.via === "system" || process.env.ZACK_ACL === "off";
 
 async function enter(tx: Db, ctx: Who, path = "public") {
   const names = [
     "zack.actor",
-    "zack.connection",
     "zack.hidden",
     "zack.locked",
     "zack.outside",
@@ -36,12 +38,10 @@ async function enter(tx: Db, ctx: Who, path = "public") {
       )}, set_config('role', 'none', true) as reset`,
     ),
   );
-  const [after] = resultRows<{ role: string }>(
-    await tx.execute(
-      sql`select set_config('role', case when acl.enter(${ctx.actor.id}::uuid, ${ctx.connectionId ?? null}::uuid) then ${memberRole} when ${process.env.ZACK_ACL === "always"} then ${memberRole} else 'none' end, true) as role, set_config('search_path', ${path}, true)`,
-    ),
+  await tx.execute(
+    sql`select set_config('role', case when acl.enter(${ctx.actor.id}::uuid) then ${memberRole} when ${process.env.ZACK_ACL === "always"} then ${memberRole} else 'none' end, true) as role, set_config('search_path', ${path}, true)`,
   );
-  const leave = () =>
+  return () =>
     tx.execute(
       sql`select ${sql.join(
         names.map(
@@ -50,7 +50,6 @@ async function enter(tx: Db, ctx: Who, path = "public") {
         sql`, `,
       )}, set_config('role', ${before?.role ?? "none"}, true)`,
     );
-  return { leave, limited: after?.role === memberRole };
 }
 
 function explain(error: unknown): unknown {
@@ -91,7 +90,7 @@ export function mayHear(
 /** Runs one step of a transaction with the caller's own rights. */
 export async function actAs<T>(ctx: Who, run: () => Promise<T>): Promise<T> {
   if (unlimited(ctx)) return run();
-  const { leave } = await enter(ctx.db, ctx);
+  const leave = await enter(ctx.db, ctx);
   try {
     const result = await run();
     await leave();
@@ -119,21 +118,28 @@ export async function readAs<T>(
   if (unlimited(ctx)) return run(ctx.db, undefined);
   if (is(ctx.db, PgTransaction))
     return actAs(ctx, () => run(ctx.db, undefined));
+  // Nothing is closed to this caller: the pool answers in parallel, as
+  // without groups. This one question is all it costs.
+  if (process.env.ZACK_ACL !== "always") {
+    const [row] = resultRows<{ limited: boolean }>(
+      await ctx.db.execute(
+        sql`select acl.enter(${ctx.actor.id}::uuid) as limited`,
+      ),
+    );
+    if (row?.limited === false) return run(ctx.db, undefined);
+  }
   let current: Db | undefined;
-  let limited = true;
   let commit = () => {};
   let ended: Promise<unknown> = Promise.resolve();
   const open = () =>
     new Promise<void>((ready, failed) => {
       ended = ctx.db
         .transaction(async (tx) => {
-          limited = (
-            await enter(
-              tx,
-              ctx,
-              searches.has(name) ? "acl_read, public" : "public",
-            )
-          ).limited;
+          await enter(
+            tx,
+            ctx,
+            searches.has(name) ? "acl_read, public" : "public",
+          );
           current = tx;
           await new Promise<void>((resolve) => {
             commit = resolve;
@@ -155,12 +161,6 @@ export async function readAs<T>(
     },
   });
   await open();
-  if (!limited) {
-    // Nothing is closed to this caller: the pool answers in parallel, as
-    // without groups.
-    await close();
-    return run(ctx.db, undefined);
-  }
   try {
     return await run(db, async (wait) => {
       await close();

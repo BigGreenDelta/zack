@@ -86,10 +86,10 @@ async function fill(
     await query<{ id: string }>(`select id from project where slug = '${slug}'`)
   )[0].id;
   await query(
-    `insert into acl.team_project select id, '${projectId}', 'edit' from acl.team where name in (${groups})`,
+    `insert into ours_group_project select id, '${projectId}', 'edit' from ours_group where name in (${groups})`,
   );
   await query(
-    `insert into acl.agent_project values ('${agent.id}', '${projectId}', 'edit')`,
+    `insert into ours_agent_project values ('${agent.id}', '${projectId}', 'edit')`,
   );
   const task = await callOp(c, "task.create", {
     title: text("Prepare the figures"),
@@ -537,12 +537,12 @@ export async function createWorld(compare = false) {
     title: "Handbook",
     bodyMd: "Open to all.",
   });
-  await query(`insert into acl.team (name) values ('Founders'), ('Team')`);
+  await query(`insert into ours_group (name) values ('Founders'), ('Team')`);
   await query(
-    `insert into acl.team_member select t.id, a.id from acl.team t, actor a where (t.name, a.handle) in (('Founders', 'fee'), ('Team', 'tom'))`,
+    `insert into ours_group_member select t.id, a.id from ours_group t, actor a where (t.name, a.handle) in (('Founders', 'fee'), ('Team', 'tom'))`,
   );
   await query(
-    `insert into acl.agent_set values ('${agentA.id}'), ('${agentB.id}')`,
+    `insert into ours_agent_set values ('${agentA.id}'), ('${agentB.id}')`,
   );
   regular = await fill(founder, agentB, "kolibriwort", "'Founders', 'Team'");
   if (compare) before = await everything(regular);

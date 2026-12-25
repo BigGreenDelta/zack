@@ -43,12 +43,12 @@ if (!(await db.select().from(s.actor)).length)
     select now() - (t.num || ' minutes')::interval, a.id, 'ui', 'task.update', 'task', t.id, null, jsonb_build_object('id', t.id, 'projectId', t.project_id, 'title', t.title),
       jsonb_build_array(jsonb_build_object('entity', 'task', 'id', t.id, 'before', null, 'after', jsonb_build_object('id', t.id, 'projectId', t.project_id, 'title', t.title))), 'Changed a task'
     from task t join actor a on a.handle = 'boss', generate_series(1, 3)`);
-    await run(`insert into acl.team (name) values ('Founders'), ('Team')`);
+    await run(`insert into ours_group (name) values ('Founders'), ('Team')`);
     await run(
-      `insert into acl.team_member select t.id, a.id from acl.team t, actor a where (t.name, a.handle) in (('Founders','fee'),('Team','tom'))`,
+      `insert into ours_group_member select t.id, a.id from ours_group t, actor a where (t.name, a.handle) in (('Founders','fee'),('Team','tom'))`,
     );
     await run(
-      `insert into acl.team_project select t.id, p.id, 'edit' from acl.team t, project p where t.name = 'Founders' and p.slug in ('project-1','project-2','project-3','project-4')`,
+      `insert into ours_group_project select t.id, p.id, 'edit' from ours_group t, project p where t.name = 'Founders' and p.slug in ('project-1','project-2','project-3','project-4')`,
     );
   });
 await run(`analyze`);

@@ -1,7 +1,7 @@
 import { and, eq, sql } from "drizzle-orm";
-import { afterAll, beforeAll, expect, it } from "vitest";
+import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import { actAs, mayHear, readAs } from "../../src/acl/identity.ts";
-import { installAcl } from "../../src/acl/install.ts";
+import { installAcl, uninstallAcl } from "../../src/acl/install.ts";
 import {
   callOp,
   getFile,
@@ -28,7 +28,7 @@ const code = (error: unknown) => (error as { code?: string }).code;
 
 it("keeps every table closed to plain SQL, whatever an operation asks", async () => {
   const tables = await w.query<{ name: string }>(
-    `select relname as name from pg_class where relnamespace = 'public'::regnamespace and relkind = 'r'`,
+    `select relname as name from pg_class where relnamespace = 'public'::regnamespace and relkind = 'r' and has_table_privilege('zack_member', oid, 'select')`,
   );
   const leaks: string[] = [];
   const open: string[] = [];
@@ -85,7 +85,7 @@ it("tells view from edit", async () => {
     const task = w.management.values.number[0] as number;
     await tx.execute(
       sql.raw(
-        `insert into acl.team_project select id, '${w.management.project}', 'view' from acl.team where name = 'Team'`,
+        `insert into ours_group_project select id, '${w.management.project}', 'view' from ours_group where name = 'Team'`,
       ),
     );
     expect((await callOp(tom, "task.get", { id: task })).title).toContain(
@@ -106,12 +106,12 @@ it("tells view from edit", async () => {
     // The next call after the group gets more, or nothing, already knows.
     await tx.execute(
       sql.raw(
-        `update acl.team_project set level = 'edit' where project_id = '${w.management.project}'`,
+        `update ours_group_project set level = 'edit' where project_id = '${w.management.project}'`,
       ),
     );
     await callOp(tom, "task.update", { id: task, title: "Changed" });
     await tx.execute(
-      sql.raw(`delete from acl.team_member where actor_id = '${w.tom.id}'`),
+      sql.raw(`delete from ours_group_member where actor_id = '${w.tom.id}'`),
     );
     expect(
       await callOp(tom, "task.get", { id: task }).then(() => "read", code),
@@ -131,11 +131,11 @@ it("never gives an agent more than its person", async () => {
       })
       .returning();
     await tx.execute(
-      sql.raw(`insert into acl.agent_set values ('${agent.id}')`),
+      sql.raw(`insert into ours_agent_set values ('${agent.id}')`),
     );
     await tx.execute(
       sql.raw(
-        `insert into acl.agent_project values ('${agent.id}', '${w.management.project}', 'edit')`,
+        `insert into ours_agent_project values ('${agent.id}', '${w.management.project}', 'edit')`,
       ),
     );
     const projects = await callOp(
@@ -248,11 +248,204 @@ it("hides files and live updates of the hidden project", async () => {
   expect(await mayHear(w.ctx(w.tom), task)).toBe(false);
 });
 
+it("keeps the file of a page only as long as the page embeds it", async () => {
+  await takenBack(async (tx) => {
+    const [file] = await tx
+      .insert(s.file)
+      .values({
+        name: "sketch.pdf",
+        mime: "application/pdf",
+        size: 1,
+        data: Buffer.from("x"),
+        createdBy: w.founder.id,
+      })
+      .returning();
+    const page = w.regular.values.slug[1] as string;
+    const reads = () =>
+      readAs({ ...w.ctx(w.tom), db: tx }, (db) =>
+        getFile({ ...w.ctx(w.tom), db }, file.id),
+      ).then(() => "read", code);
+    const write = (bodyMd: string) =>
+      tx.update(s.doc).set({ bodyMd }).where(eq(s.doc.slug, page));
+    expect(await reads()).toBe("not_found");
+    await write(`![Sketch](/api/v1/files/${file.id})`);
+    expect(await reads()).toBe("read");
+    await write("Nothing");
+    expect(await reads()).toBe("not_found");
+    // What a start fills in for texts from before the rules.
+    await write(`![Sketch](/api/v1/files/${file.id.toUpperCase()})`);
+    await tx.execute(sql`delete from ours_file_ref`);
+    await installAcl(tx);
+    expect(await reads()).toBe("read");
+  });
+});
+
+it("lets the nearest rule decide: a subproject's own replaces its parent's", async () => {
+  await takenBack(async (tx) => {
+    const run = (text: string) => tx.execute(sql.raw(text));
+    const [child] = await tx
+      .insert(s.project)
+      .values({
+        slug: "inner",
+        name: "Inner",
+        tier: "produkt",
+        parentId: w.management.project,
+      })
+      .returning();
+    const level = async (actor: typeof w.tom) =>
+      rows<{ level: number }>(
+        await run(
+          `select level from acl.levels('${actor.id}') where project_id = '${child.id}'`,
+        ),
+      )[0].level;
+    expect([await level(w.tom), await level(w.founder)]).toEqual([0, 2]);
+    expect([await level(w.agentA), await level(w.agentB)]).toEqual([2, 0]);
+    await run(
+      `insert into ours_group_project select id, '${child.id}', 'view' from ours_group where name = 'Team'`,
+    );
+    expect([await level(w.tom), await level(w.founder)]).toEqual([1, 0]);
+    expect(await level(w.boss)).toBe(2);
+    // An agent's set may give a subproject less than its parent.
+    await run(
+      `delete from ours_group_project where project_id = '${child.id}'`,
+    );
+    await run(
+      `insert into ours_agent_project values ('${w.agentA.id}', '${child.id}', 'view')`,
+    );
+    expect(await level(w.agentA)).toBe(1);
+  });
+});
+
+it("keeps a deleted project closed, in its history and after an undo", async () => {
+  await takenBack(async (tx) => {
+    const as = (actor: typeof w.tom) => ({ ...w.ctx(actor), db: tx });
+    await callOp(as(w.boss), "project.create", {
+      slug: "onyx",
+      name: "Onyxwort",
+    });
+    await callOp(as(w.boss), "project.create", {
+      slug: "onyx-inner",
+      name: "Onyxwort inner",
+      parent: "onyx",
+    });
+    await tx.execute(
+      sql`insert into ours_group_project select g.id, p.id, 'edit' from ours_group g, project p where g.name = 'Founders' and p.slug = 'onyx'`,
+    );
+    const seen = async (actor: typeof w.tom) =>
+      rows<{ row: string }>(
+        await actAs(as(actor), () =>
+          tx.execute(sql`select e::text as row from event e`),
+        ),
+      ).filter(({ row }) => row.includes("Onyxwort")).length;
+    expect(await seen(w.tom)).toBe(0);
+    const { eventId } = (await callOp(as(w.boss), "project.delete", {
+      slug: "onyx",
+      content: "delete",
+    })) as { eventId: string };
+    expect(await seen(w.founder)).toBeGreaterThan(2);
+    expect(await seen(w.tom)).toBe(0);
+    expect(await seen(w.agentB)).toBe(0);
+    await callOp(as(w.boss), "history.revert", { id: eventId });
+    const lists = async (actor: typeof w.tom) =>
+      JSON.stringify(await callOp(as(actor), "project.list", {})).includes(
+        "Onyxwort",
+      );
+    expect(await lists(w.founder)).toBe(true);
+    expect(await lists(w.tom)).toBe(false);
+  });
+});
+
+it("covers a new table that refers to a task or a project at the next start", async () => {
+  await takenBack(async (tx) => {
+    await tx.execute(
+      sql`create table later_thing (id uuid primary key default gen_random_uuid(), task_id uuid references task, words text)`,
+    );
+    await tx.execute(
+      sql`insert into later_thing (task_id, words) select id, title from task`,
+    );
+    await installAcl(tx);
+    const seen = async (actor: typeof w.tom) =>
+      JSON.stringify(
+        rows(
+          await actAs({ ...w.ctx(actor), db: tx }, () =>
+            tx.execute(sql`select words from later_thing`),
+          ),
+        ),
+      );
+    expect(await seen(w.tom)).toContain(w.regular.word);
+    expect(await seen(w.tom)).not.toContain(w.management.word);
+    expect(await seen(w.founder)).toContain(w.management.word);
+  });
+});
+
+it("lets no limited caller read or change who may see what", async () => {
+  for (const table of [
+    "ours_group",
+    "ours_group_member",
+    "ours_group_project",
+    "ours_agent_set",
+    "ours_agent_project",
+    "ours_token_limit",
+    "ours_deleted_project",
+    "ours_file_ref",
+  ])
+    for (const text of [`select * from ${table}`, `delete from ${table}`])
+      expect(
+        await readAs(w.ctx(w.tom), (db) => db.execute(sql.raw(text))).then(
+          () => `${text} worked`,
+          code,
+        ),
+      ).toBe("forbidden");
+});
+
+it("refuses the emergency exit while a project is closed to anyone", async () => {
+  await takenBack(async (tx) => {
+    vi.stubEnv("ZACK_ACL", "off");
+    try {
+      await expect(uninstallAcl(tx)).rejects.toThrow("ZACK_ACL=off would open");
+      await tx.execute(sql`delete from ours_group_project`);
+      await expect(uninstallAcl(tx)).rejects.toThrow("ZACK_ACL=off would open");
+      await tx.execute(sql`delete from ours_agent_set`);
+      await uninstallAcl(tx);
+      await installAcl(tx);
+      const tom = { ...w.ctx(w.tom), db: tx };
+      const task = w.management.values.number[0] as number;
+      await callOp(tom, "comment.add", { id: task, text: "Without rules" });
+      expect((await callOp(tom, "task.get", { id: task })).title).toContain(
+        w.management.word,
+      );
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+});
+
+it("changes nothing for anyone while no project is closed", async () => {
+  await takenBack(async (tx) => {
+    await tx.execute(sql`delete from ours_group_project`);
+    await tx.execute(sql`delete from ours_agent_set`);
+    for (const actor of [w.boss, w.founder, w.tom, w.agentA, w.agentB]) {
+      const [row] = rows<{ limited: boolean }>(
+        await tx.execute(sql`select acl.enter(${actor.id}::uuid) as limited`),
+      );
+      expect(row.limited).toBe(false);
+    }
+  });
+});
+
 it("covers history written before the rules existed", async () => {
-  await w.query(`update event set acl_projects = null`);
-  const seen = (word: string) =>
+  // An entry about a comment and its task, both deleted for good since.
+  await w.query(
+    `insert into event (at, via, op, entity, entity_id, changes, summary) values (now(), 'ui', 'comment.add', 'comment', gen_random_uuid(),
+      jsonb_build_array(jsonb_build_object('entity', 'comment', 'after', jsonb_build_object('taskId', gen_random_uuid()))), 'Said verlorenwort')`,
+  );
+  // As the rows look before the first start: no stamp at all.
+  await w.query(`alter table event disable trigger acl_refs`);
+  await w.query(`update event set acl_refs = null, acl_projects = null`);
+  await w.query(`alter table event enable trigger acl_refs`);
+  const seen = (word: string, actor = w.tom) =>
     readAs(
-      w.ctx(w.tom),
+      w.ctx(actor),
       async (db) =>
         rows<{ row: string }>(
           await db.execute(sql`select e::text as row from event e`),
@@ -262,4 +455,10 @@ it("covers history written before the rules existed", async () => {
   await installAcl(w.database.db);
   expect(await seen(w.regular.word)).toBeGreaterThan(0);
   expect(await seen(w.management.word)).toBe(0);
+  // Nobody can say whose this was: only the workspace owner reads it.
+  expect(await seen("verlorenwort", w.boss)).toBe(1);
+  for (const actor of [w.tom, w.founder, w.agentA, w.agentB])
+    expect(await seen("verlorenwort", actor)).toBe(0);
+  await installAcl(w.database.db);
+  expect(await seen("verlorenwort")).toBe(0);
 });

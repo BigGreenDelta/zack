@@ -53,9 +53,9 @@ describe.skipIf(!url)("identity on shared connections", () => {
         project: `room-${person.handle}`,
         status: "todo",
       });
-      await connection.db.execute(sql`with t as (insert into acl.team (name) values (${person.handle}) returning id),
-        m as (insert into acl.team_member select id, ${person.id}::uuid from t)
-        insert into acl.team_project select t.id, p.id, 'edit' from t, project p where p.slug = ${`room-${person.handle}`}`);
+      await connection.db.execute(sql`with t as (insert into ours_group (name) values (${person.handle}) returning id),
+        m as (insert into ours_group_member select id, ${person.id}::uuid from t)
+        insert into ours_group_project select t.id, p.id, 'edit' from t, project p where p.slug = ${`room-${person.handle}`}`);
     }
   }, 60_000);
   afterAll(async () => {

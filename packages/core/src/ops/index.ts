@@ -344,9 +344,10 @@ export async function invokeOpWithEvents(
           : undefined;
         if (first) return { ...first, events: [], liveEvents: [] };
         const prepared = new Audit(db, identity(now.toISOString()), desktop);
-        await actAs(opContext, async () =>
-          operation.prepareWrite?.({ ...opContext, audit: prepared }, input),
-        );
+        if (operation.prepareWrite)
+          await actAs(opContext, async () =>
+            operation.prepareWrite?.({ ...opContext, audit: prepared }, input),
+          );
         const run = async (tx: OpContext["db"]) => {
           const audit = new Audit(tx, identity(now.toISOString()), desktop);
           const session = await writingSession({ ...opContext, db: tx });

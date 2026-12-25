@@ -2,12 +2,14 @@ import { sql } from "drizzle-orm";
 import type { Db } from "../db/index.ts";
 
 /**
- * Trial: hidden projects enforced by PostgreSQL (row level security).
+ * Hidden projects, enforced by PostgreSQL (row level security). Who may see
+ * what is in our own tables (`db/schema-ours.ts`); the rules here are derived
+ * and rebuilt at every start.
  *
- * The rules are not written per table. They follow the foreign keys: a row
- * that refers to a hidden project, task, page, idea ... is hidden too. A new
- * table with such a key is covered the next time this runs, without an edit
- * here. Only the exceptions are listed.
+ * They are not written per table. They follow the foreign keys: a row that
+ * refers to a hidden project, task, page, idea ... is hidden too. A new table
+ * with such a key is covered at the next start, without an edit here. Only
+ * the exceptions are listed.
  */
 
 export const memberRole = "zack_member";
@@ -43,18 +45,6 @@ const personal = new Set([
   "worker_delivery",
 ]);
 
-/** Text that can embed a file as /api/v1/files/<id>. */
-const texts = [
-  ["task", "body"],
-  ["comment", "body"],
-  ["doc", "body_md"],
-  ["doc", "stand_md"],
-  ["doc_entry", "body_md"],
-  ["project", "description"],
-  ["idea_comment", "body"],
-  ["relay_message", "body"],
-] as const;
-
 /** References kept as text, "asset:<id>" or "project:<slug>". */
 const references = [
   { table: "portfolio_link", column: "from_ref" },
@@ -62,6 +52,20 @@ const references = [
   { table: "win", column: "of_ref" },
 ];
 const referenced = ["project", "idea", "asset", "experiment", "task", "doc"];
+
+/** The rights themselves and our bookkeeping: closed to limited callers. */
+const rights = [
+  "ours_group",
+  "ours_group_member",
+  "ours_group_project",
+  "ours_agent_set",
+  "ours_agent_project",
+  "ours_token_limit",
+  "ours_deleted_project",
+  "ours_file_ref",
+];
+/** Stands for "some project, nobody knows which" in the history. */
+const unknown = "00000000-0000-0000-0000-000000000000";
 
 const searched = new Set([
   "comment",
@@ -81,7 +85,7 @@ function rows<T>(result: unknown): T[] {
 }
 
 async function graph(db: Db) {
-  const keys = rows<Edge>(
+  let keys = rows<Edge>(
     await db.execute(sql`
       select c.relname as "table", a.attname as "column", t.relname as "target"
       from pg_constraint k
@@ -91,9 +95,14 @@ async function graph(db: Db) {
       where k.contype = 'f' and cardinality(k.conkey) = 1
         and c.relnamespace = 'public'::regnamespace
       order by 1, 2`),
-  ).filter(
+  );
+  const files = keys.filter(
+    (key) => key.target === "file" && !rights.includes(key.table),
+  );
+  keys = keys.filter(
     (key) =>
       key.table !== "event" &&
+      !rights.includes(key.table) &&
       !pointers.has(`${key.table}.${key.column}`) &&
       !pointerColumns.has(key.column) &&
       key.table !== key.target,
@@ -141,91 +150,92 @@ async function graph(db: Db) {
     }
   }
   edges.delete("ref");
-  return edges;
+  return { edges, files };
 }
 
 const base = [
   `create schema if not exists acl_read`,
   `create schema if not exists acl`,
-  `do $$ begin create role ${memberRole} nologin; exception when duplicate_object or unique_violation then null; end $$`,
-  `create table if not exists acl.team (id uuid primary key default gen_random_uuid(), name text not null unique)`,
-  `create table if not exists acl.team_member (team_id uuid not null references acl.team on delete cascade, actor_id uuid not null references public.actor on delete cascade, primary key (team_id, actor_id))`,
-  `create table if not exists acl.team_project (team_id uuid not null references acl.team on delete cascade, project_id uuid not null references public.project on delete cascade, level text not null check (level in ('view', 'edit')), primary key (team_id, project_id))`,
-  // subject: an agent's actor id, or one of its connections. A row in
-  // agent_set means "its own set"; no row means the rights of its person.
-  `create table if not exists acl.agent_set (subject uuid primary key)`,
-  `create table if not exists acl.agent_project (subject uuid not null references acl.agent_set on delete cascade, project_id uuid not null references public.project on delete cascade, level text not null check (level in ('view', 'edit')), primary key (subject, project_id))`,
   `alter table public.event add column if not exists acl_refs uuid[]`,
   `alter table public.event add column if not exists acl_projects uuid[]`,
   `create index if not exists event_acl_refs on public.event using gin (acl_refs)`,
 
-  // 0 hidden, 1 view, 2 edit, for every project. A project without a rule
-  // takes its parent's; with no rule at all it is open to everyone.
-  `create or replace function acl.levels(who uuid, connection uuid)
+  // 0 hidden, 1 view, 2 edit, for every project, deleted ones too. The
+  // nearest rule counts: a project's own, else its parent's. With no rule at
+  // all it is open to everyone.
+  `create or replace function acl.levels(who uuid)
    returns table (project_id uuid, level int) language sql stable security definer set search_path = public as $$
      with recursive me as (
-       select coalesce(case when a.kind = 'agent' then a.owner_id end, a.id) person, a.id agent
-       from actor a where a.id = who
+       select a.id agent, p.id person, p.role = 'owner' and p.kind = 'human' boss
+       from actor a join actor p on p.id = coalesce(case when a.kind = 'agent' then a.owner_id end, a.id)
+       where a.id = who
+     ), known as (
+       select id, parent_id from project
+       union all select id, parent_id from ours_deleted_project d where not exists (select 1 from project p where p.id = d.id)
      ), chain as (
-       select id, id as at, parent_id as up from project
-       union all select c.id, p.id, p.parent_id from chain c join project p on p.id = c.up
+       select id, id as at, parent_id as up, 0 as depth from known
+       union all select c.id, k.id, k.parent_id, c.depth + 1 from chain c join known k on k.id = c.up where c.depth < 10
      ), ruled as (
        select distinct on (c.id) c.id, c.at from chain c
-       where exists (select 1 from acl.team_project r where r.project_id = c.at)
-       order by c.id, (c.at = c.id) desc
+       where exists (select 1 from ours_group_project r where r.project_id = c.at)
+       order by c.id, c.depth
      ), own as (
-       select s.subject from acl.agent_set s where s.subject in (who, connection)
+       select distinct on (c.id) c.id, r.level from chain c
+       join ours_agent_project r on r.project_id = c.at and r.agent_id = who
+       order by c.id, c.depth
      )
-     select p.id, least(
-       case when exists (select 1 from me join actor a on a.id = me.person where a.role = 'owner' and a.kind = 'human') then 2
-            when r.at is null then 2
-            else coalesce((select max(case t.level when 'edit' then 2 else 1 end) from acl.team_project t
-              join acl.team_member m on m.team_id = t.team_id
-              where t.project_id = r.at and m.actor_id = (select person from me)), 0) end,
-       coalesce((select min(coalesce((select max(case g.level when 'edit' then 2 else 1 end) from acl.agent_project g
-              join chain c on c.at = g.project_id where c.id = p.id and g.subject = own.subject), 0)) from own), 2))
-     from project p left join ruled r on r.id = p.id $$`,
+     select k.id, least(
+       case when r.at is null or (select boss from me) then 2
+            else coalesce((select max(case g.level when 'edit' then 2 else 1 end) from ours_group_project g
+              join ours_group_member m on m.group_id = g.group_id
+              where g.project_id = r.at and m.actor_id = (select person from me)), 0) end,
+       case when not exists (select 1 from ours_agent_set where agent_id = who) then 2
+            else coalesce((select case o.level when 'edit' then 2 else 1 end from own o where o.id = k.id), 0) end)
+     from known k left join ruled r on r.id = k.id $$`,
 
   // Runs with the full role, once per operation. False: nothing is closed to
   // this caller, so the operation can keep the full role and costs nothing.
-  `drop function if exists acl.enter(uuid, uuid)`,
-  `create or replace function acl.enter(who uuid, connection uuid) returns boolean
+  `create or replace function acl.enter(who uuid) returns boolean
    language plpgsql security definer set search_path = public as $$
-   declare hidden uuid[]; locked uuid[];
+   declare hidden uuid[] := '{}'; locked uuid[] := '{}'; ruled boolean; own boolean;
    begin
-     select coalesce(array_agg(project_id) filter (where level = 0), '{}'), coalesce(array_agg(project_id) filter (where level < 2), '{}')
-       into hidden, locked from acl.levels(who, connection);
-     perform set_config('zack.actor', who::text, true), set_config('zack.connection', coalesce(connection::text, ''), true),
-       set_config('zack.hidden', hidden::text, true), set_config('zack.locked', locked::text, true),
-       set_config('zack.outside', (not exists (select 1 from acl.agent_set where subject in (who, connection)))::text, true);
-     return cardinality(locked) > 0 or not acl.outside();
+     select exists (select 1 from ours_group_project), exists (select 1 from ours_agent_set where agent_id = who) into ruled, own;
+     if ruled or own then
+       select coalesce(array_agg(project_id) filter (where level = 0), '{}'), coalesce(array_agg(project_id) filter (where level < 2), '{}')
+         into hidden, locked from acl.levels(who);
+       -- Old history that no longer says which project it was about.
+       if own or not exists (select 1 from actor a join actor p on p.id = coalesce(case when a.kind = 'agent' then a.owner_id end, a.id)
+           where a.id = who and p.role = 'owner' and p.kind = 'human') then
+         hidden := hidden || '${unknown}'::uuid; locked := locked || '${unknown}'::uuid;
+       end if;
+     end if;
+     perform set_config('zack.actor', who::text, true), set_config('zack.hidden', hidden::text, true),
+       set_config('zack.locked', locked::text, true), set_config('zack.outside', (not own)::text, true);
+     return cardinality(locked) > 0 or own;
    end $$`,
+  `create or replace function acl.own_projects() returns setof uuid language sql stable security definer set search_path = public as $$
+     select project_id from ours_agent_project where agent_id = current_setting('zack.actor')::uuid $$`,
 
-  // Without this mark PostgreSQL may not use a text index under a policy: it
-  // cannot rule out that the function tells about hidden rows in an error.
-  // Nobody but Zack's own code sends SQL here.
-  ...[
-    "to_tsvector(regconfig, text)",
-    "ts_match_vq(tsvector, tsquery)",
-    "ts_match_qv(tsquery, tsvector)",
-    "textlike(text, text)",
-    "textcat(text, text)",
-    "lower(text)",
-    '"left"(text, integer)',
-    "octet_length(text)",
-    "int4pl(integer, integer)",
-    "enum_eq(anyenum, anyenum)",
-    "arraycontains(anyarray, anyarray)",
-    "arrayoverlap(anyarray, anyarray)",
-    "texticlike(text, text)",
-    "array_to_string(anyarray, text)",
-    "similarity_op(text, text)",
-    "word_similarity_op(text, text)",
-    "word_similarity_commutator_op(text, text)",
-  ].map(
-    (name) =>
-      `do $$ begin alter function ${name} leakproof; exception when undefined_function or insufficient_privilege then null; end $$`,
-  ),
+  // A deleted project keeps its place, so its rules still hold for its history.
+  `create or replace function acl.project_deleted() returns trigger language plpgsql security definer set search_path = public as $$ begin
+     insert into ours_deleted_project (id, parent_id) values (old.id, old.parent_id)
+       on conflict (id) do update set parent_id = excluded.parent_id;
+     return null; end $$`,
+  `drop trigger if exists acl_deleted on public.project`,
+  `create trigger acl_deleted after delete on public.project for each row execute function acl.project_deleted()`,
+
+  // Which rows embed a file as /api/v1/files/<id>, in any column.
+  `create or replace function acl.files_in(content text) returns setof uuid language sql stable security definer set search_path = public as $$
+     select f.id from file f where f.id in (
+       select m[1]::uuid from regexp_matches(content, '/files/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})', 'gi') m) $$`,
+  `create or replace function acl.file_refs() returns trigger language plpgsql security definer set search_path = public as $$ begin
+     if tg_op <> 'INSERT' and old::text like '%/files/%' then
+       delete from ours_file_ref where source = tg_table_name and row_id = old.id;
+     end if;
+     if tg_op <> 'DELETE' and new::text like '%/files/%' then
+       insert into ours_file_ref select id, tg_table_name, new.id from acl.files_in(new::text) id on conflict do nothing;
+     end if;
+     return null; end $$`,
 
   // No setting means no answer: a query outside an operation fails.
   `create or replace function acl.projects(below int) returns uuid[] language sql stable as $$
@@ -235,6 +245,82 @@ const base = [
   `create or replace function acl.below_project(below int) returns setof uuid language sql stable as $$
      select unnest(acl.projects(below)) $$`,
 ];
+
+// Without this mark PostgreSQL may not use a text index under a policy: it
+// cannot rule out that the function tells about hidden rows in an error.
+// Nobody but Zack's own code sends SQL here.
+const leakproof = [
+  "to_tsvector(regconfig, text)",
+  "ts_match_vq(tsvector, tsquery)",
+  "ts_match_qv(tsquery, tsvector)",
+  "textlike(text, text)",
+  "textcat(text, text)",
+  "lower(text)",
+  '"left"(text, integer)',
+  "octet_length(text)",
+  "int4pl(integer, integer)",
+  "enum_eq(anyenum, anyenum)",
+  "arraycontains(anyarray, anyarray)",
+  "arrayoverlap(anyarray, anyarray)",
+  "texticlike(text, text)",
+  "array_to_string(anyarray, text)",
+  "similarity_op(text, text)",
+  "word_similarity_op(text, text)",
+  "word_similarity_commutator_op(text, text)",
+];
+
+/** The role and the marks, which need more than an ordinary login may do. */
+async function prepare(db: Db) {
+  const state = async () => {
+    const [row] = rows<{ login: string; role: boolean; marks: string[] }>(
+      await db.execute(sql`select current_user as login,
+        exists (select 1 from pg_roles where rolname = ${memberRole}) as role,
+        array(select name from unnest(array[${sql.join(
+          leakproof.map((name) => sql`${name}`),
+          sql`, `,
+        )}]::text[]) name
+          join pg_proc on oid = to_regprocedure(name) where not proleakproof) as marks`),
+    );
+    return row;
+  };
+  const before = await state();
+  const needed = [
+    ...(before.role ? [] : [`create role ${memberRole} nologin`]),
+    `grant ${memberRole} to ${q(before.login)}`,
+    ...before.marks.map((name) => `alter function ${name} leakproof`),
+  ];
+  const denied: string[] = [];
+  for (const statement of needed) {
+    if (statement.startsWith("grant") && (await maySwitch(db))) continue;
+    // One that already exists: another database of this server just made it.
+    const [row] = rows<{ failed: string }>(
+      await db.transaction(async (tx) => {
+        await tx.execute(
+          sql.raw(`do $do$ begin
+            ${statement};
+            perform set_config('zack.failed', '', true);
+          exception when duplicate_object or unique_violation then perform set_config('zack.failed', '', true);
+            when insufficient_privilege or undefined_object then perform set_config('zack.failed', sqlerrm, true);
+          end $do$`),
+        );
+        return tx.execute(sql`select current_setting('zack.failed') as failed`);
+      }),
+    );
+    if (row.failed) denied.push(statement);
+  }
+  if (denied.length)
+    throw new Error(
+      `Hidden projects cannot be set up: the database login "${before.login}" may not run the statements below. Run them once as a superuser in this database, or give Zack a superuser login. To start without hidden projects, set ZACK_ACL=off.\n${denied.join(";\n")};`,
+    );
+}
+async function maySwitch(db: Db) {
+  const [row] = rows<{ may: boolean }>(
+    await db.execute(
+      sql`select coalesce((select pg_has_role(current_user, oid, 'SET') from pg_roles where rolname = ${memberRole}), false) as may`,
+    ),
+  );
+  return row.may;
+}
 
 /** The column other tables refer to, with its type: "id" almost everywhere. */
 async function identities(db: Db) {
@@ -251,9 +337,19 @@ async function identities(db: Db) {
 
 const q = (name: string) => `"${name}"`;
 
+/** The emergency exit: ZACK_ACL=off starts without any rule. */
+const off = () => process.env.ZACK_ACL === "off";
+
+/** Builds the rules, all or nothing. Run after the migrations. */
 export async function installAcl(db: Db) {
+  if (off()) return;
+  await prepare(db);
+  await db.transaction((tx) => build(tx));
+}
+
+async function build(db: Db) {
   for (const statement of base) await db.execute(sql.raw(statement));
-  const edges = await graph(db);
+  const { edges, files } = await graph(db);
   const ids = await identities(db);
   const statements: string[] = [
     `create or replace function acl.below_ref(below int) returns setof text language plpgsql stable security definer set search_path = public as $$ begin
@@ -299,7 +395,7 @@ export async function installAcl(db: Db) {
     // A new project is not in the list yet: its parent decides.
     const inside =
       table === "project"
-        ? `(parent_id is not null or id in (select project_id from acl.agent_project) or (select acl.outside()))
+        ? `(parent_id is not null or id in (select acl.own_projects()) or (select acl.outside()))
            and (parent_id is null or parent_id not in (select acl.below_project(2)))`
         : `((select acl.outside()) or not (${keys.map((key) => `${q(key.column)} is null`).join(" and ")}))`;
     const editable = personal.has(table)
@@ -373,7 +469,10 @@ export async function installAcl(db: Db) {
          select array_agg(distinct r) into found from (select unnest(found) r union all ${parents.join(" union all ")}) y where r is not null;
        end loop;
        new.acl_refs := found;
-       select coalesce(array_agg(id), '{}') into new.acl_projects from project where id = any(found);
+       -- An update stamps an old entry again; one marked as unknown stays so
+       -- unless it names a project after all.
+       select coalesce(array_agg(id), case tg_op when 'UPDATE' then new.acl_projects end, '{}') into new.acl_projects
+         from (select id from project union select id from ours_deleted_project) p where id = any(found);
        return new;
      end $$`,
     `drop trigger if exists acl_refs on public.event`,
@@ -381,8 +480,15 @@ export async function installAcl(db: Db) {
     `create or replace function acl.moved() returns trigger language plpgsql security definer set search_path = public as $$ begin
        update event set acl_projects = acl_projects || new.project_id where acl_refs @> array[new.id] and not acl_projects @> array[new.project_id];
        return null; end $$`,
-    // History from before these rules: the trigger stamps it.
-    `update public.event set acl_refs = null where acl_projects is null`,
+    // History from before these rules: the trigger stamps it. Where the
+    // subject is gone and names no project, only the workspace owner reads on.
+    `update public.event set acl_projects = '{${unknown}}' where acl_projects is null and entity_id not in (${[
+      ...ids.values(),
+    ]
+      .filter((id) => id.type === "uuid" && id.column === "id")
+      .map((id) => `select id from public.${q(id.table)}`)
+      .join(" union all ")})`,
+    `update public.event set acl_refs = null where acl_refs is null`,
     `alter table public.event enable row level security`,
     ...["select", "update", "delete"].flatMap((command) => [
       `drop policy if exists acl_${command} on public.event`,
@@ -398,24 +504,26 @@ export async function installAcl(db: Db) {
         `create trigger acl_moved after update of project_id on public.${q(table)} for each row when (new.project_id is not null and new.project_id is distinct from old.project_id) execute function acl.moved()`,
       );
 
-  // Links by text reference ("task:12") and files: checked by what they name.
-  const existing = new Set(
-    rows<{ at: string }>(
-      await db.execute(
-        sql`select table_name || '.' || column_name as at from information_schema.columns where table_schema = 'public'`,
-      ),
-    ).map((row) => row.at),
-  );
-  const embedded = texts
-    .filter(([table, column]) => existing.has(`${table}.${column}`))
-    .map(
-      ([table, column]) =>
-        `exists (select 1 from public.${q(table)} where ${column} like '%/files/' || file || '%'${
-          edges.has(table)
-            ? ` and id not in (select acl.below_${table}(1))`
-            : ""
-        })`,
+  // A file belongs to the rows that refer to it or embed its address.
+  const embedding = [...edges.keys()].filter((table) => {
+    const id = ids.get(table);
+    return id?.type === "uuid" && id.column === "id";
+  });
+  statements.push(`delete from public.ours_file_ref`);
+  for (const table of embedding)
+    statements.push(
+      `drop trigger if exists acl_files on public.${q(table)}`,
+      `create trigger acl_files after insert or update or delete on public.${q(table)} for each row execute function acl.file_refs()`,
+      `insert into public.ours_file_ref select f, '${table}', t.id from public.${q(table)} t, acl.files_in(t::text) f where t::text like '%/files/%' on conflict do nothing`,
     );
+  const referring = files.map(
+    ({ table, column }) =>
+      `or exists (select 1 from public.${q(table)} where ${q(column)} = file${
+        embedding.includes(table)
+          ? ` and id not in (select acl.below_${table}(1))`
+          : ""
+      })`,
+  );
   statements.push(
     // Live updates carry only an id: the newest history entry about it decides.
     `create or replace function acl.event_open(subject uuid) returns boolean language sql stable security definer set search_path = public as $$
@@ -424,9 +532,13 @@ export async function installAcl(db: Db) {
      language plpgsql stable security definer set search_path = public as $$ begin
        return cardinality(acl.projects(1)) = 0
          or author = current_setting('zack.actor')::uuid
-         or exists (select 1 from source where voice_file_id = file and id not in (select acl.below_source(1)))
-         or exists (select 1 from evidence where file_id = file and id not in (select acl.below_evidence(1)))
-         or ${embedded.join(" or ")};
+         ${referring.join(" ")}
+         or exists (select 1 from ours_file_ref r where r.file_id = file and case r.source ${embedding
+           .map(
+             (table) =>
+               `when '${table}' then r.row_id not in (select acl.below_${table}(1))`,
+           )
+           .join(" ")} end);
      end $$`,
     `alter table public.file enable row level security`,
     `drop policy if exists acl_all on public.file`,
@@ -436,8 +548,8 @@ export async function installAcl(db: Db) {
     `grant select on all tables in schema acl_read to ${memberRole}`,
     `grant select, insert, update, delete on all tables in schema public to ${memberRole}`,
     `grant usage, select, update on all sequences in schema public to ${memberRole}`,
-    `grant select on acl.agent_project to ${memberRole}`,
-    `revoke all on function acl.levels(uuid, uuid), acl.enter(uuid, uuid) from public`,
+    `revoke all on ${rights.map((table) => `public.${table}`).join(", ")} from ${memberRole}`,
+    `revoke all on function acl.levels(uuid), acl.enter(uuid) from public`,
   );
   for (const statement of statements)
     try {
@@ -447,21 +559,33 @@ export async function installAcl(db: Db) {
         cause: error,
       });
     }
-  return edges;
 }
 
 /**
- * Policies hold on to the columns they name: a later migration could not drop
- * or retype one. Taken off before migrations run, put back after.
+ * Takes the rules off. Policies hold on to the columns they name, so a later
+ * migration could not drop or retype one. The tables stay closed to limited
+ * callers meanwhile. Run before the migrations.
  */
 export async function uninstallAcl(db: Db) {
-  await db.execute(sql`
-    do $$ declare p record; begin
-      for p in select tablename, policyname from pg_policies where schemaname = 'public' and policyname like 'acl\\_%' loop
-        execute format('drop policy %I on public.%I', p.policyname, p.tablename);
-      end loop;
-      for p in select viewname from pg_views where schemaname = 'acl_read' loop
-        execute format('drop view acl_read.%I', p.viewname);
-      end loop;
-    end $$`);
+  if (off() && (await limited(db)))
+    throw new Error(
+      "ZACK_ACL=off would open every hidden project to everyone. Remove ZACK_ACL, or first delete the groups' projects and the agents' own projects.",
+    );
+  await db.execute(sql`drop schema if exists acl, acl_read cascade`);
+}
+
+/** Whether any project is closed to anyone. */
+async function limited(db: Db) {
+  const [tables] = rows<{ exist: boolean }>(
+    await db.execute(
+      sql`select to_regclass('public.ours_group_project') is not null as exist`,
+    ),
+  );
+  if (!tables.exist) return false;
+  const [row] = rows<{ limited: boolean }>(
+    await db.execute(
+      sql`select exists (select 1 from ours_group_project) or exists (select 1 from ours_agent_set) as limited`,
+    ),
+  );
+  return row.limited;
 }
