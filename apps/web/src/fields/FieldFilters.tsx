@@ -1,10 +1,8 @@
 import { type ReactNode, useState } from "react";
 import { useT } from "../i18n";
-import { cx } from "../ui/cx";
-import { field as fieldStyle } from "../ui/Input";
 import { IconClose } from "../ui/icons";
 import type { TaskField } from "./data";
-import { selectStyle } from "./FieldControl";
+import { inputStyle, selectStyle } from "./FieldControl";
 import {
   type FieldFilter,
   type FieldFilters as Filters,
@@ -12,10 +10,6 @@ import {
 } from "./filters";
 
 const NOT_SET = "none";
-const inputStyle = cx(
-  fieldStyle,
-  "h-10 min-w-0 rounded-control px-3 max-sm:h-11 max-sm:text-[16px] pointer-coarse:h-11",
-);
 
 /** Conditions on custom fields, one below the other, inside the filter popup. */
 export function FieldFilters({

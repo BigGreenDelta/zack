@@ -46,28 +46,27 @@ export function ProjectSettings({
   const t = useT();
   const [fieldsOpen, setFieldsOpen] = useState(false);
   return (
-    <>
-      <Dialog
-        open={open}
-        onOpenChange={onOpenChange}
-        title={t("webProjects.editTitle", { name: project.name })}
-        className="w-[min(560px,calc(100vw-32px))]"
-      >
-        {open && (
-          <SettingsForm
-            key={project.id}
-            project={project}
-            onDone={() => onOpenChange(false)}
-            onFields={() => setFieldsOpen(true)}
-          />
-        )}
-      </Dialog>
+    <Dialog
+      open={open}
+      onOpenChange={onOpenChange}
+      title={t("webProjects.editTitle", { name: project.name })}
+      // The fields open on top; this sheet waits behind them, out of sight.
+      className="w-[min(560px,calc(100vw-32px))] data-[nested-dialog-open]:opacity-0"
+    >
+      {open && (
+        <SettingsForm
+          key={project.id}
+          project={project}
+          onDone={() => onOpenChange(false)}
+          onFields={() => setFieldsOpen(true)}
+        />
+      )}
       <ProjectFields
         project={project}
         open={fieldsOpen}
         onOpenChange={setFieldsOpen}
       />
-    </>
+    </Dialog>
   );
 }
 

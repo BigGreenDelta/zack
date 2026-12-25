@@ -7,7 +7,10 @@ const SHOWN = 2;
 export const hasFieldValues = (task: Pick<TaskCard, "customFields">) =>
   Object.values(task.customFields ?? {}).some(isSet);
 
-/** A row's custom field values: the first two in full, the rest by number. */
+/**
+ * A row's custom field values: the first two, the rest by number. A word says
+ * enough by itself; a number or a date needs its field's name beside it.
+ */
 export function FieldMeta({ task }: { task: TaskCard }) {
   return hasFieldValues(task) ? <Values task={task} /> : null;
 }
@@ -33,9 +36,9 @@ function Values({ task }: { task: TaskCard }) {
         <span
           key={item.field.id}
           title={full(item)}
-          className="max-w-44 min-w-0 truncate"
+          className="max-w-40 shrink-0 truncate"
         >
-          {item.field.kind !== "checkbox" && (
+          {["number", "date"].includes(item.field.kind) && (
             <span className="text-text-3">{item.field.name} </span>
           )}
           {item.text}

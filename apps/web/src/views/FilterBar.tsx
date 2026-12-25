@@ -65,7 +65,6 @@ const filterKeys = [
   "tag",
   "urheber",
   "blockiert",
-  "felder",
 ] as const satisfies readonly (keyof AlleSearch)[];
 
 /** Custom fields to sort by; choosing the current one turns it around. */
@@ -140,7 +139,8 @@ export function FilterBar({
   const mine = search.wer === me.handle;
   const count =
     filterKeys.filter((key) => search[key] !== undefined).length +
-    (search.wer && !mine ? 1 : 0);
+    (search.wer && !mine ? 1 : 0) +
+    Object.keys(search.felder ?? {}).length;
   const order = search.ordnung ?? "prio";
   const orderLabel =
     search.feldsort === undefined
@@ -214,7 +214,7 @@ export function FilterBar({
         open={open}
         onOpenChange={setOpen}
         align="start"
-        className="w-[min(320px,calc(100vw-32px))] p-4"
+        className="max-h-(--available-height) w-[min(320px,calc(100vw-32px))] overflow-y-auto p-4"
         trigger={
           <button
             type="button"

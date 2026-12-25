@@ -2,13 +2,15 @@ import { taskFieldLimits } from "@zack/core/task-field-limits";
 import type { KeyboardEvent } from "react";
 import { useT } from "../i18n";
 import { cx } from "../ui/cx";
-import { Input } from "../ui/Input";
+import { field as fieldStyle } from "../ui/Input";
 import type { FieldValue, TaskField } from "./data";
 
 export const selectStyle =
   "well select-field h-10 w-full rounded-control px-3 text-body text-text outline-none focus-visible:outline-solid max-sm:h-11 max-sm:text-[16px] pointer-coarse:h-11";
-const inputStyle =
-  "h-10 rounded-control px-3 max-sm:h-11 max-sm:text-[16px] pointer-coarse:h-11";
+export const inputStyle = cx(
+  fieldStyle,
+  "h-10 min-w-0 rounded-control px-3 max-sm:h-11 max-sm:text-[16px] pointer-coarse:h-11",
+);
 
 /** The plain control for a field's kind; `null` is "not set". */
 export function FieldControl({
@@ -54,7 +56,7 @@ export function FieldControl({
       </select>
     );
   return (
-    <Input
+    <input
       aria-label={field.name}
       // biome-ignore lint/a11y/noAutofocus: opened on purpose by the user
       autoFocus={autoFocus}

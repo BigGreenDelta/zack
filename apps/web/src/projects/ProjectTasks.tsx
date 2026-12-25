@@ -158,18 +158,22 @@ export function ProjectTasks({
   );
 
   if (project.tier !== "produkt")
-    return isPending ? (
-      <div className="min-h-48" />
-    ) : (
+    return (
       <>
         {bar}
-        <TaskList sections={sections(groups)} hideProject empty={none} />
+        {isPending ? (
+          <div className="min-h-48" />
+        ) : (
+          <TaskList sections={sections(groups)} hideProject empty={none} />
+        )}
       </>
     );
 
   return (
     <>
-      {loading ? <div className="min-h-48" /> : bar}
+      {/* The bar stays while a new filter loads, so its popup stays open. */}
+      {bar}
+      {loading && <div className="min-h-48" />}
       {!isPending && (
         <div hidden={loading}>
           <ProductTaskSides
