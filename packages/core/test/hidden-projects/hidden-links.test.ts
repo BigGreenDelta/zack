@@ -1,6 +1,6 @@
 import { eq } from "drizzle-orm";
 import type { AnyPgColumn, AnyPgTable } from "drizzle-orm/pg-core";
-import { afterAll, beforeAll, beforeEach, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { readAs } from "../../src/acl/identity.ts";
 import { createTestDb, hideProjects } from "../../src/db/testing.ts";
 import {
@@ -34,6 +34,21 @@ const op = <N extends OpName>(actor: Actor, name: N, input: OpInput<N>) =>
   callOp(ctx(actor), name, input);
 const secret = "Glimmer";
 
+/** Groups are set with the full role, also where the tests run with ZACK_ACL=always. */
+const setUp = async (run: () => Promise<unknown>) => {
+  vi.stubEnv("ZACK_ACL", undefined);
+  await run().finally(() => vi.unstubAllEnvs());
+};
+const share = (slug: string, group: string) =>
+  setUp(async () => {
+    await op(people.boss, "project.create", { slug, name: slug });
+    await op(people.boss, "group.project", {
+      group,
+      project: slug,
+      level: "admin",
+    });
+  });
+
 beforeAll(async () => {
   database = await createTestDb();
   await hideProjects(database.db);
@@ -51,14 +66,11 @@ beforeAll(async () => {
     ["Birds", "fee", "heron"],
     ["Money", "ann", "vault"],
   ] as const) {
-    await op(people.boss, "group.create", { name: group });
-    await op(people.boss, "group.member", { group, person, member: true });
-    await op(people.boss, "project.create", { slug, name: slug });
-    await op(people.boss, "group.project", {
-      group,
-      project: slug,
-      level: "admin",
+    await setUp(async () => {
+      await op(people.boss, "group.create", { name: group });
+      await op(people.boss, "group.member", { group, person, member: true });
     });
+    await share(slug, group);
     const [row] = await database.db
       .select()
       .from(s.project)
@@ -444,12 +456,7 @@ it("deletes a project that an unseen idea became", async () => {
 // only the other could read it.
 it("refuses the owner a deletion that would show a win to somebody else", async () => {
   const { boss, fee, ann } = people;
-  await op(boss, "project.create", { slug: "crane", name: "crane" });
-  await op(boss, "group.project", {
-    group: "Birds",
-    project: "crane",
-    level: "admin",
-  });
+  await share("crane", "Birds");
   const asset = async (project: string, title: string) =>
     (await op(boss, "asset.create", { kind: "produkt", title, project })).id;
   const contactId = await asset("vault", "Kim");

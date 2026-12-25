@@ -7,7 +7,7 @@ import {
   sql,
 } from "drizzle-orm";
 import type { AnyPgColumn, AnyPgTable } from "drizzle-orm/pg-core";
-import { resultRows } from "../db/index.ts";
+import { type Db, resultRows } from "../db/index.ts";
 import * as s from "../db/schema.ts";
 import { conflict } from "../errors.ts";
 import type { Entity, Row } from "../events.ts";
@@ -93,6 +93,7 @@ const naming: { [E in Entity]?: [Entity, Named, string][] } = {
     ["routine_run", s.routineRun, "taskId"],
   ],
 };
+const takenBack = new Error("Only tried.");
 /** Nothing else is lost with one of these. */
 const removable = new Set<Entity>(["win", "portfolio_suggestion", "timeline"]);
 
@@ -130,15 +131,24 @@ export async function detachUnseen(
       };
       const list = rows.map(({ id }) => String(id));
       // Who cannot read which of them. Other agents see what their person sees.
-      const hidden = async () =>
+      const hidden = async (db: Db) =>
         resultRows<{ row: string }>(
-          await ctx.db.execute(sql`select x || ' ' || a.id as row from actor a cross join lateral
+          await db.execute(sql`select x || ' ' || a.id as row from actor a cross join lateral
               unnest(acl.out_of_sight(a.id, ${getTableName(table)}, ${`{${list.join(",")}}`}::text[])) x
               where a.kind = 'human' or acl.own_set(a.id)`),
         ).map(({ row }) => row);
-      const before = await hidden();
-      await ctx.db.update(table).set(values).where(inArray(table.id, list));
-      const after = new Set(await hidden());
+      const before = await hidden(ctx.db);
+      let after = new Set<string>();
+      // Only tried: the database would note the ones that open (rights.ts).
+      await ctx.db
+        .transaction(async (tx) => {
+          await tx.update(table).set(values).where(inArray(table.id, list));
+          after = new Set(await hidden(tx));
+          throw takenBack;
+        })
+        .catch((error) => {
+          if (error !== takenBack) throw error;
+        });
       const opened = new Set(
         before.filter((row) => !after.has(row)).map((row) => row.split(" ")[0]),
       );
