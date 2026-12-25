@@ -6,6 +6,21 @@ import { asServer } from "./identity.ts";
 /** Rows that name a record inside a JSON column: `naming` in install.ts. */
 
 /**
+ * Before a project gets another address: a connection left there by an older
+ * deletion goes if one that moves would be the same, or would then connect the
+ * project with itself. The refusal would tell of it. No history, as below.
+ */
+export function clearAddress(db: Db, from: string, to: string) {
+  const [old, next] = [`project:${from}`, `project:${to}`];
+  return asServer(db, () =>
+    db.execute(sql`delete from portfolio_link l where (l.from_ref in (${old}, ${next}) and l.to_ref in (${old}, ${next}))
+      or exists (select 1 from portfolio_link m where m.label = l.label and (
+        (m.from_ref = ${old} and l.from_ref = ${next} and m.to_ref = l.to_ref)
+        or (m.to_ref = ${old} and l.to_ref = ${next} and m.from_ref = l.from_ref)))`),
+  );
+}
+
+/**
  * A project got another address: proposals and suggestions follow it, and the
  * connections and wins that are still at the old one. The caller may not see
  * those: they also hang on a project hidden from them. At an address that is
