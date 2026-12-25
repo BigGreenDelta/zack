@@ -1278,5 +1278,25 @@
   "webWiki.archiveDeleteHint": {
     "de": "Löschen entfernt die Seite mit ihren Unterseiten und Versionen. Rückgängig geht nur direkt danach.",
     "en": "Delete removes the page with its subpages and versions. You can undo it only right after."
+  },
+  "webWiki.somePages": {
+    "de": "{shown} von {count} Seiten. Tipp mehr, um die anderen zu finden.",
+    "en": "{shown} of {count} pages. Type more to find the others."
+  },
+  "webWiki.firstPages": {
+    "de": "Nur die ersten {shown} Treffer. Tipp mehr, um andere zu finden.",
+    "en": "Only the first {shown} results. Type more to find others."
+  },
+  "webWiki.allProjectPages": {
+    "de": "Alle {count} Seiten im Wiki",
+    "en": "All {count} pages in the wiki"
+  },
+  "webWiki.pagesOf": {
+    "de": "Seiten ({shown} von {count})",
+    "en": "Pages ({shown} of {count})"
+  },
+  "webWiki.firstInPalette": {
+    "de": "Wiki (die ersten {shown})",
+    "en": "Wiki (the first {shown})"
   }
 }

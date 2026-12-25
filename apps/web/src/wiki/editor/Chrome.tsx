@@ -11,6 +11,7 @@ import { IconClose, IconLink, IconPlus, IconTrash } from "../../ui/icons";
 import { Kbd } from "../../ui/Kbd";
 import { Tooltip } from "../../ui/Tooltip";
 import { useSections } from "../DocTree";
+import { EndsEarly } from "../EndsEarly";
 import { matchesTitle } from "../model";
 import { blockTypes, currentBlock, keyCaps } from "./blocks";
 import { allowedHref } from "./nodes";
@@ -350,11 +351,12 @@ export function LinkEditor({
     requestAnimationFrame(() => input.current?.select());
   }, [open, existing]);
 
-  const pages = useMemo(() => {
+  const fits = useMemo(() => {
     const query = value.trim();
     if (!query || looksLikeUrl(query)) return [];
-    return docs.filter((doc) => matchesTitle(doc.title, query)).slice(0, 6);
+    return docs.filter((doc) => matchesTitle(doc.title, query));
   }, [docs, value]);
+  const pages = fits.slice(0, 6);
 
   const apply = (href: string, text?: string) => {
     const chain = editor.chain().focus();
@@ -473,6 +475,7 @@ export function LinkEditor({
             ))}
           </div>
         )}
+        <EndsEarly shown={pages.length} of={fits.length} />
         <p className="px-1 text-[11.5px] text-text-3">
           {t("webWiki.enterVerlinktEscSchliesst")}
         </p>

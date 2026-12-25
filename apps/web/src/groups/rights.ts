@@ -51,13 +51,14 @@ export function useMayEditIn(project: string | null) {
   const { mayEdit } = useRights();
   const { bySlug } = useProjects();
   const listed = !project || bySlug.has(project);
-  const { data, isPending } = useQuery({
+  const { data, isFetching } = useQuery({
     ...archivedProjectsQuery,
     enabled: !listed,
   });
   if (listed) return mayEdit(project);
   const found = data?.find(({ slug }) => slug === project);
-  return found ? reaches(found, "edit") : !isPending;
+  // An old list may not have the project yet: wait for the new one.
+  return found ? reaches(found, "edit") : !isFetching;
 }
 
 /**

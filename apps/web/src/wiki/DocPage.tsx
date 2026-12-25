@@ -33,7 +33,6 @@ import {
   backlinksQuery,
   copyText,
   docQuery,
-  docsQuery,
   downloadMarkdown,
   isFresh,
   pageUrl,
@@ -42,6 +41,7 @@ import {
   takeDocFocus,
   useWikiActions,
 } from "./actions";
+import { cachedPages } from "./all-pages";
 import { DocMemoryBottom, DocMemoryTop } from "./DocMemory";
 import { useSections } from "./DocTree";
 import {
@@ -283,9 +283,7 @@ function DocView({
       return undefined;
     const name = latestTitle.current.trim() || savedTitle.current;
     if (name === newDocTitle) return undefined;
-    const taken = new Set(
-      (client.getQueryData(docsQuery.queryKey) ?? []).map((d) => d.slug),
-    );
+    const taken = new Set(cachedPages(client).map((d) => d.slug));
     for (const slug of clashes.current) taken.add(slug);
     taken.delete(current);
     const next = freeSlug(name, taken);
@@ -436,40 +434,39 @@ function DocView({
   const lookup = useCallback(
     async (query: string): Promise<PickItem[]> => {
       const q = query.trim();
-      const pages = docs
-        .filter(
-          (d) => d.slug !== slugRef.current && (!q || matchesTitle(d.title, q)),
-        )
-        .slice(0, 6)
-        .map(
-          (d): PickItem => ({
-            id: `page-${d.id}`,
-            group: t("webWiki.pageGroup"),
-            title: d.title,
-            glyph: "▤",
-            hint: d.project
-              ? (projects.find((p) => p.slug === d.project)?.name ?? d.project)
-              : t("webWiki.allgemein"),
-            run: (e, range) => {
-              // Linked now: the page keeps this address.
-              settleFresh(d.slug);
-              e.chain()
-                .focus()
-                .deleteRange(range)
-                .insertContent([
-                  {
-                    type: "text",
-                    text: d.title,
-                    marks: [
-                      { type: "link", attrs: { href: `/wiki/${d.slug}` } },
-                    ],
-                  },
-                  { type: "text", text: " " },
-                ])
-                .run();
-            },
-          }),
-        );
+      const fits = docs.filter(
+        (d) => d.slug !== slugRef.current && (!q || matchesTitle(d.title, q)),
+      );
+      const pages = fits.slice(0, 6).map(
+        (d): PickItem => ({
+          id: `page-${d.id}`,
+          group:
+            fits.length > 6
+              ? t("webWiki.pagesOf", { shown: 6, count: fits.length })
+              : t("webWiki.pageGroup"),
+          title: d.title,
+          glyph: "▤",
+          hint: d.project
+            ? (projects.find((p) => p.slug === d.project)?.name ?? d.project)
+            : t("webWiki.allgemein"),
+          run: (e, range) => {
+            // Linked now: the page keeps this address.
+            settleFresh(d.slug);
+            e.chain()
+              .focus()
+              .deleteRange(range)
+              .insertContent([
+                {
+                  type: "text",
+                  text: d.title,
+                  marks: [{ type: "link", attrs: { href: `/wiki/${d.slug}` } }],
+                },
+                { type: "text", text: " " },
+              ])
+              .run();
+          },
+        }),
+      );
       const people = actors
         .filter(
           (a) =>

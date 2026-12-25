@@ -39,6 +39,7 @@ import {
   type Target,
   useWikiActions,
 } from "./actions";
+import { EndsEarly } from "./EndsEarly";
 import { MemoryViewLinks } from "./MemoryViews";
 import { MovePicker } from "./MovePicker";
 import {
@@ -50,6 +51,7 @@ import {
   visibleRows,
 } from "./model";
 import { ReportMissing } from "./ReportDialog";
+import { RowWindow } from "./RowWindow";
 
 const COLLAPSED_KEY = "zack.wiki.collapsed";
 const DRAG_TYPE = "application/x-zack-doc";
@@ -538,9 +540,18 @@ export function DocTree({
             </Tooltip>
           )}
         </div>
-        {sectionRows.map((row, index) =>
-          renderRow(row, index + 1, sectionRows.length),
-        )}
+        <RowWindow
+          rows={sectionRows}
+          rowKey={(row) => row.node.slug}
+          render={(row, index) => renderRow(row, index + 1, sectionRows.length)}
+          scroller="[role=tree]"
+          height={[30, 44]}
+          keep={[
+            focused ?? rows[0]?.node.slug,
+            dragging?.slug,
+            sectionRows.find((row) => row.node.id === menuFor)?.node.slug,
+          ]}
+        />
       </div>
     );
   };
@@ -706,10 +717,11 @@ export function SearchResults({
   const t = useT();
   const { docs } = useSections();
   const deferred = useDeferredValue(query);
-  const titles = useMemo(
-    () => docs.filter((doc) => matchesTitle(doc.title, query)).slice(0, 12),
+  const found = useMemo(
+    () => docs.filter((doc) => matchesTitle(doc.title, query)),
     [docs, query],
   );
+  const titles = found.slice(0, 12);
   const { data } = useQuery({
     ...opQuery("search", { query: deferred, limit: 20 }),
     placeholderData: (previous) => previous,
@@ -777,12 +789,14 @@ export function SearchResults({
         </p>
       )}
       {titles.map((doc) => result(doc.slug, doc.title))}
+      <EndsEarly shown={titles.length} of={found.length} />
       {inText.length > 0 && (
         <p className="px-2.5 pt-3 pb-1 text-eyebrow font-semibold text-text-3">
           {t("webWiki.imText")}
         </p>
       )}
       {inText.map((hit) => result(hit.slug, hit.title, hit.snippet))}
+      {data && data.docs.length >= 20 && <EndsEarly shown={20} />}
       {titles.length === 0 && inText.length === 0 && data && (
         <p className="px-2.5 pt-1 text-meta text-text-3">
           {t("webWiki.nichtsGefundenFuerVersuch", { query })}

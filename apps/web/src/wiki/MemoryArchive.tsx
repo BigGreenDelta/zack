@@ -10,6 +10,7 @@ import { Button } from "../ui/Button";
 import { Chip } from "../ui/Chip";
 import { EmptyState } from "../ui/EmptyState";
 import { toast } from "../ui/Toast";
+import { restingQuery } from "./all-pages";
 import { MemoryPeriods } from "./MemoryPeriods";
 import { parseTime } from "./model";
 
@@ -23,9 +24,7 @@ export function MemoryArchive() {
   const projectsQuery = useQuery(
     opQuery("project.list", { dormant: true, archived: true }),
   );
-  const docsQuery = useQuery(
-    opQuery("doc.list", { archived: true, limit: 200 }),
-  );
+  const docsQuery = useQuery(restingQuery);
 
   const dormantProjects = (projectsQuery.data ?? []).filter(
     (p) => p.dormantAt && !p.archivedAt,
@@ -160,7 +159,7 @@ export function MemoryArchive() {
             {fadedOrStaleDocs.map((doc) => (
               <li
                 key={doc.id}
-                className="glass-tile flex flex-col gap-2.5 rounded-[16px] border border-line px-4 py-3 sm:flex-row sm:items-center sm:gap-3"
+                className="glass-tile flex flex-col gap-2.5 rounded-[16px] border border-line px-4 py-3 [contain-intrinsic-size:auto_74px] [content-visibility:auto] sm:flex-row sm:items-center sm:gap-3"
               >
                 <div className="min-w-0 flex-1">
                   <div className="flex flex-wrap items-center gap-2">

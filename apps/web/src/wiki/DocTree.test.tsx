@@ -16,7 +16,7 @@ vi.mock("@tanstack/react-router", async (importOriginal) => ({
 
 it("lists every page the server found, also one without a snippet", () => {
   const client = new QueryClient();
-  client.setQueryData(docsQuery.queryKey, []);
+  client.setQueryData(docsQuery.queryKey, { stamp: "", pages: [] });
   client.setQueryData(shellQueries.projects.queryKey, []);
   client.setQueryData(
     opQuery("search", { query: "kiln", limit: 20 }).queryKey,

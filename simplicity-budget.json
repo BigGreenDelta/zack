@@ -133,9 +133,9 @@
     }
   },
   "Operations": {
-    "limit": 184,
+    "limit": 185,
     "target": 80,
-    "why": "A recipient can return a handoff with its reason in one additional operation. Ours: the five of the Telegram line, and what one person sees.",
+    "why": "A recipient can return a handoff with its reason in one additional operation. Ours: the five of the Telegram line, what one person sees, and the whole page tree.",
     "baseline": {
       "language.get": 1,
       "language.set": 1,
@@ -462,9 +462,9 @@
     }
   },
   "Operations / doc": {
-    "limit": 22,
+    "limit": 23,
     "target": 10,
-    "why": "Make growth in this operation group an explicit decision.",
+    "why": "Make growth in this operation group an explicit decision. Ours: the whole page tree.",
     "baseline": {
       "doc.list": 1,
       "doc.get": 1,

@@ -182,7 +182,12 @@ it("knows the level in an archived project, and waits for it", () => {
   );
   expect(edits("old-view")).toBe(false);
   expect(edits("old-edit")).toBe(true);
+  client.setDefaultOptions({ queries: { staleTime: 60_000 } });
   expect(edits("gone")).toBe(true);
+  // Just archived: the list from before does not have it, a new one is coming.
+  void client.invalidateQueries({ queryKey: archivedProjectsQuery.queryKey });
+  expect(edits("gone")).toBe(false);
+  client.setDefaultOptions({});
 });
 
 it("shows an Admin the group of a parent that is archived", () => {

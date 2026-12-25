@@ -129,6 +129,24 @@ PostgreSQL itself hides projects from people and agents who may not see them. A 
 - A start with nothing to migrate replaces the rules in one step, so another server on the same database keeps working. A start that migrates takes them off first: stop the other server before it.
 - Before you restore a dump on a new server, run `create role zack_member nologin;`.
 
+## All pages in the wiki
+
+`doc.list` ends at 500 pages, so the tree, the move dialog and the archive read `doc.tree` instead: every page, without text.
+
+| What | Where |
+| --- | --- |
+| The operation | `packages/core/src/ops/all-pages.ts`, not among the agents' tools |
+| The lists in the browser | `docsQuery`, `archiveQuery` and `restingQuery` in `apps/web/src/wiki/all-pages.ts` |
+| Drawing only the rows in view | `apps/web/src/wiki/RowWindow.tsx`, from 81 rows on |
+| The sentence where a list ends early | `apps/web/src/wiki/EndsEarly.tsx` |
+
+- The browser names the list it has (`known`), and the server sends only the pages that differ. It keeps the last 60 lists as digests in memory; after a restart the whole list is sent once.
+- While changes keep coming in, a browser asks at most once a second. After one's own change it asks at once: use `refreshPages`.
+- The keys of these lists start with that of `doc.list`, so the author's `invalidateQueries` for it reaches them too.
+- Change the shown list only through `patchPages`. It keeps the server's list beside it, because the next answer builds on that one.
+- `RowWindow` needs rows of one height, one pixel apart (`gap-px`).
+- The desktop app still reads 500 pages.
+
 ## Settings window
 
 The settings are a wide window with a search, a list of sections and one section at a time. Each section has an address, `?settings=<section>`; `?settings=true` opens the window as before, and so does `openSettings()`.

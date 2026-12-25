@@ -2,16 +2,15 @@ import { useQuery } from "@tanstack/react-query";
 import { useMemo, useState } from "react";
 import { useRights } from "../groups/rights";
 import { useLanguage, useT } from "../i18n";
-import { opQuery } from "../lib/api";
 import { useProjects } from "../shell/data";
 import { timeAgo } from "../tasks/model";
 import { Button } from "../ui/Button";
 import { Dialog } from "../ui/Dialog";
 import { IconArchive } from "../ui/icons";
 import { useWikiActions } from "./actions";
+import { archiveQuery } from "./all-pages";
 import { type DocItem, parseTime } from "./model";
-
-export const archiveQuery = opQuery("doc.list", { limit: 500, archived: true });
+import { RowWindow } from "./RowWindow";
 
 /**
  * Archived pages, each with the subpages archived together with it, newest
@@ -28,11 +27,18 @@ export function useArchived() {
       const parent = doc.parentId ? byId.get(doc.parentId) : undefined;
       return !parent || parent.archivedAt !== doc.archivedAt;
     });
+    const children = new Map<string, DocItem[]>();
+    for (const doc of archived)
+      if (doc.parentId)
+        children.set(doc.parentId, [
+          ...(children.get(doc.parentId) ?? []),
+          doc,
+        ]);
     const below = (top: DocItem) => {
       let count = 0;
       const walk = (id: string) => {
-        for (const doc of archived)
-          if (doc.parentId === id && doc.archivedAt === top.archivedAt) {
+        for (const doc of children.get(id) ?? [])
+          if (doc.archivedAt === top.archivedAt) {
             count++;
             walk(doc.id);
           }
@@ -84,77 +90,85 @@ export function ArchiveLink({ count }: { count: number }) {
             {t("webWiki.archiveDeleteHint")}
           </p>
         )}
-        <ul className="scroll-fade flex flex-col overflow-y-auto overscroll-contain px-3 pt-3 pb-4">
-          {entries.map(({ doc, children }) => (
-            <li
-              key={doc.id}
-              className="flex min-h-14 items-center gap-3 rounded-[14px] px-3 py-2"
-            >
-              <span className="min-w-0 flex-1">
-                <span className="block truncate text-[14.5px] font-medium text-text">
-                  {doc.title || t("webWiki.ohneTitel")}
-                </span>
-                <span className="block truncate text-[12.5px] text-text-3">
-                  {(doc.project && bySlug.get(doc.project)?.name) ||
-                    t("webWiki.allgemein")}
-                  {children > 0 && t("webWiki.mit", { children })}
-                  {t("webWiki.archiviert")}
-                  <span suppressHydrationWarning>
-                    {timeAgo(
-                      new Date(parseTime(doc.archivedAt ?? "")).toISOString(),
-                      undefined,
-                      language,
-                    )}
+        <ul className="scroll-fade flex flex-col gap-px overflow-y-auto overscroll-contain px-3 pt-3 pb-4">
+          <RowWindow
+            rows={entries}
+            rowKey={({ doc }) => doc.slug}
+            scroller="ul"
+            height={[56, 56]}
+            keep={[armed]}
+            as="li"
+            render={({ doc, children }) => (
+              <li
+                key={doc.id}
+                className="flex min-h-14 items-center gap-3 rounded-[14px] px-3 py-2"
+              >
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate text-[14.5px] font-medium text-text">
+                    {doc.title || t("webWiki.ohneTitel")}
+                  </span>
+                  <span className="block truncate text-[12.5px] text-text-3">
+                    {(doc.project && bySlug.get(doc.project)?.name) ||
+                      t("webWiki.allgemein")}
+                    {children > 0 && t("webWiki.mit", { children })}
+                    {t("webWiki.archiviert")}
+                    <span suppressHydrationWarning>
+                      {timeAgo(
+                        new Date(parseTime(doc.archivedAt ?? "")).toISOString(),
+                        undefined,
+                        language,
+                      )}
+                    </span>
                   </span>
                 </span>
-              </span>
-              {mayEdit(doc.project) && (
-                <>
-                  <Button
-                    size="sm"
-                    variant={armed === doc.slug ? "danger" : "ghost"}
-                    disabled={busy !== null}
-                    onBlur={() =>
-                      setArmed((slug) => (slug === doc.slug ? null : slug))
-                    }
-                    onClick={async () => {
-                      if (armed !== doc.slug) {
-                        setArmed(doc.slug);
-                        return;
+                {mayEdit(doc.project) && (
+                  <>
+                    <Button
+                      size="sm"
+                      variant={armed === doc.slug ? "danger" : "ghost"}
+                      disabled={busy !== null}
+                      onBlur={() =>
+                        setArmed((slug) => (slug === doc.slug ? null : slug))
                       }
-                      setArmed(null);
-                      setBusy(`delete:${doc.slug}`);
-                      await actions.deletePage(
-                        doc.slug,
-                        doc.title || t("webWiki.ohneTitel"),
-                      );
-                      setBusy(null);
-                    }}
-                  >
-                    {busy === `delete:${doc.slug}`
-                      ? t("webWiki.loeschtGerade")
-                      : armed === doc.slug
-                        ? t("webWiki.endgueltigLoeschen")
-                        : t("webWiki.loeschen")}
-                  </Button>
-                  <Button
-                    size="sm"
-                    disabled={busy !== null}
-                    onClick={async () => {
-                      setArmed(null);
-                      setBusy(doc.slug);
-                      await actions.restorePage(doc.slug);
-                      setBusy(null);
-                    }}
-                  >
-                    {busy === doc.slug
-                      ? t("webWiki.stelltHer")
-                      : t("webWiki.wiederherstellen")}
-                  </Button>
-                </>
-              )}
-            </li>
-          ))}
+                      onClick={async () => {
+                        if (armed !== doc.slug) {
+                          setArmed(doc.slug);
+                          return;
+                        }
+                        setArmed(null);
+                        setBusy(`delete:${doc.slug}`);
+                        await actions.deletePage(
+                          doc.slug,
+                          doc.title || t("webWiki.ohneTitel"),
+                        );
+                        setBusy(null);
+                      }}
+                    >
+                      {busy === `delete:${doc.slug}`
+                        ? t("webWiki.loeschtGerade")
+                        : armed === doc.slug
+                          ? t("webWiki.endgueltigLoeschen")
+                          : t("webWiki.loeschen")}
+                    </Button>
+                    <Button
+                      size="sm"
+                      disabled={busy !== null}
+                      onClick={async () => {
+                        setArmed(null);
+                        setBusy(doc.slug);
+                        await actions.restorePage(doc.slug);
+                        setBusy(null);
+                      }}
+                    >
+                      {busy === doc.slug
+                        ? t("webWiki.stelltHer")
+                        : t("webWiki.wiederherstellen")}
+                    </Button>
+                  </>
+                )}
+              </li>
+            )}
+          />
         </ul>
       </Dialog>
     </>

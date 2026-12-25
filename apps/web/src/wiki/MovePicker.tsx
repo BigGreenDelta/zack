@@ -8,6 +8,7 @@ import { IconFolder, IconWiki } from "../ui/icons";
 import type { Target } from "./actions";
 import { useSections } from "./DocTree";
 import { matchesTitle, subtree, type TreeNode } from "./model";
+import { RowWindow } from "./RowWindow";
 
 type Choice = {
   key: string;
@@ -85,6 +86,15 @@ export function MovePicker({
       : list;
   }, [node, sections, projects, query, t, mayEdit]);
 
+  /** By key: the list scrolls along with the selection. */
+  const step = (index: number) => {
+    setSelected(index);
+    requestAnimationFrame(() =>
+      document
+        .getElementById(`move-${choices[index]?.key}`)
+        ?.scrollIntoView({ block: "nearest" }),
+    );
+  };
   const choose = (choice: Choice | undefined) => {
     if (choice) onMove(choice.target);
   };
@@ -119,10 +129,10 @@ export function MovePicker({
           onKeyDown={(event) => {
             if (event.key === "ArrowDown") {
               event.preventDefault();
-              setSelected((i) => Math.min(choices.length - 1, i + 1));
+              step(Math.min(choices.length - 1, selected + 1));
             } else if (event.key === "ArrowUp") {
               event.preventDefault();
-              setSelected((i) => Math.max(0, i - 1));
+              step(Math.max(0, selected - 1));
             } else if (event.key === "Enter") {
               event.preventDefault();
               choose(choices[selected]);
@@ -142,35 +152,44 @@ export function MovePicker({
           aria-label={t("webWiki.ziele")}
           className="flex max-h-[50vh] flex-col gap-px overflow-y-auto"
         >
-          {choices.map((choice, index) => (
-            <button
-              key={choice.key}
-              id={`move-${choice.key}`}
-              type="button"
-              role="option"
-              aria-selected={index === selected}
-              tabIndex={-1}
-              onMouseEnter={() => setSelected(index)}
-              onClick={() => choose(choice)}
-              className={cx(
-                "flex h-9 shrink-0 items-center gap-2 rounded-[10px] pr-2 text-left text-[14px] font-medium outline-none pointer-coarse:h-11",
-                index === selected ? "bg-fill-3 text-text" : "text-text-2",
-              )}
-              style={{ paddingLeft: 10 + choice.depth * 14 }}
-            >
-              {choice.kind === "project" ? (
-                <IconFolder size={14} className="shrink-0 text-text-3" />
-              ) : (
-                <IconWiki size={14} className="shrink-0 text-text-3" />
-              )}
-              <span className="truncate">{choice.label}</span>
-              {choice.detail && (
-                <span className="shrink-0 text-meta font-normal text-text-3">
-                  {choice.detail}
-                </span>
-              )}
-            </button>
-          ))}
+          <RowWindow
+            rows={choices}
+            rowKey={(choice) => choice.key}
+            scroller="[role=listbox]"
+            height={[36, 44]}
+            keep={[choices[selected]?.key]}
+            render={(choice, index) => (
+              <button
+                key={choice.key}
+                id={`move-${choice.key}`}
+                type="button"
+                role="option"
+                aria-selected={index === selected}
+                aria-posinset={index + 1}
+                aria-setsize={choices.length}
+                tabIndex={-1}
+                onMouseEnter={() => setSelected(index)}
+                onClick={() => choose(choice)}
+                className={cx(
+                  "flex h-9 shrink-0 items-center gap-2 rounded-[10px] pr-2 text-left text-[14px] font-medium outline-none pointer-coarse:h-11",
+                  index === selected ? "bg-fill-3 text-text" : "text-text-2",
+                )}
+                style={{ paddingLeft: 10 + choice.depth * 14 }}
+              >
+                {choice.kind === "project" ? (
+                  <IconFolder size={14} className="shrink-0 text-text-3" />
+                ) : (
+                  <IconWiki size={14} className="shrink-0 text-text-3" />
+                )}
+                <span className="truncate">{choice.label}</span>
+                {choice.detail && (
+                  <span className="shrink-0 text-meta font-normal text-text-3">
+                    {choice.detail}
+                  </span>
+                )}
+              </button>
+            )}
+          />
           {choices.length === 0 && (
             <p className="px-2.5 py-2 text-meta text-text-3">
               {t("webWiki.keinZielGefunden")}
