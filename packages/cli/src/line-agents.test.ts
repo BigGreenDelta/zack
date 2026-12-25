@@ -112,6 +112,41 @@ it("tells the agent a lookup that Zack still has", () => {
   }
 });
 
+it("says in the lookup when it is cut, and what a limited agent sees", async () => {
+  const lookup = async (count: number, own: object) => {
+    const list = vi.fn(async ({ limit }: { limit: number }) =>
+      Array.from({ length: Math.min(count, limit) }, (_, num) => ({ num })),
+    );
+    const zack = {
+      me: async () => ({ ownerId: "p", ...own }),
+      actor: { list: async () => [{ id: "p", handle: "toni" }] },
+      task: { list },
+    };
+    const run = new Function("zack", `return (async () => {${personTasks}})()`);
+    const result = JSON.parse(JSON.stringify(await run(zack)));
+    expect(list.mock.calls[0]?.[0]).toMatchObject({ assignee: "toni" });
+    return { ...result, tasks: result.tasks.length };
+  };
+  const all = { person: "toni", moreThan100: false };
+  expect(await lookup(100, {})).toEqual({ ...all, tasks: 100 });
+  expect(await lookup(123, {})).toEqual({
+    ...all,
+    moreThan100: true,
+    tasks: 100,
+  });
+  expect(await lookup(0, { projects: [] })).toEqual({
+    ...all,
+    limitedTo: [],
+    tasks: 0,
+  });
+  const projects = [{ project: "lights", level: "view" }];
+  expect(await lookup(1, { projects })).toEqual({
+    ...all,
+    limitedTo: ["lights"],
+    tasks: 1,
+  });
+});
+
 it("adds one web server in place of the page reader", async () => {
   const web = { name: "reader", url: "https://reader.example.com/mcp" };
   await talk(await claudeAgent({ folder, program, web })).say("Hello");
