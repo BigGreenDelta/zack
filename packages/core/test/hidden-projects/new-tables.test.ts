@@ -224,16 +224,19 @@ it("lets an agent that may only read suggest and report, not change", async () =
     );
     const task = w.regular.values.number[0] as number;
     for (const attempt of [
-      () => call(w.agentB, "doc.remember", {
-        doc: slug,
-        text: "A fact",
-        source: "Mail",
-      }),
-      () => call(w.agentB, "task.update", {
-        id: task,
-        customFields: { "Field kolibriwort": "Blue kolibriwort" },
-      }),
-      () => call(w.agentB, "doc.report", { doc: `page-${hidden}`, text: "Wrong" }),
+      () =>
+        call(w.agentB, "doc.remember", {
+          doc: slug,
+          text: "A fact",
+          source: "Mail",
+        }),
+      () =>
+        call(w.agentB, "task.update", {
+          id: task,
+          customFields: { "Field kolibriwort": "Blue kolibriwort" },
+        }),
+      () =>
+        call(w.agentB, "doc.report", { doc: `page-${hidden}`, text: "Wrong" }),
     ])
       expect((await refusal(attempt()))?.code).toMatch(/forbidden|not_found/);
   });
@@ -252,11 +255,12 @@ it("lets an agent with its own projects fill fields, not change them", async () 
     });
     const field = { project: regular, field: "Field kolibriwort" };
     for (const attempt of [
-      () => call(w.agentB, "field.add", {
-        project: regular,
-        name: "More",
-        kind: "text",
-      }),
+      () =>
+        call(w.agentB, "field.add", {
+          project: regular,
+          name: "More",
+          kind: "text",
+        }),
       () => call(w.agentB, "field.update", { ...field, newName: "Other" }),
       () => call(w.agentB, "field.archive", field),
       () => call(w.agentB, "field.restore", field),

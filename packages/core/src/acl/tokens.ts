@@ -19,6 +19,8 @@ const presets: Record<string, ReadonlySet<string>> = {
     "inbox.clear",
     "request.list",
     "request.answer",
+    // What a suggestion on a page would change, before a yes or no.
+    "suggestion.preview",
     "suggestion.apply",
     "suggestion.dismiss",
     "task.get",
@@ -104,7 +106,9 @@ export async function requireTokenLimit(
   // Task numbers and page names can be guessed: only what the inbox shows.
   if (
     (name === "task.get" && !(await inInbox(ctx, given.id, undefined))) ||
-    (name === "doc.get" && !(await inInbox(ctx, undefined, given.slug)))
+    (name === "doc.get" && !(await inInbox(ctx, undefined, given.slug))) ||
+    (name === "suggestion.preview" &&
+      !(await inInbox(ctx, undefined, given.doc)))
   )
     refuse("this record: it is not in the inbox now");
 }
@@ -121,6 +125,7 @@ async function inInbox(ctx: OpContext, task: unknown, page: unknown) {
           left join memory_digest d on d.id = i.memory_digest_id
         where i.actor_id = ${ctx.actor.id} and i.cleared_at is null and (
           t.num = ${num}::bigint
+          or exists (select 1 from doc p where p.id::text = i.meta->>'docId' and p.slug = ${slug}::text)
           or exists (select 1 from jsonb_array_elements(d.lines) line
             where line->>'kind' in ('stale_doc', 'doc_suggestion', 'doc_draft', 'fact_flag') and line->>'ref' = ${slug}::text))
       ) as open`),

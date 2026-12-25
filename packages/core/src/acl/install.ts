@@ -544,7 +544,9 @@ async function build(db: Db) {
            and (parent_id is null or parent_id not in (select acl.below_project(2)))`
         : `((select acl.outside()) or not (${keys.map((key) => `${held(key)} is null`).join(" and ")}))`;
     const readable = personal.has(table) || proposals.has(table);
-    const editable = readable ? visible : `${changeable(table, keys)} and ${inside}`;
+    const editable = readable
+      ? visible
+      : `${changeable(table, keys)} and ${inside}`;
     // A subproject with rules of its own can be edited under a parent that is
     // out of reach: only a new parent counts, which the trigger checks.
     const updatable =

@@ -232,6 +232,38 @@ it("shows a page only while the inbox is about it", async () => {
   ).toMatchObject(refused);
 });
 
+it("shows and decides a suggestion on a page while its card is open", async () => {
+  await callOp(as(mara), "doc.create", {
+    slug: "parcels",
+    title: "Parcels",
+    bodyMd: "One\nTwo",
+  });
+  const ctx = await bot();
+  const reads = [
+    () => callOp(ctx, "suggestion.preview", { doc: "parcels" }),
+    () => callOp(ctx, "doc.get", { slug: "parcels" }),
+  ];
+  for (const read of reads)
+    expect(await refusal(read())).toMatchObject(refused);
+  await callOp(as(agent), "doc.update", {
+    slug: "parcels",
+    kind: "entity",
+    reason: "It is about one thing.",
+  });
+  expect(await callOp(ctx, "inbox.list", {})).toContainEqual(
+    expect.objectContaining({
+      meta: expect.objectContaining({ kind: "doc_suggestions" }),
+    }),
+  );
+  await reads[1]();
+  const preview = await callOp(ctx, "suggestion.preview", { doc: "parcels" });
+  const [{ id, shown }] = preview.suggestions;
+  await callOp(ctx, "suggestion.apply", { id, shown });
+  // Decided: the card is done, and the page closed to the bot again.
+  for (const read of reads)
+    expect(await refusal(read())).toMatchObject(refused);
+});
+
 it("approves and dismisses a suggestion", async () => {
   const asset = await callOp(as(mara), "asset.create", {
     title: "Leaflet",
