@@ -202,8 +202,17 @@ impl Mock {
             kind: EventKind::Doc { before: Some(before), after: after.clone() },
         });
         let data = self.detail(&after);
+        let (root, project) = (after.id.clone(), after.project.clone());
         if let Some(doc) = self.docs.iter_mut().find(|d| d.slug == slug) {
             *doc = after;
+        }
+        // The subpages have the project of their page.
+        let mut parents = vec![root];
+        while let Some(parent) = parents.pop() {
+            for doc in self.docs.iter_mut().filter(|d| d.parent.as_ref() == Some(&parent) && d.project != project) {
+                doc.project = project.clone();
+                parents.push(doc.id.clone());
+            }
         }
         Ok((data, vec![event]))
     }
@@ -241,15 +250,10 @@ impl Mock {
             }
             ancestor = found.parent.clone();
         }
-        if let Some(doc) = doc {
-            if doc.project != project && self.docs.iter().any(|d| d.parent.as_deref() == Some(&doc.id) && d.project != project) {
-                return Err(validation(messages::desktop_mock_wiki_move_children_before_project()));
-            }
-        }
         Ok((project, parent))
     }
 
-    fn check_cycle_and_children(&self, doc: &Doc, project: &Option<String>, parent: &Option<String>) -> Result<()> {
+    fn check_cycle(&self, doc: &Doc, parent: &Option<String>) -> Result<()> {
         let mut ancestor = parent.clone();
         let mut seen = vec![doc.id.clone()];
         while let Some(id) = ancestor {
@@ -259,9 +263,6 @@ impl Mock {
             seen.push(id.clone());
             let found = self.docs.iter().find(|d| d.id == id).ok_or_else(|| missing(messages::desktop_mock_wiki_document_entity()))?;
             ancestor = found.parent.clone();
-        }
-        if doc.project != *project && self.docs.iter().any(|d| d.parent.as_deref() == Some(&doc.id) && d.project != *project) {
-            return Err(validation(messages::desktop_mock_wiki_move_children_before_project()));
         }
         Ok(())
     }
@@ -423,7 +424,7 @@ impl Backend for Mock {
                         return Err(validation(messages::desktop_mock_wiki_not_adjacent_to_itself()));
                     }
                     let (project, parent) = (anchor.project.clone(), anchor.parent.clone());
-                    self.check_cycle_and_children(&doc, &project, &parent)?;
+                    self.check_cycle(&doc, &parent)?;
                     let mut siblings: Vec<Doc> = self
                         .docs
                         .iter()

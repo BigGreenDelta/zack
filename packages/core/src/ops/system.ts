@@ -75,6 +75,7 @@ import { searchPortfolio } from "./assets.ts";
 import { countWaitingInbox, inboxPage, waitingInbox } from "./collaboration.ts";
 import { defineOp, type OpContext, type RunContext } from "./define.ts";
 import { portfolioDependencies } from "./delete-portfolio.ts";
+import { splitSubpages, undoSubpages } from "./doc-tree.ts";
 import {
   actorRef,
   clearTaskInbox,
@@ -1515,7 +1516,8 @@ const revert = defineOp({
           eventVisible(ctx.actor.ownerId ?? ctx.actor.id),
         ),
       );
-    const { event, author } = found(row, "Event");
+    const { author, event: entry } = found(row, "Event");
+    const { event, along } = splitSubpages(entry);
     if (ctx.actor.kind === "agent" && delegatedTaskOwner(event))
       forbidden("Only humans can undo a delegated task write.");
     // A meeting has its own delete; its records are not undone one by one.
@@ -1960,6 +1962,7 @@ const revert = defineOp({
     }
     for (const change of [...event.changes].reverse())
       await ctx.audit.reverse(change, ctx.actor.kind);
+    await undoSubpages(ctx, event.changes, along);
     await checkChoicesAfterUndo(ctx, event.changes);
     // A page's links come from its text and its accepted Verlauf entries.
     const linkedDocs = new Set<string>();
@@ -2044,11 +2047,7 @@ const revert = defineOp({
             .select()
             .from(s.doc)
             .where(eq(s.doc.id, id));
-          await validateDocPlacement(
-            ctx.db,
-            doc,
-            Boolean(after && before.projectId !== after.projectId),
-          );
+          await validateDocPlacement(ctx.db, doc);
         }
         if (
           entity === "project" &&

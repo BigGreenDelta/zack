@@ -16,8 +16,9 @@ bun tools/obsidian/main.ts compare ~/notes ./notes-back
 Without `ZACK_URL` and `ZACK_TOKEN` a dry run checks the folder only; with them it
 also shows what a refresh would change. `--report` writes note names to a file and
 prints numbers only. The import has one top page, `--page` (default: the folder's
-name); `--project` and `--parent` place it the first time. An agent's token is
-refused: its pages would be drafts and its changes suggestions.
+name); `--project` and `--parent` place it the first time, later it stays where
+people moved it. An agent's token is refused: its pages would be drafts and its
+changes suggestions.
 
 Two more words for `import`: `--allow-archive` and `--final`, see below.
 

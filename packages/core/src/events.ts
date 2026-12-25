@@ -415,6 +415,27 @@ export class Audit {
     }
   }
 
+  /**
+   * Subpages that went to another project with their page (ops/doc-tree.ts):
+   * only that is kept, and the page says how many there were.
+   */
+  cameAlong(pages: { id: string; was: string | null; now: string | null }[]) {
+    if (!pages.length) return;
+    const page = this.changes.findLast(
+      ({ entity, before, after }) =>
+        entity === "doc" && before?.projectId !== after?.projectId,
+    );
+    if (page?.after) page.after = { ...page.after, subpages: pages.length };
+    for (const { id, was, now } of pages)
+      this.changes.push({
+        entity: "doc",
+        id,
+        before: { id, projectId: was },
+        after: { id, projectId: now },
+        ...(this.app ? { app: true as const } : {}),
+      });
+  }
+
   /** Adds to a remembered change what our own tables hold about its record. */
   annotate(
     entity: Entity,

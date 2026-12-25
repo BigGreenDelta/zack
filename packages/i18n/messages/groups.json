@@ -591,6 +591,42 @@
     "en": "Share this project",
     "de": "Dieses Projekt teilen"
   },
+  "groups.movePagesTitle": {
+    "en": "{count, plural, one {Move this page to {place}?} other {Move # pages to {place}?}}",
+    "de": "{count, plural, one {Diese Seite nach {place} verschieben?} other {# Seiten nach {place} verschieben?}}"
+  },
+  "groups.movePagesEveryone": {
+    "en": "{count, plural, one {Everyone in the workspace, and their agents, can read it then.} other {Everyone in the workspace, and their agents, can read them then.}}",
+    "de": "{count, plural, one {Alle im Workspace und ihre Agents können sie dann lesen.} other {Alle im Workspace und ihre Agents können sie dann lesen.}}"
+  },
+  "groups.movePagesProject": {
+    "en": "{count, plural, one {Everyone in {place} can read it then, and nobody else.} other {Everyone in {place} can read them then, and nobody else.}}",
+    "de": "{count, plural, one {Alle in {place} können sie dann lesen, sonst niemand.} other {Alle in {place} können sie dann lesen, sonst niemand.}}"
+  },
+  "groups.movePagesGroups": {
+    "en": "{count, plural, one {These groups can read it then: {who}. Workspace owners can, too.} other {These groups can read them then: {who}. Workspace owners can, too.}}",
+    "de": "{count, plural, one {Diese Gruppen können sie dann lesen: {who}. Inhaber des Workspace auch.} other {Diese Gruppen können sie dann lesen: {who}. Inhaber des Workspace auch.}}"
+  },
+  "groups.movePagesOwner": {
+    "en": "{count, plural, one {Only workspace owners can read it then.} other {Only workspace owners can read them then.}}",
+    "de": "{count, plural, one {Nur Inhaber des Workspace können sie dann lesen.} other {Nur Inhaber des Workspace können sie dann lesen.}}"
+  },
+  "groups.movePagesConfirm": {
+    "en": "Move",
+    "de": "Verschieben"
+  },
+  "groups.movePagesOpen": {
+    "en": "Move and show to everyone",
+    "de": "Verschieben und allen zeigen"
+  },
+  "groups.treeMoved": {
+    "en": "Moved “{title}” and {count, plural, one {# subpage} other {# subpages}}",
+    "de": "„{title}“ und {count, plural, one {# Unterseite} other {# Unterseiten}} verschoben"
+  },
+  "groups.historyTreeMoved": {
+    "en": "moved {title} and {count, plural, one {# subpage} other {# subpages}}",
+    "de": "hat {title} und {count, plural, one {# Unterseite} other {# Unterseiten}} verschoben"
+  },
   "groups.madeShared": {
     "en": "{project} is visible to: {who}",
     "de": "{project} ist sichtbar für: {who}"

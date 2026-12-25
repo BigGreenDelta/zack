@@ -45,6 +45,7 @@ import {
   type RunContext,
 } from "./define.ts";
 import { Deletion, dryRun } from "./deletion.ts";
+import { bringSubpages, previewMove } from "./doc-tree.ts";
 import {
   actorRef,
   body,
@@ -1114,11 +1115,7 @@ async function docPlacement(
         : null;
   const parentId =
     parent === undefined ? (child?.parentId ?? null) : (parentDoc?.id ?? null);
-  await validateDocPlacement(
-    ctx.db,
-    { id: child?.id, parentId, projectId },
-    child?.projectId !== projectId,
-  );
+  await validateDocPlacement(ctx.db, { id: child?.id, parentId, projectId });
   return { parentId, projectId };
 }
 
@@ -1129,7 +1126,6 @@ export async function validateDocPlacement(
     parentId,
     projectId,
   }: { id?: string; parentId: string | null; projectId: string | null },
-  checkChildren: boolean,
 ) {
   const seen = new Set([id]);
   for (let ancestorId = parentId; ancestorId; ) {
@@ -1143,20 +1139,6 @@ export async function validateDocPlacement(
     if (ancestorId === parentId && ancestor.projectId !== projectId)
       validation("A document and its parent must belong to the same project.");
     ancestorId = ancestor.parentId;
-  }
-  if (id && checkChildren) {
-    const [descendant] = await db
-      .select({ id: s.doc.id })
-      .from(s.doc)
-      .where(
-        and(
-          eq(s.doc.parentId, id),
-          sql`${s.doc.projectId} is distinct from ${projectId}`,
-        ),
-      )
-      .limit(1);
-    if (descendant)
-      validation("Move child documents before changing the project.");
   }
 }
 async function docView(
@@ -1797,7 +1779,7 @@ function siblingDocs(
 
 const docMove = defineOp({
   name: "doc.move",
-  summary: "Move or reorder a page.",
+  summary: "Move or reorder a page and its subpages.",
   kind: "write",
   positional: ["slug"],
   input: z.strictObject({
@@ -1807,8 +1789,12 @@ const docMove = defineOp({
     sort: docFields.sort,
     before: slug.optional().describe("Place before this sibling."),
     after: slug.optional().describe("Place after this sibling."),
+    dryRun,
   }),
-  async handler(ctx, { slug, project, parent, sort, before, after }) {
+  async handler(
+    ctx,
+    { slug, project, parent, sort, before, after, dryRun: dry },
+  ) {
     const doc = await getDoc(ctx, slug);
     const anchorSlug = before ?? after;
     if (before && after) validation("Use before or after, not both.");
@@ -1829,11 +1815,7 @@ const docMove = defineOp({
         validation(
           "before/after: The page you place next to has a different parent or project.",
         );
-      await validateDocPlacement(
-        ctx.db,
-        { id: doc.id, ...placement },
-        doc.projectId !== placement.projectId,
-      );
+      await validateDocPlacement(ctx.db, { id: doc.id, ...placement });
       const siblings = (
         await siblingDocs(ctx, placement.parentId, placement.projectId)
       ).filter((row) => row.id !== doc.id);
@@ -1878,11 +1860,21 @@ const docMove = defineOp({
           ),
         ),
       );
+    if (dry)
+      return {
+        ...(await docView(ctx, doc)),
+        ...(await previewMove(ctx, doc, target.projectId)),
+        dryRun: dry,
+      };
     // Moving changes no text: no version, and an open editor keeps its base.
     const changed = await ctx.audit.update("doc", doc, target);
     for (const { row, values } of moves.slice(1))
       await ctx.audit.update("doc", row, values);
-    return docView(ctx, changed);
+    const along =
+      changed.projectId === doc.projectId
+        ? 0
+        : await bringSubpages(ctx, [doc.id]);
+    return { ...(await docView(ctx, changed)), pages: along + 1 };
   },
 });
 /** Every page below `root`, parents first. */

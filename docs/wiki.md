@@ -12,6 +12,11 @@ If the requested slug already exists, read it and patch the existing page if it 
 with a sibling's slug to place a page next to it (it takes that page's
 parent and renumbers the siblings); pass only `parent` to append it at the
 end of that parent. Moving changes no text, so it keeps no version.
+Subpages always have the project of their page: in another project, or in
+none, they all go along, archived pages and drafts too, and one undo brings
+them back. The answer says how many `pages` moved. `dryRun: true` moves
+nothing and says how many would, and whether other people can read them then
+(`readersChange`, `forEveryone`). An agent moves only its own drafts.
 `doc.backlinks` lists the pages whose Markdown links to a page
 (`/wiki/<slug>`, also as a full workspace URL or a reference link; links in
 code do not count). `doc.pin` keeps a page under "Angeheftet" for the
