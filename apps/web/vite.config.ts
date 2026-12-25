@@ -126,6 +126,14 @@ export default defineConfig({
               resolve(options.output.serverDir, "migrations"),
               { recursive: true },
             ),
+            cp(
+              resolve(
+                import.meta.dirname,
+                "../../packages/core/src/db/migrations-ours",
+              ),
+              resolve(options.output.serverDir, "migrations-ours"),
+              { recursive: true },
+            ),
           ]);
         },
       },

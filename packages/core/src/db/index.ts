@@ -8,6 +8,7 @@ import { installAcl, uninstallAcl } from "../acl/install.ts";
 import { type DispatchDeadline, remainingTime } from "../deadline.ts";
 import { OpError } from "../errors.ts";
 import { installBuiltInPlaybooks } from "../ops/playbooks-install.ts";
+import { oursMigrations } from "./ours.ts";
 import * as schema from "./schema.ts";
 
 export type Db = PgDatabase<PgQueryResultHKT, typeof schema>;
@@ -35,6 +36,7 @@ export function createDb(url: string) {
         await lockDb.execute(sql`select pg_advisory_lock(60217001)`);
         await uninstallAcl(db);
         await migrate(db, { migrationsFolder: folder });
+        await migrate(db, oursMigrations(folder));
         await installAcl(db);
         await installBuiltInPlaybooks(db);
       } finally {

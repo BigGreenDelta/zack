@@ -20,6 +20,7 @@
     "simplicity": "bun apps/web/src/server/simplicity-report.ts",
     "lint": "biome check .",
     "db:generate": "drizzle-kit generate",
+    "db:generate:ours": "drizzle-kit generate --config=drizzle.ours.config.ts",
     "db:migrate": "bun packages/core/src/db/migrate.ts",
     "dev:db": "docker compose -f docker-compose.dev.yml up -d --wait",
     "parity": "node scripts/parity/report.mjs",

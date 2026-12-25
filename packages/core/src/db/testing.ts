@@ -12,6 +12,7 @@ import { initializeAreas } from "../areas.ts";
 import { installBuiltInPlaybooks } from "../ops/playbooks-install.ts";
 import type { Db } from "./index.ts";
 import { migrationsFolder } from "./index.ts";
+import { oursMigrations } from "./ours.ts";
 import * as schema from "./schema.ts";
 
 /**
@@ -23,11 +24,14 @@ import * as schema from "./schema.ts";
 async function migratedClient() {
   const home = process.env.ZACK_TEST_HOME;
   const hash = createHash("sha256");
-  const files = (await readdir(migrationsFolder)).filter((file) =>
-    file.endsWith(".sql"),
-  );
-  for (const file of [...files.sort(), "meta/_journal.json"])
-    hash.update(await readFile(join(migrationsFolder, file)));
+  const ours = oursMigrations(migrationsFolder);
+  for (const folder of [migrationsFolder, ours.migrationsFolder]) {
+    const files = (await readdir(folder)).filter((file) =>
+      file.endsWith(".sql"),
+    );
+    for (const file of [...files.sort(), "meta/_journal.json"])
+      hash.update(await readFile(join(folder, file)));
+  }
   const copy =
     home && join(home, `migrated-${hash.digest("hex").slice(0, 16)}.tar`);
   if (copy && existsSync(copy))
@@ -38,6 +42,7 @@ async function migratedClient() {
     });
   const client = new PGlite({ extensions: { pg_trgm } });
   await migrate(drizzle(client), { migrationsFolder });
+  await migrate(drizzle(client), ours);
   await installAcl(drizzle(client, { schema }));
   if (copy) {
     // Written aside and renamed: another worker never reads half a file.
