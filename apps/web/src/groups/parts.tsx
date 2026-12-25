@@ -15,6 +15,7 @@ import {
   follows,
   type Group,
   hiddenFrom,
+  isAlone,
   isOpen,
   levelKey,
   levelOf,
@@ -185,7 +186,10 @@ export function SearchField({
   );
 }
 
-/** Who sees a project: what Everyone may do, or from whom it is hidden. */
+/**
+ * Who sees a project: what Everyone may do, or from whom it is hidden.
+ * Nothing while there is nobody it could be hidden from.
+ */
 export function Visibility({
   row,
   overview,
@@ -201,6 +205,7 @@ export function Visibility({
         {t(ruleText.open, { level: t(levelKey[levelOf(everyone, row)]) })}
       </Sign>
     );
+  if (isAlone(overview)) return null;
   const names = hiddenFrom(row, overview).map(({ name }) => name);
   const shown = names.slice(0, 2).join(", ");
   const shared = overview.groups.some(
@@ -232,7 +237,11 @@ export function Follows({
 }) {
   const t = useT();
   const parent = overview.projects.find(({ slug }) => slug === row.parent);
-  return follows(row) && parent ? (
+  // Alone, only what somebody was given is worth a line.
+  const quiet =
+    isAlone(overview) &&
+    overview.groups.every((group) => levelOf(group, row) === "none");
+  return follows(row) && parent && !quiet ? (
     <span className="block max-w-full truncate text-meta text-text-2">
       {t("groups.asParent", { project: parent.name })}
     </span>
@@ -271,6 +280,7 @@ export function LevelMenu({
   overview,
   withGroup = false,
   disabled,
+  mayOpen = true,
   onChange,
 }: {
   group: Group;
@@ -278,6 +288,8 @@ export function LevelMenu({
   overview: Overview;
   withGroup?: boolean;
   disabled: boolean;
+  /** May show the project to Everyone: the workspace owner. */
+  mayOpen?: boolean;
   onChange: (level: Choice) => void;
 }) {
   const t = useT();
@@ -287,6 +299,13 @@ export function LevelMenu({
   const parent = overview.projects.find(({ slug }) => slug === row.parent);
   const asParent = t("groups.asParent", { project: parent?.name ?? "" });
   const check = <IconCheck size={14} />;
+  const choices = levelsFor(group, level, mayOpen);
+  if (!parent && choices.every((value) => value === level))
+    return (
+      <span className="px-2.5 text-meta whitespace-nowrap text-text-2">
+        {t(levelKey[level])}
+      </span>
+    );
   return (
     <Menu
       align="end"
@@ -326,7 +345,7 @@ export function LevelMenu({
               "separator" as const,
             ]
           : []),
-        ...levelsFor(group).map((value) => ({
+        ...choices.map((value) => ({
           id: value,
           label: t(levelKey[value]),
           icon: value === level && !same ? check : undefined,

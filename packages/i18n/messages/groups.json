@@ -536,8 +536,8 @@
     "de": "lässt {project} wieder dem übergeordneten Projekt folgen"
   },
   "groups.made": {
-    "en": "Only workspace owners see {project} so far.",
-    "de": "{project} sehen bisher nur die Inhaber des Workspace."
+    "en": "Only workspace owners see {project}.",
+    "de": "{project} sehen nur die Inhaber des Workspace."
   },
   "groups.madeSub": {
     "en": "Whoever sees {parent} sees {project} too.",
@@ -626,5 +626,17 @@
   "groups.historyTreeMoved": {
     "en": "moved {title} and {count, plural, one {# subpage} other {# subpages}}",
     "de": "hat {title} und {count, plural, one {# Unterseite} other {# Unterseiten}} verschoben"
+  },
+  "groups.madeShared": {
+    "en": "{project} is visible to: {who}",
+    "de": "{project} ist sichtbar für: {who}"
+  },
+  "groups.visibleToMore": {
+    "en": "Visible to: {names} and {count} more",
+    "de": "Sichtbar für: {names} und {count} weitere"
+  },
+  "groups.onlyYou": {
+    "en": "You are the only person here. New people see a project only after you share it.",
+    "de": "Du bist hier allein. Neue Menschen sehen ein Projekt erst, wenn du es teilst."
   }
 }

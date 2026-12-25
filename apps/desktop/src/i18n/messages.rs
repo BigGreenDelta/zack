@@ -9730,8 +9730,11 @@ pub fn groups_levels_hint() -> &'static str { groups_levels_hint_in(lang()) }
 pub fn groups_lost_access_in<T0: std::fmt::Display>(l: Lang, v_groups: T0) -> String { match l { Lang::En => ["These groups lost access: ".to_string(), v_groups.to_string()].concat(), Lang::De => ["Diese Gruppen haben den Zugang verloren: ".to_string(), v_groups.to_string()].concat() } }
 pub fn groups_lost_access<T0: std::fmt::Display>(v_groups: T0) -> String { groups_lost_access_in(lang(), v_groups) }
 #[allow(unused_variables)]
-pub fn groups_made_in<T0: std::fmt::Display>(l: Lang, v_project: T0) -> String { match l { Lang::En => ["Only workspace owners see ".to_string(), v_project.to_string(), " so far.".to_string()].concat(), Lang::De => [v_project.to_string(), " sehen bisher nur die Inhaber des Workspace.".to_string()].concat() } }
+pub fn groups_made_in<T0: std::fmt::Display>(l: Lang, v_project: T0) -> String { match l { Lang::En => ["Only workspace owners see ".to_string(), v_project.to_string(), ".".to_string()].concat(), Lang::De => [v_project.to_string(), " sehen nur die Inhaber des Workspace.".to_string()].concat() } }
 pub fn groups_made<T0: std::fmt::Display>(v_project: T0) -> String { groups_made_in(lang(), v_project) }
+#[allow(unused_variables)]
+pub fn groups_made_shared_in<T0: std::fmt::Display, T1: std::fmt::Display>(l: Lang, v_project: T0, v_who: T1) -> String { match l { Lang::En => [v_project.to_string(), " is visible to: ".to_string(), v_who.to_string()].concat(), Lang::De => [v_project.to_string(), " ist sichtbar für: ".to_string(), v_who.to_string()].concat() } }
+pub fn groups_made_shared<T0: std::fmt::Display, T1: std::fmt::Display>(v_project: T0, v_who: T1) -> String { groups_made_shared_in(lang(), v_project, v_who) }
 #[allow(unused_variables)]
 pub fn groups_made_sub_in<T0: std::fmt::Display, T1: std::fmt::Display>(l: Lang, v_parent: T0, v_project: T1) -> String { match l { Lang::En => ["Whoever sees ".to_string(), v_parent.to_string(), " sees ".to_string(), v_project.to_string(), " too.".to_string()].concat(), Lang::De => ["Wer ".to_string(), v_parent.to_string(), " sieht, sieht auch ".to_string(), v_project.to_string(), ".".to_string()].concat() } }
 pub fn groups_made_sub<T0: std::fmt::Display, T1: std::fmt::Display>(v_parent: T0, v_project: T1) -> String { groups_made_sub_in(lang(), v_parent, v_project) }
@@ -9781,6 +9784,8 @@ pub fn groups_off() -> &'static str { groups_off_in(lang()) }
 #[allow(unused_variables)]
 pub fn groups_only_hidden_in<T0: std::fmt::Display>(l: Lang, v_count: T0) -> String { match l { Lang::En => ["Only hidden (".to_string(), v_count.to_string(), ")".to_string()].concat(), Lang::De => ["Nur verborgene (".to_string(), v_count.to_string(), ")".to_string()].concat() } }
 pub fn groups_only_hidden<T0: std::fmt::Display>(v_count: T0) -> String { groups_only_hidden_in(lang(), v_count) }
+pub fn groups_only_you_in(l: Lang) -> &'static str { match l { Lang::En => "You are the only person here. New people see a project only after you share it.", Lang::De => "Du bist hier allein. Neue Menschen sehen ein Projekt erst, wenn du es teilst." } }
+pub fn groups_only_you() -> &'static str { groups_only_you_in(lang()) }
 #[allow(unused_variables)]
 pub fn groups_open_body_in(l: Lang, v_count: i64) -> String { match l { Lang::En => [{ if v_count.abs() == 1 { ["Everyone in the workspace, and their agents, could see it then.".to_string()].concat() } else { ["Everyone in the workspace, and their agents, could see them then.".to_string()].concat() } }].concat(), Lang::De => [{ if v_count.abs() == 1 { ["Alle im Workspace und ihre Agents könnten es dann sehen.".to_string()].concat() } else { ["Alle im Workspace und ihre Agents könnten sie dann sehen.".to_string()].concat() } }].concat() } }
 pub fn groups_open_body(v_count: i64) -> String { groups_open_body_in(lang(), v_count) }
@@ -9892,6 +9897,9 @@ pub fn groups_view_only_page() -> &'static str { groups_view_only_page_in(lang()
 #[allow(unused_variables)]
 pub fn groups_visible_to_in<T0: std::fmt::Display>(l: Lang, v_who: T0) -> String { match l { Lang::En => ["Visible to: ".to_string(), v_who.to_string()].concat(), Lang::De => ["Sichtbar für: ".to_string(), v_who.to_string()].concat() } }
 pub fn groups_visible_to<T0: std::fmt::Display>(v_who: T0) -> String { groups_visible_to_in(lang(), v_who) }
+#[allow(unused_variables)]
+pub fn groups_visible_to_more_in<T0: std::fmt::Display, T1: std::fmt::Display>(l: Lang, v_count: T0, v_names: T1) -> String { match l { Lang::En => ["Visible to: ".to_string(), v_names.to_string(), " and ".to_string(), v_count.to_string(), " more".to_string()].concat(), Lang::De => ["Sichtbar für: ".to_string(), v_names.to_string(), " und ".to_string(), v_count.to_string(), " weitere".to_string()].concat() } }
+pub fn groups_visible_to_more<T0: std::fmt::Display, T1: std::fmt::Display>(v_count: T0, v_names: T1) -> String { groups_visible_to_more_in(lang(), v_count, v_names) }
 pub fn groups_what_is_in(l: Lang) -> &'static str { match l { Lang::En => "A group is a set of people, for example Management or Design. What it may do is chosen for each project: None, View, Edit or Admin.", Lang::De => "Eine Gruppe ist eine Auswahl von Menschen, zum Beispiel Leitung oder Design. Was sie darf, wählst du für jedes Projekt: Nichts, Ansehen, Bearbeiten oder Admin." } }
 pub fn groups_what_is() -> &'static str { groups_what_is_in(lang()) }
 pub fn groups_what_is_everyone_in(l: Lang) -> &'static str { match l { Lang::En => "All people of the workspace are in it, new ones too. In each project it can have None, View or Edit.", Lang::De => "Alle Menschen im Workspace gehören dazu, auch neue. In jedem Projekt kann sie Nichts, Ansehen oder Bearbeiten haben." } }

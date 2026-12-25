@@ -9,10 +9,12 @@ import { Button } from "../ui/Button";
 import { cx } from "../ui/cx";
 import {
   groupsQuery,
+  isAlone,
   levelKey,
   levelOf,
   type Overview,
   projectRows,
+  ruleText,
 } from "./model";
 import {
   Follows,
@@ -62,7 +64,8 @@ export function ProjectAccess({ project }: { project: Place }) {
           project,
           project.parentId
             ? {
-                slug: parent?.slug ?? "",
+                // No address can be this: the project above is out of sight.
+                slug: parent?.slug ?? "?",
                 name: parent?.name ?? t("groups.theParent"),
               }
             : undefined,
@@ -78,8 +81,13 @@ export function ProjectAccess({ project }: { project: Place }) {
 export function overviewOf(
   data: Explained,
   project: Pick<Place, "slug" | "name">,
-  parent?: { slug: string; name: string },
+  above?: { slug: string; name: string },
 ): Overview {
+  // An archived parent is in no list, but its settings still count here.
+  const parent =
+    data.closedBy && data.closedBy.slug !== project.slug
+      ? data.closedBy
+      : above;
   const everyone = data.everyone !== "none";
   const shared = everyone || data.groups.length > 0;
   // Settings that come from a parent out of sight have no name (`closedBy`).
@@ -182,6 +190,11 @@ export function AccessLists({
   return (
     <div className="flex flex-col gap-6 px-6 pt-1 pb-6">
       <div>
+        {isAlone(overview) ? (
+          <p className="text-meta text-pretty text-text-2">
+            {t(ruleText.alone)}
+          </p>
+        ) : null}
         <Visibility row={row} overview={overview} />
         <Follows row={row} overview={overview} />
       </div>
@@ -206,6 +219,7 @@ export function AccessLists({
                 row={row}
                 overview={overview}
                 disabled={!overview.enforced}
+                mayOpen={!parentUnknown}
                 onChange={(level) => set(group, [row], level)}
               />
             </li>

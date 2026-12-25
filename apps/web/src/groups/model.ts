@@ -17,9 +17,21 @@ export const levelKey = {
 
 /** What can be chosen: a level, or that a subproject follows its parent. */
 export type Choice = Level | "parent";
-/** Everyone, the built-in group of all people, has Edit at most. */
-export const levelsFor = ({ builtIn }: Pick<Group, "builtIn">) =>
-  levels.filter((level) => !builtIn || level !== "admin");
+/**
+ * Everyone, the built-in group of all people, has Edit at most. An Admin who
+ * is not the workspace owner cannot raise it from None (`mayOpen`).
+ */
+export const levelsFor = (
+  { builtIn }: Pick<Group, "builtIn">,
+  now: Level = "none",
+  mayOpen = true,
+) =>
+  levels.filter(
+    (level) =>
+      !builtIn ||
+      level === "none" ||
+      (level !== "admin" && (mayOpen || now !== "none")),
+  );
 
 export const everyoneOf = ({ groups }: Overview) =>
   groups.find(({ builtIn }) => builtIn);
@@ -36,6 +48,7 @@ export const ruleText = {
   perProject: "groups.perProject",
   projects: "groups.projectsHint",
   open: "groups.openRow",
+  alone: "groups.onlyYou",
 } as const;
 
 export type ProjectRow = Overview["projects"][number] & {
@@ -211,6 +224,13 @@ export function hiddenFrom(row: ProjectRow, { people, groups }: Overview) {
     ({ handle, owner, disabled }) => !owner && !disabled && !inside.has(handle),
   );
 }
+
+/**
+ * One person has the workspace alone: that a project is hidden is no news
+ * then, and no warning. One sentence says it for all of them.
+ */
+export const isAlone = ({ people }: Overview) =>
+  people.filter(({ disabled }) => !disabled).length === 1;
 
 /** What a group can do, in numbers. */
 export function countLevels(group: Group, rows: ProjectRow[]) {

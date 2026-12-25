@@ -228,6 +228,10 @@ it("tells what a change does to the other groups", () => {
 it("offers Everyone no Admin", () => {
   expect(levelsFor({ builtIn: true })).toEqual(["edit", "view", "none"]);
   expect(levelsFor({ builtIn: false })[0]).toBe("admin");
+  // An Admin may lower it, and never raise it from None.
+  expect(levelsFor({ builtIn: true }, "none", false)).toEqual(["none"]);
+  expect(levelsFor({ builtIn: true }, "view", false)).toHaveLength(3);
+  expect(levelsFor({ builtIn: false }, "none", false)).toHaveLength(4);
 });
 
 it("finds every typed word, without accents and capitals", () => {

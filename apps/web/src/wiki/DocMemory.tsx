@@ -2,7 +2,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { formatDate } from "@zack/i18n";
 import { type FormEvent, useEffect, useState } from "react";
-import { useRights } from "../groups/rights";
+import { useMayEditIn, useRights } from "../groups/rights";
 import { type Language, type PlainKey, useLanguage, useT } from "../i18n";
 import { errorText, op, opKey } from "../lib/api";
 import { inputLimit } from "../lib/limits";
@@ -50,7 +50,7 @@ export function DocMemoryTop({ doc }: { doc: DocDetail }) {
   const { list: projects } = useProjects();
 
   const { mayEdit } = useRights();
-  const edits = mayEdit(doc.project);
+  const edits = useMayEditIn(doc.project);
   const targets = projects.filter((p) => mayEdit(p.slug));
   const [busy, setBusy] = useState<string | null>(null);
   const [editingStand, setEditingStand] = useState(false);
@@ -584,7 +584,7 @@ export function DocMemoryBottom({ doc }: { doc: DocDetail }) {
   const t = useT();
   const client = useQueryClient();
   const me = useMe();
-  const edits = useRights().mayEdit(doc.project);
+  const edits = useMayEditIn(doc.project);
   const [verlauf, setVerlauf] = useState(doc.verlauf);
   const [olderCount, setOlderCount] = useState(doc.olderVerlaufCount);
   const [loadingOlder, setLoadingOlder] = useState(false);

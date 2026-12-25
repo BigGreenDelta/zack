@@ -15,7 +15,13 @@ import { PageTabs } from "../ui/PageTabs";
 import { toast } from "../ui/Toast";
 import { GroupPane } from "./GroupPane";
 import { landFocus } from "./land-focus";
-import { type Group, type GroupsPlace, groupsQuery, ruleText } from "./model";
+import {
+  type Group,
+  type GroupsPlace,
+  groupsQuery,
+  isAlone,
+  ruleText,
+} from "./model";
 import { ProjectAccess } from "./ProjectAccess";
 import { ProjectsOverview } from "./ProjectsOverview";
 import { BackToList, ListButton, twoPanes } from "./panes";
@@ -127,6 +133,11 @@ export function GroupsScreen({
         />
         {tab === "groups" && data.enforced && group && create}
       </div>
+      {isAlone(data) && (
+        <p className="max-w-[72ch] text-body text-pretty text-text">
+          {t(ruleText.alone)}
+        </p>
+      )}
       {tab === "groups" && (
         <p className="max-w-[72ch] text-meta text-pretty text-text-2">
           {t(ruleText.group)} {!own && t(ruleText.firstGroup)}
