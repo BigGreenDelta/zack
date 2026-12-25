@@ -156,3 +156,45 @@ it("checks a page again after a new history entry, once", async () => {
   await night(5);
   expect(calls).toHaveLength(2);
 });
+
+describe("calls at the same time", () => {
+  const peak = async () => {
+    for (const [slug, title] of [
+      ["glaze", "Glaze recipes"],
+      ["van", "Delivery van"],
+      ["fair", "Spring fair"],
+      ["clay", "Clay supplier"],
+    ]) {
+      await page(slug, title, "In use.");
+      await remember(0, slug, "In use.");
+    }
+    let running = 0;
+    let most = 0;
+    const calls = model({
+      check: async () => {
+        most = Math.max(most, ++running);
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        running--;
+        // One failed answer must not keep its place.
+        if (calls.length === 1) throw new Error("down");
+        return supported;
+      },
+    });
+    const run = await night(1);
+    expect(run.factCheck?.queued).toBe(4);
+    expect(calls).toHaveLength(4);
+    return most;
+  };
+
+  it("are all sent at once by default", async () => {
+    expect(await peak()).toBe(4);
+  });
+  it("stay within ZACK_AI_UPKEEP_PARALLEL", async () => {
+    vi.stubEnv("ZACK_AI_UPKEEP_PARALLEL", "1");
+    expect(await peak()).toBe(1);
+  });
+  it("ignore a value that is no whole number above zero", async () => {
+    vi.stubEnv("ZACK_AI_UPKEEP_PARALLEL", "0");
+    expect(await peak()).toBe(4);
+  });
+});

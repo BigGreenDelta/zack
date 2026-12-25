@@ -32,6 +32,7 @@ import {
   memoryModelAvailable,
   runMemoryJob,
 } from "../ai/memory.ts";
+import { inUpkeepSlot } from "../ai/upkeep-slots.ts";
 import { type Db, resultRows, writeTransaction } from "../db/index.ts";
 import { suggestionHadCard } from "../db/page-card-rows.ts";
 import * as s from "../db/schema.ts";
@@ -706,11 +707,8 @@ function queueModelWork(ctx: RunContext, work: ModelWork, manual: boolean) {
   const day = workspaceDay(ctx);
   ctx.afterCommit.push(async (db: Db) => {
     // A provider or schema failure is a result too: "failed".
-    const result = await runMemoryJob(
-      db,
-      work.job,
-      work.input,
-      memoryModel(ctx),
+    const result = await inUpkeepSlot(() =>
+      runMemoryJob(db, work.job, work.input, memoryModel(ctx)),
     ).catch(() => null);
     await writeTransaction(db, async (tx) => {
       const at = (ctx.clock?.() ?? ctx.now).toISOString();
