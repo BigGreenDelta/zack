@@ -69,15 +69,20 @@ Agent-facing responses are in English. Use `prime.recipientLanguage` for the
 agent’s person. `search`, `actor.list` and the person rows in `prime --names`
 include `recipientLanguage` for other people.
 
-A project can be hidden from people who are not in one of its groups. Only
-the workspace owner, in person, manages this, in the browser or with
-`group.list`, `group.create`, `group.rename`, `group.delete`,
-`group.member` and `group.project`. `access.explain` tells the owner who
+A new project is hidden: only the workspace owner sees it until a group, or the
+built-in group Everyone, gets a level in it. The levels are view, edit and
+admin; `project.get` and `project.list` say the caller's own as `level`. Edit
+changes the content; admin also changes the project itself, its custom fields
+and its groups. The workspace owner, in person, manages groups in the browser or
+with `group.list`, `group.create`, `group.rename`, `group.delete` and
+`group.member`. `group.project` gives a group its level in a project, for the
+owner and for an Admin of that project; `access.explain` tells them who
 sees a project and why. Agents cannot call these. An agent sees what its
 person sees, or only the projects its person chose for it: `me` then lists
-them under `projects`, with view or edit. It writes only there. People choose
-with `access.projects` and `access.limit`, or in the browser under Agents.
-A hidden project answers as if it did not exist. A write that
+them under `projects`, with view or edit. It writes only there, and never has
+admin, except an agent of the workspace owner without projects of its own.
+People choose with `access.projects` and `access.limit`, or in the browser under
+Agents. A hidden project answers as if it did not exist. A write that
 would show a hidden project, or a task or page from one, to everyone is refused
 and names the projects; only the owner can repeat it with `openToEveryone`.
 Moving a project so that other people see it than before is also for the owner.

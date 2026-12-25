@@ -849,9 +849,10 @@ const naming = (edges: Map<string, Edge[]>) => {
          where v.key in ('id', 'taskId', 'projectId', 'project', 'contactId', 'assetId', 'of') and v.value is not null
        union all select unnest(acl_projects) from event
          where kind = 'inbox_item' and id = (x->'meta'->>'eventId')::uuid $$`,
-    `create or replace function acl.names_hidden(kind text, x jsonb) returns boolean language plpgsql stable security definer set search_path = public, pg_temp as $$ begin
-       if cardinality(acl.projects(1)) = 0 then return false; end if;
-       return exists (select 1 from acl.named(kind, x) n where not exists (
+    `create or replace function acl.names_hidden(kind text, x jsonb) returns boolean language plpgsql stable security definer set search_path = public, pg_temp as $$
+       declare names uuid[] := array(select acl.named(kind, x)); begin
+       if names = '{}' or cardinality(acl.projects(1)) = 0 then return false; end if;
+       return exists (select 1 from unnest(names) n where not exists (
          select 1 from project where id = n and id not in (select acl.below_project(1))
          ${known.map((table) => `union all select 1 from ${table} where id = n and id not in (select acl.below_${table}(1))`).join(" ")})); end $$`,
     ...Object.entries(inside)

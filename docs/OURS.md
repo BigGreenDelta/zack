@@ -27,14 +27,25 @@ At startup the author's migrations run first and ours right after, under the sam
 
 ## Hidden projects
 
-PostgreSQL itself hides projects from people and agents who may not see them. Nothing is closed as long as no group has a project. The workspace owner sets up groups in the browser: Settings, Workspace, Groups.
+PostgreSQL itself hides projects from people and agents who may not see them. A new project is hidden: only the workspace owner sees it until a group gets a level in it, or Everyone does. The answer to creating a project says who sees it. The workspace owner sets up groups in the browser: Settings, Workspace, Groups.
+
+| May do in the project | View | Edit | Admin |
+| --- | --- | --- | --- |
+| Read tasks and pages, suggest changes | yes | yes | yes |
+| Create and change tasks and pages, set values of fields, set the project's status | no | yes | yes |
+| Rename the project, change its settings and its place | no | no | yes |
+| Add, change and archive custom fields | no | no | yes |
+| Archive, restore and delete the project, create subprojects | no | no | yes |
+| Choose which groups have it, with which level | no | no | yes |
 
 | What                        | Where                                                                    |
 | --------------------------- | ------------------------------------------------------------------------ |
 | Who may see what            | `ours_group`, `ours_group_member`, `ours_group_project`, `ours_agent_set`, `ours_agent_project` |
 | The rules                   | `packages/core/src/acl/install.ts`, rebuilt at every start, after both migration folders |
 | The caller of one operation | `packages/core/src/acl/identity.ts`, called in `ops/index.ts`             |
-| Changing groups             | `packages/core/src/ops/groups.ts`, for the workspace owner in person, never through an agent |
+| Which level an operation needs | the lists in `packages/core/src/acl/needs.ts`; the words of a refusal in `acl/words.ts` |
+| Who has which level         | `acl.levels` in `install.ts`, read through `packages/core/src/acl/levels.ts` |
+| Changing groups and levels  | `packages/core/src/ops/groups.ts`, for a person, never through an agent  |
 | After every write           | `packages/core/src/acl/rights.ts`, called in `ops/index.ts`: who gained or lost a project |
 | An agent's projects         | `packages/core/src/ops/agent-projects.ts`: chosen on the connect screen or the Agents page |
 | What such an agent may write | the list in `packages/core/src/acl/agents.ts`                            |
@@ -43,11 +54,21 @@ PostgreSQL itself hides projects from people and agents who may not see them. No
 | A limited token for a bot   | `packages/core/src/acl/tokens.ts`, `apps/web/src/agents/BotToken.tsx`     |
 | Tests                       | `packages/core/test/hidden-projects`: every operation, called by people who may not see a project |
 
-- A project without a group is open to everyone. A subproject's own groups replace its parent's. The workspace owner sees everything.
+- Everyone is a built-in group: all active people are in it. It cannot be renamed, deleted or given members, and its level is None, View or Edit, never Admin. It is a row of `ours_group` with a fixed id (`everyoneId` in `schema-ours.ts`) and no rows in `ours_group_member`. The names Everyone and Alle are taken.
+- A person has the highest level of Everyone and of their groups. The workspace owner has Admin everywhere.
+- A project follows its parent until it has a setting of its own. The first one replaces all of the parent's, so set every group that should keep it. With the level "parent" a project follows again. A project with no setting up to the top is hidden.
+- An agent has Edit at most. Only an agent of the workspace owner without projects of its own can do what the owner can, except what is for people only: levels and groups.
+- Only the workspace owner in person creates, renames and deletes groups, chooses their members and raises Everyone from None. An Admin gives existing groups a level, and may lower Everyone. An Admin cannot leave a project without a group that has Admin and somebody in it; only the owner can.
+- A project is created by the workspace owner, a subproject also by an Admin of its parent.
+- Everything without a project (loose tasks, clients, playbooks, meetings) has no level and is open to all, as before.
+- A refusal says which level is missing, and who can give it. It says nothing about a project the caller cannot see: that answers as if it did not exist.
+- A new write of the author's must go on a list in `acl/needs.ts`. `needs.test.ts` fails until it is there, and names it. The database decides whatever the list says; the list refuses early and with the project's name. `levels-*.test.ts` calls every operation at each level and compares both.
+- What a level protects, the database checks per row: any column of `project` except those of the status and the last activity needs Admin (`lively` in `install.ts`), and so does every row of a table in `settings`. A new column of the author's on `project` needs Admin until it is added there. Undo follows the same check.
+- A person who only views can suggest a change to a page, like an agent. Suggestions and reports go to the page's owner if that person may edit it, else to the workspace owner. An open question stays in the inbox of someone who lost Edit; they can clear the card, not answer it.
 - A write that would make a closed project, or anything in it, visible to everyone is refused and names the projects. This holds for every operation, an undo too: the database notes each row that leaves the closed projects (`opening` in `install.ts`). The workspace owner repeats the call with `openToEveryone: true`, which every write accepts; the browser asks first. Nobody else can.
-- So a member cannot move a task or page from a closed project to an open one. Between closed projects, and from an open to a closed one, they can.
-- Moving a project so that other people see it than before, more or fewer, is for the workspace owner. So is undoing such a move.
-- "In person" means no agent, no agent connection, no Slack and nothing an agent prepared. A personal token of the owner counts as the owner: a script or an agent that was given this token can change groups. Do not give it to an agent.
+- "Closed" means that Everyone has None. So a member cannot move a task or page out of such a project to a place without one, or to a project that Everyone sees. Between projects they can edit, and from an open to a closed one, they can.
+- Moving a project needs Admin in it and in its new parent. If other people would see it than before, more or fewer, only the workspace owner can. The same holds for undoing the move.
+- "In person" means no agent, no agent connection, no Slack and nothing an agent prepared. A personal token of the owner counts as the owner: a script or an agent that was given this token can change groups, and one of an Admin can change levels. Do not give it to an agent.
 - For a chat bot, a person makes a token with "Only my inbox" on the Agents page. It reads that person's inbox and answers in their name, and ends after 90 days (one year at most) or with "End now". It is refused everywhere else: `authenticateToken` rejects it unless the caller asks for limited tokens, and only `/api/v1/op/<name>` does. A new address is closed to it without any change.
 - What such a token may call is the list `presets` in `acl/tokens.ts`. It sees only what is open: `inbox.list` without `cleared`, and `request.list` only with `open` set to true and no other field than `id`, `before` and `limit`. A task or page it can read only while an open inbox item is about it. It cannot give a credential or approve the release of a key. It can approve every other request in the inbox.
 - What a stolen token is worth: the text of that person's open items, the names of the keys on an open key review, and answers in their name. An answer is free text to an agent that has the person's rights, so a thief can steer that agent through an open question ("look at page X and quote it"). That is the purpose of the token and cannot be closed. End a lost token at once.
@@ -55,7 +76,7 @@ PostgreSQL itself hides projects from people and agents who may not see them. No
 - An older image refuses such a token, because it is one character longer than the author's.
 - Every change of rights is in the history of the workspace owner, and not of the owner's agents. It ends the open live streams and waits of the people concerned, so they load everything again.
 - Someone from whom nothing is hidden also reads old history entries whose project is no longer known. Someone from whom a project is hidden does not.
-- An agent sees what its person sees, or only the projects its person chose. It never has more than its person, whatever was chosen. The workspace owner can take projects away from anybody's agent, not add any.
+- An agent sees what its person sees, or only the projects its person chose (`me` names them, archived ones too). It never has more than its person, whatever was chosen. The workspace owner can take projects away from anybody's agent, not add any.
 - The choice belongs to the agent, so all its connections and tokens share it. It works at once, also for open streams and waits.
 - An agent with projects of its own may write only with the operations listed in `acl/agents.ts`. A new operation of the author's is refused for it until it is added there. Content without a project (loose tasks, clients, playbooks) it can read, not change.
 - Pushes, Slack messages, chat, digests and AI jobs follow the groups. The server asks `mayRead` before it tells someone, and reads with `readFor` as the person it works for.
@@ -78,8 +99,10 @@ PostgreSQL itself hides projects from people and agents who may not see them. No
 - An answer never carries the id of a hidden record another one points at: the columns in `pointers` come back as null.
 - The rules add two columns to the author's `event` table, `acl_refs` and `acl_projects`.
 - The database login must be a superuser, as in the usual container. Otherwise the start stops and prints the statements a superuser has to run once. They count for one database, not for the whole server: after a restore into a new database, run them there again.
-- `ZACK_ACL=off` starts without the rules, as an emergency exit. It refuses to start while a group or an agent with projects of its own exists.
-- An image from before the rules still starts on the same database, but it shows every project to everyone.
+- `ZACK_ACL=off` starts without the rules, as an emergency exit: no levels, everybody may do everything. It refuses to start while a project is hidden from anybody, or an agent has projects of its own. With None as the default this means: raise Everyone in each project first, unless the workspace owner is alone.
+- Careful with an older image on the same database. One from before the rules shows every project to everyone. One with the rules but without levels takes a project without any setting as open to everyone, and Admin as View. To go back, restore the backup from before the update.
+- The migration to levels (`0007_everyone.sql`) hides every project that had no group from all but the workspace owner. Projects with a group stay as they were. Nothing becomes visible to more people. An existing group with the name Everyone or Alle gets the first characters of its id at the end of its name. A backup from before it goes the same way when it is restored.
+- The author's own tests expect that everybody may do everything: `db/testing.ts` replaces `acl.standard()` for them in one place. Tests of the rules take that back with `hideProjects`. The demo data shares its projects in `scripts/share-demo.ts`.
 - A start with nothing to migrate replaces the rules in one step, so another server on the same database keeps working. A start that migrates takes them off first: stop the other server before it.
 - Before you restore a dump on a new server, run `create role zack_member nologin;`.
 
