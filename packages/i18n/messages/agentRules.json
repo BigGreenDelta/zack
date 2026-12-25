@@ -1,0 +1,35 @@
+{
+  "agentRules.title": {
+    "en": "Our rules for agents",
+    "de": "Unsere Regeln für Agents"
+  },
+  "agentRules.hint": {
+    "en": "Every agent reads this at the start of a session, also agents limited to some projects. Write nothing here that they must not know.",
+    "de": "Jeder Agent liest das zu Beginn einer Sitzung, auch Agents mit nur einigen Projekten. Schreib nichts hinein, was sie nicht wissen dürfen."
+  },
+  "agentRules.placeholder": {
+    "en": "For example: Write dates as 2026-12-10. Ask before a release.",
+    "de": "Zum Beispiel: Schreib Daten als 2026-12-10. Frag vor einem Release."
+  },
+  "agentRules.count": {
+    "en": "{used} of {limit} characters",
+    "de": "{used} von {limit} Zeichen"
+  },
+  "agentRules.save": { "en": "Save rules", "de": "Regeln speichern" },
+  "agentRules.saved": {
+    "en": "Rules for agents saved",
+    "de": "Regeln für Agents gespeichert"
+  },
+  "agentRules.budgetHint": {
+    "en": "Monthly budget and models of Zack’s own analyses.",
+    "de": "Monatsbudget und Modelle für Zacks eigene Auswertungen."
+  },
+  "agentRules.history": {
+    "en": "changed the rules for agents",
+    "de": "hat die Regeln für Agents geändert"
+  },
+  "agentRules.historyRemoved": {
+    "en": "removed the rules for agents",
+    "de": "hat die Regeln für Agents entfernt"
+  }
+}

@@ -262,6 +262,13 @@ export function describe(
   };
 
   if (event.keys) return describeKey(event, event.keys, lookup, language);
+  if (event.entity === "workspace_settings" && "agentRules" in row)
+    return {
+      text: t(
+        row.agentRules ? "agentRules.history" : "agentRules.historyRemoved",
+      ),
+      detail: str(row.agentRules) || undefined,
+    };
   if (event.entity === "workspace_settings")
     return { text: t("webHistory.workspaceLanguageChanged") };
   if (

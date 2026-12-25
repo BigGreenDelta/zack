@@ -91,12 +91,13 @@
   },
   {
     "side": "web",
-    "reason": "Ours: groups and rights are changed in the browser only. The native client follows them, it has no screen for them.",
+    "reason": "Ours: groups, rights and the rules for agents are changed in the browser only. The native client follows them, it has no screen for them.",
     "items": [
       "route /groups",
       "operation access.explain",
       "operation access.limit",
       "operation access.projects",
+      "operation agent.rules",
       "operation group.create",
       "operation group.delete",
       "operation group.list",

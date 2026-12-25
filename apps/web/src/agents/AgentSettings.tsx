@@ -1,4 +1,6 @@
-import { useId, useState } from "react";
+import { useLocation } from "@tanstack/react-router";
+import { useEffect, useId, useState } from "react";
+import { backgroundAiHash } from "../agent-rules/AgentRules";
 import { type PlainKey, useT } from "../i18n";
 import { useAreaOn } from "../shell/areas";
 import { useMe } from "../shell/data";
@@ -43,9 +45,18 @@ export function AgentSettings() {
       (tab.id !== "background" || me.role === "owner"),
   );
   const [chosen, setChosen] = useState<Tab>("tokens");
+  // Opened from the workspace settings: this tab, in sight.
+  const linked = useLocation({
+    select: ({ hash }) => hash === backgroundAiHash,
+  });
+  useEffect(() => {
+    if (!linked) return;
+    setChosen("background");
+    document.getElementById(backgroundAiHash)?.scrollIntoView();
+  }, [linked]);
   const tab = shown.find((item) => item.id === chosen) ?? shown[0];
   return (
-    <div className="flex flex-col gap-3">
+    <div id={backgroundAiHash} className="flex scroll-mt-24 flex-col gap-3">
       {shown.length > 1 && (
         <PageTabs
           label={t("webAgents.settings")}
