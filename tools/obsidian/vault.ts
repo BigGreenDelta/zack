@@ -111,7 +111,8 @@ export async function readVault(root: string): Promise<Vault> {
   return vault;
 }
 
-const image = /\.(?:png|jpe?g|gif|svg|webp|bmp|avif)$/i;
+/** Not `svg`: Zack sends every file as plain bytes, and browsers draw no SVG from that. */
+const image = /\.(?:png|jpe?g|gif|webp|bmp|avif)$/i;
 export const isImage = (path: string) => image.test(path);
 
 const add = (map: Map<string, string[]>, name: string, path: string) => {

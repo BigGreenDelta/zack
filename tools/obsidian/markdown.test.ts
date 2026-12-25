@@ -86,6 +86,21 @@ it("undoes every step for text made of awkward pieces", () => {
   expect(whole).toBeLessThan(200);
 });
 
+it("leaves a callout head in the middle of a quote as text", () => {
+  const links = {
+    resolve: () => undefined,
+    noteName: () => undefined,
+    fileName: () => undefined,
+  };
+  const note =
+    "> Water early.\n> [!gap] Not measured\n\n> [!gap] Not measured\n\n> a\n> > [!gap] Inside\n";
+  const { page, kept } = convertNote(note, "T", "T.md", "t", links, true);
+  expect(page).toBe(
+    "> Water early.\n> [!gap] Not measured\n\n> [!NOTE]\n> **Not measured**\n\n> a\n> > [!NOTE]\n> > **Inside**\n",
+  );
+  expect(restorePage(page, kept, links)).toBe(note);
+});
+
 it("reads and changes properties", () => {
   const head =
     "---\ntitle: 'It''s'\ntags: [\"a, b\", '#c']\nlist:\n- x\n- \"y: z\"\nurl: https://example.com/#x\nn: 1 # note\n---\n";

@@ -35,6 +35,7 @@ Two more words for `import`: `--allow-archive` and `--final`, see below.
 | `[[Nothing]]`                             | The same text, escaped, so Zack does not report a broken link         |
 | `![[image.png\|300]]`                     | The uploaded image with its width                                     |
 | `![[Note]]`, `![[file.pdf]]`              | A link to the page or file                                            |
+| `![[drawing.svg]]`                        | A link to the file: Zack shows no SVG pictures                        |
 | Callouts                                  | Zack's five kinds; the title is a bold first line                     |
 | Files no note links to (canvas, base ...) | Uploaded and listed on their folder's page                            |
 | `%% comments %%`, `^block-ids`, maths     | Shown as written                                                      |

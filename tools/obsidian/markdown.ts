@@ -316,10 +316,20 @@ const native = /^(?:note|tip|important|warning|caution)$/i;
 const calloutHead =
   /^((?:[ \t]*>[ \t]?)+)\[!([^\]\r\n]+)\]([+-]?)([^\r\n]*)(?=(\r?\n[ \t>]*[^\s>])?)/gm;
 
+const quoteDepth = (line: string) =>
+  /^[ \t>]*/.exec(line)?.[0].replace(/[^>]/g, "").length ?? 0;
+
 /** Zack has five callouts without a title: the title becomes a bold line. */
 function convertCallouts(text: string, kept: [string, string][]) {
   return replaceOutsideCode(text, calloutHead, (match) => {
     const [whole, quote, type, fold, rest, more] = match;
+    // In the middle of a quote it is text, in Obsidian and in Zack.
+    const before = text.lastIndexOf("\n", match.index - 2) + 1;
+    if (
+      match.index &&
+      quoteDepth(text.slice(before, match.index)) >= quoteDepth(quote)
+    )
+      return whole;
     if (native.test(type) && !fold && !rest.trim()) return whole;
     const name = type.split("|")[0].trim();
     const title =
@@ -458,7 +468,7 @@ export function convertNote(
       const size = /^(.*?)\\?\|(\d+)(?:x\d+)?$/.exec(g.label);
       return g.bang && found.image
         ? `![${size?.[1] ?? g.label}](/api/v1/files/${found.id}${size ? ` "=${size[2]}"` : ""})`
-        : `[${g.label}](/api/v1/files/${found.id})`;
+        : `[${g.label || (g.bang ? escapeLabel(baseName(name)) : "")}](/api/v1/files/${found.id})`;
     };
     const out = convert();
     // Only what the way back looks at needs a note of what it was.
