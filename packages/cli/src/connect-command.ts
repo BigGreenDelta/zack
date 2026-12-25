@@ -35,7 +35,10 @@ function stopConnection(state: keyof typeof terminal, json: boolean) {
   process.exitCode = 2;
 }
 
-const finishTimeout = 24_000;
+/** Agents' shells often stop a command after 30 seconds: end before that. */
+export const finishLimit = 24_000;
+// The test of this limit sets a shorter one.
+const finishTimeout = Number(process.env.ZACK_FINISH_TIMEOUT_MS) || finishLimit;
 
 /**
  * `zack login` signs in; `zack connect` also sets up the CLI, skill and MCP
