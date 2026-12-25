@@ -12,6 +12,8 @@ const kinds: Record<string, string> = {
   project: "subprojects",
 };
 const takenBack = new Error("Only tried.");
+/** What the caller reads where the database still finds a key (ops/index.ts). */
+export const stillNamed = "Other records depend on this change.";
 
 /**
  * Some rows outlive the project or asset they belong to: the deletion clears
@@ -53,8 +55,12 @@ export async function keepClosed<T>(
         });
         throw takenBack;
       })
-      // Whatever else stops the deletion, the preview itself reports.
-      .catch(() => undefined);
+      // What the caller does not see, only trying finds. Whatever else stops
+      // the deletion, the preview itself reports.
+      .catch((error) => {
+        const code = (error?.cause ?? error)?.code;
+        if (code === "23503" || error?.message === stillNamed) refusal = error;
+      });
     if (refusal) throw refusal;
     return run(db, input, false);
   }
@@ -97,7 +103,9 @@ async function refuseShown(db: Db, wins: string, name: string) {
             select 'project:' || slug from project union all select 'asset:' || id from asset union all select 'idea:' || id from idea))
           or (t.contact_id is null and was.contact_id is not null and not exists (select 1 from asset where id = was.contact_id))
           or (t.source_id is null and was.source_id is not null and not exists (select 1 from source where id = was.source_id))
-      ) select distinct id as ref from lost where not id = any(acl.out_of_sight(who, 'win', array[id])) order by 1`),
+      ), still as materialized (
+        select who, acl.out_of_sight(who, 'win', array_agg(id)) as ids from lost group by who
+      ) select distinct id as ref from lost join still using (who) where not id = any(ids) order by 1`),
   );
   refuse(
     "This would show content to people who cannot see it now.",

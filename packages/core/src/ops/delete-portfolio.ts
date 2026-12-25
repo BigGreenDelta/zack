@@ -1,6 +1,6 @@
 import { and, eq, inArray, isNull, notInArray, or, sql } from "drizzle-orm";
 import { z } from "zod";
-import { releaseUnseen } from "../acl/unseen.ts";
+import { detachUnseen, releaseUnseen } from "../acl/unseen.ts";
 import { readAreas } from "../areas.ts";
 import { recordIsVisible, requireRecordChange } from "../db/record-areas.ts";
 import * as s from "../db/schema.ts";
@@ -218,6 +218,8 @@ export async function planProjectReferences(
     deps,
     target && `project:${target.slug}`,
   );
+  if (target)
+    plan.quietly(() => detachUnseen(ctx, "project", [...slugs.keys()], target));
   await removePendingSuggestions(ctx, plan, deps.suggestions);
   // Meetings stay; their filing follows the move or is cleared, each in its
   // owner's history with its source. Only meetings the caller may see are

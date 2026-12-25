@@ -1,4 +1,5 @@
 import {
+  and,
   eq,
   getTableColumns,
   getTableName,
@@ -12,7 +13,9 @@ import * as s from "../db/schema.ts";
 import { conflict } from "../errors.ts";
 import type { Entity, Row } from "../events.ts";
 import type { RunContext } from "../ops/define.ts";
+import { stillNamed } from "./deletions.ts";
 import { asServer } from "./identity.ts";
+import { memberRole, unknown } from "./install.ts";
 
 /**
  * Before a project, asset or idea goes for good: the connections and wins that
@@ -81,7 +84,11 @@ const naming: { [E in Entity]?: [Entity, Named, string][] } = {
   idea: [["task", s.task, "ideaId"]],
   experiment: [["task", s.task, "experimentId"]],
   playbook: [["experiment", s.experiment, "playbookId"]],
-  project: [["idea", s.idea, "promotedProjectId"]],
+  project: [
+    ["idea", s.idea, "promotedProjectId"],
+    ["timeline", s.timelineEntry, "projectId"],
+    ["task", s.task, "projectId"],
+  ],
   doc: [
     ["task", s.task, "playbookDocId"],
     ["routine", s.routine, "playbookDocId"],
@@ -102,25 +109,67 @@ const removable = new Set<Entity>(["win", "portfolio_suggestion", "timeline"]);
  * and tell of it. It lets go, or is removed where it cannot be without. A row
  * that somebody could read only then is removed too, or, when more hangs on
  * it, still stops the deletion. What the caller sees is the caller's to clear.
+ *
+ * With a target, what is in a project goes there, as the visible content does.
  */
 export async function detachUnseen(
   ctx: Pick<RunContext, "db" | "audit">,
   entity: Entity,
   ids: string[],
+  target?: Row<"project">,
 ) {
-  if (!ids.length || !naming[entity]) return;
+  const keys = (naming[entity] ?? [])
+    .filter(([, , field]) => !target || field === "projectId")
+    .map(([kind, table, field]) => {
+      const column = getTableColumns(table)[field] as AnyPgColumn;
+      return { kind, table, field, column };
+    });
+  if (!ids.length || !keys.length || !(await isLimited(ctx.db))) return;
+  // One question for all keys: undoing many creations comes here for each.
+  const find = async () =>
+    resultRows<{ key: string; id: string }>(
+      await ctx.db.execute(
+        sql.join(
+          keys.map(
+            ({ table, field, column }) =>
+              sql`select ${`${getTableName(table)}.${field}`}::text as key, ${table.id}::text as id from ${table} where ${column} = any(${`{${ids.join(",")}}`}::uuid[])`,
+          ),
+          sql` union all `,
+        ),
+      ),
+    );
+  const all = await asServer(ctx.db, find);
+  if (!all.length) return;
+  const seen = new Set((await find()).map(({ key, id }) => key + id));
   const audit = ctx.audit.sibling(true);
-  for (const [kind, table, field] of naming[entity]) {
-    const column = getTableColumns(table)[field] as AnyPgColumn;
-    const find = async () =>
-      (await ctx.db
+  for (const { kind, table, field, column } of keys) {
+    const unseen = all
+      .filter(({ key, id }) => !seen.has(key + id))
+      .filter(({ key }) => key === `${getTableName(table)}.${field}`)
+      .map(({ id }) => id);
+    if (!unseen.length) continue;
+    await asServer(ctx.db, async () => {
+      // The key before may have taken it already.
+      const rows = (await ctx.db
         .select()
         .from(table)
-        .where(inArray(column, ids))) as Row<Entity>[];
-    const seen = new Set((await find()).map(({ id }) => id));
-    await asServer(ctx.db, async () => {
-      const rows = (await find()).filter(({ id }) => !seen.has(id));
+        .where(
+          and(inArray(table.id, unseen), inArray(column, ids)),
+        )) as Row<Entity>[];
       if (!rows.length) return;
+      if (target) {
+        for (const row of rows)
+          await audit.update(kind, row, {
+            projectId: target.id,
+            ...(kind === "task" && {
+              side:
+                target.tier === "produkt"
+                  ? ((row as Row<"task">).side ?? "produkt")
+                  : null,
+            }),
+          } as object);
+        return;
+      }
       if (column.notNull) {
         for (const row of rows) await audit.remove(kind, row);
         return;
@@ -162,11 +211,27 @@ export async function detachUnseen(
             }))
               await audit.remove("inbox_item", card);
           await audit.remove(kind, row);
-        } else conflict("Other records depend on this change.");
+        } else conflict(stillNamed);
       }
     });
   }
-  await asServer(ctx.db, () =>
-    audit.flush("Moved what else named a deleted record."),
+  await asServer(ctx.db, async () => {
+    const entry = await audit.flush("Moved what else named a deleted record.");
+    // A row can be hidden because it names a project that is gone. No project
+    // is left to hide the entry then: only who sees everything reads it.
+    if (entry)
+      await ctx.db.execute(
+        sql`update event set acl_projects = acl_projects || ${unknown}::uuid where id = ${entry.id}`,
+      );
+  });
+}
+
+/** Whether anything is hidden from who runs this step (identity.ts). */
+async function isLimited(db: Db) {
+  const [row] = resultRows<{ limited: boolean }>(
+    await db.execute(
+      sql`select current_setting('role') = ${memberRole} and coalesce(current_setting('zack.hidden', true), '') not in ('', '{}') as limited`,
+    ),
   );
+  return row?.limited === true;
 }

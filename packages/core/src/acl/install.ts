@@ -96,7 +96,7 @@ const rights = [
   "ours_telegram_code",
 ];
 /** Stands for "some project, nobody knows which" in the history. */
-const unknown = "00000000-0000-0000-0000-000000000000";
+export const unknown = "00000000-0000-0000-0000-000000000000";
 /** What a project looks like, not what is in it: only its Admin changes these. */
 const settings = new Set(["ours_task_field"]);
 /** Columns of a project that daily work moves; all others need Admin. */
@@ -714,6 +714,10 @@ async function build(db: Db) {
        -- unless it names a project after all.
        select coalesce(array_agg(id), case tg_op when 'UPDATE' then new.acl_projects end, '{}') into new.acl_projects
          from (select id from project union select id from ours_deleted_project) p where id = any(found);
+       -- Undoing such an entry shows the same rows.
+       if tg_op = 'INSERT' and exists (select 1 from event where id = new.reverts_id and acl_projects @> '{${unknown}}') then
+         new.acl_projects := new.acl_projects || '${unknown}'::uuid;
+       end if;
        return new;
      end $$`,
     `drop trigger if exists acl_refs on public.event`,

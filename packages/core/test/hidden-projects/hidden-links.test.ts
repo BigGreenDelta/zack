@@ -162,14 +162,14 @@ const make = {
         })
         .returning()
     )[0].id,
-  suggestion: async (sourceId: string) => {
+  suggestion: async (sourceId: string, of = "project:vault") => {
     const [row] = await database.db
       .insert(s.portfolioSuggestion)
       .values({
         authorId: people.boss.id,
         recipientId: people.ann.id,
         op: "win.add",
-        input: { sentence: secret, of: "project:vault" },
+        input: { sentence: secret, of },
         base: {},
         title: secret,
         preview: secret,
@@ -517,4 +517,121 @@ it("refuses the owner a deletion that would show a win to somebody else", async 
   await op(boss, "win.remove", { id: gone });
   await op(boss, "asset.delete", { id: perch });
   await database.db.delete(s.win);
+});
+
+// Nobody can tell any more whose it was, so nobody else reads the entry either.
+it("does not show a suggestion for a project that is gone", async () => {
+  const { boss, fee, ann } = people;
+  for (const [slug, projectId] of [
+    ["mint", null],
+    ["sage", projects.heron],
+  ] as const) {
+    await share(slug, "Money");
+    const id = await make.source(projectId);
+    const suggestion = await make.suggestion(id, `project:${slug}`);
+    // Dismissed, it stays when its project goes.
+    await database.db
+      .update(s.portfolioSuggestion)
+      .set({ resolvedAt: "2026-06-10T09:00:00Z" })
+      .where(eq(s.portfolioSuggestion.id, suggestion.id));
+    await op(ann, "project.delete", { slug, content: "delete" });
+    const before = await rowOf(s.portfolioSuggestion, suggestion.id);
+    expect(before).toMatchObject({ sourceId: id });
+    const unread = async () => {
+      expect(await reads(fee, s.portfolioSuggestion)).not.toContain(secret);
+      const told = JSON.stringify(await history(fee));
+      expect(told).not.toContain(suggestion.id);
+      expect(told).not.toContain(secret);
+    };
+    await unread();
+    await op(fee, "source.delete", { id });
+    const row = await rowOf(s.portfolioSuggestion, suggestion.id);
+    // Let go, or removed with the source of a closed project.
+    if (projectId) expect(row).toBeUndefined();
+    else expect(row).toMatchObject({ sourceId: null });
+    await unread();
+    // Nor what the owner does with that entry.
+    const rest = await unseenEntry("source.delete");
+    await op(fee, "history.revert", await last(fee, "source.delete"));
+    await op(boss, "history.revert", rest);
+    expect(await rowOf(s.portfolioSuggestion, suggestion.id)).toEqual(before);
+    await unread();
+  }
+});
+
+/** Fee has the project; what is in it also hangs on something of vault. */
+it("deletes a project with an unseen event in it", async () => {
+  const inside = async (slug: string) => {
+    await op(people.fee, "project.create", {
+      slug,
+      name: slug,
+      parent: "heron",
+    });
+    const [row] = await database.db
+      .select()
+      .from(s.project)
+      .where(eq(s.project.slug, slug));
+    return row.id;
+  };
+  const taskId = (await make.task(projects.vault)).id;
+  for (const content of [undefined, "delete"] as const) {
+    const slug = `lake-${content ?? "empty"}`;
+    const projectId = await inside(slug);
+    // Ann could read it once it hangs on the task alone.
+    await deletes("project.delete", { slug, content }, [
+      [s.timelineEntry, await make.timeline({ projectId, taskId }), null],
+    ]);
+  }
+
+  // Moved, all of it follows as what Fee sees does.
+  const projectId = await inside("pond");
+  const ideaId = (await make.idea(projects.vault)).id;
+  const entry = await make.timeline({ projectId, taskId });
+  const task = await make.task(projectId, { ideaId, title: secret });
+  const before = [
+    await rowOf(s.timelineEntry, entry),
+    await rowOf(s.task, task.id),
+  ];
+  expect(await reads(people.fee, s.task)).not.toContain(secret);
+
+  // On its own Ann could read the task, and a whole task is not removed.
+  for (const dryRun of [true, false])
+    await expect(
+      op(people.fee, "project.delete", {
+        slug: "pond",
+        content: "delete",
+        dryRun,
+      }),
+    ).rejects.toThrow("Other records depend on this change.");
+
+  const move = { slug: "pond", content: "move", target: "heron" } as const;
+  const answers = [
+    await op(people.fee, "project.delete", { ...move, dryRun: true }),
+    await op(people.fee, "project.delete", move),
+  ];
+  const told = JSON.stringify([answers, await history(people.fee)]);
+  for (const id of [entry, task.id]) expect(told).not.toContain(id);
+  expect(await rowOf(s.timelineEntry, entry)).toMatchObject({
+    projectId: projects.heron,
+    taskId,
+  });
+  expect(await rowOf(s.task, task.id)).toMatchObject({
+    projectId: projects.heron,
+    ideaId,
+  });
+  for (const actor of [people.fee, people.ann]) {
+    expect(await reads(actor, s.task)).not.toContain(task.id);
+    expect(await reads(actor, s.timelineEntry)).not.toContain(entry);
+  }
+  const rest = await unseenEntry("project.delete");
+  await op(
+    people.fee,
+    "history.revert",
+    await last(people.fee, "project.delete"),
+  );
+  await op(people.boss, "history.revert", rest);
+  expect([
+    await rowOf(s.timelineEntry, entry),
+    await rowOf(s.task, task.id),
+  ]).toEqual(before);
 });
