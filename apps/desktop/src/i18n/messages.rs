@@ -148,7 +148,7 @@ pub fn bot_token_ends_in(l: Lang) -> &'static str { match l { Lang::En => "Ends 
 pub fn bot_token_ends() -> &'static str { bot_token_ends_in(lang()) }
 pub fn bot_token_inbox_in(l: Lang) -> &'static str { match l { Lang::En => "Only my inbox", Lang::De => "Nur meine Inbox" } }
 pub fn bot_token_inbox() -> &'static str { bot_token_inbox_in(lang()) }
-pub fn bot_token_inbox_detail_in(l: Lang) -> &'static str { match l { Lang::En => "For a chat bot. It reads your inbox and answers in your name. It cannot see passwords or keys, or release them.", Lang::De => "Für einen Chat-Bot. Er liest deine Inbox und antwortet in deinem Namen. Passwörter und Schlüssel kann er weder sehen noch freigeben." } }
+pub fn bot_token_inbox_detail_in(l: Lang) -> &'static str { match l { Lang::En => "For a chat bot. It reads your inbox and answers in your name. It sees the names of the keys an agent asks for, but no password or key itself, and cannot release any.", Lang::De => "Für einen Chat-Bot. Er liest deine Inbox und antwortet in deinem Namen. Er sieht die Namen der Schlüssel, um die ein Agent bittet, aber kein Passwort und keinen Schlüssel selbst, und kann nichts davon freigeben." } }
 pub fn bot_token_inbox_detail() -> &'static str { bot_token_inbox_detail_in(lang()) }
 pub fn bot_token_month_in(l: Lang) -> &'static str { match l { Lang::En => "30 days", Lang::De => "30 Tagen" } }
 pub fn bot_token_month() -> &'static str { bot_token_month_in(lang()) }

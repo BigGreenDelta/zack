@@ -10,17 +10,23 @@ import { getAuth, sessionIdentity } from "./auth.server";
  */
 const state = vi.hoisted(() => ({ runtime: undefined as unknown }));
 vi.mock("./runtime.server", () => ({ getRuntime: async () => state.runtime }));
+// Headers of the page itself, which only the running server can set.
+vi.mock("@tanstack/react-start/server", async (original) => ({
+  ...(await original<object>()),
+  setResponseHeaders: () => {},
+}));
 
 type Method = "GET" | "POST" | "DELETE";
 type Handler = (input: {
   request: Request;
   params: Record<string, string>;
+  next: () => Response;
 }) => Promise<Response>;
 const files = import.meta.glob<{
   Route: {
     options: { server?: { handlers?: Partial<Record<Method, Handler>> } };
   };
-}>("../routes/**/*.ts");
+}>("../routes/**/*.{ts,tsx}");
 
 const origin = "https://zack.example.test";
 let database: Awaited<ReturnType<typeof createTestDb>>;
@@ -113,15 +119,18 @@ const fillings: Record<string, string[]> = {
     "list-sessions",
   ],
 };
+const visited: string[] = [];
 async function* addresses() {
   for (const [path, load] of Object.entries(files)) {
     if (path.includes(".test.")) continue;
+    visited.push(path);
     const { Route } = await load();
     const handlers = Route.options.server?.handlers;
     if (!handlers) continue;
-    // "../routes/api/v1/files/$id.ts", with [.] for a dot that is one.
+    // "../routes/api/v1/files/$id.ts" (or .tsx), with [.] for a dot that is one.
     const route = path
-      .slice("../routes".length, -".ts".length)
+      .slice("../routes".length)
+      .replace(/\.tsx?$/, "")
       .replaceAll("[.]", "\0")
       .replaceAll(".", "/")
       .replaceAll("\0", ".");
@@ -161,6 +170,8 @@ async function* addresses() {
                 },
               ),
               params: { [name || "_splat"]: filled },
+              // A route that is also a page goes on to draw it.
+              next: () => new Response("the page"),
             }),
         };
         if (name === undefined) break;
@@ -200,6 +211,8 @@ it("opens no route but the operations", async () => {
       wrong.push(`${at}: ${got.status}, without ${anonymous.status}`);
   }
   expect(wrong).toEqual([]);
+  // Pages with a server handler count as well.
+  expect(visited).toContain("../routes/willkommen.tsx");
   expect([...refused].sort()).toEqual([
     "DELETE /mcp",
     "DELETE /mcp/code",
@@ -254,6 +267,8 @@ it("answers the operations of its preset over HTTP", async () => {
   });
   expect((await op(limited, "me")).body.data).not.toHaveProperty("role");
   expect((await op(limited, "inbox.list")).status).toBe(200);
+  // Without "open" it would read the past as well.
+  expect((await op(limited, "request.list")).status).toBe(403);
   for (const via of [undefined, "cli", "mcp"])
     for (const name of ["prime", "task.list", "search", "task.create"])
       expect(await op(limited, name, via), `${name} ${via}`).toMatchObject({

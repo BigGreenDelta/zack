@@ -75,7 +75,7 @@ On Windows or without a shell, read ${p.origin}/setup.md. Never ask me for a pas
   "botToken.ended": (p: { date: string | number }) => `Only the inbox, ended on ${p.date}`,
   "botToken.ends": "Ends after",
   "botToken.inbox": "Only my inbox",
-  "botToken.inboxDetail": "For a chat bot. It reads your inbox and answers in your name. It cannot see passwords or keys, or release them.",
+  "botToken.inboxDetail": "For a chat bot. It reads your inbox and answers in your name. It sees the names of the keys an agent asks for, but no password or key itself, and cannot release any.",
   "botToken.month": "30 days",
   "botToken.once": "The token is shown only once. Put it in your bot's settings, never in a chat.",
   "botToken.quarter": "90 days",

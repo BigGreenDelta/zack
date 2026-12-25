@@ -79,6 +79,12 @@ export function limitOf(
   };
 }
 
+/** Text a record may be named by; a NUL character fails in the database. */
+const plain = (value: unknown) =>
+  typeof value === "string" && !value.includes("\0") ? value : "";
+/** `request.list` takes no other field: `task` tells which numbers exist. */
+const listFields = new Set(["open", "id", "before", "limit"]);
+
 /** Next to `requireAccess`: whether a limited token may make this call. */
 export async function requireTokenLimit(
   ctx: OpContext,
@@ -89,6 +95,14 @@ export async function requireTokenLimit(
   // A preset this version does not know allows nothing.
   if (!presets[ctx.tokenLimit.only]?.has(name)) refuse(name);
   const given = Object(input) as Record<string, unknown>;
+  // What was put away or answered is no longer its business.
+  if (name === "inbox.list" && (given.cleared ?? false) !== false)
+    refuse("what was cleared from it");
+  if (name === "request.list") {
+    if (given.open !== true) refuse("requests that are not open");
+    if (Object.keys(given).some((key) => !listFields.has(key)))
+      refuse("other lists of requests: only open, id, before and limit");
+  }
   if (name === "request.answer") {
     if (given.credential !== undefined || given.approvedKeys !== undefined)
       refuse("credentials or keys");
@@ -97,7 +111,7 @@ export async function requireTokenLimit(
     const [row] = resultRows<{ secret: boolean }>(
       await readAs(ctx, (db) =>
         db.execute(
-          sql`select coalesce(approval ? 'resource' or approval ? 'review', false) as secret from request where id::text = ${String(given.id).toLowerCase()}`,
+          sql`select coalesce(approval ? 'resource' or approval ? 'review', false) as secret from request where id::text = ${plain(given.id).toLowerCase()}`,
         ),
       ),
     );
@@ -114,8 +128,11 @@ export async function requireTokenLimit(
 }
 
 async function inInbox(ctx: OpContext, task: unknown, page: unknown) {
-  const num = /^(?:z-)?(\d{1,10})$/i.exec(String(task))?.[1] ?? null;
-  const slug = typeof page === "string" ? page : null;
+  const num =
+    /^(?:z-)?(\d{1,10})$/i.exec(
+      typeof task === "number" ? String(task) : plain(task),
+    )?.[1] ?? null;
+  const slug = plain(page) || null;
   const [row] = resultRows<{ open: boolean }>(
     await readAs(ctx, (db) =>
       db.execute(sql`select exists (
@@ -192,6 +209,29 @@ export async function withLimits<T extends { id: string }>(db: Db, rows: T[]) {
       expiresAt: limit ? new Date(limit.expiresAt).toISOString() : null,
     };
   });
+}
+
+/** For the history: when the limited tokens made in these entries end. */
+export async function tokenEnds(
+  db: Db,
+  events: { op: string; entityId: string }[],
+) {
+  const made = await withLimits(
+    db,
+    events
+      .filter(({ op }) => op === "token.create")
+      .map(({ entityId }) => ({ id: entityId })),
+  );
+  const ends = new Map(made.map(({ id, expiresAt }) => [id, expiresAt]));
+  return ({
+    op,
+    entityId,
+  }: (typeof events)[number]): {
+    tokenEnds?: string;
+  } => {
+    const end = op === "token.create" && ends.get(entityId);
+    return end ? { tokenEnds: end } : {};
+  };
 }
 
 /** Marks history entries as made through a limited token. */

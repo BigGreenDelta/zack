@@ -1,4 +1,5 @@
-import { useId } from "react";
+import { formatDate, type Language } from "@zack/i18n";
+import { useId, useSyncExternalStore } from "react";
 import { type PlainKey, useLanguage, useT } from "../i18n";
 import { cx } from "../ui/cx";
 
@@ -71,12 +72,39 @@ export function TokenScope({
   );
 }
 
+/** The day and the hour a token ends, where the reader is. */
+export const tokenEndTime = (
+  language: Language,
+  expiresAt: string,
+  zone?: Intl.DateTimeFormatOptions,
+) =>
+  formatDate(language, expiresAt, {
+    day: "numeric",
+    month: "short",
+    year: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23",
+    ...zone,
+  });
+const never = () => () => {};
+/** The server does not know the reader's time zone, so it writes UTC. */
+export function useTokenEnd(expiresAt: string | undefined) {
+  const language = useLanguage();
+  const text = (zone?: Intl.DateTimeFormatOptions) =>
+    expiresAt ? tokenEndTime(language, expiresAt, zone) : "";
+  return useSyncExternalStore(
+    never,
+    () => text(),
+    () => text({ timeZone: "UTC", timeZoneName: "short" }),
+  );
+}
+
 /** Under the name of a token for a bot: what it covers and when it ends. */
 export function TokenEnd({ expiresAt }: { expiresAt: string }) {
   const t = useT();
-  const language = useLanguage();
-  const at = new Date(expiresAt);
-  const ended = at.getTime() <= Date.now();
+  const date = useTokenEnd(expiresAt);
+  const ended = Date.parse(expiresAt) <= Date.now();
   return (
     <span
       className={cx(
@@ -86,7 +114,7 @@ export function TokenEnd({ expiresAt }: { expiresAt: string }) {
       suppressHydrationWarning
     >
       {t(ended ? "botToken.ended" : "botToken.until", {
-        date: at.toLocaleDateString(language, { dateStyle: "medium" }),
+        date,
       })}
     </span>
   );
