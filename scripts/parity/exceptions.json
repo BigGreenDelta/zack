@@ -71,6 +71,11 @@
   },
   {
     "side": "desktop",
+    "reason": "Ours: on the web the owner's settings are sections of their own in settings/SettingsWindow.tsx, which this report does not read. The desktop keeps them in one block.",
+    "items": ["settings Workspace"]
+  },
+  {
+    "side": "desktop",
     "reason": "A native app opens its settings with Mod+, (the macOS menu convention, which GTK and Windows apps follow). A browser tab has no app menu, so the web leaves the key alone and opens Einstellungen from the rail and the palette.",
     "items": ["shortcut settings.open @ mod+,"]
   },
@@ -97,6 +102,7 @@
       "operation access.explain",
       "operation access.limit",
       "operation access.projects",
+      "operation access.sees",
       "operation agent.rules",
       "operation group.create",
       "operation group.delete",

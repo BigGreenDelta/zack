@@ -27,7 +27,7 @@ At startup the author's migrations run first and ours right after, under the sam
 
 ## Hidden projects
 
-PostgreSQL itself hides projects from people and agents who may not see them. Nothing is closed as long as no group has a project. The workspace owner sets up groups in the browser: Settings, Workspace, Groups.
+PostgreSQL itself hides projects from people and agents who may not see them. Nothing is closed as long as no group has a project. The workspace owner sets up groups in the browser: Settings, Groups, or the button "Groups" on the Projects page.
 
 | What                        | Where                                                                    |
 | --------------------------- | ------------------------------------------------------------------------ |
@@ -38,7 +38,8 @@ PostgreSQL itself hides projects from people and agents who may not see them. No
 | After every write           | `packages/core/src/acl/rights.ts`, called in `ops/index.ts`: who gained or lost a project |
 | An agent's projects         | `packages/core/src/ops/agent-projects.ts`: chosen on the connect screen or the Agents page |
 | What such an agent may write | the list in `packages/core/src/acl/agents.ts`                            |
-| The screen                  | `apps/web/src/groups`, and the line "Visible to" on a project's page     |
+| The screen                  | `apps/web/src/groups`: in the settings window and as the page `/groups`, and the line "Visible to" on a project's page |
+| What someone sees, and why  | `access.sees` for one person or agent, `access.explain` for one project   |
 | What the server sends or reads on its own | `packages/core/src/acl/recipients.ts`: pushes, Slack, chat, digests, what a model is shown |
 | A limited token for a bot   | `packages/core/src/acl/tokens.ts`, `apps/web/src/agents/BotToken.tsx`     |
 | Tests                       | `packages/core/test/hidden-projects`: every operation, called by people who may not see a project |
@@ -67,6 +68,9 @@ PostgreSQL itself hides projects from people and agents who may not see them. No
 - These stay visible on purpose: gaps in the numbers of tasks and ideas, text that people type into open pages, rooms or shared Slack threads, and Slack messages sent before a change of rights.
 - Keep `groupOps` and `agentProjectOps` last in the list of operations in `ops/index.ts`.
 - The desktop app has no screen for groups.
+- `group.project` takes several projects at once (`more`): all or none, one question for all that would open, and one history entry for each. A subproject without groups of its own gets none when its parent is in the same call: it would stop following, and the parent's other groups would lose it.
+- With `keepOthers` a subproject that gets its first group takes over what the parent's other groups had there. The browser always sends it. Without it the first group replaces them all, as before.
+- The levels are one list, `levels` in `apps/web/src/groups/model.ts`, and every sentence that explains the rules is in `ruleText` beside it. Change both there when the rules change.
 - The rules follow foreign keys. A new table is covered at the next start if it has a primary key of one column and a key of one column to a project, task, page or another covered table. A reference kept as text is not covered: add it in `install.ts`, as the page of an inbox card is (`card`).
 - A custom field's value belongs to its task and to its field, and shows only to those who see both projects: a task keeps the values of a project it has left. A step that would delete or orphan a value its caller cannot see (deleting the task, removing a choice, undoing either) is refused (`acl/fields.ts`).
 - A card about a page is seen only by those who may read the page. If the page's owner may not, suggestions and reports go to the workspace owner (`pageRecipient` in `ops/page-notices.ts`).
@@ -82,6 +86,31 @@ PostgreSQL itself hides projects from people and agents who may not see them. No
 - An image from before the rules still starts on the same database, but it shows every project to everyone.
 - A start with nothing to migrate replaces the rules in one step, so another server on the same database keeps working. A start that migrates takes them off first: stop the other server before it.
 - Before you restore a dump on a new server, run `create role zack_member nologin;`.
+
+## Settings window
+
+The settings are a wide window with a search, a list of sections and one section at a time. Each section has an address, `?settings=<section>`; `?settings=true` opens the window as before, and so does `openSettings()`.
+
+| What | Where |
+| --- | --- |
+| The window and its list | `apps/web/src/settings/SettingsWindow.tsx` |
+| The sections | `section-ids.ts` beside it |
+| Opening, closing, the way back | `settings-place.ts`: `openSettingsAt("areas")` opens a section from anywhere |
+| What the search finds | `find-settings.ts`, with everyday words in `packages/i18n/messages/settingsWindow.json`. The command palette uses the same list |
+| Keys | `cmdk` takes Enter, Home, End and the arrows of everything inside `<Command>`. Only the search and its results are in there |
+| Pointing a setting out | `point-out.ts`: finds it by the title that stands on the screen |
+
+These are the places in the author's files:
+
+- `settings/SettingsDialog.tsx` shows our window in his dialog and keeps `openSettings`.
+- `settings/Settings.tsx`: `SettingsForm` shows only the section named by `only`. The author's parity report reads the sections from the JSX of this function, so keep them there. The workspace block moved to our window, so `scripts/parity/exceptions.json` names it, and `compare.mjs` knows the entries `setting:` of the palette.
+- `routes/_app.tsx` checks the address with `settingsSearch`.
+- `keyboard/CommandPalette.tsx` lists the settings once something is typed.
+- `inbox/Stack.tsx`, `inbox/cards/areas.card.tsx` and `inbox/cards/notice.card.tsx` open the section they are about.
+- `routes/_app/projekte.index.tsx` has the button "Groups".
+- `ui/Button.tsx`: a square button has `px-0!`. Without the `!` the padding of its size wins in the built CSS, and Firefox squeezes the icon to a few pixels. The development server orders the CSS differently, so look at such things in the production build.
+
+A new setting of the author's: add its section to `only` in `Settings.tsx`, and one entry in `find-settings.ts` so the search finds it.
 
 ## Local AI server
 
@@ -112,7 +141,7 @@ What we changed in the author's check. The code is in `packages/core/src/ops/upk
 
 ## Our rules for agents
 
-A text of the workspace owner that every agent reads after the built-in manual. It is set in the browser: Settings, Workspace, "Our rules for agents". At most 4,000 characters, empty by default. An empty text changes no output.
+A text of the workspace owner that every agent reads after the built-in manual. It is set in the browser: Settings, "Our rules for agents". At most 4,000 characters, empty by default. An empty text changes no output.
 
 | What | Where |
 | --- | --- |
@@ -143,7 +172,7 @@ A member chats with their own agent from Telegram and answers their inbox there.
 | Tables | `ours_line`, `ours_telegram_link`, `ours_telegram_code`, `ours_line_agent` |
 | Tests | `line.test.ts`, `line-hidden.test.ts` and `bot-token.test.ts` in `apps/web/src/server` |
 
-- The bot signs in with a credential of its own, `zl_...`. The workspace owner makes it under Settings, Workspace, "Telegram bot". It is shown once, only its hash is stored. It is refused everywhere outside `/api/v1/line/`; `bot-token.test.ts` calls every route of the app with it, also one the author adds later.
+- The bot signs in with a credential of its own, `zl_...`. The workspace owner makes it under Settings, "Telegram bot". It is shown once, only its hash is stored. It is refused everywhere outside `/api/v1/line/`; `bot-token.test.ts` calls every route of the app with it, also one the author adds later.
 - What a stolen credential is worth: the messages and open cards of every connected member, answers in their name, and through a message their agent, with that person's rights. It can also name another bot and so connect an account of the thief. Replace a lost one at once.
 - A new credential ends the old one and everything made with it, in one transaction: the name of the bot, open links to connect and every connected account. So nobody who had the old one stays connected. Each member connects again and sets their hours and agent again, also after a routine replacement; the settings say so beside the button.
 - A member connects with a link that works once and for 10 minutes. A notice in their inbox names the account. Disconnecting, switching the member off or removing them ends it at once, and switching them on again does not bring it back.

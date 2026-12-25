@@ -240,6 +240,8 @@ const recordFamilies = new Map(
     "doc:": "find doc",
     "person:": "find person",
     "recent:": null,
+    // Ours: single settings, counted as sections of the settings.
+    "setting:": null,
     "pin:new:": "Neue Aufgabe im aktuellen Projekt",
     "pin:timeline:": "Timeline des aktuellen Projekts",
     "pin:tasks:": "Aufgaben des aktuellen Projekts",

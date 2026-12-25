@@ -73,7 +73,7 @@ A project can be hidden from people who are not in one of its groups. Only
 the workspace owner, in person, manages this, in the browser or with
 `group.list`, `group.create`, `group.rename`, `group.delete`,
 `group.member` and `group.project`. `access.explain` tells the owner who
-sees a project and why. Agents cannot call these. An agent sees what its
+sees a project and why, `access.sees` what one person or agent sees. Agents cannot call these. An agent sees what its
 person sees, or only the projects its person chose for it: `me` then lists
 them under `projects`, with view or edit. It writes only there. People choose
 with `access.projects` and `access.limit`, or in the browser under Agents.

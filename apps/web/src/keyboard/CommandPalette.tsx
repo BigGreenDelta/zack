@@ -16,7 +16,9 @@ import { openQuickIdea } from "../ideas/QuickIdeaDialog";
 import { opQuery } from "../lib/api";
 import { typedEarly } from "../lib/part";
 import { useSignOut } from "../lib/sign-out";
+import { useSettings } from "../settings/find-settings";
 import { openSettings } from "../settings/SettingsDialog";
+import { openSettingsAt } from "../settings/settings-place";
 import { changeView, useView } from "../settings/view";
 import { openViewPanel } from "../settings/view-panel";
 import { useAreaOn, usePlaceVisible } from "../shell/areas";
@@ -224,6 +226,7 @@ export function Palette({ close }: { close: () => void }) {
 
   const tomorrowIso = isoDate(addDays(new Date(), 1));
   const listRef = useRef<HTMLDivElement>(null);
+  const { settings } = useSettings();
 
   // Build sections cleanly for both empty (contextual) and searching states.
   const groups = useMemo(() => {
@@ -759,7 +762,7 @@ export function Palette({ close }: { close: () => void }) {
         category: "destination",
         icon: <item.icon size={14} />,
         hint: t("webKeyboard.areaOffHint"),
-        onSelect: run(openSettings),
+        onSelect: run(() => openSettingsAt("areas")),
       });
     entries.push(
       {
@@ -1107,6 +1110,21 @@ export function Palette({ close }: { close: () => void }) {
       },
     );
 
+    // Ours: each setting, once something is typed. The look has its own entry.
+    if (trimmed)
+      for (const item of settings.filter(({ id }) => id !== "look"))
+        entries.push({
+          id: `setting:${item.id}`,
+          groupId: "settings",
+          groupLabel: t("settings.title"),
+          label: item.title,
+          keywords: item.keywords,
+          category: "result",
+          icon: <IconSettings size={14} />,
+          hint: item.sectionTitle,
+          onSelect: run(() => openSettingsAt(item.section, item.id)),
+        });
+
     // 10. Server search hits (only when query is non-empty)
     if (trimmed && results) {
       const exactTaskNum = /^(?:z-)?(\d{1,10})$/i.exec(trimmed)?.[1];
@@ -1353,6 +1371,7 @@ export function Palette({ close }: { close: () => void }) {
     signOut,
     tomorrowIso,
     close,
+    settings,
   ]);
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: scroll back to top whenever query changes

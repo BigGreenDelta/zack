@@ -5,7 +5,7 @@ import {
   unreadMeeting,
 } from "@zack/core/inbox-cards";
 import { useT } from "../../i18n";
-import { openSettings } from "../../settings/SettingsDialog";
+import { openSettingsAt } from "../../settings/settings-place";
 import { useTaskActions } from "../../tasks/actions";
 import type { Card, CardType } from "../contract";
 import type { InboxItem } from "../model";
@@ -44,7 +44,12 @@ function useCards(items: InboxItem[]): Card[] {
           ? item.meta.detail
           : undefined,
       ask: google ? t("webInbox.googleAsk") : undefined,
-      open: google ? toMeetings : openSettings,
+      open: google
+        ? toMeetings
+        : () =>
+            openSettingsAt(
+              item.action === "telegram" ? "telegram" : "background-ai",
+            ),
       options: [
         ...(google
           ? [

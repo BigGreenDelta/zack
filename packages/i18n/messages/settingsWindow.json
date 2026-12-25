@@ -1,0 +1,150 @@
+{
+  "settingsWindow.profile": {
+    "en": "Profile",
+    "de": "Profil"
+  },
+  "settingsWindow.notifications": {
+    "en": "Notifications and suggestions",
+    "de": "Benachrichtigungen und Vorschläge"
+  },
+  "settingsWindow.device": {
+    "en": "This device",
+    "de": "Dieses Gerät"
+  },
+  "settingsWindow.deviceHint": {
+    "en": "Only for this browser. The look opens beside the page and leaves the settings, so you see every change at once.",
+    "de": "Nur für diesen Browser. Die Ansicht öffnet sich neben der Seite und verlässt die Einstellungen, damit du jede Änderung sofort siehst."
+  },
+  "settingsWindow.all": {
+    "en": "All settings",
+    "de": "Alle Einstellungen"
+  },
+  "settingsWindow.yours": {
+    "en": "Yours",
+    "de": "Für dich"
+  },
+  "settingsWindow.search": {
+    "en": "Search settings",
+    "de": "Einstellungen suchen"
+  },
+  "settingsWindow.found": {
+    "en": "Settings found",
+    "de": "Gefundene Einstellungen"
+  },
+  "settingsWindow.nothing": {
+    "en": "No setting found.",
+    "de": "Keine Einstellung gefunden."
+  },
+  "settingsWindow.signIn": {
+    "en": "Sign-in",
+    "de": "Anmeldung"
+  },
+  "settingsWindow.signInHint": {
+    "en": "You sign in with a code sent to your e-mail address. There is no password.",
+    "de": "Du meldest dich mit einem Code an, der an deine E-Mail-Adresse geht. Ein Passwort gibt es nicht."
+  },
+  "settingsWindow.openMeetings": {
+    "en": "Open the Meetings page",
+    "de": "Seite Meetings öffnen"
+  },
+  "settingsWindow.leaves": {
+    "en": "This leaves the settings.",
+    "de": "Das verlässt die Einstellungen."
+  },
+  "settingsWindow.wordsName": {
+    "en": "display name, rename myself, call me",
+    "de": "Anzeigename, umbenennen, wie ich heiße"
+  },
+  "settingsWindow.wordsHandle": {
+    "en": "username, user name, mention, @, nickname",
+    "de": "Benutzername, erwähnen, @, Spitzname"
+  },
+  "settingsWindow.wordsSignIn": {
+    "en": "password, login, log in, mail, e-mail, email, code, account, security",
+    "de": "Passwort, Kennwort, Login, einloggen, Mail, E-Mail, Code, Konto, Sicherheit"
+  },
+  "settingsWindow.wordsSignOut": {
+    "en": "log out, logout, leave, switch account",
+    "de": "ausloggen, Logout, Konto wechseln"
+  },
+  "settingsWindow.wordsVersion": {
+    "en": "version, build, release, about",
+    "de": "Version, Build, Release, Über"
+  },
+  "settingsWindow.wordsLanguage": {
+    "en": "german, english, translation, locale",
+    "de": "Deutsch, Englisch, Übersetzung"
+  },
+  "settingsWindow.wordsWorkspaceLanguage": {
+    "en": "workspace language, everyone, agents, german, english",
+    "de": "Sprache des Workspace, alle, Agenten, Deutsch, Englisch"
+  },
+  "settingsWindow.wordsPush": {
+    "en": "push, alerts, alarm, phone, test",
+    "de": "Push, Hinweise, Alarm, Handy, Test"
+  },
+  "settingsWindow.wordsSuggestions": {
+    "en": "mail, digest, daily, inbox, wiki, review",
+    "de": "Mail, Zusammenfassung, täglich, Inbox, Wiki, prüfen"
+  },
+  "settingsWindow.wordsTelegram": {
+    "en": "chat, messenger, phone, bot, connect",
+    "de": "Chat, Messenger, Handy, Bot, verbinden"
+  },
+  "settingsWindow.wordsHours": {
+    "en": "timezone, time zone, quiet hours, night, do not disturb, telegram",
+    "de": "Zeitzone, Ruhezeiten, Nacht, nicht stören, Telegram"
+  },
+  "settingsWindow.wordsMorning": {
+    "en": "daily list, today, briefing, telegram",
+    "de": "Tagesliste, heute, Briefing, Telegram"
+  },
+  "settingsWindow.wordsLook": {
+    "en": "dark, light, theme, appearance, design, look, density, colour, color, classic, glass, plain",
+    "de": "dunkel, hell, Dark Mode, Theme, Aussehen, Design, Dichte, Farbe, Classic, Glas, schlicht"
+  },
+  "settingsWindow.wordsSounds": {
+    "en": "sound, noise, click, mute, quiet, volume",
+    "de": "Ton, Töne, Geräusch, Klick, stumm, leise, Lautstärke"
+  },
+  "settingsWindow.wordsGroups": {
+    "en": "who can see, rights, permissions, access, members, people, team, roles, share",
+    "de": "wer sieht, Rechte, Berechtigungen, Zugriff, Mitglieder, Personen, Team, Rollen, teilen"
+  },
+  "settingsWindow.wordsHidden": {
+    "en": "hidden projects, private, secret, who can see, visible, access",
+    "de": "verborgene Projekte, privat, geheim, wer sieht, sichtbar, Zugriff"
+  },
+  "settingsWindow.wordsWho": {
+    "en": "who can see, view as, access of a person, agent, rights, permissions",
+    "de": "wer sieht, ansehen als, Zugriff einer Person, Agent, Rechte, Berechtigungen"
+  },
+  "settingsWindow.wordsTime": {
+    "en": "timer, timesheet, hours, billing, invoices",
+    "de": "Timer, Stundenzettel, Stunden, Abrechnung, Rechnungen"
+  },
+  "settingsWindow.wordsRunner": {
+    "en": "worker, background, automatic",
+    "de": "Worker, Hintergrund, automatisch"
+  },
+  "settingsWindow.wordsKeys": {
+    "en": "password, passwords, secrets, token, api",
+    "de": "Passwort, Passwörter, Geheimnisse, Token, API"
+  },
+  "settingsWindow.wordsRules": {
+    "en": "instructions, guidelines, prompt, manual, bot",
+    "de": "Anweisungen, Richtlinien, Prompt, Handbuch, Bot"
+  },
+  "settingsWindow.wordsBot": {
+    "en": "bot credential, bot token, secret, connect",
+    "de": "Bot-Zugang, Bot-Token, Geheimnis, verbinden"
+  },
+  "settingsWindow.wordsAi": {
+    "en": "budget, cost, costs, money, model, models, claude, llm",
+    "de": "Budget, Kosten, Geld, Modell, Modelle, Claude, KI, LLM"
+  },
+  "settingsWindow.wordsMeetings": {
+    "en": "google meet, huddles, transcript, recording, calendar",
+    "de": "Google Meet, Huddles, Transkript, Aufnahme, Kalender"
+  }
+}

@@ -12,7 +12,7 @@ import { useLanguage, useT } from "../i18n";
 import { pass, useShortcut } from "../keyboard/registry";
 import { errorText, op, opKey, opQuery } from "../lib/api";
 import { usePushDevices } from "../settings/push-device";
-import { openSettings } from "../settings/SettingsDialog";
+import { openSettingsAt } from "../settings/settings-place";
 import { playSound } from "../settings/sound";
 import { shellQueries, useMe } from "../shell/data";
 import { useTaskActions } from "../tasks/actions";
@@ -865,7 +865,7 @@ export function Stack({
                 "mt-3 pointer-coarse:min-h-11",
                 !page && "self-start",
               )}
-              onClick={() => openSettings()}
+              onClick={() => openSettingsAt("notifications")}
             >
               {t("webInbox.setUpPush")}
             </Button>

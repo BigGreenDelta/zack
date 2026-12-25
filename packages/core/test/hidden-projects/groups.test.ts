@@ -65,6 +65,7 @@ describe.skipIf(process.env.ZACK_ACL === "always")("groups", () => {
     const calls: [OpName, Record<string, unknown>][] = [
       ["group.list", {}],
       ["access.explain", { project: management }],
+      ["access.sees", { actor: "tom" }],
       ["group.create", { name: "Mine" }],
       ["group.rename", { group: "Team", name: "Mine" }],
       ["group.delete", { group: "Team", openToEveryone: true }],
@@ -379,6 +380,179 @@ describe.skipIf(process.env.ZACK_ACL === "always")("groups", () => {
         closedBy: null,
         groups: [],
         people: { tom: ["edit", "open"], "agent-a": ["none", "own projects"] },
+      });
+    });
+  });
+
+  it("lists what a person or an agent sees and why", async () => {
+    await takenBack(async (tx) => {
+      const call = caller(tx);
+      await call(w.boss, "project.create", { slug: "free", name: "Free" });
+      const seen = async (actor: string) => {
+        const { projects, ...rest } = await call(w.boss, "access.sees", {
+          actor,
+        });
+        return {
+          ...rest,
+          projects: Object.fromEntries(
+            projects.map((x) => [x.slug, [x.level, x.why, ...x.groups]]),
+          ),
+        };
+      };
+      expect(await seen("tom")).toMatchObject({
+        actor: { handle: "tom", kind: "human" },
+        person: null,
+        own: false,
+        projects: {
+          [management]: ["none", "groups"],
+          free: ["edit", "open"],
+        },
+      });
+      expect((await seen("fee")).projects[management]).toEqual([
+        "edit",
+        "groups",
+        "Founders",
+      ]);
+      expect((await seen("boss")).projects[management].slice(0, 2)).toEqual([
+        "edit",
+        "owner",
+      ]);
+      const agent = await seen("agent-a");
+      expect(agent.own).toBe(true);
+      expect(agent.person).toBeTruthy();
+      expect(agent.projects.free[0]).toBe("none");
+      // The same answer as the question asked from the project's side.
+      for (const actor of ["tom", "fee", "boss", "agent-a", "agent-b"])
+        for (const [slug, [level]] of Object.entries(
+          (await seen(actor)).projects,
+        ))
+          expect(
+            (
+              await call(w.boss, "access.explain", { project: slug })
+            ).people.find(({ handle }) => handle === actor)?.level,
+            `${actor} ${slug}`,
+          ).toBe(level);
+    });
+  });
+
+  it("gives a group several projects in one step, all or none", async () => {
+    await takenBack(async (tx) => {
+      const call = caller(tx);
+      for (const name of ["One", "Two", "Three"])
+        await call(w.boss, "project.create", {
+          slug: name.toLowerCase(),
+          name,
+        });
+      await call(w.boss, "group.create", { name: "Guests" });
+      const set = (
+        level: "none" | "view",
+        more: string[],
+        openToEveryone?: boolean,
+      ) =>
+        call(w.boss, "group.project", {
+          group: "Guests",
+          project: "one",
+          more,
+          level,
+          openToEveryone,
+        });
+      const has = async () =>
+        (await call(w.boss, "group.list", {})).groups
+          .find(({ name }) => name === "Guests")
+          ?.projects.map(({ slug }) => slug)
+          .sort();
+      const missing = await refusal(set("view", ["two", "no-such-project"]));
+      expect(missing?.code).toBe("not_found");
+      expect(await has()).toEqual([]);
+      await set("view", ["two", "three", "two"]);
+      expect(await has()).toEqual(["one", "three", "two"]);
+      const written = await tx
+        .select()
+        .from(s.event)
+        .where(sql`${s.event.op} = 'group.project'`);
+      expect(
+        written.filter(({ after }) => JSON.stringify(after).includes("Guests")),
+      ).toHaveLength(3);
+      // One question for all that would open.
+      const open = await refusal(set("none", ["two", "three"]));
+      expect(open?.code).toBe("conflict");
+      for (const name of ["One", "Two", "Three"])
+        expect(open?.message).toContain(name);
+      expect(await has()).toEqual(["one", "three", "two"]);
+      await set("none", ["two", "three"], true);
+      expect(await has()).toEqual([]);
+      expect(await sees(tx, w.tom, "two")).toBe(true);
+    });
+  });
+
+  it("leaves a subproject to its parent when both are in one call", async () => {
+    await takenBack(async (tx) => {
+      const call = caller(tx);
+      const create = (slug: string, parent?: string) =>
+        call(w.boss, "project.create", { slug, name: slug, parent });
+      await create("top");
+      await create("low", "top");
+      await create("own", "top");
+      await call(w.boss, "group.create", { name: "Guests" });
+      const set = (
+        group: string,
+        level: "none" | "view" | "edit",
+        [project, ...more]: string[],
+        keepOthers?: boolean,
+      ) =>
+        call(w.boss, "group.project", {
+          group,
+          project,
+          more,
+          level,
+          keepOthers,
+        });
+      const rules = async () =>
+        Object.fromEntries(
+          (await call(w.boss, "group.list", {})).groups.map((group) => [
+            group.name,
+            group.projects
+              .filter(({ slug }) =>
+                ["top", "low", "next", "own"].includes(slug),
+              )
+              .map(({ slug, level }) => `${slug}=${level}`)
+              .sort(),
+          ]),
+        );
+      await set("Team", "edit", ["top"]);
+      await set("Team", "view", ["own"]);
+      // In any order.
+      const result = await set("Guests", "view", ["low", "own", "top"]);
+      expect(result.project).toBe("low");
+      expect(await rules()).toMatchObject({
+        Team: ["own=view", "top=edit"],
+        Guests: ["own=view", "top=view"],
+      });
+      expect(await sees(tx, w.tom, "low")).toBe(true);
+
+      // Chosen without its parent it gets its own, and the others keep theirs.
+      await set("Guests", "edit", ["low"], true);
+      expect(await rules()).toMatchObject({
+        Team: ["low=edit", "own=view", "top=edit"],
+        Guests: ["low=edit", "own=view", "top=view"],
+      });
+      expect(await sees(tx, w.tom, "low")).toBe(true);
+      const entry = (await call(w.boss, "history.list", { limit: 200 })).find(
+        ({ op, after }) =>
+          op === "group.project" &&
+          (after as { project?: string }).project === "low",
+      );
+      expect(entry).toMatchObject({
+        before: { group: "Guests", project: "low", level: "view" },
+        after: { group: "Guests", project: "low", level: "edit" },
+      });
+
+      // Taking away one that only followed takes it from this group alone.
+      await create("next", "top");
+      await set("Guests", "none", ["next"], true);
+      expect(await rules()).toMatchObject({
+        Team: ["low=edit", "next=edit", "own=view", "top=edit"],
+        Guests: ["low=edit", "own=view", "top=view"],
       });
     });
   });

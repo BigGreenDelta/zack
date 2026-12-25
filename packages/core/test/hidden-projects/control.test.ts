@@ -54,7 +54,8 @@ const unproven = [
 ];
 const known = new Set([...unrelated, ...unproven]);
 // With the limited role forced on everyone, not even the owner reads the rights.
-if (process.env.ZACK_ACL === "always") known.add("group.list");
+if (process.env.ZACK_ACL === "always")
+  for (const name of ["group.list", "access.sees"]) known.add(name);
 
 it("fills every table that follows a project", () => {
   expect([...new Set(w.problems)]).toEqual([]);

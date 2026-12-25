@@ -10,13 +10,14 @@ import { useEffect, useRef } from "react";
 import { hasLanguageOverride } from "../i18n";
 import { ApiError } from "../lib/api";
 import { renewPushOnLaunch } from "../settings/push-device";
+import { type SettingsSection, settingsSearch } from "../settings/section-ids";
 import { AppShell } from "../shell/AppShell";
 import { areasQuery, placeArea, usePlaceVisible } from "../shell/areas";
 import { shellQueries, useMe } from "../shell/data";
 import { taskQuery } from "../tasks/queries";
 import { openRequestsQuery, openWorkQuery } from "../team/use-desks";
 
-type AppSearch = { t?: number; settings?: true };
+type AppSearch = { t?: number; settings?: true | SettingsSection };
 
 /** Every signed-in page: auth guard, shell data, the `?t=12` task panel. */
 export const Route = createFileRoute("/_app")({
@@ -24,7 +25,7 @@ export const Route = createFileRoute("/_app")({
     const t = Number(String(search.t ?? "").replace(/^Z-/i, ""));
     return {
       t: Number.isInteger(t) && t > 0 ? t : undefined,
-      settings: search.settings === true ? true : undefined,
+      settings: settingsSearch(search.settings),
     };
   },
   // Signed-in pages are never served from the HTTP cache (Back after

@@ -1,5 +1,5 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Link, useBlocker } from "@tanstack/react-router";
+import { useBlocker } from "@tanstack/react-router";
 import { fieldLimits } from "@zack/core/text-limits";
 import { type FormEvent, useId, useRef, useState } from "react";
 import { useFormat, useT } from "../i18n";
@@ -7,7 +7,6 @@ import { ApiError, errorText, opQuery, opWithEvents } from "../lib/api";
 import { Button } from "../ui/Button";
 import { Dialog } from "../ui/Dialog";
 import { FieldMessage, Textarea } from "../ui/Input";
-import { IconChevron } from "../ui/icons";
 import { toast, undoToast } from "../ui/Toast";
 
 const rulesQuery = opQuery("agent.rules", {});
@@ -171,25 +170,3 @@ export function AgentRules() {
 }
 
 export const backgroundAiHash = "background-ai";
-
-/** The way to the budget of background AI, on the Agents page. */
-export function BackgroundAiLink() {
-  const t = useT();
-  return (
-    <Link
-      to="/agents"
-      hash={backgroundAiHash}
-      className="flex min-h-12 items-center justify-between gap-4 rounded-control text-body"
-    >
-      <span>
-        <span className="block font-medium text-text">
-          {t("webAgents.backgroundAi")}
-        </span>
-        <span className="block text-meta text-text-2">
-          {t("agentRules.budgetHint")}
-        </span>
-      </span>
-      <IconChevron className="shrink-0 text-text-2" />
-    </Link>
-  );
-}

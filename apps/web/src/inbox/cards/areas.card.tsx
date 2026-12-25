@@ -1,5 +1,5 @@
 import { useT } from "../../i18n";
-import { openSettings } from "../../settings/SettingsDialog";
+import { openSettingsAt } from "../../settings/settings-place";
 import { useTaskActions } from "../../tasks/actions";
 import type { Card, CardType } from "../contract";
 import type { InboxItem } from "../model";
@@ -25,7 +25,7 @@ function useCards(items: InboxItem[]): Card[] {
       at: item.createdAt,
       eyebrow: t("webInbox.areasEyebrow"),
       title: t("webInbox.areasTitle"),
-      open: openSettings,
+      open: () => openSettingsAt("areas"),
       options: [
         {
           label: t("webInbox.done"),
