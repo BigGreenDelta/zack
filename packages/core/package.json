@@ -23,6 +23,7 @@
     "./start": "./src/start.ts",
     "./skills/team": "./src/skills/team.ts",
     "./pairing": "./src/pairing.ts",
+    "./page-addresses": "./src/page-addresses.ts",
     "./rules": "./src/rules.ts",
     "./text-limits": "./src/text-limits.ts",
     "./env": "./src/env.ts",

@@ -4,6 +4,7 @@ import {
   languageOfEmail,
   type Mailer,
 } from "@zack/core";
+import { pageAddress } from "@zack/core/page-addresses";
 import { matchLanguage } from "@zack/i18n";
 import { invitationMail, type Mail, signInMail } from "../mail/render";
 import { sendOverSmtp, smtpChosen } from "./smtp.server";
@@ -122,7 +123,7 @@ export function webMailer(): Mailer {
           lang: language,
           origin,
           inviter,
-          url: `${origin}/willkommen?token=${token}`,
+          url: `${origin}${pageAddress(`/willkommen?token=${token}`)}`,
         }),
         idempotencyKey,
       );

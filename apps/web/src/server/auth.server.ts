@@ -34,6 +34,7 @@ import {
   writeTransaction,
 } from "@zack/core";
 import { accessLevels, levelScope } from "@zack/core/access";
+import { pageAddress } from "@zack/core/page-addresses";
 import { APIError, betterAuth } from "better-auth";
 import { drizzleAdapter } from "better-auth/adapters/drizzle";
 import { createAuthMiddleware } from "better-auth/api";
@@ -131,7 +132,7 @@ export const safeNext = (next: string | null | undefined) =>
 /** Mailed links never carry an agent's request: the server keeps it. */
 const plainNext = (next: string | null | undefined) => {
   const path = safeNext(next);
-  return /^\/(verbinden|api)\b/.test(path) ? "/" : path;
+  return /^\/(verbinden|connect|api)\b/.test(path) ? "/" : path;
 };
 /**
  * An agent's request that waits on a sign-in, kept with the challenge and
@@ -900,7 +901,7 @@ function createAuth(
         expiresIn: "10m",
         interval: "5s",
         userCodeLength: 8,
-        verificationUri: "/verbinden",
+        verificationUri: pageAddress("/verbinden"),
       }),
       ...(readOnly ? [] : [tanstackStartCookies()]),
     ],

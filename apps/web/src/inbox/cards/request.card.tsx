@@ -11,6 +11,7 @@ import { fieldLimits } from "@zack/core/text-limits";
 import { formatDate, type Language, type Translate } from "@zack/i18n";
 import { useEffect, useState } from "react";
 import { useLanguage, useT } from "../../i18n";
+import { readerZone } from "../../i18n/zone";
 import { errorText, op, opKey, opQuery } from "../../lib/api";
 import { useActors, useMe } from "../../shell/data";
 import { useOpenTask } from "../../shell/shell-state";
@@ -122,12 +123,12 @@ const texts = (t: Translate) => ({
   },
 });
 
-/** A date and time as the request's lines show it, in Berlin time. */
+/** A date and time as the request's lines show it, in the reader's time zone. */
 const dateTime = (language: Language, at: string) =>
   formatDate(language, at, {
     dateStyle: "short",
     timeStyle: "short",
-    timeZone: "Europe/Berlin",
+    timeZone: readerZone(),
   });
 
 function groupKey(item: InboxItem) {

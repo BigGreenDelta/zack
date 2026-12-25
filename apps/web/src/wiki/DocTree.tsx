@@ -694,7 +694,7 @@ export function SearchResults({
     placeholderData: (previous) => previous,
   });
   const inText = (data?.docs ?? []).filter(
-    (hit) => hit.snippet && !titles.some((doc) => doc.slug === hit.slug),
+    (hit) => !titles.some((doc) => doc.slug === hit.slug),
   );
   const navigate = useNavigate();
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {

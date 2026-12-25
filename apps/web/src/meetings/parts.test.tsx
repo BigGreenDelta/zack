@@ -13,13 +13,17 @@ vi.mock("../shell/data", () => ({
 }));
 vi.mock("../shell/shell-state", () => ({ useOpenTask: () => vi.fn() }));
 
-afterEach(() => vi.useRealTimers());
+afterEach(() => {
+  vi.useRealTimers();
+  vi.unstubAllEnvs();
+});
 
 it("shows the year of an older meeting and its task while omitting the current year", () => {
+  vi.stubEnv("ZACK_TZ", "Europe/Berlin");
   vi.useFakeTimers();
   vi.setSystemTime(new Date(2026, 11, 9));
-  const old = new Date(2025, 11, 8, 10).toISOString();
-  const current = new Date(2026, 11, 8, 10).toISOString();
+  const old = "2025-12-08T09:00:00Z";
+  const current = "2026-12-08T09:00:00Z";
   const task = { num: 1, title: "Check Aster notes", assignee: null };
   const render = (dueOn: string) =>
     renderToStaticMarkup(

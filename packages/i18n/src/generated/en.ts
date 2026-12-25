@@ -586,7 +586,7 @@ On Windows or without a shell, read ${p.origin}/setup.md. On my computer, set up
   "mail.signInPreview": (p: { code: string | number }) => `Your link to sign in, or the code ${p.code}.`,
   "mail.signInSubject": "Sign in to Zack",
   "meetingContent.discussedAgain": "Discussed again.",
-  "memoryUpkeep.approvalNote": "Tasks, wiki Stand/notes edits and duplicate merges wait for your approval; sourced single facts in the wiki stay allowed.",
+  "memoryUpkeep.approvalNote": "Tasks, edits to wiki summaries and notes, and duplicate merges wait for your approval; sourced single facts in the wiki stay allowed.",
   "memoryUpkeep.areasBody": "Time, Wiki, Ideas and Agent execution are recommended; you can turn the rest off in Settings.",
   "memoryUpkeep.areasDone": "Done",
   "memoryUpkeep.areasOpenSettings": "Open settings",

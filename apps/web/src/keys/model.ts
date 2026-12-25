@@ -7,6 +7,7 @@ import {
   type PlainKey,
   translator,
 } from "@zack/i18n";
+import { readerZone } from "../i18n/zone";
 import { opQuery } from "../lib/api";
 import { timeAgo } from "../tasks/model";
 import { parseTime } from "../wiki/model";
@@ -23,7 +24,9 @@ type Who = { id: string; handle: string; name: string; kind: string };
 const clock = {
   hour: "2-digit",
   minute: "2-digit",
-  timeZone: "Europe/Berlin",
+  get timeZone() {
+    return readerZone();
+  },
 } as const;
 const dayClock = {
   weekday: "short",
@@ -31,17 +34,16 @@ const dayClock = {
   month: "short",
   hour: "2-digit",
   minute: "2-digit",
-  timeZone: "Europe/Berlin",
+  get timeZone() {
+    return readerZone();
+  },
 } as const;
-const berlinDay = new Intl.DateTimeFormat("en-CA", {
-  timeZone: "Europe/Berlin",
-});
 
 /** "20:39" today, otherwise "Mi., 10. Dez., 20:39". */
 export function until(at: string, now = new Date(), language: Language) {
   const date = toDate(at);
-  const format =
-    berlinDay.format(date) === berlinDay.format(now) ? clock : dayClock;
+  const day = new Intl.DateTimeFormat("en-CA", { timeZone: readerZone() });
+  const format = day.format(date) === day.format(now) ? clock : dayClock;
   return formatDate(language, date, format);
 }
 

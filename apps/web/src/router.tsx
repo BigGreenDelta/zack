@@ -1,5 +1,6 @@
 import { createRouter } from "@tanstack/react-router";
 import { setupRouterSsrQueryIntegration } from "@tanstack/react-router-ssr-query";
+import { pageAddresses } from "@zack/core/page-addresses";
 import { createQueryClient } from "./lib/api";
 import { routeTree } from "./routeTree.gen";
 import { BareNotFound, RouteError } from "./shell/NotFound";
@@ -8,6 +9,7 @@ export function getRouter() {
   const queryClient = createQueryClient();
   const router = createRouter({
     routeTree,
+    rewrite: pageAddresses,
     scrollRestoration: true,
     defaultPreload: "intent",
     defaultPreloadStaleTime: 0,

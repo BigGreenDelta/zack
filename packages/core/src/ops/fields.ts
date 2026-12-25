@@ -12,6 +12,7 @@ import { alias } from "drizzle-orm/pg-core";
 import { z } from "zod";
 import * as s from "../db/schema.ts";
 import { forbidden, found, OpError, validation } from "../errors.ts";
+import { pageAddress } from "../page-addresses.ts";
 import { getConfiguredPush, sendPush } from "../push.ts";
 import { agentBodyRule } from "../rules.ts";
 import { fieldLimits, type TextField, textLimit } from "../text-limits.ts";
@@ -144,7 +145,8 @@ export function checkText(
 }
 
 export function workspaceUrl(ctx: Pick<OpContext, "origin">, path: string) {
-  return ctx.origin ? new URL(path, ctx.origin).href : path;
+  const address = pageAddress(path);
+  return ctx.origin ? new URL(address, ctx.origin).href : address;
 }
 
 export const stamp = (ctx: OpContext) => ctx.now.toISOString();
