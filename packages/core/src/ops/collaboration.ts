@@ -12,6 +12,7 @@ import {
 } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { z } from "zod";
+import { readableLines, readableSummary } from "../acl/loss.ts";
 import { areaReviewAction } from "../area-definitions.ts";
 import { readAreas } from "../areas.ts";
 import { visibleInboxAreas, visibleInboxItems } from "../db/inbox.ts";
@@ -369,7 +370,7 @@ async function inboxReader(
   const requestTookOver = sql`coalesce(coalesce(${s.request.handoff}->>'recoveredRunId', '') <> '' and ${s.request.targetId} = ${viewerId} and ${s.request.reviewerId} = ${s.request.targetId} and ${s.request.decision} = 'once', false)`;
   const requestWithdrawn = sql`(${s.request.question}->'withdrawal' is not null and ${s.request.question}->'withdrawal' <> 'null'::jsonb)`;
   const digestWaits = sql`exists (
-    select 1 from jsonb_array_elements(coalesce(${s.memoryDigest.lines}, '[]'::jsonb)) line
+    select 1 from jsonb_array_elements(coalesce(${readableLines(s.memoryDigest.lines)}, '[]'::jsonb)) line
     where coalesce((line->>'resolved')::boolean, false) = false
       and line->>'kind' not in ('more', 'task_duplicates', 'fact_flag', 'lint', 'dormant_project')
   )`;
@@ -556,8 +557,11 @@ async function inboxReader(
         ideaPatch: s.ideaComment.patch,
         memoryDigestId: s.inboxItem.memoryDigestId,
         digestDay: s.memoryDigest.dayBerlin,
-        digestLines: s.memoryDigest.lines,
-        digestSummary: s.memoryDigest.summaryText,
+        digestLines: readableLines(s.memoryDigest.lines),
+        digestSummary: readableSummary(
+          s.memoryDigest.summaryText,
+          s.memoryDigest.lines,
+        ),
         createdAt: s.inboxItem.createdAt,
         clearedAt: s.inboxItem.clearedAt,
         snoozedUntil: s.inboxItem.snoozedUntil,

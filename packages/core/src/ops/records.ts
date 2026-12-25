@@ -7,6 +7,7 @@ import {
   type SQL,
   sql,
 } from "drizzle-orm";
+import { readFor } from "../acl/recipients.ts";
 import * as s from "../db/schema.ts";
 import { waitingActions } from "../inbox-cards.ts";
 import { sourceVisible } from "../meetings/visibility.ts";
@@ -162,7 +163,10 @@ export async function ownAgentDraftFor(
  * first, and its title unless they may not see the source. It is one card
  * (`groupBursts`), so push and Slack tell of it once.
  */
-export async function sourceDrafts(db: Db, sourceId: string, personId: string) {
+export function sourceDrafts(db: Db, sourceId: string, personId: string) {
+  return readFor(db, personId, (db) => draftsOfSource(db, sourceId, personId));
+}
+async function draftsOfSource(db: Db, sourceId: string, personId: string) {
   const drafts = await db
     .select({ num: s.task.num, title: s.task.title })
     .from(s.inboxItem)
