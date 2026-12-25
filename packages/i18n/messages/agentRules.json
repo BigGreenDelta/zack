@@ -20,6 +20,22 @@
     "en": "Rules for agents saved",
     "de": "Regeln für Agents gespeichert"
   },
+  "agentRules.changedTitle": {
+    "en": "The rules were changed meanwhile",
+    "de": "Die Regeln wurden inzwischen geändert"
+  },
+  "agentRules.changedHint": {
+    "en": "This text was saved after you started writing. If you save yours, it replaces this one.",
+    "de": "Dieser Text wurde gespeichert, nachdem du angefangen hast zu schreiben. Wenn du deinen speicherst, ersetzt er diesen."
+  },
+  "agentRules.changedEmpty": {
+    "en": "The rules were removed.",
+    "de": "Die Regeln wurden entfernt."
+  },
+  "agentRules.replace": {
+    "en": "Replace with my text",
+    "de": "Durch meinen Text ersetzen"
+  },
   "agentRules.budgetHint": {
     "en": "Monthly budget and models of Zack’s own analyses.",
     "de": "Monatsbudget und Modelle für Zacks eigene Auswertungen."

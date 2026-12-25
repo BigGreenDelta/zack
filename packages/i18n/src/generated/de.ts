@@ -3,11 +3,15 @@ import type { Helpers } from "../runtime.ts";
 
 export const de = (h: Helpers) => ({
   "agentRules.budgetHint": "Monatsbudget und Modelle für Zacks eigene Auswertungen.",
+  "agentRules.changedEmpty": "Die Regeln wurden entfernt.",
+  "agentRules.changedHint": "Dieser Text wurde gespeichert, nachdem du angefangen hast zu schreiben. Wenn du deinen speicherst, ersetzt er diesen.",
+  "agentRules.changedTitle": "Die Regeln wurden inzwischen geändert",
   "agentRules.count": (p: { limit: string | number; used: string | number }) => `${p.used} von ${p.limit} Zeichen`,
   "agentRules.hint": "Jeder Agent liest das zu Beginn einer Sitzung, auch Agents mit nur einigen Projekten. Schreib nichts hinein, was sie nicht wissen dürfen.",
   "agentRules.history": "hat die Regeln für Agents geändert",
   "agentRules.historyRemoved": "hat die Regeln für Agents entfernt",
   "agentRules.placeholder": "Zum Beispiel: Schreib Daten als 2026-12-10. Frag vor einem Release.",
+  "agentRules.replace": "Durch meinen Text ersetzen",
   "agentRules.save": "Regeln speichern",
   "agentRules.saved": "Regeln für Agents gespeichert",
   "agentRules.title": "Unsere Regeln für Agents",

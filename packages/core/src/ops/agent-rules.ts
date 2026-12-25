@@ -95,7 +95,7 @@ export async function undoAgentRules(
     event.id,
   );
   if (!id) conflict("There is nothing to undo.");
-  return { id, revertsId: event.id };
+  return id;
 }
 
 const rules = defineOp({
@@ -107,16 +107,33 @@ const rules = defineOp({
   input: z.strictObject({
     text: z
       .string()
-      .transform((text) => text.replace(/\r\n?/g, "\n").trim())
+      .transform((text) =>
+        text
+          .replace(/\r\n?/g, "\n")
+          // Control characters except line breaks and tabs.
+          .replace(/[^\P{Cc}\n\t]/gu, "")
+          .trim(),
+      )
       .pipe(z.string().max(fieldLimits.agentRules))
       .optional()
       .describe(
         `Plain text or Markdown, at most ${fieldLimits.agentRules} characters. Empty for no rules.`,
       ),
+    replaces: z
+      .string()
+      .optional()
+      .describe(
+        "The rules as you read them before the change. Refused with a conflict if they are different by now.",
+      ),
   }),
-  async handler(ctx, { text }) {
+  async handler(ctx, { text, replaces }) {
     ownerInApp(ctx);
-    if (text !== undefined) await change(ctx, text);
+    if (text !== undefined) {
+      const now = await readAgentRules(ctx.db);
+      if (replaces !== undefined && now !== replaces && now !== text)
+        conflict("The rules for agents changed since you read them.");
+      await change(ctx, text);
+    }
     return { text: await readAgentRules(ctx.db) };
   },
 });
