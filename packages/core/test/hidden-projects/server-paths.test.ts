@@ -30,6 +30,7 @@ import {
   type Actor,
   callOp,
   FakeExtractor,
+  getFile,
   type OpContext,
   OpError,
   type OpInput,
@@ -483,6 +484,39 @@ it("closes customers and uploads to those without the project", async () => {
       sql`update ours_agent_project set level = 'view' where agent_id = ${w.agentB.id}`,
     );
     expect((await refusal(upload(w.agentB)))?.code).toBe("forbidden");
+  });
+});
+
+it("lets an agent attach its upload only where it may edit", async () => {
+  await takenBack(async (tx) => {
+    const ctx = (actor: Actor) => ({ ...w.ctx(actor), db: tx });
+    const file = await storeFile(ctx(w.agentB), {
+      name: "plan.txt",
+      mime: "text/plain",
+      data: Buffer.from("plan"),
+    });
+    const attach = (world: w.World) =>
+      refusal(
+        caller(tx)(w.agentB, "comment.add", {
+          id: world.values.number[0] as number,
+          text: `See /api/v1/files/${file.id}`,
+        }),
+      );
+    const opens = async (who: Actor) =>
+      !(await refusal(
+        readFor(tx, who.id, (db) => getFile({ ...ctx(who), db }, file.id)),
+      ));
+    expect(await opens(w.tom)).toBe(false);
+    expect((await attach(w.management))?.code).toBe("not_found");
+    expect(await opens(w.agentA)).toBe(false);
+    expect(await attach(w.regular)).toBeUndefined();
+    expect(await opens(w.tom)).toBe(true);
+    expect(await opens(w.agentA)).toBe(false);
+    // Viewing is not enough.
+    await tx.execute(
+      sql`update ours_agent_project set level = 'view' where agent_id = ${w.agentB.id}`,
+    );
+    expect((await attach(w.regular))?.code).toMatch(/not_found|forbidden/);
   });
 });
 
