@@ -1,0 +1,547 @@
+import { type ChildProcess, spawn } from "node:child_process";
+import { access, constants, realpath } from "node:fs/promises";
+import { homedir } from "node:os";
+import { delimiter, isAbsolute, join, relative, sep } from "node:path";
+import { createInterface } from "node:readline";
+import { directory, getConfig, profile } from "./client.ts";
+import { Usage } from "./commands.ts";
+import { bridgeCommand } from "./connect-harnesses.ts";
+import { chmod, mkdir } from "./home-fs.ts";
+import { claudeHome, codexHome } from "./hook-events.ts";
+import { lineInstruction } from "./line-text.ts";
+
+export type RunInput = {
+  prompt: string;
+  session: { id: string; started: boolean };
+  /** The session exists now; another id if the program chose its own. */
+  onSession: (id: string) => Promise<void>;
+  signal: AbortSignal;
+  env: Record<string, string>;
+};
+export type LineAgent = {
+  name: string;
+  run: (input: RunInput) => Promise<string>;
+};
+/** The one sentence for the person; `detail` is for the log. */
+export class AgentFailed extends Error {
+  constructor(
+    message: string,
+    readonly detail = "",
+  ) {
+    super(message);
+  }
+}
+
+export type WebServer = { name: string; url: string };
+export type AgentOptions = {
+  folder: string;
+  program: string;
+  model?: string;
+  web?: WebServer;
+};
+
+/** More text than a person reads in a chat: the program ran wild. */
+const answerLimit = 200_000;
+
+/**
+ * Only these variables reach a built-in agent. Others could widen what it may
+ * do (CLAUDE_CODE_*, CODEX_*) or are secrets it has no use for.
+ */
+const passed = [
+  "PATH HOME USER LOGNAME LANG LANGUAGE TZ TMPDIR TEMP TMP SHELL",
+  "XDG_CONFIG_HOME XDG_STATE_HOME XDG_DATA_HOME XDG_CACHE_HOME",
+  // The bridge asks the system keychain for the agent's sign-in.
+  "XDG_RUNTIME_DIR DBUS_SESSION_BUS_ADDRESS",
+  "HTTP_PROXY HTTPS_PROXY NO_PROXY http_proxy https_proxy no_proxy",
+  "NODE_EXTRA_CA_CERTS SSL_CERT_FILE SSL_CERT_DIR",
+  "SystemRoot SystemDrive ComSpec PATHEXT USERPROFILE APPDATA LOCALAPPDATA",
+  "ZACK_URL ZACK_TOKEN_FILE ZACK_KEYCHAIN",
+]
+  .join(" ")
+  .split(" ");
+export function agentEnv(
+  also: string[],
+  set: Record<string, string>,
+  env: NodeJS.ProcessEnv = process.env,
+) {
+  const kept = [...passed, ...also].flatMap((name) =>
+    env[name] ? [[name, env[name]]] : [],
+  );
+  return { ...Object.fromEntries(kept), ZACK_PROFILE: profile(), ...set };
+}
+
+const within = (parent: string, child: string) => {
+  const rel = relative(parent, child);
+  return (
+    rel === "" ||
+    (rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel))
+  );
+};
+/**
+ * Makes the agent's folder and returns its real path. It must not hold or lie
+ * in what the agent may never change: our state, the CLI's sign-in, and the
+ * settings of the AI programs.
+ */
+export async function agentFolder(folder: string, state: string) {
+  await mkdir(folder, { recursive: true, mode: 0o700 });
+  const real = await realpath(folder);
+  const guarded = [
+    state,
+    directory,
+    claudeHome(),
+    codexHome(),
+    process.argv[1],
+  ];
+  for (const path of guarded) {
+    const other = await realpath(path).catch(() => path);
+    if (within(real, other) || within(other, real))
+      throw new Usage(
+        `The agent's folder cannot be ${real}: ${other} must stay out of its reach. Choose another one with --folder.`,
+      );
+  }
+  if (within(real, await realpath(homedir())))
+    throw new Usage(
+      `The agent's folder cannot be ${real}: it holds your home folder. Choose a folder of its own with --folder.`,
+    );
+  if (folder.startsWith(join(homedir(), "zack-line"))) await chmod(real, 0o700);
+  return real;
+}
+
+/** The full path of a program, so a service finds it without a shell. */
+export async function findProgram(name: string, env = process.env) {
+  if (isAbsolute(name)) return name;
+  const suffixes = process.platform === "win32" ? [".exe", ".cmd", ""] : [""];
+  const folders = [
+    ...(env.PATH ?? "").split(delimiter).filter(isAbsolute),
+    join(homedir(), ".local", "bin"),
+  ];
+  for (const folder of folders)
+    for (const suffix of suffixes) {
+      const path = join(folder, name + suffix);
+      if (
+        await access(path, constants.X_OK).then(
+          () => true,
+          () => false,
+        )
+      )
+        return path;
+    }
+  throw new Usage(
+    `Cannot find the program ${name}. Install it and sign in to it, or give its path with --program.`,
+  );
+}
+
+function killAll(child: ChildProcess, signal: NodeJS.Signals) {
+  try {
+    // Its own group on Unix: also what the program started itself.
+    if (process.platform !== "win32" && child.pid)
+      process.kill(-child.pid, signal);
+    else child.kill(signal);
+  } catch {
+    // It has ended already.
+  }
+}
+
+type Ended = { code: number | null; stderr: string };
+/** Runs a program with the text on standard input, never as an argument. */
+export async function runProgram(
+  command: string,
+  args: string[],
+  options: {
+    cwd: string;
+    env: NodeJS.ProcessEnv;
+    input: string;
+    signal: AbortSignal;
+    shell?: boolean;
+    /** What it reports on standard error shows in our log. */
+    showErrors?: boolean;
+  },
+  onStart: (child: ChildProcess, stop: () => void) => void,
+): Promise<Ended> {
+  options.signal.throwIfAborted();
+  const child = spawn(command, args, {
+    cwd: options.cwd,
+    env: options.env,
+    shell: options.shell ?? false,
+    stdio: ["pipe", "pipe", options.showErrors ? "inherit" : "pipe"],
+    detached: process.platform !== "win32",
+    windowsHide: true,
+  });
+  let force: ReturnType<typeof setTimeout> | undefined;
+  const stop = () => {
+    killAll(child, "SIGTERM");
+    force ??= setTimeout(() => killAll(child, "SIGKILL"), 3_000);
+  };
+  options.signal.addEventListener("abort", stop);
+  let stderr = "";
+  child.stderr?.setEncoding("utf8").on("data", (chunk: string) => {
+    stderr = (stderr + chunk).slice(-2_000);
+  });
+  child.stdin?.on("error", () => undefined);
+  child.stdin?.end(options.input);
+  try {
+    onStart(child, stop);
+    const code = await new Promise<number | null>((resolve, reject) => {
+      child.once("error", reject);
+      child.once("close", resolve);
+    });
+    options.signal.throwIfAborted();
+    return { code, stderr };
+  } finally {
+    options.signal.removeEventListener("abort", stop);
+    clearTimeout(force);
+    // Nothing it left behind goes on working after its answer.
+    killAll(child, "SIGKILL");
+  }
+}
+
+const jsonLines = (child: ChildProcess, onRow: (row: Row) => void) => {
+  if (!child.stdout) return;
+  createInterface({ input: child.stdout }).on("line", (line) => {
+    try {
+      const row = JSON.parse(line);
+      if (row && typeof row === "object") onRow(row);
+    } catch {
+      // Not one of its events.
+    }
+  });
+};
+// biome-ignore lint/suspicious/noExplicitAny: events of another program
+type Row = Record<string, any>;
+
+const claudeFiles = ["Read", "Glob", "Grep", "Edit", "Write"];
+export function claudeTools(web?: WebServer) {
+  // A server for reading pages takes the place of WebFetch; search stays.
+  return [...claudeFiles, "WebSearch", ...(web ? [] : ["WebFetch"])];
+}
+
+/**
+ * The limits of Claude Code: start from nothing and allow by name.
+ *
+ * --restricted      no tool that runs a command, file tools only in the folder
+ *                   it starts in (links and `..` are followed first), and no
+ *                   settings files of the member: no allow rules, hooks, plugins
+ * --tools           the only built-in tools there are
+ * dontAsk, none     what is not in --allowedTools is refused, nobody is asked
+ * --strict-mcp-config  only the servers named here
+ */
+export function claudeArgs(
+  options: AgentOptions,
+  bridge: { command: string; args: string[] },
+  session: { id: string; started: boolean },
+) {
+  const { web, model } = options;
+  const mcpServers = {
+    // No sign-in in here: the bridge is `zack` itself and reads it as ever.
+    zack: { type: "stdio", ...bridge, alwaysLoad: true },
+    ...(web && { [web.name]: { type: "http", url: web.url } }),
+  };
+  return [
+    "-p",
+    "--output-format",
+    "stream-json",
+    "--verbose",
+    "--restricted",
+    "--setting-sources",
+    "",
+    "--settings",
+    JSON.stringify({ disableAllHooks: true }),
+    "--strict-mcp-config",
+    "--mcp-config",
+    JSON.stringify({ mcpServers }),
+    "--disable-slash-commands",
+    "--no-chrome",
+    "--permission-mode",
+    "dontAsk",
+    "--permission-prompts",
+    "none",
+    "--tools",
+    claudeTools(web).join(","),
+    "--allowedTools",
+    [
+      "Read(./**)",
+      "Edit(./**)",
+      "WebSearch",
+      ...(web ? [`mcp__${web.name}`] : ["WebFetch"]),
+      "mcp__zack",
+    ].join(","),
+    "--append-system-prompt",
+    lineInstruction,
+    ...(model ? ["--model", model] : []),
+    session.started ? "--resume" : "--session-id",
+    session.id,
+  ];
+}
+export const claudeEnv = () =>
+  agentEnv(
+    [
+      "CLAUDE_CONFIG_DIR",
+      "CLAUDE_CODE_OAUTH_TOKEN",
+      "ANTHROPIC_API_KEY",
+      "ANTHROPIC_AUTH_TOKEN",
+      "ANTHROPIC_BASE_URL",
+    ],
+    {
+      // Notes and rules it could write for itself are not read again.
+      CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1",
+      CLAUDE_CODE_DISABLE_CLAUDE_MDS: "1",
+      // `@/some/file` in a message stays text and brings no file along.
+      CLAUDE_CODE_DISABLE_ATTACHMENTS: "1",
+      CLAUDE_CODE_DISABLE_ARTIFACT: "1",
+      ENABLE_CLAUDEAI_MCP_SERVERS: "false",
+      ENABLE_TOOL_SEARCH: "false",
+    },
+  );
+
+/** What Claude Code says it offers, against what we allowed. */
+export function unexpectedTools(row: Row, web?: WebServer): string[] {
+  const allowed = new Set(claudeTools(web));
+  const prefixes = ["zack", ...(web ? [web.name] : [])].map(
+    (name) => `mcp__${name}__`,
+  );
+  const tools: unknown[] = Array.isArray(row.tools) ? row.tools : ["(no list)"];
+  return [
+    ...tools
+      .map(String)
+      .filter(
+        (tool) =>
+          !allowed.has(tool) && !prefixes.some((p) => tool.startsWith(p)),
+      ),
+    ...(row.permissionMode === "dontAsk" ? [] : [`mode ${row.permissionMode}`]),
+  ];
+}
+
+const noSession = /no conversation found|already in use/i;
+
+export async function claudeAgent(options: AgentOptions): Promise<LineAgent> {
+  const bridge = await bridgeCommand();
+  const once = async (input: RunInput) => {
+    let result: Row | undefined;
+    let extra: string[] = [];
+    let began = false;
+    let saved = Promise.resolve();
+    const ended = await runProgram(
+      options.program,
+      claudeArgs(options, bridge, input.session),
+      {
+        cwd: options.folder,
+        env: { ...claudeEnv(), ...input.env },
+        input: input.prompt,
+        signal: input.signal,
+      },
+      (child, stop) =>
+        jsonLines(child, (row) => {
+          if (row.type === "system" && row.subtype === "init") {
+            // It says so before it thinks: a version that gives more ends here.
+            extra = unexpectedTools(row, options.web);
+            if (extra.length) return stop();
+            began = true;
+            saved = input.onSession(input.session.id);
+          } else if (row.type === "result") result = row;
+        }),
+    );
+    await saved;
+    if (extra.length)
+      throw new AgentFailed(
+        "I did not start: this version of Claude Code gives me more tools than zack line allows. Please look at the log of zack line on the computer.",
+        `not allowed: ${extra.join(", ")}`,
+      );
+    if (began && ended.code === 0 && result?.is_error === false)
+      return String(result.result ?? "");
+    const detail = `${ended.stderr}\n${result?.is_error ? (result.result ?? result.errors ?? result.subtype) : ""}`;
+    return { lost: !began && noSession.test(detail), code: ended.code, detail };
+  };
+  return {
+    name: "Claude Code",
+    async run(input) {
+      let answer = await once(input);
+      if (typeof answer !== "string" && answer.lost) {
+        // Its conversation is gone from this computer: begin a new one.
+        const session = { id: crypto.randomUUID(), started: false };
+        answer = await once({ ...input, session });
+      }
+      if (typeof answer === "string") return answer;
+      throw new AgentFailed(
+        "I could not answer: Claude Code ended with an error on the computer. The reason is in the log of zack line.",
+        `exit ${answer.code}: ${answer.detail.trim().slice(-300)}`,
+      );
+    },
+  };
+}
+
+/** The flags these limits need; an older Claude Code lacks some. */
+export async function requireClaudeLimits(program: string) {
+  let help = "";
+  await runProgram(
+    program,
+    ["--help"],
+    {
+      cwd: homedir(),
+      env: claudeEnv(),
+      input: "",
+      signal: AbortSignal.timeout(30_000),
+    },
+    (child) =>
+      child.stdout?.setEncoding("utf8").on("data", (chunk: string) => {
+        help += chunk;
+      }),
+  ).catch(() => undefined);
+  const missing = [
+    "--restricted",
+    "--strict-mcp-config",
+    "--setting-sources",
+    "--permission-prompts",
+    "--tools",
+  ].filter((flag) => !help.includes(flag));
+  if (missing.length)
+    throw new Usage(
+      `${program} does not offer ${missing.join(", ")}, which zack line needs to limit the agent. Update Claude Code (2.1.259 or later).`,
+    );
+}
+
+/**
+ * Codex with the nearest limits it has. Its shell runs in Codex's own sandbox:
+ * files only in the folder, no network. That relies on a beta of Codex, and
+ * Codex does not report its tools, so nothing here can check them.
+ */
+export function codexArgs(
+  options: AgentOptions,
+  bridge: { command: string; args: string[] },
+  session: { id: string; started: boolean },
+) {
+  const set = (key: string, value: unknown) => [
+    "-c",
+    `${key}=${JSON.stringify(value)}`,
+  ];
+  const off = (
+    "apps browser_use browser_use_external computer_use in_app_browser hooks " +
+    "image_generation multi_agent plugins remote_plugin memories view_image"
+  ).split(" ");
+  return [
+    "exec",
+    ...(session.started ? ["resume"] : []),
+    "--json",
+    "--skip-git-repo-check",
+    "--ignore-user-config",
+    "--ignore-rules",
+    ...off.flatMap((name) => ["--disable", name]),
+    ...set("approval_policy", "never"),
+    ...set("default_permissions", "line"),
+    ...set("permissions.line.extends", ":workspace"),
+    "-c",
+    'permissions.line.filesystem={":root"="deny",":minimal"="read",":tmpdir"="deny",":slash_tmp"="deny"}',
+    ...set("permissions.line.network.enabled", false),
+    ...set("web_search", "live"),
+    ...set("project_doc_max_bytes", 0),
+    ...set("developer_instructions", lineInstruction),
+    ...set("mcp_servers.zack.command", bridge.command),
+    ...set("mcp_servers.zack.args", bridge.args),
+    ...set("mcp_servers.zack.default_tools_approval_mode", "approve"),
+    ...(options.web
+      ? [
+          ...set(`mcp_servers.${options.web.name}.url`, options.web.url),
+          ...set(
+            `mcp_servers.${options.web.name}.default_tools_approval_mode`,
+            "approve",
+          ),
+        ]
+      : []),
+    ...(options.model ? ["--model", options.model] : []),
+    ...(session.started ? [session.id] : []),
+    "-",
+  ];
+}
+
+export async function codexAgent(options: AgentOptions): Promise<LineAgent> {
+  const bridge = await bridgeCommand();
+  return {
+    name: "Codex",
+    async run(input) {
+      let answer = "";
+      let failed = "";
+      let saved = Promise.resolve();
+      const ended = await runProgram(
+        options.program,
+        codexArgs(options, bridge, input.session),
+        {
+          cwd: options.folder,
+          env: {
+            ...agentEnv(["CODEX_HOME", "CODEX_API_KEY", "OPENAI_API_KEY"], {}),
+            ...input.env,
+          },
+          input: input.prompt,
+          signal: input.signal,
+        },
+        (child) =>
+          jsonLines(child, (row) => {
+            if (row.type === "thread.started")
+              saved = input.onSession(String(row.thread_id));
+            else if (
+              row.type === "item.completed" &&
+              row.item?.type === "agent_message"
+            )
+              answer = String(row.item.text ?? "");
+            else if (row.type === "turn.failed")
+              failed = String(row.error?.message ?? "failed");
+          }),
+      );
+      await saved;
+      if (ended.code === 0 && !failed) return answer;
+      throw new AgentFailed(
+        "I could not answer: Codex ended with an error on the computer. The reason is in the log of zack line.",
+        `exit ${ended.code}: ${`${ended.stderr}\n${failed}`.trim().slice(-300)}`,
+      );
+    },
+  };
+}
+
+/** Any program: text on standard input, answer on standard output. */
+export function execAgent(command: string, folder: string): LineAgent {
+  return {
+    name: "The program",
+    async run(input) {
+      let answer = "";
+      let tooLong = false;
+      await input.onSession(input.session.id);
+      const ended = await runProgram(
+        command,
+        [],
+        {
+          cwd: folder,
+          env: { ...process.env, ...input.env },
+          input: input.prompt,
+          signal: input.signal,
+          shell: true,
+          showErrors: true,
+        },
+        (child, stop) =>
+          child.stdout?.setEncoding("utf8").on("data", (chunk: string) => {
+            answer += chunk;
+            if (answer.length <= answerLimit) return;
+            tooLong = true;
+            answer = "";
+            stop();
+          }),
+      );
+      if (tooLong)
+        throw new AgentFailed(
+          "I could not answer: the program wrote more text than a chat can take.",
+          `more than ${answerLimit} characters`,
+        );
+      if (ended.code === 0) return answer;
+      throw new AgentFailed(
+        "I could not answer: my program ended with an error on the computer. The reason is in the log of zack line.",
+        `exit ${ended.code}`,
+      );
+    },
+  };
+}
+
+/** The built-in agents have the sign-in in Zack's own store, not in reach. */
+export async function requireSavedSignIn() {
+  const { token } = await getConfig();
+  if (token && token === process.env.ZACK_TOKEN)
+    throw new Usage(
+      "zack line does not hand ZACK_TOKEN to an AI program. Unset it and connect the agent with zack connect, or save its token with zack login --token.",
+    );
+}
