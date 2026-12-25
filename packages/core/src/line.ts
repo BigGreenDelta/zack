@@ -81,13 +81,11 @@ export const lineTiming = {
   /**
    * After a start of the server every listener has to find its way back: one
    * attempt that hangs (10 s) and its longest pause (12 s, `lineTimings` in the
-   * CLI). Until then nobody is called offline.
+   * CLI). Until then nobody is called offline who was not back yet.
    */
   returnMs: 25_000,
   startedAt: Date.now(),
 };
-const returning = () =>
-  Math.max(0, lineTiming.startedAt + lineTiming.returnMs - Date.now());
 export const codeMinutes = 10;
 /** A repeated call with the same `ref` gets the first result for this long. */
 const repeatDays = 2;
@@ -168,9 +166,17 @@ export async function lineSeen(
 
 type Open = { instance: string; close: (replaced?: boolean) => void };
 /** Open streams on this server: one per agent, one bot. */
-export const lineOpen: { bot?: Open; agents: Map<string, Open> } = {
-  agents: new Map(),
-};
+export const lineOpen: {
+  bot?: Open;
+  agents: Map<string, Open>;
+  /** Agents that were connected since the start of this server. */
+  returned: Set<string>;
+} = { agents: new Map(), returned: new Set() };
+/** How much time an agent still has to come back after a start. */
+const returning = (agentId: string) =>
+  lineOpen.returned.has(agentId)
+    ? 0
+    : Math.max(0, lineTiming.startedAt + lineTiming.returnMs - Date.now());
 
 /**
  * Live events of the line. One about a message is for the bot's stream alone
@@ -422,7 +428,9 @@ export function sendToAgent(
     const result = async (id: string, agent: LineAgent) => ({
       id,
       agent: brief(agent),
-      online: (await isOnline(ctx.db, agent.id, member.id)) || returning() > 0,
+      online:
+        (await isOnline(ctx.db, agent.id, member.id)) ||
+        returning(agent.id) > 0,
       redacted: scrubSecrets(input.text) !== input.text,
     });
     const before = await repeated(ctx, member.id, {
@@ -497,7 +505,7 @@ function watchTaken(
         .then((taken) => !taken && tell(bus, "line.away", memberId, id))
         .catch(() => undefined);
     },
-    Math.max(lineTiming.awayMs, returning()),
+    Math.max(lineTiming.awayMs, returning(agentId)),
   );
   timer.unref?.();
 }
@@ -695,6 +703,7 @@ export async function startListening(
   ctx: LineContext,
   { agent, person }: Listener,
 ) {
+  lineOpen.returned.add(agent.id);
   await ctx.db
     .insert(ours.lineAgent)
     .values({ agentId: agent.id, firstAt: ctx.now.toISOString(), ...here })

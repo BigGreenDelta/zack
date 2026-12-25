@@ -20,7 +20,7 @@ import {
   it,
   vi,
 } from "vitest";
-import { lineTiming } from "../../../../packages/core/src/line";
+import { lineOpen, lineTiming } from "../../../../packages/core/src/line";
 import { lineHeartbeat } from "./line.server";
 import { chat, doorOf, quiet } from "./line-test";
 
@@ -620,6 +620,7 @@ it("calls nobody offline before a listener had time to come back", async () => {
   lineTiming.awayMs = 60;
   lineTiming.returnMs = 1_500;
   lineTiming.startedAt = Date.now();
+  lineOpen.returned.clear();
   const sent = await send("2");
   expect(sent.data.online).toBe(true);
   // Zack knew this one from before its stop: it gets its word too, once.
@@ -636,6 +637,11 @@ it("calls nobody offline before a listener had time to come back", async () => {
       .sort(),
   ).toEqual(["1", "2"]);
   expect((await send("3")).data.online).toBe(false);
+  // One that was back and left again gets no more time.
+  lineTiming.returnMs = 60_000;
+  expect((await send("4")).data.online).toBe(true);
+  await agentStream("desk").then((one) => one.close());
+  expect((await send("5")).data.online).toBe(false);
   await stream.close();
 });
 
