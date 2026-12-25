@@ -2,6 +2,7 @@ import { and, eq, sql } from "drizzle-orm";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import { actAs, mayHear, readAs } from "../../src/acl/identity.ts";
 import { installAcl, uninstallAcl } from "../../src/acl/install.ts";
+import { everyoneId } from "../../src/db/schema-ours.ts";
 import {
   callOp,
   getFile,
@@ -69,8 +70,10 @@ it("lets plain SQL change nothing out of sight", async () => {
         const touched = await actAs({ ...w.ctx(w.tom), db: tx }, async () =>
           rows<Record<string, unknown>>(await tx.execute(sql.raw(command))),
         ).catch((error) => {
-          // Another table still refers to a row Tom may delete.
-          if ((error.cause ?? error).code !== "23503") throw error;
+          // Another table still refers to a row Tom may delete, or the row
+          // needs more than Edit.
+          if (!["23503", "forbidden"].includes((error.cause ?? error).code))
+            throw error;
           return [];
         });
         if (JSON.stringify(touched).includes(w.management.word))
@@ -294,13 +297,13 @@ it("lets the nearest rule decide: a subproject's own replaces its parent's", asy
           `select level from acl.levels('${actor.id}') where project_id = '${child.id}'`,
         ),
       )[0].level;
-    expect([await level(w.tom), await level(w.founder)]).toEqual([0, 2]);
+    expect([await level(w.tom), await level(w.founder)]).toEqual([0, 3]);
     expect([await level(w.agentA), await level(w.agentB)]).toEqual([2, 0]);
     await run(
       `insert into ours_group_project select id, '${child.id}', 'view' from ours_group where name = 'Team'`,
     );
     expect([await level(w.tom), await level(w.founder)]).toEqual([1, 0]);
-    expect(await level(w.boss)).toBe(2);
+    expect(await level(w.boss)).toBe(3);
     // An agent's set may give a subproject less than its parent.
     await run(
       `delete from ours_group_project where project_id = '${child.id}'`,
@@ -406,6 +409,11 @@ it("refuses the emergency exit while a project is closed to anyone", async () =>
       await tx.execute(sql`delete from ours_group_project`);
       await expect(uninstallAcl(tx)).rejects.toThrow("ZACK_ACL=off would open");
       await tx.execute(sql`delete from ours_agent_set`);
+      // No setting at all hides everything.
+      await expect(uninstallAcl(tx)).rejects.toThrow("ZACK_ACL=off would open");
+      await tx.execute(
+        sql`insert into ours_group_project select ${everyoneId}, id, 'view' from project`,
+      );
       await uninstallAcl(tx);
       await installAcl(tx);
       const tom = { ...w.ctx(w.tom), db: tx };
@@ -420,16 +428,55 @@ it("refuses the emergency exit while a project is closed to anyone", async () =>
   });
 });
 
-it("changes nothing for anyone while no project is closed", async () => {
+it("limits everyone but the workspace owner, and the owner's agents", async () => {
   await takenBack(async (tx) => {
-    await tx.execute(sql`delete from ours_group_project`);
-    await tx.execute(sql`delete from ours_agent_set`);
-    for (const actor of [w.boss, w.founder, w.tom, w.agentA, w.agentB]) {
-      const [row] = rows<{ limited: boolean }>(
+    const limited = async (actor: typeof w.tom) =>
+      rows<{ limited: boolean }>(
         await tx.execute(sql`select acl.enter(${actor.id}::uuid) as limited`),
-      );
-      expect(row.limited).toBe(false);
-    }
+      )[0].limited;
+    const [aide] = await tx
+      .insert(s.actor)
+      .values({
+        kind: "agent",
+        handle: "aide",
+        name: "Aide",
+        ownerId: w.boss.id,
+      })
+      .returning();
+    for (const actor of [w.boss, aide])
+      expect(await limited(actor)).toBe(false);
+    for (const actor of [w.founder, w.tom, w.agentA, w.agentB])
+      expect(await limited(actor)).toBe(true);
+    // With projects of its own the owner's agent has them, and Edit at most.
+    await tx.execute(sql`insert into ours_agent_set values (${aide.id})`);
+    expect(await limited(aide)).toBe(true);
+  });
+});
+
+it("keeps a project made during a read out of that read", async () => {
+  await takenBack(async (tx) => {
+    const list = (reading: boolean) =>
+      actAs({ ...w.ctx(w.tom), db: tx }, async () => {
+        await tx.execute(sql`select set_config('role', 'none', true)`);
+        await tx.execute(sql`select acl.enter(${w.tom.id}::uuid, ${reading})`);
+        await tx.execute(
+          sql`insert into project (slug, name, tier) values (${`late-${reading}`}, 'Late', 'produkt')`,
+        );
+        await tx.execute(
+          sql`insert into task (title, project_id, creator_id, status) select 'Late task', id, ${w.boss.id}::uuid, 'todo' from project where slug = ${`late-${reading}`}`,
+        );
+        await tx.execute(sql`select set_config('role', 'zack_member', true)`);
+        const found = rows<{ slug: string }>(
+          await tx.execute(
+            sql`select p.slug from project p left join task t on t.project_id = p.id where p.slug = ${`late-${reading}`}
+              union all select title from task where title = 'Late task'`,
+          ),
+        );
+        return found.length;
+      });
+    expect(await list(true)).toBe(0);
+    // A write has the lock, so a new project there is its own.
+    expect(await list(false)).toBe(2);
   });
 });
 

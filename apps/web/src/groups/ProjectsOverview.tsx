@@ -4,8 +4,10 @@ import { Button } from "../ui/Button";
 import { cx } from "../ui/cx";
 import { IconChevron } from "../ui/icons";
 import {
+  follows,
   type Group,
   hiddenFrom,
+  isOpen,
   levelOf,
   matches,
   type Overview,
@@ -14,7 +16,14 @@ import {
   ruleText,
 } from "./model";
 import { solidSheet } from "./panes";
-import { LevelMenu, SearchField, useSetLevel, Visibility } from "./parts";
+import {
+  Follows,
+  LevelMenu,
+  SearchField,
+  useGroupName,
+  useSetLevel,
+  Visibility,
+} from "./parts";
 
 /** Every project with every group: who may do what, and what is hidden. */
 export function ProjectsOverview({
@@ -28,13 +37,11 @@ export function ProjectsOverview({
   ask: (person: string) => void;
 }) {
   const t = useT();
-  const { set } = useSetLevel();
+  const { set, question } = useSetLevel(overview);
+  const groupName = useGroupName();
   const [query, setQuery] = useState("");
   const [onlyHidden, setOnlyHidden] = useState(false);
   const rows = projectRows(overview);
-  const names = new Map(
-    overview.projects.map(({ slug, name }) => [slug, name]),
-  );
   const typed = query.trim();
   // A person finds the projects hidden from them, and the way to all they see.
   const people = typed
@@ -45,12 +52,12 @@ export function ProjectsOverview({
     : [];
   const shown = rows.filter(
     (row) =>
-      (!onlyHidden || row.rule) &&
+      (!onlyHidden || !isOpen(row, overview)) &&
       (!typed ||
         matches(typed, row.name) ||
         hiddenFrom(row, overview).some((person) => people.includes(person))),
   );
-  const hidden = rows.filter((row) => row.rule).length;
+  const hidden = rows.filter((row) => !isOpen(row, overview)).length;
   if (!rows.length)
     return <p className="text-body text-text-2">{t("groups.noProjects")}</p>;
   const name = (row: ProjectRow) => (
@@ -65,10 +72,8 @@ export function ProjectsOverview({
         {row.name}
       </span>
       <Visibility row={row} overview={overview} />
-      {row.rule && row.rule !== row.slug ? (
-        <span className="max-w-full truncate text-meta text-text-2">
-          {t("groups.asParent", { project: names.get(row.rule) ?? row.rule })}
-        </span>
+      {follows(row) ? (
+        <Follows row={row} overview={overview} />
       ) : row.archived ? (
         <span className="text-meta text-text-2">{t("groups.archivedRow")}</span>
       ) : null}
@@ -78,6 +83,7 @@ export function ProjectsOverview({
     <LevelMenu
       group={group}
       row={row}
+      overview={overview}
       withGroup={withGroup}
       disabled={!overview.enforced}
       onChange={(level) => set(group, [row], level)}
@@ -135,13 +141,11 @@ export function ProjectsOverview({
                 {name(row)}
                 <div className="flex flex-wrap gap-1.5 pt-1 pb-1.5">
                   {overview.groups
-                    // An open project has no levels yet; only a closed one
-                    // says something about each group.
-                    .filter((group) => row.rule || group === overview.groups[0])
+                    // Everyone always, and of many groups those with a level.
                     .filter(
                       (group) =>
-                        !row.rule ||
-                        overview.groups.length < 4 ||
+                        group.builtIn ||
+                        overview.groups.length < 5 ||
                         levelOf(group, row) !== "none",
                     )
                     .map((group) => (
@@ -182,9 +186,9 @@ export function ProjectsOverview({
                     >
                       <span
                         className="block max-w-36 truncate"
-                        title={group.name}
+                        title={groupName(group)}
                       >
-                        {group.name}
+                        {groupName(group)}
                       </span>
                     </th>
                   ))}
@@ -214,6 +218,7 @@ export function ProjectsOverview({
           </section>
         </>
       )}
+      {question}
     </div>
   );
 }

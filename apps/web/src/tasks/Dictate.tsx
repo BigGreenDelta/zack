@@ -1,3 +1,4 @@
+import { maxVoiceSize } from "@zack/core/file-limit";
 import { useEffect, useRef, useState } from "react";
 import { useLanguage, useT } from "../i18n";
 import { errorText, op } from "../lib/api";
@@ -63,7 +64,7 @@ export function DictateButton({
       setWriting(true);
       void (async () => {
         try {
-          const { id } = await uploadFile(file);
+          const { id } = await uploadFile(file, maxVoiceSize);
           const { text } = await op("source.transcribe", { fileId: id });
           const element = field.current;
           if (!text.trim()) {

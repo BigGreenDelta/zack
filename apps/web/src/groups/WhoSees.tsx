@@ -8,13 +8,13 @@ import { cx } from "../ui/cx";
 import { IconEye, IconLock } from "./icons";
 import {
   levelKey,
+  levelOf,
   matches,
   type Overview,
   projectRows,
-  ruleText,
 } from "./model";
 import { BackToList, ListButton, twoPanes } from "./panes";
-import { SearchField, Sign } from "./parts";
+import { SearchField, Sign, useGroupName } from "./parts";
 
 type Sees = OpOutput<"access.sees">;
 
@@ -197,31 +197,30 @@ function Why({
   overview: Overview;
 }) {
   const t = useT();
+  const groupName = useGroupName();
   const through = row.groups.join(", ");
   if (row.level === "none") {
     // Its person may see it; the choice for this agent leaves it out.
     const left = data.own && (row.why !== "groups" || through);
+    const at = projectRows(overview).find(({ slug }) => slug === row.slug);
     const owners = overview.groups
-      .filter((group) => {
-        const rule = projectRows(overview).find(
-          ({ slug }) => slug === row.slug,
-        )?.rule;
-        return group.projects.some(({ slug }) => slug === rule);
-      })
-      .map(({ name }) => name)
+      .filter((group) => at && levelOf(group, at) !== "none")
+      .map(groupName)
       .join(", ");
     return (
       <Sign icon={<IconLock />}>
         {left
           ? t("groups.whyNotChosen")
-          : t("groups.whyOnly", { groups: owners })}
+          : owners
+            ? t("groups.whyOnly", { groups: owners })
+            : t("groups.unshared")}
       </Sign>
     );
   }
   return (
     <Sign icon={row.why === "open" ? <IconEye /> : <IconLock />} quiet>
       {row.why === "open"
-        ? t(ruleText.open)
+        ? t("groups.whyThrough", { groups: t("groups.everyone") })
         : row.why === "owner"
           ? t("groups.whyOwner")
           : t("groups.whyThrough", { groups: through })}

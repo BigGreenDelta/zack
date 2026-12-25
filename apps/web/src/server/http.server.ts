@@ -64,6 +64,7 @@ import {
   oauthActor,
 } from "./oauth.server";
 import { getRuntime } from "./runtime.server";
+import { turns } from "./turns";
 
 const status: Record<ErrorCode, number> = {
   unauthorized: 401,
@@ -412,6 +413,7 @@ export function authRequest(request: Request) {
     ),
   );
 }
+const takeTurn = turns();
 export function upload(request: Request) {
   return run(async () => {
     const ctx = await context(request);
@@ -424,6 +426,7 @@ export function upload(request: Request) {
         "Send a multipart file field named file.",
       );
     const body = await boundedBody(request, maxFileSize + 64 * 1024);
+    using _turn = await takeTurn();
     const form = await new Response(new Uint8Array(body), {
       headers: { "content-type": type },
     })

@@ -104,6 +104,12 @@ export const inboxSetting = pgTable("ours_inbox_setting", {
 const level = () => text("level", { enum: ["view", "edit"] }).notNull();
 
 /**
+ * The built-in group every person is in, without rows in `groupMember`. It is
+ * made by migration 0007. A project it has no level in is hidden from it.
+ */
+export const everyoneId = "00000000-0000-4000-8000-000000000005";
+
+/**
  * Who may see which project. The rules that read these tables are in
  * `acl/install.ts`; limited callers cannot read them.
  */
@@ -130,9 +136,11 @@ export const groupMember = pgTable(
 );
 
 /**
- * A project with at least one row here is closed to everyone else. No key to
- * the project: the rule outlives a deleted one, so its history stays closed
- * and undoing the deletion does not open it.
+ * What a group may do in a project. Who has no row here is kept out; a
+ * subproject with no row at all follows its parent. Only Everyone can have
+ * "none", to hide a subproject whose parent it sees. No key to the project:
+ * the rule outlives a deleted one, so its history stays closed and undoing the
+ * deletion does not open it.
  */
 export const groupProject = pgTable(
   "ours_group_project",
@@ -141,12 +149,15 @@ export const groupProject = pgTable(
       .notNull()
       .references(() => group.id, { onDelete: "cascade" }),
     projectId: uuid("project_id").notNull(),
-    level: level(),
+    level: text("level", { enum: ["none", "view", "edit", "admin"] }).notNull(),
   },
   (t) => [
     primaryKey({ columns: [t.groupId, t.projectId] }),
     index("ours_group_project_project").on(t.projectId),
-    check("ours_group_project_level", sql`${t.level} in ('view', 'edit')`),
+    check(
+      "ours_group_project_level",
+      sql`${t.level} in ('view', 'edit') or (${t.level} = 'none' and ${t.groupId} = '${sql.raw(everyoneId)}'::uuid) or (${t.level} = 'admin' and ${t.groupId} <> '${sql.raw(everyoneId)}'::uuid)`,
+    ),
   ],
 );
 

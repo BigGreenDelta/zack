@@ -26,6 +26,7 @@ import {
   updateCrmContact,
 } from "../../src/crm.ts";
 import { resultRows } from "../../src/db/index.ts";
+import { everyoneId } from "../../src/db/schema-ours.ts";
 import {
   type Actor,
   callOp,
@@ -396,17 +397,29 @@ it("answers a taken address of a hidden project like a free one", async () => {
         .sort()
         .concat(JSON.stringify(answer).includes("already") ? [word] : []);
     const who = w.tom;
+    // Tom makes subprojects where he is Admin.
+    await tx.execute(
+      sql`update ours_group_project r set level = 'admin' from ours_group g where g.id = r.group_id and g.name = 'Team'`,
+    );
+    await tx.execute(sql`select set_config('zack.rights', '', true)`);
+    const parent = "plan-kolibriwort";
     const taken = await call(who, "project.create", {
       slug: management,
       name: "Mine",
+      parent,
     });
     const free = await call(who, "project.create", {
       slug: "plan-freiwort",
       name: "Mine too",
+      parent,
     });
     expect(shape(taken, "x")).toEqual(shape(free, "x"));
     // Twice: the next number.
-    await call(who, "project.create", { slug: management, name: "Again" });
+    await call(who, "project.create", {
+      slug: management,
+      name: "Again",
+      parent,
+    });
     await call(who, "doc.create", {
       slug: `page-${hidden}`,
       title: "My page",
@@ -419,7 +432,7 @@ it("answers a taken address of a hidden project like a free one", async () => {
     expect(await slugs("doc")).toEqual([`page-${hidden}-2`]);
     // Renaming: one sentence, whoever holds the address.
     await tx.execute(
-      sql`insert into project (slug, name, tier) values ('plan-offenwort', 'Open', 'produkt')`,
+      sql`insert into project (slug, name, tier, parent_id) select 'plan-offenwort', 'Open', 'produkt', id from project where slug = ${parent}`,
     );
     const rename = (newSlug: string) =>
       refusal(
@@ -592,14 +605,16 @@ it("hides an old import batch that names a hidden page", async () => {
   });
 });
 
-it("does not look for detached rows while there is no group", async () => {
+it("does not look for detached rows while Everyone sees every project", async () => {
   await takenBack(async (tx) => {
     const attached = async () =>
       resultRows<{ found: unknown }>(
         await tx.execute(sql`select acl.attached() as found`),
       )[0].found;
     expect(await attached()).not.toBeNull();
-    await tx.execute(sql`delete from ours_group_project`);
+    await tx.execute(
+      sql`insert into ours_group_project select ${everyoneId}, id, 'view' from project`,
+    );
     expect(await attached()).toBeNull();
     await tx.execute(sql`select set_config('zack.rights', '', true)`);
     // A deletion still works then.

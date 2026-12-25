@@ -22,6 +22,10 @@ export const groupErrors: [
     /^Only a workspace owner may make (.+) visible to everyone/,
     (m, t) => t("groups.errorOwnerOpens", { projects: m[1] }),
   ],
+  [
+    /^This would leave the project without a group that has Admin/,
+    "groups.errorLastAdmin",
+  ],
   [/^Only a workspace owner can see and change groups/, "groups.errorOwner"],
   [
     /^There is already a group named (.+)\./,

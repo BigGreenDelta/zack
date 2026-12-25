@@ -62,7 +62,7 @@ it("links to an SVG, which Zack cannot show as a picture", async () => {
   );
   await put(
     "Beds.md",
-    "![[bed plan.svg]]\n![[bed plan.svg|300]]\n![](Files/bed%20plan.svg)\n![Plan](Files/bed%20plan.svg)\n",
+    "![[bed plan.svg]]\n![[bed plan.svg|300]]\n![](Files/bed%20plan.svg)\n![Plan](Files/bed%20plan.svg)\n![Plan|300](Files/bed%20plan.svg)\n![|300](Files/bed%20plan.svg)\n![Beds|30x20](Files/bed%20plan.svg)\n",
   );
   await run();
   const { bodyMd } = await get("beds");
@@ -72,6 +72,9 @@ it("links to an SVG, which Zack cannot show as a picture", async () => {
     "[bed plan.svg](/api/v1/files/",
     "[bed plan.svg](/api/v1/files/",
     "[Plan](/api/v1/files/",
+    "[Plan](/api/v1/files/",
+    "[bed plan.svg](/api/v1/files/",
+    "[Beds](/api/v1/files/",
   ]);
   const { differences } = await roundTrip();
   expect(

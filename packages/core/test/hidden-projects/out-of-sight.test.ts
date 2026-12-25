@@ -21,12 +21,16 @@ const takenBack = (run: (tx: OpContext["db"]) => Promise<void>) =>
 const slug = "plan-kolibriwort";
 const code = (error: unknown) => (error as { code?: string }).code;
 
-it("lets an editor of a subproject work under a parent out of sight", async () => {
+it("lets an Admin of a subproject work under a parent out of sight", async () => {
   await takenBack(async (tx) => {
     await tx
       .update(s.project)
       .set({ parentId: w.management.project })
       .where(eq(s.project.id, w.regular.project));
+    await tx.execute(
+      sql`update ours_group_project r set level = 'admin' from ours_group g where g.id = r.group_id and g.name = 'Team'`,
+    );
+    await tx.execute(sql`select set_config('zack.rights', '', true)`);
     const tom = { ...w.ctx(w.tom), db: tx };
     const unseen = (answer: unknown) =>
       expect(JSON.stringify(answer)).not.toContain(w.management.project);
@@ -49,10 +53,15 @@ it("lets an editor of a subproject work under a parent out of sight", async () =
       .from(s.event)
       .where(eq(s.event.op, "project.archive"));
     expect(JSON.stringify(event.changes)).toContain(w.management.project);
-    // Nobody can put a project below one they may not edit.
+    // Nobody can put a project below one they have no Admin in.
     await callOp({ ...w.ctx(w.boss), db: tx }, "project.create", {
       slug: "loose",
       name: "Loose",
+    });
+    await callOp({ ...w.ctx(w.boss), db: tx }, "group.project", {
+      group: "Team",
+      project: "loose",
+      level: "admin",
     });
     const [loose] = await tx
       .select()

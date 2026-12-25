@@ -2113,6 +2113,8 @@ describe("history revert conflicts", () => {
     // The revert itself is activity on the project.
     await expect(callOp(context(), "project.get", { slug })).resolves.toEqual({
       ...original,
+      visibility: undefined,
+      level: "admin",
       lastActivityAt: expect.any(String),
     });
   });

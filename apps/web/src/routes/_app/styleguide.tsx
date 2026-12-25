@@ -99,6 +99,7 @@ const project = (name: string, tier: Project["tier"]): Project => ({
   budgetMonthly: false,
   health: "on_track",
   healthSource: "auto",
+  level: "admin",
   blockedCount: 0,
   overdueCount: 0,
   open: { total: 0, sales: 0, produkt: 0 },

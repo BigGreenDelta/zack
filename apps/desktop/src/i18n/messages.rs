@@ -9128,8 +9128,9 @@ pub fn errors_field_timeline_title_in(l: Lang) -> &'static str { match l { Lang:
 pub fn errors_field_timeline_title() -> &'static str { errors_field_timeline_title_in(lang()) }
 pub fn errors_field_title_in(l: Lang) -> &'static str { match l { Lang::En => "Title", Lang::De => "Titel" } }
 pub fn errors_field_title() -> &'static str { errors_field_title_in(lang()) }
-pub fn errors_file_too_large_in(l: Lang) -> &'static str { match l { Lang::En => "Files can be 10 MB at most.", Lang::De => "Dateien dürfen höchstens 10 MB groß sein." } }
-pub fn errors_file_too_large() -> &'static str { errors_file_too_large_in(lang()) }
+#[allow(unused_variables)]
+pub fn errors_file_too_large_in<T0: std::fmt::Display>(l: Lang, v_mb: T0) -> String { match l { Lang::En => ["Files can be ".to_string(), v_mb.to_string(), " MB at most.".to_string()].concat(), Lang::De => ["Dateien dürfen höchstens ".to_string(), v_mb.to_string(), " MB groß sein.".to_string()].concat() } }
+pub fn errors_file_too_large<T0: std::fmt::Display>(v_mb: T0) -> String { errors_file_too_large_in(lang(), v_mb) }
 pub fn errors_focus_products_only_in(l: Lang) -> &'static str { match l { Lang::En => "Only products have a focus.", Lang::De => "Einen Fokus haben nur Produkte." } }
 pub fn errors_focus_products_only() -> &'static str { errors_focus_products_only_in(lang()) }
 pub fn errors_gone_in(l: Lang) -> &'static str { match l { Lang::En => "That no longer exists. It may have just been deleted or archived.", Lang::De => "Das gibt es nicht mehr. Vielleicht wurde es gerade gelöscht oder archiviert." } }
@@ -9586,12 +9587,20 @@ pub fn groups_archived_row() -> &'static str { groups_archived_row_in(lang()) }
 pub fn groups_as_parent_in<T0: std::fmt::Display>(l: Lang, v_project: T0) -> String { match l { Lang::En => ["Same as ".to_string(), v_project.to_string()].concat(), Lang::De => ["Wie ".to_string(), v_project.to_string()].concat() } }
 pub fn groups_as_parent<T0: std::fmt::Display>(v_project: T0) -> String { groups_as_parent_in(lang(), v_project) }
 #[allow(unused_variables)]
+pub fn groups_as_parents_in(l: Lang, v_count: i64) -> String { match l { Lang::En => [{ if v_count.abs() == 1 { ["Same as its parent".to_string()].concat() } else { ["Same as their parents".to_string()].concat() } }].concat(), Lang::De => [{ if v_count.abs() == 1 { ["Wie das übergeordnete".to_string()].concat() } else { ["Wie die übergeordneten".to_string()].concat() } }].concat() } }
+pub fn groups_as_parents(v_count: i64) -> String { groups_as_parents_in(lang(), v_count) }
+#[allow(unused_variables)]
 pub fn groups_ask_who_in<T0: std::fmt::Display>(l: Lang, v_name: T0) -> String { match l { Lang::En => ["What does ".to_string(), v_name.to_string(), " see?".to_string()].concat(), Lang::De => ["Was sieht ".to_string(), v_name.to_string(), "?".to_string()].concat() } }
 pub fn groups_ask_who<T0: std::fmt::Display>(v_name: T0) -> String { groups_ask_who_in(lang(), v_name) }
+pub fn groups_built_in_in(l: Lang) -> &'static str { match l { Lang::En => "built in", Lang::De => "eingebaut" } }
+pub fn groups_built_in() -> &'static str { groups_built_in_in(lang()) }
+#[allow(unused_variables)]
+pub fn groups_can_admin_in(l: Lang, v_count: i64) -> String { match l { Lang::En => ["Admin in ".to_string(), { if v_count.abs() == 1 { ["1 project".to_string()].concat() } else { [v_count.to_string(), " projects".to_string()].concat() } }].concat(), Lang::De => ["Admin in ".to_string(), { if v_count.abs() == 1 { ["1 Projekt".to_string()].concat() } else { [v_count.to_string(), " Projekten".to_string()].concat() } }].concat() } }
+pub fn groups_can_admin(v_count: i64) -> String { groups_can_admin_in(lang(), v_count) }
 #[allow(unused_variables)]
 pub fn groups_can_edit_in(l: Lang, v_count: i64) -> String { match l { Lang::En => ["Edit in ".to_string(), { if v_count.abs() == 1 { ["1 project".to_string()].concat() } else { [v_count.to_string(), " projects".to_string()].concat() } }].concat(), Lang::De => ["Bearbeiten in ".to_string(), { if v_count.abs() == 1 { ["1 Projekt".to_string()].concat() } else { [v_count.to_string(), " Projekten".to_string()].concat() } }].concat() } }
 pub fn groups_can_edit(v_count: i64) -> String { groups_can_edit_in(lang(), v_count) }
-pub fn groups_can_nothing_in(l: Lang) -> &'static str { match l { Lang::En => "No hidden project is open to this group yet.", Lang::De => "Noch ist kein verborgenes Projekt für diese Gruppe offen." } }
+pub fn groups_can_nothing_in(l: Lang) -> &'static str { match l { Lang::En => "This group has no project yet.", Lang::De => "Diese Gruppe hat noch kein Projekt." } }
 pub fn groups_can_nothing() -> &'static str { groups_can_nothing_in(lang()) }
 #[allow(unused_variables)]
 pub fn groups_can_view_in(l: Lang, v_count: i64) -> String { match l { Lang::En => ["View in ".to_string(), { if v_count.abs() == 1 { ["1 project".to_string()].concat() } else { [v_count.to_string(), " projects".to_string()].concat() } }].concat(), Lang::De => ["Ansehen in ".to_string(), { if v_count.abs() == 1 { ["1 Projekt".to_string()].concat() } else { [v_count.to_string(), " Projekten".to_string()].concat() } }].concat() } }
@@ -9601,12 +9610,6 @@ pub fn groups_choose_all() -> &'static str { groups_choose_all_in(lang()) }
 #[allow(unused_variables)]
 pub fn groups_chosen_in<T0: std::fmt::Display>(l: Lang, v_count: T0) -> String { match l { Lang::En => [v_count.to_string(), " chosen, set to:".to_string()].concat(), Lang::De => [v_count.to_string(), " gewählt, setzen auf:".to_string()].concat() } }
 pub fn groups_chosen<T0: std::fmt::Display>(v_count: T0) -> String { groups_chosen_in(lang(), v_count) }
-#[allow(unused_variables)]
-pub fn groups_closed_in<T0: std::fmt::Display, T1: std::fmt::Display>(l: Lang, v_group: T0, v_project: T1) -> String { match l { Lang::En => ["Only ".to_string(), v_group.to_string(), " and workspace owners see ".to_string(), v_project.to_string(), " now.".to_string()].concat(), Lang::De => [v_project.to_string(), " sehen jetzt nur ".to_string(), v_group.to_string(), " und die Inhaber des Workspace.".to_string()].concat() } }
-pub fn groups_closed<T0: std::fmt::Display, T1: std::fmt::Display>(v_group: T0, v_project: T1) -> String { groups_closed_in(lang(), v_group, v_project) }
-#[allow(unused_variables)]
-pub fn groups_closed_many_in<T0: std::fmt::Display, T1: std::fmt::Display>(l: Lang, v_count: T0, v_group: T1) -> String { match l { Lang::En => ["Only ".to_string(), v_group.to_string(), " and workspace owners see these ".to_string(), v_count.to_string(), " projects now.".to_string()].concat(), Lang::De => ["Diese ".to_string(), v_count.to_string(), " Projekte sehen jetzt nur ".to_string(), v_group.to_string(), " und die Inhaber des Workspace.".to_string()].concat() } }
-pub fn groups_closed_many<T0: std::fmt::Display, T1: std::fmt::Display>(v_count: T0, v_group: T1) -> String { groups_closed_many_in(lang(), v_count, v_group) }
 pub fn groups_closed_row_in(l: Lang) -> &'static str { match l { Lang::En => "Only these groups", Lang::De => "Nur diese Gruppen" } }
 pub fn groups_closed_row() -> &'static str { groups_closed_row_in(lang()) }
 #[allow(unused_variables)]
@@ -9621,12 +9624,12 @@ pub fn groups_deleted_in<T0: std::fmt::Display>(l: Lang, v_group: T0) -> String 
 pub fn groups_deleted<T0: std::fmt::Display>(v_group: T0) -> String { groups_deleted_in(lang(), v_group) }
 pub fn groups_disabled_hint_in(l: Lang) -> &'static str { match l { Lang::En => "Access is switched off. You can only take them out.", Lang::De => "Zugang ist abgeschaltet. Du kannst die Person nur entfernen." } }
 pub fn groups_disabled_hint() -> &'static str { groups_disabled_hint_in(lang()) }
-pub fn groups_empty_in(l: Lang) -> &'static str { match l { Lang::En => "No groups yet. Everyone sees every project.", Lang::De => "Noch keine Gruppen. Alle sehen jedes Projekt." } }
-pub fn groups_empty() -> &'static str { groups_empty_in(lang()) }
 pub fn groups_empty_hint_in(l: Lang) -> &'static str { match l { Lang::En => "Make a group, add its people and choose what it may do in a project.", Lang::De => "Leg eine Gruppe an, nimm Menschen auf und wähle, was sie in einem Projekt darf." } }
 pub fn groups_empty_hint() -> &'static str { groups_empty_hint_in(lang()) }
 pub fn groups_error_hidden_values_in(l: Lang) -> &'static str { match l { Lang::En => "This would change custom field values you cannot see. Ask a workspace owner to do it.", Lang::De => "Das würde Werte eigener Felder ändern, die du nicht siehst. Bitte jemanden darum, dem der Workspace gehört." } }
 pub fn groups_error_hidden_values() -> &'static str { groups_error_hidden_values_in(lang()) }
+pub fn groups_error_last_admin_in(l: Lang) -> &'static str { match l { Lang::En => "Then no group with people in it would have Admin here. First give Admin to another group, or ask a workspace owner.", Lang::De => "Dann hätte hier keine Gruppe mit Menschen mehr Admin. Gib zuerst einer anderen Gruppe Admin oder frag die Inhaber des Workspace." } }
+pub fn groups_error_last_admin() -> &'static str { groups_error_last_admin_in(lang()) }
 pub fn groups_error_not_opened_in(l: Lang) -> &'static str { match l { Lang::En => "Nothing was changed.", Lang::De => "Es wurde nichts geändert." } }
 pub fn groups_error_not_opened() -> &'static str { groups_error_not_opened_in(lang()) }
 pub fn groups_error_only_less_in(l: Lang) -> &'static str { match l { Lang::En => "You can only take projects away from another person’s agent.", Lang::De => "Einem fremden Agent kannst du Projekte nur nehmen." } }
@@ -9647,11 +9650,6 @@ pub fn groups_error_taken_in<T0: std::fmt::Display>(l: Lang, v_name: T0) -> Stri
 pub fn groups_error_taken<T0: std::fmt::Display>(v_name: T0) -> String { groups_error_taken_in(lang(), v_name) }
 pub fn groups_everyone_in(l: Lang) -> &'static str { match l { Lang::En => "Everyone", Lang::De => "Alle" } }
 pub fn groups_everyone() -> &'static str { groups_everyone_in(lang()) }
-pub fn groups_explain_closed_in(l: Lang) -> &'static str { match l { Lang::En => "Only its groups and workspace owners see it.", Lang::De => "Nur seine Gruppen und die Inhaber des Workspace sehen es." } }
-pub fn groups_explain_closed() -> &'static str { groups_explain_closed_in(lang()) }
-#[allow(unused_variables)]
-pub fn groups_explain_parent_in<T0: std::fmt::Display>(l: Lang, v_project: T0) -> String { match l { Lang::En => ["It follows ".to_string(), v_project.to_string(), ".".to_string()].concat(), Lang::De => ["Es folgt ".to_string(), v_project.to_string(), ".".to_string()].concat() } }
-pub fn groups_explain_parent<T0: std::fmt::Display>(v_project: T0) -> String { groups_explain_parent_in(lang(), v_project) }
 #[allow(unused_variables)]
 pub fn groups_explain_title_in<T0: std::fmt::Display>(l: Lang, v_project: T0) -> String { match l { Lang::En => ["Who sees ".to_string(), v_project.to_string()].concat(), Lang::De => ["Wer ".to_string(), v_project.to_string(), " sieht".to_string()].concat() } }
 pub fn groups_explain_title<T0: std::fmt::Display>(v_project: T0) -> String { groups_explain_title_in(lang(), v_project) }
@@ -9663,6 +9661,10 @@ pub fn groups_find_person_in(l: Lang) -> &'static str { match l { Lang::En => "S
 pub fn groups_find_person() -> &'static str { groups_find_person_in(lang()) }
 pub fn groups_find_project_in(l: Lang) -> &'static str { match l { Lang::En => "Search projects", Lang::De => "Projekte suchen" } }
 pub fn groups_find_project() -> &'static str { groups_find_project_in(lang()) }
+pub fn groups_groups_gain_in(l: Lang) -> &'static str { match l { Lang::En => "These groups can do more:", Lang::De => "Diese Gruppen dürfen mehr:" } }
+pub fn groups_groups_gain() -> &'static str { groups_groups_gain_in(lang()) }
+pub fn groups_groups_lose_in(l: Lang) -> &'static str { match l { Lang::En => "These groups lose access, or can do less:", Lang::De => "Diese Gruppen verlieren den Zugang oder dürfen weniger:" } }
+pub fn groups_groups_lose() -> &'static str { groups_groups_lose_in(lang()) }
 pub fn groups_hidden_in(l: Lang) -> &'static str { match l { Lang::En => "Hidden", Lang::De => "Verborgen" } }
 pub fn groups_hidden() -> &'static str { groups_hidden_in(lang()) }
 #[allow(unused_variables)]
@@ -9675,6 +9677,9 @@ pub fn groups_hidden_nobody_in(l: Lang) -> &'static str { match l { Lang::En => 
 pub fn groups_hidden_nobody() -> &'static str { groups_hidden_nobody_in(lang()) }
 pub fn groups_hint_in(l: Lang) -> &'static str { match l { Lang::En => "Who can see which project.", Lang::De => "Wer welches Projekt sieht." } }
 pub fn groups_hint() -> &'static str { groups_hint_in(lang()) }
+#[allow(unused_variables)]
+pub fn groups_history_admin_in<T0: std::fmt::Display, T1: std::fmt::Display>(l: Lang, v_group: T0, v_project: T1) -> String { match l { Lang::En => ["gave “".to_string(), v_group.to_string(), "” Admin in ".to_string(), v_project.to_string()].concat(), Lang::De => ["hat „".to_string(), v_group.to_string(), "“ Admin in ".to_string(), v_project.to_string(), " gegeben".to_string()].concat() } }
+pub fn groups_history_admin<T0: std::fmt::Display, T1: std::fmt::Display>(v_group: T0, v_project: T1) -> String { groups_history_admin_in(lang(), v_group, v_project) }
 #[allow(unused_variables)]
 pub fn groups_history_agent_none_in<T0: std::fmt::Display>(l: Lang, v_agent: T0) -> String { match l { Lang::En => ["took every project away from ".to_string(), v_agent.to_string()].concat(), Lang::De => ["hat ".to_string(), v_agent.to_string(), " alle Projekte entzogen".to_string()].concat() } }
 pub fn groups_history_agent_none<T0: std::fmt::Display>(v_agent: T0) -> String { groups_history_agent_none_in(lang(), v_agent) }
@@ -9703,11 +9708,16 @@ pub fn groups_history_leave<T0: std::fmt::Display, T1: std::fmt::Display>(v_grou
 pub fn groups_history_none_in<T0: std::fmt::Display, T1: std::fmt::Display>(l: Lang, v_group: T0, v_project: T1) -> String { match l { Lang::En => ["took ".to_string(), v_project.to_string(), " away from “".to_string(), v_group.to_string(), "”".to_string()].concat(), Lang::De => ["hat „".to_string(), v_group.to_string(), "“ ".to_string(), v_project.to_string(), " entzogen".to_string()].concat() } }
 pub fn groups_history_none<T0: std::fmt::Display, T1: std::fmt::Display>(v_group: T0, v_project: T1) -> String { groups_history_none_in(lang(), v_group, v_project) }
 #[allow(unused_variables)]
+pub fn groups_history_parent_in<T0: std::fmt::Display>(l: Lang, v_project: T0) -> String { match l { Lang::En => ["let ".to_string(), v_project.to_string(), " follow its parent again".to_string()].concat(), Lang::De => ["lässt ".to_string(), v_project.to_string(), " wieder dem übergeordneten Projekt folgen".to_string()].concat() } }
+pub fn groups_history_parent<T0: std::fmt::Display>(v_project: T0) -> String { groups_history_parent_in(lang(), v_project) }
+#[allow(unused_variables)]
 pub fn groups_history_rename_in<T0: std::fmt::Display, T1: std::fmt::Display>(l: Lang, v_from: T0, v_group: T1) -> String { match l { Lang::En => ["renamed the group “".to_string(), v_from.to_string(), "” to “".to_string(), v_group.to_string(), "”".to_string()].concat(), Lang::De => ["hat die Gruppe „".to_string(), v_from.to_string(), "“ in „".to_string(), v_group.to_string(), "“ umbenannt".to_string()].concat() } }
 pub fn groups_history_rename<T0: std::fmt::Display, T1: std::fmt::Display>(v_from: T0, v_group: T1) -> String { groups_history_rename_in(lang(), v_from, v_group) }
 #[allow(unused_variables)]
 pub fn groups_history_view_in<T0: std::fmt::Display, T1: std::fmt::Display>(l: Lang, v_group: T0, v_project: T1) -> String { match l { Lang::En => ["let “".to_string(), v_group.to_string(), "” view ".to_string(), v_project.to_string()].concat(), Lang::De => ["lässt „".to_string(), v_group.to_string(), "“ ".to_string(), v_project.to_string(), " ansehen".to_string()].concat() } }
 pub fn groups_history_view<T0: std::fmt::Display, T1: std::fmt::Display>(v_group: T0, v_project: T1) -> String { groups_history_view_in(lang(), v_group, v_project) }
+pub fn groups_level_admin_in(l: Lang) -> &'static str { match l { Lang::En => "Admin", Lang::De => "Admin" } }
+pub fn groups_level_admin() -> &'static str { groups_level_admin_in(lang()) }
 pub fn groups_level_edit_in(l: Lang) -> &'static str { match l { Lang::En => "Edit", Lang::De => "Bearbeiten" } }
 pub fn groups_level_edit() -> &'static str { groups_level_edit_in(lang()) }
 #[allow(unused_variables)]
@@ -9715,10 +9725,16 @@ pub fn groups_level_for_in<T0: std::fmt::Display, T1: std::fmt::Display, T2: std
 pub fn groups_level_for<T0: std::fmt::Display, T1: std::fmt::Display, T2: std::fmt::Display>(v_group: T0, v_level: T1, v_project: T2) -> String { groups_level_for_in(lang(), v_group, v_level, v_project) }
 pub fn groups_level_none_in(l: Lang) -> &'static str { match l { Lang::En => "None", Lang::De => "Nichts" } }
 pub fn groups_level_none() -> &'static str { groups_level_none_in(lang()) }
-pub fn groups_level_unset_in(l: Lang) -> &'static str { match l { Lang::En => "Not set", Lang::De => "Nicht gesetzt" } }
-pub fn groups_level_unset() -> &'static str { groups_level_unset_in(lang()) }
 pub fn groups_level_view_in(l: Lang) -> &'static str { match l { Lang::En => "View", Lang::De => "Ansehen" } }
 pub fn groups_level_view() -> &'static str { groups_level_view_in(lang()) }
+pub fn groups_levels_hint_in(l: Lang) -> &'static str { match l { Lang::En => "View: read and suggest. Edit: change tasks and pages too. Admin: also the project's settings and who has it.", Lang::De => "Ansehen: lesen und vorschlagen. Bearbeiten: auch Aufgaben und Seiten ändern. Admin: auch die Einstellungen des Projekts und wer es hat." } }
+pub fn groups_levels_hint() -> &'static str { groups_levels_hint_in(lang()) }
+#[allow(unused_variables)]
+pub fn groups_made_in<T0: std::fmt::Display>(l: Lang, v_project: T0) -> String { match l { Lang::En => ["Only workspace owners see ".to_string(), v_project.to_string(), " so far.".to_string()].concat(), Lang::De => [v_project.to_string(), " sehen bisher nur die Inhaber des Workspace.".to_string()].concat() } }
+pub fn groups_made<T0: std::fmt::Display>(v_project: T0) -> String { groups_made_in(lang(), v_project) }
+#[allow(unused_variables)]
+pub fn groups_made_sub_in<T0: std::fmt::Display, T1: std::fmt::Display>(l: Lang, v_parent: T0, v_project: T1) -> String { match l { Lang::En => ["Whoever sees ".to_string(), v_parent.to_string(), " sees ".to_string(), v_project.to_string(), " too.".to_string()].concat(), Lang::De => ["Wer ".to_string(), v_parent.to_string(), " sieht, sieht auch ".to_string(), v_project.to_string(), ".".to_string()].concat() } }
+pub fn groups_made_sub<T0: std::fmt::Display, T1: std::fmt::Display>(v_parent: T0, v_project: T1) -> String { groups_made_sub_in(lang(), v_parent, v_project) }
 pub fn groups_members_in(l: Lang) -> &'static str { match l { Lang::En => "Members", Lang::De => "Mitglieder" } }
 pub fn groups_members() -> &'static str { groups_members_in(lang()) }
 pub fn groups_members_hint_in(l: Lang) -> &'static str { match l { Lang::En => "Agents see what their person sees, or less.", Lang::De => "Agents sehen, was ihr Mensch sieht, oder weniger." } }
@@ -9745,30 +9761,37 @@ pub fn groups_off() -> &'static str { groups_off_in(lang()) }
 pub fn groups_only_hidden_in<T0: std::fmt::Display>(l: Lang, v_count: T0) -> String { match l { Lang::En => ["Only hidden (".to_string(), v_count.to_string(), ")".to_string()].concat(), Lang::De => ["Nur verborgene (".to_string(), v_count.to_string(), ")".to_string()].concat() } }
 pub fn groups_only_hidden<T0: std::fmt::Display>(v_count: T0) -> String { groups_only_hidden_in(lang(), v_count) }
 #[allow(unused_variables)]
-pub fn groups_open_body_in(l: Lang, v_count: i64) -> String { match l { Lang::En => [{ if v_count.abs() == 1 { ["No group would have it any more. Everyone in the workspace, and their agents, could see and change it.".to_string()].concat() } else { ["No group would have them any more. Everyone in the workspace, and their agents, could see and change them.".to_string()].concat() } }].concat(), Lang::De => [{ if v_count.abs() == 1 { ["Keine Gruppe hätte es mehr. Alle im Workspace und ihre Agents könnten es sehen und ändern.".to_string()].concat() } else { ["Keine Gruppe hätte sie mehr. Alle im Workspace und ihre Agents könnten sie sehen und ändern.".to_string()].concat() } }].concat() } }
+pub fn groups_open_body_in(l: Lang, v_count: i64) -> String { match l { Lang::En => [{ if v_count.abs() == 1 { ["Everyone in the workspace, and their agents, could see it then.".to_string()].concat() } else { ["Everyone in the workspace, and their agents, could see them then.".to_string()].concat() } }].concat(), Lang::De => [{ if v_count.abs() == 1 { ["Alle im Workspace und ihre Agents könnten es dann sehen.".to_string()].concat() } else { ["Alle im Workspace und ihre Agents könnten sie dann sehen.".to_string()].concat() } }].concat() } }
 pub fn groups_open_body(v_count: i64) -> String { groups_open_body_in(lang(), v_count) }
 pub fn groups_open_confirm_in(l: Lang) -> &'static str { match l { Lang::En => "Show to everyone", Lang::De => "Allen zeigen" } }
 pub fn groups_open_confirm() -> &'static str { groups_open_confirm_in(lang()) }
-pub fn groups_open_content_body_in(l: Lang) -> &'static str { match l { Lang::En => "It would move to a place that everyone in the workspace, and their agents, can see and change. So far it is hidden, in:", Lang::De => "Sie kämen an einen Ort, den alle im Workspace und ihre Agents sehen und ändern können. Bisher sind sie verborgen, in:" } }
+pub fn groups_open_content_body_in(l: Lang) -> &'static str { match l { Lang::En => "It would move to a place that everyone in the workspace, and their agents, can see. So far it is hidden, in:", Lang::De => "Sie kämen an einen Ort, den alle im Workspace und ihre Agents sehen können. Bisher sind sie verborgen, in:" } }
 pub fn groups_open_content_body() -> &'static str { groups_open_content_body_in(lang()) }
 pub fn groups_open_content_title_in(l: Lang) -> &'static str { match l { Lang::En => "Show this content to everyone?", Lang::De => "Diese Inhalte allen zeigen?" } }
 pub fn groups_open_content_title() -> &'static str { groups_open_content_title_in(lang()) }
-pub fn groups_open_row_in(l: Lang) -> &'static str { match l { Lang::En => "Open to everyone", Lang::De => "Für alle offen" } }
-pub fn groups_open_row() -> &'static str { groups_open_row_in(lang()) }
+#[allow(unused_variables)]
+pub fn groups_open_row_in<T0: std::fmt::Display>(l: Lang, v_level: T0) -> String { match l { Lang::En => ["Everyone: ".to_string(), v_level.to_string()].concat(), Lang::De => ["Alle: ".to_string(), v_level.to_string()].concat() } }
+pub fn groups_open_row<T0: std::fmt::Display>(v_level: T0) -> String { groups_open_row_in(lang(), v_level) }
 #[allow(unused_variables)]
 pub fn groups_open_title_in(l: Lang, v_count: i64) -> String { match l { Lang::En => [{ if v_count.abs() == 1 { ["Show this project to everyone?".to_string()].concat() } else { ["Show these projects to everyone?".to_string()].concat() } }].concat(), Lang::De => [{ if v_count.abs() == 1 { ["Dieses Projekt allen zeigen?".to_string()].concat() } else { ["Diese Projekte allen zeigen?".to_string()].concat() } }].concat() } }
 pub fn groups_open_title(v_count: i64) -> String { groups_open_title_in(lang(), v_count) }
-pub fn groups_open_to_all_in(l: Lang) -> &'static str { match l { Lang::En => "No group has it, so everyone sees it.", Lang::De => "Es gehört zu keiner Gruppe, also sehen es alle." } }
-pub fn groups_open_to_all() -> &'static str { groups_open_to_all_in(lang()) }
 pub fn groups_owner_hint_in(l: Lang) -> &'static str { match l { Lang::En => "Workspace owner, sees everything anyway", Lang::De => "Inhaber des Workspace, sieht ohnehin alles" } }
 pub fn groups_owner_hint() -> &'static str { groups_owner_hint_in(lang()) }
 pub fn groups_page_title_in(l: Lang) -> &'static str { match l { Lang::En => "Groups · Zack", Lang::De => "Gruppen · Zack" } }
 pub fn groups_page_title() -> &'static str { groups_page_title_in(lang()) }
+#[allow(unused_variables)]
+pub fn groups_parent_body_in(l: Lang, v_count: i64) -> String { match l { Lang::En => [{ if v_count.abs() == 1 { ["The levels set here go, for all groups. Those of the project above count again.".to_string()].concat() } else { ["The levels set in them go, for all groups. Those of the projects above count again.".to_string()].concat() } }].concat(), Lang::De => [{ if v_count.abs() == 1 { ["Die hier gesetzten Stufen fallen weg, für alle Gruppen. Es gelten wieder die des übergeordneten Projekts.".to_string()].concat() } else { ["Die dort gesetzten Stufen fallen weg, für alle Gruppen. Es gelten wieder die der übergeordneten Projekte.".to_string()].concat() } }].concat() } }
+pub fn groups_parent_body(v_count: i64) -> String { groups_parent_body_in(lang(), v_count) }
+pub fn groups_parent_confirm_in(l: Lang) -> &'static str { match l { Lang::En => "Follow again", Lang::De => "Wieder folgen" } }
+pub fn groups_parent_confirm() -> &'static str { groups_parent_confirm_in(lang()) }
+#[allow(unused_variables)]
+pub fn groups_parent_title_in<T0: std::fmt::Display>(l: Lang, v_count: i64, v_project: T0) -> String { match l { Lang::En => [{ if v_count.abs() == 1 { ["Let ".to_string(), v_project.to_string(), " follow its parent again?".to_string()].concat() } else { ["Let ".to_string(), v_count.to_string(), " projects follow their parents again?".to_string()].concat() } }].concat(), Lang::De => [{ if v_count.abs() == 1 { [v_project.to_string(), " wieder dem übergeordneten Projekt folgen lassen?".to_string()].concat() } else { [v_count.to_string(), " Projekte wieder den übergeordneten folgen lassen?".to_string()].concat() } }].concat() } }
+pub fn groups_parent_title<T0: std::fmt::Display>(v_count: i64, v_project: T0) -> String { groups_parent_title_in(lang(), v_count, v_project) }
 pub fn groups_people_in(l: Lang) -> &'static str { match l { Lang::En => "People", Lang::De => "Menschen" } }
 pub fn groups_people() -> &'static str { groups_people_in(lang()) }
 pub fn groups_per_project_in(l: Lang) -> &'static str { match l { Lang::En => "Choose for each project what this group may do.", Lang::De => "Wähle für jedes Projekt, was diese Gruppe darf." } }
 pub fn groups_per_project() -> &'static str { groups_per_project_in(lang()) }
-pub fn groups_projects_hint_in(l: Lang) -> &'static str { match l { Lang::En => "A project without a group is visible to everyone. A subproject follows its parent until it gets groups of its own.", Lang::De => "Ein Projekt ohne Gruppe sehen alle. Ein Unterprojekt folgt dem übergeordneten, bis es eigene Gruppen bekommt." } }
+pub fn groups_projects_hint_in(l: Lang) -> &'static str { match l { Lang::En => "A project is hidden until a group or Everyone gets a level in it. A subproject follows its parent until it gets levels of its own.", Lang::De => "Ein Projekt ist verborgen, bis eine Gruppe oder Alle darin etwas dürfen. Ein Unterprojekt folgt dem übergeordneten, bis es eigene Stufen bekommt." } }
 pub fn groups_projects_hint() -> &'static str { groups_projects_hint_in(lang()) }
 pub fn groups_rename_in(l: Lang) -> &'static str { match l { Lang::En => "Rename", Lang::De => "Umbenennen" } }
 pub fn groups_rename() -> &'static str { groups_rename_in(lang()) }
@@ -9787,8 +9810,8 @@ pub fn groups_sees_some<T0: std::fmt::Display, T1: std::fmt::Display>(v_count: T
 pub fn groups_set_chosen_in(l: Lang) -> &'static str { match l { Lang::En => "Set all chosen projects to", Lang::De => "Alle gewählten Projekte setzen auf" } }
 pub fn groups_set_chosen() -> &'static str { groups_set_chosen_in(lang()) }
 #[allow(unused_variables)]
-pub fn groups_several_closes_in<T0: std::fmt::Display>(l: Lang, v_count: i64, v_group: T0) -> String { match l { Lang::En => [{ if v_count.abs() == 1 { ["Everyone sees this project now. Then only ".to_string(), v_group.to_string(), " and workspace owners will:".to_string()].concat() } else { ["Everyone sees these projects now. Then only ".to_string(), v_group.to_string(), " and workspace owners will:".to_string()].concat() } }].concat(), Lang::De => [{ if v_count.abs() == 1 { ["Dieses Projekt sehen jetzt alle. Danach sehen es nur ".to_string(), v_group.to_string(), " und die Inhaber des Workspace:".to_string()].concat() } else { ["Diese Projekte sehen jetzt alle. Danach sehen sie nur ".to_string(), v_group.to_string(), " und die Inhaber des Workspace:".to_string()].concat() } }].concat() } }
-pub fn groups_several_closes<T0: std::fmt::Display>(v_count: i64, v_group: T0) -> String { groups_several_closes_in(lang(), v_count, v_group) }
+pub fn groups_set_title_in<T0: std::fmt::Display, T1: std::fmt::Display, T2: std::fmt::Display>(l: Lang, v_count: i64, v_group: T0, v_level: T1, v_project: T2) -> String { match l { Lang::En => [{ if v_count.abs() == 1 { ["Set ".to_string(), v_project.to_string(), " to ".to_string(), v_level.to_string(), " for ".to_string(), v_group.to_string(), "?".to_string()].concat() } else { ["Set ".to_string(), v_count.to_string(), " projects to ".to_string(), v_level.to_string(), " for ".to_string(), v_group.to_string(), "?".to_string()].concat() } }].concat(), Lang::De => [{ if v_count.abs() == 1 { [v_project.to_string(), " für ".to_string(), v_group.to_string(), " auf ".to_string(), v_level.to_string(), " setzen?".to_string()].concat() } else { [v_count.to_string(), " Projekte für ".to_string(), v_group.to_string(), " auf ".to_string(), v_level.to_string(), " setzen?".to_string()].concat() } }].concat() } }
+pub fn groups_set_title<T0: std::fmt::Display, T1: std::fmt::Display, T2: std::fmt::Display>(v_count: i64, v_group: T0, v_level: T1, v_project: T2) -> String { groups_set_title_in(lang(), v_count, v_group, v_level, v_project) }
 #[allow(unused_variables)]
 pub fn groups_several_confirm_in<T0: std::fmt::Display>(l: Lang, v_level: T0) -> String { match l { Lang::En => ["Set to ".to_string(), v_level.to_string()].concat(), Lang::De => ["Auf ".to_string(), v_level.to_string(), " setzen".to_string()].concat() } }
 pub fn groups_several_confirm<T0: std::fmt::Display>(v_level: T0) -> String { groups_several_confirm_in(lang(), v_level) }
@@ -9796,28 +9819,45 @@ pub fn groups_several_confirm<T0: std::fmt::Display>(v_level: T0) -> String { gr
 pub fn groups_several_followed_in<T0: std::fmt::Display>(l: Lang, v_project: T0) -> String { match l { Lang::En => ["followed ".to_string(), v_project.to_string()].concat(), Lang::De => ["folgte ".to_string(), v_project.to_string()].concat() } }
 pub fn groups_several_followed<T0: std::fmt::Display>(v_project: T0) -> String { groups_several_followed_in(lang(), v_project) }
 #[allow(unused_variables)]
-pub fn groups_several_lose_in<T0: std::fmt::Display>(l: Lang, v_names: T0) -> String { match l { Lang::En => ["They lose access: ".to_string(), v_names.to_string()].concat(), Lang::De => ["Sie verlieren den Zugang: ".to_string(), v_names.to_string()].concat() } }
+pub fn groups_several_lose_in<T0: std::fmt::Display>(l: Lang, v_names: T0) -> String { match l { Lang::En => ["They no longer see it: ".to_string(), v_names.to_string()].concat(), Lang::De => ["Sie sehen es nicht mehr: ".to_string(), v_names.to_string()].concat() } }
 pub fn groups_several_lose<T0: std::fmt::Display>(v_names: T0) -> String { groups_several_lose_in(lang(), v_names) }
 #[allow(unused_variables)]
-pub fn groups_several_split_in(l: Lang, v_count: i64) -> String { match l { Lang::En => [{ if v_count.abs() == 1 { ["This subproject gets groups of its own and no longer follows its parent. The other groups keep what they have there now:".to_string()].concat() } else { ["These subprojects get groups of their own and no longer follow their parent. The other groups keep what they have there now:".to_string()].concat() } }].concat(), Lang::De => [{ if v_count.abs() == 1 { ["Dieses Unterprojekt bekommt eigene Gruppen und folgt nicht mehr dem übergeordneten. Die anderen Gruppen behalten, was sie dort jetzt dürfen:".to_string()].concat() } else { ["Diese Unterprojekte bekommen eigene Gruppen und folgen nicht mehr dem übergeordneten. Die anderen Gruppen behalten, was sie dort jetzt dürfen:".to_string()].concat() } }].concat() } }
+pub fn groups_several_split_in(l: Lang, v_count: i64) -> String { match l { Lang::En => [{ if v_count.abs() == 1 { ["This subproject gets levels of its own and no longer follows its parent. The other groups keep what they have there now:".to_string()].concat() } else { ["These subprojects get levels of their own and no longer follow their parent. The other groups keep what they have there now:".to_string()].concat() } }].concat(), Lang::De => [{ if v_count.abs() == 1 { ["Dieses Unterprojekt bekommt eigene Stufen und folgt nicht mehr dem übergeordneten. Die anderen Gruppen behalten, was sie dort jetzt dürfen:".to_string()].concat() } else { ["Diese Unterprojekte bekommen eigene Stufen und folgen nicht mehr dem übergeordneten. Die anderen Gruppen behalten, was sie dort jetzt dürfen:".to_string()].concat() } }].concat() } }
 pub fn groups_several_split(v_count: i64) -> String { groups_several_split_in(lang(), v_count) }
+pub fn groups_share_in(l: Lang) -> &'static str { match l { Lang::En => "Share", Lang::De => "Teilen" } }
+pub fn groups_share() -> &'static str { groups_share_in(lang()) }
 #[allow(unused_variables)]
-pub fn groups_several_title_in<T0: std::fmt::Display, T1: std::fmt::Display>(l: Lang, v_count: i64, v_group: T0, v_level: T1) -> String { match l { Lang::En => ["Set ".to_string(), { if v_count.abs() == 1 { ["1 project".to_string()].concat() } else { [v_count.to_string(), " projects".to_string()].concat() } }, " to ".to_string(), v_level.to_string(), " for ".to_string(), v_group.to_string(), "?".to_string()].concat(), Lang::De => [{ if v_count.abs() == 1 { ["1 Projekt".to_string()].concat() } else { [v_count.to_string(), " Projekte".to_string()].concat() } }, " für ".to_string(), v_group.to_string(), " auf ".to_string(), v_level.to_string(), " setzen?".to_string()].concat() } }
-pub fn groups_several_title<T0: std::fmt::Display, T1: std::fmt::Display>(v_count: i64, v_group: T0, v_level: T1) -> String { groups_several_title_in(lang(), v_count, v_group, v_level) }
+pub fn groups_share_project_in<T0: std::fmt::Display>(l: Lang, v_project: T0) -> String { match l { Lang::En => ["Share ".to_string(), v_project.to_string()].concat(), Lang::De => [v_project.to_string(), " teilen".to_string()].concat() } }
+pub fn groups_share_project<T0: std::fmt::Display>(v_project: T0) -> String { groups_share_project_in(lang(), v_project) }
 #[allow(unused_variables)]
-pub fn groups_split_one_in<T0: std::fmt::Display>(l: Lang, v_project: T0) -> String { match l { Lang::En => [v_project.to_string(), " has groups of its own now and no longer follows its parent. The other groups keep what they had there.".to_string()].concat(), Lang::De => [v_project.to_string(), " hat jetzt eigene Gruppen und folgt nicht mehr dem übergeordneten Projekt. Die anderen Gruppen behalten, was sie dort durften.".to_string()].concat() } }
-pub fn groups_split_one<T0: std::fmt::Display>(v_project: T0) -> String { groups_split_one_in(lang(), v_project) }
+pub fn groups_show_all_groups_in<T0: std::fmt::Display>(l: Lang, v_count: T0) -> String { match l { Lang::En => ["Show all ".to_string(), v_count.to_string(), " groups".to_string()].concat(), Lang::De => ["Alle ".to_string(), v_count.to_string(), " Gruppen zeigen".to_string()].concat() } }
+pub fn groups_show_all_groups<T0: std::fmt::Display>(v_count: T0) -> String { groups_show_all_groups_in(lang(), v_count) }
+#[allow(unused_variables)]
+pub fn groups_split_done_in<T0: std::fmt::Display>(l: Lang, v_count: i64, v_project: T0) -> String { match l { Lang::En => [{ if v_count.abs() == 1 { [v_project.to_string(), " has levels of its own now and no longer follows its parent.".to_string()].concat() } else { [v_count.to_string(), " subprojects have levels of their own now and no longer follow their parents.".to_string()].concat() } }].concat(), Lang::De => [{ if v_count.abs() == 1 { [v_project.to_string(), " hat jetzt eigene Stufen und folgt nicht mehr dem übergeordneten Projekt.".to_string()].concat() } else { [v_count.to_string(), " Unterprojekte haben jetzt eigene Stufen und folgen nicht mehr den übergeordneten.".to_string()].concat() } }].concat() } }
+pub fn groups_split_done<T0: std::fmt::Display>(v_count: i64, v_project: T0) -> String { groups_split_done_in(lang(), v_count, v_project) }
 pub fn groups_tab_projects_in(l: Lang) -> &'static str { match l { Lang::En => "All projects", Lang::De => "Alle Projekte" } }
 pub fn groups_tab_projects() -> &'static str { groups_tab_projects_in(lang()) }
 pub fn groups_tab_who_in(l: Lang) -> &'static str { match l { Lang::En => "Who sees what", Lang::De => "Wer sieht was" } }
 pub fn groups_tab_who() -> &'static str { groups_tab_who_in(lang()) }
+pub fn groups_the_parent_in(l: Lang) -> &'static str { match l { Lang::En => "the project above", Lang::De => "das übergeordnete Projekt" } }
+pub fn groups_the_parent() -> &'static str { groups_the_parent_in(lang()) }
 pub fn groups_title_in(l: Lang) -> &'static str { match l { Lang::En => "Groups", Lang::De => "Gruppen" } }
 pub fn groups_title() -> &'static str { groups_title_in(lang()) }
+pub fn groups_unshared_in(l: Lang) -> &'static str { match l { Lang::En => "Only workspace owners see it", Lang::De => "Nur Inhaber des Workspace sehen es" } }
+pub fn groups_unshared() -> &'static str { groups_unshared_in(lang()) }
+pub fn groups_unshared_share_in(l: Lang) -> &'static str { match l { Lang::En => "Only workspace owners see it. Share", Lang::De => "Nur Inhaber des Workspace sehen es. Teilen" } }
+pub fn groups_unshared_share() -> &'static str { groups_unshared_share_in(lang()) }
+pub fn groups_view_only_in(l: Lang) -> &'static str { match l { Lang::En => "You can view this project, not change it.", Lang::De => "Du kannst dieses Projekt ansehen, aber nicht ändern." } }
+pub fn groups_view_only() -> &'static str { groups_view_only_in(lang()) }
+pub fn groups_view_only_page_in(l: Lang) -> &'static str { match l { Lang::En => "You can view this page. A change to its title or text is sent as a suggestion.", Lang::De => "Du kannst diese Seite ansehen. Änderst du Titel oder Text, wird daraus ein Vorschlag." } }
+pub fn groups_view_only_page() -> &'static str { groups_view_only_page_in(lang()) }
 #[allow(unused_variables)]
 pub fn groups_visible_to_in<T0: std::fmt::Display>(l: Lang, v_who: T0) -> String { match l { Lang::En => ["Visible to: ".to_string(), v_who.to_string()].concat(), Lang::De => ["Sichtbar für: ".to_string(), v_who.to_string()].concat() } }
 pub fn groups_visible_to<T0: std::fmt::Display>(v_who: T0) -> String { groups_visible_to_in(lang(), v_who) }
-pub fn groups_what_is_in(l: Lang) -> &'static str { match l { Lang::En => "A group is a set of people, for example Management or Design. What it may do is chosen for each project: None, View or Edit.", Lang::De => "Eine Gruppe ist eine Auswahl von Menschen, zum Beispiel Leitung oder Design. Was sie darf, wählst du für jedes Projekt: Nichts, Ansehen oder Bearbeiten." } }
+pub fn groups_what_is_in(l: Lang) -> &'static str { match l { Lang::En => "A group is a set of people, for example Management or Design. What it may do is chosen for each project: None, View, Edit or Admin.", Lang::De => "Eine Gruppe ist eine Auswahl von Menschen, zum Beispiel Leitung oder Design. Was sie darf, wählst du für jedes Projekt: Nichts, Ansehen, Bearbeiten oder Admin." } }
 pub fn groups_what_is() -> &'static str { groups_what_is_in(lang()) }
+pub fn groups_what_is_everyone_in(l: Lang) -> &'static str { match l { Lang::En => "All people of the workspace are in it, new ones too. In each project it can have None, View or Edit.", Lang::De => "Alle Menschen im Workspace gehören dazu, auch neue. In jedem Projekt kann sie Nichts, Ansehen oder Bearbeiten haben." } }
+pub fn groups_what_is_everyone() -> &'static str { groups_what_is_everyone_in(lang()) }
 #[allow(unused_variables)]
 pub fn groups_what_sees_in<T0: std::fmt::Display>(l: Lang, v_name: T0) -> String { match l { Lang::En => ["What ".to_string(), v_name.to_string(), " sees".to_string()].concat(), Lang::De => ["Was ".to_string(), v_name.to_string(), " sieht".to_string()].concat() } }
 pub fn groups_what_sees<T0: std::fmt::Display>(v_name: T0) -> String { groups_what_sees_in(lang(), v_name) }
@@ -12288,7 +12328,7 @@ pub fn settings_window_words_ai_in(l: Lang) -> &'static str { match l { Lang::En
 pub fn settings_window_words_ai() -> &'static str { settings_window_words_ai_in(lang()) }
 pub fn settings_window_words_bot_in(l: Lang) -> &'static str { match l { Lang::En => "bot credential, bot token, secret, connect", Lang::De => "Bot-Zugang, Bot-Token, Geheimnis, verbinden" } }
 pub fn settings_window_words_bot() -> &'static str { settings_window_words_bot_in(lang()) }
-pub fn settings_window_words_groups_in(l: Lang) -> &'static str { match l { Lang::En => "who can see, rights, permissions, access, members, people, team, roles, share", Lang::De => "wer sieht, Rechte, Berechtigungen, Zugriff, Mitglieder, Personen, Team, Rollen, teilen" } }
+pub fn settings_window_words_groups_in(l: Lang) -> &'static str { match l { Lang::En => "who can see, rights, permissions, access, members, people, team, roles, share, role, admin, administrator, everyone, level", Lang::De => "wer sieht, Rechte, Berechtigungen, Zugriff, Mitglieder, Personen, Team, Rollen, teilen, Rolle, Admin, Administrator, Alle, Stufe, freigeben" } }
 pub fn settings_window_words_groups() -> &'static str { settings_window_words_groups_in(lang()) }
 pub fn settings_window_words_handle_in(l: Lang) -> &'static str { match l { Lang::En => "username, user name, mention, @, nickname", Lang::De => "Benutzername, erwähnen, @, Spitzname" } }
 pub fn settings_window_words_handle() -> &'static str { settings_window_words_handle_in(lang()) }

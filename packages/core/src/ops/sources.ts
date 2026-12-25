@@ -31,6 +31,7 @@ import { type Db, writeTransaction } from "../db/index.ts";
 import * as s from "../db/schema.ts";
 import { conflict, forbidden, found, OpError, validation } from "../errors.ts";
 import { Audit } from "../events.ts";
+import { maxVoiceSize, tooLargeText } from "../file-limit.ts";
 import { resolvedWorkspaceLanguage } from "../language.ts";
 import { startMeeting } from "../meetings/arrive.ts";
 import { extractMeeting, loadMeeting } from "../meetings/process.ts";
@@ -830,6 +831,7 @@ const voice = defineOp({
       forbidden(
         "Du kannst nur eine eigene Audiodatei als Sprachnotiz verwenden.",
       );
+    if (audio.size > maxVoiceSize) validation(tooLargeText(maxVoiceSize));
     if (!audio.size || !audioFormat(audio))
       validation(
         "Wähle eine Audiodatei im Format WebM, MP4, M4A, MP3, WAV, Ogg oder FLAC.",
@@ -1110,6 +1112,7 @@ const transcribe = defineOp({
     const audio = found(file, "File");
     if (audio.createdBy !== ctx.actor.id)
       forbidden("Only your own recording can be transcribed.");
+    if (audio.size > maxVoiceSize) validation(tooLargeText(maxVoiceSize));
     if (!audio.size || !audioFormat(audio))
       validation(
         "Choose an audio file in WebM, MP4, M4A, MP3, WAV, Ogg or FLAC format.",

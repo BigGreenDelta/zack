@@ -8,36 +8,37 @@ import { cx } from "../ui/cx";
 import { FieldMessage } from "../ui/Input";
 import { IconPencil, IconTrash } from "../ui/icons";
 import {
+  type Choice,
   candidates,
   countLevels,
   type Group,
-  type Level,
   levelKey,
   levelOf,
-  levels,
+  levelsFor,
   matches,
   type Overview,
   projectRows,
   ruleText,
-  sideEffects,
 } from "./model";
 import { solidSheet } from "./panes";
 import {
+  Follows,
   LevelMenu,
   SearchField,
   useChange,
+  useGroupName,
   useSetLevel,
   Visibility,
 } from "./parts";
-import { SetSeveral, type SeveralQuestion } from "./SetSeveral";
 
 /** What a group can do, in one line: "Edit in 3 projects, View in 5". */
 export function useCan() {
   const t = useT();
   return (group: Group, overview: Overview) => {
-    const { edit, view } = countLevels(group, projectRows(overview));
-    if (!edit && !view) return t("groups.canNothing");
+    const { admin, edit, view } = countLevels(group, projectRows(overview));
+    if (!admin && !edit && !view) return t("groups.canNothing");
     return [
+      admin && t("groups.canAdmin", { count: admin }),
       edit && t("groups.canEdit", { count: edit }),
       view && t("groups.canView", { count: view }),
     ]
@@ -62,6 +63,7 @@ export function GroupPane({
 }) {
   const t = useT();
   const can = useCan();
+  const groupName = useGroupName();
   return (
     <div className="flex min-w-0 flex-col gap-6">
       <div className="flex flex-wrap items-start justify-between gap-x-4 gap-y-2">
@@ -71,11 +73,12 @@ export function GroupPane({
             tabIndex={-1}
             className="text-panel font-semibold break-words text-text outline-none"
           >
-            {group.name}
+            {groupName(group)}
+            {group.builtIn && <BuiltIn />}
           </h3>
           <p className="mt-0.5 text-body text-text">{can(group, overview)}</p>
         </div>
-        {overview.enforced && (
+        {overview.enforced && !group.builtIn && (
           <div className="flex gap-1.5">
             <Button size="sm" icon={<IconPencil size={14} />} onClick={rename}>
               {t("groups.rename")}
@@ -87,10 +90,45 @@ export function GroupPane({
         )}
       </div>
       <div className="grid min-w-0 gap-8 @4xl:grid-cols-[minmax(0,2fr)_minmax(0,3fr)] @4xl:gap-10">
-        <Members group={group} overview={overview} />
+        {group.builtIn ? (
+          <AllPeople count={group.members.length} />
+        ) : (
+          <Members group={group} overview={overview} />
+        )}
         <GroupProjects group={group} overview={overview} />
       </div>
     </div>
+  );
+}
+
+/** The mark of Everyone: nobody can rename or delete it. */
+export function BuiltIn() {
+  const t = useT();
+  return (
+    <span className="ml-2 inline-block rounded-full border border-line px-2 py-0.5 align-middle text-eyebrow font-medium whitespace-nowrap text-text-2">
+      {t("groups.builtIn")}
+    </span>
+  );
+}
+
+/** Who is in Everyone is no choice, so there is nothing to switch. */
+function AllPeople({ count }: { count: number }) {
+  const t = useT();
+  return (
+    <section aria-labelledby="everyone-members" className="min-w-0">
+      <h4
+        id="everyone-members"
+        className="flex items-baseline gap-2 text-title font-semibold text-text"
+      >
+        {t("groups.members")}
+        <span className="tabular text-meta font-normal text-text-2">
+          {count}
+        </span>
+      </h4>
+      <p className="mt-0.5 max-w-[60ch] text-body text-pretty text-text-2">
+        {t(ruleText.everyone)}
+      </p>
+    </section>
   );
 }
 
@@ -190,7 +228,7 @@ function GroupProjects({
   overview: Overview;
 }) {
   const t = useT();
-  const { set, busy } = useSetLevel();
+  const { set, busy, question } = useSetLevel(overview);
   const rows = projectRows(overview);
   const [query, setQuery] = useState("");
   const [seen, setSeen] = useState(
@@ -203,8 +241,6 @@ function GroupProjects({
   );
   const [all, setAll] = useState(false);
   const [chosen, setChosen] = useState<ReadonlySet<string>>(new Set());
-  const [asking, setAsking] = useState(false);
-  const [question, setQuestion] = useState<SeveralQuestion>();
   const title = useRef<HTMLHeadingElement>(null);
   const few = rows.length <= some || !seen.size;
   const shown = rows.filter((row) =>
@@ -226,7 +262,7 @@ function GroupProjects({
     });
   const keep = (slugs: string[]) =>
     setSeen((now) => new Set([...now, ...slugs]));
-  const setPicked = (level: Level) => {
+  const setPicked = (level: Choice) => {
     keep(picked.map(({ slug }) => slug));
     set(group, picked, level, () => {
       setChosen(new Set());
@@ -284,24 +320,27 @@ function GroupProjects({
           {picked.length > 0 && (
             <fieldset
               aria-label={t("groups.setChosen")}
-              className="m-0 flex gap-1.5 border-0 p-0"
+              className="m-0 flex flex-wrap gap-1.5 border-0 p-0"
             >
-              {levels.map((level) => (
+              {levelsFor(group).map((level) => (
                 <Button
                   key={level}
                   size="sm"
                   disabled={busy}
-                  onClick={() => {
-                    const effects = sideEffects(overview, group, picked, level);
-                    if (!effects.closed.length && !effects.split.length)
-                      return setPicked(level);
-                    setQuestion({ ...effects, level, count: picked.length });
-                    setAsking(true);
-                  }}
+                  onClick={() => setPicked(level)}
                 >
                   {t(levelKey[level])}
                 </Button>
               ))}
+              {picked.every(({ parent }) => parent) && (
+                <Button
+                  size="sm"
+                  disabled={busy}
+                  onClick={() => setPicked("parent")}
+                >
+                  {t("groups.asParents", { count: picked.length })}
+                </Button>
+              )}
             </fieldset>
           )}
         </div>
@@ -331,11 +370,13 @@ function GroupProjects({
                   {row.name}
                 </span>
                 <Visibility row={row} overview={overview} />
+                <Follows row={row} overview={overview} />
               </span>
             </label>
             <LevelMenu
               group={group}
               row={row}
+              overview={overview}
               // Not while a change runs: a disabled button cannot take the
               // focus back when the question before opening a project closes.
               disabled={!overview.enforced}
@@ -355,16 +396,7 @@ function GroupProjects({
         more={t("groups.allProjects", { count: rows.length })}
         onAll={() => setAll(true)}
       />
-      <SetSeveral
-        open={asking}
-        question={question}
-        group={group}
-        overview={overview}
-        answer={(yes) => {
-          setAsking(false);
-          if (yes && question) setPicked(question.level);
-        }}
-      />
+      {question}
     </section>
   );
 }

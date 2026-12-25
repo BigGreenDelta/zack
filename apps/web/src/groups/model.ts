@@ -6,22 +6,32 @@ export const groupsQuery = opQuery("group.list", {});
 export type Overview = OpOutput<"group.list">;
 export type Group = Overview["groups"][number];
 /** Every level there is, as the menus list them, with its word on the screen. */
-export const levels = ["edit", "view", "none"] as const;
+export const levels = ["admin", "edit", "view", "none"] as const;
 export type Level = (typeof levels)[number];
 export const levelKey = {
   none: "groups.levelNone",
   view: "groups.levelView",
   edit: "groups.levelEdit",
+  admin: "groups.levelAdmin",
 } as const satisfies Record<Level, string>;
+
+/** What can be chosen: a level, or that a subproject follows its parent. */
+export type Choice = Level | "parent";
+/** Everyone, the built-in group of all people, has Edit at most. */
+export const levelsFor = ({ builtIn }: Pick<Group, "builtIn">) =>
+  levels.filter((level) => !builtIn || level !== "admin");
+
+export const everyoneOf = ({ groups }: Overview) =>
+  groups.find(({ builtIn }) => builtIn);
 
 /**
  * The sentences that explain the rules: what a group is, and who sees a
- * project without one. All of them are here, so a change of the rules finds
- * every sentence that has to follow.
+ * project without a level. All of them are here, so a change of the rules
+ * finds every sentence that has to follow.
  */
 export const ruleText = {
   group: "groups.whatIs",
-  noGroups: "groups.empty",
+  everyone: "groups.whatIsEveryone",
   firstGroup: "groups.emptyHint",
   perProject: "groups.perProject",
   projects: "groups.projectsHint",
@@ -31,7 +41,7 @@ export const ruleText = {
 export type ProjectRow = Overview["projects"][number] & {
   /** 1 for a subproject. */
   depth: number;
-  /** The project whose groups count here: itself, one above it, or none. */
+  /** The project whose settings count here: itself, its parent, or none. */
   rule: string | null;
 };
 
@@ -68,45 +78,123 @@ export function levelOf(group: Group, row: ProjectRow): Level {
   return group.projects.find(({ slug }) => slug === row.rule)?.level ?? "none";
 }
 
+/** A subproject without settings of its own has those of its parent. */
+export const follows = (row: ProjectRow) =>
+  !!row.parent && row.rule !== row.slug;
+
+/** Everyone may see it. */
+export const isOpen = (row: ProjectRow, overview: Overview) => {
+  const everyone = everyoneOf(overview);
+  return !!everyone && levelOf(everyone, row) !== "none";
+};
+
 /**
- * What a change does to the people who are not in the group: the open projects
- * it closes, subprojects included, and the subprojects that get groups of
- * their own and stop following. The server leaves a subproject to a chosen
- * project above it (`group.project`), so that one is not listed.
+ * The settings as they would be after a change, worked out as the server does
+ * (`group.project` with `keepOthers`): a subproject whose parent is changed
+ * too goes on following it, and one that is set alone keeps what the other
+ * groups had there.
+ */
+function changed(
+  overview: Overview,
+  group: Group,
+  chosen: ProjectRow[],
+  choice: Choice,
+): Overview {
+  const picked = new Set(chosen.map(({ slug }) => slug));
+  const next = new Map(
+    overview.groups.map((one) => [
+      one.id,
+      new Map(one.projects.map(({ slug, level }) => [slug, level])),
+    ]),
+  );
+  for (const row of chosen) {
+    if (follows(row) && picked.has(row.parent ?? "")) continue;
+    for (const one of overview.groups) {
+      const levels = next.get(one.id);
+      const level = one.id === group.id ? choice : levelOf(one, row);
+      levels?.delete(row.slug);
+      if (choice === "parent" || level === "parent") continue;
+      // "None" of a subproject is a setting too; Everyone's row keeps it.
+      if (level !== "none" || (one.builtIn && row.parent))
+        levels?.set(row.slug, level);
+    }
+  }
+  return {
+    ...overview,
+    groups: overview.groups.map((one) => ({
+      ...one,
+      projects: [...(next.get(one.id) ?? [])].map(([slug, level]) => ({
+        slug,
+        level,
+      })),
+    })),
+  };
+}
+
+const rank = (level: Level) => -levels.indexOf(level);
+
+/**
+ * What a change does beyond the group it is made for: which other groups lose
+ * or get something, subprojects included, who sees a project no longer, and
+ * which subprojects get settings of their own and stop following.
  */
 export function sideEffects(
   overview: Overview,
   group: Group,
   chosen: ProjectRow[],
-  level: Level,
+  choice: Choice,
 ) {
-  const parents = new Map(
-    overview.projects.map(({ slug, parent }) => [slug, parent]),
-  );
+  const after = changed(overview, group, chosen, choice);
+  const rows = new Map(projectRows(after).map((row) => [row.slug, row]));
   const picked = new Set(chosen.map(({ slug }) => slug));
-  const ruled = (slug: string, except?: Group) =>
-    overview.groups.some(
-      (one) =>
-        one !== except && one.projects.some((project) => project.slug === slug),
-    );
-  const follows = (slug: string) =>
-    !ruled(slug) && picked.has(parents.get(slug) ?? "");
+  const moves = (gained: boolean) =>
+    projectRows(overview).flatMap((row) => {
+      const then = rows.get(row.slug);
+      const groups = overview.groups.filter((one, index) => {
+        if (one.id === group.id && choice !== "parent") return false;
+        const now = after.groups[index];
+        const step =
+          (then && now ? rank(levelOf(now, then)) : rank("none")) -
+          rank(levelOf(one, row));
+        return gained ? step > 0 : step < 0;
+      });
+      return groups.length ? [{ row, groups }] : [];
+    });
+  const people = new Map<string, string>();
+  for (const row of projectRows(overview)) {
+    const then = rows.get(row.slug);
+    const before = new Set(hiddenFrom(row, overview).map((one) => one.handle));
+    if (then)
+      for (const { handle, name } of hiddenFrom(then, after))
+        if (!before.has(handle)) people.set(handle, name);
+  }
   return {
-    closed:
-      level === "none"
+    lost: moves(false),
+    gained: moves(true),
+    /** Who sees one of these projects no longer. */
+    people: [...people.values()],
+    split:
+      choice === "parent"
         ? []
-        : projectRows(overview).filter(
-            (row) => !row.rule && (picked.has(row.slug) || follows(row.slug)),
+        : chosen.filter(
+            (row) => row.rule && follows(row) && !picked.has(row.parent ?? ""),
           ),
-    split: chosen.filter(
-      ({ slug, rule }) =>
-        rule &&
-        rule !== slug &&
-        !follows(slug) &&
-        (level !== "none" || ruled(rule, group)),
-    ),
   };
 }
+
+/**
+ * Whether to ask first: the change concerns more than the group and level that
+ * were just chosen. Showing a project to Everyone is asked by the server.
+ */
+export const asksFirst = (
+  { lost, gained, people, split }: ReturnType<typeof sideEffects>,
+  group: Group,
+  choice: Choice,
+) =>
+  lost.length > 0 ||
+  gained.length > 0 ||
+  split.length > 0 ||
+  (group.builtIn && choice === "none" && people.length > 0);
 
 /** Who the members list shows: a disabled person only to be taken out. */
 export const candidates = (group: Group, { people }: Overview) =>
@@ -116,7 +204,6 @@ export const candidates = (group: Group, { people }: Overview) =>
 
 /** The people a project is hidden from; a workspace owner sees everything. */
 export function hiddenFrom(row: ProjectRow, { people, groups }: Overview) {
-  if (!row.rule) return [];
   const inside = new Set(
     groups
       .filter((group) => levelOf(group, row) !== "none")
@@ -133,6 +220,7 @@ export function countLevels(group: Group, rows: ProjectRow[]) {
   return {
     edit: levels.filter((level) => level === "edit").length,
     view: levels.filter((level) => level === "view").length,
+    admin: levels.filter((level) => level === "admin").length,
   };
 }
 

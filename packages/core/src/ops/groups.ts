@@ -1,10 +1,14 @@
 import { and, asc, eq, inArray, isNull, or, sql } from "drizzle-orm";
 import { z } from "zod";
+import { asServer } from "../acl/identity.ts";
+import { type Level, levelNames, settingsOf, whoSees } from "../acl/levels.ts";
 import {
+  inPerson,
   openToEveryone,
   ownerInPerson,
   workspaceOwners,
 } from "../acl/rights.ts";
+import { needsLevel } from "../acl/words.ts";
 import { resultRows } from "../db/index.ts";
 import * as s from "../db/schema.ts";
 import * as ours from "../db/schema-ours.ts";
@@ -14,7 +18,6 @@ import { defineOp, type RunContext } from "./define.ts";
 import { actorRef, getActor, getProject, projectRef } from "./fields.ts";
 
 type Group = typeof ours.group.$inferSelect;
-type Level = "none" | "view" | "edit";
 
 const groupRef = z.string().trim().min(1).max(80).describe("Group name or ID.");
 const groupName = z
@@ -22,6 +25,10 @@ const groupName = z
   .trim()
   .min(1)
   .max(fieldLimits.groupName)
+  .refine(
+    (name) => !["everyone", "alle"].includes(name.toLowerCase()),
+    "This name belongs to the built-in group Everyone.",
+  )
   .describe("Group name, unique in the workspace.");
 
 const enforced = () => process.env.ZACK_ACL !== "off";
@@ -40,6 +47,39 @@ function mayChange(ctx: RunContext) {
     conflict(
       "Hidden projects are switched off on this server, so groups cannot change.",
       "Remove ZACK_ACL=off from the server's settings and start it again.",
+    );
+}
+
+/**
+ * What a project's groups may do is for its Admin too, a person: nobody's
+ * agent, whatever level it has. Returns whether it is the workspace owner.
+ */
+async function maySetLevels(ctx: RunContext, project: string) {
+  if (ownerInPerson(ctx)) return true;
+  if (!inPerson(ctx))
+    forbidden(
+      "Only a person can see and change who may do what in a project, signed in to Zack.",
+      "Ask an Admin of the project or a workspace owner to do this in Zack.",
+    );
+  if ((await levelIn(ctx, ctx.actor.id, project)) < 3)
+    throw needsLevel("admin", ctx.actor);
+  return false;
+}
+async function levelIn(ctx: RunContext, who: string, project: string) {
+  const [row] = resultRows<{ level: number }>(
+    await ctx.db.execute(
+      sql`select level from acl.levels(${who}::uuid) where project_id = ${project}`,
+    ),
+  );
+  return row?.level ?? 0;
+}
+
+/** Everyone keeps its place and its members: they are all people here. */
+function notBuiltIn(group: Group) {
+  if (group.id === ours.everyoneId)
+    conflict(
+      "Everyone is built in: it cannot be renamed or deleted, and every person is in it.",
+      "Make another group for some of the people.",
     );
 }
 
@@ -124,18 +164,26 @@ const summaries = {
 };
 
 const publicGroup = ({ id, name }: Group) => ({ id, name });
+/** Everyone first, then the oldest. */
+const inOrder = [
+  sql`${ours.group.id} = ${ours.everyoneId} desc`,
+  asc(ours.group.createdAt),
+];
 
 const list = defineOp({
   name: "group.list",
   mcp: "code-only",
   summary:
-    "Workspace owner only. List groups with their members, and which group may see or edit which project.",
+    "Workspace owner only. List groups with their members, and what each may do in which project. The first one, Everyone, is built in.",
   kind: "read",
   input: z.strictObject({}),
   async handler(ctx) {
     ownerOnly(ctx);
     const [groups, members, rules, projects, people] = await Promise.all([
-      ctx.db.select().from(ours.group).orderBy(asc(ours.group.createdAt)),
+      ctx.db
+        .select()
+        .from(ours.group)
+        .orderBy(...inOrder),
       ctx.db
         .select({ groupId: ours.groupMember.groupId, handle: s.actor.handle })
         .from(ours.groupMember)
@@ -186,9 +234,16 @@ const list = defineOp({
       people,
       groups: groups.map((group) => ({
         ...publicGroup(group),
-        members: members
-          .filter(({ groupId }) => groupId === group.id)
-          .map(({ handle }) => handle),
+        /** Everyone: its name and members are fixed, and it never gets admin. */
+        builtIn: group.id === ours.everyoneId,
+        members:
+          group.id === ours.everyoneId
+            ? people
+                .filter(({ disabled }) => !disabled)
+                .map(({ handle }) => handle)
+            : members
+                .filter(({ groupId }) => groupId === group.id)
+                .map(({ handle }) => handle),
         projects: rules.flatMap(({ groupId, projectId, level }) => {
           const project = byId.get(projectId);
           return groupId === group.id && project
@@ -208,7 +263,7 @@ const create = defineOp({
   name: "group.create",
   mcp: "code-only",
   summary:
-    "Workspace owner only. Create a group of people. It closes nothing until it gets a project.",
+    "Workspace owner only. Create a group of people. It sees nothing more until it gets a level in a project.",
   kind: "write",
   positional: ["name"],
   input: z.strictObject({ name: groupName }),
@@ -241,6 +296,7 @@ const rename = defineOp({
   async handler(ctx, input) {
     mayChange(ctx);
     const group = await getGroup(ctx, input.group);
+    notBuiltIn(group);
     if (group.name === input.name) return publicGroup(group);
     await freeName(ctx, input.name, group.id);
     const [renamed] = await ctx.db
@@ -264,13 +320,14 @@ const remove = defineOp({
   name: "group.delete",
   mcp: "code-only",
   summary:
-    "Workspace owner only. Delete a group. A project that no other group has becomes visible to everyone: such a call is refused, names the projects, and works when repeated with openToEveryone=true.",
+    "Workspace owner only. Delete a group. Its people lose what only this group gave them. A subproject left without a setting of its own follows its parent; if Everyone sees that one, the call is refused, names the projects, and works when repeated with openToEveryone=true.",
   kind: "destructive",
   positional: ["group"],
   input: z.strictObject({ group: groupRef, openToEveryone }),
   async handler(ctx, input) {
     mayChange(ctx);
     const group = await getGroup(ctx, input.group);
+    notBuiltIn(group);
     const projects = await ctx.db
       .select({
         id: ours.groupProject.projectId,
@@ -314,6 +371,7 @@ const member = defineOp({
   async handler(ctx, input) {
     mayChange(ctx);
     const group = await getGroup(ctx, input.group);
+    notBuiltIn(group);
     // Out of a group also goes who may no longer sign in.
     const person = await getActor(ctx, input.person, input.member);
     if (person.kind !== "human")
@@ -361,7 +419,7 @@ const project = defineOp({
   name: "group.project",
   mcp: "code-only",
   summary:
-    "Workspace owner only. Let a group view or edit a project, or none to take it away. The first group closes the project and its subprojects to everyone else. Taking the last one away opens it again: such a call is refused, names the projects, and works when repeated with openToEveryone=true.",
+    "For a workspace owner, or a person with admin in the project: set what a group may do there. Everyone is the built-in group of all people; with none, only the other groups and the owner see the project. A subproject follows its parent until it has a level of its own; those then replace the parent's. Only the owner can let Everyone into a hidden project: such a call is refused, names the projects, and works when repeated with openToEveryone=true.",
   kind: "write",
   positional: ["group", "project", "level"],
   input: z.strictObject({
@@ -375,193 +433,284 @@ const project = defineOp({
         "More projects that get the same level, all or none. A subproject without groups of its own is left to a project above it that is in the call too.",
       ),
     level: z
-      .enum(["none", "view", "edit"])
-      .describe("What the group may do in the project."),
+      .enum([...levelNames, "parent"])
+      .describe(
+        "none, view, edit, or admin (not for Everyone). parent: the subproject follows its parent again, and all its own settings go.",
+      ),
     keepOthers: z
       .boolean()
       .optional()
       .describe(
-        "true: a subproject that followed its parent keeps what the other groups had there. Otherwise its own groups replace them.",
+        "true: a subproject that followed its parent keeps what the other groups had there. Otherwise its own settings replace them.",
       ),
     openToEveryone,
   }),
   async handler(ctx, input) {
-    mayChange(ctx);
-    const group = await getGroup(ctx, input.group);
+    if (!enforced()) mayChange(ctx);
+    // Looked up as the caller: nobody names a project they cannot see.
     const target = await getProject(ctx, input.project);
     const targets = new Map([[target.id, target]]);
     for (const slug of new Set(input.more)) {
       const more = await getProject(ctx, slug);
       targets.set(more.id, more);
     }
-    // Everything is worked out from how it was before the call.
-    const rules = await ctx.db
-      .select({
-        projectId: ours.groupProject.projectId,
-        groupId: ours.groupProject.groupId,
-        level: ours.groupProject.level,
-        name: ours.group.name,
-      })
-      .from(ours.groupProject)
-      .innerJoin(ours.group, eq(ours.group.id, ours.groupProject.groupId));
-    const ruled = new Set(rules.map(({ projectId }) => projectId));
-    const state = (group: string, project: string, level: Level) => ({
-      group,
-      project,
-      level,
-    });
-    const entries: Entry[][] = [];
-    for (const target of targets.values()) {
-      const parent = ruled.has(target.id) ? null : target.parentId;
-      // It follows a project of this call. Groups of its own would cut it off
-      // and take it away from the other groups of that project.
-      if (parent && targets.has(parent)) continue;
-      const kept = input.keepOthers
-        ? rules.filter(
-            (rule) => rule.projectId === parent && rule.groupId !== group.id,
-          )
-        : [];
-      const level = (project: string | null) =>
-        rules.find(
-          (rule) => rule.projectId === project && rule.groupId === group.id,
-        )?.level;
-      const own = level(target.id);
-      if ((own ?? "none") === input.level && !kept.length) continue;
-      if (kept.length)
-        await ctx.db
-          .insert(ours.groupProject)
-          .values(
-            kept.map(({ groupId, level }) => ({
+    return asServer(ctx.db, async () => {
+      let owner = true;
+      for (const id of targets.keys())
+        owner = (await maySetLevels(ctx, id)) && owner;
+      const group = await getGroup(ctx, input.group);
+      if (group.id === ours.everyoneId && input.level === "admin")
+        throw new OpError(
+          "validation",
+          "Everyone has Edit at most.",
+          "Give Admin to a group of people.",
+        );
+      if (
+        input.level === "parent" &&
+        [...targets.values()].some(({ parentId }) => !parentId)
+      )
+        throw new OpError(
+          "validation",
+          "Only a subproject can follow a parent.",
+          "Choose none, view, edit or admin.",
+        );
+      // Everything is worked out from how it was before the call.
+      const rules = await ctx.db
+        .select({
+          projectId: ours.groupProject.projectId,
+          groupId: ours.groupProject.groupId,
+          level: ours.groupProject.level,
+          name: ours.group.name,
+        })
+        .from(ours.groupProject)
+        .innerJoin(ours.group, eq(ours.group.id, ours.groupProject.groupId));
+      const names = new Map(rules.map((rule) => [rule.groupId, rule.name]));
+      names.set(group.id, group.name);
+      const levels = (project: string | null) =>
+        new Map<string, Level>(
+          rules
+            .filter(({ projectId }) => projectId === project)
+            .map(({ groupId, level }) => [groupId, level]),
+        );
+      for (const target of targets.values()) {
+        const own = levels(target.id);
+        const above = own.size ? null : target.parentId;
+        // It follows a project of this call. Settings of its own would cut it
+        // off and take it away from the other groups of that project.
+        if (above && targets.has(above)) continue;
+        const next = settingsAfter(own, {
+          kept: input.keepOthers && above ? levels(above) : own,
+          group: group.id,
+          level: input.level,
+          sub: !!target.parentId,
+        });
+        const changed = [...new Set([...own.keys(), ...next.keys()])].filter(
+          (id) => own.get(id) !== next.get(id),
+        );
+        if (!changed.length) continue;
+        const at = eq(ours.groupProject.projectId, target.id);
+        await ctx.db.delete(ours.groupProject).where(at);
+        if (next.size)
+          await ctx.db.insert(ours.groupProject).values(
+            [...next].map(([groupId, level]) => ({
               groupId,
               projectId: target.id,
               level,
             })),
-          )
-          .onConflictDoNothing();
-      if (input.level === "none")
-        await ctx.db
-          .delete(ours.groupProject)
-          .where(
-            and(
-              eq(ours.groupProject.groupId, group.id),
-              eq(ours.groupProject.projectId, target.id),
-            ),
           );
-      else
-        await ctx.db
-          .insert(ours.groupProject)
-          .values({
-            groupId: group.id,
-            projectId: target.id,
-            level: input.level,
-          })
-          .onConflictDoUpdate({
-            target: [ours.groupProject.groupId, ours.groupProject.projectId],
-            set: { level: input.level },
-          });
-      const before =
-        own ?? (input.keepOthers ? level(parent) : undefined) ?? "none";
-      entries.push([
-        {
-          entity: "project",
-          id: target.id,
-          before: state(group.name, target.name, before),
-          after: state(group.name, target.name, input.level),
-        },
-        ...kept.map(({ name, level }) => ({
-          entity: "project" as const,
-          id: target.id,
-          before: null,
-          after: state(name, target.name, level),
-        })),
-      ]);
-    }
-    // One entry per project, so each one's history tells of it.
-    for (const entry of entries) await record(ctx, "group.project", entry);
-    return { group: group.name, project: target.slug, level: input.level };
+        if (!owner) await keepsAdmin(ctx, target.id);
+        const entry = (
+          id: string,
+          before: Level,
+          after: Level | "parent",
+        ): Entry => {
+          const about = { group: names.get(id), project: target.name };
+          return {
+            entity: "project",
+            id: target.id,
+            before: { ...about, level: before },
+            after: { ...about, level: after },
+          };
+        };
+        // One entry per project, so each one's history tells of it.
+        await record(ctx, "group.project", [
+          entry(
+            group.id,
+            (above && input.keepOthers ? levels(above) : own).get(group.id) ??
+              "none",
+            input.level,
+          ),
+          ...changed
+            .filter((id) => id !== group.id && names.has(id))
+            .map((id) =>
+              entry(id, own.get(id) ?? "none", next.get(id) ?? "none"),
+            ),
+        ]);
+      }
+      return {
+        group: group.name,
+        project: target.slug,
+        level: input.level,
+        visibility: await whoSees(ctx.db, target.id),
+      };
+    });
   },
 });
+
+/**
+ * The settings of a project after a change. A subproject left without any
+ * would follow its parent: only "parent" does that, so None stays as a
+ * setting of its own. Elsewhere no row says the same as None.
+ */
+function settingsAfter(
+  own: Map<string, Level>,
+  {
+    kept,
+    group,
+    level,
+    sub,
+  }: {
+    kept: Map<string, Level>;
+    group: string;
+    level: Level | "parent";
+    sub: boolean;
+  },
+) {
+  if (level === "parent") return new Map<string, Level>();
+  const next = new Map([...kept, ...own]);
+  if (level === "none") next.delete(group);
+  else next.set(group, level);
+  if (
+    sub &&
+    !next.has(ours.everyoneId) &&
+    (group === ours.everyoneId || !next.size)
+  )
+    next.set(ours.everyoneId, "none");
+  return next;
+}
+
+/** An Admin leaves the project with a group that has Admin and people in it. */
+async function keepsAdmin(ctx: RunContext, project: string) {
+  const [row] = resultRows<{ kept: boolean }>(
+    await ctx.db.execute(
+      sql`select exists (select 1 from acl.ruled() u join ours_group_project r on r.project_id = u.at and r.level = 'admin'
+        join ours_group_member m on m.group_id = r.group_id join actor a on a.id = m.actor_id and a.disabled_at is null and a.removed_at is null
+        where u.project_id = ${project}) as kept`,
+    ),
+  );
+  if (!row?.kept)
+    forbidden(
+      "This would leave the project without a group that has Admin.",
+      "First give another group with people in it Admin here (in a subproject: your own group), or ask a workspace owner.",
+    );
+}
 
 const explain = defineOp({
   name: "access.explain",
   mcp: "code-only",
   summary:
-    "Workspace owner only. Say who can see a project and why: open to everyone, through a group, or as a workspace owner.",
+    "For a workspace owner, or a person with admin in the project: say who can do what in it and why: as everyone, through a group, or as a workspace owner. Also names the other groups it could be given to.",
   kind: "read",
   positional: ["project"],
   input: z.strictObject({ project: projectRef }),
   async handler(ctx, input) {
-    ownerOnly(ctx);
+    if (!enforced()) {
+      ownerOnly(ctx);
+      const { slug } = await getProject(ctx, input.project);
+      return {
+        project: slug,
+        open: true,
+        everyone: "edit" as Level,
+        closedBy: null,
+        groups: [],
+        otherGroups: [],
+        people: [],
+      };
+    }
     const target = await getProject(ctx, input.project);
-    const everyone = { project: target.slug, open: true, closedBy: null };
-    if (!enforced()) return { ...everyone, groups: [], people: [] };
-    const [rule] = resultRows<{ slug: string; name: string; id: string }>(
-      await ctx.db.execute(
-        sql`select p.id, p.slug, p.name from acl.ruled() r join project p on p.id = r.at where r.project_id = ${target.id}`,
-      ),
-    );
-    const groups = rule
-      ? await ctx.db
-          .select({
-            id: ours.group.id,
-            name: ours.group.name,
-            level: ours.groupProject.level,
-          })
-          .from(ours.groupProject)
-          .innerJoin(ours.group, eq(ours.group.id, ours.groupProject.groupId))
-          .where(eq(ours.groupProject.projectId, rule.id))
-          .orderBy(asc(ours.group.createdAt))
-      : [];
-    const members = await ctx.db.select().from(ours.groupMember);
-    const levels = resultRows<{
-      id: string;
-      handle: string;
-      name: string;
-      kind: "human" | "agent";
-      role: string;
-      person: string | null;
-      level: number;
-    }>(
-      await ctx.db.execute(
-        // An agent without projects of its own sees what its person sees.
-        sql`select a.id, a.handle, a.name, a.kind, a.role, o.handle as person, l.level
-          from actor a left join actor o on o.id = a.owner_id
-          cross join lateral (select level from acl.levels(a.id) where project_id = ${target.id}) l
-          where a.disabled_at is null and a.removed_at is null
-            and (a.kind = 'human' or exists (select 1 from ours_agent_set x where x.agent_id = a.id))
-          order by a.kind desc, a.name`,
-      ),
-    );
-    return {
-      project: target.slug,
-      /** Nobody is kept out: no group has this project or one above it. */
-      open: !rule,
-      /** The project whose groups count here: this one, or one above it. */
-      closedBy: rule ? { slug: rule.slug, name: rule.name } : null,
-      groups: groups.map(({ name, level }) => ({ name, level })),
-      people: levels.map((actor) => ({
-        handle: actor.handle,
-        name: actor.name,
-        kind: actor.kind,
-        level: (["none", "view", "edit"] as const)[actor.level],
-        why:
-          actor.kind === "agent"
-            ? ("own projects" as const)
-            : actor.role === "owner"
-              ? ("owner" as const)
-              : rule
-                ? ("groups" as const)
-                : ("open" as const),
-        groups: groups
-          .filter((group) =>
+    const parent = target.parentId
+      ? await ctx.db.query.project.findFirst({
+          columns: { id: true, slug: true, name: true },
+          where: eq(s.project.id, target.parentId),
+        })
+      : undefined;
+    return asServer(ctx.db, async () => {
+      await maySetLevels(ctx, target.id);
+      const settings = await settingsOf(ctx.db, target.id);
+      const all = await ctx.db
+        .select()
+        .from(ours.group)
+        .orderBy(...inOrder);
+      const everyone = settings.find((group) => group.everyone)?.level;
+      const groups = settings.filter((group) => !group.everyone);
+      const at = settings[0]?.at;
+      const from = [target, parent].find((row) => row && row.id === at);
+      const members = await ctx.db.select().from(ours.groupMember);
+      const levels = resultRows<{
+        id: string;
+        handle: string;
+        name: string;
+        kind: "human" | "agent";
+        role: string;
+        person: string | null;
+        level: number;
+      }>(
+        await ctx.db.execute(
+          // An agent without projects of its own sees what its person sees,
+          // with edit at most unless its person is the workspace owner.
+          sql`select a.id, a.handle, a.name, a.kind, a.role, o.handle as person, l.level
+            from actor a left join actor o on o.id = a.owner_id
+            cross join lateral (select level from acl.levels(a.id) where project_id = ${target.id}) l
+            where a.disabled_at is null and a.removed_at is null
+              and (a.kind = 'human' or exists (select 1 from ours_agent_set x where x.agent_id = a.id))
+            order by a.kind desc, a.name`,
+        ),
+      );
+      return {
+        project: target.slug,
+        /** Everyone sees it. */
+        open: !!everyone && everyone !== "none",
+        /** What Everyone may do: none, view or edit. */
+        everyone: everyone ?? ("none" as Level),
+        /** The project whose settings count here: this one or its parent; null: nothing is set, or the parent is out of the caller's sight. */
+        closedBy: from ? { slug: from.slug, name: from.name } : null,
+        groups: groups.map(({ name, level }) => ({ name, level })),
+        /** The groups that have no level here. */
+        otherGroups: all
+          .filter(
+            ({ id }) =>
+              id !== ours.everyoneId && !groups.some((row) => row.id === id),
+          )
+          .map(({ name }) => name),
+        people: levels.map((actor) => {
+          const mine = groups.filter((group) =>
             members.some(
               (row) => row.groupId === group.id && row.actorId === actor.id,
             ),
-          )
-          .map(({ name }) => name),
-        ...(actor.person ? { person: actor.person } : {}),
-      })),
-    };
+          );
+          const most = Math.max(
+            0,
+            ...mine.map(({ level }) => levelNames.indexOf(level)),
+          );
+          return {
+            handle: actor.handle,
+            name: actor.name,
+            kind: actor.kind,
+            level: levelNames[actor.level],
+            why:
+              actor.kind === "agent"
+                ? ("own projects" as const)
+                : actor.role === "owner"
+                  ? ("owner" as const)
+                  : actor.level && most < actor.level
+                    ? ("open" as const)
+                    : ("groups" as const),
+            groups: mine.map(({ name }) => name),
+            ...(actor.person ? { person: actor.person } : {}),
+          };
+        }),
+      };
+    });
   },
 });
 
@@ -569,7 +718,7 @@ const sees = defineOp({
   name: "access.sees",
   mcp: "code-only",
   summary:
-    "Workspace owner only. List what one person or agent sees: every project with its level (none, view or edit) and why.",
+    "Workspace owner only. List what one person or agent sees: every project with its level and why.",
   kind: "read",
   positional: ["actor"],
   input: z.strictObject({ actor: actorRef }),
@@ -609,7 +758,11 @@ const sees = defineOp({
             .then(resultRows<{ id: string; at: string }>)
         : [],
       ctx.db
-        .select({ projectId: ours.groupProject.projectId, group: ours.group })
+        .select({
+          projectId: ours.groupProject.projectId,
+          level: ours.groupProject.level,
+          group: ours.group,
+        })
         .from(ours.groupProject)
         .innerJoin(ours.group, eq(ours.group.id, ours.groupProject.groupId))
         .orderBy(asc(ours.group.createdAt)),
@@ -635,26 +788,31 @@ const sees = defineOp({
       /** An agent with projects of its own sees only those. */
       own: own.length > 0,
       projects: projects.map(({ id, parentId, ...project }) => {
-        const rule = at.get(id);
+        const given = rules.filter(
+          (rule) =>
+            rule.projectId === at.get(id) &&
+            mine.has(rule.group.id) &&
+            rule.level !== "none",
+        );
+        const most = Math.max(
+          0,
+          ...given.map(({ level }) => levelNames.indexOf(level)),
+        );
+        const has = on ? (level.get(id) ?? 0) : 2;
         return {
           ...project,
           parent: (parentId && byId.get(parentId)?.slug) || null,
-          level: (["none", "view", "edit"] as const)[
-            on ? (level.get(id) ?? 0) : 2
-          ],
-          /** Why its person may see it, or may not. */
-          why: !rule
+          level: levelNames[has],
+          /** Why its person may see it, or may not: open means as Everyone. */
+          why: !on
             ? ("open" as const)
             : person?.kind === "human" && person.role === "owner"
               ? ("owner" as const)
-              : ("groups" as const),
+              : has > most
+                ? ("open" as const)
+                : ("groups" as const),
           /** The groups of that person that have it. */
-          groups: rules
-            .filter(
-              ({ projectId, group }) =>
-                projectId === rule && mine.has(group.id),
-            )
-            .map(({ group }) => group.name),
+          groups: given.map(({ group }) => group.name),
         };
       }),
     };

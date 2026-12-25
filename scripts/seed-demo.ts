@@ -11,6 +11,7 @@
  */
 import { SQL } from "bun";
 import { seedEnglishWorkspace } from "./seed-demo-en.ts";
+import { shareDemo } from "./share-demo.ts";
 
 const langArgIndex = process.argv.indexOf("--lang");
 const seedLang =
@@ -559,6 +560,7 @@ const projects = [
 ];
 for (const project of projects)
   await exists(op(toni, "project.create", project));
+await shareDemo((input) => op(toni, "group.project", input), projects);
 await op(toni, "project.status", {
   slug: "farnquadrat",
   text: "Pilot mit drei Bühnen läuft. Fokus bis Jahresende: Vertrieb und Preisblatt.",

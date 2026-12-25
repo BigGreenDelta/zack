@@ -1,7 +1,7 @@
 import { sql } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { mayHear } from "../../src/acl/identity.ts";
-import { createTestDb } from "../../src/db/testing.ts";
+import { createTestDb, hideProjects } from "../../src/db/testing.ts";
 import {
   type Actor,
   callOp,
@@ -39,6 +39,7 @@ describe.skipIf(process.env.ZACK_ACL === "always")("moves", () => {
 
   beforeAll(async () => {
     database = await createTestDb();
+    await hideProjects(database.db);
     const add = async (
       handle: keyof typeof people,
       more: Partial<typeof s.actor.$inferInsert> = {},
@@ -64,14 +65,26 @@ describe.skipIf(process.env.ZACK_ACL === "always")("moves", () => {
   }, 300_000);
   afterAll(() => database.close());
 
-  const open = (slug: string, parent?: string) =>
+  const make = (slug: string, parent?: string) =>
     op(people.boss, "project.create", { slug, name: slug, parent });
+  const open = async (slug: string) => {
+    await make(slug);
+    for (const [group, level] of [
+      ["Everyone", "edit"],
+      ["Founders", "admin"],
+    ] as const)
+      await op(
+        people.boss,
+        "group.project",
+        yes({ group, project: slug, level }),
+      );
+  };
   const closed = async (slug: string, group = "Founders") => {
-    await open(slug);
+    await make(slug);
     await op(people.boss, "group.project", {
       group,
       project: slug,
-      level: "edit",
+      level: "admin",
     });
   };
   const task = async (project: string, title: string) =>
@@ -195,9 +208,10 @@ describe.skipIf(process.env.ZACK_ACL === "always")("moves", () => {
     await closed("harbor");
     await closed("inlet", "Team");
     await closed("jetty");
-    await open("kiosk");
     await open("lagoon");
-    await open("deep", "harbor");
+    await open("mesa");
+    await make("kiosk", "lagoon");
+    await make("deep", "harbor");
     // Tom would see it, or would lose it.
     for (const [slug, parent] of [
       ["deep", "inlet"],
@@ -208,15 +222,17 @@ describe.skipIf(process.env.ZACK_ACL === "always")("moves", () => {
           (e) => e,
         );
         expect(error.code, `${actor.handle} moves ${slug}`).toBe("forbidden");
+        // No agent has Admin, but the owner's agent does what it did before.
         expect(error.message).toBe(
-          `Only a workspace owner may change who sees ${slug}.`,
+          actor === aide
+            ? `This needs the level Admin in ${slug}.`
+            : `Only a workspace owner may change who sees ${slug}.`,
         );
       }
     }
     // The same people see it afterwards.
     await op(fee, "project.update", { slug: "deep", parent: "jetty" });
-    await op(fee, "project.update", { slug: "kiosk", parent: "lagoon" });
-    await op(fee, "project.update", { slug: "kiosk", parent: null });
+    await op(fee, "project.update", { slug: "kiosk", parent: "mesa" });
     await op(boss, "project.update", { slug: "deep", parent: "inlet" });
     await op(boss, "project.update", { slug: "kiosk", parent: "harbor" });
     // Nor by undoing what the owner did.

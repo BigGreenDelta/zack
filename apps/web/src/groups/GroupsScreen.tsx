@@ -3,7 +3,7 @@ import type { OpInput } from "@zack/core";
 import { fieldLimits } from "@zack/core/text-limits";
 import { type FormEvent, useEffect, useId, useRef, useState } from "react";
 import { useLanguage, useT } from "../i18n";
-import { errorText, op, opQuery } from "../lib/api";
+import { errorText, op } from "../lib/api";
 import { useMe } from "../shell/data";
 import { Button } from "../ui/Button";
 import { cx } from "../ui/cx";
@@ -14,16 +14,11 @@ import { IconPlus } from "../ui/icons";
 import { PageTabs } from "../ui/PageTabs";
 import { toast } from "../ui/Toast";
 import { GroupPane } from "./GroupPane";
-import {
-  type Group,
-  type GroupsPlace,
-  groupsQuery,
-  levelKey,
-  ruleText,
-} from "./model";
+import { type Group, type GroupsPlace, groupsQuery, ruleText } from "./model";
+import { ProjectAccess } from "./ProjectAccess";
 import { ProjectsOverview } from "./ProjectsOverview";
 import { BackToList, ListButton, twoPanes } from "./panes";
-import { useChange } from "./parts";
+import { useChange, useGroupName } from "./parts";
 import { saidNo } from "./second-yes";
 import { WhoSees } from "./WhoSees";
 
@@ -44,6 +39,7 @@ export function GroupsScreen({
   const t = useT();
   const language = useLanguage();
   const me = useMe();
+  const groupName = useGroupName();
   const owner = me.kind === "human" && me.role === "owner";
   const { data, error } = useQuery({ ...groupsQuery, enabled: owner });
   const [kept, setKept] = useState(start);
@@ -91,13 +87,15 @@ export function GroupsScreen({
   const chosen = data.groups.find(({ id }) => id === place.group);
   const group = chosen ?? data.groups[0];
   const explained = data.projects.find(({ slug }) => slug === place.project);
+  // Everyone is always there; the first group of one's own is still to come.
+  const own = data.groups.some(({ builtIn }) => !builtIn);
   const create = (
     <Button
-      variant={data.groups.length ? "secondary" : "primary"}
+      variant={own ? "secondary" : "primary"}
       icon={<IconPlus />}
       onClick={() => name("new")}
     >
-      {t(data.groups.length ? "groups.new" : "groups.createFirst")}
+      {t(own ? "groups.new" : "groups.createFirst")}
     </Button>
   );
   return (
@@ -130,16 +128,8 @@ export function GroupsScreen({
       </div>
       {tab === "groups" && (
         <p className="max-w-[72ch] text-meta text-pretty text-text-2">
-          {t(ruleText.group)}
+          {t(ruleText.group)} {!own && t(ruleText.firstGroup)}
         </p>
-      )}
-      {tab === "groups" && !group && (
-        <EmptyState
-          hint={t(ruleText.firstGroup)}
-          action={data.enforced && create}
-        >
-          {t(ruleText.noGroups)}
-        </EmptyState>
       )}
       {tab === "groups" && group && (
         <div className={twoPanes}>
@@ -155,7 +145,8 @@ export function GroupsScreen({
                 <ListButton
                   current={item === group}
                   onClick={() => go({ group: item.id })}
-                  title={item.name}
+                  title={groupName(item)}
+                  mark={item.builtIn ? t("groups.builtIn") : undefined}
                   detail={t("groups.counts", {
                     people: item.members.length,
                     projects: item.projects.length,
@@ -236,7 +227,12 @@ export function GroupsScreen({
         title={t("groups.explainTitle", { project: explained?.name ?? "" })}
         className={small}
       >
-        {explained && <Explanation project={explained.slug} />}
+        {explained && (
+          <ProjectAccess
+            key={explained.slug}
+            project={{ ...explained, parentId: explained.parent }}
+          />
+        )}
       </Dialog>
     </div>
   );
@@ -322,65 +318,5 @@ function NameForm({
         </Button>
       </div>
     </form>
-  );
-}
-
-function Explanation({ project }: { project: string }) {
-  const t = useT();
-  const { data, error } = useQuery(opQuery("access.explain", { project }));
-  if (error)
-    return <p className="px-6 pt-2 pb-6 text-body">{errorText(error)}</p>;
-  if (!data) return <div className="h-40" />;
-  const why = (person: (typeof data.people)[number]) =>
-    person.level === "none"
-      ? null
-      : person.why === "owner"
-        ? t("groups.whyOwner")
-        : person.why === "groups"
-          ? person.groups.join(", ")
-          : person.why === "open"
-            ? null
-            : t("groups.whyAgent");
-  return (
-    <div className="flex flex-col gap-3 px-6 pt-1 pb-6">
-      <p className="text-body text-text-2">
-        {data.closedBy
-          ? data.closedBy.slug === project
-            ? t("groups.explainClosed")
-            : t("groups.explainParent", { project: data.closedBy.name })
-          : t("groups.openToAll")}
-      </p>
-      <ul className="divide-y divide-line">
-        {data.people.map((person) => (
-          <li
-            key={person.handle}
-            className="flex min-h-12 items-center justify-between gap-4 py-1.5"
-          >
-            <span className="min-w-0">
-              <span className="block truncate text-body font-medium text-text">
-                {person.name}
-              </span>
-              {why(person) && (
-                <span className="block truncate text-meta text-text-2">
-                  {why(person)}
-                </span>
-              )}
-            </span>
-            <span
-              className={cx(
-                "shrink-0 text-meta",
-                person.level === "none" ? "text-text-3" : "text-text",
-              )}
-            >
-              {t(
-                person.level === "none"
-                  ? "groups.hidden"
-                  : levelKey[person.level],
-              )}
-            </span>
-          </li>
-        ))}
-      </ul>
-    </div>
   );
 }

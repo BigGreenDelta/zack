@@ -108,8 +108,8 @@
     "de": "Ton, Töne, Geräusch, Klick, stumm, leise, Lautstärke"
   },
   "settingsWindow.wordsGroups": {
-    "en": "who can see, rights, permissions, access, members, people, team, roles, share",
-    "de": "wer sieht, Rechte, Berechtigungen, Zugriff, Mitglieder, Personen, Team, Rollen, teilen"
+    "en": "who can see, rights, permissions, access, members, people, team, roles, share, role, admin, administrator, everyone, level",
+    "de": "wer sieht, Rechte, Berechtigungen, Zugriff, Mitglieder, Personen, Team, Rollen, teilen, Rolle, Admin, Administrator, Alle, Stufe, freigeben"
   },
   "settingsWindow.wordsHidden": {
     "en": "hidden projects, private, secret, who can see, visible, access",

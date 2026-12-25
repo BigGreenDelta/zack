@@ -19,10 +19,6 @@
     "en": "Hidden projects are switched off on this server: everyone sees every project, and groups cannot change.",
     "de": "Verborgene Projekte sind auf diesem Server ausgeschaltet: Alle sehen jedes Projekt, und Gruppen lassen sich nicht ändern."
   },
-  "groups.empty": {
-    "en": "No groups yet. Everyone sees every project.",
-    "de": "Noch keine Gruppen. Alle sehen jedes Projekt."
-  },
   "groups.emptyHint": {
     "en": "Make a group, add its people and choose what it may do in a project.",
     "de": "Leg eine Gruppe an, nimm Menschen auf und wähle, was sie in einem Projekt darf."
@@ -80,8 +76,8 @@
     "de": "Gruppe {group} gelöscht."
   },
   "groups.projectsHint": {
-    "en": "A project without a group is visible to everyone. A subproject follows its parent until it gets groups of its own.",
-    "de": "Ein Projekt ohne Gruppe sehen alle. Ein Unterprojekt folgt dem übergeordneten, bis es eigene Gruppen bekommt."
+    "en": "A project is hidden until a group or Everyone gets a level in it. A subproject follows its parent until it gets levels of its own.",
+    "de": "Ein Projekt ist verborgen, bis eine Gruppe oder Alle darin etwas dürfen. Ein Unterprojekt folgt dem übergeordneten, bis es eigene Stufen bekommt."
   },
   "groups.noProjects": {
     "en": "No projects yet.",
@@ -103,17 +99,9 @@
     "en": "Only these groups, archived",
     "de": "Nur diese Gruppen, archiviert"
   },
-  "groups.closed": {
-    "en": "Only {group} and workspace owners see {project} now.",
-    "de": "{project} sehen jetzt nur {group} und die Inhaber des Workspace."
-  },
   "groups.levelNone": {
     "en": "None",
     "de": "Nichts"
-  },
-  "groups.levelUnset": {
-    "en": "Not set",
-    "de": "Nicht gesetzt"
   },
   "groups.levelView": {
     "en": "View",
@@ -123,6 +111,10 @@
     "en": "Edit",
     "de": "Bearbeiten"
   },
+  "groups.levelAdmin": {
+    "en": "Admin",
+    "de": "Admin"
+  },
   "groups.levelFor": {
     "en": "{group} in {project}: {level}",
     "de": "{group} in {project}: {level}"
@@ -130,18 +122,6 @@
   "groups.explainTitle": {
     "en": "Who sees {project}",
     "de": "Wer {project} sieht"
-  },
-  "groups.explainClosed": {
-    "en": "Only its groups and workspace owners see it.",
-    "de": "Nur seine Gruppen und die Inhaber des Workspace sehen es."
-  },
-  "groups.explainParent": {
-    "en": "It follows {project}.",
-    "de": "Es folgt {project}."
-  },
-  "groups.openToAll": {
-    "en": "No group has it, so everyone sees it.",
-    "de": "Es gehört zu keiner Gruppe, also sehen es alle."
   },
   "groups.whyOwner": {
     "en": "Workspace owner",
@@ -164,16 +144,16 @@
     "de": "{count, plural, one {Dieses Projekt allen zeigen?} other {Diese Projekte allen zeigen?}}"
   },
   "groups.openBody": {
-    "en": "{count, plural, one {No group would have it any more. Everyone in the workspace, and their agents, could see and change it.} other {No group would have them any more. Everyone in the workspace, and their agents, could see and change them.}}",
-    "de": "{count, plural, one {Keine Gruppe hätte es mehr. Alle im Workspace und ihre Agents könnten es sehen und ändern.} other {Keine Gruppe hätte sie mehr. Alle im Workspace und ihre Agents könnten sie sehen und ändern.}}"
+    "en": "{count, plural, one {Everyone in the workspace, and their agents, could see it then.} other {Everyone in the workspace, and their agents, could see them then.}}",
+    "de": "{count, plural, one {Alle im Workspace und ihre Agents könnten es dann sehen.} other {Alle im Workspace und ihre Agents könnten sie dann sehen.}}"
   },
   "groups.openContentTitle": {
     "en": "Show this content to everyone?",
     "de": "Diese Inhalte allen zeigen?"
   },
   "groups.openContentBody": {
-    "en": "It would move to a place that everyone in the workspace, and their agents, can see and change. So far it is hidden, in:",
-    "de": "Sie kämen an einen Ort, den alle im Workspace und ihre Agents sehen und ändern können. Bisher sind sie verborgen, in:"
+    "en": "It would move to a place that everyone in the workspace, and their agents, can see. So far it is hidden, in:",
+    "de": "Sie kämen an einen Ort, den alle im Workspace und ihre Agents sehen können. Bisher sind sie verborgen, in:"
   },
   "groups.openConfirm": {
     "en": "Show to everyone",
@@ -222,6 +202,10 @@
   "groups.historyLeave": {
     "en": "removed {person} from the group “{group}”",
     "de": "hat {person} aus der Gruppe „{group}“ entfernt"
+  },
+  "groups.historyAdmin": {
+    "en": "gave “{group}” Admin in {project}",
+    "de": "hat „{group}“ Admin in {project} gegeben"
   },
   "groups.historyEdit": {
     "en": "let “{group}” edit {project}",
@@ -312,8 +296,8 @@
     "de": "lässt {agent} alle Projekte seines Menschen sehen"
   },
   "groups.whatIs": {
-    "en": "A group is a set of people, for example Management or Design. What it may do is chosen for each project: None, View or Edit.",
-    "de": "Eine Gruppe ist eine Auswahl von Menschen, zum Beispiel Leitung oder Design. Was sie darf, wählst du für jedes Projekt: Nichts, Ansehen oder Bearbeiten."
+    "en": "A group is a set of people, for example Management or Design. What it may do is chosen for each project: None, View, Edit or Admin.",
+    "de": "Eine Gruppe ist eine Auswahl von Menschen, zum Beispiel Leitung oder Design. Was sie darf, wählst du für jedes Projekt: Nichts, Ansehen, Bearbeiten oder Admin."
   },
   "groups.namePlaceholder": {
     "en": "Management",
@@ -340,8 +324,8 @@
     "de": "Ansehen in {count, plural, one {1 Projekt} other {{count} Projekten}}"
   },
   "groups.canNothing": {
-    "en": "No hidden project is open to this group yet.",
-    "de": "Noch ist kein verborgenes Projekt für diese Gruppe offen."
+    "en": "This group has no project yet.",
+    "de": "Diese Gruppe hat noch kein Projekt."
   },
   "groups.perProject": {
     "en": "Choose for each project what this group may do.",
@@ -383,13 +367,9 @@
     "en": "Set all chosen projects to",
     "de": "Alle gewählten Projekte setzen auf"
   },
-  "groups.closedMany": {
-    "en": "Only {group} and workspace owners see these {count} projects now.",
-    "de": "Diese {count} Projekte sehen jetzt nur {group} und die Inhaber des Workspace."
-  },
   "groups.openRow": {
-    "en": "Open to everyone",
-    "de": "Für alle offen"
+    "en": "Everyone: {level}",
+    "de": "Alle: {level}"
   },
   "groups.hiddenNobody": {
     "en": "Only its groups, hidden from nobody",
@@ -467,21 +447,13 @@
     "en": "Not chosen for this agent",
     "de": "Für diesen Agent nicht gewählt"
   },
-  "groups.severalTitle": {
-    "en": "Set {count, plural, one {1 project} other {{count} projects}} to {level} for {group}?",
-    "de": "{count, plural, one {1 Projekt} other {{count} Projekte}} für {group} auf {level} setzen?"
-  },
-  "groups.severalCloses": {
-    "en": "{count, plural, one {Everyone sees this project now. Then only {group} and workspace owners will:} other {Everyone sees these projects now. Then only {group} and workspace owners will:}}",
-    "de": "{count, plural, one {Dieses Projekt sehen jetzt alle. Danach sehen es nur {group} und die Inhaber des Workspace:} other {Diese Projekte sehen jetzt alle. Danach sehen sie nur {group} und die Inhaber des Workspace:}}"
-  },
   "groups.severalLose": {
-    "en": "They lose access: {names}",
-    "de": "Sie verlieren den Zugang: {names}"
+    "en": "They no longer see it: {names}",
+    "de": "Sie sehen es nicht mehr: {names}"
   },
   "groups.severalSplit": {
-    "en": "{count, plural, one {This subproject gets groups of its own and no longer follows its parent. The other groups keep what they have there now:} other {These subprojects get groups of their own and no longer follow their parent. The other groups keep what they have there now:}}",
-    "de": "{count, plural, one {Dieses Unterprojekt bekommt eigene Gruppen und folgt nicht mehr dem übergeordneten. Die anderen Gruppen behalten, was sie dort jetzt dürfen:} other {Diese Unterprojekte bekommen eigene Gruppen und folgen nicht mehr dem übergeordneten. Die anderen Gruppen behalten, was sie dort jetzt dürfen:}}"
+    "en": "{count, plural, one {This subproject gets levels of its own and no longer follows its parent. The other groups keep what they have there now:} other {These subprojects get levels of their own and no longer follow their parent. The other groups keep what they have there now:}}",
+    "de": "{count, plural, one {Dieses Unterprojekt bekommt eigene Stufen und folgt nicht mehr dem übergeordneten. Die anderen Gruppen behalten, was sie dort jetzt dürfen:} other {Diese Unterprojekte bekommen eigene Stufen und folgen nicht mehr dem übergeordneten. Die anderen Gruppen behalten, was sie dort jetzt dürfen:}}"
   },
   "groups.severalFollowed": {
     "en": "followed {project}",
@@ -491,8 +463,100 @@
     "en": "Set to {level}",
     "de": "Auf {level} setzen"
   },
-  "groups.splitOne": {
-    "en": "{project} has groups of its own now and no longer follows its parent. The other groups keep what they had there.",
-    "de": "{project} hat jetzt eigene Gruppen und folgt nicht mehr dem übergeordneten Projekt. Die anderen Gruppen behalten, was sie dort durften."
+  "groups.whatIsEveryone": {
+    "en": "All people of the workspace are in it, new ones too. In each project it can have None, View or Edit.",
+    "de": "Alle Menschen im Workspace gehören dazu, auch neue. In jedem Projekt kann sie Nichts, Ansehen oder Bearbeiten haben."
+  },
+  "groups.builtIn": {
+    "en": "built in",
+    "de": "eingebaut"
+  },
+  "groups.levelsHint": {
+    "en": "View: read and suggest. Edit: change tasks and pages too. Admin: also the project's settings and who has it.",
+    "de": "Ansehen: lesen und vorschlagen. Bearbeiten: auch Aufgaben und Seiten ändern. Admin: auch die Einstellungen des Projekts und wer es hat."
+  },
+  "groups.canAdmin": {
+    "en": "Admin in {count, plural, one {1 project} other {{count} projects}}",
+    "de": "Admin in {count, plural, one {1 Projekt} other {{count} Projekten}}"
+  },
+  "groups.unshared": {
+    "en": "Only workspace owners see it",
+    "de": "Nur Inhaber des Workspace sehen es"
+  },
+  "groups.unsharedShare": {
+    "en": "Only workspace owners see it. Share",
+    "de": "Nur Inhaber des Workspace sehen es. Teilen"
+  },
+  "groups.theParent": {
+    "en": "the project above",
+    "de": "das übergeordnete Projekt"
+  },
+  "groups.asParents": {
+    "en": "{count, plural, one {Same as its parent} other {Same as their parents}}",
+    "de": "{count, plural, one {Wie das übergeordnete} other {Wie die übergeordneten}}"
+  },
+  "groups.setTitle": {
+    "en": "{count, plural, one {Set {project} to {level} for {group}?} other {Set {count} projects to {level} for {group}?}}",
+    "de": "{count, plural, one {{project} für {group} auf {level} setzen?} other {{count} Projekte für {group} auf {level} setzen?}}"
+  },
+  "groups.parentTitle": {
+    "en": "{count, plural, one {Let {project} follow its parent again?} other {Let {count} projects follow their parents again?}}",
+    "de": "{count, plural, one {{project} wieder dem übergeordneten Projekt folgen lassen?} other {{count} Projekte wieder den übergeordneten folgen lassen?}}"
+  },
+  "groups.parentBody": {
+    "en": "{count, plural, one {The levels set here go, for all groups. Those of the project above count again.} other {The levels set in them go, for all groups. Those of the projects above count again.}}",
+    "de": "{count, plural, one {Die hier gesetzten Stufen fallen weg, für alle Gruppen. Es gelten wieder die des übergeordneten Projekts.} other {Die dort gesetzten Stufen fallen weg, für alle Gruppen. Es gelten wieder die der übergeordneten Projekte.}}"
+  },
+  "groups.parentConfirm": {
+    "en": "Follow again",
+    "de": "Wieder folgen"
+  },
+  "groups.groupsLose": {
+    "en": "These groups lose access, or can do less:",
+    "de": "Diese Gruppen verlieren den Zugang oder dürfen weniger:"
+  },
+  "groups.groupsGain": {
+    "en": "These groups can do more:",
+    "de": "Diese Gruppen dürfen mehr:"
+  },
+  "groups.splitDone": {
+    "en": "{count, plural, one {{project} has levels of its own now and no longer follows its parent.} other {{count} subprojects have levels of their own now and no longer follow their parents.}}",
+    "de": "{count, plural, one {{project} hat jetzt eigene Stufen und folgt nicht mehr dem übergeordneten Projekt.} other {{count} Unterprojekte haben jetzt eigene Stufen und folgen nicht mehr den übergeordneten.}}"
+  },
+  "groups.showAllGroups": {
+    "en": "Show all {count} groups",
+    "de": "Alle {count} Gruppen zeigen"
+  },
+  "groups.errorLastAdmin": {
+    "en": "Then no group with people in it would have Admin here. First give Admin to another group, or ask a workspace owner.",
+    "de": "Dann hätte hier keine Gruppe mit Menschen mehr Admin. Gib zuerst einer anderen Gruppe Admin oder frag die Inhaber des Workspace."
+  },
+  "groups.historyParent": {
+    "en": "let {project} follow its parent again",
+    "de": "lässt {project} wieder dem übergeordneten Projekt folgen"
+  },
+  "groups.made": {
+    "en": "Only workspace owners see {project} so far.",
+    "de": "{project} sehen bisher nur die Inhaber des Workspace."
+  },
+  "groups.madeSub": {
+    "en": "Whoever sees {parent} sees {project} too.",
+    "de": "Wer {parent} sieht, sieht auch {project}."
+  },
+  "groups.share": {
+    "en": "Share",
+    "de": "Teilen"
+  },
+  "groups.shareProject": {
+    "en": "Share {project}",
+    "de": "{project} teilen"
+  },
+  "groups.viewOnly": {
+    "en": "You can view this project, not change it.",
+    "de": "Du kannst dieses Projekt ansehen, aber nicht ändern."
+  },
+  "groups.viewOnlyPage": {
+    "en": "You can view this page. A change to its title or text is sent as a suggestion.",
+    "de": "Du kannst diese Seite ansehen. Änderst du Titel oder Text, wird daraus ein Vorschlag."
   }
 }
