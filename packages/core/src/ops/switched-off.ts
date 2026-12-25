@@ -136,6 +136,8 @@ export async function tellSwitchedOff(
       ...(before?.routines ?? []).filter(({ id }) => !added.has(id)),
     ],
   });
+  // All of it is out of this person's sight.
+  if (!data.tasks.length && !data.routines.length) return;
   const title = formatAgentConnected(
     data,
     await languageOfActor(ctx.db, person),
