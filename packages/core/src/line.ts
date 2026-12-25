@@ -76,7 +76,18 @@ export const chatOf = ({ chatId }: Link): Chat => ({
 });
 
 /** How long a listener may take to confirm a message before it counts as away. */
-export const lineTiming = { awayMs: 10_000 };
+export const lineTiming = {
+  awayMs: 10_000,
+  /**
+   * After a start of the server every listener has to find its way back: one
+   * attempt that hangs (10 s) and its longest pause (12 s, `lineTimings` in the
+   * CLI). Until then nobody is called offline.
+   */
+  returnMs: 25_000,
+  startedAt: Date.now(),
+};
+const returning = () =>
+  Math.max(0, lineTiming.startedAt + lineTiming.returnMs - Date.now());
 export const codeMinutes = 10;
 /** A repeated call with the same `ref` gets the first result for this long. */
 const repeatDays = 2;
@@ -411,7 +422,8 @@ export function sendToAgent(
     const result = async (id: string, agent: LineAgent) => ({
       id,
       agent: brief(agent),
-      online: await isOnline(ctx.db, agent.id, member.id),
+      online: (await isOnline(ctx.db, agent.id, member.id)) || returning() > 0,
+      redacted: scrubSecrets(input.text) !== input.text,
     });
     const before = await repeated(ctx, member.id, {
       via: fromTelegram,
@@ -419,7 +431,11 @@ export function sendToAgent(
       ref: input.ref,
     });
     const same = agents.find(({ id }) => id === before?.recipientId);
-    if (before && same) return result(before.id, same);
+    if (before && same) {
+      const answer = await result(before.id, same);
+      if (answer.online) watchTaken(ctx, member.id, same.id, before.id);
+      return answer;
+    }
 
     let agent: LineAgent | undefined;
     if (input.replyTo) {
@@ -458,16 +474,32 @@ export function sendToAgent(
         replyTo: input.replyTo,
       }),
     );
-    if (answer.online) {
-      const timer = setTimeout(() => {
-        void isTaken(ctx.db, agentId, id)
-          .then((taken) => !taken && tell(ctx.bus, "line.away", member.id, id))
-          .catch(() => undefined);
-      }, lineTiming.awayMs);
-      timer.unref?.();
-    }
+    if (answer.online) watchTaken(ctx, member.id, agentId, id);
     return { ...answer, id };
   });
+}
+
+/** Messages with a timer; a repeated `send` starts no second one. */
+const watched = new Set<string>();
+/** Says `away` if the listener does not take this message in time. */
+function watchTaken(
+  { db, bus }: LineContext,
+  memberId: string,
+  agentId: string,
+  id: string,
+) {
+  if (watched.has(id)) return;
+  watched.add(id);
+  const timer = setTimeout(
+    () => {
+      watched.delete(id);
+      void isTaken(db, agentId, id)
+        .then((taken) => !taken && tell(bus, "line.away", memberId, id))
+        .catch(() => undefined);
+    },
+    Math.max(lineTiming.awayMs, returning()),
+  );
+  timer.unref?.();
 }
 
 async function isTaken(db: Db, agentId: string, id: string) {
