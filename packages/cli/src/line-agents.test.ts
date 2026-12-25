@@ -1,0 +1,308 @@
+import {
+  chmod,
+  mkdir,
+  mkdtemp,
+  readFile,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import {
+  agentFolder,
+  claudeAgent,
+  codexArgs,
+  execAgent,
+  type LineAgent,
+  requireClaudeLimits,
+  requireSavedSignIn,
+} from "./line-agents.ts";
+import { parseLineArgs, runLineCommand } from "./line-command.ts";
+import { printedSteps, serviceEnv, unitText } from "./line-service.ts";
+import { ownerAlive } from "./line-state.ts";
+import { splitAnswer } from "./line-text.ts";
+
+const program = fileURLToPath(
+  new URL("../test/claude-standin.mjs", import.meta.url),
+);
+let home: string;
+let folder: string;
+beforeEach(async () => {
+  await chmod(program, 0o755);
+  home = await mkdtemp(join(tmpdir(), "agent-"));
+  folder = join(home, "folder");
+  await mkdir(folder);
+  vi.stubEnv("HOME", home);
+  vi.stubEnv("CLAUDE_CONFIG_DIR", join(home, ".claude"));
+});
+afterEach(() => vi.unstubAllEnvs());
+
+const lastRun = async () =>
+  JSON.parse(await readFile(join(home, "last-run.json"), "utf8"));
+function talk(agent: LineAgent) {
+  let session = {
+    id: "5b0c1c1e-0000-4000-8000-000000000001",
+    started: false,
+  };
+  return {
+    say: (prompt: string, signal = new AbortController().signal) =>
+      agent.run({
+        prompt,
+        session,
+        signal,
+        env: { ZACK_LINE_SESSION: session.id },
+        onSession: async (id) => {
+          session = { id, started: true };
+        },
+      }),
+    session: () => session,
+    lose: () => {
+      session = { ...session, id: "5b0c1c1e-0000-4000-8000-000000000002" };
+    },
+  };
+}
+
+it("gives Claude Code only what is allowed by name", async () => {
+  vi.stubEnv("ZACK_TOKEN", "invented-token");
+  vi.stubEnv("CLAUDE_CODE_EXTRA", "wider");
+  const chat = talk(await claudeAgent({ folder, program }));
+  await chat.say("Read @/etc/hostname; $(id)");
+  const { args, env, cwd, text } = await lastRun();
+  const flag = (name: string) => args[args.indexOf(name) + 1];
+  expect(cwd).toBe(folder);
+  // The message travels on standard input only.
+  expect(text).toBe("Read @/etc/hostname; $(id)");
+  expect(args.join(" ")).not.toContain("hostname");
+  expect(args).toContain("--restricted");
+  expect(args).toContain("--strict-mcp-config");
+  expect(args).toContain("--disable-slash-commands");
+  expect(flag("--setting-sources")).toBe("");
+  expect(flag("--permission-mode")).toBe("dontAsk");
+  expect(flag("--permission-prompts")).toBe("none");
+  expect(flag("--tools")).toBe("Read,Glob,Grep,Edit,Write,WebSearch,WebFetch");
+  expect(flag("--allowedTools")).toBe(
+    "Read(./**),Edit(./**),WebSearch,WebFetch,mcp__zack",
+  );
+  // Zack is reached through `zack mcp`, which reads the sign-in itself.
+  const { mcpServers } = JSON.parse(flag("--mcp-config"));
+  expect(Object.keys(mcpServers)).toEqual(["zack"]);
+  expect(mcpServers.zack.args.slice(1)).toEqual([
+    "mcp",
+    "--code",
+    "--profile",
+    "default",
+  ]);
+  expect(JSON.stringify({ args, env })).not.toContain("invented-token");
+  expect(env).not.toHaveProperty("CLAUDE_CODE_EXTRA");
+  expect(env.CLAUDE_CODE_DISABLE_ATTACHMENTS).toBe("1");
+});
+
+it("adds one web server in place of the page reader", async () => {
+  const web = { name: "reader", url: "https://reader.example.com/mcp" };
+  await talk(await claudeAgent({ folder, program, web })).say("Hello");
+  const { args } = await lastRun();
+  const flag = (name: string) => args[args.indexOf(name) + 1];
+  expect(flag("--tools")).not.toContain("WebFetch");
+  expect(flag("--allowedTools")).toContain("mcp__reader");
+  expect(JSON.parse(flag("--mcp-config")).mcpServers.reader).toEqual({
+    type: "http",
+    url: web.url,
+  });
+});
+
+it("keeps one conversation, and begins a new one when it is lost", async () => {
+  const chat = talk(await claudeAgent({ folder, program }));
+  expect(await chat.say("One")).toBe("Message 1");
+  expect(await chat.say("Two")).toBe("Message 2");
+  chat.lose();
+  expect(await chat.say("Three")).toBe("Message 1");
+  expect(await chat.say("Four")).toBe("Message 2");
+});
+
+it("ends Claude Code when it offers a tool that is not allowed", async () => {
+  const chat = talk(await claudeAgent({ folder, program }));
+  await expect(chat.say("offer more")).rejects.toMatchObject({
+    message: expect.stringContaining("more tools than zack line allows"),
+    detail: "not allowed: Bash",
+  });
+});
+
+it("reports an error of the program and can be stopped", async () => {
+  const chat = talk(await claudeAgent({ folder, program }));
+  await expect(chat.say("break")).rejects.toMatchObject({
+    message: expect.stringContaining("I could not answer"),
+    detail: expect.stringContaining("Not signed in"),
+  });
+  const stop = new AbortController();
+  const run = chat.say("hang", stop.signal);
+  setTimeout(() => stop.abort(), 300);
+  await expect(run).rejects.toThrow();
+});
+
+it("refuses a Claude Code without these limits, and a token in the environment", async () => {
+  await requireClaudeLimits(program);
+  vi.stubEnv("TZ", "OLD");
+  await expect(requireClaudeLimits(program)).rejects.toThrow("--restricted");
+  vi.stubEnv("ZACK_URL", "http://127.0.0.1:1");
+  vi.stubEnv("ZACK_TOKEN", "invented-token");
+  await expect(requireSavedSignIn()).rejects.toThrow("ZACK_TOKEN");
+});
+
+it("keeps the agent's folder apart from the state and the sign-ins", async () => {
+  const state = join(home, "state");
+  await mkdir(join(state, "in"), { recursive: true });
+  await mkdir(join(home, ".claude"));
+  await symlink(state, join(home, "link"));
+  expect(await agentFolder(folder, state)).toBe(folder);
+  for (const wrong of [
+    home,
+    state,
+    join(state, "in"),
+    join(home, "link"),
+    join(home, ".claude", "x"),
+  ])
+    await expect(agentFolder(wrong, state)).rejects.toThrow("cannot be");
+});
+
+it("takes an empty folder or its own, never one with other files", async () => {
+  const state = join(home, "state");
+  expect(await agentFolder(join(home, "new", "one"), state)).toBe(
+    join(home, "new", "one"),
+  );
+  expect(await agentFolder(folder, state)).toBe(folder);
+  // What the agent puts there later does not matter, also behind a link.
+  await writeFile(join(folder, "note.txt"), "x");
+  await symlink(folder, join(home, "to-folder"));
+  expect(await agentFolder(folder, state)).toBe(folder);
+  expect(await agentFolder(join(home, "to-folder"), state)).toBe(folder);
+  const papers = join(home, "papers");
+  await mkdir(papers);
+  await writeFile(join(papers, "folders.json"), JSON.stringify([papers]));
+  await symlink(papers, join(home, "to-papers"));
+  for (const wrong of [papers, join(home, "to-papers")])
+    await expect(agentFolder(wrong, state)).rejects.toThrow(
+      `${papers}: it holds files`,
+    );
+  await expect(agentFolder(join(home, ".."), state)).rejects.toThrow(
+    "cannot be",
+  );
+});
+
+it("runs any program with the text on standard input", async () => {
+  const chat = talk(
+    execAgent('printf "%s|" "$ZACK_LINE_SESSION"; cat', folder),
+  );
+  expect(await chat.say("Hello $(id)")).toBe(
+    `${chat.session().id}|Hello $(id)`,
+  );
+  await expect(
+    talk(execAgent("exit 3", folder)).say("x"),
+  ).rejects.toMatchObject({ detail: "exit 3" });
+  await expect(talk(execAgent("yes", folder)).say("x")).rejects.toThrow(
+    "more text than a chat can take",
+  );
+});
+
+it("ends what a stopped program started itself", async () => {
+  const stop = new AbortController();
+  const run = talk(execAgent("(sleep 1; echo x > late) & wait", folder)).say(
+    "x",
+    stop.signal,
+  );
+  setTimeout(() => stop.abort(), 200);
+  await expect(run).rejects.toThrow();
+  await new Promise((resolve) => setTimeout(resolve, 1_300));
+  await expect(readFile(join(folder, "late"))).rejects.toThrow("ENOENT");
+});
+
+/** Gone or not, a process the program left running must not hold the answer. */
+it.each([
+  ["a plain background child", "sleep 30 2>/dev/null & echo started"],
+  [
+    "a child in a session of its own",
+    "setsid sleep 30 2>/dev/null & echo started",
+  ],
+])("does not wait for %s", { timeout: 10_000 }, async (_, command) => {
+  const begin = Date.now();
+  expect(await talk(execAgent(command, folder)).say("x")).toBe("started\n");
+  const stop = AbortSignal.timeout(300);
+  const run = talk(execAgent(`${command}; sleep 30`, folder)).say("x", stop);
+  await expect(run).rejects.toThrow();
+  expect(Date.now() - begin).toBeLessThan(6_000);
+});
+
+it("starts Codex without the member's configuration", () => {
+  const bridge = { command: "node", args: ["zack", "mcp"] };
+  const session = { id: "abc", started: true };
+  const args = codexArgs({ folder, program: "codex" }, bridge, session);
+  expect(args.slice(0, 4)).toEqual(["exec", "--web-search", "live", "resume"]);
+  expect(args.slice(-2)).toEqual(["abc", "-"]);
+  expect(args).toContain("--ignore-user-config");
+  expect(args).toContain('default_permissions="line"');
+  expect(args).toContain("permissions.line.network.enabled=false");
+  expect(args).toContain('shell_environment_policy.inherit="core"');
+  expect(args).toContain(
+    "shell_environment_policy.ignore_default_excludes=false",
+  );
+});
+
+it("checks its flags", async () => {
+  const run = (...args: string[]) =>
+    runLineCommand(args, false, async () => {});
+  await expect(run()).rejects.toThrow("either --agent or --exec");
+  await expect(run("--agent", "codex")).rejects.toThrow(
+    "--allow-broader-permissions",
+  );
+  await expect(run("--agent=claude", "--web", "zack=https://a.b"))
+    .rejects //
+    .toThrow("--web is");
+  await expect(run("--exec", "cat", "--minutes", "0")).rejects.toThrow(
+    "--minutes",
+  );
+  await expect(run("--what")).rejects.toThrow("Unknown flag");
+  expect(parseLineArgs(["install", "--exec=a b=c"])).toMatchObject({
+    words: ["install"],
+    flags: { exec: "a b=c" },
+  });
+});
+
+it("writes a service that needs no shell settings", () => {
+  const env = serviceEnv(["/opt/ai/claude", "/opt/node/node"], {
+    PATH: "/usr/bin:relative:/opt/ai",
+    ANTHROPIC_API_KEY: "invented-key",
+    HTTPS_PROXY: "http://proxy.example.com:8080",
+    HTTP_PROXY: "http://mia:invented@proxy.example.com:8080",
+    NO_PROXY: "localhost",
+  });
+  expect(env).toEqual({
+    PATH: "/opt/ai:/opt/node:/usr/bin",
+    HTTPS_PROXY: "http://proxy.example.com:8080",
+    NO_PROXY: "localhost",
+  });
+  const unit = unitText(["/opt/node/node", "/x/zack", '50% $a "b"'], env);
+  expect(unit).toContain('Environment="PATH=/opt/ai:/opt/node:/usr/bin"');
+  expect(unit).toContain(
+    'ExecStart=:"/opt/node/node" "/x/zack" "50%% $a \\"b\\""',
+  );
+  expect(unit).toContain("RestartPreventExitStatus=2 3 4 5");
+  const steps = ["C:\\Program Files\\node.exe", "zack.mjs", "line"];
+  expect(printedSteps(steps, "win32")).toContain("zack.mjs line");
+  expect(printedSteps(steps, "darwin")).toContain("launchctl bootstrap");
+});
+
+it("knows a lock of a listener that is gone", () => {
+  const booted = Date.now() - 1000 * 60 * 60 * 24 * 400;
+  expect(ownerAlive(null)).toBe(false);
+  expect(ownerAlive({ pid: process.ppid, booted })).toBe(false);
+});
+
+it("splits at paragraphs, then lines, then words, never inside an emoji", () => {
+  expect(splitAnswer("one\n\ntwo\nthree", 9)).toEqual(["one", "two\nthree"]);
+  expect(splitAnswer("alpha\nbeta gamma", 11)).toEqual(["alpha", "beta gamma"]);
+  expect(splitAnswer("aaaa bbbb", 6)).toEqual(["aaaa", "bbbb"]);
+  expect(splitAnswer("abc😀def", 4)).toEqual(["abc", "😀de", "f"]);
+  expect(splitAnswer("  \n ")).toEqual([]);
+  expect(splitAnswer("list:\n  - a", 6)).toEqual(["list:", "  - a"]);
+});

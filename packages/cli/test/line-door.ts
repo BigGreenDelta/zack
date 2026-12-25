@@ -1,0 +1,152 @@
+import { createServer, type ServerResponse } from "node:http";
+import type { AddressInfo } from "node:net";
+
+type Message = {
+  id: string;
+  text: string;
+  at: string;
+  replyTo: { id: string; text: string } | null;
+};
+export type Answer = {
+  text: string;
+  ref: string;
+  replyTo?: string;
+  id: string;
+};
+
+/**
+ * A small stand-in for the listener's side of the door: it keeps the place
+ * (`taken`), one listener per agent, and stores an answer once per `ref`.
+ */
+export async function startDoor() {
+  const token = "invented-sign-in";
+  let messages: Message[] = [];
+  let place = -1;
+  let open: { instance: string; response: ServerResponse } | undefined;
+  let count = 0;
+  const door = {
+    url: "",
+    token,
+    answers: [] as Answer[],
+    /** Every request, for order and counts. */
+    calls: [] as { path: string; body: unknown }[],
+    streams: 0,
+    /** Next requests to `path` fail: before they count, or after. */
+    broken: [] as { path: string; how: "before" | "after" | "slow_down" }[],
+    refuse: undefined as { status: number; reason?: string } | undefined,
+    silent: false,
+    language: "en",
+    /** Answers like a proxy whose server is away. */
+    away: undefined as number | undefined,
+    say(text: string, more: Partial<Message> = {}) {
+      count += 1;
+      const message: Message = {
+        id: `00000000-0000-4000-8000-${String(count).padStart(12, "0")}`,
+        text,
+        at: new Date().toISOString(),
+        replyTo: null,
+        ...more,
+      };
+      messages.push(message);
+      if (open) send(open.response, "message", message);
+      return message.id;
+    },
+    /** The same message once more, as after a lost confirmation. */
+    again(id: string) {
+      const message = messages.find((m) => m.id === id);
+      if (open) send(open.response, "message", message);
+    },
+    taken: () => messages.slice(0, place + 1).map((m) => m.id),
+    drop() {
+      open?.response.destroy();
+      open = undefined;
+    },
+    forget() {
+      messages = [];
+      place = -1;
+    },
+    replace() {
+      if (open) send(open.response, "replaced", {});
+    },
+    connected: () => open?.instance,
+    async stop() {
+      door.drop();
+      server.closeAllConnections();
+      await new Promise((resolve) => server.close(resolve));
+    },
+  };
+  const send = (response: ServerResponse, event: string, data: unknown) =>
+    response.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+  const server = createServer(async (request, response) => {
+    const url = new URL(request.url ?? "/", "http://door");
+    const path = url.pathname.replace("/api/v1/line/agent/", "");
+    let raw = "";
+    for await (const chunk of request) raw += chunk;
+    const body = raw ? JSON.parse(raw) : undefined;
+    door.calls.push({ path, body });
+    const reply = (status: number, value: unknown) =>
+      response
+        .writeHead(status, { "content-type": "application/json" })
+        .end(JSON.stringify(value));
+    const no = (status: number, reason?: string) =>
+      reply(status, {
+        ok: false,
+        error: { code: "x", reason, message: "No.", hint: "" },
+      });
+    if (door.away) return response.writeHead(door.away).end("Not here");
+    if (request.headers.authorization !== `Bearer ${token}`)
+      return no(401, "sign_in");
+    if (door.refuse) return no(door.refuse.status, door.refuse.reason);
+    const at = door.broken.findIndex((b) => b.path === path);
+    const broken = at < 0 ? undefined : door.broken.splice(at, 1)[0].how;
+    if (broken === "before") return response.destroy();
+    if (broken === "slow_down") return no(409, "slow_down");
+    const done = (value: unknown) =>
+      broken === "after" ? response.destroy() : reply(200, value);
+    if (path === "stream") {
+      const instance = url.searchParams.get("instance") ?? "";
+      if (open && open.instance !== instance) {
+        if (url.searchParams.get("take") !== "1") return no(409, "listening");
+        send(open.response, "replaced", {});
+      }
+      open?.response.end();
+      open = { instance, response };
+      door.streams += 1;
+      response.on("close", () => {
+        if (open?.response === response) open = undefined;
+      });
+      response.writeHead(200, { "content-type": "text/event-stream" });
+      if (door.silent) return response.write(": nothing\n\n");
+      send(response, "ready", {
+        heartbeatMs: 20_000,
+        agent: { handle: "desk", name: "Desk" },
+        person: { handle: "mia", name: "Mia", language: door.language },
+        linked: true,
+      });
+      for (const message of messages.slice(place + 1))
+        send(response, "message", message);
+      return;
+    }
+    if (path === "taken") {
+      const index = messages.findIndex((m) => m.id === body.id);
+      if (index < 0) return no(404, "unknown");
+      place = Math.max(place, index);
+      return done({ ok: true, data: { taken: true } });
+    }
+    if (path === "answer") {
+      let stored = door.answers.find((a) => a.ref === body.ref);
+      if (!stored) {
+        stored = { ...body, id: `answer-${door.answers.length}` } as Answer;
+        door.answers.push(stored);
+      }
+      return done({ ok: true, data: { id: stored.id, linked: true } });
+    }
+    return no(404, "unknown");
+  });
+  await new Promise<void>((resolve) =>
+    server.listen(0, "127.0.0.1", () => resolve()),
+  );
+  door.url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  return door;
+}
+export type Door = Awaited<ReturnType<typeof startDoor>>;

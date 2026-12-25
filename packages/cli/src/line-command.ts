@@ -1,0 +1,273 @@
+import { realpath } from "node:fs/promises";
+import { join, resolve } from "node:path";
+import {
+  getConfig,
+  getCredentials,
+  RemoteError,
+  readJson,
+  readProfile,
+  recheckSignIn,
+} from "./client.ts";
+import { Usage } from "./commands.ts";
+import { mkdir } from "./home-fs.ts";
+import {
+  agentFolder,
+  claudeAgent,
+  codexAgent,
+  execAgent,
+  findProgram,
+  type LineAgent,
+  requireClaudeLimits,
+  requireSavedSignIn,
+} from "./line-agents.ts";
+import { runLine } from "./line-listener.ts";
+import {
+  installLine,
+  lineService,
+  serviceProgram,
+  uninstallLine,
+} from "./line-service.ts";
+import {
+  defaultFolder,
+  type LineData,
+  LineStore,
+  lineHome,
+  listenerAlive,
+  lockLine,
+} from "./line-state.ts";
+
+export const lineUsage = `Usage:
+  zack line --agent claude [--model <name>] [--web <name>=<url>]
+  zack line --agent codex --allow-broader-permissions
+  zack line --exec '<program>'
+  zack line install <the same flags>     (starts it with your computer)
+  zack line uninstall | zack line status [--json]
+
+Waits for messages of this agent's person, has the program answer them one
+after the other, and sends the answers. Messages sent while it was off are
+answered at its start; those older than 24 hours are listed, not carried out.
+In the chat, /new starts a new conversation and /stop ends the running answer.
+
+  --agent claude   Claude Code, with its own sign-in on this computer. It may
+                   use everything in Zack that this agent may, read the web,
+                   and read and write in its own folder. It has no shell and
+                   no other folder, and your own Claude settings, hooks,
+                   plugins and MCP servers do not count.
+  --agent codex    Codex. These limits cannot be promised for it: it keeps a
+                   shell, which Codex itself confines to the folder with a
+                   beta feature, and zack line cannot check that. Therefore it
+                   needs --allow-broader-permissions.
+  --exec <program> Any program, run in a shell with your own rights. Message on
+                   standard input, answer on standard output. ZACK_LINE_SESSION
+                   names the conversation and changes with /new. The answer
+                   does not wait for what the program leaves running.
+  --folder <path>  The agent's own folder. Default: ~/zack-line/<profile>
+                   For --agent: a new or an empty one, or the one it had.
+  --minutes <n>    Longest time for one answer. Default: 15
+  --web <name>=<url>  An MCP server for reading web pages, instead of the
+                   agent's own page reader. All its tools are allowed. The
+                   address shows in the process list: no password in it.
+  --program <path> Where claude or codex is, if it is not found
+  --take           Take the place of another zack line of this agent`;
+
+const valued = [
+  "agent",
+  "exec",
+  "folder",
+  "minutes",
+  "model",
+  "web",
+  "program",
+] as const;
+type Valued = (typeof valued)[number];
+
+export function parseLineArgs(args: string[]) {
+  const flags: Partial<Record<Valued, string>> = {};
+  const switches = new Set<string>();
+  const words: string[] = [];
+  for (let i = 0; i < args.length; i += 1) {
+    const [name, inline] = args[i].startsWith("--")
+      ? args[i].slice(2).split(/=(.*)/s, 2)
+      : ["", undefined];
+    if (valued.includes(name as Valued)) {
+      const value = inline ?? args[++i];
+      if (!value) throw new Usage(`--${name} needs a value.\n${lineUsage}`);
+      flags[name as Valued] = value;
+    } else if (
+      ["take", "json", "allow-broader-permissions"].includes(name) &&
+      inline === undefined
+    )
+      switches.add(name);
+    else if (args[i].startsWith("-"))
+      throw new Usage(`Unknown flag ${args[i]}.\n${lineUsage}`);
+    else words.push(args[i]);
+  }
+  return { flags, switches, words };
+}
+
+type Parsed = ReturnType<typeof parseLineArgs>;
+
+function checked({ flags, switches }: Parsed) {
+  if (!!flags.agent === !!flags.exec)
+    throw new Usage(`Give either --agent or --exec.\n${lineUsage}`);
+  if (flags.agent && !["claude", "codex"].includes(flags.agent))
+    throw new Usage("--agent is claude or codex. Use --exec for others.");
+  if (flags.exec && (flags.web || flags.model || flags.program))
+    throw new Usage("--web, --model and --program belong to --agent.");
+  if (flags.agent === "codex" && !switches.has("allow-broader-permissions"))
+    throw new Usage(
+      "Codex cannot be limited like Claude Code: it keeps a shell, which only Codex itself confines to the agent's folder. If you accept that, add --allow-broader-permissions.",
+    );
+  const minutes = Number(flags.minutes ?? 15);
+  if (!Number.isInteger(minutes) || minutes < 1 || minutes > 240)
+    throw new Usage("--minutes is a whole number from 1 to 240.");
+  let web: { name: string; url: string } | undefined;
+  if (flags.web) {
+    const [, name, url] = /^([a-z][a-z0-9-]{0,30})=(.+)$/.exec(flags.web) ?? [];
+    const address = url ? URL.parse(url) : null;
+    if (
+      !name ||
+      name === "zack" ||
+      !address ||
+      !["http:", "https:"].includes(address.protocol) ||
+      address.username ||
+      address.password
+    )
+      throw new Usage(
+        "--web is <name>=<url>, for example --web reader=https://reader.example.com/mcp. The name has small letters, digits and hyphens and is not zack.",
+      );
+    web = { name, url };
+  }
+  return { minutes, web, folder: resolve(flags.folder ?? defaultFolder()) };
+}
+
+async function prepare(parsed: Parsed) {
+  const { flags } = parsed;
+  const { minutes, web, folder: wanted } = checked(parsed);
+  if (flags.exec) {
+    await mkdir(wanted, { recursive: true, mode: 0o700 });
+    const folder = await realpath(wanted);
+    const agent: LineAgent = execAgent(flags.exec, folder);
+    return { agent, minutes, folder, program: undefined };
+  }
+  await requireSavedSignIn();
+  const folder = await agentFolder(wanted, lineHome());
+  const name = flags.agent as "claude" | "codex";
+  const program = await findProgram(flags.program ?? name);
+  if (name === "claude") await requireClaudeLimits(program);
+  const make = name === "claude" ? claudeAgent : codexAgent;
+  const agent = await make({ folder, program, model: flags.model, web });
+  return { agent, minutes, folder, program };
+}
+
+/** The flags again, with the paths as they were found. */
+function serviceFlags(
+  { flags, switches }: Parsed,
+  found: { folder: string; program?: string },
+) {
+  const all = { ...flags, folder: found.folder, program: found.program };
+  return [
+    ...valued.flatMap((name) => {
+      const value = all[name];
+      return value ? [`--${name}=${value}`] : [];
+    }),
+    ...(switches.has("allow-broader-permissions")
+      ? ["--allow-broader-permissions"]
+      : []),
+  ];
+}
+
+async function status(json: boolean) {
+  const home = lineHome();
+  const saved: LineData | null = await readJson(join(home, "state.json"));
+  const last = (await readJson(join(home, "status.json"))) ?? {};
+  const running = await listenerAlive(home);
+  const data = {
+    running,
+    connected: running && last.connected === true,
+    service: await lineService(),
+    agent: last.agent ?? null,
+    person: last.person ?? null,
+    program: last.program ?? null,
+    waiting: saved?.queue?.length ?? 0,
+    unsent: saved?.outbox?.length ?? 0,
+  };
+  if (json) return JSON.stringify({ ok: true, data });
+  return [
+    data.running
+      ? `Listening: ${data.connected ? "yes" : "running, but not connected to Zack right now"}`
+      : "Listening: no",
+    `Service: ${data.service}`,
+    ...(data.agent
+      ? [`Agent: @${data.agent} for @${data.person}, with ${data.program}`]
+      : []),
+    `Messages to answer: ${data.waiting}. Parts of answers to send: ${data.unsent}.`,
+  ].join("\n");
+}
+
+export async function runLineCommand(
+  args: string[],
+  json: boolean,
+  untilStopped: (run: (signal: AbortSignal) => Promise<void>) => Promise<void>,
+) {
+  const parsed = parseLineArgs(args);
+  const [action, ...more] = parsed.words;
+  if (more.length) throw new Usage(lineUsage);
+  if (action === "status")
+    return console.log(await status(json || parsed.switches.has("json")));
+  if (action === "uninstall") return console.log(await uninstallLine());
+  if (action !== undefined && action !== "install") throw new Usage(lineUsage);
+
+  if (action === "install") {
+    const { url, connected } = await getConfig(null);
+    if (
+      !url ||
+      process.env.ZACK_TOKEN ||
+      process.env.ZACK_TOKEN_FILE ||
+      process.env.ZACK_URL ||
+      (!connected && !(await readProfile()).token)
+    )
+      throw new Usage(
+        "The service uses the saved sign-in of this agent. Run zack connect, and unset ZACK_URL, ZACK_TOKEN and ZACK_TOKEN_FILE.",
+      );
+    const found = await prepare(parsed);
+    const program = await serviceProgram(serviceFlags(parsed, found));
+    const { text } = await installLine(program, [
+      ...(found.program ? [found.program] : []),
+      process.execPath,
+    ]);
+    return console.log(`${text}\nThe agent's folder: ${found.folder}`);
+  }
+
+  checked(parsed);
+  const home = lineHome();
+  // First of all: a second one must not write over what the first one keeps.
+  const unlock = await lockLine(home);
+  if (!unlock)
+    throw new RemoteError(
+      "conflict",
+      "zack line is already running on this computer for this profile.",
+      "See zack line status.",
+    );
+  const log = (line: string) => console.error(`zack line: ${line}`);
+  try {
+    const { agent, minutes, folder } = await prepare(parsed);
+    const store = await LineStore.open(home);
+    log(`the agent's folder is ${folder}`);
+    await untilStopped((signal) =>
+      runLine({
+        store,
+        home,
+        agent,
+        minutes,
+        take: parsed.switches.has("take"),
+        credentials: () => getCredentials(),
+        recheck: recheckSignIn,
+        signal,
+        log,
+      }),
+    );
+  } finally {
+    await unlock();
+  }
+}

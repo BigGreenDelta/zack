@@ -1,0 +1,49 @@
+#!/usr/bin/env node
+// Stands in for the `claude` program: it reads the flags zack line gives it,
+// keeps its conversations in a file, and does what the message says.
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+
+const args = process.argv.slice(2);
+if (args.includes("--help")) {
+  console.log(
+    process.env.TZ === "OLD"
+      ? "--tools --print"
+      : "--restricted --strict-mcp-config --setting-sources --permission-prompts --tools",
+  );
+  process.exit(0);
+}
+const flag = (name) => args[args.indexOf(name) + 1];
+const text = readFileSync(0, "utf8");
+const home = process.env.HOME;
+const known = join(home, "conversations.json");
+const sessions = existsSync(known)
+  ? JSON.parse(readFileSync(known, "utf8"))
+  : {};
+const resumed = args.includes("--resume");
+const id = resumed ? flag("--resume") : flag("--session-id");
+if (resumed && !sessions[id]) {
+  console.error(`No conversation found with session ID: ${id}`);
+  process.exit(1);
+}
+sessions[id] = [...(sessions[id] ?? []), text];
+writeFileSync(known, JSON.stringify(sessions));
+writeFileSync(
+  join(home, "last-run.json"),
+  JSON.stringify({ args, env: process.env, cwd: process.cwd(), text }),
+);
+const say = (row) => console.log(JSON.stringify(row));
+const tools = [...flag("--tools").split(","), "mcp__zack__run"];
+if (text.includes("offer more")) tools.push("Bash");
+say({ type: "system", subtype: "init", tools, permissionMode: "dontAsk" });
+if (text.includes("hang") || text.includes("offer more")) {
+  setTimeout(() => {}, 60_000);
+} else if (text.includes("break")) {
+  say({ type: "result", is_error: true, result: "Not signed in" });
+  process.exitCode = 1;
+} else
+  say({
+    type: "result",
+    is_error: false,
+    result: `Message ${sessions[id].length}`,
+  });
