@@ -57,6 +57,7 @@ import {
 import { dropClientGrants } from "./grants.server";
 import { MailError, sendSignIn } from "./mail.server";
 import { getRuntime } from "./runtime.server";
+import { mailSetupProblem } from "./smtp.server";
 
 const allowed = (env: string | undefined) =>
   new Set(
@@ -594,10 +595,8 @@ function createAuth(
     (development ? "http://localhost:4310" : undefined);
   if (!secret || !baseURL)
     throw new Error("BETTER_AUTH_SECRET and BETTER_AUTH_URL are required.");
-  if (!development && !(process.env.RESEND_API_KEY && process.env.RESEND_FROM))
-    console.warn(
-      "Zack cannot send login codes: set RESEND_API_KEY and RESEND_FROM.",
-    );
+  const mailProblem = development ? null : mailSetupProblem();
+  if (mailProblem) console.warn(`Zack cannot send login codes: ${mailProblem}`);
   const auth = betterAuth({
     appName: "Zack",
     secret,

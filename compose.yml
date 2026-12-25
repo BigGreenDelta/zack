@@ -6,12 +6,14 @@
 #   docker compose logs zack    # the sign-in mail with its code is printed here
 #
 # ZACK_MAIL_LOG=1 prints mails, sign-in codes included, to the log instead of
-# sending them. It works only while no RESEND_API_KEY is set and BETTER_AUTH_URL
-# is a loopback address. Keep the port bound to 127.0.0.1 as below and never put
-# this service behind a proxy or expose it to a network while the switch is on:
-# anyone who can reach it could sign in with a code only you see in the log.
+# sending them. It works only while no SMTP_HOST or RESEND_API_KEY is set and
+# BETTER_AUTH_URL is a loopback address. Keep the port bound to 127.0.0.1 as
+# below and never put this service behind a proxy or expose it to a network while
+# the switch is on: anyone who can reach it could sign in with a code only you
+# see in the log.
 # For a server people reach over the network, remove ZACK_MAIL_LOG and set
-# RESEND_API_KEY and RESEND_FROM instead (see docs/deploy.md).
+# SMTP_HOST and SMTP_FROM, or RESEND_API_KEY and RESEND_FROM, instead (see
+# docs/deploy.md).
 name: zack
 services:
   db:

@@ -75,7 +75,7 @@ function issue(ctx: RunContext) {
   if (!configuredMailer(ctx))
     throw new OpError(
       "internal",
-      "Zack cannot send mail here. Set RESEND_API_KEY and RESEND_FROM on the server.",
+      "Zack cannot send mail here. Set SMTP_HOST and SMTP_FROM, or RESEND_API_KEY and RESEND_FROM, on the server.",
     );
   const token = randomBytes(32).toString("base64url");
   return {

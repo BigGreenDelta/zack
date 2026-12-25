@@ -50,6 +50,7 @@
     "drizzle-orm": "0.45.4",
     "mermaid": "12.4.1",
     "motion": "15.0.1",
+    "nodemailer": "11.1.0",
     "react": "^19.2.0",
     "react-dom": "^19.2.0",
     "sonner": "2.0.8",

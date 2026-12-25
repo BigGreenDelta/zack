@@ -120,7 +120,7 @@ Without any keys Zack runs the board, wiki, inbox, history, agent connections an
 
 | For                                                  | You need                                                                                                                     |
 | ---------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
-| Sign-in mails on a public server                     | A [Resend](https://resend.com) account                                                                                       |
+| Sign-in mails on a public server                     | An SMTP server or a [Resend](https://resend.com) account                                                                     |
 | Turning transcripts and voice memos into draft tasks | An Anthropic API key; transcription also needs Mistral, OpenAI or Cloudflare                                                 |
 | Slack, Google Meet                                   | Your own Slack app and Google project ([Slack](docs/integrations/slack.md), [meetings](docs/integrations/meetings-setup.md)) |
 | Desktop releases with in-app updates                 | Your own Ed25519 update key ([desktop readme](apps/desktop/README.md#releases))                                              |

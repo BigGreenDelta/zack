@@ -9097,7 +9097,7 @@ pub fn errors_identifier_taken_in(l: Lang) -> &'static str { match l { Lang::En 
 pub fn errors_identifier_taken() -> &'static str { errors_identifier_taken_in(lang()) }
 pub fn errors_invite_failed_in(l: Lang) -> &'static str { match l { Lang::En => "Couldn’t send the invitation. Try again.", Lang::De => "Die Einladung ließ sich nicht senden. Es wurde nichts gespeichert, versuch es noch mal." } }
 pub fn errors_invite_failed() -> &'static str { errors_invite_failed_in(lang()) }
-pub fn errors_invite_mail_setup_in(l: Lang) -> &'static str { match l { Lang::En => "Email sending needs RESEND_API_KEY and RESEND_FROM.", Lang::De => "Hier ist kein E-Mail-Versand eingerichtet (RESEND_API_KEY, RESEND_FROM)." } }
+pub fn errors_invite_mail_setup_in(l: Lang) -> &'static str { match l { Lang::En => "Email sending needs SMTP_HOST and SMTP_FROM, or RESEND_API_KEY and RESEND_FROM.", Lang::De => "Hier ist kein E-Mail-Versand eingerichtet (SMTP_HOST, SMTP_FROM oder RESEND_API_KEY, RESEND_FROM)." } }
 pub fn errors_invite_mail_setup() -> &'static str { errors_invite_mail_setup_in(lang()) }
 #[allow(unused_variables)]
 pub fn errors_invoice_changed_in<T0: std::fmt::Display>(l: Lang, v_client: T0) -> String { match l { Lang::En => ["Time for ".to_string(), v_client.to_string(), " has changed. Check the invoice again.".to_string()].concat(), Lang::De => ["Für ".to_string(), v_client.to_string(), " ist seitdem Zeit dazugekommen oder hat sich geändert. Sieh dir die Rechnung noch mal an.".to_string()].concat() } }
