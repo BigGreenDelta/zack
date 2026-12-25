@@ -1,5 +1,6 @@
 import type { Language } from "@zack/i18n";
 import { z } from "zod";
+import type { TokenLimit } from "../acl/tokens.ts";
 import type { Extractor } from "../ai/index.ts";
 import type { MemoryModel } from "../ai/memory.ts";
 import type { Transcriber } from "../ai/transcribe.ts";
@@ -40,6 +41,8 @@ export type OpContext = {
    * `zk_` token. Checked by `permits` in access.ts.
    */
   scopes?: readonly string[];
+  /** The limit of the token a request came with (acl/tokens.ts), if any. */
+  tokenLimit?: TokenLimit;
   /** The agent connection a request came through, if any. */
   connectionId?: string;
   harnessSession?: string;

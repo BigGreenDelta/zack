@@ -89,7 +89,7 @@ export const agentProject = pgTable(
   ],
 );
 
-/** A personal token that may do only what a preset allows. Not enforced yet. */
+/** A personal token that may do only what a preset allows. See `acl/tokens.ts`. */
 export const tokenLimit = pgTable("ours_token_limit", {
   tokenId: uuid("token_id")
     .primaryKey()

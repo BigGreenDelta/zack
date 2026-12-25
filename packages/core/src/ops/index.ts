@@ -3,6 +3,7 @@ import { requireAccess } from "../access.ts";
 import { keepClosed } from "../acl/deletions.ts";
 import { actAs, readAs } from "../acl/identity.ts";
 import { settleRights, takeYes } from "../acl/rights.ts";
+import { markToken, requireTokenLimit } from "../acl/tokens.ts";
 import { namespaceArea } from "../area-definitions.ts";
 import { areaDisabled, isAreaOn, readAreas } from "../areas.ts";
 import type { ManifestEntry } from "../contract.ts";
@@ -283,6 +284,7 @@ export async function invokeOpWithEvents(
             key === "wakeCheck",
         )));
   if (!aboutItself) requireAccess(ctx, name, operation.kind);
+  await requireTokenLimit(ctx, name, input);
   try {
     if (ctx.deadline) remainingTime(ctx.deadline);
     const identity = (at: string) => ({
@@ -382,6 +384,7 @@ export async function invokeOpWithEvents(
           if (ctx.via !== "system" && name !== "sweep" && name !== "doc.upkeep")
             await recordProjectActivity(tx, audit, now.toISOString());
           await audit.flush(operation.summary);
+          await markToken(tx, ctx.tokenLimit, audit.eventIds);
           await recordSessionSubjects({ ...opContext, db: tx }, audit, session);
           const result =
             name.startsWith("task.") &&

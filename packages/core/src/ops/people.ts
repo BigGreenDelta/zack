@@ -4,12 +4,22 @@ import { and, eq, inArray, isNull, lt, or, sql } from "drizzle-orm";
 import { z } from "zod";
 import { harnessHooks, levelOf, requireAccess } from "../access.ts";
 import { ownProjects, requireOwnProjects } from "../acl/agents.ts";
+import {
+  limitedBytes,
+  limitedMe,
+  limitOf,
+  limitToken,
+  tokenDays,
+  tokenOnly,
+  withLimits,
+} from "../acl/tokens.ts";
 import { ensureAgentPage } from "../agent-page.ts";
 import { aiProvider } from "../ai/provider.ts";
 import { areaDisabled, initializeAreas, isAreaOn } from "../areas.ts";
 import type { OpKind } from "../contract.ts";
 import { type Db, writeTransaction } from "../db/index.ts";
 import * as s from "../db/schema.ts";
+import { tokenLimit } from "../db/schema-ours.ts";
 import { conflict, forbidden, found, OpError, validation } from "../errors.ts";
 import { Audit, type EventBus } from "../events.ts";
 import { resolvedActorLanguage, workspaceLanguage } from "../language.ts";
@@ -257,8 +267,11 @@ export async function authenticateToken(
   db: Db,
   token: string,
   now: Date | null = new Date(),
+  limited = false,
 ) {
-  return (await authenticateTokenRecord(db, token, now))?.actor ?? null;
+  return (
+    (await authenticateTokenRecord(db, token, now, limited))?.actor ?? null
+  );
 }
 /**
  * An app session ends after this many days without use. Each authenticated
@@ -269,22 +282,25 @@ export const appSessionDays = 30;
 /**
  * The actor behind a `zk_` token and whether the token is the desktop app's
  * own sign-in (see mintAppSession). An app session unused for
- * appSessionDays is no longer accepted.
+ * appSessionDays is no longer accepted. A limited token (acl/tokens.ts) is
+ * refused unless the caller says with `limited` that it checks the limit.
  */
 export async function authenticateTokenRecord(
   db: Db,
   token: string,
   now: Date | null = new Date(),
+  limited = false,
 ) {
-  if (!/^zk_[A-Za-z0-9_-]{43}$/.test(token)) return null;
+  if (!/^zk_[A-Za-z0-9_-]{43,44}$/.test(token)) return null;
   const cutoff = new Date(
     (now ?? new Date()).getTime() - appSessionDays * 86_400_000,
   ).toISOString();
   const live = sql`(not ${s.apiToken.appSession} or coalesce(${s.apiToken.lastUsedAt}, ${s.apiToken.createdAt}) > ${cutoff})`;
   const [record] = await db
-    .select({ token: s.apiToken, actor: s.actor })
+    .select({ token: s.apiToken, actor: s.actor, limit: tokenLimit })
     .from(s.apiToken)
     .innerJoin(s.actor, eq(s.actor.id, s.apiToken.actorId))
+    .leftJoin(tokenLimit, eq(tokenLimit.tokenId, s.apiToken.id))
     .where(
       and(
         eq(s.apiToken.prefix, token.slice(0, 15)),
@@ -297,6 +313,14 @@ export async function authenticateTokenRecord(
     ? Buffer.from(record.token.tokenHash, "hex")
     : Buffer.alloc(32);
   if (!timingSafeEqual(sha256(token), hash) || !record) return null;
+  const limit = limitOf(
+    token,
+    record.token.name,
+    record.limit,
+    now ?? new Date(),
+    limited,
+  );
+  if (limit === null) return null;
   // One statement, forward only, and only while the token is still live: a
   // slower request never moves the last use back, and a revoked or ended
   // session is never touched.
@@ -315,7 +339,11 @@ export async function authenticateTokenRecord(
           ),
         ),
       );
-  return { actor: record.actor, appSession: record.token.appSession };
+  return {
+    actor: record.actor,
+    appSession: record.token.appSession,
+    tokenLimit: limit,
+  };
 }
 
 const name = z
@@ -336,6 +364,8 @@ const me = defineOp({
   kind: "read",
   input: z.strictObject({}),
   async handler(ctx) {
+    // A bot only checks its token: it gets less than the type below says.
+    if (ctx.tokenLimit) return limitedMe(ctx.actor, ctx.tokenLimit) as never;
     const workspace = await workspaceLanguage(ctx.db);
     const projects = await ownProjects(ctx.db, ctx.actor);
     const recipient =
@@ -574,20 +604,23 @@ const tokenCreate = defineOp({
   input: z.strictObject({
     name,
     actor: actorRef.optional().describe("Token owner handle (defaults to me)."),
+    only: tokenOnly,
+    days: tokenDays,
   }),
   async handler(ctx, input) {
     human(ctx);
     const actor = input.actor ? await getActor(ctx, input.actor) : ctx.actor;
     tokenAccess(ctx, actor);
     if (actor.removedAt) forbidden("Restore this actor through history first.");
-    const token = `zk_${randomBytes(32).toString("base64url")}`;
+    const token = `zk_${randomBytes(input.only ? limitedBytes : 32).toString("base64url")}`;
     const { tokenHash: _hash, ...info } = await ctx.audit.insert("api_token", {
       actorId: actor.id,
       name: input.name,
       prefix: token.slice(0, 15),
       tokenHash: sha256(token).toString("hex"),
     });
-    return { ...info, token };
+    const limit = await limitToken(ctx, actor, info.id, input);
+    return { ...info, ...limit, token };
   },
 });
 /**
@@ -644,7 +677,7 @@ const tokenList = defineOp({
       : ctx.actor;
     tokenAccess(ctx, actor);
     if (actor.removedAt) found(undefined, "Actor");
-    return ctx.db
+    const tokens = await ctx.db
       .select(tokenFields)
       .from(s.apiToken)
       .where(
@@ -654,6 +687,7 @@ const tokenList = defineOp({
         ),
       )
       .orderBy(s.apiToken.createdAt);
+    return withLimits(ctx.db, tokens);
   },
 });
 const tokenRevoke = defineOp({
