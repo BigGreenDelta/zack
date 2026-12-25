@@ -2,6 +2,25 @@
 // `name()` answers in the current language, `name_in(lang)` in a given one.
 use super::{Lang, int, lang};
 
+pub fn agent_rules_budget_hint_in(l: Lang) -> &'static str { match l { Lang::En => "Monthly budget and models of Zack’s own analyses.", Lang::De => "Monatsbudget und Modelle für Zacks eigene Auswertungen." } }
+pub fn agent_rules_budget_hint() -> &'static str { agent_rules_budget_hint_in(lang()) }
+#[allow(unused_variables)]
+pub fn agent_rules_count_in<T0: std::fmt::Display, T1: std::fmt::Display>(l: Lang, v_limit: T0, v_used: T1) -> String { match l { Lang::En => [v_used.to_string(), " of ".to_string(), v_limit.to_string(), " characters".to_string()].concat(), Lang::De => [v_used.to_string(), " von ".to_string(), v_limit.to_string(), " Zeichen".to_string()].concat() } }
+pub fn agent_rules_count<T0: std::fmt::Display, T1: std::fmt::Display>(v_limit: T0, v_used: T1) -> String { agent_rules_count_in(lang(), v_limit, v_used) }
+pub fn agent_rules_hint_in(l: Lang) -> &'static str { match l { Lang::En => "Every agent reads this at the start of a session, also agents limited to some projects. Write nothing here that they must not know.", Lang::De => "Jeder Agent liest das zu Beginn einer Sitzung, auch Agents mit nur einigen Projekten. Schreib nichts hinein, was sie nicht wissen dürfen." } }
+pub fn agent_rules_hint() -> &'static str { agent_rules_hint_in(lang()) }
+pub fn agent_rules_history_in(l: Lang) -> &'static str { match l { Lang::En => "changed the rules for agents", Lang::De => "hat die Regeln für Agents geändert" } }
+pub fn agent_rules_history() -> &'static str { agent_rules_history_in(lang()) }
+pub fn agent_rules_history_removed_in(l: Lang) -> &'static str { match l { Lang::En => "removed the rules for agents", Lang::De => "hat die Regeln für Agents entfernt" } }
+pub fn agent_rules_history_removed() -> &'static str { agent_rules_history_removed_in(lang()) }
+pub fn agent_rules_placeholder_in(l: Lang) -> &'static str { match l { Lang::En => "For example: Write dates as 2026-12-10. Ask before a release.", Lang::De => "Zum Beispiel: Schreib Daten als 2026-12-10. Frag vor einem Release." } }
+pub fn agent_rules_placeholder() -> &'static str { agent_rules_placeholder_in(lang()) }
+pub fn agent_rules_save_in(l: Lang) -> &'static str { match l { Lang::En => "Save rules", Lang::De => "Regeln speichern" } }
+pub fn agent_rules_save() -> &'static str { agent_rules_save_in(lang()) }
+pub fn agent_rules_saved_in(l: Lang) -> &'static str { match l { Lang::En => "Rules for agents saved", Lang::De => "Regeln für Agents gespeichert" } }
+pub fn agent_rules_saved() -> &'static str { agent_rules_saved_in(lang()) }
+pub fn agent_rules_title_in(l: Lang) -> &'static str { match l { Lang::En => "Our rules for agents", Lang::De => "Unsere Regeln für Agents" } }
+pub fn agent_rules_title() -> &'static str { agent_rules_title_in(lang()) }
 pub fn agents_connect_agent_wakes_in(l: Lang) -> &'static str { match l { Lang::En => "Wake this agent", Lang::De => "Diesen Agent wecken" } }
 pub fn agents_connect_agent_wakes() -> &'static str { agents_connect_agent_wakes_in(lang()) }
 pub fn agents_connect_claude_code_in(l: Lang) -> &'static str { match l { Lang::En => "Claude Code", Lang::De => "Claude Code" } }
@@ -12410,6 +12429,8 @@ pub fn web_access_connect_heading_in(l: Lang) -> &'static str { match l { Lang::
 pub fn web_access_connect_heading() -> &'static str { web_access_connect_heading_in(lang()) }
 pub fn web_access_connect_how_long_in(l: Lang) -> &'static str { match l { Lang::En => "How long?", Lang::De => "Wie lange?" } }
 pub fn web_access_connect_how_long() -> &'static str { web_access_connect_how_long_in(lang()) }
+pub fn web_access_connect_installs_in(l: Lang) -> &'static str { match l { Lang::En => "On its computer, zack connect sets up instructions, hooks, the Zack skill and your team’s playbooks as skills. Undo with zack connect --remove.", Lang::De => "Auf seinem Rechner richtet zack connect Anweisungen, Hooks, den Zack-Skill und die Playbooks eures Teams als Skills ein. Rückgängig mit zack connect --remove." } }
+pub fn web_access_connect_installs() -> &'static str { web_access_connect_installs_in(lang()) }
 pub fn web_access_connect_loading_in(l: Lang) -> &'static str { match l { Lang::En => "Loading request …", Lang::De => "Anfrage wird geladen …" } }
 pub fn web_access_connect_loading() -> &'static str { web_access_connect_loading_in(lang()) }
 pub fn web_access_connect_new_agent_in(l: Lang) -> &'static str { match l { Lang::En => "New agent", Lang::De => "Neuer Agent" } }

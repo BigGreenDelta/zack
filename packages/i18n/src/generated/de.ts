@@ -2,6 +2,15 @@
 import type { Helpers } from "../runtime.ts";
 
 export const de = (h: Helpers) => ({
+  "agentRules.budgetHint": "Monatsbudget und Modelle für Zacks eigene Auswertungen.",
+  "agentRules.count": (p: { limit: string | number; used: string | number }) => `${p.used} von ${p.limit} Zeichen`,
+  "agentRules.hint": "Jeder Agent liest das zu Beginn einer Sitzung, auch Agents mit nur einigen Projekten. Schreib nichts hinein, was sie nicht wissen dürfen.",
+  "agentRules.history": "hat die Regeln für Agents geändert",
+  "agentRules.historyRemoved": "hat die Regeln für Agents entfernt",
+  "agentRules.placeholder": "Zum Beispiel: Schreib Daten als 2026-12-10. Frag vor einem Release.",
+  "agentRules.save": "Regeln speichern",
+  "agentRules.saved": "Regeln für Agents gespeichert",
+  "agentRules.title": "Unsere Regeln für Agents",
   "agentsConnect.agentWakes": "Diesen Agent wecken",
   "agentsConnect.claudeCode": "Claude Code",
   "agentsConnect.claudeCodeAction": "Befehl für Claude Code kopieren",
@@ -1688,6 +1697,7 @@ Unter Windows oder ohne Shell lies ${p.origin}/setup.md. Frag nie nach einem Pas
   "webAccess.connectFromIp": (p: { ip: string | number }) => ` · von ${p.ip}`,
   "webAccess.connectHeading": "Agent verbinden",
   "webAccess.connectHowLong": "Wie lange?",
+  "webAccess.connectInstalls": "Auf seinem Rechner richtet zack connect Anweisungen, Hooks, den Zack-Skill und die Playbooks eures Teams als Skills ein. Rückgängig mit zack connect --remove.",
   "webAccess.connectLoading": "Anfrage wird geladen …",
   "webAccess.connectNewAgent": "Neuer Agent",
   "webAccess.connectPageTitle": "Agent verbinden · Zack",

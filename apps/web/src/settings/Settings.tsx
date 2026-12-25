@@ -3,6 +3,7 @@ import { Link } from "@tanstack/react-router";
 import { fieldLimits } from "@zack/core/text-limits";
 import { languageNames, languages } from "@zack/i18n";
 import { type FormEvent, useId, useState } from "react";
+import { AgentRules, BackgroundAiLink } from "../agent-rules/AgentRules";
 import { GroupsLink } from "../groups/GroupsLink";
 import { clearLanguageOverride, type PlainKey, useT } from "../i18n";
 import { errorText, op, opKey } from "../lib/api";
@@ -170,6 +171,8 @@ function SettingsForm({ close }: { close: () => void }) {
             <IconChevron className="shrink-0 text-text-2" />
           </Link>
           <GroupsLink />
+          <BackgroundAiLink />
+          <AgentRules />
         </section>
       )}
 

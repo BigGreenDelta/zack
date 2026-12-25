@@ -32,6 +32,8 @@ export const fieldLimits = {
   displayName: 120,
   projectName: 120,
   groupName: 40,
+  /** The workspace's own rules for agents. */
+  agentRules: 4000,
   clientName: 120,
   invoiceRef: 120,
   answerOption: 120,

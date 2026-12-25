@@ -2,6 +2,15 @@
 import type { Helpers } from "../runtime.ts";
 
 export const en = (h: Helpers) => ({
+  "agentRules.budgetHint": "Monthly budget and models of Zack’s own analyses.",
+  "agentRules.count": (p: { limit: string | number; used: string | number }) => `${p.used} of ${p.limit} characters`,
+  "agentRules.hint": "Every agent reads this at the start of a session, also agents limited to some projects. Write nothing here that they must not know.",
+  "agentRules.history": "changed the rules for agents",
+  "agentRules.historyRemoved": "removed the rules for agents",
+  "agentRules.placeholder": "For example: Write dates as 2026-12-10. Ask before a release.",
+  "agentRules.save": "Save rules",
+  "agentRules.saved": "Rules for agents saved",
+  "agentRules.title": "Our rules for agents",
   "agentsConnect.agentWakes": "Wake this agent",
   "agentsConnect.claudeCode": "Claude Code",
   "agentsConnect.claudeCodeAction": "Copy the command for Claude Code",
@@ -1688,6 +1697,7 @@ On Windows or without a shell, read ${p.origin}/setup.md. Never ask me for a pas
   "webAccess.connectFromIp": (p: { ip: string | number }) => ` · from ${p.ip}`,
   "webAccess.connectHeading": "Connect agent",
   "webAccess.connectHowLong": "How long?",
+  "webAccess.connectInstalls": "On its computer, zack connect sets up instructions, hooks, the Zack skill and your team’s playbooks as skills. Undo with zack connect --remove.",
   "webAccess.connectLoading": "Loading request …",
   "webAccess.connectNewAgent": "New agent",
   "webAccess.connectPageTitle": "Connect agent · Zack",

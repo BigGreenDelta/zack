@@ -1,3 +1,4 @@
+import { agentRulesOf, withAgentRules } from "./agent-rules.ts";
 import { decisionText } from "./manual.ts";
 
 function decisionLine(value: unknown) {
@@ -610,7 +611,7 @@ export function formatResult(
                   ? 'Your manual: zack_prime with action "prime" and no project, topic or task.'
                   : "Your manual: zack prime without --project, --topic or --task.",
               ]
-            : [rest.manual]),
+            : [withAgentRules(rest.manual, agentRulesOf(rest))]),
           ...(replies.length
             ? [
                 "",

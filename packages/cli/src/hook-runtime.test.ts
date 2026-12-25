@@ -30,6 +30,7 @@ let touches: object[] = [];
 let touchAnswer: (() => Response) | undefined;
 let offline = false;
 let paused = false;
+let rules: string | undefined;
 let writes: unknown[] = [];
 const session = {
   session_id: "fixture-id",
@@ -58,6 +59,7 @@ beforeEach(async () => {
   offline = false;
   paused = false;
   writes = [];
+  rules = undefined;
   const fetchRead = vi.fn(async (url: string, init: RequestInit) => {
     if (offline) throw new Error("offline fixture");
     if (paused) return new Response(null, { status: 403 });
@@ -69,6 +71,7 @@ beforeEach(async () => {
     const data = url.endsWith("/prime")
       ? {
           manual,
+          workspaceRules: rules,
           names: body.names ? names : undefined,
           tasks: [
             {
@@ -161,6 +164,24 @@ it("starts from OAuth, refreshes names hourly, caches privately and re-injects a
       /From .*Zack is unreachable now.*# Zack manual/s,
     ),
   });
+});
+
+it("prints the workspace's rules last, within the limit of a harness, also offline", async () => {
+  const context = async () => {
+    const output = await run("session-start", "claude-code", session);
+    return (output as { hookSpecificOutput: { additionalContext: string } })
+      .hookSpecificOutput.additionalContext;
+  };
+  rules = "## Rules of this workspace\n\nAsk before a release.";
+  expect(await context()).toBe(`${manual}\n\n${rules}`);
+  offline = true;
+  expect(await context()).toMatch(/unreachable now.*Ask before a release\.$/s);
+  offline = false;
+  rules = `## Rules of this workspace\n\n${"One short rule.\n".repeat(700)}`;
+  const long = await context();
+  expect(long.length).toBeLessThanOrEqual(10_000);
+  expect(long.startsWith(manual)).toBe(true);
+  expect(long).toMatch(/Read all rules of this workspace with `zack prime`/);
 });
 
 it("uses local names, remembers matches per session and never runs for automated prompts", async () => {

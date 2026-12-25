@@ -4,6 +4,7 @@ import { homedir, hostname } from "node:os";
 import { join } from "node:path";
 import { operationPath } from "@zack/client/source";
 import type { OpOutput } from "@zack/core";
+import { agentRulesOf, withAgentRules } from "@zack/core/agent-rules";
 import { formatResult } from "@zack/core/output";
 import type { Language } from "@zack/i18n";
 import {
@@ -30,6 +31,7 @@ import { transcript, transcriptSource } from "./hook-transcript.ts";
 import { KeychainUnavailable } from "./keychain.ts";
 import { rememberSession, wakeMessage } from "./session-wake.ts";
 import { manualText } from "./standing-block.ts";
+import { teamSkillsNotice } from "./team-notice.ts";
 
 const hour = 3_600_000;
 const durable =
@@ -39,6 +41,8 @@ const automated =
 const firstPrompt = "Zack: check relevant team context before guessing.";
 const compact =
   "This session was just compacted. If the summary lists anything your person asked you to keep in Zack, write it now.";
+/** Claude Code shows the model only a preview of a longer hook output. */
+const hookLimit = 10_000;
 const digest = (text: string) =>
   createHash("sha256").update(text).digest("hex");
 export const hookCache = () => join(homedir(), ".cache", "zack", profile());
@@ -68,6 +72,8 @@ type Name = {
 type Cache = {
   recipientLanguage?: Language;
   manual?: string;
+  /** The workspace's own rules, printed last. */
+  rules?: string;
   at?: number;
   inactive?: boolean;
   task?: string;
@@ -210,6 +216,7 @@ function formatNames(names: Name[]) {
 type Prime = {
   recipientLanguage?: Language;
   manual?: string;
+  workspaceRules?: string;
   names?: unknown;
   paused?: boolean;
   disconnected?: boolean;
@@ -244,9 +251,11 @@ async function sessionStart(
   namesFile: string,
   compacted: boolean,
   budget?: AbortSignal,
-) {
+): Promise<{ text?: string; rules?: string } | undefined> {
   const now = Date.now();
   let text: string | undefined;
+  let rules: string | undefined;
+  let notice: string | undefined;
   try {
     const signal = budget
       ? AbortSignal.any([budget, AbortSignal.timeout(3000)])
@@ -278,7 +287,8 @@ async function sessionStart(
       await saveJson(cacheFile, { inactive: true });
       return;
     }
-    const manual = manualText(data);
+    rules = agentRulesOf(data);
+    const manual = manualText({ ...data, workspaceRules: undefined });
     if (manual && Buffer.byteLength(manual) <= 6144) text = manual;
     else {
       const wrapped = JSON.stringify(
@@ -293,9 +303,11 @@ async function sessionStart(
     await saveJson(cacheFile, {
       at: now,
       manual: text,
+      rules,
       recipientLanguage: data.recipientLanguage,
       task: task?.length === 1 ? `Z-${task[0].num}` : undefined,
     } satisfies Cache);
+    notice = await teamSkillsNotice(signal).catch(() => undefined);
   } catch (error) {
     if (isInactive(error)) {
       await saveJson(cacheFile, { inactive: true });
@@ -304,11 +316,17 @@ async function sessionStart(
     if (cache.inactive) return;
     if (!cache.manual || !cache.at)
       return budget
-        ? "Zack is unreachable. Run zack prime when the connection returns."
+        ? {
+            text: "Zack is unreachable. Run zack prime when the connection returns.",
+          }
         : undefined;
+    rules = cache.rules;
     text = `(From ${new Date(cache.at).toISOString()}. Zack is unreachable now.)\n\n${cache.manual}`;
   }
-  return compacted ? `${text}\n\n${compact}` : text;
+  return {
+    text: [text, notice, compacted && compact].filter(Boolean).join("\n\n"),
+    rules,
+  };
 }
 
 function hookOutput(harness: Harness, event: HookEvent, text: string) {
@@ -448,14 +466,16 @@ export async function runHook(
     let emittedBatch: string | null = null;
     let startedDispatch: string | null = null;
     let text: string | undefined;
+    let rules: string | undefined;
     if (event === "session-start") {
-      text = await sessionStart(
+      const started = await sessionStart(
         cache,
         cacheFile,
         namesFile,
         input.source === "compact",
         budget,
       );
+      ({ text, rules } = started ?? {});
       if (text && !stored) await saveJson(sessionFile, session);
     } else if (event === "prompt") {
       if (input.agent_id) return;
@@ -581,6 +601,7 @@ export async function runHook(
             // Said once: until the agent is back, hooks stay silent.
             await saveJson(cacheFile, { inactive: true } satisfies Cache);
             text = `Zack: ${error.message} ${error.hint}`;
+            rules = undefined;
           }
           return undefined;
         },
@@ -640,6 +661,7 @@ export async function runHook(
         }
       }
     }
+    if (text) text = withAgentRules(text, rules, hookLimit);
     const output = text ? hookOutput(harness, event, text) : undefined;
     if (startedDispatch || (output && emittedBatch)) {
       afterOutput?.(async () => {

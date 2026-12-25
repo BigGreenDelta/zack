@@ -14,13 +14,15 @@ Skill files: [Zack skill](https://zack.example.test/skills/zack/SKILL.md) · [ve
 
 `zack connect` installs a standing instruction block, the Zack skill, the Code
 Mode MCP bridge and supported hooks for Claude Code, Codex, Gemini CLI,
-Antigravity and Cursor. Its final sections show the local changes and the Zack
+Antigravity and Cursor. The playbooks of the workspace come along as skills in
+a `zack-team` folder, as with `zack skills install --team`. Files you changed
+stay as they are. Its final sections show the local changes and the Zack
 manual. The CLI does not list, open or upload local notes or memory files, and agents
 are told to leave them on the computer unless the person asks.
 
 | Hook | Cost |
 | --- | --- |
-| Session start, including Claude Code and Codex after compaction | Up to 6 KB of context. Up to 3 seconds for Zack. Uses a dated cache offline. |
+| Session start, including Claude Code and Codex after compaction | Up to 6 KB of context, plus the rules the workspace owner set, if any. Up to 3 seconds for Zack. Uses a dated cache offline. |
 | Human prompt | Local name lookup only, with a target under 50 ms. Up to 300 bytes when new names match. |
 | End of turn | Only an explicit lasting instruction triggers a recent-write check (up to 1.5 seconds) and at most one reminder. |
 | Claude Code pre-compaction | About 50 tokens to keep open work and what the person asked to record in the summary. |

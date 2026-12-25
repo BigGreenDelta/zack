@@ -98,7 +98,7 @@ The jobs in [ai.md](ai.md) can run on a model server of your own that offers the
 | `ZACK_AI_PROVIDER` | `anthropic`, `openai` or `openrouter`, to choose one of these. Leave it empty for your own server |
 
 - A call ends after 120 seconds. A server that answers one request at a time makes the others wait, and that wait counts. Set `ZACK_AI_UPKEEP_PARALLEL=1` for it. Other jobs, such as a transcript or a Slack message, are not held back by this.
-- A model that the owner chose for a tier on the Agents page wins over `ZACK_AI_MODEL`. With a price of 0 a call costs nothing, so the budget does not stop it, not even a budget of 0. To turn AI off, remove these variables.
+- A model that the owner chose for a tier on the Agents page wins over `ZACK_AI_MODEL`. With a price of 0 a call costs nothing and uses up no budget. A budget of 0 still turns AI off.
 - In a container, `127.0.0.1` is the container itself. Use an address of the model server that the container can reach.
 - The texts of wiki pages, meetings and messages go to this address. Use `https` when it is not on the same computer or in a private network.
 
@@ -109,6 +109,33 @@ What we changed in the author's check. The code is in `packages/core/src/ops/upk
 - The model may answer that two pages with similar titles are about different things. Then nobody gets a suggestion, and the pair is asked about again only after one of the pages changed. The answer is kept as `keptApart` in the summary of that night.
 - A new history entry makes a page due again, also when the page itself did not change.
 - The reason of a correction and the names of its sources are in the language of the workspace.
+
+## Our rules for agents
+
+A text of the workspace owner that every agent reads after the built-in manual. It is set in the browser: Settings, Workspace, "Our rules for agents". At most 4,000 characters, empty by default. An empty text changes no output.
+
+| What | Where |
+| --- | --- |
+| The text | `ours_agent_rules`, one row |
+| Reading, changing, undoing | `agent.rules` in `packages/core/src/ops/agent-rules.ts` |
+| Heading, and adding it to a text | `packages/core/src/agent-rules.ts` |
+| The screen | `apps/web/src/agent-rules/AgentRules.tsx` |
+| Tests | `packages/core/test/agent-rules.test.ts`, `packages/cli/src/hook-runtime.test.ts` |
+
+- Only the workspace owner changes it, signed in to the browser or the app. This is stricter than for groups: a personal token of the owner is refused too.
+- Agents limited to some projects read it as well. Do not write anything in it that not every agent may know.
+- `prime` returns it as `workspaceRules`, beside `manual` and not in it: hooks that are already installed refuse a manual of more than 6,144 bytes. A CLI from before this change does not show the rules at the start of a session. `zack update` brings them.
+- Claude Code shows a hook's output only up to 10,000 characters. If the manual and the rules are longer together, the hook cuts the rules at the end of a line and points to `zack prime`.
+- Every change is in the history of the workspace owners and can be undone there.
+
+## Team skills on connect
+
+`zack connect` also installs the playbooks of the workspace as skills, as `zack skills install --team` does, for the harnesses it sets up. The code is in `packages/cli/src/connect-team.ts` and `team-notice.ts`, the tests are in `connect-team.test.ts`.
+
+- They are in a folder `zack-team` beside the other skills. Own and changed files are kept. `zack connect --remove` takes away only what connect installed first, not what a person installed with the command above.
+- Without playbooks nothing happens. A failure is one line in the output, and the connection stands. It gets 8 seconds at most.
+- At the start of a session the hook compares the playbooks with those installed last, and says in one line when they are old. It asks the server only if team skills are installed.
+- Anyone who may edit a playbook writes text that agents on other computers follow, after their next `zack connect` or `zack skills install --team`.
 
 ## Merge a release from the author
 

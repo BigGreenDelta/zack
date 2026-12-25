@@ -33,6 +33,7 @@ import {
   skillSetClients,
   skillsRootFor,
 } from "./skill-set.ts";
+import { noteTeamSkills } from "./team-notice.ts";
 
 export type SkillsCommandOutput = {
   data: unknown;
@@ -440,7 +441,7 @@ async function teamFetch(auth: Credentials, path: string) {
   const response = await fetchApi(
     auth.url,
     `/skills/team/${path}`,
-    { headers: { "x-zack-via": "cli" } },
+    { headers: { "x-zack-via": "cli" }, signal: auth.signal },
     auth,
   );
   if (!response.ok)
@@ -450,8 +451,8 @@ async function teamFetch(auth: Credentials, path: string) {
   return response;
 }
 
-async function teamManifest() {
-  const auth = await getCredentials();
+export async function teamManifest(given?: Credentials) {
+  const auth = given ?? (await getCredentials());
   if (!auth) throw new Usage("Run zack connect to access team skills.");
   const manifest: TeamManifest = await (
     await teamFetch(auth, "manifest.json")
@@ -488,7 +489,7 @@ const localRefs = (text: string) =>
 const remoteRefs = (text: string) =>
   text.replaceAll(/references\/n-(?=\d|n-)/g, "references/");
 
-async function checkedPath(parent: string, part: string) {
+export async function checkedPath(parent: string, part: string) {
   const path = join(parent, part);
   const info = await lstat(path).catch((error) => {
     if (error.code === "ENOENT") return null;
@@ -499,7 +500,7 @@ async function checkedPath(parent: string, part: string) {
   return path;
 }
 
-async function teamRoot(client: SkillSetClient) {
+export async function teamRoot(client: SkillSetClient) {
   return checkedPath(await skillsRootFor(client), "zack-team");
 }
 
@@ -524,6 +525,24 @@ async function runTeamCommand(
     };
   }
 
+  const team = await teamBundle(source);
+  const results: SkillSetClientResult[] = [];
+  for (const client of clients)
+    results.push(await applyTeam(client, await teamRoot(client), team));
+  await noteTeamSkills(source, results);
+  return {
+    data: results,
+    summary: "Team skill status.",
+    text: results.map(formatClientResult).join("\n"),
+    next: ["zack skills doctor"],
+    ok: results.every((row) => row.state !== "failed"),
+  };
+}
+
+export type TeamSource = Awaited<ReturnType<typeof teamManifest>>;
+
+export async function teamBundle(source: TeamSource | null) {
+  const skills = source?.manifest.skills ?? [];
   // Isolate team ownership from the bundled installer and its automatic updates.
   // Its validator requires a base entry, which is excluded from the selection.
   const entries: BundledSkillSet["skills"] = {
@@ -558,24 +577,21 @@ async function runTeamCommand(
     skills: entries,
     prompts: {},
   };
-  const results: SkillSetClientResult[] = [];
-  for (const client of clients) {
-    const root = await teamRoot(client);
-    const [result] = await changeSkillSet(
-      only.length ? "install" : "uninstall",
-      source?.auth.url,
-      [client],
-      { root, bundle, only, checkServer: false },
-    );
-    results.push(result);
-  }
-  return {
-    data: results,
-    summary: "Team skill status.",
-    text: results.map(formatClientResult).join("\n"),
-    next: ["zack skills doctor"],
-    ok: results.every((row) => row.state !== "failed"),
-  };
+  return { only, bundle, url: source?.auth.url };
+}
+
+export async function applyTeam(
+  client: SkillSetClient,
+  root: string,
+  { only, bundle, url }: Awaited<ReturnType<typeof teamBundle>>,
+) {
+  const [result] = await changeSkillSet(
+    only.length ? "install" : "uninstall",
+    url,
+    [client],
+    { root, bundle, only, checkServer: false },
+  );
+  return result;
 }
 
 async function inspectTeam(clients: SkillSetClient[]) {

@@ -284,7 +284,7 @@ Show the link in a progress message now, then run \`${followup}\` immediately. C
     ...(report.changes.length
       ? report.changes
       : ["No supported harness found."]),
-    "Session brief up to 6 KB, prompt lookup local, reminders only for lasting decisions.",
+    "Session brief up to 6 KB plus the rules of this workspace, prompt lookup local, reminders only for lasting decisions.",
     "Undo with zack connect --remove. Use ZACK_HOOKS=off to silence hooks in one shell.",
     "",
     "--- Your local notes ---",

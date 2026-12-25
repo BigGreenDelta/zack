@@ -202,3 +202,20 @@ export const fileRef = pgTable(
     index("ours_file_ref_row").on(t.rowId),
   ],
 );
+
+export const agentRulesId = "00000000-0000-4000-8000-000000000003";
+/** The workspace's own rules for agents, one row at most. See `ops/agent-rules.ts`. */
+export const agentRules = pgTable(
+  "ours_agent_rules",
+  {
+    id: uuid("id").default(agentRulesId).primaryKey(),
+    text: text("text").notNull().default(""),
+  },
+  (t) => [
+    check(
+      "ours_agent_rules_singleton",
+      sql`${t.id} = '${sql.raw(agentRulesId)}'::uuid`,
+    ),
+    check("ours_agent_rules_length", sql`char_length(${t.text}) <= 4000`),
+  ],
+);

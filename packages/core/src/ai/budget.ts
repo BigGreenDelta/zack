@@ -101,7 +101,8 @@ export async function reserve(
       const { aiBudgetCents } = await workspaceSettings(tx);
       const at = now ?? (await databaseNow(tx));
       const spent = await spentThisMonth(tx, at);
-      if (spent + micros > aiBudgetCents * 10_000)
+      // 0 is off, also for a model that costs nothing.
+      if (!aiBudgetCents || spent + micros > aiBudgetCents * 10_000)
         return {
           // Never shown: people get the notice from `tellOnce` in their language.
           refused: budgetExhausted(spent, aiBudgetCents, "en"),

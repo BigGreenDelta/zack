@@ -23,6 +23,7 @@ import { aboutRights } from "../acl/identity.ts";
 import { openToEveryone } from "../acl/rights.ts";
 import { throughToken, tokenEnds } from "../acl/tokens.ts";
 import { readAgentPage } from "../agent-page.ts";
+import { renderAgentRules } from "../agent-rules.ts";
 import {
   type AreaState,
   areaEntities,
@@ -42,6 +43,7 @@ import {
   visibleRecordFields,
 } from "../db/record-areas.ts";
 import * as s from "../db/schema.ts";
+import { agentRulesId } from "../db/schema-ours.ts";
 import { remainingTime } from "../deadline.ts";
 import { conflict, forbidden, found, OpError, validation } from "../errors.ts";
 import { meetingRecord, publicSnapshot } from "../events.ts";
@@ -67,6 +69,7 @@ import { iso, range, timeBound, timezone } from "../time/calendar.ts";
 import { protectTime } from "../time/deletion.ts";
 import { assertCurrencyChangeSafe } from "../time/master.ts";
 import { sweepTimeGuardrails } from "../time/preferences.ts";
+import { readAgentRules, undoAgentRules } from "./agent-rules.ts";
 import { searchPortfolio } from "./assets.ts";
 import { countWaitingInbox, inboxPage, waitingInbox } from "./collaboration.ts";
 import { defineOp, type OpContext, type RunContext } from "./define.ts";
@@ -451,6 +454,9 @@ const prime = (getManifest: () => readonly ManifestEntry[]) =>
                 projects,
               })
             : undefined;
+        const workspaceRules = manual
+          ? renderAgentRules(await readAgentRules(db))
+          : undefined;
         return {
           areas,
           brief,
@@ -470,6 +476,7 @@ const prime = (getManifest: () => readonly ManifestEntry[]) =>
           money,
           known,
           manual,
+          workspaceRules,
         };
       };
       // Writers stamp their events under the write lock, so a new newest event
@@ -631,6 +638,7 @@ const prime = (getManifest: () => readonly ManifestEntry[]) =>
         money,
         known,
         manual,
+        workspaceRules,
         from,
         changes,
       } = ctx.readonly
@@ -743,6 +751,7 @@ const prime = (getManifest: () => readonly ManifestEntry[]) =>
             : {}),
         ...(known ? { names: known } : {}),
         writingRules,
+        ...(workspaceRules ? { workspaceRules } : {}),
         ...(areas.asse
           ? {
               portfolio: "Portfolio operations: asset.overview and asset.map.",
@@ -1506,6 +1515,7 @@ const revert = defineOp({
         ),
       );
     const { event, author } = found(row, "Event");
+    if (event.entityId === agentRulesId) return undoAgentRules(ctx, event);
     if (ctx.actor.kind === "agent" && delegatedTaskOwner(event))
       forbidden("Only humans can undo a delegated task write.");
     // A meeting has its own delete; its records are not undone one by one.

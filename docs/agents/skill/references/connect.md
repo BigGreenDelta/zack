@@ -18,12 +18,12 @@ A `forbidden` error that names an access level means your connection is too smal
 Read `zack docs get connect` or call `zack_docs` with `{"action":"get","name":"connect"}` for access levels and the threat model.
 
 New Claude Code, Codex, Gemini CLI, Antigravity and Cursor sessions get a standing
-instruction block, Zack's skill, the Code Mode MCP bridge and the lifecycle hooks
+instruction block, Zack's skill, the team's playbooks as skills, the Code Mode MCP bridge and the lifecycle hooks
 each harness supports. The connect output ends with the manual. Local notes and
 memory files stay on the computer: copy them into Zack only when your person asks,
 and only the ones they name.
 
-The session hook loads up to 6 KB in a 3-second budget. The prompt hook does a
+The session hook loads up to 6 KB, plus the rules the workspace owner set, in a 3-second budget. The prompt hook does a
 local lookup and adds up to 300 bytes. At the end of a turn, an explicit lasting instruction such as “from now on” can prompt one reminder if the agent has made no recent write. File edits, lookups and helper results alone do not trigger it. Compaction and subagent
 guidance are each under 500 bytes where supported. `ZACK_HOOKS=off` silences
 hooks in one shell. `zack doctor` checks setup and hook trust.

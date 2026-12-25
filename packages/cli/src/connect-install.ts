@@ -13,6 +13,7 @@ import {
   installMcp,
   instructionPath,
   mcpPresent,
+  skillClient,
   skillRoot,
 } from "./connect-harnesses.ts";
 import {
@@ -25,6 +26,7 @@ import {
   saveConnectLedger,
   withConnectLock,
 } from "./connect-ledger.ts";
+import { removeTeamSkills } from "./connect-team.ts";
 import { embeddedVersion } from "./embedded.ts";
 import { rm } from "./home-fs.ts";
 import type { Harness } from "./hook-events.ts";
@@ -87,9 +89,6 @@ async function applyBlock(files: ConnectFiles, harness: Harness) {
   );
   return `${path}: standing block ${state}`;
 }
-
-const skillClient = (harness: Harness) =>
-  harness === "antigravity" ? "gemini" : harness;
 
 async function installSkills(ledger: ConnectLedger, harnesses: Harness[]) {
   const done = new Map<string, SkillSetClientResult>();
@@ -307,6 +306,7 @@ export async function updateStandingBlocks(
     const empty =
       !current.entries.length &&
       !current.skills.length &&
+      !current.teamSkills?.length &&
       !current.harnesses.length &&
       !current.runnerProfiles?.length;
     await saveConnectLedger(empty ? null : current);
@@ -346,6 +346,7 @@ export async function removeConnection(onlyHooks = false) {
         );
         await saveConnectLedger(ledger);
       }
+      messages.push(...(await removeTeamSkills(ledger)));
       for (const { harness, root } of [...ledger.skills]) {
         const [skill] = await changeSkillSet(
           "remove",
