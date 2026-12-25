@@ -197,6 +197,67 @@ describe.skipIf(!admin)("a start on an existing database", () => {
   );
 
   it(
+    "starts without rules that cannot be built, and gets the levels back",
+    () =>
+      withDatabase(async (url) => {
+        const [open, restore] = [
+          ...readFileSync(
+            join(migrationsFolder, "../../../../../docs/OURS.md"),
+            "utf8",
+          ).matchAll(/^ *(begin; .* commit;)$/gm),
+        ].map((match) => match[1]);
+        const connection = createDb(url.href);
+        const { db } = connection;
+        const client = postgres(url.href, { max: 1, onnotice: () => {} });
+        const kept = async () =>
+          JSON.stringify([
+            await client`select * from ours_group_project order by 1, 2`,
+            await client`select * from ours_agent_set`,
+            await client`select * from ours_agent_project order by 1, 2`,
+          ]);
+        try {
+          await connection.migrate();
+          const { boss, tom, project } = await fill(db);
+          const [agent] = await db
+            .insert(s.actor)
+            .values({
+              kind: "agent",
+              handle: "aide",
+              name: "Aide",
+              ownerId: boss.id,
+            })
+            .returning();
+          await client`insert into ours_agent_set values (${agent.id})`;
+          await client`insert into ours_agent_project values (${agent.id}, ${project.id}, 'view')`;
+          await client`insert into ours_group_project values (${everyoneId}, ${project.id}, 'none')`;
+          const before = await kept();
+          // Two tables that refer to each other: "circular keys".
+          await client.unsafe(
+            `create table one (id uuid primary key, project_id uuid references project(id));
+             create table two (id uuid primary key, one_id uuid references one(id));
+             alter table one add column two_id uuid references two(id)`,
+          );
+          await expect(connection.migrate()).rejects.toThrow();
+          vi.stubEnv("ZACK_ACL", "off");
+          await expect(connection.migrate()).rejects.toThrow("ZACK_ACL=off");
+          await client.unsafe(open);
+          await connection.migrate();
+          expect(await titles(db, tom)).toContain(secret);
+          await client.unsafe(`drop table one, two cascade`);
+          await client.unsafe(restore);
+          vi.unstubAllEnvs();
+          await connection.migrate();
+          expect(await kept()).toBe(before);
+          expect(await titles(db, tom)).not.toContain(secret);
+        } finally {
+          await client.end();
+          await connection.close();
+        }
+      }),
+    60_000,
+  );
+
+  it(
     "starts beside a busy server without a gap in the rules",
     () =>
       withDatabase(async (url) => {

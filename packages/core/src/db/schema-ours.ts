@@ -138,7 +138,7 @@ export const groupMember = pgTable(
 /**
  * What a group may do in a project. Who has no row here is kept out; a
  * subproject with no row at all follows its parent. Only Everyone can have
- * "none", to hide a subproject whose parent it sees. No key to the project:
+ * "none": it closes a subproject where no group has a level. No key to the project:
  * the rule outlives a deleted one, so its history stays closed and undoing the
  * deletion does not open it.
  */
