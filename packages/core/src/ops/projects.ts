@@ -45,7 +45,7 @@ import {
   type RunContext,
 } from "./define.ts";
 import { Deletion, dryRun } from "./deletion.ts";
-import { bringSubpages, previewMove } from "./doc-tree.ts";
+import { bringSubpages, previewMove, tellFormerReaders } from "./doc-tree.ts";
 import {
   actorRef,
   body,
@@ -1874,6 +1874,7 @@ const docMove = defineOp({
       changed.projectId === doc.projectId
         ? 0
         : await bringSubpages(ctx, [doc.id]);
+    await tellFormerReaders(ctx, doc, changed);
     return { ...(await docView(ctx, changed)), pages: along + 1 };
   },
 });
