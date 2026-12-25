@@ -1,5 +1,6 @@
 import { textLimit } from "@zack/core/text-limits";
 import { type Language, translator } from "@zack/i18n";
+import type { FieldValues } from "../fields/data";
 import type { Priority, Side, Weight } from "./model";
 
 /**
@@ -73,6 +74,8 @@ export type SavedComposerDraft = {
   multiple?: boolean;
   withOptions: boolean;
   answers: string[];
+  /** Custom fields of the project, by name. */
+  customFields?: FieldValues;
   savedAt: number;
 };
 
@@ -170,6 +173,9 @@ export function loadComposerDraft(handle: string): SavedComposerDraft | null {
       ...(parsed.multiple === true ? { multiple: true } : {}),
       withOptions: Boolean(parsed.withOptions),
       answers: answers.length >= 2 ? answers.slice(0, 4) : ["", ""],
+      ...(parsed.customFields && typeof parsed.customFields === "object"
+        ? { customFields: parsed.customFields }
+        : {}),
       savedAt: typeof parsed.savedAt === "number" ? parsed.savedAt : Date.now(),
     };
     return hasDraftContent(draft) ? draft : null;

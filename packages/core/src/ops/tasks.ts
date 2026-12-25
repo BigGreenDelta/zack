@@ -91,6 +91,14 @@ import {
 import { closeTaskRequests, recordTaskRunText } from "./requests.ts";
 import { awaitingDecision, taskDecision } from "./task-decisions.ts";
 import {
+  customFields,
+  readTaskFields,
+  saveTaskFields,
+  taskFieldFilter,
+  taskFieldQuery,
+  taskFieldsOf,
+} from "./task-fields.ts";
+import {
   inheritedStand,
   ownerAssignee,
   requireStand,
@@ -138,7 +146,12 @@ export const taskPlacement = {
     .optional()
     .describe("Linked experiment UUID."),
 };
-const details = { title, body: body.nullable().optional(), ...taskPlacement };
+const details = {
+  title,
+  body: body.nullable().optional(),
+  ...taskPlacement,
+  customFields,
+};
 const status = z.enum(s.status.enumValues).describe("Task status.");
 export const taskAssignment = {
   assignee: actorRef
@@ -174,6 +187,7 @@ const listInput = z.strictObject({
     .enum(["priority", "due", "changed"])
     .optional()
     .describe("priority (default), due, or changed."),
+  ...taskFieldFilter,
   limit,
   offset,
 });
@@ -371,6 +385,7 @@ export async function createTask(
         ? expiry(ctx, input.dueOn)
         : null,
   });
+  await saveTaskFields(ctx, task, input.customFields);
   if (initial === "draft") {
     const recipient = await draftWaitsFor(ctx, task, source);
     await notify(ctx, task, "draft", recipient, undefined, {
@@ -697,6 +712,7 @@ export async function listTasks(
     ? await getProject(ctx, input.project)
     : undefined;
   const ideaRow = input.idea ? await getIdea(ctx, input.idea) : undefined;
+  const own = await taskFieldQuery(ctx, input, project);
   const cards = await ctx.db
     .select({
       ...taskCardFields,
@@ -728,6 +744,7 @@ export async function listTasks(
                 : undefined,
             )
           : undefined,
+        own.where,
         ideaRow ? eq(s.task.ideaId, ideaRow.id) : undefined,
         input.experiment
           ? eq(s.task.experimentId, input.experiment)
@@ -758,6 +775,7 @@ export async function listTasks(
       ),
     )
     .orderBy(
+      ...own.order,
       ...(input.sort === "due"
         ? [sql`${s.task.dueOn} asc nulls last`]
         : // Closed work reads newest first, before the limit cuts it.
@@ -790,6 +808,7 @@ export async function listTasks(
           .where(inArray(s.timeEntry.taskId, ids))
           .groupBy(s.timeEntry.taskId)
       : [];
+  const custom = await readTaskFields(ctx.db, ids);
   const time = new Map(tracked.map(({ taskId, ...row }) => [taskId, row]));
   return cards.map(({ decision, blockedBy, ...card }) => ({
     ...card,
@@ -797,6 +816,7 @@ export async function listTasks(
     ...(blockedBy ? { blockedBy } : {}),
     ...(!areas.ideas ? { idea: null, experimentId: null } : {}),
     ...(time.get(card.id) ?? { trackedSeconds: 0, timing: [] }),
+    ...custom.get(card.id),
   }));
 }
 
@@ -1460,6 +1480,7 @@ const get = defineOp({
     return {
       ...task,
       ...fields,
+      ...(await taskFieldsOf(ctx.db, task)),
       ...(decision ? { decision } : {}),
       ...(waitsFor ? { blockedBy: waitsFor } : {}),
       ...(reference ? { reference } : {}),
@@ -1502,7 +1523,18 @@ const update = defineOp({
   input: z.strictObject({ ...details, title: title.optional(), id }),
   async handler(
     ctx,
-    { id, title, body, project, side, options, idea, experiment, ...fields },
+    {
+      id,
+      title,
+      body,
+      project,
+      side,
+      options,
+      idea,
+      experiment,
+      customFields: own,
+      ...fields
+    },
   ) {
     const task = await getTask(ctx, id);
     checkText(ctx, "title", title);
@@ -1597,6 +1629,7 @@ const update = defineOp({
       fields.tags === undefined
         ? undefined
         : `Tags: ${fields.tags.join(", ") || "(clear)"}`,
+      own && `Fields: ${JSON.stringify(own)}`,
     ].filter((line) => line !== undefined);
     const { status: privateStatus, recordedPrivately } = prose.length
       ? await recordTaskRunText(ctx, task.id, prose.join("\n"))
@@ -1605,6 +1638,7 @@ const update = defineOp({
       title = undefined;
       body = undefined;
       options = undefined;
+      own = undefined;
       delete change.tags;
       delete change.multiple;
       await addComment(ctx, task, { body: privateStatus });
@@ -1658,11 +1692,13 @@ const update = defineOp({
     ) {
       change.expiresAt = expiry(ctx, fields.dueOn);
     }
-    if (!Object.keys(change).length) return { ...task, suggestion, ...receipt };
+    if (!Object.keys(change).length && !own)
+      return { ...task, suggestion, ...receipt };
     const result = await updateTask(ctx, task, {
       ...change,
       updatedAt: stamp(ctx),
     });
+    await saveTaskFields(ctx, result, own);
     if (change.expiresAt !== undefined)
       await clearTaskInbox(ctx, task, "expiry", "rescheduled");
     if (options !== undefined) {

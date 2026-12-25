@@ -1,1 +1,14 @@
-[]
+[
+  {
+    "side": "web",
+    "branch": "AJIADb9/zack-fields",
+    "reason": "Custom task fields: the desktop app does not manage a project's fields yet, nor show, edit or filter their values.",
+    "items": [
+      "operation field.add",
+      "operation field.archive",
+      "operation field.list",
+      "operation field.restore",
+      "operation field.update"
+    ]
+  }
+]

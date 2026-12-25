@@ -11,6 +11,8 @@ import {
   useRef,
   useState,
 } from "react";
+import { ComposerFields } from "../fields/ComposerFields";
+import { useTaskFields, valuesFor } from "../fields/data";
 import { useLanguage, useT } from "../i18n";
 import { useMac } from "../keyboard/registry";
 import { ApiError, errorText, op, opKey } from "../lib/api";
@@ -278,11 +280,13 @@ export function ComposerForm({
       multiple: draft?.multiple ?? false,
       withOptions: draft?.withOptions ?? false,
       answers: draft?.answers ?? ["", ""],
+      customFields: draft?.customFields ?? {},
       detailsOpen: Boolean(
         draft &&
           (draft.body.trim() ||
             draft.withOptions ||
             draft.weight !== "easy" ||
+            Object.keys(draft.customFields ?? {}).length > 0 ||
             draft.side !== null),
       ),
     };
@@ -326,6 +330,7 @@ export function ComposerForm({
   const [withOptions, setWithOptions] = useState(initial.withOptions);
   const [later, setLater] = useState(initial.later);
   const [answers, setAnswers] = useState(initial.answers);
+  const [customFields, setCustomFields] = useState(initial.customFields);
   const [caret, setCaret] = useState(title.length);
   const [active, setActive] = useState<ComposerField | null>(null);
   const [query, setQuery] = useState("");
@@ -376,6 +381,7 @@ export function ComposerForm({
     withOptions,
     multiple,
     answers,
+    customFields,
   });
 
   // Persist unsent draft locally so Escape, reload, or failed save never loses text.
@@ -396,6 +402,7 @@ export function ComposerForm({
       withOptions,
       multiple,
       answers,
+      customFields,
     });
   }, [
     me.handle,
@@ -408,6 +415,7 @@ export function ComposerForm({
     withOptions,
     multiple,
     answers,
+    customFields,
   ]);
 
   const known = {
@@ -460,6 +468,10 @@ export function ComposerForm({
       (current, field) => derive(current, field, parsed.values[field] ?? null),
       typed ? { ...fields, dueOn: typed.date } : fields,
     );
+
+  const ownFields = useTaskFields([effective.project]) ?? [];
+  const ownValues = valuesFor(ownFields, customFields);
+  const ownCount = Object.keys(ownValues).length;
 
   const product = effective.project
     ? projects.bySlug.get(effective.project)?.tier === "produkt"
@@ -571,6 +583,7 @@ export function ComposerForm({
     setLater(!!seed.backlog);
     setWithOptions(false);
     setAnswers(["", ""]);
+    setCustomFields({});
     setDetailsOpen(false);
     setRestoredBanner(false);
     setPasteNotice(null);
@@ -580,7 +593,7 @@ export function ComposerForm({
   };
 
   // Why a recurrence cannot become a routine; the task is then created once.
-  // A routine has no answer options, priority or backlog, so those keep it a task.
+  // A routine has no answer options, priority, custom fields or backlog, so those keep it a task.
   const routineBlocker = !recurrence
     ? null
     : !effective.project
@@ -592,6 +605,7 @@ export function ComposerForm({
         ? t("capture.routineNeedsPerson")
         : (withOptions && answers.some((a) => a.trim())) ||
             effective.priority !== "mid" ||
+            ownCount > 0 ||
             later
           ? t("capture.routineLimits")
           : null;
@@ -628,7 +642,7 @@ export function ComposerForm({
           label: routine.label,
         };
       }
-      const { status, ...placement } = input;
+      const { status, customFields, ...placement } = input;
       if (!audio) {
         const task = await op("task.create", input);
         return { kind: "task" as const, task };
@@ -645,6 +659,7 @@ export function ComposerForm({
       });
       if (status === "backlog")
         await op("task.status", { id: task.num, status: "backlog" });
+      if (customFields) await op("task.update", { id: task.num, customFields });
       return { kind: "task" as const, task };
     },
     onSuccess: (created, { quiet }) => {
@@ -765,6 +780,7 @@ export function ComposerForm({
         multiple:
           (withOptions && optionList.length >= 2 && multiple) || undefined,
         options: withOptions && optionList.length >= 2 ? optionList : undefined,
+        customFields: ownCount ? ownValues : undefined,
       },
     };
     const remember = () => {
@@ -833,6 +849,7 @@ export function ComposerForm({
         }));
         setIgnoredDates([]);
         setCutDate(null);
+        setCustomFields({});
       }
       titleRef.current?.focus();
     } catch (failure) {
@@ -1177,6 +1194,7 @@ export function ComposerForm({
     Number(body.trim().length > 0) +
     Number(effective.weight !== "easy") +
     Number(withOptions) +
+    ownCount +
     Number(later);
 
   const ready = !recording && (parsed.title.length > 0 || audio !== null);
@@ -1526,6 +1544,18 @@ export function ComposerForm({
               }
             />
           </div>
+        )}
+
+        {detailsOpen && (
+          <ComposerFields
+            fields={ownFields}
+            values={customFields}
+            onChange={setCustomFields}
+            onEnter={(event) => {
+              event.preventDefault();
+              void submit(event.metaKey || event.ctrlKey);
+            }}
+          />
         )}
 
         {detailsOpen && withOptions && (

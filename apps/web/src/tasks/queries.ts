@@ -85,6 +85,7 @@ export type TaskPatch = Partial<
     | "expiresAt"
     | "blocker"
     | "title"
+    | "customFields"
   >
 > & {
   body?: string | null;

@@ -304,8 +304,8 @@
     "en": "A routine needs a person"
   },
   "capture.routineLimits": {
-    "de": "Routinen haben keine Antwortoptionen, Priorität oder Backlog",
-    "en": "Routines don’t have answer options or priorities and can’t go in the backlog"
+    "de": "Routinen haben keine Antwortoptionen, Priorität, eigenen Felder oder Backlog",
+    "en": "Routines don’t have answer options, priorities or custom fields and can’t go in the backlog"
   },
   "capture.viewRoutine": {
     "de": "Ansehen",

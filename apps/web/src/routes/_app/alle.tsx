@@ -1,6 +1,8 @@
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { t as translate } from "@zack/i18n";
 import { useEffect, useState } from "react";
+import { fieldsQuery, useTaskFields } from "../../fields/data";
+import { usableFieldSearch } from "../../fields/filters";
 import { useGraphSize } from "../../graph/TaskGraph";
 import { useT } from "../../i18n";
 import { type AlleView, alleViews } from "../../keyboard/shortcuts";
@@ -28,8 +30,17 @@ export const Route = createFileRoute("/_app/alle")({
     ansicht: alleViews.find((view) => view === search.ansicht),
   }),
   loaderDeps: ({ search }) => parseAlleSearch(search),
-  loader: ({ context: { queryClient }, deps }) =>
-    queryClient.query(opQuery("task.list", toTaskFilter(deps))),
+  loader: async ({ context: { queryClient }, deps }) => {
+    const fields =
+      deps.projekt && (deps.felder || deps.feldsort)
+        ? (await queryClient.query(fieldsQuery)).filter(
+            (field) => field.project === deps.projekt,
+          )
+        : undefined;
+    return queryClient.query(
+      opQuery("task.list", toTaskFilter(usableFieldSearch(deps, fields))),
+    );
+  },
   head: ({ match }) => ({
     meta: [
       // Named like the rail item ("Aufgaben"), not the route.
@@ -94,7 +105,9 @@ function useView(handle: string, requested?: AlleView) {
 
 function Alle() {
   const t = useT();
-  const { ansicht, ...search } = Route.useSearch();
+  const { ansicht, ...asked } = Route.useSearch();
+  const fields = useTaskFields([asked.projekt]);
+  const search = usableFieldSearch(asked, fields);
   const navigate = useNavigate({ from: Route.fullPath });
   const me = useMe();
   const [view, chooseView] = useView(me.handle, ansicht);
@@ -156,6 +169,7 @@ function Alle() {
           <FilterBar
             search={search}
             onChange={update}
+            fields={fields}
             showStatus={!view.ownsStatus}
             showSort={view.id !== "table"}
             leading={

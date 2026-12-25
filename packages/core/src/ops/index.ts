@@ -65,6 +65,7 @@ import {
 } from "./sessions.ts";
 import { sourceOps, startJobs } from "./sources.ts";
 import { systemOps } from "./system.ts";
+import { taskFieldOps } from "./task-fields.ts";
 import { taskOps } from "./tasks.ts";
 import { wikiOps } from "./wiki.ts";
 import { workerOps } from "./workers.ts";
@@ -121,6 +122,7 @@ export const operations = [
   getSecret,
   revokeSecret,
   ...meetingOps,
+  ...taskFieldOps,
 ] as const;
 type Operation = (typeof operations)[number];
 export type OpName = Operation["name"];

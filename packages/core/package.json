@@ -26,6 +26,7 @@
     "./page-addresses": "./src/page-addresses.ts",
     "./rules": "./src/rules.ts",
     "./text-limits": "./src/text-limits.ts",
+    "./task-field-limits": "./src/task-field-limits.ts",
     "./env": "./src/env.ts",
     "./key-search": "./src/key-search.ts",
     "./language": "./src/language.ts",

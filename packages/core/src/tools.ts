@@ -44,7 +44,8 @@ const groups = {
 
 export function groupedAddress(name: string) {
   const [namespace, ...parts] = name.split(".");
-  if (namespace === "timeline") return ["project", name];
+  if (namespace === "timeline" || namespace === "field")
+    return ["project", name];
   if (namespace === "secret") return ["request", name];
   if (namespace === "suggestion") return ["comment", name];
   if (

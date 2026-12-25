@@ -1,6 +1,7 @@
 import { useNavigate } from "@tanstack/react-router";
 import { fieldLimits } from "@zack/core/text-limits";
 import { useId, useState } from "react";
+import { ProjectFields, ProjectFieldsButton } from "../fields/ProjectFields";
 import { type PlainKey, useLanguage, useT } from "../i18n";
 import { errorText } from "../lib/api";
 import { useProjects } from "../shell/data";
@@ -43,20 +44,28 @@ export function ProjectSettings({
   onOpenChange: (open: boolean) => void;
 }) {
   const t = useT();
+  const [fieldsOpen, setFieldsOpen] = useState(false);
   return (
     <Dialog
       open={open}
       onOpenChange={onOpenChange}
       title={t("webProjects.editTitle", { name: project.name })}
-      className="w-[min(560px,calc(100vw-32px))]"
+      // The fields open on top; this sheet waits behind them, out of sight.
+      className="w-[min(560px,calc(100vw-32px))] data-[nested-dialog-open]:opacity-0"
     >
       {open && (
         <SettingsForm
           key={project.id}
           project={project}
           onDone={() => onOpenChange(false)}
+          onFields={() => setFieldsOpen(true)}
         />
       )}
+      <ProjectFields
+        project={project}
+        open={fieldsOpen}
+        onOpenChange={setFieldsOpen}
+      />
     </Dialog>
   );
 }
@@ -64,9 +73,11 @@ export function ProjectSettings({
 function SettingsForm({
   project,
   onDone,
+  onFields,
 }: {
   project: Project;
   onDone: () => void;
+  onFields: () => void;
 }) {
   const t = useT();
   const language = useLanguage();
@@ -240,6 +251,8 @@ function SettingsForm({
           {t("webProjects.colorTakenHint")}
         </p>
       </fieldset>
+
+      <ProjectFieldsButton project={project} onOpen={onFields} />
 
       <div className="flex flex-wrap items-center gap-2 pt-1 max-sm:flex-row max-sm:justify-end">
         <Button

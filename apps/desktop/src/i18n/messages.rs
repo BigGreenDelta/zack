@@ -285,7 +285,7 @@ pub fn capture_restored_draft() -> &'static str { capture_restored_draft_in(lang
 #[allow(unused_variables)]
 pub fn capture_routine_created_in<T0: std::fmt::Display>(l: Lang, v_label: T0) -> String { match l { Lang::En => ["Routine created · ".to_string(), v_label.to_string()].concat(), Lang::De => ["Routine angelegt · ".to_string(), v_label.to_string()].concat() } }
 pub fn capture_routine_created<T0: std::fmt::Display>(v_label: T0) -> String { capture_routine_created_in(lang(), v_label) }
-pub fn capture_routine_limits_in(l: Lang) -> &'static str { match l { Lang::En => "Routines don’t have answer options or priorities and can’t go in the backlog", Lang::De => "Routinen haben keine Antwortoptionen, Priorität oder Backlog" } }
+pub fn capture_routine_limits_in(l: Lang) -> &'static str { match l { Lang::En => "Routines don’t have answer options, priorities or custom fields and can’t go in the backlog", Lang::De => "Routinen haben keine Antwortoptionen, Priorität, eigenen Felder oder Backlog" } }
 pub fn capture_routine_limits() -> &'static str { capture_routine_limits_in(lang()) }
 pub fn capture_routine_needs_person_in(l: Lang) -> &'static str { match l { Lang::En => "A routine needs a person", Lang::De => "Eine Routine braucht eine Person" } }
 pub fn capture_routine_needs_person() -> &'static str { capture_routine_needs_person_in(lang()) }
@@ -9285,6 +9285,174 @@ pub fn errors_upload_failed_in(l: Lang) -> &'static str { match l { Lang::En => 
 pub fn errors_upload_failed() -> &'static str { errors_upload_failed_in(lang()) }
 pub fn errors_use_approval_in(l: Lang) -> &'static str { match l { Lang::En => "The task is waiting for approval. Approve or reject it.", Lang::De => "Die Aufgabe wartet auf Freigabe. Gib sie frei oder lehne sie ab." } }
 pub fn errors_use_approval() -> &'static str { errors_use_approval_in(lang()) }
+#[allow(unused_variables)]
+pub fn fields_actions_for_in<T0: std::fmt::Display>(l: Lang, v_name: T0) -> String { match l { Lang::En => ["Actions for ".to_string(), v_name.to_string()].concat(), Lang::De => ["Aktionen für ".to_string(), v_name.to_string()].concat() } }
+pub fn fields_actions_for<T0: std::fmt::Display>(v_name: T0) -> String { fields_actions_for_in(lang(), v_name) }
+pub fn fields_add_in(l: Lang) -> &'static str { match l { Lang::En => "Add field", Lang::De => "Feld anlegen" } }
+pub fn fields_add() -> &'static str { fields_add_in(lang()) }
+pub fn fields_add_choice_in(l: Lang) -> &'static str { match l { Lang::En => "Add choice", Lang::De => "Option hinzufügen" } }
+pub fn fields_add_choice() -> &'static str { fields_add_choice_in(lang()) }
+pub fn fields_added_in(l: Lang) -> &'static str { match l { Lang::En => "Field added", Lang::De => "Feld angelegt" } }
+pub fn fields_added() -> &'static str { fields_added_in(lang()) }
+pub fn fields_any_value_in(l: Lang) -> &'static str { match l { Lang::En => "Any value", Lang::De => "Jeder Wert" } }
+pub fn fields_any_value() -> &'static str { fields_any_value_in(lang()) }
+pub fn fields_archive_in(l: Lang) -> &'static str { match l { Lang::En => "Archive", Lang::De => "Archivieren" } }
+pub fn fields_archive() -> &'static str { fields_archive_in(lang()) }
+pub fn fields_archived_in(l: Lang) -> &'static str { match l { Lang::En => "Archived", Lang::De => "Archiviert" } }
+pub fn fields_archived() -> &'static str { fields_archived_in(lang()) }
+pub fn fields_archived_hint_in(l: Lang) -> &'static str { match l { Lang::En => "Tasks keep the values and show them again after a restore.", Lang::De => "Aufgaben behalten die Werte und zeigen sie nach dem Wiederherstellen wieder." } }
+pub fn fields_archived_hint() -> &'static str { fields_archived_hint_in(lang()) }
+pub fn fields_archived_toast_in(l: Lang) -> &'static str { match l { Lang::En => "Field archived", Lang::De => "Feld archiviert" } }
+pub fn fields_archived_toast() -> &'static str { fields_archived_toast_in(lang()) }
+pub fn fields_changed_in(l: Lang) -> &'static str { match l { Lang::En => "Field changed", Lang::De => "Feld geändert" } }
+pub fn fields_changed() -> &'static str { fields_changed_in(lang()) }
+#[allow(unused_variables)]
+pub fn fields_choice_number_in<T0: std::fmt::Display>(l: Lang, v_number: T0) -> String { match l { Lang::En => ["Choice ".to_string(), v_number.to_string()].concat(), Lang::De => ["Option ".to_string(), v_number.to_string()].concat() } }
+pub fn fields_choice_number<T0: std::fmt::Display>(v_number: T0) -> String { fields_choice_number_in(lang(), v_number) }
+pub fn fields_choices_in(l: Lang) -> &'static str { match l { Lang::En => "Choices", Lang::De => "Auswahl" } }
+pub fn fields_choices() -> &'static str { fields_choices_in(lang()) }
+pub fn fields_choices_distinct_in(l: Lang) -> &'static str { match l { Lang::En => "Choices must be different from each other.", Lang::De => "Die Optionen müssen sich unterscheiden." } }
+pub fn fields_choices_distinct() -> &'static str { fields_choices_distinct_in(lang()) }
+pub fn fields_choices_missing_in(l: Lang) -> &'static str { match l { Lang::En => "Add at least one choice.", Lang::De => "Füge mindestens eine Option hinzu." } }
+pub fn fields_choices_missing() -> &'static str { fields_choices_missing_in(lang()) }
+pub fn fields_clear_in(l: Lang) -> &'static str { match l { Lang::En => "Clear", Lang::De => "Leeren" } }
+pub fn fields_clear() -> &'static str { fields_clear_in(lang()) }
+pub fn fields_clear_and_save_in(l: Lang) -> &'static str { match l { Lang::En => "Clear on these tasks and save", Lang::De => "Bei diesen Aufgaben leeren und speichern" } }
+pub fn fields_clear_and_save() -> &'static str { fields_clear_and_save_in(lang()) }
+pub fn fields_contains_in(l: Lang) -> &'static str { match l { Lang::En => "Contains …", Lang::De => "Enthält …" } }
+pub fn fields_contains() -> &'static str { fields_contains_in(lang()) }
+#[allow(unused_variables)]
+pub fn fields_count_in(l: Lang, v_count: i64) -> String { match l { Lang::En => [{ if v_count == 0 { ["None".to_string()].concat() } else if v_count.abs() == 1 { [int(l, v_count), " field".to_string()].concat() } else { [int(l, v_count), " fields".to_string()].concat() } }].concat(), Lang::De => [{ if v_count == 0 { ["Keine".to_string()].concat() } else if v_count.abs() == 1 { [int(l, v_count), " Feld".to_string()].concat() } else { [int(l, v_count), " Felder".to_string()].concat() } }].concat() } }
+pub fn fields_count(v_count: i64) -> String { fields_count_in(lang(), v_count) }
+pub fn fields_edit_in(l: Lang) -> &'static str { match l { Lang::En => "Edit", Lang::De => "Bearbeiten" } }
+pub fn fields_edit() -> &'static str { fields_edit_in(lang()) }
+#[allow(unused_variables)]
+pub fn fields_error_in_use_in<T0: std::fmt::Display, T1: std::fmt::Display>(l: Lang, v_choices: T0, v_count: i64, v_tasks: T1) -> String { match l { Lang::En => [{ if v_count.abs() == 1 { [int(l, v_count), " task uses".to_string()].concat() } else { [int(l, v_count), " tasks use".to_string()].concat() } }, " a choice you remove (".to_string(), v_choices.to_string(), "): ".to_string(), v_tasks.to_string()].concat(), Lang::De => [{ if v_count.abs() == 1 { [int(l, v_count), " Aufgabe nutzt".to_string()].concat() } else { [int(l, v_count), " Aufgaben nutzen".to_string()].concat() } }, " eine Option, die du entfernst (".to_string(), v_choices.to_string(), "): ".to_string(), v_tasks.to_string()].concat() } }
+pub fn fields_error_in_use<T0: std::fmt::Display, T1: std::fmt::Display>(v_choices: T0, v_count: i64, v_tasks: T1) -> String { fields_error_in_use_in(lang(), v_choices, v_count, v_tasks) }
+#[allow(unused_variables)]
+pub fn fields_error_taken_in<T0: std::fmt::Display>(l: Lang, v_name: T0) -> String { match l { Lang::En => ["This project already has a field “".to_string(), v_name.to_string(), "”.".to_string()].concat(), Lang::De => ["Dieses Projekt hat schon ein Feld „".to_string(), v_name.to_string(), "“.".to_string()].concat() } }
+pub fn fields_error_taken<T0: std::fmt::Display>(v_name: T0) -> String { fields_error_taken_in(lang(), v_name) }
+#[allow(unused_variables)]
+pub fn fields_error_taken_archived_in<T0: std::fmt::Display>(l: Lang, v_name: T0) -> String { match l { Lang::En => ["An archived field is called “".to_string(), v_name.to_string(), "”. Restore it or choose another name.".to_string()].concat(), Lang::De => ["Ein archiviertes Feld heißt „".to_string(), v_name.to_string(), "“. Stelle es wieder her oder wähle einen anderen Namen.".to_string()].concat() } }
+pub fn fields_error_taken_archived<T0: std::fmt::Display>(v_name: T0) -> String { fields_error_taken_archived_in(lang(), v_name) }
+#[allow(unused_variables)]
+pub fn fields_error_too_many_in<T0: std::fmt::Display>(l: Lang, v_limit: T0) -> String { match l { Lang::En => ["A project holds up to ".to_string(), v_limit.to_string(), " fields. Archive one first.".to_string()].concat(), Lang::De => ["Ein Projekt fasst bis zu ".to_string(), v_limit.to_string(), " Felder. Archiviere zuerst eines.".to_string()].concat() } }
+pub fn fields_error_too_many<T0: std::fmt::Display>(v_limit: T0) -> String { fields_error_too_many_in(lang(), v_limit) }
+#[allow(unused_variables)]
+pub fn fields_error_too_many_total_in<T0: std::fmt::Display>(l: Lang, v_limit: T0) -> String { match l { Lang::En => ["A project holds up to ".to_string(), v_limit.to_string(), " fields with the archived ones. Restore and rename an archived one.".to_string()].concat(), Lang::De => ["Ein Projekt fasst mit den archivierten bis zu ".to_string(), v_limit.to_string(), " Felder. Stelle ein archiviertes wieder her und benenne es um.".to_string()].concat() } }
+pub fn fields_error_too_many_total<T0: std::fmt::Display>(v_limit: T0) -> String { fields_error_too_many_total_in(lang(), v_limit) }
+#[allow(unused_variables)]
+pub fn fields_error_undo_choice_in<T0: std::fmt::Display, T1: std::fmt::Display, T2: std::fmt::Display>(l: Lang, v_choices: T0, v_name: T1, v_tasks: T2) -> String { match l { Lang::En => ["Not undone: ".to_string(), v_name.to_string(), " no longer has this choice (".to_string(), v_choices.to_string(), "): ".to_string(), v_tasks.to_string(), ". Add it again, or change these tasks first.".to_string()].concat(), Lang::De => ["Nicht rückgängig gemacht: ".to_string(), v_name.to_string(), " hat diese Option nicht mehr (".to_string(), v_choices.to_string(), "): ".to_string(), v_tasks.to_string(), ". Füge sie wieder hinzu oder ändere zuerst diese Aufgaben.".to_string()].concat() } }
+pub fn fields_error_undo_choice<T0: std::fmt::Display, T1: std::fmt::Display, T2: std::fmt::Display>(v_choices: T0, v_name: T1, v_tasks: T2) -> String { fields_error_undo_choice_in(lang(), v_choices, v_name, v_tasks) }
+pub fn fields_error_undo_project_in(l: Lang) -> &'static str { match l { Lang::En => "This project has custom fields now, so its creation cannot be undone.", Lang::De => "Dieses Projekt hat inzwischen eigene Felder. Das Anlegen lässt sich nicht mehr rückgängig machen." } }
+pub fn fields_error_undo_project() -> &'static str { fields_error_undo_project_in(lang()) }
+pub fn fields_filter_add_in(l: Lang) -> &'static str { match l { Lang::En => "Filter by a field …", Lang::De => "Nach einem Feld filtern …" } }
+pub fn fields_filter_add() -> &'static str { fields_filter_add_in(lang()) }
+pub fn fields_filter_by_in(l: Lang) -> &'static str { match l { Lang::En => "Custom field", Lang::De => "Eigenes Feld" } }
+pub fn fields_filter_by() -> &'static str { fields_filter_by_in(lang()) }
+#[allow(unused_variables)]
+pub fn fields_filter_remove_in<T0: std::fmt::Display>(l: Lang, v_field: T0) -> String { match l { Lang::En => ["Remove filter ".to_string(), v_field.to_string()].concat(), Lang::De => ["Filter ".to_string(), v_field.to_string(), " entfernen".to_string()].concat() } }
+pub fn fields_filter_remove<T0: std::fmt::Display>(v_field: T0) -> String { fields_filter_remove_in(lang(), v_field) }
+#[allow(unused_variables)]
+pub fn fields_from_in<T0: std::fmt::Display>(l: Lang, v_field: T0) -> String { match l { Lang::En => [v_field.to_string(), " from".to_string()].concat(), Lang::De => [v_field.to_string(), " von".to_string()].concat() } }
+pub fn fields_from<T0: std::fmt::Display>(v_field: T0) -> String { fields_from_in(lang(), v_field) }
+pub fn fields_from_short_in(l: Lang) -> &'static str { match l { Lang::En => "From", Lang::De => "Von" } }
+pub fn fields_from_short() -> &'static str { fields_from_short_in(lang()) }
+pub fn fields_hint_in(l: Lang) -> &'static str { match l { Lang::En => "Every task in this project can carry them. A task that moves to another project keeps its values, but shows only the fields of the project it is in.", Lang::De => "Jede Aufgabe in diesem Projekt kann sie tragen. Zieht eine Aufgabe in ein anderes Projekt um, behält sie ihre Werte, zeigt aber nur die Felder des Projekts, in dem sie ist." } }
+pub fn fields_hint() -> &'static str { fields_hint_in(lang()) }
+#[allow(unused_variables)]
+pub fn fields_history_add_in<T0: std::fmt::Display, T1: std::fmt::Display>(l: Lang, v_field: T0, v_project: T1) -> String { match l { Lang::En => ["added the field ".to_string(), v_field.to_string(), " to ".to_string(), v_project.to_string()].concat(), Lang::De => ["hat das Feld ".to_string(), v_field.to_string(), " in ".to_string(), v_project.to_string(), " angelegt".to_string()].concat() } }
+pub fn fields_history_add<T0: std::fmt::Display, T1: std::fmt::Display>(v_field: T0, v_project: T1) -> String { fields_history_add_in(lang(), v_field, v_project) }
+#[allow(unused_variables)]
+pub fn fields_history_archive_in<T0: std::fmt::Display, T1: std::fmt::Display>(l: Lang, v_field: T0, v_project: T1) -> String { match l { Lang::En => ["archived the field ".to_string(), v_field.to_string(), " in ".to_string(), v_project.to_string()].concat(), Lang::De => ["hat das Feld ".to_string(), v_field.to_string(), " in ".to_string(), v_project.to_string(), " archiviert".to_string()].concat() } }
+pub fn fields_history_archive<T0: std::fmt::Display, T1: std::fmt::Display>(v_field: T0, v_project: T1) -> String { fields_history_archive_in(lang(), v_field, v_project) }
+#[allow(unused_variables)]
+pub fn fields_history_cleared_in<T0: std::fmt::Display, T1: std::fmt::Display>(l: Lang, v_field: T0, v_ref: T1) -> String { match l { Lang::En => ["cleared ".to_string(), v_field.to_string(), " of ".to_string(), v_ref.to_string()].concat(), Lang::De => ["hat ".to_string(), v_field.to_string(), " von ".to_string(), v_ref.to_string(), " geleert".to_string()].concat() } }
+pub fn fields_history_cleared<T0: std::fmt::Display, T1: std::fmt::Display>(v_field: T0, v_ref: T1) -> String { fields_history_cleared_in(lang(), v_field, v_ref) }
+#[allow(unused_variables)]
+pub fn fields_history_rename_in<T0: std::fmt::Display, T1: std::fmt::Display, T2: std::fmt::Display>(l: Lang, v_from: T0, v_project: T1, v_to: T2) -> String { match l { Lang::En => ["renamed the field ".to_string(), v_from.to_string(), " to ".to_string(), v_to.to_string(), " in ".to_string(), v_project.to_string()].concat(), Lang::De => ["hat das Feld ".to_string(), v_from.to_string(), " in ".to_string(), v_project.to_string(), " in ".to_string(), v_to.to_string(), " umbenannt".to_string()].concat() } }
+pub fn fields_history_rename<T0: std::fmt::Display, T1: std::fmt::Display, T2: std::fmt::Display>(v_from: T0, v_project: T1, v_to: T2) -> String { fields_history_rename_in(lang(), v_from, v_project, v_to) }
+#[allow(unused_variables)]
+pub fn fields_history_restore_in<T0: std::fmt::Display, T1: std::fmt::Display>(l: Lang, v_field: T0, v_project: T1) -> String { match l { Lang::En => ["restored the field ".to_string(), v_field.to_string(), " in ".to_string(), v_project.to_string()].concat(), Lang::De => ["hat das Feld ".to_string(), v_field.to_string(), " in ".to_string(), v_project.to_string(), " wiederhergestellt".to_string()].concat() } }
+pub fn fields_history_restore<T0: std::fmt::Display, T1: std::fmt::Display>(v_field: T0, v_project: T1) -> String { fields_history_restore_in(lang(), v_field, v_project) }
+#[allow(unused_variables)]
+pub fn fields_history_set_in<T0: std::fmt::Display, T1: std::fmt::Display, T2: std::fmt::Display>(l: Lang, v_field: T0, v_ref: T1, v_value: T2) -> String { match l { Lang::En => ["set ".to_string(), v_field.to_string(), " of ".to_string(), v_ref.to_string(), " to ".to_string(), v_value.to_string()].concat(), Lang::De => ["hat ".to_string(), v_field.to_string(), " von ".to_string(), v_ref.to_string(), " auf ".to_string(), v_value.to_string(), " gesetzt".to_string()].concat() } }
+pub fn fields_history_set<T0: std::fmt::Display, T1: std::fmt::Display, T2: std::fmt::Display>(v_field: T0, v_ref: T1, v_value: T2) -> String { fields_history_set_in(lang(), v_field, v_ref, v_value) }
+#[allow(unused_variables)]
+pub fn fields_history_several_in<T0: std::fmt::Display, T1: std::fmt::Display>(l: Lang, v_fields: T0, v_ref: T1) -> String { match l { Lang::En => ["changed fields of ".to_string(), v_ref.to_string(), ": ".to_string(), v_fields.to_string()].concat(), Lang::De => ["hat Felder von ".to_string(), v_ref.to_string(), " geändert: ".to_string(), v_fields.to_string()].concat() } }
+pub fn fields_history_several<T0: std::fmt::Display, T1: std::fmt::Display>(v_fields: T0, v_ref: T1) -> String { fields_history_several_in(lang(), v_fields, v_ref) }
+#[allow(unused_variables)]
+pub fn fields_history_update_in<T0: std::fmt::Display, T1: std::fmt::Display>(l: Lang, v_field: T0, v_project: T1) -> String { match l { Lang::En => ["changed the field ".to_string(), v_field.to_string(), " in ".to_string(), v_project.to_string()].concat(), Lang::De => ["hat das Feld ".to_string(), v_field.to_string(), " in ".to_string(), v_project.to_string(), " geändert".to_string()].concat() } }
+pub fn fields_history_update<T0: std::fmt::Display, T1: std::fmt::Display>(v_field: T0, v_project: T1) -> String { fields_history_update_in(lang(), v_field, v_project) }
+pub fn fields_kind_in(l: Lang) -> &'static str { match l { Lang::En => "Kind", Lang::De => "Art" } }
+pub fn fields_kind() -> &'static str { fields_kind_in(lang()) }
+pub fn fields_kind_checkbox_in(l: Lang) -> &'static str { match l { Lang::En => "Tick box", Lang::De => "Kästchen zum Abhaken" } }
+pub fn fields_kind_checkbox() -> &'static str { fields_kind_checkbox_in(lang()) }
+pub fn fields_kind_choice_in(l: Lang) -> &'static str { match l { Lang::En => "Choice from a list", Lang::De => "Auswahl aus einer Liste" } }
+pub fn fields_kind_choice() -> &'static str { fields_kind_choice_in(lang()) }
+pub fn fields_kind_date_in(l: Lang) -> &'static str { match l { Lang::En => "Date", Lang::De => "Datum" } }
+pub fn fields_kind_date() -> &'static str { fields_kind_date_in(lang()) }
+pub fn fields_kind_hint_in(l: Lang) -> &'static str { match l { Lang::En => "The kind cannot change later.", Lang::De => "Die Art lässt sich später nicht ändern." } }
+pub fn fields_kind_hint() -> &'static str { fields_kind_hint_in(lang()) }
+pub fn fields_kind_number_in(l: Lang) -> &'static str { match l { Lang::En => "Number", Lang::De => "Zahl" } }
+pub fn fields_kind_number() -> &'static str { fields_kind_number_in(lang()) }
+pub fn fields_kind_text_in(l: Lang) -> &'static str { match l { Lang::En => "Text", Lang::De => "Text" } }
+pub fn fields_kind_text() -> &'static str { fields_kind_text_in(lang()) }
+#[allow(unused_variables)]
+pub fn fields_more_in<T0: std::fmt::Display>(l: Lang, v_count: T0) -> String { match l { Lang::En => ["+".to_string(), v_count.to_string()].concat(), Lang::De => ["+".to_string(), v_count.to_string()].concat() } }
+pub fn fields_more<T0: std::fmt::Display>(v_count: T0) -> String { fields_more_in(lang(), v_count) }
+pub fn fields_move_down_in(l: Lang) -> &'static str { match l { Lang::En => "Move down", Lang::De => "Nach unten" } }
+pub fn fields_move_down() -> &'static str { fields_move_down_in(lang()) }
+pub fn fields_move_up_in(l: Lang) -> &'static str { match l { Lang::En => "Move up", Lang::De => "Nach oben" } }
+pub fn fields_move_up() -> &'static str { fields_move_up_in(lang()) }
+pub fn fields_name_in(l: Lang) -> &'static str { match l { Lang::En => "Name", Lang::De => "Name" } }
+pub fn fields_name() -> &'static str { fields_name_in(lang()) }
+pub fn fields_name_missing_in(l: Lang) -> &'static str { match l { Lang::En => "Give the field a name.", Lang::De => "Gib dem Feld einen Namen." } }
+pub fn fields_name_missing() -> &'static str { fields_name_missing_in(lang()) }
+pub fn fields_name_placeholder_in(l: Lang) -> &'static str { match l { Lang::En => "For example: Severity", Lang::De => "Zum Beispiel: Schweregrad" } }
+pub fn fields_name_placeholder() -> &'static str { fields_name_placeholder_in(lang()) }
+pub fn fields_none_in(l: Lang) -> &'static str { match l { Lang::En => "No custom fields yet", Lang::De => "Noch keine eigenen Felder" } }
+pub fn fields_none() -> &'static str { fields_none_in(lang()) }
+pub fn fields_not_set_in(l: Lang) -> &'static str { match l { Lang::En => "Not set", Lang::De => "Nicht gesetzt" } }
+pub fn fields_not_set() -> &'static str { fields_not_set_in(lang()) }
+pub fn fields_not_ticked_in(l: Lang) -> &'static str { match l { Lang::En => "Not ticked", Lang::De => "Nicht abgehakt" } }
+pub fn fields_not_ticked() -> &'static str { fields_not_ticked_in(lang()) }
+#[allow(unused_variables)]
+pub fn fields_remove_choice_in<T0: std::fmt::Display>(l: Lang, v_choice: T0) -> String { match l { Lang::En => ["Remove choice ".to_string(), v_choice.to_string()].concat(), Lang::De => ["Option ".to_string(), v_choice.to_string(), " entfernen".to_string()].concat() } }
+pub fn fields_remove_choice<T0: std::fmt::Display>(v_choice: T0) -> String { fields_remove_choice_in(lang(), v_choice) }
+pub fn fields_restore_in(l: Lang) -> &'static str { match l { Lang::En => "Restore", Lang::De => "Wiederherstellen" } }
+pub fn fields_restore() -> &'static str { fields_restore_in(lang()) }
+pub fn fields_restored_toast_in(l: Lang) -> &'static str { match l { Lang::En => "Field restored", Lang::De => "Feld wiederhergestellt" } }
+pub fn fields_restored_toast() -> &'static str { fields_restored_toast_in(lang()) }
+pub fn fields_set_field_in(l: Lang) -> &'static str { match l { Lang::En => "Set field", Lang::De => "Feld setzen" } }
+pub fn fields_set_field() -> &'static str { fields_set_field_in(lang()) }
+#[allow(unused_variables)]
+pub fn fields_sort_down_in<T0: std::fmt::Display>(l: Lang, v_field: T0) -> String { match l { Lang::En => [v_field.to_string(), ", descending".to_string()].concat(), Lang::De => [v_field.to_string(), ", absteigend".to_string()].concat() } }
+pub fn fields_sort_down<T0: std::fmt::Display>(v_field: T0) -> String { fields_sort_down_in(lang(), v_field) }
+#[allow(unused_variables)]
+pub fn fields_sort_up_in<T0: std::fmt::Display>(l: Lang, v_field: T0) -> String { match l { Lang::En => [v_field.to_string(), ", ascending".to_string()].concat(), Lang::De => [v_field.to_string(), ", aufsteigend".to_string()].concat() } }
+pub fn fields_sort_up<T0: std::fmt::Display>(v_field: T0) -> String { fields_sort_up_in(lang(), v_field) }
+pub fn fields_ticked_in(l: Lang) -> &'static str { match l { Lang::En => "Ticked", Lang::De => "Abgehakt" } }
+pub fn fields_ticked() -> &'static str { fields_ticked_in(lang()) }
+pub fn fields_title_in(l: Lang) -> &'static str { match l { Lang::En => "Custom fields", Lang::De => "Eigene Felder" } }
+pub fn fields_title() -> &'static str { fields_title_in(lang()) }
+#[allow(unused_variables)]
+pub fn fields_title_of_in<T0: std::fmt::Display>(l: Lang, v_project: T0) -> String { match l { Lang::En => ["Custom fields of ".to_string(), v_project.to_string()].concat(), Lang::De => ["Eigene Felder von ".to_string(), v_project.to_string()].concat() } }
+pub fn fields_title_of<T0: std::fmt::Display>(v_project: T0) -> String { fields_title_of_in(lang(), v_project) }
+#[allow(unused_variables)]
+pub fn fields_to_in<T0: std::fmt::Display>(l: Lang, v_field: T0) -> String { match l { Lang::En => [v_field.to_string(), " to".to_string()].concat(), Lang::De => [v_field.to_string(), " bis".to_string()].concat() } }
+pub fn fields_to<T0: std::fmt::Display>(v_field: T0) -> String { fields_to_in(lang(), v_field) }
+pub fn fields_to_short_in(l: Lang) -> &'static str { match l { Lang::En => "To", Lang::De => "Bis" } }
+pub fn fields_to_short() -> &'static str { fields_to_short_in(lang()) }
+#[allow(unused_variables)]
+pub fn fields_value_changed_in<T0: std::fmt::Display>(l: Lang, v_field: T0) -> String { match l { Lang::En => [v_field.to_string(), " changed".to_string()].concat(), Lang::De => [v_field.to_string(), " geändert".to_string()].concat() } }
+pub fn fields_value_changed<T0: std::fmt::Display>(v_field: T0) -> String { fields_value_changed_in(lang(), v_field) }
+#[allow(unused_variables)]
+pub fn fields_value_cleared_in<T0: std::fmt::Display>(l: Lang, v_field: T0) -> String { match l { Lang::En => [v_field.to_string(), " cleared".to_string()].concat(), Lang::De => [v_field.to_string(), " geleert".to_string()].concat() } }
+pub fn fields_value_cleared<T0: std::fmt::Display>(v_field: T0) -> String { fields_value_cleared_in(lang(), v_field) }
+#[allow(unused_variables)]
+pub fn fields_with_value_in<T0: std::fmt::Display, T1: std::fmt::Display>(l: Lang, v_field: T0, v_value: T1) -> String { match l { Lang::En => [v_field.to_string(), ": ".to_string(), v_value.to_string()].concat(), Lang::De => [v_field.to_string(), ": ".to_string(), v_value.to_string()].concat() } }
+pub fn fields_with_value<T0: std::fmt::Display, T1: std::fmt::Display>(v_field: T0, v_value: T1) -> String { fields_with_value_in(lang(), v_field, v_value) }
 pub fn file_drop_keys_detail_in(l: Lang) -> &'static str { match l { Lang::En => "You see the names first. Nothing is saved until you confirm.", Lang::De => "Du siehst zuerst die Namen. Gespeichert wird erst, wenn du bestätigst." } }
 pub fn file_drop_keys_detail() -> &'static str { file_drop_keys_detail_in(lang()) }
 pub fn file_drop_keys_saving_in(l: Lang) -> &'static str { match l { Lang::En => "Keys are being saved. Drop the file again once that is done.", Lang::De => "Die Schlüssel werden gerade gespeichert. Leg die Datei danach noch einmal ab." } }
