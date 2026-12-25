@@ -122,13 +122,14 @@
     }
   },
   "Member settings sections": {
-    "limit": 3,
+    "limit": 4,
     "target": 3,
     "why": "Keep personal settings small enough to scan in one dialog.",
     "baseline": {
       "Profile": 1,
       "LanguageSettings": 1,
-      "DeviceSettings": 1
+      "DeviceSettings": 1,
+      "SuggestionSettings": 1
     }
   },
   "Operations": {
