@@ -25,6 +25,26 @@ Never add files to `packages/core/src/db/migrations`: that numbering is the auth
 
 At startup the author's migrations run first and ours right after, under the same lock. A new database gets all of the author's migrations before our first one; an existing one gets them interleaved over time. Write ours so that both orders work: add our own tables, and avoid altering the author's. The production build copies both folders. If you set `ZACK_MIGRATIONS_DIR`, our folder must sit beside it, with `-ours` added to its name.
 
+## Hidden projects
+
+PostgreSQL itself hides projects from people and agents who may not see them. Nothing is closed as long as no group has a project, and screens for groups do not exist yet.
+
+| What                        | Where                                                                    |
+| --------------------------- | ------------------------------------------------------------------------ |
+| Who may see what            | `ours_group`, `ours_group_member`, `ours_group_project`, `ours_agent_set`, `ours_agent_project` |
+| The rules                   | `packages/core/src/acl/install.ts`, rebuilt at every start, after both migration folders |
+| The caller of one operation | `packages/core/src/acl/identity.ts`, called in `ops/index.ts`             |
+| Tests                       | `packages/core/test/hidden-projects`: every operation, called by people who may not see a project |
+
+- A project without a group is open to everyone. A subproject's own groups replace its parent's. The workspace owner sees everything.
+- The rules follow foreign keys. A new table is covered at the next start if it has a primary key of one column and a key of one column to a project, task, page or another covered table. A reference kept as text is not covered: add it in `install.ts`.
+- Two tables that refer to each other stop the start with "circular keys". Add one of the two keys to `pointers` in `install.ts`.
+- The rules add two columns to the author's `event` table, `acl_refs` and `acl_projects`.
+- The database login must be a superuser, as in the usual container. Otherwise the start stops and prints the statements a superuser has to run once.
+- `ZACK_ACL=off` starts without the rules, as an emergency exit. It refuses to start while a group or an agent with projects of its own exists.
+- An image from before the rules still starts on the same database, but it shows every project to everyone.
+- Before you restore a dump on a new server, run `create role zack_member nologin;`.
+
 ## Merge a release from the author
 
 1. Fetch the author's repository, make a branch from our `main` and merge the release into it. Merge, do not rebase.

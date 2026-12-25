@@ -269,6 +269,12 @@ const leakproof = [
   "word_similarity_commutator_op(text, text)",
 ];
 
+/** The server's own message at a failed start leaves the reason out. */
+function refuse(reason: string): never {
+  console.error(reason);
+  throw new Error(reason);
+}
+
 /** The role and the marks, which need more than an ordinary login may do. */
 async function prepare(db: Db) {
   const state = async () => {
@@ -309,7 +315,7 @@ async function prepare(db: Db) {
     if (row.failed) denied.push(statement);
   }
   if (denied.length)
-    throw new Error(
+    refuse(
       `Hidden projects cannot be set up: the database login "${before.login}" may not run the statements below. Run them once as a superuser in this database, or give Zack a superuser login. To start without hidden projects, set ZACK_ACL=off.\n${denied.join(";\n")};`,
     );
 }
@@ -568,7 +574,7 @@ async function build(db: Db) {
  */
 export async function uninstallAcl(db: Db) {
   if (off() && (await limited(db)))
-    throw new Error(
+    refuse(
       "ZACK_ACL=off would open every hidden project to everyone. Remove ZACK_ACL, or first delete the groups' projects and the agents' own projects.",
     );
   await db.execute(sql`drop schema if exists acl, acl_read cascade`);
