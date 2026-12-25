@@ -198,3 +198,53 @@ describe("calls at the same time", () => {
     expect(await peak()).toBe(4);
   });
 });
+
+it("writes a correction in the language of the workspace", async () => {
+  const task = await callOp(ctx(0), "task.create", {
+    title: "Book the fair",
+    status: "todo",
+  });
+  const comment = await callOp(ctx(0), "comment.add", {
+    id: task.num,
+    text: "We get booth C07.",
+  });
+  await page("fair-notes", "Notes", "Other page.");
+  await remember(0, "fair-notes", "Fair confirmed.", { source: "Letter" });
+  const [entry] = await database.db.select().from(schema.docEntry);
+  await page("spring-fair", "Spring fair", "Booth B14.");
+  await remember(0, "spring-fair", "Booth assigned.", {
+    sourceRef: `comment:${comment.id}`,
+  });
+  await remember(0, "spring-fair", "Fair confirmed.", {
+    sourceRef: `entry:${entry.id}`,
+  });
+  let sent = "";
+  model({
+    check: (data) => {
+      if (!data.includes('"slug":"spring-fair"')) return supported;
+      sent = data;
+      return {
+        verdict: "corrected",
+        passage: "Booth B14.",
+        replacement: "Booth C07.",
+        ref: `comment:${comment.id}`,
+        quote: "We get booth C07.",
+        reason: "The booth changed.",
+        unsupported: null,
+      };
+    },
+  });
+  await night(1);
+  const [suggestion] = await database.db.select().from(schema.docSuggestion);
+  expect(suggestion.reason).toBe(
+    `According to Comment on Z-${task.num}: “We get booth C07.”`,
+  );
+  expect(suggestion.correction?.label).toBe(`Comment on Z-${task.num}`);
+  expect(sent).toContain('"label":"Letter (in “fair-notes”)"');
+  const events = await database.db
+    .select({ summary: schema.event.summary })
+    .from(schema.event);
+  expect(events.map((event) => event.summary)).toContain(
+    "Set up the AI author.",
+  );
+});

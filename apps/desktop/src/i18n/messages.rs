@@ -12286,6 +12286,15 @@ pub fn task_selection_failed_in<T0: std::fmt::Display, T1: std::fmt::Display, T2
 pub fn task_selection_failed<T0: std::fmt::Display, T1: std::fmt::Display, T2: std::fmt::Display>(v_changed: T0, v_failed: T1, v_reason: T2) -> String { task_selection_failed_in(lang(), v_changed, v_failed, v_reason) }
 pub fn task_selection_no_change_in(l: Lang) -> &'static str { match l { Lang::En => "No tasks changed", Lang::De => "Keine Aufgaben geändert" } }
 pub fn task_selection_no_change() -> &'static str { task_selection_no_change_in(lang()) }
+#[allow(unused_variables)]
+pub fn upkeep_checks_comment_in<T0: std::fmt::Display>(l: Lang, v_task: T0) -> String { match l { Lang::En => ["Comment on ".to_string(), v_task.to_string()].concat(), Lang::De => ["Kommentar an ".to_string(), v_task.to_string()].concat() } }
+pub fn upkeep_checks_comment<T0: std::fmt::Display>(v_task: T0) -> String { upkeep_checks_comment_in(lang(), v_task) }
+#[allow(unused_variables)]
+pub fn upkeep_checks_entry_in<T0: std::fmt::Display, T1: std::fmt::Display>(l: Lang, v_slug: T0, v_source: T1) -> String { match l { Lang::En => [v_source.to_string(), " (in “".to_string(), v_slug.to_string(), "”)".to_string()].concat(), Lang::De => [v_source.to_string(), " (in „".to_string(), v_slug.to_string(), "“)".to_string()].concat() } }
+pub fn upkeep_checks_entry<T0: std::fmt::Display, T1: std::fmt::Display>(v_slug: T0, v_source: T1) -> String { upkeep_checks_entry_in(lang(), v_slug, v_source) }
+#[allow(unused_variables)]
+pub fn upkeep_checks_reason_in<T0: std::fmt::Display, T1: std::fmt::Display>(l: Lang, v_quote: T0, v_source: T1) -> String { match l { Lang::En => ["According to ".to_string(), v_source.to_string(), ": “".to_string(), v_quote.to_string(), "”".to_string()].concat(), Lang::De => ["Laut ".to_string(), v_source.to_string(), ": „".to_string(), v_quote.to_string(), "“".to_string()].concat() } }
+pub fn upkeep_checks_reason<T0: std::fmt::Display, T1: std::fmt::Display>(v_quote: T0, v_source: T1) -> String { upkeep_checks_reason_in(lang(), v_quote, v_source) }
 pub fn view_accent_in(l: Lang) -> &'static str { match l { Lang::En => "Accent", Lang::De => "Akzent" } }
 pub fn view_accent() -> &'static str { view_accent_in(lang()) }
 pub fn view_accent_copper_in(l: Lang) -> &'static str { match l { Lang::En => "Copper", Lang::De => "Kupfer" } }

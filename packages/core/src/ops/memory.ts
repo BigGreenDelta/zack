@@ -1155,7 +1155,10 @@ async function writeFactCheck(
     run,
     doc,
     { standMd },
-    clipLine(`Laut ${source.label}: „${quote}“`, 300),
+    clipLine(
+      t(wsLanguage, "upkeepChecks.reason", { source: source.label, quote }),
+      300,
+    ),
     {
       correction: {
         passage,
@@ -1221,6 +1224,7 @@ async function factSources(ctx: RunContext, doc: Doc): Promise<FactSource[]> {
     if (bareId.test(e.sourceRef ?? ""))
       cited.source.add(String(e.sourceRef).toLowerCase());
   const take = (set: Set<string>, n: number) => [...set].sort().slice(0, n);
+  const wsLanguage = await resolvedWorkspaceLanguage(ctx.db);
   const vis = memoryVisibility({ id: await docEffectiveOwnerId(ctx, doc) });
   const [tasks, meetings, comments, others] = await Promise.all([
     nums.size
@@ -1309,13 +1313,16 @@ async function factSources(ctx: RunContext, doc: Doc): Promise<FactSource[]> {
         ref: `comment:${comment.id}`,
         kind: "comment" as const,
         at: comment.createdAt,
-        label: `Kommentar an Z-${num}`,
+        label: t(wsLanguage, "upkeepChecks.comment", { task: `Z-${num}` }),
         content: comment.body.slice(0, 2000),
       })),
     ...others
       .sort((a, b) => a.entry.id.localeCompare(b.entry.id))
       .map(({ entry, slug }) =>
-        entrySource(entry, `${entry.source} (in „${slug}“)`),
+        entrySource(
+          entry,
+          t(wsLanguage, "upkeepChecks.entry", { source: entry.source, slug }),
+        ),
       ),
   ];
 }
