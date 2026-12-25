@@ -1,6 +1,6 @@
 import { and, eq, inArray, isNull, notInArray, or, sql } from "drizzle-orm";
 import { z } from "zod";
-import { releaseUnseen } from "../acl/unseen.ts";
+import { detachUnseen, releaseUnseen } from "../acl/unseen.ts";
 import { readAreas } from "../areas.ts";
 import { recordIsVisible, requireRecordChange } from "../db/record-areas.ts";
 import * as s from "../db/schema.ts";
@@ -391,6 +391,7 @@ export async function planSourceReferences(
       }
     },
   );
+  plan.quietly(() => detachUnseen(ctx, "sourceId", sourceIds));
   plan.add(
     "moved",
     "suggestions detached from source",
@@ -456,6 +457,7 @@ const assetDelete = defineOp({
         }
       },
     );
+    plan.quietly(() => detachUnseen(ctx, "contactId", [id]));
     plan.add(
       "moved",
       "routines detached from asset",

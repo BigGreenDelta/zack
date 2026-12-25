@@ -1765,11 +1765,13 @@ const revert = defineOp({
         await assertCurrencyChangeSafe(ctx, change.before.currency);
       if (
         !change.before &&
-        (change.entity === "asset" || change.entity === "project")
+        (change.entity === "asset" ||
+          change.entity === "idea" ||
+          change.entity === "project")
       ) {
         const ref =
-          change.entity === "asset"
-            ? `asset:${change.id}`
+          change.entity !== "project"
+            ? `${change.entity}:${change.id}`
             : `project:${change.after?.slug}`;
         const { links, wins } = await portfolioDependencies(ctx, [ref]);
         for (const link of links)
