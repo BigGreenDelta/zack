@@ -51,6 +51,8 @@ ask() {
   curl -sS -o "$tmp/answer" -w '%{http_code}' -H "origin: $2" -H 'content-type: application/json' \
     --data '{"email":"toni@example.test","type":"sign-in"}' "http://127.0.0.1:$1/api/auth/email-otp/send-verification-otp"
 }
+# The answer is the same for every address, so a failed mail shows only in the log.
+logged() { docker logs "$1" 2>&1 | grep "$2"; }
 # mail <mailpit port> <recipient>: the newest mail to this address, as JSON.
 mail() {
   local id
@@ -99,17 +101,16 @@ pass
 
 step="wrong password is logged without the password"
 healthy $((port + 3))
-[[ "$(ask $((port + 3)) "$origin")" == 500 ]]
-grep -q ZACK_MAIL_DELIVERY_FAILED "$tmp/answer"
+ask $((port + 3)) "$origin" >/dev/null
+until_ok logged "$name-wrong" 'the login failed'
 docker logs "$name-wrong" >"$tmp/log" 2>&1
-grep 'the login failed' "$tmp/log"
-! grep -qF "$wrong" "$tmp/log"
+if grep -qF "$wrong" "$tmp/log"; then false; fi
 pass
 
 step="server without STARTTLS is refused"
 healthy $((port + 4))
-[[ "$(ask $((port + 4)) "$origin")" == 500 ]]
-docker logs "$name-refused" 2>&1 | grep 'no encrypted connection'
+ask $((port + 4)) "$origin" >/dev/null
+until_ok logged "$name-refused" 'no encrypted connection'
 curl -fsS "http://127.0.0.1:$((port + 2))/api/v1/messages" | jq -e '.total == 0' >/dev/null
 pass
 
