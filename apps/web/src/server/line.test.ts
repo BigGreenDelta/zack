@@ -656,6 +656,15 @@ it("ends an old credential with a new one, made by the owner alone", async () =>
   expect((await request(old, "stream")).status).toBe(401);
   // The bot of before is still known, so nobody has to connect again.
   expect((await op("ada", "line.show", {})).bot).toBe("example_zack_bot");
+  // Undo does not bring an old one back.
+  const { rows } = (await database.db.execute(
+    sql`select id from event where op = 'line.credential' order by at desc limit 1`,
+  )) as unknown as { rows: { id: string }[] };
+  await expect(
+    op("ada", "history.revert", { id: rows[0].id }),
+  ).rejects.toMatchObject({ code: expect.stringMatching(/conflict|valid/) });
+  expect((await post(old, "agents", {})).status).toBe(401);
+  expect((await post(credential, "agents", {})).status).toBe(422);
   // Only a hash is in the database.
   const kept = JSON.stringify(
     await database.db.execute(sql`select * from ours_line`),

@@ -13,6 +13,7 @@ const unrelated = [
   "connection.request",
   "push.list",
   "language.get",
+  "line.show",
   "worker.list",
   "worker.defaults",
   "worker.delivery-settings",

@@ -1,7 +1,7 @@
 # Projects, identities and history
 
 <!-- operations: project timeline actor agent person token invite history me prime push area language -->
-<!-- operations: group access -->
+<!-- operations: group access line -->
 
 Read `project.list` and `project.get` for project slugs, focus and status.
 Use `project.create` with a slug, name and tier. Pass the new project slug
