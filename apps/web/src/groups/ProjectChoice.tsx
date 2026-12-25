@@ -70,14 +70,14 @@ export function ProjectChoice({
       </label>
       {value && (
         <>
-          <ul className="well max-h-80 overflow-y-auto rounded-card px-3 py-1">
+          <ul className="well max-h-80 contain-inline-size overflow-y-auto rounded-card px-3 py-1">
             {rows.map((row) => (
               <li
                 key={row.slug}
-                className="flex min-h-11 items-center gap-3"
+                className="flex min-h-11 items-center gap-2"
                 style={{ paddingLeft: row.depth * 20 }}
               >
-                <label className="flex min-h-11 min-w-0 flex-1 cursor-pointer items-center gap-3">
+                <label className="flex min-h-11 min-w-0 flex-1 cursor-pointer items-center gap-2.5">
                   <input
                     type="checkbox"
                     checked={row.level !== null}
@@ -115,7 +115,7 @@ export function ProjectChoice({
                           onClick={() =>
                             onChange(withProject(value, row.slug, level))
                           }
-                          className="segment px-2.5 text-meta outline-none focus-visible:outline-solid"
+                          className="segment px-2 text-meta outline-none focus-visible:outline-solid"
                         >
                           {t(
                             level === "view"
