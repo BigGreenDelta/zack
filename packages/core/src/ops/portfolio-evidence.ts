@@ -2,7 +2,7 @@ import { and, desc, eq, gte, isNull, lte, or } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { z } from "zod";
 import { asServer } from "../acl/identity.ts";
-import { renameReferences } from "../acl/names.ts";
+import { clearAddress, renameReferences } from "../acl/names.ts";
 import { isAreaOn, readAreas } from "../areas.ts";
 import { requireRecordChange, visibleReference } from "../db/record-areas.ts";
 import * as s from "../db/schema.ts";
@@ -105,6 +105,7 @@ export async function renamePortfolioProject(
 ) {
   const from = `project:${fromSlug}`;
   const to = `project:${toSlug}`;
+  await clearAddress(ctx.db, fromSlug, toSlug);
   const links = await ctx.db
     .select()
     .from(s.portfolioLink)
