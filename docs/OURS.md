@@ -39,6 +39,7 @@ PostgreSQL itself hides projects from people and agents who may not see them. No
 | An agent's projects         | `packages/core/src/ops/agent-projects.ts`: chosen on the connect screen or the Agents page |
 | What such an agent may write | the list in `packages/core/src/acl/agents.ts`                            |
 | The screen                  | `apps/web/src/groups`, and the line "Visible to" on a project's page     |
+| What the server sends or reads on its own | `packages/core/src/acl/recipients.ts`: pushes, Slack, chat, digests, what a model is shown |
 | Tests                       | `packages/core/test/hidden-projects`: every operation, called by people who may not see a project |
 
 - A project without a group is open to everyone. A subproject's own groups replace its parent's. The workspace owner sees everything.
@@ -51,7 +52,13 @@ PostgreSQL itself hides projects from people and agents who may not see them. No
 - An agent sees what its person sees, or only the projects its person chose. It never has more than its person, whatever was chosen. The workspace owner can take projects away from anybody's agent, not add any.
 - The choice belongs to the agent, so all its connections and tokens share it. It works at once, also for open streams and waits.
 - An agent with projects of its own may write only with the operations listed in `acl/agents.ts`. A new operation of the author's is refused for it until it is added there. Content without a project (loose tasks, clients, playbooks) it can read, not change.
-- Push notifications, chat and AI jobs do not follow the groups yet.
+- Pushes, Slack messages, chat, digests and AI jobs follow the groups. The server asks `mayRead` before it tells someone, and reads with `readFor` as the person it works for.
+- A new kind of push must be added to `tags` in `acl/recipients.ts`, with what it is about. Until then it goes only to people from whom nothing is hidden. A test names every tag in the source that is missing.
+- A new job for a model must read with `readFor`. What a model finds in a source of a closed project stays in that project (`acl/extraction.ts`).
+- Code that runs an operation without `callOp` or `invokeOp`, as `slack/task.ts` does, needs `actAs` around it. Without it the full rights of the server apply.
+- An address is unique in the whole workspace. If a hidden project or page holds it, a new one gets `-2` at the end. A rename is refused with "Choose another address.", whoever holds it (`acl/address.ts`).
+- Who loses a project also loses the stored answers of their last calls (`acl/loss.ts`). A retry of such a call is refused and writes nothing.
+- These stay visible on purpose: gaps in the numbers of tasks and ideas, text that people type into open pages, rooms or shared Slack threads, and Slack messages sent before a change of rights.
 - Keep `groupOps` and `agentProjectOps` last in the list of operations in `ops/index.ts`.
 - The desktop app has no screen for groups.
 - The rules follow foreign keys. A new table is covered at the next start if it has a primary key of one column and a key of one column to a project, task, page or another covered table. A reference kept as text is not covered: add it in `install.ts`.

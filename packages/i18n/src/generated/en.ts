@@ -482,7 +482,6 @@ On Windows or without a shell, read ${p.origin}/setup.md. On my computer, set up
   "groups.new": "New group",
   "groups.noProjects": "No projects yet.",
   "groups.nobody": "Nobody yet",
-  "groups.notYet": "Push notifications, chat and AI jobs do not follow the groups yet.",
   "groups.off": "Hidden projects are switched off on this server: everyone sees every project, and groups cannot change.",
   "groups.openBody": (p: { count: number }) => `${h.plural(p.count, { "one": `No group would have it any more. Everyone in the workspace, and their agents, could see and change it.`, "other": `No group would have them any more. Everyone in the workspace, and their agents, could see and change them.` })}`,
   "groups.openConfirm": "Show to everyone",

@@ -90,9 +90,11 @@ export function GroupsPage() {
       )}
       {data && (
         <>
-          <p className="mb-8 max-w-[68ch] text-body text-pretty text-bernstein">
-            {t(data.enforced ? "groups.notYet" : "groups.off")}
-          </p>
+          {!data.enforced && (
+            <p className="mb-8 max-w-[68ch] text-body text-pretty text-bernstein">
+              {t("groups.off")}
+            </p>
+          )}
           {data.groups.length === 0 ? (
             <EmptyState
               hint={t("groups.emptyHint")}

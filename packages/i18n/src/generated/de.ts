@@ -482,7 +482,6 @@ Unter Windows oder ohne Shell lies ${p.origin}/setup.md. Richte auf meinem Rechn
   "groups.new": "Neue Gruppe",
   "groups.noProjects": "Noch keine Projekte.",
   "groups.nobody": "Noch niemand",
-  "groups.notYet": "Push-Nachrichten, Chat und KI-Aufträge richten sich noch nicht nach den Gruppen.",
   "groups.off": "Verborgene Projekte sind auf diesem Server ausgeschaltet: Alle sehen jedes Projekt, und Gruppen lassen sich nicht ändern.",
   "groups.openBody": (p: { count: number }) => `${h.plural(p.count, { "one": `Keine Gruppe hätte es mehr. Alle im Workspace und ihre Agents könnten es sehen und ändern.`, "other": `Keine Gruppe hätte sie mehr. Alle im Workspace und ihre Agents könnten sie sehen und ändern.` })}`,
   "groups.openConfirm": "Allen zeigen",

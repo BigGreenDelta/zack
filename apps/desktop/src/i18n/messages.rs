@@ -9443,8 +9443,6 @@ pub fn groups_no_projects_in(l: Lang) -> &'static str { match l { Lang::En => "N
 pub fn groups_no_projects() -> &'static str { groups_no_projects_in(lang()) }
 pub fn groups_nobody_in(l: Lang) -> &'static str { match l { Lang::En => "Nobody yet", Lang::De => "Noch niemand" } }
 pub fn groups_nobody() -> &'static str { groups_nobody_in(lang()) }
-pub fn groups_not_yet_in(l: Lang) -> &'static str { match l { Lang::En => "Push notifications, chat and AI jobs do not follow the groups yet.", Lang::De => "Push-Nachrichten, Chat und KI-Aufträge richten sich noch nicht nach den Gruppen." } }
-pub fn groups_not_yet() -> &'static str { groups_not_yet_in(lang()) }
 pub fn groups_off_in(l: Lang) -> &'static str { match l { Lang::En => "Hidden projects are switched off on this server: everyone sees every project, and groups cannot change.", Lang::De => "Verborgene Projekte sind auf diesem Server ausgeschaltet: Alle sehen jedes Projekt, und Gruppen lassen sich nicht ändern." } }
 pub fn groups_off() -> &'static str { groups_off_in(lang()) }
 #[allow(unused_variables)]
