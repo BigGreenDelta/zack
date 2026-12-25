@@ -419,6 +419,8 @@ export function codexArgs(
   ).split(" ");
   return [
     "exec",
+    "--web-search",
+    "live",
     ...(session.started ? ["resume"] : []),
     "--json",
     "--skip-git-repo-check",
@@ -431,7 +433,6 @@ export function codexArgs(
     "-c",
     'permissions.line.filesystem={":root"="deny",":minimal"="read",":tmpdir"="deny",":slash_tmp"="deny"}',
     ...set("permissions.line.network.enabled", false),
-    ...set("web_search", "live"),
     ...set("project_doc_max_bytes", 0),
     ...set("developer_instructions", lineInstruction),
     ...set("mcp_servers.zack.command", bridge.command),
@@ -487,6 +488,11 @@ export async function codexAgent(options: AgentOptions): Promise<LineAgent> {
       );
       await saved;
       if (ended.code === 0 && !failed) return answer;
+      if (/no rollout found/i.test(ended.stderr))
+        throw new AgentFailed(
+          "I could not answer: my conversation is gone from the computer. Send /new, then your message again.",
+          "Codex does not know the conversation",
+        );
       throw new AgentFailed(
         "I could not answer: Codex ended with an error on the computer. The reason is in the log of zack line.",
         `exit ${ended.code}: ${`${ended.stderr}\n${failed}`.trim().slice(-300)}`,
