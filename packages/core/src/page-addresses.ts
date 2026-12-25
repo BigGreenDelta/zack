@@ -31,6 +31,7 @@ export const englishNames = Object.values({ ...pages, ...entrances });
 /** The words after the `?`, on every page but the entrances. */
 const params: Record<string, string> = {
   ab: "from",
+  absteigend: "descending",
   alle: "all",
   ansicht: "view",
   ass: "ace",
@@ -38,6 +39,8 @@ const params: Record<string, string> = {
   blockiert: "blocked",
   ebene: "tier",
   erfolg: "win",
+  felder: "fields",
+  feldsort: "fieldsort",
   gewicht: "weight",
   heute: "today",
   kontakt: "contact",

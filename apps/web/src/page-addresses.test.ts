@@ -20,6 +20,10 @@ const pairs = [
     "/alle?status=alle&urheber=mensch&tag=alle",
     "/tasks?status=all&origin=human&tag=alle",
   ],
+  [
+    `/alle?projekt=kiln&felder=${encodeURIComponent('{"alle":"zeit"}')}&feldsort=alle&absteigend=true`,
+    `/tasks?project=kiln&fields=${encodeURIComponent('{"alle":"zeit"}')}&fieldsort=alle&descending=true`,
+  ],
   ["/projekte", "/projects"],
   ["/projekte/kiln?tab=crm&kontakt=c-1", "/projects/kiln?tab=crm&contact=c-1"],
   ["/ideen/I-12#evidence-1", "/ideas/I-12#evidence-1"],
