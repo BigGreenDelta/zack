@@ -191,7 +191,7 @@ function builtIn(input: ManualInput) {
     "- Search before answering about the team or creating work. Check `similar` when a create returns close open matches.",
     `- ${taskRule}`,
     `- ${questionRule}`,
-    "- Record only what the next person needs:",
+    "- Record only what your person or task asks for; no local files:",
     wiki
       ? "  - facts and decisions → their page. Propose changes to others’ pages, fixed pages, playbooks and fuer-agenten."
       : `  - a fact or someone's decision → ${page}, naming who said it.`,
@@ -223,7 +223,7 @@ function builtIn(input: ManualInput) {
   return [
     `# Zack manual: you are ${self}${person} · ${stamp(input.now, input.tz)}`,
     "",
-    "Zack is this team's shared memory and division of work. You and whoever comes next start each session without memory; what is in Zack carries over. Look things up there and leave it more complete.",
+    "Zack is this team's shared memory and division of work. You and whoever comes next start each session without memory; what is in Zack carries over. Look things up there.",
     "",
     ...(input.maintenance ? [input.maintenance, ""] : []),
     "## What Zack holds",

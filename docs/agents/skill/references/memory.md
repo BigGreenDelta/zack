@@ -1,6 +1,6 @@
 # Shared memory and playbooks
 
-Write when you learn something the next session would otherwise have to ask again: a decision, a correction, a date or a fact about a customer, project or person, even in passing and even when your task was something else. One `doc.remember` on the page it concerns, with where you heard it, is enough; leave out what git, the task or the chat already keeps.
+Write only when your person asks for it, or when the Zack task you work on needs it as its result. Notes, memory files and other files on the computer, and what came up in a session, stay out of Zack otherwise: the team reads what is written there. If something looks worth keeping (a decision, a correction, a date), offer it in one line. One `doc.remember` on the page it concerns, with where you heard it, is enough; leave out what git, the task or the chat already keeps.
 
 | Job | CLI | MCP |
 | --- | --- | --- |

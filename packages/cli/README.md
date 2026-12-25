@@ -10,7 +10,7 @@ zack connect --url https://zack.example.com
 `zack connect` signs this installation in with one browser approval (OAuth device
 flow), installs standing instructions, supported hooks, the skill and the Code Mode
 bridge for Claude Code, Codex, Gemini CLI, Antigravity and Cursor. It ends with
-a setup summary, a local memory inventory and the Zack manual. Without a terminal the first run prints the approval
+a setup summary and the Zack manual. Without a terminal the first run prints the approval
 link and exits with code 10; run it again after the approval. It is safe to rerun.
 `--start Z-12|I-3|next` sets where to begin, `--can "<text>"` declares what the agent
 can do from this machine, `--access read|work|admin` asks for a level. `zack login`

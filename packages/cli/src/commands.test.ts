@@ -2,7 +2,7 @@ import { manifest } from "@zack/core";
 import { docImportExample } from "@zack/core/rules";
 import { expect, it } from "vitest";
 import { commandExample, commandTree, parseInput } from "./commands.ts";
-import { bringOver } from "./connect-command.ts";
+import { localNotes } from "./connect-command.ts";
 
 const commands = commandTree(manifest);
 const command = (path: string) => {
@@ -53,15 +53,9 @@ it("reads the doc import example and shows it when --input comes in another form
     );
 });
 
-it("tells a connecting agent that a working preference comes over, with the import it runs", () => {
-  const lines = bringOver(
-    [{ path: "/home/a/.claude/CLAUDE.md", bytes: 900, date: "2026-12-08" }],
-    ["doc.import"],
-  ).join("\n");
-  expect(lines).toContain(
-    "A working preference of your person (how they want answers, how they work) is for their other agents too: it comes over.",
-  );
-  expect(lines).toContain(docImportExample());
+it("tells a connecting agent that local notes stay here unless the person asks", () => {
+  expect(localNotes).toContain("stay on this computer");
+  expect(localNotes).toContain("only when your person asks");
 });
 
 it("gives a working request example with two choices, a matching recommendation and a future deadline", async () => {

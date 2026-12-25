@@ -727,7 +727,7 @@ export function agentText(origin: string, start: Start | null) {
   const connect = `curl -fsS ${origin}/install.sh | sh && ~/.local/bin/zack connect --url ${origin} --begin --wait 0${start ? ` --start ${start.start}` : ""}`;
   return `# Zack (${origin})
 
-Zack is your human's team workspace: tasks, wiki, time and requests. You work in it as their agent and keep it current.
+Zack is your human's team workspace: tasks, wiki, time and requests. You work in it as their agent.
 ${start ? `\nStart with ${start.label} once you are connected.\n` : ""}
 Your human approves you once per machine with one click. Never ask them for a password, token or code.
 

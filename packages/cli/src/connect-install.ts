@@ -27,14 +27,7 @@ import {
 } from "./connect-ledger.ts";
 import { embeddedVersion } from "./embedded.ts";
 import { rm } from "./home-fs.ts";
-import {
-  antigravityHome,
-  claudeHome,
-  codexHome,
-  cursorHome,
-  geminiHome,
-  type Harness,
-} from "./hook-events.ts";
+import type { Harness } from "./hook-events.ts";
 import {
   hookCache,
   hookIdentityPath,
@@ -474,57 +467,6 @@ export async function inspectConnection(harnesses: Harness[]) {
               ? "Run zack connect."
               : advice,
     });
-  }
-  return result;
-}
-
-export async function localMemoryInventory() {
-  const claude = claudeHome();
-  const codex = codexHome();
-  const gemini = geminiHome();
-  const files = [
-    join(claude, "CLAUDE.md"),
-    join(codex, "AGENTS.md"),
-    join(codex, "AGENTS.override.md"),
-    join(gemini, "GEMINI.md"),
-    ...["memories", "memories_v2"].flatMap((base) =>
-      ["MEMORY.md", "memory_summary.md"].map((file) => join(codex, base, file)),
-    ),
-  ];
-  const entries = async (path: string) =>
-    readdir(path, { withFileTypes: true }).catch(() => []);
-  const addFiles = async (path: string, suffix: RegExp) => {
-    for (const entry of await entries(path))
-      if (
-        entry.isFile() &&
-        suffix.test(entry.name) &&
-        entry.name !== "zack.mdc"
-      )
-        files.push(join(path, entry.name));
-  };
-  await addFiles(join(claude, "rules"), /\.md$/i);
-  await addFiles(join(antigravityHome(), "rules"), /\.md$/i);
-  await addFiles(join(cursorHome(), "rules"), /\.(?:md|mdc)$/i);
-  for (const folder of await entries(join(claude, "projects")))
-    if (folder.isDirectory())
-      await addFiles(join(claude, "projects", folder.name, "memory"), /\.md$/i);
-  for (const folder of await entries(join(gemini, "tmp")))
-    if (folder.isDirectory())
-      files.push(join(gemini, "tmp", folder.name, "memory", "MEMORY.md"));
-  const managed =
-    (await readConnectLedger().catch(() => null))?.entries.filter(
-      ({ id }) => id === "standing block",
-    ) ?? [];
-  const result = [];
-  for (const path of [...new Set(files)].sort()) {
-    const info = await stat(path).catch(() => null);
-    const blockSize = managed.find((entry) => entry.path === path)?.bytes ?? 0;
-    if (info?.isFile() && info.size > blockSize)
-      result.push({
-        path,
-        bytes: info.size - blockSize,
-        date: info.mtime.toISOString().slice(0, 10),
-      });
   }
   return result;
 }

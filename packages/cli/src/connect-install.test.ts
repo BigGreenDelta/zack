@@ -138,7 +138,7 @@ it("installs all five formats and restores every pre-existing file byte for byte
   expect(report.mcp.every(({ state }) => state === "added")).toBe(true);
   const installed = await harnessFiles();
   expect(installed.get(".claude/CLAUDE.md")?.slice(0, 1536)).toContain(
-    "Before finishing, record",
+    "only when your person asks",
   );
   expect(installed.get(".claude/settings.json")).toContain("subagent-start");
   expect(installed.get(".codex/hooks.json")).toContain("PermissionRequest");

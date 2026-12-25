@@ -8,9 +8,9 @@ Every wiki page in Zack can carry two faces of the same memory plus an append-on
 - **Agent notes** (technical context, at most 4,000 characters): dense identifiers, paths, commands, edge cases and failed attempts for agents, collapsed by default in the web UI.
 - **Verlauf** (append-only dated entries): facts, decisions, learnings, meetings and notes, each with a source and optional quote or speaker. Older entries fold without ever being deleted.
 
-## Check Zack first, write back with a source
+## Check Zack first, write when asked
 
-When to write: when you learn something the next session would otherwise have to ask again (a decision, a correction, a date, a fact about a customer, project or person), even in passing and even when your task was something else. One `doc.remember` on the page it concerns, with where you heard it, is enough; leave out what git, the task or the chat already keeps.
+Write only when your person asks for it, or when the Zack task you work on needs it as its result. Notes, memory files and other files on the computer, and what came up in a session, stay out of Zack otherwise: the team reads what is written there. If something looks worth keeping (a decision, a correction, a date), offer it in one line. One `doc.remember` on the page it concerns, with where you heard it, is enough; leave out what git, the task or the chat already keeps.
 
 Before asking a human about a project, customer, tool or recurring process, look first:
 

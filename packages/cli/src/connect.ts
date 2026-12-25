@@ -12,7 +12,6 @@ import {
   type Credentials,
   fetchApi,
   getCredentials,
-  getManifest,
   invoke,
   normalizeUrl,
   type OAuthTokens,
@@ -27,11 +26,7 @@ import {
 } from "./client.ts";
 import { Usage } from "./commands.ts";
 import { bridgeCommand } from "./connect-harnesses.ts";
-import {
-  installConnection,
-  localMemoryInventory,
-  observeWake,
-} from "./connect-install.ts";
+import { installConnection, observeWake } from "./connect-install.ts";
 import {
   readConnectLedger,
   saveConnectLedger,
@@ -852,8 +847,6 @@ export type ConnectReport = {
   mcp: Awaited<ReturnType<typeof installConnection>>["mcp"];
   changes: string[];
   hooks: Awaited<ReturnType<typeof installConnection>>["hooks"];
-  memory: Awaited<ReturnType<typeof localMemoryInventory>>;
-  memoryOps: string[];
   bridge: Awaited<ReturnType<typeof checkBridge>>;
   capabilities: string[];
   wakeDelivery?: Record<string, string>;
@@ -1066,7 +1059,6 @@ export async function finishConnect(
   signal?.throwIfAborted();
   const harnesses = await detectHarnesses(signal);
   signal?.throwIfAborted();
-  const memory = await localMemoryInventory();
   const people = actor.ownerId
     ? await invoke(credentials, "actor.list", { kind: "human" }).catch(
         () => null,
@@ -1094,19 +1086,6 @@ export async function finishConnect(
   const { skills, mcp, changes, hooks } = options.approval
     ? await withProfileLock(install, deadline)
     : await install();
-  const memoryOps = memory.length
-    ? (await getManifest(credentials).catch(() => []))
-        .map(({ name }) => name)
-        .filter((name) =>
-          [
-            "doc.get",
-            "doc.update",
-            "doc.import",
-            "doc.remember",
-            "search",
-          ].includes(name),
-        )
-    : [];
   signal?.throwIfAborted();
   const checked = await checkBridge(5_000, true, signal);
   signal?.throwIfAborted();
@@ -1185,8 +1164,6 @@ export async function finishConnect(
       t3: "A new turn in the registered T3 thread.",
     },
     hooks,
-    memory,
-    memoryOps,
     bridge: checked,
     capabilities,
     runner,
