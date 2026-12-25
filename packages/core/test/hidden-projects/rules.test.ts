@@ -109,6 +109,8 @@ it("tells view from edit", async () => {
         `update ours_group_project set level = 'edit' where project_id = '${w.management.project}'`,
       ),
     );
+    // These rights came by SQL, not by the call that follows.
+    await tx.execute(sql`select set_config('zack.rights', '', true)`);
     await callOp(tom, "task.update", { id: task, title: "Changed" });
     await tx.execute(
       sql.raw(`delete from ours_group_member where actor_id = '${w.tom.id}'`),

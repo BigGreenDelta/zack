@@ -1,4 +1,5 @@
 import { eq, type SQLWrapper, sql } from "drizzle-orm";
+import { visibleGroupEvent } from "../acl/rights.ts";
 import { agentSignal, event, keyBundle, request, task } from "../db/schema.ts";
 import { conflict, forbidden } from "../errors.ts";
 import type { OpContext } from "./define.ts";
@@ -222,7 +223,7 @@ export function visibleRequestEvent(
     (ctx.actor.kind === "human" ? ctx.actor.id : ctx.actor.ownerId) ?? "";
   const othersPersonal = (name: SQLWrapper, owner: SQLWrapper) =>
     sql`((${name}) = ('personal-' || (${owner})) and (${owner}) <> ${person})`;
-  return sql<boolean>`not exists (
+  return sql<boolean>`${visibleGroupEvent(ctx)} and not exists (
       select 1
       from jsonb_array_elements(${changes}) as change
       cross join lateral (

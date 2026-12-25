@@ -66,6 +66,8 @@ async function room(tx: Tx, slug: string, closed = true) {
     await tx.execute(
       sql`insert into ours_group_project select g.id, p.id, 'edit' from ours_group g, project p where g.name = 'Founders' and p.slug = ${slug}`,
     );
+  // These rights are the state before the test, not part of its writes.
+  await tx.execute(sql`select set_config('zack.rights', '', true)`);
   const asset = (await callOp(founder, "asset.create", {
     title: "Onyxwort asset",
     kind: "produkt",

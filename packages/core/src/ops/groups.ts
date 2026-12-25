@@ -1,4 +1,4 @@
-import { and, asc, eq, isNull, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, isNull, or, sql } from "drizzle-orm";
 import { z } from "zod";
 import {
   openToEveryone,
@@ -158,13 +158,23 @@ const list = defineOp({
           handle: s.actor.handle,
           name: s.actor.name,
           owner: sql<boolean>`${s.actor.role} = 'owner'`,
+          /** Only listed while in a group: can be taken out, not put in. */
+          disabled: sql<boolean>`${s.actor.disabledAt} is not null`,
         })
         .from(s.actor)
         .where(
           and(
             eq(s.actor.kind, "human"),
             isNull(s.actor.removedAt),
-            isNull(s.actor.disabledAt),
+            or(
+              isNull(s.actor.disabledAt),
+              inArray(
+                s.actor.id,
+                ctx.db
+                  .select({ id: ours.groupMember.actorId })
+                  .from(ours.groupMember),
+              ),
+            ),
           ),
         )
         .orderBy(asc(s.actor.name)),

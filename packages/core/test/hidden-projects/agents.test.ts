@@ -226,7 +226,8 @@ it("covers subprojects, and follows a project that moves", async () => {
       projects: [edit(regular)],
     });
     expect(await slugs(tx, w.agentB)).toEqual(["inner", regular]);
-    await call(w.founder, "project.update", {
+    // Tom no longer sees it there, so this move is the owner's.
+    await call(w.boss, "project.update", {
       slug: "inner",
       parent: management,
     });
@@ -368,4 +369,25 @@ it("changes nothing while the rules are switched off", async () => {
   } finally {
     vi.unstubAllEnvs();
   }
+});
+
+it("lets a member move a project in and out of an agent's projects", async () => {
+  await takenBack(async (tx) => {
+    const call = caller(tx);
+    for (const slug of ["plan-top", "plan-low"])
+      await call(w.boss, "project.create", { slug, name: slug });
+    const agent = await w.connect(
+      w.founder,
+      { name: "Alpha", projects: [edit("plan-top")] },
+      tx,
+    );
+    // Everybody sees both, so no person's view changes: not the owner's matter.
+    await call(w.tom, "project.update", {
+      slug: "plan-low",
+      parent: "plan-top",
+    });
+    expect(await slugs(tx, agent)).toEqual(["plan-low", "plan-top"]);
+    await call(w.tom, "project.update", { slug: "plan-low", parent: null });
+    expect(await slugs(tx, agent)).toEqual(["plan-top"]);
+  });
 });

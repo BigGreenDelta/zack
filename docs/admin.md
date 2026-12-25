@@ -75,5 +75,6 @@ person sees, or only the projects its person chose for it: `me` then lists
 them under `projects`, with view or edit. It writes only there. People choose
 with `access.projects` and `access.limit`, or in the browser under Agents.
 A hidden project answers as if it did not exist. A write that
-would show a hidden project to everyone is refused and names the projects;
-only the owner can repeat it with `openToEveryone`.
+would show a hidden project, or a task or page from one, to everyone is refused
+and names the projects; only the owner can repeat it with `openToEveryone`.
+Moving a project so that other people see it than before is also for the owner.
