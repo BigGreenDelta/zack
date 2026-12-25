@@ -138,7 +138,6 @@ export function useWikiActions() {
       project?: string | null;
       open?: boolean;
     } = {}) => {
-      const slugTitle = title === newDocTitle ? "neue-seite" : title;
       const docs = client.getQueryData(docsQuery.queryKey) ?? [];
       const taken = new Set(docs.map((doc) => doc.slug));
       const parentId = parent
@@ -159,8 +158,8 @@ export function useWikiActions() {
         // Archived pages keep their address: a clash tries the next number.
         const slug =
           attempt < 3
-            ? freeSlug(slugTitle, taken)
-            : `${freeSlug(slugTitle, taken)}-${Math.random().toString(36).slice(2, 6)}`;
+            ? freeSlug(title, taken)
+            : `${freeSlug(title, taken)}-${Math.random().toString(36).slice(2, 6)}`;
         try {
           const doc = await op("doc.create", {
             slug,

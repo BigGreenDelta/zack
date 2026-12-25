@@ -3,10 +3,13 @@ import { expect, it, vi } from "vitest";
 import { LanguageProvider } from "../i18n";
 import { useWikiActions } from "./actions";
 
-const { op } = vi.hoisted(() => ({
+const { op, workspace } = vi.hoisted(() => ({
+  workspace: { language: "de" },
   op: vi.fn(async () => ({ slug: "neue-seite" })),
 }));
-vi.mock("../shell/data", () => ({ useWorkspaceLanguage: () => "de" }));
+vi.mock("../shell/data", () => ({
+  useWorkspaceLanguage: () => workspace.language,
+}));
 vi.mock("../lib/api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../lib/api")>()),
   op,
@@ -50,5 +53,21 @@ it("writes the original untitled payload in English and retains explicitly typed
       title: "Aster field notes",
       slug: "aster-field-notes",
     }),
+  );
+});
+
+it("gives an untitled page in an English workspace an English address", async () => {
+  workspace.language = "en";
+  op.mockClear();
+  ready.mockClear();
+  renderToStaticMarkup(
+    <LanguageProvider language="en">
+      <CaptureActions />
+    </LanguageProvider>,
+  );
+  await ready.mock.calls[0][0].create({ open: false });
+  expect(op).toHaveBeenCalledWith(
+    "doc.create",
+    expect.objectContaining({ title: "New page", slug: "new-page" }),
   );
 });

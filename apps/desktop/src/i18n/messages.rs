@@ -9667,7 +9667,7 @@ pub fn mail_sign_in_subject_in(l: Lang) -> &'static str { match l { Lang::En => 
 pub fn mail_sign_in_subject() -> &'static str { mail_sign_in_subject_in(lang()) }
 pub fn meeting_content_discussed_again_in(l: Lang) -> &'static str { match l { Lang::En => "Discussed again.", Lang::De => "Erneut besprochen." } }
 pub fn meeting_content_discussed_again() -> &'static str { meeting_content_discussed_again_in(lang()) }
-pub fn memory_upkeep_approval_note_in(l: Lang) -> &'static str { match l { Lang::En => "Tasks, wiki Stand/notes edits and duplicate merges wait for your approval; sourced single facts in the wiki stay allowed.", Lang::De => "Aufgaben, Änderungen an Wiki-Stand/Notizen und Zusammenführungen warten auf deine Freigabe; belegte Einzelfakten im Wiki bleiben erlaubt." } }
+pub fn memory_upkeep_approval_note_in(l: Lang) -> &'static str { match l { Lang::En => "Tasks, edits to wiki summaries and notes, and duplicate merges wait for your approval; sourced single facts in the wiki stay allowed.", Lang::De => "Aufgaben, Änderungen an Wiki-Stand/Notizen und Zusammenführungen warten auf deine Freigabe; belegte Einzelfakten im Wiki bleiben erlaubt." } }
 pub fn memory_upkeep_approval_note() -> &'static str { memory_upkeep_approval_note_in(lang()) }
 pub fn memory_upkeep_areas_body_in(l: Lang) -> &'static str { match l { Lang::En => "Time, Wiki, Ideas and Agent execution are recommended; you can turn the rest off in Settings.", Lang::De => "Zeit, Wiki, Ideen und Agent-Ausführung sind empfohlen, die übrigen kannst du in den Einstellungen ausschalten." } }
 pub fn memory_upkeep_areas_body() -> &'static str { memory_upkeep_areas_body_in(lang()) }

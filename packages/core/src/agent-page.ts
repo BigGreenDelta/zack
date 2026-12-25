@@ -36,12 +36,12 @@ const seeds = {
   },
   en: {
     title: "For agents",
-    standMd: `How this team works with agents. Every agent gets this Stand at the start of each session; anyone in the team may change it.
+    standMd: `How this team works with agents. Every agent gets this summary at the start of each session; anyone in the team may change it.
 
 - Customers and projects are called what Zack calls them; search before you add a new name.
 - Promises to customers are decisions: record them on the customer's page with their source.
 - What was only said in chat goes into Zack before the session ends.`,
-    bodyMd: `The Stand above is what every agent reads (up to 1,800 characters). Link pages there that agents should read when relevant; background and examples belong here.
+    bodyMd: `The summary above is what every agent reads (up to 1,800 characters). Link pages there that agents should read when relevant; background and examples belong here.
 `,
   },
 } as const;
