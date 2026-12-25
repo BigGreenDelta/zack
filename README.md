@@ -59,7 +59,7 @@ Printing mails to the log (`ZACK_MAIL_LOG=1` in `compose.yml`) works only while 
 
 ## Connect an agent
 
-Open **Agents**, select **Copy prompt** and paste it into your agent. Approve the connection in your browser. The agent sets up the Zack skill, MCP server and, on your own computer, a background worker. [How connecting works](docs/connect.md).
+Open **Agents**, select **Copy prompt** and paste it into your agent. Approve the connection in your browser. The agent sets up the Zack skill and MCP server. A [background worker](docs/runner.md) is separate and off until you start its container. [How connecting works](docs/connect.md).
 
 You can also connect directly through MCP, the command line or HTTP.
 

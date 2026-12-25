@@ -91,7 +91,12 @@ import {
 import { runConnected } from "./managed-runner.ts";
 import { importOutline } from "./outline.ts";
 import { chatUsage, runChatCommand } from "./relay-command.ts";
-import { manageRunner } from "./runner-service.ts";
+import {
+  inWorkerContainer,
+  requireWorkerContainer,
+  workerContainerHint,
+} from "./runner-container.ts";
+import { manageRunner, runnerInstalled } from "./runner-service.ts";
 import { getCredential } from "./secrets.ts";
 import { signalReference, wakeMessage } from "./session-wake.ts";
 import { runSkillsCommand } from "./skills-command.ts";
@@ -842,6 +847,12 @@ Example: ${builtin.example}`);
   if (first === "runner") {
     const [action, ...flags] = inputArgs;
     if (action === "start" && (!flags.length || flags.join(" ") === "--once")) {
+      // A service from an earlier version ends well here: a failure would
+      // make the service manager start it again and again.
+      if (!inWorkerContainer() && (await runnerInstalled())) {
+        print({ state: "refused" }, workerContainerHint, [], json);
+        return;
+      }
       const data = await untilStopped((signal) =>
         runConnected(signal, flags.includes("--once")),
       );
@@ -940,6 +951,7 @@ Example: ${builtin.example}`);
     return;
   }
   if (first === "work") {
+    if (!inputArgs.includes("--dry-run")) requireWorkerContainer();
     const data = await untilStopped((signal) =>
       work(credentials, inputArgs, signal),
     );

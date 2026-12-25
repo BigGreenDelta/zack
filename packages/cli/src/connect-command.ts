@@ -60,7 +60,7 @@ export async function connectCommand(
       }
     : undefined;
   const finishCommand = (origin: string, code: string) =>
-    `zack --profile ${profile()} ${command} --url "${origin}" --finish ${code}${flags.runner ? "" : " --no-runner"}`;
+    `zack --profile ${profile()} ${command} --url "${origin}" --finish ${code}`;
   const retrySetup = (error: unknown) => {
     if (
       !flags.url ||
@@ -133,7 +133,7 @@ Do not ask for a token, password or code, and do not retry with the same link.`)
   if (result.state === "pending") {
     const wait =
       flags.resume && flags.wait !== undefined ? ` --wait ${flags.wait}` : "";
-    const followup = `zack --profile ${profile()} ${command} --url "${result.origin}" --resume ${result.code}${wait}${flags.runner ? "" : " --no-runner"}`;
+    const followup = `zack --profile ${profile()} ${command} --url "${result.origin}" --resume ${result.code}${wait}`;
     const message = flags.resume
       ? "Still waiting for Zack approval."
       : `Approve the connection in Zack: ${result.link}`;
@@ -208,7 +208,6 @@ Show the link in a progress message now, then run \`${followup}\` immediately. C
   try {
     report = await finishConnect(result, {
       start: flags.start,
-      runner: flags.runner,
       approval: flags.finish,
       budget,
     });
@@ -266,17 +265,7 @@ Show the link in a progress message now, then run \`${followup}\` immediately. C
       : report.bridge.timedOut
         ? "Check deferred: run zack doctor to verify the MCP bridge."
         : `Check FAILED: zack mcp · ${report.bridge.detail}`,
-    ...Object.entries(report.wakeDelivery ?? {})
-      .filter(
-        ([h]) =>
-          h in report.hooks || (h === "t3" && process.env.T3CODE_THREAD_ID),
-      )
-      .map(([h, description]) => `Wake (${h}): ${description}`),
-    `Runner: ${report.runner.state} · ${report.runner.detail}${
-      report.runner.state === "skipped" || report.runner.state === "failed"
-        ? " Leave it: set up no runner or service by hand and file no task for it; say so in your reply, and your human can run zack runner install later."
-        : ""
-    }`,
+    `Runner: ${report.runner.detail} Set up no runner or service yourself.`,
     `Can: ${report.capabilities.join(", ") || "nothing declared"} (add with --can "<text>"; your human edits it under Agents).`,
     "",
     `Tell your human: ${tell}`,

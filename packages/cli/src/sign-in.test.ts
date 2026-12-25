@@ -172,6 +172,7 @@ function zack(...args: string[]) {
       XDG_STATE_HOME: join(home, "state"),
       ZACK_KEYCHAIN: "off",
       ZACK_TEST_HOME: process.env.ZACK_TEST_HOME,
+      ZACK_RUNNER_CONTAINER: process.env.ZACK_RUNNER_CONTAINER,
     },
   });
   let out = "";

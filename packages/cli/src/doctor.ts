@@ -18,6 +18,7 @@ import { readConnectLedger } from "./connect-ledger.ts";
 import { desktopChecks } from "./desktop-runner.ts";
 import { embeddedVersion as zackVersion } from "./embedded.ts";
 import { lastHookFailure } from "./hook-runtime.ts";
+import { inWorkerContainer, workerContainerHint } from "./runner-container.ts";
 import { inspectRunner } from "./runner-service.ts";
 import { inspectSkillSet } from "./skill-set.ts";
 import { runnerConfig, workerHome } from "./worker-config.ts";
@@ -74,7 +75,9 @@ export async function doctor() {
           ? "It continues by itself once this agent is connected again."
           : runner.running
             ? undefined
-            : "Check the service manager and run zack runner install to start it.",
+            : inWorkerContainer()
+              ? "Check the container and start it again."
+              : workerContainerHint,
     });
     for (const problem of local?.updateProblems ?? []) {
       checks.push({

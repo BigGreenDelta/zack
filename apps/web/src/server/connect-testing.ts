@@ -256,8 +256,7 @@ export function zack(
         HOME: home,
         XDG_CONFIG_HOME: join(home, ".config"),
         ZACK_KEYCHAIN: "off",
-        // A test must not install a service on the machine running it.
-        ZACK_RUNNER: "off",
+        ZACK_RUNNER_CONTAINER: process.env.ZACK_RUNNER_CONTAINER,
         ZACK_TEST_HOME: process.env.ZACK_TEST_HOME,
         ZACK_REAL_HARNESS_TEST: process.env.ZACK_REAL_HARNESS_TEST,
         ...extra,
@@ -311,14 +310,13 @@ export async function startApproval(
     start,
     "--wait",
     "0",
-    "--no-runner",
     "--json",
     ...extra,
   ]);
   expect(result.code, result.out).toBe(10);
   const { data, next } = resultBody(result.out);
   expect(next).toEqual([
-    `zack --profile ${profile} connect --url "${origin}" --resume ${data.code} --no-runner`,
+    `zack --profile ${profile} connect --url "${origin}" --resume ${data.code}`,
   ]);
   expect(new URL(data.link).searchParams.get("user_code")).toBe(data.code);
   return data.code as string;
@@ -335,7 +333,6 @@ export const resume = (profile: string, code: string, wait = "0") =>
       code,
       "--wait",
       wait,
-      "--no-runner",
       "--json",
     ],
     { ZACK_URL: "https://other.example.test" },
@@ -344,7 +341,6 @@ export const finish = (
   profile: string,
   code: string,
   extra: Record<string, string> = {},
-  runner = false,
 ) =>
   zack(
     [
@@ -356,7 +352,6 @@ export const finish = (
       "--finish",
       code,
       "--json",
-      ...(runner ? [] : ["--no-runner"]),
     ],
     { ZACK_URL: "https://other.example.test", ...extra },
   );

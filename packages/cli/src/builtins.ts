@@ -3,7 +3,7 @@ import type { ManifestEntry } from "@zack/core/contract";
 export const builtins = {
   connect: {
     usage:
-      "connect [--url <origin>] [--start Z-12|I-3|next] [--can <text>]... [--access read|work|admin] [--name <text>] [--wait <s>] [--begin | --resume <code> | --finish <code> | --new] [--no-runner] | connect --remove",
+      "connect [--url <origin>] [--start Z-12|I-3|next] [--can <text>]... [--access read|work|admin] [--name <text>] [--wait <s>] [--begin | --resume <code> | --finish <code> | --new] | connect --remove",
     summary:
       "Connect this agent after one browser approval, then install its standing instructions, hooks, skill and MCP.",
     example: "zack connect --url https://zack.example.com",
@@ -95,8 +95,9 @@ export const builtins = {
   runner: {
     usage:
       "runner install | status | remove | start [--once] | desktop-stop | desktop-resume",
-    summary: "Run an agent worker as a per-user background service.",
-    example: "zack runner install",
+    summary:
+      "Run an agent worker, in its container only. It can reach what the container holds: all task folders, the credentials you pass in and the network.",
+    example: "zack runner start",
   },
   run: {
     usage: "run [<file>|-] [--dry-run] [--json]",

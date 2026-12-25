@@ -21,7 +21,7 @@ export const de = (h: Helpers) => ({
   "agentsConnect.prompt": (p: { origin: string | number }) => `Verbinde dich mit Zack (${p.origin}). Ich bestätige dich einmal im Browser.
 Mit einer Unix-Shell führ \`curl -fsS ${p.origin}/install.sh | sh && ~/.local/bin/zack connect --url ${p.origin} --begin --wait 0\` aus.
 Wenn Zack einen Bestätigungslink ausgibt, zeig ihn mir sofort in einer Fortschrittsnachricht. Bleib im selben Turn und führ den ausgegebenen Folgebefehl mit \`~/.local/bin/zack\` aus. Übernimm Profil, URL und Bestätigungscode. Führ jeden neuen Folgebefehl aus, den Zack ausgibt. Bei kurzen Shell-Zeitlimits ergänze \`--wait 0\` bei der Bestätigungsabfrage und lass fünf Sekunden zwischen Abfragen. Führ nach meinem Klick den ausgegebenen Einrichtungsbefehl aus.
-Unter Windows oder ohne Shell lies ${p.origin}/setup.md. Richte auf meinem Rechner auch den Runner ein. Frag nie nach einem Passwort, Token oder Code. Sag mir am Ende, ob die Verbindung steht. Wenn der Link abläuft, sag mir einmal, wie ich einen neuen bekomme, und hör auf.`,
+Unter Windows oder ohne Shell lies ${p.origin}/setup.md. Frag nie nach einem Passwort, Token oder Code. Sag mir am Ende, ob die Verbindung steht. Wenn der Link abläuft, sag mir einmal, wie ich einen neuen bekomme, und hör auf.`,
   "agentsConnect.quickHint": "Danach meldest du dich einmal im Browser an. In Claude Code: /mcp, dann zack wählen.",
   "agentsConnect.quickTitle": "Direkt verbinden",
   "agentsConnect.replacesConnection": "Diese Freigabe ersetzt die bestehende Verbindung, sobald der Agent sich verbindet.",

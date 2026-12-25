@@ -15,6 +15,7 @@ import { withConnectLock } from "./connect-ledger.ts";
 import { desktopChecks, desktopPausedPath } from "./desktop-runner.ts";
 import { mkdir, rm, writeFile } from "./home-fs.ts";
 import type { RunnerStatus } from "./managed-runner.ts";
+import { requireWorkerContainer } from "./runner-container.ts";
 import { runnerConfig, serviceStatePath, workerHome } from "./worker-config.ts";
 
 const exec = promisify(execFile);
@@ -47,6 +48,7 @@ const environment = (): Record<string, string> =>
       "XDG_STATE_HOME",
       "ZACK_RUNNER_CONFIG",
       "NODE_EXTRA_CA_CERTS",
+      "ZACK_RUNNER_CONTAINER",
     ]
       .flatMap((key) => (process.env[key] ? [[key, process.env[key]]] : []))
       .concat([["ZACK_PROFILE", profile()]]),
@@ -381,6 +383,7 @@ export async function manageRunner(
   }
   if (action !== "install")
     throw new Usage("Use zack runner install, remove, status or start.");
+  requireWorkerContainer();
   if (
     !saved &&
     (process.env.ZACK_TOKEN ||

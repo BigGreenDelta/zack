@@ -2,6 +2,8 @@
 
 Connected machines keep the Zack-owned hooks of their installed CLI current. The CLI itself never updates on its own: `zack update` shows the installed and the offered version and changes it after a yes. Your person decides when; an older CLI works on. An installation without a runner keeps using `zack wait`.
 
+The background worker is off unless your person starts it, and it runs only in its container. Never install or start one yourself.
+
 
 | Task | CLI | MCP |
 | --- | --- | --- |

@@ -44,6 +44,7 @@ import { KeychainUnavailable } from "./keychain.ts";
 import { executableClaim, streamEvents, update } from "./local.ts";
 import { redact } from "./outline-markdown.ts";
 import { outputTail } from "./output-tail.ts";
+import { requireWorkerContainer } from "./runner-container.ts";
 import { runnerInstalled } from "./runner-service.ts";
 import {
   localWakeExecutable,
@@ -220,6 +221,7 @@ export async function runConnected(
   once = false,
   pollMs = 5_000,
 ) {
+  requireWorkerContainer();
   let status: RunnerStatus | undefined;
   const mark = async (state: string) => {
     if (

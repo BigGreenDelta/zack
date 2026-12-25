@@ -62,6 +62,8 @@ from earlier imports. Review the `--dry-run` redaction locations before importin
 
 ## Run assigned tasks
 
+This works only in the [worker container](../../docs/runner.md#worker-container); elsewhere only `--dry-run` runs.
+
 Sign in with an **agent** token and map each project slug to a local repository.
 The runner picks ready easy tasks from these projects. Run it from any directory.
 

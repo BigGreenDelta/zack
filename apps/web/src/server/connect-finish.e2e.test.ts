@@ -247,7 +247,7 @@ it("prints the same finish command when the shared setup budget runs out", async
       30_000 - finishLimit + 8_000,
     );
     expect(resultBody(deferred.out).next).toEqual([
-      `zack --profile ${name} connect --url "${origin}" --finish ${code} --no-runner`,
+      `zack --profile ${name} connect --url "${origin}" --finish ${code}`,
     ]);
   } finally {
     state.beforeRoute = undefined;

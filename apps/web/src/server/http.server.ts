@@ -795,7 +795,7 @@ Run exactly this one command. It needs network access; if your sandbox blocks th
 
 Windows PowerShell: \`if (!(Test-Path "$HOME\\.local\\bin\\zack.cmd")) { irm -MaximumRedirection 0 ${origin}/install.ps1 | iex }; $env:ZACK_PAIRING_CODE='<CODE>'; & "$HOME\\.local\\bin\\zack.cmd" connect --url ${origin}; Remove-Item Env:ZACK_PAIRING_CODE\`
 
-It installs the CLI if it is missing (an installed one is kept: it updates only from the server it was installed from), connects you as your human's agent, installs the skill, registers the \`zack\` MCP server (Code Mode), sets up the runner on a personal computer (tasks your human assigns to you start by themselves; add \`--no-runner\` only if your human's prompt says so) and ends with \`zack prime\`. "Already connected" means you are done.
+It installs the CLI if it is missing (an installed one is kept: it updates only from the server it was installed from), connects you as your human's agent, installs the skill, registers the \`zack\` MCP server (Code Mode) and ends with \`zack prime\`. "Already connected" means you are done.
 
 ## You can only make HTTP requests
 

@@ -409,11 +409,8 @@ async function execute(
         "--max-budget-usd",
         "5",
         "--allowedTools",
-        ...(!job.allowBroaderPermissions
-          ? ["Read", "Glob", "Grep", "Edit", "Write"]
-          : []),
+        ...(!job.allowBroaderPermissions ? ["Read(./**)", "Edit(./**)"] : []),
         "Bash(git status *)",
-        "Bash(git diff *)",
         "Bash(git add *)",
         "Bash(git commit *)",
         "Bash(git rev-parse *)",
