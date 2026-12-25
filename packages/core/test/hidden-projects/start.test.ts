@@ -162,14 +162,12 @@ describe.skipIf(!admin)("a start on an existing database", () => {
 
           // Back to the version before, which writes on, and forward again.
           await startBefore(url);
-          await db
-            .insert(s.task)
-            .values({
-              title: "Written before",
-              projectId: project.id,
-              creatorId: tom.id,
-              status: "todo",
-            });
+          await db.insert(s.task).values({
+            title: "Written before",
+            projectId: project.id,
+            creatorId: tom.id,
+            status: "todo",
+          });
           await connection.migrate();
           await db.execute(
             sql`with g as (insert into ours_group (name) values ('Founders') returning id) insert into ours_group_project select g.id, ${project.id}, 'edit' from g`,
