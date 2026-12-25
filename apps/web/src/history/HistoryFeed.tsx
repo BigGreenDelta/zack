@@ -109,8 +109,11 @@ const Entry = memo(function Entry({
     event.entity !== "agent_run" &&
     event.entity !== "source";
   // An automatic entry says so itself.
-  const via =
-    !automatic && viaKey[event.via] ? t(viaKey[event.via]) : undefined;
+  const via = event.through
+    ? t("botToken.through", { name: event.through })
+    : !automatic && viaKey[event.via]
+      ? t(viaKey[event.via])
+      : undefined;
   const owner = event.forOwnerId && actors.byId.get(event.forOwnerId)?.name;
   const delegation =
     event.forOwnerId &&

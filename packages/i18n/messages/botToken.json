@@ -1,0 +1,62 @@
+{
+  "botToken.scope": {
+    "en": "What may it do?",
+    "de": "Was darf der Token?"
+  },
+  "botToken.all": {
+    "en": "Everything I may do",
+    "de": "Alles, was ich darf"
+  },
+  "botToken.allDetail": {
+    "en": "For your own scripts. Works until you revoke it.",
+    "de": "Für deine eigenen Skripte. Gilt, bis du ihn widerrufst."
+  },
+  "botToken.inbox": {
+    "en": "Only my inbox",
+    "de": "Nur meine Inbox"
+  },
+  "botToken.inboxDetail": {
+    "en": "For a chat bot. It reads your inbox and answers in your name. It cannot see passwords or keys, or release them.",
+    "de": "Für einen Chat-Bot. Er liest deine Inbox und antwortet in deinem Namen. Passwörter und Schlüssel kann er weder sehen noch freigeben."
+  },
+  "botToken.ends": {
+    "en": "Ends after",
+    "de": "Endet nach"
+  },
+  "botToken.month": {
+    "en": "30 days",
+    "de": "30 Tagen"
+  },
+  "botToken.quarter": {
+    "en": "90 days",
+    "de": "90 Tagen"
+  },
+  "botToken.year": {
+    "en": "1 year",
+    "de": "1 Jahr"
+  },
+  "botToken.until": {
+    "en": "Only the inbox, until {date}",
+    "de": "Nur die Inbox, bis {date}"
+  },
+  "botToken.ended": {
+    "en": "Only the inbox, ended on {date}",
+    "de": "Nur die Inbox, beendet am {date}"
+  },
+  "botToken.once": {
+    "en": "The token is shown only once. Put it in your bot's settings, never in a chat.",
+    "de": "Der Token wird nur jetzt angezeigt. Trag ihn in den Einstellungen deines Bots ein, nie in einem Chat."
+  },
+  "botToken.end": {
+    "en": "End now",
+    "de": "Jetzt beenden"
+  },
+  "botToken.endLabel": {
+    "en": "End “{name}” now",
+    "de": "„{name}“ jetzt beenden"
+  },
+  "botToken.through": {
+    "en": "through “{name}”",
+    "de": "über „{name}“"
+  }
+}

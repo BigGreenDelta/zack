@@ -9,6 +9,7 @@ import { FieldMessage, Input } from "../ui/Input";
 import { IconCheck, IconCopy, IconKey, IconPlus } from "../ui/icons";
 import { toast } from "../ui/Toast";
 import { parseTime } from "../wiki/model";
+import { type TokenDays, TokenEnd, TokenScope } from "./BotToken";
 import { useCopy } from "./copy";
 import { tokensQuery } from "./queries";
 
@@ -28,16 +29,22 @@ export function Tokens({ actor }: { actor?: string }) {
   const client = useQueryClient();
   const { data: tokens } = useQuery(tokensQuery(actor));
   const [adding, setAdding] = useState(false);
-  const [fresh, setFresh] = useState<{ id: string; token: string } | null>(
-    null,
-  );
+  const [fresh, setFresh] = useState<{
+    id: string;
+    token: string;
+    bot: boolean;
+  } | null>(null);
   const refresh = () =>
     client.invalidateQueries({ queryKey: opKey("token.list") });
 
   return (
     <div className="flex flex-col">
       {fresh && (
-        <SecretOnce token={fresh.token} onDone={() => setFresh(null)} />
+        <SecretOnce
+          token={fresh.token}
+          bot={fresh.bot}
+          onDone={() => setFresh(null)}
+        />
       )}
       <ul className="flex flex-col">
         {tokens?.map((token) => (
@@ -48,6 +55,7 @@ export function Tokens({ actor }: { actor?: string }) {
             <IconKey size={14} className="shrink-0 text-text-2" />
             <span className="min-w-0 flex-1 truncate text-meta font-medium text-text">
               {token.name}
+              {token.expiresAt && <TokenEnd expiresAt={token.expiresAt} />}
             </span>
             <code className="font-mono text-[12px] text-text-3 max-sm:hidden">
               {token.prefix}…
@@ -62,6 +70,7 @@ export function Tokens({ actor }: { actor?: string }) {
             </span>
             <Revoke
               name={token.name}
+              atOnce={!!token.expiresAt}
               onConfirm={async () => {
                 try {
                   await op("token.revoke", { id: token.id });
@@ -78,14 +87,16 @@ export function Tokens({ actor }: { actor?: string }) {
       </ul>
       {adding ? (
         <NewToken
+          own={!actor}
           onCancel={() => setAdding(false)}
-          onCreate={async (name) => {
+          onCreate={async (name, days) => {
             const created = await op("token.create", {
               name,
               ...(actor ? { actor } : {}),
+              ...(days ? { only: "inbox", days } : {}),
             });
             setAdding(false);
-            setFresh({ id: created.id, token: created.token });
+            setFresh({ id: created.id, token: created.token, bot: !!days });
             void refresh();
           }}
         />
@@ -105,9 +116,12 @@ export function Tokens({ actor }: { actor?: string }) {
 
 function Revoke({
   name,
+  atOnce,
   onConfirm,
 }: {
   name: string;
+  /** A token for a bot ends with one click; a new one is quickly made. */
+  atOnce: boolean;
   onConfirm: () => Promise<void>;
 }) {
   const t = useT();
@@ -124,37 +138,50 @@ function Revoke({
       variant={armed ? "danger" : "ghost"}
       disabled={busy}
       aria-label={t(
-        armed ? "webAgents.revokeConfirmLabel" : "webAgents.revokeLabel",
+        atOnce
+          ? "botToken.endLabel"
+          : armed
+            ? "webAgents.revokeConfirmLabel"
+            : "webAgents.revokeLabel",
         { name },
       )}
       onBlur={() => setArmed(false)}
       onClick={async () => {
-        if (!armed) return setArmed(true);
+        if (!armed && !atOnce) return setArmed(true);
         setBusy(true);
         await onConfirm();
         setBusy(false);
         setArmed(false);
       }}
       className={
-        armed
+        armed || atOnce
           ? undefined
           : "opacity-0 group-hover:opacity-100 focus-visible:opacity-100 pointer-coarse:opacity-100"
       }
     >
-      {t(armed ? "webAgents.reallyRevoke" : "webAgents.revoke")}
+      {t(
+        atOnce
+          ? "botToken.end"
+          : armed
+            ? "webAgents.reallyRevoke"
+            : "webAgents.revoke",
+      )}
     </Button>
   );
 }
 
 function NewToken({
+  own,
   onCreate,
   onCancel,
 }: {
-  onCreate: (name: string) => Promise<void>;
+  own: boolean;
+  onCreate: (name: string, days: TokenDays) => Promise<void>;
   onCancel: () => void;
 }) {
   const t = useT();
   const [name, setName] = useState("");
+  const [days, setDays] = useState<TokenDays>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const submit = async (event: FormEvent) => {
@@ -163,7 +190,7 @@ function NewToken({
     setBusy(true);
     setError(null);
     try {
-      await onCreate(name.trim());
+      await onCreate(name.trim(), days);
     } catch (failure) {
       setError(errorText(failure));
     } finally {
@@ -199,18 +226,30 @@ function NewToken({
         </Button>
       </div>
       <FieldMessage>{error}</FieldMessage>
+      {own && <TokenScope value={days} onChange={setDays} />}
     </form>
   );
 }
 
 /** The new token, shown exactly once. */
-function SecretOnce({ token, onDone }: { token: string; onDone: () => void }) {
+function SecretOnce({
+  token,
+  bot,
+  onDone,
+}: {
+  token: string;
+  bot: boolean;
+  onDone: () => void;
+}) {
   const t = useT();
   const { copied, copy } = useCopy();
   return (
     <div className="mb-2 flex flex-col gap-2.5 rounded-[14px] bg-strom/10 p-3.5 shadow-[inset_0_0_0_1px_rgb(from_var(--color-strom)_r_g_b/0.4)]">
       <p className="text-meta text-text">
-        {t("webAgents.oneTimeToken", { variable: slot })
+        {(bot
+          ? t("botToken.once")
+          : t("webAgents.oneTimeToken", { variable: slot })
+        )
           .split(slot)
           .flatMap((part, index) =>
             index === 0
