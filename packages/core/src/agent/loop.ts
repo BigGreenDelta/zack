@@ -1,6 +1,7 @@
 import type Anthropic from "@anthropic-ai/sdk";
 import { type Language, t } from "@zack/i18n";
 import { and, eq, isNotNull, isNull, sql } from "drizzle-orm";
+import { hidesFrom, readFor } from "../acl/recipients.ts";
 import type { Extractor } from "../ai/index.ts";
 import { AiUnavailable } from "../ai/problem.ts";
 import {
@@ -403,6 +404,36 @@ function ordered(value: unknown): unknown {
   );
 }
 
+/**
+ * A thread has several people. What Zack looked up for one of them stays out
+ * of the prompt for another from whom a project is hidden; what it answered is
+ * in the thread for everyone.
+ */
+function withoutForeign(session: Session, requester: string): Session {
+  const turns = Object.values(session.journal.turns).sort(
+    (a, b) => a.start - b.start,
+  );
+  const foreign = (index: number) =>
+    turns.findLast((turn) => turn.start <= index)?.requesterId !== requester;
+  return {
+    ...session,
+    messages: (session.messages as Message[]).map((message, index) =>
+      message.role !== "user" ||
+      !Array.isArray(message.content) ||
+      !foreign(index)
+        ? message
+        : {
+            ...message,
+            content: message.content.map((block) =>
+              block.type === "tool_result"
+                ? { ...block, content: "Read for someone else. Read again." }
+                : block,
+            ),
+          },
+    ),
+  };
+}
+
 function windowed(session: Session) {
   const messages = session.messages as Message[];
   const starts = Object.values(session.journal.turns)
@@ -525,6 +556,7 @@ export async function runAgentTurn(options: {
     (turn) => turn.start > record.start,
   );
   const cards = (record.cards ?? []) as AgentCard[];
+  const limited = await hidesFrom(db, requester.id);
   const messages = session.messages as Message[];
   const titles = new Map<string, string>();
   const progress = async (update: AgentProgress) => {
@@ -659,7 +691,7 @@ export async function runAgentTurn(options: {
         ?.authorize({ request: options.request, today }, options.signal)
         .catch(() => undefined),
     );
-    const refs = await refsFor(db);
+    const refs = await readFor(db, requester.id, refsFor);
     state.commands = state.authorization.writes.map((entry) =>
       verifyEntry(entry, {
         request: options.request,
@@ -840,7 +872,7 @@ export async function runAgentTurn(options: {
     const mode = decision.mode === "confirm" ? "confirm" : "propose";
     // A click runs on the task as it is now, or not at all.
     const current = stateful.has(opName)
-      ? await taskFacts(tx, input.id)
+      ? await readFor(tx, requester.id, (db) => taskFacts(db, input.id))
       : undefined;
     const action = await createAction(tx, {
       sessionId: session.id,
@@ -1033,7 +1065,7 @@ export async function runAgentTurn(options: {
       if (area && area !== "core" && !(await isAreaOn(tx, area)))
         throw areaDisabled(area);
       const task = needsTaskFacts(op.name)
-        ? await taskFacts(tx, input.id)
+        ? await readFor(tx, requester.id, (db) => taskFacts(db, input.id))
         : undefined;
       const decision = decide(op, input, facts, task);
       const entry =
@@ -1160,7 +1192,9 @@ export async function runAgentTurn(options: {
       throw areaDisabled("slack");
     const steps = state.steps ?? 0;
     const finalStep = steps >= maxSteps - 1;
-    const modelMessages = ordered(windowed(session)) as Message[];
+    const modelMessages = ordered(
+      windowed(limited ? withoutForeign(session, requester.id) : session),
+    ) as Message[];
     if (finalStep)
       modelMessages.push({
         role: "system",

@@ -16,6 +16,7 @@ import {
 import { alias } from "drizzle-orm/pg-core";
 import { z } from "zod";
 import { requireAccess } from "../access.ts";
+import { readFor } from "../acl/recipients.ts";
 import { queueSignal } from "../agent-signals.ts";
 import { isAreaOn, readAreas, requireEnabled } from "../areas.ts";
 import * as s from "../db/schema.ts";
@@ -307,14 +308,19 @@ export async function createTask(
     (look && ctx.actor.kind === "agent" && !ctx.contactStep) ||
     source?.draft
   ) {
-    const twin = await openTwin(
-      ctx,
-      input.title,
-      project?.id,
-      assignee?.id,
-      arrives,
-      source?.id,
-    );
+    const find = (db: OpContext["db"]) =>
+      openTwin(
+        { ...ctx, db },
+        input.title,
+        project?.id,
+        assignee?.id,
+        arrives,
+        source?.id,
+      );
+    // The server files a source's drafts: nobody's rights apply by themselves.
+    const twin = await (source?.draft
+      ? readFor(ctx.db, ctx.actor.id, find)
+      : find(ctx.db));
     if (twin) throw new AlreadyThere(twin);
   }
   if (look && !source?.draft)
