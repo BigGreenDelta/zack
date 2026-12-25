@@ -170,7 +170,9 @@ it("tells a new session when the installed team skills are old, not when a perso
   await writeFile(join(home, claude), "My edits");
   expect(await notice()).toBeUndefined();
   skills.billing["SKILL.md"] = "Send invoices on Monday\n";
-  expect(await notice()).toContain("`zack skills install --team`");
+  expect(await notice()).toContain(
+    "`zack skills install --team --client claude-code`",
+  );
   await team();
   expect(await notice()).toBeUndefined();
 });
@@ -231,7 +233,10 @@ it("does not call the skills current when a folder is refused", async () => {
   const changes = await team();
   expect(changes[0]).toContain("Refusing symlinked");
   expect(changes[1]).toContain("installed");
-  expect(await read(".config/zack/team-skills.json")).toBeNull();
+  const receipt = await read(".config/zack/team-skills.json");
+  expect(Object.keys(JSON.parse(receipt ?? "").folders)).toEqual([
+    join(home, ".gemini/config/skills/zack-team"),
+  ]);
 });
 
 it("lists the team skills of another workspace that it replaces", async () => {
@@ -313,4 +318,118 @@ it("counts the folder of a program only connect knows", async () => {
   expect(text).toContain("another version. Update them with `zack connect`.");
   await remove();
   expect(await read(".config/zack/team-skills.json")).not.toBeNull();
+});
+
+const teamCommand = async (command: string) => {
+  const { runSkillsCommand } = await import("./skills-command.ts");
+  return (await runSkillsCommand(command.split(" "), { json: false })).text;
+};
+const sessionNotice = async () => {
+  const { teamSkillsNotice } = await import("./team-notice.ts");
+  return teamSkillsNotice(AbortSignal.timeout(3_000));
+};
+/** Does what the notice says, as a shell without variables of its own would. */
+async function follow(notice: string | undefined) {
+  const [, variable, value, rest] =
+    /`(?:(\w+)='([^']*)' )?zack skills ([^`]+)`/.exec(notice ?? "") ?? [];
+  expect(rest).toBeDefined();
+  const names = ["CLAUDE_CONFIG_DIR", "CODEX_HOME", "GEMINI_CLI_HOME"];
+  const before = names.map((name) => process.env[name]);
+  for (const name of names)
+    vi.stubEnv(name, name === variable ? value : undefined);
+  await teamCommand(rest);
+  names.forEach((name, i) => {
+    vi.stubEnv(name, before[i]);
+  });
+}
+
+it.each([
+  ["claude-code", "CLAUDE_CONFIG_DIR", "old home", "new home"],
+  ["claude-code", "CLAUDE_CONFIG_DIR", undefined, "new home"],
+  ["claude-code", "CLAUDE_CONFIG_DIR", "old home", undefined],
+  ["claude-code", "CLAUDE_CONFIG_DIR", "same home", "same home"],
+  ["codex", "CODEX_HOME", "old home", "new home"],
+  ["codex", "CODEX_HOME", "old home", undefined],
+  ["gemini", "GEMINI_CLI_HOME", "old home", "new home"],
+] as const)(
+  "names a command that clears the notice: %s, %s from %s to %s",
+  async (harness, variable, from, to) => {
+    const set = (name?: string) =>
+      vi.stubEnv(variable, name && join(home, name));
+    set(from);
+    const { team } = await setup([harness]);
+    await team();
+    set(to);
+    skills.billing["SKILL.md"] = "Send invoices on Monday\n";
+    const notice = await sessionNotice();
+    expect(notice).toContain(`for ${harness} are out of date`);
+    await follow(notice);
+    expect(await sessionNotice()).toBeUndefined();
+    // The folder in use now has its own version, and its own notice.
+    await team();
+    skills.billing["SKILL.md"] = "Send invoices on Tuesday\n";
+    await team();
+    for (let left = await sessionNotice(); left; left = await sessionNotice()) {
+      await follow(left);
+      expect(await sessionNotice()).not.toBe(left);
+    }
+  },
+);
+
+it("clears the notice for the old folder of Codex, also when connect uses another", async () => {
+  await teamCommand("install --team --client codex");
+  await mkdir(join(home, ".agents/skills/zack"), { recursive: true });
+  skills.billing["SKILL.md"] = "Send invoices on Monday\n";
+  const notice = await sessionNotice();
+  expect(notice).toContain(`CODEX_HOME='${join(home, ".codex")}' zack`);
+  await follow(notice);
+  expect(await sessionNotice()).toBeUndefined();
+});
+
+it("tells of the workspace and the program that are out of date when two have their own", async () => {
+  const other = "https://other.example.test";
+  await teamCommand("install --team --client gemini");
+  vi.stubEnv("ZACK_URL", other);
+  vi.stubEnv("ZACK_PROFILE", "second");
+  expect(await teamCommand("install --team --client claude-code")).toContain(
+    `are from ${credentials.url}.`,
+  );
+  expect(await sessionNotice()).toBeUndefined();
+  skills.billing["SKILL.md"] = "Send invoices on Monday\n";
+  expect(await sessionNotice()).toBe(
+    `The team skills of ${other} for claude-code are out of date. Update them with \`zack --profile second skills install --team --client claude-code\`.`,
+  );
+  await teamCommand("install --team --client claude-code");
+  expect(await sessionNotice()).toBeUndefined();
+  vi.stubEnv("ZACK_URL", credentials.url);
+  vi.stubEnv("ZACK_PROFILE", undefined);
+  const notice = await sessionNotice();
+  expect(notice).toBe(
+    `The team skills of ${credentials.url} for gemini are out of date. Update them with \`zack skills install --team --client gemini\`.`,
+  );
+  await follow(notice);
+  expect(await sessionNotice()).toBeUndefined();
+});
+
+it("names one command for each way to update, and reads the receipt of an earlier version", async () => {
+  const { team } = await setup(["claude-code", "codex", "antigravity"]);
+  await team();
+  const file = join(home, ".config/zack/team-skills.json");
+  const [record] = Object.values<{ url: string; skills: string }>(
+    JSON.parse(await readFile(file, "utf8")).folders ?? {},
+  );
+  if (record)
+    await writeFile(
+      file,
+      JSON.stringify({ url: record.url, skills: record.skills }),
+    );
+  expect(await sessionNotice()).toBeUndefined();
+  skills.billing["SKILL.md"] = "Send invoices on Monday\n";
+  expect(await sessionNotice()).toBe(
+    `The team skills of ${credentials.url} for claude-code, codex, antigravity are out of date. Update them with \`zack skills install --team --client claude-code --client codex\` and \`zack connect\`.`,
+  );
+  await teamCommand("install --team --client codex");
+  expect(await sessionNotice()).toContain("for claude-code, antigravity are");
+  await team();
+  expect(await sessionNotice()).toBeUndefined();
 });
