@@ -489,14 +489,16 @@ async function build(db: Db) {
            or (m.channel like 'project:%' and not exists (select 1 from project p where 'project:' || p.slug = m.channel));
      end $$`,
   ];
-  // A card's page by id and by address. One that is gone counts as hidden.
+  // A card's page by id and by address. One that is gone counts as hidden. Two
+  // questions, not one with "or": that would compare each card with each page.
   if (edges.has(card.table))
     statements.push(
       `create or replace function acl.below_page(below int) returns setof text language plpgsql stable security definer set search_path = public, pg_temp as $$ begin
          if cardinality(acl.projects(below)) = 0 then return; end if;
          return query select unnest(array[id::text, slug]) from doc where id in (select acl.below_doc(below))
            union all select ${cardPage("i.")} from inbox_item i where ${cardPage("i.")} is not null
-             and not exists (select 1 from doc d where ${cardPage("i.")} in (d.id::text, d.slug));
+             and not exists (select 1 from doc d where ${cardPage("i.")} = d.id::text)
+             and not exists (select 1 from doc d where ${cardPage("i.")} = d.slug);
        end $$`,
     );
   for (const [table, keys] of edges) {
@@ -634,9 +636,12 @@ async function build(db: Db) {
         parents.push(
           `select ${q(key.column)} from public.${q(table)} where id = any(found)`,
         );
+  // An entry about a card holds the whole card, so the trigger finds the page
+  // there. The card itself is asked only when somebody's view is limited.
   if (edges.has(card.table))
     parents.push(
-      `select d.id from inbox_item i join doc d on ${cardPage("i.")} in (d.id::text, d.slug) where i.id = any(found)`,
+      `select d.id from inbox_item i join doc d on ${cardPage("i.")} in (d.id::text, d.slug) where i.id = any(found)
+         and (exists (select 1 from ours_group_project) or exists (select 1 from ours_agent_set))`,
     );
   statements.push(
     `create or replace function acl.event_refs() returns trigger language plpgsql security definer set search_path = public, pg_temp as $$
@@ -645,7 +650,7 @@ async function build(db: Db) {
        select array_agg(distinct value::uuid) into found from (
          select new.entity_id::text as value
          union all select item->>'id' from jsonb_array_elements(new.changes) item
-         union all select side->'meta'->>'docId' from jsonb_array_elements(new.changes) item
+         union all select coalesce(side->'meta'->>'docId', case item->>'entity' when '${card.table}' then (select id::text from doc where slug = side->'meta'->>'doc') end) from jsonb_array_elements(new.changes) item
            cross join lateral (values (item->'before'), (item->'after')) sides(side)
          union all select coalesce((select id::text from project where 'project:' || slug = v.value), substring(v.value from '^[a-z]+:([0-9a-f-]{36})$'), v.value) from jsonb_array_elements(new.changes) item
            cross join lateral (select item->'before' as side union all select item->'after') sides
