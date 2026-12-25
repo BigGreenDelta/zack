@@ -192,8 +192,8 @@
     "de": "Nur diese Projekte"
   },
   "groups.agentOnlyDetail": {
-    "en": "With their subprojects. Other projects stay hidden from it.",
-    "de": "Mit ihren Unterprojekten. Andere Projekte bleiben ihm verborgen."
+    "en": "With their subprojects, and no others.",
+    "de": "Mit ihren Unterprojekten, sonst keine."
   },
   "groups.agentNone": {
     "en": "No project chosen, so it sees none.",

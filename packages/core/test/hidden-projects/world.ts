@@ -161,7 +161,7 @@ async function fill(
   )[0].id;
   for (const group of groups)
     await rights("group.project", { group, project: slug, level: "edit" });
-  await connect(actor, {
+  await callOp(c, "access.limit", {
     agent: agent.handle,
     projects: [{ project: slug, level: "edit" }],
   });
@@ -599,9 +599,9 @@ export async function createWorld(compare?: Viewer) {
   await query(
     `insert into idea_round (created_by, minutes, votes_each, ends_at) values ('${boss.id}', 60, 3, '2026-06-10T10:00:00Z')`,
   );
-  await query(
-    `insert into agent_connection (client_id, owner_id, agent_id, scopes, issued_at) select id, owner_id, id, '{zack:read,zack:work}', now() from actor where kind = 'agent'`,
-  );
+  // Each gets its project once that exists (fill).
+  for (const { handle } of [agentA, agentB])
+    await connect(founder, { agent: handle, projects: [] });
   await callOp(ctx(boss), "doc.create", {
     slug: "handbook",
     title: "Handbook",

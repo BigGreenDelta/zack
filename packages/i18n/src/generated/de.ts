@@ -427,7 +427,7 @@ Unter Windows oder ohne Shell lies ${p.origin}/setup.md. Richte auf meinem Rechn
   "groups.agentNoProjects": "keine",
   "groups.agentNone": "Kein Projekt gewählt, also sieht er keins.",
   "groups.agentOnly": "Nur diese Projekte",
-  "groups.agentOnlyDetail": "Mit ihren Unterprojekten. Andere Projekte bleiben ihm verborgen.",
+  "groups.agentOnlyDetail": "Mit ihren Unterprojekten, sonst keine.",
   "groups.agentOthers": (p: { person: string | number }) => `Das ist ein Agent von ${p.person}. Du kannst ihm Projekte nehmen, aber keine geben.`,
   "groups.agentSame": "Wie ich",
   "groups.agentSameAs": (p: { person: string | number }) => `Wie ${p.person}`,

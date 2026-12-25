@@ -94,7 +94,7 @@ export function ProjectChoice({
                     }
                     className={cx("size-4 shrink-0", accent)}
                   />
-                  <span className="min-w-0 truncate text-body text-text">
+                  <span className="min-w-0 py-1 text-body break-words text-text">
                     {row.name}
                   </span>
                 </label>

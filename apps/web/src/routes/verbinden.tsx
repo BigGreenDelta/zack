@@ -405,7 +405,7 @@ function Consent({ request, name }: { request: RequestRef; name: string }) {
       </fieldset>
 
       {own?.enforced && (
-        <fieldset className="mt-5">
+        <fieldset className="mt-5 min-w-0">
           <legend className="mb-2 text-meta font-semibold text-text">
             {t("groups.agentWhich")}
           </legend>

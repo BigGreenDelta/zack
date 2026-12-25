@@ -9307,7 +9307,7 @@ pub fn groups_agent_none_in(l: Lang) -> &'static str { match l { Lang::En => "No
 pub fn groups_agent_none() -> &'static str { groups_agent_none_in(lang()) }
 pub fn groups_agent_only_in(l: Lang) -> &'static str { match l { Lang::En => "Only these projects", Lang::De => "Nur diese Projekte" } }
 pub fn groups_agent_only() -> &'static str { groups_agent_only_in(lang()) }
-pub fn groups_agent_only_detail_in(l: Lang) -> &'static str { match l { Lang::En => "With their subprojects. Other projects stay hidden from it.", Lang::De => "Mit ihren Unterprojekten. Andere Projekte bleiben ihm verborgen." } }
+pub fn groups_agent_only_detail_in(l: Lang) -> &'static str { match l { Lang::En => "With their subprojects, and no others.", Lang::De => "Mit ihren Unterprojekten, sonst keine." } }
 pub fn groups_agent_only_detail() -> &'static str { groups_agent_only_detail_in(lang()) }
 #[allow(unused_variables)]
 pub fn groups_agent_others_in<T0: std::fmt::Display>(l: Lang, v_person: T0) -> String { match l { Lang::En => ["This is ".to_string(), v_person.to_string(), "’s agent. You can take projects away, but not add any.".to_string()].concat(), Lang::De => ["Das ist ein Agent von ".to_string(), v_person.to_string(), ". Du kannst ihm Projekte nehmen, aber keine geben.".to_string()].concat() } }

@@ -427,7 +427,7 @@ On Windows or without a shell, read ${p.origin}/setup.md. On my computer, set up
   "groups.agentNoProjects": "none",
   "groups.agentNone": "No project chosen, so it sees none.",
   "groups.agentOnly": "Only these projects",
-  "groups.agentOnlyDetail": "With their subprojects. Other projects stay hidden from it.",
+  "groups.agentOnlyDetail": "With their subprojects, and no others.",
   "groups.agentOthers": (p: { person: string | number }) => `This is ${p.person}’s agent. You can take projects away, but not add any.`,
   "groups.agentSame": "Same as me",
   "groups.agentSameAs": (p: { person: string | number }) => `Same as ${p.person}`,
