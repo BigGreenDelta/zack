@@ -164,6 +164,14 @@ export async function runLine(options: LineOptions) {
     return wait + wait * 0.2 * Math.random();
   };
 
+  /** Names what holds up a loop, at the first and every tenth failure. */
+  const held = (what: string, failures: number, error: unknown) => {
+    if (failures === 1 || failures % 10 === 0)
+      log(
+        `could not ${what}, trying again.${error instanceof NetworkError ? ` ${error.message}` : ""}`,
+      );
+  };
+
   /** One request. What cannot get better by trying again ends the listener. */
   async function call(path: string, init: RequestInit, timeout?: number) {
     let token = "";
@@ -228,6 +236,7 @@ export async function runLine(options: LineOptions) {
         if (signal.aborted) return;
         if (!(error instanceof Refused) || error.reason === "slow_down") {
           failures += 1;
+          held("confirm a message", failures, error);
           await pause(backoff(failures));
           continue;
         }
@@ -372,6 +381,7 @@ export async function runLine(options: LineOptions) {
         if (signal.aborted) return;
         if (!(error instanceof Refused)) {
           failures += 1;
+          held("send an answer", failures, error);
           await pause(backoff(failures));
           continue;
         }

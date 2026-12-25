@@ -1,10 +1,12 @@
 import { and, eq, inArray, isNull, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
+import { asServer } from "../acl/identity.ts";
 import { readFor } from "../acl/recipients.ts";
 import * as s from "../db/schema.ts";
 import { reassignAction } from "../inbox-cards.ts";
 import { formatAgentConnected, type SwitchedOffData } from "../inbox-copy.ts";
 import { languageOfActor } from "../language.ts";
+import { unlink } from "../line.ts";
 import { getConfiguredPush, sendPush } from "../push.ts";
 import type { Actor, RunContext } from "./define.ts";
 import {
@@ -288,6 +290,7 @@ export async function letGo(ctx: RunContext, who: Actor) {
     )
     .orderBy(s.task.num);
   if (who.kind === "human") {
+    await asServer(ctx.db, () => unlink(ctx, who.id));
     const decisions = await openDecisions(ctx, who.id);
     for (const item of decisions)
       await ctx.audit.update("inbox_item", item, {

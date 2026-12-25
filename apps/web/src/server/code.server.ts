@@ -141,6 +141,8 @@ const secretOps = new Set([
   "key.rotate",
   "connection.decide",
   "connection.pair",
+  "line.connect",
+  "line.credential",
 ]);
 /** Field names that carry a secret in any result. */
 const revealing = new Set(["token", "secret", "privateKey", "raw"]);

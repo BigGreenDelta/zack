@@ -52,6 +52,7 @@ import { fingerprint, remember, replay, requestedKey } from "./idempotency.ts";
 import { invitationOps } from "./invitations.ts";
 import { keyOps } from "./keys.ts";
 import { languageOps } from "./language.ts";
+import { lineOps } from "./line.ts";
 import { meetingOps } from "./meetings.ts";
 import { memoryOps } from "./memory.ts";
 import { recordProjectActivity } from "./memory-core.ts";
@@ -134,6 +135,7 @@ export const operations = [
   ...taskFieldOps,
   ...pageReviewOps,
   ...agentRulesOps,
+  ...lineOps,
   ...groupOps,
   ...agentProjectOps,
 ] as const;

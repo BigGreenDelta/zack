@@ -219,3 +219,78 @@ export const agentRules = pgTable(
     check("ours_agent_rules_length", sql`char_length(${t.text}) <= 4000`),
   ],
 );
+
+export const lineId = "00000000-0000-4000-8000-000000000004";
+/**
+ * The credential of the Telegram bot, one row at most: only its hash, and the
+ * name the bot gave itself. See `line/`.
+ */
+export const line = pgTable(
+  "ours_line",
+  {
+    id: uuid("id").default(lineId).primaryKey(),
+    tokenHash: text("token_hash").notNull(),
+    madeAt: time("made_at").notNull(),
+    bot: text("bot"),
+    seenAt: time("seen_at"),
+  },
+  (t) => [
+    check("ours_line_singleton", sql`${t.id} = '${sql.raw(lineId)}'::uuid`),
+  ],
+);
+
+/**
+ * A member's chat with the bot. `place` is the last message the bot has
+ * delivered. The kind leaves room for groups; today every chat is private.
+ */
+export const telegramLink = pgTable(
+  "ours_telegram_link",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    linkedAt: time("linked_at").notNull(),
+    kind: text("kind").notNull().default("private"),
+    chatId: text("chat_id").notNull(),
+    actorId: uuid("actor_id")
+      .notNull()
+      .references(() => actor.id, { onDelete: "cascade" }),
+    name: text("name").notNull(),
+    username: text("username"),
+    /** The agent that answers; null: the first one that listened. */
+    agentId: uuid("agent_id").references(() => actor.id, {
+      onDelete: "set null",
+    }),
+    wakeFrom: text("wake_from").notNull().default("08:00"),
+    wakeTo: text("wake_to").notNull().default("22:00"),
+    /** Time of the morning list; null: none. */
+    morning: text("morning").default("08:30"),
+    timeZone: text("time_zone"),
+    placeAt: time("place_at").notNull(),
+    placeId: uuid("place_id").notNull(),
+  },
+  (t) => [
+    uniqueIndex("ours_telegram_link_chat").on(t.kind, t.chatId),
+    uniqueIndex("ours_telegram_link_actor")
+      .on(t.actorId)
+      .where(sql`${t.kind} = 'private'`),
+  ],
+);
+
+/** The open link code of a member, one at most; gone once used. */
+export const telegramCode = pgTable("ours_telegram_code", {
+  actorId: uuid("actor_id")
+    .primaryKey()
+    .references(() => actor.id, { onDelete: "cascade" }),
+  codeHash: text("code_hash").notNull().unique(),
+  timeZone: text("time_zone"),
+  expiresAt: time("expires_at").notNull(),
+});
+
+/** An agent that ran `zack line`, and the last message its listener took. */
+export const lineAgent = pgTable("ours_line_agent", {
+  agentId: uuid("agent_id")
+    .primaryKey()
+    .references(() => actor.id, { onDelete: "cascade" }),
+  firstAt: time("first_at").notNull(),
+  placeAt: time("place_at").notNull(),
+  placeId: uuid("place_id").notNull(),
+});

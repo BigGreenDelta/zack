@@ -34,6 +34,7 @@ let limited: string;
 let ordinary: string;
 let ended: string;
 let file: string;
+let line: string;
 
 beforeAll(async () => {
   vi.stubEnv("BETTER_AUTH_URL", origin);
@@ -74,6 +75,7 @@ beforeAll(async () => {
       { name: "Old bot", only: "inbox", days: 30 },
     )
   ).token;
+  line = (await callOp(ctx, "line.credential", {})).secret;
   const form = new FormData();
   form.set("file", new File(["figures"], "figures.txt"));
   const { upload } = await import("./http.server");
@@ -108,6 +110,22 @@ const fillings: Record<string, string[]> = {
     "unread",
     "read",
     "stream",
+  ],
+  "/api/v1/line/$": [
+    "bot",
+    "link",
+    "unlink",
+    "send",
+    "delivered",
+    "agents",
+    "settings",
+    "today",
+    "cards",
+    "press",
+    "stream",
+    "agent/stream?instance=limited-token",
+    "agent/taken",
+    "agent/answer",
   ],
   "/api/auth/$": [
     "get-session",
@@ -219,6 +237,7 @@ it("opens no route but the operations", async () => {
     "DELETE /mcp/readonly",
     "GET /api/v1/crm/$",
     "GET /api/v1/files/$id",
+    "GET /api/v1/line/$",
     "GET /api/v1/ops",
     "GET /api/v1/pulse",
     "GET /api/v1/relay/$",
@@ -229,11 +248,58 @@ it("opens no route but the operations", async () => {
     "POST /api/v1/code",
     "POST /api/v1/crm/$",
     "POST /api/v1/files",
+    "POST /api/v1/line/$",
     "POST /api/v1/relay/$",
     "POST /mcp",
     "POST /mcp/code",
     "POST /mcp/readonly",
   ]);
+}, 60_000);
+
+it("gives the credential of the Telegram line its own routes only", async () => {
+  const wrong: string[] = [];
+  let own = 0;
+  for await (const { route, method, address, call } of addresses()) {
+    const got = await answer(await call(line));
+    const anonymous = await answer(await call());
+    if (route === "/api/v1/line/$" && !address.includes("/agent/")) {
+      // Past the credential: a stream, or a body that is wrong.
+      if (got.status !== 401) own++;
+      continue;
+    }
+    if (
+      got.status !== anonymous.status ||
+      (got.status !== 401 && got.text !== anonymous.text)
+    )
+      wrong.push(
+        `${method} ${address}: ${got.status}, without ${anonymous.status}`,
+      );
+  }
+  expect(wrong).toEqual([]);
+  expect(own).toBeGreaterThan(10);
+  const { postOp } = await import("./http.server");
+  for (const name of ["me", "inbox.list", "task.list", "line.show"]) {
+    const response = await postOp(
+      new Request(`${origin}/api/v1/op/${name}`, {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${line}`,
+          "content-type": "application/json",
+        },
+        body: "{}",
+      }),
+      name,
+    );
+    expect(response.status, name).toBe(401);
+  }
+  expect(
+    await sessionIdentity(
+      new Headers({
+        authorization: `Bearer ${line}`,
+        cookie: `better-auth.session_token=${line}`,
+      }),
+    ),
+  ).toBeNull();
 }, 60_000);
 
 it("is no sign-in to the web app", async () => {

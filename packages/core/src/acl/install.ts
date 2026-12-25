@@ -89,6 +89,10 @@ const rights = [
   "ours_token_limit",
   "ours_deleted_project",
   "ours_file_ref",
+  "ours_line",
+  "ours_line_agent",
+  "ours_telegram_link",
+  "ours_telegram_code",
 ];
 /** Stands for "some project, nobody knows which" in the history. */
 const unknown = "00000000-0000-0000-0000-000000000000";

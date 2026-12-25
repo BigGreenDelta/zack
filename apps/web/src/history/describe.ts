@@ -269,6 +269,8 @@ export function describe(
       ),
       detail: str(row.agentRules) || undefined,
     };
+  if (event.entity === "workspace_settings" && "line" in row)
+    return { text: t("line.history") };
   if (event.entity === "workspace_settings")
     return { text: t("webHistory.workspaceLanguageChanged") };
   if (

@@ -122,9 +122,9 @@
     }
   },
   "Member settings sections": {
-    "limit": 4,
+    "limit": 5,
     "target": 3,
-    "why": "Keep personal settings small enough to scan in one dialog.",
+    "why": "Keep personal settings small enough to scan in one dialog. Ours: a member connects their own Telegram.",
     "baseline": {
       "Profile": 1,
       "LanguageSettings": 1,
@@ -133,9 +133,9 @@
     }
   },
   "Operations": {
-    "limit": 178,
+    "limit": 183,
     "target": 80,
-    "why": "A recipient can return a handoff with its reason in one additional operation.",
+    "why": "A recipient can return a handoff with its reason in one additional operation. Ours: the five of the Telegram line.",
     "baseline": {
       "language.get": 1,
       "language.set": 1,
@@ -922,6 +922,18 @@
       "group.delete": 1,
       "group.member": 1,
       "group.project": 1
+    }
+  },
+  "Operations / line": {
+    "limit": 5,
+    "target": 5,
+    "why": "Ours: a member connects Telegram, the workspace owner makes the credential of the bot. All code-only, for the signed-in app.",
+    "baseline": {
+      "line.show": 1,
+      "line.connect": 1,
+      "line.update": 1,
+      "line.disconnect": 1,
+      "line.credential": 1
     }
   },
   "Operations / access": {

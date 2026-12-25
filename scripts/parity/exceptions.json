@@ -91,7 +91,7 @@
   },
   {
     "side": "web",
-    "reason": "Ours: groups, rights and the rules for agents are changed in the browser only. The native client follows them, it has no screen for them.",
+    "reason": "Ours: groups, rights, the rules for agents and the Telegram line are changed in the browser only. The native client follows them, it has no screen for them.",
     "items": [
       "route /groups",
       "operation access.explain",
@@ -103,7 +103,12 @@
       "operation group.list",
       "operation group.member",
       "operation group.project",
-      "operation group.rename"
+      "operation group.rename",
+      "operation line.connect",
+      "operation line.credential",
+      "operation line.disconnect",
+      "operation line.show",
+      "operation line.update"
     ]
   }
 ]

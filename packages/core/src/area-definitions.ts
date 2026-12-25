@@ -172,6 +172,7 @@ export const operationNamespaces = {
     "inbox",
     "invite",
     "language",
+    "line",
     "me",
     "person",
     "prime",

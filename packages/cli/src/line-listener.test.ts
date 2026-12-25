@@ -218,6 +218,10 @@ it("takes an answer that is not Zack's own for a lost connection", async () => {
   door.say("Hello");
   await until(() => door.answers.length === 1);
   expect(texts()).toEqual(["Kept."]);
+  // Said once, not at every try.
+  const held = line.log.filter((one) => one.startsWith("could not send"));
+  expect(held[0]).toMatch(/^could not send an answer, trying again.*HTTP 403/);
+  expect(held.length).toBeLessThan(3);
 });
 
 it("ends when Zack itself says that there is no such door", async () => {

@@ -130,6 +130,32 @@ A text of the workspace owner that every agent reads after the built-in manual. 
 - Saving over a text that somebody changed meanwhile asks first (`replaces` in the operation). Closing the settings with an unsaved text asks too.
 - Control characters are removed when the text is saved, except line breaks and tabs.
 
+## Telegram line
+
+A member chats with their own agent from Telegram and answers their inbox there. Zack has the door, `/api/v1/line/`; the bot and the listener on the member's computer are separate programs. No message leaves Zack until a workspace owner has made the credential of the bot and a member has connected their account.
+
+| What | Where |
+| --- | --- |
+| The rules: linking, sending, places, settings | `packages/core/src/line.ts` |
+| Cards, buttons and the morning list | `packages/core/src/line-cards.ts` |
+| The routes and the two streams | `apps/web/src/server/line.server.ts` |
+| The settings page | `apps/web/src/line/TelegramLine.tsx`, `packages/core/src/ops/line.ts` |
+| Tables | `ours_line`, `ours_telegram_link`, `ours_telegram_code`, `ours_line_agent` |
+| Tests | `line.test.ts`, `line-hidden.test.ts` and `bot-token.test.ts` in `apps/web/src/server` |
+
+- The bot signs in with a credential of its own, `zl_...`. The workspace owner makes it under Settings, Workspace, "Telegram bot". It is shown once, only its hash is stored. It is refused everywhere outside `/api/v1/line/`; `bot-token.test.ts` calls every route of the app with it, also one the author adds later.
+- What a stolen credential is worth: the messages and open cards of every connected member, answers in their name, and through a message their agent, with that person's rights. It can also name another bot and so connect an account of the thief. Replace a lost one at once.
+- A new credential ends the old one and everything made with it, in one transaction: the name of the bot, open links to connect and every connected account. So nobody who had the old one stays connected. Each member connects again and sets their hours and agent again, also after a routine replacement; the settings say so beside the button.
+- A member connects with a link that works once and for 10 minutes. A notice in their inbox names the account. Disconnecting, switching the member off or removing them ends it at once, and switching them on again does not bring it back.
+- An agent listens with its own sign-in. A member's message reaches only an agent that belongs to them, and an agent reaches only its own person: its route has no field for a recipient.
+- Every call of the bot runs as the connected member, so hidden projects stay hidden. The buttons may do what a token "Only my inbox" may do, no more (`acl/tokens.ts`), and history names "Telegram" beside them.
+- The messages are ordinary direct messages in the author's relay, marked `via: telegram` or `via: line`, and stay in Zack. When an update changes `relay.ts`, `line.test.ts` fails.
+- How far each side has read is kept in Zack. After a restart the bot and the listener get everything they have not confirmed again.
+- A message to an agent is also a signal for its other open sessions, as any direct message is. So a session that waits with `zack wait` may see it too.
+- Open streams are kept in memory. The line needs one Zack server, not several behind a balancer.
+- Whoever has access to the server can read the messages in the database and its backups. A workspace owner can get to them without that: they may make a token for any agent, also for one of another member, and a new credential for the bot. Other members cannot. The settings page says so.
+- The log gets the name of an error, never a text, a code or the credential.
+
 ## Team skills on connect
 
 `zack connect` also installs the playbooks of the workspace as skills, as `zack skills install --team` does, for the harnesses it sets up. The code is in `packages/cli/src/connect-team.ts` and `team-notice.ts`, the tests are in `connect-team.test.ts`.

@@ -1,0 +1,100 @@
+{
+  "line.notice": {
+    "en": "Telegram is connected: {account}. If this was not you, disconnect it in the settings.",
+    "de": "Telegram ist verbunden: {account}. Wenn du das nicht warst, trenn es in den Einstellungen."
+  },
+  "line.title": { "en": "Telegram", "de": "Telegram" },
+  "line.hint": {
+    "en": "Write to your agent from Telegram and answer your inbox there.",
+    "de": "Schreib deinem Agent aus Telegram und beantworte dort deinen Posteingang."
+  },
+  "line.privacy": {
+    "en": "Whoever has access to the server can read these messages, in the database, in its backups and on their way through the bot. A workspace owner can get to them too; other members cannot.",
+    "de": "Wer Zugang zum Server hat, kann diese Nachrichten lesen, in der Datenbank, in ihren Backups und auf dem Weg durch den Bot. Auch ein Inhaber des Workspaces kann an sie herankommen; andere Mitglieder nicht."
+  },
+  "line.noBot": {
+    "en": "The bot of this workspace is not running yet. A workspace owner sets it up.",
+    "de": "Der Bot dieses Workspaces läuft noch nicht. Ein Inhaber des Workspaces richtet ihn ein."
+  },
+  "line.connect": {
+    "en": "Connect Telegram",
+    "de": "Telegram verbinden"
+  },
+  "line.open": { "en": "Open Telegram", "de": "Telegram öffnen" },
+  "line.copyLink": { "en": "Copy link", "de": "Link kopieren" },
+  "line.openHint": {
+    "en": "Press Start in Telegram. The link works once and for {minutes} minutes. It is only for you: whoever uses it writes in your name.",
+    "de": "Drück in Telegram auf Start. Der Link gilt einmal und {minutes} Minuten lang. Er ist nur für dich: Wer ihn benutzt, schreibt in deinem Namen."
+  },
+  "line.connectedAs": {
+    "en": "Connected with {account}",
+    "de": "Verbunden mit {account}"
+  },
+  "line.disconnect": { "en": "Disconnect", "de": "Trennen" },
+  "line.disconnected": {
+    "en": "Telegram disconnected",
+    "de": "Telegram getrennt"
+  },
+  "line.agent": { "en": "Who answers", "de": "Wer antwortet" },
+  "line.agentOnline": { "en": "{name}, online", "de": "{name}, online" },
+  "line.agentOffline": { "en": "{name}, offline", "de": "{name}, offline" },
+  "line.agentNever": {
+    "en": "{name}, never started",
+    "de": "{name}, nie gestartet"
+  },
+  "line.noListener": {
+    "en": "None of your agents listens yet. Run {command} on the computer where your agent works.",
+    "de": "Noch hört keiner deiner Agents zu. Starte {command} auf dem Computer, auf dem dein Agent arbeitet."
+  },
+  "line.from": { "en": "New cards from", "de": "Neue Karten ab" },
+  "line.to": { "en": "until", "de": "bis" },
+  "line.hoursHint": {
+    "en": "What comes at another time waits until then. Time zone: {zone}.",
+    "de": "Was zu anderer Zeit kommt, wartet bis dahin. Zeitzone: {zone}."
+  },
+  "line.morning": { "en": "Morning list", "de": "Morgenliste" },
+  "line.morningHint": {
+    "en": "Your tasks for the day and what waits for you.",
+    "de": "Deine Aufgaben für den Tag und was auf dich wartet."
+  },
+  "line.morningAt": { "en": "Sent at", "de": "Kommt um" },
+  "line.bot": { "en": "Telegram bot", "de": "Telegram-Bot" },
+  "line.botHint": {
+    "en": "The credential the bot signs in with. It opens nothing but the Telegram line, but there it reads and writes for every connected member.",
+    "de": "Der Schlüssel, mit dem sich der Bot anmeldet. Er öffnet nur die Verbindung zu Telegram, liest und schreibt dort aber für jedes verbundene Mitglied."
+  },
+  "line.botMake": { "en": "Create credential", "de": "Schlüssel erstellen" },
+  "line.botReplace": { "en": "Replace credential", "de": "Schlüssel ersetzen" },
+  "line.botReplaceHint": {
+    "en": "Replacing it disconnects Telegram for everybody. Each member then connects again.",
+    "de": "Ein neuer Schlüssel trennt Telegram bei allen. Danach verbindet sich jedes Mitglied neu."
+  },
+  "line.botNever": {
+    "en": "Credential created {when}, not used yet.",
+    "de": "Schlüssel erstellt {when}, noch nicht benutzt."
+  },
+  "line.botOnline": {
+    "en": "@{bot} is connected.",
+    "de": "@{bot} ist verbunden."
+  },
+  "line.botOffline": {
+    "en": "@{bot} is not connected. It last signed in {when}.",
+    "de": "@{bot} ist nicht verbunden. Zuletzt angemeldet {when}."
+  },
+  "line.history": {
+    "en": "created a new credential for the Telegram bot",
+    "de": "hat einen neuen Schlüssel für den Telegram-Bot erstellt"
+  },
+  "line.errorBot": {
+    "en": "The Telegram bot is not running yet. Ask a workspace owner.",
+    "de": "Der Telegram-Bot läuft noch nicht. Frag einen Inhaber des Workspaces."
+  },
+  "line.errorGone": {
+    "en": "Telegram is not connected any more.",
+    "de": "Telegram ist nicht mehr verbunden."
+  },
+  "line.errorListened": {
+    "en": "This agent has never listened. Run zack line where it works first.",
+    "de": "Dieser Agent hat noch nie zugehört. Starte zuerst zack line, wo er arbeitet."
+  }
+}

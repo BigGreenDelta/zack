@@ -384,6 +384,10 @@ it("lets no limited caller read or change who may see what", async () => {
     "ours_token_limit",
     "ours_deleted_project",
     "ours_file_ref",
+    "ours_line",
+    "ours_line_agent",
+    "ours_telegram_link",
+    "ours_telegram_code",
   ])
     for (const text of [`select * from ${table}`, `delete from ${table}`])
       expect(
