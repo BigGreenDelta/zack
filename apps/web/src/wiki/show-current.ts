@@ -122,10 +122,14 @@ export function useShowCurrent(
         finder.scrolled(treeRef.current.scrollTop, performance.now());
     },
     onClickCapture: (event: MouseEvent) => {
-      const link = (event.target as Element).closest("a")?.pathname;
-      // Enter clicks too, without a count: its row may be out of view.
-      if (event.detail > 0)
-        finder.clicked(decodeURIComponent(link?.split("/wiki/")[1] ?? ""));
+      const link = (event.target as Element).closest("a");
+      const view = event.currentTarget.getBoundingClientRect();
+      const row = link?.getBoundingClientRect();
+      // Enter clicks too, on a row that may have been scrolled away.
+      if (row && row.bottom > view.top && row.top < view.bottom)
+        finder.clicked(
+          decodeURIComponent(link?.pathname.split("/wiki/")[1] ?? ""),
+        );
     },
   };
 }
