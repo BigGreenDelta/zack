@@ -35,9 +35,16 @@ export async function workspaceOwners(db: Db) {
   return rows.map(({ id }) => id);
 }
 
-/** Entries about groups are for the owner in person, not for their agents. */
+/**
+ * Entries about groups are for the owner in person, not for their agents.
+ * Those about an agent's projects are for people, its own person too.
+ */
 export const visibleGroupEvent = (ctx: Who) =>
-  ownerInPerson(ctx) ? sql`true` : sql`${s.event.op} not like 'group.%'`;
+  ownerInPerson(ctx)
+    ? sql`true`
+    : inPerson(ctx)
+      ? sql`${s.event.op} not like 'group.%'`
+      : sql`${s.event.op} !~ '^(group|access)[.]'`;
 
 /**
  * Any write may be asked for a second yes, because any may move content out of
@@ -140,28 +147,26 @@ export async function settleRights(
       },
     );
   }
-  // "<person>:<project>:0" stands for someone who does not see the project. An
-  // agent's own projects are its person's choice: they are not asked about.
-  const agents = new Set(
-    (
-      await db
-        .select({ id: s.actor.id })
-        .from(s.actor)
-        .where(eq(s.actor.kind, "agent"))
-    ).map(({ id }) => id),
-  );
+  // "<person>:<project>:0" stands for someone who does not see the project.
   const seen = [...gone, ...came]
     .map((x) => x.split(":"))
-    .filter(
-      ([who, , level]) => who !== "closed" && level === "0" && !agents.has(who),
-    );
+    .filter(([who, , level]) => who !== "closed" && level === "0");
   if (seen.length && !inPerson) {
-    const projects = await names(db, [...new Set(seen.map(([, id]) => id))]);
-    throw new OpError(
-      "forbidden",
-      `Only a workspace owner may change who sees ${projects.join(", ")}.`,
-      "Other people see the place it would move to. Ask a workspace owner to move it.",
+    // An agent's own projects are its person's choice, and a subproject comes
+    // with its parent: only what other people see is for the owner.
+    const human = new Set(
+      resultRows<{ id: string }>(
+        await db.execute(sql`select id from actor where kind = 'human'`),
+      ).map(({ id }) => id),
     );
+    const moved = seen.filter(([who]) => human.has(who)).map(([, id]) => id);
+    const projects = moved.length ? await names(db, [...new Set(moved)]) : [];
+    if (projects.length)
+      throw new OpError(
+        "forbidden",
+        `Only a workspace owner may change who sees ${projects.join(", ")}.`,
+        "Other people see the place it would move to. Ask a workspace owner to move it.",
+      );
   }
   // Who sees a project no longer: a new "0" for this person or agent.
   await forget(db, [
