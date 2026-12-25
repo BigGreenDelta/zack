@@ -63,6 +63,15 @@ const references = [
 ];
 const referenced = ["project", "idea", "asset", "experiment", "task", "doc"];
 
+const searched = new Set([
+  "comment",
+  "doc",
+  "doc_entry",
+  "source",
+  "task",
+  "timeline_entry",
+]);
+
 type Edge = { table: string; column: string; target: string };
 
 function rows<T>(result: unknown): T[] {
@@ -136,6 +145,7 @@ async function graph(db: Db) {
 }
 
 const base = [
+  `create schema if not exists acl_read`,
   `create schema if not exists acl`,
   `do $$ begin create role ${memberRole} nologin; exception when duplicate_object or unique_violation then null; end $$`,
   `create table if not exists acl.team (id uuid primary key default gen_random_uuid(), name text not null unique)`,
@@ -176,9 +186,10 @@ const base = [
               join chain c on c.at = g.project_id where c.id = p.id and g.subject = own.subject), 0)) from own), 2))
      from project p left join ruled r on r.id = p.id $$`,
 
-  // Runs with the full role, once per operation, and hands over to the
-  // limited one. Returns what was set before, for a nested call to restore.
-  `create or replace function acl.enter(who uuid, connection uuid) returns void
+  // Runs with the full role, once per operation. False: nothing is closed to
+  // this caller, so the operation can keep the full role and costs nothing.
+  `drop function if exists acl.enter(uuid, uuid)`,
+  `create or replace function acl.enter(who uuid, connection uuid) returns boolean
    language plpgsql security definer set search_path = public as $$
    declare hidden uuid[]; locked uuid[];
    begin
@@ -187,7 +198,34 @@ const base = [
      perform set_config('zack.actor', who::text, true), set_config('zack.connection', coalesce(connection::text, ''), true),
        set_config('zack.hidden', hidden::text, true), set_config('zack.locked', locked::text, true),
        set_config('zack.outside', (not exists (select 1 from acl.agent_set where subject in (who, connection)))::text, true);
+     return cardinality(locked) > 0 or not acl.outside();
    end $$`,
+
+  // Without this mark PostgreSQL may not use a text index under a policy: it
+  // cannot rule out that the function tells about hidden rows in an error.
+  // Nobody but Zack's own code sends SQL here.
+  ...[
+    "to_tsvector(regconfig, text)",
+    "ts_match_vq(tsvector, tsquery)",
+    "ts_match_qv(tsquery, tsvector)",
+    "textlike(text, text)",
+    "textcat(text, text)",
+    "lower(text)",
+    "\"left\"(text, integer)",
+    "octet_length(text)",
+    "int4pl(integer, integer)",
+    "enum_eq(anyenum, anyenum)",
+    "arraycontains(anyarray, anyarray)",
+    "arrayoverlap(anyarray, anyarray)",
+    "texticlike(text, text)",
+    "array_to_string(anyarray, text)",
+    "similarity_op(text, text)",
+    "word_similarity_op(text, text)",
+    "word_similarity_commutator_op(text, text)",
+  ].map(
+    (name) =>
+      `do $$ begin alter function ${name} leakproof; exception when undefined_function or insufficient_privilege then null; end $$`,
+  ),
 
   // No setting means no answer: a query outside an operation fails.
   `create or replace function acl.projects(below int) returns uuid[] language sql stable as $$
@@ -280,6 +318,12 @@ export async function installAcl(db: Db) {
       );
     }
     statements.push(`alter table ${full} enable row level security`);
+    // Under a policy PostgreSQL never uses an index on coalesce(...), which
+    // the search indexes have. A plain view with the same condition may. The
+    // searching operations find these first in their search_path (identity.ts).
+    if (searched.has(table)) statements.push(
+      `create or replace view acl_read.${q(table)} as select * from ${full} where ${visible}`,
+    );
     statements.push(`drop trigger if exists acl_locked on ${full}`);
     if (!personal.has(table)) {
       // The policy sees only the new row of an update and skips a delete
@@ -365,6 +409,9 @@ export async function installAcl(db: Db) {
         })`,
     );
   statements.push(
+    // Live updates carry only an id: the newest history entry about it decides.
+    `create or replace function acl.event_open(subject uuid) returns boolean language sql stable security definer set search_path = public as $$
+       select coalesce((select not acl_projects && acl.projects(1) from event where entity_id = subject order by created_at desc, id limit 1), true) $$`,
     `create or replace function acl.file_visible(file uuid, author uuid) returns boolean
      language plpgsql stable security definer set search_path = public as $$ begin
        return cardinality(acl.projects(1)) = 0
@@ -377,7 +424,8 @@ export async function installAcl(db: Db) {
     `drop policy if exists acl_all on public.file`,
     `create policy acl_all on public.file to ${memberRole} using (acl.file_visible(id, created_by)) with check (true)`,
 
-    `grant usage on schema public, acl to ${memberRole}`,
+    `grant usage on schema public, acl, acl_read to ${memberRole}`,
+    `grant select on all tables in schema acl_read to ${memberRole}`,
     `grant select, insert, update, delete on all tables in schema public to ${memberRole}`,
     `grant usage, select, update on all sequences in schema public to ${memberRole}`,
     `grant select on acl.agent_project to ${memberRole}`,
@@ -403,6 +451,9 @@ export async function uninstallAcl(db: Db) {
     do $$ declare p record; begin
       for p in select tablename, policyname from pg_policies where schemaname = 'public' and policyname like 'acl\\_%' loop
         execute format('drop policy %I on public.%I', p.policyname, p.tablename);
+      end loop;
+      for p in select viewname from pg_views where schemaname = 'acl_read' loop
+        execute format('drop view acl_read.%I', p.viewname);
       end loop;
     end $$`);
 }

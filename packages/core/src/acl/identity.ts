@@ -7,12 +7,22 @@ import { memberRole } from "./install.ts";
 
 type Who = Pick<OpContext, "db" | "actor" | "via" | "connectionId">;
 
+/** Reads that need the text indexes: see acl_read in install.ts. */
+const searches = new Set(["search"]);
+
 /** The scheduler works for everyone; so does the trial's "off" switch. */
 const unlimited = (ctx: Who) =>
   ctx.via === "system" || process.env.ZACK_ACL === "off";
 
-async function enter(tx: Db, ctx: Who) {
-  const names = ["actor", "connection", "hidden", "locked", "outside"];
+async function enter(tx: Db, ctx: Who, path = "public") {
+  const names = [
+    "zack.actor",
+    "zack.connection",
+    "zack.hidden",
+    "zack.locked",
+    "zack.outside",
+    "search_path",
+  ];
   // A nested call (one operation calling another) runs as a member already;
   // the full role computes the rights, so step back to it first.
   const [before] = resultRows<Record<string, string | null>>(
@@ -20,25 +30,28 @@ async function enter(tx: Db, ctx: Who) {
       sql`select current_setting('role') as role, ${sql.join(
         names.map(
           (name) =>
-            sql`current_setting(${`zack.${name}`}, true) as ${sql.identifier(name)}`,
+            sql`current_setting(${name}, true) as ${sql.identifier(name)}`,
         ),
         sql`, `,
       )}, set_config('role', 'none', true) as reset`,
     ),
   );
-  await tx.execute(
-    sql`select acl.enter(${ctx.actor.id}::uuid, ${ctx.connectionId ?? null}::uuid), set_config('role', ${memberRole}, true)`,
+  const [after] = resultRows<{ role: string }>(
+    await tx.execute(
+      sql`select set_config('role', case when acl.enter(${ctx.actor.id}::uuid, ${ctx.connectionId ?? null}::uuid) or ${process.env.ZACK_ACL === "always"} then ${memberRole} else 'none' end, true) as role, set_config('search_path', ${path}, true)`,
+    ),
   );
-  return () =>
+  const leave = () =>
     tx.execute(
       sql`select ${sql.join(
         names.map(
           (name) =>
-            sql`set_config(${`zack.${name}`}, ${before?.[name] ?? ""}, true)`,
+            sql`set_config(${name}, ${before?.[name] ?? ""}, true)`,
         ),
         sql`, `,
       )}, set_config('role', ${before?.role ?? "none"}, true)`,
     );
+  return { leave, limited: after?.role === memberRole };
 }
 
 function explain(error: unknown): unknown {
@@ -58,10 +71,23 @@ function explain(error: unknown): unknown {
     : error;
 }
 
+/** Whether this reader may learn that something changed (the live stream). */
+export function mayHear(ctx: Who, event: { id: string }) {
+  if (!/^[0-9a-f]{8}-/.test(event.id)) return Promise.resolve(true);
+  return readAs(ctx, async (db) => {
+    // Back on the pool: nothing is closed to this reader.
+    if (db === ctx.db && !is(db, PgTransaction)) return true;
+    const [row] = resultRows<{ open: boolean }>(
+      await db.execute(sql`select acl.event_open(${event.id}::uuid) as open`),
+    );
+    return row?.open === true;
+  });
+}
+
 /** Runs one step of a transaction with the caller's own rights. */
 export async function actAs<T>(ctx: Who, run: () => Promise<T>): Promise<T> {
   if (unlimited(ctx)) return run();
-  const leave = await enter(ctx.db, ctx);
+  const { leave } = await enter(ctx.db, ctx);
   try {
     const result = await run();
     await leave();
@@ -84,18 +110,22 @@ export async function actAs<T>(ctx: Who, run: () => Promise<T>): Promise<T> {
 export async function readAs<T>(
   ctx: Who,
   run: (db: Db, pause: OpContext["pause"]) => Promise<T>,
+  name = "",
 ): Promise<T> {
   if (unlimited(ctx)) return run(ctx.db, undefined);
   if (is(ctx.db, PgTransaction))
     return actAs(ctx, () => run(ctx.db, undefined));
   let current: Db | undefined;
+  let limited = true;
   let commit = () => {};
   let ended: Promise<unknown> = Promise.resolve();
   const open = () =>
     new Promise<void>((ready, failed) => {
       ended = ctx.db
         .transaction(async (tx) => {
-          await enter(tx, ctx);
+          limited = (
+            await enter(tx, ctx, searches.has(name) ? "acl_read, public" : "public")
+          ).limited;
           current = tx;
           await new Promise<void>((resolve) => {
             commit = resolve;
@@ -117,6 +147,12 @@ export async function readAs<T>(
     },
   });
   await open();
+  if (!limited) {
+    // Nothing is closed to this caller: the pool answers in parallel, as
+    // without groups.
+    await close();
+    return run(ctx.db, undefined);
+  }
   try {
     return await run(db, async (wait) => {
       await close();

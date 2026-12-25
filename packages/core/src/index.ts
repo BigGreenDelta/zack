@@ -1,3 +1,4 @@
+export { actAs, mayHear, readAs } from "./acl/identity.ts";
 export { browserOnly, permits, requireAccess, scopesFor } from "./access.ts";
 export { agentPageSlug, ensureAgentPage } from "./agent-page.ts";
 export { settleStale } from "./ai/budget.ts";

@@ -307,6 +307,7 @@ export async function invokeOpWithEvents(
           },
           input,
         ),
+        name,
       );
       return { data };
     }

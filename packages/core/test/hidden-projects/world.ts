@@ -1,4 +1,5 @@
 import { sql } from "drizzle-orm";
+import { z } from "zod";
 import { createTestDb, enableTestAreas } from "../../src/db/testing.ts";
 import {
   type Actor,
@@ -36,7 +37,7 @@ export const ctx = (actor: Actor): OpContext => ({
 export const query = async <T>(text: string) =>
   ((await database.db.execute(sql.raw(text))) as unknown as { rows: T[] }).rows;
 
-export type World = { word: string; ids: Set<string>; values: Record<string, unknown[]> };
+export type World = { word: string; versions: string[]; project: string; ids: Set<string>; values: Record<string, unknown[]> };
 /** Every id reachable from a project, read with the full role. */
 async function idsOf(project: string) {
   await query(`begin`);
@@ -188,6 +189,8 @@ async function fill(
   const first = (table: string) => byTable[table]?.[0];
   return {
     word,
+    project: projectId,
+    versions: byTable.doc_version,
     ids,
     values: {
       slug: [slug, doc],
@@ -270,9 +273,13 @@ const examples: Record<string, Record<string, unknown>> = {
   "run.preview": { executor: "codex", runner: "runner", repo: "repo", baseCommit: "a".repeat(40) },
 };
 /** Inputs that point every field at the given project's rows. */
-export function* inputs(op: (typeof operations)[number], world: World) {
+export function* inputs(op: (typeof operations)[number], world: World, brief = false) {
   const shape = op.input.shape as Record<string, { safeParse(v: unknown): { success: boolean } ; isOptional?(): boolean }>;
   const names = Object.keys(shape);
+  const choices = (z.toJSONSchema(op.input, { io: "input", unrepresentable: "any" }).properties ?? {}) as Record<
+    string,
+    { enum?: unknown[]; anyOf?: { enum?: unknown[] }[] }
+  >;
   const accepts = (name: string, value: unknown) => shape[name].safeParse(value).success;
   const candidates = (name: string) =>
     [
@@ -285,7 +292,14 @@ export function* inputs(op: (typeof operations)[number], world: World) {
       [world.values.slug[0]],
       dates[name],
       examples[op.name]?.[name],
+      ...(choices[name]?.enum ?? choices[name]?.anyOf?.flatMap((item) => item.enum ?? []) ?? []).slice(0, 2),
+      ["word"],
+      "2026-06-10",
+      "2026-06-10T10:00:00Z",
+      "1h",
+      1,
       true,
+      {},
     ].filter((value) => value !== undefined && accepts(name, value));
   const required = names.filter((name) => !shape[name].safeParse(undefined).success);
   const base: Record<string, unknown> = {};
@@ -298,9 +312,19 @@ export function* inputs(op: (typeof operations)[number], world: World) {
     return true;
   };
   if (give(base)) yield base;
+  // Two fields that only work together.
+  if (op.name === "doc.version")
+    for (const version of world.versions) yield { slug: world.values.slug[1], version };
   for (const name of names) {
     if (["seconds", "clear", "idempotencyKey"].includes(name)) continue;
-    for (const value of candidates(name)) {
+    const values = candidates(name);
+    // A write is slower to check: an optional field gets the project, a page,
+    // a task and an id, not every row.
+    const some =
+      brief && !required.includes(name)
+        ? [world.values.slug[0], world.values.slug[1], world.values.number[0], world.project].filter((value) => values.includes(value))
+        : values;
+    for (const value of some) {
       const input = { ...base, [name]: value };
       if (give(input)) yield input;
     }
@@ -323,7 +347,10 @@ export function trace(text: string, input: Record<string, unknown>, world: World
   if (text.startsWith('{"action"') && typeof input.text === "string")
     for (const word of input.text.split(" ")) text = text.replaceAll(` ${word} `, " ").replaceAll(`"${word}"`, '""');
   let rest = text;
-  for (const value of Object.values(input).flat().map(String).sort((a, b) => b.length - a.length))
+  const typed = Object.values(input).flat().map(String);
+  // A new project's or page's address is made from the name just typed.
+  typed.push(...typed.map((value) => value.toLowerCase().replace(/[^a-z0-9]+/g, "-")));
+  for (const value of typed.sort((a, b) => b.length - a.length))
     if (value.length > 2) rest = rest.split(value).join("");
   const at = rest.toLowerCase().indexOf(world.word);
   if (at >= 0) return rest.slice(Math.max(0, at - 80), at + 40);
@@ -377,3 +404,77 @@ export async function createWorld(compare = false) {
   management = await fill(founder, agentA, "quarzmond", "'Founders'");
 }
 
+
+/** A fingerprint of everything in a project, and of what is in none. */
+async function fingerprint(tx: OpContext["db"], world: World) {
+  const run = async <T>(text: string) =>
+    ((await tx.execute(sql.raw(text))) as unknown as { rows: T[] }).rows;
+  await run(
+    `select set_config('role', 'none', true), set_config('zack.hidden', '{${world.project}}', true), set_config('zack.locked', '{${world.project}}', true), set_config('zack.outside', 'true', true)`,
+  );
+  tables ??= (
+    await run<{ name: string; key: string }>(
+      `select substr(p.proname, 7) as name, a.attname as key from pg_proc p
+       join pg_index i on i.indrelid = to_regclass('public.' || substr(p.proname, 7)) and i.indisprimary
+       join pg_attribute a on a.attrelid = i.indrelid and a.attnum = i.indkey[0]
+       where p.pronamespace = 'acl'::regnamespace and p.proname like 'below\\_%' order by 1`,
+    )
+  ).filter(({ name }) => !bookkeeping.has(name));
+  const [row] = await run<Record<string, string>>(
+    `select ${tables
+      .map(
+        ({ name, key }) =>
+          `(select md5(coalesce(string_agg(t::text, '' order by t.${key}::text), '')) from public."${name}" t where ${key} in (select acl.below_${name}(1))) as "${name}"`,
+      )
+      .concat(
+        ["task", "doc", "source", "idea", "asset", "routine", "meeting", "timeline_entry", "time_entry", "project"].map(
+          (name) =>
+            `(select count(*)::text from public."${name}"${name === "project" ? "" : " where project_id is null"}) as "outside ${name}"`,
+        ),
+      )
+      .join(", ")}`,
+  );
+  return row;
+}
+let untouched: Record<string, string> | undefined;
+let tables: { name: string; key: string }[] | undefined;
+/** Rows about the caller, not about the project. */
+const bookkeeping = new Set(["relay_unread", "ai_usage", "session_wake", "session_signal"]);
+export const writes = operations.filter((op) => op.kind !== "read");
+
+/** Calls a write, reports what it did to the project, and takes it back. */
+export async function attempt(
+  actor: Actor,
+  name: string,
+  input: Record<string, unknown>,
+  world: World,
+) {
+  let text = "";
+  let changed: string[] = [];
+  let refused = false;
+  const jobs: Promise<void>[] = [];
+  await database.db
+    .transaction(async (tx) => {
+      // Every attempt is taken back, so the state before is always the same.
+      untouched ??= await fingerprint(tx, world);
+      const before = untouched;
+      try {
+        text = JSON.stringify(await invokeOp({ ...ctx(actor), db: tx, background: (job) => void jobs.push(job) }, name, input)) ?? "";
+      } catch (error) {
+        if (!(error instanceof OpError))
+          text = `CRASH ${(error as { cause?: Error }).cause?.message ?? (error as Error).message}`;
+        else refused = error.code !== "conflict";
+        if (error instanceof OpError) text = JSON.stringify([error.code, error.message, error.hint, error.details]);
+      }
+      await Promise.allSettled(jobs);
+      // A refused operation was rolled back; a conflict can keep a receipt.
+      if (refused || text.startsWith("CRASH")) throw new Error("take back");
+      const after = await fingerprint(tx, world).catch(() => before);
+      changed = Object.keys(before).filter((key) => before[key] !== after[key]);
+      throw new Error("take back");
+    })
+    .catch((error: Error) => {
+      if (error.message !== "take back") text ||= `CRASH ${error.message}`;
+    });
+  return { text, changed };
+}

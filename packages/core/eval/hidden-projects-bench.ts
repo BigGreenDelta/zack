@@ -1,0 +1,76 @@
+/** Times the most used reads with the access rules off and on. Usage: DATABASE_URL=... bun packages/core/eval/hidden-projects-bench.ts */
+import { sql } from "drizzle-orm";
+import { type Actor, callOp, createDb, type OpContext, type OpName, schema as s } from "../src/index.ts";
+
+const url = process.env.DATABASE_URL;
+if (!url) throw new Error("DATABASE_URL is required.");
+const connection = createDb(url);
+const { db } = connection;
+await connection.migrate();
+const now = new Date();
+const run = (text: string) => db.execute(sql.raw(text));
+if (!(await db.select().from(s.actor)).length) await db.transaction(async (tx) => {
+  const run = (text: string) => tx.execute(sql.raw(text));
+  await run(`insert into actor (kind, role, handle, name) values ('human','owner','boss','Bo'),('human','member','fee','Fee'),('human','member','tom','Tom')`);
+  await run(`insert into project (slug, name, tier) select 'project-' || i, 'Project ' || i, 'produkt' from generate_series(1, 40) i`);
+  await run(`insert into task (title, body, project_id, status, creator_id, assignee_id, due_on)
+    select 'Task about ' || md5(i::text), repeat('Some words on budget and plan ' || md5(i::text) || ' ', 8), p.id,
+      (array['todo','doing','done','backlog','done'])[1 + i % 5]::task_status, a.id, b.id, current_date + (i % 60 - 30)
+    from generate_series(1, 5000) i join project p on p.slug = 'project-' || (1 + i % 40)
+      join actor a on a.handle = 'boss' join actor b on b.handle = (array['fee','tom'])[1 + i % 2]`);
+  await run(`insert into doc (slug, title, body_md, stand_md, project_id, created_by, updated_by, owner_id)
+    select 'page-' || i, 'Page ' || md5(i::text), repeat('Long text on budget and plan ' || md5(i::text) || E'\\n\\n', 40), 'Stand ' || i, p.id, a.id, a.id, a.id
+    from generate_series(1, 1500) i join project p on p.slug = 'project-' || (1 + i % 40) join actor a on a.handle = 'boss'`);
+  await run(`insert into comment (task_id, author_id, body) select t.id, a.id, 'Comment on budget ' || t.num from task t join actor a on a.handle = 'fee'`);
+  await run(`insert into inbox_item (actor_id, kind, task_id) select assignee_id, 'assigned', id from task where num % 25 = 0`);
+  await run(`insert into event (at, actor_id, via, op, entity, entity_id, before, after, changes, summary)
+    select now() - (t.num || ' minutes')::interval, a.id, 'ui', 'task.update', 'task', t.id, null, jsonb_build_object('id', t.id, 'projectId', t.project_id, 'title', t.title),
+      jsonb_build_array(jsonb_build_object('entity', 'task', 'id', t.id, 'before', null, 'after', jsonb_build_object('id', t.id, 'projectId', t.project_id, 'title', t.title))), 'Changed a task'
+    from task t join actor a on a.handle = 'boss', generate_series(1, 3)`);
+  await run(`insert into acl.team (name) values ('Founders'), ('Team')`);
+  await run(`insert into acl.team_member select t.id, a.id from acl.team t, actor a where (t.name, a.handle) in (('Founders','fee'),('Team','tom'))`);
+  await run(`insert into acl.team_project select t.id, p.id, 'edit' from acl.team t, project p where t.name = 'Founders' and p.slug in ('project-1','project-2','project-3','project-4')`);
+});
+await run(`analyze`);
+const everyone = await db.select().from(s.actor);
+const tom = everyone.find((a) => a.handle === "tom") as Actor;
+const boss = everyone.find((a) => a.handle === "boss") as Actor;
+const ctx: OpContext = { db, actor: tom, via: "ui", now, memoryModel: null };
+const calls: [OpName, Record<string, unknown>][] = [
+  ["task.list", { mine: true }], ["task.list", { project: "project-9" }], ["task.get", { id: 8 }], ["project.list", {}],
+  ["project.get", { slug: "project-9" }], ["inbox.list", {}], ["search", { query: "budget plan" }], ["search", { query: "8f14e45fceea167a5a36dedd4bea2543" }], ["doc.list", {}],
+  ["doc.get", { slug: "page-8" }], ["history.list", { limit: 50 }], ["prime", {}],
+];
+const time = async (name: OpName, input: Record<string, unknown>, n: number) => {
+  // One after another in turn, so a busy machine hits all of them alike.
+  const took: Record<string, number[]> = { off: [], owner: [], team: [] };
+  for (let i = 0; i < n + 2; i++)
+    for (const mode of Object.keys(took)) {
+      process.env.ZACK_ACL = mode === "off" ? "off" : "on";
+      const start = performance.now();
+      await callOp({ ...ctx, actor: mode === "owner" ? boss : tom }, name as "task.list", input);
+      if (i >= 2) took[mode].push(performance.now() - start);
+    }
+  return Object.fromEntries(
+    Object.entries(took).map(([mode, times]) => [mode, times.sort((a, b) => a - b)[Math.floor(n / 2)].toFixed(1)]),
+  );
+};
+const n = Number(process.env.N ?? 11);
+for (const [name, input] of calls) {
+  const row = await time(name, input, n);
+  console.log(`${name} ${JSON.stringify(input)}`.padEnd(36), JSON.stringify(row));
+}
+const write = async () => {
+  const took: number[] = [];
+  for (let i = 0; i < n; i++) {
+    const start = performance.now();
+    await callOp(ctx, "comment.add", { id: 8, text: `Hello ${i}` });
+    took.push(performance.now() - start);
+  }
+  return took.sort((a, b) => a - b)[Math.floor(n / 2)].toFixed(1);
+};
+process.env.ZACK_ACL = "off";
+const off = await write();
+process.env.ZACK_ACL = "on";
+console.log("comment.add off", off, "on", await write());
+await connection.close();

@@ -15,11 +15,13 @@ import {
   languageOfActor,
   manifest,
   maxFileSize,
+  mayHear,
   normalizeOpError,
   type OpContext,
   OpError,
   permits,
   readAreas,
+  readAs,
   readBundledDoc,
   readSetupPage,
   readSlackManifest,
@@ -428,7 +430,8 @@ export function upload(request: Request) {
 }
 export function download(request: Request, id: string) {
   return run(async () => {
-    const file = await getFile(await context(request), id);
+    const ctx = await context(request);
+    const file = await readAs(ctx, (db) => getFile({ ...ctx, db }, id));
     const audio = new URL(request.url).searchParams.has("play")
       ? audioFormat(file)
       : null;
@@ -475,6 +478,7 @@ export function stream(request: Request) {
       start(controller) {
         let closed = false;
         let checking = false;
+        let line: Promise<unknown> = Promise.resolve();
         const send = (text: string) => {
           if (closed) return;
           if (
@@ -492,7 +496,14 @@ export function stream(request: Request) {
           if (event.audience && !event.audience.includes(viewer)) return;
           // Chat is personal: an agent does not learn that its person writes.
           if (event.entity === "relay" && viewer !== ctx.actor.id) return;
-          send(`data: ${JSON.stringify(streamedEvent(event))}\n\n`);
+          // Checked one after another, so updates keep their order.
+          line = line
+            .then(() => mayHear(ctx, event))
+            .then(
+              (may) =>
+                may && send(`data: ${JSON.stringify(streamedEvent(event))}\n\n`),
+              abort,
+            );
         }
         async function revalidate() {
           if (checking || closed) return;
