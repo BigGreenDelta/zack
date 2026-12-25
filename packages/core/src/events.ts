@@ -223,6 +223,8 @@ function snapshot(
   return row;
 }
 
+/** An inserted file comes back without its bytes: they can be 50 MB. */
+const { data: _data, ...fileFacts } = getTableColumns(s.file);
 const activityEntities = new Set<string>([
   "project",
   "task",
@@ -338,7 +340,7 @@ export class Audit {
     const [row] = await this.db
       .insert(table)
       .values({ createdAt: this.identity.at, ...values, ...assignment })
-      .returning();
+      .returning(entity === "file" ? fileFacts : getTableColumns(table));
     await this.guard(entity, null, row);
     this.remember(entity, null, row);
     return row as Row<E>;
