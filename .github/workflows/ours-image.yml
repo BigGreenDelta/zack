@@ -10,22 +10,24 @@ on:
     branches: [main]
   workflow_dispatch:
 
-concurrency:
-  group: ours-image
-  cancel-in-progress: false
-
 permissions: {}
 
 jobs:
   image:
-    # A fork's pull request can come from a branch called main as well: only
-    # runs that were not started by a pull request count.
+    # Outsiders can start CI from a fork branch called main, with a ci.yml of
+    # their own, through a pull request or a review. Only the two events that
+    # need write access here count, in this condition and in the gate below.
     if: >-
       github.repository == 'BigGreenDelta/zack' &&
       (github.event_name == 'workflow_dispatch'
       && github.ref == 'refs/heads/main'
       || github.event.workflow_run.conclusion == 'success'
-      && github.event.workflow_run.event != 'pull_request')
+      && (github.event.workflow_run.event == 'push'
+      || github.event.workflow_run.event == 'workflow_dispatch'))
+    # On the job, so a run that skips it cannot push out a waiting good one.
+    concurrency:
+      group: ours-image
+      cancel-in-progress: false
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
@@ -37,14 +39,20 @@ jobs:
       SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
     steps:
       - id: gate
-        name: CI passed for this commit
+        name: The commit is on main and passed CI
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           passed=$(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs" \
             -f head_sha="$SHA" -f branch=main -f status=success \
-            --jq '[.workflow_runs[] | select(.event != "pull_request")] | length')
+            --jq '[.workflow_runs[] | select(.event == "push" or .event == "workflow_dispatch")] | length')
           [ "$passed" -gt 0 ] || { echo "::error::CI has not passed for $SHA."; exit 1; }
+          # A fork's commit can be fetched from this repository by its hash.
+          place=$(gh api "repos/$GITHUB_REPOSITORY/compare/$SHA...main" --jq .status)
+          case "$place" in
+            ahead | identical) ;;
+            *) echo "::error::$SHA is not on main."; exit 1 ;;
+          esac
           # A rerun of an older commit must not move latest back.
           tip=$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)
           {
