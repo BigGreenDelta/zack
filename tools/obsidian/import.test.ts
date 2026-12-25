@@ -55,6 +55,30 @@ it("brings the sample vault in and back without losing a byte", async () => {
   expect((await stat(join(out, "Home.md"))).mtime).toEqual(old);
 });
 
+it("links to an SVG, which Zack cannot show as a picture", async () => {
+  await put(
+    "Files/bed plan.svg",
+    '<svg xmlns="http://www.w3.org/2000/svg" width="9" height="9"/>',
+  );
+  await put(
+    "Beds.md",
+    "![[bed plan.svg]]\n![[bed plan.svg|300]]\n![](Files/bed%20plan.svg)\n![Plan](Files/bed%20plan.svg)\n",
+  );
+  await run();
+  const { bodyMd } = await get("beds");
+  expect(bodyMd).not.toContain("![");
+  expect(bodyMd.match(/\[[^\]]*\]\(\/api\/v1\/files\//g)).toEqual([
+    "[bed plan.svg](/api/v1/files/",
+    "[bed plan.svg](/api/v1/files/",
+    "[bed plan.svg](/api/v1/files/",
+    "[Plan](/api/v1/files/",
+  ]);
+  const { differences } = await roundTrip();
+  expect(
+    differences.filter(({ path }) => !path.startsWith(".obsidian")),
+  ).toEqual([]);
+});
+
 it("shows titles, tree, names, links, images and callouts as Zack has them", async () => {
   await run({ page: undefined });
   const docs = await zack.zack.doc.list({ limit: 500 });
