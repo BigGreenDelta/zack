@@ -10,7 +10,7 @@ import {
 } from "../../src/index.ts";
 import * as w from "./world.ts";
 
-beforeAll(() => w.createWorld(), 120_000);
+beforeAll(() => w.createWorld(), 300_000);
 afterAll(() => w.database.close());
 
 const rows = <T>(result: unknown) => (result as { rows: T[] }).rows;

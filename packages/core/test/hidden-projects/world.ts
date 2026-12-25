@@ -475,25 +475,21 @@ export const reads = operations.filter((op) => op.kind === "read");
 export let regular: World;
 export let management: World;
 export let before: Map<string, string>;
-export const viewers = () =>
-  [
-    ["a Team member", tom],
-    ["agent B", agentB],
-  ] as const;
-export async function everything(world: World) {
+export type Viewer = "tom" | "agentB";
+export async function everything(who: Viewer, world: World) {
+  const actor = who === "tom" ? tom : agentB;
   const all = new Map<string, string>();
-  for (const [who, actor] of viewers())
-    for (const op of reads)
-      for (const input of inputs(op, world))
-        all.set(
-          `${who} ${op.name} ${JSON.stringify(input)}`,
-          await answer(actor, op.name, input),
-        );
+  for (const op of reads)
+    for (const input of inputs(op, world))
+      all.set(
+        `${op.name} ${JSON.stringify(input)}`,
+        await answer(actor, op.name, input),
+      );
   return all;
 }
 
-/** `compare`: also answer every read once before the hidden project exists. */
-export async function createWorld(compare = false) {
+/** `compare`: whose reads to answer once before the hidden project exists. */
+export async function createWorld(compare?: Viewer) {
   process.env.ZACK_REQUEST_SECRET_KEY = Buffer.alloc(32, 7).toString("base64");
   database = await createTestDb();
   await enableTestAreas(database.db);
@@ -545,7 +541,7 @@ export async function createWorld(compare = false) {
     `insert into ours_agent_set values ('${agentA.id}'), ('${agentB.id}')`,
   );
   regular = await fill(founder, agentB, "kolibriwort", "'Founders', 'Team'");
-  if (compare) before = await everything(regular);
+  if (compare) before = await everything(compare, regular);
   management = await fill(founder, agentA, "quarzmond", "'Founders'");
 }
 

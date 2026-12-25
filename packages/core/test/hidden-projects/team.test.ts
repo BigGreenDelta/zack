@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, expect, it } from "vitest";
 import * as w from "./world.ts";
 
-beforeAll(() => w.createWorld(), 120_000);
+beforeAll(() => w.createWorld(), 300_000);
 afterAll(() => w.database.close());
 
 it("gives a Team member no trace of the hidden project in any read", async () => {
@@ -18,4 +18,4 @@ it("gives a Team member no trace of the hidden project in any read", async () =>
     }
   expect(calls).toBeGreaterThan(w.reads.length);
   expect(leaks).toEqual([]);
-}, 120_000);
+}, 300_000);

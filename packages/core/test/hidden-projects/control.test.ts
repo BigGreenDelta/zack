@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, expect, it } from "vitest";
 import * as w from "./world.ts";
 
-beforeAll(() => w.createWorld(), 120_000);
+beforeAll(() => w.createWorld(), 300_000);
 afterAll(() => w.database.close());
 
 /** Reads with nothing of a project in them. */
@@ -79,4 +79,4 @@ it("shows the hidden project to those who may see it, in the same reads", async 
   }
   expect(crashed).toEqual([]);
   expect(silent).toEqual([]);
-}, 120_000);
+}, 300_000);

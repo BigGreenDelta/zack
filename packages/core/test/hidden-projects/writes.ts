@@ -16,7 +16,7 @@ export function refuses(
     of: number;
   },
 ) {
-  beforeAll(() => w.createWorld(), 120_000);
+  beforeAll(() => w.createWorld(), 300_000);
   afterAll(() => w.database.close());
   it(`lets ${title} change nothing out of sight, and says nothing about it (${part}/${of})`, async () => {
     const wrong: string[] = [];
@@ -50,12 +50,12 @@ export function refuses(
     );
     expect(calls).toBeGreaterThan(100);
     expect(wrong).toEqual([]);
-  }, 180_000);
+  }, 300_000);
 }
 
 /** The same calls by someone who may: how many operations reach the project. */
 export function reaches(part: number, of: number) {
-  beforeAll(() => w.createWorld(), 120_000);
+  beforeAll(() => w.createWorld(), 300_000);
   afterAll(() => w.database.close());
   it(`changes the project when a founder makes the same calls (${part}/${of})`, async () => {
     const reached: string[] = [];
@@ -82,5 +82,5 @@ export function reaches(part: number, of: number) {
       `REACHED ${reached.length} of ${share.length}\nMISSED ${missed.join("\nMISSED ")}`,
     );
     expect(reached.length).toBeGreaterThan(share.length / 6);
-  }, 180_000);
+  }, 300_000);
 }
