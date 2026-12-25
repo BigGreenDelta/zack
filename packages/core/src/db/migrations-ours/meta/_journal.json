@@ -15,6 +15,13 @@
       "when": 1798172681514,
       "tag": "0001_task_fields",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1798178340596,
+      "tag": "0002_inbox_setting",
+      "breakpoints": true
     }
   ]
 }

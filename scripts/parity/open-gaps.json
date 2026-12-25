@@ -10,5 +10,16 @@
       "operation field.restore",
       "operation field.update"
     ]
+  },
+  {
+    "side": "web",
+    "branch": "AJIADb9/zack-approvals",
+    "reason": "The desktop app shows these cards by their title with \"mark read\". It cannot yet show the difference of a page suggestion, write a task from a report, file a report, or change how suggestions arrive. The web app is where to do it until then.",
+    "items": [
+      "operation suggestion.preview",
+      "operation doc.report",
+      "operation inbox.settings",
+      "settings Inbox"
+    ]
   }
 ]

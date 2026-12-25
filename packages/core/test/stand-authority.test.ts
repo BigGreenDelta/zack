@@ -1069,6 +1069,10 @@ describe("one builder makes the day's digest", () => {
   it("keeps the night's results for the 08:00 digest, shows a correction in full and counts what does not fit", async () => {
     const at = (day: number, hour: number, minute = 0) =>
       new Date(Date.UTC(2026, 11, day, hour, minute));
+    // This person keeps their suggestions in the digest, with the night's.
+    await callOp(ctx(colleague, at(14, 8)), "inbox.settings", {
+      suggestions: "daily",
+    });
     await callOp(ctx(colleague, at(14, 9)), "doc.create", {
       slug: "blatt-morgen",
       title: "blatt-morgen",

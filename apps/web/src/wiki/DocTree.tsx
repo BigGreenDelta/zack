@@ -48,6 +48,7 @@ import {
   type TreeNode,
   visibleRows,
 } from "./model";
+import { ReportMissing } from "./ReportDialog";
 
 const COLLAPSED_KEY = "zack.wiki.collapsed";
 const DRAG_TYPE = "application/x-zack-doc";
@@ -765,6 +766,7 @@ export function SearchResults({
       {titles.length === 0 && inText.length === 0 && data && (
         <p className="px-2.5 pt-1 text-meta text-text-3">
           {t("webWiki.nichtsGefundenFuerVersuch", { query })}
+          <ReportMissing query={query} />
         </p>
       )}
     </div>

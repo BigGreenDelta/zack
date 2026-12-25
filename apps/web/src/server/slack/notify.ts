@@ -6,6 +6,7 @@ import {
   isAreaOn,
   type Language,
   languageOfActor,
+  mayReadPage,
   requestArea,
   requestParticipant,
   resolvedWorkspaceLanguage,
@@ -17,6 +18,7 @@ import { createAction, statusLabel } from "@zack/core/agent";
 import {
   isAssignmentsCard,
   isBurstCard,
+  pageCard,
   requestRole,
   waitingActions,
   waitingCards,
@@ -355,6 +357,7 @@ export async function runNotify(
     )
       return true;
     itemId = item.id;
+    const page = pageCard(item.meta);
     replyCard =
       !!item.requestId || item.kind === "approval" || item.kind === "answer";
     numberedOptions = !!item.requestId || item.kind === "answer";
@@ -519,12 +522,16 @@ export async function runNotify(
       }
     } else if (
       recipient &&
-      item.kind === "agent_connected" &&
+      (item.kind === "agent_connected" || page) &&
       item.action &&
       waitingActions.includes(item.action)
     ) {
+      // Filed in bulk by an import: listed, but no message.
+      if (page?.kind === "doc_suggestions" && page.quiet) return true;
       const cause = await causeOf(runtime, item.id);
       if (cause?.actorId === recipient.id && cause.via !== "system")
+        return true;
+      if (page?.docId && !(await mayReadPage(db, recipient.id, page.docId)))
         return true;
       const language = await languageOf(recipient);
       const { title } = localizeInboxRow(
@@ -533,6 +540,7 @@ export async function runNotify(
       );
       lines = [
         `${escapeSlack(title ?? "")} · <${config.appUrl}/inbox|${t(language, "serverSlack.openInZack")}>`,
+        ...(page?.kind === "doc_report" ? [escapeSlack(page.text)] : []),
       ];
     } else {
       [task] = item.taskId
@@ -1014,6 +1022,7 @@ const inboxLabel: Record<string, PlainKey> = {
   mention: "serverSlack.kindMention",
   memory_digest: "serverSlack.kindWiki",
   agent_connected: "webInbox.offEyebrow",
+  notice: "webInbox.noticeEyebrow",
 };
 
 export async function today(runtime: Runtime, actor: Actor) {

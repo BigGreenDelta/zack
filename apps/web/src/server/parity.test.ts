@@ -422,6 +422,7 @@ it("omits administrative fields and actions from grouped schemas", async () => {
     "get",
     "list",
     "remember",
+    "report",
   ]);
 });
 

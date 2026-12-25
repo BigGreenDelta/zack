@@ -1,7 +1,7 @@
 import { createFileRoute, notFound } from "@tanstack/react-router";
 import { t as translate } from "@zack/i18n";
 import { useT } from "../../i18n";
-import { ApiError } from "../../lib/api";
+import { ApiError, opQuery } from "../../lib/api";
 import { docQuery, docsQuery } from "../../wiki/actions";
 import { DocPage } from "../../wiki/DocPage";
 import { WikiLayout } from "../../wiki/WikiLayout";
@@ -17,6 +17,11 @@ export const Route = createFileRoute("/_app/wiki/$slug")({
       }),
       queryClient.query(docsQuery),
     ]);
+    // The banner comes with the page, so the text under it never jumps.
+    if (doc.suggestions.length)
+      await queryClient
+        .query(opQuery("suggestion.preview", { doc: params.slug }))
+        .catch(() => undefined);
     return { title: doc.title };
   },
   head: ({ loaderData, match }) => ({

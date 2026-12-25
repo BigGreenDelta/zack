@@ -15,6 +15,7 @@ import { toast } from "../ui/Toast";
 import { Areas } from "./Areas";
 import { PushSettings } from "./PushSettings";
 import { setPref, usePrefs } from "./prefs";
+import { SuggestionSettings } from "./SuggestionSettings";
 import { playSound, unlockSoundFromGesture } from "./sound";
 import { Toggle } from "./Toggle";
 import { VersionLine } from "./VersionLine";
@@ -140,6 +141,8 @@ function SettingsForm({ close }: { close: () => void }) {
       </form>
 
       <LanguageSettings />
+
+      <SuggestionSettings />
 
       <DeviceSettings close={close} />
 

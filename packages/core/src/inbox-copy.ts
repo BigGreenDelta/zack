@@ -11,6 +11,8 @@ import {
   googleMeetNotice,
   translateGoogleProblem,
 } from "./meetings/google-problem.ts";
+import { formatPageCard } from "./page-card-copy.ts";
+import { pageCard } from "./page-cards.ts";
 
 export type KeyEndedData = {
   bundle: string;
@@ -441,6 +443,10 @@ export function localizeInboxRow<
       title: formatMeetingAddendum(baseTitle, language),
     };
   }
+
+  const page = pageCard(meta);
+  if (page)
+    return { ...row, meetingLate, title: formatPageCard(page, language) };
 
   if (
     row.kind === "key_ended" &&

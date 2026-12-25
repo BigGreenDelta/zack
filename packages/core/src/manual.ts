@@ -154,7 +154,7 @@ function builtIn(input: ManualInput) {
       ? '`zack doc remember --doc <slug> --kind learning --text "…" --source "…"` (or decision, correction, note)'
       : '`zack doc edit <slug> --old "…" --new "…"`';
     holds.push(
-      `- Wiki pages per project, customer, person and way of working: ${read}, ${write}.`,
+      `- Wiki per project, customer, person, way of working: ${read}, ${write}${has("doc.report") ? "; gaps: `doc.report`" : ""}.`,
     );
   }
   if (has("timeline.add"))
@@ -163,7 +163,7 @@ function builtIn(input: ManualInput) {
     );
   if (has("timeline.add") && has("timeline.list"))
     holds.push(
-      '- On request, report a Zack problem to the team: `zack timeline add --kind feedback --title "<problem>" --body "<expected vs actual>"`. No logs or private data. Review: `zack timeline list --kind feedback`.',
+      '- On request, report a Zack problem: `zack timeline add --kind feedback --title "<problem>" --body "<expected vs actual>"`. No logs or private data. Review: `zack timeline list --kind feedback`.',
     );
   holds.push(
     `- \`zack search "<words or a question>"\`: check dates and sources, retry empty results with project terms, then tasks, projects${wiki ? ", pages" : ""}, people, timeline; \`zack search "@name"\`: who works on what.`,

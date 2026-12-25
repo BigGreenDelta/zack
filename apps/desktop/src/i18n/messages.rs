@@ -9925,6 +9925,104 @@ pub fn nav_wiki_in(l: Lang) -> &'static str { match l { Lang::En => "Wiki", Lang
 pub fn nav_wiki() -> &'static str { nav_wiki_in(lang()) }
 pub fn nav_wiki_hint_in(l: Lang) -> &'static str { match l { Lang::En => "The team's knowledge, for people and agents.", Lang::De => "Wissen des Teams, für Menschen und Agents." } }
 pub fn nav_wiki_hint() -> &'static str { nav_wiki_hint_in(lang()) }
+pub fn page_review_already_there_in(l: Lang) -> &'static str { match l { Lang::En => "The page already says this.", Lang::De => "So steht es schon auf der Seite." } }
+pub fn page_review_already_there() -> &'static str { page_review_already_there_in(lang()) }
+pub fn page_review_banner_failed_in(l: Lang) -> &'static str { match l { Lang::En => "The suggestions for this page could not be loaded. Reload the page.", Lang::De => "Die Vorschläge zu dieser Seite konnten nicht geladen werden. Lade die Seite neu." } }
+pub fn page_review_banner_failed() -> &'static str { page_review_banner_failed_in(lang()) }
+pub fn page_review_changed_since_filed_in(l: Lang) -> &'static str { match l { Lang::En => "The page has changed since this was suggested. Open the page to decide.", Lang::De => "Die Seite wurde seit dem Vorschlag geändert. Öffne die Seite, um zu entscheiden." } }
+pub fn page_review_changed_since_filed() -> &'static str { page_review_changed_since_filed_in(lang()) }
+pub fn page_review_changed_since_shown_in(l: Lang) -> &'static str { match l { Lang::En => "The page has changed in the meantime. Look at the difference again.", Lang::De => "Die Seite wurde inzwischen geändert. Sieh dir den Unterschied noch einmal an." } }
+pub fn page_review_changed_since_shown() -> &'static str { page_review_changed_since_shown_in(lang()) }
+pub fn page_review_dismiss_in(l: Lang) -> &'static str { match l { Lang::En => "Dismiss", Lang::De => "Verwerfen" } }
+pub fn page_review_dismiss() -> &'static str { page_review_dismiss_in(lang()) }
+pub fn page_review_dismissed_in(l: Lang) -> &'static str { match l { Lang::En => "Report dismissed.", Lang::De => "Meldung verworfen." } }
+pub fn page_review_dismissed() -> &'static str { page_review_dismissed_in(lang()) }
+pub fn page_review_looked_in(l: Lang) -> &'static str { match l { Lang::En => "Where they looked", Lang::De => "Wo gesucht wurde" } }
+pub fn page_review_looked() -> &'static str { page_review_looked_in(lang()) }
+#[allow(unused_variables)]
+pub fn page_review_merges_in<T0: std::fmt::Display>(l: Lang, v_page: T0) -> String { match l { Lang::En => ["Accepting also archives the page “".to_string(), v_page.to_string(), "”.".to_string()].concat(), Lang::De => ["Übernehmen archiviert auch die Seite „".to_string(), v_page.to_string(), "“.".to_string()].concat() } }
+pub fn page_review_merges<T0: std::fmt::Display>(v_page: T0) -> String { page_review_merges_in(lang(), v_page) }
+pub fn page_review_missing_label_in(l: Lang) -> &'static str { match l { Lang::En => "What were you looking for?", Lang::De => "Was hast du gesucht?" } }
+pub fn page_review_missing_label() -> &'static str { page_review_missing_label_in(lang()) }
+pub fn page_review_next_in(l: Lang) -> &'static str { match l { Lang::En => "Next one", Lang::De => "Nächster" } }
+pub fn page_review_next() -> &'static str { page_review_next_in(lang()) }
+pub fn page_review_no_reason_in(l: Lang) -> &'static str { match l { Lang::En => "No reason given", Lang::De => "Ohne Begründung" } }
+pub fn page_review_no_reason() -> &'static str { page_review_no_reason_in(lang()) }
+pub fn page_review_no_recipient_in(l: Lang) -> &'static str { match l { Lang::En => "Nobody who can read this page is there to receive the report.", Lang::De => "Es gibt niemanden, der diese Seite lesen und die Meldung bekommen kann." } }
+pub fn page_review_no_recipient() -> &'static str { page_review_no_recipient_in(lang()) }
+pub fn page_review_open_page_in(l: Lang) -> &'static str { match l { Lang::En => "Open page", Lang::De => "Seite öffnen" } }
+pub fn page_review_open_page() -> &'static str { page_review_open_page_in(lang()) }
+pub fn page_review_page_changed_in(l: Lang) -> &'static str { match l { Lang::En => "The page changed after this was suggested. Accepting replaces the lines marked in red.", Lang::De => "Die Seite wurde nach diesem Vorschlag geändert. Übernehmen ersetzt die rot markierten Zeilen." } }
+pub fn page_review_page_changed() -> &'static str { page_review_page_changed_in(lang()) }
+pub fn page_review_preview_failed_in(l: Lang) -> &'static str { match l { Lang::En => "The difference could not be loaded. Open the page to decide.", Lang::De => "Der Unterschied konnte nicht geladen werden. Öffne die Seite, um zu entscheiden." } }
+pub fn page_review_preview_failed() -> &'static str { page_review_preview_failed_in(lang()) }
+pub fn page_review_report_in(l: Lang) -> &'static str { match l { Lang::En => "Report missing or wrong", Lang::De => "Fehlendes oder Falsches melden" } }
+pub fn page_review_report() -> &'static str { page_review_report_in(lang()) }
+pub fn page_review_report_eyebrow_in(l: Lang) -> &'static str { match l { Lang::En => "Missing or wrong", Lang::De => "Fehlt oder falsch" } }
+pub fn page_review_report_eyebrow() -> &'static str { page_review_report_eyebrow_in(lang()) }
+pub fn page_review_report_label_in(l: Lang) -> &'static str { match l { Lang::En => "What is missing or wrong?", Lang::De => "Was fehlt oder stimmt nicht?" } }
+pub fn page_review_report_label() -> &'static str { page_review_report_label_in(lang()) }
+pub fn page_review_report_missing_in(l: Lang) -> &'static str { match l { Lang::En => "Report that this is missing", Lang::De => "Melden, dass das fehlt" } }
+pub fn page_review_report_missing() -> &'static str { page_review_report_missing_in(lang()) }
+#[allow(unused_variables)]
+pub fn page_review_report_sent_in<T0: std::fmt::Display>(l: Lang, v_who: T0) -> String { match l { Lang::En => ["Sent to @".to_string(), v_who.to_string(), ".".to_string()].concat(), Lang::De => ["An @".to_string(), v_who.to_string(), " gesendet.".to_string()].concat() } }
+pub fn page_review_report_sent<T0: std::fmt::Display>(v_who: T0) -> String { page_review_report_sent_in(lang(), v_who) }
+#[allow(unused_variables)]
+pub fn page_review_report_title_in<T0: std::fmt::Display>(l: Lang, v_page: T0) -> String { match l { Lang::En => ["Something is missing or wrong on “".to_string(), v_page.to_string(), "”".to_string()].concat(), Lang::De => ["Auf „".to_string(), v_page.to_string(), "“ fehlt etwas oder stimmt etwas nicht".to_string()].concat() } }
+pub fn page_review_report_title<T0: std::fmt::Display>(v_page: T0) -> String { page_review_report_title_in(lang(), v_page) }
+pub fn page_review_report_title_no_page_in(l: Lang) -> &'static str { match l { Lang::En => "Somebody searched and found nothing", Lang::De => "Jemand hat gesucht und nichts gefunden" } }
+pub fn page_review_report_title_no_page() -> &'static str { page_review_report_title_no_page_in(lang()) }
+#[allow(unused_variables)]
+pub fn page_review_reported_by_in<T0: std::fmt::Display>(l: Lang, v_who: T0) -> String { match l { Lang::En => ["Reported by ".to_string(), v_who.to_string()].concat(), Lang::De => ["Gemeldet von ".to_string(), v_who.to_string()].concat() } }
+pub fn page_review_reported_by<T0: std::fmt::Display>(v_who: T0) -> String { page_review_reported_by_in(lang(), v_who) }
+#[allow(unused_variables)]
+pub fn page_review_reported_times_in<T0: std::fmt::Display, T1: std::fmt::Display>(l: Lang, v_count: T0, v_who: T1) -> String { match l { Lang::En => ["Reported ".to_string(), v_count.to_string(), " times, by ".to_string(), v_who.to_string()].concat(), Lang::De => [v_count.to_string(), "-mal gemeldet, von ".to_string(), v_who.to_string()].concat() } }
+pub fn page_review_reported_times<T0: std::fmt::Display, T1: std::fmt::Display>(v_count: T0, v_who: T1) -> String { page_review_reported_times_in(lang(), v_count, v_who) }
+#[allow(unused_variables)]
+pub fn page_review_searched_wiki_in<T0: std::fmt::Display>(l: Lang, v_query: T0) -> String { match l { Lang::En => ["Wiki search for “".to_string(), v_query.to_string(), "”".to_string()].concat(), Lang::De => ["Wiki-Suche nach „".to_string(), v_query.to_string(), "“".to_string()].concat() } }
+pub fn page_review_searched_wiki<T0: std::fmt::Display>(v_query: T0) -> String { page_review_searched_wiki_in(lang(), v_query) }
+pub fn page_review_send_in(l: Lang) -> &'static str { match l { Lang::En => "Send", Lang::De => "Senden" } }
+pub fn page_review_send() -> &'static str { page_review_send_in(lang()) }
+pub fn page_review_setting_hint_in(l: Lang) -> &'static str { match l { Lang::En => "Off: they come together in the daily digest.", Lang::De => "Aus: Sie kommen gesammelt in der täglichen Übersicht." } }
+pub fn page_review_setting_hint() -> &'static str { page_review_setting_hint_in(lang()) }
+pub fn page_review_setting_label_in(l: Lang) -> &'static str { match l { Lang::En => "Suggestions for my pages at once", Lang::De => "Vorschläge zu meinen Seiten sofort" } }
+pub fn page_review_setting_label() -> &'static str { page_review_setting_label_in(lang()) }
+pub fn page_review_show_all_in(l: Lang) -> &'static str { match l { Lang::En => "Show everything", Lang::De => "Alles anzeigen" } }
+pub fn page_review_show_all() -> &'static str { page_review_show_all_in(lang()) }
+pub fn page_review_show_less_in(l: Lang) -> &'static str { match l { Lang::En => "Show less", Lang::De => "Weniger anzeigen" } }
+pub fn page_review_show_less() -> &'static str { page_review_show_less_in(lang()) }
+pub fn page_review_step_approval_in(l: Lang) -> &'static str { match l { Lang::En => "Needs approval", Lang::De => "Braucht Freigabe" } }
+pub fn page_review_step_approval() -> &'static str { page_review_step_approval_in(lang()) }
+#[allow(unused_variables)]
+pub fn page_review_step_day_in<T0: std::fmt::Display>(l: Lang, v_day: T0) -> String { match l { Lang::En => ["Day ".to_string(), v_day.to_string()].concat(), Lang::De => ["Tag ".to_string(), v_day.to_string()].concat() } }
+pub fn page_review_step_day<T0: std::fmt::Display>(v_day: T0) -> String { page_review_step_day_in(lang(), v_day) }
+#[allow(unused_variables)]
+pub fn page_review_step_weight_in<T0: std::fmt::Display>(l: Lang, v_weight: T0) -> String { match l { Lang::En => ["Weight: ".to_string(), v_weight.to_string()].concat(), Lang::De => ["Gewicht: ".to_string(), v_weight.to_string()].concat() } }
+pub fn page_review_step_weight<T0: std::fmt::Display>(v_weight: T0) -> String { page_review_step_weight_in(lang(), v_weight) }
+#[allow(unused_variables)]
+pub fn page_review_step_who_in<T0: std::fmt::Display>(l: Lang, v_who: T0) -> String { match l { Lang::En => ["For: ".to_string(), v_who.to_string()].concat(), Lang::De => ["Für: ".to_string(), v_who.to_string()].concat() } }
+pub fn page_review_step_who<T0: std::fmt::Display>(v_who: T0) -> String { page_review_step_who_in(lang(), v_who) }
+pub fn page_review_suggestion_eyebrow_in(l: Lang) -> &'static str { match l { Lang::En => "Suggestion", Lang::De => "Vorschlag" } }
+pub fn page_review_suggestion_eyebrow() -> &'static str { page_review_suggestion_eyebrow_in(lang()) }
+#[allow(unused_variables)]
+pub fn page_review_suggestion_of_in<T0: std::fmt::Display, T1: std::fmt::Display>(l: Lang, v_count: T0, v_number: T1) -> String { match l { Lang::En => ["Suggestion ".to_string(), v_number.to_string(), " of ".to_string(), v_count.to_string()].concat(), Lang::De => ["Vorschlag ".to_string(), v_number.to_string(), " von ".to_string(), v_count.to_string()].concat() } }
+pub fn page_review_suggestion_of<T0: std::fmt::Display, T1: std::fmt::Display>(v_count: T0, v_number: T1) -> String { page_review_suggestion_of_in(lang(), v_count, v_number) }
+#[allow(unused_variables)]
+pub fn page_review_suggestions_title_in<T0: std::fmt::Display>(l: Lang, v_page: T0) -> String { match l { Lang::En => ["Suggested changes to “".to_string(), v_page.to_string(), "”".to_string()].concat(), Lang::De => ["Vorgeschlagene Änderungen an „".to_string(), v_page.to_string(), "“".to_string()].concat() } }
+pub fn page_review_suggestions_title<T0: std::fmt::Display>(v_page: T0) -> String { page_review_suggestions_title_in(lang(), v_page) }
+#[allow(unused_variables)]
+pub fn page_review_task_title_in<T0: std::fmt::Display>(l: Lang, v_page: T0) -> String { match l { Lang::En => ["Correct the page “".to_string(), v_page.to_string(), "”".to_string()].concat(), Lang::De => ["Seite „".to_string(), v_page.to_string(), "“ korrigieren".to_string()].concat() } }
+pub fn page_review_task_title<T0: std::fmt::Display>(v_page: T0) -> String { page_review_task_title_in(lang(), v_page) }
+#[allow(unused_variables)]
+pub fn page_review_task_title_no_page_in<T0: std::fmt::Display>(l: Lang, v_text: T0) -> String { match l { Lang::En => ["Add to the wiki: ".to_string(), v_text.to_string()].concat(), Lang::De => ["Im Wiki ergänzen: ".to_string(), v_text.to_string()].concat() } }
+pub fn page_review_task_title_no_page<T0: std::fmt::Display>(v_text: T0) -> String { page_review_task_title_no_page_in(lang(), v_text) }
+pub fn page_review_task_written_in(l: Lang) -> &'static str { match l { Lang::En => "Task written.", Lang::De => "Aufgabe angelegt." } }
+pub fn page_review_task_written() -> &'static str { page_review_task_written_in(lang()) }
+#[allow(unused_variables)]
+pub fn page_review_unchanged_lines_in(l: Lang, v_count: i64) -> String { match l { Lang::En => [{ if v_count.abs() == 1 { [int(l, v_count), " unchanged line".to_string()].concat() } else { [int(l, v_count), " unchanged lines".to_string()].concat() } }].concat(), Lang::De => [{ if v_count.abs() == 1 { [int(l, v_count), " unveränderte Zeile".to_string()].concat() } else { [int(l, v_count), " unveränderte Zeilen".to_string()].concat() } }].concat() } }
+pub fn page_review_unchanged_lines(v_count: i64) -> String { page_review_unchanged_lines_in(lang(), v_count) }
+pub fn page_review_write_task_in(l: Lang) -> &'static str { match l { Lang::En => "Write a task", Lang::De => "Aufgabe anlegen" } }
+pub fn page_review_write_task() -> &'static str { page_review_write_task_in(lang()) }
 pub fn project_task_side_move_failed_in(l: Lang) -> &'static str { match l { Lang::En => "Could not move the task.", Lang::De => "Die Aufgabe konnte nicht verschoben werden." } }
 pub fn project_task_side_move_failed() -> &'static str { project_task_side_move_failed_in(lang()) }
 pub fn project_task_side_move_product_in(l: Lang) -> &'static str { match l { Lang::En => "Move to Product", Lang::De => "Nach Produkt verschieben" } }
