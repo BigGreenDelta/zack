@@ -12350,8 +12350,8 @@ pub fn web_agents_no_default() -> &'static str { web_agents_no_default_in(lang()
 pub fn web_agents_no_harness_in(l: Lang) -> &'static str { match l { Lang::En => "No harness found", Lang::De => "Kein Harness gefunden" } }
 pub fn web_agents_no_harness() -> &'static str { web_agents_no_harness_in(lang()) }
 #[allow(unused_variables)]
-pub fn web_agents_no_machine_in<T0: std::fmt::Display>(l: Lang, v_command: T0) -> String { match l { Lang::En => ["No connected machine yet. Run ".to_string(), v_command.to_string(), " with the agent account.".to_string()].concat(), Lang::De => ["Noch kein Rechner verbunden. Starte ".to_string(), v_command.to_string(), " mit dem Agent-Konto.".to_string()].concat() } }
-pub fn web_agents_no_machine<T0: std::fmt::Display>(v_command: T0) -> String { web_agents_no_machine_in(lang(), v_command) }
+pub fn web_agents_no_machine_in<T0: std::fmt::Display>(l: Lang, v_link: T0) -> String { match l { Lang::En => ["No background worker connected. It runs only in its container, never directly on a computer. Guide: ".to_string(), v_link.to_string()].concat(), Lang::De => ["Kein Hintergrund-Worker verbunden. Er läuft nur in seinem Container, nie direkt auf einem Rechner. Anleitung: ".to_string(), v_link.to_string()].concat() } }
+pub fn web_agents_no_machine<T0: std::fmt::Display>(v_link: T0) -> String { web_agents_no_machine_in(lang(), v_link) }
 pub fn web_agents_no_machine_online_in(l: Lang) -> &'static str { match l { Lang::En => "No machine is online. Set a default in Agents.", Lang::De => "Kein Rechner online. Lege unter Agents einen Standard fest." } }
 pub fn web_agents_no_machine_online() -> &'static str { web_agents_no_machine_online_in(lang()) }
 pub fn web_agents_no_owner_in(l: Lang) -> &'static str { match l { Lang::En => "no owner", Lang::De => "ohne Besitzer" } }

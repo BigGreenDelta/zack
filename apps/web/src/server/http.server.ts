@@ -975,6 +975,8 @@ export function meetingsSetup(_request: Request) {
 export async function setupPage(request: Request, name: string) {
   const origin = publicUrl().origin;
   const path = name.replace(/\.md$/, "");
+  // The Agents page links people to the worker guide.
+  if (path === "runner") return plain(readBundledDoc("runner"));
   const page = readSetupPage(path);
   // i18n-ignore: stable agent or HTTP protocol text
   if (!page) return new Response("Setup page not found.", { status: 404 });

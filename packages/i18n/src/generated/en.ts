@@ -1680,7 +1680,7 @@ On Windows or without a shell, read ${p.origin}/setup.md. Never ask me for a pas
   "webAgents.noCapabilities": "No capabilities listed",
   "webAgents.noDefault": "No default",
   "webAgents.noHarness": "No harness found",
-  "webAgents.noMachine": (p: { command: string | number }) => `No connected machine yet. Run ${p.command} with the agent account.`,
+  "webAgents.noMachine": (p: { link: string | number }) => `No background worker connected. It runs only in its container, never directly on a computer. Guide: ${p.link}`,
   "webAgents.noMachineOnline": "No machine is online. Set a default in Agents.",
   "webAgents.noOwner": "no owner",
   "webAgents.notUsedYet": "not used yet",

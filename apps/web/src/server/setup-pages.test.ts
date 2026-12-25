@@ -35,6 +35,13 @@ it("serves each setup path under its own URL with this server's origin", async (
   ).toBe(404);
 });
 
+it("serves the worker guide the Agents page links to", async () => {
+  const { setupPage } = await import("./http.server");
+  const response = await setupPage(request("/setup/runner.md"), "runner.md");
+  expect(response.status).toBe(200);
+  expect(await response.text()).toContain("## Worker container");
+});
+
 it("serves the Slack manifest the Slack guide points at, filled in", async () => {
   const { slackManifest } = await import("./http.server");
   const text = await (

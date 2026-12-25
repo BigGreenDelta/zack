@@ -1680,7 +1680,7 @@ Unter Windows oder ohne Shell lies ${p.origin}/setup.md. Frag nie nach einem Pas
   "webAgents.noCapabilities": "Kann: nichts angegeben",
   "webAgents.noDefault": "Kein Standard",
   "webAgents.noHarness": "Kein Harness gefunden",
-  "webAgents.noMachine": (p: { command: string | number }) => `Noch kein Rechner verbunden. Starte ${p.command} mit dem Agent-Konto.`,
+  "webAgents.noMachine": (p: { link: string | number }) => `Kein Hintergrund-Worker verbunden. Er läuft nur in seinem Container, nie direkt auf einem Rechner. Anleitung: ${p.link}`,
   "webAgents.noMachineOnline": "Kein Rechner online. Lege unter Agents einen Standard fest.",
   "webAgents.noOwner": "ohne Besitzer",
   "webAgents.notUsedYet": "noch nicht benutzt",
