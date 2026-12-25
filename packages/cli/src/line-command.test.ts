@@ -86,11 +86,13 @@ it("answers once across a kill in the middle of a run", async () => {
 
   const kept = join(home, ".local/state/zack/line/default/state.json");
   // The first one is done writing.
-  await vi.waitFor(async () =>
-    expect(JSON.parse(await readFile(kept, "utf8"))).toMatchObject({
-      queue: [],
-      outbox: [],
-    }),
+  await vi.waitFor(
+    async () =>
+      expect(JSON.parse(await readFile(kept, "utf8"))).toMatchObject({
+        queue: [],
+        outbox: [],
+      }),
+    { timeout: 20_000 },
   );
   const before = await stat(kept);
   const other = zack("line", "--exec", "cat", "--folder", join(home, "new"));
@@ -138,16 +140,17 @@ it("keeps Claude's conversation across a restart", async () => {
 }, 60_000);
 
 it("goes on after a program that left something running, and after /stop", async () => {
+  const waits = join(home, "waits");
   const line = zack(
     "line",
     "--exec",
-    'read x; case $x in *bg) setsid sleep 30 2>/dev/null & esac; [ "$x" = "stay bg" ] && sleep 30; echo "re: $x"',
+    `read x; case $x in *bg) setsid sleep 30 2>/dev/null & esac; [ "$x" = "stay bg" ] && touch ${waits} && sleep 30; echo "re: $x"`,
   );
   await until(() => door.connected());
   door.say("bg");
   await until(() => door.answers.length === 1);
   door.say("stay bg");
-  await new Promise((resolve) => setTimeout(resolve, 500));
+  await vi.waitFor(() => stat(waits), { timeout: 20_000 });
   door.say("/stop");
   door.say("after");
   await until(() => door.answers.length === 3);

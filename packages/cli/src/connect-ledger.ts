@@ -99,7 +99,7 @@ export async function withConnectLock<T>(
   } catch (error) {
     if (!(error instanceof ProfileBusy)) throw error;
     throw new ProfileBusy(
-      `Another Zack setup holds ${lock}. If it stopped, remove the lock directory and retry.`,
+      `Another Zack setup is still running: try again in a moment, or remove ${lock} if it has stopped.`,
     );
   }
 }

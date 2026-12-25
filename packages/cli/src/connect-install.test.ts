@@ -683,3 +683,51 @@ it("refreshes the recorded settings after environment changes, preserves Codex b
     process.argv[1] = prior;
   }
 });
+
+it("waits for a setup in the background before it removes hooks, then says what to do", async () => {
+  const { installConnection, removeConnection } = await import(
+    "./connect-install.ts"
+  );
+  const { readConnectLedger, withConnectLock } = await import(
+    "./connect-ledger.ts"
+  );
+  await installConnection(identity, ["claude-code"]);
+  const hold = async () => {
+    const held = Promise.withResolvers<void>();
+    const free = Promise.withResolvers<void>();
+    const ended = withConnectLock(() => {
+      held.resolve();
+      return free.promise;
+    });
+    await held.promise;
+    return () => {
+      free.resolve();
+      return ended;
+    };
+  };
+  const release = await hold();
+  const removed = removeConnection(true).then(
+    () => "removed",
+    (error: Error) => error.message,
+  );
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  await release();
+  expect(await removed).toBe("removed");
+  expect((await readConnectLedger())?.harnesses).toEqual([]);
+
+  const stuck = await hold();
+  let now = Date.now();
+  const clock = vi.spyOn(Date, "now").mockImplementation(() => {
+    now += 1_000;
+    return now;
+  });
+  try {
+    const lock = join(home, ".config/zack/connect-install.lock");
+    await expect(removeConnection(true)).rejects.toThrow(
+      `Another Zack setup is still running: try again in a moment, or remove ${lock} if it has stopped.`,
+    );
+  } finally {
+    clock.mockRestore();
+    await stuck();
+  }
+});

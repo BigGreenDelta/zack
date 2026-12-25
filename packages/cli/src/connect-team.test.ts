@@ -433,3 +433,24 @@ it("names one command for each way to update, and reads the receipt of an earlie
   await team();
   expect(await sessionNotice()).toBeUndefined();
 });
+
+it("keeps the entry of every folder when several installs run at once", async () => {
+  const clients = ["claude-code", "codex", "cursor", "gemini"] as const;
+  await teamCommand(
+    `install --team ${clients.map((c) => `--client ${c}`).join(" ")}`,
+  );
+  const file = join(home, ".config/zack/team-skills.json");
+  const all = JSON.parse(await readFile(file, "utf8")).folders;
+  expect(Object.keys(all)).toHaveLength(clients.length);
+  await rm(file);
+  const { noteTeamSkills } = await import("./team-notice.ts");
+  const { teamManifest } = await import("./skills-command.ts");
+  const source = await teamManifest(credentials);
+  await Promise.all(
+    Object.entries<{ client: (typeof clients)[number] }>(all).map(
+      ([path, { client }]) =>
+        noteTeamSkills(source, [{ client, path, state: "current" }]),
+    ),
+  );
+  expect(JSON.parse(await readFile(file, "utf8")).folders).toEqual(all);
+});

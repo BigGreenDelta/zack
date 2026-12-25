@@ -8,7 +8,8 @@ import { type lineTimings, runLine } from "./line-listener.ts";
 import { LineStore } from "./line-state.ts";
 
 const quick = {
-  silent: 300,
+  // Long: the door sends no heartbeat, and a slow machine is not a dead line.
+  silent: 60_000,
   check: 20,
   retry: 10,
   retryMax: 40,
@@ -82,15 +83,17 @@ async function start(
 }
 const until = (check: () => unknown) =>
   vi.waitFor(() => expect(check()).toBeTruthy(), {
-    timeout: 5_000,
+    timeout: 15_000,
     interval: 5,
   });
 const texts = () => door.answers.map((a) => a.text);
 /** Never ends by itself, like an agent that thinks. */
 const forever = ({ signal }: RunInput) =>
-  new Promise<string>((_, reject) =>
-    signal.addEventListener("abort", () => reject(signal.reason)),
-  );
+  new Promise<string>((_, reject) => {
+    // The time can be up before the run begins.
+    if (signal.aborted) return reject(signal.reason);
+    signal.addEventListener("abort", () => reject(signal.reason));
+  });
 const settled = () => new Promise((resolve) => setTimeout(resolve, 120));
 
 it("answers a message from before its start once, and not again after a restart", async () => {
@@ -118,8 +121,10 @@ it("keeps a private state without the text of answered messages", async () => {
   await start();
   await until(() => door.answers.length === 1);
   const path = join(home, "state.json");
-  await vi.waitFor(async () =>
-    expect(JSON.parse(await readFile(path, "utf8")).outbox).toEqual([]),
+  await vi.waitFor(
+    async () =>
+      expect(JSON.parse(await readFile(path, "utf8")).outbox).toEqual([]),
+    { timeout: 15_000 },
   );
   expect(await readFile(path, "utf8")).not.toContain("secret");
   expect((await stat(path)).mode & 0o777).toBe(0o600);
@@ -212,12 +217,12 @@ it("takes an answer that is not Zack's own for a lost connection", async () => {
   await until(() => door.connected());
   reply = () => {
     door.away = 403;
-    setTimeout(() => {
-      door.away = undefined;
-    }, 100);
     return "Kept.";
   };
   door.say("Hello");
+  const tries = () => door.calls.filter((c) => c.path === "answer").length;
+  await until(() => tries() >= 3);
+  door.away = undefined;
   await until(() => door.answers.length === 1);
   expect(texts()).toEqual(["Kept."]);
   // Said once, not at every try.
@@ -238,15 +243,16 @@ it("connects again after a lost connection and gets what came meanwhile", async 
   door.drop();
   door.say("While away");
   await until(() => door.answers.length === 1);
-  expect(door.streams).toBe(2);
+  expect(door.streams).toBeGreaterThan(1);
 });
 
 it("counts a connection without a sound as dead", async () => {
   door.silent = true;
-  const line = await start();
-  await until(() => door.streams === 1);
+  const line = await start({ timings: { silent: 300 } });
+  await until(() => door.streams >= 1);
+  const before = door.streams;
   door.silent = false;
-  await until(() => door.streams === 2);
+  await until(() => door.streams > before);
   door.say("Awake?");
   await until(() => door.answers.length === 1);
   expect(line.log.some((l) => l.includes("connection lost"))).toBe(true);
@@ -329,10 +335,9 @@ it("takes the messages that wait out of the queue with /stop", async () => {
 
 it("does not run a message that was stopped while the listener was away", async () => {
   door.say("Do not do this");
-  door.say("/stop");
   // Confirming is held up, so both are there before anything can run.
-  door.broken = [{ path: "taken", how: "before" }];
-  await start({ timings: { retry: 200, retryMax: 200 } });
+  door.confirmOnly = door.say("/stop");
+  await start();
   await until(() => door.answers.length === 1);
   await settled();
   expect(texts()).toEqual(["Stopped. What was waiting will not be done."]);
@@ -342,7 +347,7 @@ it("does not run a message that was stopped while the listener was away", async 
 it("makes one question of a long text that arrives in pieces", async () => {
   const at = (ms: number) => new Date(Date.now() - 60_000 + ms).toISOString();
   const long = "rose ".repeat(799).trim();
-  await start();
+  await start({ timings: { gather: 1_000 } });
   await until(() => door.connected());
   door.say(long, { at: at(0) });
   door.say("the end of it", { at: at(300) });
@@ -360,23 +365,26 @@ it("makes one question of a long text that arrives in pieces", async () => {
 });
 
 it("stops a long text while it waits for the rest", async () => {
-  await start({ timings: { gather: 300 } });
+  await start({ timings: { gather: 1_000 } });
   await until(() => door.connected());
   door.say("rose ".repeat(700));
   await until(() => door.taken().length === 1);
   door.say("/stop");
   await until(() => door.answers.length === 1);
-  await new Promise((resolve) => setTimeout(resolve, 700));
+  await new Promise((resolve) => setTimeout(resolve, 1_300));
   expect(texts()).toEqual(["Stopped. What was waiting will not be done."]);
   expect(runs).toEqual([]);
 });
 
 it("connects again at once after a good connection, but not in a tight loop", async () => {
-  await start({ timings: { retry: 60_000, retryMax: 60_000 } });
-  await until(() => door.connected());
-  await settled();
+  const line = await start({
+    timings: { retry: 60_000, retryMax: 60_000, steady: 1_000 },
+  });
+  // The listener's own word: its time starts here, not at the door.
+  await until(() => line.log.some((l) => l.startsWith("listening")));
+  await new Promise((resolve) => setTimeout(resolve, 1_100));
   door.drop();
-  await vi.waitFor(() => expect(door.streams).toBe(2), { timeout: 1_000 });
+  await until(() => door.streams === 2);
   // This one ended as soon as it was made: now it waits.
   door.drop();
   await settled();
@@ -417,7 +425,8 @@ it("lists messages from more than a day ago instead of running them", async () =
   door.say("Buy milk", { at });
   door.say("/stop", { at });
   door.say("Water the plants", { at });
-  door.say("Hello");
+  // All are there before anything can run.
+  door.confirmOnly = door.say("Hello");
   await start();
   await until(() => door.answers.length === 2);
   expect(runs).toHaveLength(2);

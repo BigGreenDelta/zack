@@ -34,6 +34,8 @@ export async function startDoor() {
     /** Next requests to `path` fail: before they count, or after. */
     broken: [] as { path: string; how: "before" | "after" | "slow_down" }[],
     refuse: undefined as { status: number; reason?: string } | undefined,
+    /** Only this message can be confirmed, which confirms the earlier too. */
+    confirmOnly: undefined as string | undefined,
     silent: false,
     language: "en",
     /** Answers like a proxy whose server is away. */
@@ -128,6 +130,8 @@ export async function startDoor() {
       return;
     }
     if (path === "taken") {
+      if (door.confirmOnly && body.id !== door.confirmOnly)
+        return response.destroy();
       const index = messages.findIndex((m) => m.id === body.id);
       if (index < 0) return no(404, "unknown");
       place = Math.max(place, index);

@@ -546,7 +546,9 @@ Example: ${builtin.example}`);
       rest[0] === "remove"
         ? [...(await removeConnection(true)), ...(await changeHooks("remove"))]
         : await changeHooks("install");
-    if (rest[0] === "remove") await updateStandingBlocks(true);
+    // The hooks are gone; a later run reports it when another one is busy now.
+    if (rest[0] === "remove")
+      await updateStandingBlocks(true).catch(() => undefined);
     console.log(files.length ? files.join("\n") : "No hook files changed.");
     if (rest[0] === "install")
       console.log("Review the Zack hook in Codex /hooks before it can run.");
@@ -556,7 +558,7 @@ Example: ${builtin.example}`);
     const input = rest.filter((value) => value !== "--json");
     if (first === "connect" && input.length === 1 && input[0] === "--remove") {
       const removed = await removeConnection();
-      await updateStandingBlocks(true);
+      await updateStandingBlocks(true).catch(() => undefined);
       print(
         removed,
         "Zack connection setup removed.",
