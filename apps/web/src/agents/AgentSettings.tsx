@@ -1,6 +1,7 @@
 import { useLocation } from "@tanstack/react-router";
 import { useEffect, useId, useState } from "react";
 import { backgroundAiHash } from "../agent-rules/AgentRules";
+import { keepInSight } from "../agent-rules/keep-in-sight";
 import { type PlainKey, useT } from "../i18n";
 import { useAreaOn } from "../shell/areas";
 import { useMe } from "../shell/data";
@@ -52,7 +53,7 @@ export function AgentSettings() {
   useEffect(() => {
     if (!linked) return;
     setChosen("background");
-    document.getElementById(backgroundAiHash)?.scrollIntoView();
+    return keepInSight(backgroundAiHash);
   }, [linked]);
   const tab = shown.find((item) => item.id === chosen) ?? shown[0];
   return (
