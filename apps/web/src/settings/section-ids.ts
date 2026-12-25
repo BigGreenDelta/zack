@@ -21,10 +21,15 @@ export type SettingsSection =
 
 const all: readonly string[] = [...memberSections, ...ownerSections];
 
-/** `true` opens the window without a section, as every link before them did. */
+/**
+ * `true` opens the window without a section, as every link before them did,
+ * and so does a section that does not exist.
+ */
 export function settingsSearch(
   value: unknown,
 ): true | SettingsSection | undefined {
-  if (value === true) return true;
-  return all.includes(value as string) ? (value as SettingsSection) : undefined;
+  if (all.includes(value as string)) return value as SettingsSection;
+  return value === true || (typeof value === "string" && value !== "")
+    ? true
+    : undefined;
 }

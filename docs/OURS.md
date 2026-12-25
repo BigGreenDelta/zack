@@ -68,7 +68,8 @@ PostgreSQL itself hides projects from people and agents who may not see them. No
 - These stay visible on purpose: gaps in the numbers of tasks and ideas, text that people type into open pages, rooms or shared Slack threads, and Slack messages sent before a change of rights.
 - Keep `groupOps` and `agentProjectOps` last in the list of operations in `ops/index.ts`.
 - The desktop app has no screen for groups.
-- `group.project` takes several projects at once (`more`): all or none, one question for all that would open, and one history entry for each.
+- `group.project` takes several projects at once (`more`): all or none, one question for all that would open, and one history entry for each. A subproject without groups of its own gets none when its parent is in the same call: it would stop following, and the parent's other groups would lose it.
+- With `keepOthers` a subproject that gets its first group takes over what the parent's other groups had there. The browser always sends it. Without it the first group replaces them all, as before.
 - The levels are one list, `levels` in `apps/web/src/groups/model.ts`, and every sentence that explains the rules is in `ruleText` beside it. Change both there when the rules change.
 - The rules follow foreign keys. A new table is covered at the next start if it has a primary key of one column and a key of one column to a project, task, page or another covered table. A reference kept as text is not covered: add it in `install.ts`, as the page of an inbox card is (`card`).
 - A custom field's value belongs to its task and to its field, and shows only to those who see both projects: a task keeps the values of a project it has left. A step that would delete or orphan a value its caller cannot see (deleting the task, removing a choice, undoing either) is refused (`acl/fields.ts`).
@@ -96,6 +97,7 @@ The settings are a wide window with a search, a list of sections and one section
 | The sections | `section-ids.ts` beside it |
 | Opening, closing, the way back | `settings-place.ts`: `openSettingsAt("areas")` opens a section from anywhere |
 | What the search finds | `find-settings.ts`, with everyday words in `packages/i18n/messages/settingsWindow.json`. The command palette uses the same list |
+| Keys | `cmdk` takes Enter, Home, End and the arrows of everything inside `<Command>`. Only the search and its results are in there |
 | Pointing a setting out | `point-out.ts`: finds it by the title that stands on the screen |
 
 These are the places in the author's files:

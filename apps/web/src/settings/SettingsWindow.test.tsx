@@ -69,6 +69,20 @@ it("shows the section of the address", () => {
   expect(html.match(/aria-current/g)).toHaveLength(1);
 });
 
+it("keeps the section links out of reach of the search, which takes Enter", () => {
+  const html = show(true);
+  const depth = (part: string) =>
+    (part.match(/<div\b/g)?.length ?? 0) -
+    (part.match(/<\/div>/g)?.length ?? 0);
+  // From the start of the search to the links every box is closed again.
+  const between = html.slice(
+    html.lastIndexOf("<div", html.indexOf('cmdk-root=""')),
+    html.indexOf("<nav"),
+  );
+  expect(between).toContain("cmdk-input");
+  expect(depth(between)).toBe(0);
+});
+
 it("shows a member their own sections, also with an owner's address", () => {
   now.me = { role: "member", kind: "human" };
   const html = show("groups");

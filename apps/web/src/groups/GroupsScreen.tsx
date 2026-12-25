@@ -1,7 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import type { OpInput } from "@zack/core";
 import { fieldLimits } from "@zack/core/text-limits";
-import { type FormEvent, useId, useState } from "react";
+import { type FormEvent, useEffect, useId, useRef, useState } from "react";
 import { useLanguage, useT } from "../i18n";
 import { errorText, op, opQuery } from "../lib/api";
 import { useMe } from "../shell/data";
@@ -50,6 +50,32 @@ export function GroupsScreen({
   const place = onPlace ? start : kept;
   const go = (next: GroupsPlace) => (onPlace ?? setKept)({ ...place, ...next });
   const [naming, setNaming] = useState<"new" | Group | null>(null);
+  // A new group takes the focus with its name, and so does the one that takes
+  // the place of a deleted group: the button that was pressed may be gone.
+  const heading = useRef<HTMLHeadingElement>(null);
+  const screen = useRef<HTMLDivElement>(null);
+  // The name field takes the focus before the dialog could note who had it.
+  const opener = useRef<Element | null>(null);
+  const isNew = useRef(false);
+  const name = (what: "new" | Group) => {
+    opener.current = document.activeElement;
+    isNew.current = false;
+    setNaming(what);
+  };
+  const [toFocus, setToFocus] = useState<{ group?: string; gone?: string }>();
+  const shownId = (
+    data?.groups.find(({ id }) => id === place.group) ?? data?.groups[0]
+  )?.id;
+  useEffect(() => {
+    if (!toFocus || toFocus.gone === shownId) return;
+    if (toFocus.group && toFocus.group !== shownId) return;
+    // The settings window first takes back the focus that went with the button.
+    const timer = setTimeout(() => {
+      (heading.current ?? screen.current)?.focus();
+      setToFocus(undefined);
+    }, 100);
+    return () => clearTimeout(timer);
+  }, [toFocus, shownId]);
   const remove = useChange((input: OpInput<"group.delete">) =>
     op("group.delete", input),
   );
@@ -69,13 +95,17 @@ export function GroupsScreen({
     <Button
       variant={data.groups.length ? "secondary" : "primary"}
       icon={<IconPlus />}
-      onClick={() => setNaming("new")}
+      onClick={() => name("new")}
     >
       {t(data.groups.length ? "groups.new" : "groups.createFirst")}
     </Button>
   );
   return (
-    <div className="@container flex min-w-0 flex-col gap-5">
+    <div
+      ref={screen}
+      tabIndex={-1}
+      className="@container flex min-w-0 flex-col gap-5 outline-none"
+    >
       {!data.enforced && (
         <p className="max-w-[68ch] text-body text-pretty text-bernstein">
           {t("groups.off")}
@@ -142,13 +172,16 @@ export function GroupsScreen({
               key={group.id}
               group={group}
               overview={data}
-              rename={() => setNaming(group)}
+              heading={heading}
+              rename={() => name(group)}
               remove={() =>
                 remove.mutate(
                   { group: group.id },
                   {
-                    onSuccess: () =>
-                      toast(t("groups.deleted", { group: group.name })),
+                    onSuccess: () => {
+                      toast(t("groups.deleted", { group: group.name }));
+                      setToFocus({ gone: group.id });
+                    },
                     onError: (failure) =>
                       !saidNo(failure) &&
                       toast.error(errorText(failure, language)),
@@ -178,13 +211,22 @@ export function GroupsScreen({
         onOpenChange={(next) => !next && setNaming(null)}
         title={t(naming === "new" ? "groups.new" : "groups.renameTitle")}
         description={naming === "new" ? t(ruleText.group) : undefined}
+        finalFocus={() =>
+          isNew.current
+            ? heading.current
+            : (opener.current as HTMLElement | null)
+        }
         className={small}
       >
         {naming && (
           <NameForm
             group={naming === "new" ? undefined : naming}
             close={() => setNaming(null)}
-            created={(id) => go({ tab: undefined, group: id })}
+            created={(id) => {
+              isNew.current = true;
+              setToFocus({ group: id });
+              go({ tab: undefined, group: id });
+            }}
           />
         )}
       </Dialog>

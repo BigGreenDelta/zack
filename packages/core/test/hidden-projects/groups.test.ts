@@ -485,6 +485,82 @@ describe.skipIf(process.env.ZACK_ACL === "always")("groups", () => {
     });
   });
 
+  it("leaves a subproject to its parent when both are in one call", async () => {
+    await takenBack(async (tx) => {
+      const call = caller(tx);
+      const create = (slug: string, parent?: string) =>
+        call(w.boss, "project.create", { slug, name: slug, parent });
+      await create("top");
+      await create("low", "top");
+      await create("own", "top");
+      await call(w.boss, "group.create", { name: "Guests" });
+      const set = (
+        group: string,
+        level: "none" | "view" | "edit",
+        [project, ...more]: string[],
+        keepOthers?: boolean,
+      ) =>
+        call(w.boss, "group.project", {
+          group,
+          project,
+          more,
+          level,
+          keepOthers,
+        });
+      const rules = async () =>
+        Object.fromEntries(
+          (await call(w.boss, "group.list", {})).groups.map((group) => [
+            group.name,
+            group.projects
+              .filter(({ slug }) =>
+                ["top", "low", "next", "own"].includes(slug),
+              )
+              .map(({ slug, level }) => `${slug}=${level}`)
+              .sort(),
+          ]),
+        );
+      await set("Team", "edit", ["top"]);
+      await set("Team", "view", ["own"]);
+      // In any order.
+      const result = await set("Guests", "view", [
+        "low",
+        "own",
+        "top",
+      ]);
+      expect(result.project).toBe("low");
+      expect(await rules()).toMatchObject({
+        Team: ["own=view", "top=edit"],
+        Guests: ["own=view", "top=view"],
+      });
+      expect(await sees(tx, w.tom, "low")).toBe(true);
+
+      // Chosen without its parent it gets its own, and the others keep theirs.
+      await set("Guests", "edit", ["low"], true);
+      expect(await rules()).toMatchObject({
+        Team: ["low=edit", "own=view", "top=edit"],
+        Guests: ["low=edit", "own=view", "top=view"],
+      });
+      expect(await sees(tx, w.tom, "low")).toBe(true);
+      const entry = (await call(w.boss, "history.list", { limit: 200 })).find(
+        ({ op, after }) =>
+          op === "group.project" &&
+          (after as { project?: string }).project === "low",
+      );
+      expect(entry).toMatchObject({
+        before: { group: "Guests", project: "low", level: "view" },
+        after: { group: "Guests", project: "low", level: "edit" },
+      });
+
+      // Taking away one that only followed takes it from this group alone.
+      await create("next", "top");
+      await set("Guests", "none", ["next"], true);
+      expect(await rules()).toMatchObject({
+        Team: ["low=edit", "next=edit", "own=view", "top=edit"],
+        Guests: ["low=edit", "own=view", "top=view"],
+      });
+    });
+  });
+
   it("refuses names that are taken, agents as members and unknown groups", async () => {
     await takenBack(async (tx) => {
       const call = caller(tx);

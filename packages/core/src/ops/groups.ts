@@ -371,32 +371,82 @@ const project = defineOp({
       .array(projectRef)
       .max(500)
       .optional()
-      .describe("More projects that get the same level, all or none."),
+      .describe(
+        "More projects that get the same level, all or none. A subproject without groups of its own is left to a project above it that is in the call too.",
+      ),
     level: z
       .enum(["none", "view", "edit"])
       .describe("What the group may do in the project."),
+    keepOthers: z
+      .boolean()
+      .optional()
+      .describe(
+        "true: a subproject that followed its parent keeps what the other groups had there. Otherwise its own groups replace them.",
+      ),
     openToEveryone,
   }),
   async handler(ctx, input) {
     mayChange(ctx);
     const group = await getGroup(ctx, input.group);
-    const state = (project: string, level: Level) => ({
-      group: group.name,
+    const target = await getProject(ctx, input.project);
+    const targets = new Map([[target.id, target]]);
+    for (const slug of new Set(input.more)) {
+      const more = await getProject(ctx, slug);
+      targets.set(more.id, more);
+    }
+    // Everything is worked out from how it was before the call.
+    const rules = await ctx.db
+      .select({
+        projectId: ours.groupProject.projectId,
+        groupId: ours.groupProject.groupId,
+        level: ours.groupProject.level,
+        name: ours.group.name,
+      })
+      .from(ours.groupProject)
+      .innerJoin(ours.group, eq(ours.group.id, ours.groupProject.groupId));
+    const ruled = new Set(rules.map(({ projectId }) => projectId));
+    const state = (group: string, project: string, level: Level) => ({
+      group,
       project,
       level,
     });
-    const entries: Entry[] = [];
-    for (const slug of new Set([input.project, ...(input.more ?? [])])) {
-      const target = await getProject(ctx, slug);
-      const at = and(
-        eq(ours.groupProject.groupId, group.id),
-        eq(ours.groupProject.projectId, target.id),
-      );
-      const [row] = await ctx.db.select().from(ours.groupProject).where(at);
-      const before: Level = row?.level ?? "none";
-      if (before === input.level) continue;
+    const entries: Entry[][] = [];
+    for (const target of targets.values()) {
+      const parent = ruled.has(target.id) ? null : target.parentId;
+      // It follows a project of this call. Groups of its own would cut it off
+      // and take it away from the other groups of that project.
+      if (parent && targets.has(parent)) continue;
+      const kept = input.keepOthers
+        ? rules.filter(
+            (rule) => rule.projectId === parent && rule.groupId !== group.id,
+          )
+        : [];
+      const level = (project: string | null) =>
+        rules.find(
+          (rule) => rule.projectId === project && rule.groupId === group.id,
+        )?.level;
+      const own = level(target.id);
+      if ((own ?? "none") === input.level && !kept.length) continue;
+      if (kept.length)
+        await ctx.db
+          .insert(ours.groupProject)
+          .values(
+            kept.map(({ groupId, level }) => ({
+              groupId,
+              projectId: target.id,
+              level,
+            })),
+          )
+          .onConflictDoNothing();
       if (input.level === "none")
-        await ctx.db.delete(ours.groupProject).where(at);
+        await ctx.db
+          .delete(ours.groupProject)
+          .where(
+            and(
+              eq(ours.groupProject.groupId, group.id),
+              eq(ours.groupProject.projectId, target.id),
+            ),
+          );
       else
         await ctx.db
           .insert(ours.groupProject)
@@ -409,16 +459,26 @@ const project = defineOp({
             target: [ours.groupProject.groupId, ours.groupProject.projectId],
             set: { level: input.level },
           });
-      entries.push({
-        entity: "project",
-        id: target.id,
-        before: state(target.name, before),
-        after: state(target.name, input.level),
-      });
+      const before =
+        own ?? (input.keepOthers ? level(parent) : undefined) ?? "none";
+      entries.push([
+        {
+          entity: "project",
+          id: target.id,
+          before: state(group.name, target.name, before),
+          after: state(group.name, target.name, input.level),
+        },
+        ...kept.map(({ name, level }) => ({
+          entity: "project" as const,
+          id: target.id,
+          before: null,
+          after: state(name, target.name, level),
+        })),
+      ]);
     }
     // One entry per project, so each one's history tells of it.
-    for (const entry of entries) await record(ctx, "group.project", [entry]);
-    return { group: group.name, project: input.project, level: input.level };
+    for (const entry of entries) await record(ctx, "group.project", entry);
+    return { group: group.name, project: target.slug, level: input.level };
   },
 });
 

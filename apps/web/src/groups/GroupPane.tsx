@@ -1,5 +1,5 @@
 import type { OpInput } from "@zack/core";
-import { useState } from "react";
+import { type RefObject, useRef, useState } from "react";
 import { useT } from "../i18n";
 import { errorText, op } from "../lib/api";
 import { Toggle } from "../settings/Toggle";
@@ -11,6 +11,7 @@ import {
   candidates,
   countLevels,
   type Group,
+  type Level,
   levelKey,
   levelOf,
   levels,
@@ -18,6 +19,7 @@ import {
   type Overview,
   projectRows,
   ruleText,
+  sideEffects,
 } from "./model";
 import { solidSheet } from "./panes";
 import {
@@ -27,6 +29,7 @@ import {
   useSetLevel,
   Visibility,
 } from "./parts";
+import { SetSeveral, type SeveralQuestion } from "./SetSeveral";
 
 /** What a group can do, in one line: "Edit in 3 projects, View in 5". */
 export function useCan() {
@@ -47,11 +50,13 @@ export function useCan() {
 export function GroupPane({
   group,
   overview,
+  heading,
   rename,
   remove,
 }: {
   group: Group;
   overview: Overview;
+  heading: RefObject<HTMLHeadingElement | null>;
   rename: () => void;
   remove: () => void;
 }) {
@@ -61,7 +66,11 @@ export function GroupPane({
     <div className="flex min-w-0 flex-col gap-6">
       <div className="flex flex-wrap items-start justify-between gap-x-4 gap-y-2">
         <div className="min-w-0 flex-1 basis-60">
-          <h3 className="text-panel font-semibold break-words text-text">
+          <h3
+            ref={heading}
+            tabIndex={-1}
+            className="text-panel font-semibold break-words text-text outline-none"
+          >
             {group.name}
           </h3>
           <p className="mt-0.5 text-body text-text">{can(group, overview)}</p>
@@ -194,6 +203,9 @@ function GroupProjects({
   );
   const [all, setAll] = useState(false);
   const [chosen, setChosen] = useState<ReadonlySet<string>>(new Set());
+  const [asking, setAsking] = useState(false);
+  const [question, setQuestion] = useState<SeveralQuestion>();
+  const title = useRef<HTMLHeadingElement>(null);
   const few = rows.length <= some || !seen.size;
   const shown = rows.filter((row) =>
     query.trim()
@@ -214,11 +226,21 @@ function GroupProjects({
     });
   const keep = (slugs: string[]) =>
     setSeen((now) => new Set([...now, ...slugs]));
+  const setPicked = (level: Level) => {
+    keep(picked.map(({ slug }) => slug));
+    set(group, picked, level, () => {
+      setChosen(new Set());
+      // The pressed button goes away with the choice.
+      title.current?.focus({ preventScroll: true });
+    });
+  };
   return (
     <section aria-labelledby={`projects-${group.id}`} className="min-w-0">
       <h4
         id={`projects-${group.id}`}
-        className="text-title font-semibold text-text"
+        ref={title}
+        tabIndex={-1}
+        className="text-title font-semibold text-text outline-none"
       >
         {t("nav.projects")}
       </h4>
@@ -270,8 +292,11 @@ function GroupProjects({
                   size="sm"
                   disabled={busy}
                   onClick={() => {
-                    keep(picked.map(({ slug }) => slug));
-                    set(group, picked, level, () => setChosen(new Set()));
+                    const effects = sideEffects(overview, group, picked, level);
+                    if (!effects.closed.length && !effects.split.length)
+                      return setPicked(level);
+                    setQuestion({ ...effects, level, count: picked.length });
+                    setAsking(true);
                   }}
                 >
                   {t(levelKey[level])}
@@ -329,6 +354,16 @@ function GroupProjects({
         empty={t("groups.noProjects")}
         more={t("groups.allProjects", { count: rows.length })}
         onAll={() => setAll(true)}
+      />
+      <SetSeveral
+        open={asking}
+        question={question}
+        group={group}
+        overview={overview}
+        answer={(yes) => {
+          setAsking(false);
+          if (yes && question) setPicked(question.level);
+        }}
       />
     </section>
   );

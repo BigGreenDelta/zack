@@ -372,8 +372,8 @@
     "de": "Alle {count} Projekte zeigen"
   },
   "groups.chooseAll": {
-    "en": "Choose several",
-    "de": "Mehrere wählen"
+    "en": "Choose all",
+    "de": "Alle wählen"
   },
   "groups.chosen": {
     "en": "{count} chosen, set to:",
@@ -466,5 +466,33 @@
   "groups.whyNotChosen": {
     "en": "Not chosen for this agent",
     "de": "Für diesen Agent nicht gewählt"
+  },
+  "groups.severalTitle": {
+    "en": "Set {count, plural, one {1 project} other {{count} projects}} to {level} for {group}?",
+    "de": "{count, plural, one {1 Projekt} other {{count} Projekte}} für {group} auf {level} setzen?"
+  },
+  "groups.severalCloses": {
+    "en": "{count, plural, one {Everyone sees this project now. Then only {group} and workspace owners will:} other {Everyone sees these projects now. Then only {group} and workspace owners will:}}",
+    "de": "{count, plural, one {Dieses Projekt sehen jetzt alle. Danach sehen es nur {group} und die Inhaber des Workspace:} other {Diese Projekte sehen jetzt alle. Danach sehen sie nur {group} und die Inhaber des Workspace:}}"
+  },
+  "groups.severalLose": {
+    "en": "They lose access: {names}",
+    "de": "Sie verlieren den Zugang: {names}"
+  },
+  "groups.severalSplit": {
+    "en": "{count, plural, one {This subproject gets groups of its own and no longer follows its parent. The other groups keep what they have there now:} other {These subprojects get groups of their own and no longer follow their parent. The other groups keep what they have there now:}}",
+    "de": "{count, plural, one {Dieses Unterprojekt bekommt eigene Gruppen und folgt nicht mehr dem übergeordneten. Die anderen Gruppen behalten, was sie dort jetzt dürfen:} other {Diese Unterprojekte bekommen eigene Gruppen und folgen nicht mehr dem übergeordneten. Die anderen Gruppen behalten, was sie dort jetzt dürfen:}}"
+  },
+  "groups.severalFollowed": {
+    "en": "followed {project}",
+    "de": "folgte {project}"
+  },
+  "groups.severalConfirm": {
+    "en": "Set to {level}",
+    "de": "Auf {level} setzen"
+  },
+  "groups.splitOne": {
+    "en": "{project} has groups of its own now and no longer follows its parent. The other groups keep what they had there.",
+    "de": "{project} hat jetzt eigene Gruppen und folgt nicht mehr dem übergeordneten Projekt. Die anderen Gruppen behalten, was sie dort durften."
   }
 }

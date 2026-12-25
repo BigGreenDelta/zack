@@ -1,4 +1,4 @@
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { useT } from "../i18n";
 import { errorText, op } from "../lib/api";
@@ -10,6 +10,7 @@ import { toast } from "../ui/Toast";
 import { IconEye, IconLock } from "./icons";
 import {
   type Group,
+  groupsQuery,
   hiddenFrom,
   type Level,
   levelKey,
@@ -18,6 +19,7 @@ import {
   type Overview,
   type ProjectRow,
   ruleText,
+  sideEffects,
 } from "./model";
 import { saidNo } from "./second-yes";
 
@@ -32,6 +34,7 @@ export function useChange<I>(mutationFn: (input: I) => Promise<unknown>) {
 /** Sets what a group may do in one project or several; opening one asks. */
 export function useSetLevel() {
   const t = useT();
+  const { data } = useQuery(groupsQuery);
   const change = useChange(
     ({
       group,
@@ -49,6 +52,7 @@ export function useSetLevel() {
           ? { more: rows.slice(1).map(({ slug }) => slug) }
           : {}),
         level,
+        keepOthers: true,
       }),
   );
   return {
@@ -60,11 +64,16 @@ export function useSetLevel() {
       done?: () => void,
     ) => {
       if (!rows.length || change.isPending) return;
+      const [alone] =
+        data && rows.length === 1
+          ? sideEffects(data, group, rows, level).split
+          : [];
       change.mutate(
         { group, rows, level },
         {
           onSuccess: () => {
             done?.();
+            if (alone) toast(t("groups.splitOne", { project: alone.name }));
             const closed =
               level === "none" ? [] : rows.filter((row) => !row.rule);
             if (closed.length === 1)

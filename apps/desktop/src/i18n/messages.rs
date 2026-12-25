@@ -9596,7 +9596,7 @@ pub fn groups_can_nothing() -> &'static str { groups_can_nothing_in(lang()) }
 #[allow(unused_variables)]
 pub fn groups_can_view_in(l: Lang, v_count: i64) -> String { match l { Lang::En => ["View in ".to_string(), { if v_count.abs() == 1 { ["1 project".to_string()].concat() } else { [v_count.to_string(), " projects".to_string()].concat() } }].concat(), Lang::De => ["Ansehen in ".to_string(), { if v_count.abs() == 1 { ["1 Projekt".to_string()].concat() } else { [v_count.to_string(), " Projekten".to_string()].concat() } }].concat() } }
 pub fn groups_can_view(v_count: i64) -> String { groups_can_view_in(lang(), v_count) }
-pub fn groups_choose_all_in(l: Lang) -> &'static str { match l { Lang::En => "Choose several", Lang::De => "Mehrere wählen" } }
+pub fn groups_choose_all_in(l: Lang) -> &'static str { match l { Lang::En => "Choose all", Lang::De => "Alle wählen" } }
 pub fn groups_choose_all() -> &'static str { groups_choose_all_in(lang()) }
 #[allow(unused_variables)]
 pub fn groups_chosen_in<T0: std::fmt::Display>(l: Lang, v_count: T0) -> String { match l { Lang::En => [v_count.to_string(), " chosen, set to:".to_string()].concat(), Lang::De => [v_count.to_string(), " gewählt, setzen auf:".to_string()].concat() } }
@@ -9786,6 +9786,27 @@ pub fn groups_sees_some_in<T0: std::fmt::Display, T1: std::fmt::Display>(l: Lang
 pub fn groups_sees_some<T0: std::fmt::Display, T1: std::fmt::Display>(v_count: T0, v_total: T1) -> String { groups_sees_some_in(lang(), v_count, v_total) }
 pub fn groups_set_chosen_in(l: Lang) -> &'static str { match l { Lang::En => "Set all chosen projects to", Lang::De => "Alle gewählten Projekte setzen auf" } }
 pub fn groups_set_chosen() -> &'static str { groups_set_chosen_in(lang()) }
+#[allow(unused_variables)]
+pub fn groups_several_closes_in<T0: std::fmt::Display>(l: Lang, v_count: i64, v_group: T0) -> String { match l { Lang::En => [{ if v_count.abs() == 1 { ["Everyone sees this project now. Then only ".to_string(), v_group.to_string(), " and workspace owners will:".to_string()].concat() } else { ["Everyone sees these projects now. Then only ".to_string(), v_group.to_string(), " and workspace owners will:".to_string()].concat() } }].concat(), Lang::De => [{ if v_count.abs() == 1 { ["Dieses Projekt sehen jetzt alle. Danach sehen es nur ".to_string(), v_group.to_string(), " und die Inhaber des Workspace:".to_string()].concat() } else { ["Diese Projekte sehen jetzt alle. Danach sehen sie nur ".to_string(), v_group.to_string(), " und die Inhaber des Workspace:".to_string()].concat() } }].concat() } }
+pub fn groups_several_closes<T0: std::fmt::Display>(v_count: i64, v_group: T0) -> String { groups_several_closes_in(lang(), v_count, v_group) }
+#[allow(unused_variables)]
+pub fn groups_several_confirm_in<T0: std::fmt::Display>(l: Lang, v_level: T0) -> String { match l { Lang::En => ["Set to ".to_string(), v_level.to_string()].concat(), Lang::De => ["Auf ".to_string(), v_level.to_string(), " setzen".to_string()].concat() } }
+pub fn groups_several_confirm<T0: std::fmt::Display>(v_level: T0) -> String { groups_several_confirm_in(lang(), v_level) }
+#[allow(unused_variables)]
+pub fn groups_several_followed_in<T0: std::fmt::Display>(l: Lang, v_project: T0) -> String { match l { Lang::En => ["followed ".to_string(), v_project.to_string()].concat(), Lang::De => ["folgte ".to_string(), v_project.to_string()].concat() } }
+pub fn groups_several_followed<T0: std::fmt::Display>(v_project: T0) -> String { groups_several_followed_in(lang(), v_project) }
+#[allow(unused_variables)]
+pub fn groups_several_lose_in<T0: std::fmt::Display>(l: Lang, v_names: T0) -> String { match l { Lang::En => ["They lose access: ".to_string(), v_names.to_string()].concat(), Lang::De => ["Sie verlieren den Zugang: ".to_string(), v_names.to_string()].concat() } }
+pub fn groups_several_lose<T0: std::fmt::Display>(v_names: T0) -> String { groups_several_lose_in(lang(), v_names) }
+#[allow(unused_variables)]
+pub fn groups_several_split_in(l: Lang, v_count: i64) -> String { match l { Lang::En => [{ if v_count.abs() == 1 { ["This subproject gets groups of its own and no longer follows its parent. The other groups keep what they have there now:".to_string()].concat() } else { ["These subprojects get groups of their own and no longer follow their parent. The other groups keep what they have there now:".to_string()].concat() } }].concat(), Lang::De => [{ if v_count.abs() == 1 { ["Dieses Unterprojekt bekommt eigene Gruppen und folgt nicht mehr dem übergeordneten. Die anderen Gruppen behalten, was sie dort jetzt dürfen:".to_string()].concat() } else { ["Diese Unterprojekte bekommen eigene Gruppen und folgen nicht mehr dem übergeordneten. Die anderen Gruppen behalten, was sie dort jetzt dürfen:".to_string()].concat() } }].concat() } }
+pub fn groups_several_split(v_count: i64) -> String { groups_several_split_in(lang(), v_count) }
+#[allow(unused_variables)]
+pub fn groups_several_title_in<T0: std::fmt::Display, T1: std::fmt::Display>(l: Lang, v_count: i64, v_group: T0, v_level: T1) -> String { match l { Lang::En => ["Set ".to_string(), { if v_count.abs() == 1 { ["1 project".to_string()].concat() } else { [v_count.to_string(), " projects".to_string()].concat() } }, " to ".to_string(), v_level.to_string(), " for ".to_string(), v_group.to_string(), "?".to_string()].concat(), Lang::De => [{ if v_count.abs() == 1 { ["1 Projekt".to_string()].concat() } else { [v_count.to_string(), " Projekte".to_string()].concat() } }, " für ".to_string(), v_group.to_string(), " auf ".to_string(), v_level.to_string(), " setzen?".to_string()].concat() } }
+pub fn groups_several_title<T0: std::fmt::Display, T1: std::fmt::Display>(v_count: i64, v_group: T0, v_level: T1) -> String { groups_several_title_in(lang(), v_count, v_group, v_level) }
+#[allow(unused_variables)]
+pub fn groups_split_one_in<T0: std::fmt::Display>(l: Lang, v_project: T0) -> String { match l { Lang::En => [v_project.to_string(), " has groups of its own now and no longer follows its parent. The other groups keep what they had there.".to_string()].concat(), Lang::De => [v_project.to_string(), " hat jetzt eigene Gruppen und folgt nicht mehr dem übergeordneten Projekt. Die anderen Gruppen behalten, was sie dort durften.".to_string()].concat() } }
+pub fn groups_split_one<T0: std::fmt::Display>(v_project: T0) -> String { groups_split_one_in(lang(), v_project) }
 pub fn groups_tab_projects_in(l: Lang) -> &'static str { match l { Lang::En => "All projects", Lang::De => "Alle Projekte" } }
 pub fn groups_tab_projects() -> &'static str { groups_tab_projects_in(lang()) }
 pub fn groups_tab_who_in(l: Lang) -> &'static str { match l { Lang::En => "Who sees what", Lang::De => "Wer sieht was" } }

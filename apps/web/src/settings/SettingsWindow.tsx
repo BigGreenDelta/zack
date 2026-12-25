@@ -19,7 +19,7 @@ import { findSettings, sectionText, useSettings } from "./find-settings";
 import { pointOut } from "./point-out";
 import { SettingsBody } from "./Settings";
 import { memberSections, type SettingsSection } from "./section-ids";
-import { settingsList, showSettings } from "./settings-place";
+import { forgetSection, settingsList, showSettings } from "./settings-place";
 
 const row =
   "flex min-h-9 w-full items-center justify-between gap-2 rounded-control px-3 py-1.5 text-left text-body text-text outline-none select-none focus-visible:outline-solid pointer-coarse:min-h-12";
@@ -51,6 +51,11 @@ export function SettingsWindow({
   const heading = useRef<HTMLHeadingElement>(null);
   const nav = useRef<HTMLDivElement>(null);
   const previous = useRef(shown);
+
+  // An owner's section, opened by a member: the address says what is shown.
+  useEffect(() => {
+    if (chosen && chosen !== true && !section) forgetSection(router);
+  }, [chosen, section, router]);
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: each step starts at the top, or at its setting
   useEffect(() => {
@@ -293,71 +298,87 @@ function SettingsList({
       </div>
     );
   };
+  // Command takes Enter, Home, End and the arrows of everything inside it, so
+  // it holds the search and what it finds, and nothing else.
   return (
-    <Command
-      shouldFilter={false}
-      loop
-      label={t("settingsWindow.search")}
-      className="flex min-h-0 flex-1 flex-col"
-    >
-      <div className="relative shrink-0 px-3 pt-3 pb-2 max-md:px-5">
-        <IconSearch
-          size={15}
-          className="pointer-events-none absolute top-1/2 left-6.5 -translate-y-[calc(50%-2px)] text-text-2 max-md:left-8.5"
-        />
-        <Command.Input
-          ref={input}
-          value={query}
-          onValueChange={setQuery}
-          placeholder={t("settingsWindow.search")}
-          onKeyDown={(event) => {
-            if (event.key !== "Escape" || !query) return;
-            // The first Escape empties the search, the next one closes.
-            event.preventDefault();
-            event.stopPropagation();
-            setQuery("");
-          }}
-          className={cx(field, "h-10 pl-9 pointer-coarse:h-12")}
-        />
-      </div>
-      <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-3 pb-4 max-md:px-5">
-        <Command.List hidden={!found} label={t("settingsWindow.found")}>
-          {found?.map((item, index) => (
-            <Command.Item
-              key={item.id}
-              // The best match is chosen again with every letter.
-              value={`${index} ${item.id}`}
-              onSelect={() => {
-                setQuery("");
-                open(item.section, item.id);
-              }}
-              className={cx(
-                row,
-                "flex-col items-start! justify-center! gap-0! data-[selected=true]:bg-fill-3 max-md:min-h-12",
-              )}
-            >
-              <span className="max-w-full truncate">{item.title}</span>
-              <span className="max-w-full truncate text-meta text-text-2">
-                {item.sectionTitle}
-              </span>
-            </Command.Item>
-          ))}
-        </Command.List>
-        <p role="status" className="px-3 text-meta text-text-2">
-          {found && !found.length ? t("settingsWindow.nothing") : null}
-        </p>
-        {!found && (
-          <nav aria-label={t("settings.title")} className="flex flex-col gap-2">
-            {list(t("settingsWindow.yours"), memberSections)}
-            {list(
-              t("settings.workspace"),
-              sections.filter(
-                (id) => !(memberSections as readonly string[]).includes(id),
-              ),
-            )}
-          </nav>
-        )}
-      </div>
-    </Command>
+    <>
+      <Command
+        shouldFilter={false}
+        loop
+        vimBindings={false}
+        label={t("settingsWindow.search")}
+        className={cx("flex min-h-0 flex-col", found && "flex-1")}
+      >
+        <div className="relative shrink-0 px-3 pt-3 pb-2 max-md:px-5">
+          <IconSearch
+            size={15}
+            className="pointer-events-none absolute top-1/2 left-6.5 -translate-y-[calc(50%-2px)] text-text-2 max-md:left-8.5"
+          />
+          <Command.Input
+            ref={input}
+            value={query}
+            onValueChange={setQuery}
+            placeholder={t("settingsWindow.search")}
+            onKeyDown={(event) => {
+              // In a field these move the cursor, not the choice.
+              if (event.key === "Home" || event.key === "End")
+                return event.stopPropagation();
+              if (event.key !== "Escape" || !query) return;
+              // The first Escape empties the search, the next one closes.
+              event.preventDefault();
+              event.stopPropagation();
+              setQuery("");
+            }}
+            className={cx(field, "h-10 pl-9 pointer-coarse:h-12")}
+          />
+        </div>
+        <div
+          className={cx(
+            found &&
+              "min-h-0 flex-1 overflow-y-auto overscroll-contain px-3 pb-4 max-md:px-5",
+          )}
+        >
+          <Command.List hidden={!found} label={t("settingsWindow.found")}>
+            {found?.map((item, index) => (
+              <Command.Item
+                key={item.id}
+                // The best match is chosen again with every letter.
+                value={`${index} ${item.id}`}
+                onSelect={() => {
+                  setQuery("");
+                  open(item.section, item.id);
+                }}
+                className={cx(
+                  row,
+                  "flex-col items-start! justify-center! gap-0! data-[selected=true]:bg-fill-3 max-md:min-h-12",
+                )}
+              >
+                <span className="max-w-full truncate">{item.title}</span>
+                <span className="max-w-full truncate text-meta text-text-2">
+                  {item.sectionTitle}
+                </span>
+              </Command.Item>
+            ))}
+          </Command.List>
+          <p role="status" className="px-3 text-meta text-text-2">
+            {found && !found.length ? t("settingsWindow.nothing") : null}
+          </p>
+        </div>
+      </Command>
+      {!found && (
+        <nav
+          aria-label={t("settings.title")}
+          className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto overscroll-contain px-3 pb-4 max-md:px-5"
+        >
+          {list(t("settingsWindow.yours"), memberSections)}
+          {list(
+            t("settings.workspace"),
+            sections.filter(
+              (id) => !(memberSections as readonly string[]).includes(id),
+            ),
+          )}
+        </nav>
+      )}
+    </>
   );
 }

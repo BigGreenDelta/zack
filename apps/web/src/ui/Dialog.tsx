@@ -1,6 +1,11 @@
 import { Dialog as Base } from "@base-ui/react/dialog";
 import { Drawer } from "@base-ui/react/drawer";
-import { type ReactNode, type RefObject, useEffect } from "react";
+import {
+  type ComponentProps,
+  type ReactNode,
+  type RefObject,
+  useEffect,
+} from "react";
 import { useT } from "../i18n";
 import { type Scope, useScope } from "../keyboard/registry";
 import { Button } from "./Button";
@@ -19,6 +24,8 @@ type DialogProps = {
   children: ReactNode;
   className?: string;
   initialFocus?: RefObject<HTMLElement | null>;
+  /** Where the focus goes on closing, when it is not back to where it was. */
+  finalFocus?: ComponentProps<typeof Base.Popup>["finalFocus"];
   /**
    * Opening animation. Off for things opened by keyboard many times a day;
    * a short settle for occasional dialogs.
@@ -61,6 +68,7 @@ export function Dialog({
   children,
   className,
   initialFocus,
+  finalFocus,
   animated = true,
   placement = "center",
 }: DialogProps) {
@@ -79,6 +87,7 @@ export function Dialog({
         />
         <Base.Popup
           initialFocus={initialFocus}
+          finalFocus={finalFocus}
           className={cx(
             // Never taller than the visible area (short windows, the phone
             // keyboard); the body below the title scrolls.

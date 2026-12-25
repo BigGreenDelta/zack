@@ -9,6 +9,7 @@ import { type SettingsSection, settingsSearch } from "./section-ids";
 import {
   answerSettings,
   closeSettings,
+  forgetSection,
   openSettingsAt,
   settingsList,
   showSettings,
@@ -56,7 +57,10 @@ async function app(...entries: string[]) {
 it("knows its sections in an address and ignores anything else", () => {
   expect(settingsSearch(true)).toBe(true);
   expect(settingsSearch("groups")).toBe("groups");
-  for (const other of [undefined, false, "", "nope", "true", 1, ["groups"]])
+  // A name that is no section opens the window all the same.
+  for (const other of ["nope", "true"])
+    expect(settingsSearch(other)).toBe(true);
+  for (const other of [undefined, false, "", 1, ["groups"]])
     expect(settingsSearch(other)).toBeUndefined();
 });
 
@@ -137,4 +141,13 @@ it("opens a section from anywhere while the window listens", () => {
   quiet();
   openSettingsAt("areas");
   expect(calls).toEqual([["areas", "area-time"]]);
+});
+
+it("forgets a section in place, without a step in the history", async () => {
+  const { router, settle, at } = await app("/projects?settings=groups");
+  const { length } = router.history;
+  forgetSection(router);
+  await settle();
+  expect(at()).toEqual(["/projects", true]);
+  expect(router.history.length).toBe(length);
 });

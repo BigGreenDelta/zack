@@ -68,6 +68,46 @@ export function levelOf(group: Group, row: ProjectRow): Level {
   return group.projects.find(({ slug }) => slug === row.rule)?.level ?? "none";
 }
 
+/**
+ * What a change does to the people who are not in the group: the open projects
+ * it closes, subprojects included, and the subprojects that get groups of
+ * their own and stop following. The server leaves a subproject to a chosen
+ * project above it (`group.project`), so that one is not listed.
+ */
+export function sideEffects(
+  overview: Overview,
+  group: Group,
+  chosen: ProjectRow[],
+  level: Level,
+) {
+  const parents = new Map(
+    overview.projects.map(({ slug, parent }) => [slug, parent]),
+  );
+  const picked = new Set(chosen.map(({ slug }) => slug));
+  const ruled = (slug: string, except?: Group) =>
+    overview.groups.some(
+      (one) =>
+        one !== except && one.projects.some((project) => project.slug === slug),
+    );
+  const follows = (slug: string) =>
+    !ruled(slug) && picked.has(parents.get(slug) ?? "");
+  return {
+    closed:
+      level === "none"
+        ? []
+        : projectRows(overview).filter(
+            (row) => !row.rule && (picked.has(row.slug) || follows(row.slug)),
+          ),
+    split: chosen.filter(
+      ({ slug, rule }) =>
+        rule &&
+        rule !== slug &&
+        !follows(slug) &&
+        (level !== "none" || ruled(rule, group)),
+    ),
+  };
+}
+
 /** Who the members list shows: a disabled person only to be taken out. */
 export const candidates = (group: Group, { people }: Overview) =>
   people.filter(

@@ -86,6 +86,9 @@ export function settingsList(router: AnyRouter) {
   go(router, true, {}, true);
 }
 
+/** The section of the address is not for this person: the window without one. */
+export const forgetSection = (router: AnyRouter) => go(router, true, {}, true);
+
 let request: ((section: SettingsSection, mark?: string) => void) | undefined;
 
 /** Opens one section, from anywhere; `mark` points a setting out. */
