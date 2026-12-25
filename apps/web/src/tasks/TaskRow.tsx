@@ -1,5 +1,6 @@
 import { memo } from "react";
 import { ClassicRow } from "../classic/TaskRow";
+import { FieldMeta } from "../fields/FieldMeta";
 import { useClassic } from "../settings/view";
 import { Avatar } from "../ui/Avatar";
 import { Button } from "../ui/Button";
@@ -126,6 +127,7 @@ function LineRow(props: TaskRowProps) {
               <Avatar actor={actor} size="xs" />
             </span>
           ))}
+        <FieldMeta task={task} />
         {project && (
           <span className="min-w-0 truncate" title={project.name}>
             {project.name}

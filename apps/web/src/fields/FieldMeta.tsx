@@ -1,0 +1,54 @@
+import { useLanguage, useT } from "../i18n";
+import type { TaskCard } from "../tasks/model";
+import { fieldText, isSet, useTaskFields } from "./data";
+
+const SHOWN = 2;
+
+export const hasFieldValues = (task: Pick<TaskCard, "customFields">) =>
+  Object.values(task.customFields ?? {}).some(isSet);
+
+/** A row's custom field values: the first two in full, the rest by number. */
+export function FieldMeta({ task }: { task: TaskCard }) {
+  return hasFieldValues(task) ? <Values task={task} /> : null;
+}
+
+function Values({ task }: { task: TaskCard }) {
+  const t = useT();
+  const language = useLanguage();
+  const fields = useTaskFields([task.project]);
+  const set = (fields ?? []).flatMap((field) => {
+    const value = task.customFields?.[field.name];
+    return value !== undefined && isSet(value)
+      ? [{ field, text: fieldText(field, value, language) }]
+      : [];
+  });
+  const full = ({ field, text }: (typeof set)[number]) =>
+    field.kind === "checkbox"
+      ? text
+      : t("fields.withValue", { field: field.name, value: text });
+  const rest = set.slice(SHOWN);
+  return (
+    <>
+      {set.slice(0, SHOWN).map((item) => (
+        <span
+          key={item.field.id}
+          title={full(item)}
+          className="max-w-44 min-w-0 truncate"
+        >
+          {item.field.kind !== "checkbox" && (
+            <span className="text-text-3">{item.field.name} </span>
+          )}
+          {item.text}
+        </span>
+      ))}
+      {rest.length > 0 && (
+        <span
+          title={rest.map(full).join("\n")}
+          className="tabular shrink-0 text-text-3"
+        >
+          {t("fields.more", { count: rest.length })}
+        </span>
+      )}
+    </>
+  );
+}

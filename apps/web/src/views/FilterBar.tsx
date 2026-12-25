@@ -1,6 +1,9 @@
 import { useQuery } from "@tanstack/react-query";
 import { compareText } from "@zack/i18n";
 import { type ReactNode, useMemo, useState } from "react";
+import type { TaskField } from "../fields/data";
+import { FieldFilters } from "../fields/FieldFilters";
+import { noFieldSearch } from "../fields/filters";
 import { useLanguage, useT } from "../i18n";
 import { opQuery } from "../lib/api";
 import { useActors, useMe, useProjects } from "../shell/data";
@@ -13,8 +16,8 @@ import {
 } from "../tasks/labels";
 import { type Priority, tiers, type Weight } from "../tasks/model";
 import { cx } from "../ui/cx";
-import { IconCheck, IconChevron } from "../ui/icons";
-import { Menu, Popover } from "../ui/Menu";
+import { IconArrowUp, IconCheck, IconChevron } from "../ui/icons";
+import { Menu, type MenuEntry, Popover } from "../ui/Menu";
 import { barChip, barChipIdle, barChipOn, Toolbar } from "../ui/Toolbar";
 import {
   type AlleSearch,
@@ -62,7 +65,34 @@ const filterKeys = [
   "tag",
   "urheber",
   "blockiert",
+  "felder",
 ] as const satisfies readonly (keyof AlleSearch)[];
+
+/** Custom fields to sort by; choosing the current one turns it around. */
+const fieldSorts = (
+  fields: TaskField[],
+  search: AlleSearch,
+  onChange: (patch: Partial<AlleSearch>) => void,
+): MenuEntry[] =>
+  [...new Set(fields.map(({ name }) => name))].map((name, index) => {
+    const on = search.feldsort === name;
+    return {
+      id: `field:${index}`,
+      label: name,
+      icon: on ? (
+        <IconArrowUp
+          size={14}
+          className={search.absteigend ? "rotate-180" : undefined}
+        />
+      ) : undefined,
+      onSelect: () =>
+        onChange({
+          ordnung: undefined,
+          feldsort: name,
+          absteigend: on && !search.absteigend ? true : undefined,
+        }),
+    };
+  });
 
 /**
  * One quiet row for every task list: "Meine" in one click, the order, and a
@@ -78,6 +108,7 @@ export function FilterBar({
   showStatus,
   showProject = true,
   showSort = true,
+  fields = [],
   leading,
 }: {
   search: AlleSearch;
@@ -88,6 +119,8 @@ export function FilterBar({
   showProject?: boolean;
   /** Off where the view sorts itself (table headers). */
   showSort?: boolean;
+  /** The custom fields of the project this list is about. */
+  fields?: TaskField[];
   /** What comes first in the same row: the page's own view menu. */
   leading?: ReactNode;
 }) {
@@ -109,6 +142,12 @@ export function FilterBar({
     filterKeys.filter((key) => search[key] !== undefined).length +
     (search.wer && !mine ? 1 : 0);
   const order = search.ordnung ?? "prio";
+  const orderLabel =
+    search.feldsort === undefined
+      ? t(sortKey[order])
+      : t(search.absteigend ? "fields.sortDown" : "fields.sortUp", {
+          field: search.feldsort,
+        });
   const reset = () =>
     onChange({
       wer: undefined,
@@ -121,6 +160,7 @@ export function FilterBar({
       urheber: undefined,
       blockiert: undefined,
       ordnung: undefined,
+      ...noFieldSearch,
     });
 
   return (
@@ -138,25 +178,35 @@ export function FilterBar({
       {showSort && (
         <Menu
           align="start"
-          label={t("webViews.sortAria", { order: t(sortKey[order]) })}
+          label={t("webViews.sortAria", { order: orderLabel })}
           trigger={
             <button type="button" className={cx(barChip, barChipIdle, "pr-3")}>
               <span className="max-sm:hidden">
-                {t("webViews.sortBy", { order: t(sortKey[order]) })}
+                {t("webViews.sortBy", { order: orderLabel })}
               </span>
-              <span className="sm:hidden">{t(sortKey[order])}</span>
+              <span className="sm:hidden">{orderLabel}</span>
               <IconChevron
                 size={12}
                 className="shrink-0 rotate-90 opacity-60"
               />
             </button>
           }
-          items={sorts.map((sort: Sort) => ({
-            label: t(sortKey[sort]),
-            icon: order === sort ? <IconCheck size={14} /> : undefined,
-            onSelect: () =>
-              onChange({ ordnung: sort === "prio" ? undefined : sort }),
-          }))}
+          items={[
+            ...sorts.map((sort: Sort) => ({
+              label: t(sortKey[sort]),
+              icon:
+                order === sort && !search.feldsort ? (
+                  <IconCheck size={14} />
+                ) : undefined,
+              onSelect: () =>
+                onChange({
+                  ordnung: sort === "prio" ? undefined : sort,
+                  feldsort: undefined,
+                  absteigend: undefined,
+                }),
+            })),
+            ...fieldSorts(fields, search, onChange),
+          ]}
         />
       )}
 
@@ -269,14 +319,15 @@ export function FilterBar({
                 }
                 onChange={(event) => {
                   const value = event.target.value;
-                  onChange(
-                    value.startsWith("ebene:")
+                  onChange({
+                    ...noFieldSearch,
+                    ...(value.startsWith("ebene:")
                       ? {
                           ebene: value.slice(6) as AlleSearch["ebene"],
                           projekt: undefined,
                         }
-                      : { projekt: value || undefined, ebene: undefined },
-                  );
+                      : { projekt: value || undefined, ebene: undefined }),
+                  });
                 }}
               >
                 <option value="">{t("webViews.anyone")}</option>
@@ -360,9 +411,16 @@ export function FilterBar({
               </select>
             </Field>
           )}
+          <FieldFilters
+            fields={fields}
+            value={search.felder}
+            onChange={(felder) => onChange({ felder })}
+          />
           <button
             type="button"
-            disabled={count === 0 && !search.wer && !search.ordnung}
+            disabled={
+              count === 0 && !search.wer && !search.ordnung && !search.feldsort
+            }
             onClick={() => {
               reset();
               setOpen(false);

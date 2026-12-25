@@ -1,0 +1,274 @@
+{
+  "fields.title": {
+    "en": "Custom fields",
+    "de": "Eigene Felder"
+  },
+  "fields.titleOf": {
+    "en": "Custom fields of {project}",
+    "de": "Eigene Felder von {project}"
+  },
+  "fields.hint": {
+    "en": "Every task in this project can carry them. A task that moves to another project keeps its values, but shows only the fields of the project it is in.",
+    "de": "Jede Aufgabe in diesem Projekt kann sie tragen. Zieht eine Aufgabe in ein anderes Projekt um, behält sie ihre Werte, zeigt aber nur die Felder des Projekts, in dem sie ist."
+  },
+  "fields.none": {
+    "en": "No custom fields yet",
+    "de": "Noch keine eigenen Felder"
+  },
+  "fields.count": {
+    "en": "{count, plural, =0 {None} one {# field} other {# fields}}",
+    "de": "{count, plural, =0 {Keine} one {# Feld} other {# Felder}}"
+  },
+  "fields.add": {
+    "en": "Add field",
+    "de": "Feld anlegen"
+  },
+  "fields.name": {
+    "en": "Name",
+    "de": "Name"
+  },
+  "fields.namePlaceholder": {
+    "en": "For example: Severity",
+    "de": "Zum Beispiel: Schweregrad"
+  },
+  "fields.kind": {
+    "en": "Kind",
+    "de": "Art"
+  },
+  "fields.kindHint": {
+    "en": "The kind cannot change later.",
+    "de": "Die Art lässt sich später nicht ändern."
+  },
+  "fields.kindText": {
+    "en": "Text",
+    "de": "Text"
+  },
+  "fields.kindNumber": {
+    "en": "Number",
+    "de": "Zahl"
+  },
+  "fields.kindDate": {
+    "en": "Date",
+    "de": "Datum"
+  },
+  "fields.kindChoice": {
+    "en": "Choice from a list",
+    "de": "Auswahl aus einer Liste"
+  },
+  "fields.kindCheckbox": {
+    "en": "Tick box",
+    "de": "Kästchen zum Abhaken"
+  },
+  "fields.choices": {
+    "en": "Choices",
+    "de": "Auswahl"
+  },
+  "fields.choiceNumber": {
+    "en": "Choice {number}",
+    "de": "Option {number}"
+  },
+  "fields.addChoice": {
+    "en": "Add choice",
+    "de": "Option hinzufügen"
+  },
+  "fields.removeChoice": {
+    "en": "Remove choice {choice}",
+    "de": "Option {choice} entfernen"
+  },
+  "fields.edit": {
+    "en": "Edit",
+    "de": "Bearbeiten"
+  },
+  "fields.actionsFor": {
+    "en": "Actions for {name}",
+    "de": "Aktionen für {name}"
+  },
+  "fields.moveUp": {
+    "en": "Move up",
+    "de": "Nach oben"
+  },
+  "fields.moveDown": {
+    "en": "Move down",
+    "de": "Nach unten"
+  },
+  "fields.archive": {
+    "en": "Archive",
+    "de": "Archivieren"
+  },
+  "fields.restore": {
+    "en": "Restore",
+    "de": "Wiederherstellen"
+  },
+  "fields.archived": {
+    "en": "Archived",
+    "de": "Archiviert"
+  },
+  "fields.archivedHint": {
+    "en": "Tasks keep the values and show them again after a restore.",
+    "de": "Aufgaben behalten die Werte und zeigen sie nach dem Wiederherstellen wieder."
+  },
+  "fields.clearAndSave": {
+    "en": "Clear on these tasks and save",
+    "de": "Bei diesen Aufgaben leeren und speichern"
+  },
+  "fields.nameMissing": {
+    "en": "Give the field a name.",
+    "de": "Gib dem Feld einen Namen."
+  },
+  "fields.choicesMissing": {
+    "en": "Add at least one choice.",
+    "de": "Füge mindestens eine Option hinzu."
+  },
+  "fields.choicesDistinct": {
+    "en": "Choices must be different from each other.",
+    "de": "Die Optionen müssen sich unterscheiden."
+  },
+  "fields.added": {
+    "en": "Field added",
+    "de": "Feld angelegt"
+  },
+  "fields.changed": {
+    "en": "Field changed",
+    "de": "Feld geändert"
+  },
+  "fields.archivedToast": {
+    "en": "Field archived",
+    "de": "Feld archiviert"
+  },
+  "fields.restoredToast": {
+    "en": "Field restored",
+    "de": "Feld wiederhergestellt"
+  },
+  "fields.valueChanged": {
+    "en": "{field} changed",
+    "de": "{field} geändert"
+  },
+  "fields.valueCleared": {
+    "en": "{field} cleared",
+    "de": "{field} geleert"
+  },
+  "fields.setField": {
+    "en": "Set field",
+    "de": "Feld setzen"
+  },
+  "fields.withValue": {
+    "en": "{field}: {value}",
+    "de": "{field}: {value}"
+  },
+  "fields.clear": {
+    "en": "Clear",
+    "de": "Leeren"
+  },
+  "fields.notSet": {
+    "en": "Not set",
+    "de": "Nicht gesetzt"
+  },
+  "fields.anyValue": {
+    "en": "Any value",
+    "de": "Jeder Wert"
+  },
+  "fields.ticked": {
+    "en": "Ticked",
+    "de": "Abgehakt"
+  },
+  "fields.notTicked": {
+    "en": "Not ticked",
+    "de": "Nicht abgehakt"
+  },
+  "fields.filterBy": {
+    "en": "Custom field",
+    "de": "Eigenes Feld"
+  },
+  "fields.filterAdd": {
+    "en": "Filter by a field …",
+    "de": "Nach einem Feld filtern …"
+  },
+  "fields.filterRemove": {
+    "en": "Remove filter {field}",
+    "de": "Filter {field} entfernen"
+  },
+  "fields.from": {
+    "en": "{field} from",
+    "de": "{field} von"
+  },
+  "fields.to": {
+    "en": "{field} to",
+    "de": "{field} bis"
+  },
+  "fields.fromShort": {
+    "en": "From",
+    "de": "Von"
+  },
+  "fields.toShort": {
+    "en": "To",
+    "de": "Bis"
+  },
+  "fields.contains": {
+    "en": "Contains …",
+    "de": "Enthält …"
+  },
+  "fields.sortUp": {
+    "en": "{field}, ascending",
+    "de": "{field}, aufsteigend"
+  },
+  "fields.sortDown": {
+    "en": "{field}, descending",
+    "de": "{field}, absteigend"
+  },
+  "fields.more": {
+    "en": "+{count}",
+    "de": "+{count}"
+  },
+  "fields.historySet": {
+    "en": "set {field} of {ref} to {value}",
+    "de": "hat {field} von {ref} auf {value} gesetzt"
+  },
+  "fields.historyCleared": {
+    "en": "cleared {field} of {ref}",
+    "de": "hat {field} von {ref} geleert"
+  },
+  "fields.historySeveral": {
+    "en": "changed fields of {ref}: {fields}",
+    "de": "hat Felder von {ref} geändert: {fields}"
+  },
+  "fields.historyAdd": {
+    "en": "added the field {field} to {project}",
+    "de": "hat das Feld {field} in {project} angelegt"
+  },
+  "fields.historyRename": {
+    "en": "renamed the field {from} to {to} in {project}",
+    "de": "hat das Feld {from} in {project} in {to} umbenannt"
+  },
+  "fields.historyUpdate": {
+    "en": "changed the field {field} in {project}",
+    "de": "hat das Feld {field} in {project} geändert"
+  },
+  "fields.historyArchive": {
+    "en": "archived the field {field} in {project}",
+    "de": "hat das Feld {field} in {project} archiviert"
+  },
+  "fields.historyRestore": {
+    "en": "restored the field {field} in {project}",
+    "de": "hat das Feld {field} in {project} wiederhergestellt"
+  },
+  "fields.errorTaken": {
+    "en": "This project already has a field “{name}”.",
+    "de": "Dieses Projekt hat schon ein Feld „{name}“."
+  },
+  "fields.errorTakenArchived": {
+    "en": "An archived field is called “{name}”. Restore it or choose another name.",
+    "de": "Ein archiviertes Feld heißt „{name}“. Stelle es wieder her oder wähle einen anderen Namen."
+  },
+  "fields.errorTooMany": {
+    "en": "A project holds up to {limit} fields. Archive one first.",
+    "de": "Ein Projekt fasst bis zu {limit} Felder. Archiviere zuerst eines."
+  },
+  "fields.errorTooManyTotal": {
+    "en": "A project holds up to {limit} fields with the archived ones. Restore and rename an archived one.",
+    "de": "Ein Projekt fasst mit den archivierten bis zu {limit} Felder. Stelle ein archiviertes wieder her und benenne es um."
+  },
+  "fields.errorInUse": {
+    "en": "{count, plural, one {# task uses} other {# tasks use}} a choice you remove ({choices}): {tasks}",
+    "de": "{count, plural, one {# Aufgabe nutzt} other {# Aufgaben nutzen}} eine Option, die du entfernst ({choices}): {tasks}"
+  }
+}

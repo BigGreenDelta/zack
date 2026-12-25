@@ -1,0 +1,78 @@
+import { taskFieldLimits } from "@zack/core/task-field-limits";
+import type { KeyboardEvent } from "react";
+import { useT } from "../i18n";
+import { cx } from "../ui/cx";
+import { Input } from "../ui/Input";
+import type { FieldValue, TaskField } from "./data";
+
+export const selectStyle =
+  "well select-field h-10 w-full rounded-control px-3 text-body text-text outline-none focus-visible:outline-solid max-sm:h-11 max-sm:text-[16px] pointer-coarse:h-11";
+const inputStyle =
+  "h-10 rounded-control px-3 max-sm:h-11 max-sm:text-[16px] pointer-coarse:h-11";
+
+/** The plain control for a field's kind; `null` is "not set". */
+export function FieldControl({
+  field,
+  value,
+  onChange,
+  onEnter,
+  autoFocus,
+}: {
+  field: TaskField;
+  value: FieldValue | undefined;
+  onChange: (value: FieldValue) => void;
+  onEnter?: (event: KeyboardEvent) => void;
+  autoFocus?: boolean;
+}) {
+  const t = useT();
+  if (field.kind === "choice" || field.kind === "checkbox")
+    return (
+      <select
+        aria-label={field.name}
+        className={selectStyle}
+        value={value === true ? "true" : typeof value === "string" ? value : ""}
+        onChange={(event) =>
+          onChange(
+            field.kind === "checkbox"
+              ? event.target.value === "true" || null
+              : event.target.value || null,
+          )
+        }
+      >
+        <option value="">
+          {t(field.kind === "checkbox" ? "fields.notTicked" : "fields.notSet")}
+        </option>
+        {field.kind === "checkbox" ? (
+          <option value="true">{t("fields.ticked")}</option>
+        ) : (
+          field.choices?.map((choice) => (
+            <option key={choice} value={choice}>
+              {choice}
+            </option>
+          ))
+        )}
+      </select>
+    );
+  return (
+    <Input
+      aria-label={field.name}
+      // biome-ignore lint/a11y/noAutofocus: opened on purpose by the user
+      autoFocus={autoFocus}
+      type={field.kind}
+      step={field.kind === "number" ? "any" : undefined}
+      maxLength={field.kind === "text" ? taskFieldLimits.text : undefined}
+      value={value === null || value === undefined ? "" : String(value)}
+      onChange={(event) => {
+        const text = event.target.value;
+        onChange(
+          text === "" ? null : field.kind === "number" ? Number(text) : text,
+        );
+      }}
+      onKeyDown={(event) => {
+        if (event.key === "Enter" && !event.nativeEvent.isComposing)
+          onEnter?.(event);
+      }}
+      className={cx(inputStyle, field.kind !== "text" && "tabular")}
+    />
+  );
+}

@@ -1,3 +1,4 @@
+import { FieldMeta, hasFieldValues } from "../fields/FieldMeta";
 import { TaskRunStatus } from "../tasks/AgentRuns";
 import { decisionLabel, sideKey } from "../tasks/labels";
 import { dueWord, expiryPhrase } from "../tasks/model";
@@ -46,6 +47,7 @@ export function ClassicRow(props: TaskRowProps) {
     blocker ||
     working ||
     planned ||
+    hasFieldValues(task) ||
     holds > 0 ||
     (row.time && (props.timingActors?.length ?? 0) > 0);
   const showMobileSecond =
@@ -108,6 +110,7 @@ export function ClassicRow(props: TaskRowProps) {
                 {t(sideKey[task.side])}
               </span>
             )}
+            <FieldMeta task={task} />
             {/* Phone only: person moves under the title so the title keeps full width; a working agent is already named by its live line. */}
             {!props.hideAssignee && !working && (
               <span className="hidden shrink-0 items-center gap-1.5 max-sm:inline-flex">

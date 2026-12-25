@@ -14,6 +14,7 @@ import {
   taskFieldValue,
 } from "../db/schema-ours.ts";
 import { conflict, OpError, validation } from "../errors.ts";
+import { taskFieldLimits } from "../task-field-limits.ts";
 import {
   defineOp,
   idempotencyKey,
@@ -24,16 +25,7 @@ import type { Deletion } from "./deletion.ts";
 import { getProject, projectRef, stamp, type Task } from "./fields.ts";
 import { rejectCredential } from "./request-text.ts";
 
-export const taskFieldLimits = {
-  /** Fields in use in one project. */
-  fields: 30,
-  /** Fields in one project with the archived ones. */
-  total: 100,
-  choices: 50,
-  name: 60,
-  choice: 80,
-  text: 500,
-} as const;
+export { taskFieldLimits };
 
 type Field = typeof taskField.$inferSelect;
 type Project = typeof s.project.$inferSelect;
