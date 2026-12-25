@@ -235,6 +235,46 @@ it("covers subprojects, and follows a project that moves", async () => {
   });
 });
 
+it("lists a subproject that stays when the person loses its parent", async () => {
+  await takenBack(async (tx) => {
+    const call = caller(tx);
+    // Rights set by hand, as they are after the owner changed the groups.
+    const project = async (slug: string, parent: string) => {
+      await tx.execute(
+        sql`insert into project (slug, name, tier, parent_id) select ${slug}, ${slug}, 'produkt', id from project where slug = ${parent}`,
+      );
+    };
+    await project("inner", management);
+    await project("deep", "inner");
+    await call(w.founder, "access.limit", {
+      agent: "agent-a",
+      projects: [edit(management)],
+    });
+    await tx.execute(
+      sql`insert into ours_group_project select g.id, p.id, 'edit' from ours_group g, project p where g.name = 'Founders' and p.slug = 'inner'`,
+    );
+    await tx.execute(
+      sql`delete from ours_group_project where project_id = ${w.management.project}`,
+    );
+    await tx.execute(
+      sql`insert into ours_group_project select g.id, ${w.management.project}, 'edit' from ours_group g where g.name = 'Team'`,
+    );
+    await tx.execute(sql`select set_config('zack.rights', '', true)`);
+    expect(await slugs(tx, w.agentA)).toEqual(["deep", "inner"]);
+    const shown = await call(w.founder, "access.projects", {
+      agent: "agent-a",
+    });
+    expect(shown.chosen).toEqual([edit("inner")]);
+    expect(JSON.stringify(shown)).not.toContain(management);
+    // Saving what is shown keeps what the agent has.
+    await call(w.founder, "access.limit", {
+      agent: "agent-a",
+      projects: shown.chosen,
+    });
+    expect(await slugs(tx, w.agentA)).toEqual(["deep", "inner"]);
+  });
+});
+
 it("gives an agent no way to more", async () => {
   await takenBack(async (tx) => {
     const calls: [OpName, Record<string, unknown>][] = [

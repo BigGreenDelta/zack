@@ -54,15 +54,16 @@ async function ownLevels(ctx: OpContext, agent: Actor) {
     .select()
     .from(ours.agentSet)
     .where(eq(ours.agentSet.agentId, agent.id));
-  const rows = resultRows<{ id: string; level: "view" | "edit" }>(
+  const rows = resultRows<{ id: string; at: string; level: "view" | "edit" }>(
     await ctx.db.execute(
-      sql`select distinct on (c.project_id) c.project_id as id, r.level from acl.chain() c
+      sql`select distinct on (c.project_id) c.project_id as id, c.at, r.level from acl.chain() c
         join ours_agent_project r on r.project_id = c.at and r.agent_id = ${agent.id}
         order by c.project_id, c.depth`,
     ),
   );
   return {
     own: !!set,
+    rows,
     levels: new Map(rows.map(({ id, level }) => [id, rank[level]])),
   };
 }
@@ -205,20 +206,10 @@ const projects = defineOp({
             ),
           )
         : [];
-      const [set] = agent
-        ? await ctx.db
-            .select()
-            .from(ours.agentSet)
-            .where(eq(ours.agentSet.agentId, agent.id))
-        : [];
+      const set = agent ? await ownLevels(ctx, agent) : undefined;
       return {
-        own: !!set,
-        rules: agent
-          ? await ctx.db
-              .select()
-              .from(ours.agentProject)
-              .where(eq(ours.agentProject.agentId, agent.id))
-          : [],
+        own: !!set?.own,
+        rules: set?.rows ?? [],
         most: new Map(
           on
             ? levels.map(({ id, level }) => [id, level])
@@ -241,9 +232,15 @@ const projects = defineOp({
       person: mine ? null : (owner?.name ?? null),
       /** null: the same as its person. */
       chosen: own
-        ? rules.flatMap(({ projectId, level }) => {
-            const project = bySlug.get(projectId);
-            return project ? [{ project, level }] : [];
+        ? visible.flatMap(({ id, slug, parentId }) => {
+            const rule = rules.find((rule) => rule.id === id);
+            // Its own rule, or one of a project above that the person no
+            // longer sees: then the topmost subproject in sight stands for it.
+            return rule &&
+              (rule.at === id ||
+                (!bySlug.has(rule.at) && !(parentId && bySlug.has(parentId))))
+              ? [{ project: slug, level: rule.level }]
+              : [];
           })
         : null,
       projects: visible.flatMap(({ id, parentId, ...project }) => {

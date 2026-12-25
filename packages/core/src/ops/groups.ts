@@ -77,9 +77,9 @@ type Entry = {
   after: Side;
 };
 /**
- * The history entry, for workspace owners only, and whom it concerns (`also`). Our tables are not among the
- * author's audited ones, so it is written here; "irreversible" keeps
- * history.revert away from it.
+ * The history entry, for workspace owners only, and whom it concerns (`also`).
+ * Our tables are not among the author's audited ones, so it is written here;
+ * "irreversible" keeps history.revert away from it.
  */
 export async function record(
   ctx: RunContext,
