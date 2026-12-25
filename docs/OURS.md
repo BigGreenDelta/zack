@@ -83,6 +83,33 @@ PostgreSQL itself hides projects from people and agents who may not see them. No
 - A start with nothing to migrate replaces the rules in one step, so another server on the same database keeps working. A start that migrates takes them off first: stop the other server before it.
 - Before you restore a dump on a new server, run `create role zack_member nologin;`.
 
+## Local AI server
+
+The jobs in [ai.md](ai.md) can run on a model server of your own that offers the OpenAI API, such as llama.cpp, vLLM or Ollama. Set these in the environment of the Zack server and restart it:
+
+| Variable | Meaning |
+| --- | --- |
+| `ZACK_AI_BASE_URL` | Address of the API up to `/v1`, for example `http://127.0.0.1:8080/v1` |
+| `ZACK_AI_API_KEY` | Key for that address. Required: use any text if the server asks for none. It must not start with `sk-ant-`: that selects Anthropic |
+| `ZACK_AI_MODEL` | Model id for every job. `ZACK_AI_MODEL_FAST`, `ZACK_AI_MODEL_BALANCED` and `ZACK_AI_MODEL_DEEP` replace it for one tier |
+| `ZACK_AI_PRICE_<MODEL>` | US dollars per million tokens as `input,output`, for the budget. Required: a model without a price is refused. Write the model id in capitals and every other character except digits as `_`: `ZACK_AI_PRICE_MY_MODEL_8B=0,0` for `my-model-8b` |
+| `ZACK_AI_REASONING_EFFORT` | How long the model thinks, for example `none` or `low`. It overrides the effort of every AI job, and applies to every OpenAI-compatible address except OpenRouter and OpenAI. Without it, the server decides |
+| `ZACK_AI_UPKEEP_PARALLEL` | How many model jobs of the nightly wiki check run at the same time. Without it, all are sent at once |
+| `ZACK_AI_PROVIDER` | `anthropic`, `openai` or `openrouter`, to choose one of these. Leave it empty for your own server |
+
+- A call ends after 120 seconds. A server that answers one request at a time makes the others wait, and that wait counts. Set `ZACK_AI_UPKEEP_PARALLEL=1` for it. Other jobs, such as a transcript or a Slack message, are not held back by this.
+- A model that the owner chose for a tier on the Agents page wins over `ZACK_AI_MODEL`. A budget of 0 turns AI off, also with a price of 0.
+- In a container, `127.0.0.1` is the container itself. Use an address of the model server that the container can reach.
+- The texts of wiki pages, meetings and messages go to this address. Use `https` when it is not on the same computer or in a private network.
+
+## Nightly wiki check
+
+What we changed in the author's check. The code is in `packages/core/src/ops/upkeep-checks.ts` and `packages/core/src/ai/upkeep-slots.ts`, the tests are in `packages/core/test/wiki-check.test.ts`.
+
+- The model may answer that two pages with similar titles are about different things. Then nobody gets a suggestion, and the pair is asked about again only after one of the pages changed. The answer is kept as `keptApart` in the summary of that night.
+- A new history entry makes a page due again, also when the page itself did not change.
+- The reason of a correction and the names of its sources are in the language of the workspace.
+
 ## Merge a release from the author
 
 1. Fetch the author's repository, make a branch from our `main` and merge the release into it. Merge, do not rebase.
