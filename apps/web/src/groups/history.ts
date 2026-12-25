@@ -50,10 +50,10 @@ export function describeGroups(
           level === "admin"
             ? "groups.historyAdmin"
             : level === "edit"
-            ? "groups.historyEdit"
-            : level === "view"
-              ? "groups.historyView"
-              : "groups.historyNone",
+              ? "groups.historyEdit"
+              : level === "view"
+                ? "groups.historyView"
+                : "groups.historyNone",
           { project: text(row, "project"), group },
         ),
       };

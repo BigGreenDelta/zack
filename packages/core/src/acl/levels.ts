@@ -48,9 +48,9 @@ export async function settingsOf(db: Db, project: string) {
 export async function whoSees(db: Db, project: string) {
   if (off())
     return "Everyone sees this project: hidden projects are switched off on this server.";
-  const groups = (
-    await asServer(db, () => settingsOf(db, project))
-  ).filter(({ level }) => level !== "none");
+  const groups = (await asServer(db, () => settingsOf(db, project))).filter(
+    ({ level }) => level !== "none",
+  );
   if (!groups.length)
     return "Only the workspace owner sees this project. To share it, the owner gives a group or Everyone a level in it.";
   return `The workspace owner sees this project, and: ${groups

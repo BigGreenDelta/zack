@@ -1,12 +1,7 @@
 import { and, asc, eq, inArray, isNull, or, sql } from "drizzle-orm";
 import { z } from "zod";
 import { asServer } from "../acl/identity.ts";
-import {
-  type Level,
-  levelNames,
-  settingsOf,
-  whoSees,
-} from "../acl/levels.ts";
+import { type Level, levelNames, settingsOf, whoSees } from "../acl/levels.ts";
 import {
   inPerson,
   openToEveryone,
