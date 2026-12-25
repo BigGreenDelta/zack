@@ -499,6 +499,7 @@ On Windows or without a shell, read ${p.origin}/setup.md. Never ask me for a pas
   "fields.titleOf": (p: { project: string | number }) => `Custom fields of ${p.project}`,
   "fields.to": (p: { field: string | number }) => `${p.field} to`,
   "fields.toShort": "To",
+  "fields.unfinished": (p: { field: string | number }) => `“${p.field}” is not a complete number yet. Finish it or empty the field.`,
   "fields.valueChanged": (p: { field: string | number }) => `${p.field} changed`,
   "fields.valueCleared": (p: { field: string | number }) => `${p.field} cleared`,
   "fields.withValue": (p: { field: string | number; value: string | number }) => `${p.field}: ${p.value}`,

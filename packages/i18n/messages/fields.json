@@ -251,6 +251,10 @@
     "en": "restored the field {field} in {project}",
     "de": "hat das Feld {field} in {project} wiederhergestellt"
   },
+  "fields.unfinished": {
+    "en": "“{field}” is not a complete number yet. Finish it or empty the field.",
+    "de": "„{field}“ ist noch keine vollständige Zahl. Vervollständige sie oder leere das Feld."
+  },
   "fields.errorTaken": {
     "en": "This project already has a field “{name}”.",
     "de": "Dieses Projekt hat schon ein Feld „{name}“."

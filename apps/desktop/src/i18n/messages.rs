@@ -9479,6 +9479,9 @@ pub fn fields_to<T0: std::fmt::Display>(v_field: T0) -> String { fields_to_in(la
 pub fn fields_to_short_in(l: Lang) -> &'static str { match l { Lang::En => "To", Lang::De => "Bis" } }
 pub fn fields_to_short() -> &'static str { fields_to_short_in(lang()) }
 #[allow(unused_variables)]
+pub fn fields_unfinished_in<T0: std::fmt::Display>(l: Lang, v_field: T0) -> String { match l { Lang::En => ["“".to_string(), v_field.to_string(), "” is not a complete number yet. Finish it or empty the field.".to_string()].concat(), Lang::De => ["„".to_string(), v_field.to_string(), "“ ist noch keine vollständige Zahl. Vervollständige sie oder leere das Feld.".to_string()].concat() } }
+pub fn fields_unfinished<T0: std::fmt::Display>(v_field: T0) -> String { fields_unfinished_in(lang(), v_field) }
+#[allow(unused_variables)]
 pub fn fields_value_changed_in<T0: std::fmt::Display>(l: Lang, v_field: T0) -> String { match l { Lang::En => [v_field.to_string(), " changed".to_string()].concat(), Lang::De => [v_field.to_string(), " geändert".to_string()].concat() } }
 pub fn fields_value_changed<T0: std::fmt::Display>(v_field: T0) -> String { fields_value_changed_in(lang(), v_field) }
 #[allow(unused_variables)]
