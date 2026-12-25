@@ -133,7 +133,9 @@ it("lets an agent with its own set leave nothing outside its projects", async ()
 }, 300_000);
 
 it("lists only operations that exist", () => {
-  const names = new Set<string>(w.writes.map(({ name }) => name));
+  // The two are HTTP routes of their own (crm.ts, files.ts).
+  const names = new Set<string>(["crm", "file upload"]);
+  for (const { name } of w.writes) names.add(name);
   expect([...allowed].filter((name) => !names.has(name))).toEqual([]);
 });
 

@@ -40,6 +40,10 @@ export const allowed = new Set([
   ...of("session", "touch receive receipt"),
   ...of("run", "start heartbeat finish cancel resume continue acknowledge"),
   ...of("worker", "pulse"),
+  // Over HTTP (crm.ts, files.ts). A contact belongs to a project; a file is
+  // its uploader's alone until something in a project shows it.
+  "crm",
+  "file upload",
 ]);
 function of(namespace: string, names: string) {
   return names.split(" ").map((name) => `${namespace}.${name}`);
@@ -56,6 +60,17 @@ async function hasOwn(db: Db, actor: Actor) {
   return row?.own === true;
 }
 
+async function editsAny(db: Db, agent: string) {
+  const [row] = resultRows<{ some: boolean }>(
+    await asServer(db, () =>
+      db.execute(
+        sql`select exists (select 1 from acl.levels(${agent}::uuid) where level = 2) as some`,
+      ),
+    ),
+  );
+  return row?.some === true;
+}
+
 /** The second half of `requireAccess`, read under the write lock. */
 export async function requireOwnProjects(
   db: Db,
@@ -63,8 +78,11 @@ export async function requireOwnProjects(
   name: string,
   kind: OpKind,
 ) {
-  if (kind === "read" || allowed.has(name) || !(await hasOwn(db, actor)))
-    return;
+  if (kind === "read") return;
+  if (name !== "file upload" && allowed.has(name)) return;
+  if (!(await hasOwn(db, actor))) return;
+  // Whoever may change nothing has no use for a file of their own.
+  if (name === "file upload" && (await editsAny(db, actor.id))) return;
   throw new OpError(
     "forbidden",
     `This agent works only in its own projects; ${name} changes something outside them.`,

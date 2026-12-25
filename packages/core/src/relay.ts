@@ -15,6 +15,7 @@ import {
   sql,
 } from "drizzle-orm";
 import { z } from "zod";
+import { mayRead } from "./acl/recipients.ts";
 import { queueSignal } from "./agent-signals.ts";
 import type { LiveEvent } from "./contract.ts";
 import { resultRows } from "./db/index.ts";
@@ -404,6 +405,13 @@ export async function sendRelayMessage(
         notified.set(row.id, row);
   }
   notified.delete(ctx.actor.id);
+  // Only who can open the conversation, and the task it is about.
+  for (const id of notified.keys())
+    if (
+      !(await mayRead(ctx.db, id, "channel", target.channel)) ||
+      (target.taskId && !(await mayRead(ctx.db, id, "task", target.taskId)))
+    )
+      notified.delete(id);
   const people = [...notified.values()].filter((a) => a.kind === "human");
 
   const limit = relayRate[ctx.actor.kind];
