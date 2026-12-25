@@ -98,7 +98,7 @@ The jobs in [ai.md](ai.md) can run on a model server of your own that offers the
 | `ZACK_AI_PROVIDER` | `anthropic`, `openai` or `openrouter`, to choose one of these. Leave it empty for your own server |
 
 - A call ends after 120 seconds. A server that answers one request at a time makes the others wait, and that wait counts. Set `ZACK_AI_UPKEEP_PARALLEL=1` for it. Other jobs, such as a transcript or a Slack message, are not held back by this.
-- A model that the owner chose for a tier on the Agents page wins over `ZACK_AI_MODEL`. A budget of 0 turns AI off, also with a price of 0.
+- A model that the owner chose for a tier on the Agents page wins over `ZACK_AI_MODEL`. With a price of 0 a call costs nothing, so the budget does not stop it, not even a budget of 0. To turn AI off, remove these variables.
 - In a container, `127.0.0.1` is the container itself. Use an address of the model server that the container can reach.
 - The texts of wiki pages, meetings and messages go to this address. Use `https` when it is not on the same computer or in a private network.
 
