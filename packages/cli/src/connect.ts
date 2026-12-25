@@ -43,7 +43,7 @@ import {
 } from "./hook-events.ts";
 import { KeychainUnavailable } from "./keychain.ts";
 import { update } from "./local.ts";
-import { runnerInstalled } from "./runner-service.ts";
+import { connectedRunner, runnerInstalled } from "./runner-service.ts";
 
 /**
  * Browser-approved sign-in for agents (OAuth device authorization grant,
@@ -844,7 +844,7 @@ export type ConnectReport = {
   hooks: Awaited<ReturnType<typeof installConnection>>["hooks"];
   bridge: Awaited<ReturnType<typeof checkBridge>>;
   capabilities: string[];
-  runner: { state: "skipped"; detail: string };
+  runner: Awaited<ReturnType<typeof connectedRunner>>;
   prime: unknown;
   start?: { start: string; label: string; op: string; result: unknown };
 };
@@ -955,7 +955,6 @@ export async function finishConnect(
     try {
       const result = await update(url, signal, false, async () => false);
       if (result.note) cli.note = result.note;
-      else if (result.command) cli.note = `Update with: ${result.command}`;
     } catch (error) {
       cli.note =
         error instanceof Usage
@@ -1061,11 +1060,7 @@ export async function finishConnect(
     hooks,
     bridge: checked,
     capabilities,
-    runner: {
-      state: "skipped",
-      detail:
-        "Off. No background worker runs on this computer; assigned tasks wait until your human starts a session.",
-    },
+    runner: await connectedRunner(),
     prime,
     start: start ? { ...start, result: startResult } : undefined,
   };

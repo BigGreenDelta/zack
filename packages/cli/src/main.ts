@@ -96,7 +96,7 @@ import {
   requireWorkerContainer,
   workerContainerHint,
 } from "./runner-container.ts";
-import { manageRunner, runnerInstalled } from "./runner-service.ts";
+import { manageRunner, runnerLeft } from "./runner-service.ts";
 import { getCredential } from "./secrets.ts";
 import { signalReference, wakeMessage } from "./session-wake.ts";
 import { runSkillsCommand } from "./skills-command.ts";
@@ -428,6 +428,7 @@ async function main(argv: string[]) {
     return;
   }
   if (argv[0] === "__run-worker" && argv.length === 2) {
+    requireWorkerContainer();
     await worker(argv[1]);
     return;
   }
@@ -849,8 +850,14 @@ Example: ${builtin.example}`);
     if (action === "start" && (!flags.length || flags.join(" ") === "--once")) {
       // A service from an earlier version ends well here: a failure would
       // make the service manager start it again and again.
-      if (!inWorkerContainer() && (await runnerInstalled())) {
-        print({ state: "refused" }, workerContainerHint, [], json);
+      if (!inWorkerContainer() && (await runnerLeft())) {
+        print(
+          { state: "refused" },
+          workerContainerHint,
+          [],
+          json,
+          workerContainerHint,
+        );
         return;
       }
       const data = await untilStopped((signal) =>

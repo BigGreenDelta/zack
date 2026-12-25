@@ -1,8 +1,8 @@
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { existsSync } from "node:fs";
-import { readFile, writeFile } from "node:fs/promises";
-import { join, resolve } from "node:path";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { dirname, join, resolve } from "node:path";
 import { expect, it } from "vitest";
 import { finishLimit } from "../../../../packages/cli/src/connect-command.ts";
 import {
@@ -253,4 +253,20 @@ it("prints the same finish command when the shared setup budget runs out", async
     state.beforeRoute = undefined;
   }
   expect((await finish(name, code)).code).toBe(0);
+}, 180_000);
+
+it("names a worker service that an earlier version left on this computer", async () => {
+  const name = "worker-left";
+  const code = await startApproval(name);
+  expect((await decide(code)).ok).toBe(true);
+  expect((await resume(name, code)).code).toBe(10);
+  const receipt = join(home, ".local/state/zack/runner", name, "service.json");
+  await mkdir(dirname(receipt), { recursive: true });
+  await writeFile(receipt, JSON.stringify({ installed: true }));
+  const result = await finish(name, code);
+  expect(result.code, result.out).toBe(0);
+  const { runner } = resultBody(result.out).data;
+  expect(runner.state).toBe("installed");
+  expect(runner.detail).toContain(`zack --profile ${name} runner remove`);
+  expect(runner.detail).not.toContain("No background worker runs");
 }, 180_000);

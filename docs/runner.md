@@ -15,7 +15,7 @@ What a task can reach:
 
 | Tool | Inside the container |
 | --- | --- |
-| Claude Code | Its file tools read and write the task folder and nothing else. Of the shell it gets read-only commands in that folder, `git add` and `git commit`. No prompts, MCP servers, hooks or plugins. |
+| Claude Code | Its file tools read and write the task folder and nothing else. Of the shell it gets read-only commands in that folder, `git add` and `git commit`. No prompts, MCP servers, hooks or plugins of Claude Code. `git commit` **reaches beyond the folder**: its options can read any file the worker user can read, and in a mapped repository that keeps its Git hooks in a tracked folder a task can change a hook, which then runs any command. |
 | Codex CLI | Writes the task folder, the Git data of its repository and temporary folders. It can **read** everything its user can read in the container. Its commands have no network by default. |
 | Gemini CLI | Whatever its own `--sandbox` allows. |
 | T3 Code and custom harnesses | Whatever their own configuration allows. Zack adds no limit. |

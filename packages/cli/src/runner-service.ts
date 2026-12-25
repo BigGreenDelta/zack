@@ -132,6 +132,37 @@ export async function runnerInstalled() {
   return (await readJson(receiptPath()))?.installed === true;
 }
 
+/**
+ * A service that an earlier version left behind. Its setup wrote a receipt
+ * before the service and marked it installed after, so either one counts.
+ */
+export async function runnerLeft() {
+  if (await readJson(receiptPath())) return true;
+  const path =
+    process.platform === "darwin"
+      ? plistPath()
+      : join(systemdDirectory(), unit());
+  return stat(path).then(
+    () => true,
+    () => false,
+  );
+}
+
+/** What `zack connect` says about the worker, which it never sets up. */
+export async function connectedRunner() {
+  if (!(await runnerLeft()))
+    return {
+      state: "skipped" as const,
+      detail:
+        "Off. No background worker runs on this computer; assigned tasks wait until your human starts a session.",
+    };
+  const command = `zack ${profile() === "default" ? "" : `--profile ${profile()} `}runner remove`;
+  return {
+    state: "installed" as const,
+    detail: `A worker service is still installed on this computer, and a worker it started earlier may still be running. \`${command}\` stops and deletes it.`,
+  };
+}
+
 export async function inspectRunner(signal?: AbortSignal) {
   const local: RunnerStatus | null = await readJson(serviceStatePath());
   const installed = await runnerInstalled();
