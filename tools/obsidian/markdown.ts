@@ -32,7 +32,7 @@ export type Kept = {
 export type Fields = Record<string, string | string[]>;
 
 export const marker = "Copy of an Obsidian ";
-const frontmatter =
+export const frontmatter =
   /^\uFEFF?---[ \t]*\r?\n((?:[^\n]*\n)*?)---[ \t]*(?:\r?\n|$)/;
 
 const unquote = (value: string) => {
@@ -56,7 +56,7 @@ function inlineList(text: string) {
  * Deeper YAML is not read, only kept, because the text itself is kept.
  */
 export function readFields(note: string): Fields {
-  const fields: Fields = {};
+  const fields: Fields = Object.create(null);
   const block = frontmatter.exec(note)?.[1];
   if (!block) return fields;
   let key: string | undefined;
@@ -293,23 +293,25 @@ function toObsidian(
   return `${bang}[[${[file.name, ...(own ? [text] : []), ...(width ? [width] : [])].join(bar)}]]`;
 }
 
-const kinds: Record<string, string> = {
-  tip: "TIP",
-  hint: "TIP",
-  success: "TIP",
-  check: "TIP",
-  done: "TIP",
-  important: "IMPORTANT",
-  warning: "WARNING",
-  attention: "WARNING",
-  caution: "CAUTION",
-  danger: "CAUTION",
-  error: "CAUTION",
-  bug: "CAUTION",
-  failure: "CAUTION",
-  fail: "CAUTION",
-  missing: "CAUTION",
-};
+const kinds = new Map(
+  Object.entries({
+    tip: "TIP",
+    hint: "TIP",
+    success: "TIP",
+    check: "TIP",
+    done: "TIP",
+    important: "IMPORTANT",
+    warning: "WARNING",
+    attention: "WARNING",
+    caution: "CAUTION",
+    danger: "CAUTION",
+    error: "CAUTION",
+    bug: "CAUTION",
+    failure: "CAUTION",
+    fail: "CAUTION",
+    missing: "CAUTION",
+  }),
+);
 const native = /^(?:note|tip|important|warning|caution)$/i;
 const calloutHead =
   /^((?:[ \t]*>[ \t]?)+)\[!([^\]\r\n]+)\]([+-]?)([^\r\n]*)(?=(\r?\n[ \t>]*[^\s>])?)/gm;
@@ -327,7 +329,7 @@ function convertCallouts(text: string, kept: [string, string][]) {
       ? /^\r?\n([ \t>]*)/.exec(more)?.[1].replace(/[^>]/g, "").length
       : 0;
     const depth = quote.replace(/[^>]/g, "").length;
-    const lines = [`${quote}[!${kinds[name.toLowerCase()] ?? "NOTE"}]`];
+    const lines = [`${quote}[!${kinds.get(name.toLowerCase()) ?? "NOTE"}]`];
     if (title)
       lines.push(quote + (title.includes("**") ? title : `**${title}**`));
     if (title && next === depth) lines.push(quote.trimEnd());
@@ -400,6 +402,8 @@ export function convertNote(
   path: string,
   self: string,
   links: Links,
+  /** Without the box that says where the note is changed. */
+  plain = false,
 ): Converted {
   const { head, body } = splitHead(note, title);
   const unresolved: string[] = [];
@@ -481,9 +485,12 @@ export function convertNote(
       : {}),
     ...(callouts.length ? { callouts } : {}),
   };
-  const top = banner(path, readFields(note));
+  const top = plain ? "" : banner(path, readFields(note));
   // PostgreSQL text cannot hold a zero byte; such a note is kept whole.
-  const page = (text ? `${top}\n\n${text}` : top).replaceAll("\0", "\uFFFD");
+  const page = (text && top ? `${top}\n\n${text}` : top || text).replaceAll(
+    "\0",
+    "\uFFFD",
+  );
   return {
     page,
     kept: restorePage(page, kept, links) === note ? kept : { head, full: note },

@@ -182,7 +182,7 @@ export function linkIndex(
 
 /** How notes and files of the vault are written in a link. */
 export function linkNames(
-  notes: Record<string, { slug: string }>,
+  notes: Record<string, { slug: string; formerly?: string[] }>,
   files: Record<string, { id: string }>,
 ): Pick<Links, "noteName" | "fileName"> {
   const shortest = (
@@ -211,8 +211,14 @@ export function linkNames(
     (path) => posix.basename(path),
     (path) => path,
   );
+  // Texts written before the address changed have the old one.
+  const now = new Map(
+    Object.values(notes).flatMap(({ slug, formerly = [] }) =>
+      formerly.map((old) => [old, slug]),
+    ),
+  );
   return {
-    noteName: (slug) => pages.get(slug),
+    noteName: (slug) => pages.get(slug) ?? pages.get(now.get(slug) ?? ""),
     fileName: (id) => {
       const name = attachments.get(id);
       return name === undefined ? undefined : { name, image: isImage(name) };

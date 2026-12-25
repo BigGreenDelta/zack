@@ -19,6 +19,8 @@ prints numbers only. The import has one top page, `--page` (default: the folder'
 name); `--project` and `--parent` place it the first time. An agent's token is
 refused: its pages would be drafts and its changes suggestions.
 
+Two more words for `import`: `--allow-archive` and `--final`, see below.
+
 ## What becomes what
 
 | Obsidian                                  | Zack                                                                  |
@@ -43,24 +45,44 @@ not carried; the report lists them.
 ## Refresh
 
 - Only changed pages are written. A renamed or moved note keeps its page, a
-  deleted one is archived and comes back if the note does.
+  deleted one is archived and comes back if the note does. A note counts as renamed
+  when at least half of its own lines are the same; properties, headings and an equal
+  file name alone do not count.
+- A folder without notes, or one where more than 10 notes and more than a fifth of
+  them are gone, stops the refresh before it writes. `--allow-archive` goes on. A dry
+  run prints the numbers either way.
+- A note with other people's pages below it is not archived but listed.
+- A page whose address was changed in Zack is found by its old one.
 - A page someone changed, archived or deleted in Zack is left alone and listed as a
   conflict, every time, until the vault holds the same text (export, copy it over)
   or `--overwrite "Folder/Note.md"` (or `all`) replaces it. Zack keeps the versions.
 - Pages are marked as copies and fixed, so agents suggest instead of write, and are
   not up for review for two years.
-- A refresh that stopped half-way is run again.
+- A refresh that stopped half-way is run again. Do not run two at once: the one that
+  started first stops with "another refresh is running", and nothing is lost.
+
+## Moving for good
+
+`import ~/notes --page garden --final` makes ordinary pages: without the box at the
+top (its tags and dates are then only in the export), not fixed, reviewed like any
+other page. Pages someone changed in Zack keep their text and are listed as conflicts.
+After that every import into `garden` is refused, so nothing overwrites what is
+written in Zack. The export still brings everything back.
 
 ## How nothing gets lost
 
 What a page does not show is in one packed file linked from the top page: hidden
 properties, the original form of links and callouts, file times. **Keep that file.**
+The one before it is kept for one more refresh, so the top page's last version can be
+restored.
 The import undoes its own steps for every note and compares the result with the
 note; where they differ it keeps the whole note there. An export therefore returns
 the same bytes for every page nobody changed. For a changed page it returns the
 Zack text with the note's own properties, links and callouts. Pages made in Zack
 come out as new notes, and a page's current state, agent notes and log are added as
-sections at its end.
+sections at its end. Archived pages are left out, live ones below them are not. Pages
+moved out of the import in Zack are listed as `unreached`. Nothing is written outside
+the target folder.
 
 ## Checks
 

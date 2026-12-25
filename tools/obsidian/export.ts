@@ -1,5 +1,13 @@
-import { mkdir, readdir, readFile, utimes, writeFile } from "node:fs/promises";
-import { dirname, join, posix } from "node:path";
+import {
+  lstat,
+  mkdir,
+  readdir,
+  readFile,
+  realpath,
+  utimes,
+  writeFile,
+} from "node:fs/promises";
+import { join, posix, relative, resolve, sep } from "node:path";
 import {
   baseName,
   type Kept,
@@ -8,7 +16,15 @@ import {
   setField,
   stripBanner,
 } from "./markdown.ts";
-import { allRows, pageHash, type Row, readPage, readTop } from "./state.ts";
+import {
+  allRows,
+  currentHash,
+  followAddresses,
+  isBelow,
+  type Row,
+  readPage,
+  readTop,
+} from "./state.ts";
 import { folderOf, isImage, linkNames } from "./vault.ts";
 import { each, type Remote } from "./zack.ts";
 
@@ -23,14 +39,59 @@ export type ExportReport = {
   folders: number;
   /** Notes whose page is archived or deleted in Zack: not written. */
   leftOut: string[];
+  /** Live pages moved to where the export does not come by: not written. */
+  unreached: string[];
   failed: { path: string; error: string }[];
 };
 
 const safeName = (title: string) =>
   title
     .replace(/[\\/:*?"<>|#^[\]\p{Cc}]/gu, "-")
-    .replace(/^[.\s]+|[.\s]+$/g, "")
-    .slice(0, 120) || "Untitled";
+    .replace(/^[.\s]+|[.\s]+$/g, "") || "Untitled";
+/** File systems count a name's bytes, 255 of them. */
+function shorten(name: string, bytes: number) {
+  if (Buffer.byteLength(name) <= bytes) return name;
+  let short = "";
+  let size = 0;
+  for (const char of name) {
+    size += Buffer.byteLength(char);
+    if (size > bytes) break;
+    short += char;
+  }
+  return short.replace(/[.\s]+$/, "") || "Untitled";
+}
+
+/** Paths below one folder. Everything that leads out of it is refused. */
+function insideOf(root: string) {
+  const parts = (path: string) => {
+    const wanted = resolve(root, path);
+    const levels = relative(root, wanted).split(sep);
+    if (!levels[0] || levels[0] === ".." || join(root, ...levels) !== wanted)
+      throw new Error("Not below the target folder: refused.");
+    return levels;
+  };
+  /** Level by level, so that a link on the way is seen, not followed. */
+  const make = async (levels: string[]) => {
+    let folder = root;
+    for (const level of levels) {
+      folder = join(folder, level);
+      await mkdir(folder).catch((error) => {
+        if (error.code !== "EEXIST") throw error;
+      });
+      if (!(await lstat(folder)).isDirectory())
+        throw new Error("A link or file is in the way: refused.");
+    }
+    return folder;
+  };
+  return {
+    folder: (path: string) => make(parts(path)),
+    file: async (path: string) => {
+      const levels = parts(path);
+      const name = levels.pop() as string;
+      return join(await make(levels), name);
+    },
+  };
+}
 
 /** Writes every page below an import's top page as a folder of notes. */
 export async function exportVault(
@@ -39,15 +100,17 @@ export async function exportVault(
   target: string,
   parallel = 8,
 ): Promise<ExportReport> {
-  const inside = await readdir(target).catch(() => []);
-  if (inside.length) throw new Error("Export into an empty or new folder.");
+  const present = await readdir(target).catch(() => []);
+  if (present.length) throw new Error("Export into an empty or new folder.");
   const top = await readTop(remote, slug);
   if (!top) throw new Error(`There is no page "${slug}".`);
+  slug = top.slug;
   const { state } = top;
   const rows = await allRows(remote);
+  await followAddresses(remote, rows, slug, state);
   const children = new Map<string, Row[]>();
   for (const row of rows.values())
-    if (row.parentId && !row.archivedAt)
+    if (row.parentId)
       children.set(row.parentId, [...(children.get(row.parentId) ?? []), row]);
   const report: ExportReport = {
     unchanged: 0,
@@ -56,6 +119,7 @@ export async function exportVault(
     files: 0,
     folders: 0,
     leftOut: [],
+    unreached: [],
     failed: [],
   };
 
@@ -74,9 +138,10 @@ export async function exportVault(
   );
   const free = (folder: string, name: string, ending: string) => {
     for (let n = 1; ; n++) {
+      const end = `${n > 1 ? ` ${n}` : ""}${ending}`;
       const path = posix.join(
         folder,
-        `${name}${n > 1 ? ` ${n}` : ""}${ending}`,
+        `${shorten(name, 255 - Buffer.byteLength(end))}${end}`,
       );
       if (taken.has(path.toLowerCase())) continue;
       taken.add(path.toLowerCase());
@@ -99,22 +164,59 @@ export async function exportVault(
       const path =
         before !== undefined && folderOf(before) === folder
           ? before
-          : free(folder, name, isFolder ? "" : ".md");
-      places.push({ row, path, folder: Boolean(isFolder) });
+          : row.archivedAt
+            ? posix.join(folder, isFolder ? name : `${name}.md`)
+            : free(folder, name, isFolder ? "" : ".md");
+      // An archived page is not written; the live ones below it are.
+      if (!row.archivedAt)
+        places.push({ row, path, folder: Boolean(isFolder) });
       walk(row.id, isFolder ? path : path.replace(/\.md$/i, ""));
     }
   };
   const topRow = rows.get(slug);
   if (topRow) walk(topRow.id, "");
+  const live = (page: string) => rows.has(page) && !rows.get(page)?.archivedAt;
   for (const [entrySlug, { path }] of notes)
-    if (!reached.has(entrySlug)) report.leftOut.push(path);
+    if (!live(entrySlug)) report.leftOut.push(path);
+  // Moved away in Zack, with everything below.
+  const away = [...notes, ...folders, ...gone].filter(
+    ([page]) => live(page) && !reached.has(page),
+  );
+  report.unreached = away.map(([, { path }]) => path);
+  const awaySlugs = new Set(away.map(([page]) => page));
+  for (const page of awaySlugs) {
+    const below = isBelow(rows, page);
+    for (const { slug } of rows.values())
+      if (
+        live(slug) &&
+        !awaySlugs.has(slug) &&
+        !reached.has(slug) &&
+        below(slug)
+      ) {
+        reached.add(slug);
+        report.unreached.push(`/wiki/${slug}`);
+      }
+  }
 
   // Names for links: the notes as they are now, and files added in Zack.
-  const placed = Object.fromEntries(
-    places.flatMap(({ row, path, folder }) =>
-      folder ? [] : [[path, { slug: row.slug }]],
+  // A link to a note that is not written still reads as it did in the vault.
+  const written = new Set(places.map(({ row }) => row.slug));
+  const placed = Object.fromEntries([
+    ...[...notes].flatMap(([page, { path, e }]) =>
+      written.has(page) ? [] : [[path, e] as const],
     ),
-  );
+    ...places.flatMap(({ row, path, folder }) =>
+      folder
+        ? []
+        : [
+            [
+              path,
+              notes.get(row.slug)?.e ??
+                gone.get(row.slug)?.e ?? { slug: row.slug },
+            ] as const,
+          ],
+    ),
+  ]);
   const names = linkNames(placed, state.files);
   const addedFiles = new Map<string, string>();
   const fileName = (id: string) => {
@@ -129,8 +231,7 @@ export async function exportVault(
     data: string | Uint8Array,
     mtime?: number,
   ) => {
-    const file = join(target, path);
-    await mkdir(dirname(file), { recursive: true });
+    const file = await inside.file(path);
     await writeFile(file, data, { flag: "wx" });
     if (mtime) await utimes(file, mtime / 1000, mtime / 1000);
   };
@@ -145,11 +246,13 @@ export async function exportVault(
     }
   };
   await mkdir(target, { recursive: true });
+  const inside = insideOf(await realpath(target));
   for (const { path, folder } of places)
-    if (folder) {
-      await mkdir(join(target, path), { recursive: true });
-      report.folders++;
-    }
+    if (folder)
+      await attempt(path, async () => {
+        await inside.folder(path);
+        report.folders++;
+      });
   await each(Object.entries(state.files), 4, ([path, file]) =>
     attempt(path, async () => {
       await write(path, (await remote.download(file.id)).data, file.mtime);
@@ -164,7 +267,8 @@ export async function exportVault(
       known.add(id);
       await attempt(`file ${id}`, async () => {
         const { name, data } = await remote.download(id);
-        const ending = posix.extname(name);
+        const dot = posix.extname(name);
+        const ending = Buffer.byteLength(dot) > 20 ? "" : dot;
         const path = free(
           "attachments",
           safeName(posix.basename(name, ending)),
@@ -188,11 +292,7 @@ export async function exportVault(
       const entry = notes.get(row.slug)?.e ?? gone.get(row.slug)?.e;
       const page = await readPage(remote, row.slug);
       if (!page) throw new Error("The page is gone.");
-      const hash = pageHash({
-        title: page.title,
-        body: page.bodyMd,
-        aliases: page.aliases,
-      });
+      const hash = currentHash(page, entry ?? folders.get(row.slug)?.e);
       const extras = page.standMd || page.agentNotes || page.verlauf.length;
       if (!extras && hash === (entry ?? folders.get(row.slug)?.e)?.hash) {
         if (entry) {
@@ -255,7 +355,10 @@ export async function exportVault(
       }
       const base = baseName(path).toLowerCase();
       const more = page.aliases.filter(
-        (alias) => !entry?.aliases.includes(alias) && alias !== base,
+        (alias) =>
+          !entry?.aliases.includes(alias) &&
+          !entry?.formerly?.includes(alias) &&
+          alias !== base,
       );
       const fewer = (entry?.aliases ?? []).filter(
         (alias) => !page.aliases.includes(alias),

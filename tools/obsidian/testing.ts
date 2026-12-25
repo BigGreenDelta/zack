@@ -29,7 +29,8 @@ export let page: string;
 /** The operations and file routes as the server runs them, without HTTP. */
 export function remoteOf(
   actor: Actor,
-  breakAt?: (call: string) => boolean,
+  /** Runs before each call; true loses the connection. */
+  breakAt?: (call: string, input: unknown) => unknown,
 ): Remote {
   const context = (): OpContext => {
     clock += 1000;
@@ -45,11 +46,13 @@ export function remoteOf(
     zack: createZackClient(async (path, input) => {
       const name = decodeURIComponent(path.slice(path.lastIndexOf("/") + 1));
       calls.push(name);
-      if (breakAt?.(name)) throw new Error("connection lost");
+      if ((await breakAt?.(name, input)) === true)
+        throw new Error("connection lost");
       return invokeOp(context(), name, input);
     }),
     async upload(name, mime, data) {
       calls.push("upload");
+      await breakAt?.("upload", name);
       return (
         await storeFile(context(), { name, mime, data: Buffer.from(data) })
       ).id;
@@ -99,3 +102,9 @@ afterEach(() => database?.close());
 export const forget = () => {
   calls = [];
 };
+
+/** The packed files a top page links to. */
+export const stateIds = (body: string) =>
+  [...(/\nImport state: .*/.exec(body)?.[0] ?? "").matchAll(/files\/([\w-]+)/g)]
+    .map((match) => match[1])
+    .sort();

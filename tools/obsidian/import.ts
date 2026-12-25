@@ -1,12 +1,23 @@
 import { readFile } from "node:fs/promises";
 import { basename, join, posix } from "node:path";
-import { baseName, convertNote, type Links, restorePage } from "./markdown.ts";
+import {
+  baseName,
+  convertNote,
+  frontmatter,
+  type Links,
+  restorePage,
+  stripBanner,
+} from "./markdown.ts";
 import {
   allRows,
+  currentHash,
   type Entry,
   emptyState,
   type FileEntry,
+  type FolderEntry,
   folderBody,
+  followAddresses,
+  isBelow,
   type Page,
   pageHash,
   type Row,
@@ -14,6 +25,7 @@ import {
   readTop,
   type State,
   saveState,
+  stateLinks,
   topBody,
 } from "./state.ts";
 import {
@@ -39,12 +51,18 @@ export type ImportOptions = {
   dryRun?: boolean;
   /** Notes whose page is replaced although someone changed it in Zack. */
   overwrite?: string[];
+  /** Archives also when most notes are gone, or all of them. */
+  allowArchive?: boolean;
+  /** Makes ordinary pages, which no later refresh touches. */
+  final?: boolean;
   parallel?: number;
 };
 export type Conflict = { path: string; slug: string; why: string };
 export type Report = {
   page: string;
   dryRun: boolean;
+  /** Why an import without `allowArchive` stops before it writes. */
+  refused?: string;
   notes: number;
   folders: number;
   files: number;
@@ -78,33 +96,40 @@ export type Report = {
 
 const reviewDays = 730;
 const similar = 0.5;
-const mimes: Record<string, string> = {
-  png: "image/png",
-  jpg: "image/jpeg",
-  jpeg: "image/jpeg",
-  gif: "image/gif",
-  svg: "image/svg+xml",
-  webp: "image/webp",
-  avif: "image/avif",
-  pdf: "application/pdf",
-  mp3: "audio/mpeg",
-  m4a: "audio/mp4",
-  wav: "audio/wav",
-  mp4: "video/mp4",
-  canvas: "application/json",
-  json: "application/json",
-};
+/** Archiving more than this needs a word from the vault's owner. */
+const many = { notes: 10, share: 0.2 };
+const maxAliases = 20;
+const mimes = new Map(
+  Object.entries({
+    png: "image/png",
+    jpg: "image/jpeg",
+    jpeg: "image/jpeg",
+    gif: "image/gif",
+    svg: "image/svg+xml",
+    webp: "image/webp",
+    avif: "image/avif",
+    pdf: "application/pdf",
+    mp3: "audio/mpeg",
+    m4a: "audio/mp4",
+    wav: "audio/wav",
+    mp4: "video/mp4",
+    canvas: "application/json",
+    json: "application/json",
+  }),
+);
 const mime = (path: string) =>
-  mimes[posix.extname(path).slice(1).toLowerCase()] ??
+  mimes.get(posix.extname(path).slice(1).toLowerCase()) ??
   "application/octet-stream";
 
+/** What someone wrote: a template gives many notes the same head and headings. */
+const ownLines = (text: string) =>
+  text
+    .replace(frontmatter, "")
+    .split("\n")
+    .map((line) => line.trim())
+    .filter((line) => line && !/^#{1,6}(?:\s|$)/.test(line));
 const lines = (text: string) =>
-  new Set(
-    text
-      .split("\n")
-      .map((line) => line.trim())
-      .filter((line) => line.length > 2),
-  );
+  new Set(ownLines(text).filter((line) => line.length > 2));
 function likeness(a: Set<string>, b: Set<string>) {
   let shared = 0;
   for (const line of a) if (b.has(line)) shared++;
@@ -125,17 +150,11 @@ async function matchNotes(vault: Vault, state: State, remote?: Remote) {
     if (Object.hasOwn(state.notes, path)) pair(path, path);
   const old = (test: (path: string) => boolean) => [...missing].filter(test);
   for (const note of [...fresh.values()]) {
-    if (!note.text.trim()) continue;
     const same = old((path) => state.notes[path].sha === note.sha);
     const best =
-      same.find((path) => baseName(path) === baseName(note.path)) ?? same[0];
+      same.find((path) => baseName(path) === baseName(note.path)) ??
+      (ownLines(note.text).length ? same[0] : undefined);
     if (best) pair(note.path, best);
-  }
-  const freshNames = byName(fresh.keys());
-  const oldNames = byName(missing);
-  for (const [name, now] of freshNames) {
-    const before = oldNames.get(name);
-    if (now.length === 1 && before?.length === 1) pair(now[0], before[0]);
   }
   if (!remote || !missing.size || !fresh.size) return { pairs, missing };
   const names = linkNames(state.notes, state.files);
@@ -151,9 +170,11 @@ async function matchNotes(vault: Vault, state: State, remote?: Remote) {
       now: note.path,
       before,
       score: likeness(text, other),
+      named: Number(baseName(note.path) === baseName(before)),
     }));
   });
-  for (const { now, before, score } of scores.sort((a, b) => b.score - a.score))
+  scores.sort((a, b) => b.score - a.score || b.named - a.named);
+  for (const { now, before, score } of scores)
     if (score >= similar && fresh.has(now) && missing.has(before))
       pair(now, before);
   return { pairs, missing };
@@ -192,6 +213,7 @@ function pageAliases(
   slug: string,
   names: Map<string, string[]>,
   titles: Map<string, string[]>,
+  formerly: string[],
 ) {
   const lower = (text: string) => text.trim().toLowerCase();
   const wanted = [
@@ -203,10 +225,20 @@ function pageAliases(
       : []),
   ];
   const all = [...new Set(wanted.map(lower))].filter(
-    (alias) => alias && alias !== slug,
+    (alias) => alias && alias !== slug && !formerly.includes(alias),
   );
-  const fits = all.filter((alias) => alias.length <= 80).slice(0, 20);
+  const fits = all
+    .filter((alias) => alias.length <= 80)
+    .slice(0, Math.max(0, maxAliases - formerly.length));
   return { fits, leftOut: all.filter((alias) => !fits.includes(alias)) };
+}
+
+class Busy extends Error {
+  constructor() {
+    super(
+      "Stopped: another refresh is running, or was started after this one. Run it again when the other one is done.",
+    );
+  }
 }
 
 type Item = {
@@ -214,7 +246,7 @@ type Item = {
   page: Page;
   sort: number;
   parent: string;
-  old?: { hash: string; was?: string; edited?: boolean };
+  old?: FolderEntry;
   moved: boolean;
   returned: boolean;
 };
@@ -238,10 +270,17 @@ export async function importVault(options: ImportOptions): Promise<Report> {
   }
   const rows = remote ? await allRows(remote) : new Map<string, Row>();
   const before = remote ? await readTop(remote, top.slug) : undefined;
+  if (before) top.slug = before.slug;
   if (rows.get(top.slug)?.archivedAt)
     throw new Error(`The page "${top.slug}" is archived. Restore it first.`);
   const state = before?.state ?? emptyState();
+  if (state.final && (before?.finished || !options.final))
+    throw new Error(
+      `"${top.slug}" was imported for good: its pages are changed in Zack now. ${before?.finished ? "Use the export to bring them back, or --page for another import." : "That import stopped half-way: run it again with --final."}`,
+    );
+  if (remote && before) await followAddresses(remote, rows, top.slug, state);
   const next = emptyState();
+  if (options.final) next.final = true;
 
   const report: Report = {
     page: top.slug,
@@ -278,12 +317,41 @@ export async function importVault(options: ImportOptions): Promise<Report> {
 
   // 1. Which page belongs to which note and folder.
   const { pairs, missing } = await matchNotes(vault, state, remote);
+  const force = new Set(options.overwrite);
+  const forced = (path: string) => force.has(path) || force.has("all");
+  const children = new Map<string, Row[]>();
+  for (const row of rows.values())
+    if (row.parentId && !row.archivedAt)
+      children.set(row.parentId, [...(children.get(row.parentId) ?? []), row]);
+  const going = [...missing].filter((path) => {
+    const { slug, edited } = state.notes[path];
+    const row = rows.get(slug);
+    return (
+      row &&
+      !row.archivedAt &&
+      !children.has(row.id) &&
+      (!edited || forced(path))
+    );
+  });
+  const had = Object.keys(state.notes).length;
+  if (!options.allowArchive) {
+    if (!vault.notes.size) report.refused = "The folder has no notes.";
+    else if (going.length > many.notes && going.length > had * many.share)
+      report.refused = `${going.length} of ${had} notes are gone from the folder, and their pages would be archived.`;
+    if (report.refused && !dryRun)
+      throw new Error(
+        `${report.refused} Nothing was written. Check the folder; if it is right, add --allow-archive.`,
+      );
+  }
   const folders = matchFolders(vault, state, pairs);
   const taken = new Set([
     top.slug,
     ...rows.keys(),
     ...[state.notes, state.folders, state.gone].flatMap((entries) =>
-      Object.values(entries).map(({ slug }) => slug),
+      Object.values(entries).flatMap(({ slug, formerly = [] }) => [
+        slug,
+        ...formerly,
+      ]),
     ),
   ]);
   const slugs = new Map<string, string>([["", top.slug]]);
@@ -349,7 +417,10 @@ export async function importVault(options: ImportOptions): Promise<Report> {
   const notePages = Object.fromEntries(
     [...vault.notes.keys()].map((path) => [
       path,
-      { slug: slugs.get(path) as string },
+      {
+        slug: slugs.get(path) as string,
+        formerly: oldEntry(path)?.formerly,
+      },
     ]),
   );
   const names = linkNames(notePages, next.files);
@@ -382,14 +453,23 @@ export async function importVault(options: ImportOptions): Promise<Report> {
         return { kind: "note", slug: notePages[found.path].slug };
       },
     };
-    const result = convertNote(note.text, note.title, path, slug, links);
+    const result = convertNote(
+      note.text,
+      note.title,
+      path,
+      slug,
+      links,
+      options.final,
+    );
     if (result.kept.full !== undefined) report.keptWhole.push(path);
     report.callouts += result.callouts;
     report.headingLinks += result.places;
     if (/%%[\s\S]*?%%/.test(note.text)) report.comments.push(path);
     for (const target of result.unresolved)
       report.unresolved.push({ note: path, target });
-    const aliases = pageAliases(note, slug, noteNames, titles);
+    const old = oldEntry(path);
+    const formerly = old?.formerly;
+    const aliases = pageAliases(note, slug, noteNames, titles, formerly ?? []);
     for (const alias of aliases.leftOut)
       report.aliasesLeftOut.push({ note: path, alias });
     const page = {
@@ -406,6 +486,7 @@ export async function importVault(options: ImportOptions): Promise<Report> {
       title: note.title,
       aliases: aliases.fits,
       kept: result.kept,
+      ...(formerly ? { formerly } : {}),
     };
     const from = pairs.get(path);
     items.push({
@@ -413,9 +494,9 @@ export async function importVault(options: ImportOptions): Promise<Report> {
       page,
       sort: 10,
       parent: parentOf(path),
-      old: oldEntry(path),
+      old,
       moved: from !== undefined && oldParent(from) !== parentOf(path),
-      returned: from === undefined && oldEntry(path) !== undefined,
+      returned: from === undefined && old !== undefined,
     });
   }
   const loose = (folder: string) =>
@@ -429,21 +510,25 @@ export async function importVault(options: ImportOptions): Promise<Report> {
       body: folderBody(path, loose(path), next),
       aliases: [],
     };
-    next.folders[path] = { slug: page.slug, hash: pageHash(page) };
     const from = folders.get(path);
+    const old = from === undefined ? undefined : state.folders[from];
+    next.folders[path] = {
+      slug: page.slug,
+      hash: pageHash(page),
+      ...(old?.formerly ? { formerly: old.formerly } : {}),
+    };
     return {
       path: `${path}/`,
       page,
       sort: 0,
       parent: parentOf(path),
-      old: from === undefined ? undefined : state.folders[from],
+      old,
       moved: from !== undefined && oldParent(from) !== parentOf(path),
       returned: false,
     };
   });
 
   // 4. What has to happen, and what someone changed in Zack meanwhile.
-  const force = new Set(options.overwrite);
   const finished = before?.finished && Date.parse(before.finished);
   type Job = Item & {
     work: Set<"create" | "restore" | "update" | "move" | "protect">;
@@ -466,13 +551,13 @@ export async function importVault(options: ImportOptions): Promise<Report> {
     const work: Job["work"] = new Set();
     let at: string | undefined;
     let was = item.old?.hash;
-    const forced = force.has(item.path) || force.has("all");
+    const replace = forced(item.path);
     const hash = pageHash(item.page);
-    if (!item.old || (!row && (!finished || forced))) work.add("create");
+    if (!item.old || (!row && (!finished || replace))) work.add("create");
     else if (!row) return conflict(item, "deleted in Zack");
     else {
       if (row.archivedAt) {
-        if (!item.returned && finished && !forced)
+        if (!item.returned && finished && !replace)
           return conflict(item, "archived in Zack");
         work.add("restore");
       }
@@ -485,13 +570,9 @@ export async function importVault(options: ImportOptions): Promise<Report> {
       ) {
         const doc = remote && (await readPage(remote, slug));
         if (!doc) return conflict(item, "deleted in Zack");
-        const current = pageHash({
-          title: doc.title,
-          body: doc.bodyMd,
-          aliases: doc.aliases,
-        });
+        const current = currentHash(doc, item.old);
         if (current !== hash) {
-          if (!known(item.old).includes(current) && !forced)
+          if (!known(item.old).includes(current) && !replace)
             return conflict(item, "changed in Zack");
           work.add("update");
           at = doc.updatedAt;
@@ -499,7 +580,12 @@ export async function importVault(options: ImportOptions): Promise<Report> {
         }
       }
       if (item.moved) work.add("move");
-      if (!finished && row.verifyEveryDays !== reviewDays) work.add("protect");
+      if (
+        options.final
+          ? row.verifyEveryDays === reviewDays
+          : !finished && row.verifyEveryDays !== reviewDays
+      )
+        work.add("protect");
     }
     if (work.size) jobs.set(item.path, { ...item, work, at });
     else report.unchanged++;
@@ -516,20 +602,14 @@ export async function importVault(options: ImportOptions): Promise<Report> {
   const archive: { path: string; slug: string }[] = [];
   for (const [path, entry] of Object.entries(state.gone))
     if (!Object.hasOwn(next.notes, path)) next.gone[path] = entry;
-  const retire = async (
-    path: string,
-    entry: { slug: string; hash: string; was?: string },
-  ) => {
+  const leaving = new Set<string>();
+  const retire = async (path: string, entry: FolderEntry) => {
     const row = rows.get(entry.slug);
     if (!row || row.archivedAt) return true;
     const doc = remote && (await readPage(remote, entry.slug));
-    const current =
-      doc &&
-      pageHash({ title: doc.title, body: doc.bodyMd, aliases: doc.aliases });
     if (
-      !(current && known(entry).includes(current)) &&
-      !force.has(path) &&
-      !force.has("all")
+      !(doc && known(entry).includes(currentHash(doc, entry))) &&
+      !forced(path)
     ) {
       report.conflicts.push({
         path,
@@ -539,39 +619,59 @@ export async function importVault(options: ImportOptions): Promise<Report> {
       return false;
     }
     archive.push({ path, slug: entry.slug });
+    leaving.add(row.id);
     return true;
   };
-  for (const path of missing) {
-    const entry = state.notes[path];
-    if (await retire(path, entry)) next.gone[path] = entry;
-    else next.notes[path] = { ...entry, edited: true };
-  }
   const keptFolders = new Set(folders.values());
-  const leaving = new Set(
-    archive.map(({ slug }) => rows.get(slug)?.id ?? slug),
-  );
-  // Deepest first, so a folder is empty once its subfolders have gone.
-  const goneFolders = Object.keys(state.folders)
-    .filter((path) => !keptFolders.has(path))
-    .sort((a, b) => b.split("/").length - a.split("/").length);
+  const parents = new Map([...rows.values()].map((r) => [r.id, r.parentId]));
+  const depth = ({ slug }: { slug: string }) => {
+    let steps = 0;
+    let id = rows.get(slug)?.id;
+    while (id && steps < rows.size) {
+      id = parents.get(id) ?? undefined;
+      steps++;
+    }
+    return steps;
+  };
   const moving = new Set(
     [...jobs.values()]
       .filter(({ work }) => work.has("move"))
       .map(({ page }) => page.slug),
   );
-  for (const path of goneFolders) {
-    const entry = state.folders[path];
-    const id = rows.get(entry.slug)?.id;
-    const holds = [...rows.values()].some(
-      (row) =>
-        row.parentId === id &&
-        id !== undefined &&
-        !row.archivedAt &&
-        !leaving.has(row.id) &&
-        !moving.has(row.slug),
-    );
+  // Deepest first, so a page is empty once those below it have gone.
+  const leftovers = [
+    ...[...missing].map((path) => ({ path, note: state.notes[path] })),
+    ...Object.keys(state.folders)
+      .filter((path) => !keptFolders.has(path))
+      .map((path) => ({ path, note: undefined })),
+  ]
+    .map((item) => {
+      const entry: FolderEntry = item.note ?? state.folders[item.path];
+      return { ...item, entry, depth: depth(entry) };
+    })
+    .sort((a, b) => b.depth - a.depth);
+  /** Pages that stay as they are, but not as copies after a final import. */
+  const release = new Set<string>();
+  for (const { path, note, entry } of leftovers) {
+    const row = rows.get(entry.slug);
+    const holds =
+      row &&
+      !row.archivedAt &&
+      children
+        .get(row.id)
+        ?.some(({ id, slug }) => !leaving.has(id) && !moving.has(slug));
     // Someone keeps other pages under it: the page stays, as their page.
-    if (!holds && (await retire(`${path}/`, entry)) && id) leaving.add(id);
+    if (!note) {
+      if (holds || !(await retire(`${path}/`, entry))) release.add(entry.slug);
+    } else if (holds) {
+      report.conflicts.push({
+        path,
+        slug: entry.slug,
+        why: "deleted in Obsidian, has pages below it in Zack",
+      });
+      next.notes[path] = note;
+    } else if (await retire(path, entry)) next.gone[path] = note;
+    else next.notes[path] = { ...note, edited: true };
   }
 
   report.archived = archive.map(({ path }) => path);
@@ -582,7 +682,7 @@ export async function importVault(options: ImportOptions): Promise<Report> {
   report.moved = count("move");
   report.restored = count("restore");
   const plain = (value: State) =>
-    JSON.stringify(value, (name, inner) =>
+    JSON.stringify({ ...value, previous: undefined }, (name, inner) =>
       name === "mtime" || name === "was"
         ? undefined
         : inner && typeof inner === "object" && !Array.isArray(inner)
@@ -597,26 +697,54 @@ export async function importVault(options: ImportOptions): Promise<Report> {
 
   // 5. State first, then the pages, then the note that all is done.
   const { zack } = remote;
+  // The version before a stopped refresh is the last whole one: keep it too.
+  next.previous = [
+    ...(before?.stateFiles ?? []),
+    ...((!finished && state.previous) || []),
+  ];
   const stateFiles = await saveState(remote, next);
   const topLoose = loose("");
+  let linked = before?.stateFiles.join();
   const write = async (status: string) => {
-    const doc = await readPage(remote, top.slug);
-    const body = topBody(doc?.bodyMd, status, next, stateFiles, topLoose);
-    return doc
-      ? zack.doc.update({
-          slug: top.slug,
-          bodyMd: body,
-          expectedUpdatedAt: doc.updatedAt,
-        })
-      : zack.doc.create({
-          slug: top.slug,
-          title: top.title,
-          bodyMd: body,
-          project: options.project,
-          parent: options.parent,
-        });
+    for (let tries = 3; ; tries--) {
+      const doc = await readPage(remote, top.slug);
+      if ((doc && stateLinks(doc.bodyMd).join()) !== linked) throw new Busy();
+      const body = topBody(doc?.bodyMd, status, next, stateFiles, topLoose);
+      try {
+        const written = doc
+          ? await zack.doc.update({
+              slug: top.slug,
+              bodyMd: body,
+              expectedUpdatedAt: doc.updatedAt,
+            })
+          : await zack.doc.create({
+              slug: top.slug,
+              title: top.title,
+              bodyMd: body,
+              project: options.project,
+              parent: options.parent,
+            });
+        linked = stateFiles.join();
+        return written;
+      } catch (error) {
+        // Someone was faster: look again at whose page it is now.
+        if (errorCode(error) !== "conflict" || tries <= 1) throw error;
+      }
+    }
   };
-  let last = Date.parse((await write("Refresh running")).updatedAt);
+  const remove = async (ids: string[]) => {
+    for (const id of ids) await zack.file.delete({ id }).catch(() => undefined);
+  };
+  const started = await write("Refresh running").catch(async (error) => {
+    // Nothing links to what this run uploaded.
+    if (error instanceof Busy)
+      await remove([
+        ...stateFiles,
+        ...uploads.map((path) => next.files[path].id),
+      ]);
+    throw error;
+  });
+  let last = Date.parse(started.updatedAt);
   const seen = (time: string) => {
     last = Math.max(last, Date.parse(time));
   };
@@ -642,12 +770,18 @@ export async function importVault(options: ImportOptions): Promise<Report> {
   };
   /** Agents only suggest changes to it, and it is not up for review soon. */
   const protect = async (slug: string) => {
+    if (options.final) {
+      seen((await zack.doc.update({ slug, fixed: false })).updatedAt);
+      await zack.doc.verify({ slug, verifyEveryDays: null });
+      return;
+    }
     seen((await zack.doc.update({ slug, fixed: true })).updatedAt);
     await zack.doc.verify({ slug, verifyEveryDays: reviewDays });
   };
-  const run = ({ path, page, parent, sort, work, at }: Job) =>
+  const run = ({ path, page, parent, sort, work, at, old }: Job) =>
     attempt(path, page.slug, async () => {
-      const { slug, title, body, aliases } = page;
+      const { slug, title, body } = page;
+      const aliases = [...(old?.formerly ?? []), ...page.aliases];
       if (work.has("create")) {
         await zack.doc.create({
           slug,
@@ -657,7 +791,7 @@ export async function importVault(options: ImportOptions): Promise<Report> {
           parent,
           sort,
         });
-        return protect(slug);
+        return options.final ? undefined : protect(slug);
       }
       if (work.has("restore")) {
         const restored = await zack.doc.restore({ slug });
@@ -673,6 +807,7 @@ export async function importVault(options: ImportOptions): Promise<Report> {
               bodyMd: body,
               aliases,
               expectedUpdatedAt: at,
+              ...(options.final ? { fixed: false } : {}),
             })
           ).updatedAt,
         );
@@ -694,10 +829,37 @@ export async function importVault(options: ImportOptions): Promise<Report> {
     await attempt(path, slug, async () => {
       seen((await zack.doc.archive({ slug })).updatedAt);
     });
+  if (options.final) {
+    // What stays as people left it in Zack is no copy any more either.
+    for (const { slug } of report.conflicts) release.add(slug);
+    const below = isBelow(rows, top.slug);
+    const done = new Set([...jobs.values()].map(({ page }) => page.slug));
+    const boxed = [...rows.values()].filter(
+      (row) =>
+        !row.archivedAt &&
+        !leaving.has(row.id) &&
+        (release.has(row.slug) ||
+          (row.verifyEveryDays === reviewDays &&
+            !done.has(row.slug) &&
+            below(row.slug))),
+    );
+    await each(boxed, parallel, ({ slug }) =>
+      attempt(slug, slug, async () => {
+        const doc = await readPage(remote, slug);
+        const text = doc && stripBanner(doc.bodyMd);
+        if (!doc || (text === doc.bodyMd && !release.has(slug))) return;
+        await zack.doc.update({
+          slug,
+          bodyMd: text,
+          expectedUpdatedAt: doc.updatedAt,
+        });
+        await protect(slug);
+      }),
+    );
+  }
   if (report.failed.length) return report;
   await write(`Last refresh: ${new Date(last).toISOString()}`);
-  // Nothing links to the old state any more.
-  for (const id of before?.stateFiles ?? [])
-    await zack.file.delete({ id }).catch(() => undefined);
+  // The state before stays for one more round: the page may be restored.
+  if (finished) await remove(state.previous ?? []);
   return report;
 }

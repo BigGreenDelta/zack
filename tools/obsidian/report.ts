@@ -42,6 +42,7 @@ export function reportNumbers(report: Report) {
     ],
     ["Notes kept whole for the way back", report.keptWhole.length],
   ];
+  if (report.refused) rows.push(["Needs --allow-archive", report.refused]);
   const width = Math.max(...rows.map(([name]) => name.length));
   return [
     `${report.dryRun ? "Dry run, nothing was written. " : ""}Top page: ${report.page}`,

@@ -10,13 +10,16 @@ const help = `Copy an Obsidian vault into Zack's wiki, refresh it, and bring it 
 
   bun tools/obsidian/main.ts import <folder> [--page <slug>] [--project <slug>] [--parent <slug>]
                                     [--dry-run] [--report <file>] [--overwrite <note>]...
+                                    [--allow-archive] [--final]
   bun tools/obsidian/main.ts export <page> <folder>
   bun tools/obsidian/main.ts compare <folder> <folder>
 
 Set ZACK_URL and ZACK_TOKEN (a personal token). A dry run without them checks
 the folder only; with them it also shows what a refresh would change.
 --report writes the note names to a file and prints numbers only.
---overwrite replaces a page someone changed in Zack; "all" for every one.`;
+--overwrite replaces a page someone changed in Zack; "all" for every one.
+--allow-archive goes on when the folder has no notes, or many of them are gone.
+--final makes ordinary pages of them, which no later import touches.`;
 
 async function main() {
   const { values, positionals } = parseArgs({
@@ -28,6 +31,8 @@ async function main() {
       report: { type: "string" },
       overwrite: { type: "string", multiple: true },
       "dry-run": { type: "boolean" },
+      "allow-archive": { type: "boolean" },
+      final: { type: "boolean" },
       help: { type: "boolean", short: "h" },
     },
   });
@@ -50,6 +55,8 @@ async function main() {
       project: values.project,
       parent: values.parent,
       overwrite: values.overwrite,
+      allowArchive: values["allow-archive"],
+      final: values.final,
     });
     console.log(reportNumbers(report));
     if (values.report)
