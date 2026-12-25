@@ -52,6 +52,8 @@ const unproven = [
   "key.leases",
 ];
 const known = new Set([...unrelated, ...unproven]);
+// With the limited role forced on everyone, not even the owner reads the rights.
+if (process.env.ZACK_ACL === "always") known.add("group.list");
 
 it("fills every table that follows a project", () => {
   expect([...new Set(w.problems)]).toEqual([]);

@@ -1,6 +1,7 @@
 # Projects, identities and history
 
 <!-- operations: project timeline actor agent person token invite history me prime push area language -->
+<!-- operations: group access -->
 
 Read `project.list` and `project.get` for project slugs, focus and status.
 Use `project.create` with a slug, name and tier. Pass the new project slug
@@ -64,3 +65,12 @@ each person’s browser or desktop system language.
 Agent-facing responses are in English. Use `prime.recipientLanguage` for the
 agent’s person. `search`, `actor.list` and the person rows in `prime --names`
 include `recipientLanguage` for other people.
+
+A project can be hidden from people who are not in one of its groups. Only
+the workspace owner, in person, manages this, in the browser or with
+`group.list`, `group.create`, `group.rename`, `group.delete`,
+`group.member` and `group.project`. `access.explain` tells the owner who
+sees a project and why. Agents cannot call these. An agent sees what its
+person sees: a hidden project answers as if it did not exist. A write that
+would show a hidden project to everyone is refused and names the projects;
+only the owner can repeat it with `openToEveryone`.

@@ -9,6 +9,7 @@ import { resultRows } from "../db/index.ts";
 import * as s from "../db/schema.ts";
 import * as ours from "../db/schema-ours.ts";
 import { conflict, forbidden, OpError } from "../errors.ts";
+import { fieldLimits } from "../text-limits.ts";
 import { defineOp, type RunContext } from "./define.ts";
 import { actorRef, getActor, getProject, projectRef } from "./fields.ts";
 
@@ -20,7 +21,7 @@ const groupName = z
   .string()
   .trim()
   .min(1)
-  .max(40)
+  .max(fieldLimits.groupName)
   .describe("Group name, unique in the workspace.");
 
 const enforced = () => process.env.ZACK_ACL !== "off";

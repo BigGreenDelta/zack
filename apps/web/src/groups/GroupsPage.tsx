@@ -1,5 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { OpInput } from "@zack/core";
+import { fieldLimits } from "@zack/core/text-limits";
 import { type FormEvent, type ReactNode, useId, useState } from "react";
 import { useLanguage, useT } from "../i18n";
 import { errorText, op, opQuery } from "../lib/api";
@@ -300,7 +301,7 @@ function NameForm({ group, close }: { group?: Group; close: () => void }) {
           id={id}
           autoFocus
           autoComplete="off"
-          maxLength={40}
+          maxLength={fieldLimits.groupName}
           value={name}
           aria-invalid={!!error}
           aria-describedby={`${id}-error`}
