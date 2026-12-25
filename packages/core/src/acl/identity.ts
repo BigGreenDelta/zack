@@ -63,9 +63,14 @@ const plain = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" &&
   [Object.prototype, null].includes(Object.getPrototypeOf(value));
 const isId = (key: string, value: unknown): value is string =>
-  pointerFields.has(key) &&
+  (pointerFields.has(key) || inJson.has(key)) &&
   typeof value === "string" &&
   /^[0-9a-f-]{36}$/.test(value);
+
+/** What a model suggests on a source, each for a project named by its address. */
+const suggested = new Set(["projectStatusSuggestions", "timelineSuggestions"]);
+/** Ids kept in JSON too: the rows of a week, what a key or a hand-over is for. */
+const inJson = new Set(["taskId", "projectId", "workTaskId"]);
 
 /**
  * An answer without the ids of hidden records: a subproject with rules of its
@@ -74,15 +79,20 @@ const isId = (key: string, value: unknown): value is string =>
  */
 async function conceal<T>(db: Db, answer: T): Promise<T> {
   const found = new Set<string>();
+  const listed = new Set<string>();
   const collect = (value: unknown) => {
     if (Array.isArray(value)) value.forEach(collect);
     else if (plain(value))
       for (const [key, item] of Object.entries(value))
         if (isId(key, item)) found.add(item);
-        else collect(item);
+        else {
+          if (suggested.has(key) && Array.isArray(item))
+            for (const entry of item) listed.add(entry?.project);
+          collect(item);
+        }
   };
   collect(answer);
-  if (!found.size) return answer;
+  if (!found.size && !listed.size) return answer;
   const hidden = new Set(
     resultRows<{ id: string }>(
       await db.execute(
@@ -90,14 +100,31 @@ async function conceal<T>(db: Db, answer: T): Promise<T> {
       ),
     ).map(({ id }) => id),
   );
-  if (!hidden.size) return answer;
+  // Under the caller's role: only what is in sight.
+  const open = new Set(
+    listed.size
+      ? resultRows<{ slug: string }>(
+          await db.execute(
+            sql`select slug from project where slug in (select jsonb_array_elements_text(${JSON.stringify([...listed])}::text::jsonb))`,
+          ),
+        ).map(({ slug }) => slug)
+      : [],
+  );
+  const closed = listed.size > open.size;
+  if (!hidden.size && !closed) return answer;
   const copy = (value: unknown): unknown => {
     if (Array.isArray(value)) return value.map(copy);
     if (!plain(value)) return value;
     const row = Object.fromEntries(
       Object.entries(value).map(([key, item]) => [
         key,
-        isId(key, item) && hidden.has(item) ? null : copy(item),
+        isId(key, item) && hidden.has(item)
+          ? null
+          : copy(
+              suggested.has(key) && Array.isArray(item)
+                ? item.filter((entry) => open.has(entry?.project))
+                : item,
+            ),
       ]),
     );
     // The address goes with the project it names.
