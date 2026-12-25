@@ -12,6 +12,7 @@ import {
 import { alias } from "drizzle-orm/pg-core";
 import { z } from "zod";
 import { requireAccess } from "./access.ts";
+import { actAs } from "./acl/identity.ts";
 import { isAreaOn } from "./areas.ts";
 import { type Db, deferredTransaction } from "./db/index.ts";
 import {
@@ -115,13 +116,14 @@ function write<T>(ctx: OpContext, run: (tx: OpContext) => Promise<T>) {
   return deferredTransaction(ctx.db, async (db, deferred) => {
     const current = await currentWriter(ctx, db, "crm", "write");
     if (current.actor.removedAt) forbidden("This actor is disabled.");
-    return run({
+    const tx = {
       ...ctx,
       ...current,
       db,
       deferred,
       now: ctx.clock?.() ?? ctx.now,
-    });
+    };
+    return actAs(tx, () => run(tx));
   });
 }
 

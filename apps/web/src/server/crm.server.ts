@@ -12,6 +12,7 @@ import {
   normalizeOpError,
   type OpContext,
   OpError,
+  readAs,
   requireAccess,
   updateCrmContact,
 } from "@zack/core";
@@ -148,16 +149,27 @@ export function createCrmHandler(runtime: () => Promise<RelayRuntime>) {
         case "GET contacts": {
           const { includeArchived, ...filters } = query;
           return ok(
-            await listCrmContacts(ctx, {
-              ...filters,
-              includeArchived:
-                z.enum(["true", "false"]).optional().parse(includeArchived) ===
-                "true",
-            }),
+            await readAs(ctx, (db) =>
+              listCrmContacts(
+                { ...ctx, db },
+                {
+                  ...filters,
+                  includeArchived:
+                    z
+                      .enum(["true", "false"])
+                      .optional()
+                      .parse(includeArchived) === "true",
+                },
+              ),
+            ),
           );
         }
         case "GET contact":
-          return ok(await getCrmContact(ctx, byId.parse(query).id));
+          return ok(
+            await readAs(ctx, (db) =>
+              getCrmContact({ ...ctx, db }, byId.parse(query).id),
+            ),
+          );
         case "POST contacts":
           return ok(await createCrmContact(ctx, await body(request)), 201);
         case "POST contact-update": {

@@ -6,6 +6,7 @@ import { PhoneDock } from "../classic/Dock";
 import { Rail } from "../classic/Rail";
 import { QuickIdeaDialog } from "../ideas/QuickIdeaDialog";
 import "../asse/asse.css";
+import { OpenProjects } from "../groups/OpenProjects";
 import { useT } from "../i18n";
 import { Pile, usePileShown } from "../inbox/Pile";
 import { HelpOverlay } from "../keyboard/HelpOverlay";
@@ -303,6 +304,7 @@ export function AppShell({ children }: { children: ReactNode }) {
         <TranscriptDrop />
         <FileDrops />
         <SettingsDialog />
+        <OpenProjects />
         <MessageLink />
       </TimeProvider>
     </ShellProvider>

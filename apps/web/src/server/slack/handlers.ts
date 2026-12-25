@@ -537,6 +537,7 @@ function interactionPlan(
         ts: message.ts,
         text: message.text ?? "",
         own: message.user === user,
+        actor,
         language,
       });
       return ack();

@@ -1,5 +1,6 @@
 import { and, eq, inArray, isNull, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
+import { readFor } from "../acl/recipients.ts";
 import * as s from "../db/schema.ts";
 import { reassignAction } from "../inbox-cards.ts";
 import { formatAgentConnected, type SwitchedOffData } from "../inbox-copy.ts";
@@ -25,7 +26,13 @@ import { transition } from "./tasks.ts";
  */
 
 /** What of a card's list still stands still. */
-async function standing(ctx: RunContext, data: SwitchedOffData) {
+function standing(ctx: RunContext, personId: string, data: SwitchedOffData) {
+  return readFor(ctx.db, personId, (db) => stillStanding({ db }, data));
+}
+async function stillStanding(
+  ctx: Pick<RunContext, "db">,
+  data: SwitchedOffData,
+) {
   const holder = alias(s.actor, "holder");
   const scheduler = alias(s.actor, "scheduler");
   const taskIds = data.tasks.map(({ id }) => id);
@@ -113,7 +120,7 @@ export async function tellSwitchedOff(
   const added = new Set(
     [...tasks, ...(routine ? [routine] : [])].map((x) => x.id),
   );
-  const data = await standing(ctx, {
+  const data = await standing(ctx, person.id, {
     kind: "off",
     actorId: who.id,
     handle: who.handle,
@@ -171,7 +178,7 @@ type SwitchedOffRoutine = { id: string; title: string };
 export async function sweepSwitchedOff(ctx: RunContext) {
   for (const card of await openCards(ctx)) {
     const data = card.meta as SwitchedOffData;
-    const left = await standing(ctx, data);
+    const left = await standing(ctx, card.actorId, data);
     const count = left.tasks.length + left.routines.length;
     if (count === data.tasks.length + data.routines.length) continue;
     await writeCard(ctx, card.actorId, (audit) =>

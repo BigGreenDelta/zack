@@ -10,6 +10,7 @@ import {
   lte,
 } from "drizzle-orm";
 import { z } from "zod";
+import { readFor } from "../acl/recipients.ts";
 import * as s from "../db/schema.ts";
 import { conflict, forbidden, validation } from "../errors.ts";
 import { formatTimeRunaway } from "../inbox-copy.ts";
@@ -435,28 +436,30 @@ export async function sweepTimeGuardrails(ctx: RunContext) {
     if (nowMs - idleSince < pref.reminderAfterMinutes * 60_000) continue;
 
     // Look up the person's most recent entry to offer one-click "Timer starten".
-    const [lastEntry] = await ctx.db
-      .select({
-        entry: s.timeEntry,
-        task: {
-          id: s.task.id,
-          num: s.task.num,
-          title: s.task.title,
-          status: s.task.status,
-        },
-        project: {
-          id: s.project.id,
-          slug: s.project.slug,
-          name: s.project.name,
-          archivedAt: s.project.archivedAt,
-        },
-      })
-      .from(s.timeEntry)
-      .leftJoin(s.task, eq(s.task.id, s.timeEntry.taskId))
-      .leftJoin(s.project, eq(s.project.id, s.timeEntry.projectId))
-      .where(eq(s.timeEntry.actorId, person.id))
-      .orderBy(desc(s.timeEntry.startedAt), desc(s.timeEntry.id))
-      .limit(1);
+    const [lastEntry] = await readFor(ctx.db, person.id, (db) =>
+      db
+        .select({
+          entry: s.timeEntry,
+          task: {
+            id: s.task.id,
+            num: s.task.num,
+            title: s.task.title,
+            status: s.task.status,
+          },
+          project: {
+            id: s.project.id,
+            slug: s.project.slug,
+            name: s.project.name,
+            archivedAt: s.project.archivedAt,
+          },
+        })
+        .from(s.timeEntry)
+        .leftJoin(s.task, eq(s.task.id, s.timeEntry.taskId))
+        .leftJoin(s.project, eq(s.project.id, s.timeEntry.projectId))
+        .where(eq(s.timeEntry.actorId, person.id))
+        .orderBy(desc(s.timeEntry.startedAt), desc(s.timeEntry.id))
+        .limit(1),
+    );
 
     const lastTask =
       lastEntry?.task && lastEntry.task.status !== "trash"

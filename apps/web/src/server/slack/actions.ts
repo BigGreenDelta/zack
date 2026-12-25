@@ -1,10 +1,12 @@
 import { createHash } from "node:crypto";
 import {
+  type Actor,
   disabledAreaMessage,
   invokeOpWithEvents,
   type Language,
   normalizeOpError,
   OpError,
+  readFor,
   schema,
 } from "@zack/core";
 import { actionFailure, actionLabel, decideAction } from "@zack/core/agent";
@@ -608,6 +610,8 @@ export async function openTaskModal(
     text: string;
     /** The person's own message: its text is their own words. */
     own?: boolean;
+    /** Who opens it: the projects are theirs. */
+    actor: Actor;
     /** The language of the person who opens the modal. */
     language: Language;
   },
@@ -623,12 +627,14 @@ export async function openTaskModal(
       )
       .orderBy(schema.actor.name)
       .limit(100),
-    db
-      .select({ slug: schema.project.slug, name: schema.project.name })
-      .from(schema.project)
-      .where(isNull(schema.project.archivedAt))
-      .orderBy(schema.project.sort, schema.project.name)
-      .limit(100),
+    readFor(db, input.actor.id, (db) =>
+      db
+        .select({ slug: schema.project.slug, name: schema.project.name })
+        .from(schema.project)
+        .where(isNull(schema.project.archivedAt))
+        .orderBy(schema.project.sort, schema.project.name)
+        .limit(100),
+    ),
   ]);
   const text = input.text
     .replace(/<@[A-Z0-9]+(?:\|([^>]*))?>/g, (_m, name?: string) => name ?? "")
@@ -825,7 +831,9 @@ export async function openActionView(
   if (!action || (action.actorId && action.actorId !== input.actor.id)) return;
   // The modal is for the person who opened it.
   const language = await slackLanguage(runtime.db, input.actor.id);
-  const { complete, blocks } = await actionView(runtime.db, action, language);
+  const { complete, blocks } = await readFor(runtime.db, input.actor.id, (db) =>
+    actionView(db, action, language),
+  );
   const open = action.status === "pending";
   const yes = t(
     language,

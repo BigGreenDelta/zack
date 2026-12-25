@@ -23,6 +23,8 @@ export type OpContext = {
   cliVersion?: string;
   now: Date;
   clock?: () => Date;
+  /** Set for reads: waits without holding the read's transaction open. */
+  pause?: <T>(wait: () => Promise<T>) => Promise<T>;
   signal?: AbortSignal;
   revalidate?: () => Promise<void>;
   readonly?: boolean;

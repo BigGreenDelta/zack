@@ -14,6 +14,8 @@ import {
   sql,
 } from "drizzle-orm";
 import { z } from "zod";
+import { homeOf, keepHome } from "../acl/extraction.ts";
+import { lockedFor, readFor } from "../acl/recipients.ts";
 import { describeOp } from "../agent/labels.ts";
 import {
   extractBatches,
@@ -92,8 +94,19 @@ function metaString(source: Source, key: string) {
   return typeof value === "string" ? value : undefined;
 }
 
-export async function catalog(db: Db, now: Date) {
-  const [tasks, projects, actors] = await Promise.all([
+/**
+ * What a model may know, and where its results may go: the tasks this person
+ * (or agent) sees, and the projects they may change, with the source's own.
+ */
+export async function catalog(
+  db: Db,
+  now: Date,
+  reader: string,
+  own: string | null,
+) {
+  // One after the other: in a transaction they share a connection.
+  const locked = await lockedFor(db, reader);
+  const tasks = await readFor(db, reader, (db) =>
     db
       .select({ num: s.task.num, title: s.task.title, status: s.task.status })
       .from(s.task)
@@ -106,6 +119,8 @@ export async function catalog(db: Db, now: Date) {
           ),
         ),
       ),
+  );
+  const [projects, actors] = await Promise.all([
     db
       .select({
         id: s.project.id,
@@ -133,7 +148,7 @@ export async function catalog(db: Db, now: Date) {
   return {
     openTasks: titles("open"),
     recentDoneTasks: titles("done"),
-    projects,
+    projects: projects.filter(({ id }) => id === own || !locked.has(id)),
     actors,
   };
 }
@@ -228,6 +243,8 @@ async function extractSource(ctx: OpContext, source: Source, attempt?: string) {
         const { projects, actors, openTasks, recentDoneTasks } = await catalog(
           db,
           now,
+          ctx.actor.id,
+          source.projectId,
         );
         const projectBySlug = new Map(
           projects.map((project) => [project.slug, project]),
@@ -235,6 +252,8 @@ async function extractSource(ctx: OpContext, source: Source, attempt?: string) {
         const defaultProject = projects.find(
           (project) => project.id === source.projectId,
         );
+        const home = await homeOf(db, ctx.actor.id, source.projectId);
+        if (home) result = keepHome(result, defaultProject);
         const actorByHandle = new Map(
           actors.map((actor) => [actor.handle, actor]),
         );
@@ -408,6 +427,7 @@ async function extractSource(ctx: OpContext, source: Source, attempt?: string) {
               ownerId: recipient,
               creatorId: aiActor?.id ?? ctx.actor.id,
               sourceId: source.id,
+              ...(home ? { projectId: home } : {}),
               sourceQuote: draft.evidence,
               updatedAt: now.toISOString(),
             });
@@ -600,7 +620,12 @@ async function extractSource(ctx: OpContext, source: Source, attempt?: string) {
   }
 
   try {
-    const { projects, ...work } = await catalog(ctx.db, ctx.now);
+    const { projects, ...work } = await catalog(
+      ctx.db,
+      ctx.now,
+      ctx.actor.id,
+      source.projectId,
+    );
     const extractor = ctx.extractor ?? createExtractor(ctx.db);
     const result = await extractBatches(extractor, {
       source,

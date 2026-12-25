@@ -3,6 +3,7 @@ import { Link } from "@tanstack/react-router";
 import { fieldLimits } from "@zack/core/text-limits";
 import { languageNames, languages } from "@zack/i18n";
 import { type FormEvent, useId, useState } from "react";
+import { GroupsLink } from "../groups/GroupsLink";
 import { clearLanguageOverride, type PlainKey, useT } from "../i18n";
 import { errorText, op, opKey } from "../lib/api";
 import { useSignOut } from "../lib/sign-out";
@@ -156,7 +157,6 @@ function SettingsForm({ close }: { close: () => void }) {
           </h3>
           <Link
             to="/meetings"
-            onClick={close}
             className="flex min-h-12 items-center justify-between gap-4 rounded-control text-body"
           >
             <span>
@@ -169,6 +169,7 @@ function SettingsForm({ close }: { close: () => void }) {
             </span>
             <IconChevron className="shrink-0 text-text-2" />
           </Link>
+          <GroupsLink />
         </section>
       )}
 

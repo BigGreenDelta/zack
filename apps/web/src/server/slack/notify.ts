@@ -6,7 +6,9 @@ import {
   isAreaOn,
   type Language,
   languageOfActor,
+  mayRead,
   mayReadPage,
+  nobody,
   requestArea,
   requestParticipant,
   resolvedWorkspaceLanguage,
@@ -780,6 +782,12 @@ export async function runNotify(
       }
     }
   }
+  if (
+    recipient &&
+    ((itemId && !(await mayRead(db, recipient.id, "inbox_item", itemId))) ||
+      (task && !(await mayRead(db, recipient.id, "task", task.id))))
+  )
+    return true;
   const slackUser = await slackUserFor(db, client, config, recipient);
   if (!slackUser) return true;
   const language = await languageOf(recipient);
@@ -1259,6 +1267,7 @@ export async function runUnfurl(
     try {
       if (Number.isInteger(num) && num > 0) {
         const task = (await invokeOp(ctx, "task.get", { id: num })) as {
+          id: string;
           num: number;
           title: string;
           status: string;
@@ -1269,6 +1278,8 @@ export async function runUnfurl(
           blocker: string | null;
           body: string | null;
         };
+        // The whole channel reads the card.
+        if (!(await mayRead(runtime.db, nobody, "task", task.id))) continue;
         const facts = [
           statusLabel(task.status, language),
           task.assignee
@@ -1292,7 +1303,8 @@ export async function runUnfurl(
       } else if (wiki) {
         const doc = (await invokeOp(ctx, "doc.get", {
           slug: decodeURIComponent(wiki),
-        })) as { slug: string; title: string; bodyMd: string };
+        })) as { id: string; slug: string; title: string; bodyMd: string };
+        if (!(await mayRead(runtime.db, nobody, "doc", doc.id))) continue;
         const preview = doc.bodyMd
           .replace(/```[\s\S]*?```/g, "")
           .replace(/[#>*_`[\]]/g, "")

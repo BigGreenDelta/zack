@@ -1,5 +1,6 @@
 import { formatDate, type Language, t } from "@zack/i18n";
 import { and, desc, eq, inArray, isNull, ne, sql } from "drizzle-orm";
+import { readFor } from "../acl/recipients.ts";
 import { queueSignal } from "../agent-signals.ts";
 import {
   extractBatches,
@@ -121,8 +122,15 @@ export async function extractMeeting(
   let result: ExtractionResult | undefined;
   if (meeting && "extractor" in model) {
     try {
-      const { projects, ...work } = await catalog(ctx.db, ctx.now);
-      const previous = await previousMeeting(ctx.db, meeting, meeting.ownerId);
+      const { projects, ...work } = await catalog(
+        ctx.db,
+        ctx.now,
+        meeting.ownerId,
+        meeting.projectId,
+      );
+      const previous = await readFor(ctx.db, meeting.ownerId, (db) =>
+        previousMeeting(db, meeting, meeting.ownerId),
+      );
       const handles = new Map(
         (
           await ctx.db
@@ -146,7 +154,11 @@ export async function extractMeeting(
             ...(person.external ? { external: true } : {}),
           })),
           previousOpen: previous
-            ? (await meetingTasks(ctx.db, previous))
+            ? (
+                await readFor(ctx.db, meeting.ownerId, (db) =>
+                  meetingTasks(db, previous),
+                )
+              )
                 .filter((task) => task.status !== "done")
                 .map(({ num, title, assignee }) => ({ num, title, assignee }))
             : [],
@@ -342,7 +354,12 @@ export async function applyResult(
   const db = ctx.db;
   // Notes written into a shared proposal follow the workspace language.
   const language = await resolvedWorkspaceLanguage(db);
-  const { projects } = await catalog(db, ctx.now);
+  const { projects } = await catalog(
+    db,
+    ctx.now,
+    meeting.ownerId,
+    meeting.projectId,
+  );
   const bySlug = new Map(projects.map((project) => [project.slug, project]));
   const actorRows = await db
     .select()

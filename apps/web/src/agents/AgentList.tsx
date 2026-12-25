@@ -9,6 +9,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { AgentProjects } from "../groups/AgentProjects";
 import { useT } from "../i18n";
 import { useShortcut } from "../keyboard/registry";
 import { errorText, op, opKey } from "../lib/api";
@@ -180,6 +181,7 @@ export function AgentList({ requested }: { requested: boolean }) {
                 ]}
               />
             </header>
+            <AgentProjects agent={agent.handle} />
             {owner?.id === me.id && (
               <AgentProfile
                 handle={agent.handle}
