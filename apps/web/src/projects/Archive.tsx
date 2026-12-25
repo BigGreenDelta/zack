@@ -1,4 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
+import { useRights } from "../groups/rights";
 import { useLanguage, useT } from "../i18n";
 import { useProjects } from "../shell/data";
 import { tierKey } from "../tasks/labels";
@@ -26,6 +27,7 @@ function ArchivedRow({
   const language = useLanguage();
   const actions = useProjectActions();
   const { hue } = useProjects();
+  const { mayAdmin } = useRights();
   return (
     <li className="flex min-h-12 items-center gap-3.5 rounded-[14px] py-1.5 pr-4 pl-4">
       <Bead hue={hue(project.slug) ?? fallback} size={9} />
@@ -46,13 +48,15 @@ function ArchivedRow({
           )}
         </span>
       </span>
-      <Button
-        size="sm"
-        variant="ghost"
-        onClick={() => void actions.restore(project).catch(() => {})}
-      >
-        {t("webViews.restore")}
-      </Button>
+      {mayAdmin(project) && (
+        <Button
+          size="sm"
+          variant="ghost"
+          onClick={() => void actions.restore(project).catch(() => {})}
+        >
+          {t("webViews.restore")}
+        </Button>
+      )}
     </li>
   );
 }

@@ -19,6 +19,10 @@ it.each([
   ["log out", "sign-out"],
   ["budget", "background-ai"],
   ["hidden", "groups-projects"],
+  ["admin", "groups"],
+  ["role", "groups"],
+  ["share", "groups"],
+  ["everyone", "groups"],
 ])("finds %s in English", (query, id) => {
   expect(search("en", query)).toContain(id);
 });
@@ -32,6 +36,8 @@ it.each([
   ["Passwort", "sign-in"],
   ["Zeitzone", "telegram-hours"],
   ["abmelden", "sign-out"],
+  ["Rolle", "groups"],
+  ["freigeben", "groups"],
 ])("finds %s in German", (query, id) => {
   expect(search("de", query)).toContain(id);
 });

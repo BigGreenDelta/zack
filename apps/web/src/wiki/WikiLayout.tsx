@@ -1,5 +1,6 @@
 import { Drawer } from "@base-ui/react/drawer";
 import { type ReactNode, useRef, useState } from "react";
+import { useRights } from "../groups/rights";
 import { useT } from "../i18n";
 import { useScope, useShortcut } from "../keyboard/registry";
 import { useShell } from "../shell/shell-state";
@@ -31,6 +32,7 @@ export function WikiLayout({
   const wide = useWide();
   const hidden = useTreeHidden();
   const actions = useWikiActions();
+  const { mayEdit } = useRights();
   const { docs } = useSections();
   const docked = wide && !hidden;
   useScope("modal", drawer);
@@ -43,7 +45,9 @@ export function WikiLayout({
   });
   const open = docs.find((doc) => doc.slug === current);
   useShortcut("wiki.new", () => {
-    void actions.create({ project: open?.project ?? null });
+    void actions.create({
+      project: (mayEdit(open?.project) ? open?.project : null) ?? null,
+    });
   });
 
   const treeButton = (

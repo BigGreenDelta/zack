@@ -1,4 +1,5 @@
 import { useMemo, useRef, useState } from "react";
+import { useRights } from "../groups/rights";
 import { useT } from "../i18n";
 import { useProjects } from "../shell/data";
 import { cx } from "../ui/cx";
@@ -33,6 +34,7 @@ export function MovePicker({
   const t = useT();
   const { sections } = useSections();
   const { list: projects } = useProjects();
+  const { mayEdit } = useRights();
   const [query, setQuery] = useState("");
   const [selected, setSelected] = useState(0);
   const input = useRef<HTMLInputElement>(null);
@@ -44,7 +46,10 @@ export function MovePicker({
     const named = new Map(projects.map((p) => [p.slug, p.name]));
     const sectionFor = (project: string | null) =>
       sections.find((s) => s.project === project);
-    const roots: (string | null)[] = [null, ...projects.map((p) => p.slug)];
+    const roots: (string | null)[] = [
+      null,
+      ...projects.map((p) => p.slug).filter(mayEdit),
+    ];
     for (const project of roots) {
       const label = project
         ? (named.get(project) ?? project)
@@ -78,7 +83,7 @@ export function MovePicker({
           .filter((choice) => matchesTitle(choice.label, q))
           .map((c) => ({ ...c, depth: 0 }))
       : list;
-  }, [node, sections, projects, query, t]);
+  }, [node, sections, projects, query, t, mayEdit]);
 
   const choose = (choice: Choice | undefined) => {
     if (choice) onMove(choice.target);

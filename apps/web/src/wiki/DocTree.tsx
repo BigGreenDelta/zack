@@ -11,6 +11,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { useRights, useViewOnly } from "../groups/rights";
 import { useLanguage, useT } from "../i18n";
 import { useShortcut } from "../keyboard/registry";
 import { opQuery } from "../lib/api";
@@ -115,6 +116,8 @@ export function DocTree({
   const t = useT();
   const { docs, sections } = useSections();
   const actions = useWikiActions();
+  const { mayEdit } = useRights();
+  const viewOnly = useViewOnly();
   const [collapsed, setCollapsed] = useCollapsed();
   const [focused, setFocused] = useState<string | undefined>(current);
   const [dragging, setDragging] = useState<TreeNode | null>(null);
@@ -191,13 +194,18 @@ export function DocTree({
   const newPage = (parent?: TreeNode | null, project?: string | null) =>
     void actions.create({
       parent: parent ?? null,
-      project: parent ? undefined : (project ?? currentDoc?.project ?? null),
+      project: parent
+        ? undefined
+        : (project ??
+          (mayEdit(currentDoc?.project) ? currentDoc?.project : null) ??
+          null),
     });
 
   useShortcut("wiki.move", (event) => {
     const row = bySlug.get(focused ?? current ?? "");
     if (!row) return;
     const { node, parent } = row;
+    if (viewOnly(node)) return;
     const siblings =
       parent?.children ??
       sections.find((s) => s.project === node.project)?.nodes ??
@@ -252,7 +260,7 @@ export function DocTree({
   };
 
   const canDropOn = (node: TreeNode) => {
-    if (!dragging) return false;
+    if (!dragging || !mayEdit(node.project)) return false;
     const blocked = new Set<string>();
     const walk = (n: TreeNode) => {
       blocked.add(n.id);
@@ -292,11 +300,15 @@ export function DocTree({
         </button>
       }
       items={[
-        {
-          label: t("webWiki.neueUnterseite"),
-          icon: <IconPlus size={14} />,
-          onSelect: () => newPage(node),
-        },
+        ...(mayEdit(node.project)
+          ? [
+              {
+                label: t("webWiki.neueUnterseite"),
+                icon: <IconPlus size={14} />,
+                onSelect: () => newPage(node),
+              },
+            ]
+          : []),
         {
           label: node.pinnedAt ? t("webWiki.loesen") : t("webWiki.anheften"),
           icon: <IconPin size={14} />,
@@ -308,18 +320,22 @@ export function DocTree({
           onSelect: () =>
             void copyText(pageUrl(node.slug), t("webWiki.linkCopied"), t),
         },
-        {
-          label: t("webWiki.verschieben"),
-          icon: <IconForward size={14} />,
-          onSelect: () => setMoving(node),
-        },
-        "separator",
-        {
-          label: t("webWiki.archivieren"),
-          icon: <IconTrash size={14} />,
-          tone: "danger",
-          onSelect: () => void actions.archive(node, current),
-        },
+        ...(mayEdit(node.project)
+          ? [
+              {
+                label: t("webWiki.verschieben"),
+                icon: <IconForward size={14} />,
+                onSelect: () => setMoving(node),
+              },
+              "separator" as const,
+              {
+                label: t("webWiki.archivieren"),
+                icon: <IconTrash size={14} />,
+                tone: "danger" as const,
+                onSelect: () => void actions.archive(node, current),
+              },
+            ]
+          : []),
       ]}
     />
   );
@@ -350,7 +366,7 @@ export function DocTree({
           event.preventDefault();
           setMenuFor(node.id);
         }}
-        draggable
+        draggable={mayEdit(node.project)}
         onDragStart={(event) => {
           event.dataTransfer.setData(DRAG_TYPE, node.slug);
           event.dataTransfer.effectAllowed = "move";
@@ -439,19 +455,21 @@ export function DocTree({
             active && "pointer-coarse:opacity-100",
           )}
         >
-          <Tooltip content={t("webWiki.neueUnterseite")}>
-            <button
-              type="button"
-              tabIndex={-1}
-              aria-label={t("webWiki.newSubpageInPage", {
-                title: node.title,
-              })}
-              onClick={() => newPage(node)}
-              className={rowAction}
-            >
-              <IconPlus size={14} />
-            </button>
-          </Tooltip>
+          {mayEdit(node.project) && (
+            <Tooltip content={t("webWiki.neueUnterseite")}>
+              <button
+                type="button"
+                tabIndex={-1}
+                aria-label={t("webWiki.newSubpageInPage", {
+                  title: node.title,
+                })}
+                onClick={() => newPage(node)}
+                className={rowAction}
+              >
+                <IconPlus size={14} />
+              </button>
+            </Tooltip>
+          )}
           {rowMenu(node)}
         </div>
       </div>
@@ -478,7 +496,7 @@ export function DocTree({
             sectionDrop === section.project && "bg-strom/15",
           )}
           onDragOver={(event) => {
-            if (!dragging) return;
+            if (!dragging || !mayEdit(section.project)) return;
             event.preventDefault();
             setSectionDrop(section.project);
             setDrop(null);
@@ -499,24 +517,26 @@ export function DocTree({
           <span className="min-w-0 truncate text-[12px] font-medium text-text-3">
             {section.label}
           </span>
-          <Tooltip
-            content={t("webWiki.newPageInSection", { label: section.label })}
-          >
-            <button
-              type="button"
-              tabIndex={-1}
-              aria-label={t("webWiki.newPageInSection", {
-                label: section.label,
-              })}
-              onClick={() => newPage(null, section.project)}
-              className={cx(
-                rowAction,
-                "opacity-0 transition-opacity duration-150 group-hover/section:opacity-100 focus-visible:opacity-100",
-              )}
+          {mayEdit(section.project) && (
+            <Tooltip
+              content={t("webWiki.newPageInSection", { label: section.label })}
             >
-              <IconPlus size={14} />
-            </button>
-          </Tooltip>
+              <button
+                type="button"
+                tabIndex={-1}
+                aria-label={t("webWiki.newPageInSection", {
+                  label: section.label,
+                })}
+                onClick={() => newPage(null, section.project)}
+                className={cx(
+                  rowAction,
+                  "opacity-0 transition-opacity duration-150 group-hover/section:opacity-100 focus-visible:opacity-100",
+                )}
+              >
+                <IconPlus size={14} />
+              </button>
+            </Tooltip>
+          )}
         </div>
         {sectionRows.map((row, index) =>
           renderRow(row, index + 1, sectionRows.length),

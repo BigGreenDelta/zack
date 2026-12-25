@@ -1,6 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { useRef, useState } from "react";
+import { useRights } from "../groups/rights";
 import { VisibleTo } from "../groups/VisibleTo";
 import { useT } from "../i18n";
 import { useFocusBack } from "../lib/draft";
@@ -30,7 +31,7 @@ import { ViewSwitcher } from "../ui/ViewSwitcher";
 import { docsQuery } from "../wiki/actions";
 import { useProjectActions } from "./data";
 import { ProjectTimeDialog } from "./ProjectGlance";
-import { ProjectHealthPicker } from "./ProjectHealth";
+import { ProjectHealthPicker, ProjectHealthPill } from "./ProjectHealth";
 import { ProjectSettings } from "./ProjectSettings";
 import { StandText, useStandDraft } from "./Stand";
 
@@ -47,6 +48,15 @@ export function StandCard({ project }: { project: Project }) {
   const editing = stand.draft !== null;
   const trigger = useRef<HTMLButtonElement>(null);
   useFocusBack(editing, trigger);
+  if (!useRights().mayEdit(project.slug))
+    return project.statusText ? (
+      <section
+        aria-label={t("webProjects.statusLabel")}
+        className="glass-tile flex min-h-12 items-start rounded-card px-4 py-3"
+      >
+        <StandText project={project} age="beside" />
+      </section>
+    ) : null;
 
   return (
     <section
@@ -136,32 +146,36 @@ export function ProjectHeader({
   const [editing, setEditing] = useState(false);
   const [timing, setTiming] = useState(false);
   const actions = useProjectActions();
+  const { mayEdit, mayAdmin } = useRights();
   // Everything that is not tasks or timeline sits in one menu at the end of
   // the tabs: the graph, the focus of a product, the settings.
-  const menu: MenuEntry[] = [
-    ...(project.tier === "produkt"
-      ? (["sales", "produkt"] as const).map((side) => ({
-          label: t("webProjects.focusOn", { side: t(sideKey[side]) }),
-          icon: project.focus === side ? <IconCheck size={14} /> : undefined,
-          onSelect: () =>
-            void actions.setFocus(
-              project,
-              project.focus === side ? null : side,
-            ),
-        }))
-      : []),
-    ...(project.tier === "produkt" ? (["separator"] as const) : []),
-    {
-      label: t("webProjects.edit"),
-      icon: <IconPencil size={14} />,
-      onSelect: () => setEditing(true),
-    },
-    {
-      label: t("webProjects.timeAndBilling"),
-      icon: <IconClock size={14} />,
-      onSelect: () => setTiming(true),
-    },
-  ];
+  const menu: MenuEntry[] = !mayAdmin(project)
+    ? []
+    : [
+        ...(project.tier === "produkt"
+          ? (["sales", "produkt"] as const).map((side) => ({
+              label: t("webProjects.focusOn", { side: t(sideKey[side]) }),
+              icon:
+                project.focus === side ? <IconCheck size={14} /> : undefined,
+              onSelect: () =>
+                void actions.setFocus(
+                  project,
+                  project.focus === side ? null : side,
+                ),
+            }))
+          : []),
+        ...(project.tier === "produkt" ? (["separator"] as const) : []),
+        {
+          label: t("webProjects.edit"),
+          icon: <IconPencil size={14} />,
+          onSelect: () => setEditing(true),
+        },
+        {
+          label: t("webProjects.timeAndBilling"),
+          icon: <IconClock size={14} />,
+          onSelect: () => setTiming(true),
+        },
+      ];
   return (
     <>
       <PageHeader
@@ -194,7 +208,11 @@ export function ProjectHeader({
                 ? t("webProjects.noneOpen")
                 : t("webProjects.openCount", { count: open })}
             </span>
-            <ProjectHealthPicker project={project} />
+            {mayEdit(project.slug) ? (
+              <ProjectHealthPicker project={project} />
+            ) : (
+              <ProjectHealthPill project={project} />
+            )}
             <ProjectDocs project={project} />
             <VisibleTo project={project} />
           </MetaLine>

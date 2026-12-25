@@ -9756,6 +9756,8 @@ pub fn groups_no_projects_in(l: Lang) -> &'static str { match l { Lang::En => "N
 pub fn groups_no_projects() -> &'static str { groups_no_projects_in(lang()) }
 pub fn groups_nobody_in(l: Lang) -> &'static str { match l { Lang::En => "Nobody yet", Lang::De => "Noch niemand" } }
 pub fn groups_nobody() -> &'static str { groups_nobody_in(lang()) }
+pub fn groups_none_for_you_in(l: Lang) -> &'static str { match l { Lang::En => "You see a project here once someone shares it with you.", Lang::De => "Hier steht ein Projekt, sobald es jemand mit dir teilt." } }
+pub fn groups_none_for_you() -> &'static str { groups_none_for_you_in(lang()) }
 pub fn groups_nothing_hidden_in(l: Lang) -> &'static str { match l { Lang::En => "No project is hidden.", Lang::De => "Kein Projekt ist verborgen." } }
 pub fn groups_nothing_hidden() -> &'static str { groups_nothing_hidden_in(lang()) }
 pub fn groups_off_in(l: Lang) -> &'static str { match l { Lang::En => "Hidden projects are switched off on this server: everyone sees every project, and groups cannot change.", Lang::De => "Verborgene Projekte sind auf diesem Server ausgeschaltet: Alle sehen jedes Projekt, und Gruppen lassen sich nicht ändern." } }
@@ -9810,6 +9812,8 @@ pub fn groups_sees_not() -> &'static str { groups_sees_not_in(lang()) }
 #[allow(unused_variables)]
 pub fn groups_sees_some_in<T0: std::fmt::Display, T1: std::fmt::Display>(l: Lang, v_count: T0, v_total: T1) -> String { match l { Lang::En => [v_count.to_string(), " of ".to_string(), v_total.to_string(), " projects".to_string()].concat(), Lang::De => [v_count.to_string(), " von ".to_string(), v_total.to_string(), " Projekten".to_string()].concat() } }
 pub fn groups_sees_some<T0: std::fmt::Display, T1: std::fmt::Display>(v_count: T0, v_total: T1) -> String { groups_sees_some_in(lang(), v_count, v_total) }
+pub fn groups_send_suggestion_in(l: Lang) -> &'static str { match l { Lang::En => "Send suggestion", Lang::De => "Vorschlag senden" } }
+pub fn groups_send_suggestion() -> &'static str { groups_send_suggestion_in(lang()) }
 pub fn groups_set_chosen_in(l: Lang) -> &'static str { match l { Lang::En => "Set all chosen projects to", Lang::De => "Alle gewählten Projekte setzen auf" } }
 pub fn groups_set_chosen() -> &'static str { groups_set_chosen_in(lang()) }
 #[allow(unused_variables)]
@@ -9841,6 +9845,13 @@ pub fn groups_split_done<T0: std::fmt::Display>(v_count: i64, v_project: T0) -> 
 #[allow(unused_variables)]
 pub fn groups_stays_closed_in<T0: std::fmt::Display>(l: Lang, v_projects: T0) -> String { match l { Lang::En => ["Only workspace owners see ".to_string(), v_projects.to_string(), " now.".to_string()].concat(), Lang::De => [v_projects.to_string(), " sehen jetzt nur noch die Inhaber des Workspace.".to_string()].concat() } }
 pub fn groups_stays_closed<T0: std::fmt::Display>(v_projects: T0) -> String { groups_stays_closed_in(lang(), v_projects) }
+pub fn groups_suggestion_in(l: Lang) -> &'static str { match l { Lang::En => "Suggest a change", Lang::De => "Änderung vorschlagen" } }
+pub fn groups_suggestion() -> &'static str { groups_suggestion_in(lang()) }
+pub fn groups_suggestion_first_in(l: Lang) -> &'static str { match l { Lang::En => "Send your suggestion or discard it first.", Lang::De => "Sende deinen Vorschlag oder verwirf ihn zuerst." } }
+pub fn groups_suggestion_first() -> &'static str { groups_suggestion_first_in(lang()) }
+#[allow(unused_variables)]
+pub fn groups_suggestion_sent_in<T0: std::fmt::Display>(l: Lang, v_name: T0) -> String { match l { Lang::En => ["Suggestion sent to ".to_string(), v_name.to_string(), ".".to_string()].concat(), Lang::De => ["Vorschlag an ".to_string(), v_name.to_string(), " gesendet.".to_string()].concat() } }
+pub fn groups_suggestion_sent<T0: std::fmt::Display>(v_name: T0) -> String { groups_suggestion_sent_in(lang(), v_name) }
 pub fn groups_tab_projects_in(l: Lang) -> &'static str { match l { Lang::En => "All projects", Lang::De => "Alle Projekte" } }
 pub fn groups_tab_projects() -> &'static str { groups_tab_projects_in(lang()) }
 pub fn groups_tab_who_in(l: Lang) -> &'static str { match l { Lang::En => "Who sees what", Lang::De => "Wer sieht was" } }

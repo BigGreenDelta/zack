@@ -3,6 +3,7 @@ import { Link } from "@tanstack/react-router";
 import { compareText } from "@zack/i18n";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { InvitationsDialog } from "../access/Invitations";
+import { useRights } from "../groups/rights";
 import { useLanguage, useT } from "../i18n";
 import { opQuery } from "../lib/api";
 import { useAreaOn } from "../shell/areas";
@@ -594,13 +595,14 @@ function TaskLine({
   const projects = useProjects();
   const me = useMe();
   const ref = useRef<HTMLButtonElement>(null);
+  const lifts = useRights().mayEdit(task.project) && me.kind === "human";
   useEffect(() => {
-    if (ref.current && me.kind === "human")
+    if (ref.current && lifts)
       return bindTaskDrag(ref.current, task, {
         current: multi?.current,
         members: multi?.ids.has(task.num) ? multi.selected : undefined,
       });
-  }, [task, me.kind, multi]);
+  }, [task, lifts, multi]);
   const project = task.project ? projects.bySlug.get(task.project) : undefined;
   const blocker = blockerText(t, task);
   return (

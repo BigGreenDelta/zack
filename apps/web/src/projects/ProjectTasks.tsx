@@ -6,6 +6,7 @@ import {
 import { useId, useRef, useState } from "react";
 import { useTaskFields } from "../fields/data";
 import { usableFieldSearch } from "../fields/filters";
+import { useRights } from "../groups/rights";
 import { useT } from "../i18n";
 import { useShortcut } from "../keyboard/registry";
 import { opKey } from "../lib/api";
@@ -219,6 +220,7 @@ function ProductTaskSides({
 }) {
   const t = useT();
   const me = useMe();
+  const { mayEdit } = useRights();
   const [active, setActive] = useState<Side>(
     project.focus ??
       (groups.some((group) => group.tasks.some((task) => task.side === "sales"))
@@ -242,6 +244,7 @@ function ProductTaskSides({
     (filters.status === "done" && filters.ordnung !== "faellig");
   const editable = (task: Pick<TaskCard, "status" | "project">) =>
     me.kind === "human" &&
+    mayEdit(task.project) &&
     task.status !== "trash" &&
     task.project !== null &&
     bySlug.get(task.project)?.project.tier === "produkt";
@@ -464,7 +467,11 @@ function ProductTaskSides({
                       )}
                     </span>
                   }
-                  footer={<AddTask project={project.slug} side={side} />}
+                  footer={
+                    mayEdit(project.slug) && (
+                      <AddTask project={project.slug} side={side} />
+                    )
+                  }
                 />
               </div>
             </section>

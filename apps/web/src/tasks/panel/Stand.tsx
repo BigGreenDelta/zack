@@ -34,7 +34,13 @@ export const hasStand = (task: TaskDetail) =>
  * whoever carries on (mostly written by agents). Without one it is a single
  * quiet line that says what it is; with one it reads like a card.
  */
-export function TaskStand({ task }: { task: TaskDetail }) {
+export function TaskStand({
+  task,
+  readOnly = false,
+}: {
+  task: TaskDetail;
+  readOnly?: boolean;
+}) {
   const t = useT();
   const language = useLanguage();
   const client = useQueryClient();
@@ -199,15 +205,17 @@ export function TaskStand({ task }: { task: TaskDetail }) {
                 )}
               </button>
             )}
-            <button
-              type="button"
-              onClick={begin}
-              aria-label={t("webTasks.standRevise")}
-              title={t("webTasks.standRevise")}
-              className={tool}
-            >
-              <IconPencil size={14} />
-            </button>
+            {!readOnly && (
+              <button
+                type="button"
+                onClick={begin}
+                aria-label={t("webTasks.standRevise")}
+                title={t("webTasks.standRevise")}
+                className={tool}
+              >
+                <IconPencil size={14} />
+              </button>
+            )}
           </span>
         )}
       </div>

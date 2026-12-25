@@ -1,6 +1,7 @@
 import { parseNaturalDate } from "@zack/core/parse-date";
 import { Command } from "cmdk";
 import { type ReactNode, useMemo, useState } from "react";
+import { useRights } from "../groups/rights";
 import { type PlainKey, useLanguage, useT } from "../i18n";
 import { useActors, useMe, useProjects } from "../shell/data";
 import { useShell } from "../shell/shell-state";
@@ -99,6 +100,7 @@ export function usePickerOptions(
   const actors = useActors();
   const { tree, bySlug, hue } = useProjects();
   const me = useMe();
+  const { mayEdit } = useRights();
   return useMemo(() => {
     switch (kind) {
       case "assignee": {
@@ -151,7 +153,10 @@ export function usePickerOptions(
               })),
             ]),
           ),
-        ];
+        ].filter(
+          ({ value }) =>
+            value === NONE || value === values.project || mayEdit(value),
+        );
       case "side": {
         const product = values.project
           ? bySlug.get(values.project)?.tier === "produkt"
@@ -221,7 +226,18 @@ export function usePickerOptions(
         ];
       }
     }
-  }, [kind, values, actors, tree, bySlug, hue, me.handle, t, language]);
+  }, [
+    kind,
+    values,
+    actors,
+    tree,
+    bySlug,
+    hue,
+    me.handle,
+    t,
+    language,
+    mayEdit,
+  ]);
 }
 
 export function currentValue(kind: FieldKind, values: PickerValues): string {

@@ -3,6 +3,7 @@ import {
   dropTargetForElements,
 } from "@atlaskit/pragmatic-drag-and-drop/element/adapter";
 import { useEffect, useRef, useState } from "react";
+import { useRights } from "../groups/rights";
 import { useProjects } from "../shell/data";
 import type { Project } from "../tasks/model";
 import { dropClass } from "../tasks/task-drag";
@@ -13,6 +14,7 @@ export function useProjectDrag(project: Project) {
   const ref = useRef<HTMLDivElement>(null);
   const { bySlug, list } = useProjects();
   const { move } = useProjectActions();
+  const admin = useRights().mayAdmin(project);
   const [over, setOver] = useState<Placement | "refused" | null>(null);
   const [held, setHeld] = useState(false);
   useEffect(() => {
@@ -21,6 +23,7 @@ export function useProjectDrag(project: Project) {
     const source = draggable({
       element,
       canDrag: ({ input }) =>
+        admin &&
         canLiftProject(project.id) &&
         !document
           .elementFromPoint(input.clientX, input.clientY)
@@ -64,7 +67,7 @@ export function useProjectDrag(project: Project) {
       source();
       stop();
     };
-  }, [project, bySlug, list, move]);
+  }, [project, bySlug, list, move, admin]);
   return {
     ref,
     style: held

@@ -566,5 +566,25 @@
   "groups.staysClosed": {
     "en": "Only workspace owners see {projects} now.",
     "de": "{projects} sehen jetzt nur noch die Inhaber des Workspace."
+  },
+  "groups.noneForYou": {
+    "en": "You see a project here once someone shares it with you.",
+    "de": "Hier steht ein Projekt, sobald es jemand mit dir teilt."
+  },
+  "groups.suggestion": {
+    "en": "Suggest a change",
+    "de": "Änderung vorschlagen"
+  },
+  "groups.sendSuggestion": {
+    "en": "Send suggestion",
+    "de": "Vorschlag senden"
+  },
+  "groups.suggestionSent": {
+    "en": "Suggestion sent to {name}.",
+    "de": "Vorschlag an {name} gesendet."
+  },
+  "groups.suggestionFirst": {
+    "en": "Send your suggestion or discard it first.",
+    "de": "Sende deinen Vorschlag oder verwirf ihn zuerst."
   }
 }

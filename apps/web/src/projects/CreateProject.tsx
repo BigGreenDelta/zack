@@ -2,6 +2,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import { fieldLimits } from "@zack/core/text-limits";
 import { useEffect, useState } from "react";
+import { useRights } from "../groups/rights";
 import { useLanguage, useT } from "../i18n";
 import { ApiError, errorText } from "../lib/api";
 import { useInstanceTickets } from "../lib/draft";
@@ -32,6 +33,7 @@ function Existing({
   const t = useT();
   const actions = useProjectActions();
   const navigate = useNavigate();
+  const { mayAdmin } = useRights();
   return (
     <div
       role="status"
@@ -49,15 +51,17 @@ function Existing({
             })}
       </span>
       {project.archivedAt ? (
-        <Button
-          size="sm"
-          onClick={() => {
-            onDone();
-            void actions.restore(project).catch(() => {});
-          }}
-        >
-          {t("webViews.restore")}
-        </Button>
+        mayAdmin(project) && (
+          <Button
+            size="sm"
+            onClick={() => {
+              onDone();
+              void actions.restore(project).catch(() => {});
+            }}
+          >
+            {t("webViews.restore")}
+          </Button>
+        )
       ) : (
         <Button
           size="sm"

@@ -1,6 +1,7 @@
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { compareText, type Language, t as translate } from "@zack/i18n";
 import { useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useRights } from "../groups/rights";
 import { type PlainKey, useLanguage, useT } from "../i18n";
 import { useShortcut } from "../keyboard/registry";
 import { useActors, useMe, useProjects } from "../shell/data";
@@ -105,6 +106,7 @@ export function TableView({ filter, empty, emptyHint }: ViewProps) {
   const actors = useActors();
   const projects = useProjects();
   const me = useMe();
+  const { mayEdit } = useRights();
   const openTask = useOpenTask();
   const [sort, setSort] = useState<Sort>(null);
   const [compare, setCompare] = useState<CompareKey>("status");
@@ -513,7 +515,7 @@ export function TableView({ filter, empty, emptyHint }: ViewProps) {
                   onContextMenu={(event) => multi.contextMenu(event, task.num)}
                   aria-selected={isSelected}
                   ref={(element) =>
-                    element && me.kind === "human"
+                    element && me.kind === "human" && mayEdit(task.project)
                       ? bindTaskDrag(element, task, {
                           touch: false,
                           current: multi?.current,

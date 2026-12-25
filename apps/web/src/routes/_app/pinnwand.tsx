@@ -1,6 +1,7 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { t as translate } from "@zack/i18n";
 import { useState } from "react";
+import { useRights } from "../../groups/rights";
 import { useLanguage, useT } from "../../i18n";
 import { useShortcut } from "../../keyboard/registry";
 import { opQuery } from "../../lib/api";
@@ -128,7 +129,8 @@ function Card({
   const language = useLanguage();
   const t = useT();
   const multi = useListSelection();
-  const human = useMe().kind === "human";
+  const edits = useRights().mayEdit(task.project);
+  const human = useMe().kind === "human" && edits;
   const [menu, setMenu] = useState<"menu" | "sheet" | null>(null);
   const blocker = blockerText(t, task);
   const projects = useProjects();
@@ -239,14 +241,16 @@ function Card({
           <RowMenuContext.Provider value={{ menu, setMenu }}>
             <TaskRowMenu task={task} onOpen={(card) => openTask(card.num)} />
           </RowMenuContext.Provider>
-          <Button
-            variant="secondary"
-            size="md"
-            className="max-sm:h-11 max-sm:px-5 pointer-coarse:h-11 pointer-coarse:px-5"
-            onClick={() => void actions.claim(task)}
-          >
-            {t("webRoutes.pinboardClaim")}
-          </Button>
+          {edits && (
+            <Button
+              variant="secondary"
+              size="md"
+              className="max-sm:h-11 max-sm:px-5 pointer-coarse:h-11 pointer-coarse:px-5"
+              onClick={() => void actions.claim(task)}
+            >
+              {t("webRoutes.pinboardClaim")}
+            </Button>
+          )}
         </div>
       </div>
     </div>

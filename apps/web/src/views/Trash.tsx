@@ -1,5 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useId, useRef, useState } from "react";
+import { useRights } from "../groups/rights";
 import { useLanguage, useT } from "../i18n";
 import { useShortcut } from "../keyboard/registry";
 import { opQuery } from "../lib/api";
@@ -124,7 +125,7 @@ function TrashRow({ task }: { task: TaskCard }) {
   // Errors are shown as a toast by the action runner.
   const restore = (status: "backlog" | "todo") =>
     void actions.restore(task, "", status).catch(() => undefined);
-  const buttons = (
+  const buttons = useRights().mayEdit(task.project) && (
     <>
       <Button
         size="sm"

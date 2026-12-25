@@ -1,6 +1,8 @@
 import { useMemo } from "react";
+import { useT } from "../i18n";
 import { useMe, useProjects } from "../shell/data";
 import type { Project } from "../tasks/model";
+import { toast } from "../ui/Toast";
 import { levels } from "./model";
 
 type Leveled = Pick<Project, "level">;
@@ -37,4 +39,18 @@ export function useRights() {
         reaches(project, "admin"),
     };
   }, [me, bySlug, byId]);
+}
+
+/**
+ * For keys, which have no button that could be missing: true, and said so,
+ * when the task may only be read.
+ */
+export function useViewOnly() {
+  const { mayEdit } = useRights();
+  const t = useT();
+  return (task: { project: string | null }) => {
+    if (mayEdit(task.project)) return false;
+    toast(t("groups.viewOnly"));
+    return true;
+  };
 }
