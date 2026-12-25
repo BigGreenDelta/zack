@@ -17,6 +17,7 @@ describe.skipIf(!url)("identity on shared connections", () => {
   const name = `zack_pool_${randomUUID().replaceAll("-", "")}`;
   const admin = url ? postgres(url, { max: 1 }) : undefined;
   let connection: ReturnType<typeof createDb>;
+  let boss: Actor;
   let people: Actor[];
   const ctx = (actor: Actor): OpContext => ({
     db: connection.db,
@@ -31,7 +32,7 @@ describe.skipIf(!url)("identity on shared connections", () => {
     target.pathname = `/${name}`;
     connection = createDb(target.href);
     await connection.migrate();
-    const [boss, ...rest] = await connection.db
+    const [first, ...rest] = await connection.db
       .insert(s.actor)
       .values(
         ["boss", "ada", "ben", "cleo"].map((handle, index) => ({
@@ -42,6 +43,7 @@ describe.skipIf(!url)("identity on shared connections", () => {
         })),
       )
       .returning();
+    boss = first;
     people = rest;
     for (const person of people) {
       await callOp(ctx(boss), "project.create", {
@@ -137,6 +139,24 @@ describe.skipIf(!url)("identity on shared connections", () => {
     expect(seen.filter((row) => !row.clean || row.actor || row.hidden)).toEqual(
       [],
     );
+  });
+
+  it("refuses a deletion that would open an idea, and its preview", async () => {
+    const [ada] = people;
+    await callOp(ctx(ada), "idea.create", {
+      title: "Secret plan",
+      summary: "Only for this room.",
+      project: "room-ada",
+      owner: "ada",
+    } as never);
+    for (const dryRun of [true, false])
+      await expect(
+        callOp(ctx(boss), "project.delete", {
+          slug: "room-ada",
+          content: "delete",
+          dryRun,
+        }),
+      ).rejects.toThrow("would open content of a closed project");
   });
 
   it("answers nothing to the limited role without a person", async () => {

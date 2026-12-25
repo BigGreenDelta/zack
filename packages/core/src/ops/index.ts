@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { requireAccess } from "../access.ts";
+import { keepClosed } from "../acl/deletions.ts";
 import { actAs, readAs } from "../acl/identity.ts";
 import { namespaceArea } from "../area-definitions.ts";
 import { areaDisabled, isAreaOn, readAreas } from "../areas.ts";
@@ -351,8 +352,24 @@ export async function invokeOpWithEvents(
         const run = async (tx: OpContext["db"]) => {
           const audit = new Audit(tx, identity(now.toISOString()), desktop);
           const session = await writingSession({ ...opContext, db: tx });
-          const data = await actAs<unknown>({ ...opContext, db: tx }, () =>
-            operation.run({ ...opContext, db: tx, audit }, input),
+          const data = await keepClosed<unknown>(
+            tx,
+            operation,
+            input,
+            (db, input, trial) =>
+              actAs<unknown>({ ...opContext, db }, () =>
+                operation.run(
+                  trial
+                    ? {
+                        ...opContext,
+                        db,
+                        audit: new Audit(db, identity(now.toISOString())),
+                        afterCommit: [],
+                      }
+                    : { ...opContext, db, audit },
+                  input,
+                ),
+              ),
           );
           // Scheduler runs and upkeep never count as a project being worked on.
           if (ctx.via !== "system" && name !== "sweep" && name !== "doc.upkeep")

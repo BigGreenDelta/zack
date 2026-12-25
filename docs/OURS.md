@@ -39,10 +39,13 @@ PostgreSQL itself hides projects from people and agents who may not see them. No
 - A project without a group is open to everyone. A subproject's own groups replace its parent's. The workspace owner sees everything.
 - The rules follow foreign keys. A new table is covered at the next start if it has a primary key of one column and a key of one column to a project, task, page or another covered table. A reference kept as text is not covered: add it in `install.ts`.
 - Two tables that refer to each other stop the start with "circular keys". Add one of the two keys to `pointers` in `install.ts`.
+- A deletion is refused when it would open something: a row that outlives its closed project or asset would belong to nothing, so everyone could read it. The refusal names what to move first (`packages/core/src/acl/deletions.ts`). Which rows, the foreign keys say: a new table is covered too. Tables whose rows may stay behind are listed as `personal` and `derived` in `install.ts`.
+- An answer never carries the id of a hidden record another one points at: the columns in `pointers` come back as null.
 - The rules add two columns to the author's `event` table, `acl_refs` and `acl_projects`.
-- The database login must be a superuser, as in the usual container. Otherwise the start stops and prints the statements a superuser has to run once.
+- The database login must be a superuser, as in the usual container. Otherwise the start stops and prints the statements a superuser has to run once. They count for one database, not for the whole server: after a restore into a new database, run them there again.
 - `ZACK_ACL=off` starts without the rules, as an emergency exit. It refuses to start while a group or an agent with projects of its own exists.
 - An image from before the rules still starts on the same database, but it shows every project to everyone.
+- A start with nothing to migrate replaces the rules in one step, so another server on the same database keeps working. A start that migrates takes them off first: stop the other server before it.
 - Before you restore a dump on a new server, run `create role zack_member nologin;`.
 
 ## Merge a release from the author
