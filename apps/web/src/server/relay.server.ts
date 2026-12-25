@@ -105,7 +105,7 @@ export function configuredOrigin() {
   return configured ? URL.parse(configured)?.origin : undefined;
 }
 
-async function identify(request: Request, db: Db): Promise<Identity> {
+export async function identify(request: Request, db: Db): Promise<Identity> {
   const header = request.headers.get("authorization");
   const [, scheme, token] = /^(Bearer|DPoP) (\S+)$/i.exec(header ?? "") ?? [];
   const via = header

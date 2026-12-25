@@ -76,6 +76,7 @@ import { Route as SkillsTeamSplatRouteImport } from './routes/skills.team.$'
 import { Route as SkillsZackSplatRouteImport } from './routes/skills.zack.$'
 import { Route as ApiV1CrmSplatRouteImport } from './routes/api/v1/crm.$'
 import { Route as ApiV1FilesIdRouteImport } from './routes/api/v1/files/$id'
+import { Route as ApiV1LineSplatRouteImport } from './routes/api/v1/line.$'
 import { Route as ApiV1OpNameRouteImport } from './routes/api/v1/op/$name'
 import { Route as ApiV1RelaySplatRouteImport } from './routes/api/v1/relay.$'
 
@@ -418,6 +419,11 @@ const ApiV1FilesIdRoute = ApiV1FilesIdRouteImport.update({
   path: '/$id',
   getParentRoute: () => ApiV1FilesRoute,
 } as any)
+const ApiV1LineSplatRoute = ApiV1LineSplatRouteImport.update({
+  id: '/api/v1/line/$',
+  path: '/api/v1/line/$',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const ApiV1OpNameRoute = ApiV1OpNameRouteImport.update({
   id: '/api/v1/op/$name',
   path: '/api/v1/op/$name',
@@ -496,6 +502,7 @@ export interface FileRoutesByFullPath {
   '/wiki/': typeof AppWikiIndexRoute
   '/api/v1/crm/$': typeof ApiV1CrmSplatRoute
   '/api/v1/files/$id': typeof ApiV1FilesIdRoute
+  '/api/v1/line/$': typeof ApiV1LineSplatRoute
   '/api/v1/op/$name': typeof ApiV1OpNameRoute
   '/api/v1/relay/$': typeof ApiV1RelaySplatRoute
 }
@@ -566,6 +573,7 @@ export interface FileRoutesByTo {
   '/wiki': typeof AppWikiIndexRoute
   '/api/v1/crm/$': typeof ApiV1CrmSplatRoute
   '/api/v1/files/$id': typeof ApiV1FilesIdRoute
+  '/api/v1/line/$': typeof ApiV1LineSplatRoute
   '/api/v1/op/$name': typeof ApiV1OpNameRoute
   '/api/v1/relay/$': typeof ApiV1RelaySplatRoute
 }
@@ -638,6 +646,7 @@ export interface FileRoutesById {
   '/_app/wiki/': typeof AppWikiIndexRoute
   '/api/v1/crm/$': typeof ApiV1CrmSplatRoute
   '/api/v1/files/$id': typeof ApiV1FilesIdRoute
+  '/api/v1/line/$': typeof ApiV1LineSplatRoute
   '/api/v1/op/$name': typeof ApiV1OpNameRoute
   '/api/v1/relay/$': typeof ApiV1RelaySplatRoute
 }
@@ -710,6 +719,7 @@ export interface FileRouteTypes {
     | '/wiki/'
     | '/api/v1/crm/$'
     | '/api/v1/files/$id'
+    | '/api/v1/line/$'
     | '/api/v1/op/$name'
     | '/api/v1/relay/$'
   fileRoutesByTo: FileRoutesByTo
@@ -780,6 +790,7 @@ export interface FileRouteTypes {
     | '/wiki'
     | '/api/v1/crm/$'
     | '/api/v1/files/$id'
+    | '/api/v1/line/$'
     | '/api/v1/op/$name'
     | '/api/v1/relay/$'
   id:
@@ -851,6 +862,7 @@ export interface FileRouteTypes {
     | '/_app/wiki/'
     | '/api/v1/crm/$'
     | '/api/v1/files/$id'
+    | '/api/v1/line/$'
     | '/api/v1/op/$name'
     | '/api/v1/relay/$'
   fileRoutesById: FileRoutesById
@@ -895,6 +907,7 @@ export interface RootRouteChildren {
   SkillsTeamSplatRoute: typeof SkillsTeamSplatRoute
   SkillsZackSplatRoute: typeof SkillsZackSplatRoute
   ApiV1CrmSplatRoute: typeof ApiV1CrmSplatRoute
+  ApiV1LineSplatRoute: typeof ApiV1LineSplatRoute
   ApiV1OpNameRoute: typeof ApiV1OpNameRoute
   ApiV1RelaySplatRoute: typeof ApiV1RelaySplatRoute
 }
@@ -1370,6 +1383,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ApiV1FilesIdRouteImport
       parentRoute: typeof ApiV1FilesRoute
     }
+    '/api/v1/line/$': {
+      id: '/api/v1/line/$'
+      path: '/api/v1/line/$'
+      fullPath: '/api/v1/line/$'
+      preLoaderRoute: typeof ApiV1LineSplatRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/api/v1/op/$name': {
       id: '/api/v1/op/$name'
       path: '/api/v1/op/$name'
@@ -1545,6 +1565,7 @@ const rootRouteChildren: RootRouteChildren = {
   SkillsTeamSplatRoute: SkillsTeamSplatRoute,
   SkillsZackSplatRoute: SkillsZackSplatRoute,
   ApiV1CrmSplatRoute: ApiV1CrmSplatRoute,
+  ApiV1LineSplatRoute: ApiV1LineSplatRoute,
   ApiV1OpNameRoute: ApiV1OpNameRoute,
   ApiV1RelaySplatRoute: ApiV1RelaySplatRoute,
 }
