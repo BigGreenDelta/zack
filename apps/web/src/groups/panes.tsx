@@ -33,11 +33,14 @@ export function ListButton({
   current,
   title,
   detail,
+  mark,
   onClick,
 }: {
   current: boolean;
   title: string;
   detail: string;
+  /** A short word after the title. */
+  mark?: string;
   onClick: () => void;
 }) {
   return (
@@ -53,6 +56,11 @@ export function ListButton({
       <span className="min-w-0">
         <span className="block truncate text-body font-medium text-text">
           {title}
+          {mark && (
+            <span className="ml-1.5 text-meta font-normal text-text-2">
+              {mark}
+            </span>
+          )}
         </span>
         <span className="block truncate text-meta text-text-2">{detail}</span>
       </span>

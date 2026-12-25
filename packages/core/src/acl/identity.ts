@@ -1,9 +1,9 @@
 import { is, sql } from "drizzle-orm";
 import { PgTransaction } from "drizzle-orm/pg-core";
 import { type Db, resultRows } from "../db/index.ts";
-import { OpError } from "../errors.ts";
 import type { OpContext } from "../ops/define.ts";
 import { memberRole, pointerFields } from "./install.ts";
+import { needsLevel } from "./words.ts";
 
 /** The handles `readAs` gives out. */
 const inside = new WeakSet<Db>();
@@ -20,11 +20,14 @@ const searches = new Set(["search"]);
 const unlimited = (ctx: Who) =>
   ctx.via === "system" || process.env.ZACK_ACL === "off";
 
-async function enter(tx: Db, ctx: Who, path = "public") {
+async function enter(tx: Db, ctx: Who, path = "public", reading = false) {
   const names = [
     "zack.actor",
     "zack.hidden",
     "zack.locked",
+    "zack.fixed",
+    "zack.known",
+    "zack.free",
     "zack.outside",
     "search_path",
   ];
@@ -43,7 +46,7 @@ async function enter(tx: Db, ctx: Who, path = "public") {
   );
   const [entered] = resultRows<{ role: string }>(
     await tx.execute(
-      sql`select set_config('role', case when acl.enter(${ctx.actor.id}::uuid) then ${memberRole} when ${process.env.ZACK_ACL === "always"} then ${memberRole} else 'none' end, true) as role, set_config('search_path', ${path}, true)`,
+      sql`select set_config('role', case when acl.enter(${ctx.actor.id}::uuid, ${reading || !!before?.["zack.known"]}) then ${memberRole} when ${process.env.ZACK_ACL === "always"} then ${memberRole} else 'none' end, true) as role, set_config('search_path', ${path}, true)`,
     ),
   );
   const leave = () =>
@@ -135,21 +138,28 @@ async function conceal<T>(db: Db, answer: T): Promise<T> {
   return copy(answer) as T;
 }
 
-function explain(error: unknown): unknown {
+/** What a rule of the database refused, in words: which level, and who gives it. */
+function explain(ctx: Who, error: unknown): unknown {
   const cause =
     error && typeof error === "object" && "cause" in error
       ? error.cause
       : error;
-  return cause &&
-    typeof cause === "object" &&
-    "code" in cause &&
-    cause.code === "42501"
-    ? new OpError(
-        "forbidden",
-        "You cannot change this here.",
-        "Choose a project you may edit, or ask a workspace owner for access.",
-      )
-    : error;
+  if (
+    !cause ||
+    typeof cause !== "object" ||
+    !("code" in cause) ||
+    cause.code !== "42501"
+  )
+    return error;
+  const reason = "message" in cause ? String(cause.message) : "";
+  if (reason.includes('policy for table "project"'))
+    return needsLevel("create", ctx.actor);
+  return needsLevel(
+    reason === "acl: admin" || reason.includes('for table "ours_task_field"')
+      ? "admin"
+      : "edit",
+    ctx.actor,
+  );
 }
 
 /** Operations that change who may see which project. */
@@ -212,7 +222,7 @@ export async function actAs<T>(ctx: Who, run: () => Promise<T>): Promise<T> {
   } catch (error) {
     // A failed statement rolls the settings back with the transaction.
     await leave().catch(() => undefined);
-    throw explain(error);
+    throw explain(ctx, error);
   }
 }
 
@@ -238,7 +248,7 @@ export async function readAs<T>(
   if (process.env.ZACK_ACL !== "always") {
     const [row] = resultRows<{ limited: boolean }>(
       await ctx.db.execute(
-        sql`select acl.enter(${ctx.actor.id}::uuid) as limited`,
+        sql`select not acl.free(${ctx.actor.id}::uuid) as limited`,
       ),
     );
     if (row?.limited === false) return run(ctx.db, undefined);
@@ -254,6 +264,7 @@ export async function readAs<T>(
             tx,
             ctx,
             searches.has(name) ? "acl_read, public" : "public",
+            true,
           );
           current = tx;
           await new Promise<void>((resolve) => {
@@ -288,7 +299,7 @@ export async function readAs<T>(
     });
     return await conceal(db, result);
   } catch (error) {
-    throw explain(error);
+    throw explain(ctx, error);
   } finally {
     await close();
   }

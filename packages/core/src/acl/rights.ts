@@ -88,7 +88,7 @@ async function names(db: Db, ids: string[]) {
  * Runs after every write, with the full role. If the write changed who may see
  * what (the triggers `acl_rights` and `acl_opened` in install.ts know), it
  * - refuses to open a closed project, or content of one, without a second yes,
- * - leaves every other change of who sees a project to the workspace owner, and
+ * - leaves a move that changes who sees a project to the workspace owner, and
  * - ends the open streams and waits of the people it concerns.
  */
 export async function settleRights(
@@ -102,7 +102,7 @@ export async function settleRights(
   const { db } = ctx;
   const [state] = resultRows<{ before: string; moved: string }>(
     await db.execute(
-      sql`select coalesce(current_setting('zack.rights', true), '') as before, coalesce(current_setting('zack.opened', true), '') as moved`,
+      sql`select coalesce(current_setting('zack.rights', true), '') as before, acl.opened() as moved`,
     ),
   );
   if (!state.before && !state.moved) return;
@@ -111,7 +111,7 @@ export async function settleRights(
   >(
     await db.execute(sql`with b as (select unnest(nullif(${state.before}, '')::text[]) x), a as (select unnest(acl.rights()) x where ${state.before} <> '')
       select array(select x from b except select x from a) as gone, array(select x from a except select x from b) as came,
-        array(select unnest(nullif(${state.moved}, '')::text[])) as left, set_config('zack.rights', '', true), set_config('zack.opened', '', true)`),
+        array(select unnest(nullif(${state.moved}, '')::text[])) as left, set_config('zack.rights', '', true)`),
   );
   const opened = gone
     .filter((x) => x.startsWith("closed:"))
@@ -152,23 +152,25 @@ export async function settleRights(
     );
   }
   // "<person>:<project>:0" stands for someone who does not see the project.
-  const seen = [...gone, ...came]
+  const changed = [...gone, ...came]
     .map((x) => x.split(":"))
-    .filter(([who, , level]) => who !== "closed" && level === "0");
-  if (seen.length && !inPerson) {
+    .filter(([who]) => who !== "closed");
+  // Setting a group's level was checked where it is done (ops/groups.ts).
+  if (changed.length && !inPerson && op !== "group.project") {
     // An agent's own projects are its person's choice, and a subproject comes
-    // with its parent: only what other people see is for the owner.
+    // with its parent: only what other people may do counts here.
     const human = new Set(
       resultRows<{ id: string }>(
         await db.execute(sql`select id from actor where kind = 'human'`),
       ).map(({ id }) => id),
     );
-    const moved = seen.filter(([who]) => human.has(who)).map(([, id]) => id);
-    const projects = moved.length ? await names(db, [...new Set(moved)]) : [];
-    if (projects.length)
+    const moved = changed
+      .filter(([who, , level]) => human.has(who) && level === "0")
+      .map(([, id]) => id);
+    if (moved.length)
       throw new OpError(
         "forbidden",
-        `Only a workspace owner may change who sees ${projects.join(", ")}.`,
+        `Only a workspace owner may change who sees ${(await names(db, [...new Set(moved)])).join(", ")}.`,
         "Other people see the place it would move to. Ask a workspace owner to move it.",
       );
   }

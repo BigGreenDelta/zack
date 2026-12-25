@@ -2,6 +2,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { formatDate } from "@zack/i18n";
 import { type FormEvent, useEffect, useState } from "react";
+import { useMayEditIn, useRights } from "../groups/rights";
 import { type Language, type PlainKey, useLanguage, useT } from "../i18n";
 import { errorText, op, opKey } from "../lib/api";
 import { inputLimit } from "../lib/limits";
@@ -48,12 +49,17 @@ export function DocMemoryTop({ doc }: { doc: DocDetail }) {
   const { byHandle } = useActors();
   const { list: projects } = useProjects();
 
+  const { mayEdit } = useRights();
+  const edits = useMayEditIn(doc.project);
+  const targets = projects.filter((p) => mayEdit(p.slug));
   const [busy, setBusy] = useState<string | null>(null);
   const [editingStand, setEditingStand] = useState(false);
   const [standDraft, setStandDraft] = useState(doc.standMd ?? "");
   const [editingNotes, setEditingNotes] = useState(false);
   const [notesDraft, setNotesDraft] = useState(doc.agentNotes ?? "");
-  const [runProject, setRunProject] = useState(doc.project ?? "");
+  const [runProject, setRunProject] = useState(
+    edits ? (doc.project ?? "") : (targets[0]?.slug ?? ""),
+  );
 
   useEffect(() => {
     setStandDraft(doc.standMd ?? "");
@@ -157,7 +163,7 @@ export function DocMemoryTop({ doc }: { doc: DocDetail }) {
           </span>
         )}
         {doc.fixed && <Chip>{t("webWiki.festAgentenSchlagenNur")}</Chip>}
-        {!doc.draft && (
+        {!doc.draft && edits && (
           <button
             type="button"
             disabled={busy !== null}
@@ -189,37 +195,39 @@ export function DocMemoryTop({ doc }: { doc: DocDetail }) {
           <span className="min-w-0 flex-1 text-text">
             {t("webWiki.entwurfErscheintErstNach")}
           </span>
-          <span className="flex gap-1.5">
-            <Button
-              size="sm"
-              variant="primary"
-              disabled={busy !== null}
-              onClick={() =>
-                void runAction(
-                  "approve",
-                  () => op("doc.verify", { slug: doc.slug }),
-                  t("webWiki.pageApproved"),
-                )
-              }
-            >
-              {t("webWiki.freigeben")}
-            </Button>
-            <Button
-              size="sm"
-              variant="ghost"
-              disabled={busy !== null}
-              onClick={() =>
-                void runAction(
-                  "reject",
-                  () => op("doc.archive", { slug: doc.slug }),
-                  t("webWiki.draftDiscarded"),
-                  () => void navigate({ to: "/wiki" }),
-                )
-              }
-            >
-              {t("webWiki.verwerfen")}
-            </Button>
-          </span>
+          {edits && (
+            <span className="flex gap-1.5">
+              <Button
+                size="sm"
+                variant="primary"
+                disabled={busy !== null}
+                onClick={() =>
+                  void runAction(
+                    "approve",
+                    () => op("doc.verify", { slug: doc.slug }),
+                    t("webWiki.pageApproved"),
+                  )
+                }
+              >
+                {t("webWiki.freigeben")}
+              </Button>
+              <Button
+                size="sm"
+                variant="ghost"
+                disabled={busy !== null}
+                onClick={() =>
+                  void runAction(
+                    "reject",
+                    () => op("doc.archive", { slug: doc.slug }),
+                    t("webWiki.draftDiscarded"),
+                    () => void navigate({ to: "/wiki" }),
+                  )
+                }
+              >
+                {t("webWiki.verwerfen")}
+              </Button>
+            </span>
+          )}
         </div>
       )}
 
@@ -234,24 +242,26 @@ export function DocMemoryTop({ doc }: { doc: DocDetail }) {
               ? t("webWiki.dieseSeiteIstAusgeblendet")
               : t("webWiki.stimmtDieserStandNoch")}
           </span>
-          <Button
-            size="sm"
-            variant="primary"
-            disabled={busy !== null}
-            onClick={() =>
-              void runAction(
-                "verify",
-                () => op("doc.verify", { slug: doc.slug }),
-                doc.faded
-                  ? t("webWiki.pageShown")
-                  : t("webWiki.summaryConfirmed"),
-              )
-            }
-          >
-            {doc.faded
-              ? t("webWiki.wiederEinblenden")
-              : t("webWiki.stimmtNoch")}
-          </Button>
+          {edits && (
+            <Button
+              size="sm"
+              variant="primary"
+              disabled={busy !== null}
+              onClick={() =>
+                void runAction(
+                  "verify",
+                  () => op("doc.verify", { slug: doc.slug }),
+                  doc.faded
+                    ? t("webWiki.pageShown")
+                    : t("webWiki.summaryConfirmed"),
+                )
+              }
+            >
+              {doc.faded
+                ? t("webWiki.wiederEinblenden")
+                : t("webWiki.stimmtNoch")}
+            </Button>
+          )}
         </div>
       )}
 
@@ -304,33 +314,35 @@ export function DocMemoryTop({ doc }: { doc: DocDetail }) {
                 </span>
               )}
             </div>
-            <div className="flex items-center gap-1.5">
-              {!doc.stale && !doc.faded && (
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  disabled={busy !== null}
-                  onClick={() =>
-                    void runAction(
-                      "verify-inline",
-                      () => op("doc.verify", { slug: doc.slug }),
-                      t("webWiki.summaryConfirmed"),
-                    )
-                  }
-                >
-                  {t("webWiki.stimmtNoch")}
-                </Button>
-              )}
-              {!editingStand && (
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  onClick={() => setEditingStand(true)}
-                >
-                  {t("webWiki.bearbeiten")}
-                </Button>
-              )}
-            </div>
+            {edits && (
+              <div className="flex items-center gap-1.5">
+                {!doc.stale && !doc.faded && (
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    disabled={busy !== null}
+                    onClick={() =>
+                      void runAction(
+                        "verify-inline",
+                        () => op("doc.verify", { slug: doc.slug }),
+                        t("webWiki.summaryConfirmed"),
+                      )
+                    }
+                  >
+                    {t("webWiki.stimmtNoch")}
+                  </Button>
+                )}
+                {!editingStand && (
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    onClick={() => setEditingStand(true)}
+                  >
+                    {t("webWiki.bearbeiten")}
+                  </Button>
+                )}
+              </div>
+            )}
           </div>
 
           {editingStand ? (
@@ -444,15 +456,17 @@ export function DocMemoryTop({ doc }: { doc: DocDetail }) {
                     {t("webWiki.nochKeineTechnischenHinweise")}
                   </p>
                 )}
-                <div className="flex justify-end">
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    onClick={() => setEditingNotes(true)}
-                  >
-                    {t("webWiki.bearbeiten")}
-                  </Button>
-                </div>
+                {edits && (
+                  <div className="flex justify-end">
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      onClick={() => setEditingNotes(true)}
+                    >
+                      {t("webWiki.bearbeiten")}
+                    </Button>
+                  </div>
+                )}
               </div>
             )}
           </div>
@@ -477,7 +491,7 @@ export function DocMemoryTop({ doc }: { doc: DocDetail }) {
                 {t("webWiki.wann")} {doc.playbook.whenToUse}
               </p>
             </div>
-            {projects.length > 0 && (
+            {targets.length > 0 && (
               <div className="flex flex-wrap items-center gap-2">
                 <select
                   aria-label={t("webWiki.zielprojektFuerPlaybook")}
@@ -485,7 +499,7 @@ export function DocMemoryTop({ doc }: { doc: DocDetail }) {
                   onChange={(e) => setRunProject(e.target.value)}
                   className="h-9 rounded-[10px] border border-line bg-fill-2 px-2.5 text-meta text-text outline-none focus-visible:outline-solid"
                 >
-                  {projects.map((p) => (
+                  {targets.map((p) => (
                     <option key={p.id} value={p.slug}>
                       {p.name}
                     </option>
@@ -570,6 +584,7 @@ export function DocMemoryBottom({ doc }: { doc: DocDetail }) {
   const t = useT();
   const client = useQueryClient();
   const me = useMe();
+  const edits = useMayEditIn(doc.project);
   const [verlauf, setVerlauf] = useState(doc.verlauf);
   const [olderCount, setOlderCount] = useState(doc.olderVerlaufCount);
   const [loadingOlder, setLoadingOlder] = useState(false);
@@ -630,14 +645,16 @@ export function DocMemoryBottom({ doc }: { doc: DocDetail }) {
           <h2 className="text-eyebrow font-semibold text-text-2">
             {t("webWiki.verlauf2", { value: verlauf.length + olderCount })}
           </h2>
-          <Button
-            size="sm"
-            variant="ghost"
-            icon={<IconPlus size={14} />}
-            onClick={() => setAdding((v) => !v)}
-          >
-            {t("webWiki.eintragHinzufuegen")}
-          </Button>
+          {edits && (
+            <Button
+              size="sm"
+              variant="ghost"
+              icon={<IconPlus size={14} />}
+              onClick={() => setAdding((v) => !v)}
+            >
+              {t("webWiki.eintragHinzufuegen")}
+            </Button>
+          )}
         </div>
 
         {adding && (

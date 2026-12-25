@@ -1,5 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { useMemo, useState } from "react";
+import { useRights } from "../groups/rights";
 import { useLanguage, useT } from "../i18n";
 import { opQuery } from "../lib/api";
 import { useProjects } from "../shell/data";
@@ -56,6 +57,7 @@ export function ArchiveLink({ count }: { count: number }) {
   const [open, setOpen] = useState(false);
   const { bySlug } = useProjects();
   const actions = useWikiActions();
+  const { mayEdit } = useRights();
   const [busy, setBusy] = useState<string | null>(null);
   // Deleting asks once more: the first click arms the row's button.
   const [armed, setArmed] = useState<string | null>(null);
@@ -106,47 +108,51 @@ export function ArchiveLink({ count }: { count: number }) {
                   </span>
                 </span>
               </span>
-              <Button
-                size="sm"
-                variant={armed === doc.slug ? "danger" : "ghost"}
-                disabled={busy !== null}
-                onBlur={() =>
-                  setArmed((slug) => (slug === doc.slug ? null : slug))
-                }
-                onClick={async () => {
-                  if (armed !== doc.slug) {
-                    setArmed(doc.slug);
-                    return;
-                  }
-                  setArmed(null);
-                  setBusy(`delete:${doc.slug}`);
-                  await actions.deletePage(
-                    doc.slug,
-                    doc.title || t("webWiki.ohneTitel"),
-                  );
-                  setBusy(null);
-                }}
-              >
-                {busy === `delete:${doc.slug}`
-                  ? t("webWiki.loeschtGerade")
-                  : armed === doc.slug
-                    ? t("webWiki.endgueltigLoeschen")
-                    : t("webWiki.loeschen")}
-              </Button>
-              <Button
-                size="sm"
-                disabled={busy !== null}
-                onClick={async () => {
-                  setArmed(null);
-                  setBusy(doc.slug);
-                  await actions.restorePage(doc.slug);
-                  setBusy(null);
-                }}
-              >
-                {busy === doc.slug
-                  ? t("webWiki.stelltHer")
-                  : t("webWiki.wiederherstellen")}
-              </Button>
+              {mayEdit(doc.project) && (
+                <>
+                  <Button
+                    size="sm"
+                    variant={armed === doc.slug ? "danger" : "ghost"}
+                    disabled={busy !== null}
+                    onBlur={() =>
+                      setArmed((slug) => (slug === doc.slug ? null : slug))
+                    }
+                    onClick={async () => {
+                      if (armed !== doc.slug) {
+                        setArmed(doc.slug);
+                        return;
+                      }
+                      setArmed(null);
+                      setBusy(`delete:${doc.slug}`);
+                      await actions.deletePage(
+                        doc.slug,
+                        doc.title || t("webWiki.ohneTitel"),
+                      );
+                      setBusy(null);
+                    }}
+                  >
+                    {busy === `delete:${doc.slug}`
+                      ? t("webWiki.loeschtGerade")
+                      : armed === doc.slug
+                        ? t("webWiki.endgueltigLoeschen")
+                        : t("webWiki.loeschen")}
+                  </Button>
+                  <Button
+                    size="sm"
+                    disabled={busy !== null}
+                    onClick={async () => {
+                      setArmed(null);
+                      setBusy(doc.slug);
+                      await actions.restorePage(doc.slug);
+                      setBusy(null);
+                    }}
+                  >
+                    {busy === doc.slug
+                      ? t("webWiki.stelltHer")
+                      : t("webWiki.wiederherstellen")}
+                  </Button>
+                </>
+              )}
             </li>
           ))}
         </ul>

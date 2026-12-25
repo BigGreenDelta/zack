@@ -34,10 +34,28 @@ export async function mayRead(
   subject: Subject,
   id: string,
 ): Promise<boolean> {
+  return may(db, who, subject, id, 1);
+}
+/** Whether this person, or agent, may change one record. */
+export async function mayEdit(
+  db: Db,
+  who: string,
+  subject: Subject,
+  id: string,
+): Promise<boolean> {
+  return may(db, who, subject, id, 2);
+}
+async function may(
+  db: Db,
+  who: string,
+  subject: Subject,
+  id: string,
+  level: 1 | 2,
+) {
   if (off()) return true;
   const [row] = resultRows<{ may: boolean }>(
     await db.execute(
-      sql`select acl.may_read(${who}::uuid, ${subject}, ${id}) as may`,
+      sql`select acl.may(${who}::uuid, ${subject}, ${id}, ${level}) as may`,
     ),
   );
   return row?.may === true;

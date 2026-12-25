@@ -14,6 +14,7 @@ import {
 } from "react";
 import { ComposerFields, unfinishedField } from "../fields/ComposerFields";
 import { useTaskFields, valuesFor } from "../fields/data";
+import { useRights } from "../groups/rights";
 import { useLanguage, useT } from "../i18n";
 import { useMac } from "../keyboard/registry";
 import { ApiError, errorText, op, opKey } from "../lib/api";
@@ -216,6 +217,7 @@ export function ComposerForm({
   const me = useMe();
   const actors = useActors();
   const projects = useProjects();
+  const { mayEdit } = useRights();
   useEffect(takeBottom, []);
   const client = useQueryClient();
   const openTask = useOpenTask();
@@ -232,7 +234,7 @@ export function ComposerForm({
     const draft = loadComposerDraft(me.handle);
     const remembered = loadComposerDefaults(me.handle);
     const validProject = (slug: string | null | undefined) =>
-      slug && projects.bySlug.has(slug) ? slug : null;
+      slug && projects.bySlug.has(slug) && mayEdit(slug) ? slug : null;
     const validAssignee = (handle: string | null | undefined) => {
       if (handle === null) return null;
       if (handle === undefined) return undefined;
@@ -240,7 +242,7 @@ export function ComposerForm({
     };
 
     const project =
-      seed.project ??
+      (seed.project && mayEdit(seed.project) ? seed.project : null) ??
       (draft ? validProject(draft.project) : validProject(remembered.project));
     const projectObj = project ? projects.bySlug.get(project) : undefined;
     const side =
@@ -422,7 +424,7 @@ export function ComposerForm({
 
   const known = {
     handles: actors.list.map((a) => a.handle),
-    projects: projects.list.map((p) => p.slug),
+    projects: projects.list.map((p) => p.slug).filter(mayEdit),
   };
 
   /** One field changed, with what follows from it (side, agents on hard tasks). */

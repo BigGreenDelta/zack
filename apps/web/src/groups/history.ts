@@ -45,13 +45,19 @@ export function describeGroups(
     }
     default: {
       const level = text(after, "level");
+      if (level === "parent")
+        return {
+          text: t("groups.historyParent", { project: text(row, "project") }),
+        };
       return {
         text: t(
-          level === "edit"
-            ? "groups.historyEdit"
-            : level === "view"
-              ? "groups.historyView"
-              : "groups.historyNone",
+          level === "admin"
+            ? "groups.historyAdmin"
+            : level === "edit"
+              ? "groups.historyEdit"
+              : level === "view"
+                ? "groups.historyView"
+                : "groups.historyNone",
           { project: text(row, "project"), group },
         ),
       };

@@ -1,6 +1,6 @@
 import { type Language, t } from "@zack/i18n";
 import { and, count, eq, isNull, sql } from "drizzle-orm";
-import { mayRead } from "../acl/recipients.ts";
+import { mayEdit, mayRead } from "../acl/recipients.ts";
 import type { Db } from "../db/index.ts";
 import * as s from "../db/schema.ts";
 import { inboxSetting } from "../db/schema-ours.ts";
@@ -31,9 +31,9 @@ export async function mayReadPage(db: Db, personId: string, docId: string) {
   return Boolean(row) && (await mayRead(db, personId, "doc", docId));
 }
 
-/** Who hears about a page: its owner, or the workspace owner if they may not read it. */
+/** Who hears about a page: its owner, or the workspace owner if they may not change it. */
 export async function pageRecipient(db: Db, ownerId: string, docId: string) {
-  if (await mayRead(db, ownerId, "doc", docId)) return ownerId;
+  if (await mayEdit(db, ownerId, "doc", docId)) return ownerId;
   const [boss] = await db
     .select({ id: s.actor.id })
     .from(s.actor)

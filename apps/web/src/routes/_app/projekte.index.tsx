@@ -2,6 +2,8 @@ import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { t as translate } from "@zack/i18n";
 import { Fragment, useCallback, useEffect, useMemo, useState } from "react";
 import { GroupsButton } from "../../groups/GroupsButton";
+import { MadeProject } from "../../groups/MadeProject";
+import { useRights } from "../../groups/rights";
 import { useT } from "../../i18n";
 import { useShortcut } from "../../keyboard/registry";
 import { ProjectArchive, useArchivedProjects } from "../../projects/Archive";
@@ -53,7 +55,8 @@ function buildTree(list: Project[]) {
 
 function Projects() {
   const t = useT();
-  const { list } = useProjects();
+  const { list, bySlug } = useProjects();
+  const { owner, mayAdmin } = useRights();
   const actions = useProjectActions();
   const navigate = useNavigate({ from: Route.fullPath });
   const { neu } = Route.useSearch();
@@ -61,6 +64,13 @@ function Projects() {
   const [selected, setSelected] = useState<string | null>(null);
   /** Which create row is open: a tier, or a parent project's id. */
   const [creating, setCreating] = useState<string | null>(null);
+  /** The project just made: the page says who sees it. */
+  const [madeSlug, setMade] = useState<string | null>(null);
+  const made = madeSlug ? bySlug.get(madeSlug) : undefined;
+  const onCreated = (slug: string) => {
+    setSelected(slug);
+    setMade(slug);
+  };
 
   const order = useMemo(
     () =>
@@ -79,13 +89,13 @@ function Projects() {
   }, []);
   useEffect(() => {
     if (!neu) return;
-    setCreating("root");
+    if (owner) setCreating("root");
     void navigate({
       search: (previous) => ({ ...previous, neu: undefined }),
       replace: true,
       resetScroll: false,
     });
-  }, [neu, navigate]);
+  }, [neu, navigate, owner]);
   const onSelect = useCallback(
     (project: Project) => setSelected(project.slug),
     [],
@@ -128,7 +138,7 @@ function Projects() {
     if (current)
       void navigate({ to: "/projekte/$slug", params: { slug: current.slug } });
   });
-  useShortcut("project.new", () => setCreating("root"));
+  useShortcut("project.new", () => setCreating("root"), { enabled: owner });
 
   const archived = useArchivedProjects().length;
   const [archiveOpen, setArchiveOpen] = useState(false);
@@ -162,17 +172,23 @@ function Projects() {
         actions={
           <>
             <GroupsButton />
-            <Button
-              id="project-create"
-              variant="primary"
-              icon={<IconPlus size={14} />}
-              shortcut="project.new"
-              onClick={() => setCreating("root")}
-            >
-              {t("shell.newProject")}
-            </Button>
+            {owner && (
+              <Button
+                id="project-create"
+                variant="primary"
+                icon={<IconPlus size={14} />}
+                shortcut="project.new"
+                onClick={() => setCreating("root")}
+              >
+                {t("shell.newProject")}
+              </Button>
+            )}
           </>
         }
+      />
+      <MadeProject
+        project={made?.parentId ? undefined : made}
+        onClose={() => setMade(null)}
       />
       {creating === "root" && (
         <div className="mb-8">
@@ -187,7 +203,7 @@ function Projects() {
               );
             }}
             onCreated={(slug) => {
-              setSelected(slug);
+              onCreated(slug);
               try {
                 localStorage.setItem("project-create-tier", createTier);
               } catch {}
@@ -197,15 +213,17 @@ function Projects() {
       )}
       {list.length === 0 && creating !== "root" && (
         <EmptyState
-          hint={t("webRoutes.projectsEmptyHint")}
+          hint={t(owner ? "webRoutes.projectsEmptyHint" : "groups.noneForYou")}
           action={
-            <Button
-              variant="primary"
-              icon={<IconPlus size={14} />}
-              onClick={() => setCreating("root")}
-            >
-              {t("webRoutes.projectsCreateFirst")}
-            </Button>
+            owner && (
+              <Button
+                variant="primary"
+                icon={<IconPlus size={14} />}
+                onClick={() => setCreating("root")}
+              >
+                {t("webRoutes.projectsCreateFirst")}
+              </Button>
+            )
           }
         >
           {t("webRoutes.projectsEmpty")}
@@ -237,7 +255,7 @@ function Projects() {
                     <ProjectRow
                       project={project}
                       selected={project.slug === selected}
-                      canNest={!project.parentId}
+                      canNest={!project.parentId && mayAdmin(project)}
                       onSelect={onSelect}
                       onAddChild={onAddChild}
                       onArchive={onArchive}
@@ -268,7 +286,14 @@ function Projects() {
                           onOpenChange={(open) =>
                             setCreating(open ? project.id : null)
                           }
-                          onCreated={setSelected}
+                          onCreated={onCreated}
+                        />
+                        <MadeProject
+                          project={
+                            made?.parentId === project.id ? made : undefined
+                          }
+                          parent={project}
+                          onClose={() => setMade(null)}
                         />
                       </div>
                     )}

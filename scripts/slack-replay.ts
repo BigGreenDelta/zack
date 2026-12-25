@@ -8,6 +8,7 @@ import {
   provisionActor,
   schema,
 } from "../packages/core/src/index.ts";
+import { shareDemo } from "./share-demo.ts";
 
 // Replays the main Slack conversations end to end against a local Zack server and
 // an in-memory Slack API. `--live`: the server uses the real model, so answers are
@@ -257,6 +258,10 @@ try {
       name: "Slack Replay",
       tier: "firma",
     });
+  await shareDemo(
+    (input) => callOp({ ...ctx, via: "ui" }, "group.project", input),
+    [{ slug: "slack-replay" }],
+  );
   const docs = await db.select().from(schema.doc);
   if (!docs.some((doc) => doc.slug === "urlaub"))
     await callOp(ctx, "doc.create", {

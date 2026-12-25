@@ -10,6 +10,8 @@ import {
   useRef,
   useState,
 } from "react";
+import { useRights } from "../groups/rights";
+import { openShare } from "../groups/share";
 import { type PlainKey, type Translate, useLanguage, useT } from "../i18n";
 import { type IdeaStage, ideaId } from "../ideas/model";
 import { openQuickIdea } from "../ideas/QuickIdeaDialog";
@@ -58,6 +60,7 @@ import {
   IconSearch,
   IconSettings,
   IconSidebar,
+  IconTeam,
   IconToday,
   IconTranscript,
   IconTrash,
@@ -177,6 +180,7 @@ export function Palette({ close }: { close: () => void }) {
   const asse = useAreaOn("asse");
   const wiki = useAreaOn("wiki");
   const projects = useProjects();
+  const { owner, mayEdit, mayShare } = useRights();
   const navigate = useNavigate();
   const target = useNavTarget();
   const { design, slim } = useView();
@@ -300,7 +304,7 @@ export function Palette({ close }: { close: () => void }) {
     }
 
     // 2. Contextual verbs for the focused or open task
-    if (task) {
+    if (task && mayEdit(task.project)) {
       const groupId = "task-context";
       const groupLabel = `${taskId(task.num)} · ${task.title}`;
       const pushVerb = (
@@ -951,18 +955,30 @@ export function Palette({ close }: { close: () => void }) {
         icon: <IconFlag size={14} />,
         onSelect: run(() => shell.setWinCaptureOpen(true)),
       });
-    entries.push({
-      id: "action:project-new",
-      groupId: "actions",
-      groupLabel: actionsLabel,
-      label: t("shell.newProject"),
-      keywords: ["projekt", "project", "new"],
-      category: "action",
-      icon: <IconFolder size={14} />,
-      onSelect: run(
-        () => void navigate({ to: "/projekte", search: { neu: true } }),
-      ),
-    });
+    if (currentProject && mayShare(currentProject))
+      entries.push({
+        id: "action:project-share",
+        groupId: "actions",
+        groupLabel: actionsLabel,
+        label: t("groups.shareThis"),
+        keywords: t("settingsWindow.wordsGroups").split(/,\s*/),
+        category: "action",
+        icon: <IconTeam size={14} />,
+        onSelect: run(() => openShare(currentProject)),
+      });
+    if (owner)
+      entries.push({
+        id: "action:project-new",
+        groupId: "actions",
+        groupLabel: actionsLabel,
+        label: t("shell.newProject"),
+        keywords: ["projekt", "project", "new"],
+        category: "action",
+        icon: <IconFolder size={14} />,
+        onSelect: run(
+          () => void navigate({ to: "/projekte", search: { neu: true } }),
+        ),
+      });
     if (wiki)
       entries.push({
         id: "action:doc-new",
@@ -1356,6 +1372,9 @@ export function Palette({ close }: { close: () => void }) {
     actors.list,
     me.id,
     projects,
+    owner,
+    mayEdit,
+    mayShare,
     timer,
     visible,
     ideas,

@@ -268,11 +268,12 @@ export class Audit {
   };
   private areas?: ReturnType<typeof readAreas>;
 
-  private guard(
+  private async guard(
     entity: Entity,
     before: s.Snapshot | null,
     after: s.Snapshot | null,
   ) {
+    if (this.anyArea) return;
     return requireRecordChange(
       this.db,
       () => (this.areas ??= readAreas(this.db)),
@@ -292,6 +293,8 @@ export class Audit {
     >,
     /** The signed-in desktop app made this: each change says so. */
     private app = false,
+    /** Also writes to an area that is switched off (acl/unseen.ts). */
+    private anyArea = false,
   ) {}
 
   /**
@@ -299,8 +302,8 @@ export class Audit {
    * the caller (an accepted meeting proposal: the task for the workspace,
    * the proposal for its owner). Its events join this operation's.
    */
-  sibling() {
-    return new Audit(this.db, { ...this.identity }, this.app);
+  sibling(anyArea = false) {
+    return new Audit(this.db, { ...this.identity }, this.app, anyArea);
   }
   adopt(other: Audit) {
     this.eventIds.push(...other.eventIds);

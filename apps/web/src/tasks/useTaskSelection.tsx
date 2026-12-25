@@ -7,6 +7,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { useRights } from "../groups/rights";
 import { type PlainKey, useT } from "../i18n";
 import { pass, useActiveScope, useShortcut } from "../keyboard/registry";
 import { bindTaskCopy } from "../keyboard/shortcuts";
@@ -92,6 +93,7 @@ export function useTaskSelection(
     y: number;
   } | null>(null);
   const [menuOpen, setMenuOpen] = useState(false);
+  const { mayEdit } = useRights();
   /** The task Space peeks at, as the row showed it when Space was pressed. */
   const [peek, setPeek] = useState<TaskCard | null>(null);
   const [picker, setPicker] = useState<{
@@ -184,7 +186,11 @@ export function useTaskSelection(
   ) =>
     actions.batch(
       tasks.map((num) =>
-        currentJob(num, current, t("desktopApi.taskChanged"), step),
+        currentJob(num, current, t("desktopApi.taskChanged"), (task) => {
+          if (!mayEdit(task.project))
+            throw new BatchRefusal(t("groups.viewOnly"));
+          return step(task);
+        }),
       ),
     );
   const selectedIds = selected.map((t) => t.num);

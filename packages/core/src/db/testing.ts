@@ -4,6 +4,7 @@ import { readdir, readFile, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { PGlite } from "@electric-sql/pglite";
 import { pg_trgm } from "@electric-sql/pglite/contrib/pg_trgm";
+import { sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/pglite";
 import { migrate } from "drizzle-orm/pglite/migrator";
 import { installAcl } from "../acl/install.ts";
@@ -44,6 +45,10 @@ async function migratedClient() {
   await migrate(drizzle(client), { migrationsFolder });
   await migrate(drizzle(client), ours);
   await installAcl(drizzle(client, { schema }));
+  // The author's tests let every member and agent do everything in every
+  // project. Where nothing is set they still may; our own tests of the rules
+  // take this back (`hideProjects`).
+  await client.exec(standard(3));
   if (copy) {
     // Written aside and renamed: another worker never reads half a file.
     const draft = `${copy}.${randomUUID()}`;
@@ -53,6 +58,11 @@ async function migratedClient() {
   }
   return client;
 }
+
+const standard = (level: number) =>
+  `create or replace function acl.standard() returns int language sql immutable as $$ select ${level} $$`;
+/** The real rules: a project is hidden until somebody shares it. */
+export const hideProjects = (db: Db) => db.execute(sql.raw(standard(0)));
 
 export async function createTestDb() {
   const client = await migratedClient();

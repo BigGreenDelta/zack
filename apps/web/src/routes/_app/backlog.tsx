@@ -2,6 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { type Translate, t as translate } from "@zack/i18n";
 import { useMemo } from "react";
+import { useViewOnly } from "../../groups/rights";
 import { useT } from "../../i18n";
 import { useShortcut } from "../../keyboard/registry";
 import { opQuery } from "../../lib/api";
@@ -68,6 +69,7 @@ function Backlog() {
   const shown = tab === "alle" ? tasks : mine;
   const sections = useMemo(() => backlogSections(shown, t), [shown, t]);
   const shell = useShell();
+  const viewOnly = useViewOnly();
   const actions = useTaskActions();
 
   const today = (task: TaskCard) =>
@@ -79,7 +81,7 @@ function Backlog() {
     shell.selected?.status === "backlog" ? shell.selected : null;
   const on = (run: (task: TaskCard) => void) => () => {
     const task = selected();
-    if (task) run(task);
+    if (task && !viewOnly(task)) run(task);
   };
   useShortcut("task.today", on(today), { enabled: tab !== "papierkorb" });
   useShortcut(

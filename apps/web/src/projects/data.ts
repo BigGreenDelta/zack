@@ -188,6 +188,7 @@ export function useProjectActions() {
           color: null,
           sort: 0,
           archivedAt: null,
+          level: "admin",
           dormantAt: null,
           lastActivityAt: now,
           clientId: null,

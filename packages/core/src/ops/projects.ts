@@ -16,6 +16,8 @@ import {
   sql,
 } from "drizzle-orm";
 import { z } from "zod";
+import { mayEditPage } from "../acl/agents.ts";
+import { levelsOf, whoSees } from "../acl/levels.ts";
 import { openToEveryone } from "../acl/rights.ts";
 import { guardAgentPage } from "../agent-page.ts";
 import { isAreaOn, readAreas, requireEnabled } from "../areas.ts";
@@ -287,14 +289,17 @@ const list = defineOp({
       .limit(limit ?? 100);
     const time = await isAreaOn(ctx.db, "time");
     const money = time && (await isTimeOwner(ctx));
-    return rows.map((row) =>
-      withHealth(
+    const levelIn = await levelsOf(ctx.db, ctx.actor);
+    return rows.map((row) => ({
+      ...withHealth(
         publicProject(
           time ? row : { ...withoutProjectTime(row), client: null },
           money,
         ),
       ),
-    );
+      /** What the caller may do here: view, edit or admin. */
+      level: levelIn(row.id),
+    }));
   },
 });
 // Project views and agents read the same live facts. Keep planned days and
@@ -401,6 +406,8 @@ const get = defineOp({
     ]);
     return {
       ...project,
+      /** What the caller may do here: view, edit or admin. */
+      level: (await levelsOf(ctx.db, ctx.actor))(project.id),
       ...(outlook ?? {}),
       ...(knowledge ? { brief: knowledge } : {}),
     };
@@ -556,7 +563,7 @@ const create = defineOp({
               and(isNull(s.project.archivedAt), isNull(s.project.parentId)),
             )
         : null;
-    return projectView(
+    const created = await projectView(
       ctx,
       await ctx.audit.insert("project", {
         ...values,
@@ -567,6 +574,7 @@ const create = defineOp({
         lastActivityAt: stamp(ctx),
       }),
     );
+    return { ...created, visibility: await whoSees(ctx.db, created.id) };
   },
 });
 const update = defineOp({
@@ -1229,12 +1237,14 @@ async function updateDoc(
   const patch = Object.fromEntries(
     Object.entries(changes).filter(([key]) => suggestableDocFields.has(key)),
   ) as DocPatch;
-  const route = memoryWriteRoute(
-    ctx,
-    doc,
-    changes,
-    await agentMayApply(ctx, doc),
-  );
+  // Whoever only views the project may still propose a text: a person too.
+  const proposes =
+    ctx.actor.kind === "human" &&
+    Object.keys(changes).every((key) => suggestableDocFields.has(key)) &&
+    !(await mayEditPage(ctx.db, doc.id));
+  const route = proposes
+    ? "suggestion"
+    : memoryWriteRoute(ctx, doc, changes, await agentMayApply(ctx, doc));
   if (
     route !== "applied" &&
     expectedUpdatedAt !== undefined &&

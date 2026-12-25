@@ -1,6 +1,7 @@
 import { Dialog as Base } from "@base-ui/react/dialog";
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useRef } from "react";
+import { useRights } from "../groups/rights";
 import { useLanguage, useT } from "../i18n";
 import { useScope, useShortcut } from "../keyboard/registry";
 import type { ShortcutId } from "../keyboard/shortcuts";
@@ -92,7 +93,7 @@ export function TaskPeek({
     done: canDone,
     today: canToday,
     backlog: canBacklog,
-  } = peekActions(task.status);
+  } = peekActions(useRights().mayEdit(task.project) ? task.status : "trash");
   const done = act(() => actions.complete(task));
   const today = act(() =>
     actions.setStatus(task, "todo", t("webTasks.movedToToday")),

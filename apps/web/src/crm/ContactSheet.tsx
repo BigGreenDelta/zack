@@ -10,6 +10,7 @@ import {
   useId,
   useState,
 } from "react";
+import { useRights } from "../groups/rights";
 import { useLanguage, useT } from "../i18n";
 import { useActors } from "../shell/data";
 import { timeAgo } from "../tasks/model";
@@ -331,7 +332,8 @@ export function StageSelect({
   className,
 }: {
   value: CrmStage;
-  onChange: (stage: CrmStage) => void;
+  /** Without it the stage is only shown. */
+  onChange?: (stage: CrmStage) => void;
   label: string;
   size?: "sm" | "md";
   /** In a table: dot and word on the column's edge, a field once it is used. */
@@ -342,7 +344,8 @@ export function StageSelect({
   return (
     <span
       className={cx(
-        "relative inline-flex min-w-0 cursor-pointer items-center gap-2 rounded-full px-2.5 text-text transition-[background-color,box-shadow] duration-150 ease-out hover-fine:bg-fill-2 has-focus-visible:shadow-[inset_0_0_0_1.5px_var(--color-strom)]",
+        "relative inline-flex min-w-0 items-center gap-2 rounded-full px-2.5 text-text transition-[background-color,box-shadow] duration-150 ease-out has-focus-visible:shadow-[inset_0_0_0_1.5px_var(--color-strom)]",
+        onChange && "cursor-pointer hover-fine:bg-fill-2",
         !plain && "bg-fill-1 shadow-[inset_0_0_0_1px_var(--color-line)]",
         size === "sm"
           ? "h-[28px] text-meta pointer-coarse:h-10"
@@ -360,15 +363,17 @@ export function StageSelect({
           "shrink-0 rotate-90 text-text-3",
           size === "md" && "ml-auto",
           plain && "pointer-fine:not-group-hover:opacity-0",
+          !onChange && "hidden",
         )}
       />
       {/* The system's own menu, over the label. 16 px keeps iOS from zooming. */}
       <select
         aria-label={label}
         value={value}
-        onChange={(event) => onChange(event.target.value as CrmStage)}
+        disabled={!onChange}
+        onChange={(event) => onChange?.(event.target.value as CrmStage)}
         onClick={(event) => event.stopPropagation()}
-        className="absolute inset-0 size-full cursor-pointer appearance-none text-[16px] opacity-0"
+        className="absolute inset-0 size-full cursor-pointer appearance-none disabled:cursor-default text-[16px] opacity-0"
       >
         {crmStages.map((stage) => (
           <option key={stage} value={stage}>
@@ -472,6 +477,7 @@ function Dossier({
   const query = useQuery(contactQuery(id));
   const contact =
     query.data?.contact ?? (preview?.id === id ? preview : undefined);
+  const { mayEdit } = useRights();
   const update = useUpdateContact();
   const archive = useMutation({
     mutationFn: (archived: boolean) => sendArchive(id, archived),
@@ -502,20 +508,25 @@ function Dossier({
     update.mutate({ id: contact.id, patch });
   const subtitle = [contact.role, contact.company].filter(Boolean).join(" · ");
   const archived = contact.archivedAt !== null;
+  const editable = mayEdit(contact.projectId);
+  /** Something can be planned and logged: only then the panel says how. */
+  const open = editable && !archived;
 
   return (
     <>
       <Bar
         actions={
-          <Button
-            variant="ghost"
-            size="sm"
-            icon={archived ? <IconUndo /> : <IconArchive />}
-            disabled={archive.isPending}
-            onClick={() => archive.mutate(!archived)}
-          >
-            {archived ? copy.restore : copy.archive}
-          </Button>
+          editable && (
+            <Button
+              variant="ghost"
+              size="sm"
+              icon={archived ? <IconUndo /> : <IconArchive />}
+              disabled={archive.isPending}
+              onClick={() => archive.mutate(!archived)}
+            >
+              {archived ? copy.restore : copy.archive}
+            </Button>
+          )
         }
       />
       <div className="scroll-fade flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain pb-10">
@@ -533,7 +544,7 @@ function Dossier({
               size="md"
               label={copy.stage}
               value={contact.stage}
-              onChange={(stage) => save({ stage })}
+              onChange={editable ? (stage) => save({ stage }) : undefined}
             />
             {contact.email && (
               <CopyChip label={copy.email} value={contact.email} />
@@ -545,62 +556,67 @@ function Dossier({
         </header>
 
         <section className="mx-6 grid gap-x-3 gap-y-3 border-t border-line pt-5 max-sm:mx-5 sm:grid-cols-[minmax(0,1fr)_9.5rem]">
-          <InlineField
-            label={copy.next}
-            value={contact.nextStep ?? ""}
-            placeholder={copy.nextPlaceholder}
-            disabled={archived}
-            onSave={(text) => save({ nextStep: text || null })}
-            aside={
-              contact.nextStepTask ? (
-                <OpenTask num={contact.nextStepTask} />
-              ) : (
-                contact.nextStep &&
-                !archived && (
-                  <button
-                    type="button"
-                    disabled={update.isPending}
-                    onClick={() => save({ nextStep: contact.nextStep })}
-                    className={asideLink}
-                  >
-                    {t("crm.stepToTask")}
-                  </button>
+          <fieldset disabled={!editable} className="contents">
+            <InlineField
+              label={copy.next}
+              value={contact.nextStep ?? ""}
+              placeholder={open ? copy.nextPlaceholder : undefined}
+              disabled={archived}
+              onSave={(text) => save({ nextStep: text || null })}
+              aside={
+                contact.nextStepTask ? (
+                  <OpenTask num={contact.nextStepTask} />
+                ) : (
+                  contact.nextStep &&
+                  !archived && (
+                    <button
+                      type="button"
+                      disabled={update.isPending}
+                      onClick={() => save({ nextStep: contact.nextStep })}
+                      className={asideLink}
+                    >
+                      {t("crm.stepToTask")}
+                    </button>
+                  )
                 )
-              )
-            }
-          />
-          <DayField
-            label={copy.when}
-            value={contact.nextStepOn}
-            disabled={archived}
-            onSave={(nextStepOn) => save({ nextStepOn })}
-          />
-          <ValueField
-            label={copy.value}
-            cents={contact.valueCents}
-            onSave={(valueCents) => save({ valueCents })}
-          />
-          <InlineField
-            label={copy.email}
-            type="email"
-            value={contact.email ?? ""}
-            onSave={(text) => save({ email: text || null })}
-          />
-          <InlineField
-            label={copy.company}
-            value={contact.company ?? ""}
-            onSave={(text) => save({ company: text || null })}
-          />
-          <InlineField
-            label={copy.phone}
-            type="tel"
-            value={contact.phone ?? ""}
-            onSave={(text) => save({ phone: text || null })}
-          />
-          <NotesField
-            value={contact.notes ?? ""}
-            onSave={(text) => save({ notes: text || null })}
-          />
+              }
+            />
+            <DayField
+              label={copy.when}
+              value={contact.nextStepOn}
+              disabled={archived}
+              examples={open}
+              onSave={(nextStepOn) => save({ nextStepOn })}
+            />
+            <ValueField
+              label={copy.value}
+              cents={contact.valueCents}
+              examples={editable}
+              onSave={(valueCents) => save({ valueCents })}
+            />
+            <InlineField
+              label={copy.email}
+              type="email"
+              value={contact.email ?? ""}
+              onSave={(text) => save({ email: text || null })}
+            />
+            <InlineField
+              label={copy.company}
+              value={contact.company ?? ""}
+              onSave={(text) => save({ company: text || null })}
+            />
+            <InlineField
+              label={copy.phone}
+              type="tel"
+              value={contact.phone ?? ""}
+              onSave={(text) => save({ phone: text || null })}
+            />
+            <NotesField
+              value={contact.notes ?? ""}
+              examples={editable}
+              onSave={(text) => save({ notes: text || null })}
+            />
+          </fieldset>
         </section>
 
         <section className="mx-6 mt-6 max-sm:mx-5">
@@ -609,10 +625,12 @@ function Dossier({
               {copy.archivedNote}
             </p>
           ) : (
-            <LogComposer
-              contact={contact}
-              meetings={query.data?.meetings ?? []}
-            />
+            editable && (
+              <LogComposer
+                contact={contact}
+                meetings={query.data?.meetings ?? []}
+              />
+            )
           )}
         </section>
 
@@ -627,7 +645,11 @@ function Dossier({
             {copy.activity}
           </h3>
           {query.data ? (
-            <History items={query.data.interactions} language={language} />
+            <History
+              items={query.data.interactions}
+              language={language}
+              open={open}
+            />
           ) : (
             <div className="h-16 animate-pulse rounded-[14px] bg-fill-1 motion-reduce:animate-none" />
           )}
@@ -764,11 +786,13 @@ function DayField({
   label: name,
   value,
   disabled,
+  examples,
   onSave,
 }: {
   label: string;
   value: string | null;
   disabled?: boolean;
+  examples: boolean;
   onSave: (day: string | null) => void;
 }) {
   const copy = useCrmCopy();
@@ -794,7 +818,7 @@ function DayField({
         id={id}
         value={text}
         disabled={disabled}
-        placeholder={copy.whenPlaceholder}
+        placeholder={examples ? copy.whenPlaceholder : undefined}
         aria-invalid={invalid || undefined}
         title={invalid ? copy.badDate : undefined}
         onChange={(event) => setText(event.target.value)}
@@ -811,10 +835,12 @@ function DayField({
 function ValueField({
   label: name,
   cents,
+  examples,
   onSave,
 }: {
   label: string;
   cents: number | null;
+  examples: boolean;
   onSave: (cents: number | null) => void;
 }) {
   const copy = useCrmCopy();
@@ -840,7 +866,7 @@ function ValueField({
         id={id}
         inputMode="decimal"
         value={text}
-        placeholder={copy.valuePlaceholder}
+        placeholder={examples ? copy.valuePlaceholder : undefined}
         aria-invalid={invalid || undefined}
         title={invalid ? copy.badValue : undefined}
         onChange={(event) => setText(event.target.value)}
@@ -856,9 +882,11 @@ function ValueField({
 
 function NotesField({
   value,
+  examples,
   onSave,
 }: {
   value: string;
+  examples: boolean;
   onSave: (value: string) => void;
 }) {
   const copy = useCrmCopy();
@@ -874,7 +902,7 @@ function NotesField({
         id={id}
         rows={2}
         value={text}
-        placeholder={copy.notesPlaceholder}
+        placeholder={examples ? copy.notesPlaceholder : undefined}
         onChange={(event) => setText(event.target.value)}
         onBlur={() => text.trim() !== value && onSave(text.trim())}
         className="min-h-20 resize-none rounded-[12px] bg-transparent px-3 py-2.5 shadow-[inset_0_0_0_1px_var(--color-line)] hover-fine:bg-fill-1"
@@ -1083,15 +1111,19 @@ const kindMark: Record<CrmKind, string> = {
 function History({
   items,
   language,
+  open,
 }: {
   items: CrmInteraction[];
   language: Language;
+  open: boolean;
 }) {
   const copy = useCrmCopy();
   const { byHandle } = useActors();
   if (!items.length)
     return (
-      <p className="text-meta text-pretty text-text-3">{copy.noHistory}</p>
+      <p className="text-meta text-pretty text-text-3">
+        {open ? copy.noHistory : copy.noActivity}
+      </p>
     );
   return (
     <ol className="relative flex flex-col">

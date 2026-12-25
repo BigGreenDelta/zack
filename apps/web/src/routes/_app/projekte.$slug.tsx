@@ -4,6 +4,7 @@ import { useMemo } from "react";
 import { ProjectAssets } from "../../asse/Overview";
 import { ProjectCrm } from "../../crm/ProjectCrm";
 import { TaskGraph } from "../../graph/TaskGraph";
+import { useRights } from "../../groups/rights";
 import { type PlainKey, useT } from "../../i18n";
 import { useShortcut } from "../../keyboard/registry";
 import { ProjectBrief } from "../../projects/ProjectBrief";
@@ -79,6 +80,7 @@ function ProjectPage() {
   const navigate = useNavigate({ from: Route.fullPath });
   const { list, bySlug, byId, hue } = useProjects();
   const { openComposer } = useShell();
+  const { mayEdit } = useRights();
   const project = bySlug.get(slug);
   const time = useAreaOn("time");
   const asse = useAreaOn("asse");
@@ -108,7 +110,7 @@ function ProjectPage() {
     "newTask",
     () =>
       project && openComposer({ project: project.slug, side: project.focus }),
-    { enabled: project !== undefined },
+    { enabled: project !== undefined && mayEdit(slug) },
   );
 
   if (!project)

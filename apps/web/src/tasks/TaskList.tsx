@@ -8,6 +8,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { useRights, useViewOnly } from "../groups/rights";
 import { useT } from "../i18n";
 import { pass, useShortcut } from "../keyboard/registry";
 import { useClassic } from "../settings/view";
@@ -160,6 +161,8 @@ export function TaskList({
   const actors = useActors();
   const projects = useProjects();
   const actions = useTaskActions();
+  const { mayEdit } = useRights();
+  const viewOnly = useViewOnly();
   const openTask = useOpenTask();
   const shell = useShell();
   const [ghosts, setGhosts] = useState(() => new Map<number, Ghost>());
@@ -365,9 +368,11 @@ export function TaskList({
   const act = (run: (task: TaskCard) => void) => () =>
     selectedTask ? run(selectedTask) : pass;
   useShortcut("list.open", act(onOpen), on);
+  const write = (run: (task: TaskCard) => void) =>
+    act((task) => viewOnly(task) || run(task));
   useShortcut(
     "task.moveLeft",
-    act((task) =>
+    write((task) =>
       onMoveSide?.(
         task,
         "sales",
@@ -381,7 +386,7 @@ export function TaskList({
   );
   useShortcut(
     "task.moveRight",
-    act((task) =>
+    write((task) =>
       onMoveSide?.(
         task,
         "produkt",
@@ -396,16 +401,16 @@ export function TaskList({
   // Keyboard actions do not animate: the row leaves at once, the toast offers undo.
   useShortcut(
     "task.done",
-    act((task) =>
+    write((task) =>
       task.status === "draft" ? actions.reject(task) : actions.complete(task),
     ),
     on,
   );
-  useShortcut("task.start", act(actions.toggleStart), on);
-  useShortcut("task.backlog", act(actions.toBacklog), on);
+  useShortcut("task.start", write(actions.toggleStart), on);
+  useShortcut("task.backlog", write(actions.toBacklog), on);
   useShortcut(
     "task.assign",
-    act((task) =>
+    write((task) =>
       task.status === "draft"
         ? actions.approve(task)
         : shell.openPicker("assignee", task),
@@ -414,17 +419,17 @@ export function TaskList({
   );
   useShortcut(
     "task.priority",
-    act((task) => shell.openPicker("priority", task)),
+    write((task) => shell.openPicker("priority", task)),
     on,
   );
   useShortcut(
     "task.project",
-    act((task) => shell.openPicker("project", task)),
+    write((task) => shell.openPicker("project", task)),
     on,
   );
   useShortcut(
     "task.plan",
-    act((task) => {
+    write((task) => {
       if (!["draft", "done", "trash"].includes(task.status))
         shell.openPicker("plan", task);
     }),
@@ -455,7 +460,8 @@ export function TaskList({
     rowDrag &&
     item.type === "task" &&
     !item.leaving &&
-    item.task.num !== placeholder?.num
+    item.task.num !== placeholder?.num &&
+    mayEdit(item.task.project)
       ? (element: HTMLDivElement | null) =>
           element
             ? bindTaskDrag(element, item.task, {
@@ -531,15 +537,18 @@ export function TaskList({
           (handle) => actors.byHandle.get(handle) ?? [],
         )}
         onOpen={onOpen}
-        onCheck={onCheck}
-        onBacklog={actions.toBacklog}
+        onCheck={mayEdit(item.task.project) ? onCheck : undefined}
+        onBacklog={mayEdit(item.task.project) ? actions.toBacklog : undefined}
         onExtend={
-          item.task.status === "backlog" && !item.task.dueOn
+          item.task.status === "backlog" &&
+          !item.task.dueOn &&
+          mayEdit(item.task.project)
             ? (task) => void actions.extend(task)
             : undefined
         }
         actions={
-          item.leaving ? undefined : rowActions ? (
+          item.leaving ||
+          !mayEdit(item.task.project) ? undefined : rowActions ? (
             rowActions(item.task)
           ) : (
             <TaskRowMenu

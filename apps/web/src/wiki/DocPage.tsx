@@ -4,9 +4,10 @@ import type { Editor } from "@tiptap/core";
 import type { Node as PMNode } from "@tiptap/pm/model";
 import { t as message } from "@zack/i18n";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useMayEditIn, useRights } from "../groups/rights";
 import { useLanguage, useT } from "../i18n";
 import { useShortcut } from "../keyboard/registry";
-import { ApiError, op, opKey } from "../lib/api";
+import { ApiError, errorText, op, opKey } from "../lib/api";
 import { useActors, useProjects, useWorkspaceLanguage } from "../shell/data";
 import { timeAgo } from "../tasks/model";
 import { ActorName } from "../ui/Avatar";
@@ -71,6 +72,8 @@ import {
   type TreeNode,
 } from "./model";
 import { ReportDialog } from "./ReportDialog";
+import { SuggestChange } from "./SuggestChange";
+import { sendDraft } from "./send-draft";
 
 type Status = "idle" | "dirty" | "saving" | "saved" | "error" | "conflict";
 
@@ -227,6 +230,13 @@ function DocView({
   const { list: projects } = useProjects();
   const { docs, sections } = useSections();
   const actions = useWikiActions();
+  const { mayEdit } = useRights();
+  /** Only to be read: changes are sent as a suggestion, never by themselves. */
+  const viewOnly = !useMayEditIn(doc.project);
+  const suggests = useRef(viewOnly);
+  suggests.current = viewOnly;
+  /** A suggestion is on its way: nothing else is sent until its answer. */
+  const sending = useRef(false);
 
   const [title, setTitle] = useState(initial.title);
   const [status, setStatus] = useState<Status>("idle");
@@ -285,7 +295,8 @@ function DocView({
 
   const save = useCallback((): Promise<void> => {
     clearTimeout(timer.current);
-    if (blocked.current) return Promise.resolve();
+    if (blocked.current || suggests.current || sending.current)
+      return Promise.resolve();
     if (inFlight.current) {
       again.current = true;
       return inFlight.current;
@@ -389,12 +400,14 @@ function DocView({
     if (blocked.current) return;
     setStatus((s) => (s === "conflict" ? s : "dirty"));
     clearTimeout(timer.current);
+    if (suggests.current) return;
     timer.current = setTimeout(() => void save(), SAVE_DELAY);
   }, [save]);
 
   const node = findNode(sections, slug);
   const newSubpage = useCallback(
     async (editor?: Editor) => {
+      if (suggests.current) return void toast(t("groups.viewOnly"));
       await save();
       const parent = docs.find((d) => d.slug === slugRef.current);
       if (!parent) return;
@@ -417,7 +430,7 @@ function DocView({
       await save();
       await navigate({ to: "/wiki/$slug", params: { slug: created.slug } });
     },
-    [actions, docs, navigate, save],
+    [actions, docs, navigate, save, t],
   );
 
   const lookup = useCallback(
@@ -651,6 +664,13 @@ function DocView({
     } else reconcile(doc, true);
   }, [doc, editor, reconcile, currentMarkdown, titleNow]);
 
+  // Edit now, where it was View: what was to be a suggestion is saved.
+  const wasViewOnly = useRef(viewOnly);
+  useEffect(() => {
+    if (wasViewOnly.current && !viewOnly) void save();
+    wasViewOnly.current = viewOnly;
+  }, [viewOnly, save]);
+
   // Pending changes are saved when leaving the page or the tab.
   useEffect(() => {
     const flush = () => {
@@ -690,7 +710,9 @@ function DocView({
     toast.error(
       blocked.current
         ? t("webWiki.waehleZuerstNeueFassung")
-        : t("webWiki.deineAenderungenSindNoch"),
+        : suggests.current
+          ? t("groups.suggestionFirst")
+          : t("webWiki.deineAenderungenSindNoch"),
     );
     return false;
   }, [settle, t]);
@@ -702,7 +724,70 @@ function DocView({
   });
   useEffect(() => registerOpenPage(leave), [leave]);
 
-  useShortcut("wiki.save", () => void save());
+  const suggest = async () => {
+    if (sending.current) return;
+    const markdown = currentMarkdown();
+    const json = latestDoc.current?.toJSON();
+    const { bodyMd: stored, updatedAt } = base.current;
+    const bodyMd =
+      markdown === null || markdown === savedMarkdown.current
+        ? undefined
+        : stored === savedMarkdown.current || !json
+          ? markdown
+          : writeBack(stored, json);
+    const typed = titleNow();
+    const title = typed === savedTitle.current ? undefined : typed;
+    const reset = () => {
+      reconcile(base.current, false);
+      setStatus("idle");
+    };
+    if (bodyMd === undefined && title === undefined) return reset();
+    sending.current = true;
+    try {
+      const { answer, typedOn } = await sendDraft(latestDoc, latestTitle, () =>
+        op("doc.update", {
+          slug,
+          bodyMd,
+          title,
+          expectedUpdatedAt: updatedAt,
+        }),
+      );
+      // Edit since then: it was saved, not suggested.
+      if (!("suggested" in answer))
+        base.current = { ...base.current, ...answer };
+      // Typed on meanwhile, or asked which version counts: it stays unsent.
+      if (!blocked.current) {
+        reconcile(base.current, typedOn);
+        if (!typedOn) setStatus("idle");
+      }
+      void client.invalidateQueries({ queryKey: docQuery(slug).queryKey });
+      if ("suggested" in answer)
+        toast(
+          t("groups.suggestionSent", {
+            name:
+              byHandle.get(answer.recipient ?? "")?.name ??
+              `@${answer.recipient}`,
+          }),
+        );
+    } catch (error) {
+      if (error instanceof ApiError && error.code === "conflict") {
+        const fresh = await op("doc.get", { slug }).catch(() => null);
+        if (fresh) {
+          blocked.current = true;
+          setConflict(fresh);
+          setStatus("conflict");
+          return;
+        }
+      }
+      toast.error(errorText(error, language));
+    } finally {
+      sending.current = false;
+      // Edit since then: the rest is saved, not suggested.
+      void save();
+    }
+  };
+
+  useShortcut("wiki.save", () => void (viewOnly ? suggest() : save()));
   const versions = useRestoreVersion({
     slug,
     beforeRestore: settle,
@@ -763,40 +848,49 @@ function DocView({
             >
               /
             </span>
-            <Menu
-              label={t("webWiki.projektDerSeiteAendern")}
-              align="start"
-              trigger={
-                <button
-                  type="button"
-                  className="flex h-7 max-w-full min-w-0 shrink items-center gap-1.5 rounded-[6px] px-1.5 text-text-2 outline-none transition-colors duration-150 hover-fine:bg-fill-1 hover-fine:text-text focus-visible:outline-solid data-[popup-open]:bg-fill-2"
-                >
-                  <span className="truncate">
-                    {project?.name ?? t("webWiki.allgemein")}
-                  </span>
-                </button>
-              }
-              items={[
-                {
-                  label: t("webWiki.allgemeinKeinProjekt"),
-                  onSelect: () =>
-                    node &&
-                    void actions.move(node, { kind: "section", project: null }),
-                  disabled: !doc.project && !doc.parentId,
-                },
-                "separator",
-                ...projects.map((p) => ({
-                  label: p.name,
-                  onSelect: () =>
-                    node &&
-                    void actions.move(node, {
-                      kind: "section",
-                      project: p.slug,
-                    }),
-                  disabled: p.slug === doc.project && !doc.parentId,
-                })),
-              ]}
-            />
+            {viewOnly ? (
+              <span className="min-w-0 truncate px-1.5">{project?.name}</span>
+            ) : (
+              <Menu
+                label={t("webWiki.projektDerSeiteAendern")}
+                align="start"
+                trigger={
+                  <button
+                    type="button"
+                    className="flex h-7 max-w-full min-w-0 shrink items-center gap-1.5 rounded-[6px] px-1.5 text-text-2 outline-none transition-colors duration-150 hover-fine:bg-fill-1 hover-fine:text-text focus-visible:outline-solid data-[popup-open]:bg-fill-2"
+                  >
+                    <span className="truncate">
+                      {project?.name ?? t("webWiki.allgemein")}
+                    </span>
+                  </button>
+                }
+                items={[
+                  {
+                    label: t("webWiki.allgemeinKeinProjekt"),
+                    onSelect: () =>
+                      node &&
+                      void actions.move(node, {
+                        kind: "section",
+                        project: null,
+                      }),
+                    disabled: !doc.project && !doc.parentId,
+                  },
+                  "separator",
+                  ...projects
+                    .filter((p) => mayEdit(p.slug))
+                    .map((p) => ({
+                      label: p.name,
+                      onSelect: () =>
+                        node &&
+                        void actions.move(node, {
+                          kind: "section",
+                          project: p.slug,
+                        }),
+                      disabled: p.slug === doc.project && !doc.parentId,
+                    })),
+                ]}
+              />
+            )}
             {trail.map((parent, index) => (
               <span
                 key={parent.id}
@@ -890,11 +984,15 @@ function DocView({
                 />
               }
               items={[
-                {
-                  label: t("webWiki.neueUnterseite"),
-                  icon: <IconPlus size={14} />,
-                  onSelect: () => void newSubpage(),
-                },
+                ...(viewOnly
+                  ? []
+                  : [
+                      {
+                        label: t("webWiki.neueUnterseite"),
+                        icon: <IconPlus size={14} />,
+                        onSelect: () => void newSubpage(),
+                      },
+                    ]),
                 pinItem,
                 {
                   label: t("webWiki.linkKopieren"),
@@ -902,11 +1000,15 @@ function DocView({
                   onSelect: () =>
                     void copyText(pageUrl(slug), t("webWiki.linkCopied"), t),
                 },
-                {
-                  label: t("webWiki.verschieben"),
-                  icon: <IconForward size={14} />,
-                  onSelect: () => node && setMoving(node),
-                },
+                ...(viewOnly
+                  ? []
+                  : [
+                      {
+                        label: t("webWiki.verschieben"),
+                        icon: <IconForward size={14} />,
+                        onSelect: () => node && setMoving(node),
+                      },
+                    ]),
                 {
                   label: t("webWiki.versionen"),
                   icon: <IconHistory size={14} />,
@@ -941,13 +1043,18 @@ function DocView({
                       t,
                     ),
                 },
-                "separator",
-                {
-                  label: t("webWiki.archivieren"),
-                  icon: <IconArchive size={14} />,
-                  tone: "danger",
-                  onSelect: () => node && void actions.archive(node, slug),
-                },
+                ...(viewOnly
+                  ? []
+                  : [
+                      "separator" as const,
+                      {
+                        label: t("webWiki.archivieren"),
+                        icon: <IconArchive size={14} />,
+                        tone: "danger" as const,
+                        onSelect: () =>
+                          node && void actions.archive(node, slug),
+                      },
+                    ]),
               ]}
             />
             {treeButton}
@@ -1054,16 +1161,29 @@ function DocView({
                   )}
                 </time>
                 <span className="ml-2 inline-flex">
-                  <SaveStatus
-                    status={status}
-                    uploads={uploads}
-                    onRetry={() => void save()}
-                  />
+                  {(!viewOnly || uploads > 0) && (
+                    <SaveStatus
+                      status={status}
+                      uploads={uploads}
+                      onRetry={() => void save()}
+                    />
+                  )}
                 </span>
               </>
             )}
           </p>
         </header>
+
+        {viewOnly && !preview && !conflict && (
+          <SuggestChange
+            changed={status === "dirty"}
+            onSend={suggest}
+            onDiscard={() => {
+              reconcile(doc, false);
+              setStatus("idle");
+            }}
+          />
+        )}
 
         {conflict && (
           <div
@@ -1097,6 +1217,7 @@ function DocView({
                   reconcile(conflict, true);
                   blocked.current = false;
                   setConflict(null);
+                  if (viewOnly) setStatus("dirty");
                   void save();
                 }}
               >
@@ -1115,17 +1236,19 @@ function DocView({
               {t("webWiki.aeltereFassungNurZum")}
             </span>
             <span className="flex gap-1.5">
-              <Button
-                size="sm"
-                disabled={versions.busy}
-                onClick={async () => {
-                  if (await versions.restore(preview.id)) setPreview(null);
-                }}
-              >
-                {versions.busy
-                  ? t("webWiki.stelltHer")
-                  : t("webWiki.dieseFassungWiederherstellen")}
-              </Button>
+              {!viewOnly && (
+                <Button
+                  size="sm"
+                  disabled={versions.busy}
+                  onClick={async () => {
+                    if (await versions.restore(preview.id)) setPreview(null);
+                  }}
+                >
+                  {versions.busy
+                    ? t("webWiki.stelltHer")
+                    : t("webWiki.dieseFassungWiederherstellen")}
+                </Button>
+              )}
               <Button
                 size="sm"
                 variant="ghost"
@@ -1167,14 +1290,16 @@ function DocView({
                   >
                     {t("webWiki.unterseiten")}
                   </h2>
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    icon={<IconPlus size={14} />}
-                    onClick={() => void newSubpage()}
-                  >
-                    {t("webWiki.neueUnterseite")}
-                  </Button>
+                  {!viewOnly && (
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      icon={<IconPlus size={14} />}
+                      onClick={() => void newSubpage()}
+                    >
+                      {t("webWiki.neueUnterseite")}
+                    </Button>
+                  )}
                 </div>
                 <ul className="grid gap-0.5">
                   {children.map((child) => (

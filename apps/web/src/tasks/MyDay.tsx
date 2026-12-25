@@ -2,6 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { getRouteApi, Link } from "@tanstack/react-router";
 import { formatDate, type Translate } from "@zack/i18n";
 import { useMemo } from "react";
+import { useViewOnly } from "../groups/rights";
 import { useLanguage, useT } from "../i18n";
 import { useShortcut } from "../keyboard/registry";
 import { part } from "../lib/part";
@@ -220,10 +221,11 @@ const quietLink =
 function useLaterKeys(enabled: boolean) {
   const t = useT();
   const shell = useShell();
+  const viewOnly = useViewOnly();
   const actions = useTaskActions();
   const on = (run: (task: TaskCard) => void) => () => {
     const task = shell.selected;
-    if (task?.status === "backlog") run(task);
+    if (task?.status === "backlog" && !viewOnly(task)) run(task);
   };
   useShortcut(
     "task.today",

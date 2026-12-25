@@ -5,6 +5,7 @@
  * with agents claude-toni, codex-jonas, ops-mara and projects Farnquadrat, Glutbogen, Tonregal, Flockentakt.
  */
 import { SQL } from "bun";
+import { shareDemo } from "./share-demo.ts";
 
 export type SeedClient = { headers: Record<string, string> };
 
@@ -95,6 +96,7 @@ export async function seedEnglishWorkspace(h: SeedHelpers) {
   ];
   for (const project of projects)
     await exists(op(toni, "project.create", project));
+  await shareDemo((input) => op(toni, "group.project", input), projects);
   await op(toni, "project.status", {
     slug: "farnquadrat",
     text: "Pilot running with three theatres. Focus this month: onboarding, lighting test, and pricing sheet.",

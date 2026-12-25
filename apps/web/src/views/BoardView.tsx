@@ -6,6 +6,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { useRights } from "../groups/rights";
 import { type PlainKey, useLanguage, useT } from "../i18n";
 import { useShortcut } from "../keyboard/registry";
 import { useActors, useMe, useProjects } from "../shell/data";
@@ -518,7 +519,8 @@ const BoardCard = memo(function BoardCard({
         })
       : null;
 
-  const human = me.kind === "human";
+  const { mayEdit } = useRights();
+  const human = me.kind === "human" && mayEdit(task.project);
   useEffect(() => {
     if (ref.current && human)
       return bindTaskDrag(ref.current, task, {

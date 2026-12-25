@@ -1,4 +1,5 @@
 import { createContext, useContext } from "react";
+import { useRights } from "../groups/rights";
 import { useLanguage, useT } from "../i18n";
 import { errorText } from "../lib/api";
 import { useShell } from "../shell/shell-state";
@@ -64,6 +65,7 @@ export function TaskRowMenu({
   const myTimer = timer?.entry?.task?.num === task.num;
   const canTime = !!timer && (myTimer || (!!task.project && !draft && !closed));
   const quickPlan = nextPlanDay(undefined, language);
+  const edits = useRights().mayEdit(task.project);
 
   const items: MenuEntry[] = draft
     ? [
@@ -228,6 +230,9 @@ export function TaskRowMenu({
               ),
           },
         ];
+
+  // Only to be read: nothing to do with it, unless it is one of several.
+  if (!edits && !(groupItems ?? multi?.selected.length)) return null;
 
   const entries: MenuEntry[] =
     groupItems ??

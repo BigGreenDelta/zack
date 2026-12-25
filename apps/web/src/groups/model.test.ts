@@ -1,12 +1,16 @@
 import { expect, it } from "vitest";
 import {
+  asksFirst,
+  type Choice,
   candidates,
   countLevels,
   groupsPlace,
   hiddenFrom,
   levelOf,
+  levelsFor,
   matches,
   type Overview,
+  type ProjectRow,
   projectRows,
   sideEffects,
 } from "./model";
@@ -29,6 +33,7 @@ const overview: Overview = {
       id: "1",
       name: "Founders",
       members: [],
+      builtIn: false,
       projects: [
         { slug: "board", level: "edit" },
         { slug: "old-closed", level: "edit" },
@@ -38,6 +43,7 @@ const overview: Overview = {
       id: "2",
       name: "Team",
       members: [],
+      builtIn: false,
       projects: [{ slug: "hiring", level: "view" }],
     },
   ],
@@ -112,7 +118,7 @@ it("names the people a project is hidden from", () => {
     ]),
   );
   expect(names).toEqual({
-    website: [],
+    website: ["ann", "ben"],
     board: ["ben"],
     hiring: ["ann", "ben"],
     budget: ["ben"],
@@ -122,38 +128,110 @@ it("names the people a project is hidden from", () => {
 
 it("counts what a group can do, subprojects included", () => {
   const rows = projectRows(overview);
-  expect(countLevels(overview.groups[0], rows)).toEqual({ edit: 3, view: 0 });
-  expect(countLevels(overview.groups[1], rows)).toEqual({ edit: 0, view: 1 });
+  expect(countLevels(overview.groups[0], rows)).toEqual({
+    admin: 0,
+    edit: 3,
+    view: 0,
+  });
+  expect(countLevels(overview.groups[1], rows)).toEqual({
+    admin: 0,
+    edit: 0,
+    view: 1,
+  });
 });
 
-it("tells what setting several projects does to the other groups", () => {
+it("tells what a change does to the other groups", () => {
+  const everyone = {
+    id: "0",
+    name: "Everyone",
+    members: ["ann", "ben"],
+    builtIn: true,
+    projects: [
+      { slug: "website", level: "view" as const },
+      { slug: "budget", level: "none" as const },
+    ],
+  };
+  const person = (handle: string) => ({
+    handle,
+    name: handle,
+    owner: false,
+    disabled: false,
+  });
   const [founders, team] = overview.groups;
   const nested: Overview = {
     ...overview,
+    people: [person("ann"), person("ben")],
+    groups: [everyone, { ...founders, members: ["ann"] }, team],
     projects: [...overview.projects, project("pages", "website")],
   };
-  const effects = (
-    slugs: string[],
-    level: "view" | "none" = "view",
-    group = team,
-  ) => {
-    const { closed, split } = sideEffects(
+  const [all, first, second] = nested.groups;
+  const effects = (slugs: string[], level: Choice, group = second) => {
+    const found = sideEffects(
       nested,
       group,
       projectRows(nested).filter(({ slug }) => slugs.includes(slug)),
       level,
     );
-    return [closed.map(({ slug }) => slug), split.map(({ slug }) => slug)];
+    const named = (changes: typeof found.lost) =>
+      changes.map(({ row, groups }) =>
+        [row.slug, ...groups.map(({ name }) => name)].join(" "),
+      );
+    return {
+      lost: named(found.lost),
+      gained: named(found.gained),
+      people: found.people,
+      split: found.split.map(({ slug }) => slug),
+      asks: asksFirst(found, group, level),
+    };
   };
-  // An open project closes with its subprojects, chosen or not.
-  expect(effects(["website"])).toEqual([["website", "pages"], []]);
-  // A subproject follows the chosen project above it, but not one left out.
-  expect(effects(["board", "hiring", "budget"])).toEqual([[], []]);
-  expect(effects(["budget", "hiring"])).toEqual([[], ["budget"]]);
-  // Without another group there is nothing to keep, so nothing changes.
-  expect(effects(["budget"], "none")).toEqual([[], ["budget"]]);
-  expect(effects(["budget"], "none", founders)).toEqual([[], []]);
-  expect(effects(["website"], "none")).toEqual([[], []]);
+  const nothing = { lost: [], gained: [], people: [], split: [] };
+  // Another group's level takes nothing from Everyone.
+  expect(effects(["website"], "edit")).toEqual({ ...nothing, asks: false });
+  // A subproject alone stops following, and the others keep what they have.
+  expect(effects(["pages"], "edit")).toEqual({
+    ...nothing,
+    split: ["pages"],
+    asks: true,
+  });
+  expect(effects(["pages"], "none")).toMatchObject({ split: ["pages"] });
+  // With its parent it goes on following.
+  expect(effects(["website", "pages"], "admin")).toEqual({
+    ...nothing,
+    asks: false,
+  });
+  // Without Everyone, only the groups are left, subprojects included.
+  expect(effects(["website"], "none", all)).toEqual({
+    ...nothing,
+    people: ["ann", "ben"],
+    asks: true,
+  });
+  // Following the parent again takes the own levels of all groups away.
+  expect(effects(["hiring"], "parent")).toEqual({
+    lost: ["hiring Team"],
+    gained: ["hiring Founders"],
+    people: [],
+    split: [],
+    asks: true,
+  });
+  // A setting of its own that is None holds, and "parent" ends it.
+  expect(
+    levelOf(
+      first,
+      projectRows(nested).find(({ slug }) => slug === "budget") as ProjectRow,
+    ),
+  ).toBe("none");
+  expect(effects(["budget"], "parent", first).gained).toEqual([
+    "budget Founders",
+  ]);
+});
+
+it("offers Everyone no Admin", () => {
+  expect(levelsFor({ builtIn: true })).toEqual(["edit", "view", "none"]);
+  expect(levelsFor({ builtIn: false })[0]).toBe("admin");
+  // An Admin may lower it, and never raise it from None.
+  expect(levelsFor({ builtIn: true }, "none", false)).toEqual(["none"]);
+  expect(levelsFor({ builtIn: true }, "view", false)).toHaveLength(3);
+  expect(levelsFor({ builtIn: false }, "none", false)).toHaveLength(4);
 });
 
 it("finds every typed word, without accents and capitals", () => {

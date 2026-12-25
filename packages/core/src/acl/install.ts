@@ -1,5 +1,6 @@
 import { sql } from "drizzle-orm";
 import type { Db } from "../db/index.ts";
+import { everyoneId } from "../db/schema-ours.ts";
 
 /**
  * Hidden projects, enforced by PostgreSQL (row level security). Who may see
@@ -96,6 +97,11 @@ const rights = [
 ];
 /** Stands for "some project, nobody knows which" in the history. */
 const unknown = "00000000-0000-0000-0000-000000000000";
+/** What a project looks like, not what is in it: only its Admin changes these. */
+const settings = new Set(["ours_task_field"]);
+/** Columns of a project that daily work moves; all others need Admin. */
+const lively =
+  "'{status_text,health,status_at,status_by,last_activity_at}'::text[]";
 
 const searched = new Set([
   "comment",
@@ -220,34 +226,48 @@ const base = [
        select id, id as at, parent_id as up, 0 as depth from known
        union all select c.id, k.id, k.parent_id, c.depth + 1 from chain c join known k on k.id = c.up where c.depth < 10
      ) select id, at, depth from chain $$`,
-  // Which project's groups count for a closed project: the nearest with any,
-  // its own first, else its parent's. One that is not listed is open to all.
+  // What Everyone has where nothing is set: none. The author's own tests
+  // replace this one function (db/testing.ts), because they expect open projects.
+  `create or replace function acl.standard() returns int language sql immutable as $$ select 0 $$`,
+  // Which project's settings count: the nearest with any, its own first, else
+  // its parent's. Everyone is a group like the others here (schema-ours.ts).
   `create or replace function acl.ruled() returns table (project_id uuid, at uuid)
    language sql stable security definer set search_path = public, pg_temp as $$
      select distinct on (c.project_id) c.project_id, c.at from acl.chain() c
      where exists (select 1 from ours_group_project r where r.project_id = c.at)
      order by c.project_id, c.depth $$`,
-  // 0 hidden, 1 view, 2 edit, for every project, deleted ones too.
+  // 0 hidden, 1 view, 2 edit, 3 admin, for every project, deleted ones too. The
+  // highest of a person's groups and Everyone. The workspace owner has admin
+  // everywhere, and so has the owner's agent without projects of its own; no
+  // other agent gets more than edit. Somebody unknown has what Everyone has.
   `create or replace function acl.levels(who uuid)
    returns table (project_id uuid, level int) language sql stable security definer set search_path = public, pg_temp as $$
      with me as (
-       select a.id agent, p.id person, p.role = 'owner' and p.kind = 'human' boss
+       select p.id person, p.role = 'owner' and p.kind = 'human' boss, a.kind = 'agent' agent
        from actor a join actor p on p.id = coalesce(case when a.kind = 'agent' then a.owner_id end, a.id)
        where a.id = who
      ), chain as materialized (select * from acl.chain()
+     ), given as (
+       select r.project_id as at, max(array_position('{view,edit,admin}'::text[], r.level)) as level from ours_group_project r
+       where r.group_id = '${everyoneId}' or r.group_id in (select group_id from ours_group_member where actor_id = (select person from me))
+       group by 1
+     ), ruled as (
+       select distinct on (c.project_id) c.project_id, c.at from chain c
+       where c.at in (select r.project_id from ours_group_project r) order by c.project_id, c.depth
      ), own as (
        select distinct on (c.project_id) c.project_id as id, r.level from chain c
        join ours_agent_project r on r.project_id = c.at and r.agent_id = who
        order by c.project_id, c.depth
      )
      select k.project_id, least(
-       case when r.at is null or (select boss from me) then 2
-            else coalesce((select max(case g.level when 'edit' then 2 else 1 end) from ours_group_project g
-              join ours_group_member m on m.group_id = g.group_id
-              where g.project_id = r.at and m.actor_id = (select person from me)), 0) end,
-       case when not exists (select 1 from ours_agent_set where agent_id = who) then 2
-            else coalesce((select case o.level when 'edit' then 2 else 1 end from own o where o.id = k.project_id), 0) end)
-     from chain k left join acl.ruled() r on r.project_id = k.project_id where k.depth = 0 $$`,
+       case when (select boss from me) then 3 when r.at is null then acl.standard() else coalesce(g.level, 0) end,
+       case when exists (select 1 from ours_agent_set where agent_id = who) then coalesce(case o.level when 'edit' then 2 when 'view' then 1 end, 0)
+            when (select agent and not boss from me) then greatest(2, acl.standard()) else 3 end)
+     from chain k left join ruled r on r.project_id = k.project_id left join given g on g.at = r.at left join own o on o.id = k.project_id
+     where k.depth = 0 $$`,
+  // Closed: Everyone has nothing there.
+  `create or replace function acl.closed() returns setof uuid language sql stable security definer set search_path = public, pg_temp as $$
+     select project_id from acl.levels('${unknown}') where level = 0 $$`,
 
   // Whether an agent has projects of its own; without, it has its person's.
   `create or replace function acl.own_set(who uuid) returns boolean language sql stable security definer set search_path = public, pg_temp as $$
@@ -257,9 +277,9 @@ const base = [
   // rest of the transaction: rights.ts compares it once the operation is done.
   `create or replace function acl.rights() returns text[] language sql stable security definer set search_path = public, pg_temp as $$
      select coalesce(array_agg(x), '{}') from (
-       select 'closed:' || project_id as x from acl.ruled()
+       select 'closed:' || x as x from acl.closed() x
        union all select a.id || ':' || l.project_id || ':' || l.level from actor a cross join lateral acl.levels(a.id) l
-         where l.level < 2 and (a.kind = 'human' or acl.own_set(a.id))) y $$`,
+         where l.level < 3 and (a.kind = 'human' or acl.own_set(a.id))) y $$`,
   `create or replace function acl.keep_rights() returns trigger language plpgsql security definer set search_path = public, pg_temp as $$ begin
      if coalesce(current_setting('zack.rights', true), '') = '' then
        perform set_config('zack.rights', acl.rights()::text, true);
@@ -277,53 +297,64 @@ const base = [
     `create trigger acl_rights before ${events} on public.${table} for each statement execute function acl.keep_rights()`,
   ]),
 
-  // Runs with the full role, once per operation. False: nothing is closed to
-  // this caller, so the operation can keep the full role and costs nothing.
-  `create or replace function acl.enter(who uuid) returns boolean
+  // Whether nothing at all is closed to this caller: the workspace owner, and
+  // the owner's agents without projects of their own. Everybody else is
+  // limited, also who has every project: only the owner creates one.
+  `create or replace function acl.free(who uuid) returns boolean language sql stable security definer set search_path = public, pg_temp as $$
+     select not acl.own_set(who) and case when exists (
+         select 1 from actor a join actor p on p.id = coalesce(case when a.kind = 'agent' then a.owner_id end, a.id)
+         where a.id = who and p.role = 'owner' and p.kind = 'human') then true
+       else acl.standard() = 3 and not exists (select 1 from acl.levels(who) where level < 3) end $$`,
+  // Runs with the full role, once per operation. False: this caller keeps the
+  // full role. A read also notes the projects there are (zack.known): one made
+  // while it runs is out of its sight. A write holds the lock of all writes.
+  `create or replace function acl.enter(who uuid, reading boolean default false) returns boolean
    language plpgsql security definer set search_path = public, pg_temp as $$
-   declare hidden uuid[] := '{}'; locked uuid[] := '{}'; ruled boolean; own boolean;
+   declare hidden uuid[] := '{}'; locked uuid[] := '{}'; fixed uuid[] := '{}'; known uuid[]; own boolean := acl.own_set(who); free boolean := acl.free(who);
    begin
-     select exists (select 1 from ours_group_project), exists (select 1 from ours_agent_set where agent_id = who) into ruled, own;
-     if ruled or own then
-       select coalesce(array_agg(project_id) filter (where level = 0), '{}'), coalesce(array_agg(project_id) filter (where level < 2), '{}')
-         into hidden, locked from acl.levels(who);
+     if not free then
+       select coalesce(array_agg(project_id) filter (where level = 0), '{}'), coalesce(array_agg(project_id) filter (where level < 2), '{}'),
+           coalesce(array_agg(project_id) filter (where level < 3), '{}'), array_agg(project_id)
+         into hidden, locked, fixed, known from acl.levels(who);
        -- Old history that no longer says which project it was about: only for
        -- those from whom nothing is hidden.
        if own or cardinality(hidden) > 0 then
-         hidden := hidden || '${unknown}'::uuid; locked := locked || '${unknown}'::uuid;
+         hidden := hidden || '${unknown}'::uuid; locked := locked || '${unknown}'::uuid; fixed := fixed || '${unknown}'::uuid;
        end if;
      end if;
      perform set_config('zack.actor', who::text, true), set_config('zack.hidden', hidden::text, true),
-       set_config('zack.locked', locked::text, true), set_config('zack.outside', (not own)::text, true);
-     return cardinality(locked) > 0 or own;
+       set_config('zack.locked', locked::text, true), set_config('zack.fixed', fixed::text, true),
+       set_config('zack.known', case when reading and not free then coalesce(known, '{}')::text else '' end, true),
+       set_config('zack.outside', (not own)::text, true), set_config('zack.free', free::text, true);
+     return not free;
    end $$`,
-  `create or replace function acl.own_projects() returns setof uuid language sql stable security definer set search_path = public, pg_temp as $$
-     select project_id from ours_agent_project where agent_id = current_setting('zack.actor')::uuid $$`,
+  // A deleted project may come back to its place through whoever had Admin.
+  `create or replace function acl.returns(project uuid, parent uuid) returns boolean language sql stable security definer set search_path = public, pg_temp as $$
+     select exists (select 1 from ours_deleted_project where id = project and parent_id is not distinct from parent)
+       and exists (select 1 from acl.levels(current_setting('zack.actor')::uuid) where project_id = project and level = 3) $$`,
 
   // For what the server sends or reads on its own (recipients.ts).
   `create or replace function acl.hides(who uuid) returns boolean language plpgsql stable security definer set search_path = public, pg_temp as $$ begin
-     if not exists (select 1 from ours_group_project) and not acl.own_set(who) then return false; end if;
      return exists (select 1 from acl.levels(who) where level = 0); end $$`,
   `create or replace function acl.locked_for(who uuid) returns setof uuid language plpgsql stable security definer set search_path = public, pg_temp as $$ begin
-     if not exists (select 1 from ours_group_project) and not acl.own_set(who) then return; end if;
      return query select project_id from acl.levels(who) where level < 2; end $$`,
-  `create or replace function acl.may_read(who uuid, kind text, ref text) returns boolean language plpgsql volatile security definer set search_path = public, pg_temp as $$
-   declare names constant text[] := '{zack.actor,zack.hidden,zack.locked,zack.outside}'; kept text[]; answer boolean;
+  `create or replace function acl.may(who uuid, kind text, ref text, below int) returns boolean language plpgsql volatile security definer set search_path = public, pg_temp as $$
+   declare names constant text[] := '{zack.actor,zack.hidden,zack.locked,zack.fixed,zack.known,zack.outside,zack.free}'; kept text[]; answer boolean;
    begin
-     if not acl.hides(who) then return true; end if;
      kept := array(select coalesce(current_setting(n, true), '') from unnest(names) with ordinality x(n, i) order by i);
      perform acl.enter(who);
-     execute format('select not exists (select 1 from acl.%I(1) x where x::text = $1)', 'below_' || kind) into answer using ref;
+     execute format('select not exists (select 1 from acl.%I($2) x where x::text = $1)', 'below_' || kind) into answer using ref, below;
      perform set_config(names[i], kept[i], true) from generate_subscripts(names, 1) i;
      return answer; end $$`,
 
   // A digest keeps its lines as text. "ref" is a page's or project's address.
+  // One that nobody has any more says nothing about who may read the line.
   `create or replace function acl.readable_lines(lines jsonb) returns jsonb language plpgsql stable security definer set search_path = public, pg_temp as $$ begin
      if coalesce(current_setting('zack.hidden', true), '') in ('', '{}') or lines is null then return lines; end if;
      return (select coalesce(jsonb_agg(l order by i), '[]') from jsonb_array_elements(lines) with ordinality x(l, i)
-       where not case when l->>'kind' = 'dormant_project'
-         then exists (select 1 from project where slug = l->>'ref' and id in (select acl.below_project(1)))
-         else exists (select 1 from doc where slug = l->>'ref' and id in (select acl.below_doc(1))) end); end $$`,
+       where case when l->>'kind' in ('more', 'task_duplicates') then true when l->>'kind' = 'dormant_project'
+         then exists (select 1 from project where slug = l->>'ref' and id not in (select acl.below_project(1)))
+         else exists (select 1 from doc where (slug = l->>'ref' or aliases @> array[l->>'ref']) and id not in (select acl.below_doc(1))) end); end $$`,
   `create or replace function acl.readable_summary(summary text, lines jsonb) returns text language plpgsql stable security definer set search_path = public, pg_temp as $$
    declare open jsonb := acl.readable_lines(lines); begin
      if open is not distinct from lines then return summary; end if;
@@ -351,8 +382,10 @@ const base = [
      return null; end $$`,
 
   // No setting means no answer: a query outside an operation fails.
-  `create or replace function acl.projects(below int) returns uuid[] language sql stable as $$
-     select current_setting(case below when 1 then 'zack.hidden' else 'zack.locked' end)::uuid[] $$`,
+  `create or replace function acl.projects(below int) returns uuid[] language plpgsql stable security definer set search_path = public, pg_temp as $$
+   declare listed uuid[] := current_setting(case below when 1 then 'zack.hidden' when 2 then 'zack.locked' else 'zack.fixed' end)::uuid[]; begin
+     if coalesce(current_setting('zack.known', true), '') = '' then return listed; end if;
+     return listed || array(select id from project where id not in (select unnest(current_setting('zack.known')::uuid[]))); end $$`,
   `create or replace function acl.outside() returns boolean language sql stable as $$
      select current_setting('zack.outside')::boolean $$`,
   `create or replace function acl.below_project(below int) returns setof uuid language sql stable as $$
@@ -522,11 +555,11 @@ async function build(db: Db) {
              )
              .join(
                " or ",
-             )} or (below = 2 and not acl.outside() and ${noProject});
+             )} or (below > 1 and not acl.outside() and ${noProject});
          end $$`,
       );
   }
-  const check = (keys: Edge[], below: 1 | 2, row = "") =>
+  const check = (keys: Edge[], below: 1 | 2 | 3, row = "") =>
     keys
       .map(
         (key) =>
@@ -535,7 +568,8 @@ async function build(db: Db) {
       .join(" and ");
   // A link in a page is the page's own: where it leads need only be readable.
   const changeable = (table: string, keys: Edge[], row = "") => {
-    if (table !== "doc_link") return check(keys, 2, row);
+    if (table !== "doc_link")
+      return check(keys, settings.has(table) ? 3 : 2, row);
     const page = keys.filter((key) => key.column === "from_doc_id");
     return `${check(page, 2, row)} and ${check(keys, 1, row)}`;
   };
@@ -543,22 +577,17 @@ async function build(db: Db) {
     const keys =
       table === "project" ? [{ table, column: "id", target: "project" }] : own;
     const visible = check(keys, 1);
-    // A new project is not in the list yet: its parent decides.
-    const inside =
-      table === "project"
-        ? `(parent_id is not null or id in (select acl.own_projects()) or (select acl.outside()))
-           and (parent_id is null or parent_id not in (select acl.below_project(2)))`
-        : `((select acl.outside()) or not (${keys.map((key) => `${held(key)} is null`).join(" and ")}))`;
+    const inside = `((select acl.outside()) or not (${keys.map((key) => `${held(key)} is null`).join(" and ")}))`;
     const readable = personal.has(table) || proposals.has(table);
+    // A new project is not in the list yet: its parent decides. Without one it
+    // is for the workspace owner.
     const editable = readable
       ? visible
-      : `${changeable(table, keys)} and ${inside}`;
-    // A subproject with rules of its own can be edited under a parent that is
-    // out of reach: only a new parent counts, which the trigger checks.
-    const updatable =
-      table === "project"
-        ? `${check(keys, 2)} and (parent_id is not null or id in (select acl.own_projects()) or (select acl.outside()))`
-        : editable;
+      : table === "project"
+        ? `current_setting('zack.free')::boolean or (parent_id is not null and parent_id not in (select acl.below_project(3))) or acl.returns(id, parent_id)`
+        : `${changeable(table, keys)} and ${inside}`;
+    // What of a project may change, its trigger says.
+    const updatable = table === "project" ? check(keys, 2) : editable;
     const full = `public.${q(table)}`;
     for (const command of ["select", "insert", "update", "delete"]) {
       const name = `acl_${command}`;
@@ -587,13 +616,15 @@ async function build(db: Db) {
       // silently: this refuses both by the old row.
       statements.push(
         `create or replace function acl.locked_${table}() returns trigger language plpgsql as $$ begin
-           if cardinality(acl.projects(2)) > 0 and not (${changeable(table, keys, "old.")}) then
-             raise insufficient_privilege using message = 'acl: read only';
+           if cardinality(acl.projects(${settings.has(table) ? 3 : 2})) > 0 and not (${changeable(table, keys, "old.")}) then
+             raise insufficient_privilege using message = 'acl: ${settings.has(table) ? "admin" : "edit"}';
            end if;${
              table === "project"
                ? `
-           if tg_op = 'UPDATE' and new.parent_id is distinct from old.parent_id and new.parent_id in (select acl.below_project(2)) then
-             raise insufficient_privilege using message = 'acl: read only';
+           if (tg_op = 'DELETE' or to_jsonb(new) - ${lively} - case when new.dormant_at is null then 'dormant_at' else '' end
+               is distinct from to_jsonb(old) - ${lively} - case when new.dormant_at is null then 'dormant_at' else '' end)
+             and (old.id in (select acl.below_project(3)) or tg_op = 'UPDATE' and new.parent_id is distinct from old.parent_id and new.parent_id in (select acl.below_project(3))) then
+             raise insufficient_privilege using message = 'acl: admin';
            end if;`
                : ""
            }
@@ -605,12 +636,14 @@ async function build(db: Db) {
   }
 
   statements.push(...addresses(edges), ...naming(edges));
-  // An old import batch names the pages of what it held back.
+  // An old import batch names the pages of what it held back. Two questions
+  // here too: with "or" neither index is used.
   if (edges.has("memory_import"))
     statements.push(
       `create or replace function acl.names_hidden_page(sidecar jsonb) returns boolean language plpgsql stable security definer set search_path = public, pg_temp as $$ begin
          if sidecar = '[]' then return false; end if;
-         return exists (select 1 from jsonb_array_elements(sidecar) x join doc d on d.slug = x->>'doc' where d.id in (select acl.below_doc(1))); end $$`,
+         return exists (select 1 from jsonb_array_elements(sidecar) x join doc d on d.slug = x->>'doc' where d.id in (select acl.below_doc(1))
+           union all select 1 from doc where aliases && array(select x->>'doc' from jsonb_array_elements(sidecar) x) and id in (select acl.below_doc(1))); end $$`,
       `drop policy if exists acl_sidecar on public.memory_import`,
       `create policy acl_sidecar on public.memory_import as restrictive to ${memberRole} using (not acl.names_hidden_page(sidecar))`,
     );
@@ -644,8 +677,7 @@ async function build(db: Db) {
   // there. The card itself is asked only when somebody's view is limited.
   if (edges.has(card.table))
     parents.push(
-      `select d.id from inbox_item i join doc d on ${cardPage("i.")} in (d.id::text, d.slug) where i.id = any(found)
-         and (exists (select 1 from ours_group_project) or exists (select 1 from ours_agent_set))`,
+      `select d.id from inbox_item i join doc d on ${cardPage("i.")} in (d.id::text, d.slug) where i.id = any(found)`,
     );
   statements.push(
     `create or replace function acl.event_refs() returns trigger language plpgsql security definer set search_path = public, pg_temp as $$
@@ -770,7 +802,7 @@ async function build(db: Db) {
     `grant select, insert, update, delete on all tables in schema public to ${memberRole}`,
     `grant usage, select, update on all sequences in schema public to ${memberRole}`,
     `revoke all on ${rights.map((table) => `public.${table}`).join(", ")} from ${memberRole}`,
-    `revoke all on function acl.levels(uuid), acl.enter(uuid) from public`,
+    `revoke all on function acl.levels(uuid), acl.enter(uuid, boolean) from public`,
   );
   for (const statement of statements)
     try {
@@ -820,9 +852,10 @@ const naming = (edges: Map<string, Edge[]>) => {
          where v.key in ('id', 'taskId', 'projectId', 'project', 'contactId', 'assetId', 'of') and v.value is not null
        union all select unnest(acl_projects) from event
          where kind = 'inbox_item' and id = (x->'meta'->>'eventId')::uuid $$`,
-    `create or replace function acl.names_hidden(kind text, x jsonb) returns boolean language plpgsql stable security definer set search_path = public, pg_temp as $$ begin
-       if cardinality(acl.projects(1)) = 0 then return false; end if;
-       return exists (select 1 from acl.named(kind, x) n where not exists (
+    `create or replace function acl.names_hidden(kind text, x jsonb) returns boolean language plpgsql stable security definer set search_path = public, pg_temp as $$
+       declare names uuid[] := array(select acl.named(kind, x)); begin
+       if names = '{}' or cardinality(acl.projects(1)) = 0 then return false; end if;
+       return exists (select 1 from unnest(names) n where not exists (
          select 1 from project where id = n and id not in (select acl.below_project(1))
          ${known.map((table) => `union all select 1 from ${table} where id = n and id not in (select acl.below_${table}(1))`).join(" ")})); end $$`,
     ...Object.entries(inside)
@@ -885,15 +918,15 @@ function detaching(
         : `select '${table}:' || id from public.${q(table)}`,
     )
     .join(" union all ");
+  const restore = `perform set_config('zack.outside', coalesce(outside, ''), true), set_config('zack.hidden', coalesce(hidden, ''), true);`;
   // Asks with everything hidden that is closed to anyone, whoever is calling.
   const head = `volatile security definer set search_path = public, pg_temp as $$
      #variable_conflict use_column
      declare hidden text := current_setting('zack.hidden', true); outside text := current_setting('zack.outside', true); answer jsonb;
      begin
-       if not exists (select 1 from ours_group_project) then return null; end if;
-       perform set_config('zack.outside', 'true', true), set_config('zack.hidden', coalesce((
-         select array_agg(project_id) from acl.levels('${unknown}') where level = 0), '{}')::text, true);`;
-  const tail = `perform set_config('zack.outside', coalesce(outside, ''), true), set_config('zack.hidden', coalesce(hidden, ''), true);
+       perform set_config('zack.outside', 'true', true), set_config('zack.known', '', true), set_config('zack.hidden', array(select acl.closed())::text, true);
+       if current_setting('zack.hidden') = '{}' then ${restore} return null; end if;`;
+  const tail = `${restore}
        return answer; end $$`;
   return [
     `create or replace function acl.attached() returns jsonb language plpgsql ${head}
@@ -967,12 +1000,16 @@ export async function rebuildAcl(db: Db) {
 export async function uninstallAcl(db: Db) {
   if (off() && (await limited(db)))
     refuse(
-      "ZACK_ACL=off would open every hidden project to everyone. Remove ZACK_ACL, or first delete the groups' projects and the agents' own projects.",
+      "ZACK_ACL=off would open every hidden project to everyone. Remove ZACK_ACL, or first give Everyone a level in each project and take the agents' own projects away.",
     );
   await db.execute(sql`drop schema if exists acl, acl_read cascade`);
 }
 
-/** Whether any project is closed to anyone. */
+/**
+ * Whether anything is hidden from anybody: an agent has projects of its own, or
+ * there are people besides the workspace owners and a project Everyone does not
+ * see. Asks the tables: the functions may be missing or broken here.
+ */
 async function limited(db: Db) {
   const [tables] = rows<{ exist: boolean }>(
     await db.execute(
@@ -982,7 +1019,16 @@ async function limited(db: Db) {
   if (!tables.exist) return false;
   const [row] = rows<{ limited: boolean }>(
     await db.execute(
-      sql`select exists (select 1 from ours_group_project) or exists (select 1 from ours_agent_set) as limited`,
+      sql`with recursive up as (
+          select id, id as at, parent_id, 0 as depth from project
+          union all select up.id, p.id, p.parent_id, depth + 1 from up join project p on p.id = up.parent_id where depth < 10
+        ), near as (
+          select distinct on (id) id, at from up where at in (select project_id from ours_group_project) order by id, depth
+        ) select exists (select 1 from ours_agent_set)
+          or exists (select 1 from actor where kind = 'human' and role <> 'owner' and removed_at is null)
+            and exists (select 1 from project p where not exists (
+              select 1 from near join ours_group_project r on r.project_id = near.at
+              where near.id = p.id and r.group_id = ${everyoneId} and r.level <> 'none')) as limited`,
     ),
   );
   return row.limited;
@@ -992,7 +1038,11 @@ async function limited(db: Db) {
  * Content that leaves a closed project. Whichever operation moves a row to
  * another project, task, page ... (an undo too), the row's own trigger notes
  * the closed projects it was in when it is in none any more. rights.ts reads
- * the note once the operation is done.
+ * the note once the operation is done (`acl.opened`).
+ *
+ * A text reference holds a project's address. While the undo of a rename runs,
+ * the address is already the old one again and the project not yet, so the row
+ * seems to be in none. Such a row is noted itself, and looked at at the end.
  */
 function opening(
   edges: Map<string, Edge[]>,
@@ -1009,16 +1059,21 @@ function opening(
         ({ target, column }) => `select acl.in_${target}(${row}.${q(column)})`,
       )
       .join(" union ");
+  const byAddress: string[] = [];
   const statements = [
     // The closed projects a project, or a row below it, belongs to: itself,
-    // when it or one above it has a group. Deleted ones count too.
+    // when Everyone has nothing there. Deleted ones count too.
     `create or replace function acl.in_project(x uuid) returns setof uuid stable ${head} begin
        return query with recursive up as (
          select x as at, 0 as depth
          union all select coalesce(p.parent_id, d.parent_id), depth + 1 from up
            left join project p on p.id = up.at left join ours_deleted_project d on d.id = up.at and p.id is null
            where up.at is not null and depth < 10
-       ) select x where exists (select 1 from up join ours_group_project r on r.project_id = up.at);
+       ), near as (
+         select up.at from up where exists (select 1 from ours_group_project r where r.project_id = up.at) order by up.depth limit 1
+       ) select x where x is not null and not case when exists (select 1 from near)
+           then exists (select 1 from near join ours_group_project r on r.project_id = near.at where r.group_id = '${everyoneId}' and r.level <> 'none')
+           else acl.standard() > 0 end;
      end $$`,
     `create or replace function acl.in_ref(x text) returns setof uuid stable ${head} begin
        return query select acl.in_project(id) from project where 'project:' || slug = x ${referenced
@@ -1043,18 +1098,48 @@ function opening(
       );
     statements.push(`drop trigger if exists acl_opened on public.${q(table)}`);
     if (exempt.has(table)) continue;
+    const late =
+      uuid(table) && id && keys.some(({ target }) => target === "ref");
+    if (late)
+      byAddress.push(
+        `select n.project from noted n where n.kind = '${table}' and exists (select 1 from public.${q(table)} where ${q(id.column)} = n.id)
+           and not exists (select acl.in_${table}(n.id))`,
+      );
+    const [note, list, added] = late
+      ? [
+          "zack.opened_rows",
+          "text",
+          `'${table}:' || new.${q(id.column)} || ':' || x`,
+        ]
+      : ["zack.opened", "uuid", "x"];
     statements.push(
       `create or replace function acl.opened_${table}() returns trigger ${head}
          declare was uuid[]; begin
-           if not exists (select 1 from ours_group_project) then return null; end if;
            was := array(${within(keys, "old")});
            if cardinality(was) > 0 and not exists (${within(keys, "new")}) then
-             perform set_config('zack.opened', array(select unnest(coalesce(nullif(current_setting('zack.opened', true), ''), '{}')::uuid[]) union select unnest(was))::text, true);
+             perform set_config('${note}', array(select unnest(coalesce(nullif(current_setting('${note}', true), ''), '{}')::${list}[]) union select ${added} from unnest(was) x)::text, true);
            end if;
            return null; end $$`,
       `create trigger acl_opened after update of ${keys.map(({ column }) => q(column)).join(", ")} on public.${q(table)} for each row
          when (${keys.map(({ column }) => `old.${q(column)} is distinct from new.${q(column)}`).join(" or ")}) execute function acl.opened_${table}()`,
     );
   }
+  // The closed projects whose content is open now; empty when there are none.
+  statements.push(
+    `create or replace function acl.opened() returns text volatile ${head}
+       declare found uuid[] := coalesce(nullif(current_setting('zack.opened', true), ''), '{}')::uuid[];
+         late text[] := coalesce(nullif(current_setting('zack.opened_rows', true), ''), '{}')::text[]; begin
+         perform set_config('zack.opened', '', true), set_config('zack.opened_rows', '', true);
+         ${
+           byAddress.length
+             ? `if cardinality(late) > 0 then
+           found := array(with noted as materialized (
+               select split_part(x, ':', 1) as kind, split_part(x, ':', 2)::uuid as id, split_part(x, ':', 3)::uuid as project from unnest(late) x
+             ) select unnest(found) union ${byAddress.join(" union ")});
+         end if;`
+             : ""
+         }
+         return case when cardinality(found) = 0 then '' else found::text end; end $$`,
+  );
   return statements;
 }

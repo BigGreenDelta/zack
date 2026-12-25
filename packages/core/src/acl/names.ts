@@ -5,9 +5,37 @@ import { asServer } from "./identity.ts";
 
 /** Rows that name a record inside a JSON column: `naming` in install.ts. */
 
-/** A project got another address: proposals and suggestions follow it. */
-export function renameInJson(db: Db, from: string, to: string) {
+/**
+ * Before a project gets another address: a connection left there by an older
+ * deletion goes if one that moves would be the same, or would then connect the
+ * project with itself. The refusal would tell of it. No history, as below.
+ */
+export function clearAddress(db: Db, from: string, to: string) {
+  const [old, next] = [`project:${from}`, `project:${to}`];
+  return asServer(db, () =>
+    db.execute(sql`delete from portfolio_link l where (l.from_ref in (${old}, ${next}) and l.to_ref in (${old}, ${next}))
+      or exists (select 1 from portfolio_link m where m.label = l.label and (
+        (m.from_ref = ${old} and l.from_ref = ${next} and m.to_ref = l.to_ref)
+        or (m.to_ref = ${old} and l.to_ref = ${next} and m.from_ref = l.from_ref)))`),
+  );
+}
+
+/**
+ * A project got another address: proposals and suggestions follow it, and the
+ * connections and wins that are still at the old one. The caller may not see
+ * those: they also hang on a project hidden from them. At an address that is
+ * gone they would be open to whoever sees that other project. No history, as
+ * the caller would read there that they exist.
+ */
+export function renameReferences(db: Db, from: string, to: string) {
   return asServer(db, async () => {
+    const [old, next] = [`project:${from}`, `project:${to}`];
+    for (const column of ["from", "to"] as const)
+      await db
+        .update(s.portfolioLink)
+        .set({ [column]: next })
+        .where(eq(s.portfolioLink[column], old));
+    await db.update(s.win).set({ of: next }).where(eq(s.win.of, old));
     await db.execute(
       sql`update meeting_proposal set payload = jsonb_set(payload, '{project}', to_jsonb(${to}::text)) where payload->>'project' = ${from}`,
     );

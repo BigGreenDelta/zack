@@ -9,6 +9,7 @@ import {
 } from "react";
 import { TaskDispatch } from "../agents/Workers";
 import { TaskFields } from "../fields/TaskFields";
+import { useRights } from "../groups/rights";
 import { slot, useLanguage, useT } from "../i18n";
 import { RequestLog } from "../inbox/RequestCards";
 import { useShortcut } from "../keyboard/registry";
@@ -85,6 +86,7 @@ import { hasStand, TaskStand } from "./panel/Stand";
 import { TaskTags } from "./panel/Tags";
 import { type FieldKind, PickerCommand, useApplyField } from "./pickers";
 import { useTask } from "./queries";
+import { ViewTask } from "./ViewTask";
 import { VoiceMemo } from "./VoiceMemo";
 
 const TOUCH_CHIP =
@@ -95,6 +97,7 @@ export function PanelBody({ num }: { num: number }) {
   const t = useT();
   const language = useLanguage();
   const { data: task, error } = useTask(num);
+  const { mayEdit } = useRights();
   if (!task)
     return (
       <>
@@ -122,6 +125,8 @@ export function PanelBody({ num }: { num: number }) {
         )}
       </>
     );
+  if (!mayEdit(task.project))
+    return <ViewTask task={task} header={<PanelHeader num={num} />} />;
   return <PanelContent task={task} />;
 }
 

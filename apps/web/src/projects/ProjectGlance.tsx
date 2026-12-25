@@ -1,6 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { useState } from "react";
+import { useRights } from "../groups/rights";
 import { useFormat, useT } from "../i18n";
 import { ideaId } from "../ideas/model";
 import { useIdeas } from "../ideas/queries";
@@ -54,6 +55,7 @@ export function ProjectBudget({ project }: { project: Project }) {
   const format = useFormat();
   const { zone } = useTimeSettings();
   const [open, setOpen] = useState(false);
+  const rights = useRights();
   const time = useQuery(
     opQuery("time.report", {
       from: "2000-01-01",
@@ -68,13 +70,15 @@ export function ProjectBudget({ project }: { project: Project }) {
   const cents = time?.totals.amountCents;
   const showMoney = cents !== undefined && (project.billable || cents !== 0);
   if (!seconds && budget == null) return null;
+  const mayAdmin = rights.mayAdmin(project);
   return (
     <>
       <button
         type="button"
         data-own-enter
+        disabled={!mayAdmin}
         onClick={() => setOpen(true)}
-        title={t("webProjects.timeSettingsHint")}
+        title={mayAdmin ? t("webProjects.timeSettingsHint") : undefined}
         className="press tabular flex min-h-9 flex-wrap items-center gap-x-3 rounded-lg text-left text-meta text-text-2 outline-none hover-fine:text-text focus-visible:outline-solid pointer-coarse:min-h-10"
       >
         <span>

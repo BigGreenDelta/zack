@@ -1,5 +1,6 @@
 import { Link } from "@tanstack/react-router";
 import { memo, useRef } from "react";
+import { useRights } from "../groups/rights";
 import { useT } from "../i18n";
 import { useFocusBack } from "../lib/draft";
 import { useProjects } from "../shell/data";
@@ -17,7 +18,7 @@ import {
 } from "../ui/icons";
 import { Menu } from "../ui/Menu";
 import { ProjectHealthPill } from "./ProjectHealth";
-import { StandInline, useStandDraft, WriteStand } from "./Stand";
+import { StandInline, StandText, useStandDraft, WriteStand } from "./Stand";
 import { useProjectDrag } from "./useProjectDrag";
 
 export type ProjectRowProps = {
@@ -55,6 +56,9 @@ export const ProjectRow = memo(function ProjectRow({
   const product = project.tier === "produkt";
   const pending = project.id.startsWith("temp-");
   const { hue } = useProjects();
+  const { mayEdit, mayAdmin } = useRights();
+  const edits = mayEdit(project.slug);
+  const admin = mayAdmin(project);
   const stand = useStandDraft(project);
   const tabIndex = selected ? 0 : -1;
   // Written or cancelled: the keyboard is back on the row.
@@ -101,7 +105,9 @@ export const ProjectRow = memo(function ProjectRow({
                 })}
               </span>
             )}
-            <WriteStand project={project} stand={stand} tabIndex={tabIndex} />
+            {edits && (
+              <WriteStand project={project} stand={stand} tabIndex={tabIndex} />
+            )}
           </div>
           <div className="flex h-[21px] shrink-0 items-center gap-2.5">
             <ProjectHealthPill project={project} />
@@ -121,55 +127,68 @@ export const ProjectRow = memo(function ProjectRow({
                 ? t("webProjects.openCount", { count: count.total })
                 : t("webProjects.noneOpenLower")}
             </span>
-            <Menu
-              label={t("webProjects.actionsFor", { name: project.name })}
-              trigger={
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  square
-                  disabled={pending}
-                  aria-label={t("webProjects.actionsFor", {
-                    name: project.name,
-                  })}
-                  icon={<IconMore size={14} />}
-                  className="relative z-10 opacity-0 group-hover:opacity-100 focus-visible:opacity-100 data-[popup-open]:opacity-100 pointer-coarse:opacity-100 max-sm:opacity-100"
-                />
-              }
-              items={[
-                {
-                  label: t("webProjects.writeStatus"),
-                  icon: <IconComment size={14} />,
-                  onSelect: () => stand.open(project.statusText ?? ""),
-                },
-                {
-                  label: t("webProjects.move"),
-                  onSelect: () => onMove(project),
-                },
-                {
-                  label: t("webProjects.edit"),
-                  icon: <IconPencil size={14} />,
-                  onSelect: () => onEdit(project),
-                },
-                ...(canNest
-                  ? [
-                      {
-                        label: t("webProjects.createSubproject"),
-                        icon: <IconPlus size={14} />,
-                        onSelect: () => onAddChild(project),
-                      },
-                    ]
-                  : []),
-                {
-                  label: t("webProjects.archiveAction"),
-                  icon: <IconArchive size={14} />,
-                  onSelect: () => onArchive(project),
-                },
-              ]}
-            />
+            {edits ? (
+              <Menu
+                label={t("webProjects.actionsFor", { name: project.name })}
+                trigger={
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    square
+                    disabled={pending}
+                    aria-label={t("webProjects.actionsFor", {
+                      name: project.name,
+                    })}
+                    icon={<IconMore size={14} />}
+                    className="relative z-10 opacity-0 group-hover:opacity-100 focus-visible:opacity-100 data-[popup-open]:opacity-100 pointer-coarse:opacity-100 max-sm:opacity-100"
+                  />
+                }
+                items={[
+                  {
+                    label: t("webProjects.writeStatus"),
+                    icon: <IconComment size={14} />,
+                    onSelect: () => stand.open(project.statusText ?? ""),
+                  },
+                  ...(admin
+                    ? [
+                        {
+                          label: t("webProjects.move"),
+                          onSelect: () => onMove(project),
+                        },
+                        {
+                          label: t("webProjects.edit"),
+                          icon: <IconPencil size={14} />,
+                          onSelect: () => onEdit(project),
+                        },
+                        ...(canNest
+                          ? [
+                              {
+                                label: t("webProjects.createSubproject"),
+                                icon: <IconPlus size={14} />,
+                                onSelect: () => onAddChild(project),
+                              },
+                            ]
+                          : []),
+                        {
+                          label: t("webProjects.archiveAction"),
+                          icon: <IconArchive size={14} />,
+                          onSelect: () => onArchive(project),
+                        },
+                      ]
+                    : []),
+                ]}
+              />
+            ) : (
+              // As wide as the menu, so the counts still line up.
+              <span className="w-[30px]" />
+            )}
           </div>
         </div>
-        <StandInline project={project} stand={stand} tabIndex={tabIndex} />
+        {edits ? (
+          <StandInline project={project} stand={stand} tabIndex={tabIndex} />
+        ) : (
+          project.statusText && <StandText project={project} age="inline" />
+        )}
       </div>
     </div>
   );

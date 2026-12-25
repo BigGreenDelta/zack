@@ -13,6 +13,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { useRights } from "../groups/rights";
 import { revertLatest, useUndo } from "../history/undo";
 import { type Translate, useFormat, useT } from "../i18n";
 import { useShortcut } from "../keyboard/registry";
@@ -99,6 +100,7 @@ function EntryDetail({
   const t = useT();
   const ref = useRef<HTMLDivElement>(null);
   const openTask = useOpenTask();
+  const { mayEdit } = useRights();
   const actors = useActors();
   const actor = entry.actorId ? actors.byId.get(entry.actorId) : undefined;
   const { data: source } = useQuery({
@@ -159,15 +161,17 @@ function EntryDetail({
             {t("webTimeline.oeffnen", { taskId: taskId(taskNum) })}
           </button>
         )}
-        <Button
-          variant="ghost"
-          size="sm"
-          className="-ml-1 text-text-3 hover-fine:text-danger"
-          icon={<IconTrash size={13} />}
-          onClick={() => onRemove(entry)}
-        >
-          {t("webTimeline.entfernen")}
-        </Button>
+        {mayEdit(entry.project) && (
+          <Button
+            variant="ghost"
+            size="sm"
+            className="-ml-1 text-text-3 hover-fine:text-danger"
+            icon={<IconTrash size={13} />}
+            onClick={() => onRemove(entry)}
+          >
+            {t("webTimeline.entfernen")}
+          </Button>
+        )}
       </div>
     </div>
   );
@@ -541,6 +545,7 @@ export function Timeline({
   }, []);
 
   const key = timelineQuery(project.slug).queryKey;
+  const { mayEdit } = useRights();
   const add = useMutation({
     mutationFn: (entry: NewEntry) =>
       op("timeline.add", { project: project.slug, ...entry }),
@@ -621,7 +626,7 @@ export function Timeline({
   return (
     <div ref={root} className="max-w-[760px]">
       <div className="mb-5 flex items-center gap-2">
-        {!adding && (
+        {!adding && mayEdit(project.slug) && (
           <Button
             ref={addButton}
             icon={<IconPlus size={14} />}

@@ -25,6 +25,9 @@ import { useListSelection } from "./useTaskSelection";
  * line) and `classic/TaskRow.tsx` (a headline with a line under it).
  */
 
+const ringBox =
+  "relative z-10 -m-2 grid size-[38px] shrink-0 place-items-center rounded-full pointer-coarse:size-11 glass:[--ring:20px] glass:max-md:-m-2.5 glass:max-md:size-11 glass:max-md:[--ring:22px] glass:pointer-coarse:-m-2.5 classic:max-sm:size-11 classic:max-sm:[--ring:26px]";
+
 /**
  * The ring: it carries the state and is the button that completes the task.
  * `state` overrides what the status alone would say (blocked, agent at work).
@@ -42,6 +45,12 @@ export function TaskCheck({
   onClick?: () => void;
   label: string;
 }) {
+  const ring = (
+    <StateRing state={done ? "done" : (state ?? ringState({ status }))} />
+  );
+  // Only to be read: the ring shows the state and is no button.
+  if (!onClick)
+    return <span className={`pointer-events-none ${ringBox}`}>{ring}</span>;
   return (
     <button
       type="button"
@@ -51,9 +60,9 @@ export function TaskCheck({
         event.stopPropagation();
         if (event.detail <= 1) onClick?.();
       }}
-      className="relative z-10 -m-2 grid size-[38px] shrink-0 place-items-center rounded-full outline-none focus-visible:outline-solid pointer-coarse:size-11 glass:[--ring:20px] glass:max-md:-m-2.5 glass:max-md:size-11 glass:max-md:[--ring:22px] glass:pointer-coarse:-m-2.5 classic:max-sm:size-11 classic:max-sm:[--ring:26px]"
+      className={`${ringBox} outline-none focus-visible:outline-solid`}
     >
-      <StateRing state={done ? "done" : (state ?? ringState({ status }))} />
+      {ring}
     </button>
   );
 }
@@ -79,7 +88,8 @@ export type TaskRowProps = {
   /** How many open tasks stand still until this one is done. */
   holds?: number;
   onOpen: (task: TaskCard) => void;
-  onCheck: (task: TaskCard) => void;
+  /** Missing where the task may only be read. */
+  onCheck?: (task: TaskCard) => void;
   onBacklog?: (task: TaskCard) => void;
   /** One-click keep for expiring backlog rows. */
   onExtend?: (task: TaskCard) => void;
@@ -131,7 +141,7 @@ export function useRow({
   const swipe = useSwipe(
     (direction) => {
       if (!canSwipe) return;
-      if (direction === "right") onCheck(task);
+      if (direction === "right") onCheck?.(task);
       else if (task.status !== "backlog") onBacklog?.(task);
     },
     () => setMenu("sheet"),
@@ -177,7 +187,10 @@ export function useRow({
       canSwipe &&
       (swipe.offset > 0 || (swipe.offset < 0 && task.status !== "backlog")),
     open: () => onOpen(task),
-    check: () => (draft ? onOpen(task) : onCheck(task)),
+    check:
+      draft || onCheck
+        ? () => (draft ? onOpen(task) : onCheck?.(task))
+        : undefined,
   };
 }
 type Row = ReturnType<typeof useRow>;
