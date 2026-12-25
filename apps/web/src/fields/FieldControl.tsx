@@ -1,6 +1,6 @@
 import { taskFieldLimits } from "@zack/core/task-field-limits";
 import { type KeyboardEvent, useState } from "react";
-import { useT } from "../i18n";
+import { useLanguage, useT } from "../i18n";
 import { cx } from "../ui/cx";
 import { field as fieldStyle } from "../ui/Input";
 import type { FieldValue, TaskField } from "./data";
@@ -28,8 +28,10 @@ export function FieldControl({
   autoFocus?: boolean;
 }) {
   const t = useT();
+  const language = useLanguage();
   const isNumber = field.kind === "number";
-  const [typed, setTyped] = useState(() => String(value ?? ""));
+  const number = typeof value === "number" ? value : null;
+  const [typed, setTyped] = useState(() => shownNumber("", number, language));
   if (field.kind === "choice" || field.kind === "checkbox")
     return (
       <select
@@ -58,6 +60,12 @@ export function FieldControl({
         )}
       </select>
     );
+  const shown = isNumber
+    ? shownNumber(typed, number, language)
+    : String(value ?? "");
+  // Half a number is no number: the form then says so and stays.
+  const unfinished =
+    isNumber && shown !== "" && typedNumber(shown, language) === null;
   return (
     <input
       aria-label={field.name}
@@ -66,21 +74,18 @@ export function FieldControl({
       // A number input hides a half-typed number, and some refuse the comma.
       type={isNumber ? "text" : field.kind}
       autoComplete={isNumber ? "off" : undefined}
-      // A lone sign or point is no number: the form then says so and stays.
-      pattern={isNumber ? ".*[0-9][.,]?" : undefined}
+      aria-invalid={unfinished || undefined}
+      // Matches no text at all.
+      pattern={unfinished ? "" : undefined}
       maxLength={field.kind === "text" ? taskFieldLimits.text : undefined}
-      value={
-        isNumber
-          ? shownNumber(typed, typeof value === "number" ? value : null)
-          : String(value ?? "")
-      }
+      value={shown}
       onChange={(event) => {
         const text = event.target.value;
         if (!isNumber) return onChange(text || null);
-        const number = text.trim();
-        if (!isStarted(number)) return;
-        setTyped(number);
-        onChange(typedNumber(number));
+        const next = text.trim();
+        if (!isStarted(next, language)) return;
+        setTyped(next);
+        onChange(typedNumber(next, language));
       }}
       onKeyDown={(event) => {
         if (event.key === "Enter" && !event.nativeEvent.isComposing)
