@@ -348,12 +348,13 @@ const base = [
      return answer; end $$`,
 
   // A digest keeps its lines as text. "ref" is a page's or project's address.
+  // One that nobody has any more says nothing about who may read the line.
   `create or replace function acl.readable_lines(lines jsonb) returns jsonb language plpgsql stable security definer set search_path = public, pg_temp as $$ begin
      if coalesce(current_setting('zack.hidden', true), '') in ('', '{}') or lines is null then return lines; end if;
      return (select coalesce(jsonb_agg(l order by i), '[]') from jsonb_array_elements(lines) with ordinality x(l, i)
-       where not case when l->>'kind' = 'dormant_project'
-         then exists (select 1 from project where slug = l->>'ref' and id in (select acl.below_project(1)))
-         else exists (select 1 from doc where slug = l->>'ref' and id in (select acl.below_doc(1))) end); end $$`,
+       where case when l->>'kind' in ('more', 'task_duplicates') then true when l->>'kind' = 'dormant_project'
+         then exists (select 1 from project where slug = l->>'ref' and id not in (select acl.below_project(1)))
+         else exists (select 1 from doc where (slug = l->>'ref' or aliases @> array[l->>'ref']) and id not in (select acl.below_doc(1))) end); end $$`,
   `create or replace function acl.readable_summary(summary text, lines jsonb) returns text language plpgsql stable security definer set search_path = public, pg_temp as $$
    declare open jsonb := acl.readable_lines(lines); begin
      if open is not distinct from lines then return summary; end if;
@@ -640,7 +641,7 @@ async function build(db: Db) {
     statements.push(
       `create or replace function acl.names_hidden_page(sidecar jsonb) returns boolean language plpgsql stable security definer set search_path = public, pg_temp as $$ begin
          if sidecar = '[]' then return false; end if;
-         return exists (select 1 from jsonb_array_elements(sidecar) x join doc d on d.slug = x->>'doc' where d.id in (select acl.below_doc(1))); end $$`,
+         return exists (select 1 from jsonb_array_elements(sidecar) x join doc d on d.slug = x->>'doc' or d.aliases @> array[x->>'doc'] where d.id in (select acl.below_doc(1))); end $$`,
       `drop policy if exists acl_sidecar on public.memory_import`,
       `create policy acl_sidecar on public.memory_import as restrictive to ${memberRole} using (not acl.names_hidden_page(sidecar))`,
     );

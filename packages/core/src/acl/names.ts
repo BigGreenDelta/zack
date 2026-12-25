@@ -5,9 +5,22 @@ import { asServer } from "./identity.ts";
 
 /** Rows that name a record inside a JSON column: `naming` in install.ts. */
 
-/** A project got another address: proposals and suggestions follow it. */
-export function renameInJson(db: Db, from: string, to: string) {
+/**
+ * A project got another address: proposals and suggestions follow it, and the
+ * connections and wins that are still at the old one. The caller may not see
+ * those: they also hang on a project hidden from them. At an address that is
+ * gone they would be open to whoever sees that other project. No history, as
+ * the caller would read there that they exist.
+ */
+export function renameReferences(db: Db, from: string, to: string) {
   return asServer(db, async () => {
+    const [old, next] = [`project:${from}`, `project:${to}`];
+    for (const column of ["from", "to"] as const)
+      await db
+        .update(s.portfolioLink)
+        .set({ [column]: next })
+        .where(eq(s.portfolioLink[column], old));
+    await db.update(s.win).set({ of: next }).where(eq(s.win.of, old));
     await db.execute(
       sql`update meeting_proposal set payload = jsonb_set(payload, '{project}', to_jsonb(${to}::text)) where payload->>'project' = ${from}`,
     );
