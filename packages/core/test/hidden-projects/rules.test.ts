@@ -173,18 +173,11 @@ it("lets an agent with its own set create nothing outside it", async () => {
 
 it("does not say who holds a taken address", async () => {
   await takenBack(async (tx) => {
-    const error = await tx
-      .transaction(() =>
-        callOp({ ...w.ctx(w.tom), db: tx }, "doc.create", {
-          slug: "page-quarzmond",
-          title: "Mine",
-        }),
-      )
-      .then(
-        () => undefined,
-        (error: Error) => error.message,
-      );
-    expect(error).toBe("A record already uses that identifier.");
+    const page = await callOp({ ...w.ctx(w.tom), db: tx }, "doc.create", {
+      slug: "page-quarzmond",
+      title: "Mine",
+    });
+    expect(page.slug).toBe("page-quarzmond-2");
   });
 });
 

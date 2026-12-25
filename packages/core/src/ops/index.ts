@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { requireAccess } from "../access.ts";
+import { addressTaken } from "../acl/address.ts";
 import { keepClosed } from "../acl/deletions.ts";
 import { actAs, readAs } from "../acl/identity.ts";
 import { settleRights, takeYes } from "../acl/rights.ts";
@@ -431,9 +432,11 @@ export async function invokeOpWithEvents(
     return { data: result.data, events: result.events };
   } catch (error) {
     const normalized =
+      (await addressTaken(ctx, error, name, input)) ??
       (await readAs(ctx, (db) =>
         identifierCollision({ ...ctx, db }, error, name, input),
-      )) ?? normalizeOpError(error, name);
+      )) ??
+      normalizeOpError(error, name);
     if (normalized.code === "internal") throw error;
     throw normalized;
   }
