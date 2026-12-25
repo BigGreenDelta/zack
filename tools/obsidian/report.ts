@@ -1,3 +1,4 @@
+import { maxFileSize } from "../../packages/core/src/file-limit.ts";
 import type { Report } from "./import.ts";
 
 const total = <T>(items: T[], name: (item: T) => string) =>
@@ -31,7 +32,10 @@ export function reportNumbers(report: Report) {
       report.headingLinks,
     ],
     ["Names used more than once", report.duplicates.length],
-    ["Too large (over 10 MB), not carried", report.tooLarge.length],
+    [
+      `Too large (files over ${maxFileSize / 2 ** 20} MB, notes over 9 MB), not carried`,
+      report.tooLarge.length,
+    ],
     ["Hidden or linked entries, not read", report.skipped.length],
     ["Notes that are not text, carried as files", report.notText.length],
     ["Callouts converted", report.callouts],

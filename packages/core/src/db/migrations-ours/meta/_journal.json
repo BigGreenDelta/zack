@@ -43,6 +43,13 @@
       "when": 1798191827615,
       "tag": "0005_telegram_line",
       "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1798205939820,
+      "tag": "0006_file_size",
+      "breakpoints": true
     }
   ]
 }

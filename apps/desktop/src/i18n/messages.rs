@@ -9128,8 +9128,9 @@ pub fn errors_field_timeline_title_in(l: Lang) -> &'static str { match l { Lang:
 pub fn errors_field_timeline_title() -> &'static str { errors_field_timeline_title_in(lang()) }
 pub fn errors_field_title_in(l: Lang) -> &'static str { match l { Lang::En => "Title", Lang::De => "Titel" } }
 pub fn errors_field_title() -> &'static str { errors_field_title_in(lang()) }
-pub fn errors_file_too_large_in(l: Lang) -> &'static str { match l { Lang::En => "Files can be 10 MB at most.", Lang::De => "Dateien dürfen höchstens 10 MB groß sein." } }
-pub fn errors_file_too_large() -> &'static str { errors_file_too_large_in(lang()) }
+#[allow(unused_variables)]
+pub fn errors_file_too_large_in<T0: std::fmt::Display>(l: Lang, v_mb: T0) -> String { match l { Lang::En => ["Files can be ".to_string(), v_mb.to_string(), " MB at most.".to_string()].concat(), Lang::De => ["Dateien dürfen höchstens ".to_string(), v_mb.to_string(), " MB groß sein.".to_string()].concat() } }
+pub fn errors_file_too_large<T0: std::fmt::Display>(v_mb: T0) -> String { errors_file_too_large_in(lang(), v_mb) }
 pub fn errors_focus_products_only_in(l: Lang) -> &'static str { match l { Lang::En => "Only products have a focus.", Lang::De => "Einen Fokus haben nur Produkte." } }
 pub fn errors_focus_products_only() -> &'static str { errors_focus_products_only_in(lang()) }
 pub fn errors_gone_in(l: Lang) -> &'static str { match l { Lang::En => "That no longer exists. It may have just been deleted or archived.", Lang::De => "Das gibt es nicht mehr. Vielleicht wurde es gerade gelöscht oder archiviert." } }

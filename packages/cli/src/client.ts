@@ -13,6 +13,7 @@ import type {
   ErrorDetails,
   ManifestEntry,
 } from "@zack/core/contract";
+import { fileTransferMs } from "@zack/core/file-limit";
 import { embeddedVersion } from "./embedded.ts";
 import { mkdir, rename, rm, rmdir, unlink, writeFile } from "./home-fs.ts";
 import { keychainDelete, keychainGet, keychainSet } from "./keychain.ts";
@@ -1026,6 +1027,7 @@ export async function uploadFile(credentials: Credentials, file: File) {
     "/api/v1/files",
     { method: "POST", body },
     credentials,
+    fileTransferMs,
   );
   return responseData<{ id: string }>(response);
 }

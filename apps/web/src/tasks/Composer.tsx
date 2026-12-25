@@ -1,5 +1,6 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
+import { maxVoiceSize } from "@zack/core/file-limit";
 import { fieldLimits, textLimit } from "@zack/core/text-limits";
 import {
   type ClipboardEvent,
@@ -649,7 +650,7 @@ export function ComposerForm({
         return { kind: "task" as const, task };
       }
       if (upload.current?.audio !== audio) {
-        const { id } = await uploadFile(audio);
+        const { id } = await uploadFile(audio, maxVoiceSize);
         upload.current = { audio, id };
       }
       const task = await op("source.voice", {
