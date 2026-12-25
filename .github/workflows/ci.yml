@@ -18,7 +18,31 @@ permissions:
   contents: read
 
 jobs:
-  check:
+  static:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.4
+      - run: bun install --frozen-lockfile
+      - run: bun run typecheck
+      - run: bun run lint
+      - run: bun run i18n check
+
+  test:
+    name: test ${{ matrix.shard }}
+    strategy:
+      # A failing shard does not hide what the others would report.
+      fail-fast: false
+      matrix:
+        shard: [1/4, 2/4, 3/4, 4/4]
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     services:
@@ -46,14 +70,40 @@ jobs:
         with:
           bun-version: 1.4.4
       - run: bun install --frozen-lockfile
-      - run: bun run typecheck
-      - run: bun run lint
-      - run: bun run i18n check
       # Tests that need a real server with a pool (a second connection seeing
       # an open transaction) make and drop their own database on the service.
-      - run: bun run test --maxWorkers=4
+      - run: bun run test --maxWorkers=4 --shard=${{ matrix.shard }}
         env:
           ZACK_TEST_POSTGRES_URL: postgres://zack:zack@127.0.0.1:${{ job.services.runner-db.ports['5432'] }}/zack_runner
+
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    services:
+      runner-db:
+        image: postgres:18
+        env:
+          POSTGRES_USER: zack
+          POSTGRES_PASSWORD: zack
+          POSTGRES_DB: zack_runner
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd "pg_isready -U zack -d zack_runner"
+          --health-interval 2s
+          --health-timeout 3s
+          --health-retries 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.4
+      - run: bun install --frozen-lockfile
       - name: Smoke-test the runner on Linux
         timeout-minutes: 2
         env:
@@ -76,6 +126,22 @@ jobs:
       # the build reads can be present here and missing in production.
       - run: docker build --pull --build-arg "ZACK_GIT_SHA=$GITHUB_SHA" .
 
+  # The check that main requires. It runs even when a part failed or was
+  # cancelled, because GitHub counts a skipped required check as passed.
+  check:
+    needs: [static, test, build]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Every part passed
+        env:
+          RESULTS: static=${{ needs.static.result }} test=${{ needs.test.result }} build=${{ needs.build.result }}
+        run: |
+          echo "$RESULTS"
+          [ "$RESULTS" = "static=success test=success build=success" ]
+
   # Same commands as the release's Linux build, so a desktop test fails
   # before the merge and not at release time.
   desktop:
@@ -95,8 +161,8 @@ jobs:
           BEFORE: ${{ github.event.before }}
         run: |
           # A pull request is checked out as its merge with the base, whose
-          # first parent is the base. pairing.ts is read by a desktop test.
-          inputs=(apps/desktop packages/core/src/pairing.ts .github/workflows/ci.yml .github/workflows/desktop-release.yml)
+          # first parent is the base. The app and its tests embed the JSON files.
+          inputs=(apps/desktop packages/core/src/desk-figures.json 'packages/core/test/*.json' .github/workflows/ci.yml .github/workflows/desktop-release.yml)
           base=HEAD^1
           if [ "$GITHUB_EVENT_NAME" = push ] && git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then base=$BEFORE; fi
           if git diff --quiet "$base" HEAD -- "${inputs[@]}"; then run=false; else run=true; fi
@@ -105,12 +171,33 @@ jobs:
           version=$(sed -n 's/^ *RUST_VERSION: "\(.*\)"$/\1/p' .github/workflows/desktop-release.yml)
           [ -n "$version" ] || { echo "RUST_VERSION is missing from desktop-release.yml." >&2; exit 1; }
           echo "RUST_VERSION=$version" >> "$GITHUB_ENV"
+          # The dependencies' cache key: everything in the manifest and the
+          # lockfile except the app's own version, which each release raises.
+          deps=$(cd apps/desktop && {
+            sed '0,/^version = /{/^version = /d}' Cargo.toml
+            sed '/^name = "zack-desktop"$/{n;d}' Cargo.lock
+          } | sha256sum | cut -c1-16)
+          echo "key=desktop-deps-$ImageOS-$version-$deps" >> "$GITHUB_OUTPUT"
+      # Compiled dependencies only: the app itself is built from the checkout
+      # every time. The release never reads this cache, see desktop-release.yml.
+      - id: deps
+        if: steps.paths.outputs.run == 'true'
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            ~/.cargo/registry/cache
+            ~/.cargo/registry/index
+            ~/.cargo/git
+            apps/desktop/target
+          key: ${{ steps.paths.outputs.key }}
       - name: Install Linux build tools
         if: steps.paths.outputs.run == 'true'
         run: |
+          rustup toolchain install "$RUST_VERSION" --profile minimal &
+          rust=$!
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends dbus-x11 gnome-keyring
-          rustup toolchain install "$RUST_VERSION" --profile minimal
+          wait "$rust"
       - name: Test the desktop app
         if: steps.paths.outputs.run == 'true'
         working-directory: apps/desktop
@@ -122,3 +209,7 @@ jobs:
             printf "%s" "local-test" | gnome-keyring-daemon --unlock --components=secrets > /dev/null
             ZACK_TEST_KEYRING=1 cargo +"$RUST_VERSION" test --locked --release
           '
+      - name: Keep the app itself out of the cache
+        if: steps.paths.outputs.run == 'true' && steps.deps.outputs.cache-hit != 'true'
+        working-directory: apps/desktop
+        run: cargo +"$RUST_VERSION" clean --release -p zack-desktop

@@ -490,7 +490,7 @@ Ctrl means Cmd on macOS.
 
 ## Headless checks
 
-A pull request that changes `apps/desktop` or `packages/core/src/pairing.ts` runs the tests in CI
+A pull request that changes `apps/desktop` or the JSON files from `packages/core` it embeds runs the tests in CI
 (job `desktop`), with the release's own command. Smoke and parity still run locally.
 
 ```sh

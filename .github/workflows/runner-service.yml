@@ -39,16 +39,23 @@ jobs:
           "$pg/pg_ctl" -D "$RUNNER_TEMP/runner-pg" -l "$RUNNER_TEMP/runner-pg.log" start
           "$pg/createdb" -h 127.0.0.1 -U zack zack_runner
           launchctl print "gui/$(id -u)" >/dev/null
-          (cd apps/web && bun run vite dev --port 4348 --strictPort) >"$RUNNER_TEMP/runner-web.log" 2>&1 &
       - if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          choco install postgresql16 --params "/Password:zack" --no-progress -y
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $pg = "${env:ProgramFiles}\PostgreSQL\16\bin"
-          $env:PGPASSWORD = "zack"
-          & "$pg\createdb.exe" -h 127.0.0.1 -U postgres -O postgres zack_runner
-          & "$pg\psql.exe" -h 127.0.0.1 -U postgres -d zack_runner -v ON_ERROR_STOP=1 -c "CREATE ROLE zack SUPERUSER LOGIN PASSWORD 'zack'"
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          Start-Process (Get-Command bun).Source -WorkingDirectory (Join-Path $PWD "apps/web") -ArgumentList @("run", "vite", "dev", "--port", "4348", "--strictPort") -RedirectStandardOutput "$env:RUNNER_TEMP\runner-web.log" -RedirectStandardError "$env:RUNNER_TEMP\runner-web-errors.log"
-      - run: bun scripts/smoke-runner.ts
+          # The image brings a stopped PostgreSQL; installing another one took
+          # eight minutes.
+          $PSNativeCommandUseErrorActionPreference = $true
+          $ErrorActionPreference = "Stop"
+          $data = "$env:RUNNER_TEMP\runner-pg"
+          & "$env:PGBIN\initdb.exe" -D $data -A trust -U zack -E UTF8 --no-locale
+          & "$env:PGBIN\pg_ctl.exe" -D $data -l "$env:RUNNER_TEMP\runner-pg.log" -w start
+          & "$env:PGBIN\createdb.exe" -h 127.0.0.1 -U zack zack_runner
+      # One step: on Windows the server ends with the step that started it.
+      - name: Smoke-test the installed runner service
+        shell: bash
+        run: |
+          log="$RUNNER_TEMP/runner-web.log"
+          (cd apps/web && exec bun run vite dev --port 4348 --strictPort) >"$log" 2>&1 &
+          server=$!
+          trap 'kill "$server" 2>/dev/null || true' EXIT
+          bun scripts/smoke-runner.ts || { cat "$log"; exit 1; }
