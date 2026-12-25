@@ -1,0 +1,54 @@
+{
+  "listener.stopped": {
+    "en": "Stopped. Parts may be done already.",
+    "de": "Gestoppt. Teile können schon erledigt sein."
+  },
+  "listener.nothingRuns": {
+    "en": "Nothing is running.",
+    "de": "Es läuft gerade nichts."
+  },
+  "listener.newConversation": {
+    "en": "New conversation. I no longer know the old one.",
+    "de": "Neues Gespräch. Das alte kenne ich nicht mehr."
+  },
+  "listener.noWords": {
+    "en": "I finished, but without an answer in words.",
+    "de": "Ich bin fertig, aber ohne eine Antwort in Worten."
+  },
+  "listener.tooLong": {
+    "en": "I stopped after {minutes, plural, one {# minute} other {# minutes}} without an answer. Parts may be done already.",
+    "de": "Ich habe nach {minutes, plural, one {# Minute} other {# Minuten}} ohne Antwort aufgehört. Teile können schon erledigt sein."
+  },
+  "listener.cutOff": {
+    "en": "I could not answer: this message was cut off three times on the computer. Parts may be done already.",
+    "de": "Ich konnte nicht antworten: Diese Nachricht wurde auf dem Computer dreimal unterbrochen. Teile können schon erledigt sein."
+  },
+  "listener.notStarted": {
+    "en": "I could not answer: my program could not be started on the computer. The reason is in the log of zack line.",
+    "de": "Ich konnte nicht antworten: Mein Programm ließ sich auf dem Computer nicht starten. Der Grund steht im Log von zack line."
+  },
+  "listener.programFailed": {
+    "en": "I could not answer: my program ended with an error on the computer. The reason is in the log of zack line.",
+    "de": "Ich konnte nicht antworten: Mein Programm endete auf dem Computer mit einem Fehler. Der Grund steht im Log von zack line."
+  },
+  "listener.tooMuchText": {
+    "en": "I could not answer: the program wrote more text than a chat can take.",
+    "de": "Ich konnte nicht antworten: Das Programm schrieb mehr Text, als in einen Chat passt."
+  },
+  "listener.moreTools": {
+    "en": "I did not start: this version of Claude Code gives me more tools than zack line allows. Please look at the log of zack line on the computer.",
+    "de": "Ich habe nicht angefangen: Diese Version von Claude Code gibt mir mehr Werkzeuge, als zack line erlaubt. Bitte sieh im Log von zack line auf dem Computer nach."
+  },
+  "listener.claudeFailed": {
+    "en": "I could not answer: Claude Code ended with an error on the computer. The reason is in the log of zack line.",
+    "de": "Ich konnte nicht antworten: Claude Code endete auf dem Computer mit einem Fehler. Der Grund steht im Log von zack line."
+  },
+  "listener.codexFailed": {
+    "en": "I could not answer: Codex ended with an error on the computer. The reason is in the log of zack line.",
+    "de": "Ich konnte nicht antworten: Codex endete auf dem Computer mit einem Fehler. Der Grund steht im Log von zack line."
+  },
+  "listener.codexLost": {
+    "en": "I could not answer: my conversation is gone from the computer. Send /new, then your message again.",
+    "de": "Ich konnte nicht antworten: Mein Gespräch ist auf dem Computer nicht mehr da. Schick /new und dann deine Nachricht noch einmal."
+  }
+}

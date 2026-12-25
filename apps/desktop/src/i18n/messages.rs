@@ -10031,6 +10031,33 @@ pub fn line_title_in(l: Lang) -> &'static str { match l { Lang::En => "Telegram"
 pub fn line_title() -> &'static str { line_title_in(lang()) }
 pub fn line_to_in(l: Lang) -> &'static str { match l { Lang::En => "until", Lang::De => "bis" } }
 pub fn line_to() -> &'static str { line_to_in(lang()) }
+pub fn listener_claude_failed_in(l: Lang) -> &'static str { match l { Lang::En => "I could not answer: Claude Code ended with an error on the computer. The reason is in the log of zack line.", Lang::De => "Ich konnte nicht antworten: Claude Code endete auf dem Computer mit einem Fehler. Der Grund steht im Log von zack line." } }
+pub fn listener_claude_failed() -> &'static str { listener_claude_failed_in(lang()) }
+pub fn listener_codex_failed_in(l: Lang) -> &'static str { match l { Lang::En => "I could not answer: Codex ended with an error on the computer. The reason is in the log of zack line.", Lang::De => "Ich konnte nicht antworten: Codex endete auf dem Computer mit einem Fehler. Der Grund steht im Log von zack line." } }
+pub fn listener_codex_failed() -> &'static str { listener_codex_failed_in(lang()) }
+pub fn listener_codex_lost_in(l: Lang) -> &'static str { match l { Lang::En => "I could not answer: my conversation is gone from the computer. Send /new, then your message again.", Lang::De => "Ich konnte nicht antworten: Mein Gespräch ist auf dem Computer nicht mehr da. Schick /new und dann deine Nachricht noch einmal." } }
+pub fn listener_codex_lost() -> &'static str { listener_codex_lost_in(lang()) }
+pub fn listener_cut_off_in(l: Lang) -> &'static str { match l { Lang::En => "I could not answer: this message was cut off three times on the computer. Parts may be done already.", Lang::De => "Ich konnte nicht antworten: Diese Nachricht wurde auf dem Computer dreimal unterbrochen. Teile können schon erledigt sein." } }
+pub fn listener_cut_off() -> &'static str { listener_cut_off_in(lang()) }
+pub fn listener_more_tools_in(l: Lang) -> &'static str { match l { Lang::En => "I did not start: this version of Claude Code gives me more tools than zack line allows. Please look at the log of zack line on the computer.", Lang::De => "Ich habe nicht angefangen: Diese Version von Claude Code gibt mir mehr Werkzeuge, als zack line erlaubt. Bitte sieh im Log von zack line auf dem Computer nach." } }
+pub fn listener_more_tools() -> &'static str { listener_more_tools_in(lang()) }
+pub fn listener_new_conversation_in(l: Lang) -> &'static str { match l { Lang::En => "New conversation. I no longer know the old one.", Lang::De => "Neues Gespräch. Das alte kenne ich nicht mehr." } }
+pub fn listener_new_conversation() -> &'static str { listener_new_conversation_in(lang()) }
+pub fn listener_no_words_in(l: Lang) -> &'static str { match l { Lang::En => "I finished, but without an answer in words.", Lang::De => "Ich bin fertig, aber ohne eine Antwort in Worten." } }
+pub fn listener_no_words() -> &'static str { listener_no_words_in(lang()) }
+pub fn listener_not_started_in(l: Lang) -> &'static str { match l { Lang::En => "I could not answer: my program could not be started on the computer. The reason is in the log of zack line.", Lang::De => "Ich konnte nicht antworten: Mein Programm ließ sich auf dem Computer nicht starten. Der Grund steht im Log von zack line." } }
+pub fn listener_not_started() -> &'static str { listener_not_started_in(lang()) }
+pub fn listener_nothing_runs_in(l: Lang) -> &'static str { match l { Lang::En => "Nothing is running.", Lang::De => "Es läuft gerade nichts." } }
+pub fn listener_nothing_runs() -> &'static str { listener_nothing_runs_in(lang()) }
+pub fn listener_program_failed_in(l: Lang) -> &'static str { match l { Lang::En => "I could not answer: my program ended with an error on the computer. The reason is in the log of zack line.", Lang::De => "Ich konnte nicht antworten: Mein Programm endete auf dem Computer mit einem Fehler. Der Grund steht im Log von zack line." } }
+pub fn listener_program_failed() -> &'static str { listener_program_failed_in(lang()) }
+pub fn listener_stopped_in(l: Lang) -> &'static str { match l { Lang::En => "Stopped. Parts may be done already.", Lang::De => "Gestoppt. Teile können schon erledigt sein." } }
+pub fn listener_stopped() -> &'static str { listener_stopped_in(lang()) }
+#[allow(unused_variables)]
+pub fn listener_too_long_in(l: Lang, v_minutes: i64) -> String { match l { Lang::En => ["I stopped after ".to_string(), { if v_minutes.abs() == 1 { [int(l, v_minutes), " minute".to_string()].concat() } else { [int(l, v_minutes), " minutes".to_string()].concat() } }, " without an answer. Parts may be done already.".to_string()].concat(), Lang::De => ["Ich habe nach ".to_string(), { if v_minutes.abs() == 1 { [int(l, v_minutes), " Minute".to_string()].concat() } else { [int(l, v_minutes), " Minuten".to_string()].concat() } }, " ohne Antwort aufgehört. Teile können schon erledigt sein.".to_string()].concat() } }
+pub fn listener_too_long(v_minutes: i64) -> String { listener_too_long_in(lang(), v_minutes) }
+pub fn listener_too_much_text_in(l: Lang) -> &'static str { match l { Lang::En => "I could not answer: the program wrote more text than a chat can take.", Lang::De => "Ich konnte nicht antworten: Das Programm schrieb mehr Text, als in einen Chat passt." } }
+pub fn listener_too_much_text() -> &'static str { listener_too_much_text_in(lang()) }
 pub fn login_busy_in(l: Lang) -> &'static str { match l { Lang::En => "One moment …", Lang::De => "Einen Moment …" } }
 pub fn login_busy() -> &'static str { login_busy_in(lang()) }
 pub fn login_code_label_in(l: Lang) -> &'static str { match l { Lang::En => "Sign-in code", Lang::De => "Anmeldecode" } }

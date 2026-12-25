@@ -1,6 +1,8 @@
 import type { ManifestEntry } from "@zack/core/contract";
+import { lineBuiltin } from "./line-text.ts";
 
 export const builtins = {
+  line: lineBuiltin,
   connect: {
     usage:
       "connect [--url <origin>] [--start Z-12|I-3|next] [--can <text>]... [--access read|work|admin] [--name <text>] [--wait <s>] [--begin | --resume <code> | --finish <code> | --new] | connect --remove",

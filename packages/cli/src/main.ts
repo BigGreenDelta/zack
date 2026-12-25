@@ -78,6 +78,7 @@ import {
   reportUnanswered,
 } from "./hooks.ts";
 import { keysHelp, keysUsage, localKeys } from "./keys.ts";
+import { lineUsage, runLineCommand } from "./line-command.ts";
 import {
   completions,
   download,
@@ -491,6 +492,10 @@ async function main(argv: string[]) {
     await getCredential(credential, rest.slice(1));
     return;
   }
+  if (first === "line")
+    return help
+      ? console.log(lineUsage)
+      : runLineCommand(rest, json, untilStopped);
   if (first === "crm") {
     if (help) {
       console.log(crmUsage);
