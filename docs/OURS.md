@@ -127,12 +127,17 @@ A text of the workspace owner that every agent reads after the built-in manual. 
 - `prime` returns it as `workspaceRules`, beside `manual` and not in it: hooks that are already installed refuse a manual of more than 6,144 bytes. A CLI from before this change does not show the rules at the start of a session. `zack update` brings them.
 - Claude Code shows a hook's output only up to 10,000 characters. If the manual and the rules are longer together, the hook cuts the rules at the end of a line and points to `zack prime`.
 - Every change is in the history of the workspace owners and can be undone there.
+- Saving over a text that somebody changed meanwhile asks first (`replaces` in the operation). Closing the settings with an unsaved text asks too.
+- Control characters are removed when the text is saved, except line breaks and tabs.
 
 ## Team skills on connect
 
 `zack connect` also installs the playbooks of the workspace as skills, as `zack skills install --team` does, for the harnesses it sets up. The code is in `packages/cli/src/connect-team.ts` and `team-notice.ts`, the tests are in `connect-team.test.ts`.
 
 - They are in a folder `zack-team` beside the other skills. Own and changed files are kept. `zack connect --remove` takes away only what connect installed first, not what a person installed with the command above.
+- A playbook with the address of a built-in skill, such as `zack`, is left out. A person's own skill with the name of a team skill is named in the output. Both are in `team-names.ts`.
+- When a program is gone from the computer, the next `zack connect` removes the team skills it installed for it. If no program is left at all, `zack connect --remove` does it.
+- Team skills of another workspace in the same folder are replaced, and the output lists them. Files a person changed are kept.
 - Without playbooks nothing happens. A failure is one line in the output, and the connection stands. It gets 8 seconds at most.
 - At the start of a session the hook compares the playbooks with those installed last, and says in one line when they are old. It asks the server only if team skills are installed.
 - Anyone who may edit a playbook writes text that agents on other computers follow, after their next `zack connect` or `zack skills install --team`.

@@ -22,7 +22,7 @@ export function agentRulesOf(prime: unknown) {
 
 /**
  * What a hook prints with the rules at its end. A harness drops the whole
- * output above its limit, so the rules are cut at a line, and say so.
+ * output above its limit, so the rules are cut at the end of a line, and say so.
  */
 export function withAgentRules(
   text: string,
@@ -34,7 +34,6 @@ export function withAgentRules(
   if (whole.length <= limit) return whole;
   const rest =
     "\n(Cut here. Read all rules of this workspace with `zack prime`.)";
-  const room = whole.slice(0, Math.max(text.length, limit - rest.length));
-  const end = Math.max(room.lastIndexOf("\n"), room.lastIndexOf(" "));
-  return room.slice(0, Math.max(text.length, end)).trimEnd() + rest;
+  const end = whole.lastIndexOf("\n", limit - rest.length);
+  return whole.slice(0, Math.max(text.length, end)).trimEnd() + rest;
 }

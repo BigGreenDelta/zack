@@ -1,10 +1,11 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Link } from "@tanstack/react-router";
+import { Link, useBlocker } from "@tanstack/react-router";
 import { fieldLimits } from "@zack/core/text-limits";
-import { type FormEvent, useId, useState } from "react";
+import { type FormEvent, useId, useRef, useState } from "react";
 import { useFormat, useT } from "../i18n";
-import { errorText, opQuery, opWithEvents } from "../lib/api";
+import { ApiError, errorText, opQuery, opWithEvents } from "../lib/api";
 import { Button } from "../ui/Button";
+import { Dialog } from "../ui/Dialog";
 import { FieldMessage, Textarea } from "../ui/Input";
 import { IconChevron } from "../ui/icons";
 import { toast, undoToast } from "../ui/Toast";
@@ -18,6 +19,9 @@ export function AgentRules() {
   const client = useQueryClient();
   const { data, error: loadError } = useQuery(rulesQuery);
   const [draft, setDraft] = useState<string | null>(null);
+  // The saved text this draft started from, and a newer one found on saving.
+  const [base, setBase] = useState("");
+  const [newer, setNewer] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const id = useId();
@@ -27,14 +31,21 @@ export function AgentRules() {
   const tooLong = used > fieldLimits.agentRules;
   const dirty = !!data && text.trim() !== saved;
 
-  const save = async (event: FormEvent) => {
-    event.preventDefault();
+  const blocker = useBlocker({
+    shouldBlockFn: () => dirty,
+    enableBeforeUnload: () => dirty,
+    withResolver: true,
+  });
+  const stayButton = useRef<HTMLButtonElement>(null);
+
+  const save = async (replaces: string) => {
     if (!dirty || tooLong || busy) return;
     setBusy(true);
     setError(null);
     try {
       const { data: next, events } = await opWithEvents("agent.rules", {
         text,
+        replaces,
       });
       client.setQueryData(rulesQuery.queryKey, next);
       setDraft(null);
@@ -48,54 +59,114 @@ export function AgentRules() {
             .catch((failure) => toast.error(errorText(failure)));
         });
     } catch (failure) {
-      setError(errorText(failure));
+      if (failure instanceof ApiError && failure.code === "conflict")
+        await client
+          .fetchQuery({ ...rulesQuery, staleTime: 0 })
+          .then((now) => setNewer(now.text))
+          .catch((lost) => setError(errorText(lost)));
+      else setError(errorText(failure));
     } finally {
       setBusy(false);
     }
   };
 
   return (
-    <form onSubmit={save} className="flex flex-col gap-1.5 py-2">
-      <label htmlFor={id} className="text-body font-medium text-text">
-        {t("agentRules.title")}
-      </label>
-      <p id={`${id}-hint`} className="text-meta text-text-2">
-        {t("agentRules.hint")}
-      </p>
-      <Textarea
-        id={id}
-        rows={4}
-        value={text}
-        disabled={!data}
-        placeholder={t("agentRules.placeholder")}
-        aria-invalid={tooLong || undefined}
-        aria-describedby={`${id}-hint ${id}-count ${id}-error`}
-        onChange={(event) => {
-          setDraft(event.target.value);
-          setError(null);
+    <>
+      <form
+        onSubmit={(event: FormEvent) => {
+          event.preventDefault();
+          void save(base);
         }}
-        className="max-h-72 min-h-24 overflow-y-auto"
-      />
-      <div className="flex items-center justify-between gap-3">
-        <span
-          id={`${id}-count`}
-          className={
-            tooLong ? "text-[12px] text-glut" : "text-[12px] text-text-3"
-          }
-        >
-          {t("agentRules.count", {
-            used: format.number(used),
-            limit: format.number(fieldLimits.agentRules),
-          })}
-        </span>
-        <Button type="submit" disabled={!dirty || tooLong || busy}>
-          {busy ? t("settings.saving") : t("agentRules.save")}
-        </Button>
-      </div>
-      <FieldMessage id={`${id}-error`}>
-        {error ?? (loadError ? errorText(loadError) : null)}
-      </FieldMessage>
-    </form>
+        className="flex flex-col gap-1.5 py-2"
+      >
+        <label htmlFor={id} className="text-body font-medium text-text">
+          {t("agentRules.title")}
+        </label>
+        <p id={`${id}-hint`} className="text-meta text-text-2">
+          {t("agentRules.hint")}
+        </p>
+        <Textarea
+          id={id}
+          rows={4}
+          value={text}
+          disabled={!data}
+          placeholder={t("agentRules.placeholder")}
+          aria-invalid={tooLong || undefined}
+          aria-describedby={`${id}-hint ${id}-count ${id}-error`}
+          onChange={(event) => {
+            const { value } = event.target;
+            if (draft === null) setBase(saved);
+            // Back at the saved text there is no draft left.
+            setDraft(value === saved ? null : value);
+            setError(null);
+          }}
+          className="max-h-72 min-h-24 overflow-y-auto"
+        />
+        <div className="flex items-center justify-between gap-3">
+          <span
+            id={`${id}-count`}
+            className={
+              tooLong ? "text-[12px] text-glut" : "text-[12px] text-text-3"
+            }
+          >
+            {t("agentRules.count", {
+              used: format.number(used),
+              limit: format.number(fieldLimits.agentRules),
+            })}
+          </span>
+          <Button type="submit" disabled={!dirty || tooLong || busy}>
+            {busy ? t("settings.saving") : t("agentRules.save")}
+          </Button>
+        </div>
+        <FieldMessage id={`${id}-error`}>
+          {error ?? (loadError ? errorText(loadError) : null)}
+        </FieldMessage>
+      </form>
+      <Dialog
+        open={newer !== null}
+        onOpenChange={(open) => !open && setNewer(null)}
+        title={t("agentRules.changedTitle")}
+        description={t("agentRules.changedHint")}
+        initialFocus={stayButton}
+      >
+        <p className="mx-6 mt-3 max-h-60 shrink-0 overflow-y-auto text-body wrap-anywhere whitespace-pre-wrap text-text">
+          {newer || t("agentRules.changedEmpty")}
+        </p>
+        <div className="flex flex-wrap justify-end gap-2 px-6 pt-5 pb-6">
+          <Button
+            variant="danger"
+            onClick={() => {
+              setNewer(null);
+              void save(newer ?? base);
+            }}
+          >
+            {t("agentRules.replace")}
+          </Button>
+          <Button
+            ref={stayButton}
+            variant="primary"
+            onClick={() => setNewer(null)}
+          >
+            {t("webTasks.stayAndKeep")}
+          </Button>
+        </div>
+      </Dialog>
+      <Dialog
+        open={blocker.status === "blocked"}
+        onOpenChange={(open) => !open && blocker.reset?.()}
+        title={t("webTasks.notSavedTitle")}
+        initialFocus={stayButton}
+      >
+        <div className="flex flex-wrap justify-end gap-2 px-6 pt-5 pb-6">
+          <Button variant="danger" onClick={() => blocker.proceed?.()}>
+            {t("webTasks.discardAndLeave")}
+          </Button>
+          <Button ref={stayButton} variant="primary" onClick={blocker.reset}>
+            {t("webTasks.stayAndKeep")}
+          </Button>
+        </div>
+      </Dialog>
+    </>
   );
 }
 
