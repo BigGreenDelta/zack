@@ -21,4 +21,5 @@ export const groupErrors: [
   ],
   [/^Hidden projects are switched off/, "groups.off"],
   [/^Group not found/, "errors.gone"],
+  [/^You can only take projects away/, "groups.errorOnlyLess"],
 ];

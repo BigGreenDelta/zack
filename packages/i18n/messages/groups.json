@@ -35,8 +35,8 @@
     "de": "Mitglieder von {group}"
   },
   "groups.membersHint": {
-    "en": "Agents see what their person sees.",
-    "de": "Agents sehen, was ihr Mensch sieht."
+    "en": "Agents see what their person sees, or less.",
+    "de": "Agents sehen, was ihr Mensch sieht, oder weniger."
   },
   "groups.ownerHint": {
     "en": "Workspace owner, sees everything anyway",
@@ -162,5 +162,69 @@
   "groups.historyNone": {
     "en": "took {project} away from “{group}”",
     "de": "hat „{group}“ {project} entzogen"
+  },
+  "groups.agentWhich": {
+    "en": "Which projects?",
+    "de": "Welche Projekte?"
+  },
+  "groups.agentSame": {
+    "en": "Same as me",
+    "de": "Wie ich"
+  },
+  "groups.agentSameDetail": {
+    "en": "Every project you see, new ones too.",
+    "de": "Jedes Projekt, das du siehst, auch neue."
+  },
+  "groups.agentSameAs": {
+    "en": "Same as {person}",
+    "de": "Wie {person}"
+  },
+  "groups.agentSameAsDetail": {
+    "en": "Every project {person} sees, new ones too.",
+    "de": "Jedes Projekt, das {person} sieht, auch neue."
+  },
+  "groups.agentSameAsYou": {
+    "en": "same as you",
+    "de": "wie du"
+  },
+  "groups.agentOnly": {
+    "en": "Only these projects",
+    "de": "Nur diese Projekte"
+  },
+  "groups.agentOnlyDetail": {
+    "en": "With their subprojects. Other projects stay hidden from it.",
+    "de": "Mit ihren Unterprojekten. Andere Projekte bleiben ihm verborgen."
+  },
+  "groups.agentNone": {
+    "en": "No project chosen, so it sees none.",
+    "de": "Kein Projekt gewählt, also sieht er keins."
+  },
+  "groups.agentNoProjects": {
+    "en": "none",
+    "de": "keine"
+  },
+  "groups.agentLine": {
+    "en": "Projects · {projects}",
+    "de": "Projekte · {projects}"
+  },
+  "groups.agentOthers": {
+    "en": "This is {person}’s agent. You can take projects away, but not add any.",
+    "de": "Das ist ein Agent von {person}. Du kannst ihm Projekte nehmen, aber keine geben."
+  },
+  "groups.errorOnlyLess": {
+    "en": "You can only take projects away from another person’s agent.",
+    "de": "Einem fremden Agent kannst du Projekte nur nehmen."
+  },
+  "groups.historyAgentOnly": {
+    "en": "limited {agent} to {projects}",
+    "de": "hat {agent} auf {projects} beschränkt"
+  },
+  "groups.historyAgentNone": {
+    "en": "took every project away from {agent}",
+    "de": "hat {agent} alle Projekte entzogen"
+  },
+  "groups.historyAgentSame": {
+    "en": "let {agent} see every project its person sees",
+    "de": "lässt {agent} alle Projekte seines Menschen sehen"
   }
 }

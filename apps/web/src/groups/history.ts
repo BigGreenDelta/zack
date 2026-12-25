@@ -29,6 +29,20 @@ export function describeGroups(
           group,
         }),
       };
+    case "access.limit": {
+      const agent = `@${text(row, "agent")}`;
+      const projects = Array.isArray(after?.projects) ? after.projects : [];
+      return {
+        text: !after?.own
+          ? t("groups.historyAgentSame", { agent })
+          : projects.length
+            ? t("groups.historyAgentOnly", {
+                agent,
+                projects: projects.join(", "),
+              })
+            : t("groups.historyAgentNone", { agent }),
+      };
+    }
     default: {
       const level = text(after, "level");
       return {

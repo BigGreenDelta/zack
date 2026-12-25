@@ -200,7 +200,7 @@ export function describe(
   const before = event.before as Snapshot | null;
   const after = event.after as Snapshot | null;
   const row = after ?? before ?? {};
-  if (event.op.startsWith("group."))
+  if (/^(group|access)\./.test(event.op))
     return describeGroups(event.op, before, after, language);
 
   const taskTarget = (): Description["target"] => {
