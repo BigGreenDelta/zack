@@ -65,6 +65,7 @@ describe.skipIf(process.env.ZACK_ACL === "always")("groups", () => {
     const calls: [OpName, Record<string, unknown>][] = [
       ["group.list", {}],
       ["access.explain", { project: management }],
+      ["access.sees", { actor: "tom" }],
       ["group.create", { name: "Mine" }],
       ["group.rename", { group: "Team", name: "Mine" }],
       ["group.delete", { group: "Team", openToEveryone: true }],
@@ -380,6 +381,107 @@ describe.skipIf(process.env.ZACK_ACL === "always")("groups", () => {
         groups: [],
         people: { tom: ["edit", "open"], "agent-a": ["none", "own projects"] },
       });
+    });
+  });
+
+  it("lists what a person or an agent sees and why", async () => {
+    await takenBack(async (tx) => {
+      const call = caller(tx);
+      await call(w.boss, "project.create", { slug: "free", name: "Free" });
+      const seen = async (actor: string) => {
+        const { projects, ...rest } = await call(w.boss, "access.sees", {
+          actor,
+        });
+        return {
+          ...rest,
+          projects: Object.fromEntries(
+            projects.map((x) => [x.slug, [x.level, x.why, ...x.groups]]),
+          ),
+        };
+      };
+      expect(await seen("tom")).toMatchObject({
+        actor: { handle: "tom", kind: "human" },
+        person: null,
+        own: false,
+        projects: {
+          [management]: ["none", "groups"],
+          free: ["edit", "open"],
+        },
+      });
+      expect((await seen("fee")).projects[management]).toEqual([
+        "edit",
+        "groups",
+        "Founders",
+      ]);
+      expect((await seen("boss")).projects[management].slice(0, 2)).toEqual([
+        "edit",
+        "owner",
+      ]);
+      const agent = await seen("agent-a");
+      expect(agent.own).toBe(true);
+      expect(agent.person).toBeTruthy();
+      expect(agent.projects.free[0]).toBe("none");
+      // The same answer as the question asked from the project's side.
+      for (const actor of ["tom", "fee", "boss", "agent-a", "agent-b"])
+        for (const [slug, [level]] of Object.entries(
+          (await seen(actor)).projects,
+        ))
+          expect(
+            (
+              await call(w.boss, "access.explain", { project: slug })
+            ).people.find(({ handle }) => handle === actor)?.level,
+            `${actor} ${slug}`,
+          ).toBe(level);
+    });
+  });
+
+  it("gives a group several projects in one step, all or none", async () => {
+    await takenBack(async (tx) => {
+      const call = caller(tx);
+      for (const name of ["One", "Two", "Three"])
+        await call(w.boss, "project.create", {
+          slug: name.toLowerCase(),
+          name,
+        });
+      await call(w.boss, "group.create", { name: "Guests" });
+      const set = (
+        level: "none" | "view",
+        more: string[],
+        openToEveryone?: boolean,
+      ) =>
+        call(w.boss, "group.project", {
+          group: "Guests",
+          project: "one",
+          more,
+          level,
+          openToEveryone,
+        });
+      const has = async () =>
+        (await call(w.boss, "group.list", {})).groups
+          .find(({ name }) => name === "Guests")
+          ?.projects.map(({ slug }) => slug)
+          .sort();
+      const missing = await refusal(set("view", ["two", "no-such-project"]));
+      expect(missing?.code).toBe("not_found");
+      expect(await has()).toEqual([]);
+      await set("view", ["two", "three", "two"]);
+      expect(await has()).toEqual(["one", "three", "two"]);
+      const written = await tx
+        .select()
+        .from(s.event)
+        .where(sql`${s.event.op} = 'group.project'`);
+      expect(
+        written.filter(({ after }) => JSON.stringify(after).includes("Guests")),
+      ).toHaveLength(3);
+      // One question for all that would open.
+      const open = await refusal(set("none", ["two", "three"]));
+      expect(open?.code).toBe("conflict");
+      for (const name of ["One", "Two", "Three"])
+        expect(open?.message).toContain(name);
+      expect(await has()).toEqual(["one", "three", "two"]);
+      await set("none", ["two", "three"], true);
+      expect(await has()).toEqual([]);
+      expect(await sees(tx, w.tom, "two")).toBe(true);
     });
   });
 

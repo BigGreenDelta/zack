@@ -10,7 +10,9 @@ function targetOf(pane: HTMLElement, title: string) {
     const row = element.closest<HTMLElement>("label, button, a, section");
     return row && pane.contains(row) ? row : element.parentElement;
   }
-  return null;
+  // A section that is one setting carries its name as the heading.
+  const heading = pane.querySelector("h2");
+  return heading?.textContent === title ? heading : null;
 }
 
 /**
@@ -24,8 +26,8 @@ export function pointOut(pane: HTMLElement, title: string) {
     marked?.removeAttribute("data-marked");
     marked = null;
   };
-  const look = () => {
-    const target = targetOf(pane, title);
+  const look = () => show(targetOf(pane, title));
+  const show = (target: HTMLElement | null) => {
     if (!target) return false;
     watch.disconnect();
     clearTimeout(timer);
@@ -38,8 +40,13 @@ export function pointOut(pane: HTMLElement, title: string) {
     timer = setTimeout(clear, 2600);
     return true;
   };
-  const watch = new MutationObserver(look);
-  timer = setTimeout(() => watch.disconnect(), 2000);
+  const watch = new MutationObserver(() => look());
+  // Not there now, as the hours before Telegram is connected: the section it
+  // belongs to.
+  timer = setTimeout(() => {
+    watch.disconnect();
+    show(pane.querySelector("h2"));
+  }, 2000);
   if (!look()) watch.observe(pane, { childList: true, subtree: true });
   return () => {
     watch.disconnect();

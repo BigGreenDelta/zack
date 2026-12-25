@@ -324,8 +324,8 @@
     "de": "Alle Projekte"
   },
   "groups.tabWho": {
-    "en": "What does someone see?",
-    "de": "Was sieht jemand?"
+    "en": "Who sees what",
+    "de": "Wer sieht was"
   },
   "groups.counts": {
     "en": "{people, plural, one {1 person} other {{people} people}}, {projects, plural, one {1 project} other {{projects} projects}}",

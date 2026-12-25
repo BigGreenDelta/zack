@@ -19,6 +19,7 @@ import {
   projectRows,
   ruleText,
 } from "./model";
+import { solidSheet } from "./panes";
 import {
   LevelMenu,
   SearchField,
@@ -233,7 +234,12 @@ function GroupProjects({
         />
       )}
       {overview.enforced && shown.length > 0 && (
-        <div className="sticky top-0 z-1 -mx-2 flex min-h-12 flex-wrap items-center gap-x-3 gap-y-1.5 rounded-control bg-sheet px-2 py-1.5">
+        <div
+          className={cx(
+            "-mx-2 flex min-h-12 flex-wrap items-center gap-x-3 gap-y-1.5 rounded-control px-2 py-1.5",
+            picked.length > 0 && ["sticky top-0 z-1", solidSheet].join(" "),
+          )}
+        >
           <label className="flex min-h-9 cursor-pointer items-center gap-2.5 text-meta text-text-2">
             <input
               type="checkbox"

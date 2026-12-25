@@ -60,3 +60,10 @@ export function ListButton({
     </button>
   );
 }
+
+/**
+ * The colour of a sheet without its transparency, for what stays in place while
+ * text moves under it. A browser that cannot take it apart gets the sheet.
+ */
+export const solidSheet =
+  "bg-sheet supports-[color:rgb(from_red_r_g_b)]:bg-[rgb(from_var(--color-sheet)_r_g_b)]";

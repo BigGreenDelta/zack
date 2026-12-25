@@ -51,10 +51,10 @@ const areaWords: Partial<Record<Area, PlainKey>> = {
 };
 
 /**
- * Every setting the search finds. The title is also the text by which the
+ * Every setting the search finds, besides the areas. The title is also the text by which the
  * window points the setting out, so take the words that stand on the screen.
  */
-export const allSettings: Setting[] = [
+const allSettings: Setting[] = [
   {
     id: "name",
     section: "profile",
@@ -99,7 +99,7 @@ export const allSettings: Setting[] = [
     section: "language",
     title: "settings.workspaceLanguage",
     hint: "settings.workspaceLanguageHint",
-    words: "settingsWindow.wordsLanguage",
+    words: "settingsWindow.wordsWorkspaceLanguage",
     owner: true,
   },
   {
@@ -167,15 +167,6 @@ export const allSettings: Setting[] = [
     title: "groups.tabWho",
     words: "settingsWindow.wordsWho",
   },
-  ...areaIds.map(
-    (area): Setting => ({
-      id: `area-${area}`,
-      section: "areas",
-      title: `areas.${area}Name`,
-      hint: `areas.${area}Description`,
-      words: areaWords[area],
-    }),
-  ),
   {
     id: "agent-rules",
     section: "agent-rules",
@@ -218,7 +209,21 @@ const isOwners = (section: SettingsSection) =>
 
 /** The settings this person has, in their language. */
 export function settingsFor(owner: boolean, t: Translate): FoundSetting[] {
-  return allSettings
+  const areas = areaIds.map((area): FoundSetting => {
+    const words = areaWords[area];
+    return {
+      id: `area-${area}`,
+      section: "areas",
+      title: t(`areas.${area}Name`),
+      sectionTitle: t("settings.areas"),
+      keywords: [
+        ...(words ? t(words).split(", ") : []),
+        t("settings.areas"),
+        t(`areas.${area}Description`),
+      ],
+    };
+  });
+  const others = allSettings
     .filter((item) => owner || (!item.owner && !isOwners(item.section)))
     .map(({ id, section, title, hint, words }) => ({
       id,
@@ -231,6 +236,7 @@ export function settingsFor(owner: boolean, t: Translate): FoundSetting[] {
         ...(hint ? [t(hint)] : []),
       ],
     }));
+  return owner ? [...others, ...areas] : others;
 }
 
 /** The matching settings, best first, ranked as in the command palette. */

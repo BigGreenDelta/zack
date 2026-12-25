@@ -1110,9 +1110,9 @@ export function Palette({ close }: { close: () => void }) {
       },
     );
 
-    // Ours: each setting, once something is typed.
+    // Ours: each setting, once something is typed. The look has its own entry.
     if (trimmed)
-      for (const item of settings)
+      for (const item of settings.filter(({ id }) => id !== "look"))
         entries.push({
           id: `setting:${item.id}`,
           groupId: "settings",

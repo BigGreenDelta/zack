@@ -13,6 +13,7 @@ import {
   projectRows,
   ruleText,
 } from "./model";
+import { solidSheet } from "./panes";
 import { LevelMenu, SearchField, useSetLevel, Visibility } from "./parts";
 
 /** Every project with every group: who may do what, and what is hidden. */
@@ -58,7 +59,7 @@ export function ProjectsOverview({
       onClick={() => explain(row.slug)}
       title={t("groups.explainTitle", { project: row.name })}
       style={{ paddingLeft: typed || onlyHidden ? 0 : row.depth * 18 }}
-      className="group/name flex min-h-13 w-full min-w-0 flex-col justify-center rounded-[8px] text-left outline-none focus-visible:outline-solid"
+      className="group/name flex min-h-13 w-full min-w-0 flex-col justify-center rounded-[8px] py-1.5 text-left outline-none focus-visible:outline-solid"
     >
       <span className="max-w-full truncate text-body font-medium text-text group-hover/name:underline">
         {row.name}
@@ -156,14 +157,20 @@ export function ProjectsOverview({
             aria-label={t("groups.tabProjects")}
             // biome-ignore lint/a11y/noNoninteractiveTabindex: the keyboard scrolls it sideways
             tabIndex={0}
-            className="glass-tile hidden overflow-x-auto rounded-[18px] outline-none focus-visible:outline-solid @2xl:block"
+            className={cx(
+              "hidden overflow-x-auto rounded-[18px] border border-line outline-none focus-visible:outline-solid @2xl:block",
+              solidSheet,
+            )}
           >
             <table className="w-full border-separate border-spacing-0 text-left text-meta">
               <thead>
                 <tr>
                   <th
                     scope="col"
-                    className="sticky left-0 z-1 h-11 min-w-60 bg-sheet px-4 text-eyebrow font-semibold text-text-2"
+                    className={cx(
+                      "sticky left-0 z-1 h-11 min-w-60 px-4 text-eyebrow font-semibold text-text-2",
+                      solidSheet,
+                    )}
                   >
                     {t("labels.fieldProject")}
                   </th>
@@ -171,7 +178,7 @@ export function ProjectsOverview({
                     <th
                       key={group.id}
                       scope="col"
-                      className="h-11 min-w-26 px-3 text-eyebrow font-semibold text-text-2"
+                      className="h-11 min-w-24 px-3 text-eyebrow font-semibold text-text-2"
                     >
                       <span
                         className="block max-w-36 truncate"
@@ -188,7 +195,10 @@ export function ProjectsOverview({
                   <tr key={row.slug}>
                     <th
                       scope="row"
-                      className="sticky left-0 z-1 max-w-80 border-t border-line bg-sheet px-4 font-normal"
+                      className={cx(
+                        "sticky left-0 z-1 max-w-80 border-t border-line px-4 font-normal",
+                        solidSheet,
+                      )}
                     >
                       {name(row)}
                     </th>

@@ -9788,7 +9788,7 @@ pub fn groups_set_chosen_in(l: Lang) -> &'static str { match l { Lang::En => "Se
 pub fn groups_set_chosen() -> &'static str { groups_set_chosen_in(lang()) }
 pub fn groups_tab_projects_in(l: Lang) -> &'static str { match l { Lang::En => "All projects", Lang::De => "Alle Projekte" } }
 pub fn groups_tab_projects() -> &'static str { groups_tab_projects_in(lang()) }
-pub fn groups_tab_who_in(l: Lang) -> &'static str { match l { Lang::En => "What does someone see?", Lang::De => "Was sieht jemand?" } }
+pub fn groups_tab_who_in(l: Lang) -> &'static str { match l { Lang::En => "Who sees what", Lang::De => "Wer sieht was" } }
 pub fn groups_tab_who() -> &'static str { groups_tab_who_in(lang()) }
 pub fn groups_title_in(l: Lang) -> &'static str { match l { Lang::En => "Groups", Lang::De => "Gruppen" } }
 pub fn groups_title() -> &'static str { groups_title_in(lang()) }
@@ -12265,7 +12265,7 @@ pub fn settings_window_sign_in_hint_in(l: Lang) -> &'static str { match l { Lang
 pub fn settings_window_sign_in_hint() -> &'static str { settings_window_sign_in_hint_in(lang()) }
 pub fn settings_window_words_ai_in(l: Lang) -> &'static str { match l { Lang::En => "budget, cost, costs, money, model, models, claude, llm", Lang::De => "Budget, Kosten, Geld, Modell, Modelle, Claude, KI, LLM" } }
 pub fn settings_window_words_ai() -> &'static str { settings_window_words_ai_in(lang()) }
-pub fn settings_window_words_bot_in(l: Lang) -> &'static str { match l { Lang::En => "credential, token, secret, connect", Lang::De => "Zugang, Token, Geheimnis, verbinden" } }
+pub fn settings_window_words_bot_in(l: Lang) -> &'static str { match l { Lang::En => "bot credential, bot token, secret, connect", Lang::De => "Bot-Zugang, Bot-Token, Geheimnis, verbinden" } }
 pub fn settings_window_words_bot() -> &'static str { settings_window_words_bot_in(lang()) }
 pub fn settings_window_words_groups_in(l: Lang) -> &'static str { match l { Lang::En => "who can see, rights, permissions, access, members, people, team, roles, share", Lang::De => "wer sieht, Rechte, Berechtigungen, Zugriff, Mitglieder, Personen, Team, Rollen, teilen" } }
 pub fn settings_window_words_groups() -> &'static str { settings_window_words_groups_in(lang()) }
@@ -12309,6 +12309,8 @@ pub fn settings_window_words_version_in(l: Lang) -> &'static str { match l { Lan
 pub fn settings_window_words_version() -> &'static str { settings_window_words_version_in(lang()) }
 pub fn settings_window_words_who_in(l: Lang) -> &'static str { match l { Lang::En => "who can see, view as, access of a person, agent, rights, permissions", Lang::De => "wer sieht, ansehen als, Zugriff einer Person, Agent, Rechte, Berechtigungen" } }
 pub fn settings_window_words_who() -> &'static str { settings_window_words_who_in(lang()) }
+pub fn settings_window_words_workspace_language_in(l: Lang) -> &'static str { match l { Lang::En => "workspace language, everyone, agents, german, english", Lang::De => "Sprache des Workspace, alle, Agenten, Deutsch, Englisch" } }
+pub fn settings_window_words_workspace_language() -> &'static str { settings_window_words_workspace_language_in(lang()) }
 pub fn settings_window_yours_in(l: Lang) -> &'static str { match l { Lang::En => "Yours", Lang::De => "Für dich" } }
 pub fn settings_window_yours() -> &'static str { settings_window_yours_in(lang()) }
 pub fn shell_account_in(l: Lang) -> &'static str { match l { Lang::En => "Account", Lang::De => "Konto" } }

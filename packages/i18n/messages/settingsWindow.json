@@ -75,6 +75,10 @@
     "en": "german, english, translation, locale",
     "de": "Deutsch, Englisch, Übersetzung"
   },
+  "settingsWindow.wordsWorkspaceLanguage": {
+    "en": "workspace language, everyone, agents, german, english",
+    "de": "Sprache des Workspace, alle, Agenten, Deutsch, Englisch"
+  },
   "settingsWindow.wordsPush": {
     "en": "push, alerts, alarm, phone, test",
     "de": "Push, Hinweise, Alarm, Handy, Test"
@@ -132,8 +136,8 @@
     "de": "Anweisungen, Richtlinien, Prompt, Handbuch, Bot"
   },
   "settingsWindow.wordsBot": {
-    "en": "credential, token, secret, connect",
-    "de": "Zugang, Token, Geheimnis, verbinden"
+    "en": "bot credential, bot token, secret, connect",
+    "de": "Bot-Zugang, Bot-Token, Geheimnis, verbinden"
   },
   "settingsWindow.wordsAi": {
     "en": "budget, cost, costs, money, model, models, claude, llm",

@@ -60,6 +60,16 @@ export function SettingsWindow({
     pane.current.scrollTo({ top: 0 });
   }, [step, shown]);
 
+  // Loaded after the dialog opened, the search was not there to take the focus.
+  // A phone would raise its keyboard over the list.
+  useEffect(() => {
+    if (
+      search.current?.offsetParent &&
+      matchMedia("(min-width: 48rem)").matches
+    )
+      search.current.focus({ preventScroll: true });
+  }, [search]);
+
   // On a narrow screen the list and the section replace each other; the focus
   // goes along instead of getting lost with what is gone.
   useEffect(() => {
@@ -177,7 +187,8 @@ function Section({
       );
     case "telegram-bot":
       return (
-        <div className={own}>
+        // The same here.
+        <div className={cx(own, "[&_span:first-child.font-medium]:sr-only")}>
           <TelegramBot />
         </div>
       );
@@ -273,7 +284,9 @@ function SettingsList({
               id === current && "md:glass-lit md:font-medium",
             )}
           >
-            <span className="min-w-0 truncate">{t(sectionText[id].title)}</span>
+            <span className="min-w-0 leading-snug">
+              {t(sectionText[id].title)}
+            </span>
             <IconChevron size={14} className="shrink-0 text-text-2 md:hidden" />
           </Link>
         ))}
