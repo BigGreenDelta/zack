@@ -108,10 +108,11 @@ describe.skipIf(process.env.ZACK_ACL === "always")("groups", () => {
     }
   });
 
-  it("asks a second time before a deleted group opens a project", async () => {
+  it("keeps a subproject closed when its only group is deleted", async () => {
     await takenBack(async (tx) => {
       const call = caller(tx);
-      // A subproject that only its own group keeps from Everyone.
+      // Subprojects that only their own group keeps from the parent's groups
+      // and from Everyone; one has a second group, one is deleted meanwhile.
       await share(tx, regular, "view");
       await call(w.boss, "project.create", {
         slug: "inner",
@@ -123,27 +124,40 @@ describe.skipIf(process.env.ZACK_ACL === "always")("groups", () => {
         project: "inner",
         level: "edit",
       });
-      expect(await sees(tx, w.tom, "inner")).toBe(false);
-      const error = await refusal(
-        call(w.boss, "group.delete", { group: "Founders" }),
-      );
-      expect(error?.code).toBe("conflict");
-      expect(error?.message).toContain("Inner");
-      // This one only loses its people: it stays hidden.
-      expect(error?.message).not.toContain("quarzmond");
-      expect(error?.hint).toContain("openToEveryone");
-      expect(error?.details?.next).toEqual([
-        {
-          op: "group.delete",
-          input: { group: "Founders", openToEveryone: true },
-        },
-      ]);
-      expect(await sees(tx, w.tom, "inner")).toBe(false);
-      await call(w.boss, "group.delete", {
-        group: "Founders",
-        openToEveryone: true,
+      for (const slug of ["second", "shared", "gone"]) {
+        await call(w.boss, "project.create", {
+          slug,
+          name: slug,
+          parent: regular,
+        });
+        await call(w.boss, "group.project", {
+          group: "Founders",
+          project: slug,
+          level: "view",
+        });
+      }
+      await call(w.boss, "group.project", {
+        group: "Team",
+        project: "shared",
+        level: "view",
       });
-      expect(await sees(tx, w.tom, "inner")).toBe(true);
+      await call(w.boss, "project.delete", { slug: "gone" });
+      const deletion = (
+        await call(w.boss, "history.list", { limit: 200 })
+      ).find(({ op }) => op === "project.delete");
+      expect(await sees(tx, w.tom, "inner")).toBe(false);
+      const deleted = await call(w.boss, "group.delete", {
+        group: "Founders",
+      });
+      expect(deleted.closed).toEqual([
+        { slug: "inner", name: "Inner" },
+        { slug: "second", name: "second" },
+      ]);
+      await call(w.boss, "history.revert", { id: deletion?.id as string });
+      for (const slug of ["inner", "second", "gone"])
+        for (const actor of [w.tom, w.founder])
+          expect(await sees(tx, actor, slug), slug).toBe(false);
+      expect(await sees(tx, w.tom, "shared")).toBe(true);
       expect(await sees(tx, w.tom, management)).toBe(false);
       expect(await sees(tx, w.founder, management)).toBe(false);
       expect(
@@ -172,7 +186,7 @@ describe.skipIf(process.env.ZACK_ACL === "always")("groups", () => {
       expect(await sees(tx, w.tom, regular)).toBe(false);
       await share(tx, regular, "view");
       expect(await sees(tx, w.founder, regular)).toBe(true);
-      // A subproject whose own groups go falls back to its parent's.
+      // A subproject whose own groups go does not fall back to its parent's.
       await call(w.boss, "project.create", {
         slug: "inner",
         name: "Inner",
@@ -187,7 +201,7 @@ describe.skipIf(process.env.ZACK_ACL === "always")("groups", () => {
       expect(await sees(tx, w.founder, "inner")).toBe(false);
       await off("Team", "inner");
       expect(await sees(tx, w.tom, "inner")).toBe(false);
-      expect(await sees(tx, w.founder, "inner")).toBe(true);
+      expect(await sees(tx, w.founder, "inner")).toBe(false);
     });
   });
 

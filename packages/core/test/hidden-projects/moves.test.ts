@@ -183,6 +183,62 @@ describe.skipIf(process.env.ZACK_ACL === "always")("moves", () => {
     ).toBe("validation");
   });
 
+  it("lets an Admin undo a new address, and asks only for what really opens", async () => {
+    const { boss, fee } = people;
+    await closed("heron");
+    await closed("ibis");
+    const asset = await op(boss, "asset.create", {
+      kind: "produkt",
+      title: "Feldspat",
+      project: "ibis",
+    });
+    const win = (sentence: string) =>
+      op(fee, "win.add", { sentence, of: "project:heron" });
+    const wins = async (actor: Actor, of?: string) =>
+      (await op(actor, "win.list", { of })).map(({ sentence }) => sentence);
+    await win("Glimmer");
+    await op(fee, "link.add", {
+      from: `asset:${asset.id}`,
+      to: "project:heron",
+      label: "belongs to",
+    });
+    await op(fee, "project.update", { slug: "heron", newSlug: "egret" });
+    const later = await op(fee, "win.add", {
+      sentence: "Later",
+      of: "project:egret",
+    });
+    const rename = await last("project.update");
+    await op(fee, "history.revert", rename);
+    expect(await wins(fee, "project:heron")).toEqual(
+      expect.arrayContaining(["Glimmer", "Later"]),
+    );
+    expect(await op(fee, "link.list", { of: "project:heron" })).toHaveLength(1);
+    // And the undo of the undo, by the owner, without a question.
+    await op(boss, "history.revert", await last("history.revert"));
+    expect(await wins(fee, "project:egret")).toHaveLength(2);
+    expect(await wins(people.tom)).toEqual([]);
+
+    // The old address belongs to an open project now: a win that goes back to
+    // it leaves the closed ones for good.
+    await op(fee, "project.update", { slug: "egret", newSlug: "heron" });
+    await op(fee, "win.update", { id: later.id, of: "project:ibis" });
+    const back = await last("win.update");
+    await op(fee, "project.update", { slug: "heron", newSlug: "crane" });
+    await op(boss, "project.create", { slug: "heron", name: "Another" });
+    const share = { group: "Everyone", project: "heron", level: "edit" };
+    await op(boss, "group.project", yes(share) as never);
+    expect(await code(op(fee, "history.revert", back))).toBe("forbidden");
+    const error = await op(boss, "history.revert", back).catch((e) => e);
+    expect(error.message).toBe(
+      "This would make content of ibis visible to everyone.",
+    );
+    // To an address that nobody has, it would belong to nothing.
+    const away = { id: later.id, of: null };
+    expect(await code(op(fee, "win.update", away))).toBe("forbidden");
+    expect(await code(op(boss, "win.update", away))).toBe("conflict");
+    expect(await wins(people.tom)).toEqual([]);
+  });
+
   it("watches every table that has a project", async () => {
     const { rows } = (await database.db.execute(sql`
       select table_name as name from information_schema.columns c

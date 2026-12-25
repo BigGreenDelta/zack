@@ -148,6 +148,86 @@ describe.skipIf(process.env.ZACK_ACL === "always")("levels", () => {
     });
   });
 
+  it("takes none as none in a subproject, and only parent to follow again", async () => {
+    await inside(async (call) => {
+      for (const [name, parent] of [
+        ["Firm", undefined],
+        ["Pay", "firm"],
+        ["Rent", "firm"],
+      ])
+        await call(w.boss, "project.create", { name: name as string, parent });
+      await set(call, w.boss, "Team", "firm", "edit");
+      await set(call, w.boss, "Founders", "firm", "admin");
+      const before = await levels(call, w.tom);
+      expect(before).toMatchObject({ pay: "edit", rent: "edit" });
+
+      // Without a setting of its own: the first one is none, and replaces the
+      // parent's for the other groups too. The answer says so.
+      for (const project of ["pay", "rent"])
+        expect(await set(call, w.boss, "Team", project, "none")).toMatchObject({
+          level: "none",
+          visibility: expect.stringContaining("Only the workspace owner"),
+          lostAccess: ["Founders"],
+        });
+      for (const who of [w.tom, w.founder, w.agentB])
+        for (const slug of ["pay", "rent"])
+          expect(await levels(call, who)).not.toHaveProperty(slug);
+      expect(await levels(call, w.tom)).toHaveProperty("firm", "edit");
+
+      // One group of its own, set to none: not back to the parent either.
+      expect(await set(call, w.boss, "Founders", "pay", "view")).toMatchObject({
+        level: "view",
+        lostAccess: [],
+      });
+      expect(await set(call, w.boss, "Founders", "pay", "none")).toMatchObject({
+        level: "none",
+        lostAccess: [],
+      });
+      for (const who of [w.tom, w.founder])
+        expect(await levels(call, who)).not.toHaveProperty("pay");
+      const rows = (await call(w.boss, "group.list", {})).groups;
+      expect(rows[0].projects).toEqual(
+        expect.arrayContaining([{ slug: "pay", level: "none" }]),
+      );
+
+      // Parent, for whichever group, and the parent's groups are back.
+      expect(await set(call, w.boss, "Team", "pay", "parent")).toMatchObject({
+        level: "parent",
+        lostAccess: [],
+      });
+      expect((await levels(call, w.tom)).pay).toBe("edit");
+      expect((await levels(call, w.founder)).pay).toBe("admin");
+      expect(await levels(call, w.tom)).not.toHaveProperty("rent");
+
+      // While another group has a level of its own, the project keeps those.
+      await set(call, w.boss, "Founders", "pay", "admin");
+      await set(call, w.boss, "Team", "pay", "view");
+      expect(await set(call, w.boss, "Team", "pay", "parent")).toMatchObject({
+        level: "none",
+        lostAccess: [],
+      });
+      expect(await levels(call, w.tom)).not.toHaveProperty("pay");
+
+      // Everyone counts among those who lose it.
+      await set(call, w.boss, "Everyone", "firm", "view", true);
+      await set(call, w.boss, "Founders", "pay", "parent", true);
+      expect(
+        (await set(call, w.boss, "Team", "pay", "view")).lostAccess,
+      ).toEqual(["Everyone", "Founders"]);
+
+      // The history names both changes, the one asked for first.
+      const [entry] = (
+        await call(w.boss, "history.list", { limit: 50 })
+      ).filter(
+        ({ op, after }) => op === "group.project" && after?.project === "Rent",
+      );
+      expect([entry.before, entry.after]).toEqual([
+        { group: "Team", project: "Rent", level: "parent" },
+        { group: "Team", project: "Rent", level: "none" },
+      ]);
+    });
+  });
+
   it("shows Everyone as a group that nobody can rename, delete or fill", async () => {
     await inside(async (call, tx) => {
       const first = async () =>

@@ -1035,7 +1035,11 @@ async function limited(db: Db) {
  * Content that leaves a closed project. Whichever operation moves a row to
  * another project, task, page ... (an undo too), the row's own trigger notes
  * the closed projects it was in when it is in none any more. rights.ts reads
- * the note once the operation is done.
+ * the note once the operation is done (`acl.opened`).
+ *
+ * A text reference holds a project's address. While the undo of a rename runs,
+ * the address is already the old one again and the project not yet, so the row
+ * seems to be in none. Such a row is noted itself, and looked at at the end.
  */
 function opening(
   edges: Map<string, Edge[]>,
@@ -1052,6 +1056,7 @@ function opening(
         ({ target, column }) => `select acl.in_${target}(${row}.${q(column)})`,
       )
       .join(" union ");
+  const byAddress: string[] = [];
   const statements = [
     // The closed projects a project, or a row below it, belongs to: itself,
     // when Everyone has nothing there. Deleted ones count too.
@@ -1090,17 +1095,48 @@ function opening(
       );
     statements.push(`drop trigger if exists acl_opened on public.${q(table)}`);
     if (exempt.has(table)) continue;
+    const late =
+      uuid(table) && id && keys.some(({ target }) => target === "ref");
+    if (late)
+      byAddress.push(
+        `select n.project from noted n where n.kind = '${table}' and exists (select 1 from public.${q(table)} where ${q(id.column)} = n.id)
+           and not exists (select acl.in_${table}(n.id))`,
+      );
+    const [note, list, added] = late
+      ? [
+          "zack.opened_rows",
+          "text",
+          `'${table}:' || new.${q(id.column)} || ':' || x`,
+        ]
+      : ["zack.opened", "uuid", "x"];
     statements.push(
       `create or replace function acl.opened_${table}() returns trigger ${head}
          declare was uuid[]; begin
            was := array(${within(keys, "old")});
            if cardinality(was) > 0 and not exists (${within(keys, "new")}) then
-             perform set_config('zack.opened', array(select unnest(coalesce(nullif(current_setting('zack.opened', true), ''), '{}')::uuid[]) union select unnest(was))::text, true);
+             perform set_config('${note}', array(select unnest(coalesce(nullif(current_setting('${note}', true), ''), '{}')::${list}[]) union select ${added} from unnest(was) x)::text, true);
            end if;
            return null; end $$`,
       `create trigger acl_opened after update of ${keys.map(({ column }) => q(column)).join(", ")} on public.${q(table)} for each row
          when (${keys.map(({ column }) => `old.${q(column)} is distinct from new.${q(column)}`).join(" or ")}) execute function acl.opened_${table}()`,
     );
   }
+  // The closed projects whose content is open now; empty when there are none.
+  statements.push(
+    `create or replace function acl.opened() returns text volatile ${head}
+       declare found uuid[] := coalesce(nullif(current_setting('zack.opened', true), ''), '{}')::uuid[];
+         late text[] := coalesce(nullif(current_setting('zack.opened_rows', true), ''), '{}')::text[]; begin
+         perform set_config('zack.opened', '', true), set_config('zack.opened_rows', '', true);
+         ${
+           byAddress.length
+             ? `if cardinality(late) > 0 then
+           found := array(with noted as materialized (
+               select split_part(x, ':', 1) as kind, split_part(x, ':', 2)::uuid as id, split_part(x, ':', 3)::uuid as project from unnest(late) x
+             ) select unnest(found) union ${byAddress.join(" union ")});
+         end if;`
+             : ""
+         }
+         return case when cardinality(found) = 0 then '' else found::text end; end $$`,
+  );
   return statements;
 }
