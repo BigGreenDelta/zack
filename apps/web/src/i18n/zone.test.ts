@@ -2,8 +2,10 @@ import { promptWaiting } from "@zack/core/inbox-copy";
 import { translator } from "@zack/i18n";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { formatDay } from "../asse/model";
+import { dayLabel } from "../history/HistoryFeed";
 import { linkedOutcome } from "../inbox/cards/request.card";
 import { until } from "../keys/model";
+import { when } from "../meetings/parts";
 import { clockTime } from "../projects/time";
 import { readerZone } from "./zone";
 
@@ -42,6 +44,18 @@ it("shows an answered request in the reader's time zone", () => {
 
 it("shows the history on the reader's clock", () => {
   expect(clockTime("2026-12-07 23:30:00.75+00", "en")).toBe("18:30");
+});
+
+it("groups the history by the reader's day", () => {
+  const label = (day: string) => dayLabel(day, new Date(at), "en");
+  expect(label("2026-12-07")).toBe("Today");
+  expect(label("2026-12-06")).toBe("Yesterday");
+});
+
+it("shows a meeting on the reader's clock and day", () => {
+  // The server's own clock is on another day than the reader's.
+  vi.stubEnv("TZ", "Asia/Tokyo");
+  expect(when("2025-12-07 23:30:00+00", "en")).toBe("Sun, 7 Dec 2025, 18:30");
 });
 
 it("shows when a key ends on the reader's clock and day", () => {
