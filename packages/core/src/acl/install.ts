@@ -27,6 +27,20 @@ const pointers = new Set([
   "request.recovery_run_id",
 ]);
 const pointerColumns = new Set(["import_id"]);
+/** The same as fields of an answer: an id there may be out of sight. */
+export const pointerFields = new Set(
+  [...pointers].map((at) =>
+    at
+      .slice(at.indexOf(".") + 1)
+      .replace(/_(.)/g, (_, letter: string) => letter.toUpperCase()),
+  ),
+);
+
+/**
+ * Rows made from a text that stays readable where it is: they may outlive a
+ * closed project they point at (see `detached`).
+ */
+const derived = new Set(["doc_link", "meeting_proposal"]);
 
 /** A person's own bookkeeping: reading the subject is enough to write it. */
 const personal = new Set([
@@ -76,7 +90,12 @@ const searched = new Set([
   "timeline_entry",
 ]);
 
-type Edge = { table: string; column: string; target: string };
+type Edge = {
+  table: string;
+  column: string;
+  target: string;
+  required?: boolean;
+};
 
 function rows<T>(result: unknown): T[] {
   return Array.isArray(result)
@@ -87,7 +106,7 @@ function rows<T>(result: unknown): T[] {
 async function graph(db: Db) {
   let keys = rows<Edge>(
     await db.execute(sql`
-      select c.relname as "table", a.attname as "column", t.relname as "target"
+      select c.relname as "table", a.attname as "column", t.relname as "target", a.attnotnull as "required"
       from pg_constraint k
       join pg_class c on c.oid = k.conrelid
       join pg_class t on t.oid = k.confrelid
@@ -98,6 +117,11 @@ async function graph(db: Db) {
   );
   const files = keys.filter(
     (key) => key.target === "file" && !rights.includes(key.table),
+  );
+  const pointed = new Set(
+    keys
+      .filter((key) => pointers.has(`${key.table}.${key.column}`))
+      .map((key) => key.target),
   );
   keys = keys.filter(
     (key) =>
@@ -150,7 +174,7 @@ async function graph(db: Db) {
     }
   }
   edges.delete("ref");
-  return { edges, files };
+  return { edges, files, pointed };
 }
 
 const base = [
@@ -162,7 +186,7 @@ const base = [
 
   // Every project, deleted ones too, with itself (depth 0) and its parents.
   `create or replace function acl.chain() returns table (project_id uuid, at uuid, depth int)
-   language sql stable security definer set search_path = public as $$
+   language sql stable security definer set search_path = public, pg_temp as $$
      with recursive known as (
        select id, parent_id from project
        union all select id, parent_id from ours_deleted_project d where not exists (select 1 from project p where p.id = d.id)
@@ -173,13 +197,13 @@ const base = [
   // Which project's groups count for a closed project: the nearest with any,
   // its own first, else its parent's. One that is not listed is open to all.
   `create or replace function acl.ruled() returns table (project_id uuid, at uuid)
-   language sql stable security definer set search_path = public as $$
+   language sql stable security definer set search_path = public, pg_temp as $$
      select distinct on (c.project_id) c.project_id, c.at from acl.chain() c
      where exists (select 1 from ours_group_project r where r.project_id = c.at)
      order by c.project_id, c.depth $$`,
   // 0 hidden, 1 view, 2 edit, for every project, deleted ones too.
   `create or replace function acl.levels(who uuid)
-   returns table (project_id uuid, level int) language sql stable security definer set search_path = public as $$
+   returns table (project_id uuid, level int) language sql stable security definer set search_path = public, pg_temp as $$
      with me as (
        select a.id agent, p.id person, p.role = 'owner' and p.kind = 'human' boss
        from actor a join actor p on p.id = coalesce(case when a.kind = 'agent' then a.owner_id end, a.id)
@@ -201,12 +225,12 @@ const base = [
 
   // Before anything changes who may see what, the state so far is kept for the
   // rest of the transaction: rights.ts compares it once the operation is done.
-  `create or replace function acl.rights() returns text[] language sql stable security definer set search_path = public as $$
+  `create or replace function acl.rights() returns text[] language sql stable security definer set search_path = public, pg_temp as $$
      select coalesce(array_agg(x), '{}') from (
        select 'closed:' || project_id as x from acl.ruled()
        union all select a.id || ':' || l.project_id || ':' || l.level from actor a cross join lateral acl.levels(a.id) l
          where a.kind = 'human' and l.level < 2) y $$`,
-  `create or replace function acl.keep_rights() returns trigger language plpgsql security definer set search_path = public as $$ begin
+  `create or replace function acl.keep_rights() returns trigger language plpgsql security definer set search_path = public, pg_temp as $$ begin
      if coalesce(current_setting('zack.rights', true), '') = '' then
        perform set_config('zack.rights', acl.rights()::text, true);
      end if;
@@ -224,7 +248,7 @@ const base = [
   // Runs with the full role, once per operation. False: nothing is closed to
   // this caller, so the operation can keep the full role and costs nothing.
   `create or replace function acl.enter(who uuid) returns boolean
-   language plpgsql security definer set search_path = public as $$
+   language plpgsql security definer set search_path = public, pg_temp as $$
    declare hidden uuid[] := '{}'; locked uuid[] := '{}'; ruled boolean; own boolean;
    begin
      select exists (select 1 from ours_group_project), exists (select 1 from ours_agent_set where agent_id = who) into ruled, own;
@@ -241,11 +265,11 @@ const base = [
        set_config('zack.locked', locked::text, true), set_config('zack.outside', (not own)::text, true);
      return cardinality(locked) > 0 or own;
    end $$`,
-  `create or replace function acl.own_projects() returns setof uuid language sql stable security definer set search_path = public as $$
+  `create or replace function acl.own_projects() returns setof uuid language sql stable security definer set search_path = public, pg_temp as $$
      select project_id from ours_agent_project where agent_id = current_setting('zack.actor')::uuid $$`,
 
   // A deleted project keeps its place, so its rules still hold for its history.
-  `create or replace function acl.project_deleted() returns trigger language plpgsql security definer set search_path = public as $$ begin
+  `create or replace function acl.project_deleted() returns trigger language plpgsql security definer set search_path = public, pg_temp as $$ begin
      insert into ours_deleted_project (id, parent_id) values (old.id, old.parent_id)
        on conflict (id) do update set parent_id = excluded.parent_id;
      return null; end $$`,
@@ -253,10 +277,10 @@ const base = [
   `create trigger acl_deleted after delete on public.project for each row execute function acl.project_deleted()`,
 
   // Which rows embed a file as /api/v1/files/<id>, in any column.
-  `create or replace function acl.files_in(content text) returns setof uuid language sql stable security definer set search_path = public as $$
+  `create or replace function acl.files_in(content text) returns setof uuid language sql stable security definer set search_path = public, pg_temp as $$
      select f.id from file f where f.id in (
        select m[1]::uuid from regexp_matches(content, '/files/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})', 'gi') m) $$`,
-  `create or replace function acl.file_refs() returns trigger language plpgsql security definer set search_path = public as $$ begin
+  `create or replace function acl.file_refs() returns trigger language plpgsql security definer set search_path = public, pg_temp as $$ begin
      if tg_op <> 'INSERT' and old::text like '%/files/%' then
        delete from ours_file_ref where source = tg_table_name and row_id = old.id;
      end if;
@@ -381,12 +405,16 @@ export async function installAcl(db: Db) {
   await db.transaction((tx) => build(tx));
 }
 
+/** Every domain write takes it (db/index.ts): another server may be live. */
+const writeLock = sql`select pg_advisory_xact_lock(60217002)`;
+
 async function build(db: Db) {
+  await db.execute(writeLock);
   for (const statement of base) await db.execute(sql.raw(statement));
-  const { edges, files } = await graph(db);
+  const { edges, files, pointed } = await graph(db);
   const ids = await identities(db);
   const statements: string[] = [
-    `create or replace function acl.below_ref(below int) returns setof text language plpgsql stable security definer set search_path = public as $$ begin
+    `create or replace function acl.below_ref(below int) returns setof text language plpgsql stable security definer set search_path = public, pg_temp as $$ begin
        if cardinality(acl.projects(below)) = 0 then return; end if;
        return query select 'project:' || slug from project where id in (select acl.below_project(below))
        ${referenced.map((table) => `union all select '${table}:' || x from acl.below_${table}(below) x`).join(" ")};
@@ -402,7 +430,7 @@ async function build(db: Db) {
     if (id)
       statements.push(
         `create or replace function acl.below_${table}(below int) returns setof ${id.type}
-         language plpgsql stable security definer set search_path = public as $$ begin
+         language plpgsql stable security definer set search_path = public, pg_temp as $$ begin
            if cardinality(acl.projects(below)) = 0 and (below = 1 or acl.outside()) then return; end if;
            return query select ${q(id.column)} from public.${q(table)} where ${keys
              .map(
@@ -435,6 +463,12 @@ async function build(db: Db) {
     const editable = personal.has(table)
       ? visible
       : `${check(keys, 2)} and ${inside}`;
+    // A subproject with rules of its own can be edited under a parent that is
+    // out of reach: only a new parent counts, which the trigger checks.
+    const updatable =
+      table === "project"
+        ? `${check(keys, 2)} and (parent_id is not null or id in (select acl.own_projects()) or (select acl.outside()))`
+        : editable;
     const full = `public.${q(table)}`;
     for (const command of ["select", "insert", "update", "delete"]) {
       const name = `acl_${command}`;
@@ -444,7 +478,7 @@ async function build(db: Db) {
           command === "insert"
             ? `with check (${editable})`
             : command === "update"
-              ? `using (${visible}) with check (${editable})`
+              ? `using (${visible}) with check (${updatable})`
               : `using (${visible})`
         }`,
       );
@@ -465,13 +499,33 @@ async function build(db: Db) {
         `create or replace function acl.locked_${table}() returns trigger language plpgsql as $$ begin
            if cardinality(acl.projects(2)) > 0 and not (${check(keys, 2, "old.")}) then
              raise insufficient_privilege using message = 'acl: read only';
-           end if;
+           end if;${
+             table === "project"
+               ? `
+           if tg_op = 'UPDATE' and new.parent_id is distinct from old.parent_id and new.parent_id in (select acl.below_project(2)) then
+             raise insufficient_privilege using message = 'acl: read only';
+           end if;`
+               : ""
+           }
            return case tg_op when 'DELETE' then old else new end;
          end $$`,
         `create trigger acl_locked before update or delete on ${full} for each row when (current_user = '${memberRole}') execute function acl.locked_${table}()`,
       );
     }
   }
+
+  statements.push(...detaching(edges, ids));
+  statements.push(
+    // Which of these ids, found in an answer, are out of the caller's sight.
+    `create or replace function acl.concealed(found uuid[]) returns setof uuid language sql stable security definer set search_path = public, pg_temp as $$
+       ${[...pointed]
+         .filter((table) => edges.has(table) && ids.get(table)?.type === "uuid")
+         .map(
+           (table) =>
+             `select x from acl.below_${table}(1) x where x = any(found)`,
+         )
+         .join(" union ")} $$`,
+  );
 
   // History: one event can touch several rows. It carries the projects they
   // belong to; a move adds the new project to the row's earlier events.
@@ -487,7 +541,7 @@ async function build(db: Db) {
           `select ${q(key.column)} from public.${q(table)} where id = any(found)`,
         );
   statements.push(
-    `create or replace function acl.event_refs() returns trigger language plpgsql security definer set search_path = public as $$
+    `create or replace function acl.event_refs() returns trigger language plpgsql security definer set search_path = public, pg_temp as $$
      declare found uuid[]; size int := -1; uuids constant text := '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$';
      begin
        select array_agg(distinct value::uuid) into found from (
@@ -496,7 +550,7 @@ async function build(db: Db) {
          union all select coalesce((select id::text from project where 'project:' || slug = v.value), substring(v.value from '^[a-z]+:([0-9a-f-]{36})$'), v.value) from jsonb_array_elements(new.changes) item
            cross join lateral (select item->'before' as side union all select item->'after') sides
            cross join lateral jsonb_each_text(case jsonb_typeof(side) when 'object' then side else '{}' end) v
-           where v.key in ('projectId','taskId','docId','ideaId','experimentId','sourceId','requestId','runId','meetingId','seriesId','assetId','contactId','routineId','commentId','fromId','toId','targetDocId','targetProjectId','targetTaskId','mergeDocId','timeEntryId','parentId','of','from','to')
+           where not (v.key = 'parentId' and item->>'entity' = 'project') and v.key in ('projectId','taskId','docId','ideaId','experimentId','sourceId','requestId','runId','meetingId','seriesId','assetId','contactId','routineId','commentId','fromId','toId','targetDocId','targetProjectId','targetTaskId','mergeDocId','timeEntryId','parentId','of','from','to')
        ) x where value ~ uuids;
        while cardinality(found) <> size loop
          size := cardinality(found);
@@ -511,7 +565,7 @@ async function build(db: Db) {
      end $$`,
     `drop trigger if exists acl_refs on public.event`,
     `create trigger acl_refs before insert or update of acl_refs on public.event for each row execute function acl.event_refs()`,
-    `create or replace function acl.moved() returns trigger language plpgsql security definer set search_path = public as $$ begin
+    `create or replace function acl.moved() returns trigger language plpgsql security definer set search_path = public, pg_temp as $$ begin
        update event set acl_projects = acl_projects || new.project_id where acl_refs @> array[new.id] and not acl_projects @> array[new.project_id];
        return null; end $$`,
     // History from before these rules: the trigger stamps it. Where the
@@ -561,10 +615,10 @@ async function build(db: Db) {
   );
   statements.push(
     // Live updates carry only an id: the newest history entry about it decides.
-    `create or replace function acl.event_open(subject uuid) returns boolean language sql stable security definer set search_path = public as $$
+    `create or replace function acl.event_open(subject uuid) returns boolean language sql stable security definer set search_path = public, pg_temp as $$
        select coalesce((select not acl_projects && acl.projects(1) from event where entity_id = subject order by created_at desc, id limit 1), true) $$`,
     `create or replace function acl.file_visible(file uuid, author uuid) returns boolean
-     language plpgsql stable security definer set search_path = public as $$ begin
+     language plpgsql stable security definer set search_path = public, pg_temp as $$ begin
        return cardinality(acl.projects(1)) = 0
          or author = current_setting('zack.actor')::uuid
          ${referring.join(" ")}
@@ -593,6 +647,109 @@ async function build(db: Db) {
       throw new Error(`Access rules failed at: ${statement.slice(0, 1500)}`, {
         cause: error,
       });
+    }
+}
+
+/**
+ * What a deletion leaves behind. A row that loses its closed project, or its
+ * closed asset, belongs to nothing and would be open to everyone. `attached`
+ * notes before a deletion which rows hang on something closed, by a key that
+ * can be cleared; `detached` names afterwards those that survived what they
+ * hung on, kept no other place, and are open now. See `keepClosed`.
+ */
+function detaching(
+  edges: Map<string, Edge[]>,
+  ids: Awaited<ReturnType<typeof identities>>,
+) {
+  const keys = [
+    { table: "project", column: "parent_id", target: "project" },
+    ...[...edges.values()].flat(),
+  ].flatMap((key: Edge) => {
+    const id = ids.get(key.table);
+    return id &&
+      !key.required &&
+      !personal.has(key.table) &&
+      !derived.has(key.table)
+      ? [{ ...key, id: q(id.column) }]
+      : [];
+  });
+  const refs = referenced
+    .map((table) =>
+      table === "project"
+        ? `select 'project:' || slug from project`
+        : `select '${table}:' || id from public.${q(table)}`,
+    )
+    .join(" union all ");
+  // Asks with everything hidden that is closed to anyone, whoever is calling.
+  const head = `volatile security definer set search_path = public, pg_temp as $$
+     #variable_conflict use_column
+     declare hidden text := current_setting('zack.hidden', true); outside text := current_setting('zack.outside', true); answer jsonb;
+     begin
+       perform set_config('zack.outside', 'true', true), set_config('zack.hidden', coalesce((
+         select array_agg(project_id) from acl.levels('${unknown}') where level = 0), '{}')::text, true);`;
+  const tail = `perform set_config('zack.outside', coalesce(outside, ''), true), set_config('zack.hidden', coalesce(hidden, ''), true);
+       return answer; end $$`;
+  return [
+    `create or replace function acl.attached() returns jsonb language plpgsql ${head}
+       select jsonb_agg(jsonb_build_array(a, b, c, d)) into answer from (${keys
+         .map(
+           ({ table, column, target, id }) =>
+             `select '${table}' a, '${column}' b, ${id}::text c, ${q(column)}::text d from public.${q(table)} where ${q(column)} in (select acl.below_${target}(1))`,
+         )
+         .join(" union all ")}) x;
+       ${tail}`,
+    `create or replace function acl.detached(before jsonb) returns jsonb language plpgsql ${head}
+       with was as materialized (
+         select x->>0 as a, x->>1 as b, x->>2 as c, x->>3 as d from jsonb_array_elements(before) x
+       ) select coalesce(jsonb_agg(jsonb_build_object('kind', kind, 'ref', ref) order by kind, ref), '[]') into answer from (${keys
+         .map(({ table, column, target, id }) => {
+           const parent = ids.get(target);
+           const gone =
+             target === "ref"
+               ? `(t.${q(column)} is null or t.${q(column)} = was.d) and was.d not in (${refs})`
+               : `t.${q(column)} is null and not exists (select 1 from public.${q(target)} p where p.${q(parent?.column ?? "id")}::text = was.d)`;
+           return `select '${table}' as kind, ${label(table, `t.${id}`)} as ref, was.c as id from was join public.${q(table)} t on t.${id}::text = was.c
+             where was.a = '${table}' and was.b = '${column}' and ${gone} and t.${id} not in (select acl.below_${table}(1))`;
+         })
+         .join(" union ")}) x;
+       ${tail}`,
+  ];
+}
+/** How a refusal names a row. Meetings can be private: they are only counted. */
+function label(table: string, id: string) {
+  if (/^(meeting|source)/.test(table)) return "null::text";
+  if (table === "idea") return "'I-' || t.num";
+  if (table === "task") return "'Z-' || t.num";
+  if (table === "project" || table === "doc") return "t.slug";
+  return table === "asset" ? "t.title" : `${id}::text`;
+}
+
+/**
+ * Drop and build in one transaction, for a start with nothing to migrate: a
+ * live server on the same database never meets a gap. It needs every table to
+ * itself. Waiting long for one while holding others would end in a deadlock
+ * with a read, so it lets go after a moment and tries again.
+ */
+export async function rebuildAcl(db: Db) {
+  if (!off()) await prepare(db);
+  for (const end = Date.now() + 60_000; ; )
+    try {
+      return await db.transaction(async (tx) => {
+        await tx.execute(writeLock);
+        await tx.execute(sql`set local lock_timeout = '200ms'`);
+        await tx.execute(
+          sql`do $$ begin execute (select 'lock table ' || string_agg(oid::regclass::text, ', ' order by relkind desc, relname) || ' in access exclusive mode'
+            from pg_class where (relkind = 'r' and relnamespace = 'public'::regnamespace) or (relkind = 'v' and relnamespace = to_regnamespace('acl_read'))); end $$`,
+        );
+        await tx.execute(sql`set local lock_timeout to default`);
+        await uninstallAcl(tx);
+        if (!off()) await build(tx);
+      });
+    } catch (error) {
+      const { code } = ((error as Error).cause ?? error) as { code?: string };
+      if ((code !== "55P03" && code !== "40P01") || Date.now() > end)
+        throw error;
+      await new Promise((resolve) => setTimeout(resolve, 100));
     }
 }
 

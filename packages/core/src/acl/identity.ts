@@ -3,7 +3,10 @@ import { PgTransaction } from "drizzle-orm/pg-core";
 import { type Db, resultRows } from "../db/index.ts";
 import { OpError } from "../errors.ts";
 import type { OpContext } from "../ops/define.ts";
-import { memberRole } from "./install.ts";
+import { memberRole, pointerFields } from "./install.ts";
+
+/** The handles `readAs` gives out. */
+const inside = new WeakSet<Db>();
 
 type Who = Pick<OpContext, "db" | "actor" | "via">;
 
@@ -38,10 +41,12 @@ async function enter(tx: Db, ctx: Who, path = "public") {
       )}, set_config('role', 'none', true) as reset`,
     ),
   );
-  await tx.execute(
-    sql`select set_config('role', case when acl.enter(${ctx.actor.id}::uuid) then ${memberRole} when ${process.env.ZACK_ACL === "always"} then ${memberRole} else 'none' end, true) as role, set_config('search_path', ${path}, true)`,
+  const [entered] = resultRows<{ role: string }>(
+    await tx.execute(
+      sql`select set_config('role', case when acl.enter(${ctx.actor.id}::uuid) then ${memberRole} when ${process.env.ZACK_ACL === "always"} then ${memberRole} else 'none' end, true) as role, set_config('search_path', ${path}, true)`,
+    ),
   );
-  return () =>
+  const leave = () =>
     tx.execute(
       sql`select ${sql.join(
         names.map(
@@ -50,6 +55,57 @@ async function enter(tx: Db, ctx: Who, path = "public") {
         sql`, `,
       )}, set_config('role', ${before?.role ?? "none"}, true)`,
     );
+  return { leave, limited: entered?.role === memberRole };
+}
+
+const plain = (value: unknown): value is Record<string, unknown> =>
+  !!value &&
+  typeof value === "object" &&
+  [Object.prototype, null].includes(Object.getPrototypeOf(value));
+const isId = (key: string, value: unknown): value is string =>
+  pointerFields.has(key) &&
+  typeof value === "string" &&
+  /^[0-9a-f-]{36}$/.test(value);
+
+/**
+ * An answer without the ids of hidden records: a subproject with rules of its
+ * own still names its hidden parent, a task the page of its playbook. A copy,
+ * because the history keeps the rows themselves.
+ */
+async function conceal<T>(db: Db, answer: T): Promise<T> {
+  const found = new Set<string>();
+  const collect = (value: unknown) => {
+    if (Array.isArray(value)) value.forEach(collect);
+    else if (plain(value))
+      for (const [key, item] of Object.entries(value))
+        if (isId(key, item)) found.add(item);
+        else collect(item);
+  };
+  collect(answer);
+  if (!found.size) return answer;
+  const hidden = new Set(
+    resultRows<{ id: string }>(
+      await db.execute(
+        sql`select acl.concealed(${`{${[...found].join(",")}}`}::uuid[]) as id`,
+      ),
+    ).map(({ id }) => id),
+  );
+  if (!hidden.size) return answer;
+  const copy = (value: unknown): unknown => {
+    if (Array.isArray(value)) return value.map(copy);
+    if (!plain(value)) return value;
+    const row = Object.fromEntries(
+      Object.entries(value).map(([key, item]) => [
+        key,
+        isId(key, item) && hidden.has(item) ? null : copy(item),
+      ]),
+    );
+    // The address goes with the project it names.
+    if (value.promotedProjectId && !row.promotedProjectId && row.promotedSlug)
+      row.promotedSlug = null;
+    return row;
+  };
+  return copy(answer) as T;
 }
 
 function explain(error: unknown): unknown {
@@ -90,11 +146,12 @@ export function mayHear(
 /** Runs one step of a transaction with the caller's own rights. */
 export async function actAs<T>(ctx: Who, run: () => Promise<T>): Promise<T> {
   if (unlimited(ctx)) return run();
-  const leave = await enter(ctx.db, ctx);
+  const { leave, limited } = await enter(ctx.db, ctx);
   try {
     const result = await run();
+    const answer = limited ? await conceal(ctx.db, result) : result;
     await leave();
-    return result;
+    return answer;
   } catch (error) {
     // A failed statement rolls the settings back with the transaction.
     await leave().catch(() => undefined);
@@ -116,7 +173,8 @@ export async function readAs<T>(
   name = "",
 ): Promise<T> {
   if (unlimited(ctx)) return run(ctx.db, undefined);
-  if (is(ctx.db, PgTransaction))
+  // Also a read that calls another one: it is inside a transaction already.
+  if (is(ctx.db, PgTransaction) || inside.has(ctx.db))
     return actAs(ctx, () => run(ctx.db, undefined));
   // Nothing is closed to this caller: the pool answers in parallel, as
   // without groups. This one question is all it costs.
@@ -160,9 +218,10 @@ export async function readAs<T>(
       return typeof value === "function" ? value.bind(current) : value;
     },
   });
+  inside.add(db);
   await open();
   try {
-    return await run(db, async (wait) => {
+    const result = await run(db, async (wait) => {
       await close();
       try {
         return await wait();
@@ -170,6 +229,7 @@ export async function readAs<T>(
         await open();
       }
     });
+    return await conceal(db, result);
   } catch (error) {
     throw explain(error);
   } finally {

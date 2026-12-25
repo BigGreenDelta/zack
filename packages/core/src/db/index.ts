@@ -4,11 +4,11 @@ import type { PgDatabase, PgQueryResultHKT } from "drizzle-orm/pg-core";
 import { drizzle } from "drizzle-orm/postgres-js";
 import { migrate } from "drizzle-orm/postgres-js/migrator";
 import postgres from "postgres";
-import { installAcl, uninstallAcl } from "../acl/install.ts";
+import { installAcl, rebuildAcl, uninstallAcl } from "../acl/install.ts";
 import { type DispatchDeadline, remainingTime } from "../deadline.ts";
 import { OpError } from "../errors.ts";
 import { installBuiltInPlaybooks } from "../ops/playbooks-install.ts";
-import { oursMigrations } from "./ours.ts";
+import { oursMigrations, upToDate } from "./ours.ts";
 import * as schema from "./schema.ts";
 
 export type Db = PgDatabase<PgQueryResultHKT, typeof schema>;
@@ -34,10 +34,13 @@ export function createDb(url: string) {
       const lockDb = drizzle(connection);
       try {
         await lockDb.execute(sql`select pg_advisory_lock(60217001)`);
-        await uninstallAcl(db);
-        await migrate(db, { migrationsFolder: folder });
-        await migrate(db, oursMigrations(folder));
-        await installAcl(db);
+        if (await upToDate(db, folder)) await rebuildAcl(db);
+        else {
+          await uninstallAcl(db);
+          await migrate(db, { migrationsFolder: folder });
+          await migrate(db, oursMigrations(folder));
+          await installAcl(db);
+        }
         await installBuiltInPlaybooks(db);
       } finally {
         await connection.end();

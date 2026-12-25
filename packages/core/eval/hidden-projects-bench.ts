@@ -43,6 +43,8 @@ if (!(await db.select().from(s.actor)).length)
     await run(
       `insert into inbox_item (actor_id, kind, task_id) select assignee_id, 'assigned', id from task where num % 25 = 0`,
     );
+    // The trigger on each entry looks rows up in the tables just filled.
+    await run(`analyze`);
     await run(`insert into event (at, actor_id, via, op, entity, entity_id, before, after, changes, summary)
     select now() - (t.num || ' minutes')::interval, a.id, 'ui', 'task.update', 'task', t.id, null, jsonb_build_object('id', t.id, 'projectId', t.project_id, 'title', t.title),
       jsonb_build_array(jsonb_build_object('entity', 'task', 'id', t.id, 'before', null, 'after', jsonb_build_object('id', t.id, 'projectId', t.project_id, 'title', t.title))), 'Changed a task'
@@ -95,6 +97,8 @@ async function all(title: string, modes: Mode[]) {
   for (const [name, input] of [
     ...calls,
     ["comment.add", { id: 8, text: "Hello" }] as (typeof calls)[number],
+    // Pays the check of what a deletion would open (acl/deletions.ts).
+    ["project.archive", { slug: "project-40" }] as (typeof calls)[number],
   ])
     console.log(
       `${name} ${JSON.stringify(input)}`.padEnd(36),

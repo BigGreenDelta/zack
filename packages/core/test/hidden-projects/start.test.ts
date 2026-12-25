@@ -189,6 +189,52 @@ describe.skipIf(!admin)("a start on an existing database", () => {
   );
 
   it(
+    "starts beside a busy server without a gap in the rules",
+    () =>
+      withDatabase(async (url) => {
+        const live = createDb(url.href);
+        const next = createDb(url.href);
+        try {
+          await live.migrate();
+          const { boss, tom, project } = await fill(live.db);
+          await live.db.execute(
+            sql`with g as (insert into ours_group (name) values ('Founders') returning id) insert into ours_group_project select g.id, ${project.id}, 'edit' from g`,
+          );
+          let busy = true;
+          let calls = 0;
+          const failed: string[] = [];
+          const load = Array.from({ length: 8 }, async (_, index) => {
+            while (busy) {
+              const actor = index % 2 ? tom : boss;
+              const ctx = { db: live.db, actor, via: "ui", now: new Date() };
+              await (calls++ % 2
+                ? callOp(ctx as never, "task.list", {})
+                : callOp(ctx as never, "task.create", {
+                    title: `Paper ${calls} ${randomBytes(6).toString("hex")}`,
+                  })
+              ).catch((error) => {
+                failed.push(String(error.cause?.message ?? error.message));
+              });
+            }
+          });
+          try {
+            for (let start = 0; start < 4; start++) await next.migrate();
+          } finally {
+            busy = false;
+            await Promise.all(load);
+          }
+          expect(calls).toBeGreaterThan(50);
+          expect(failed).toEqual([]);
+          expect(await titles(live.db, tom)).not.toContain(secret);
+        } finally {
+          await live.close();
+          await next.close();
+        }
+      }),
+    60_000,
+  );
+
+  it(
     "says what an ordinary database login is missing",
     () =>
       withDatabase(async (url, root) => {
