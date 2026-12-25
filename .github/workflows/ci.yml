@@ -137,10 +137,10 @@ jobs:
     steps:
       - name: Every part passed
         env:
-          RESULTS: ${{ join(needs.*.result, ' ') }}
+          RESULTS: static=${{ needs.static.result }} test=${{ needs.test.result }} build=${{ needs.build.result }}
         run: |
-          echo "static, test, build: $RESULTS"
-          [ "$RESULTS" = "success success success" ]
+          echo "$RESULTS"
+          [ "$RESULTS" = "static=success test=success build=success" ]
 
   # Same commands as the release's Linux build, so a desktop test fails
   # before the merge and not at release time.
@@ -161,8 +161,8 @@ jobs:
           BEFORE: ${{ github.event.before }}
         run: |
           # A pull request is checked out as its merge with the base, whose
-          # first parent is the base. pairing.ts is read by a desktop test.
-          inputs=(apps/desktop packages/core/src/pairing.ts .github/workflows/ci.yml .github/workflows/desktop-release.yml)
+          # first parent is the base. The app and its tests embed the JSON files.
+          inputs=(apps/desktop packages/core/src/desk-figures.json 'packages/core/test/*.json' .github/workflows/ci.yml .github/workflows/desktop-release.yml)
           base=HEAD^1
           if [ "$GITHUB_EVENT_NAME" = push ] && git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then base=$BEFORE; fi
           if git diff --quiet "$base" HEAD -- "${inputs[@]}"; then run=false; else run=true; fi
@@ -177,7 +177,7 @@ jobs:
             sed '0,/^version = /{/^version = /d}' Cargo.toml
             sed '/^name = "zack-desktop"$/{n;d}' Cargo.lock
           } | sha256sum | cut -c1-16)
-          echo "key=desktop-deps-$RUNNER_OS-$version-$deps" >> "$GITHUB_OUTPUT"
+          echo "key=desktop-deps-$ImageOS-$version-$deps" >> "$GITHUB_OUTPUT"
       # Compiled dependencies only: the app itself is built from the checkout
       # every time. The release never reads this cache, see desktop-release.yml.
       - id: deps

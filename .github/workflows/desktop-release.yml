@@ -3,14 +3,15 @@
 #
 # Every platform builds natively on GitHub-hosted runners, from nothing: no job
 # here restores a cache, because any job on main could have written it and these
-# builds are signed and shipped. A manual run builds
-# and tests only, whatever ref it is started on. Only a pushed desktop-v<version>
-# tag on main publishes: the publish job is bound to the desktop-release
-# environment, so it waits for a required reviewer before it starts, and only
-# then gets the update signing key and a token that can write releases. That
-# approval is the gate. It always signs latest.json, so a missing or wrong key
-# fails the release before anything is published. Forks have no secrets: their
-# builds carry no update key and they cannot publish here.
+# builds are signed and shipped.
+#
+# A manual run builds and tests only, whatever ref it is started on. Only a
+# pushed desktop-v<version> tag on main publishes: the publish job is bound to
+# the desktop-release environment, so it waits for a required reviewer before it
+# starts, and only then gets the update signing key and a token that can write
+# releases. That approval is the gate. It always signs latest.json, so a missing
+# or wrong key fails the release before anything is published. Forks have no
+# secrets: their builds carry no update key and they cannot publish here.
 name: Desktop release
 
 on:
@@ -107,14 +108,13 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends dbus-x11 gnome-keyring
           rustup toolchain install "$RUST_VERSION" --profile minimal
-          # The app and its tests in one go; the test run below reuses them.
-          cargo +"$RUST_VERSION" build --locked --release --bins --tests
           export XDG_RUNTIME_DIR="$(mktemp -d "$RUNNER_TEMP/keyring-runtime.XXXXXX")"
           export XDG_DATA_HOME="$(mktemp -d "$RUNNER_TEMP/keyring-data.XXXXXX")"
           dbus-run-session -- bash -euc '
             printf "%s" "local-test" | gnome-keyring-daemon --unlock --components=secrets > /dev/null
             ZACK_TEST_KEYRING=1 cargo +"$RUST_VERSION" test --locked --release
           '
+          cargo +"$RUST_VERSION" build --locked --release
           python3 scripts/package.py package linux-x64 dist target/release/zack-desktop
       - name: Build on Windows
         if: runner.os == 'Windows'
@@ -137,7 +137,7 @@ jobs:
           # A re-run replaces this run's earlier build, key file included.
           overwrite: true
 
-  # On its own runner: Windows gains nothing from building both together.
+  # Next to the build, not before it: on Windows each takes many minutes.
   windows-test:
     needs: verify-source
     runs-on: windows-2025
@@ -173,29 +173,26 @@ jobs:
         with:
           persist-credentials: false
       - run: rustup toolchain install "$RUST_VERSION" --profile minimal --target "$TARGET"
-      - name: Build and test on Apple silicon
+      - name: Test on Apple silicon
         if: matrix.target == 'aarch64-apple-darwin'
         working-directory: apps/desktop
         run: |
-          # The app and its tests in one go; the test run below reuses them.
-          cargo +"$RUST_VERSION" build --locked --release --bins --tests --target "$TARGET"
           keychain="$RUNNER_TEMP/zack-test.keychain"
           security create-keychain -p local-test "$keychain"
-          # A new keychain locks itself after five minutes; a locked one asks
-          # on screen and waits.
+          # A new keychain locks itself after five minutes, long before the
+          # build reaches the tests; a locked one asks on screen and waits.
           security set-keychain-settings "$keychain"
           security unlock-keychain -p local-test "$keychain"
           security default-keychain -s "$keychain"
           ZACK_TEST_KEYRING=1 cargo +"$RUST_VERSION" test --locked --release --target "$TARGET"
-      - name: Build for Intel
-        if: matrix.target == 'x86_64-apple-darwin'
+      - name: Build
         working-directory: apps/desktop
         run: cargo +"$RUST_VERSION" build --locked --release --target "$TARGET"
-      - name: Record the update key compiled into this slice
+      - name: Record what is compiled into this slice
         run: |
           mkdir slice
           cp "apps/desktop/target/$TARGET/release/zack-desktop" slice/
-          printf '%s\n' "$ZACK_UPDATE_PUBLIC_KEY" > slice/update-public-key.txt
+          printf '%s\n' "$ZACK_DEFAULT_URL" "$ZACK_DOWNLOADS_URL" "$ZACK_UPDATE_PUBLIC_KEY" > slice/compiled-in.txt
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: slice-${{ matrix.target }}
@@ -217,10 +214,11 @@ jobs:
           path: slices
       - name: Join and ad-hoc sign the universal app
         run: |
-          # A re-run reuses earlier slices: each must carry today's key.
-          for key in slices/slice-{aarch64,x86_64}-apple-darwin/update-public-key.txt; do
-            [ "$(cat "$key")" = "$ZACK_UPDATE_PUBLIC_KEY" ] ||
-              { echo "$key names another update key; re-run all jobs." >&2; exit 1; }
+          # A re-run reuses earlier slices: both must carry today's settings.
+          printf '%s\n' "$ZACK_DEFAULT_URL" "$ZACK_DOWNLOADS_URL" "$ZACK_UPDATE_PUBLIC_KEY" > compiled-in.txt
+          for target in aarch64-apple-darwin x86_64-apple-darwin; do
+            cmp compiled-in.txt "slices/slice-$target/compiled-in.txt" ||
+              { echo "The $target slice has other settings; re-run all jobs." >&2; exit 1; }
           done
           python3 apps/desktop/scripts/package.py package macos-universal apps/desktop/dist \
             slices/slice-aarch64-apple-darwin/zack-desktop \
