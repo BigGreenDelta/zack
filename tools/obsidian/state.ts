@@ -1,7 +1,7 @@
 import { gunzipSync, gzipSync } from "node:zlib";
 import type { Zack } from "../../packages/client/src/index.ts";
 import { type Kept, marker } from "./markdown.ts";
-import { maxFile, sha } from "./vault.ts";
+import { maxPart, sha } from "./vault.ts";
 import { each, errorCode, type Remote } from "./zack.ts";
 
 export type Row = Awaited<ReturnType<Zack["doc"]["list"]>>[number];
@@ -201,12 +201,12 @@ export async function readTop(
 export async function saveState(remote: Remote, state: State) {
   const data = gzipSync(JSON.stringify(state), { level: 9 });
   const ids: string[] = [];
-  for (let at = 0; at < data.length; at += maxFile)
+  for (let at = 0; at < data.length; at += maxPart)
     ids.push(
       await remote.upload(
         "obsidian-import-state.json.gz",
         "application/gzip",
-        data.subarray(at, at + maxFile),
+        data.subarray(at, at + maxPart),
       ),
     );
   return ids;

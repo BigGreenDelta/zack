@@ -5,16 +5,17 @@ import { writeTransaction } from "./db/index.ts";
 import * as s from "./db/schema.ts";
 import { found, validation } from "./errors.ts";
 import { Audit } from "./events.ts";
+import { maxFileSize, tooLargeText } from "./file-limit.ts";
 import type { OpContext, RunContext } from "./ops/define.ts";
 import { stamp } from "./ops/fields.ts";
 import { currentWriter } from "./ops/people.ts";
 import { isTimeOwner } from "./time/access.ts";
 
-export const maxFileSize = 10 * 1024 * 1024;
+export { maxFileSize };
+
 type Upload = { name: string; mime: string; data: Buffer; ownerOnly?: boolean };
 async function insertFile(ctx: OpContext, audit: Audit, input: Upload) {
-  if (input.data.length > maxFileSize)
-    validation("Files must be 10 MB or smaller.");
+  if (input.data.length > maxFileSize) validation(tooLargeText(maxFileSize));
   const { data: _data, ...metadata } = await audit.insert("file", {
     ...input,
     size: input.data.length,

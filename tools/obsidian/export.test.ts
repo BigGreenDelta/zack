@@ -1,6 +1,9 @@
-import { readFile } from "node:fs/promises";
+import { randomBytes } from "node:crypto";
+import { readFile, truncate, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { expect, it } from "vitest";
+import { maxFileSize } from "../../packages/core/src/file-limit.ts";
+import { reportNumbers } from "./report.ts";
 import { sampleVault } from "./sample.ts";
 import {
   database,
@@ -10,6 +13,7 @@ import {
   remoteOf,
   roundTrip,
   run,
+  vault,
   zack,
 } from "./testing.ts";
 
@@ -113,12 +117,27 @@ it("refuses an agent's token and a page that is not an import", async () => {
   await expect(roundTrip()).rejects.toThrow("There is no page");
 });
 
-it("reports files over 10 MB and leaves them out", async () => {
-  await put("Files/film.mp4", "x".repeat(10 * 1024 * 1024 + 1));
+it("carries files up to 50 MB both ways, and reports larger ones", async () => {
+  const files = {
+    "Files/manual.pdf": randomBytes(11 * 1024 * 1024),
+    "Files/film.mp4": randomBytes(maxFileSize),
+  };
+  for (const [path, data] of Object.entries(files))
+    await writeFile(join(vault, path), data);
+  await put("Films.md", "![[manual.pdf]] and [[film.mp4]]\n");
+  await writeFile(join(vault, "Files/long film.mp4"), "");
+  await truncate(join(vault, "Files/long film.mp4"), maxFileSize + 1);
   await put("Long.md", "y".repeat(9.5 * 1024 * 1024));
-  const report = await run({ remote: undefined, dryRun: true });
+  const report = await run();
+  expect(report.failed).toEqual([]);
   expect(report.tooLarge.map(({ path }) => path)).toEqual([
-    "Files/film.mp4",
+    "Files/long film.mp4",
     "Long.md",
   ]);
-});
+  expect(reportNumbers(report)).toMatch(
+    /Too large \(files over 50 MB, notes over 9 MB\), not carried +2\n/,
+  );
+  const { out } = await roundTrip();
+  for (const [path, data] of Object.entries(files))
+    expect((await readFile(join(out, path))).equals(data)).toBe(true);
+}, 120_000);

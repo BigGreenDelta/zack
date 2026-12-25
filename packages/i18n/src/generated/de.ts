@@ -344,7 +344,7 @@ Unter Windows oder ohne Shell lies ${p.origin}/setup.md. Frag nie nach einem Pas
   "errors.fieldTimelineBody": "Beschreibung",
   "errors.fieldTimelineTitle": "Titel",
   "errors.fieldTitle": "Titel",
-  "errors.fileTooLarge": "Dateien dürfen höchstens 10 MB groß sein.",
+  "errors.fileTooLarge": (p: { mb: string | number }) => `Dateien dürfen höchstens ${p.mb} MB groß sein.`,
   "errors.focusProductsOnly": "Einen Fokus haben nur Produkte.",
   "errors.gone": "Das gibt es nicht mehr. Vielleicht wurde es gerade gelöscht oder archiviert.",
   "errors.grantConfirmInBrowser": "Diese Anfrage bestätigst du im Browser: Öffne dort den Link deines Agents.",

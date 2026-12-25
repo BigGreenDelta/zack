@@ -7,6 +7,11 @@ import { DatabaseSync } from "node:sqlite";
 import { setTimeout as sleep } from "node:timers/promises";
 import type { LiveEvent } from "@zack/core/contract";
 import {
+  fileTransferMs,
+  maxFileSize,
+  tooLargeText,
+} from "@zack/core/file-limit";
+import {
   type Credentials,
   currentToken,
   directory,
@@ -28,8 +33,7 @@ import { guardHomeWrite, rename, rm, writeFile } from "./home-fs.ts";
 export async function upload(credentials: Credentials, path: string) {
   const details = await stat(path);
   if (!details.isFile()) throw new Usage("Supply a file path.");
-  if (details.size > 10 * 1024 * 1024)
-    throw new Usage("Files must be 10 MB or smaller.");
+  if (details.size > maxFileSize) throw new Usage(tooLargeText(maxFileSize));
   const name = basename(path);
   const { id } = await uploadFile(
     credentials,
@@ -53,6 +57,7 @@ export async function download(
     `/api/v1/files/${encodeURIComponent(id)}`,
     undefined,
     credentials.token,
+    fileTransferMs,
   );
   if (!response.ok) await responseData(response);
   const bytes = Buffer.from(await response.arrayBuffer());

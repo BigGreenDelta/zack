@@ -137,11 +137,11 @@ describe("translateError", () => {
     expect(
       translateError(
         "validation",
-        "Files must be 10 MB or smaller.",
+        "Files must be 50 MB or smaller.",
         undefined,
         "de",
       ),
-    ).toBe("Dateien dürfen höchstens 10 MB groß sein.");
+    ).toBe("Dateien dürfen höchstens 50 MB groß sein.");
   });
 
   it("localizes German server errors for English readers", () => {

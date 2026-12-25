@@ -466,9 +466,10 @@ export function convertNote(
         return `[${g.label}](/wiki/${found.slug}${part ? `#${encode(part)}` : ""})`;
       }
       const size = /^(.*?)\\?\|(\d+)(?:x\d+)?$/.exec(g.label);
+      const label = g.bang && size ? size[1] : g.label;
       return g.bang && found.image
-        ? `![${size?.[1] ?? g.label}](/api/v1/files/${found.id}${size ? ` "=${size[2]}"` : ""})`
-        : `[${g.label || (g.bang ? escapeLabel(baseName(name)) : "")}](/api/v1/files/${found.id})`;
+        ? `![${label}](/api/v1/files/${found.id}${size ? ` "=${size[2]}"` : ""})`
+        : `[${label || (g.bang ? escapeLabel(baseName(name)) : "")}](/api/v1/files/${found.id})`;
     };
     const out = convert();
     // Only what the way back looks at needs a note of what it was.

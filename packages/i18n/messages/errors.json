@@ -164,8 +164,8 @@
     "de": "Zu viel Fließtext. Als höchstens 4 Stichpunkte schreiben."
   },
   "errors.fileTooLarge": {
-    "en": "Files can be 10 MB at most.",
-    "de": "Dateien dürfen höchstens 10 MB groß sein."
+    "en": "Files can be {mb} MB at most.",
+    "de": "Dateien dürfen höchstens {mb} MB groß sein."
   },
   "errors.uploadFailed": {
     "en": "Upload failed. Check your connection and try again.",

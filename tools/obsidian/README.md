@@ -40,8 +40,8 @@ Two more words for `import`: `--allow-archive` and `--final`, see below.
 | Files no note links to (canvas, base ...) | Uploaded and listed on their folder's page                            |
 | `%% comments %%`, `^block-ids`, maths     | Shown as written                                                      |
 
-Names starting with a dot (`.obsidian`), symbolic links and files over 10 MB are
-not carried; the report lists them.
+Names starting with a dot (`.obsidian`), symbolic links, files over 50 MB and
+notes over 9 MB are not carried; the report lists them.
 
 ## Refresh
 

@@ -1,9 +1,11 @@
 import { createHash } from "node:crypto";
 import { readdir, readFile, stat } from "node:fs/promises";
 import { join, posix } from "node:path";
+import { maxFileSize } from "../../packages/core/src/file-limit.ts";
 import { aliasesOf, baseName, type Links, readFields } from "./markdown.ts";
 
-export const maxFile = 10 * 1024 * 1024;
+/** The most Zack takes as JSON, and the size of one part of the packed state. */
+export const maxPart = 10 * 1024 * 1024;
 
 export const sha = (data: string | Uint8Array) =>
   createHash("sha256").update(data).digest("hex").slice(0, 24);
@@ -72,7 +74,7 @@ export async function readVault(root: string): Promise<Vault> {
   const readOne = async (path: string) => {
     const { size, mtimeMs } = await stat(join(root, path));
     const mtime = Math.round(mtimeMs);
-    if (size > maxFile) {
+    if (size > maxFileSize) {
       vault.tooLarge.push({ path, size });
       return;
     }
@@ -84,8 +86,8 @@ export async function readVault(root: string): Promise<Vault> {
         text = utf8.decode(data);
       } catch {}
       if (text === undefined) vault.notText.push(path);
-      // The page goes out as JSON, which has the same limit as a file.
-      else if (JSON.stringify(text).length > maxFile * 0.9) {
+      // A page goes out as JSON, which has a lower limit than a file.
+      else if (JSON.stringify(text).length > maxPart * 0.9) {
         vault.tooLarge.push({ path, size });
         return;
       } else {
