@@ -6,6 +6,7 @@ import * as s from "../db/schema.ts";
 import { OpError } from "../errors.ts";
 import type { Audit } from "../events.ts";
 import type { OpContext } from "../ops/define.ts";
+import { forget } from "./loss.ts";
 
 type Who = Pick<OpContext, "actor" | "via" | "proposed" | "connectionId">;
 
@@ -162,6 +163,15 @@ export async function settleRights(
       "Other people see the place it would move to. Ask a workspace owner to move it.",
     );
   }
+  // Who sees a project no longer: a new "0" for this person or agent.
+  await forget(db, [
+    ...new Set(
+      came
+        .map((x) => x.split(":"))
+        .filter(([who, , level]) => who !== "closed" && level === "0")
+        .map(([who]) => who),
+    ),
+  ]);
   const people = new Set(
     [...gone, ...came]
       .filter((x) => !x.startsWith("closed:"))

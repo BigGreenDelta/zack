@@ -1,5 +1,6 @@
 import { and, eq, inArray, isNull, or, sql } from "drizzle-orm";
 import { z } from "zod";
+import { refuseHiddenUse } from "../acl/files.ts";
 import { openToEveryone } from "../acl/rights.ts";
 import { readAreas } from "../areas.ts";
 import type { NextCall } from "../contract.ts";
@@ -1005,6 +1006,7 @@ const fileDelete = defineOp({
           input: { id, dryRun: true },
         })),
       ]);
+    await refuseHiddenUse(ctx.db, file.id);
     const plan = new Deletion(ctx, file.id, input.dryRun);
     plan.add("deleted", "file", [file.name], () =>
       ctx.audit.update("file", file, { deletedAt: stamp(ctx) }),

@@ -102,6 +102,11 @@ export async function replay(
       "This idempotencyKey was already used with different input.",
       "A retry repeats the same request; use a new key for a changed one.",
     );
+  if ((row.result as { withheld?: true }).withheld)
+    conflict(
+      "This write was already done. Its answer is no longer available, because your projects changed.",
+      "Read the record again instead of repeating the call.",
+    );
   return { data: (row.result as { data: unknown }).data };
 }
 
