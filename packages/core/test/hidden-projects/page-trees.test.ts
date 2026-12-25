@@ -197,6 +197,8 @@ describe.skipIf(process.env.ZACK_ACL === "always")("page trees", () => {
     const hidden = await signals("doc.move", { slug: "ta", project: "vault" });
     expect(hidden.again).toEqual([lookAgain]);
     expect(await mayHear(ctx(tom), lookAgain)).toBe(true);
+    // An agent has no tree on a screen, and can have fewer projects than people.
+    expect(await mayHear(ctx(people.aide), lookAgain)).toBe(false);
     // Fee still sees it; between hidden projects Tom has nothing to lose.
     expect(
       (await signals("doc.move", { slug: "ta", project: "cellar" })).again,
