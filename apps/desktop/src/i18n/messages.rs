@@ -9942,9 +9942,85 @@ pub fn labels_weight_hard_in(l: Lang) -> &'static str { match l { Lang::En => "H
 pub fn labels_weight_hard() -> &'static str { labels_weight_hard_in(lang()) }
 pub fn labels_weight_hard_hint_in(l: Lang) -> &'static str { match l { Lang::En => "Human", Lang::De => "Mensch" } }
 pub fn labels_weight_hard_hint() -> &'static str { labels_weight_hard_hint_in(lang()) }
+pub fn line_agent_in(l: Lang) -> &'static str { match l { Lang::En => "Who answers", Lang::De => "Wer antwortet" } }
+pub fn line_agent() -> &'static str { line_agent_in(lang()) }
+#[allow(unused_variables)]
+pub fn line_agent_never_in<T0: std::fmt::Display>(l: Lang, v_name: T0) -> String { match l { Lang::En => [v_name.to_string(), ", never started".to_string()].concat(), Lang::De => [v_name.to_string(), ", nie gestartet".to_string()].concat() } }
+pub fn line_agent_never<T0: std::fmt::Display>(v_name: T0) -> String { line_agent_never_in(lang(), v_name) }
+#[allow(unused_variables)]
+pub fn line_agent_offline_in<T0: std::fmt::Display>(l: Lang, v_name: T0) -> String { match l { Lang::En => [v_name.to_string(), ", offline".to_string()].concat(), Lang::De => [v_name.to_string(), ", offline".to_string()].concat() } }
+pub fn line_agent_offline<T0: std::fmt::Display>(v_name: T0) -> String { line_agent_offline_in(lang(), v_name) }
+#[allow(unused_variables)]
+pub fn line_agent_online_in<T0: std::fmt::Display>(l: Lang, v_name: T0) -> String { match l { Lang::En => [v_name.to_string(), ", online".to_string()].concat(), Lang::De => [v_name.to_string(), ", online".to_string()].concat() } }
+pub fn line_agent_online<T0: std::fmt::Display>(v_name: T0) -> String { line_agent_online_in(lang(), v_name) }
+pub fn line_bot_in(l: Lang) -> &'static str { match l { Lang::En => "Telegram bot", Lang::De => "Telegram-Bot" } }
+pub fn line_bot() -> &'static str { line_bot_in(lang()) }
+pub fn line_bot_hint_in(l: Lang) -> &'static str { match l { Lang::En => "The credential the bot signs in with. It opens nothing but the Telegram line.", Lang::De => "Der Schlüssel, mit dem sich der Bot anmeldet. Er öffnet nur die Verbindung zu Telegram." } }
+pub fn line_bot_hint() -> &'static str { line_bot_hint_in(lang()) }
+pub fn line_bot_make_in(l: Lang) -> &'static str { match l { Lang::En => "Create credential", Lang::De => "Schlüssel erstellen" } }
+pub fn line_bot_make() -> &'static str { line_bot_make_in(lang()) }
+#[allow(unused_variables)]
+pub fn line_bot_never_in<T0: std::fmt::Display>(l: Lang, v_when: T0) -> String { match l { Lang::En => ["Credential created ".to_string(), v_when.to_string(), ", not used yet.".to_string()].concat(), Lang::De => ["Schlüssel erstellt ".to_string(), v_when.to_string(), ", noch nicht benutzt.".to_string()].concat() } }
+pub fn line_bot_never<T0: std::fmt::Display>(v_when: T0) -> String { line_bot_never_in(lang(), v_when) }
+#[allow(unused_variables)]
+pub fn line_bot_offline_in<T0: std::fmt::Display, T1: std::fmt::Display>(l: Lang, v_bot: T0, v_when: T1) -> String { match l { Lang::En => ["@".to_string(), v_bot.to_string(), " is not connected. It last signed in ".to_string(), v_when.to_string(), ".".to_string()].concat(), Lang::De => ["@".to_string(), v_bot.to_string(), " ist nicht verbunden. Zuletzt angemeldet ".to_string(), v_when.to_string(), ".".to_string()].concat() } }
+pub fn line_bot_offline<T0: std::fmt::Display, T1: std::fmt::Display>(v_bot: T0, v_when: T1) -> String { line_bot_offline_in(lang(), v_bot, v_when) }
+#[allow(unused_variables)]
+pub fn line_bot_online_in<T0: std::fmt::Display>(l: Lang, v_bot: T0) -> String { match l { Lang::En => ["@".to_string(), v_bot.to_string(), " is connected.".to_string()].concat(), Lang::De => ["@".to_string(), v_bot.to_string(), " ist verbunden.".to_string()].concat() } }
+pub fn line_bot_online<T0: std::fmt::Display>(v_bot: T0) -> String { line_bot_online_in(lang(), v_bot) }
+pub fn line_bot_replace_in(l: Lang) -> &'static str { match l { Lang::En => "Replace credential", Lang::De => "Schlüssel ersetzen" } }
+pub fn line_bot_replace() -> &'static str { line_bot_replace_in(lang()) }
+pub fn line_connect_in(l: Lang) -> &'static str { match l { Lang::En => "Connect Telegram", Lang::De => "Telegram verbinden" } }
+pub fn line_connect() -> &'static str { line_connect_in(lang()) }
+#[allow(unused_variables)]
+pub fn line_connected_as_in<T0: std::fmt::Display>(l: Lang, v_account: T0) -> String { match l { Lang::En => ["Connected with ".to_string(), v_account.to_string()].concat(), Lang::De => ["Verbunden mit ".to_string(), v_account.to_string()].concat() } }
+pub fn line_connected_as<T0: std::fmt::Display>(v_account: T0) -> String { line_connected_as_in(lang(), v_account) }
+pub fn line_copy_link_in(l: Lang) -> &'static str { match l { Lang::En => "Copy link", Lang::De => "Link kopieren" } }
+pub fn line_copy_link() -> &'static str { line_copy_link_in(lang()) }
+pub fn line_disconnect_in(l: Lang) -> &'static str { match l { Lang::En => "Disconnect", Lang::De => "Trennen" } }
+pub fn line_disconnect() -> &'static str { line_disconnect_in(lang()) }
+pub fn line_disconnected_in(l: Lang) -> &'static str { match l { Lang::En => "Telegram disconnected", Lang::De => "Telegram getrennt" } }
+pub fn line_disconnected() -> &'static str { line_disconnected_in(lang()) }
+pub fn line_error_bot_in(l: Lang) -> &'static str { match l { Lang::En => "The Telegram bot is not running yet. Ask a workspace owner.", Lang::De => "Der Telegram-Bot läuft noch nicht. Frag einen Inhaber des Workspaces." } }
+pub fn line_error_bot() -> &'static str { line_error_bot_in(lang()) }
+pub fn line_error_gone_in(l: Lang) -> &'static str { match l { Lang::En => "Telegram is not connected any more.", Lang::De => "Telegram ist nicht mehr verbunden." } }
+pub fn line_error_gone() -> &'static str { line_error_gone_in(lang()) }
+pub fn line_error_listened_in(l: Lang) -> &'static str { match l { Lang::En => "This agent has never listened. Run zack line where it works first.", Lang::De => "Dieser Agent hat noch nie zugehört. Starte zuerst zack line, wo er arbeitet." } }
+pub fn line_error_listened() -> &'static str { line_error_listened_in(lang()) }
+pub fn line_from_in(l: Lang) -> &'static str { match l { Lang::En => "New cards from", Lang::De => "Neue Karten ab" } }
+pub fn line_from() -> &'static str { line_from_in(lang()) }
+pub fn line_hint_in(l: Lang) -> &'static str { match l { Lang::En => "Write to your agent from Telegram and answer your inbox there.", Lang::De => "Schreib deinem Agent aus Telegram und beantworte dort deinen Posteingang." } }
+pub fn line_hint() -> &'static str { line_hint_in(lang()) }
+pub fn line_history_in(l: Lang) -> &'static str { match l { Lang::En => "created a new credential for the Telegram bot", Lang::De => "hat einen neuen Schlüssel für den Telegram-Bot erstellt" } }
+pub fn line_history() -> &'static str { line_history_in(lang()) }
+#[allow(unused_variables)]
+pub fn line_hours_hint_in<T0: std::fmt::Display>(l: Lang, v_zone: T0) -> String { match l { Lang::En => ["What comes at another time waits until then. Time zone: ".to_string(), v_zone.to_string(), ".".to_string()].concat(), Lang::De => ["Was zu anderer Zeit kommt, wartet bis dahin. Zeitzone: ".to_string(), v_zone.to_string(), ".".to_string()].concat() } }
+pub fn line_hours_hint<T0: std::fmt::Display>(v_zone: T0) -> String { line_hours_hint_in(lang(), v_zone) }
+pub fn line_morning_in(l: Lang) -> &'static str { match l { Lang::En => "Morning list", Lang::De => "Morgenliste" } }
+pub fn line_morning() -> &'static str { line_morning_in(lang()) }
+pub fn line_morning_at_in(l: Lang) -> &'static str { match l { Lang::En => "Sent at", Lang::De => "Kommt um" } }
+pub fn line_morning_at() -> &'static str { line_morning_at_in(lang()) }
+pub fn line_morning_hint_in(l: Lang) -> &'static str { match l { Lang::En => "Your tasks for the day and what waits for you.", Lang::De => "Deine Aufgaben für den Tag und was auf dich wartet." } }
+pub fn line_morning_hint() -> &'static str { line_morning_hint_in(lang()) }
+pub fn line_no_bot_in(l: Lang) -> &'static str { match l { Lang::En => "The bot of this workspace is not running yet. A workspace owner sets it up.", Lang::De => "Der Bot dieses Workspaces läuft noch nicht. Ein Inhaber des Workspaces richtet ihn ein." } }
+pub fn line_no_bot() -> &'static str { line_no_bot_in(lang()) }
+#[allow(unused_variables)]
+pub fn line_no_listener_in<T0: std::fmt::Display>(l: Lang, v_command: T0) -> String { match l { Lang::En => ["None of your agents listens yet. Run ".to_string(), v_command.to_string(), " on the computer where your agent works.".to_string()].concat(), Lang::De => ["Noch hört keiner deiner Agents zu. Starte ".to_string(), v_command.to_string(), " auf dem Computer, auf dem dein Agent arbeitet.".to_string()].concat() } }
+pub fn line_no_listener<T0: std::fmt::Display>(v_command: T0) -> String { line_no_listener_in(lang(), v_command) }
 #[allow(unused_variables)]
 pub fn line_notice_in<T0: std::fmt::Display>(l: Lang, v_account: T0) -> String { match l { Lang::En => ["Telegram is connected: ".to_string(), v_account.to_string(), ". If this was not you, disconnect it in the settings.".to_string()].concat(), Lang::De => ["Telegram ist verbunden: ".to_string(), v_account.to_string(), ". Wenn du das nicht warst, trenn es in den Einstellungen.".to_string()].concat() } }
 pub fn line_notice<T0: std::fmt::Display>(v_account: T0) -> String { line_notice_in(lang(), v_account) }
+pub fn line_open_in(l: Lang) -> &'static str { match l { Lang::En => "Open Telegram", Lang::De => "Telegram öffnen" } }
+pub fn line_open() -> &'static str { line_open_in(lang()) }
+#[allow(unused_variables)]
+pub fn line_open_hint_in<T0: std::fmt::Display>(l: Lang, v_minutes: T0) -> String { match l { Lang::En => ["Press Start in Telegram. The link works once and for ".to_string(), v_minutes.to_string(), " minutes. It is only for you: whoever uses it writes in your name.".to_string()].concat(), Lang::De => ["Drück in Telegram auf Start. Der Link gilt einmal und ".to_string(), v_minutes.to_string(), " Minuten lang. Er ist nur für dich: Wer ihn benutzt, schreibt in deinem Namen.".to_string()].concat() } }
+pub fn line_open_hint<T0: std::fmt::Display>(v_minutes: T0) -> String { line_open_hint_in(lang(), v_minutes) }
+pub fn line_privacy_in(l: Lang) -> &'static str { match l { Lang::En => "Whoever has access to the server can read these messages, in the database, in its backups and on their way through the bot; other members cannot read them in Zack.", Lang::De => "Wer Zugang zum Server hat, kann diese Nachrichten lesen, in der Datenbank, in ihren Backups und auf dem Weg durch den Bot; andere Mitglieder können sie in Zack nicht lesen." } }
+pub fn line_privacy() -> &'static str { line_privacy_in(lang()) }
+pub fn line_title_in(l: Lang) -> &'static str { match l { Lang::En => "Telegram", Lang::De => "Telegram" } }
+pub fn line_title() -> &'static str { line_title_in(lang()) }
+pub fn line_to_in(l: Lang) -> &'static str { match l { Lang::En => "until", Lang::De => "bis" } }
+pub fn line_to() -> &'static str { line_to_in(lang()) }
 pub fn login_busy_in(l: Lang) -> &'static str { match l { Lang::En => "One moment …", Lang::De => "Einen Moment …" } }
 pub fn login_busy() -> &'static str { login_busy_in(lang()) }
 pub fn login_code_label_in(l: Lang) -> &'static str { match l { Lang::En => "Sign-in code", Lang::De => "Anmeldecode" } }

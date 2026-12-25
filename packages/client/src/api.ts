@@ -745,6 +745,18 @@ export interface Zack {
     /** Bring back an archived custom field with its values. */
     restore(input: { /** Project slug. */ "project": string; /** Field name or UUID. */ "field": string; }): Promise<{ "id": string; "project": string; "name": string; "kind": "number" | "date" | "text" | "choice" | "checkbox"; "choices": null | Array<string>; "archivedAt": null | string; }>;
   };
+  readonly line: {
+    /** Signed-in app only. Show my Telegram connection, its settings and my agents on it. */
+    show(input?: Record<string, never>): Promise<{ "bot": null | string; "account": null | { "name": string; "username": null | string; "linkedAt": string; }; "settings": null | { "agent": null | string; "from": string; "to": string; "morning": null | string; "timeZone": string; "language": "en" | "de"; }; "agents": Array<{ "online": false | true; "chosen": false | true; "listened": false | true; "handle": string; "name": string; }>; "credential": null | { "madeAt": null | string; "seenAt": null | string; "connected": false | true; }; }>;
+    /** Signed-in app only. Make a one-time link that connects my Telegram account. */
+    connect(input?: { /** For quiet hours. */ "timeZone"?: string; }): Promise<{ "link": string; "expiresAt": string; }>;
+    /** Signed-in app only. Change which agent answers me in Telegram, and the hours. */
+    update(input?: { "agent"?: string | null; "from"?: string; "to"?: string; "morning"?: string | null; "timeZone"?: string; }): Promise<{ "agent": null | string; "from": string; "to": string; "morning": null | string; "timeZone": string; "language": "en" | "de"; }>;
+    /** Signed-in app only. End my Telegram connection at once. */
+    disconnect(input?: Record<string, never>): Promise<{ "account": null; }>;
+    /** Workspace owner only, in the signed-in app. Make the credential of the Telegram bot, shown once. It replaces the one before. */
+    credential(input?: Record<string, never>): Promise<{ "secret": string; }>;
+  };
   readonly group: {
     /** Workspace owner only. List groups with their members, and which group may see or edit which project. */
     list(input?: Record<string, never>): Promise<{ "enforced": false | true; "people": Array<{ "handle": string; "name": string; "owner": false | true; "disabled": false | true; }>; "groups": Array<{ "members": Array<string>; "projects": Array<{ "slug": string; "level": "view" | "edit"; }>; "id": string; "name": string; }>; "projects": Array<{ "parent": null | string; "slug": string; "name": string; "archived": false | true; }>; }>;

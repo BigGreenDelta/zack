@@ -3,6 +3,7 @@ import { timeAfterNowHint } from "@zack/core/errors";
 import { type Language, translator } from "@zack/i18n";
 import { groupErrors } from "../groups/errors";
 import type { PlainKey } from "../i18n";
+import { lineErrors } from "../line/errors";
 
 /**
  * The web client's half of error handling. The server answers in English for
@@ -291,6 +292,7 @@ const known: Known[] = [
   [/^Upload failed[.!]?$/, "errors.uploadFailed"],
   [/^Nothing left to undo[.!]?$/, "errors.nothingToUndo"],
   ...groupErrors,
+  ...lineErrors,
   [/^Only the workspace owner can/, "errors.ownerOnly"],
   [/^The workspace owner cannot be disabled/, "errors.ownerNotDisabled"],
   [/^A human must perform this operation/, "errors.humansOnly"],

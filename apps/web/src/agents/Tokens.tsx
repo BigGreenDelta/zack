@@ -232,7 +232,7 @@ function NewToken({
 }
 
 /** The new token, shown exactly once. */
-function SecretOnce({
+export function SecretOnce({
   token,
   bot,
   onDone,

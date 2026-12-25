@@ -1,0 +1,811 @@
+import {
+  type Actor,
+  callOp,
+  EventBus,
+  type LiveEvent,
+  type OpContext,
+  type OpInput,
+  type OpName,
+  provisionActor,
+  schema,
+} from "@zack/core";
+import { createTestDb, enableTestAreas } from "@zack/core/testing";
+import { eq, sql } from "drizzle-orm";
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  beforeEach,
+  expect,
+  it,
+  vi,
+} from "vitest";
+import { lineTiming } from "../../../../packages/core/src/line";
+import { lineHeartbeat } from "./line.server";
+import { chat, doorOf, quiet } from "./line-test";
+
+/**
+ * The door of the Telegram line over HTTP: a bot with nothing but the line
+ * credential, listeners with their agents' own sign-in, and Zack's own page.
+ * The messages go through the author's relay, so this also fails when an
+ * update takes the relay away.
+ */
+const state = vi.hoisted(() => ({ runtime: undefined as unknown }));
+vi.mock("./runtime.server", () => ({ getRuntime: async () => state.runtime }));
+
+let database: Awaited<ReturnType<typeof createTestDb>>;
+let bus: EventBus;
+let credential: string;
+const actors: Record<string, Actor> = {};
+const tokens: Record<string, string> = {};
+const { post, listen, request } = doorOf(() => ({ db: database.db, bus }));
+
+const ctx = (who: string, more: Partial<OpContext> = {}): OpContext => ({
+  db: database.db,
+  bus,
+  actor: actors[who],
+  via: "ui",
+  now: new Date(),
+  ...more,
+});
+const op = <N extends OpName>(
+  who: string,
+  name: N,
+  input: OpInput<N>,
+  more?: Partial<OpContext>,
+) => callOp(ctx(who, more), name, input);
+const reload = async (who: string) => {
+  [actors[who]] = await database.db
+    .select()
+    .from(schema.actor)
+    .where(eq(schema.actor.id, actors[who].id));
+};
+const bot = (path: string, body: unknown = {}) => post(credential, path, body);
+const codeOf = (link: string) =>
+  new URL(link).searchParams.get("start") as string;
+const newCode = async (who: string, more?: Partial<OpContext>) =>
+  codeOf(
+    (await op(who, "line.connect", { timeZone: "Europe/Berlin" }, more)).link,
+  );
+const connect = async (who: string, id: string) => {
+  const got = await bot("link", {
+    chat: chat(id),
+    code: await newCode(who),
+    name: who,
+    username: `${who}_example`,
+  });
+  expect(got.status).toBe(200);
+  return got.data;
+};
+const instance = "test-instance-1";
+const agentStream = (who: string, query = `instance=${instance}`) =>
+  listen(tokens[who], `agent/stream?${query}`);
+const refusedWith = (status: number, reason: string) => ({
+  status,
+  error: { reason, message: expect.any(String) },
+});
+
+const miasChat = "700100200";
+const leosChat = "700100300";
+
+const logged: string[] = [];
+beforeAll(() => {
+  vi.stubEnv("BETTER_AUTH_URL", "https://zack.example.test");
+  vi.stubEnv("BETTER_AUTH_SECRET", "test-secret-test-secret-test-secret-00");
+  for (const level of ["log", "info", "warn", "error"] as const)
+    vi.spyOn(console, level).mockImplementation((...parts) => {
+      logged.push(parts.map(String).join(" "));
+    });
+});
+
+beforeEach(async () => {
+  database = await createTestDb();
+  bus = new EventBus();
+  state.runtime = { db: database.db, bus };
+  const { db } = database;
+  const users = await db
+    .insert(schema.user)
+    .values(
+      ["ada", "mia", "leo"].map((id) => ({
+        id,
+        name: id,
+        email: `${id}@example.test`,
+      })),
+    )
+    .returning();
+  for (const user of users) actors[user.id] = await provisionActor(db, user);
+  await enableTestAreas(db);
+  const owned = { desk: "mia", laptop: "mia", scout: "leo" };
+  for (const [handle, owner] of Object.entries(owned)) {
+    await op(owner, "agent.create", { handle });
+    [actors[handle]] = await db
+      .select()
+      .from(schema.actor)
+      .where(eq(schema.actor.handle, handle));
+  }
+  for (const [who, owner] of [
+    ...Object.entries(owned),
+    ["mia", "mia"],
+    ["leo", "leo"],
+  ])
+    tokens[who] = (
+      await op(owner, "token.create", { name: `Test ${who}`, actor: who })
+    ).token;
+  credential = (await op("ada", "line.credential", {})).secret;
+  expect(credential).toMatch(/^zl_[A-Za-z0-9_-]{43}$/);
+  expect((await bot("bot", { username: "@example_zack_bot" })).data).toEqual({
+    username: "example_zack_bot",
+    textLimit: 4000,
+    heartbeatMs: 20_000,
+    awayMs: 10_000,
+  });
+}, 60_000);
+afterEach(async () => {
+  lineTiming.awayMs = 10_000;
+  lineHeartbeat.ms = 20_000;
+  await database.close();
+});
+afterAll(() => {
+  vi.unstubAllEnvs();
+  vi.restoreAllMocks();
+});
+
+it("links two members and carries their messages both ways, apart", async () => {
+  expect(await connect("mia", miasChat)).toEqual({
+    member: { handle: "mia", name: "mia", language: "en" },
+    settings: {
+      agent: null,
+      from: "08:00",
+      to: "22:00",
+      morning: "08:30",
+      timeZone: "Europe/Berlin",
+      language: "en",
+    },
+  });
+  await connect("leo", leosChat);
+  const stream = await listen(credential, "stream");
+  expect(stream.of("ready")[0].chats).toHaveLength(2);
+
+  // Nobody listens yet.
+  expect(
+    await bot("send", { chat: chat(miasChat), ref: "1", text: "Hello?" }),
+  ).toMatchObject(refusedWith(409, "no_agent"));
+
+  const desk = await agentStream("desk");
+  expect(desk.of("ready")[0]).toMatchObject({
+    agent: { handle: "desk" },
+    person: { handle: "mia" },
+    linked: true,
+  });
+  const scout = await agentStream("scout");
+  const sent = await bot("send", {
+    chat: chat(miasChat),
+    ref: "2",
+    text: "What is on my list?",
+  });
+  expect(sent).toMatchObject({
+    status: 200,
+    data: { agent: { handle: "desk" }, online: true },
+  });
+  await desk.until(() => desk.texts().length === 1);
+  expect(desk.of("message")[0]).toMatchObject({
+    id: sent.data.id,
+    text: "What is on my list?",
+    from: "telegram",
+    replyTo: null,
+  });
+  expect(
+    (await post(tokens.desk, "agent/taken", { id: sent.data.id })).data,
+  ).toEqual({ taken: true });
+  await stream.until(() => stream.of("taken").length === 1);
+  expect(stream.of("taken")[0]).toEqual({
+    chat: chat(miasChat),
+    id: sent.data.id,
+    ref: "2",
+    agent: { handle: "desk", name: actors.desk.name },
+  });
+
+  const answer = await post(tokens.desk, "agent/answer", {
+    text: "Two tasks.",
+    ref: "a.1",
+    replyTo: sent.data.id,
+  });
+  expect(answer.data).toEqual({ id: expect.any(String), linked: true });
+  await post(tokens.scout, "agent/answer", { text: "For Leo.", ref: "b.1" });
+  await stream.until(() => stream.texts().length === 2);
+  expect(stream.of("message")).toMatchObject([
+    {
+      chat: chat(miasChat),
+      id: answer.data.id,
+      agent: { handle: "desk" },
+      several: false,
+      text: "Two tasks.",
+      replyTo: { id: sent.data.id, ref: "2" },
+    },
+    { chat: chat(leosChat), agent: { handle: "scout" }, replyTo: null },
+  ]);
+  expect(scout.texts()).toEqual([]);
+
+  // In Zack the message is an ordinary one, with where it came from.
+  const [row] = await database.db
+    .select()
+    .from(schema.relayMessage)
+    .where(eq(schema.relayMessage.id, sent.data.id));
+  expect(row.metadata).toMatchObject({ via: "telegram", ref: "2" });
+  await Promise.all([stream.close(), desk.close(), scout.close()]);
+});
+
+it("keeps strangers, used and expired codes and other chats out", async () => {
+  const stranger = chat("700100999");
+  for (const path of ["send", "today", "cards", "agents", "settings"])
+    expect(
+      await bot(path, { chat: stranger, ref: "1", text: "Hi" }),
+      path,
+    ).toMatchObject(refusedWith(403, "not_linked"));
+  expect(
+    await bot("press", {
+      chat: stranger,
+      op: "inbox.clear",
+      input: { id: "x" },
+    }),
+  ).toMatchObject(refusedWith(403, "not_linked"));
+  expect(
+    await bot("delivered", { chat: stranger, id: crypto.randomUUID() }),
+  ).toMatchObject(refusedWith(403, "not_linked"));
+
+  const use = (code: string, id = miasChat) =>
+    bot("link", { chat: chat(id), code, name: "Mia" });
+  expect(await use("wrong")).toMatchObject(refusedWith(404, "code"));
+  const code = await newCode("mia");
+  expect((await use(code)).status).toBe(200);
+  // Used once, not by the same chat and not by another.
+  expect(await use(code)).toMatchObject(refusedWith(404, "code"));
+  expect(await use(code, leosChat)).toMatchObject(refusedWith(404, "code"));
+  // Older than ten minutes.
+  const late = await newCode("leo", {
+    now: new Date(Date.now() - 10 * 60_000 - 1000),
+  });
+  expect(await use(late, leosChat)).toMatchObject(refusedWith(404, "code"));
+  // A new code ends the last one.
+  const [first, second] = [await newCode("leo"), await newCode("leo")];
+  expect(await use(first, leosChat)).toMatchObject(refusedWith(404, "code"));
+  expect((await use(second, leosChat)).status).toBe(200);
+  // Two bots with one code: only one wins.
+  const raced = await newCode("leo");
+  const both = await Promise.all([use(raced, "5551"), use(raced, "5552")]);
+  expect(both.map(({ status }) => status).sort()).toEqual([200, 404]);
+  // A group has no rules yet.
+  expect(
+    await bot("link", {
+      chat: { kind: "group", id: "-100200" },
+      code: await newCode("ada"),
+      name: "All",
+    }),
+  ).toMatchObject(refusedWith(422, "input"));
+});
+
+it("tells the member in Zack, moves with a new link and ends at once", async () => {
+  await connect("mia", miasChat);
+  const notices = async () =>
+    (await op("mia", "inbox.list", { includeAllKinds: true })).filter(
+      ({ title }) => title?.startsWith("Telegram is connected"),
+    );
+  expect(await notices()).toMatchObject([
+    { title: expect.stringContaining("mia (@mia_example)") },
+  ]);
+  const shown = await op("mia", "line.show", {});
+  expect(shown).toMatchObject({
+    bot: "example_zack_bot",
+    account: { name: "mia", username: "mia_example" },
+    credential: null,
+  });
+  await op("mia", "line.update", { from: "09:15", morning: null });
+
+  const stream = await listen(credential, "stream");
+  // Another account of the same member: the old chat is out.
+  expect(await connect("mia", "700100201")).toMatchObject({
+    settings: { from: "09:15", morning: null },
+  });
+  await stream.until(() => stream.of("unlinked").length === 1);
+  expect(stream.of("unlinked")).toEqual([{ chat: chat(miasChat) }]);
+  expect(await bot("today", { chat: chat(miasChat) })).toMatchObject(
+    refusedWith(403, "not_linked"),
+  );
+  // The same account for another member: it is theirs alone now.
+  await connect("leo", "700100201");
+  expect((await op("mia", "line.show", {})).account).toBeNull();
+  await quiet();
+  expect(stream.of("unlinked")).toHaveLength(1);
+
+  await op("leo", "line.disconnect", {});
+  await stream.until(() => stream.of("unlinked").length === 2);
+  expect(
+    await bot("send", { chat: chat("700100201"), ref: "1", text: "Hi" }),
+  ).toMatchObject(refusedWith(403, "not_linked"));
+  // From Telegram, and again for a chat that is gone.
+  await connect("mia", miasChat);
+  for (let i = 0; i < 2; i++)
+    expect((await bot("unlink", { chat: chat(miasChat) })).data).toEqual({
+      unlinked: true,
+    });
+  expect((await op("mia", "line.show", {})).account).toBeNull();
+  await stream.close();
+});
+
+it("holds the own-person rule in both directions", async () => {
+  await connect("mia", miasChat);
+  await connect("leo", leosChat);
+  const [desk, laptop, scout] = [
+    await agentStream("desk"),
+    await agentStream("laptop"),
+    await agentStream("scout"),
+  ];
+  const stream = await listen(credential, "stream");
+  const mia = chat(miasChat);
+  // By name, by reply and in the settings: only an agent of one's own.
+  expect(
+    await bot("send", { chat: mia, ref: "1", text: "Hi", agent: "scout" }),
+  ).toMatchObject(refusedWith(403, "not_yours"));
+  const foreign = await post(tokens.scout, "agent/answer", {
+    text: "For Leo.",
+    ref: "s1",
+  });
+  expect(
+    await bot("send", {
+      chat: mia,
+      ref: "2",
+      text: "Hi",
+      replyTo: foreign.data.id,
+    }),
+  ).toMatchObject(refusedWith(403, "not_yours"));
+  expect(
+    await bot("settings", { chat: mia, set: { agent: "scout" } }),
+  ).toMatchObject(refusedWith(403, "not_yours"));
+  expect(
+    await bot("delivered", { chat: mia, id: foreign.data.id }),
+  ).toMatchObject(refusedWith(404, "unknown"));
+  expect(
+    (await bot("agents", { chat: mia })).data.agents.map(
+      ({ handle }: { handle: string }) => handle,
+    ),
+  ).toEqual(["desk", "laptop"]);
+
+  // An agent names no recipient; a field for one changes nothing.
+  await post(tokens.scout, "agent/answer", {
+    text: "Still for Leo.",
+    ref: "s2",
+    to: "mia",
+    recipient: "mia",
+    channel: `dm:${actors.mia.id}:${actors.scout.id}`,
+  });
+  // Somebody else's agent writes to Mia inside Zack: not for Telegram.
+  const { sendRelayMessage, dmChannel } = await import(
+    "../../../../packages/core/src/relay"
+  );
+  await sendRelayMessage(ctx("scout", { via: "api" }), {
+    channel: dmChannel(actors.scout.id, actors.mia.id),
+    body: "Hello Mia, from Leo's agent.",
+  });
+  // And Leo writes to Mia's agent: not for her listener.
+  const fromLeo = await sendRelayMessage(ctx("leo"), {
+    channel: dmChannel(actors.leo.id, actors.desk.id),
+    body: "Do something for me.",
+  });
+  expect(
+    await post(tokens.desk, "agent/taken", { id: fromLeo.id }),
+  ).toMatchObject(refusedWith(404, "unknown"));
+  await stream.until(() => stream.texts().length === 2);
+  await quiet();
+  expect(stream.of("message").map((one) => one.chat.id)).toEqual([
+    leosChat,
+    leosChat,
+  ]);
+  expect(desk.texts()).toEqual([]);
+
+  // Both of Mia's agents may write, and a reply goes back to its writer.
+  const other = await post(tokens.laptop, "agent/answer", {
+    text: "The build is done.",
+    ref: "l1",
+  });
+  await stream.until(() => stream.texts().length === 3);
+  expect(stream.of("message")[2]).toMatchObject({
+    chat: mia,
+    several: true,
+    agent: { handle: "laptop" },
+  });
+  expect(
+    await bot("send", {
+      chat: mia,
+      ref: "3",
+      text: "Thanks",
+      replyTo: other.data.id,
+    }),
+  ).toMatchObject({ data: { agent: { handle: "laptop" } } });
+  await laptop.until(() => laptop.texts().length === 1);
+  expect(laptop.of("message")[0].replyTo).toEqual({
+    id: other.data.id,
+    text: "The build is done.",
+  });
+  // What Mia writes in Zack itself reaches her listener too.
+  await sendRelayMessage(ctx("mia"), {
+    channel: dmChannel(actors.mia.id, actors.desk.id),
+    body: "From the app.",
+  });
+  await desk.until(() => desk.texts().length === 1);
+  expect(desk.of("message")[0].from).toBe("zack");
+  // Another choice of agent, from Telegram and from Zack.
+  expect(
+    (await bot("settings", { chat: mia, set: { agent: "@laptop" } })).data
+      .agent,
+  ).toBe("laptop");
+  expect((await op("mia", "line.update", { agent: null })).agent).toBe("desk");
+  await Promise.all([desk, laptop, scout, stream].map((one) => one.close()));
+});
+
+it("lets only an agent with a person of its own listen", async () => {
+  const stream = (token: string | null, query = `instance=${instance}`) =>
+    request(token, `agent/stream?${query}`).then(async (response) => ({
+      status: response.status,
+      error: (await response.json()).error,
+    }));
+  expect(await stream(null)).toMatchObject(refusedWith(401, "sign_in"));
+  expect(await stream("zk_wrong")).toMatchObject(refusedWith(401, "sign_in"));
+  expect(await stream(credential)).toMatchObject(refusedWith(401, "sign_in"));
+  expect(await stream(tokens.mia)).toMatchObject(refusedWith(403, "not_agent"));
+  expect(await stream(tokens.desk, "instance=no")).toMatchObject(
+    refusedWith(422, "input"),
+  );
+  await database.db
+    .update(schema.actor)
+    .set({ ownerId: null })
+    .where(eq(schema.actor.id, actors.laptop.id));
+  expect(await stream(tokens.laptop)).toMatchObject(
+    refusedWith(403, "not_agent"),
+  );
+  for (const path of ["agent/answer", "agent/taken"])
+    expect(
+      await post(tokens.mia, path, { text: "x", ref: "1", id: "x" }),
+    ).toMatchObject(refusedWith(403, "not_agent"));
+  // And nobody but the bot on the bot's side.
+  for (const token of [null, tokens.desk, tokens.mia, "zl_wrong"])
+    for (const path of [
+      "bot",
+      "link",
+      "unlink",
+      "send",
+      "delivered",
+      "agents",
+      "settings",
+      "today",
+      "cards",
+      "press",
+      "nothing",
+    ])
+      expect(
+        await post(token, path, { chat: chat(miasChat) }),
+        path,
+      ).toMatchObject(refusedWith(401, "credential"));
+  expect((await request(tokens.desk, "stream")).status).toBe(401);
+  expect(await bot("nothing")).toMatchObject(refusedWith(404, "unknown"));
+  expect(await post(tokens.desk, "agent/nothing")).toMatchObject(
+    refusedWith(404, "unknown"),
+  );
+});
+
+it("has one listener per agent, and a new one can take its place", async () => {
+  const first = await agentStream("desk");
+  const refused = await request(
+    tokens.desk,
+    "agent/stream?instance=another-machine",
+  );
+  expect(refused.status).toBe(409);
+  expect((await refused.json()).error.reason).toBe("listening");
+  // The same one after a lost network, without a word.
+  const again = await agentStream("desk");
+  await first.ended();
+  expect(first.of("replaced")).toEqual([]);
+  const second = await agentStream("desk", "instance=another-machine&take=1");
+  await again.ended();
+  expect(again.of("replaced")).toEqual([{}]);
+  expect((await op("mia", "line.show", {})).agents[0]).toMatchObject({
+    handle: "desk",
+    online: true,
+  });
+  await second.close();
+  expect((await op("mia", "line.show", {})).agents[0].online).toBe(false);
+});
+
+it("replays what was not confirmed, and nothing from before the link", async () => {
+  const early = await agentStream("desk");
+  await early.close();
+  await post(tokens.desk, "agent/answer", { text: "Too early.", ref: "0" });
+  await connect("mia", miasChat);
+  const mia = chat(miasChat);
+  const say = (text: string, ref: string) =>
+    post(tokens.desk, "agent/answer", { text, ref });
+  const ids = [];
+  for (const n of ["1", "2", "3"]) ids.push((await say(`No. ${n}`, n)).data.id);
+  // A repeated call stores nothing twice.
+  expect((await say("No. 3", "3")).data.id).toBe(ids[2]);
+
+  let stream = await listen(credential, "stream");
+  await stream.until(() => stream.texts().length === 3);
+  expect(stream.texts()).toEqual(["No. 1", "No. 2", "No. 3"]);
+  await stream.close();
+  await bot("delivered", { chat: mia, id: ids[1] });
+  stream = await listen(credential, "stream");
+  await stream.until(() => stream.texts().length === 1);
+  expect(stream.texts()).toEqual(["No. 3"]);
+  // Read in Telegram is read in Zack; confirming an older one moves nothing.
+  await bot("delivered", { chat: mia, id: ids[0] });
+  const unread = await database.db
+    .select({ body: schema.relayMessage.body })
+    .from(schema.relayUnread)
+    .innerJoin(
+      schema.relayMessage,
+      eq(schema.relayMessage.id, schema.relayUnread.messageId),
+    )
+    .where(eq(schema.relayUnread.actorId, actors.mia.id));
+  expect(unread.map(({ body }) => body).sort()).toEqual([
+    "No. 3",
+    "Too early.",
+  ]);
+  // A second bot connection ends the first.
+  const next = await listen(credential, "stream");
+  await stream.ended();
+  await next.until(() => next.texts().length === 1);
+  await next.close();
+
+  // The listener's side: kept while it is away, twice sent is one message.
+  const send = (ref: string, text: string) =>
+    bot("send", { chat: mia, ref, text });
+  const one = await send("11", "First");
+  expect(one.data.online).toBe(false);
+  expect((await send("11", "First")).data.id).toBe(one.data.id);
+  const [a, b] = await Promise.all([
+    send("12", "Second"),
+    send("12", "Second"),
+  ]);
+  expect(a.data.id).toBe(b.data.id);
+  let desk = await agentStream("desk");
+  await desk.until(() => desk.texts().length === 2);
+  expect(desk.texts()).toEqual(["First", "Second"]);
+  await post(tokens.desk, "agent/taken", { id: one.data.id });
+  await desk.close();
+  desk = await agentStream("desk");
+  await desk.until(() => desk.texts().length === 1);
+  expect(desk.texts()).toEqual(["Second"]);
+  await desk.close();
+});
+
+it("says when an open listener does not take a message", async () => {
+  lineTiming.awayMs = 60;
+  await connect("mia", miasChat);
+  const desk = await agentStream("desk");
+  const stream = await listen(credential, "stream");
+  const send = (ref: string) =>
+    bot("send", { chat: chat(miasChat), ref, text: "Are you there?" });
+  const sent = await send("1");
+  expect(sent.data.online).toBe(true);
+  await stream.until(() => stream.of("away").length === 1);
+  expect(stream.of("away")[0]).toMatchObject({ id: sent.data.id, ref: "1" });
+  // The next one is told at once.
+  expect((await send("2")).data.online).toBe(false);
+  await desk.until(() => desk.texts().length === 2);
+  await post(tokens.desk, "agent/taken", { id: desk.of("message")[1].id });
+  await stream.until(() => stream.of("taken").length === 2);
+  expect(stream.of("taken").map(({ ref }) => ref)).toEqual(["1", "2"]);
+  await Promise.all([desk.close(), stream.close()]);
+});
+
+it("ends for a member who is switched off, for good", async () => {
+  await connect("mia", miasChat);
+  const desk = await agentStream("desk");
+  const stream = await listen(credential, "stream");
+  const spare = await newCode("mia");
+  await op("ada", "actor.update", { handle: "mia", disabled: true });
+  await stream.until(() => stream.of("unlinked").length === 1);
+  await desk.ended();
+  expect(
+    await bot("send", { chat: chat(miasChat), ref: "1", text: "Hi" }),
+  ).toMatchObject(refusedWith(403, "not_linked"));
+  expect(
+    await bot("link", { chat: chat(miasChat), code: spare, name: "Mia" }),
+  ).toMatchObject(refusedWith(404, "code"));
+  expect(
+    (await post(tokens.desk, "agent/answer", { text: "Hi", ref: "1" })).status,
+  ).toBeGreaterThanOrEqual(401);
+  await op("ada", "actor.update", { handle: "mia", disabled: false });
+  expect(await bot("today", { chat: chat(miasChat) })).toMatchObject(
+    refusedWith(403, "not_linked"),
+  );
+  await stream.close();
+});
+
+it("ends an old credential with a new one, made by the owner alone", async () => {
+  const stream = await listen(credential, "stream");
+  const old = credential;
+  for (const who of ["mia", "leo"])
+    await expect(op(who, "line.credential", {})).rejects.toMatchObject({
+      code: "forbidden",
+    });
+  // Not through a token and not by an agent, whoever it belongs to.
+  for (const name of [
+    "line.show",
+    "line.connect",
+    "line.disconnect",
+    "line.credential",
+  ] as const)
+    for (const [who, via] of [
+      ["ada", "api"],
+      ["ada", "cli"],
+      ["desk", "api"],
+    ] as const)
+      await expect(op(who, name, {}, { via }), name).rejects.toMatchObject({
+        code: "forbidden",
+      });
+  expect((await op("ada", "line.show", {})).credential).toMatchObject({
+    connected: true,
+    seenAt: expect.any(String),
+  });
+  credential = (await op("ada", "line.credential", {})).secret;
+  await stream.ended();
+  expect(await post(old, "agents", { chat: chat(miasChat) })).toMatchObject(
+    refusedWith(401, "credential"),
+  );
+  expect((await request(old, "stream")).status).toBe(401);
+  // The bot of before is still known, so nobody has to connect again.
+  expect((await op("ada", "line.show", {})).bot).toBe("example_zack_bot");
+  // Only a hash is in the database.
+  const kept = JSON.stringify(
+    await database.db.execute(sql`select * from ours_line`),
+  );
+  const events = JSON.stringify(await database.db.select().from(schema.event));
+  for (const secret of [old, credential]) {
+    expect(kept).not.toContain(secret);
+    expect(events).not.toContain(secret);
+  }
+});
+
+it("brings the day and the cards of the member, and presses as them", async () => {
+  await connect("mia", miasChat);
+  const mia = chat(miasChat);
+  await op("mia", "task.create", {
+    title: "Call the plumber",
+    assignee: "mia",
+    status: "todo",
+    plannedOn: "2020-01-02",
+    dueOn: "2020-01-02",
+  });
+  await op("leo", "task.create", {
+    title: "Not hers",
+    assignee: "leo",
+    status: "todo",
+    plannedOn: "2020-01-02",
+  });
+  const asked = await op(
+    "desk",
+    "request.ask",
+    {
+      to: "mia",
+      activity: "Painting the door.",
+      blocker: "Two colours fit.",
+      question: "Which colour?",
+      options: ["Red", "Blue"],
+      recommended: "Red",
+      reason: "It matches.",
+      fallback: "I take red.",
+      deadline: new Date(Date.now() + 3_600_000).toISOString(),
+    } as never,
+    { via: "api" },
+  );
+  const today = await bot("today", { chat: mia });
+  expect(today.data).toMatchObject({
+    timeZone: "Europe/Berlin",
+    tasks: [{ title: "Call the plumber", status: "todo", overdue: true }],
+    more: 0,
+    waiting: 1,
+  });
+  const cards = await bot("cards", { chat: mia });
+  const { id } = asked as { id: string };
+  expect(cards.data.requests).toMatchObject([
+    { id, question: { question: "Which colour?" } },
+  ]);
+  expect(
+    cards.data.rows.map((row: { requestId: string }) => row.requestId),
+  ).toContain(id);
+
+  const press = (name: string, input: object, who = mia) =>
+    bot("press", { chat: who, op: name, input });
+  // Only the four buttons there are.
+  for (const name of ["task.create", "token.create", "line.credential", "me"])
+    expect(await press(name, {}), name).toMatchObject(
+      refusedWith(422, "input"),
+    );
+  // Not Leo's card.
+  await connect("leo", leosChat);
+  expect(
+    (await press("request.answer", { id, reply: "Blue" }, chat(leosChat)))
+      .status,
+  ).toBeGreaterThanOrEqual(403);
+  expect(await press("request.answer", { id, reply: "Red" })).toMatchObject({
+    status: 200,
+    data: { result: { id } },
+  });
+  expect(await press("request.answer", { id, reply: "Blue" })).toMatchObject(
+    refusedWith(409, "settled"),
+  );
+  expect((await bot("cards", { chat: mia })).data.requests).toEqual([]);
+  // History says how it was pressed.
+  const events = await database.db
+    .select()
+    .from(schema.event)
+    .where(eq(schema.event.op, "request.answer"));
+  expect(events).toHaveLength(1);
+  expect(events[0].actorId).toBe(actors.mia.id);
+  expect(JSON.stringify(events[0])).toContain("Telegram");
+});
+
+it("refuses what is no request of the line, and never logs one", async () => {
+  await connect("mia", miasChat);
+  await agentStream("desk").then((one) => one.close());
+  const mia = chat(miasChat);
+  const secretText = "The word is pomegranate";
+  const wrong: unknown[] = [
+    "{not json",
+    {},
+    { chat: mia },
+    { chat: { kind: "private", id: 700100200 }, ref: "1", text: secretText },
+    { chat: mia, ref: "a b", text: secretText },
+    { chat: mia, ref: "1", text: "  " },
+    { chat: mia, ref: "1", text: "x".repeat(4001) },
+    { chat: mia, ref: "1", text: secretText, replyTo: "not-an-id" },
+  ];
+  for (const body of wrong)
+    expect(await bot("send", body)).toMatchObject(refusedWith(422, "input"));
+  const form = await request(credential, "send", secretText, {
+    headers: {
+      authorization: `Bearer ${credential}`,
+      "content-type": "text/plain",
+    },
+  });
+  expect(form.status).toBe(422);
+  const big = await bot("send", {
+    chat: mia,
+    ref: "1",
+    text: "x".repeat(70_000),
+  });
+  expect(big.status).toBeGreaterThanOrEqual(413);
+  await bot("send", { chat: mia, ref: "2", text: secretText });
+
+  // Broken inside: the log names the kind of error and nothing else.
+  const code = await newCode("leo");
+  await database.db.execute(sql`alter table relay_message rename to gone`);
+  const events: LiveEvent[] = [];
+  bus.subscribe((event) => events.push(event));
+  const broken = await bot("send", { chat: mia, ref: "3", text: secretText });
+  expect(broken).toMatchObject(refusedWith(500, "internal"));
+  expect(JSON.stringify(broken)).not.toContain("pomegranate");
+  await database.db.execute(sql`alter table gone rename to relay_message`);
+  await database.db.execute(sql`alter table ours_telegram_code rename to gone`);
+  expect(
+    await bot("link", { chat: chat(leosChat), code, name: "Leo" }),
+  ).toMatchObject(refusedWith(500, "internal"));
+  await database.db.execute(sql`alter table gone rename to ours_telegram_code`);
+  expect(logged.length).toBeGreaterThan(0);
+  const all = logged.join("\n");
+  for (const secret of ["pomegranate", credential, code, miasChat, leosChat])
+    expect(all).not.toContain(secret);
+});
+
+it("closes both streams at the next heartbeat when a sign-in ends", async () => {
+  lineHeartbeat.ms = 40;
+  const desk = await agentStream("desk");
+  const stream = await listen(credential, "stream");
+  await stream.until(() => stream.state.raw.includes(": heartbeat"));
+  // Behind the back of the bus.
+  await database.db.execute(sql`update ours_line set token_hash = 'aa'`);
+  await database.db.execute(sql`delete from api_token`);
+  await Promise.all([stream.ended(), desk.ended()]);
+  await reload("desk");
+});

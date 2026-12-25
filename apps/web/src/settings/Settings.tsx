@@ -8,6 +8,7 @@ import { GroupsLink } from "../groups/GroupsLink";
 import { clearLanguageOverride, type PlainKey, useT } from "../i18n";
 import { errorText, op, opKey } from "../lib/api";
 import { useSignOut } from "../lib/sign-out";
+import { TelegramBot, TelegramLine } from "../line/TelegramLine";
 import { shellQueries, useMe } from "../shell/data";
 import { Button } from "../ui/Button";
 import { cx } from "../ui/cx";
@@ -146,6 +147,8 @@ function SettingsForm({ close }: { close: () => void }) {
 
       <SuggestionSettings />
 
+      <TelegramLine />
+
       <DeviceSettings close={close} />
 
       {me.role === "owner" && (
@@ -173,6 +176,7 @@ function SettingsForm({ close }: { close: () => void }) {
           <GroupsLink />
           <BackgroundAiLink />
           <AgentRules />
+          <TelegramBot />
         </section>
       )}
 
