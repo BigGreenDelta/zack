@@ -1,4 +1,5 @@
 import type Anthropic from "@anthropic-ai/sdk";
+import { compatibleExtras } from "./compatible-extras.ts";
 import { registerModelPrice } from "./prices.ts";
 import {
   type AiProvider,
@@ -514,6 +515,7 @@ export class OpenAiCompatibleProvider implements AiProvider {
       maxTokensField:
         this.family === "openai" ? "max_completion_tokens" : "max_tokens",
     });
+    if (this.family === "compatible") compatibleExtras(request);
     const body = await this.request(
       "/chat/completions",
       {
