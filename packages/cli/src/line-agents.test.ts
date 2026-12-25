@@ -9,6 +9,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { manifest } from "@zack/core";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
   agentFolder,
@@ -22,7 +23,7 @@ import {
 import { parseLineArgs, runLineCommand } from "./line-command.ts";
 import { printedSteps, serviceEnv, unitText } from "./line-service.ts";
 import { ownerAlive } from "./line-state.ts";
-import { splitAnswer } from "./line-text.ts";
+import { lineInstruction, personTasks, splitAnswer } from "./line-text.ts";
 
 const program = fileURLToPath(
   new URL("../test/claude-standin.mjs", import.meta.url),
@@ -97,6 +98,53 @@ it("gives Claude Code only what is allowed by name", async () => {
   expect(JSON.stringify({ args, env })).not.toContain("invented-token");
   expect(env).not.toHaveProperty("CLAUDE_CODE_EXTRA");
   expect(env.CLAUDE_CODE_DISABLE_ATTACHMENTS).toBe("1");
+});
+
+it("tells the agent a lookup that Zack still has", () => {
+  expect(lineInstruction).toContain(personTasks);
+  const names = [...personTasks.matchAll(/zack\.([a-z.]+)\(/g)].map(
+    (m) => m[1],
+  );
+  expect(names).toEqual(["me", "actor.list", "task.list"]);
+  for (const name of names) {
+    const op = manifest.find((entry) => entry.name === name);
+    expect(op?.kind, name).toBe("read");
+  }
+});
+
+it("says in the lookup when it is cut, and what a limited agent sees", async () => {
+  const lookup = async (count: number, own: object) => {
+    const list = vi.fn(async ({ limit }: { limit: number }) =>
+      Array.from({ length: Math.min(count, limit) }, (_, num) => ({ num })),
+    );
+    const zack = {
+      me: async () => ({ ownerId: "p", ...own }),
+      actor: { list: async () => [{ id: "p", handle: "toni" }] },
+      task: { list },
+    };
+    const run = new Function("zack", `return (async () => {${personTasks}})()`);
+    const result = JSON.parse(JSON.stringify(await run(zack)));
+    expect(list.mock.calls[0]?.[0]).toMatchObject({ assignee: "toni" });
+    return { ...result, tasks: result.tasks.length };
+  };
+  const all = { person: "toni", moreThan100: false };
+  expect(await lookup(100, {})).toEqual({ ...all, tasks: 100 });
+  expect(await lookup(123, {})).toEqual({
+    ...all,
+    moreThan100: true,
+    tasks: 100,
+  });
+  expect(await lookup(0, { projects: [] })).toEqual({
+    ...all,
+    limitedTo: [],
+    tasks: 0,
+  });
+  const projects = [{ project: "lights", level: "view" }];
+  expect(await lookup(1, { projects })).toEqual({
+    ...all,
+    limitedTo: ["lights"],
+    tasks: 1,
+  });
 });
 
 it("adds one web server in place of the page reader", async () => {
