@@ -1,7 +1,9 @@
 # Public variant of .github/workflows/desktop-release.yml. The export writes it
 # in place of the development repository's workflow.
 #
-# Every platform builds natively on GitHub-hosted runners. A manual run builds
+# Every platform builds natively on GitHub-hosted runners, from nothing: no job
+# here restores a cache, because any job on main could have written it and these
+# builds are signed and shipped. A manual run builds
 # and tests only, whatever ref it is started on. Only a pushed desktop-v<version>
 # tag on main publishes: the publish job is bound to the desktop-release
 # environment, so it waits for a required reviewer before it starts, and only
@@ -92,8 +94,6 @@ jobs:
             runner: ubuntu-24.04
           - platform: windows-x64
             runner: windows-2025
-          - platform: macos-universal
-            runner: macos-15
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
     steps:
@@ -107,46 +107,24 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends dbus-x11 gnome-keyring
           rustup toolchain install "$RUST_VERSION" --profile minimal
+          # The app and its tests in one go; the test run below reuses them.
+          cargo +"$RUST_VERSION" build --locked --release --bins --tests
           export XDG_RUNTIME_DIR="$(mktemp -d "$RUNNER_TEMP/keyring-runtime.XXXXXX")"
           export XDG_DATA_HOME="$(mktemp -d "$RUNNER_TEMP/keyring-data.XXXXXX")"
           dbus-run-session -- bash -euc '
             printf "%s" "local-test" | gnome-keyring-daemon --unlock --components=secrets > /dev/null
             ZACK_TEST_KEYRING=1 cargo +"$RUST_VERSION" test --locked --release
           '
-          cargo +"$RUST_VERSION" build --locked --release
           python3 scripts/package.py package linux-x64 dist target/release/zack-desktop
-      - name: Build and test on Windows
+      - name: Build on Windows
         if: runner.os == 'Windows'
         working-directory: apps/desktop
         shell: pwsh
-        env:
-          ZACK_TEST_KEYRING: "1"
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           rustup toolchain install $env:RUST_VERSION --profile minimal
-          cargo "+$env:RUST_VERSION" test --locked --release
           cargo "+$env:RUST_VERSION" build --locked --release
           python scripts/package.py package windows-x64 dist target/release/zack-desktop.exe
-      - name: Build, test and ad-hoc sign the universal app on macOS
-        if: runner.os == 'macOS'
-        working-directory: apps/desktop
-        env:
-          MACOSX_DEPLOYMENT_TARGET: "13.0"
-        run: |
-          rustup toolchain install "$RUST_VERSION" --profile minimal --target aarch64-apple-darwin,x86_64-apple-darwin
-          keychain="$RUNNER_TEMP/zack-test.keychain"
-          security create-keychain -p local-test "$keychain"
-          # A new keychain locks itself after five minutes, long before the
-          # build reaches the tests; a locked one asks on screen and waits.
-          security set-keychain-settings "$keychain"
-          security unlock-keychain -p local-test "$keychain"
-          security default-keychain -s "$keychain"
-          ZACK_TEST_KEYRING=1 cargo +"$RUST_VERSION" test --locked --release --target aarch64-apple-darwin
-          cargo +"$RUST_VERSION" build --locked --release --target aarch64-apple-darwin
-          cargo +"$RUST_VERSION" build --locked --release --target x86_64-apple-darwin
-          python3 scripts/package.py package macos-universal dist \
-            target/aarch64-apple-darwin/release/zack-desktop \
-            target/x86_64-apple-darwin/release/zack-desktop
       # The publish job signs only builds that carry the key it signs for.
       - name: Record the update key compiled into this build
         shell: bash
@@ -159,8 +137,104 @@ jobs:
           # A re-run replaces this run's earlier build, key file included.
           overwrite: true
 
+  # On its own runner: Windows gains nothing from building both together.
+  windows-test:
+    needs: verify-source
+    runs-on: windows-2025
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Test on Windows
+        working-directory: apps/desktop
+        shell: pwsh
+        env:
+          ZACK_TEST_KEYRING: "1"
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          rustup toolchain install $env:RUST_VERSION --profile minimal
+          cargo "+$env:RUST_VERSION" test --locked --release
+
+  macos-slice:
+    needs: verify-source
+    name: macos ${{ matrix.target }}
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [aarch64-apple-darwin, x86_64-apple-darwin]
+    runs-on: macos-15
+    timeout-minutes: 60
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "13.0"
+      TARGET: ${{ matrix.target }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install "$RUST_VERSION" --profile minimal --target "$TARGET"
+      - name: Build and test on Apple silicon
+        if: matrix.target == 'aarch64-apple-darwin'
+        working-directory: apps/desktop
+        run: |
+          # The app and its tests in one go; the test run below reuses them.
+          cargo +"$RUST_VERSION" build --locked --release --bins --tests --target "$TARGET"
+          keychain="$RUNNER_TEMP/zack-test.keychain"
+          security create-keychain -p local-test "$keychain"
+          # A new keychain locks itself after five minutes; a locked one asks
+          # on screen and waits.
+          security set-keychain-settings "$keychain"
+          security unlock-keychain -p local-test "$keychain"
+          security default-keychain -s "$keychain"
+          ZACK_TEST_KEYRING=1 cargo +"$RUST_VERSION" test --locked --release --target "$TARGET"
+      - name: Build for Intel
+        if: matrix.target == 'x86_64-apple-darwin'
+        working-directory: apps/desktop
+        run: cargo +"$RUST_VERSION" build --locked --release --target "$TARGET"
+      - name: Record the update key compiled into this slice
+        run: |
+          mkdir slice
+          cp "apps/desktop/target/$TARGET/release/zack-desktop" slice/
+          printf '%s\n' "$ZACK_UPDATE_PUBLIC_KEY" > slice/update-public-key.txt
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: slice-${{ matrix.target }}
+          path: slice/
+          if-no-files-found: error
+          overwrite: true
+
+  macos-universal:
+    needs: macos-slice
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: slice-*
+          path: slices
+      - name: Join and ad-hoc sign the universal app
+        run: |
+          # A re-run reuses earlier slices: each must carry today's key.
+          for key in slices/slice-{aarch64,x86_64}-apple-darwin/update-public-key.txt; do
+            [ "$(cat "$key")" = "$ZACK_UPDATE_PUBLIC_KEY" ] ||
+              { echo "$key names another update key; re-run all jobs." >&2; exit 1; }
+          done
+          python3 apps/desktop/scripts/package.py package macos-universal apps/desktop/dist \
+            slices/slice-aarch64-apple-darwin/zack-desktop \
+            slices/slice-x86_64-apple-darwin/zack-desktop
+          printf '%s\n' "$ZACK_UPDATE_PUBLIC_KEY" > apps/desktop/dist/update-public-key.txt
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: macos-universal
+          path: apps/desktop/dist/
+          if-no-files-found: error
+          overwrite: true
+
   publish:
-    needs: [verify-source, build]
+    needs: [verify-source, build, windows-test, macos-universal]
     if: >-
       github.event_name == 'push' &&
       startsWith(github.ref, 'refs/tags/desktop-v') &&
