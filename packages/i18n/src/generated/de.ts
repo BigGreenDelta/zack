@@ -75,7 +75,7 @@ Unter Windows oder ohne Shell lies ${p.origin}/setup.md. Richte auf meinem Rechn
   "botToken.ended": (p: { date: string | number }) => `Nur die Inbox, beendet am ${p.date}`,
   "botToken.ends": "Endet nach",
   "botToken.inbox": "Nur meine Inbox",
-  "botToken.inboxDetail": "Für einen Chat-Bot. Er liest deine Inbox und antwortet in deinem Namen. Passwörter und Schlüssel kann er weder sehen noch freigeben.",
+  "botToken.inboxDetail": "Für einen Chat-Bot. Er liest deine Inbox und antwortet in deinem Namen. Er sieht die Namen der Schlüssel, um die ein Agent bittet, aber kein Passwort und keinen Schlüssel selbst, und kann nichts davon freigeben.",
   "botToken.month": "30 Tagen",
   "botToken.once": "Der Token wird nur jetzt angezeigt. Trag ihn in den Einstellungen deines Bots ein, nie in einem Chat.",
   "botToken.quarter": "90 Tagen",

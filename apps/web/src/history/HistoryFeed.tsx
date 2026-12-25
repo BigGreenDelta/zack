@@ -7,6 +7,7 @@ import {
 import { useNavigate } from "@tanstack/react-router";
 import { formatDate, type Language, t as translate } from "@zack/i18n";
 import { memo, useMemo, useState } from "react";
+import { tokenEndTime } from "../agents/BotToken";
 import { type PlainKey, useLanguage, useT } from "../i18n";
 import { errorText, op, opQuery } from "../lib/api";
 import { useTaskIndex } from "../projects/data";
@@ -139,6 +140,8 @@ const Entry = memo(function Entry({
   const meta = [
     reverted && t("webHistory.revertedBadge"),
     description.detail,
+    event.tokenEnds &&
+      t("botToken.until", { date: tokenEndTime(language, event.tokenEnds) }),
     via,
   ].filter(Boolean);
   const showChange = t(

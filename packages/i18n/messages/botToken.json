@@ -16,8 +16,8 @@
     "de": "Nur meine Inbox"
   },
   "botToken.inboxDetail": {
-    "en": "For a chat bot. It reads your inbox and answers in your name. It cannot see passwords or keys, or release them.",
-    "de": "Für einen Chat-Bot. Er liest deine Inbox und antwortet in deinem Namen. Passwörter und Schlüssel kann er weder sehen noch freigeben."
+    "en": "For a chat bot. It reads your inbox and answers in your name. It sees the names of the keys an agent asks for, but no password or key itself, and cannot release any.",
+    "de": "Für einen Chat-Bot. Er liest deine Inbox und antwortet in deinem Namen. Er sieht die Namen der Schlüssel, um die ein Agent bittet, aber kein Passwort und keinen Schlüssel selbst, und kann nichts davon freigeben."
   },
   "botToken.ends": {
     "en": "Ends after",

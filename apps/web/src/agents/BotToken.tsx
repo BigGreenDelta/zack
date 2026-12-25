@@ -71,12 +71,18 @@ export function TokenScope({
   );
 }
 
+/** It ends at an hour, not at the end of a day. */
+export const tokenEndTime = (language: string, expiresAt: string) =>
+  new Date(expiresAt).toLocaleString(language, {
+    dateStyle: "medium",
+    timeStyle: "short",
+  });
+
 /** Under the name of a token for a bot: what it covers and when it ends. */
 export function TokenEnd({ expiresAt }: { expiresAt: string }) {
   const t = useT();
   const language = useLanguage();
-  const at = new Date(expiresAt);
-  const ended = at.getTime() <= Date.now();
+  const ended = Date.parse(expiresAt) <= Date.now();
   return (
     <span
       className={cx(
@@ -86,7 +92,7 @@ export function TokenEnd({ expiresAt }: { expiresAt: string }) {
       suppressHydrationWarning
     >
       {t(ended ? "botToken.ended" : "botToken.until", {
-        date: at.toLocaleDateString(language, { dateStyle: "medium" }),
+        date: tokenEndTime(language, expiresAt),
       })}
     </span>
   );

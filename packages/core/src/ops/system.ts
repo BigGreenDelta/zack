@@ -21,7 +21,7 @@ import { alias } from "drizzle-orm/pg-core";
 import { z } from "zod";
 import { aboutRights } from "../acl/identity.ts";
 import { openToEveryone } from "../acl/rights.ts";
-import { throughToken } from "../acl/tokens.ts";
+import { throughToken, tokenEnds } from "../acl/tokens.ts";
 import { readAgentPage } from "../agent-page.ts";
 import {
   type AreaState,
@@ -1373,6 +1373,7 @@ const historyList = defineOp({
         runIdentities.filter((run) => run !== undefined),
       ),
     ]);
+    const ends = await tokenEnds(ctx.db, rows);
     return rows.map(({ before, after, changes, ...row }, i) => {
       const run = runIdentities[i];
       const outputReadable =
@@ -1382,6 +1383,7 @@ const historyList = defineOp({
         ...row,
         ...(forOwnerId ? { forOwnerId } : {}),
         ...throughToken(changes),
+        ...ends(row),
         // Key events name what happened; none of them can be undone here.
         ...(facts[i] ? { keys: facts[i], undoable: false } : {}),
         ...((forOwnerId && ctx.actor.kind === "agent") ||

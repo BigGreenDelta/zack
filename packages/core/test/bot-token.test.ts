@@ -133,7 +133,8 @@ it("refuses every other operation", async () => {
   const ctx = await bot();
   const open: string[] = [];
   for (const { name } of operations) {
-    const error = await refusal(invokeOp(ctx, name, {}));
+    const input = name === "request.list" ? { open: true } : {};
+    const error = await refusal(invokeOp(ctx, name, input));
     if (!error?.message.startsWith("This token only covers the inbox"))
       open.push(name);
     else expect(error).toMatchObject(refused);
@@ -188,6 +189,94 @@ it("answers a question, and the history says through which token", async () => {
   expect(
     await refusal(callOp(ctx, "task.get", { id: task.num })),
   ).toMatchObject(refused);
+});
+
+it("reads only what is open, and sees that a card was answered elsewhere", async () => {
+  const task = await callOp(as(mara), "task.create", {
+    title: "Print the flyers",
+    body: "Ask the old printer first.",
+    assignee: agent.handle,
+  });
+  const { id } = await callOp(as(agent), "request.ask", {
+    ...question,
+    task: task.num,
+  });
+  const ctx = await bot();
+  const cards = async () =>
+    (await callOp(ctx, "inbox.list", {})).filter((c) => c.requestId === id);
+  const asked = async () =>
+    (await callOp(ctx, "request.list", { id, open: true })).requests;
+  expect(await cards()).toHaveLength(1);
+  expect(await asked()).toMatchObject([{ id, asksYou: true }]);
+  // Mara answers in the browser: the card and the question are gone.
+  await callOp(as(mara), "request.answer", { id, reply: "Middle" });
+  expect(await cards()).toEqual([]);
+  expect(await asked()).toEqual([]);
+  expect(
+    (await refusal(callOp(ctx, "request.answer", { id, reply: "Corner" })))
+      ?.code,
+  ).toBe("conflict");
+  // What was there before stays closed, however it is asked for.
+  for (const input of [
+    { cleared: true },
+    { cleared: true, limit: 500 },
+    { cleared: 1 },
+  ])
+    expect(
+      await refusal(invokeOp(ctx, "inbox.list", input)),
+      JSON.stringify(input),
+    ).toMatchObject(refused);
+  for (const input of [
+    {},
+    { id },
+    { open: false },
+    { before: id },
+    // Would tell which task numbers exist.
+    { open: true, task: task.num },
+    { open: true, task: 9999 },
+    { open: true, outgoing: true },
+    { open: true, available: true },
+  ])
+    expect(
+      await refusal(invokeOp(ctx, "request.list", input)),
+      JSON.stringify(input),
+    ).toMatchObject(refused);
+  expect(
+    await callOp(ctx, "inbox.list", { cleared: false, includeSnoozed: true }),
+  ).not.toContainEqual(expect.objectContaining({ requestId: id }));
+  // An ordinary token of the same person still reads it.
+  expect(
+    (await callOp(as(mara), "request.list", { id })).requests,
+  ).toHaveLength(1);
+});
+
+it("refuses an id no record can have before it reaches the database", async () => {
+  const ctx = await bot();
+  for (const bad of ["a\0b", { toString: 1 }]) {
+    for (const [name, input] of [
+      ["request.answer", { id: bad, verdict: "yes" }],
+      ["task.get", { id: bad }],
+      ["doc.get", { slug: bad }],
+    ] as const)
+      expect(
+        await refusal(invokeOp(ctx, name, input)),
+        `${name} ${JSON.stringify(bad)}`,
+      ).toBeInstanceOf(OpError);
+  }
+});
+
+it("says in the history that a new token is limited, and until when", async () => {
+  const made = (await callOp(as(mara), "history.list", { limit: 200 })).filter(
+    ({ op }) => op === "token.create",
+  );
+  const ends = (id: string) => made.find((e) => e.entityId === id)?.tokenEnds;
+  expect(ends(tokenId)).toBe("2027-03-08T10:00:00.000Z");
+  const plain = await callOp(as(mara), "token.create", { name: "Script" });
+  const [entry] = await callOp(as(mara), "history.list", {
+    entityId: plain.id,
+  });
+  expect(entry.op).toBe("token.create");
+  expect(entry).not.toHaveProperty("tokenEnds");
 });
 
 it("shows a page only while the inbox is about it", async () => {
