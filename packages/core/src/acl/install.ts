@@ -636,12 +636,14 @@ async function build(db: Db) {
   }
 
   statements.push(...addresses(edges), ...naming(edges));
-  // An old import batch names the pages of what it held back.
+  // An old import batch names the pages of what it held back. Two questions
+  // here too: with "or" neither index is used.
   if (edges.has("memory_import"))
     statements.push(
       `create or replace function acl.names_hidden_page(sidecar jsonb) returns boolean language plpgsql stable security definer set search_path = public, pg_temp as $$ begin
          if sidecar = '[]' then return false; end if;
-         return exists (select 1 from jsonb_array_elements(sidecar) x join doc d on d.slug = x->>'doc' or d.aliases @> array[x->>'doc'] where d.id in (select acl.below_doc(1))); end $$`,
+         return exists (select 1 from jsonb_array_elements(sidecar) x join doc d on d.slug = x->>'doc' where d.id in (select acl.below_doc(1))
+           union all select 1 from doc where aliases && array(select x->>'doc' from jsonb_array_elements(sidecar) x) and id in (select acl.below_doc(1))); end $$`,
       `drop policy if exists acl_sidecar on public.memory_import`,
       `create policy acl_sidecar on public.memory_import as restrictive to ${memberRole} using (not acl.names_hidden_page(sidecar))`,
     );
