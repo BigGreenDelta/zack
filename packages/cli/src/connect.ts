@@ -32,6 +32,7 @@ import {
   saveConnectLedger,
   withConnectLock,
 } from "./connect-ledger.ts";
+import { connectTeamSkills } from "./connect-team.ts";
 import { embeddedVersion } from "./embedded.ts";
 import {
   antigravityHome,
@@ -1026,6 +1027,7 @@ export async function finishConnect(
       }))
     : undefined;
   signal?.throwIfAborted();
+  changes.push(...(await connectTeamSkills(credentials, harnesses, deadline)));
   if (ownsOptions && (saved.start || saved.can))
     await withProfileLock(async () => {
       signal?.throwIfAborted();

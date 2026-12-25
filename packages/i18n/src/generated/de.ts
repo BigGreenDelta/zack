@@ -1697,6 +1697,7 @@ Unter Windows oder ohne Shell lies ${p.origin}/setup.md. Frag nie nach einem Pas
   "webAccess.connectFromIp": (p: { ip: string | number }) => ` · von ${p.ip}`,
   "webAccess.connectHeading": "Agent verbinden",
   "webAccess.connectHowLong": "Wie lange?",
+  "webAccess.connectInstalls": "Auf seinem Rechner richtet zack connect Anweisungen, Hooks, den Zack-Skill und die Playbooks eures Teams als Skills ein. Rückgängig mit zack connect --remove.",
   "webAccess.connectLoading": "Anfrage wird geladen …",
   "webAccess.connectNewAgent": "Neuer Agent",
   "webAccess.connectPageTitle": "Agent verbinden · Zack",

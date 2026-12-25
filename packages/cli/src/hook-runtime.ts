@@ -31,6 +31,7 @@ import { transcript, transcriptSource } from "./hook-transcript.ts";
 import { KeychainUnavailable } from "./keychain.ts";
 import { rememberSession, wakeMessage } from "./session-wake.ts";
 import { manualText } from "./standing-block.ts";
+import { teamSkillsNotice } from "./team-notice.ts";
 
 const hour = 3_600_000;
 const durable =
@@ -254,6 +255,7 @@ async function sessionStart(
   const now = Date.now();
   let text: string | undefined;
   let rules: string | undefined;
+  let notice: string | undefined;
   try {
     const signal = budget
       ? AbortSignal.any([budget, AbortSignal.timeout(3000)])
@@ -305,6 +307,7 @@ async function sessionStart(
       recipientLanguage: data.recipientLanguage,
       task: task?.length === 1 ? `Z-${task[0].num}` : undefined,
     } satisfies Cache);
+    notice = await teamSkillsNotice(signal).catch(() => undefined);
   } catch (error) {
     if (isInactive(error)) {
       await saveJson(cacheFile, { inactive: true });
@@ -320,7 +323,10 @@ async function sessionStart(
     rules = cache.rules;
     text = `(From ${new Date(cache.at).toISOString()}. Zack is unreachable now.)\n\n${cache.manual}`;
   }
-  return { text: compacted ? `${text}\n\n${compact}` : text, rules };
+  return {
+    text: [text, notice, compacted && compact].filter(Boolean).join("\n\n"),
+    rules,
+  };
 }
 
 function hookOutput(harness: Harness, event: HookEvent, text: string) {

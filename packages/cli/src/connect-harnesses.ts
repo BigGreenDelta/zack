@@ -52,6 +52,9 @@ export const skillRoot = (harness: Harness) => {
   return join(homedir(), ".agents", "skills");
 };
 
+export const skillClient = (harness: Harness) =>
+  harness === "antigravity" ? "gemini" : harness;
+
 export async function instructionPath(harness: Harness) {
   if (harness === "claude-code") return join(claudeHome(), "CLAUDE.md");
   if (harness === "cursor") return join(cursorHome(), "rules", "zack.mdc");

@@ -227,6 +227,10 @@
     "en": ". Zack never asks for a password or code in chat.",
     "de": ". Zack fragt nie nach Passwort oder Code im Chat."
   },
+  "webAccess.connectInstalls": {
+    "en": "On its computer, zack connect sets up instructions, hooks, the Zack skill and your team’s playbooks as skills. Undo with zack connect --remove.",
+    "de": "Auf seinem Rechner richtet zack connect Anweisungen, Hooks, den Zack-Skill und die Playbooks eures Teams als Skills ein. Rückgängig mit zack connect --remove."
+  },
   "webAccess.connectWhoIsIt": {
     "en": "Who is this?",
     "de": "Wer ist das?"

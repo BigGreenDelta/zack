@@ -169,9 +169,8 @@ it("starts from OAuth, refreshes names hourly, caches privately and re-injects a
 it("prints the workspace's rules last, within the limit of a harness, also offline", async () => {
   const context = async () => {
     const output = await run("session-start", "claude-code", session);
-    return (
-      output as { hookSpecificOutput: { additionalContext: string } }
-    ).hookSpecificOutput.additionalContext;
+    return (output as { hookSpecificOutput: { additionalContext: string } })
+      .hookSpecificOutput.additionalContext;
   };
   rules = "## Rules of this workspace\n\nAsk before a release.";
   expect(await context()).toBe(`${manual}\n\n${rules}`);

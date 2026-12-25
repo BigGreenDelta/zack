@@ -14,7 +14,9 @@ Skill files: [Zack skill](https://zack.example.test/skills/zack/SKILL.md) · [ve
 
 `zack connect` installs a standing instruction block, the Zack skill, the Code
 Mode MCP bridge and supported hooks for Claude Code, Codex, Gemini CLI,
-Antigravity and Cursor. Its final sections show the local changes and the Zack
+Antigravity and Cursor. The playbooks of the workspace come along as skills in
+a `zack-team` folder, as with `zack skills install --team`. Files you changed
+stay as they are. Its final sections show the local changes and the Zack
 manual. The CLI does not list, open or upload local notes or memory files, and agents
 are told to leave them on the computer unless the person asks.
 

@@ -65,6 +65,8 @@ export type ConnectLedger = {
   runnerProfiles?: string[];
   harnesses: Harness[];
   skills: { harness: Harness; root: string }[];
+  /** Folders with team skills that connect filled first. */
+  teamSkills?: { harness: Harness; root: string }[];
   entries: Entry[];
 };
 

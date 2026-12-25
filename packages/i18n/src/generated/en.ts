@@ -1697,6 +1697,7 @@ On Windows or without a shell, read ${p.origin}/setup.md. Never ask me for a pas
   "webAccess.connectFromIp": (p: { ip: string | number }) => ` · from ${p.ip}`,
   "webAccess.connectHeading": "Connect agent",
   "webAccess.connectHowLong": "How long?",
+  "webAccess.connectInstalls": "On its computer, zack connect sets up instructions, hooks, the Zack skill and your team’s playbooks as skills. Undo with zack connect --remove.",
   "webAccess.connectLoading": "Loading request …",
   "webAccess.connectNewAgent": "New agent",
   "webAccess.connectPageTitle": "Connect agent · Zack",

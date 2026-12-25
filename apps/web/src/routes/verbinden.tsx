@@ -328,6 +328,11 @@ function Consent({ request, name }: { request: RequestRef; name: string }) {
         <strong>{t("webAccess.connectDecline")}</strong>
         {t("webAccess.connectWarningSuffix")}
       </p>
+      {code && (
+        <p className="mt-3 text-meta text-text-2">
+          {t("webAccess.connectInstalls")}
+        </p>
+      )}
 
       <fieldset className="mt-5 flex flex-col gap-2">
         <legend className="mb-2 text-meta font-semibold text-text">

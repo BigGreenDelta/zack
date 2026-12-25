@@ -12429,6 +12429,8 @@ pub fn web_access_connect_heading_in(l: Lang) -> &'static str { match l { Lang::
 pub fn web_access_connect_heading() -> &'static str { web_access_connect_heading_in(lang()) }
 pub fn web_access_connect_how_long_in(l: Lang) -> &'static str { match l { Lang::En => "How long?", Lang::De => "Wie lange?" } }
 pub fn web_access_connect_how_long() -> &'static str { web_access_connect_how_long_in(lang()) }
+pub fn web_access_connect_installs_in(l: Lang) -> &'static str { match l { Lang::En => "On its computer, zack connect sets up instructions, hooks, the Zack skill and your team’s playbooks as skills. Undo with zack connect --remove.", Lang::De => "Auf seinem Rechner richtet zack connect Anweisungen, Hooks, den Zack-Skill und die Playbooks eures Teams als Skills ein. Rückgängig mit zack connect --remove." } }
+pub fn web_access_connect_installs() -> &'static str { web_access_connect_installs_in(lang()) }
 pub fn web_access_connect_loading_in(l: Lang) -> &'static str { match l { Lang::En => "Loading request …", Lang::De => "Anfrage wird geladen …" } }
 pub fn web_access_connect_loading() -> &'static str { web_access_connect_loading_in(lang()) }
 pub fn web_access_connect_new_agent_in(l: Lang) -> &'static str { match l { Lang::En => "New agent", Lang::De => "Neuer Agent" } }
