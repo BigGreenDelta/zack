@@ -21,5 +21,11 @@
       "operation inbox.settings",
       "settings Inbox"
     ]
+  },
+  {
+    "side": "web",
+    "branch": "AJIADb9/wiki-all-pages",
+    "reason": "All pages in the wiki's tree, however many: the desktop app still reads the first 500 with doc.list.",
+    "items": ["operation doc.tree"]
   }
 ]

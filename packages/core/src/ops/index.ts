@@ -36,6 +36,7 @@ import { workflowOps } from "../time/workflow.ts";
 import { agentProjectOps } from "./agent-projects.ts";
 import { agentRulesOps } from "./agent-rules.ts";
 import { aiOps } from "./ai.ts";
+import { allPagesOps } from "./all-pages.ts";
 import { areaOps } from "./areas.ts";
 import { assetOps } from "./assets.ts";
 import { collaborationOps } from "./collaboration.ts";
@@ -137,6 +138,7 @@ export const operations = [
   ...pageReviewOps,
   ...agentRulesOps,
   ...lineOps,
+  ...allPagesOps,
   ...groupOps,
   ...agentProjectOps,
 ] as const;

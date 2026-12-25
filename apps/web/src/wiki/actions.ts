@@ -5,17 +5,16 @@ import { t as message } from "@zack/i18n";
 import { useMemo } from "react";
 import { offerUndo, revertEvents } from "../history/undo";
 import { type Translate, useT } from "../i18n";
-import {
-  ApiError,
-  errorText,
-  op,
-  opKey,
-  opQuery,
-  opWithEvents,
-} from "../lib/api";
+import { ApiError, errorText, op, opQuery, opWithEvents } from "../lib/api";
 import { copyTick, playSound } from "../settings/sound";
 import { useWorkspaceLanguage } from "../shell/data";
 import { toast } from "../ui/Toast";
+import {
+  archiveQuery,
+  cachedPages,
+  patchPages,
+  refreshPages,
+} from "./all-pages";
 import {
   type DocItem,
   freeSlug,
@@ -25,7 +24,7 @@ import {
 } from "./model";
 import { settleMove } from "./move-question";
 
-export const docsQuery = opQuery("doc.list", { limit: 500 });
+export { docsQuery } from "./all-pages";
 export const docQuery = (slug: string) => opQuery("doc.get", { slug });
 export const historyQuery = (slug: string) =>
   opQuery("doc.history", { slug, limit: 50 });
@@ -54,8 +53,6 @@ export function takeDocFocus(slug: string) {
  * handed out before (copied or linked): then it stays.
  */
 const fresh = new Set<string>();
-/** The tree's Archiv list (`archiveQuery` in Archive.tsx). */
-const archiveKey = opKey("doc.list", { limit: 500, archived: true });
 export function isFresh(slug: string) {
   return fresh.has(slug);
 }
@@ -116,13 +113,9 @@ export function useWikiActions() {
   const client = useQueryClient();
   const navigate = useNavigate();
   return useMemo(() => {
-    const refresh = () =>
-      client.invalidateQueries({ queryKey: opKey("doc.list") });
-    const patchList = (update: (docs: DocItem[]) => DocItem[]) => {
-      const previous = client.getQueryData(docsQuery.queryKey);
-      if (previous) client.setQueryData(docsQuery.queryKey, update(previous));
-      return () => client.setQueryData(docsQuery.queryKey, previous);
-    };
+    const refresh = () => refreshPages(client);
+    const patchList = (update: (docs: DocItem[]) => DocItem[]) =>
+      patchPages(client, update);
 
     /**
      * Creates a page and opens it with its title selected. With
@@ -139,7 +132,7 @@ export function useWikiActions() {
       project?: string | null;
       open?: boolean;
     } = {}) => {
-      const docs = client.getQueryData(docsQuery.queryKey) ?? [];
+      const docs = cachedPages(client);
       const taken = new Set(docs.map((doc) => doc.slug));
       const parentId = parent
         ? docs.find((doc) => doc.slug === parent.slug)?.id
@@ -343,14 +336,14 @@ export function useWikiActions() {
           offerUndo(t("webWiki.pageDeleted", { title }), async () => {
             await op("history.revert", { id: eventId });
             await refresh();
-            void client.invalidateQueries({ queryKey: archiveKey });
+            void client.invalidateQueries({ queryKey: archiveQuery.queryKey });
           });
         else toast(t("webWiki.pageDeleted", { title }));
       } catch (error) {
         toast.error(errorText(error));
       } finally {
         void refresh();
-        void client.invalidateQueries({ queryKey: archiveKey });
+        void client.invalidateQueries({ queryKey: archiveQuery.queryKey });
       }
     };
 
@@ -363,7 +356,7 @@ export function useWikiActions() {
         toast.error(errorText(error));
       } finally {
         void refresh();
-        void client.invalidateQueries({ queryKey: archiveKey });
+        void client.invalidateQueries({ queryKey: archiveQuery.queryKey });
       }
     };
 

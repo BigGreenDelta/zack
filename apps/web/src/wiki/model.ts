@@ -2,7 +2,7 @@ import type { OpOutput } from "@zack/core";
 import { formatClock, formatDate, type Language, translator } from "@zack/i18n";
 import type { Project } from "../tasks/model";
 
-export type DocItem = OpOutput<"doc.list">[number];
+export type DocItem = NonNullable<OpOutput<"doc.tree">["pages"]>[number];
 export const newDocTitleKey = "webWiki.neueSeite";
 
 export type DocDetail = OpOutput<"doc.get">;
@@ -43,8 +43,11 @@ export function buildSections(
     else roots.push(node);
   }
   const groups = new Map<string | null, TreeNode[]>();
-  for (const node of roots)
-    groups.set(node.project, [...(groups.get(node.project) ?? []), node]);
+  for (const node of roots) {
+    const group = groups.get(node.project);
+    if (group) group.push(node);
+    else groups.set(node.project, [node]);
+  }
   const sections: Section[] = [];
   const general = groups.get(null);
   if (general)

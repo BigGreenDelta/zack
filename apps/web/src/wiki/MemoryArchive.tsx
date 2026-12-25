@@ -10,6 +10,7 @@ import { Button } from "../ui/Button";
 import { Chip } from "../ui/Chip";
 import { EmptyState } from "../ui/EmptyState";
 import { toast } from "../ui/Toast";
+import { restingQuery } from "./all-pages";
 import { MemoryPeriods } from "./MemoryPeriods";
 import { parseTime } from "./model";
 
@@ -23,9 +24,7 @@ export function MemoryArchive() {
   const projectsQuery = useQuery(
     opQuery("project.list", { dormant: true, archived: true }),
   );
-  const docsQuery = useQuery(
-    opQuery("doc.list", { archived: true, limit: 200 }),
-  );
+  const docsQuery = useQuery(restingQuery);
 
   const dormantProjects = (projectsQuery.data ?? []).filter(
     (p) => p.dormantAt && !p.archivedAt,

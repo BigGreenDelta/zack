@@ -281,11 +281,21 @@ function ProjectDocs({ project }: { project: Project }) {
           {t("webProjects.documentsCount", { count: docs.length })}
         </button>
       }
-      items={docs.map((doc) => ({
-        label: doc.title,
-        onSelect: () =>
-          void navigate({ to: "/wiki/$slug", params: { slug: doc.slug } }),
-      }))}
+      items={[
+        ...docs.slice(0, 30).map((doc) => ({
+          label: doc.title,
+          onSelect: () =>
+            void navigate({ to: "/wiki/$slug", params: { slug: doc.slug } }),
+        })),
+        ...(docs.length > 30
+          ? [
+              {
+                label: t("webWiki.allProjectPages", { count: docs.length }),
+                onSelect: () => void navigate({ to: "/wiki" }),
+              },
+            ]
+          : []),
+      ]}
     />
   );
 }

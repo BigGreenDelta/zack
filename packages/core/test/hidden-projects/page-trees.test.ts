@@ -129,6 +129,25 @@ describe.skipIf(process.env.ZACK_ACL === "always")("page trees", () => {
     expect(await seen(fee, "pc")).toEqual(all("cellar"));
   });
 
+  it("lists every page a person may see, and says which ones went away", async () => {
+    const { boss, tom } = people;
+    const list = (actor: Actor, known?: string) =>
+      op(actor, "doc.tree", { known });
+    await tree("na", "shed");
+    await tree("nb", "vault");
+    const before = await list(tom);
+    const slugs = before.pages?.map(({ slug }) => slug);
+    expect(slugs).toEqual(expect.arrayContaining(["na", "na-a", "na-b"]));
+    expect(slugs?.filter((slug) => slug.startsWith("nb"))).toEqual([]);
+    expect((await list(boss)).pages?.map(({ slug }) => slug)).toContain("nb");
+    const id = before.pages?.find(({ slug }) => slug === "na-b")?.id;
+    await op(boss, "doc.move", { slug: "na-b", parent: "nb" });
+    const after = await list(tom, before.stamp);
+    // Whole again or only the difference: the page is not in it.
+    expect(after.pages ? [id] : after.gone).toEqual([id]);
+    expect(JSON.stringify([after.pages, after.changed])).not.toContain(id);
+  });
+
   it("shows and hides the whole tree with its project, the undo too", async () => {
     const { boss, fee, tom } = people;
     await tree("qa", "vault");

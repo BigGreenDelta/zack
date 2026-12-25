@@ -1265,7 +1265,10 @@ export function Palette({ close }: { close: () => void }) {
         entries.push({
           id: `doc:${doc.slug}`,
           groupId: "wiki",
-          groupLabel: t("nav.wiki"),
+          groupLabel:
+            results.docs.length >= 6
+              ? t("webWiki.firstInPalette", { shown: results.docs.length })
+              : t("nav.wiki"),
           label: doc.title,
           keywords: [doc.slug],
           category: "result",

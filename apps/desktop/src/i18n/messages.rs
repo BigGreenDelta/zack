@@ -19647,6 +19647,9 @@ pub fn web_wiki_alias() -> &'static str { web_wiki_alias_in(lang()) }
 #[allow(unused_variables)]
 pub fn web_wiki_all_imports_rejected_in<T0: std::fmt::Display>(l: Lang, v_title: T0) -> String { match l { Lang::En => ["Rejected all entries for “".to_string(), v_title.to_string(), "”.".to_string()].concat(), Lang::De => ["Alle Einträge für „".to_string(), v_title.to_string(), "“ verworfen.".to_string()].concat() } }
 pub fn web_wiki_all_imports_rejected<T0: std::fmt::Display>(v_title: T0) -> String { web_wiki_all_imports_rejected_in(lang(), v_title) }
+#[allow(unused_variables)]
+pub fn web_wiki_all_project_pages_in<T0: std::fmt::Display>(l: Lang, v_count: T0) -> String { match l { Lang::En => ["All ".to_string(), v_count.to_string(), " pages in the wiki".to_string()].concat(), Lang::De => ["Alle ".to_string(), v_count.to_string(), " Seiten im Wiki".to_string()].concat() } }
+pub fn web_wiki_all_project_pages<T0: std::fmt::Display>(v_count: T0) -> String { web_wiki_all_project_pages_in(lang(), v_count) }
 pub fn web_wiki_alle_fuer_diese_seite_in(l: Lang) -> &'static str { match l { Lang::En => "Accept all for this page", Lang::De => "Alle für diese Seite übernehmen" } }
 pub fn web_wiki_alle_fuer_diese_seite() -> &'static str { web_wiki_alle_fuer_diese_seite_in(lang()) }
 pub fn web_wiki_alle_seiten_in(l: Lang) -> &'static str { match l { Lang::En => "← All pages", Lang::De => "← Alle Seiten" } }
@@ -19829,6 +19832,12 @@ pub fn web_wiki_festhalten_in(l: Lang) -> &'static str { match l { Lang::En => "
 pub fn web_wiki_festhalten() -> &'static str { web_wiki_festhalten_in(lang()) }
 pub fn web_wiki_fett_in(l: Lang) -> &'static str { match l { Lang::En => "Bold", Lang::De => "Fett" } }
 pub fn web_wiki_fett() -> &'static str { web_wiki_fett_in(lang()) }
+#[allow(unused_variables)]
+pub fn web_wiki_first_in_palette_in<T0: std::fmt::Display>(l: Lang, v_shown: T0) -> String { match l { Lang::En => ["Wiki (the first ".to_string(), v_shown.to_string(), ")".to_string()].concat(), Lang::De => ["Wiki (die ersten ".to_string(), v_shown.to_string(), ")".to_string()].concat() } }
+pub fn web_wiki_first_in_palette<T0: std::fmt::Display>(v_shown: T0) -> String { web_wiki_first_in_palette_in(lang(), v_shown) }
+#[allow(unused_variables)]
+pub fn web_wiki_first_pages_in<T0: std::fmt::Display>(l: Lang, v_shown: T0) -> String { match l { Lang::En => ["Only the first ".to_string(), v_shown.to_string(), " results. Type more to find others.".to_string()].concat(), Lang::De => ["Nur die ersten ".to_string(), v_shown.to_string(), " Treffer. Tipp mehr, um andere zu finden.".to_string()].concat() } }
+pub fn web_wiki_first_pages<T0: std::fmt::Display>(v_shown: T0) -> String { web_wiki_first_pages_in(lang(), v_shown) }
 pub fn web_wiki_formatleiste_in(l: Lang) -> &'static str { match l { Lang::En => "Formatting toolbar", Lang::De => "Formatleiste" } }
 pub fn web_wiki_formatleiste() -> &'static str { web_wiki_formatleiste_in(lang()) }
 pub fn web_wiki_freigeben_in(l: Lang) -> &'static str { match l { Lang::En => "Approve", Lang::De => "Freigeben" } }
@@ -20035,6 +20044,9 @@ pub fn web_wiki_page_unlocked() -> &'static str { web_wiki_page_unlocked_in(lang
 #[allow(unused_variables)]
 pub fn web_wiki_page_unpinned_in<T0: std::fmt::Display>(l: Lang, v_title: T0) -> String { match l { Lang::En => ["Unpinned “".to_string(), v_title.to_string(), "”".to_string()].concat(), Lang::De => ["„".to_string(), v_title.to_string(), "“ gelöst".to_string()].concat() } }
 pub fn web_wiki_page_unpinned<T0: std::fmt::Display>(v_title: T0) -> String { web_wiki_page_unpinned_in(lang(), v_title) }
+#[allow(unused_variables)]
+pub fn web_wiki_pages_of_in<T0: std::fmt::Display, T1: std::fmt::Display>(l: Lang, v_count: T0, v_shown: T1) -> String { match l { Lang::En => ["Pages (".to_string(), v_shown.to_string(), " of ".to_string(), v_count.to_string(), ")".to_string()].concat(), Lang::De => ["Seiten (".to_string(), v_shown.to_string(), " von ".to_string(), v_count.to_string(), ")".to_string()].concat() } }
+pub fn web_wiki_pages_of<T0: std::fmt::Display, T1: std::fmt::Display>(v_count: T0, v_shown: T1) -> String { web_wiki_pages_of_in(lang(), v_count, v_shown) }
 pub fn web_wiki_people_group_in(l: Lang) -> &'static str { match l { Lang::En => "People", Lang::De => "Personen" } }
 pub fn web_wiki_people_group() -> &'static str { web_wiki_people_group_in(lang()) }
 pub fn web_wiki_pfad_in(l: Lang) -> &'static str { match l { Lang::En => "Path", Lang::De => "Pfad" } }
@@ -20106,6 +20118,9 @@ pub fn web_wiki_seitenbaum_zeigen_in(l: Lang) -> &'static str { match l { Lang::
 pub fn web_wiki_seitenbaum_zeigen() -> &'static str { web_wiki_seitenbaum_zeigen_in(lang()) }
 pub fn web_wiki_sicherheit_in(l: Lang) -> &'static str { match l { Lang::En => "· confidence", Lang::De => "· Sicherheit" } }
 pub fn web_wiki_sicherheit() -> &'static str { web_wiki_sicherheit_in(lang()) }
+#[allow(unused_variables)]
+pub fn web_wiki_some_pages_in<T0: std::fmt::Display, T1: std::fmt::Display>(l: Lang, v_count: T0, v_shown: T1) -> String { match l { Lang::En => [v_shown.to_string(), " of ".to_string(), v_count.to_string(), " pages. Type more to find the others.".to_string()].concat(), Lang::De => [v_shown.to_string(), " von ".to_string(), v_count.to_string(), " Seiten. Tipp mehr, um die anderen zu finden.".to_string()].concat() } }
+pub fn web_wiki_some_pages<T0: std::fmt::Display, T1: std::fmt::Display>(v_count: T0, v_shown: T1) -> String { web_wiki_some_pages_in(lang(), v_count, v_shown) }
 #[allow(unused_variables)]
 pub fn web_wiki_source_quote_in<T0: std::fmt::Display>(l: Lang, v_quote: T0) -> String { match l { Lang::En => ["“".to_string(), v_quote.to_string(), "”".to_string()].concat(), Lang::De => ["„".to_string(), v_quote.to_string(), "“".to_string()].concat() } }
 pub fn web_wiki_source_quote<T0: std::fmt::Display>(v_quote: T0) -> String { web_wiki_source_quote_in(lang(), v_quote) }
