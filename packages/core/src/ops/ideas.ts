@@ -14,6 +14,7 @@ import {
 } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { z } from "zod";
+import { whoSees } from "../acl/levels.ts";
 import { isAreaOn } from "../areas.ts";
 import type { Db } from "../db/index.ts";
 import * as s from "../db/schema.ts";
@@ -1172,6 +1173,7 @@ const ideaPromote = defineOp({
         `This idea was promoted to the deleted project '${existing.promotedSlug}'. Restore the project through history before retrying the promotion.`,
       );
     let targetProject: typeof s.project.$inferSelect;
+    let isNew = false;
     if (existing.promotedProjectId) {
       const [promotedProj] = await ctx.db
         .select()
@@ -1212,6 +1214,7 @@ const ideaPromote = defineOp({
         existing.num,
       );
       const projectTier = input.tier ?? "produkt";
+      isNew = true;
       targetProject = await ctx.audit.insert("project", {
         slug: finalSlug,
         name: (input.name ?? existing.title).slice(0, 120),
@@ -1341,6 +1344,7 @@ const ideaPromote = defineOp({
       project: {
         ...targetProject,
         url: workspaceUrl(ctx, `/projekte/${targetProject.slug}`),
+        ...(isNew && { visibility: await whoSees(ctx.db, targetProject.id) }),
       },
       movedTasks,
     };

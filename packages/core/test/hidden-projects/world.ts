@@ -1,6 +1,10 @@
 import { sql } from "drizzle-orm";
 import { z } from "zod";
-import { createTestDb, enableTestAreas } from "../../src/db/testing.ts";
+import {
+  createTestDb,
+  enableTestAreas,
+  hideProjects,
+} from "../../src/db/testing.ts";
 import {
   type Actor,
   callOp,
@@ -16,7 +20,8 @@ import {
 } from "../../src/index.ts";
 
 /**
- * Two groups and two projects. Founders edit both, the Team only "regular".
+ * Two groups and two projects. Founders have Admin in both, the Team edits only
+ * "regular", and Everyone sees none.
  * Agent A of a founder has its own set (management only), agent B of the same
  * founder too (regular only). Every operation in the registry is called, so
  * one the author adds tomorrow is checked without an edit here.
@@ -151,7 +156,8 @@ async function fill(
   const c = ctx(actor);
   const slug = `plan-${word}`;
   const text = (what: string) => `${what} ${word}`;
-  await callOp(c, "project.create", {
+  // Only the workspace owner makes projects.
+  await rights("project.create", {
     slug,
     name: text("Project"),
     note: text("Note"),
@@ -160,7 +166,11 @@ async function fill(
     await query<{ id: string }>(`select id from project where slug = '${slug}'`)
   )[0].id;
   for (const group of groups)
-    await rights("group.project", { group, project: slug, level: "edit" });
+    await rights("group.project", {
+      group,
+      project: slug,
+      level: group === "Founders" ? "admin" : "edit",
+    });
   await callOp(c, "access.limit", {
     agent: agent.handle,
     projects: [{ project: slug, level: "edit" }],
@@ -589,6 +599,7 @@ export async function everything(who: Viewer, world: World) {
 export async function createWorld(compare?: Viewer) {
   process.env.ZACK_REQUEST_SECRET_KEY = Buffer.alloc(32, 7).toString("base64");
   database = await createTestDb();
+  await hideProjects(database.db);
   await enableTestAreas(database.db);
   const people = await database.db
     .insert(s.actor)

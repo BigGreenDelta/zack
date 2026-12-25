@@ -76,6 +76,7 @@
   },
   "groups.levelView": { "en": "View", "de": "Ansehen" },
   "groups.levelEdit": { "en": "Edit", "de": "Bearbeiten" },
+  "groups.levelAdmin": { "en": "Admin", "de": "Admin" },
   "groups.levelFor": {
     "en": "{group} in {project}: {level}",
     "de": "{group} in {project}: {level}"
@@ -166,6 +167,10 @@
   "groups.historyLeave": {
     "en": "removed {person} from the group “{group}”",
     "de": "hat {person} aus der Gruppe „{group}“ entfernt"
+  },
+  "groups.historyAdmin": {
+    "en": "gave “{group}” Admin in {project}",
+    "de": "hat „{group}“ Admin in {project} gegeben"
   },
   "groups.historyEdit": {
     "en": "let “{group}” edit {project}",

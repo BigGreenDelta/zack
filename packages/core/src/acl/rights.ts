@@ -88,7 +88,8 @@ async function names(db: Db, ids: string[]) {
  * Runs after every write, with the full role. If the write changed who may see
  * what (the triggers `acl_rights` and `acl_opened` in install.ts know), it
  * - refuses to open a closed project, or content of one, without a second yes,
- * - leaves every other change of who sees a project to the workspace owner, and
+ * - leaves a move that changes who sees a project to the workspace owner, and
+ *   lets an Admin change levels only where they have Admin, and
  * - ends the open streams and waits of the people it concerns.
  */
 export async function settleRights(
@@ -152,23 +153,37 @@ export async function settleRights(
     );
   }
   // "<person>:<project>:0" stands for someone who does not see the project.
-  const seen = [...gone, ...came]
+  const changed = [...gone, ...came]
     .map((x) => x.split(":"))
-    .filter(([who, , level]) => who !== "closed" && level === "0");
-  if (seen.length && !inPerson) {
+    .filter(([who]) => who !== "closed");
+  if (changed.length && !inPerson) {
     // An agent's own projects are its person's choice, and a subproject comes
-    // with its parent: only what other people see is for the owner.
+    // with its parent: only what other people may do counts here.
     const human = new Set(
       resultRows<{ id: string }>(
         await db.execute(sql`select id from actor where kind = 'human'`),
       ).map(({ id }) => id),
     );
-    const moved = seen.filter(([who]) => human.has(who)).map(([, id]) => id);
-    const projects = moved.length ? await names(db, [...new Set(moved)]) : [];
-    if (projects.length)
+    const people = changed.filter(([who]) => human.has(who));
+    const called = async (rows: string[][]) =>
+      (await names(db, [...new Set(rows.map(([, id]) => id))])).join(", ");
+    // Setting a group's level is for the project's Admin (ops/groups.ts), but
+    // not in a subproject that has taken Admin away from them.
+    const before = new Set(state.before.slice(1, -1).split(","));
+    const beyond = people.filter(([, id]) =>
+      [0, 1, 2].some((level) => before.has(`${ctx.actor.id}:${id}:${level}`)),
+    );
+    if (beyond.length)
       throw new OpError(
         "forbidden",
-        `Only a workspace owner may change who sees ${projects.join(", ")}.`,
+        `This would also change who may do what in ${await called(beyond)}, where you do not have Admin.`,
+        "Ask a workspace owner to do this.",
+      );
+    const moved = people.filter(([, , level]) => level === "0");
+    if (moved.length && op !== "group.project")
+      throw new OpError(
+        "forbidden",
+        `Only a workspace owner may change who sees ${await called(moved)}.`,
         "Other people see the place it would move to. Ask a workspace owner to move it.",
       );
   }

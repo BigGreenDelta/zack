@@ -45,6 +45,7 @@ const levelKey = {
   none: "groups.levelNone",
   view: "groups.levelView",
   edit: "groups.levelEdit",
+  admin: "groups.levelAdmin",
 } as const;
 
 function useChange<I>(mutationFn: (input: I) => Promise<unknown>) {

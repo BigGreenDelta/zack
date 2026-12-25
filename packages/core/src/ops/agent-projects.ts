@@ -250,7 +250,7 @@ const projects = defineOp({
               {
                 ...project,
                 parent: (parentId && bySlug.get(parentId)) || null,
-                most: level === 2 ? ("edit" as const) : ("view" as const),
+                most: level > 1 ? ("edit" as const) : ("view" as const),
               },
             ]
           : [];

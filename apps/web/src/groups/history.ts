@@ -47,7 +47,9 @@ export function describeGroups(
       const level = text(after, "level");
       return {
         text: t(
-          level === "edit"
+          level === "admin"
+            ? "groups.historyAdmin"
+            : level === "edit"
             ? "groups.historyEdit"
             : level === "view"
               ? "groups.historyView"

@@ -16,6 +16,7 @@ import {
   sql,
 } from "drizzle-orm";
 import { z } from "zod";
+import { levelsOf, whoSees } from "../acl/levels.ts";
 import { openToEveryone } from "../acl/rights.ts";
 import { guardAgentPage } from "../agent-page.ts";
 import { isAreaOn, readAreas, requireEnabled } from "../areas.ts";
@@ -287,14 +288,17 @@ const list = defineOp({
       .limit(limit ?? 100);
     const time = await isAreaOn(ctx.db, "time");
     const money = time && (await isTimeOwner(ctx));
-    return rows.map((row) =>
-      withHealth(
+    const levelIn = await levelsOf(ctx.db, ctx.actor);
+    return rows.map((row) => ({
+      ...withHealth(
         publicProject(
           time ? row : { ...withoutProjectTime(row), client: null },
           money,
         ),
       ),
-    );
+      /** What the caller may do here: view, edit or admin. */
+      level: levelIn(row.id),
+    }));
   },
 });
 // Project views and agents read the same live facts. Keep planned days and
@@ -401,6 +405,8 @@ const get = defineOp({
     ]);
     return {
       ...project,
+      /** What the caller may do here: view, edit or admin. */
+      level: (await levelsOf(ctx.db, ctx.actor))(project.id),
       ...(outlook ?? {}),
       ...(knowledge ? { brief: knowledge } : {}),
     };
@@ -556,7 +562,7 @@ const create = defineOp({
               and(isNull(s.project.archivedAt), isNull(s.project.parentId)),
             )
         : null;
-    return projectView(
+    const created = await projectView(
       ctx,
       await ctx.audit.insert("project", {
         ...values,
@@ -567,6 +573,7 @@ const create = defineOp({
         lastActivityAt: stamp(ctx),
       }),
     );
+    return { ...created, visibility: await whoSees(ctx.db, created.id) };
   },
 });
 const update = defineOp({

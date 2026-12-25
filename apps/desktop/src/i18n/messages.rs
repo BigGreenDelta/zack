@@ -9620,6 +9620,9 @@ pub fn groups_hidden() -> &'static str { groups_hidden_in(lang()) }
 pub fn groups_hint_in(l: Lang) -> &'static str { match l { Lang::En => "Who can see which project.", Lang::De => "Wer welches Projekt sieht." } }
 pub fn groups_hint() -> &'static str { groups_hint_in(lang()) }
 #[allow(unused_variables)]
+pub fn groups_history_admin_in<T0: std::fmt::Display, T1: std::fmt::Display>(l: Lang, v_group: T0, v_project: T1) -> String { match l { Lang::En => ["gave “".to_string(), v_group.to_string(), "” Admin in ".to_string(), v_project.to_string()].concat(), Lang::De => ["hat „".to_string(), v_group.to_string(), "“ Admin in ".to_string(), v_project.to_string(), " gegeben".to_string()].concat() } }
+pub fn groups_history_admin<T0: std::fmt::Display, T1: std::fmt::Display>(v_group: T0, v_project: T1) -> String { groups_history_admin_in(lang(), v_group, v_project) }
+#[allow(unused_variables)]
 pub fn groups_history_agent_none_in<T0: std::fmt::Display>(l: Lang, v_agent: T0) -> String { match l { Lang::En => ["took every project away from ".to_string(), v_agent.to_string()].concat(), Lang::De => ["hat ".to_string(), v_agent.to_string(), " alle Projekte entzogen".to_string()].concat() } }
 pub fn groups_history_agent_none<T0: std::fmt::Display>(v_agent: T0) -> String { groups_history_agent_none_in(lang(), v_agent) }
 #[allow(unused_variables)]
@@ -9652,6 +9655,8 @@ pub fn groups_history_rename<T0: std::fmt::Display, T1: std::fmt::Display>(v_fro
 #[allow(unused_variables)]
 pub fn groups_history_view_in<T0: std::fmt::Display, T1: std::fmt::Display>(l: Lang, v_group: T0, v_project: T1) -> String { match l { Lang::En => ["let “".to_string(), v_group.to_string(), "” view ".to_string(), v_project.to_string()].concat(), Lang::De => ["lässt „".to_string(), v_group.to_string(), "“ ".to_string(), v_project.to_string(), " ansehen".to_string()].concat() } }
 pub fn groups_history_view<T0: std::fmt::Display, T1: std::fmt::Display>(v_group: T0, v_project: T1) -> String { groups_history_view_in(lang(), v_group, v_project) }
+pub fn groups_level_admin_in(l: Lang) -> &'static str { match l { Lang::En => "Admin", Lang::De => "Admin" } }
+pub fn groups_level_admin() -> &'static str { groups_level_admin_in(lang()) }
 pub fn groups_level_edit_in(l: Lang) -> &'static str { match l { Lang::En => "Edit", Lang::De => "Bearbeiten" } }
 pub fn groups_level_edit() -> &'static str { groups_level_edit_in(lang()) }
 #[allow(unused_variables)]

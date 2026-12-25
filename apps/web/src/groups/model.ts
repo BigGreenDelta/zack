@@ -5,7 +5,7 @@ export const groupsQuery = opQuery("group.list", {});
 
 export type Overview = OpOutput<"group.list">;
 export type Group = Overview["groups"][number];
-export type Level = "none" | "view" | "edit";
+export type Level = "none" | "view" | "edit" | "admin";
 
 export type ProjectRow = Overview["projects"][number] & {
   /** 1 for a subproject. */

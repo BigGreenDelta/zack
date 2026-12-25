@@ -3,6 +3,7 @@ import { requireAccess } from "../access.ts";
 import { addressTaken } from "../acl/address.ts";
 import { keepClosed } from "../acl/deletions.ts";
 import { actAs, readAs } from "../acl/identity.ts";
+import { requireLevel } from "../acl/needs.ts";
 import { settleRights, takeYes } from "../acl/rights.ts";
 import { markToken, requireTokenLimit } from "../acl/tokens.ts";
 import { namespaceArea } from "../area-definitions.ts";
@@ -342,6 +343,7 @@ export async function invokeOpWithEvents(
           aboutItself,
         );
         await checkArea(db);
+        await requireLevel(ctx, db, name, input);
         const now = ctx.clock?.() ?? ctx.now;
         const opContext = {
           ...ctx,
