@@ -122,12 +122,18 @@ export async function requireTokenLimit(
     (name === "task.get" && !(await inInbox(ctx, given.id, undefined))) ||
     (name === "doc.get" && !(await inInbox(ctx, undefined, given.slug))) ||
     (name === "suggestion.preview" &&
-      !(await inInbox(ctx, undefined, given.doc)))
+      !(await inInbox(ctx, undefined, given.doc, true)))
   )
     refuse("this record: it is not in the inbox now");
 }
 
-async function inInbox(ctx: OpContext, task: unknown, page: unknown) {
+/** `suggested`: only a card about suggestions on the page counts. */
+async function inInbox(
+  ctx: OpContext,
+  task: unknown,
+  page: unknown,
+  suggested = false,
+) {
   const num =
     /^(?:z-)?(\d{1,10})$/i.exec(
       typeof task === "number" ? String(task) : plain(task),
@@ -143,8 +149,10 @@ async function inInbox(ctx: OpContext, task: unknown, page: unknown) {
         where i.actor_id = ${ctx.actor.id} and i.cleared_at is null and (
           t.num = ${num}::bigint
           or exists (select 1 from doc p where p.id::text = i.meta->>'docId' and p.slug = ${slug}::text)
+            and (not ${suggested}::boolean or i.meta->>'kind' = 'doc_suggestions')
           or exists (select 1 from jsonb_array_elements(d.lines) line
-            where line->>'kind' in ('stale_doc', 'doc_suggestion', 'doc_draft', 'fact_flag') and line->>'ref' = ${slug}::text))
+            where line->>'kind' in ('stale_doc', 'doc_suggestion', 'doc_draft', 'fact_flag') and line->>'ref' = ${slug}::text
+              and (not ${suggested}::boolean or line->>'kind' = 'doc_suggestion')))
       ) as open`),
     ),
   );

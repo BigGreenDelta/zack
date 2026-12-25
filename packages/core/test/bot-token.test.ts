@@ -1,4 +1,4 @@
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { inPerson } from "../src/acl/rights.ts";
 import { tokenLimit } from "../src/db/schema-ours.ts";
@@ -345,6 +345,18 @@ it("shows and decides a suggestion on a page while its card is open", async () =
     }),
   );
   await reads[1]();
+  // Another open card about the page does not show what waits on it.
+  const setKind = (kind: string) =>
+    database.db
+      .update(s.inboxItem)
+      .set({
+        meta: sql`${s.inboxItem.meta} || ${JSON.stringify({ kind })}::jsonb`,
+      })
+      .where(sql`${s.inboxItem.meta}->>'doc' = 'parcels'`);
+  await setKind("doc_change");
+  await reads[1]();
+  expect(await refusal(reads[0]())).toMatchObject(refused);
+  await setKind("doc_suggestions");
   const preview = await callOp(ctx, "suggestion.preview", { doc: "parcels" });
   const [{ id, shown }] = preview.suggestions;
   await callOp(ctx, "suggestion.apply", { id, shown });
