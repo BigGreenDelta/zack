@@ -226,7 +226,7 @@ it("covers subprojects, and follows a project that moves", async () => {
       projects: [edit(regular)],
     });
     expect(await slugs(tx, w.agentB)).toEqual(["inner", regular]);
-    await call(w.founder, "project.update", {
+    await call(w.boss, "project.update", {
       slug: "inner",
       parent: management,
     });

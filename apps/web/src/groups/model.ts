@@ -46,3 +46,9 @@ export function projectRows({ projects, groups }: Overview): ProjectRow[] {
 export function levelOf(group: Group, row: ProjectRow): Level {
   return group.projects.find(({ slug }) => slug === row.rule)?.level ?? "none";
 }
+
+/** Who the members list shows: a disabled person only to be taken out. */
+export const candidates = (group: Group, { people }: Overview) =>
+  people.filter(
+    ({ handle, disabled }) => !disabled || group.members.includes(handle),
+  );

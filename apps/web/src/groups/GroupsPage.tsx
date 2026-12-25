@@ -24,6 +24,7 @@ import {
 import { Menu } from "../ui/Menu";
 import { toast } from "../ui/Toast";
 import {
+  candidates,
   type Group,
   groupsQuery,
   type Level,
@@ -337,11 +338,17 @@ function Members({ group, overview }: { group?: Group; overview: Overview }) {
   return (
     <div className="flex flex-col px-6 pt-3 pb-6">
       <div className="divide-y divide-line">
-        {overview.people.map((person) => (
+        {candidates(group, overview).map((person) => (
           <div key={person.handle}>
             <Toggle
               label={person.name}
-              hint={person.owner ? t("groups.ownerHint") : `@${person.handle}`}
+              hint={
+                person.disabled
+                  ? t("groups.disabledHint")
+                  : person.owner
+                    ? t("groups.ownerHint")
+                    : `@${person.handle}`
+              }
               checked={group.members.includes(person.handle)}
               busy={change.isPending}
               onChange={(member) =>
@@ -418,7 +425,9 @@ function Projects({
       group={group}
       row={row}
       withGroup={withGroup}
-      disabled={!overview.enforced || change.isPending}
+      // Not while a change runs: a disabled button cannot take the focus
+      // back when the question before opening a project closes.
+      disabled={!overview.enforced}
       onChange={(level) => set(group, row, level)}
     />
   );

@@ -9343,6 +9343,8 @@ pub fn groups_delete() -> &'static str { groups_delete_in(lang()) }
 #[allow(unused_variables)]
 pub fn groups_deleted_in<T0: std::fmt::Display>(l: Lang, v_group: T0) -> String { match l { Lang::En => ["Group ".to_string(), v_group.to_string(), " deleted.".to_string()].concat(), Lang::De => ["Gruppe ".to_string(), v_group.to_string(), " gelöscht.".to_string()].concat() } }
 pub fn groups_deleted<T0: std::fmt::Display>(v_group: T0) -> String { groups_deleted_in(lang(), v_group) }
+pub fn groups_disabled_hint_in(l: Lang) -> &'static str { match l { Lang::En => "Access is switched off. You can only take them out.", Lang::De => "Zugang ist abgeschaltet. Du kannst die Person nur entfernen." } }
+pub fn groups_disabled_hint() -> &'static str { groups_disabled_hint_in(lang()) }
 pub fn groups_empty_in(l: Lang) -> &'static str { match l { Lang::En => "No groups yet. Everyone sees every project.", Lang::De => "Noch keine Gruppen. Alle sehen jedes Projekt." } }
 pub fn groups_empty() -> &'static str { groups_empty_in(lang()) }
 pub fn groups_empty_hint_in(l: Lang) -> &'static str { match l { Lang::En => "A project you give to a group is hidden from everyone else.", Lang::De => "Ein Projekt, das du einer Gruppe gibst, ist für alle anderen verborgen." } }
@@ -9353,6 +9355,12 @@ pub fn groups_error_only_less_in(l: Lang) -> &'static str { match l { Lang::En =
 pub fn groups_error_only_less() -> &'static str { groups_error_only_less_in(lang()) }
 pub fn groups_error_owner_in(l: Lang) -> &'static str { match l { Lang::En => "Only workspace owners can see and change groups.", Lang::De => "Nur Inhaber des Workspace können Gruppen sehen und ändern." } }
 pub fn groups_error_owner() -> &'static str { groups_error_owner_in(lang()) }
+#[allow(unused_variables)]
+pub fn groups_error_owner_content_in<T0: std::fmt::Display>(l: Lang, v_projects: T0) -> String { match l { Lang::En => ["This would show something from ".to_string(), v_projects.to_string(), " to everyone. Only a workspace owner can do that.".to_string()].concat(), Lang::De => ["Damit wäre etwas aus ".to_string(), v_projects.to_string(), " für alle sichtbar. Das können nur Inhaber des Workspace.".to_string()].concat() } }
+pub fn groups_error_owner_content<T0: std::fmt::Display>(v_projects: T0) -> String { groups_error_owner_content_in(lang(), v_projects) }
+#[allow(unused_variables)]
+pub fn groups_error_owner_moves_in<T0: std::fmt::Display>(l: Lang, v_projects: T0) -> String { match l { Lang::En => ["This would change who sees ".to_string(), v_projects.to_string(), ". Only a workspace owner can do that.".to_string()].concat(), Lang::De => ["Damit würde sich ändern, wer ".to_string(), v_projects.to_string(), " sieht. Das können nur Inhaber des Workspace.".to_string()].concat() } }
+pub fn groups_error_owner_moves<T0: std::fmt::Display>(v_projects: T0) -> String { groups_error_owner_moves_in(lang(), v_projects) }
 #[allow(unused_variables)]
 pub fn groups_error_owner_opens_in<T0: std::fmt::Display>(l: Lang, v_projects: T0) -> String { match l { Lang::En => ["This would show ".to_string(), v_projects.to_string(), " to everyone. Only a workspace owner can do that.".to_string()].concat(), Lang::De => ["Damit wäre ".to_string(), v_projects.to_string(), " für alle sichtbar. Das können nur Inhaber des Workspace.".to_string()].concat() } }
 pub fn groups_error_owner_opens<T0: std::fmt::Display>(v_projects: T0) -> String { groups_error_owner_opens_in(lang(), v_projects) }
@@ -9444,6 +9452,10 @@ pub fn groups_open_body_in(l: Lang, v_count: i64) -> String { match l { Lang::En
 pub fn groups_open_body(v_count: i64) -> String { groups_open_body_in(lang(), v_count) }
 pub fn groups_open_confirm_in(l: Lang) -> &'static str { match l { Lang::En => "Show to everyone", Lang::De => "Allen zeigen" } }
 pub fn groups_open_confirm() -> &'static str { groups_open_confirm_in(lang()) }
+pub fn groups_open_content_body_in(l: Lang) -> &'static str { match l { Lang::En => "It would move to a place that everyone in the workspace, and their agents, can see and change. So far it is hidden, in:", Lang::De => "Sie kämen an einen Ort, den alle im Workspace und ihre Agents sehen und ändern können. Bisher sind sie verborgen, in:" } }
+pub fn groups_open_content_body() -> &'static str { groups_open_content_body_in(lang()) }
+pub fn groups_open_content_title_in(l: Lang) -> &'static str { match l { Lang::En => "Show this content to everyone?", Lang::De => "Diese Inhalte allen zeigen?" } }
+pub fn groups_open_content_title() -> &'static str { groups_open_content_title_in(lang()) }
 #[allow(unused_variables)]
 pub fn groups_open_title_in(l: Lang, v_count: i64) -> String { match l { Lang::En => [{ if v_count.abs() == 1 { ["Show this project to everyone?".to_string()].concat() } else { ["Show these projects to everyone?".to_string()].concat() } }].concat(), Lang::De => [{ if v_count.abs() == 1 { ["Dieses Projekt allen zeigen?".to_string()].concat() } else { ["Diese Projekte allen zeigen?".to_string()].concat() } }].concat() } }
 pub fn groups_open_title(v_count: i64) -> String { groups_open_title_in(lang(), v_count) }

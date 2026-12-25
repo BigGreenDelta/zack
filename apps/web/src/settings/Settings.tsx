@@ -154,7 +154,6 @@ function SettingsForm({ close }: { close: () => void }) {
           </h3>
           <Link
             to="/meetings"
-            onClick={close}
             className="flex min-h-12 items-center justify-between gap-4 rounded-control text-body"
           >
             <span>
