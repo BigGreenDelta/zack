@@ -202,12 +202,32 @@ zack line install --agent claude    # the same as a user service (systemd)
 - The service takes over the proxy variables you have at `zack line install`, but none that holds a password: the install names it and says where to set it. As everywhere in the CLI, Node uses them only with `NODE_USE_ENV_PROXY=1`, which is taken over too.
 - When you merge a release, check that `sseFrames` in `relay-command.ts`, `bridgeCommand` in `connect-harnesses.ts` and `linuxServiceEnv` in `runner-service.ts` are still there.
 
+## File size
+
+A file attached to a page or a task may have 50 MB; the author allows 10. The number is in `packages/core/src/file-limit.ts`. Server, web app, CLI and the Obsidian import read it from there.
+
+| What | Limit |
+| --- | --- |
+| Files on pages and tasks, also from the CLI and the Obsidian import | 50 MB, `maxFileSize` |
+| The check `file_size` in the database | the same number, written out in `migrations-ours/0006_file_size.sql` |
+| Recordings to transcribe, because a model provider gets them whole | 10 MB, `maxVoiceSize` |
+| The desktop app | still 10 MB for every file, in `apps/desktop/src/wiki` and `voice.rs` |
+| JSON sent to an operation, files of an Outline import, one part of the packed state of an Obsidian import | still 10 MB |
+
+- To change the number, change it in `file-limit.ts` and add a migration of ours that sets the check again. `file-limit.test.ts` in `apps/web/src/server` fails until both agree. Texts that people see take the number from the code.
+- A release of the author may bring a new place with his 10 MB, or a migration that sets `file_size` again. After a merge search for `10 * 1024 * 1024`, `10 MB` and `10485760`. `schema.ts` keeps his number on purpose: a change there would end up in his migrations.
+- Files are in the database, so the database and each dump grow by their full size. A PDF hardly gets smaller in a dump. 770 MB of random files took 36 seconds to dump.
+- The server holds a file in memory as a whole, several times over while it stores one. So uploads take turns (`turns.ts`), and `events.ts` does not read the bytes back. Three uploads of 50 MB at once need about 1 GB in the server process, eight at once need less than 2 GB. Give the container 2 GB.
+- While a file of 50 MB is stored, other writes wait about half a second.
+- A browser downloads a PDF and does not show it in the page. Parts of a file (range requests) are served only for audio.
+- One transfer may take 5 minutes in the CLI and in the Obsidian tool, and Node ends an upload to the server after the same time. 50 MB need about 1.5 Mbit/s. A proxy in front needs a body limit of at least 51 MB.
+
 ## Merge a release from the author
 
 1. Fetch the author's repository, make a branch from our `main` and merge the release into it. Merge, do not rebase.
 2. In a conflict, take the author's version and put our few lines back.
 3. Read the diff of the files below line by line before you merge. They run on people's computers, not only on the server, and background workers update themselves from our server.
-4. Look through the new SQL in `packages/core/src/db/migrations` for changes to tables that ours reference.
+4. Look through the new SQL in `packages/core/src/db/migrations` for changes to tables that ours reference, and search for new places with a limit of 10 MB ([File size](#file-size)).
 5. Run the checks, then open a pull request against our `main`.
 
 | Read closely      | Files                                                                                                                     |
