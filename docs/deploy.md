@@ -15,7 +15,10 @@ building from a Git worktree or a source export.
 | `DATABASE_URL`                                           | Postgres                                                                                       |
 | `BETTER_AUTH_SECRET`, `BETTER_AUTH_URL`                  | Sessions; the URL is the public origin                                                         |
 | `ZACK_ALLOWED_EMAILS` or `ZACK_ALLOWED_DOMAINS`          | Who may sign in, besides people the owner invites                                              |
-| `RESEND_API_KEY`, `RESEND_FROM`                          | Sign-in and invitation mails (required in production)                                          |
+| `SMTP_HOST`, `SMTP_FROM`                                 | Sign-in and invitation mails over SMTP; production needs this or Resend. See [Mail](#mail)     |
+| `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`                | SMTP port (default 587) and login                                                              |
+| `SMTP_PASSWORD_FILE`                                     | Read the SMTP password from this file instead of `SMTP_PASSWORD`                               |
+| `RESEND_API_KEY`, `RESEND_FROM`                          | The same mails through Resend; used only while `SMTP_HOST` is empty                            |
 | `ANTHROPIC_API_KEY`                                      | Voice memos, transcript and Slack extraction, the Slack agent (optional); see `docs/ai.md`     |
 | `ZACK_TRANSCRIBE_PROVIDER`                               | `mistral`, `openai`, or `cloudflare`. Defaults to the first configured provider in that order. |
 | `MISTRAL_API_KEY`, `ZACK_MISTRAL_TRANSCRIBE_MODEL`       | Mistral transcription. Default model `voxtral-mini-transcribe-3-0`.                            |
@@ -41,6 +44,24 @@ Migrations set `jit = off` on Zack's database: Postgres otherwise spends 100 ms 
 With your own Postgres, also set a lock timeout, as [compose.yml](../compose.yml) does: `ALTER DATABASE <name> SET lock_timeout = '60s'`. A write that waits that long for a lock then fails and can be repeated, instead of holding up every other write. Do not use `idle_in_transaction_session_timeout` for this: it ends the connection itself, which stops the Zack server process.
 
 Run a single instance: live updates and the periodic clean-up run in-process. Put it behind a proxy that appends the caller's address to `X-Forwarded-For`; the pairing exchange limits each address by that entry, and a direct deployment relies only on its overall cap of 600 tries a minute.
+
+## Mail
+
+Zack mails sign-in codes and invitations over SMTP or through [Resend](https://resend.com). Setting `SMTP_HOST` turns SMTP on; when both are set, SMTP wins and Resend is not used, not even after an SMTP error.
+
+```sh
+SMTP_HOST=smtp.example.com
+SMTP_PORT=587
+SMTP_USER=zack@example.com
+SMTP_PASSWORD_FILE=/run/secrets/smtp_password
+SMTP_FROM="Zack <zack@example.com>"
+```
+
+- Port 465 uses TLS from the start. On any other port the server must offer STARTTLS: Zack neither logs in nor sends without encryption. Only a mail server on `localhost`, `127.x.x.x` or `::1` may go without.
+- The server's certificate must be valid for `SMTP_HOST`. For a private certificate authority, mount its certificate and set `NODE_EXTRA_CA_CERTS` to the file.
+- `SMTP_PASSWORD_FILE` wins over `SMTP_PASSWORD` and is read for every mail, so a new password needs no restart. The container runs as the user `node` (1000), who must be able to read it. Leave the user and password empty for a relay without a login.
+- When a mail fails, the server log says why, without the password. A mail that takes longer than 10 seconds counts as failed.
+- `ZACK_MAIL_LOG=1` has no effect while `SMTP_HOST` or `RESEND_API_KEY` is set.
 
 ## Web Push
 

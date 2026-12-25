@@ -331,7 +331,7 @@ Unter Windows oder ohne Shell lies ${p.origin}/setup.md. Richte auf meinem Rechn
   "errors.humansOnly": "Das kann nur ein Mensch.",
   "errors.identifierTaken": "Das gibt es schon. Nimm einen anderen Namen oder ein anderes Kürzel.",
   "errors.inviteFailed": "Die Einladung ließ sich nicht senden. Es wurde nichts gespeichert, versuch es noch mal.",
-  "errors.inviteMailSetup": "Hier ist kein E-Mail-Versand eingerichtet (RESEND_API_KEY, RESEND_FROM).",
+  "errors.inviteMailSetup": "Hier ist kein E-Mail-Versand eingerichtet (SMTP_HOST, SMTP_FROM oder RESEND_API_KEY, RESEND_FROM).",
   "errors.invoiceChanged": (p: { client: string | number }) => `Für ${p.client} ist seitdem Zeit dazugekommen oder hat sich geändert. Sieh dir die Rechnung noch mal an.`,
   "errors.keyAccess": (p: { handle: string | number; name: string | number }) => `Du hast keinen Zugriff auf ${p.name}. Frag @${p.handle}.`,
   "errors.keyBundleGone": (p: { bundle: string | number }) => `Die Sammlung ${p.bundle} gibt es nicht mehr.`,

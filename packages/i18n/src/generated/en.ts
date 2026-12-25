@@ -331,7 +331,7 @@ On Windows or without a shell, read ${p.origin}/setup.md. On my computer, set up
   "errors.humansOnly": "Only a person can do that.",
   "errors.identifierTaken": "That exists already. Use another name or handle.",
   "errors.inviteFailed": "Couldn’t send the invitation. Try again.",
-  "errors.inviteMailSetup": "Email sending needs RESEND_API_KEY and RESEND_FROM.",
+  "errors.inviteMailSetup": "Email sending needs SMTP_HOST and SMTP_FROM, or RESEND_API_KEY and RESEND_FROM.",
   "errors.invoiceChanged": (p: { client: string | number }) => `Time for ${p.client} has changed. Check the invoice again.`,
   "errors.keyAccess": (p: { handle: string | number; name: string | number }) => `You don’t have access to ${p.name}. Ask @${p.handle}.`,
   "errors.keyBundleGone": (p: { bundle: string | number }) => `The bundle ${p.bundle} is gone.`,

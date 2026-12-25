@@ -6,6 +6,7 @@ import {
 } from "@zack/core";
 import { matchLanguage } from "@zack/i18n";
 import { invitationMail, type Mail, signInMail } from "../mail/render";
+import { sendOverSmtp, smtpChosen } from "./smtp.server";
 
 const development = process.env.NODE_ENV !== "production";
 
@@ -31,7 +32,7 @@ export class MailError extends Error {
 /**
  * ZACK_MAIL_LOG=1 writes mails, sign-in codes included, to the server log
  * instead of sending them: for a server on your own machine without a mail
- * account. It applies only while no Resend key is set and the server's own
+ * account. It applies only while neither SMTP nor a Resend key is set and the server's own
  * address is a loopback address; with a key, mail is sent as usual.
  */
 function logsMailLocally(key: string | undefined) {
@@ -50,10 +51,11 @@ function logsMailLocally(key: string | undefined) {
 }
 
 /**
- * Sends one mail through Resend. In development without a key the mail is
+ * Sends one mail over SMTP when that is set up, else through Resend. In development without a key the mail is
  * written to the console instead, links and codes included.
  */
 async function deliver(to: string, mail: Mail, idempotencyKey?: string) {
+  if (smtpChosen()) return sendOverSmtp(to, mail, idempotencyKey);
   const key = process.env.RESEND_API_KEY;
   const from = process.env.RESEND_FROM;
   if (logsMailLocally(key)) {
