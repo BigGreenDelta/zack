@@ -72,8 +72,11 @@ function explain(error: unknown): unknown {
 /** Whether this reader may learn that something changed (the live stream). */
 export function mayHear(
   ctx: Who,
-  event: { id: string; audience?: readonly string[] },
+  event: { id: string; op?: string; audience?: readonly string[] },
 ) {
+  // An agent does not learn that its person changed the groups.
+  if (event.op?.startsWith("group.") && ctx.actor.kind !== "human")
+    return Promise.resolve(false);
   // Chat names its readers itself.
   if (event.audience || !/^[0-9a-f]{8}-/.test(event.id))
     return Promise.resolve(true);
