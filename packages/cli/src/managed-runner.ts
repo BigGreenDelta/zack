@@ -44,6 +44,7 @@ import { KeychainUnavailable } from "./keychain.ts";
 import { executableClaim, streamEvents, update } from "./local.ts";
 import { redact } from "./outline-markdown.ts";
 import { outputTail } from "./output-tail.ts";
+import { requireWorkerContainer } from "./runner-container.ts";
 import { runnerInstalled } from "./runner-service.ts";
 import {
   localWakeExecutable,
@@ -220,6 +221,7 @@ export async function runConnected(
   once = false,
   pollMs = 5_000,
 ) {
+  requireWorkerContainer();
   let status: RunnerStatus | undefined;
   const mark = async (state: string) => {
     if (
@@ -1024,7 +1026,7 @@ export async function runManaged(
           status.state === "ready" &&
           !running.size &&
           !once &&
-          config.autoUpdate &&
+          config.maintain &&
           Date.now() >= nextUpdate
         ) {
           nextUpdate = Date.now() + 10 * 60_000;
@@ -1039,7 +1041,7 @@ export async function runManaged(
           } else {
             try {
               // Skills come only from this CLI's own bundle (never from the
-              // server); a newer set arrives with the CLI update below.
+              // server); a newer set arrives with a CLI update.
               const outdated = (await inspectSkillSet(credentials.url))
                 .filter((skill) => skill.state === "outdated")
                 .map((skill) => skill.client);
@@ -1053,13 +1055,14 @@ export async function runManaged(
             } catch {
               problems.push("skill");
             }
-            try {
-              const fresh = await update(credentials.url);
-              if (fresh.command) problems.push("cli");
-              if (fresh.updated) applied = fresh.version;
-            } catch {
-              problems.push("cli");
-            }
+            if (config.autoUpdate)
+              try {
+                const fresh = await update(credentials.url);
+                if (fresh.command) problems.push("cli");
+                if (fresh.updated) applied = fresh.version;
+              } catch {
+                problems.push("cli");
+              }
           }
           status.updateProblems = problems;
           await mark(applied ? "updating" : status.state);

@@ -7,6 +7,8 @@ import {
   type PlainKey,
   translator,
 } from "@zack/i18n";
+import { describeField, describeValues } from "../fields/history";
+import { readerZone } from "../i18n/zone";
 import { priorityKey, sideKey, statusKey, weightKey } from "../tasks/labels";
 import { type Actor, type Project, taskId } from "../tasks/model";
 
@@ -418,6 +420,8 @@ export function describe(
         return task(t("webHistory.taskUpdateDue", { ref }));
       if (keys.includes("options"))
         return task(t("webHistory.taskUpdateOptions", { ref }));
+      if (keys.includes("customFields"))
+        return task(describeValues(t, ref, after?.customFields, language));
       return task(t("webHistory.taskUpdateOther", { ref }));
     }
     case "task.assign": {
@@ -604,6 +608,11 @@ export function describe(
       return { text: t("webHistory.pushUnsubscribe") };
     case "inbox.clear":
       return viaTask(row.taskId, (r) => t("webHistory.inboxClear", { ref: r }));
+    case "field.add":
+    case "field.update":
+    case "field.archive":
+    case "field.restore":
+      return describeField(t, event.op, before, after, projectRow());
     case "project.create":
     case "project.update":
     case "project.status":
@@ -1078,7 +1087,7 @@ function describeKey(
           hour: "2-digit",
           minute: "2-digit",
           hourCycle: "h23",
-          timeZone: "Europe/Berlin",
+          timeZone: readerZone(),
         }),
       })
     : "";

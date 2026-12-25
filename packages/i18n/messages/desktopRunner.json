@@ -100,8 +100,8 @@
     "de": "Kein Harness gefunden"
   },
   "desktopRunner.noMachine": {
-    "en": "No connected machine yet. Run zack runner install with the agent account.",
-    "de": "Noch kein Rechner verbunden. Starte zack runner install mit dem Agent-Konto."
+    "en": "No connected machine yet. Start the worker container with the agent account.",
+    "de": "Noch kein Rechner verbunden. Starte den Worker-Container mit dem Agent-Konto."
   },
   "desktopRunner.offline": {
     "en": "Offline",

@@ -24,7 +24,7 @@
     "de": "Erledigt"
   },
   "memoryUpkeep.approvalNote": {
-    "en": "Tasks, wiki Stand/notes edits and duplicate merges wait for your approval; sourced single facts in the wiki stay allowed.",
+    "en": "Tasks, edits to wiki summaries and notes, and duplicate merges wait for your approval; sourced single facts in the wiki stay allowed.",
     "de": "Aufgaben, Änderungen an Wiki-Stand/Notizen und Zusammenführungen warten auf deine Freigabe; belegte Einzelfakten im Wiki bleiben erlaubt."
   },
   "memoryUpkeep.mergeSummary": {

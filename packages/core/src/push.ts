@@ -5,6 +5,7 @@ import { sendNotification, WebPushError } from "web-push";
 import type { Db } from "./db/index.ts";
 import * as s from "./db/schema.ts";
 import { languageOfActor } from "./language.ts";
+import { pageAddress } from "./page-addresses.ts";
 
 type Subscription = typeof s.pushSubscription.$inferSelect;
 type Urgency = "normal" | "high";
@@ -215,7 +216,7 @@ export async function sendPush(
       title: text.title,
       body: text.body,
       tag: text.tag,
-      navigate: new URL(text.path, push.origin).href,
+      navigate: new URL(pageAddress(text.path), push.origin).href,
       icon: "/icons/icon-192.png",
       lang: language,
       app_badge: String(unread),

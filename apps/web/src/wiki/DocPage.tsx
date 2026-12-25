@@ -17,6 +17,7 @@ import {
   IconArchive,
   IconCopy,
   IconDownload,
+  IconFlag,
   IconForward,
   IconHistory,
   IconLink,
@@ -69,6 +70,7 @@ import {
   parseTime,
   type TreeNode,
 } from "./model";
+import { ReportDialog } from "./ReportDialog";
 
 type Status = "idle" | "dirty" | "saving" | "saved" | "error" | "conflict";
 
@@ -231,6 +233,7 @@ function DocView({
   const [uploads, setUploads] = useState(0);
   const [conflict, setConflict] = useState<DocDetail | null>(null);
   const [historyOpen, setHistoryOpen] = useState(false);
+  const [reporting, setReporting] = useState(false);
   const [preview, setPreview] = useState<VersionPreview | null>(null);
   const [moving, setMoving] = useState<TreeNode | null>(null);
   const [headings, setHeadings] = useState(() =>
@@ -912,6 +915,11 @@ function DocView({
                     setHistoryOpen(true);
                   },
                 },
+                {
+                  label: t("pageReview.report"),
+                  icon: <IconFlag size={14} />,
+                  onSelect: () => setReporting(true),
+                },
                 "separator",
                 {
                   label: t("webWiki.alsMarkdownHerunterladen"),
@@ -1212,6 +1220,11 @@ function DocView({
           onOpenChange={setHistoryOpen}
           slug={slug}
           onPreview={setPreview}
+        />
+        <ReportDialog
+          open={reporting}
+          onOpenChange={setReporting}
+          page={{ slug, title: title || doc.title }}
         />
         <MovePicker
           node={moving}

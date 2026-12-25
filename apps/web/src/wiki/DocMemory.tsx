@@ -14,6 +14,7 @@ import { IconCheck, IconPlus } from "../ui/icons";
 import { toast } from "../ui/Toast";
 import { docQuery } from "./actions";
 import { type DocDetail, editedAt } from "./model";
+import { PageSuggestions } from "./PageSuggestions";
 
 const entryKindLabel: Record<string, PlainKey> = {
   note: "webWiki.notiz",
@@ -275,94 +276,7 @@ export function DocMemoryTop({ doc }: { doc: DocDetail }) {
       )}
 
       {/* Open Suggestions: the viewer's own */}
-      {doc.suggestions.length > 0 && (
-        <section
-          id="vorschlaege"
-          aria-label={t("webWiki.offeneVorschlaege")}
-          className="flex scroll-mt-20 flex-col gap-2"
-        >
-          {doc.suggestions.map((sug) => {
-            const sugAuthor = byHandle.get(sug.author);
-            return (
-              <div
-                key={sug.id}
-                className="wiki-suggestion rounded-[16px] bg-glut/10 px-4 py-3 text-meta shadow-[inset_0_0_0_1px_rgb(from_var(--color-glut)_r_g_b/0.34)]"
-              >
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="min-w-0">
-                    <span className="font-semibold text-text">
-                      {t("webWiki.vorschlagVon")}{" "}
-                      {sugAuthor ? (
-                        <ActorName actor={sugAuthor} />
-                      ) : (
-                        t("labels.weightEasyHint")
-                      )}
-                    </span>
-                    {sug.reason && (
-                      <span className="text-text-2"> · {sug.reason}</span>
-                    )}
-                  </div>
-                  <div className="flex shrink-0 gap-1.5">
-                    <Button
-                      size="sm"
-                      variant="primary"
-                      disabled={busy !== null}
-                      onClick={() =>
-                        void runAction(
-                          `apply:${sug.id}`,
-                          () => op("suggestion.apply", { id: sug.id }),
-                          t("webWiki.suggestionAccepted"),
-                        )
-                      }
-                    >
-                      {t("webWiki.uebernehmen")}
-                    </Button>
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      disabled={busy !== null}
-                      onClick={() =>
-                        void runAction(
-                          `dismiss:${sug.id}`,
-                          () => op("suggestion.dismiss", { id: sug.id }),
-                          t("webWiki.suggestionDiscarded"),
-                        )
-                      }
-                    >
-                      {t("webWiki.verwerfen")}
-                    </Button>
-                  </div>
-                </div>
-                {sug.standMd && (
-                  <div className="mt-2 rounded-[10px] bg-well p-2.5 text-[13.5px] whitespace-pre-wrap text-text">
-                    <span className="mb-1 block text-[11.5px] font-semibold text-text-3">
-                      {t("webWiki.vorgeschlagenerStand")}
-                    </span>
-                    {sug.standMd}
-                  </div>
-                )}
-                {sug.agentNotes && (
-                  <div className="mt-2 rounded-[10px] bg-well p-2.5 font-mono text-[12.5px] whitespace-pre-wrap text-text-2">
-                    <span className="mb-1 block font-sans text-[11.5px] font-semibold text-text-3">
-                      {t("webWiki.vorgeschlageneAgentenNotizen")}
-                    </span>
-                    {sug.agentNotes}
-                  </div>
-                )}
-                {sug.playbook && (
-                  <div className="mt-2 rounded-[10px] bg-well p-2.5 text-[13px] text-text-2">
-                    <span className="font-semibold text-text">
-                      {t("webWiki.playbookVorschlag")}
-                    </span>{" "}
-                    {sug.playbook.purpose} ({sug.playbook.steps.length}{" "}
-                    {t("webWiki.schritte")}
-                  </div>
-                )}
-              </div>
-            );
-          })}
-        </section>
-      )}
+      {doc.suggestions.length > 0 && <PageSuggestions slug={doc.slug} />}
 
       {/* Human face: Stand */}
       {(showStructured || editingStand) && (

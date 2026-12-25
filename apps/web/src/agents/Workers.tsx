@@ -15,7 +15,7 @@ import { toast } from "../ui/Toast";
 
 const workerQuery = { ...opQuery("worker.list", {}), refetchInterval: 15_000 };
 const defaultsQuery = opQuery("worker.defaults", {});
-const installCommand = "zack runner install";
+const guidePath = "/setup/runner.md";
 type Selection = NonNullable<OpInput<"worker.assign">["selection"]>;
 type WorkerState = OpInput<"worker.control">["state"];
 
@@ -57,12 +57,23 @@ export function WorkerList() {
     <div className="flex flex-col gap-3">
       {!workers.length && (
         <p className="text-meta text-text-2">
-          {t("webAgents.noMachine", { command: slot })
+          {t("webAgents.noMachine", { link: slot })
             .split(slot)
             .flatMap((part, index) =>
               index === 0
                 ? [part]
-                : [<code key="command">{installCommand}</code>, part],
+                : [
+                    <a
+                      key="guide"
+                      href={guidePath}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="-my-2 inline-block rounded-[4px] py-2 text-text underline decoration-contrast/35 underline-offset-2 outline-none hover-fine:decoration-text focus-visible:outline-solid"
+                    >
+                      {guidePath}
+                    </a>,
+                    part,
+                  ],
             )}
         </p>
       )}

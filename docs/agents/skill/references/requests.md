@@ -1,6 +1,6 @@
 # Requests and Stand
 
-Connected machines maintain their CLI and Zack-owned hooks automatically. On a legacy installation, follow the maintenance line in your Zack manual once. To refresh now, run `zack update`. An installation without a runner keeps using `zack wait`.
+Connected machines keep the Zack-owned hooks of their installed CLI current. The CLI itself never updates on its own: `zack update` shows the installed and the offered version and changes it after a yes. Your person decides when; an older CLI works on. An installation without a runner keeps using `zack wait`.
 
 
 You can send up to six requests per hour; deadlines lie within seven days.

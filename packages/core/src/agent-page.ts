@@ -29,18 +29,18 @@ const seeds = {
 
 - Kunden und Projekte heißen so wie in Zack; vor einem neuen Namen erst suchen.
 - Zusagen an Kunden sind Entscheidungen: auf der Seite des Kunden mit Quelle festhalten.
-- Was nur im Chat gesagt wurde, kommt in Zack, bevor die Sitzung endet.`,
+- Was nur im Chat gesagt wurde, kommt in Zack, wenn der Mensch darum bittet.`,
     bodyMd: `Der Stand oben ist, was jeder Agent liest (bis 1.800 Zeichen). Seiten, die Agents bei Bedarf lesen sollen, dort verlinken; Hintergrund und Beispiele gehören hierher.
 `,
   },
   en: {
     title: "For agents",
-    standMd: `How this team works with agents. Every agent gets this Stand at the start of each session; anyone in the team may change it.
+    standMd: `How this team works with agents. Every agent gets this summary at the start of each session; anyone in the team may change it.
 
 - Customers and projects are called what Zack calls them; search before you add a new name.
 - Promises to customers are decisions: record them on the customer's page with their source.
-- What was only said in chat goes into Zack before the session ends.`,
-    bodyMd: `The Stand above is what every agent reads (up to 1,800 characters). Link pages there that agents should read when relevant; background and examples belong here.
+- What was only said in chat goes into Zack when the person asks for it.`,
+    bodyMd: `The summary above is what every agent reads (up to 1,800 characters). Link pages there that agents should read when relevant; background and examples belong here.
 `,
   },
 } as const;

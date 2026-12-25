@@ -480,8 +480,8 @@
     "de": "Fertig"
   },
   "webAgents.noMachine": {
-    "en": "No connected machine yet. Run {command} with the agent account.",
-    "de": "Noch kein Rechner verbunden. Starte {command} mit dem Agent-Konto."
+    "en": "No background worker connected. It runs only in its container, never directly on a computer. Guide: {link}",
+    "de": "Kein Hintergrund-Worker verbunden. Er läuft nur in seinem Container, nie direkt auf einem Rechner. Anleitung: {link}"
   },
   "webAgents.disconnected": {
     "en": "Disconnected",

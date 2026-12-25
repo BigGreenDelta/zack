@@ -121,7 +121,7 @@ describe("requests", () => {
     expect(request.method).toBe("POST");
     expect(request.headers.get("authorization")).toBe("Bearer sk-or-test");
     expect(request.headers.get("x-title")).toBe("Zack");
-    expect(request.headers.get("http-referer")).toMatch(/^https:\/\//u);
+    expect(request.headers.get("http-referer")).toBeNull();
     expect(request.body).toEqual({
       model: "deepseek/deepseek-chat",
       max_tokens: 500,

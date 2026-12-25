@@ -12,7 +12,7 @@ export type InvitationMail = {
 
 /**
  * Renders and delivers Zack's mails. The web server registers the real one
- * (React Email through Resend); tests pass a fake through the op context.
+ * (React Email over SMTP or through Resend); tests pass a fake through the op context.
  */
 export type Mailer = {
   invitation(mail: InvitationMail): Promise<void>;

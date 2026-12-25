@@ -40,7 +40,8 @@ export const writingRules = [
   questionRule,
   "Use request.ask for a necessary decision. Link the existing task if there is one. Keep working while it is open.",
   "Suggest edits to human-written tasks in comments; the text stays theirs.",
-  "Look in Zack before asking a person: prime with project, topic or task adds a brief, search finds the rest. Write what you learn back with doc.remember and its source, so nobody has to answer twice.",
+  "When a wiki page is wrong or incomplete and you do not know the right answer, or a search for something the team should know finds nothing, send one doc.report with where you looked. When you do know it, the next rule says when to record it.",
+  "Look in Zack before asking a person: prime with project, topic or task adds a brief, search finds the rest. Record what you learned with doc.remember and its source only when your person asks or a Zack task needs it; otherwise offer it in one line.",
 ] as const;
 
 /**
@@ -74,7 +75,7 @@ You are connected to Zack (${origin}) as ${identity}. Zack carries team decision
 
 - Look up people, projects and earlier decisions with \`zack search "<words>"\`.
 - ${taskRule} ${questionRule} Use Zack for the request and keep working.
-- Before finishing, record decisions, corrections and facts the next person needs on the page they belong to. Do it yourself and say so in one line; do not ask whether to.
+- The team reads what you write there. Record decisions, facts or anything from this computer (notes, memory files, other files) only when your person asks or the Zack task you work on needs it. Otherwise offer it in one line.
 - Give helpers an existing task ref if available. Collect their findings once. Keep secrets out.
 
 Use the Zack manual injected at session start, or run \`zack prime\` (\`zack.prime()\` in Code Mode).`;

@@ -16,7 +16,9 @@ export type Harness = {
   desktop?: boolean;
   capabilities?: string[];
 };
-const claudeSafe = [
+// Read and Edit rules cover Glob, Grep and Write too. In dontAsk mode a path
+// outside the task folder is refused.
+export const claudeSafe = [
   "--permission-mode",
   "dontAsk",
   "--safe-mode",
@@ -26,7 +28,7 @@ const claudeSafe = [
   "--tools",
   "Read,Glob,Grep,Edit,Write,Bash",
   "--allowedTools",
-  "Read,Glob,Grep,Edit,Write,Bash(git status *),Bash(git add *),Bash(git commit *),Bash(git diff *)",
+  "Read(./**),Edit(./**),Bash(git status *),Bash(git add *),Bash(git commit *)",
   "--max-budget-usd",
   "5",
 ];

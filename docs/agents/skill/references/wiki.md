@@ -16,7 +16,7 @@ Read the current text first. The old text must match exactly once. Include surro
 
 Read `zack docs get wiki` or call `zack_docs` with `{"action":"get","name":"wiki"}`.
 
-Before asking a person, look in the wiki's memory, and write what you learn back with its source: [memory and playbooks](memory.md) (`skill/memory`) covers `prime` briefs, `doc.remember`, Stand, Verlauf and imports.
+Before asking a person, look in the wiki's memory, and add to it with a source when your person asks: [memory and playbooks](memory.md) (`skill/memory`) covers `prime` briefs, `doc.remember`, Stand, Verlauf and imports.
 
 A human previews permanent removal of archived pages with
 `zack doc delete team-notes --dry-run`. Ask the uploader or workspace owner

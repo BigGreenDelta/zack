@@ -1,16 +1,17 @@
 import type { OpOutput } from "@zack/core";
 import {
-  formatClock,
+  formatDate,
   formatDayMonth,
   formatDayMonthYear,
-  formatWeekday,
   type Language,
 } from "@zack/i18n";
 import type { ReactNode } from "react";
 import { type PlainKey, useLanguage, useT } from "../i18n";
-import { toDate } from "../projects/time";
+import { readerZone } from "../i18n/zone";
+import { clockTime, toDate } from "../projects/time";
 import { useProjects } from "../shell/data";
 import { useOpenTask } from "../shell/shell-state";
+import { localDate } from "../time/model";
 import { Bead } from "../ui/Bead";
 import { Chip } from "../ui/Chip";
 import { cx } from "../ui/cx";
@@ -39,7 +40,9 @@ function shortMeetingDate(value: string | Date, language: Language) {
 /** "Di., 8. Dez., 10:00" */
 export function when(at: string, language: Language) {
   const date = toDate(at);
-  return `${formatWeekday(language, date)}, ${shortMeetingDate(date, language)}, ${formatClock(language, date)}`;
+  const timeZone = readerZone();
+  const weekday = formatDate(language, date, { weekday: "short", timeZone });
+  return `${weekday}, ${shortMeetingDate(localDate(date, timeZone), language)}, ${clockTime(at, language)}`;
 }
 
 export function Section({

@@ -328,8 +328,8 @@
     "en": "Couldn’t send the invitation. Try again."
   },
   "errors.inviteMailSetup": {
-    "de": "Hier ist kein E-Mail-Versand eingerichtet (RESEND_API_KEY, RESEND_FROM).",
-    "en": "Email sending needs RESEND_API_KEY and RESEND_FROM."
+    "de": "Hier ist kein E-Mail-Versand eingerichtet (SMTP_HOST, SMTP_FROM oder RESEND_API_KEY, RESEND_FROM).",
+    "en": "Email sending needs SMTP_HOST and SMTP_FROM, or RESEND_API_KEY and RESEND_FROM."
   },
   "errors.transcriptionSetup": {
     "de": "Diktieren ist hier noch nicht eingerichtet. Der Inhaber hinterlegt dafür einen Schlüssel für die Transkription.",

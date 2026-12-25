@@ -10,6 +10,7 @@ import {
   isNull,
   lt,
   ne,
+  not,
   notInArray,
   or,
   sql,
@@ -26,6 +27,7 @@ import {
   runMemoryJob,
 } from "../ai/memory.ts";
 import { type Db, resultRows, writeTransaction } from "../db/index.ts";
+import { suggestionHadCard } from "../db/page-card-rows.ts";
 import * as s from "../db/schema.ts";
 import { conflict, forbidden, found, OpError, validation } from "../errors.ts";
 import { Audit } from "../events.ts";
@@ -1891,6 +1893,7 @@ async function deliverDigests(
             vis.canSeeDoc(),
             eq(s.docSuggestion.recipientId, person.id),
             isNull(s.docSuggestion.resolvedAt),
+            not(suggestionHadCard()),
             isNull(s.doc.archivedAt),
           ),
         )

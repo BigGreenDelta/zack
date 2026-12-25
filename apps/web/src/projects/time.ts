@@ -1,11 +1,12 @@
 import {
-  formatClock,
+  formatDate,
   formatDayMonth,
   formatDayMonthYear,
   formatRelative,
   type Language,
   t,
 } from "@zack/i18n";
+import { readerZone } from "../i18n/zone";
 
 export const DAY = 86_400_000;
 
@@ -91,5 +92,11 @@ export function shortDate(
     : formatDayMonthYear(language, date);
 }
 
+/** 14:30 on the reader's clock, also on a page the server renders. */
 export const clockTime = (at: string | Date, language: Language) =>
-  formatClock(language, toDate(at));
+  formatDate(language, toDate(at), {
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23",
+    timeZone: readerZone(),
+  });

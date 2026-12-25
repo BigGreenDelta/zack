@@ -255,3 +255,34 @@ it("tells of what an own agent took from one conversation once, by its title", a
     .filter((line) => line.includes("Hafenblick"));
   expect(lines).toEqual([`• ${line(3)}`]);
 });
+
+it("sends no message for the page suggestions of a bulk import", async () => {
+  for (const slug of ["regal", "lager"])
+    await callOp(as(jp), "doc.create", { slug, title: `Seite ${slug}` });
+  const before = slack.replies("UJP").length;
+  await callOp(as(leo), "doc.import", {
+    label: "Ordner",
+    standSuggestions: ["regal", "lager"].map((doc) => ({
+      doc,
+      standMd: "Neu sortiert.",
+    })),
+  });
+  await scanAndDeliver();
+  expect(slack.replies("UJP")).toHaveLength(before);
+  // The cards are there, and a suggestion made by hand is still told of.
+  const cards = (await callOp(as(jp), "inbox.list", {})).filter(
+    (row) => row.meta?.kind === "doc_suggestions",
+  );
+  expect(cards).toHaveLength(2);
+  await callOp(as(jp), "doc.create", { slug: "ofen", title: "Seite ofen" });
+  await callOp(as(leo), "agent.create", { handle: "scribe" });
+  const [scribe] = await database.db
+    .select()
+    .from(schema.actor)
+    .where(eq(schema.actor.handle, "scribe"));
+  await callOp(as(scribe), "doc.update", { slug: "ofen", title: "Ofen" });
+  await scanAndDeliver();
+  const after = slack.replies("UJP").slice(before);
+  expect(after).toHaveLength(1);
+  expect(after[0].text).toContain("Seite ofen");
+});

@@ -8,6 +8,20 @@
       "when": 1798170512991,
       "tag": "0000_start",
       "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "7",
+      "when": 1798172681514,
+      "tag": "0001_task_fields",
+      "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1798178340596,
+      "tag": "0002_inbox_setting",
+      "breakpoints": true
     }
   ]
 }

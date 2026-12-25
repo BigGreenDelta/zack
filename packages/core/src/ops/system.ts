@@ -129,6 +129,7 @@ import { sweepRoutines } from "./routines.ts";
 import { expireRuns } from "./runs.ts";
 import { searchPassages } from "./search-passages.ts";
 import { sweepSwitchedOff } from "./switched-off.ts";
+import { checkChoicesAfterUndo } from "./task-field-undo.ts";
 import {
   listTasks,
   moveDraft,
@@ -1932,6 +1933,7 @@ const revert = defineOp({
     }
     for (const change of [...event.changes].reverse())
       await ctx.audit.reverse(change, ctx.actor.kind);
+    await checkChoicesAfterUndo(ctx, event.changes);
     // A page's links come from its text and its accepted Verlauf entries.
     const linkedDocs = new Set<string>();
     const unarchivedDocs = new Set<string>();

@@ -59,7 +59,12 @@ export function Menu({
       <Base.Trigger render={trigger} aria-label={label} />
       <Base.Portal>
         <Base.Positioner sideOffset={8} align={align} className="z-50">
-          <Base.Popup className={cx(popupSurface, "min-w-56 p-1.5")}>
+          <Base.Popup
+            className={cx(
+              popupSurface,
+              "max-h-(--available-height) min-w-56 overflow-y-auto p-1.5",
+            )}
+          >
             {items.map((item, index) =>
               item === "separator" ? (
                 <Base.Separator

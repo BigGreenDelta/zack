@@ -1,3 +1,8 @@
+import {
+  type FieldSearch,
+  parseFieldSearch,
+  toFieldFilter,
+} from "../fields/filters";
 import type { PlainKey } from "../i18n";
 import {
   openStatuses,
@@ -27,7 +32,7 @@ export type AlleSearch = {
   blockiert?: true;
   /** Order of the list; absent = by priority. */
   ordnung?: Sort;
-};
+} & FieldSearch;
 
 export type Origin = "mensch" | "agent";
 export type Sort = "prio" | "faellig" | "geaendert";
@@ -70,6 +75,7 @@ export function parseAlleSearch(search: Record<string, unknown>): AlleSearch {
     blockiert:
       search.blockiert === true || search.blockiert === "1" ? true : undefined,
     ordnung: pick(search.ordnung, sorts),
+    ...parseFieldSearch(search),
   };
   if (result.projekt) result.ebene = undefined;
   return Object.fromEntries(
@@ -88,6 +94,9 @@ export const filterKeys = [
   "urheber",
   "blockiert",
   "ordnung",
+  "felder",
+  "feldsort",
+  "absteigend",
 ] as const satisfies readonly (keyof AlleSearch)[];
 
 /** The `task.list` input for a set of filters. */
@@ -115,6 +124,7 @@ export function toTaskFilter(search: AlleSearch): TaskFilter {
                 : "priority",
         }
       : {}),
+    ...toFieldFilter(search),
     statuses:
       search.status === "alle"
         ? [...openStatuses, "done"]

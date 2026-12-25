@@ -43,6 +43,7 @@ End-to-end checks against a running development server:
 scripts/smoke.sh              # REST, CLI and MCP
 bun scripts/slack-replay.ts   # the main Slack conversations against a fake Slack API
 PW=/path/to/playwright node --env-file=.env scripts/test-web-push.cjs   # Web Push in Chromium
+scripts/smoke-smtp.sh zack    # SMTP delivery of a built image against Mailpit in Docker
 ```
 
 ## Web and desktop parity

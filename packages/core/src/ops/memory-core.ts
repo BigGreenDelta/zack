@@ -29,6 +29,8 @@ import { dayAt, localDateTime, midnight, timezone } from "../time/calendar.ts";
 import type { OpContext, RunContext } from "./define.ts";
 import { checkText, getProject, getTask, stamp, title } from "./fields.ts";
 import { memoryVisibility } from "./memory-visibility.ts";
+import { cardForSuggestion, settleSuggestionsCard } from "./page-notices.ts";
+import { shownChange } from "./suggestion-changes.ts";
 import {
   awaitingDecision,
   type TaskDecision,
@@ -649,6 +651,7 @@ export async function createDocSuggestion(
     importId: options.importId ?? null,
     correction: options.correction ?? null,
   });
+  const atOnce = await cardForSuggestion(ctx, doc, suggestion);
   const [recipient] = await ctx.db
     .select({ handle: s.actor.handle })
     .from(s.actor)
@@ -658,7 +661,7 @@ export async function createDocSuggestion(
     suggested: true as const,
     suggestionId: suggestion.id,
     recipient: recipient?.handle ?? null,
-    message: `Stored as a suggestion for @${recipient?.handle ?? "owner"}; it shows on the page and in their daily digest.`,
+    message: `Stored as a suggestion for @${recipient?.handle ?? "owner"}; it shows on the page and in their ${atOnce ? "Inbox" : "daily digest"}.`,
   };
 }
 
@@ -667,6 +670,8 @@ export async function resolveDocSuggestion(
   ctx: RunContext,
   suggestion: typeof s.docSuggestion.$inferSelect,
   apply: boolean,
+  /** The difference the person was shown (suggestion.preview). */
+  shown?: string,
 ) {
   if (suggestion.recipientId !== ctx.actor.id)
     forbidden("This suggestion belongs to another person's inbox.");
@@ -683,7 +688,12 @@ export async function resolveDocSuggestion(
     const fields = patchFields.filter((key) =>
       Object.hasOwn(suggestion.base, key),
     );
-    if (
+    if (shown !== undefined) {
+      if (shown !== shownChange(doc, suggestion))
+        conflict(
+          "The page changed after this difference was shown. Look at it again.",
+        );
+    } else if (
       fields.some(
         (key) =>
           JSON.stringify(doc[key] ?? null) !==
@@ -820,11 +830,13 @@ export async function resolveDocSuggestion(
     }
     await syncDocLinks(ctx, updated.id);
   }
-  return ctx.audit.update("doc_suggestion", suggestion, {
+  const resolved = await ctx.audit.update("doc_suggestion", suggestion, {
     resolvedAt: stamp(ctx),
     resolvedBy: ctx.actor.id,
     resolution: apply ? "applied" : "dismissed",
   });
+  await settleSuggestionsCard(ctx, resolved);
+  return resolved;
 }
 
 // ---- Links ----

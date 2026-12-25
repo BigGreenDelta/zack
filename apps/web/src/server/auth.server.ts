@@ -34,6 +34,7 @@ import {
   writeTransaction,
 } from "@zack/core";
 import { accessLevels, levelScope } from "@zack/core/access";
+import { pageAddress } from "@zack/core/page-addresses";
 import { APIError, betterAuth } from "better-auth";
 import { drizzleAdapter } from "better-auth/adapters/drizzle";
 import { createAuthMiddleware } from "better-auth/api";
@@ -57,6 +58,7 @@ import {
 import { dropClientGrants } from "./grants.server";
 import { MailError, sendSignIn } from "./mail.server";
 import { getRuntime } from "./runtime.server";
+import { mailSetupProblem } from "./smtp.server";
 
 const allowed = (env: string | undefined) =>
   new Set(
@@ -130,7 +132,7 @@ export const safeNext = (next: string | null | undefined) =>
 /** Mailed links never carry an agent's request: the server keeps it. */
 const plainNext = (next: string | null | undefined) => {
   const path = safeNext(next);
-  return /^\/(verbinden|api)\b/.test(path) ? "/" : path;
+  return /^\/(verbinden|connect|api)\b/.test(path) ? "/" : path;
 };
 /**
  * An agent's request that waits on a sign-in, kept with the challenge and
@@ -594,10 +596,8 @@ function createAuth(
     (development ? "http://localhost:4310" : undefined);
   if (!secret || !baseURL)
     throw new Error("BETTER_AUTH_SECRET and BETTER_AUTH_URL are required.");
-  if (!development && !(process.env.RESEND_API_KEY && process.env.RESEND_FROM))
-    console.warn(
-      "Zack cannot send login codes: set RESEND_API_KEY and RESEND_FROM.",
-    );
+  const mailProblem = development ? null : mailSetupProblem();
+  if (mailProblem) console.warn(`Zack cannot send login codes: ${mailProblem}`);
   const auth = betterAuth({
     appName: "Zack",
     secret,
@@ -901,7 +901,7 @@ function createAuth(
         expiresIn: "10m",
         interval: "5s",
         userCodeLength: 8,
-        verificationUri: "/verbinden",
+        verificationUri: pageAddress("/verbinden"),
       }),
       ...(readOnly ? [] : [tanstackStartCookies()]),
     ],

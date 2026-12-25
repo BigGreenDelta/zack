@@ -36,6 +36,12 @@ it("prints the advertised npm command without replacing npm's installed bundle",
       updated: false,
       command: `npm install -g '${origin}/cli/zack-${version}.tgz'`,
     });
+    // zack connect asks like this: its output tells agents to run what it prints.
+    const declined = await update(origin, undefined, false, async () => false);
+    expect(declined.command).toBeUndefined();
+    expect(declined.note).toContain(version);
+    expect(declined.note).toContain("A person can run `zack update`");
+    expect(declined.note).not.toContain("npm");
     await writeFile(
       join(packageDir, "package.json"),
       JSON.stringify({
@@ -44,7 +50,7 @@ it("prints the advertised npm command without replacing npm's installed bundle",
       }),
     );
     expect((await update(origin)).command).toBeUndefined();
-    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(fetch).toHaveBeenCalledTimes(3);
     expect(await readFile(executable, "utf8")).toBe("npm's current bytes");
   } finally {
     process.argv[1] = previous;

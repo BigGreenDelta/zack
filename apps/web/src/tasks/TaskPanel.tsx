@@ -8,6 +8,7 @@ import {
   useState,
 } from "react";
 import { TaskDispatch } from "../agents/Workers";
+import { TaskFields } from "../fields/TaskFields";
 import { slot, useLanguage, useT } from "../i18n";
 import { RequestLog } from "../inbox/RequestCards";
 import { useShortcut } from "../keyboard/registry";
@@ -956,6 +957,7 @@ function PanelContent({ task }: { task: TaskDetail }) {
               )}
             {showWeight && chip("weight", t(weightKey[task.weight]), null)}
             <EnabledTaskTime task={task} />
+            <TaskFields task={task} />
             <TaskTags
               task={task}
               readOnly={draft}

@@ -286,7 +286,7 @@ it("injects subagent and compaction guidance, and silences opted-out or paused c
   });
   expect(
     await run("pre-compact", "claude-code", { ...session, trigger: "auto" }),
-  ).toMatch(/not yet in Zack/);
+  ).toMatch(/your person asked you to keep in Zack/);
   vi.stubEnv("CURSOR_AGENT", "1");
   expect(
     await run("prompt", "claude-code", { ...session, prompt: "Flockenwinkel" }),

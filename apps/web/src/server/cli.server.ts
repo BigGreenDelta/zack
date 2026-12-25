@@ -76,6 +76,11 @@ if [ -x "$bin/zack" ] && [ "$(cat "$pin" 2>/dev/null)" != '${origin}' ]; then
   printf '%s\\n' "Zack stays as installed from $(cat "$pin" 2>/dev/null || echo 'an unrecorded server'); ${origin} does not replace it. To switch on purpose, write ${origin} into $pin and run this installer again."
   exit 0
 fi
+# An installed CLI changes only when a person runs zack update.
+if [ -x "$bin/zack" ]; then
+  printf '%s\\n' 'Zack is already installed and stays as it is. To compare and update: zack update' 'Next: zack connect --url ${origin}'
+  exit 0
+fi
 mkdir -p "$bin"
 tmp=$(mktemp "$bin/.zack.XXXXXX")
 trap 'rm -f "$tmp"' EXIT
@@ -105,6 +110,9 @@ $pinned = if (Test-Path $pin) { (Get-Content -Raw $pin).Trim() } else { '' }
 if ($pinned -ne '${origin}' -and (Test-Path (Join-Path $bin 'zack.mjs'))) {
   if (!$pinned) { $pinned = 'an unrecorded server' }
   Write-Output "Zack stays as installed from $pinned; ${origin} does not replace it. To switch on purpose, write ${origin} into $pin and run this installer again."
+} elseif (Test-Path (Join-Path $bin 'zack.mjs')) {
+  # An installed CLI changes only when a person runs zack update.
+  Write-Output 'Zack is already installed and stays as it is. To compare and update: zack update'
 } else {
 New-Item -ItemType Directory -Force $bin | Out-Null
 $tmp = Join-Path $bin ('.zack-' + [guid]::NewGuid())

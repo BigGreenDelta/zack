@@ -154,7 +154,7 @@ function builtIn(input: ManualInput) {
       ? '`zack doc remember --doc <slug> --kind learning --text "…" --source "…"` (or decision, correction, note)'
       : '`zack doc edit <slug> --old "…" --new "…"`';
     holds.push(
-      `- Wiki pages per project, customer, person and way of working: ${read}, ${write}.`,
+      `- Wiki per project, customer, person, way of working: ${read}, ${write}${has("doc.report") ? "; gaps: `doc.report`" : ""}.`,
     );
   }
   if (has("timeline.add"))
@@ -163,7 +163,7 @@ function builtIn(input: ManualInput) {
     );
   if (has("timeline.add") && has("timeline.list"))
     holds.push(
-      '- On request, report a Zack problem to the team: `zack timeline add --kind feedback --title "<problem>" --body "<expected vs actual>"`. No logs or private data. Review: `zack timeline list --kind feedback`.',
+      '- On request, report a Zack problem: `zack timeline add --kind feedback --title "<problem>" --body "<expected vs actual>"`. No logs or private data. Review: `zack timeline list --kind feedback`.',
     );
   holds.push(
     `- \`zack search "<words or a question>"\`: check dates and sources, retry empty results with project terms, then tasks, projects${wiki ? ", pages" : ""}, people, timeline; \`zack search "@name"\`: who works on what.`,
@@ -191,7 +191,7 @@ function builtIn(input: ManualInput) {
     "- Search before answering about the team or creating work. Check `similar` when a create returns close open matches.",
     `- ${taskRule}`,
     `- ${questionRule}`,
-    "- Record only what the next person needs:",
+    "- Record only what your person or task asks for; no local files:",
     wiki
       ? "  - facts and decisions → their page. Propose changes to others’ pages, fixed pages, playbooks and fuer-agenten."
       : `  - a fact or someone's decision → ${page}, naming who said it.`,
@@ -223,7 +223,7 @@ function builtIn(input: ManualInput) {
   return [
     `# Zack manual: you are ${self}${person} · ${stamp(input.now, input.tz)}`,
     "",
-    "Zack is this team's shared memory and division of work. You and whoever comes next start each session without memory; what is in Zack carries over. Look things up there and leave it more complete.",
+    "Zack is this team's shared memory and division of work. You and whoever comes next start each session without memory; what is in Zack carries over. Look things up there.",
     "",
     ...(input.maintenance ? [input.maintenance, ""] : []),
     "## What Zack holds",

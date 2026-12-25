@@ -5,6 +5,7 @@ import { fieldLimits } from "@zack/core/text-limits";
 import { useState } from "react";
 import { AutonomyLabel } from "../agents/Autonomy";
 import { type PlainKey, useFormat, useLanguage, useT } from "../i18n";
+import { readerZone } from "../i18n/zone";
 import { errorText, op, opQuery } from "../lib/api";
 import { useActors, useMe } from "../shell/data";
 import { Button } from "../ui/Button";
@@ -13,7 +14,9 @@ import { HandoffThread } from "./HandoffThread";
 const dateTime: Intl.DateTimeFormatOptions = {
   dateStyle: "short",
   timeStyle: "short",
-  timeZone: "Europe/Berlin",
+  get timeZone() {
+    return readerZone();
+  },
 };
 
 /** A hand-over's state, as the log names it. */

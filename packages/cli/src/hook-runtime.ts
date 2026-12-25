@@ -38,7 +38,7 @@ const automated =
   /^\s*(?:<task-notification\b|<teammate-message\b|Another Claude session sent a message:|Zack checkpoint:)/u;
 const firstPrompt = "Zack: check relevant team context before guessing.";
 const compact =
-  'This session was just compacted. If the summary lists anything "not yet in Zack", write it now.';
+  "This session was just compacted. If the summary lists anything your person asked you to keep in Zack, write it now.";
 const digest = (text: string) =>
   createHash("sha256").update(text).digest("hex");
 export const hookCache = () => join(homedir(), ".cache", "zack", profile());
@@ -394,7 +394,7 @@ async function checkpoint(
   const close = (await headless(harness, path))
     ? "End with your answer to the person again, complete and unchanged."
     : "If nothing belongs there, stop without a reply.";
-  return `Zack checkpoint: if the person's decision or correction matters later, record it once on its existing page with the source. No task or follow-up question is needed. ${close}`;
+  return `Zack checkpoint: if your person asked you to keep this in Zack, record it once on its existing page with the source. Otherwise do not write it there. No task or follow-up question is needed. ${close}`;
 }
 
 /**
@@ -505,9 +505,9 @@ export async function runHook(
       );
     } else if (event === "pre-compact") {
       text =
-        'In the summary keep the Zack tasks this session works on and their state. Mark anything learned or decided that still needs recording as "not yet in Zack".';
+        "In the summary keep the Zack tasks this session works on and their state. Mark anything your person asked you to keep in Zack that is not there yet.";
     } else if (event === "subagent-start") {
-      text = `You are helping @${identity.handle}${cache.task ? ` with ${cache.task}` : ""}. Look things up in Zack (zack search) before guessing. Put findings in your final answer for the parent to record. If given your own Zack task, work it as a full session.`;
+      text = `You are helping @${identity.handle}${cache.task ? ` with ${cache.task}` : ""}. Look things up in Zack (zack search) before guessing. Put findings in your final answer. If given your own Zack task, work it as a full session.`;
     }
     if (
       !process.env.ZACK_MANAGED_RUN &&

@@ -8,13 +8,14 @@ import { useNavigate } from "@tanstack/react-router";
 import { formatDate, type Language, t as translate } from "@zack/i18n";
 import { memo, useMemo, useState } from "react";
 import { type PlainKey, useLanguage, useT } from "../i18n";
+import { readerZone } from "../i18n/zone";
 import { errorText, op, opQuery } from "../lib/api";
 import { useTaskIndex } from "../projects/data";
 import { clockTime, toDate } from "../projects/time";
 import { useAreaOn } from "../shell/areas";
 import { useActors, useMe, useProjects } from "../shell/data";
 import { useOpenTask } from "../shell/shell-state";
-import { isoDate } from "../tasks/model";
+import { localDate, plusDays } from "../time/model";
 import { Avatar } from "../ui/Avatar";
 import { Button } from "../ui/Button";
 import { cx } from "../ui/cx";
@@ -44,16 +45,16 @@ const viaKey: Record<string, PlainKey> = {
   system: "webHistory.viaSystem",
 };
 
-function dayLabel(day: string, now: Date, language: Language) {
-  if (day === isoDate(now)) return translate(language, "dates.today");
-  const yesterday = new Date(now);
-  yesterday.setDate(now.getDate() - 1);
-  if (day === isoDate(yesterday)) return translate(language, "dates.yesterday");
+export function dayLabel(day: string, now: Date, language: Language) {
+  const today = localDate(now, readerZone());
+  if (day === today) return translate(language, "dates.today");
+  if (day === plusDays(today, -1))
+    return translate(language, "dates.yesterday");
   const date = new Date(`${day}T12:00:00`);
   return formatDate(
     language,
     date,
-    date.getFullYear() === now.getFullYear()
+    day.slice(0, 4) === today.slice(0, 4)
       ? { weekday: "short", day: "numeric", month: "short" }
       : { day: "numeric", month: "short", year: "numeric" },
   );
@@ -390,7 +391,7 @@ export function HistoryFeed(filters: HistoryFilters) {
   const days = useMemo(() => {
     const groups = new Map<string, HistoryEvent[]>();
     for (const event of events) {
-      const day = isoDate(toDate(event.at));
+      const day = localDate(toDate(event.at), readerZone());
       groups.set(day, [...(groups.get(day) ?? []), event]);
     }
     return [...groups];

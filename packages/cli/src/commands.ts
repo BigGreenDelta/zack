@@ -101,6 +101,13 @@ function decode(schema: Field, value: string) {
     if (!hasType(schema, "string"))
       throw new Usage(`Expected a number, got "${value}".`);
   }
+  if (fieldType(schema).type === "object") {
+    try {
+      return JSON.parse(value);
+    } catch {
+      throw new Usage(`Expected a JSON object, got "${value}".`);
+    }
+  }
   return value;
 }
 

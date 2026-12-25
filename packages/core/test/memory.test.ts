@@ -207,6 +207,11 @@ describe("the human click is the rule", () => {
         expect(
           callOp(a, "doc.pin", { slug, pinned: true }),
         ).resolves.toBeTruthy(),
+      // A report is a card for the owner; the page stays as it is.
+      "doc.report": () =>
+        expect(
+          callOp(a, "doc.report", { doc: slug, text: "Der Brennplan fehlt." }),
+        ).resolves.toMatchObject({ recipient: owner.handle, count: 1 }),
       "doc.playbook": () =>
         expect(
           callOp(a, "doc.playbook", { slug, project: "flockentakt" }),

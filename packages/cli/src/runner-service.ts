@@ -15,6 +15,7 @@ import { withConnectLock } from "./connect-ledger.ts";
 import { desktopChecks, desktopPausedPath } from "./desktop-runner.ts";
 import { mkdir, rm, writeFile } from "./home-fs.ts";
 import type { RunnerStatus } from "./managed-runner.ts";
+import { requireWorkerContainer } from "./runner-container.ts";
 import { runnerConfig, serviceStatePath, workerHome } from "./worker-config.ts";
 
 const exec = promisify(execFile);
@@ -47,6 +48,7 @@ const environment = (): Record<string, string> =>
       "XDG_STATE_HOME",
       "ZACK_RUNNER_CONFIG",
       "NODE_EXTRA_CA_CERTS",
+      "ZACK_RUNNER_CONTAINER",
     ]
       .flatMap((key) => (process.env[key] ? [[key, process.env[key]]] : []))
       .concat([["ZACK_PROFILE", profile()]]),
@@ -128,6 +130,37 @@ async function managerStatus(signal?: AbortSignal) {
 
 export async function runnerInstalled() {
   return (await readJson(receiptPath()))?.installed === true;
+}
+
+/**
+ * A service that an earlier version left behind. Its setup wrote a receipt
+ * before the service and marked it installed after, so either one counts.
+ */
+export async function runnerLeft() {
+  if (await readJson(receiptPath())) return true;
+  const path =
+    process.platform === "darwin"
+      ? plistPath()
+      : join(systemdDirectory(), unit());
+  return stat(path).then(
+    () => true,
+    () => false,
+  );
+}
+
+/** What `zack connect` says about the worker, which it never sets up. */
+export async function connectedRunner() {
+  if (!(await runnerLeft()))
+    return {
+      state: "skipped" as const,
+      detail:
+        "Off. No background worker runs on this computer; assigned tasks wait until your human starts a session.",
+    };
+  const command = `zack ${profile() === "default" ? "" : `--profile ${profile()} `}runner remove`;
+  return {
+    state: "installed" as const,
+    detail: `A worker service is still installed on this computer, and a worker it started earlier may still be running. \`${command}\` stops and deletes it.`,
+  };
 }
 
 export async function inspectRunner(signal?: AbortSignal) {
@@ -381,6 +414,7 @@ export async function manageRunner(
   }
   if (action !== "install")
     throw new Usage("Use zack runner install, remove, status or start.");
+  requireWorkerContainer();
   if (
     !saved &&
     (process.env.ZACK_TOKEN ||

@@ -488,6 +488,10 @@ export function formatResult(
         data.plannedOn && `Planned: ${data.plannedOn}`,
         data.dueOn && `Due: ${data.dueOn}`,
         data.project && `Project: ${data.project}`,
+        isRecord(data.customFields) &&
+          `Fields: ${Object.entries(data.customFields)
+            .map(([key, value]) => `${key}: ${value ?? "not set"}`)
+            .join(" · ")}`,
         decisionLine(data.decision),
         data.answer && `Answer: ${data.answer}`,
         data.blocker && `Blocker: ${data.blocker}`,

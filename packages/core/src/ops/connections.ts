@@ -916,7 +916,7 @@ export async function disconnect(
     .from(s.actor)
     .where(eq(s.actor.id, connection.ownerId));
   if (owner?.userId)
-    await grants(ctx).revoke(connection.clientId, owner.userId);
+    await grants(ctx).revoke(connection.clientId, owner.userId, ctx.db);
 }
 
 const revoke = defineOp({
@@ -1270,7 +1270,11 @@ export async function redeemPairing(
         if (current && !current.revokedAt) await disconnect(ctx, current);
         // Tokens minted before a replay or revocation landed end too.
         else if (owner.userId)
-          await grants(ctx).revoke(result.connection.clientId, owner.userId);
+          await grants(ctx).revoke(
+            result.connection.clientId,
+            owner.userId,
+            db,
+          );
         await audit.flush(
           "Ended a connection whose tokens were not handed out",
         );

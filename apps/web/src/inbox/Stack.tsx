@@ -345,7 +345,7 @@ export function Stack({
     return () => publishTop(null);
   }, [topKey]);
 
-  const detailOpen = !!head && detail === head.key;
+  const detailOpen = !!head && (!!head.unfolded || detail === head.key);
   const root = useRef<HTMLDivElement>(null);
   const replyEls = useRef(
     new Map<number, HTMLInputElement | HTMLButtonElement>(),
@@ -725,6 +725,7 @@ export function Stack({
   };
 
   const toggleDetail = (card: Card) => {
+    if (card.unfolded) return;
     if (card.detail) setDetail((open) => (open === card.key ? null : card.key));
     else card.open?.();
   };

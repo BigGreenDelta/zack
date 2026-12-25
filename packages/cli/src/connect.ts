@@ -1,9 +1,9 @@
-import { execFile, spawn } from "node:child_process";
+import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { access, stat } from "node:fs/promises";
+import { stat } from "node:fs/promises";
 import { hostname } from "node:os";
 import { join } from "node:path";
-import { isDeepStrictEqual, promisify } from "node:util";
+import { isDeepStrictEqual } from "node:util";
 import { capabilityLimit } from "@zack/core/access";
 import { isPairingCode, pairingRelayFallback } from "@zack/core/pairing";
 import { parseStart } from "@zack/core/start";
@@ -12,7 +12,6 @@ import {
   type Credentials,
   fetchApi,
   getCredentials,
-  getManifest,
   invoke,
   normalizeUrl,
   type OAuthTokens,
@@ -27,11 +26,7 @@ import {
 } from "./client.ts";
 import { Usage } from "./commands.ts";
 import { bridgeCommand } from "./connect-harnesses.ts";
-import {
-  installConnection,
-  localMemoryInventory,
-  observeWake,
-} from "./connect-install.ts";
+import { installConnection, observeWake } from "./connect-install.ts";
 import {
   readConnectLedger,
   saveConnectLedger,
@@ -48,12 +43,7 @@ import {
 } from "./hook-events.ts";
 import { KeychainUnavailable } from "./keychain.ts";
 import { update } from "./local.ts";
-import {
-  inspectRunner,
-  linuxServiceEnv,
-  manageRunner,
-  runnerInstalled,
-} from "./runner-service.ts";
+import { connectedRunner, runnerInstalled } from "./runner-service.ts";
 
 /**
  * Browser-approved sign-in for agents (OAuth device authorization grant,
@@ -852,15 +842,9 @@ export type ConnectReport = {
   mcp: Awaited<ReturnType<typeof installConnection>>["mcp"];
   changes: string[];
   hooks: Awaited<ReturnType<typeof installConnection>>["hooks"];
-  memory: Awaited<ReturnType<typeof localMemoryInventory>>;
-  memoryOps: string[];
   bridge: Awaited<ReturnType<typeof checkBridge>>;
   capabilities: string[];
-  wakeDelivery?: Record<string, string>;
-  runner: {
-    state: "installed" | "current" | "skipped" | "failed";
-    detail: string;
-  };
+  runner: Awaited<ReturnType<typeof connectedRunner>>;
   prime: unknown;
   start?: { start: string; label: string; op: string; result: unknown };
 };
@@ -947,91 +931,11 @@ export async function reportHooks(
   }).catch(() => false));
 }
 
-/**
- * A person's own computer, where a background runner makes sense: not CI,
- * not a container or cloud workspace, and a service manager for this user.
- */
-export async function ownMachine(env = process.env) {
-  if (
-    env.CI ||
-    env.CODESPACES ||
-    env.GITPOD_WORKSPACE_ID ||
-    env.REMOTE_CONTAINERS ||
-    env.DEVCONTAINER ||
-    env.KUBERNETES_SERVICE_HOST
-  )
-    return false;
-  const exists = (path: string) =>
-    access(path).then(
-      () => true,
-      () => false,
-    );
-  if ((await exists("/.dockerenv")) || (await exists("/run/.containerenv")))
-    return false;
-  if (process.platform === "linux") {
-    const service = await linuxServiceEnv(env);
-    return !!(service.XDG_RUNTIME_DIR || service.DBUS_SESSION_BUS_ADDRESS);
-  }
-  return process.platform === "darwin" || process.platform === "win32";
-}
-
-/**
- * Sets up the runner so that a task assigned to this agent starts by
- * itself. Never asks: an agent cannot answer a yes/no prompt, and zero
- * steps after pasting is the rule. `--no-runner` or ZACK_RUNNER=off skip it.
- */
-async function setUpRunner(
-  wanted: boolean,
-  origin: string,
-  budget?: SetupBudget,
-): Promise<ConnectReport["runner"]> {
-  if (!wanted || process.env.ZACK_RUNNER === "off")
-    return {
-      state: "skipped",
-      detail: "Skipped (--no-runner or ZACK_RUNNER=off).",
-    };
-  if (!(await ownMachine()))
-    return {
-      state: "skipped",
-      detail: "Not a personal computer (CI, container or no user session).",
-    };
-  try {
-    return await withConnectLock(async () => {
-      const ledger = await readConnectLedger();
-      if (
-        !ledger ||
-        ledger.profile !== profile() ||
-        ledger.identity.url !== origin
-      )
-        throw new Error("Connect setup changed.");
-      const status = await inspectRunner(budget?.signal);
-      if (status?.installed)
-        return { state: "current" as const, detail: "Already installed." };
-      ledger.runnerProfiles = [
-        ...new Set([...(ledger.runnerProfiles ?? []), profile()]),
-      ];
-      await saveConnectLedger(ledger);
-      await manageRunner("install", { origin, ...budget });
-      return {
-        state: "installed" as const,
-        detail:
-          "Tasks assigned to this agent start by themselves (one at a time).",
-      };
-    }, budget?.deadline);
-  } catch (error) {
-    return {
-      state: "failed",
-      detail: error instanceof Error ? error.message : String(error),
-    };
-  }
-}
-
 /** After approval: update, skills, MCP registration, verification, prime. */
 export async function finishConnect(
   connected: Extract<LoginResult, { state: "connected" }>,
   options: {
     start?: string;
-    runner?: boolean;
     approval?: string;
     budget?: SetupBudget;
   } = {},
@@ -1045,16 +949,12 @@ export async function finishConnect(
     credentials.cacheKey === `${profile()}:${current.oauth?.clientId}`;
   const ownsOptions = ownsProfile(saved);
   const cli: ConnectReport["cli"] = { version: embeddedVersion };
-  let replaced = false;
-  const updateCli = async () => {
+  // Connecting never replaces the CLI; it says when the server has another one.
+  const checkCli = async () => {
     signal?.throwIfAborted();
     try {
-      const result = await update(url, signal);
-      replaced = result.updated;
-      cli.version = result.version;
+      const result = await update(url, signal, false, async () => false);
       if (result.note) cli.note = result.note;
-      else if (result.command) cli.note = `Update with: ${result.command}`;
-      else if (result.updated) cli.note = `Updated to ${result.version}.`;
     } catch (error) {
       cli.note =
         error instanceof Usage
@@ -1065,11 +965,10 @@ export async function finishConnect(
     }
     signal?.throwIfAborted();
   };
-  if (!options.approval) await updateCli();
+  if (!options.approval) await checkCli();
   signal?.throwIfAborted();
   const harnesses = await detectHarnesses(signal);
   signal?.throwIfAborted();
-  const memory = await localMemoryInventory();
   const people = actor.ownerId
     ? await invoke(credentials, "actor.list", { kind: "human" }).catch(
         () => null,
@@ -1085,45 +984,18 @@ export async function finishConnect(
       const current = await readProfile();
       if (!ownsProfile(current) || current.approvedCode !== options.approval)
         throw new SetupSuperseded();
-      await updateCli();
+      await checkCli();
     }
     const identity = {
       url,
       handle: actor.handle,
       person: typeof person === "string" ? person : undefined,
     };
-    if (!replaced)
-      return installConnection(identity, harnesses, { signal, deadline });
-    // The parent retains its profile lock and cancellation deadline across the handover.
-    const { stdout } = await promisify(execFile)(
-      process.execPath,
-      [
-        process.argv[1],
-        "__zack-install-connection",
-        JSON.stringify({ identity, harnesses, deadline }),
-        "--profile",
-        profile(),
-      ],
-      { signal },
-    );
-    return JSON.parse(stdout);
+    return installConnection(identity, harnesses, { signal, deadline });
   };
   const { skills, mcp, changes, hooks } = options.approval
     ? await withProfileLock(install, deadline)
     : await install();
-  const memoryOps = memory.length
-    ? (await getManifest(credentials).catch(() => []))
-        .map(({ name }) => name)
-        .filter((name) =>
-          [
-            "doc.get",
-            "doc.update",
-            "doc.import",
-            "doc.remember",
-            "search",
-          ].includes(name),
-        )
-    : [];
   signal?.throwIfAborted();
   const checked = await checkBridge(5_000, true, signal);
   signal?.throwIfAborted();
@@ -1133,20 +1005,14 @@ export async function finishConnect(
     harnesses,
     ownsOptions ? saved.can : undefined,
   );
-  const runner = await setUpRunner(options.runner ?? true, url, options.budget);
   await withConnectLock(async () => {
     const ledger = await readConnectLedger();
     if (ledger && ledger.profile === profile() && ledger.identity.url === url) {
-      ledger.runnerExpected = runner.state !== "skipped";
+      ledger.runnerExpected = false;
       await saveConnectLedger(ledger);
     }
   }, deadline);
   await reportHooks(credentials, actor, hooks);
-  signal?.throwIfAborted();
-  if (runner.state === "installed" || runner.state === "current") {
-    runner.detail +=
-      " Managed request wakes require the runner and harness to use the same saved agent connection. A named runner profile or ZACK_TOKEN_FILE can leave the run waiting. Use the same default saved connection for both.";
-  }
   signal?.throwIfAborted();
   const prime = await invoke(credentials, "prime", { since: "last" }).catch(
     (error) => ({ error: error instanceof Error ? error.message : error }),
@@ -1191,22 +1057,10 @@ export async function finishConnect(
     skills,
     mcp,
     changes,
-    wakeDelivery: {
-      "claude-code":
-        "Open terminal through the idle hook; background conversation resume when unavailable.",
-      codex:
-        "Open terminal through the local daemon; background resume when unavailable.",
-      gemini: "Background resume; reopen the conversation to inspect it.",
-      cursor: "Background resume; reopen the conversation to inspect it.",
-      antigravity: "Background resume when supported by the installed version.",
-      t3: "A new turn in the registered T3 thread.",
-    },
     hooks,
-    memory,
-    memoryOps,
     bridge: checked,
     capabilities,
-    runner,
+    runner: await connectedRunner(),
     prime,
     start: start ? { ...start, result: startResult } : undefined,
   };
@@ -1225,8 +1079,7 @@ export const connectFlags = (args: string[]) => {
     start?: string;
     can: string[];
     code?: string;
-    runner: boolean;
-  } = { restart: false, can: [], runner: true };
+  } = { restart: false, can: [] };
   for (let i = 0; i < args.length; i++) {
     const [flag, inline] = args[i].split(/=(.*)/s, 2);
     const value = () => {
@@ -1268,7 +1121,8 @@ export const connectFlags = (args: string[]) => {
       if (flag === "--resume") options.resume = code;
       else options.finish = code;
     } else if (flag === "--begin") options.begin = true;
-    else if (flag === "--no-runner") options.runner = false;
+    // Older prompts still carry it; connecting sets up no runner.
+    else if (flag === "--no-runner") continue;
     else throw new Usage(`Unknown option ${flag}.`);
   }
   // The pairing code comes from the environment of this one command, never

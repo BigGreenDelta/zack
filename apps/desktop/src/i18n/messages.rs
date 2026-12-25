@@ -35,7 +35,7 @@ pub fn agents_connect_nothing_connected() -> &'static str { agents_connect_nothi
 pub fn agents_connect_other_ways_in(l: Lang) -> &'static str { match l { Lang::En => "Other ways", Lang::De => "Andere Wege" } }
 pub fn agents_connect_other_ways() -> &'static str { agents_connect_other_ways_in(lang()) }
 #[allow(unused_variables)]
-pub fn agents_connect_prompt_in<T0: std::fmt::Display>(l: Lang, v_origin: T0) -> String { match l { Lang::En => ["Connect to Zack (".to_string(), v_origin.to_string(), "). I’ll approve once in my browser.\nWith a Unix shell, run `curl -fsS ".to_string(), v_origin.to_string(), "/install.sh | sh && ~/.local/bin/zack connect --url ".to_string(), v_origin.to_string(), " --begin --wait 0`.\nIf Zack prints an approval link, show it to me immediately in a progress message. Stay in the same turn and run the continuation Zack prints using `~/.local/bin/zack`. Keep its profile, URL and approval code. Follow each new command Zack prints. For short shell timeouts, add `--wait 0` to the approval check and leave five seconds between checks. After I click, run the printed setup command.\nOn Windows or without a shell, read ".to_string(), v_origin.to_string(), "/setup.md. On my computer, set up the runner too. Never ask me for a password, token or code. Tell me whether you connected. If the link expires, tell me once how to get a new link and stop.".to_string()].concat(), Lang::De => ["Verbinde dich mit Zack (".to_string(), v_origin.to_string(), "). Ich bestätige dich einmal im Browser.\nMit einer Unix-Shell führ `curl -fsS ".to_string(), v_origin.to_string(), "/install.sh | sh && ~/.local/bin/zack connect --url ".to_string(), v_origin.to_string(), " --begin --wait 0` aus.\nWenn Zack einen Bestätigungslink ausgibt, zeig ihn mir sofort in einer Fortschrittsnachricht. Bleib im selben Turn und führ den ausgegebenen Folgebefehl mit `~/.local/bin/zack` aus. Übernimm Profil, URL und Bestätigungscode. Führ jeden neuen Folgebefehl aus, den Zack ausgibt. Bei kurzen Shell-Zeitlimits ergänze `--wait 0` bei der Bestätigungsabfrage und lass fünf Sekunden zwischen Abfragen. Führ nach meinem Klick den ausgegebenen Einrichtungsbefehl aus.\nUnter Windows oder ohne Shell lies ".to_string(), v_origin.to_string(), "/setup.md. Richte auf meinem Rechner auch den Runner ein. Frag nie nach einem Passwort, Token oder Code. Sag mir am Ende, ob die Verbindung steht. Wenn der Link abläuft, sag mir einmal, wie ich einen neuen bekomme, und hör auf.".to_string()].concat() } }
+pub fn agents_connect_prompt_in<T0: std::fmt::Display>(l: Lang, v_origin: T0) -> String { match l { Lang::En => ["Connect to Zack (".to_string(), v_origin.to_string(), "). I’ll approve once in my browser.\nWith a Unix shell, run `curl -fsS ".to_string(), v_origin.to_string(), "/install.sh | sh && ~/.local/bin/zack connect --url ".to_string(), v_origin.to_string(), " --begin --wait 0`.\nIf Zack prints an approval link, show it to me immediately in a progress message. Stay in the same turn and run the continuation Zack prints using `~/.local/bin/zack`. Keep its profile, URL and approval code. Follow each new command Zack prints. For short shell timeouts, add `--wait 0` to the approval check and leave five seconds between checks. After I click, run the printed setup command.\nOn Windows or without a shell, read ".to_string(), v_origin.to_string(), "/setup.md. Never ask me for a password, token or code. Tell me whether you connected. If the link expires, tell me once how to get a new link and stop.".to_string()].concat(), Lang::De => ["Verbinde dich mit Zack (".to_string(), v_origin.to_string(), "). Ich bestätige dich einmal im Browser.\nMit einer Unix-Shell führ `curl -fsS ".to_string(), v_origin.to_string(), "/install.sh | sh && ~/.local/bin/zack connect --url ".to_string(), v_origin.to_string(), " --begin --wait 0` aus.\nWenn Zack einen Bestätigungslink ausgibt, zeig ihn mir sofort in einer Fortschrittsnachricht. Bleib im selben Turn und führ den ausgegebenen Folgebefehl mit `~/.local/bin/zack` aus. Übernimm Profil, URL und Bestätigungscode. Führ jeden neuen Folgebefehl aus, den Zack ausgibt. Bei kurzen Shell-Zeitlimits ergänze `--wait 0` bei der Bestätigungsabfrage und lass fünf Sekunden zwischen Abfragen. Führ nach meinem Klick den ausgegebenen Einrichtungsbefehl aus.\nUnter Windows oder ohne Shell lies ".to_string(), v_origin.to_string(), "/setup.md. Frag nie nach einem Passwort, Token oder Code. Sag mir am Ende, ob die Verbindung steht. Wenn der Link abläuft, sag mir einmal, wie ich einen neuen bekomme, und hör auf.".to_string()].concat() } }
 pub fn agents_connect_prompt<T0: std::fmt::Display>(v_origin: T0) -> String { agents_connect_prompt_in(lang(), v_origin) }
 pub fn agents_connect_quick_hint_in(l: Lang) -> &'static str { match l { Lang::En => "Then sign in once in the browser. In Claude Code: run /mcp and choose zack.", Lang::De => "Danach meldest du dich einmal im Browser an. In Claude Code: /mcp, dann zack wählen." } }
 pub fn agents_connect_quick_hint() -> &'static str { agents_connect_quick_hint_in(lang()) }
@@ -285,7 +285,7 @@ pub fn capture_restored_draft() -> &'static str { capture_restored_draft_in(lang
 #[allow(unused_variables)]
 pub fn capture_routine_created_in<T0: std::fmt::Display>(l: Lang, v_label: T0) -> String { match l { Lang::En => ["Routine created · ".to_string(), v_label.to_string()].concat(), Lang::De => ["Routine angelegt · ".to_string(), v_label.to_string()].concat() } }
 pub fn capture_routine_created<T0: std::fmt::Display>(v_label: T0) -> String { capture_routine_created_in(lang(), v_label) }
-pub fn capture_routine_limits_in(l: Lang) -> &'static str { match l { Lang::En => "Routines don’t have answer options or priorities and can’t go in the backlog", Lang::De => "Routinen haben keine Antwortoptionen, Priorität oder Backlog" } }
+pub fn capture_routine_limits_in(l: Lang) -> &'static str { match l { Lang::En => "Routines don’t have answer options, priorities or custom fields and can’t go in the backlog", Lang::De => "Routinen haben keine Antwortoptionen, Priorität, eigenen Felder oder Backlog" } }
 pub fn capture_routine_limits() -> &'static str { capture_routine_limits_in(lang()) }
 pub fn capture_routine_needs_person_in(l: Lang) -> &'static str { match l { Lang::En => "A routine needs a person", Lang::De => "Eine Routine braucht eine Person" } }
 pub fn capture_routine_needs_person() -> &'static str { capture_routine_needs_person_in(lang()) }
@@ -6119,7 +6119,7 @@ pub fn desktop_runner_no_default_in(l: Lang) -> &'static str { match l { Lang::E
 pub fn desktop_runner_no_default() -> &'static str { desktop_runner_no_default_in(lang()) }
 pub fn desktop_runner_no_harness_in(l: Lang) -> &'static str { match l { Lang::En => "No harness found", Lang::De => "Kein Harness gefunden" } }
 pub fn desktop_runner_no_harness() -> &'static str { desktop_runner_no_harness_in(lang()) }
-pub fn desktop_runner_no_machine_in(l: Lang) -> &'static str { match l { Lang::En => "No connected machine yet. Run zack runner install with the agent account.", Lang::De => "Noch kein Rechner verbunden. Starte zack runner install mit dem Agent-Konto." } }
+pub fn desktop_runner_no_machine_in(l: Lang) -> &'static str { match l { Lang::En => "No connected machine yet. Start the worker container with the agent account.", Lang::De => "Noch kein Rechner verbunden. Starte den Worker-Container mit dem Agent-Konto." } }
 pub fn desktop_runner_no_machine() -> &'static str { desktop_runner_no_machine_in(lang()) }
 pub fn desktop_runner_offline_in(l: Lang) -> &'static str { match l { Lang::En => "Offline", Lang::De => "Offline" } }
 pub fn desktop_runner_offline() -> &'static str { desktop_runner_offline_in(lang()) }
@@ -9097,7 +9097,7 @@ pub fn errors_identifier_taken_in(l: Lang) -> &'static str { match l { Lang::En 
 pub fn errors_identifier_taken() -> &'static str { errors_identifier_taken_in(lang()) }
 pub fn errors_invite_failed_in(l: Lang) -> &'static str { match l { Lang::En => "Couldn’t send the invitation. Try again.", Lang::De => "Die Einladung ließ sich nicht senden. Es wurde nichts gespeichert, versuch es noch mal." } }
 pub fn errors_invite_failed() -> &'static str { errors_invite_failed_in(lang()) }
-pub fn errors_invite_mail_setup_in(l: Lang) -> &'static str { match l { Lang::En => "Email sending needs RESEND_API_KEY and RESEND_FROM.", Lang::De => "Hier ist kein E-Mail-Versand eingerichtet (RESEND_API_KEY, RESEND_FROM)." } }
+pub fn errors_invite_mail_setup_in(l: Lang) -> &'static str { match l { Lang::En => "Email sending needs SMTP_HOST and SMTP_FROM, or RESEND_API_KEY and RESEND_FROM.", Lang::De => "Hier ist kein E-Mail-Versand eingerichtet (SMTP_HOST, SMTP_FROM oder RESEND_API_KEY, RESEND_FROM)." } }
 pub fn errors_invite_mail_setup() -> &'static str { errors_invite_mail_setup_in(lang()) }
 #[allow(unused_variables)]
 pub fn errors_invoice_changed_in<T0: std::fmt::Display>(l: Lang, v_client: T0) -> String { match l { Lang::En => ["Time for ".to_string(), v_client.to_string(), " has changed. Check the invoice again.".to_string()].concat(), Lang::De => ["Für ".to_string(), v_client.to_string(), " ist seitdem Zeit dazugekommen oder hat sich geändert. Sieh dir die Rechnung noch mal an.".to_string()].concat() } }
@@ -9285,6 +9285,174 @@ pub fn errors_upload_failed_in(l: Lang) -> &'static str { match l { Lang::En => 
 pub fn errors_upload_failed() -> &'static str { errors_upload_failed_in(lang()) }
 pub fn errors_use_approval_in(l: Lang) -> &'static str { match l { Lang::En => "The task is waiting for approval. Approve or reject it.", Lang::De => "Die Aufgabe wartet auf Freigabe. Gib sie frei oder lehne sie ab." } }
 pub fn errors_use_approval() -> &'static str { errors_use_approval_in(lang()) }
+#[allow(unused_variables)]
+pub fn fields_actions_for_in<T0: std::fmt::Display>(l: Lang, v_name: T0) -> String { match l { Lang::En => ["Actions for ".to_string(), v_name.to_string()].concat(), Lang::De => ["Aktionen für ".to_string(), v_name.to_string()].concat() } }
+pub fn fields_actions_for<T0: std::fmt::Display>(v_name: T0) -> String { fields_actions_for_in(lang(), v_name) }
+pub fn fields_add_in(l: Lang) -> &'static str { match l { Lang::En => "Add field", Lang::De => "Feld anlegen" } }
+pub fn fields_add() -> &'static str { fields_add_in(lang()) }
+pub fn fields_add_choice_in(l: Lang) -> &'static str { match l { Lang::En => "Add choice", Lang::De => "Option hinzufügen" } }
+pub fn fields_add_choice() -> &'static str { fields_add_choice_in(lang()) }
+pub fn fields_added_in(l: Lang) -> &'static str { match l { Lang::En => "Field added", Lang::De => "Feld angelegt" } }
+pub fn fields_added() -> &'static str { fields_added_in(lang()) }
+pub fn fields_any_value_in(l: Lang) -> &'static str { match l { Lang::En => "Any value", Lang::De => "Jeder Wert" } }
+pub fn fields_any_value() -> &'static str { fields_any_value_in(lang()) }
+pub fn fields_archive_in(l: Lang) -> &'static str { match l { Lang::En => "Archive", Lang::De => "Archivieren" } }
+pub fn fields_archive() -> &'static str { fields_archive_in(lang()) }
+pub fn fields_archived_in(l: Lang) -> &'static str { match l { Lang::En => "Archived", Lang::De => "Archiviert" } }
+pub fn fields_archived() -> &'static str { fields_archived_in(lang()) }
+pub fn fields_archived_hint_in(l: Lang) -> &'static str { match l { Lang::En => "Tasks keep the values and show them again after a restore.", Lang::De => "Aufgaben behalten die Werte und zeigen sie nach dem Wiederherstellen wieder." } }
+pub fn fields_archived_hint() -> &'static str { fields_archived_hint_in(lang()) }
+pub fn fields_archived_toast_in(l: Lang) -> &'static str { match l { Lang::En => "Field archived", Lang::De => "Feld archiviert" } }
+pub fn fields_archived_toast() -> &'static str { fields_archived_toast_in(lang()) }
+pub fn fields_changed_in(l: Lang) -> &'static str { match l { Lang::En => "Field changed", Lang::De => "Feld geändert" } }
+pub fn fields_changed() -> &'static str { fields_changed_in(lang()) }
+#[allow(unused_variables)]
+pub fn fields_choice_number_in<T0: std::fmt::Display>(l: Lang, v_number: T0) -> String { match l { Lang::En => ["Choice ".to_string(), v_number.to_string()].concat(), Lang::De => ["Option ".to_string(), v_number.to_string()].concat() } }
+pub fn fields_choice_number<T0: std::fmt::Display>(v_number: T0) -> String { fields_choice_number_in(lang(), v_number) }
+pub fn fields_choices_in(l: Lang) -> &'static str { match l { Lang::En => "Choices", Lang::De => "Auswahl" } }
+pub fn fields_choices() -> &'static str { fields_choices_in(lang()) }
+pub fn fields_choices_distinct_in(l: Lang) -> &'static str { match l { Lang::En => "Choices must be different from each other.", Lang::De => "Die Optionen müssen sich unterscheiden." } }
+pub fn fields_choices_distinct() -> &'static str { fields_choices_distinct_in(lang()) }
+pub fn fields_choices_missing_in(l: Lang) -> &'static str { match l { Lang::En => "Add at least one choice.", Lang::De => "Füge mindestens eine Option hinzu." } }
+pub fn fields_choices_missing() -> &'static str { fields_choices_missing_in(lang()) }
+pub fn fields_clear_in(l: Lang) -> &'static str { match l { Lang::En => "Clear", Lang::De => "Leeren" } }
+pub fn fields_clear() -> &'static str { fields_clear_in(lang()) }
+pub fn fields_clear_and_save_in(l: Lang) -> &'static str { match l { Lang::En => "Clear on these tasks and save", Lang::De => "Bei diesen Aufgaben leeren und speichern" } }
+pub fn fields_clear_and_save() -> &'static str { fields_clear_and_save_in(lang()) }
+pub fn fields_contains_in(l: Lang) -> &'static str { match l { Lang::En => "Contains …", Lang::De => "Enthält …" } }
+pub fn fields_contains() -> &'static str { fields_contains_in(lang()) }
+#[allow(unused_variables)]
+pub fn fields_count_in(l: Lang, v_count: i64) -> String { match l { Lang::En => [{ if v_count == 0 { ["None".to_string()].concat() } else if v_count.abs() == 1 { [int(l, v_count), " field".to_string()].concat() } else { [int(l, v_count), " fields".to_string()].concat() } }].concat(), Lang::De => [{ if v_count == 0 { ["Keine".to_string()].concat() } else if v_count.abs() == 1 { [int(l, v_count), " Feld".to_string()].concat() } else { [int(l, v_count), " Felder".to_string()].concat() } }].concat() } }
+pub fn fields_count(v_count: i64) -> String { fields_count_in(lang(), v_count) }
+pub fn fields_edit_in(l: Lang) -> &'static str { match l { Lang::En => "Edit", Lang::De => "Bearbeiten" } }
+pub fn fields_edit() -> &'static str { fields_edit_in(lang()) }
+#[allow(unused_variables)]
+pub fn fields_error_in_use_in<T0: std::fmt::Display, T1: std::fmt::Display>(l: Lang, v_choices: T0, v_count: i64, v_tasks: T1) -> String { match l { Lang::En => [{ if v_count.abs() == 1 { [int(l, v_count), " task uses".to_string()].concat() } else { [int(l, v_count), " tasks use".to_string()].concat() } }, " a choice you remove (".to_string(), v_choices.to_string(), "): ".to_string(), v_tasks.to_string()].concat(), Lang::De => [{ if v_count.abs() == 1 { [int(l, v_count), " Aufgabe nutzt".to_string()].concat() } else { [int(l, v_count), " Aufgaben nutzen".to_string()].concat() } }, " eine Option, die du entfernst (".to_string(), v_choices.to_string(), "): ".to_string(), v_tasks.to_string()].concat() } }
+pub fn fields_error_in_use<T0: std::fmt::Display, T1: std::fmt::Display>(v_choices: T0, v_count: i64, v_tasks: T1) -> String { fields_error_in_use_in(lang(), v_choices, v_count, v_tasks) }
+#[allow(unused_variables)]
+pub fn fields_error_taken_in<T0: std::fmt::Display>(l: Lang, v_name: T0) -> String { match l { Lang::En => ["This project already has a field “".to_string(), v_name.to_string(), "”.".to_string()].concat(), Lang::De => ["Dieses Projekt hat schon ein Feld „".to_string(), v_name.to_string(), "“.".to_string()].concat() } }
+pub fn fields_error_taken<T0: std::fmt::Display>(v_name: T0) -> String { fields_error_taken_in(lang(), v_name) }
+#[allow(unused_variables)]
+pub fn fields_error_taken_archived_in<T0: std::fmt::Display>(l: Lang, v_name: T0) -> String { match l { Lang::En => ["An archived field is called “".to_string(), v_name.to_string(), "”. Restore it or choose another name.".to_string()].concat(), Lang::De => ["Ein archiviertes Feld heißt „".to_string(), v_name.to_string(), "“. Stelle es wieder her oder wähle einen anderen Namen.".to_string()].concat() } }
+pub fn fields_error_taken_archived<T0: std::fmt::Display>(v_name: T0) -> String { fields_error_taken_archived_in(lang(), v_name) }
+#[allow(unused_variables)]
+pub fn fields_error_too_many_in<T0: std::fmt::Display>(l: Lang, v_limit: T0) -> String { match l { Lang::En => ["A project holds up to ".to_string(), v_limit.to_string(), " fields. Archive one first.".to_string()].concat(), Lang::De => ["Ein Projekt fasst bis zu ".to_string(), v_limit.to_string(), " Felder. Archiviere zuerst eines.".to_string()].concat() } }
+pub fn fields_error_too_many<T0: std::fmt::Display>(v_limit: T0) -> String { fields_error_too_many_in(lang(), v_limit) }
+#[allow(unused_variables)]
+pub fn fields_error_too_many_total_in<T0: std::fmt::Display>(l: Lang, v_limit: T0) -> String { match l { Lang::En => ["A project holds up to ".to_string(), v_limit.to_string(), " fields with the archived ones. Restore and rename an archived one.".to_string()].concat(), Lang::De => ["Ein Projekt fasst mit den archivierten bis zu ".to_string(), v_limit.to_string(), " Felder. Stelle ein archiviertes wieder her und benenne es um.".to_string()].concat() } }
+pub fn fields_error_too_many_total<T0: std::fmt::Display>(v_limit: T0) -> String { fields_error_too_many_total_in(lang(), v_limit) }
+#[allow(unused_variables)]
+pub fn fields_error_undo_choice_in<T0: std::fmt::Display, T1: std::fmt::Display, T2: std::fmt::Display>(l: Lang, v_choices: T0, v_name: T1, v_tasks: T2) -> String { match l { Lang::En => ["Not undone: ".to_string(), v_name.to_string(), " no longer has this choice (".to_string(), v_choices.to_string(), "): ".to_string(), v_tasks.to_string(), ". Add it again, or change these tasks first.".to_string()].concat(), Lang::De => ["Nicht rückgängig gemacht: ".to_string(), v_name.to_string(), " hat diese Option nicht mehr (".to_string(), v_choices.to_string(), "): ".to_string(), v_tasks.to_string(), ". Füge sie wieder hinzu oder ändere zuerst diese Aufgaben.".to_string()].concat() } }
+pub fn fields_error_undo_choice<T0: std::fmt::Display, T1: std::fmt::Display, T2: std::fmt::Display>(v_choices: T0, v_name: T1, v_tasks: T2) -> String { fields_error_undo_choice_in(lang(), v_choices, v_name, v_tasks) }
+pub fn fields_error_undo_project_in(l: Lang) -> &'static str { match l { Lang::En => "This project has custom fields now, so its creation cannot be undone.", Lang::De => "Dieses Projekt hat inzwischen eigene Felder. Das Anlegen lässt sich nicht mehr rückgängig machen." } }
+pub fn fields_error_undo_project() -> &'static str { fields_error_undo_project_in(lang()) }
+pub fn fields_filter_add_in(l: Lang) -> &'static str { match l { Lang::En => "Filter by a field …", Lang::De => "Nach einem Feld filtern …" } }
+pub fn fields_filter_add() -> &'static str { fields_filter_add_in(lang()) }
+pub fn fields_filter_by_in(l: Lang) -> &'static str { match l { Lang::En => "Custom field", Lang::De => "Eigenes Feld" } }
+pub fn fields_filter_by() -> &'static str { fields_filter_by_in(lang()) }
+#[allow(unused_variables)]
+pub fn fields_filter_remove_in<T0: std::fmt::Display>(l: Lang, v_field: T0) -> String { match l { Lang::En => ["Remove filter ".to_string(), v_field.to_string()].concat(), Lang::De => ["Filter ".to_string(), v_field.to_string(), " entfernen".to_string()].concat() } }
+pub fn fields_filter_remove<T0: std::fmt::Display>(v_field: T0) -> String { fields_filter_remove_in(lang(), v_field) }
+#[allow(unused_variables)]
+pub fn fields_from_in<T0: std::fmt::Display>(l: Lang, v_field: T0) -> String { match l { Lang::En => [v_field.to_string(), " from".to_string()].concat(), Lang::De => [v_field.to_string(), " von".to_string()].concat() } }
+pub fn fields_from<T0: std::fmt::Display>(v_field: T0) -> String { fields_from_in(lang(), v_field) }
+pub fn fields_from_short_in(l: Lang) -> &'static str { match l { Lang::En => "From", Lang::De => "Von" } }
+pub fn fields_from_short() -> &'static str { fields_from_short_in(lang()) }
+pub fn fields_hint_in(l: Lang) -> &'static str { match l { Lang::En => "Every task in this project can carry them. A task that moves to another project keeps its values, but shows only the fields of the project it is in.", Lang::De => "Jede Aufgabe in diesem Projekt kann sie tragen. Zieht eine Aufgabe in ein anderes Projekt um, behält sie ihre Werte, zeigt aber nur die Felder des Projekts, in dem sie ist." } }
+pub fn fields_hint() -> &'static str { fields_hint_in(lang()) }
+#[allow(unused_variables)]
+pub fn fields_history_add_in<T0: std::fmt::Display, T1: std::fmt::Display>(l: Lang, v_field: T0, v_project: T1) -> String { match l { Lang::En => ["added the field ".to_string(), v_field.to_string(), " to ".to_string(), v_project.to_string()].concat(), Lang::De => ["hat das Feld ".to_string(), v_field.to_string(), " in ".to_string(), v_project.to_string(), " angelegt".to_string()].concat() } }
+pub fn fields_history_add<T0: std::fmt::Display, T1: std::fmt::Display>(v_field: T0, v_project: T1) -> String { fields_history_add_in(lang(), v_field, v_project) }
+#[allow(unused_variables)]
+pub fn fields_history_archive_in<T0: std::fmt::Display, T1: std::fmt::Display>(l: Lang, v_field: T0, v_project: T1) -> String { match l { Lang::En => ["archived the field ".to_string(), v_field.to_string(), " in ".to_string(), v_project.to_string()].concat(), Lang::De => ["hat das Feld ".to_string(), v_field.to_string(), " in ".to_string(), v_project.to_string(), " archiviert".to_string()].concat() } }
+pub fn fields_history_archive<T0: std::fmt::Display, T1: std::fmt::Display>(v_field: T0, v_project: T1) -> String { fields_history_archive_in(lang(), v_field, v_project) }
+#[allow(unused_variables)]
+pub fn fields_history_cleared_in<T0: std::fmt::Display, T1: std::fmt::Display>(l: Lang, v_field: T0, v_ref: T1) -> String { match l { Lang::En => ["cleared ".to_string(), v_field.to_string(), " of ".to_string(), v_ref.to_string()].concat(), Lang::De => ["hat ".to_string(), v_field.to_string(), " von ".to_string(), v_ref.to_string(), " geleert".to_string()].concat() } }
+pub fn fields_history_cleared<T0: std::fmt::Display, T1: std::fmt::Display>(v_field: T0, v_ref: T1) -> String { fields_history_cleared_in(lang(), v_field, v_ref) }
+#[allow(unused_variables)]
+pub fn fields_history_rename_in<T0: std::fmt::Display, T1: std::fmt::Display, T2: std::fmt::Display>(l: Lang, v_from: T0, v_project: T1, v_to: T2) -> String { match l { Lang::En => ["renamed the field ".to_string(), v_from.to_string(), " to ".to_string(), v_to.to_string(), " in ".to_string(), v_project.to_string()].concat(), Lang::De => ["hat das Feld ".to_string(), v_from.to_string(), " in ".to_string(), v_project.to_string(), " in ".to_string(), v_to.to_string(), " umbenannt".to_string()].concat() } }
+pub fn fields_history_rename<T0: std::fmt::Display, T1: std::fmt::Display, T2: std::fmt::Display>(v_from: T0, v_project: T1, v_to: T2) -> String { fields_history_rename_in(lang(), v_from, v_project, v_to) }
+#[allow(unused_variables)]
+pub fn fields_history_restore_in<T0: std::fmt::Display, T1: std::fmt::Display>(l: Lang, v_field: T0, v_project: T1) -> String { match l { Lang::En => ["restored the field ".to_string(), v_field.to_string(), " in ".to_string(), v_project.to_string()].concat(), Lang::De => ["hat das Feld ".to_string(), v_field.to_string(), " in ".to_string(), v_project.to_string(), " wiederhergestellt".to_string()].concat() } }
+pub fn fields_history_restore<T0: std::fmt::Display, T1: std::fmt::Display>(v_field: T0, v_project: T1) -> String { fields_history_restore_in(lang(), v_field, v_project) }
+#[allow(unused_variables)]
+pub fn fields_history_set_in<T0: std::fmt::Display, T1: std::fmt::Display, T2: std::fmt::Display>(l: Lang, v_field: T0, v_ref: T1, v_value: T2) -> String { match l { Lang::En => ["set ".to_string(), v_field.to_string(), " of ".to_string(), v_ref.to_string(), " to ".to_string(), v_value.to_string()].concat(), Lang::De => ["hat ".to_string(), v_field.to_string(), " von ".to_string(), v_ref.to_string(), " auf ".to_string(), v_value.to_string(), " gesetzt".to_string()].concat() } }
+pub fn fields_history_set<T0: std::fmt::Display, T1: std::fmt::Display, T2: std::fmt::Display>(v_field: T0, v_ref: T1, v_value: T2) -> String { fields_history_set_in(lang(), v_field, v_ref, v_value) }
+#[allow(unused_variables)]
+pub fn fields_history_several_in<T0: std::fmt::Display, T1: std::fmt::Display>(l: Lang, v_fields: T0, v_ref: T1) -> String { match l { Lang::En => ["changed fields of ".to_string(), v_ref.to_string(), ": ".to_string(), v_fields.to_string()].concat(), Lang::De => ["hat Felder von ".to_string(), v_ref.to_string(), " geändert: ".to_string(), v_fields.to_string()].concat() } }
+pub fn fields_history_several<T0: std::fmt::Display, T1: std::fmt::Display>(v_fields: T0, v_ref: T1) -> String { fields_history_several_in(lang(), v_fields, v_ref) }
+#[allow(unused_variables)]
+pub fn fields_history_update_in<T0: std::fmt::Display, T1: std::fmt::Display>(l: Lang, v_field: T0, v_project: T1) -> String { match l { Lang::En => ["changed the field ".to_string(), v_field.to_string(), " in ".to_string(), v_project.to_string()].concat(), Lang::De => ["hat das Feld ".to_string(), v_field.to_string(), " in ".to_string(), v_project.to_string(), " geändert".to_string()].concat() } }
+pub fn fields_history_update<T0: std::fmt::Display, T1: std::fmt::Display>(v_field: T0, v_project: T1) -> String { fields_history_update_in(lang(), v_field, v_project) }
+pub fn fields_kind_in(l: Lang) -> &'static str { match l { Lang::En => "Kind", Lang::De => "Art" } }
+pub fn fields_kind() -> &'static str { fields_kind_in(lang()) }
+pub fn fields_kind_checkbox_in(l: Lang) -> &'static str { match l { Lang::En => "Tick box", Lang::De => "Kästchen zum Abhaken" } }
+pub fn fields_kind_checkbox() -> &'static str { fields_kind_checkbox_in(lang()) }
+pub fn fields_kind_choice_in(l: Lang) -> &'static str { match l { Lang::En => "Choice from a list", Lang::De => "Auswahl aus einer Liste" } }
+pub fn fields_kind_choice() -> &'static str { fields_kind_choice_in(lang()) }
+pub fn fields_kind_date_in(l: Lang) -> &'static str { match l { Lang::En => "Date", Lang::De => "Datum" } }
+pub fn fields_kind_date() -> &'static str { fields_kind_date_in(lang()) }
+pub fn fields_kind_hint_in(l: Lang) -> &'static str { match l { Lang::En => "The kind cannot change later.", Lang::De => "Die Art lässt sich später nicht ändern." } }
+pub fn fields_kind_hint() -> &'static str { fields_kind_hint_in(lang()) }
+pub fn fields_kind_number_in(l: Lang) -> &'static str { match l { Lang::En => "Number", Lang::De => "Zahl" } }
+pub fn fields_kind_number() -> &'static str { fields_kind_number_in(lang()) }
+pub fn fields_kind_text_in(l: Lang) -> &'static str { match l { Lang::En => "Text", Lang::De => "Text" } }
+pub fn fields_kind_text() -> &'static str { fields_kind_text_in(lang()) }
+#[allow(unused_variables)]
+pub fn fields_more_in<T0: std::fmt::Display>(l: Lang, v_count: T0) -> String { match l { Lang::En => ["+".to_string(), v_count.to_string()].concat(), Lang::De => ["+".to_string(), v_count.to_string()].concat() } }
+pub fn fields_more<T0: std::fmt::Display>(v_count: T0) -> String { fields_more_in(lang(), v_count) }
+pub fn fields_move_down_in(l: Lang) -> &'static str { match l { Lang::En => "Move down", Lang::De => "Nach unten" } }
+pub fn fields_move_down() -> &'static str { fields_move_down_in(lang()) }
+pub fn fields_move_up_in(l: Lang) -> &'static str { match l { Lang::En => "Move up", Lang::De => "Nach oben" } }
+pub fn fields_move_up() -> &'static str { fields_move_up_in(lang()) }
+pub fn fields_name_in(l: Lang) -> &'static str { match l { Lang::En => "Name", Lang::De => "Name" } }
+pub fn fields_name() -> &'static str { fields_name_in(lang()) }
+pub fn fields_name_missing_in(l: Lang) -> &'static str { match l { Lang::En => "Give the field a name.", Lang::De => "Gib dem Feld einen Namen." } }
+pub fn fields_name_missing() -> &'static str { fields_name_missing_in(lang()) }
+pub fn fields_name_placeholder_in(l: Lang) -> &'static str { match l { Lang::En => "For example: Severity", Lang::De => "Zum Beispiel: Schweregrad" } }
+pub fn fields_name_placeholder() -> &'static str { fields_name_placeholder_in(lang()) }
+pub fn fields_none_in(l: Lang) -> &'static str { match l { Lang::En => "No custom fields yet", Lang::De => "Noch keine eigenen Felder" } }
+pub fn fields_none() -> &'static str { fields_none_in(lang()) }
+pub fn fields_not_set_in(l: Lang) -> &'static str { match l { Lang::En => "Not set", Lang::De => "Nicht gesetzt" } }
+pub fn fields_not_set() -> &'static str { fields_not_set_in(lang()) }
+pub fn fields_not_ticked_in(l: Lang) -> &'static str { match l { Lang::En => "Not ticked", Lang::De => "Nicht abgehakt" } }
+pub fn fields_not_ticked() -> &'static str { fields_not_ticked_in(lang()) }
+#[allow(unused_variables)]
+pub fn fields_remove_choice_in<T0: std::fmt::Display>(l: Lang, v_choice: T0) -> String { match l { Lang::En => ["Remove choice ".to_string(), v_choice.to_string()].concat(), Lang::De => ["Option ".to_string(), v_choice.to_string(), " entfernen".to_string()].concat() } }
+pub fn fields_remove_choice<T0: std::fmt::Display>(v_choice: T0) -> String { fields_remove_choice_in(lang(), v_choice) }
+pub fn fields_restore_in(l: Lang) -> &'static str { match l { Lang::En => "Restore", Lang::De => "Wiederherstellen" } }
+pub fn fields_restore() -> &'static str { fields_restore_in(lang()) }
+pub fn fields_restored_toast_in(l: Lang) -> &'static str { match l { Lang::En => "Field restored", Lang::De => "Feld wiederhergestellt" } }
+pub fn fields_restored_toast() -> &'static str { fields_restored_toast_in(lang()) }
+pub fn fields_set_field_in(l: Lang) -> &'static str { match l { Lang::En => "Set field", Lang::De => "Feld setzen" } }
+pub fn fields_set_field() -> &'static str { fields_set_field_in(lang()) }
+#[allow(unused_variables)]
+pub fn fields_sort_down_in<T0: std::fmt::Display>(l: Lang, v_field: T0) -> String { match l { Lang::En => [v_field.to_string(), ", descending".to_string()].concat(), Lang::De => [v_field.to_string(), ", absteigend".to_string()].concat() } }
+pub fn fields_sort_down<T0: std::fmt::Display>(v_field: T0) -> String { fields_sort_down_in(lang(), v_field) }
+#[allow(unused_variables)]
+pub fn fields_sort_up_in<T0: std::fmt::Display>(l: Lang, v_field: T0) -> String { match l { Lang::En => [v_field.to_string(), ", ascending".to_string()].concat(), Lang::De => [v_field.to_string(), ", aufsteigend".to_string()].concat() } }
+pub fn fields_sort_up<T0: std::fmt::Display>(v_field: T0) -> String { fields_sort_up_in(lang(), v_field) }
+pub fn fields_ticked_in(l: Lang) -> &'static str { match l { Lang::En => "Ticked", Lang::De => "Abgehakt" } }
+pub fn fields_ticked() -> &'static str { fields_ticked_in(lang()) }
+pub fn fields_title_in(l: Lang) -> &'static str { match l { Lang::En => "Custom fields", Lang::De => "Eigene Felder" } }
+pub fn fields_title() -> &'static str { fields_title_in(lang()) }
+#[allow(unused_variables)]
+pub fn fields_title_of_in<T0: std::fmt::Display>(l: Lang, v_project: T0) -> String { match l { Lang::En => ["Custom fields of ".to_string(), v_project.to_string()].concat(), Lang::De => ["Eigene Felder von ".to_string(), v_project.to_string()].concat() } }
+pub fn fields_title_of<T0: std::fmt::Display>(v_project: T0) -> String { fields_title_of_in(lang(), v_project) }
+#[allow(unused_variables)]
+pub fn fields_to_in<T0: std::fmt::Display>(l: Lang, v_field: T0) -> String { match l { Lang::En => [v_field.to_string(), " to".to_string()].concat(), Lang::De => [v_field.to_string(), " bis".to_string()].concat() } }
+pub fn fields_to<T0: std::fmt::Display>(v_field: T0) -> String { fields_to_in(lang(), v_field) }
+pub fn fields_to_short_in(l: Lang) -> &'static str { match l { Lang::En => "To", Lang::De => "Bis" } }
+pub fn fields_to_short() -> &'static str { fields_to_short_in(lang()) }
+#[allow(unused_variables)]
+pub fn fields_value_changed_in<T0: std::fmt::Display>(l: Lang, v_field: T0) -> String { match l { Lang::En => [v_field.to_string(), " changed".to_string()].concat(), Lang::De => [v_field.to_string(), " geändert".to_string()].concat() } }
+pub fn fields_value_changed<T0: std::fmt::Display>(v_field: T0) -> String { fields_value_changed_in(lang(), v_field) }
+#[allow(unused_variables)]
+pub fn fields_value_cleared_in<T0: std::fmt::Display>(l: Lang, v_field: T0) -> String { match l { Lang::En => [v_field.to_string(), " cleared".to_string()].concat(), Lang::De => [v_field.to_string(), " geleert".to_string()].concat() } }
+pub fn fields_value_cleared<T0: std::fmt::Display>(v_field: T0) -> String { fields_value_cleared_in(lang(), v_field) }
+#[allow(unused_variables)]
+pub fn fields_with_value_in<T0: std::fmt::Display, T1: std::fmt::Display>(l: Lang, v_field: T0, v_value: T1) -> String { match l { Lang::En => [v_field.to_string(), ": ".to_string(), v_value.to_string()].concat(), Lang::De => [v_field.to_string(), ": ".to_string(), v_value.to_string()].concat() } }
+pub fn fields_with_value<T0: std::fmt::Display, T1: std::fmt::Display>(v_field: T0, v_value: T1) -> String { fields_with_value_in(lang(), v_field, v_value) }
 pub fn file_drop_keys_detail_in(l: Lang) -> &'static str { match l { Lang::En => "You see the names first. Nothing is saved until you confirm.", Lang::De => "Du siehst zuerst die Namen. Gespeichert wird erst, wenn du bestätigst." } }
 pub fn file_drop_keys_detail() -> &'static str { file_drop_keys_detail_in(lang()) }
 pub fn file_drop_keys_saving_in(l: Lang) -> &'static str { match l { Lang::En => "Keys are being saved. Drop the file again once that is done.", Lang::De => "Die Schlüssel werden gerade gespeichert. Leg die Datei danach noch einmal ab." } }
@@ -9667,7 +9835,7 @@ pub fn mail_sign_in_subject_in(l: Lang) -> &'static str { match l { Lang::En => 
 pub fn mail_sign_in_subject() -> &'static str { mail_sign_in_subject_in(lang()) }
 pub fn meeting_content_discussed_again_in(l: Lang) -> &'static str { match l { Lang::En => "Discussed again.", Lang::De => "Erneut besprochen." } }
 pub fn meeting_content_discussed_again() -> &'static str { meeting_content_discussed_again_in(lang()) }
-pub fn memory_upkeep_approval_note_in(l: Lang) -> &'static str { match l { Lang::En => "Tasks, wiki Stand/notes edits and duplicate merges wait for your approval; sourced single facts in the wiki stay allowed.", Lang::De => "Aufgaben, Änderungen an Wiki-Stand/Notizen und Zusammenführungen warten auf deine Freigabe; belegte Einzelfakten im Wiki bleiben erlaubt." } }
+pub fn memory_upkeep_approval_note_in(l: Lang) -> &'static str { match l { Lang::En => "Tasks, edits to wiki summaries and notes, and duplicate merges wait for your approval; sourced single facts in the wiki stay allowed.", Lang::De => "Aufgaben, Änderungen an Wiki-Stand/Notizen und Zusammenführungen warten auf deine Freigabe; belegte Einzelfakten im Wiki bleiben erlaubt." } }
 pub fn memory_upkeep_approval_note() -> &'static str { memory_upkeep_approval_note_in(lang()) }
 pub fn memory_upkeep_areas_body_in(l: Lang) -> &'static str { match l { Lang::En => "Time, Wiki, Ideas and Agent execution are recommended; you can turn the rest off in Settings.", Lang::De => "Zeit, Wiki, Ideen und Agent-Ausführung sind empfohlen, die übrigen kannst du in den Einstellungen ausschalten." } }
 pub fn memory_upkeep_areas_body() -> &'static str { memory_upkeep_areas_body_in(lang()) }
@@ -9757,6 +9925,104 @@ pub fn nav_wiki_in(l: Lang) -> &'static str { match l { Lang::En => "Wiki", Lang
 pub fn nav_wiki() -> &'static str { nav_wiki_in(lang()) }
 pub fn nav_wiki_hint_in(l: Lang) -> &'static str { match l { Lang::En => "The team's knowledge, for people and agents.", Lang::De => "Wissen des Teams, für Menschen und Agents." } }
 pub fn nav_wiki_hint() -> &'static str { nav_wiki_hint_in(lang()) }
+pub fn page_review_already_there_in(l: Lang) -> &'static str { match l { Lang::En => "The page already says this.", Lang::De => "So steht es schon auf der Seite." } }
+pub fn page_review_already_there() -> &'static str { page_review_already_there_in(lang()) }
+pub fn page_review_banner_failed_in(l: Lang) -> &'static str { match l { Lang::En => "The suggestions for this page could not be loaded. Reload the page.", Lang::De => "Die Vorschläge zu dieser Seite konnten nicht geladen werden. Lade die Seite neu." } }
+pub fn page_review_banner_failed() -> &'static str { page_review_banner_failed_in(lang()) }
+pub fn page_review_changed_since_filed_in(l: Lang) -> &'static str { match l { Lang::En => "The page has changed since this was suggested. Open the page to decide.", Lang::De => "Die Seite wurde seit dem Vorschlag geändert. Öffne die Seite, um zu entscheiden." } }
+pub fn page_review_changed_since_filed() -> &'static str { page_review_changed_since_filed_in(lang()) }
+pub fn page_review_changed_since_shown_in(l: Lang) -> &'static str { match l { Lang::En => "The page has changed in the meantime. Look at the difference again.", Lang::De => "Die Seite wurde inzwischen geändert. Sieh dir den Unterschied noch einmal an." } }
+pub fn page_review_changed_since_shown() -> &'static str { page_review_changed_since_shown_in(lang()) }
+pub fn page_review_dismiss_in(l: Lang) -> &'static str { match l { Lang::En => "Dismiss", Lang::De => "Verwerfen" } }
+pub fn page_review_dismiss() -> &'static str { page_review_dismiss_in(lang()) }
+pub fn page_review_dismissed_in(l: Lang) -> &'static str { match l { Lang::En => "Report dismissed.", Lang::De => "Meldung verworfen." } }
+pub fn page_review_dismissed() -> &'static str { page_review_dismissed_in(lang()) }
+pub fn page_review_looked_in(l: Lang) -> &'static str { match l { Lang::En => "Where they looked", Lang::De => "Wo gesucht wurde" } }
+pub fn page_review_looked() -> &'static str { page_review_looked_in(lang()) }
+#[allow(unused_variables)]
+pub fn page_review_merges_in<T0: std::fmt::Display>(l: Lang, v_page: T0) -> String { match l { Lang::En => ["Accepting also archives the page “".to_string(), v_page.to_string(), "”.".to_string()].concat(), Lang::De => ["Übernehmen archiviert auch die Seite „".to_string(), v_page.to_string(), "“.".to_string()].concat() } }
+pub fn page_review_merges<T0: std::fmt::Display>(v_page: T0) -> String { page_review_merges_in(lang(), v_page) }
+pub fn page_review_missing_label_in(l: Lang) -> &'static str { match l { Lang::En => "What were you looking for?", Lang::De => "Was hast du gesucht?" } }
+pub fn page_review_missing_label() -> &'static str { page_review_missing_label_in(lang()) }
+pub fn page_review_next_in(l: Lang) -> &'static str { match l { Lang::En => "Next one", Lang::De => "Nächster" } }
+pub fn page_review_next() -> &'static str { page_review_next_in(lang()) }
+pub fn page_review_no_reason_in(l: Lang) -> &'static str { match l { Lang::En => "No reason given", Lang::De => "Ohne Begründung" } }
+pub fn page_review_no_reason() -> &'static str { page_review_no_reason_in(lang()) }
+pub fn page_review_no_recipient_in(l: Lang) -> &'static str { match l { Lang::En => "Nobody who can read this page is there to receive the report.", Lang::De => "Es gibt niemanden, der diese Seite lesen und die Meldung bekommen kann." } }
+pub fn page_review_no_recipient() -> &'static str { page_review_no_recipient_in(lang()) }
+pub fn page_review_open_page_in(l: Lang) -> &'static str { match l { Lang::En => "Open page", Lang::De => "Seite öffnen" } }
+pub fn page_review_open_page() -> &'static str { page_review_open_page_in(lang()) }
+pub fn page_review_page_changed_in(l: Lang) -> &'static str { match l { Lang::En => "The page changed after this was suggested. Accepting replaces the lines marked in red.", Lang::De => "Die Seite wurde nach diesem Vorschlag geändert. Übernehmen ersetzt die rot markierten Zeilen." } }
+pub fn page_review_page_changed() -> &'static str { page_review_page_changed_in(lang()) }
+pub fn page_review_preview_failed_in(l: Lang) -> &'static str { match l { Lang::En => "The difference could not be loaded. Open the page to decide.", Lang::De => "Der Unterschied konnte nicht geladen werden. Öffne die Seite, um zu entscheiden." } }
+pub fn page_review_preview_failed() -> &'static str { page_review_preview_failed_in(lang()) }
+pub fn page_review_report_in(l: Lang) -> &'static str { match l { Lang::En => "Report missing or wrong", Lang::De => "Fehlendes oder Falsches melden" } }
+pub fn page_review_report() -> &'static str { page_review_report_in(lang()) }
+pub fn page_review_report_eyebrow_in(l: Lang) -> &'static str { match l { Lang::En => "Missing or wrong", Lang::De => "Fehlt oder falsch" } }
+pub fn page_review_report_eyebrow() -> &'static str { page_review_report_eyebrow_in(lang()) }
+pub fn page_review_report_label_in(l: Lang) -> &'static str { match l { Lang::En => "What is missing or wrong?", Lang::De => "Was fehlt oder stimmt nicht?" } }
+pub fn page_review_report_label() -> &'static str { page_review_report_label_in(lang()) }
+pub fn page_review_report_missing_in(l: Lang) -> &'static str { match l { Lang::En => "Report that this is missing", Lang::De => "Melden, dass das fehlt" } }
+pub fn page_review_report_missing() -> &'static str { page_review_report_missing_in(lang()) }
+#[allow(unused_variables)]
+pub fn page_review_report_sent_in<T0: std::fmt::Display>(l: Lang, v_who: T0) -> String { match l { Lang::En => ["Sent to @".to_string(), v_who.to_string(), ".".to_string()].concat(), Lang::De => ["An @".to_string(), v_who.to_string(), " gesendet.".to_string()].concat() } }
+pub fn page_review_report_sent<T0: std::fmt::Display>(v_who: T0) -> String { page_review_report_sent_in(lang(), v_who) }
+#[allow(unused_variables)]
+pub fn page_review_report_title_in<T0: std::fmt::Display>(l: Lang, v_page: T0) -> String { match l { Lang::En => ["Something is missing or wrong on “".to_string(), v_page.to_string(), "”".to_string()].concat(), Lang::De => ["Auf „".to_string(), v_page.to_string(), "“ fehlt etwas oder stimmt etwas nicht".to_string()].concat() } }
+pub fn page_review_report_title<T0: std::fmt::Display>(v_page: T0) -> String { page_review_report_title_in(lang(), v_page) }
+pub fn page_review_report_title_no_page_in(l: Lang) -> &'static str { match l { Lang::En => "Somebody searched and found nothing", Lang::De => "Jemand hat gesucht und nichts gefunden" } }
+pub fn page_review_report_title_no_page() -> &'static str { page_review_report_title_no_page_in(lang()) }
+#[allow(unused_variables)]
+pub fn page_review_reported_by_in<T0: std::fmt::Display>(l: Lang, v_who: T0) -> String { match l { Lang::En => ["Reported by ".to_string(), v_who.to_string()].concat(), Lang::De => ["Gemeldet von ".to_string(), v_who.to_string()].concat() } }
+pub fn page_review_reported_by<T0: std::fmt::Display>(v_who: T0) -> String { page_review_reported_by_in(lang(), v_who) }
+#[allow(unused_variables)]
+pub fn page_review_reported_times_in<T0: std::fmt::Display, T1: std::fmt::Display>(l: Lang, v_count: T0, v_who: T1) -> String { match l { Lang::En => ["Reported ".to_string(), v_count.to_string(), " times, by ".to_string(), v_who.to_string()].concat(), Lang::De => [v_count.to_string(), "-mal gemeldet, von ".to_string(), v_who.to_string()].concat() } }
+pub fn page_review_reported_times<T0: std::fmt::Display, T1: std::fmt::Display>(v_count: T0, v_who: T1) -> String { page_review_reported_times_in(lang(), v_count, v_who) }
+#[allow(unused_variables)]
+pub fn page_review_searched_wiki_in<T0: std::fmt::Display>(l: Lang, v_query: T0) -> String { match l { Lang::En => ["Wiki search for “".to_string(), v_query.to_string(), "”".to_string()].concat(), Lang::De => ["Wiki-Suche nach „".to_string(), v_query.to_string(), "“".to_string()].concat() } }
+pub fn page_review_searched_wiki<T0: std::fmt::Display>(v_query: T0) -> String { page_review_searched_wiki_in(lang(), v_query) }
+pub fn page_review_send_in(l: Lang) -> &'static str { match l { Lang::En => "Send", Lang::De => "Senden" } }
+pub fn page_review_send() -> &'static str { page_review_send_in(lang()) }
+pub fn page_review_setting_hint_in(l: Lang) -> &'static str { match l { Lang::En => "Off: they come together in the daily digest.", Lang::De => "Aus: Sie kommen gesammelt in der täglichen Übersicht." } }
+pub fn page_review_setting_hint() -> &'static str { page_review_setting_hint_in(lang()) }
+pub fn page_review_setting_label_in(l: Lang) -> &'static str { match l { Lang::En => "Suggestions for my pages at once", Lang::De => "Vorschläge zu meinen Seiten sofort" } }
+pub fn page_review_setting_label() -> &'static str { page_review_setting_label_in(lang()) }
+pub fn page_review_show_all_in(l: Lang) -> &'static str { match l { Lang::En => "Show everything", Lang::De => "Alles anzeigen" } }
+pub fn page_review_show_all() -> &'static str { page_review_show_all_in(lang()) }
+pub fn page_review_show_less_in(l: Lang) -> &'static str { match l { Lang::En => "Show less", Lang::De => "Weniger anzeigen" } }
+pub fn page_review_show_less() -> &'static str { page_review_show_less_in(lang()) }
+pub fn page_review_step_approval_in(l: Lang) -> &'static str { match l { Lang::En => "Needs approval", Lang::De => "Braucht Freigabe" } }
+pub fn page_review_step_approval() -> &'static str { page_review_step_approval_in(lang()) }
+#[allow(unused_variables)]
+pub fn page_review_step_day_in<T0: std::fmt::Display>(l: Lang, v_day: T0) -> String { match l { Lang::En => ["Day ".to_string(), v_day.to_string()].concat(), Lang::De => ["Tag ".to_string(), v_day.to_string()].concat() } }
+pub fn page_review_step_day<T0: std::fmt::Display>(v_day: T0) -> String { page_review_step_day_in(lang(), v_day) }
+#[allow(unused_variables)]
+pub fn page_review_step_weight_in<T0: std::fmt::Display>(l: Lang, v_weight: T0) -> String { match l { Lang::En => ["Weight: ".to_string(), v_weight.to_string()].concat(), Lang::De => ["Gewicht: ".to_string(), v_weight.to_string()].concat() } }
+pub fn page_review_step_weight<T0: std::fmt::Display>(v_weight: T0) -> String { page_review_step_weight_in(lang(), v_weight) }
+#[allow(unused_variables)]
+pub fn page_review_step_who_in<T0: std::fmt::Display>(l: Lang, v_who: T0) -> String { match l { Lang::En => ["For: ".to_string(), v_who.to_string()].concat(), Lang::De => ["Für: ".to_string(), v_who.to_string()].concat() } }
+pub fn page_review_step_who<T0: std::fmt::Display>(v_who: T0) -> String { page_review_step_who_in(lang(), v_who) }
+pub fn page_review_suggestion_eyebrow_in(l: Lang) -> &'static str { match l { Lang::En => "Suggestion", Lang::De => "Vorschlag" } }
+pub fn page_review_suggestion_eyebrow() -> &'static str { page_review_suggestion_eyebrow_in(lang()) }
+#[allow(unused_variables)]
+pub fn page_review_suggestion_of_in<T0: std::fmt::Display, T1: std::fmt::Display>(l: Lang, v_count: T0, v_number: T1) -> String { match l { Lang::En => ["Suggestion ".to_string(), v_number.to_string(), " of ".to_string(), v_count.to_string()].concat(), Lang::De => ["Vorschlag ".to_string(), v_number.to_string(), " von ".to_string(), v_count.to_string()].concat() } }
+pub fn page_review_suggestion_of<T0: std::fmt::Display, T1: std::fmt::Display>(v_count: T0, v_number: T1) -> String { page_review_suggestion_of_in(lang(), v_count, v_number) }
+#[allow(unused_variables)]
+pub fn page_review_suggestions_title_in<T0: std::fmt::Display>(l: Lang, v_page: T0) -> String { match l { Lang::En => ["Suggested changes to “".to_string(), v_page.to_string(), "”".to_string()].concat(), Lang::De => ["Vorgeschlagene Änderungen an „".to_string(), v_page.to_string(), "“".to_string()].concat() } }
+pub fn page_review_suggestions_title<T0: std::fmt::Display>(v_page: T0) -> String { page_review_suggestions_title_in(lang(), v_page) }
+#[allow(unused_variables)]
+pub fn page_review_task_title_in<T0: std::fmt::Display>(l: Lang, v_page: T0) -> String { match l { Lang::En => ["Correct the page “".to_string(), v_page.to_string(), "”".to_string()].concat(), Lang::De => ["Seite „".to_string(), v_page.to_string(), "“ korrigieren".to_string()].concat() } }
+pub fn page_review_task_title<T0: std::fmt::Display>(v_page: T0) -> String { page_review_task_title_in(lang(), v_page) }
+#[allow(unused_variables)]
+pub fn page_review_task_title_no_page_in<T0: std::fmt::Display>(l: Lang, v_text: T0) -> String { match l { Lang::En => ["Add to the wiki: ".to_string(), v_text.to_string()].concat(), Lang::De => ["Im Wiki ergänzen: ".to_string(), v_text.to_string()].concat() } }
+pub fn page_review_task_title_no_page<T0: std::fmt::Display>(v_text: T0) -> String { page_review_task_title_no_page_in(lang(), v_text) }
+pub fn page_review_task_written_in(l: Lang) -> &'static str { match l { Lang::En => "Task written.", Lang::De => "Aufgabe angelegt." } }
+pub fn page_review_task_written() -> &'static str { page_review_task_written_in(lang()) }
+#[allow(unused_variables)]
+pub fn page_review_unchanged_lines_in(l: Lang, v_count: i64) -> String { match l { Lang::En => [{ if v_count.abs() == 1 { [int(l, v_count), " unchanged line".to_string()].concat() } else { [int(l, v_count), " unchanged lines".to_string()].concat() } }].concat(), Lang::De => [{ if v_count.abs() == 1 { [int(l, v_count), " unveränderte Zeile".to_string()].concat() } else { [int(l, v_count), " unveränderte Zeilen".to_string()].concat() } }].concat() } }
+pub fn page_review_unchanged_lines(v_count: i64) -> String { page_review_unchanged_lines_in(lang(), v_count) }
+pub fn page_review_write_task_in(l: Lang) -> &'static str { match l { Lang::En => "Write a task", Lang::De => "Aufgabe anlegen" } }
+pub fn page_review_write_task() -> &'static str { page_review_write_task_in(lang()) }
 pub fn project_task_side_move_failed_in(l: Lang) -> &'static str { match l { Lang::En => "Could not move the task.", Lang::De => "Die Aufgabe konnte nicht verschoben werden." } }
 pub fn project_task_side_move_failed() -> &'static str { project_task_side_move_failed_in(lang()) }
 pub fn project_task_side_move_product_in(l: Lang) -> &'static str { match l { Lang::En => "Move to Product", Lang::De => "Nach Produkt verschieben" } }
@@ -12350,8 +12616,8 @@ pub fn web_agents_no_default() -> &'static str { web_agents_no_default_in(lang()
 pub fn web_agents_no_harness_in(l: Lang) -> &'static str { match l { Lang::En => "No harness found", Lang::De => "Kein Harness gefunden" } }
 pub fn web_agents_no_harness() -> &'static str { web_agents_no_harness_in(lang()) }
 #[allow(unused_variables)]
-pub fn web_agents_no_machine_in<T0: std::fmt::Display>(l: Lang, v_command: T0) -> String { match l { Lang::En => ["No connected machine yet. Run ".to_string(), v_command.to_string(), " with the agent account.".to_string()].concat(), Lang::De => ["Noch kein Rechner verbunden. Starte ".to_string(), v_command.to_string(), " mit dem Agent-Konto.".to_string()].concat() } }
-pub fn web_agents_no_machine<T0: std::fmt::Display>(v_command: T0) -> String { web_agents_no_machine_in(lang(), v_command) }
+pub fn web_agents_no_machine_in<T0: std::fmt::Display>(l: Lang, v_link: T0) -> String { match l { Lang::En => ["No background worker connected. It runs only in its container, never directly on a computer. Guide: ".to_string(), v_link.to_string()].concat(), Lang::De => ["Kein Hintergrund-Worker verbunden. Er läuft nur in seinem Container, nie direkt auf einem Rechner. Anleitung: ".to_string(), v_link.to_string()].concat() } }
+pub fn web_agents_no_machine<T0: std::fmt::Display>(v_link: T0) -> String { web_agents_no_machine_in(lang(), v_link) }
 pub fn web_agents_no_machine_online_in(l: Lang) -> &'static str { match l { Lang::En => "No machine is online. Set a default in Agents.", Lang::De => "Kein Rechner online. Lege unter Agents einen Standard fest." } }
 pub fn web_agents_no_machine_online() -> &'static str { web_agents_no_machine_online_in(lang()) }
 pub fn web_agents_no_owner_in(l: Lang) -> &'static str { match l { Lang::En => "no owner", Lang::De => "ohne Besitzer" } }

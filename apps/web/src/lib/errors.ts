@@ -265,6 +265,9 @@ const known: Known[] = [
   [/^Restore the task before applying/, "errors.restoreFirst"],
   [/^This suggestion has already been resolved/, "errors.suggestionResolved"],
   [/^The suggested fields changed/, "errors.suggestionStale"],
+  [/^The page changed after this difference/, "pageReview.changedSinceShown"],
+  [/^The page changed after this suggestion/, "pageReview.changedSinceFiled"],
+  [/^Nobody who can read this page/, "pageReview.noRecipient"],
   [/^This event has already been reverted/, "errors.alreadyReverted"],
   [/^This record changed after the event/, "errors.changedSince"],
   [/^Agents may only revert/, "errors.agentsRevertAgents"],
@@ -305,6 +308,44 @@ const known: Known[] = [
   [
     /^(Task|Project|Document|Actor|Comment|Agent|Token|Source|File|Event)[\w ]* not found/,
     "errors.gone",
+  ],
+  // Custom task fields (ops/task-fields.ts)
+  [
+    /^The project already has a field "(.+)"/,
+    (m, t) => t("fields.errorTaken", { name: m[1] }),
+  ],
+  [
+    /^An archived field is called "(.+)"/,
+    (m, t) => t("fields.errorTakenArchived", { name: m[1] }),
+  ],
+  [
+    /^A project has at most (\d+) fields( with)?/,
+    (m, t) =>
+      t(m[2] ? "fields.errorTooManyTotal" : "fields.errorTooMany", {
+        limit: m[1],
+      }),
+  ],
+  [
+    /^(\d+) tasks use a choice this removes \((.+)\): (.+?)( and more)?\.$/,
+    (m, t) =>
+      t("fields.errorInUse", {
+        count: Number(m[1]),
+        choices: m[2],
+        tasks: m[4] ? `${m[3]} …` : m[3],
+      }),
+  ],
+  [
+    /^After this undo, tasks would hold .+? a choice of (.+) \((.+)\): (.+?)( and more)?\.$/,
+    (m, t) =>
+      t("fields.errorUndoChoice", {
+        name: m[1],
+        choices: m[2],
+        tasks: m[4] ? `${m[3]} …` : m[3],
+      }),
+  ],
+  [
+    /^Cannot undo project creation while dependent fields/,
+    "fields.errorUndoProject",
   ],
   // What the person saw is what gets billed or booked: say what to look at again.
   [

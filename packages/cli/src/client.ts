@@ -786,7 +786,11 @@ export async function installedCli() {
   return bin && join(bin, process.platform === "win32" ? "zack.mjs" : "zack");
 }
 const checkedVersions = new Map<string, number>();
-async function maintainVersion(url: string, version: string | null) {
+/**
+ * The server runs another version: say so once a day. This CLI works on as it
+ * is and never replaces itself; only a person's `zack update` does.
+ */
+async function noteVersion(url: string, version: string | null) {
   const day = Math.floor(Date.now() / 86_400_000);
   if (
     !version ||
@@ -795,7 +799,7 @@ async function maintainVersion(url: string, version: string | null) {
   )
     return;
   checkedVersions.set(url, day);
-  // Only maintain an installer-owned executable from its pinned distribution.
+  // Only for an installer-owned executable and its pinned distribution.
   if (
     process.env.ZACK_RUNNER_IMMUTABLE === "1" ||
     !trustedHttp(url) ||
@@ -810,7 +814,11 @@ async function maintainVersion(url: string, version: string | null) {
     flag: "wx",
     mode: 0o600,
   });
-  backgroundCli("__zack-auto-update");
+  // The header is the server's text: print a version or nothing.
+  if (/^[\w.+-]{1,80}$/.test(version))
+    process.stderr.write(
+      `Zack: this CLI is ${embeddedVersion}, the server has ${version}. It works on as it is; your person decides about running \`zack update\`.\n`,
+    );
   await rm(join(directory, `version-${key}-${day - 1}`), { force: true });
 }
 
@@ -890,7 +898,7 @@ export async function fetchApi(
     });
     noteWait(url, path, response);
     if (api && response.ok && !(typeof auth === "object" && auth.skipUpdate))
-      void maintainVersion(url, response.headers.get("x-zack-version")).catch(
+      void noteVersion(url, response.headers.get("x-zack-version")).catch(
         () => undefined,
       );
     return response;

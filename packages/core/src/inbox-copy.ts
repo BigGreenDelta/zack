@@ -11,6 +11,8 @@ import {
   googleMeetNotice,
   translateGoogleProblem,
 } from "./meetings/google-problem.ts";
+import { formatPageCard } from "./page-card-copy.ts";
+import { pageCard } from "./page-cards.ts";
 
 export type KeyEndedData = {
   bundle: string;
@@ -441,6 +443,10 @@ export function localizeInboxRow<
       title: formatMeetingAddendum(baseTitle, language),
     };
   }
+
+  const page = pageCard(meta);
+  if (page)
+    return { ...row, meetingLate, title: formatPageCard(page, language) };
 
   if (
     row.kind === "key_ended" &&
@@ -911,7 +917,11 @@ export function promptWaiting(
     time: formatDate(language, prompt.since, {
       hour: "2-digit",
       minute: "2-digit",
-      timeZone: "Europe/Berlin",
+      // The reader's zone in a browser; the workspace's in pushes and Slack.
+      timeZone:
+        typeof window === "undefined"
+          ? (process.env.ZACK_TZ ?? "Europe/Berlin")
+          : undefined,
     }),
     label: prompt.label,
   });

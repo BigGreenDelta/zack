@@ -1,7 +1,101 @@
+import { sql } from "drizzle-orm";
+import {
+  check,
+  doublePrecision,
+  index,
+  integer,
+  pgTable,
+  text,
+  timestamp,
+  uniqueIndex,
+  uuid,
+} from "drizzle-orm/pg-core";
+import { actor, project, task } from "./schema.ts";
+
 /**
  * Tables of this fork only; `schema.ts` stays the author's. A table name starts
  * with `ours_`. Import his tables from `./schema.ts` for a reference, but never
  * export them from here: the generator would create them a second time.
  * After a change: `bun run db:generate:ours --name=<what>`, see docs/OURS.md.
  */
-export {};
+
+const time = (name: string) =>
+  timestamp(name, { withTimezone: true, mode: "string" });
+
+export const taskFieldKinds = [
+  "text",
+  "number",
+  "date",
+  "choice",
+  "checkbox",
+] as const;
+
+/** A field people added to the tasks of one project. */
+export const taskField = pgTable(
+  "ours_task_field",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    createdAt: time("created_at").notNull().defaultNow(),
+    projectId: uuid("project_id")
+      .notNull()
+      .references(() => project.id, { onDelete: "cascade" }),
+    name: text("name").notNull(),
+    kind: text("kind", { enum: taskFieldKinds }).notNull(),
+    sort: integer("sort").notNull().default(0),
+    /** The choices in their order; null for every other kind. */
+    choices: text("choices").array(),
+    archivedAt: time("archived_at"),
+  },
+  (t) => [
+    uniqueIndex("ours_task_field_name").on(t.projectId, sql`lower(${t.name})`),
+    check(
+      "ours_task_field_kind",
+      sql`${t.kind} in ('text', 'number', 'date', 'choice', 'checkbox')`,
+    ),
+    check(
+      "ours_task_field_choices",
+      sql`(${t.kind} = 'choice') = (${t.choices} is not null)`,
+    ),
+  ],
+);
+
+/** One task's value in one field. A field without a value has no row. */
+export const taskFieldValue = pgTable(
+  "ours_task_field_value",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    createdAt: time("created_at").notNull().defaultNow(),
+    taskId: uuid("task_id")
+      .notNull()
+      .references(() => task.id, { onDelete: "cascade" }),
+    fieldId: uuid("field_id")
+      .notNull()
+      .references(() => taskField.id, { onDelete: "cascade" }),
+    /** The value as text: a date as YYYY-MM-DD, a ticked box as "true". */
+    value: text("value").notNull(),
+    /** The same value of a number field, to compare and sort by. */
+    number: doublePrecision("number"),
+  },
+  (t) => [
+    uniqueIndex("ours_task_field_value_once").on(t.taskId, t.fieldId),
+    index("ours_task_field_value_field").on(t.fieldId),
+  ],
+);
+
+/** What these tables are called in the history (`schema.ts` has the author's). */
+export const ourEntities = ["task_field", "task_field_value"] as const;
+export type OurEntity = (typeof ourEntities)[number];
+/** Ours can be part of a history entry, never the record it is filed under. */
+export const isOurEntity = (entity: string): entity is OurEntity =>
+  (ourEntities as readonly string[]).includes(entity);
+
+/** How a person wants their Inbox; no row means the defaults. */
+export const inboxSetting = pgTable("ours_inbox_setting", {
+  actorId: uuid("actor_id")
+    .primaryKey()
+    .references(() => actor.id, { onDelete: "cascade" }),
+  /** Suggestions for their pages: a card at once, or a line in the daily digest. */
+  suggestions: text("suggestions", { enum: ["now", "daily"] })
+    .notNull()
+    .default("now"),
+});

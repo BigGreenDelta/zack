@@ -28,7 +28,7 @@ RUN find /opt/zack -maxdepth 1 -name 'zack-*.mjs' -exec mv '{}' /opt/zack/zack.m
 COPY --chmod=755 scripts/runner-entrypoint.sh /opt/zack/entrypoint
 COPY LICENSE /opt/zack/LICENSE
 COPY apps/web/public/third-party-notices.txt /opt/zack/THIRD_PARTY_NOTICES.txt
-ENV HOME=/worker XDG_STATE_HOME=/worker/state ZACK_RUNNER_CONFIG=/worker/runner.json ZACK_RUNNER_IMMUTABLE=1
+ENV HOME=/worker XDG_STATE_HOME=/worker/state ZACK_RUNNER_CONFIG=/worker/runner.json ZACK_RUNNER_IMMUTABLE=1 ZACK_RUNNER_CONTAINER=1
 WORKDIR /worker
 USER node
 ENTRYPOINT ["/usr/bin/tini", "--", "/opt/zack/entrypoint"]

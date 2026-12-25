@@ -86,9 +86,9 @@ export async function wakeGuidance(ctx: OpContext) {
   const { reason } = route;
   const command =
     reason === "cli_outdated" && !ctx.cliVersion
-      ? "Maintain this installation yourself: run `zack update` now."
+      ? "A newer Zack CLI is available. Tell your person once; they decide about running `zack update`."
       : reason === "runner_stopped"
-        ? "Start this machine’s configured waker with `zack runner install`."
+        ? "The background worker is not running; only your person starts it, in its container. Use zack wait for updates while idle."
         : ["listener", "hooks_missing", "hooks_untrusted"].includes(reason)
           ? "Use zack wait for updates while idle."
           : "";

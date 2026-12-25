@@ -60,7 +60,7 @@ export function CardFrame({
   const kind = sender?.kind ?? card.from?.kind ?? null;
   const agent = kind === "agent";
   const project = card.project ? projects.bySlug.get(card.project) : undefined;
-  const hasDetail = !!card.detail;
+  const hasDetail = !!card.detail && !card.unfolded;
   // Requests can contain whole key collections. Keep the decision buttons
   // together outside a single scrolling region, even on a short phone.
   const request = card.type === "request";
@@ -326,7 +326,7 @@ export function CardFrame({
                 ? "max-h-[clamp(160px,calc(100dvh-440px),440px)] min-h-24 touch-pan-y overflow-y-auto"
                 : "max-h-[clamp(96px,calc(100dvh-560px),300px)] overflow-hidden",
             !request &&
-              !detailOpen &&
+              (!detailOpen || card.unfolded) &&
               !card.facts &&
               clipped &&
               "[mask-image:linear-gradient(to_bottom,#000_calc(100%-28px),transparent)]",

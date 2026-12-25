@@ -233,7 +233,7 @@ describe("connection ops", () => {
         if (reason === "cli_outdated")
           expect(await commands()).toEqual(["zack update"]);
         if (reason === "runner_stopped")
-          expect(await commands()).toEqual(["zack runner install"]);
+          expect(await commands()).toEqual(["zack wait"]);
       }
       await pulseAs(connection.id);
       for (const [reason, hooks, daemon] of [

@@ -232,12 +232,8 @@ it("receives an approved token even when the response outlasts the requested wai
   }
 }, 180_000);
 
-it.skipIf(
-  process.platform !== "linux" ||
-    existsSync("/.dockerenv") ||
-    existsSync("/run/.containerenv"),
-)(
-  "installs the personal-machine runner from the saved approval profile",
+it.skipIf(process.platform !== "linux")(
+  "sets up no background worker, also on a personal computer",
   async () => {
     const name = "personal-machine";
     const code = await startApproval(name);
@@ -245,29 +241,23 @@ it.skipIf(
     const bin = join(home, "fake-bin");
     const calls = join(home, "systemctl-calls");
     await mkdir(bin, { recursive: true });
-    await writeFile(
-      join(bin, "systemctl"),
-      '#!/bin/sh\nprintf "%s\\n" "$*" >> "$ZACK_TEST_SYSTEMCTL"\n',
-      { mode: 0o700 },
-    );
-    await writeFile(join(bin, "loginctl"), "#!/bin/sh\nprintf 'yes\\n'\n", {
-      mode: 0o700,
-    });
-    const env = {
+    for (const tool of ["systemctl", "loginctl"])
+      await writeFile(
+        join(bin, tool),
+        '#!/bin/sh\nprintf "%s\\n" "$*" >> "$ZACK_TEST_SYSTEMCTL"\n',
+        { mode: 0o700 },
+      );
+    const approved = await resume(name, code);
+    expect(resultBody(approved.out).data.state).toBe("approved");
+    const result = await finish(name, code, {
       PATH: `${bin}:${process.env.PATH}`,
       XDG_RUNTIME_DIR: join(home, "runtime"),
       ZACK_TEST_SYSTEMCTL: calls,
-      ZACK_URL: "https://other.example.test",
-      ZACK_RUNNER: "on",
-    };
-    const approved = await resume(name, code);
-    expect(resultBody(approved.out).data.state).toBe("approved");
-    const result = await finish(name, code, env, true);
+    });
     expect(result.code, result.out).toBe(0);
-    expect(resultBody(result.out).data.runner.state, result.out).toBe(
-      "installed",
-    );
-    expect(await readFile(calls, "utf8")).toContain("enable --now");
+    expect(resultBody(result.out).data.runner.state).toBe("skipped");
+    expect(existsSync(calls)).toBe(false);
+    expect(existsSync(join(home, ".config/systemd/user"))).toBe(false);
   },
   180_000,
 );

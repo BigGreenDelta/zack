@@ -4,6 +4,8 @@ import {
   useQueryClient,
 } from "@tanstack/react-query";
 import { useId, useRef, useState } from "react";
+import { useTaskFields } from "../fields/data";
+import { usableFieldSearch } from "../fields/filters";
 import { useT } from "../i18n";
 import { useShortcut } from "../keyboard/registry";
 import { opKey } from "../lib/api";
@@ -80,11 +82,15 @@ export function ProjectTasks({
   const actions = useTaskActions();
   const pendingRef = useRef(false);
   const [pending, setPending] = useState(false);
-  const [filters, setFilters] = useRememberedFilters(
+  const [remembered, setFilters] = useRememberedFilters(
     me.id,
     `projekt.${project.slug}`,
   );
-  const filtered = Object.keys(filters).some((key) => key !== "ordnung");
+  const fields = useTaskFields([project, ...subprojects].map((p) => p.slug));
+  const filters = usableFieldSearch(remembered, fields);
+  const filtered = Object.keys(filters).some(
+    (key) => !["ordnung", "feldsort", "absteigend"].includes(key),
+  );
   const { data, isPending, isPlaceholderData } = useQuery({
     ...projectTasksQuery(project.slug, filters),
     placeholderData: project.tier === "produkt" ? keepPreviousData : undefined,
@@ -141,6 +147,7 @@ export function ProjectTasks({
         <FilterBar
           search={filters}
           onChange={setFilters}
+          fields={fields}
           showStatus
           showProject={false}
         />
@@ -151,18 +158,22 @@ export function ProjectTasks({
   );
 
   if (project.tier !== "produkt")
-    return isPending ? (
-      <div className="min-h-48" />
-    ) : (
+    return (
       <>
         {bar}
-        <TaskList sections={sections(groups)} hideProject empty={none} />
+        {isPending ? (
+          <div className="min-h-48" />
+        ) : (
+          <TaskList sections={sections(groups)} hideProject empty={none} />
+        )}
       </>
     );
 
   return (
     <>
-      {loading ? <div className="min-h-48" /> : bar}
+      {/* The bar stays while a new filter loads, so its popup stays open. */}
+      {bar}
+      {loading && <div className="min-h-48" />}
       {!isPending && (
         <div hidden={loading}>
           <ProductTaskSides

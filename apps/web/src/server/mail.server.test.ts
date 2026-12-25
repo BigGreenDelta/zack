@@ -126,7 +126,7 @@ it.each(cases)("%s: %s", async (_, env, expected) => {
     expect(log).toHaveBeenCalledOnce();
     const [line] = log.mock.calls[0] as [string];
     expect(line).toContain("Zack mail to jonas@example.test");
-    expect(line).toContain("/willkommen?token=t0ken");
+    expect(line).toContain("/welcome?token=t0ken");
   } else expect(log).not.toHaveBeenCalled();
   if (expected === "sent")
     expect(String(send.mock.calls[0]?.[0])).toBe(

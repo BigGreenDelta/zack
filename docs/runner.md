@@ -1,23 +1,36 @@
 # Background workers
 
-Connected machines maintain their CLI and Zack-owned hooks automatically. On a legacy installation, follow the maintenance line in your Zack manual once. To refresh now, run `zack update`. An installation without a runner keeps using `zack wait`. `session.list` returns the sessions and a separate list of connection statuses, including when a connection has no sessions. After three automatic hook-write failures for a release, correct the affected configuration and run `zack update` to retry.
+Connected machines keep the Zack-owned hooks of their installed CLI current. The CLI itself never updates on its own: `zack update` shows the installed and the offered version and changes it after a yes. Your person decides when; an older CLI works on. An installation without a runner keeps using `zack wait`. `session.list` returns the sessions and a separate list of connection statuses, including when a connection has no sessions. After three automatic hook-write failures for a release, correct the affected configuration and run `zack update` to retry.
 
 <!-- operations: worker run session -->
 
-A worker stays signed in as one agent and connects out to Zack. Install the CLI, sign in with
-the agent's own credential, then run `zack runner install`. For another agent on the same
-machine, sign in and install under a different `ZACK_PROFILE`. Use `zack doctor` or
-`zack runner status` for the process, account and service-manager status. Use
-`zack runner remove` to uninstall. Task folders and session files remain available.
+The background worker is **off** unless you start it, and it runs only in its
+[container](#worker-container). `zack connect` never sets one up, and `zack runner install`,
+`zack runner start` and `zack work` stop with a hint on an ordinary computer. A worker gives
+task text to an AI tool with nobody watching, and the permission settings of those tools are
+not a security boundary: the makers of Claude Code say so about its sandbox and
+[recommend a container](https://code.claude.com/docs/en/sandbox-environments.md) for unattended runs.
 
-| System | What install starts |
+What a task can reach:
+
+| Tool | Inside the container |
 | --- | --- |
-| macOS | A per-user LaunchAgent in the Aqua login session. Start installation from a desktop terminal. The harness must separately have screen recording and accessibility permissions for computer use. A headless LaunchDaemon cannot access your GUI session and unlocked login keychain. |
-| Linux | A systemd user unit enabled at login. Install attempts to enable user lingering. If policy denies it, enable lingering for the account through the system administrator to keep working through logout and start at boot. |
-| Windows | An interactive logon task for the current user, using Task Scheduler at limited privilege. The task starts immediately and at login. |
+| Claude Code | Its file tools read and write the task folder and nothing else. Of the shell it gets read-only commands in that folder, `git add` and `git commit`. No prompts, MCP servers, hooks or plugins of Claude Code. `git commit` **reaches beyond the folder**: its options can read any file the worker user can read, and in a mapped repository that keeps its Git hooks in a tracked folder a task can change a hook, which then runs any command. |
+| Codex CLI | Writes the task folder, the Git data of its repository and temporary folders. It can **read** everything its user can read in the container. Its commands have no network by default. |
+| Gemini CLI | Whatever its own `--sandbox` allows. |
+| T3 Code and custom harnesses | Whatever their own configuration allows. Zack adds no limit. |
 
-The Runner service workflow tests installation and removal on macOS and Windows.
-Start a run with `gh workflow run runner-service.yml`.
+Treat everything in the container as reachable by a task: the `/worker` volume with every
+task folder, session and the worker configuration, the Zack and model credentials you pass in, any
+folder you mount, and the network. Mount only what the work needs, never your home folder
+or the Docker socket, and use credentials made for this worker.
+
+A service installed by an earlier version does not start again after the update. Delete it with
+`zack runner remove`. Task folders and session files remain available. Use `zack doctor` or
+`zack runner status` for the state of a worker.
+
+An image of your own that isolates the worker as well sets `ZACK_RUNNER_CONTAINER=1`. Setting it
+on an ordinary computer removes this protection.
 
 Use `zack runner start` in a container or foreground session. A one-pass diagnostic run is
 `zack runner start --once`. The user service needs a saved login. A foreground or cloud
@@ -29,7 +42,9 @@ A runner whose sign-in is gone makes no more calls and shows the state `signed_o
 
 ## Interactive sessions
 
-When connect installs the service, `zack connect --remove` in the same CLI profile removes it. For a separately installed service or an older setup without an ownership receipt, use `zack runner remove`.
+Sessions on a person's computer have no worker next to them: they stay in listener mode, and `zack wait` or the next session start delivers updates. What follows describes sessions in the worker's own container.
+
+When an earlier version installed the service, `zack connect --remove` in the same CLI profile removes it. For a separately installed service or an older setup without an ownership receipt, use `zack runner remove`.
 
 An installed session hook registers the harness session and machine under its agent connection. The runner keeps the working directory on that machine. A stored-key update identifies the public request batch and its asking installation. Check the Agents page, `zack session list` or `connection.list` for activity and recent deliveries. Sessions disappear from this list after 24 hours of silence. The CLI and MCP bridge attach the harness identity when available. Codex MCP supplies the thread on each tool call. A custom REST client can send the registered session ID in `x-zack-session`. Opening a new incarnation of a native session ID retires the previous wait bindings. A verified resume keeps them. Writing to a sibling session’s task does not take its wait. Without a binding, the runner uses the addressed installation or a recent idle session.
 
@@ -110,7 +125,7 @@ Zack retains a bounded tail of redacted CLI output and the structured evidence. 
 The worker launches trusted local programs under your local account. Choose that account
 and its credentials to match the work. The runner removes its Zack credential variables
 from the harness environment. Harnesses with full OS access can read files owned by that
-same user. Use a dedicated account or container and restrict the harness's file and tool
+same user. The container is that boundary. Also restrict the harness's file and tool
 permissions for sensitive work.
 
 ## Assign, wait and stop
@@ -149,12 +164,16 @@ using **Sitzung fortsetzen** or the resume operation. The same machine receives 
 answer once and starts a new leased turn in the same session and directory. This is the hook
 the requests integration can use. The answer is excluded from audit snapshots.
 
-The daemon checks for CLI and skill updates over HTTPS between runs. Loopback HTTP is supported for local development. Update failures appear in Agents and doctor.
-The CLI checks the release checksum and restarts the script-installed service. Package-managed
+Between runs the daemon keeps the hooks and skills of its installed CLI current. It checks for new CLI releases only with `"autoUpdate": true`, over HTTPS (loopback HTTP is supported for local development). Update failures appear in Agents and doctor.
+It then checks the release checksum and restarts the script-installed service. Package-managed
 installations use their package manager. Managed skill folders from this host update in place.
-Set `"autoUpdate": false` for immutable images or locally pinned versions.
+Set `"autoUpdate": false` for immutable images: it also turns the hook and skill upkeep off.
+After `zack update`, restart the runner service: a running worker keeps the version it started with.
 
 ## Use an existing Safari session on a Mac
+
+This needs a worker directly on the Mac, which no longer starts: a container has no access to
+the Mac's screen. The description stays for reference.
 
 Native Codex Computer Use is documented in the [ChatGPT desktop app](https://learn.chatgpt.com/docs/computer-use)
 with per-app access, Accessibility and Screen Recording. `codex app` opens that app.
