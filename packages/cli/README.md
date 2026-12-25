@@ -32,7 +32,7 @@ the profile in scripts. When overriding the server URL, supply its token too.
 Pass tokens on stdin for headless login. Use
 `zack auth status` to check identity and `zack logout` to disconnect.
 The CLI never updates itself. `zack update` shows the installed version and the one your
-server offers, and replaces the CLI after a yes (`--yes` in scripts). For npm-managed installs it prints the exact tarball install command for npm to perform the update.
+server offers, and replaces the CLI after a yes (`--yes` in scripts). For npm-managed installs it prints, after the same yes, the exact tarball install command for npm to perform the update.
 
 `zack --help` and `zack commands` work offline. Generate completion scripts with
 `zack completions bash|zsh|fish|pwsh`. `--json` produces an envelope with `ok`,

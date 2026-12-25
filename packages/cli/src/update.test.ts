@@ -122,7 +122,9 @@ it("shows both versions first and changes nothing without a yes", async () => {
   const shown = await zack("update");
   expect(shown.out).toContain(embeddedVersion);
   expect(shown.out).toContain(offered);
-  expect(shown.out).toContain("--yes");
+  // An agent reads this output: it names the person's command, no way around them.
+  expect(shown.out).toContain("A person can run `zack update`");
+  expect(shown.out).not.toContain("--yes");
   expect(await readFile(installed, "utf8")).toBe(before);
   expect(asked).not.toContain(`/cli/zack-${offered}.mjs`);
 }, 30_000);
