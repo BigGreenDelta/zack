@@ -9555,6 +9555,8 @@ pub fn groups_empty_in(l: Lang) -> &'static str { match l { Lang::En => "No grou
 pub fn groups_empty() -> &'static str { groups_empty_in(lang()) }
 pub fn groups_empty_hint_in(l: Lang) -> &'static str { match l { Lang::En => "A project you give to a group is hidden from everyone else.", Lang::De => "Ein Projekt, das du einer Gruppe gibst, ist für alle anderen verborgen." } }
 pub fn groups_empty_hint() -> &'static str { groups_empty_hint_in(lang()) }
+pub fn groups_error_hidden_values_in(l: Lang) -> &'static str { match l { Lang::En => "This would change custom field values you cannot see. Ask a workspace owner to do it.", Lang::De => "Das würde Werte eigener Felder ändern, die du nicht siehst. Bitte jemanden darum, dem der Workspace gehört." } }
+pub fn groups_error_hidden_values() -> &'static str { groups_error_hidden_values_in(lang()) }
 pub fn groups_error_not_opened_in(l: Lang) -> &'static str { match l { Lang::En => "Nothing was changed.", Lang::De => "Es wurde nichts geändert." } }
 pub fn groups_error_not_opened() -> &'static str { groups_error_not_opened_in(lang()) }
 pub fn groups_error_only_less_in(l: Lang) -> &'static str { match l { Lang::En => "You can only take projects away from another person’s agent.", Lang::De => "Einem fremden Agent kannst du Projekte nur nehmen." } }

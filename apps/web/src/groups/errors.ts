@@ -29,5 +29,9 @@ export const groupErrors: [
   ],
   [/^Hidden projects are switched off/, "groups.off"],
   [/^Group not found/, "errors.gone"],
+  [
+    /^This would change values of custom fields where you cannot see them/,
+    "groups.errorHiddenValues",
+  ],
   [/^You can only take projects away/, "groups.errorOnlyLess"],
 ];

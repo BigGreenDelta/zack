@@ -239,6 +239,10 @@
     "en": "You can only take projects away from another person’s agent.",
     "de": "Einem fremden Agent kannst du Projekte nur nehmen."
   },
+  "groups.errorHiddenValues": {
+    "en": "This would change custom field values you cannot see. Ask a workspace owner to do it.",
+    "de": "Das würde Werte eigener Felder ändern, die du nicht siehst. Bitte jemanden darum, dem der Workspace gehört."
+  },
   "groups.historyAgentOnly": {
     "en": "limited {agent} to {projects}",
     "de": "hat {agent} auf {projects} beschränkt"

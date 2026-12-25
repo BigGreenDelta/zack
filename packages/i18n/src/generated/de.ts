@@ -532,6 +532,7 @@ Unter Windows oder ohne Shell lies ${p.origin}/setup.md. Frag nie nach einem Pas
   "groups.disabledHint": "Zugang ist abgeschaltet. Du kannst die Person nur entfernen.",
   "groups.empty": "Noch keine Gruppen. Alle sehen jedes Projekt.",
   "groups.emptyHint": "Ein Projekt, das du einer Gruppe gibst, ist für alle anderen verborgen.",
+  "groups.errorHiddenValues": "Das würde Werte eigener Felder ändern, die du nicht siehst. Bitte jemanden darum, dem der Workspace gehört.",
   "groups.errorNotOpened": "Es wurde nichts geändert.",
   "groups.errorOnlyLess": "Einem fremden Agent kannst du Projekte nur nehmen.",
   "groups.errorOwner": "Nur Inhaber des Workspace können Gruppen sehen und ändern.",

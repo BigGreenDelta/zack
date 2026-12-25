@@ -532,6 +532,7 @@ On Windows or without a shell, read ${p.origin}/setup.md. Never ask me for a pas
   "groups.disabledHint": "Access is switched off. You can only take them out.",
   "groups.empty": "No groups yet. Everyone sees every project.",
   "groups.emptyHint": "A project you give to a group is hidden from everyone else.",
+  "groups.errorHiddenValues": "This would change custom field values you cannot see. Ask a workspace owner to do it.",
   "groups.errorNotOpened": "Nothing was changed.",
   "groups.errorOnlyLess": "You can only take projects away from another person’s agent.",
   "groups.errorOwner": "Only workspace owners can see and change groups.",
