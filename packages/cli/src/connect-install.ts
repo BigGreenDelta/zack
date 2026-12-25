@@ -370,7 +370,8 @@ export async function removeConnection(onlyHooks = false) {
     }
     await saveConnectLedger(ledger);
     return messages;
-  });
+    // A refresh in the background may hold the lock for a moment.
+  }, Date.now() + 5000);
 }
 
 function* recordedHooks(ledger: ConnectLedger | null, harness: Harness) {
