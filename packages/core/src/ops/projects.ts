@@ -16,6 +16,7 @@ import {
   sql,
 } from "drizzle-orm";
 import { z } from "zod";
+import { mayEditPage } from "../acl/agents.ts";
 import { levelsOf, whoSees } from "../acl/levels.ts";
 import { openToEveryone } from "../acl/rights.ts";
 import { guardAgentPage } from "../agent-page.ts";
@@ -1236,12 +1237,14 @@ async function updateDoc(
   const patch = Object.fromEntries(
     Object.entries(changes).filter(([key]) => suggestableDocFields.has(key)),
   ) as DocPatch;
-  const route = memoryWriteRoute(
-    ctx,
-    doc,
-    changes,
-    await agentMayApply(ctx, doc),
-  );
+  // Whoever only views the project may still propose a text: a person too.
+  const proposes =
+    ctx.actor.kind === "human" &&
+    Object.keys(changes).every((key) => suggestableDocFields.has(key)) &&
+    !(await mayEditPage(ctx.db, doc.id));
+  const route = proposes
+    ? "suggestion"
+    : memoryWriteRoute(ctx, doc, changes, await agentMayApply(ctx, doc));
   if (
     route !== "applied" &&
     expectedUpdatedAt !== undefined &&

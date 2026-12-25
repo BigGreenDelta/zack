@@ -338,13 +338,12 @@ const base = [
      return exists (select 1 from acl.levels(who) where level = 0); end $$`,
   `create or replace function acl.locked_for(who uuid) returns setof uuid language plpgsql stable security definer set search_path = public, pg_temp as $$ begin
      return query select project_id from acl.levels(who) where level < 2; end $$`,
-  `create or replace function acl.may_read(who uuid, kind text, ref text) returns boolean language plpgsql volatile security definer set search_path = public, pg_temp as $$
+  `create or replace function acl.may(who uuid, kind text, ref text, below int) returns boolean language plpgsql volatile security definer set search_path = public, pg_temp as $$
    declare names constant text[] := '{zack.actor,zack.hidden,zack.locked,zack.fixed,zack.known,zack.outside,zack.free}'; kept text[]; answer boolean;
    begin
-     if not acl.hides(who) then return true; end if;
      kept := array(select coalesce(current_setting(n, true), '') from unnest(names) with ordinality x(n, i) order by i);
      perform acl.enter(who);
-     execute format('select not exists (select 1 from acl.%I(1) x where x::text = $1)', 'below_' || kind) into answer using ref;
+     execute format('select not exists (select 1 from acl.%I($2) x where x::text = $1)', 'below_' || kind) into answer using ref, below;
      perform set_config(names[i], kept[i], true) from generate_subscripts(names, 1) i;
      return answer; end $$`,
 

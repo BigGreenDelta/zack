@@ -19,6 +19,7 @@ const overview: Overview = {
       id: "1",
       name: "Founders",
       members: [],
+      builtIn: false,
       projects: [
         { slug: "board", level: "edit" },
         { slug: "old-closed", level: "edit" },
@@ -28,6 +29,7 @@ const overview: Overview = {
       id: "2",
       name: "Team",
       members: [],
+      builtIn: false,
       projects: [{ slug: "hiring", level: "view" }],
     },
   ],

@@ -48,6 +48,26 @@ const slugs = async (tx: OpContext["db"], actor: Actor) =>
   (await caller(tx)(actor, "project.list", {})).map(({ slug }) => slug).sort();
 const edit = (project: string) => ({ project, level: "edit" as const });
 
+it("names an archived project in me as long as its tasks are listed", async () => {
+  await takenBack(async (tx) => {
+    const call = caller(tx);
+    const agent = await w.connect(
+      w.founder,
+      { name: "Archivist", projects: [edit(regular)] },
+      tx,
+    );
+    const seen = async () => ({
+      me: (await call(agent, "me", {})).projects,
+      tasks: (await call(agent, "task.list", {})).map(({ id }) => id).sort(),
+    });
+    const before = await seen();
+    expect(before.me).toEqual([edit(regular)]);
+    expect(before.tasks.length).toBeGreaterThan(0);
+    await call(w.boss, "project.archive", { slug: regular });
+    expect(await seen()).toEqual(before);
+  });
+});
+
 it("connects agents with projects of their own", async () => {
   await takenBack(async (tx) => {
     const a = await w.connect(
@@ -414,14 +434,21 @@ it("changes nothing while the rules are switched off", async () => {
 it("lets a member move a project in and out of an agent's projects", async () => {
   await takenBack(async (tx) => {
     const call = caller(tx);
-    for (const slug of ["plan-top", "plan-low"])
+    for (const slug of ["plan-top", "plan-low"]) {
       await call(w.boss, "project.create", { slug, name: slug });
+      for (const group of ["Founders", "Team"])
+        await call(w.boss, "group.project", {
+          group,
+          project: slug,
+          level: "admin",
+        });
+    }
     const agent = await w.connect(
       w.founder,
       { name: "Alpha", projects: [edit("plan-top")] },
       tx,
     );
-    // Everybody sees both, so no person's view changes: not the owner's matter.
+    // The same people see both, so no person's view changes: not the owner's matter.
     await call(w.tom, "project.update", {
       slug: "plan-low",
       parent: "plan-top",

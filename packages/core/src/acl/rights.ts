@@ -89,7 +89,6 @@ async function names(db: Db, ids: string[]) {
  * what (the triggers `acl_rights` and `acl_opened` in install.ts know), it
  * - refuses to open a closed project, or content of one, without a second yes,
  * - leaves a move that changes who sees a project to the workspace owner, and
- *   lets an Admin change levels only where they have Admin, and
  * - ends the open streams and waits of the people it concerns.
  */
 export async function settleRights(
@@ -156,7 +155,8 @@ export async function settleRights(
   const changed = [...gone, ...came]
     .map((x) => x.split(":"))
     .filter(([who]) => who !== "closed");
-  if (changed.length && !inPerson) {
+  // Setting a group's level was checked where it is done (ops/groups.ts).
+  if (changed.length && !inPerson && op !== "group.project") {
     // An agent's own projects are its person's choice, and a subproject comes
     // with its parent: only what other people may do counts here.
     const human = new Set(
@@ -164,26 +164,13 @@ export async function settleRights(
         await db.execute(sql`select id from actor where kind = 'human'`),
       ).map(({ id }) => id),
     );
-    const people = changed.filter(([who]) => human.has(who));
-    const called = async (rows: string[][]) =>
-      (await names(db, [...new Set(rows.map(([, id]) => id))])).join(", ");
-    // Setting a group's level is for the project's Admin (ops/groups.ts), but
-    // not in a subproject that has taken Admin away from them.
-    const before = new Set(state.before.slice(1, -1).split(","));
-    const beyond = people.filter(([, id]) =>
-      [0, 1, 2].some((level) => before.has(`${ctx.actor.id}:${id}:${level}`)),
-    );
-    if (beyond.length)
+    const moved = changed
+      .filter(([who, , level]) => human.has(who) && level === "0")
+      .map(([, id]) => id);
+    if (moved.length)
       throw new OpError(
         "forbidden",
-        `This would also change who may do what in ${await called(beyond)}, where you do not have Admin.`,
-        "Ask a workspace owner to do this.",
-      );
-    const moved = people.filter(([, , level]) => level === "0");
-    if (moved.length && op !== "group.project")
-      throw new OpError(
-        "forbidden",
-        `Only a workspace owner may change who sees ${await called(moved)}.`,
+        `Only a workspace owner may change who sees ${(await names(db, [...new Set(moved)])).join(", ")}.`,
         "Other people see the place it would move to. Ask a workspace owner to move it.",
       );
   }

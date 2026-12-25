@@ -50,6 +50,13 @@
       "when": 1798205939820,
       "tag": "0006_file_size",
       "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "7",
+      "when": 1798207013811,
+      "tag": "0007_everyone",
+      "breakpoints": true
     }
   ]
 }

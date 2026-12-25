@@ -172,7 +172,7 @@ it("takes cards about a page away with the page", async () => {
   });
 });
 
-it("notes the page of a card in history, also while nothing is closed", async () => {
+it("notes the page of a card in history", async () => {
   await takenBack(async (tx) => {
     const [card] = await cards(tx, w.founder);
     const { docId, doc: slug } = card.meta as { docId: string; doc: string };
@@ -201,9 +201,6 @@ it("notes the page of a card in history, also while nothing is closed", async ()
     };
     // An entry without the card itself: the trigger has to ask the card.
     expect((await refs(null)).refs).toContain(docId);
-    await tx.execute(sql`delete from ours_group_project`);
-    await tx.execute(sql`delete from ours_agent_set`);
-    expect((await refs(null)).refs).toEqual([card.id]);
     // As they are written: by id, and older ones by the address alone.
     for (const meta of [{ docId, doc: slug }, { doc: slug }]) {
       const { refs: found, projects } = await refs({ id: card.id, meta });
@@ -378,12 +375,21 @@ it("keeps a value with the project of its field after the task has left it", asy
   });
 });
 
+/** Tom may change the fields of the open project, and nothing hidden. */
+const makeAdmin = (tx: OpContext["db"]) =>
+  tx
+    .execute(
+      sql`update ours_group_project r set level = 'admin', project_id = project_id from ours_group g where g.id = r.group_id and g.name = 'Team'`,
+    )
+    .then(() => tx.execute(sql`select set_config('zack.rights', '', true)`));
+
 it("refuses a change of choices that a hidden task still uses, and its undo", async () => {
   await takenBack(async (tx) => {
     const call = caller(tx);
     const field = { project: regular, field: "Field kolibriwort" };
     const [red, blue] = ["Red kolibriwort", "Blue kolibriwort"];
     // A free choice changes as before; the undo of that is the second half.
+    await makeAdmin(tx);
     await call(w.tom, "field.update", {
       ...field,
       renameChoices: { [blue]: "Green" },
@@ -420,6 +426,7 @@ it("refuses a change of choices that a hidden task still uses, and its undo", as
 it("undoes a new field only when no hidden task holds a value of it", async () => {
   await takenBack(async (tx) => {
     const call = caller(tx);
+    await makeAdmin(tx);
     await call(w.tom, "field.add", {
       project: regular,
       name: "Size",

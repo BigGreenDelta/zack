@@ -22,6 +22,7 @@ import {
   resultRows,
 } from "../../src/db/index.ts";
 import { oursMigrations } from "../../src/db/ours.ts";
+import { everyoneId } from "../../src/db/schema-ours.ts";
 import { type Actor, callOp, schema as s } from "../../src/index.ts";
 
 /** Starts on databases that lived without the rules, against a real server. */
@@ -111,6 +112,9 @@ describe.skipIf(!admin)("a start on an existing database", () => {
     return { boss, tom, project };
   }
 
+  const share = (project: string) =>
+    sql`insert into ours_group_project values (${everyoneId}, ${project}, 'edit')`;
+
   /** Every row of the author's tables, without the stamps on the history. */
   async function content(db: Db) {
     const tables = resultRows<{ name: string }>(
@@ -149,7 +153,7 @@ describe.skipIf(!admin)("a start on an existing database", () => {
         const connection = createDb(url.href);
         const { db } = connection;
         try {
-          const { tom, project } = await fill(db);
+          const { boss, tom, project } = await fill(db);
           const before = await content(db);
           await connection.migrate();
           const first = await content(db);
@@ -157,6 +161,11 @@ describe.skipIf(!admin)("a start on an existing database", () => {
             expect(first[name]).toBe(before[name]);
           await connection.migrate();
           expect(await content(db)).toEqual(first);
+          // Hidden until somebody shares it.
+          expect(await titles(db, tom)).not.toContain(secret);
+          expect(await history(db, tom)).not.toContain(secret);
+          expect(await titles(db, boss)).toContain(secret);
+          await db.execute(share(project.id));
           expect(await titles(db, tom)).toContain(secret);
           expect(await history(db, tom)).toContain(secret);
 
@@ -169,9 +178,8 @@ describe.skipIf(!admin)("a start on an existing database", () => {
             status: "todo",
           });
           await connection.migrate();
-          await db.execute(
-            sql`with g as (insert into ours_group (name) values ('Founders') returning id) insert into ours_group_project select g.id, ${project.id}, 'edit' from g`,
-          );
+          expect(await titles(db, tom)).toContain("Written before");
+          await db.execute(sql`delete from ours_group_project`);
           expect(await titles(db, tom)).not.toContain(secret);
           expect(await titles(db, tom)).not.toContain("Written before");
           expect(await history(db, tom)).not.toContain(secret);
@@ -196,10 +204,7 @@ describe.skipIf(!admin)("a start on an existing database", () => {
         const next = createDb(url.href);
         try {
           await live.migrate();
-          const { boss, tom, project } = await fill(live.db);
-          await live.db.execute(
-            sql`with g as (insert into ours_group (name) values ('Founders') returning id) insert into ours_group_project select g.id, ${project.id}, 'edit' from g`,
-          );
+          const { boss, tom } = await fill(live.db);
           let busy = true;
           let calls = 0;
           const failed: string[] = [];
@@ -264,10 +269,9 @@ describe.skipIf(!admin)("a start on an existing database", () => {
           // The printed statements are all a superuser has to run.
           await inside.unsafe(error.slice(error.indexOf("\n") + 1));
           await connection.migrate();
+          await connection.db.execute(share(project.id));
           expect(await titles(connection.db, tom)).toContain(secret);
-          await connection.db.execute(
-            sql`with g as (insert into ours_group (name) values ('Founders') returning id) insert into ours_group_project select g.id, ${project.id}, 'edit' from g`,
-          );
+          await connection.db.execute(sql`delete from ours_group_project`);
           expect(await titles(connection.db, tom)).not.toContain(secret);
         } finally {
           await connection.close();

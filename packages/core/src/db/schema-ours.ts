@@ -105,7 +105,7 @@ const level = () => text("level", { enum: ["view", "edit"] }).notNull();
 
 /**
  * The built-in group every person is in, without rows in `groupMember`. It is
- * made by migration 0006. A project it has no level in is hidden from it.
+ * made by migration 0007. A project it has no level in is hidden from it.
  */
 export const everyoneId = "00000000-0000-4000-8000-000000000005";
 

@@ -105,7 +105,10 @@ export async function mayEditPage(db: Db, docId: string) {
   return row?.may === true;
 }
 
-/** The projects of an agent that has its own, for the agent itself. */
+/**
+ * The projects of an agent that has its own, for the agent itself. Archived
+ * ones too, as it still gets their tasks.
+ */
 export async function ownProjects(db: Db, actor: Actor) {
   if (!(await hasOwn(db, actor))) return undefined;
   return asServer(db, async () =>
@@ -113,7 +116,7 @@ export async function ownProjects(db: Db, actor: Actor) {
       await db.execute(
         sql`select p.slug as project, case l.level when 2 then 'edit' else 'view' end as level
           from acl.levels(${actor.id}::uuid) l join project p on p.id = l.project_id
-          where l.level > 0 and p.archived_at is null order by p.sort, p.name`,
+          where l.level > 0 order by p.archived_at is not null, p.sort, p.name`,
       ),
     ),
   );

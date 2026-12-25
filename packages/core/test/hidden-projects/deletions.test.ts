@@ -2,6 +2,7 @@ import { sql } from "drizzle-orm";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { actAs } from "../../src/acl/identity.ts";
 import { installAcl } from "../../src/acl/install.ts";
+import { everyoneId } from "../../src/db/schema-ours.ts";
 import { callOp, type OpContext, OpError } from "../../src/index.ts";
 import * as w from "./world.ts";
 
@@ -62,9 +63,12 @@ async function room(tx: Tx, slug: string, closed = true) {
   const boss = as(tx, w.boss);
   const founder = as(tx, w.founder);
   await callOp(boss, "project.create", { slug, name: `Onyxwort ${slug}` });
-  if (closed)
+  await tx.execute(
+    sql`insert into ours_group_project select g.id, p.id, 'edit' from ours_group g, project p where g.name = 'Founders' and p.slug = ${slug}`,
+  );
+  if (!closed)
     await tx.execute(
-      sql`insert into ours_group_project select g.id, p.id, 'edit' from ours_group g, project p where g.name = 'Founders' and p.slug = ${slug}`,
+      sql`insert into ours_group_project select ${everyoneId}, id, 'view' from project where slug = ${slug}`,
     );
   // These rights are the state before the test, not part of its writes.
   await tx.execute(sql`select set_config('zack.rights', '', true)`);
@@ -161,7 +165,7 @@ it("leaves the deletion of open projects and assets as it was", async () => {
   });
 });
 
-it("keeps a subproject closed when only its parent had the rule", async () => {
+it("keeps a subproject closed that its parent closed", async () => {
   await takenBack(async (tx) => {
     const boss = as(tx, w.boss);
     await room(tx, "onyx");
@@ -187,7 +191,8 @@ it("keeps a subproject closed when only its parent had the rule", async () => {
     await tx.execute(sql`update asset set project_id = null`);
     await tx.execute(sql`update idea set project_id = null`);
     await tx.execute(sql`delete from project where slug = 'onyx'`);
-    expect(await open()).toContainEqual({ kind: "project", ref: "onyx-inner" });
+    // The subproject has no setting now, which hides it; the rest lies open.
+    expect((await open()).map(({ kind }) => kind)).toEqual(["asset", "idea"]);
   });
 });
 
