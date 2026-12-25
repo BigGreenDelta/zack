@@ -6,6 +6,7 @@ import { forbidden, validation } from "./errors.ts";
 import { recipientLanguage } from "./language.ts";
 import { extractWikiLinks, textArrayOverlap } from "./ops/memory-core.ts";
 import { discoverableDoc, memoryVisibility } from "./ops/memory-visibility.ts";
+import { agentPageAddress } from "./page-addresses.ts";
 
 /**
  * "Für Agents": the one wiki page in which a team tells every agent how it
@@ -232,6 +233,11 @@ export function guardAgentPage(
     forbidden(
       "Only people keep the team's rules for agents (fuer-agenten).",
       "Propose a change with doc.update; a person accepts it, or tell your person.",
+    );
+  if (claimed.includes(agentPageAddress))
+    validation(
+      `The address ${agentPageAddress} leads to the team's page for agents.`,
+      "Choose another address.",
     );
   if (doc.slug !== agentPageSlug) return;
   if (

@@ -86,6 +86,8 @@ describe("wiki tree", () => {
     expect(
       freeSlug("Onboarding", new Set(["onboarding", "onboarding-2"])),
     ).toBe("onboarding-3");
+    // That address leads to the page for agents.
+    expect(freeSlug("For agents", new Set())).toBe("for-agents-2");
   });
 
   it("collapses blank lines outside fences only", () => {
