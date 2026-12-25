@@ -1,5 +1,7 @@
+import { useQuery } from "@tanstack/react-query";
 import { useMemo } from "react";
 import { useT } from "../i18n";
+import { archivedProjectsQuery } from "../projects/data";
 import { useMe, useProjects } from "../shell/data";
 import type { Project } from "../tasks/model";
 import { toast } from "../ui/Toast";
@@ -39,6 +41,23 @@ export function useRights() {
         reaches(project, "admin"),
     };
   }, [me, bySlug, byId]);
+}
+
+/**
+ * `mayEdit` for one open page, also in an archived project: its level is
+ * looked up, and until it is known the page is only to be read.
+ */
+export function useMayEditIn(project: string | null) {
+  const { mayEdit } = useRights();
+  const { bySlug } = useProjects();
+  const listed = !project || bySlug.has(project);
+  const { data, isPending } = useQuery({
+    ...archivedProjectsQuery,
+    enabled: !listed,
+  });
+  if (listed) return mayEdit(project);
+  const found = data?.find(({ slug }) => slug === project);
+  return found ? reaches(found, "edit") : !isPending;
 }
 
 /**

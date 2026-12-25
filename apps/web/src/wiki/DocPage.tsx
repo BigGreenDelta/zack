@@ -4,7 +4,7 @@ import type { Editor } from "@tiptap/core";
 import type { Node as PMNode } from "@tiptap/pm/model";
 import { t as message } from "@zack/i18n";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useRights } from "../groups/rights";
+import { useMayEditIn, useRights } from "../groups/rights";
 import { useLanguage, useT } from "../i18n";
 import { useShortcut } from "../keyboard/registry";
 import { ApiError, errorText, op, opKey } from "../lib/api";
@@ -73,6 +73,7 @@ import {
 } from "./model";
 import { ReportDialog } from "./ReportDialog";
 import { SuggestChange } from "./SuggestChange";
+import { sendDraft } from "./send-draft";
 
 type Status = "idle" | "dirty" | "saving" | "saved" | "error" | "conflict";
 
@@ -231,9 +232,11 @@ function DocView({
   const actions = useWikiActions();
   const { mayEdit } = useRights();
   /** Only to be read: changes are sent as a suggestion, never by themselves. */
-  const viewOnly = !mayEdit(doc.project);
+  const viewOnly = !useMayEditIn(doc.project);
   const suggests = useRef(viewOnly);
   suggests.current = viewOnly;
+  /** A suggestion is on its way: nothing else is sent until its answer. */
+  const sending = useRef(false);
 
   const [title, setTitle] = useState(initial.title);
   const [status, setStatus] = useState<Status>("idle");
@@ -292,7 +295,8 @@ function DocView({
 
   const save = useCallback((): Promise<void> => {
     clearTimeout(timer.current);
-    if (blocked.current || suggests.current) return Promise.resolve();
+    if (blocked.current || suggests.current || sending.current)
+      return Promise.resolve();
     if (inFlight.current) {
       again.current = true;
       return inFlight.current;
@@ -660,6 +664,13 @@ function DocView({
     } else reconcile(doc, true);
   }, [doc, editor, reconcile, currentMarkdown, titleNow]);
 
+  // Edit now, where it was View: what was to be a suggestion is saved.
+  const wasViewOnly = useRef(viewOnly);
+  useEffect(() => {
+    if (wasViewOnly.current && !viewOnly) void save();
+    wasViewOnly.current = viewOnly;
+  }, [viewOnly, save]);
+
   // Pending changes are saved when leaving the page or the tab.
   useEffect(() => {
     const flush = () => {
@@ -714,6 +725,7 @@ function DocView({
   useEffect(() => registerOpenPage(leave), [leave]);
 
   const suggest = async () => {
+    if (sending.current) return;
     const markdown = currentMarkdown();
     const json = latestDoc.current?.toJSON();
     const { bodyMd: stored, updatedAt } = base.current;
@@ -730,14 +742,24 @@ function DocView({
       setStatus("idle");
     };
     if (bodyMd === undefined && title === undefined) return reset();
+    sending.current = true;
     try {
-      const answer = await op("doc.update", {
-        slug,
-        bodyMd,
-        title,
-        expectedUpdatedAt: updatedAt,
-      });
-      reset();
+      const { answer, typedOn } = await sendDraft(latestDoc, latestTitle, () =>
+        op("doc.update", {
+          slug,
+          bodyMd,
+          title,
+          expectedUpdatedAt: updatedAt,
+        }),
+      );
+      // Edit since then: it was saved, not suggested.
+      if (!("suggested" in answer))
+        base.current = { ...base.current, ...answer };
+      // Typed on meanwhile, or asked which version counts: it stays unsent.
+      if (!blocked.current) {
+        reconcile(base.current, typedOn);
+        if (!typedOn) setStatus("idle");
+      }
       void client.invalidateQueries({ queryKey: docQuery(slug).queryKey });
       if ("suggested" in answer)
         toast(
@@ -758,6 +780,10 @@ function DocView({
         }
       }
       toast.error(errorText(error, language));
+    } finally {
+      sending.current = false;
+      // Edit since then: the rest is saved, not suggested.
+      void save();
     }
   };
 
