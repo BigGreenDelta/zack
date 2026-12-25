@@ -4,8 +4,54 @@ import * as w from "./world.ts";
 beforeAll(() => w.createWorld(), 120_000);
 afterAll(() => w.database.close());
 
-/** Reads with nothing of a project in them, or nothing in this fixture. */
-const unrelated = new Set<string>([]);
+/** Reads with nothing of a project in them. */
+const unrelated = [
+  "area.list",
+  "me",
+  "token.list",
+  "invite.list",
+  "connection.request",
+  "push.list",
+  "language.get",
+  "worker.list",
+  "worker.defaults",
+  "worker.delivery-settings",
+  "client.list",
+  "time.settings",
+  "time.preferences",
+  "time.holidays",
+  "time.absence_list",
+  "time.balance",
+  "time.parse",
+  "docs.list",
+  "docs.get",
+  "playbook.list",
+  "playbook.get",
+  "key.groups",
+  "key.list",
+  "key.get",
+  "key.versions",
+  "key.status",
+  "key.overview",
+  "key.ssh-confirmed",
+  "meeting.status",
+];
+/** Reads that can carry a project, but this fixture gives them nothing to say:
+ * only the closed tables (rules.test.ts) speak for these. */
+const unproven = [
+  "task.next",
+  "run.preview",
+  "worker.queue",
+  "time.status",
+  "time.active",
+  "time.invoices",
+  "time.invoice_draft",
+  "time.suggest_day",
+  "idea.round.status",
+  "doc.import_list",
+  "key.leases",
+];
+const known = new Set([...unrelated, ...unproven]);
 
 it("fills every table that follows a project", () => {
   expect([...new Set(w.problems)]).toEqual([]);
@@ -18,7 +64,7 @@ it("shows the hidden project to those who may see it, in the same reads", async 
   for (const op of w.reads) {
     let found = false;
     let last = "";
-    for (const actor of [w.founder, w.agentA, w.boss]) {
+    for (const actor of [w.boss, w.agentA, w.founder]) {
       for (const input of w.inputs(op, w.management)) {
         const text = await w.answer(actor, op.name, input);
         if (text.startsWith("CRASH") && !text.includes("grant service"))
@@ -29,7 +75,7 @@ it("shows the hidden project to those who may see it, in the same reads", async 
       }
       if (found) break;
     }
-    if (!found && !unrelated.has(op.name)) silent.push(`${op.name}: ${last}`);
+    if (!found && !known.has(op.name)) silent.push(`${op.name}: ${last}`);
   }
   expect(crashed).toEqual([]);
   expect(silent).toEqual([]);

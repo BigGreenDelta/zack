@@ -211,7 +211,7 @@ const base = [
     "textlike(text, text)",
     "textcat(text, text)",
     "lower(text)",
-    "\"left\"(text, integer)",
+    '"left"(text, integer)',
     "octet_length(text)",
     "int4pl(integer, integer)",
     "enum_eq(anyenum, anyenum)",
@@ -264,7 +264,9 @@ export async function installAcl(db: Db) {
   ];
   for (const [table, keys] of edges) {
     if (table === "project") continue;
-    const noProject = keys.map((key) => `${q(key.column)} is null`).join(" and ");
+    const noProject = keys
+      .map((key) => `${q(key.column)} is null`)
+      .join(" and ");
     // plpgsql keeps its plans, and nothing hidden costs one comparison.
     const id = ids.get(table);
     if (id)
@@ -277,7 +279,9 @@ export async function installAcl(db: Db) {
                (key) =>
                  `${q(key.column)} in (select acl.below_${key.target}(below))`,
              )
-             .join(" or ")} or (below = 2 and not acl.outside() and ${noProject});
+             .join(
+               " or ",
+             )} or (below = 2 and not acl.outside() and ${noProject});
          end $$`,
       );
   }
@@ -290,9 +294,7 @@ export async function installAcl(db: Db) {
       .join(" and ");
   for (const [table, own] of edges) {
     const keys =
-      table === "project"
-        ? [{ table, column: "id", target: "project" }]
-        : own;
+      table === "project" ? [{ table, column: "id", target: "project" }] : own;
     const visible = check(keys, 1);
     // A new project is not in the list yet: its parent decides.
     const inside =
@@ -321,9 +323,10 @@ export async function installAcl(db: Db) {
     // Under a policy PostgreSQL never uses an index on coalesce(...), which
     // the search indexes have. A plain view with the same condition may. The
     // searching operations find these first in their search_path (identity.ts).
-    if (searched.has(table)) statements.push(
-      `create or replace view acl_read.${q(table)} as select * from ${full} where ${visible}`,
-    );
+    if (searched.has(table))
+      statements.push(
+        `create or replace view acl_read.${q(table)} as select * from ${full} where ${visible}`,
+      );
     statements.push(`drop trigger if exists acl_locked on ${full}`);
     if (!personal.has(table)) {
       // The policy sees only the new row of an update and skips a delete
@@ -346,7 +349,10 @@ export async function installAcl(db: Db) {
   const parents = [];
   for (const [table, keys] of kinds)
     for (const key of keys.filter((key) => key.target !== "ref"))
-      if (ids.get(table)?.type === "uuid" && ids.get(key.target)?.type === "uuid")
+      if (
+        ids.get(table)?.type === "uuid" &&
+        ids.get(key.target)?.type === "uuid"
+      )
         parents.push(
           `select ${q(key.column)} from public.${q(table)} where id = any(found)`,
         );

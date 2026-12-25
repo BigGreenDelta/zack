@@ -296,17 +296,19 @@ export async function invokeOpWithEvents(
     const key = print ? requested : undefined;
     if (operation.kind === "read") {
       await checkArea(ctx.db);
-      const data = await readAs<unknown>(ctx, (db, pause) =>
-        operation.run(
-          {
-            ...ctx,
-            db,
-            pause,
-            audit: new Audit(db, identity(stamp(ctx)), desktop),
-            afterCommit,
-          },
-          input,
-        ),
+      const data = await readAs<unknown>(
+        ctx,
+        (db, pause) =>
+          operation.run(
+            {
+              ...ctx,
+              db,
+              pause,
+              audit: new Audit(db, identity(stamp(ctx)), desktop),
+              afterCommit,
+            },
+            input,
+          ),
         name,
       );
       return { data };
@@ -406,8 +408,7 @@ export async function invokeOpWithEvents(
     const normalized =
       (await readAs(ctx, (db) =>
         identifierCollision({ ...ctx, db }, error, name, input),
-      )) ??
-      normalizeOpError(error, name);
+      )) ?? normalizeOpError(error, name);
     if (normalized.code === "internal") throw error;
     throw normalized;
   }

@@ -4,7 +4,6 @@ import {
   type Envelope,
   normalizeOpError,
   OpError,
-  readAs,
   readPulse,
   requireAccess,
 } from "@zack/core";
@@ -27,6 +26,7 @@ export const Route = createFileRoute("/api/v1/pulse")({
             /^(Bearer|DPoP) (\S+)$/i.exec(header ?? "") ?? [];
           let actor = null;
           let scopes: readonly string[] | undefined;
+          let connectionId: string | undefined;
           if (header !== null) {
             if (!token)
               // i18n-ignore: stable HTTP protocol text
@@ -38,6 +38,7 @@ export const Route = createFileRoute("/api/v1/pulse")({
               const connected = await oauthActor(request, new Date(), false);
               actor = connected?.actor ?? null;
               scopes = connected?.scopes;
+              connectionId = connected?.connectionId;
             }
           } else if (getSessionCookie(request.headers)) {
             const origin = request.headers.get("origin");
@@ -52,10 +53,12 @@ export const Route = createFileRoute("/api/v1/pulse")({
             // i18n-ignore: stable HTTP protocol text
             throw new OpError("unauthorized", "Sign in first.");
           requireAccess({ scopes }, "pulse", "read");
-          const reader = { db, actor, via: "api" as const };
-          const data = await readAs(reader, (db) =>
-            readPulse({ db, actor, now: new Date() }),
-          );
+          const data = await readPulse({
+            db,
+            actor,
+            connectionId,
+            now: new Date(),
+          });
           return Response.json(
             { ok: true, data } satisfies Envelope<typeof data>,
             {

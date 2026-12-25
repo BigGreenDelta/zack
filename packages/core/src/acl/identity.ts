@@ -45,8 +45,7 @@ async function enter(tx: Db, ctx: Who, path = "public") {
     tx.execute(
       sql`select ${sql.join(
         names.map(
-          (name) =>
-            sql`set_config(${name}, ${before?.[name] ?? ""}, true)`,
+          (name) => sql`set_config(${name}, ${before?.[name] ?? ""}, true)`,
         ),
         sql`, `,
       )}, set_config('role', ${before?.role ?? "none"}, true)`,
@@ -72,8 +71,13 @@ function explain(error: unknown): unknown {
 }
 
 /** Whether this reader may learn that something changed (the live stream). */
-export function mayHear(ctx: Who, event: { id: string }) {
-  if (!/^[0-9a-f]{8}-/.test(event.id)) return Promise.resolve(true);
+export function mayHear(
+  ctx: Who,
+  event: { id: string; audience?: readonly string[] },
+) {
+  // Chat names its readers itself.
+  if (event.audience || !/^[0-9a-f]{8}-/.test(event.id))
+    return Promise.resolve(true);
   return readAs(ctx, async (db) => {
     // Back on the pool: nothing is closed to this reader.
     if (db === ctx.db && !is(db, PgTransaction)) return true;
@@ -124,7 +128,11 @@ export async function readAs<T>(
       ended = ctx.db
         .transaction(async (tx) => {
           limited = (
-            await enter(tx, ctx, searches.has(name) ? "acl_read, public" : "public")
+            await enter(
+              tx,
+              ctx,
+              searches.has(name) ? "acl_read, public" : "public",
+            )
           ).limited;
           current = tx;
           await new Promise<void>((resolve) => {

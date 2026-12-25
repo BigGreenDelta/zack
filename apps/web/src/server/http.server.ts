@@ -501,7 +501,8 @@ export function stream(request: Request) {
             .then(() => mayHear(ctx, event))
             .then(
               (may) =>
-                may && send(`data: ${JSON.stringify(streamedEvent(event))}\n\n`),
+                may &&
+                send(`data: ${JSON.stringify(streamedEvent(event))}\n\n`),
               abort,
             );
         }
