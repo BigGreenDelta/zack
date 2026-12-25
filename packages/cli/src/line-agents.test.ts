@@ -9,6 +9,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { manifest } from "@zack/core";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
   agentFolder,
@@ -22,7 +23,7 @@ import {
 import { parseLineArgs, runLineCommand } from "./line-command.ts";
 import { printedSteps, serviceEnv, unitText } from "./line-service.ts";
 import { ownerAlive } from "./line-state.ts";
-import { splitAnswer } from "./line-text.ts";
+import { lineInstruction, personTasks, splitAnswer } from "./line-text.ts";
 
 const program = fileURLToPath(
   new URL("../test/claude-standin.mjs", import.meta.url),
@@ -97,6 +98,18 @@ it("gives Claude Code only what is allowed by name", async () => {
   expect(JSON.stringify({ args, env })).not.toContain("invented-token");
   expect(env).not.toHaveProperty("CLAUDE_CODE_EXTRA");
   expect(env.CLAUDE_CODE_DISABLE_ATTACHMENTS).toBe("1");
+});
+
+it("tells the agent a lookup that Zack still has", () => {
+  expect(lineInstruction).toContain(personTasks);
+  const names = [...personTasks.matchAll(/zack\.([a-z.]+)\(/g)].map(
+    (m) => m[1],
+  );
+  expect(names).toEqual(["me", "actor.list", "task.list"]);
+  for (const name of names) {
+    const op = manifest.find((entry) => entry.name === name);
+    expect(op?.kind, name).toBe("read");
+  }
 });
 
 it("adds one web server in place of the page reader", async () => {
