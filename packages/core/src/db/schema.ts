@@ -21,6 +21,7 @@ import {
 } from "drizzle-orm/pg-core";
 import type { ConnectionHooks } from "../access.ts";
 import type { Language } from "../language.ts";
+import type { OurEntity } from "./schema-ours.ts";
 
 const time = (name: string) =>
   timestamp(name, { withTimezone: true, mode: "string" });
@@ -1217,7 +1218,10 @@ export const pushSubscription = pgTable(
   (t) => [index().on(t.actorId)],
 );
 export type Snapshot = Record<string, unknown>;
-export type ChangeEntity = (typeof entity.enumValues)[number] | "doc_version";
+export type ChangeEntity =
+  | (typeof entity.enumValues)[number]
+  | "doc_version"
+  | OurEntity;
 export type Change = {
   irreversible?: boolean;
   /** Made in the signed-in desktop app (its requests arrive with via "api"). */

@@ -14,6 +14,7 @@ import type { LiveEvent } from "./contract.ts";
 import type { Db } from "./db/index.ts";
 import { requireRecordChange } from "./db/record-areas.ts";
 import * as s from "./db/schema.ts";
+import { isOurEntity, taskField, taskFieldValue } from "./db/schema-ours.ts";
 import { conflict } from "./errors.ts";
 import { releaseAtEnd } from "./ops/handoff-consent.ts";
 import { redactKeyReview } from "./ops/key-review-privacy.ts";
@@ -127,6 +128,8 @@ const tables = {
   key_lease: s.keyLease,
   ssh_registration: s.sshRegistration,
   invitation: s.invitation,
+  task_field: taskField,
+  task_field_value: taskFieldValue,
 };
 export type Entity = keyof typeof tables;
 type Insert<E extends Entity> = InferInsertModel<(typeof tables)[E]>;
@@ -406,6 +409,19 @@ export class Audit {
     }
   }
 
+  /** Adds to a remembered change what our own tables hold about its record. */
+  annotate(
+    entity: Entity,
+    id: string,
+    extra: { before: s.Snapshot; after: s.Snapshot },
+  ) {
+    const change = this.changes.findLast(
+      (item) => item.entity === entity && item.id === id,
+    );
+    if (change?.before) change.before = { ...change.before, ...extra.before };
+    if (change?.after) change.after = { ...change.after, ...extra.after };
+  }
+
   private remember(
     entity: Entity,
     before: s.Snapshot | null,
@@ -437,7 +453,7 @@ export class Audit {
   async flush(
     summary: string,
     revertsId?: string,
-    primary?: { entity: (typeof s.event.$inferSelect)["entity"]; id: string },
+    primary?: { entity: s.ChangeEntity; id: string },
     onlyPrimary = false,
   ) {
     if (!this.changes.length) return;
@@ -446,7 +462,11 @@ export class Audit {
           (item) => item.entity === primary.entity && item.id === primary.id,
         )
       : this.changes[0];
-    if (!change || change.entity === "doc_version")
+    if (
+      !change ||
+      change.entity === "doc_version" ||
+      isOurEntity(change.entity)
+    )
       throw new Error("Missing primary audit entity.");
     const changes = onlyPrimary ? [change] : this.changes;
     if (this.audience === undefined && changes.some(meetingRecord))
@@ -734,7 +754,9 @@ async function assertNoDependents(db: Db, entity: Entity, id: string) {
             ? [["evidence", s.evidence, s.evidence.assumptionId]]
             : entity === "playbook"
               ? [["experiments", s.experiment, s.experiment.playbookId]]
-              : [];
+              : entity === "task_field"
+                ? [["values", taskFieldValue, taskFieldValue.fieldId]]
+                : [];
   if (checks.length === 0) return;
   const found: string[] = [];
   for (const [label, table, column] of checks) {

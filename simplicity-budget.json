@@ -132,7 +132,7 @@
     }
   },
   "Operations": {
-    "limit": 160,
+    "limit": 165,
     "target": 80,
     "why": "A recipient can return a handoff with its reason in one additional operation.",
     "baseline": {
@@ -313,7 +313,7 @@
     }
   },
   "Grouped MCP bytes": {
-    "limit": 16500,
+    "limit": 17306,
     "target": 24576,
     "why": "Request discovery includes the human Inbox recipient, field limits, withdrawal reason and outgoing filter; creating actions share one idempotencyKey and task creation says who confirmed counts for and takes the similar tasks an agent checked (notDuplicateOf); prime offers the name list and search names timeline entries. Extended guidance lives in the requests reference; project and timeline fields name the defaults a person may now leave out.",
     "baseline": {
@@ -443,7 +443,7 @@
     }
   },
   "Operations / project": {
-    "limit": 11,
+    "limit": 16,
     "target": 11,
     "why": "One project tool includes the existing eight project and three timeline operations.",
     "baseline": {

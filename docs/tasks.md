@@ -1,6 +1,6 @@
 # Tasks, inbox and review
 
-<!-- operations: task comment suggestion inbox run sweep tag routine todo -->
+<!-- operations: task comment suggestion inbox run sweep tag routine todo field -->
 
 Start with `task.next` for unblocked work assigned to you. Search with `search`
 or browse `task.list`. Narrow it with `mine`, `assignee`, `blocked` (tasks with a blocker, or with open tasks linked as blocking them: `blockedBy`), `creatorKind` (`human` for tasks a person made, `agent` for tasks an agent noted) and `statuses`, and order it with `sort` (`priority` is the default, `due` puts undated tasks last, `changed` is the last change first). Filters and order apply before the limit. Set limit and offset to page through task cards. Use a task number such as `Z-12`. Start an assignment
@@ -53,6 +53,24 @@ step and open issues. Humans can still accept, decline or work without writing a
 To offer multiple answers, pass `options` and `multiple: true` to task.create or
 task.update. Answer with `task.answer {id, selections: ["PDF", "Text"]}`. The selections
 list preserves option order. The text answer remains readable by older clients.
+
+A project can have its own task fields beside the built-in ones: `field.list {project}`
+names them with their kind (`text`, `number`, `date`, `choice`, `checkbox`) and choices.
+Set values with `customFields` on `task.create` and `task.update`, by field name:
+`{"Customer": "Pear Farm", "Season": "Summer", "Estimate": 2.5}`. `null` clears a value.
+A wrong value is refused with the choices or the form it takes. Values apply directly,
+like tags, also on other people's tasks. `task.get` shows every field of the task's project,
+`task.list` only the set ones. Filter the list with `customFields` (`null` finds
+tasks without a value; numbers and dates also take `{"from": 2, "to": 8}`; text matches a
+part) and order it with `sortField`, reversed with `descending`. On the command line pass
+JSON: `zack task update Z-12 --custom-fields '{"Season": "Summer"}'`.
+
+Read `field.list` before `field.add`, and reuse a field that fits. `field.update`
+renames, moves and edits choices: `renameChoices` keeps the choice on tasks, and removing a
+choice in use needs `clearRemoved`. `field.archive` hides a field and its values, and
+`field.restore` brings both back. A task that moves to another project shows that project's
+fields; its old values are kept and show again when it returns. A project has at most 30
+fields in use. In MCP, `field.list`, `field.add` and `field.archive` are actions of `zack_project`; the other two are in Code Mode and the CLI.
 
 Use **Heute → Routinen** to manage recurring tasks. The `routine` operations
 are available in the core workspace.

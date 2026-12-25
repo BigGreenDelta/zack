@@ -2,6 +2,7 @@ import { z } from "zod";
 import { readAreas } from "../areas.ts";
 import type { Blocker, NextCall } from "../contract.ts";
 import { requireRecordChange } from "../db/record-areas.ts";
+import { isOurEntity } from "../db/schema-ours.ts";
 import { OpError } from "../errors.ts";
 import type { Entity, Row } from "../events.ts";
 import type { approvalPayload } from "./approval-action.ts";
@@ -119,7 +120,12 @@ export class Deletion {
       });
     const target = rows.find((row) => row.id === this.result.id);
     const first = target ?? rows[0];
-    if (entity !== "doc_version" && first && (!this.removalPrimary || target))
+    if (
+      entity !== "doc_version" &&
+      !isOurEntity(entity) &&
+      first &&
+      (!this.removalPrimary || target)
+    )
       this.removalPrimary = { entity, id: String(first.id) };
     this.add("deleted", entity, rows.map(ref), async () => {
       for (const row of rows)

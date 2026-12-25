@@ -65,6 +65,8 @@ export function agentMayUse(op: ManifestEntry) {
   return (
     op.mcp !== "code-only" &&
     op.kind !== "destructive" &&
+    // A project's fields shape everyone's tasks: chat reads and fills them only.
+    !(op.name.startsWith("field.") && op.kind !== "read") &&
     chatGroups.has(group) &&
     (group !== "history" || op.kind === "read")
   );

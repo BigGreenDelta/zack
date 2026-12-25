@@ -30,6 +30,7 @@ import {
   type Task,
   taskRef,
 } from "./fields.ts";
+import { planTaskFieldRemoval } from "./task-fields.ts";
 
 type Doc = typeof s.doc.$inferSelect;
 type Project = typeof s.project.$inferSelect;
@@ -443,6 +444,7 @@ const projectDelete = defineOp({
       ]);
     checkRuns(deps.runs);
     const plan = new Deletion(ctx, root.id, input.dryRun);
+    await planTaskFieldRemoval(ctx, plan, target ? [] : ids(tasks), projectIds);
     await planProjectReferences(ctx, plan, tree, portfolio, target);
     // CRM rows are outside the history snapshot model.
     if (contacts.length || interactions.length)
@@ -701,6 +703,7 @@ const taskDelete = defineOp({
       },
     ]);
     const plan = new Deletion(ctx, task.id, input.dryRun);
+    await planTaskFieldRemoval(ctx, plan, [task.id], []);
     if (input.time === "detach")
       plan.add("moved", "time_entry", ids(time), async () => {
         for (const entry of time)
