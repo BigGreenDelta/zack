@@ -509,6 +509,8 @@ function Dossier({
   const subtitle = [contact.role, contact.company].filter(Boolean).join(" · ");
   const archived = contact.archivedAt !== null;
   const editable = mayEdit(contact.projectId);
+  /** Something can be planned and logged: only then the panel says how. */
+  const open = editable && !archived;
 
   return (
     <>
@@ -558,7 +560,7 @@ function Dossier({
             <InlineField
               label={copy.next}
               value={contact.nextStep ?? ""}
-              placeholder={copy.nextPlaceholder}
+              placeholder={open ? copy.nextPlaceholder : undefined}
               disabled={archived}
               onSave={(text) => save({ nextStep: text || null })}
               aside={
@@ -583,11 +585,13 @@ function Dossier({
               label={copy.when}
               value={contact.nextStepOn}
               disabled={archived}
+              examples={open}
               onSave={(nextStepOn) => save({ nextStepOn })}
             />
             <ValueField
               label={copy.value}
               cents={contact.valueCents}
+              examples={editable}
               onSave={(valueCents) => save({ valueCents })}
             />
             <InlineField
@@ -609,6 +613,7 @@ function Dossier({
             />
             <NotesField
               value={contact.notes ?? ""}
+              examples={editable}
               onSave={(text) => save({ notes: text || null })}
             />
           </fieldset>
@@ -640,7 +645,11 @@ function Dossier({
             {copy.activity}
           </h3>
           {query.data ? (
-            <History items={query.data.interactions} language={language} />
+            <History
+              items={query.data.interactions}
+              language={language}
+              open={open}
+            />
           ) : (
             <div className="h-16 animate-pulse rounded-[14px] bg-fill-1 motion-reduce:animate-none" />
           )}
@@ -777,11 +786,13 @@ function DayField({
   label: name,
   value,
   disabled,
+  examples,
   onSave,
 }: {
   label: string;
   value: string | null;
   disabled?: boolean;
+  examples: boolean;
   onSave: (day: string | null) => void;
 }) {
   const copy = useCrmCopy();
@@ -807,7 +818,7 @@ function DayField({
         id={id}
         value={text}
         disabled={disabled}
-        placeholder={copy.whenPlaceholder}
+        placeholder={examples ? copy.whenPlaceholder : undefined}
         aria-invalid={invalid || undefined}
         title={invalid ? copy.badDate : undefined}
         onChange={(event) => setText(event.target.value)}
@@ -824,10 +835,12 @@ function DayField({
 function ValueField({
   label: name,
   cents,
+  examples,
   onSave,
 }: {
   label: string;
   cents: number | null;
+  examples: boolean;
   onSave: (cents: number | null) => void;
 }) {
   const copy = useCrmCopy();
@@ -853,7 +866,7 @@ function ValueField({
         id={id}
         inputMode="decimal"
         value={text}
-        placeholder={copy.valuePlaceholder}
+        placeholder={examples ? copy.valuePlaceholder : undefined}
         aria-invalid={invalid || undefined}
         title={invalid ? copy.badValue : undefined}
         onChange={(event) => setText(event.target.value)}
@@ -869,9 +882,11 @@ function ValueField({
 
 function NotesField({
   value,
+  examples,
   onSave,
 }: {
   value: string;
+  examples: boolean;
   onSave: (value: string) => void;
 }) {
   const copy = useCrmCopy();
@@ -887,7 +902,7 @@ function NotesField({
         id={id}
         rows={2}
         value={text}
-        placeholder={copy.notesPlaceholder}
+        placeholder={examples ? copy.notesPlaceholder : undefined}
         onChange={(event) => setText(event.target.value)}
         onBlur={() => text.trim() !== value && onSave(text.trim())}
         className="min-h-20 resize-none rounded-[12px] bg-transparent px-3 py-2.5 shadow-[inset_0_0_0_1px_var(--color-line)] hover-fine:bg-fill-1"
@@ -1096,15 +1111,19 @@ const kindMark: Record<CrmKind, string> = {
 function History({
   items,
   language,
+  open,
 }: {
   items: CrmInteraction[];
   language: Language;
+  open: boolean;
 }) {
   const copy = useCrmCopy();
   const { byHandle } = useActors();
   if (!items.length)
     return (
-      <p className="text-meta text-pretty text-text-3">{copy.noHistory}</p>
+      <p className="text-meta text-pretty text-text-3">
+        {open ? copy.noHistory : copy.noActivity}
+      </p>
     );
   return (
     <ol className="relative flex flex-col">
