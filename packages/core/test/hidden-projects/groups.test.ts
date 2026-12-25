@@ -522,11 +522,7 @@ describe.skipIf(process.env.ZACK_ACL === "always")("groups", () => {
       await set("Team", "edit", ["top"]);
       await set("Team", "view", ["own"]);
       // In any order.
-      const result = await set("Guests", "view", [
-        "low",
-        "own",
-        "top",
-      ]);
+      const result = await set("Guests", "view", ["low", "own", "top"]);
       expect(result.project).toBe("low");
       expect(await rules()).toMatchObject({
         Team: ["own=view", "top=edit"],
