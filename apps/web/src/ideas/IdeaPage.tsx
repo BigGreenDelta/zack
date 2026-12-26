@@ -1537,13 +1537,14 @@ export function IdeaPage({ idea }: { idea: IdeaDetail }) {
             <Button
               variant="secondary"
               size="sm"
-              onClick={() =>
+              onClick={async () => {
+                if (notes.current && !(await notes.current())) return;
                 void run(
                   "idea.promote",
                   { id: idea.num, to: "task" },
                   t("webIdeas.taskCreated", { idea: ideaId(idea.num) }),
-                )
-              }
+                );
+              }}
             >
               {t("webIdeas.aufgabeDarausMachen")}
             </Button>
@@ -1604,6 +1605,7 @@ export function IdeaPage({ idea }: { idea: IdeaDetail }) {
           }}
           idea={idea}
           initialDecision={decisionOpen}
+          flushNotes={() => notes.current?.() ?? Promise.resolve(true)}
         />
       )}
       <StartExperimentDialog

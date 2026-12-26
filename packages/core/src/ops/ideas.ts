@@ -51,6 +51,7 @@ import {
   today,
   workspaceUrl,
 } from "./fields.ts";
+import { finishIdeaNotes } from "./idea-draft.ts";
 import { handleBase } from "./people.ts";
 import {
   builtInPlaybooks,
@@ -756,6 +757,7 @@ const ideaDecide = defineOp({
     human(ctx);
     const existing = await getIdea(ctx, id);
     const updated = await ctx.audit.update("idea", existing, {
+      ...(await finishIdeaNotes(ctx, existing)),
       stage: decision,
       draft: false,
       // Left empty is null, never an empty string that reads like content.
@@ -836,6 +838,7 @@ const ideaArchive = defineOp({
     const existing = await getIdea(ctx, id);
     if (existing.archivedAt) return existing;
     const updated = await ctx.audit.update("idea", existing, {
+      ...(await finishIdeaNotes(ctx, existing)),
       archivedAt: stamp(ctx),
       updatedAt: stamp(ctx),
     });
@@ -1117,7 +1120,13 @@ const ideaPromote = defineOp({
   async handler(ctx, input) {
     human(ctx);
     const existing = await getIdea(ctx, input.id);
+    const notes = await finishIdeaNotes(ctx, existing);
     if (input.to === "task") {
+      if (notes)
+        await ctx.audit.update("idea", existing, {
+          ...notes,
+          updatedAt: stamp(ctx),
+        });
       const linkedProject = existing.projectId
         ? (
             await ctx.db
@@ -1233,6 +1242,7 @@ const ideaPromote = defineOp({
     }
 
     const needsIdeaUpdate =
+      !!notes ||
       existing.stage !== "bauen" ||
       existing.draft ||
       existing.projectId !== targetProject.id ||
@@ -1243,6 +1253,7 @@ const ideaPromote = defineOp({
         input.learning !== existing.decisionLearning);
     const updatedIdea = needsIdeaUpdate
       ? await ctx.audit.update("idea", existing, {
+          ...notes,
           stage: "bauen",
           draft: false,
           projectId: targetProject.id,

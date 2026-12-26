@@ -259,13 +259,25 @@ Open an existing task with Edit and type in the formatted description. This incl
 - When an agent or another caller without access to the draft closes the task, the published description stays as it was. The last editor gets an immediate inbox reminder if they still have Edit.
 - `tasks/panel/Description.tsx` loads after the task reader. Its editor, incoming changes and presence anchors all use `markdown/document.ts`. The description writer reuses untouched source blocks, including the line spacing in older text.
 
+## Notes and recurring tasks
+
+The web editor handles idea, project contact and asset notes, plus the description of a recurring task. A new record saves its first text with the form. After that the text has its own **Publish** button and shortcut. Saving a schedule or other fields leaves the text alone.
+
+- Editors share one draft. Lists mark it as a text draft. After a day without changes the last editor gets an inbox reminder if they still have Edit.
+- Readers see the published Markdown. Agents get the published text and one line naming the last editor and when the draft began. They cannot open or publish these drafts.
+- When a person records a decision, archives an idea or promotes it to a task or project in the signed-in app, the same transaction publishes its notes. An overlap stops the action until resolved. Promotion keeps the existing task and project templates. Notes stay with the idea.
+- Rejecting a proposed idea leaves the notes unpublished. Approving a proposal opens an active idea and also leaves its notes alone.
+- A scheduled or manual run always creates a task from the published routine. Changes to the draft never affect that run.
+- Project contacts keep the CRM write rules and redaction. CRM has no event history. Its note publication updates the contact and timestamp under the draft write lock.
+- Migration `0012` adds four cascading keys. `ops/note-drafts.ts` checks Edit and area availability. The editor polls these drafts like workspace rules. `draft.ask` remains for pages and tasks.
+
 ## Shared drafts on the server
 
-The signed-in app can keep one draft beside a page body, a task description or the workspace's rules for agents. Sending a comment publishes it.
+The signed-in app can keep one draft beside a page body, a task description, notes, a routine or the workspace's rules for agents. Sending a comment publishes it.
 
 | Operation | Input and result |
 | --- | --- |
-| `draft.get` | Give `kind` (`page`, `task` or `rules`) and the record UUID in `id`. Omit the id for rules. Returns `published` and a nullable `draft`. |
+| `draft.get` | Give `kind` (`page`, `task`, `rules`, `idea`, `contact`, `asset` or `routine`) and the record UUID in `id`. Omit the id for rules. Returns `published` and a nullable `draft`. |
 | `draft.save` | Send the new `text` and the exact text it `replaces`. Start with `revision: null`. For later saves send the draft's `id` as `draftId` and its `revision`. A stale edit merges by Markdown block. |
 | `draft.changes` | Returns both texts and changed line ranges. Ambiguous moves or repetitions give a whole-text comparison. |
 | `draft.publish` | Send the revision you read. A changed publication merges first. The write lock covers the revision check, the ordinary text writer and draft removal. |
