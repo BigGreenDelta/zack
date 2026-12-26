@@ -1272,6 +1272,7 @@ Unter Windows oder ohne Shell lies ${p.origin}/setup.md. Frag nie nach einem Pas
   "serverErrors.meetingParticipantExternal": " (extern)",
   "serverErrors.meetingParticipants": (p: { names: string | number }) => `Teilnehmende: ${p.names}`,
   "serverErrors.meetingSlackNotConfiguredShort": "Slack ist auf diesem Server nicht eingerichtet.",
+  "serverErrors.reservedHandle": "Dieser Benutzername gehörte einem Agenten und bleibt für dessen Besitzer reserviert.",
   "serverErrors.runCancelledCheckState": "Lauf abgebrochen. Prüfe den letzten Stand.",
   "serverErrors.runCancelledOffline": "Lauf abgebrochen: Der Runner hat sich nicht mehr gemeldet.",
   "serverErrors.runCheckLastState": (p: { reason: string | number }) => `${p.reason} Prüfe den letzten Stand.`,

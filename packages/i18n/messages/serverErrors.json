@@ -1,4 +1,8 @@
 {
+  "serverErrors.reservedHandle": {
+    "en": "This handle belonged to an agent and remains reserved for its owner.",
+    "de": "Dieser Benutzername gehörte einem Agenten und bleibt für dessen Besitzer reserviert."
+  },
   "serverErrors.aiBudget": {
     "en": "The AI budget for this month is used up. The owner can raise it on the Agents page.",
     "de": "Das KI-Budget für diesen Monat ist aufgebraucht. Der Inhaber kann es auf der Agents-Seite erhöhen."

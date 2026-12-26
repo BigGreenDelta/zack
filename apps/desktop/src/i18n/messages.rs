@@ -11251,6 +11251,8 @@ pub fn server_errors_meeting_participants_in<T0: std::fmt::Display>(l: Lang, v_n
 pub fn server_errors_meeting_participants<T0: std::fmt::Display>(v_names: T0) -> String { server_errors_meeting_participants_in(lang(), v_names) }
 pub fn server_errors_meeting_slack_not_configured_short_in(l: Lang) -> &'static str { match l { Lang::En => "Slack is not set up on this server.", Lang::De => "Slack ist auf diesem Server nicht eingerichtet." } }
 pub fn server_errors_meeting_slack_not_configured_short() -> &'static str { server_errors_meeting_slack_not_configured_short_in(lang()) }
+pub fn server_errors_reserved_handle_in(l: Lang) -> &'static str { match l { Lang::En => "This handle belonged to an agent and remains reserved for its owner.", Lang::De => "Dieser Benutzername gehörte einem Agenten und bleibt für dessen Besitzer reserviert." } }
+pub fn server_errors_reserved_handle() -> &'static str { server_errors_reserved_handle_in(lang()) }
 pub fn server_errors_run_cancelled_check_state_in(l: Lang) -> &'static str { match l { Lang::En => "Run cancelled. Check the current state.", Lang::De => "Lauf abgebrochen. Prüfe den letzten Stand." } }
 pub fn server_errors_run_cancelled_check_state() -> &'static str { server_errors_run_cancelled_check_state_in(lang()) }
 pub fn server_errors_run_cancelled_offline_in(l: Lang) -> &'static str { match l { Lang::En => "Run cancelled: the runner stopped responding.", Lang::De => "Lauf abgebrochen: Der Runner hat sich nicht mehr gemeldet." } }

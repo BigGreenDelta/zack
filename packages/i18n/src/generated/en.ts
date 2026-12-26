@@ -1272,6 +1272,7 @@ On Windows or without a shell, read ${p.origin}/setup.md. Never ask me for a pas
   "serverErrors.meetingParticipantExternal": " (external)",
   "serverErrors.meetingParticipants": (p: { names: string | number }) => `Participants: ${p.names}`,
   "serverErrors.meetingSlackNotConfiguredShort": "Slack is not set up on this server.",
+  "serverErrors.reservedHandle": "This handle belonged to an agent and remains reserved for its owner.",
   "serverErrors.runCancelledCheckState": "Run cancelled. Check the current state.",
   "serverErrors.runCancelledOffline": "Run cancelled: the runner stopped responding.",
   "serverErrors.runCheckLastState": (p: { reason: string | number }) => `${p.reason} Check the current state.`,

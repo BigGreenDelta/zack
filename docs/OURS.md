@@ -304,9 +304,9 @@ Both save and publish can return `status: "clash"` with the current publication 
 
 In Agents, open the menu on an agent's card and choose Rename. Change the display name, the handle or both. People can rename their own agents. The workspace owner can rename any agent.
 
-Old mentions, saved filters and links still find the same agent. Suggestions use its current handle. Zack leaves the words in comments, rules and history alone. The person who owns the agent can reuse an old handle for another of their agents. From then on that handle points to the new holder. Another person's agent cannot claim it.
+Old mentions, saved filters and links still find the same agent. Suggestions use its current handle. Zack leaves the words in comments, rules and history alone. The person who owns the agent can reuse an old handle for themselves or another of their agents. From then on that handle points to the new holder. Another person's agent cannot claim it.
 
-The table `ours_agent_alias` records the old handle, agent ID and owner ID. Migration `0014_agent_alias` installs a trigger on actor writes so undo and automatic account creation respect reservations too. Removing an agent keeps its handles reserved.
+The table `ours_agent_alias` records the old handle, agent ID and owner ID. Migration `0013_agent_alias` installs a trigger on actor writes so undo and automatic account creation respect reservations too. Removing an agent keeps its handles reserved.
 
 Sign-ins, tokens and queued messages stay with the agent ID. Keep the same CLI profile and line service. An open listener learns the new handle over its stream. The next successful `zack me`, `zack prime` or session start also refreshes the saved connection's hook identity and the instruction blocks Zack manages.
 

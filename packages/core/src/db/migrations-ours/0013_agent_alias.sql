@@ -10,10 +10,12 @@ CREATE FUNCTION ours_keep_agent_handle() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
   IF TG_OP = 'UPDATE' AND NEW.handle = OLD.handle THEN RETURN NEW; END IF;
   IF TG_OP <> 'DELETE' THEN
-    DELETE FROM ours_agent_alias WHERE handle = NEW.handle AND NEW.kind = 'agent'
-      AND (agent_id = NEW.id OR owner_id = NEW.owner_id);
+    DELETE FROM ours_agent_alias WHERE handle = NEW.handle AND (
+      (NEW.kind = 'agent' AND (agent_id = NEW.id OR owner_id = NEW.owner_id))
+      OR (NEW.kind = 'human' AND owner_id = NEW.id)
+    );
     IF EXISTS (SELECT FROM ours_agent_alias WHERE handle = NEW.handle) THEN
-      RAISE unique_violation USING CONSTRAINT = 'actor_handle_unique';
+      RAISE unique_violation USING CONSTRAINT = 'ours_agent_handle_reserved';
     END IF;
   END IF;
   IF TG_OP <> 'INSERT' AND OLD.kind = 'agent' THEN
