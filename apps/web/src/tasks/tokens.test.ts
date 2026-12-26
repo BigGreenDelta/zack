@@ -1,6 +1,6 @@
 import { parseNaturalDate } from "@zack/core/parse-date";
 import { expect, it } from "vitest";
-import { dateInTitle } from "./tokens";
+import { dateInTitle, extractTokens } from "./tokens";
 
 const known = { handles: ["jonas"], projects: ["planung"] };
 const read = (title: string, ignored: string[] = []) => {
@@ -50,4 +50,15 @@ it("sets no date for the past, for a named day or once it was taken back", () =>
   expect(read("Notizen vom Montag aufräumen")).toBeNull();
   expect(read("Guten Morgen Post schreiben")).toBeNull();
   expect(read("Steuerberater anrufen morgen", ["morgen"])).toBeNull();
+});
+
+it("keeps side words in titles when sides are hidden", () => {
+  const title = "Check the /sales page";
+  expect(extractTokens(title, { ...known, sides: false })).toEqual({
+    title,
+    values: {},
+  });
+  expect(extractTokens(title, { ...known, sides: true }).values.side).toBe(
+    "sales",
+  );
 });

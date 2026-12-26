@@ -208,6 +208,8 @@ describe("targets that refuse and say why", () => {
 function board(
   batch?: ReturnType<typeof import("./actions").useTaskActions>["batch"],
   placement?: RunDrop,
+  accepts?: (task: DragTask) => boolean,
+  onLand?: () => void,
 ) {
   const runs: [DragTask, DropOp][] = [];
   let gate: Promise<unknown> | undefined;
@@ -215,6 +217,8 @@ function board(
     element: {} as HTMLElement,
     args: taskTarget(() => ({
       target: drop,
+      accepts,
+      onLand,
       batch,
       who,
       t,
@@ -577,4 +581,38 @@ it("moves a selection as one undoable field batch, skipping unchanged tasks", as
       input: { id: 11, customFields: { epic: "Launch" } },
     },
   ]);
+});
+
+it("opens the destination and explains a missing section field on a child task", async () => {
+  const landed = vi.fn();
+  let refusal: unknown;
+  const { drop, target } = board(
+    async (jobs) => {
+      try {
+        jobs[1].step();
+      } catch (error) {
+        refusal = error;
+      }
+      return [10];
+    },
+    undefined,
+    (row) => row.num === 10,
+    landed,
+  );
+  const members = [task({ num: 10 }), task({ num: 11 })];
+  drop(
+    members[0],
+    [
+      target({
+        kind: "choice",
+        field: "Epic",
+        value: "Launch",
+        label: "Launch",
+      }),
+    ],
+    members,
+  );
+  await flush();
+  expect(String(refusal)).toContain("fields.groupUnavailable");
+  expect(landed).toHaveBeenCalledOnce();
 });

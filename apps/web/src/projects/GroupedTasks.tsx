@@ -1,5 +1,5 @@
 import { type ReactNode, useEffect, useState } from "react";
-import type { TaskField } from "../fields/data";
+import { type TaskField, useTaskFields } from "../fields/data";
 import { GroupedField } from "../fields/FieldMeta";
 import { useRights } from "../groups/rights";
 import { useT } from "../i18n";
@@ -22,6 +22,7 @@ import { choiceSections } from "./choice-sections";
 type Destination = {
   target: Extract<TaskDrop, { kind: "choice" }>;
   accepts: (task: DragTask) => boolean;
+  onLand?: () => void;
 };
 
 /** Rows and headings are separate drop targets so virtualized lists work too. */
@@ -68,15 +69,18 @@ function useFolded(key: string) {
 
 export function GroupedTasks({
   project,
-  fields,
   tasks,
   loading,
 }: {
   project: Project;
-  fields?: TaskField[];
   tasks?: TaskCard[];
   loading: boolean;
 }) {
+  // A dormant child can have visible tasks without a project list entry.
+  const fields = useTaskFields([
+    project.slug,
+    ...new Set(tasks?.map((task) => task.project)),
+  ]);
   const field = fields?.find((item) => item.id === project.grouping?.fieldId);
   if (!field || !fields || !tasks || loading)
     return <div className="min-h-48" />;
@@ -125,6 +129,9 @@ function Sections({
       label: label(row),
     },
     accepts: (task) => editable(task) && accepts(task, row),
+    onLand: folded.has(row.value ?? "")
+      ? () => toggle(row.value ?? "")
+      : undefined,
   });
   const canMove = (members: TaskCard[], row: Row) =>
     members.length > 0 &&

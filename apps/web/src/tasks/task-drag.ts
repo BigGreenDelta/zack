@@ -315,9 +315,13 @@ function land(
     if (group.some((member) => !liftable(member.num))) return;
     const resolve = (num: number) => {
       const row = current(num);
-      return row && row.status !== "trash" && accepts?.(row) !== false
-        ? row
-        : undefined;
+      if (!row || row.status === "trash") return;
+      if (accepts?.(row) !== false) return row;
+      if (target.kind === "choice")
+        throw new BatchRefusal(
+          t("fields.groupUnavailable", { field: target.field }),
+        );
+      return undefined;
     };
     const newestFirst =
       target?.kind === "side"
@@ -766,6 +770,7 @@ type TargetState = {
   run: RunDrop;
   batch?: ReturnType<typeof useTaskActions>["batch"];
   accepts?: (task: DragTask) => boolean;
+  onLand?: () => void;
   t: Translate;
 };
 
@@ -822,7 +827,8 @@ export function taskTarget(
       const task = taskOf(source.data);
       // Only the innermost target lands the drop. A refusal says why again
       // and writes nothing; a target that would change nothing stays quiet.
-      if (task && location.current.dropTargets[0]?.element === self.element)
+      if (task && location.current.dropTargets[0]?.element === self.element) {
+        if (self.data[LANDS]) read().onLand?.();
         land(
           task,
           verdictFor(task),
@@ -830,6 +836,7 @@ export function taskTarget(
           membersOf(source.data),
           source.data.current as CurrentRow | undefined,
         );
+      }
     },
   } satisfies Omit<Parameters<typeof dropTargetForElements>[0], "element">;
 }
@@ -844,7 +851,8 @@ export function useTaskDrop<E extends HTMLElement = HTMLElement>(
   {
     run,
     accepts,
-  }: { run?: RunDrop; accepts?: (task: DragTask) => boolean } = {},
+    onLand,
+  }: Partial<Pick<TargetState, "run" | "accepts" | "onLand">> = {},
 ) {
   const t = useT();
   const who = useWho();
@@ -859,6 +867,7 @@ export function useTaskDrop<E extends HTMLElement = HTMLElement>(
     run: run ?? runDefault,
     batch,
     accepts,
+    onLand,
     t,
   });
   const latest = useRef(state());

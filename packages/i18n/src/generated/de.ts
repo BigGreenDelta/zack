@@ -490,6 +490,7 @@ Unter Windows oder ohne Shell lies ${p.origin}/setup.md. Frag nie nach einem Pas
   "fields.groupNew": "Neues Feld",
   "fields.groupNothing": "Nichts",
   "fields.groupStop": "Gruppierung aufheben",
+  "fields.groupUnavailable": (p: { field: string | number }) => `Zum Verschieben brauchst du Bearbeitungsrechte und ein passendes Auswahlfeld ${p.field} im Projekt der Aufgabe.`,
   "fields.groupUse": "Projekt nach diesem Feld gruppieren",
   "fields.hint": "Jede Aufgabe in diesem Projekt kann sie tragen. Zieht eine Aufgabe in ein anderes Projekt um, behält sie ihre Werte, zeigt aber nur die Felder des Projekts, in dem sie ist.",
   "fields.historyAdd": (p: { field: string | number; project: string | number }) => `hat das Feld ${p.field} in ${p.project} angelegt`,

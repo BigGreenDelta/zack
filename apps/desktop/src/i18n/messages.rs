@@ -9448,6 +9448,9 @@ pub fn fields_group_nothing_in(l: Lang) -> &'static str { match l { Lang::En => 
 pub fn fields_group_nothing() -> &'static str { fields_group_nothing_in(lang()) }
 pub fn fields_group_stop_in(l: Lang) -> &'static str { match l { Lang::En => "Stop grouping the project", Lang::De => "Gruppierung aufheben" } }
 pub fn fields_group_stop() -> &'static str { fields_group_stop_in(lang()) }
+#[allow(unused_variables)]
+pub fn fields_group_unavailable_in<T0: std::fmt::Display>(l: Lang, v_field: T0) -> String { match l { Lang::En => ["To move this task, you need edit access and a matching ".to_string(), v_field.to_string(), " choice field in its project.".to_string()].concat(), Lang::De => ["Zum Verschieben brauchst du Bearbeitungsrechte und ein passendes Auswahlfeld ".to_string(), v_field.to_string(), " im Projekt der Aufgabe.".to_string()].concat() } }
+pub fn fields_group_unavailable<T0: std::fmt::Display>(v_field: T0) -> String { fields_group_unavailable_in(lang(), v_field) }
 pub fn fields_group_use_in(l: Lang) -> &'static str { match l { Lang::En => "Group the project by this field", Lang::De => "Projekt nach diesem Feld gruppieren" } }
 pub fn fields_group_use() -> &'static str { fields_group_use_in(lang()) }
 pub fn fields_hint_in(l: Lang) -> &'static str { match l { Lang::En => "Every task in this project can carry them. A task that moves to another project keeps its values, but shows only the fields of the project it is in.", Lang::De => "Jede Aufgabe in diesem Projekt kann sie tragen. Zieht eine Aufgabe in ein anderes Projekt um, behält sie ihre Werte, zeigt aber nur die Felder des Projekts, in dem sie ist." } }

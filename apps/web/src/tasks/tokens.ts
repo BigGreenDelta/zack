@@ -58,11 +58,12 @@ export function cutToken(text: string, start: number, end: number) {
 export function resolveToken(
   field: TokenField,
   word: string,
-  known: { handles: string[]; projects: string[] },
+  known: { handles: string[]; projects: string[]; sides?: boolean },
 ) {
   const value = word.toLowerCase();
   if (field === "priority") return priorityWords[value] ?? null;
-  if (field === "side") return sideWords[value] ?? null;
+  if (field === "side")
+    return known.sides === false ? null : (sideWords[value] ?? null);
   if (field === "assignee") return known.handles.includes(value) ? value : null;
   return known.projects.includes(value) ? value : null;
 }
@@ -70,7 +71,7 @@ export function resolveToken(
 /** Finds every complete token in a title; returns the clean title and values. */
 export function extractTokens(
   text: string,
-  known: { handles: string[]; projects: string[] },
+  known: { handles: string[]; projects: string[]; sides?: boolean },
 ) {
   const values: Partial<Record<TokenField, string>> = {};
   const title = text

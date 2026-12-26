@@ -490,6 +490,7 @@ On Windows or without a shell, read ${p.origin}/setup.md. Never ask me for a pas
   "fields.groupNew": "New field",
   "fields.groupNothing": "Nothing",
   "fields.groupStop": "Stop grouping the project",
+  "fields.groupUnavailable": (p: { field: string | number }) => `To move this task, you need edit access and a matching ${p.field} choice field in its project.`,
   "fields.groupUse": "Group the project by this field",
   "fields.hint": "Every task in this project can carry them. A task that moves to another project keeps its values, but shows only the fields of the project it is in.",
   "fields.historyAdd": (p: { field: string | number; project: string | number }) => `added the field ${p.field} to ${p.project}`,

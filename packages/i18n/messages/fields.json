@@ -283,6 +283,10 @@
     "en": "This project has custom fields now, so its creation cannot be undone.",
     "de": "Dieses Projekt hat inzwischen eigene Felder. Das Anlegen lässt sich nicht mehr rückgängig machen."
   },
+  "fields.groupUnavailable": {
+    "en": "To move this task, you need edit access and a matching {field} choice field in its project.",
+    "de": "Zum Verschieben brauchst du Bearbeitungsrechte und ein passendes Auswahlfeld {field} im Projekt der Aufgabe."
+  },
   "fields.groupBy": {
     "en": "Group the project by",
     "de": "Projekt gruppieren nach"

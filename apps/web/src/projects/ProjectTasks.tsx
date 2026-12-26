@@ -84,6 +84,7 @@ export function ProjectTasks({
   subprojects: Project[];
 }) {
   const me = useMe();
+  const { mayEdit } = useRights();
   const t = useT();
   const client = useQueryClient();
   const actions = useTaskActions();
@@ -168,7 +169,7 @@ export function ProjectTasks({
     return (
       <>
         {bar}
-        <GroupedTasks {...{ project, fields, loading, tasks: data }} />
+        <GroupedTasks {...{ project, loading, tasks: data }} />
       </>
     );
 
@@ -179,7 +180,17 @@ export function ProjectTasks({
         {isPending ? (
           <div className="min-h-48" />
         ) : (
-          <TaskList sections={sections(groups)} hideProject empty={none} />
+          <TaskList
+            sections={sections(groups)}
+            hideProject
+            empty={none}
+            footer={
+              project.tier === "produkt" &&
+              mayEdit(project.slug) && (
+                <AddTask project={project.slug} side="produkt" />
+              )
+            }
+          />
         )}
       </>
     );

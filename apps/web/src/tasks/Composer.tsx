@@ -427,7 +427,7 @@ export function ComposerForm({
     customFields,
   ]);
 
-  const known = {
+  const available = {
     handles: actors.list.map((a) => a.handle),
     projects: projects.list.map((p) => p.slug).filter(mayEdit),
   };
@@ -461,6 +461,13 @@ export function ComposerForm({
   const read = useParsedDate(
     !fields.dueOn && title.trim().length >= 2 ? title.slice(0, 400) : "",
   );
+  const projectToken =
+    !picked.has("project") && extractTokens(title, available).values.project;
+  const slug = projectToken || fields.project;
+  const known = {
+    ...available,
+    sides: !!slug && showsSides(projects.bySlug.get(slug)),
+  };
   const typed = read ? dateInTitle(title, read, known, ignoredDates) : null;
   const dueTime = (typed ?? cutDate)?.time ?? null;
   const recurrence = typed?.recurrence
@@ -490,7 +497,8 @@ export function ComposerForm({
     assignee: effective.assignee === undefined ? me.handle : effective.assignee,
   };
 
-  const token = active ? null : activeToken(title, caret);
+  const candidate = active ? null : activeToken(title, caret);
+  const token = candidate?.field === "side" && !product ? null : candidate;
   const listField: FieldKind | null = token?.field ?? active;
 
   const dueSearchText = active === "due" ? query.trim() : "";
