@@ -1,0 +1,76 @@
+import { markdownText } from "@zack/core/markdown-text";
+import { renderToStaticMarkup } from "react-dom/server";
+import { expect, it } from "vitest";
+import { textOf } from "../wiki/editor/nodes";
+import { storedDocument } from "./document";
+import { renderStored } from "./StaticText";
+
+const html = (source: string) =>
+  renderToStaticMarkup(renderStored(source, "en"));
+
+it.each([
+  "Please check again\nbefore shipping.",
+  "Morning\n\nEvening",
+  "First\n\n\nLast",
+  "A\n\n\n\nB",
+  "  west\n  east",
+  "    at build (index.js:2)\n    at run (index.js:5)",
+  "\tworker 42\n\texit 1",
+  "request_id = api_access_key",
+  "Room size 2*3*4",
+  "#",
+  "Next\n#\nDone",
+  "<angle brackets>",
+  "Use <input> here",
+  "a < b && b > c",
+  "GET /api/foo?x=1&y=2",
+  "17:23:12 ERROR unable to bind\n    retry in 3s",
+  "Ticket #112, #113",
+  "[INFO] started\n[WARN] missing profile",
+  "C:\\work\\docs\\file.txt",
+  "Downtime 1 + 2 = 3",
+  "Price * quantity = total",
+  "A\n   B\n       C",
+  "alice@example.org",
+  "foo_bar.baz_qux()",
+])("leaves the lines of %j intact", (source) => {
+  expect(storedDocument(source).content?.map(textOf).join("\n")).toBe(source);
+  expect(html(source)).not.toMatch(/<(em|strong|h1|pre)\b/);
+});
+
+it.each([1, 2, 3, 4])("retains %i line feeds before a list", (n) => {
+  expect(html(`Next${"\n".repeat(n)}- check`)).toContain(
+    `<p>Next</p>${"<p></p>".repeat(n - 1)}<ul>`,
+  );
+});
+it("keeps a blank line between loose list items", () => {
+  expect(html("- one\n\n- two")).toContain("<p>one</p><p></p>");
+});
+it("renders safe links and workspace images only", () => {
+  const markup = html(
+    "[good](https://example.org) [bad](javascript:alert) [bad](data:text/html,x)\n\n![local](/api/v1/files/abc)\n\n![remote](https://example.org/a.png)",
+  );
+  expect(markup).toContain('href="https://example.org"');
+  expect(markup).not.toMatch(/href="(javascript|data):|src="https:/);
+  expect(markup).toContain('src="/api/v1/files/abc"');
+});
+it("prints raw HTML and keeps artifact fences inert", () => {
+  const markup = html(
+    "<img src=x onerror=alert(1)>\n\n**safe** <script>alert(1)</script>\n\n```html artifact\n<iframe></iframe>\n```",
+  );
+  expect(markup).not.toMatch(/<(img|script|iframe)/);
+  expect(markup).toContain("&lt;img");
+  expect(markup).toContain("<strong>safe</strong>");
+});
+it("scrolls tables in their own wrapper and flattens previews", () => {
+  const source =
+    "| Item | Status |\n| --- | --- |\n| **Sync** | [Ready](/tasks) |";
+  expect(html(source)).toContain('class="tableWrapper"><table>');
+  expect(markdownText(source)).toBe("Item · Status\nSync · Ready");
+});
+it("removes Markdown from notifications without rewriting calculations", () => {
+  expect(markdownText("**Done**\n- `sync`\n- [review](/test)")).toBe(
+    "Done\nsync\nreview",
+  );
+  expect(markdownText("2*3*4 and snake_case")).toBe("2*3*4 and snake_case");
+});

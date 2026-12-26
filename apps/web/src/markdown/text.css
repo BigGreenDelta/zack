@@ -1,0 +1,36 @@
+.stored-text.wiki-prose {
+  font: inherit;
+  color: inherit;
+  overflow-wrap: anywhere;
+  min-width: 0;
+  white-space: pre-wrap;
+}
+
+.stored-text.wiki-prose > *,
+.stored-text.wiki-prose li + li,
+.stored-text.wiki-prose li > :where(p + p) {
+  margin-block: 0;
+}
+.stored-text p:empty {
+  min-height: 1lh;
+}
+.stored-text[data-compact="true"] :is(h1, h2, h3, h4, h5, h6) {
+  font-size: 1.08em;
+  line-height: inherit;
+  font-weight: 650;
+}
+.stored-text .tableWrapper {
+  max-width: 100%;
+  overflow-x: auto;
+}
+.stored-text pre {
+  padding: 0.5em 0.75em;
+  border-radius: 8px;
+  background: var(--color-fill-2);
+  font: 0.9em / 1.5 var(--font-mono);
+  white-space: pre;
+  overflow-x: auto;
+}
+.stored-text[data-compact="true"] :is(th, td) {
+  padding: 0.25em 0.5em;
+}
