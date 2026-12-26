@@ -126,6 +126,13 @@ export function useDraft<Row extends Text>({
   useEffect(() => {
     if (!manual && !clash && pending() !== undefined) schedule();
   }, [manual, clash, pending, schedule]);
+  const { status, save } = shared;
+  useEffect(() => {
+    if (status !== "error" || manual) return;
+    const retry = () => void save();
+    window.addEventListener("online", retry);
+    return () => window.removeEventListener("online", retry);
+  }, [manual, save, status]);
   // Never turn the whole shared text into a View user's suggestion.
   useLayoutEffect(() => {
     if (!readOnly.current && manual) {

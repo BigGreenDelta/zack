@@ -48,6 +48,14 @@
     "en": "No text has been published yet.",
     "de": "Noch kein Text veröffentlicht."
   },
+  "publish.notReady": {
+    "en": "The draft still has unsaved changes. Try again after saving.",
+    "de": "Der Entwurf hat noch ungespeicherte Änderungen. Versuche es nach dem Speichern erneut."
+  },
+  "publish.restored": {
+    "en": "The restored version is published. You are still editing the draft.",
+    "de": "Die wiederhergestellte Version ist veröffentlicht. Du bearbeitest weiterhin den Entwurf."
+  },
   "publish.recover": {
     "en": "Could not restore the draft. Copy the discarded text here.",
     "de": "Der Entwurf konnte nicht wiederhergestellt werden. Kopiere hier den verworfenen Text."

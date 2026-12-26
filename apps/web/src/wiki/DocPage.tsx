@@ -678,7 +678,10 @@ function DocView({
   const versions = useRestoreVersion({
     slug,
     beforeRestore: settle,
-    onRestored: (next) => reconcile(next, false),
+    onRestored: (next) => {
+      reconcile(next, false);
+      if (draft.snapshot?.draft) toast(t("publish.restored"));
+    },
   });
   useShortcut("close", () => setPreview(null), {
     enabled: preview !== null && !versions.busy,

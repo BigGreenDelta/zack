@@ -10652,6 +10652,8 @@ pub fn publish_no_helpers_in(l: Lang) -> &'static str { match l { Lang::En => "N
 pub fn publish_no_helpers() -> &'static str { publish_no_helpers_in(lang()) }
 pub fn publish_no_rules_in(l: Lang) -> &'static str { match l { Lang::En => "Agents have no published rules yet.", Lang::De => "Für Agents sind noch keine Regeln veröffentlicht." } }
 pub fn publish_no_rules() -> &'static str { publish_no_rules_in(lang()) }
+pub fn publish_not_ready_in(l: Lang) -> &'static str { match l { Lang::En => "The draft still has unsaved changes. Try again after saving.", Lang::De => "Der Entwurf hat noch ungespeicherte Änderungen. Versuche es nach dem Speichern erneut." } }
+pub fn publish_not_ready() -> &'static str { publish_not_ready_in(lang()) }
 pub fn publish_publish_in(l: Lang) -> &'static str { match l { Lang::En => "Publish", Lang::De => "Veröffentlichen" } }
 pub fn publish_publish() -> &'static str { publish_publish_in(lang()) }
 pub fn publish_published_in(l: Lang) -> &'static str { match l { Lang::En => "Published", Lang::De => "Veröffentlicht" } }
@@ -10664,6 +10666,8 @@ pub fn publish_remove<T0: std::fmt::Display>(v_agent: T0) -> String { publish_re
 #[allow(unused_variables)]
 pub fn publish_removed_in<T0: std::fmt::Display>(l: Lang, v_agent: T0) -> String { match l { Lang::En => ["@".to_string(), v_agent.to_string(), " can no longer read this draft.".to_string()].concat(), Lang::De => ["@".to_string(), v_agent.to_string(), " kann diesen Entwurf nicht mehr lesen.".to_string()].concat() } }
 pub fn publish_removed<T0: std::fmt::Display>(v_agent: T0) -> String { publish_removed_in(lang(), v_agent) }
+pub fn publish_restored_in(l: Lang) -> &'static str { match l { Lang::En => "The restored version is published. You are still editing the draft.", Lang::De => "Die wiederhergestellte Version ist veröffentlicht. Du bearbeitest weiterhin den Entwurf." } }
+pub fn publish_restored() -> &'static str { publish_restored_in(lang()) }
 pub fn publish_revoked_in(l: Lang) -> &'static str { match l { Lang::En => "Edit access ended. Copy your unsaved text before leaving.", Lang::De => "Du kannst nicht mehr bearbeiten. Kopiere deinen ungespeicherten Text, bevor du die Seite verlässt." } }
 pub fn publish_revoked() -> &'static str { publish_revoked_in(lang()) }
 #[allow(unused_variables)]

@@ -29,8 +29,7 @@ export function DraftBar({
   const me = useMe();
   const own = agents.filter((agent) => agent.ownerId === me.id);
   const [inviting, setInviting] = useState<Snapshot | null>(null);
-  const { target, snapshot, refresh, remember, settle, current, editor } =
-    state;
+  const { target, snapshot, refresh, remember, current, editor } = state;
   const draft = snapshot?.draft;
   const [compare, setCompare] = useState<Snapshot | null>(null);
   const [discarding, setDiscarding] = useState<Draft | null>(null);
@@ -59,6 +58,11 @@ export function DraftBar({
       running.current = false;
       setBusy(false);
     }
+  };
+  const settle = async () => {
+    if (await state.settle()) return true;
+    toast.error(t("publish.notReady"));
+    return false;
   };
   const publish = () =>
     run(async () => {
@@ -181,7 +185,13 @@ export function DraftBar({
     draft &&
     t("publish.status", {
       names: names(draft),
-      time: format.clock(draft.since),
+      time:
+        format.dayMonthYear(draft.since) === format.dayMonthYear(Date.now())
+          ? format.clock(draft.since)
+          : format.date(draft.since, {
+              dateStyle: "medium",
+              timeStyle: "short",
+            }),
     });
   const off = busy || disabled || !editor;
   return (
