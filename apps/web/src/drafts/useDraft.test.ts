@@ -214,16 +214,19 @@ it("keeps a separately edited title when discarding the body", () => {
   expect(shared.currentMarkdown()).toBe("Original");
 });
 
-function waitingDraft() {
+function waitingDraft(kind: "page" | "contact" = "page") {
   vi.useFakeTimers();
   vi.stubGlobal("document", new EventTarget());
   vi.stubGlobal("window", new EventTarget());
-  const row = { bodyMd: "First", updatedAt: "2026-01-01" };
+  const row = {
+    bodyMd: "First",
+    updatedAt: kind === "page" ? "2026-01-01" : "",
+  };
   const editor = editing("First");
   const render = (value = row) => {
     refs.index = 0;
     return useDraft({
-      target: { kind: "page", id: "page" },
+      target: { kind, id: kind },
       initial: row,
       value,
       editor,
@@ -343,3 +346,19 @@ it.each(["before", "after"])(
     expect(shared.blocked.current).toBe(false);
   },
 );
+
+it("moves note anchors when a direct edit rebases the same draft revision", () => {
+  const { render } = waitingDraft("contact");
+  const revision = crypto.randomUUID();
+  query.data = { published: "First", draft: { text: "First!", revision } };
+  const first = render().anchors.current;
+  query.data = {
+    published: "New\n\nFirst",
+    draft: { text: "New\n\nFirst!", revision },
+  };
+  const next = render().anchors.current;
+  expect(next.bodyMd).toBe("New\n\nFirst!");
+  expect(next.updatedAt).not.toBe(first.updatedAt);
+  expect(next.updatedAt.length).toBeLessThanOrEqual(64);
+  expect(next.updatedAt).not.toContain("First");
+});
