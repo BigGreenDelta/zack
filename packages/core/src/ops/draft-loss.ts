@@ -4,6 +4,7 @@ import type { Db } from "../db/index.ts";
 import * as s from "../db/schema.ts";
 import { textDraft as d } from "../db/schema-ours.ts";
 import { conflict } from "../errors.ts";
+import { matchesCreatedTask } from "../events.ts";
 import { readAgentRules } from "./agent-rules.ts";
 import type { RunContext } from "./define.ts";
 import type { Deletion } from "./deletion.ts";
@@ -70,15 +71,33 @@ export async function planDraftLoss(
 
 /** Undoing a task's creation deletes it without a preview, so this refuses. A page is only archived. */
 export async function keepDraftsOnUndo(db: Db, changes: s.Change[]) {
-  const [kept] = await openDrafts(
-    db,
-    changes
-      .filter(({ entity, before }) => entity === "task" && !before)
-      .map(({ id }) => id),
+  const created = changes.filter(
+    ({ entity, before }) => entity === "task" && !before,
   );
-  if (kept)
+  if (!created.length) return;
+  const tasks = await asServer(db, () =>
+    db
+      .select({ task: s.task })
+      .from(d)
+      .innerJoin(s.task, sql`${s.task.id} = ${d.taskId}`)
+      .where(
+        inArray(
+          d.taskId,
+          created.map(({ id }) => id),
+        ),
+      ),
+  );
+  for (const { task } of tasks) {
+    const change = created.find(({ id }) => id === task.id);
+    if (change && !matchesCreatedTask(task, change.after))
+      conflict(
+        `Z-${task.num} changed after it was created. Its creation can no longer be undone.`,
+        "Move the task to the trash. Its unpublished draft will stay with it.",
+      );
+  }
+  if (tasks.length)
     conflict(
-      `${kept} has an unpublished draft, which undo would delete.`,
-      "Discard the draft first. Once it is published, this change can no longer be undone: move the task to the trash instead.",
+      `Z-${tasks[0].task.num} has an unpublished draft, which undo would delete.`,
+      "Discard the draft first, or move the task to the trash to keep the draft.",
     );
 }
