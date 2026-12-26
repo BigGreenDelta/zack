@@ -99,19 +99,22 @@ function blocks(source: string) {
 }
 
 const blank = "&nbsp;";
+const placeholder = (block: Block) =>
+  block.text === blank ||
+  (block.item && /^(?:[*+-]|\d+[.)])(?: +\[[ xX]\])? *$/.test(block.text));
 type Edit = { from: number; to: number; add: Block[] };
 
 function edits(base: Block[], next: Block[]) {
-  // Empty paragraphs are separators, not unique anchors. Match the text
-  // around them first, then keep the blanks shared by the two versions.
-  const key = (block: Block) => block.text;
+  // Empty paragraphs and unfinished list items can occur in several
+  // places. Match their neighbours before matching the blanks.
+  const key = (block: Block) => (placeholder(block) ? blank : block.text);
   const ranges = changes(base.map(key), next.map(key), blank);
   return ranges?.flatMap(({ from, to, start, end }): Edit[] => {
     while (
       from < to &&
       start < end &&
-      base[from].text === blank &&
-      next[start].text === blank
+      placeholder(base[from]) &&
+      base[from].text === next[start].text
     ) {
       from++;
       start++;
@@ -119,8 +122,8 @@ function edits(base: Block[], next: Block[]) {
     while (
       from < to &&
       start < end &&
-      base[to - 1].text === blank &&
-      next[end - 1].text === blank
+      placeholder(base[to - 1]) &&
+      base[to - 1].text === next[end - 1].text
     ) {
       to--;
       end--;
@@ -200,7 +203,7 @@ export function mergeMarkdown(
     )
       continue;
     if (from < at || add.some((block) => added.has(block.text))) return null;
-    for (const block of add) if (block.text !== blank) added.add(block.text);
+    for (const block of add) if (!placeholder(block)) added.add(block.text);
     output.push(...original.list.slice(at, from), ...add);
     at = to;
     last = edit;

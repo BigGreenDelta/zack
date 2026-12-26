@@ -70,6 +70,12 @@ describe("mergeMarkdown", () => {
       "- A\n- b\n  - C",
     ],
     ["- a|end", "- a\n- typed|end", "- a|new|end", "- a\n- typed|new|end"],
+    [
+      "first|- one\n- two",
+      "first added|- new|- one\n- two",
+      "first|- one\n- changed",
+      "first added|- new|- one\n- changed",
+    ],
   ])("%s with %s and %s", (base, mine, theirs, want) => {
     const read = (s: string) => join(s.split("|"));
     expect(mergeMarkdown(read(base), read(mine), read(theirs))).toBe(
@@ -90,6 +96,23 @@ describe("mergeMarkdown", () => {
       const read = (s: string) => join(s.split("|"));
       expect(mergeMarkdown(read(base), read(mine), read(theirs), true)).toBe(
         read(want),
+      );
+    },
+  );
+
+  it.each(["- ", "-", "- [ ] ", "2. "])(
+    "lets two writers open and then fill separate empty items (%s)",
+    (marker) => {
+      const first = marker === "2. " ? "1. " : `${marker.trimEnd()} `;
+      const page = (left = "", right = "") =>
+        join([`${first}one${left}`, "Other", `${first}two${right}`]);
+      const empty = `\n${marker}`;
+      const both = page(empty, empty);
+      expect(mergeMarkdown(page(), page(empty), page("", empty))).toBe(both);
+      const left = `\n${marker.trimEnd()} left`;
+      const right = `\n${marker.trimEnd()} right`;
+      expect(mergeMarkdown(both, page(left, empty), page(empty, right))).toBe(
+        page(left, right),
       );
     },
   );
