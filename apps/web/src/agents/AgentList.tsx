@@ -12,14 +12,15 @@ import {
 import { AgentProjects } from "../groups/AgentProjects";
 import { useT } from "../i18n";
 import { useShortcut } from "../keyboard/registry";
-import { errorText, op, opKey } from "../lib/api";
+import { errorText, op, opKey, opQuery } from "../lib/api";
 import { slugify } from "../projects/data";
 import { handlePattern, handleRule } from "../settings/Settings";
 import { useActors, useMe } from "../shell/data";
-import { InlineText, useTextFields } from "../tasks/panel/Editors";
+import type { Actor } from "../tasks/model";
 import { Avatar } from "../ui/Avatar";
 import { Button } from "../ui/Button";
 import { cx } from "../ui/cx";
+import { Dialog } from "../ui/Dialog";
 import { EmptyState } from "../ui/EmptyState";
 import { FieldMessage, Input } from "../ui/Input";
 import { IconMore, IconPlus } from "../ui/icons";
@@ -40,11 +41,10 @@ export function AgentList({ requested }: { requested: boolean }) {
   const { byId } = useActors();
   const agents = useQuery(allAgentsQuery).data ?? [];
   const client = useQueryClient();
-  // One leave guard for every agent's name on the page.
-  const names = useTextFields();
+  const [editing, setEditing] = useState<Actor | null>(null);
   const update = async (
     handle: string,
-    change: { name?: string; disabled?: boolean },
+    change: { disabled: boolean },
     done?: string,
   ) => {
     try {
@@ -82,7 +82,15 @@ export function AgentList({ requested }: { requested: boolean }) {
 
   return (
     <div className="flex flex-col gap-3">
-      {names.dialog}
+      {editing && (
+        <Dialog
+          open
+          onOpenChange={(open) => !open && setEditing(null)}
+          title={t("webAgents.renameTitle", { handle: editing.handle })}
+        >
+          <AgentForm agent={editing} onDone={() => setEditing(null)} />
+        </Dialog>
+      )}
       {visible.length === 0 && !adding && (
         <EmptyState
           className="min-h-32 rounded-[18px] border border-dashed border-line-strong"
@@ -129,26 +137,16 @@ export function AgentList({ requested }: { requested: boolean }) {
                           : t("webAgents.noOwner")}
                   </span>
                 </p>
-                <InlineText
-                  fields={names.fields}
-                  name={agent.handle}
-                  label={t("webAgents.nameOf", { handle: agent.handle })}
-                  value={agent.name}
-                  placeholder={t("webAgents.name")}
-                  // The field itself says why a rename failed.
-                  onSave={async (name) => {
-                    await op("actor.update", { handle: agent.handle, name });
-                    await client.invalidateQueries({
-                      queryKey: opKey("actor.list"),
-                    });
-                  }}
-                  className="text-meta text-text-2"
-                />
+                <p className="truncate text-meta text-text-2">{agent.name}</p>
               </div>
               <Menu
                 label={t("webAgents.moreFor", { handle: agent.handle })}
                 trigger={<Button variant="ghost" square icon={<IconMore />} />}
                 items={[
+                  {
+                    label: t("webAgents.rename"),
+                    onSelect: () => setEditing(agent),
+                  },
                   {
                     label: t("webAgents.agentHistory"),
                     onSelect: () =>
@@ -196,7 +194,7 @@ export function AgentList({ requested }: { requested: boolean }) {
         );
       })}
       {adding ? (
-        <NewAgent onDone={doneAdding} />
+        <AgentForm onDone={doneAdding} />
       ) : (
         visible.length > 0 && (
           <Button
@@ -215,33 +213,54 @@ export function AgentList({ requested }: { requested: boolean }) {
   );
 }
 
-function NewAgent({ onDone }: { onDone: () => void }) {
+function AgentForm({ agent, onDone }: { agent?: Actor; onDone: () => void }) {
   const t = useT();
   const me = useMe();
   const actors = useActors();
   const client = useQueryClient();
-  const [name, setName] = useState("");
+  const [name, setName] = useState(agent?.name ?? "");
   /** Typed by the user; until then the handle follows the name. */
-  const [typedHandle, setTypedHandle] = useState<string | null>(null);
-  const taken = new Set(actors.list.map((actor) => actor.handle));
+  const [typedHandle, setTypedHandle] = useState<string | null>(
+    agent?.handle ?? null,
+  );
+  const all = useQuery(opQuery("actor.list", { disabled: true }));
+  const taken = new Set(
+    (all.data ?? actors.list)
+      .filter((a) => a.id !== agent?.id)
+      .map((a) => a.handle),
+  );
+  const ownerId = agent ? agent.ownerId : me.id;
+  for (const alias of actors.aliases ?? []) {
+    if (alias.agentId !== agent?.id && (!ownerId || alias.ownerId !== ownerId))
+      taken.add(alias.handle);
+  }
   const handle =
     typedHandle ?? slugify(name.trim() || `claude-${me.handle}`, taken);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const valid = handlePattern.test(handle);
+  const unavailable = taken.has(handle);
+  const hintId = useId();
   const handleId = useId();
   const nameId = useId();
   const submit = async (event: FormEvent) => {
     event.preventDefault();
     if (busy) return;
-    if (!handlePattern.test(handle)) return setError(t(handleRule));
-    if (taken.has(handle)) return setError(t("webAgents.handleTaken"));
+    if (!valid || unavailable || (agent && !name.trim())) return;
     setBusy(true);
     setError(null);
     try {
-      await op("agent.create", {
-        handle,
-        ...(name.trim() ? { name: name.trim() } : {}),
-      });
+      if (agent)
+        await op("actor.update", {
+          handle: agent.handle,
+          name: name.trim(),
+          newHandle: handle,
+        });
+      else
+        await op("agent.create", {
+          handle,
+          ...(name.trim() ? { name: name.trim() } : {}),
+        });
       await client.invalidateQueries({ queryKey: opKey("actor.list") });
       onDone();
     } catch (failure) {
@@ -259,7 +278,10 @@ function NewAgent({ onDone }: { onDone: () => void }) {
   return (
     <form
       onSubmit={submit}
-      className="glass-tile flex flex-col gap-3 rounded-[18px] p-4"
+      className={cx(
+        "flex flex-col gap-3",
+        agent ? "px-6 pt-3 pb-6" : "glass-tile rounded-[18px] p-4",
+      )}
     >
       <div className="grid grid-cols-2 gap-3 max-sm:grid-cols-1">
         <div className="flex flex-col gap-1.5">
@@ -289,26 +311,44 @@ function NewAgent({ onDone }: { onDone: () => void }) {
           <Input
             id={handleId}
             value={handle}
+            maxLength={fieldLimits.slug}
+            aria-invalid={!valid || unavailable}
+            aria-describedby={hintId}
             autoCapitalize="none"
             autoCorrect="off"
             spellCheck={false}
-            onChange={(event) =>
+            onChange={(event) => {
+              setError(null);
               setTypedHandle(
                 event.target.value.toLowerCase().replace(/\s/g, "-"),
-              )
-            }
+              );
+            }}
             onKeyDown={cancelOnEscape}
             className="font-mono text-[14px]"
           />
         </div>
       </div>
+      <p
+        id={hintId}
+        aria-live="polite"
+        className={cx(
+          "text-meta",
+          !valid || unavailable ? "text-glut-ink" : "text-text-2",
+        )}
+      >
+        {unavailable ? t("webAgents.handleTaken") : t(handleRule)}
+      </p>
       <FieldMessage>{error}</FieldMessage>
       <div className="flex justify-end gap-2">
         <Button variant="ghost" onClick={onDone}>
           {t("webAgents.cancel")}
         </Button>
-        <Button type="submit" disabled={busy || !handle}>
-          {t("webAgents.create")}
+        <Button
+          type="submit"
+          variant="primary"
+          disabled={busy || !valid || unavailable || (!!agent && !name.trim())}
+        >
+          {agent ? t("webAgents.save") : t("webAgents.create")}
         </Button>
       </div>
     </form>

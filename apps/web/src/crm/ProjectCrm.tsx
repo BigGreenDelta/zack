@@ -8,6 +8,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { MarkedTitle, useNewNotes } from "../drafts/NoteText";
 import { useRights } from "../groups/rights";
 import { useLanguage } from "../i18n";
 import { useActors, useMe } from "../shell/data";
@@ -392,9 +393,12 @@ function ContactTable({
                   <button
                     type="button"
                     onClick={() => onOpen(contact.id)}
-                    className="block max-w-full truncate text-left text-body font-medium text-text outline-none after:absolute after:inset-0 after:rounded-control focus-visible:after:outline-2 focus-visible:after:outline-strom"
+                    className="block max-w-full text-left text-body font-medium text-text outline-none after:absolute after:inset-0 after:rounded-control focus-visible:after:outline-2 focus-visible:after:outline-strom"
                   >
-                    {contact.name}
+                    <MarkedTitle
+                      title={contact.name}
+                      show={contact.sharedDraft}
+                    />
                   </button>
                   {(contact.company || contact.role) && (
                     <p
@@ -543,6 +547,7 @@ function CreateContact({
   const me = useMe();
   const client = useQueryClient();
   const ids = useId();
+  const notes = useNewNotes();
   const nameRef = useRef<HTMLInputElement>(null);
   const blank = {
     name: "",
@@ -566,6 +571,7 @@ function CreateContact({
     onSuccess: (contact) => {
       void client.invalidateQueries({ queryKey: ["crm"] });
       setForm(blank);
+      notes.clear();
       onOpenChange(false);
       toast(copy.created(contact.name), {
         action: { label: copy.openContact, onClick: () => onOpen(contact.id) },
@@ -578,6 +584,7 @@ function CreateContact({
     form.name.trim() !== "" &&
     cents !== undefined &&
     day !== undefined &&
+    !notes.uploading &&
     !create.isPending;
   const submit = (event: FormEvent) => {
     event.preventDefault();
@@ -586,6 +593,7 @@ function CreateContact({
     create.mutate({
       project: project.slug,
       name: form.name.trim(),
+      notes: notes.value,
       company: text(form.company),
       role: text(form.role),
       email: text(form.email),
@@ -663,6 +671,7 @@ function CreateContact({
             className="h-10 w-full"
           />
         </div>
+        <div className="sm:col-span-2 min-w-0">{notes.field}</div>
         {field("nextStep", copy.next, {
           placeholder: copy.nextPlaceholder,
           className: "sm:col-span-2",

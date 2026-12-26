@@ -1,9 +1,9 @@
 import { getSchema } from "@tiptap/core";
 import type { Node as PmNode } from "@tiptap/pm/model";
-import { EditorState } from "@tiptap/pm/state";
+import { EditorState, TextSelection } from "@tiptap/pm/state";
 import { tableEditing } from "@tiptap/pm/tables";
 import { describe, expect, it } from "vitest";
-import { blockBoundary, mapThrough } from "./blocks";
+import { blockBoundary, firstLineHome, mapThrough } from "./blocks";
 import {
   documentExtensions,
   parseMarkdown,
@@ -95,4 +95,27 @@ describe("an image dropped into a wiki page", () => {
     const order = state.doc.children.map((n) => n.attrs.src ?? n.textContent);
     expect(order).toEqual(["xabc", "Hi", "/eins", "/zwei", "Ende"]);
   });
+});
+
+it("applies Home immediately on the first visual line only", () => {
+  const page = doc("See ![shot](/shot.png) here");
+  let state = EditorState.create({
+    doc: page,
+    selection: TextSelection.create(page, 2),
+  });
+  const home = (first: boolean) =>
+    firstLineHome({
+      state,
+      endOfTextblock: () => first,
+      dispatch: (tr) => {
+        state = state.apply(tr);
+      },
+    });
+  expect(home(false)).toBe(false);
+  expect(home(true)).toBe(true);
+  expect(state.tr.insertText("Now ").doc.firstChild?.textContent).toBe(
+    "Now See ",
+  );
+  state = state.apply(state.tr.setSelection(TextSelection.atEnd(page)));
+  expect(home(true)).toBe(false);
 });

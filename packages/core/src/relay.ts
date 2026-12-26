@@ -16,6 +16,7 @@ import {
 } from "drizzle-orm";
 import { z } from "zod";
 import { mayRead } from "./acl/recipients.ts";
+import { actorHandle, mentionFallbacks, mentionName } from "./agent-handles.ts";
 import { queueSignal } from "./agent-signals.ts";
 import type { LiveEvent } from "./contract.ts";
 import { resultRows } from "./db/index.ts";
@@ -60,6 +61,7 @@ export const relayRate = { agent: 30, human: 60 } as const;
 
 export type RelayActor = Pick<Actor, "id" | "handle" | "name" | "kind">;
 export type RelayMessage = {
+  mentionFallbacks?: string[];
   id: string;
   channel: string;
   body: string;
@@ -74,9 +76,9 @@ export type RelayMessage = {
 
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const slug = /^[a-z0-9][a-z0-9_-]{0,63}$/;
-const handlePattern = /^[a-z0-9][a-z0-9_.-]{0,63}$/i;
+const handlePattern = /^[a-z0-9][a-z0-9_.-]{0,79}$/i;
 const taskRef = /^(?:z-|task:)\d{1,9}$/i;
-const mention = /(?<![\w@.+-])@([a-z0-9][a-z0-9-]*)\b/gi;
+const mention = /(?<![\w@.+-])@([a-z0-9][a-z0-9-]*)(?![\w-])/gi;
 // Credentials in chat are replaced, not refused: a pasted log stays sendable.
 const credential =
   /-----BEGIN [^-\n]*PRIVATE KEY-----[\s\S]*?(?:-----END [^-\n]*PRIVATE KEY-----|$)|\b(?:Bearer\s+[\w.\-/+=]{12,}|(?:zk_|sk[-_]|rk_live_|gh[pousr]_|github_pat_|xox[baprs]-|AIza|AKIA)[\w-]{12,})|(?:password|passwort|api[ _-]?key|secret|token)\s*[:=]\s*["']?\S{8,}|(?<=:\/\/)[^\s/:@]+:[^\s/@]+(?=@)/gi;
@@ -167,7 +169,7 @@ async function actorByHandle(ctx: RelayContext, handle: string) {
     .from(s.actor)
     .where(
       and(
-        eq(s.actor.handle, handle.replace(/^@/, "").toLowerCase()),
+        actorHandle(handle.replace(/^@/, "").toLowerCase()),
         isNull(s.actor.disabledAt),
         isNull(s.actor.removedAt),
       ),
@@ -391,13 +393,14 @@ export async function sendRelayMessage(
     const handles = [
       ...new Set(Array.from(body.matchAll(mention), (m) => m[1].toLowerCase())),
     ].slice(0, 10);
+    const free = await mentionFallbacks(ctx.db, handles);
     if (handles.length)
       for (const row of await ctx.db
         .select()
         .from(s.actor)
         .where(
           and(
-            inArray(s.actor.handle, handles),
+            actorHandle(handles.map((name) => mentionName(name, free))),
             isNull(s.actor.disabledAt),
             isNull(s.actor.removedAt),
           ),
@@ -851,7 +854,7 @@ export async function relayBacklog(
     typeof input.since === "string"
       ? await relayTail(ctx, input.since)
       : input.since;
-  return loadMessages(
+  const messages = await loadMessages(
     ctx,
     and(
       visibleTo(ctx.actor.id),
@@ -862,4 +865,14 @@ export async function relayBacklog(
     "asc",
     Math.max(1, Math.min(relayPageLimit, input.limit ?? relayPageLimit)),
   );
+  // Only the server knows if another actor owns the spelling with the hyphen.
+  const names = messages.map((message) =>
+    Array.from(message.body.matchAll(mention), (m) => m[1].toLowerCase()),
+  );
+  const free = await mentionFallbacks(ctx.db, names.flat());
+  messages.forEach((message, i) => {
+    const fallback = names[i].filter((name) => free.has(name));
+    if (fallback.length) message.mentionFallbacks = fallback;
+  });
+  return messages;
 }

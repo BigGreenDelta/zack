@@ -189,16 +189,14 @@ it("approves Collaborate only for the connection on the card", async () => {
   await toggle(member, true);
   const { db } = database;
   const clients = ["north", "south"];
-  await db
-    .insert(s.oauthClient)
-    .values(
-      clients.map((clientId) => ({
-        id: clientId,
-        clientId,
-        name: clientId,
-        redirectUris: [],
-      })),
-    );
+  await db.insert(s.oauthClient).values(
+    clients.map((clientId) => ({
+      id: clientId,
+      clientId,
+      name: clientId,
+      redirectUris: [],
+    })),
+  );
   const [north, south] = await db
     .insert(s.agentConnection)
     .values(
@@ -239,4 +237,23 @@ it("approves Collaborate only for the connection on the card", async () => {
     ["zack:read", "zack:work"],
   ]);
   expect((await show()).agents[0].writable).toBe(true);
+});
+
+it("keeps picks and open requests attached to the same agent across a rename", async () => {
+  await toggle(member, false);
+  const opened = await request();
+  await callOp(as(member), "actor.update", {
+    handle: "sun",
+    newHandle: "star",
+  });
+  expect((await show()).picks).toMatchObject([
+    { agent: "star", project: "art" },
+  ]);
+  expect((await show(member)).requests).toMatchObject([
+    { id: opened.id, agent: "star", state: "requested" },
+  ]);
+  await decide(opened.id, true);
+  expect((await show()).picks).toMatchObject([
+    { agent: "star", enabled: true },
+  ]);
 });

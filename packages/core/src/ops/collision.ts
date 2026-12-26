@@ -1,6 +1,8 @@
+import { t } from "@zack/i18n";
 import { eq, sql } from "drizzle-orm";
 import * as s from "../db/schema.ts";
 import { OpError } from "../errors.ts";
+import { languageOfActor } from "../language.ts";
 import type { OpContext } from "./define.ts";
 
 export async function identifierCollision(
@@ -86,6 +88,14 @@ export async function identifierCollision(
         "Use client.list or choose a different client name.",
       );
   }
+  if (constraint === "ours_agent_handle_reserved")
+    return new OpError(
+      "conflict",
+      t(
+        await languageOfActor(ctx.db, ctx.actor),
+        "serverErrors.reservedHandle",
+      ),
+    );
   if (constraint === "actor_handle_unique") {
     const handle =
       fields.newHandle ?? (name === "agent.create" ? fields.handle : undefined);

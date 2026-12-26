@@ -231,6 +231,18 @@
     "en": "You are not allowed to do that here.",
     "de": "Das darfst du hier nicht."
   },
+  "errors.ideaDraftConflict": {
+    "en": "The draft conflicts with the published notes in {idea}. Open Notes in that idea and resolve the conflict first.",
+    "de": "Der Entwurf steht im Konflikt mit den veröffentlichten Notizen in {idea}. Öffne die Notizen der Idee und löse zuerst den Konflikt."
+  },
+  "errors.assetDraftConflict": {
+    "en": "The draft conflicts with the published notes. Resolve the conflict in Notes before archiving.",
+    "de": "Der Entwurf steht im Konflikt mit den veröffentlichten Notizen. Löse den Konflikt in den Notizen vor dem Archivieren."
+  },
+  "errors.taskDraftConflict": {
+    "en": "The unpublished text in {task} conflicts with the published description. Open the task and resolve the conflict first.",
+    "de": "Der unveröffentlichte Text in {task} steht im Konflikt mit der veröffentlichten Beschreibung. Öffne die Aufgabe und löse zuerst den Konflikt."
+  },
   "errors.codeConflict": {
     "en": "That has just changed. Reload and try again.",
     "de": "Das hat sich gerade geändert. Lade neu und versuch es noch mal."

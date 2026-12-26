@@ -4,6 +4,44 @@ import { describe, expect, it } from "vitest";
 import { loginErrorText, translateError } from "./errors";
 
 describe("translateError", () => {
+  it("points to the notes blocking a decision or archive in both languages", () => {
+    const idea = "Resolve the notes conflict in I-22 first.";
+    const asset = "Resolve the asset notes conflict before archiving.";
+    expect(translateError("conflict", idea, undefined, "en")).toMatch(
+      /conflicts.*I-22.*Open Notes/,
+    );
+    expect(translateError("conflict", idea, undefined, "de")).toMatch(
+      /Konflikt.*I-22.*Notizen/,
+    );
+    expect(translateError("conflict", asset, undefined, "en")).toContain(
+      "Notes before archiving",
+    );
+    expect(translateError("conflict", asset, undefined, "de")).toContain(
+      "Notizen vor dem Archivieren",
+    );
+  });
+
+  it("explains the note length limit in either language", () => {
+    const message = "Use at most 8000 characters (received 8001)";
+    expect(translateError("validation", message, undefined, "en")).toContain(
+      "8000 characters",
+    );
+    expect(translateError("validation", message, undefined, "de")).toContain(
+      "8000 Zeichen",
+    );
+  });
+
+  it("identifies the task whose draft blocks completion in either language", () => {
+    const message =
+      "Unpublished text conflicts with the published description of Z-42. Resolve the conflict in the task first.";
+    expect(translateError("conflict", message, undefined, "en")).toBe(
+      "The unpublished text in Z-42 conflicts with the published description. Open the task and resolve the conflict first.",
+    );
+    expect(translateError("conflict", message, undefined, "de")).toBe(
+      "Der unveröffentlichte Text in Z-42 steht im Konflikt mit der veröffentlichten Beschreibung. Öffne die Aufgabe und löse zuerst den Konflikt.",
+    );
+  });
+
   it("turns the server's taken-slug conflict into a German next step", () => {
     expect(
       translateError(

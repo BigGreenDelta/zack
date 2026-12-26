@@ -1,7 +1,9 @@
-import type { JSONContent } from "@tiptap/core";
+import { getSchema, type JSONContent } from "@tiptap/core";
 import { expect, it } from "vitest";
+import { documentExtensions } from "../wiki/editor/extensions";
 import { textOf } from "../wiki/editor/nodes";
 import { commentBody } from "./comment";
+import { descriptionBody } from "./description";
 import { storedDocument } from "./document";
 
 const text = (
@@ -200,12 +202,21 @@ function crossLineDelimiters(doc: JSONContent) {
 
 it("shows what was typed after writing and reading generated documents", () => {
   const generate = typedDocuments(5);
+  const schema = getSchema(documentExtensions());
   for (let i = 0; i < 500; i++) {
     const doc = generate();
-    if (crossLineDelimiters(doc)) continue;
-    const saved = commentBody(doc);
-    const back = storedDocument(saved);
-    // The reader joins adjacent paragraphs with a newline.
-    expect(textOf(back).replaceAll("\n", ""), saved).toBe(textOf(doc));
+    if (!crossLineDelimiters(doc)) {
+      const saved = commentBody(doc);
+      const back = storedDocument(saved);
+      // The reader joins adjacent paragraphs with a newline.
+      expect(textOf(back).replaceAll("\n", ""), saved).toBe(textOf(doc));
+    }
+    const edited = schema.nodeFromJSON(doc);
+    const description = descriptionBody("", edited);
+    expect(
+      textOf(storedDocument(description)).replaceAll("\n", ""),
+      description,
+    ).toBe(textOf(doc));
+    expect(descriptionBody(description, edited)).toBe(description);
   }
 });

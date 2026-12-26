@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
-import { eq, sql } from "drizzle-orm";
+import { sql } from "drizzle-orm";
+import { handleTaken } from "../agent-handles.ts";
 import type { Db } from "../db/index.ts";
 import * as s from "../db/schema.ts";
 import type { Audit } from "../events.ts";
@@ -13,10 +14,7 @@ export const aiIdentity = sql`(${s.actor.kind} = 'agent' and ${s.actor.name} = $
 export async function ensureAiActor(db: Db, audit: Audit) {
   const [existing] = await db.select().from(s.actor).where(aiIdentity).limit(1);
   if (existing) return existing;
-  const [taken] = await db
-    .select({ id: s.actor.id })
-    .from(s.actor)
-    .where(eq(s.actor.handle, systemHandle));
+  const taken = await handleTaken(db, systemHandle);
   const created = await audit.insert("actor", {
     handle: taken ? `${systemHandle}-${randomUUID()}` : systemHandle,
     name: systemName,

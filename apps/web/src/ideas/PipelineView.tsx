@@ -5,6 +5,7 @@ import {
 } from "@atlaskit/pragmatic-drag-and-drop/element/adapter";
 import { useNavigate } from "@tanstack/react-router";
 import { memo, useEffect, useMemo, useRef, useState } from "react";
+import { TextMark } from "../drafts/NoteText";
 import { type PlainKey, useT } from "../i18n";
 import { useShortcut } from "../keyboard/registry";
 import { playSound } from "../settings/sound";
@@ -431,6 +432,7 @@ const PipelineCard = memo(function PipelineCard({
         </div>
         <span className="line-clamp-3 text-[14.5px] leading-[20px] font-semibold break-words text-text">
           {item.title}
+          <TextMark show={item.sharedDraft} />
         </span>
       </button>
 

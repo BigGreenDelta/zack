@@ -288,7 +288,15 @@ export function formatResult(
   name: string,
   data: unknown,
   { compact = false } = {},
-) {
+): string {
+  if (
+    (name === "idea.get" || name === "asset.get") &&
+    isRecord(data) &&
+    typeof data.draftNotice === "string"
+  ) {
+    const { draftNotice, ...published } = data;
+    return `${formatResult(name, published, { compact })}\n${draftNotice}`;
+  }
   const deletion = formatDeletion(name, data, compact);
   if (deletion !== undefined) return deletion;
   if (Array.isArray(data) && name === "docs.list")

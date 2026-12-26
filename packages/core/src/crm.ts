@@ -12,7 +12,8 @@ import {
 import { alias } from "drizzle-orm/pg-core";
 import { z } from "zod";
 import { requireAccess } from "./access.ts";
-import { actAs } from "./acl/identity.ts";
+import { actAs, asServer } from "./acl/identity.ts";
+import { actorHandle } from "./agent-handles.ts";
 import { isAreaOn } from "./areas.ts";
 import { type Db, deferredTransaction } from "./db/index.ts";
 import {
@@ -28,6 +29,8 @@ import {
 import { forbidden, found, validation } from "./errors.ts";
 import { liveMeeting, meetingVisible } from "./meetings/visibility.ts";
 import type { OpContext } from "./ops/define.ts";
+import { noteMarks } from "./ops/draft-read.ts";
+import { refreshContact } from "./ops/drafts.ts";
 import {
   date,
   datetime,
@@ -147,9 +150,7 @@ async function resolvePerson(db: Db, key: string) {
     .from(actor)
     .where(
       and(
-        recordId.safeParse(key).success
-          ? eq(actor.id, key)
-          : eq(actor.handle, key),
+        recordId.safeParse(key).success ? eq(actor.id, key) : actorHandle(key),
         isNull(actor.disabledAt),
         isNull(actor.removedAt),
       ),
@@ -256,7 +257,15 @@ export async function listCrmContacts(
     if (row.stage !== "won" && row.stage !== "lost") pipeline.openCount++;
     pipeline.meetingCount += row.meetingCount;
   }
-  return { contacts: rows, pipeline };
+  const marks = await noteMarks(
+    ctx,
+    "contact",
+    rows.map((r) => r.id),
+  );
+  return {
+    contacts: rows.map((row) => ({ ...row, ...marks.get(row.id) })),
+    pipeline,
+  };
 }
 
 async function one(db: Db, id: string) {
@@ -331,7 +340,8 @@ export async function getCrmContact(ctx: OpContext, id: string) {
     history(ctx.db, visible, eq(interaction.contactId, row.id)),
     recentMeetings(ctx.db, visible),
   ]);
-  return { contact: row, interactions, meetings };
+  const marks = await noteMarks(ctx, "contact", [id]);
+  return { contact: { ...row, ...marks.get(id) }, interactions, meetings };
 }
 
 /**
@@ -478,6 +488,10 @@ export async function updateCrmContact(
       .update(contact)
       .set({ ...values, ownerId, updatedAt: now })
       .where(eq(contact.id, row.id));
+    if (values.notes !== undefined)
+      await asServer(db, () =>
+        refreshContact(db, row.id, values.notes ?? null),
+      );
     await setNextStep(tx, row.id, { nextStep, nextStepOn });
     return one(db, row.id);
   });

@@ -202,10 +202,17 @@ export const WikiDetails = Details.extend({
   },
   parseMarkdown: (token: MarkdownToken, helpers) => {
     const content = helpers.parseChildren(token.tokens ?? []);
+    const summary = helpers.parseInline(token.summary as MarkdownToken[]);
+    // A summary accepts inline content only. Keep the complete toggle as
+    // editable source when moving an image out would change its meaning.
+    if (summary.some((node) => node.type === "image"))
+      return helpers.createNode("rawBlock", undefined, [
+        helpers.createTextNode(String(token.raw).trimEnd()),
+      ]);
     return helpers.createNode("details", undefined, [
       {
         type: "detailsSummary",
-        content: helpers.parseInline(token.summary as MarkdownToken[]),
+        content: summary,
       },
       {
         type: "detailsContent",
