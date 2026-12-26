@@ -1,0 +1,133 @@
+import { type Actor, callOp, EventBus } from "@zack/core";
+import { afterAll, beforeAll, expect, it, vi } from "vitest";
+import * as w from "../../../../packages/core/test/hidden-projects/world";
+import { editing } from "./editing.server";
+
+const bus = new EventBus();
+const origin = "https://zack.example.test";
+vi.mock("./runtime.server", () => ({
+  getRuntime: async () => ({ db: w.database.db, bus }),
+}));
+vi.mock("./auth.server", () => ({
+  sessionIdentity: async (headers: Headers) => ({
+    actor: [w.tom, w.agentA, w.boss].find(
+      (actor) => actor.handle === headers.get("person"),
+    ),
+  }),
+}));
+
+beforeAll(async () => {
+  vi.stubEnv("BETTER_AUTH_URL", origin);
+  await w.createWorld();
+}, 300_000);
+afterAll(async () => {
+  vi.unstubAllEnvs();
+  await w.database?.close();
+});
+
+function tab(actor: Actor, kind: string, id: string) {
+  const url = `${origin}/api/v1/editing?kind=${kind}&id=${id}&tab=${crypto.randomUUID()}`;
+  let sequence = 0;
+  return (method = "GET", extra = {}) =>
+    editing(
+      new Request(url, {
+        method,
+        headers: {
+          origin,
+          person: actor.handle,
+          cookie: "better-auth.session_token=test",
+          ...extra,
+        },
+        body:
+          method === "GET"
+            ? undefined
+            : JSON.stringify({
+                sequence: ++sequence,
+                cursor: { anchor: null, typing: 4000 },
+              }),
+      }),
+    );
+}
+
+async function open(call: ReturnType<typeof tab>) {
+  const response = await call();
+  expect(response.status).toBe(200);
+  if (!response.body) throw new Error("Missing stream");
+  const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+  const frames: string[] = [];
+  const pump = (async () => {
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      if (value.startsWith("data: ")) frames.push(value);
+    }
+  })();
+  await vi.waitFor(() => expect(frames.length).toBeGreaterThan(0), 5000);
+  return { last: () => frames.at(-1), pump, cancel: () => reader.cancel() };
+}
+
+const row = async (kind: string, project: string) =>
+  (
+    await w.query<{ id: string }>(
+      `select id from ${kind} where project_id = '${project}' limit 1`,
+    )
+  )[0].id;
+
+it.each(["doc", "task"])(
+  "hides %s on both paths and rejects tokens, agents and foreign origins",
+  async (kind) => {
+    const id = await row(kind, w.management.project);
+    for (const method of ["GET", "POST"]) {
+      const hidden = await tab(w.tom, kind, id)(method);
+      const absent = await tab(w.tom, kind, crypto.randomUUID())(method);
+      expect(hidden.status).toBe(404);
+      expect(absent.status).toBe(hidden.status);
+      expect(await hidden.text()).toBe(await absent.text());
+      expect((await tab(w.agentA, kind, id)(method)).status).toBe(401);
+      const call = tab(w.boss, kind, id);
+      expect(
+        (await call(method, { authorization: "Bearer test" })).status,
+      ).toBe(401);
+      expect((await call(method, { cookie: "" })).status).toBe(401);
+      expect(
+        (await call(method, { origin: "https://other.example.test" })).status,
+      ).toBe(403);
+    }
+  },
+);
+
+it("allows suggestions on pages, requires task Edit and ends a live subscription on revocation", async () => {
+  const doc = await row("doc", w.regular.project);
+  const task = await row("task", w.regular.project);
+  const set = (level: "view" | "none" | "edit") =>
+    callOp({ ...w.ctx(w.boss), bus }, "group.project", {
+      group: "Team",
+      project: "plan-kolibriwort",
+      level,
+    });
+  const writer = tab(w.tom, "task", task);
+  const observer = await open(tab(w.boss, "task", task));
+  const editor = await open(writer);
+  expect((await writer("POST")).status).toBe(204);
+  await vi.waitFor(() => expect(observer.last()).toContain(w.tom.id), 5000);
+  expect(editor.last()).not.toContain(w.tom.id);
+  await set("view");
+  await vi.waitFor(() => expect(observer.last()).not.toContain(w.tom.id), 5000);
+  expect((await writer("POST")).status).toBe(403);
+  const suggest = tab(w.tom, "doc", doc);
+  const page = await open(suggest);
+  expect((await suggest("POST")).status).toBe(204);
+  await set("none");
+  await Promise.all([page.pump, editor.pump]);
+  expect((await suggest("POST")).status).toBe(404);
+  await observer.cancel();
+  await set("edit");
+}, 30_000);
+
+it("bounds requests across a person's tabs", async () => {
+  const id = "unknown";
+  const statuses = [];
+  for (let i = 0; i <= 20; i++)
+    statuses.push((await tab(w.tom, "doc", id)("POST")).status);
+  expect(statuses).toContain(429);
+});

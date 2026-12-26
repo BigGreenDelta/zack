@@ -29,8 +29,7 @@ export class EditingRoom {
   }
 
   private changed(id: string) {
-    for (const tab of this.tabs.values())
-      if (tab.id !== id) tab.notify();
+    for (const tab of this.tabs.values()) if (tab.id !== id) tab.notify();
   }
 
   private clear(tab: Tab) {
