@@ -136,8 +136,8 @@ it("preserves filename markers and spaced backticks without changing code or lin
   expect(html(text)).toBe(`<p>${text}</p>`);
   expect(markdownText(text)).toBe(text);
   const url = "https://example.org/__init__.py";
-  const formatted = html(`__bold__ [source](${url}) \`__main__.py\``);
-  expect(formatted).toContain("<strong>bold</strong>");
+  const formatted = html(`__two words__ [source](${url}) \`__main__.py\``);
+  expect(formatted).toContain("<strong>two words</strong>");
   expect(formatted).toContain(`href="${url}"`);
   expect(formatted).toContain("<code>__main__.py</code>");
 });
@@ -163,4 +163,18 @@ it.each([
     expect(names(html(body).replace(/<[^>]*>/g, ""))).toEqual(expected);
     expect(names(markdownText(body))).toEqual(expected);
   }
+});
+
+it("keeps pasted identifiers literal beside intentional bold text", () => {
+  const source = 'if __name__ == "__main__":\n    return __item_2__';
+  const stored = commentBody({
+    type: "doc",
+    content: pastedComment(source, ""),
+  });
+  expect(stored).toBe(source);
+  expect(markdownText(stored)).toBe(source);
+  expect(html(stored)).toContain("__item_2__");
+  expect(html("__name__ __two words__ **bold**")).toBe(
+    "<p>__name__ <strong>two words</strong> <strong>bold</strong></p>",
+  );
 });

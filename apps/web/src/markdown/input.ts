@@ -1,7 +1,6 @@
 import { type AnyExtension, InputRule } from "@tiptap/core";
 
-// Wait for the word boundary after __bold__. A following letter or file
-// extension, as in __init__.py, must leave the underscores in the editor.
+// Wait for a space after __two words__ so identifiers stay literal.
 function guard(rule: InputRule) {
   const delayed = rule.find instanceof RegExp && rule.find.test("__word__");
   return new InputRule({
@@ -10,6 +9,7 @@ function guard(rule: InputRule) {
     handler(props) {
       const inner = props.match.at(-1);
       if (!inner || inner.trim() !== inner) return null;
+      if (delayed && /^[\p{L}\p{N}_]+$/u.test(inner)) return null;
       // Keep the space outside the range removed by the mark rule.
       if (delayed) props.range.to--;
       return rule.handler(props);
