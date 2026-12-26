@@ -181,9 +181,10 @@ export function DraftBar({
           : t("publish.invited", { agent }),
       );
     }, false);
+  const compact = target.kind !== "rules" && target.kind !== "page";
   const status =
     draft &&
-    t(target.kind === "task" ? "publish.textStatus" : "publish.status", {
+    t(compact ? "publish.textStatus" : "publish.status", {
       names: names(draft),
       time:
         format.dayMonthYear(draft.since) === format.dayMonthYear(Date.now())
@@ -198,14 +199,14 @@ export function DraftBar({
     <div
       ref={slot}
       className={
-        target.kind === "task"
+        compact
           ? "@container pointer-events-none"
           : "@container sticky top-0 z-10 pointer-events-none"
       }
     >
       <div
         className={
-          target.kind === "task"
+          compact
             ? draft
               ? "pt-2"
               : "hidden"
@@ -223,28 +224,29 @@ export function DraftBar({
               >
                 {status}
               </span>
-              {target.kind !== "rules" && own.length > 0 && (
-                <Menu
-                  label={t("publish.more")}
-                  trigger={
-                    <Button
-                      className="ml-auto"
-                      variant="ghost"
-                      size="sm"
-                      square
-                      icon={<IconMore size={15} />}
-                    />
-                  }
-                  items={[
-                    {
-                      label: t("publish.help"),
-                      icon: <IconAgent size={14} />,
-                      disabled: busy,
-                      onSelect: helpers,
-                    },
-                  ]}
-                />
-              )}
+              {(target.kind === "page" || target.kind === "task") &&
+                own.length > 0 && (
+                  <Menu
+                    label={t("publish.more")}
+                    trigger={
+                      <Button
+                        className="ml-auto"
+                        variant="ghost"
+                        size="sm"
+                        square
+                        icon={<IconMore size={15} />}
+                      />
+                    }
+                    items={[
+                      {
+                        label: t("publish.help"),
+                        icon: <IconAgent size={14} />,
+                        disabled: busy,
+                        onSelect: helpers,
+                      },
+                    ]}
+                  />
+                )}
             </div>
             <div className="flex items-center justify-end gap-1 @max-[420px]:[&_button]:px-1.5! @max-[360px]:[&_button]:text-[12px]!">
               <Button

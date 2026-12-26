@@ -56,7 +56,7 @@ export function useDraft<Row extends Text>({
     ...query,
     enabled: !manual,
     staleTime: 0,
-    refetchInterval: kind === "rules" ? 3000 : false,
+    refetchInterval: kind === "page" || kind === "task" ? false : 3000,
   });
   const readOnly = useRef(manual);
   const snapshot = manual ? undefined : data;
