@@ -286,13 +286,16 @@ function markdown() {
   return manager;
 }
 
-export function withEscaping(created: MarkdownManager) {
+export function withEscaping(
+  created: MarkdownManager,
+  verbatim?: (node: JSONContent) => boolean,
+) {
   // The manager escapes every special character; agents read what people
   // write, so escape only where meaning would change (see escape.ts).
   const internals = created as unknown as { encodeTextForMarkdown: Encoder };
   const strict = internals.encodeTextForMarkdown.bind(created);
   internals.encodeTextForMarkdown = (text, node, parent) => {
-    if (escaping === "literal") return text;
+    if (escaping === "literal" || verbatim?.(node)) return text;
     if (escaping === "strict") return strict(text, node, parent);
     const code = (node.marks ?? []).some(
       (mark) => mark.type === "code" || mark.type === "rawInline",
