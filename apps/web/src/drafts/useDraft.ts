@@ -59,6 +59,7 @@ export function useDraft<Row extends Text>({
   const shared = useSharedMarkdown<WithDraft<Row>>({
     ...options,
     value: live,
+    paused: () => !!snapshot?.draft?.clash || !!options.paused?.(),
     text,
     version,
     older: (next, old) =>
@@ -117,7 +118,11 @@ export function useDraft<Row extends Text>({
       remember,
       refresh,
       settle: shared.settle,
-      base,
+      current: () => base.current.snapshot,
+      pending: shared.pending,
+      reconcile: (next: Snapshot) =>
+        shared.reconcile({ ...base.current, snapshot: next }, false),
+      blocked: shared.blocked,
       editor,
     },
   };

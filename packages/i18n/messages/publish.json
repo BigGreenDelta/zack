@@ -1,0 +1,16 @@
+{
+  "publish.status": {
+    "en": "Still in draft: changes by {names} since {time}",
+    "de": "Noch im Entwurf: Änderungen von {names} seit {time}"
+  },
+  "publish.draft": { "en": "Draft", "de": "Entwurf" },
+  "publish.publish": { "en": "Publish", "de": "Veröffentlichen" },
+  "publish.published": { "en": "Published", "de": "Veröffentlicht" },
+  "publish.changes": { "en": "See changes", "de": "Änderungen ansehen" },
+  "publish.discard": { "en": "Discard", "de": "Verwerfen" },
+  "publish.confirm": { "en": "Discard changes by {names}?", "de": "Änderungen von {names} verwerfen?" },
+  "publish.discarded": { "en": "Draft discarded", "de": "Entwurf verworfen" },
+  "publish.changed": { "en": "The draft changed. Check it again.", "de": "Der Entwurf hat sich geändert. Prüfe ihn erneut." },
+  "publish.clash": { "en": "The published text changed in the same place.", "de": "Der veröffentlichte Text hat sich an derselben Stelle geändert." },
+  "publish.keep": { "en": "Keep draft", "de": "Entwurf behalten" }
+}
