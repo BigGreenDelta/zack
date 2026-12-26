@@ -3,6 +3,17 @@ import type { TextFields } from "../tasks/panel/Editors";
 
 const Editor = lazy(() => import("./CommentEditor"));
 
+/** An editor or request may finish loading while another field is in use. */
+export function focusIfIdle(target: { focus(): void } | null) {
+  const active = document.activeElement;
+  if (
+    active instanceof HTMLElement &&
+    (active.isContentEditable || active.matches("input, textarea, select"))
+  )
+    return;
+  target?.focus();
+}
+
 export type CommentProps = {
   fields?: TextFields;
   id?: string;

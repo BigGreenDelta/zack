@@ -3,7 +3,7 @@ import { useRef, useState } from "react";
 import { useLanguage, useT } from "../i18n";
 import { op, opKey } from "../lib/api";
 import type { TextFields } from "../tasks/panel/Editors";
-import { CommentBox } from "./CommentBox";
+import { CommentBox, focusIfIdle } from "./CommentBox";
 
 type Comment = {
   id: string;
@@ -64,7 +64,7 @@ export function useCommentEdit<C extends Comment>(
             ref={(button) => {
               if (button && returnTo.current === comment.id) {
                 returnTo.current = null;
-                button.focus();
+                focusIfIdle(button);
               }
             }}
             className="press text-[12px] font-medium text-strom hover-fine:underline pointer-coarse:min-h-11"

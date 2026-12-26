@@ -57,7 +57,7 @@ async function main() {
     await keepTyping(edit, "Monday at noon and bring notes");
 
     await composer.fill("New reply");
-    await page.route("**/comment.add", (route) => route.abort());
+    await page.route("**/comment.add", (route) => route.abort(), { times: 1 });
     await button("Send").click();
     await page.locator("p[role=alert]").waitFor();
     await keepTyping(composer, "New reply");
@@ -89,6 +89,35 @@ async function main() {
     await thread.getByText("Updated note", { exact: true }).waitFor();
     await thread.locator("button:focus").waitFor();
     assert.ok(await other.evaluate((el) => el === document.activeElement));
+
+    // Finish each request only once the person has started typing elsewhere.
+    await other.click();
+    await edit.fill("Final note");
+    for (const fail of [true, false]) {
+      await page.route(
+        "**/comment.edit",
+        async (route) => {
+          await composer.fill("My reply");
+          if (fail) await route.abort();
+          else await route.continue();
+        },
+        { times: 1 },
+      );
+      await button("Save").click();
+      if (fail) await thread.getByRole("alert").waitFor();
+      else await thread.getByText("Final note", { exact: true }).waitFor();
+      await keepTyping(composer, "My reply");
+    }
+
+    await page.route("**/comment.add", async (route) => {
+      await other.click();
+      await edit.fill("Another edit");
+      await route.abort();
+    });
+    await button("Send").click();
+    await page.locator("p[role=alert]").waitFor();
+    await keepTyping(edit, "Another edit");
+    assert.equal(await composer.textContent(), "My reply and bring notes");
   } finally {
     await browser.close();
   }

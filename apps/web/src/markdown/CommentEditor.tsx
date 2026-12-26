@@ -20,7 +20,7 @@ import {
 import { allowedHref } from "../wiki/editor/nodes";
 import { insertFiles, pickFiles } from "../wiki/editor/uploads";
 import { viewExtensions } from "../wiki/editor/views";
-import type { CommentProps } from "./CommentBox";
+import { type CommentProps, focusIfIdle } from "./CommentBox";
 import {
   CommentTable,
   commentBody,
@@ -179,14 +179,14 @@ export default function CommentEditor({
         else setError(errorText(failure, language));
         // A synthetic update would immediately clear the failure message.
         editor.setEditable(true, false);
-        editor.view.focus();
+        focusIfIdle(editor.view);
         setSaving(false);
       }
       return;
     }
     // Clearing removes Send. Move focus first so the panel does not try
     // to restore it to a different control after a quick failure.
-    editor.view.focus();
+    focusIfIdle(editor.view);
     editor.commands.clearContent();
     try {
       await send(body);
@@ -199,7 +199,7 @@ export default function CommentEditor({
           updateSelection: false,
         });
       setError(errorText(failure, language));
-      editor.view.focus();
+      focusIfIdle(editor.view);
     }
   }
 
@@ -257,7 +257,7 @@ export default function CommentEditor({
           editor={editor}
           open={link}
           onClose={() => {
-            editor.view.focus();
+            focusIfIdle(editor.view);
             setLink(false);
           }}
         />
