@@ -4,6 +4,7 @@ import type { Db } from "../db/index.ts";
 import * as s from "../db/schema.ts";
 import { textDraft as d } from "../db/schema-ours.ts";
 import { conflict } from "../errors.ts";
+import { readAgentRules } from "./agent-rules.ts";
 import type { RunContext } from "./define.ts";
 import type { Deletion } from "./deletion.ts";
 
@@ -40,8 +41,14 @@ export async function draftsWithFile(db: Db, path: string) {
     .from(d)
     .leftJoin(s.doc, sql`${s.doc.id} = ${d.docId}`)
     .leftJoin(s.task, sql`${s.task.id} = ${d.taskId}`)
-    .where(sql`strpos(${d.text}, ${path}) > 0`);
+    .where(sql`strpos(lower(${d.text}), ${path}) > 0`);
   return rows.map(named);
+}
+
+/** The published rules for agents, if they use a file: everyone reads them. */
+export async function rulesWithFile(db: Db, path: string) {
+  const text = await asServer(db, () => readAgentRules(db));
+  return text.toLowerCase().includes(path) ? ["rules for agents"] : [];
 }
 
 /**
@@ -72,6 +79,6 @@ export async function keepDraftsOnUndo(db: Db, changes: s.Change[]) {
   if (kept)
     conflict(
       `${kept} has an unpublished draft, which undo would delete.`,
-      "Publish or discard the draft first.",
+      "Discard the draft first. Once it is published, this change can no longer be undone: move the task to the trash instead.",
     );
 }
