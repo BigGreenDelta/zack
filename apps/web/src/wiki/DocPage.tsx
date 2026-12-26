@@ -49,6 +49,7 @@ import {
   serializeMarkdown,
   writeBack,
 } from "./editor/extensions";
+import { mergeMarkdown } from "./editor/merge";
 import type { PickItem } from "./editor/SlashMenu";
 import {
   applyMarkdown,
@@ -262,6 +263,8 @@ function DocView({
   const inFlight = useRef<Promise<void> | null>(null);
   const again = useRef(false);
   const blocked = useRef(false);
+  const receive = useRef<(doc: DocDetail, retry?: boolean) => boolean>(null);
+  const retries = useRef(0);
 
   const currentMarkdown = useCallback(() => {
     const json = latestDoc.current?.toJSON();
@@ -309,6 +312,7 @@ function DocView({
     const json = latestDoc.current?.toJSON();
     const stored = base.current.bodyMd;
     if (!bodyChanged && nextTitle === savedTitle.current && !newSlug) {
+      retries.current = 0;
       setStatus((s) => (s === "dirty" || s === "saving" ? "saved" : s));
       return Promise.resolve();
     }
@@ -331,6 +335,7 @@ function DocView({
           ...(nextTitle !== savedTitle.current ? { title: nextTitle } : {}),
           ...(newSlug ? { newSlug } : {}),
         });
+        retries.current = 0;
         const renamed = saved.title !== savedTitle.current;
         // Someone else renamed the page and the title here was left alone
         // meanwhile: take theirs, or the next save would undo it.
@@ -375,9 +380,7 @@ function DocView({
             return;
           }
           if (fresh) {
-            blocked.current = true;
-            setConflict(fresh);
-            setStatus("conflict");
+            again.current = !!receive.current?.(fresh, true);
             return;
           }
         }
@@ -613,12 +616,12 @@ function DocView({
    * the title with its selection.
    */
   const reconcile = useCallback(
-    (next: DocDetail, keepMine: boolean) => {
+    (next: DocDetail, keepMine: boolean, merged?: string) => {
       if (!editor) return;
       const bodyMine = keepMine && currentMarkdown() !== savedMarkdown.current;
       const titleMine = keepMine && titleNow() !== savedTitle.current;
-      if (!bodyMine) {
-        applyMarkdown(editor, next.bodyMd);
+      if (!bodyMine || merged !== undefined) {
+        applyMarkdown(editor, merged ?? next.bodyMd);
         latestDoc.current = editor.state.doc;
         setHeadings(headingsOf(editor.state.doc));
       }
@@ -644,22 +647,49 @@ function DocView({
     },
     [editor, currentMarkdown, titleNow],
   );
-  // Someone else saved: take what they changed; ask only when they changed
-  // what is also changed here.
-  useEffect(() => {
-    if (!editor || doc.updatedAt === base.current.updatedAt) return;
-    if (inFlight.current) return;
-    const clash =
-      (doc.bodyMd !== base.current.bodyMd &&
-        currentMarkdown() !== savedMarkdown.current) ||
-      (doc.title !== base.current.title && titleNow() !== savedTitle.current);
-    if (clash) {
+  // Both live updates and a lost race at save time rebase the latest draft,
+  // including anything typed while the request was in flight.
+  receive.current = (next, retry) => {
+    if (!editor) return false;
+    const old = base.current;
+    const titleClash =
+      next.title !== old.title &&
+      titleNow() !== savedTitle.current &&
+      (suggests.current || titleNow() !== next.title);
+    let merged: string | null | undefined;
+    if (
+      next.bodyMd !== old.bodyMd &&
+      currentMarkdown() !== savedMarkdown.current
+    )
+      merged = suggests.current
+        ? null
+        : mergeMarkdown(
+            old.bodyMd,
+            writeBack(old.bodyMd, editor.getJSON()),
+            next.bodyMd,
+          );
+    if (
+      blocked.current ||
+      titleClash ||
+      merged === null ||
+      (retry && ++retries.current > 4)
+    ) {
+      retries.current = 0;
       blocked.current = true;
       clearTimeout(timer.current);
-      setConflict(doc);
+      setConflict(next);
       setStatus("conflict");
-    } else reconcile(doc, true);
-  }, [doc, editor, reconcile, currentMarkdown, titleNow]);
+      return false;
+    }
+    reconcile(next, true, merged);
+    return true;
+  };
+  useEffect(() => {
+    if (!editor || doc.updatedAt === base.current.updatedAt || inFlight.current)
+      return;
+    if (parseTime(doc.updatedAt) < parseTime(base.current.updatedAt)) return;
+    receive.current?.(doc);
+  }, [doc, editor]);
 
   // Edit now, where it was View: what was to be a suggestion is saved.
   const wasViewOnly = useRef(viewOnly);

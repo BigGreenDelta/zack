@@ -28,6 +28,7 @@ import {
 import { CodeBlockView } from "./CodeBlockView";
 import { documentExtensions, parseMarkdown, WikiCodeBlock } from "./extensions";
 import { allowedHref } from "./nodes";
+import { applyBlocks } from "./remote";
 import { LinkPicker, type PickItem, SlashCommand } from "./SlashMenu";
 import { insertFiles, pickFiles } from "./uploads";
 import { viewExtensions } from "./views";
@@ -97,7 +98,8 @@ export function applyMarkdown(editor: Editor, markdown: string) {
     endA += overlap;
     endB += overlap;
   }
-  const tr = editor.state.tr.replace(start, endA, next.slice(start, endB));
+  const tr = editor.state.tr;
+  if (!applyBlocks(tr, next)) tr.replace(start, endA, next.slice(start, endB));
   tr.setMeta("addToHistory", false);
   tr.setMeta("preventUpdate", true);
   editor.view.dispatch(tr);
