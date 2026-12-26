@@ -13330,9 +13330,6 @@ pub fn web_agents_name_in(l: Lang) -> &'static str { match l { Lang::En => "Name
 pub fn web_agents_name() -> &'static str { web_agents_name_in(lang()) }
 pub fn web_agents_name_example_in(l: Lang) -> &'static str { match l { Lang::En => "Claude Code on the laptop", Lang::De => "Claude Code auf dem Laptop" } }
 pub fn web_agents_name_example() -> &'static str { web_agents_name_example_in(lang()) }
-#[allow(unused_variables)]
-pub fn web_agents_name_of_in<T0: std::fmt::Display>(l: Lang, v_handle: T0) -> String { match l { Lang::En => ["Name of ".to_string(), v_handle.to_string()].concat(), Lang::De => ["Name von ".to_string(), v_handle.to_string()].concat() } }
-pub fn web_agents_name_of<T0: std::fmt::Display>(v_handle: T0) -> String { web_agents_name_of_in(lang(), v_handle) }
 pub fn web_agents_never_used_in(l: Lang) -> &'static str { match l { Lang::En => "never used", Lang::De => "noch nie benutzt" } }
 pub fn web_agents_never_used() -> &'static str { web_agents_never_used_in(lang()) }
 pub fn web_agents_no_activity_in(l: Lang) -> &'static str { match l { Lang::En => "Agent activity appears here when an agent starts working.", Lang::De => "Noch nichts. Sobald ein Agent arbeitet, steht es hier." } }
@@ -13397,6 +13394,11 @@ pub fn web_agents_recent_agents() -> &'static str { web_agents_recent_agents_in(
 #[allow(unused_variables)]
 pub fn web_agents_remove_item_in<T0: std::fmt::Display>(l: Lang, v_item: T0) -> String { match l { Lang::En => ["Remove ".to_string(), v_item.to_string()].concat(), Lang::De => [v_item.to_string(), " entfernen".to_string()].concat() } }
 pub fn web_agents_remove_item<T0: std::fmt::Display>(v_item: T0) -> String { web_agents_remove_item_in(lang(), v_item) }
+pub fn web_agents_rename_in(l: Lang) -> &'static str { match l { Lang::En => "Rename", Lang::De => "Umbenennen" } }
+pub fn web_agents_rename() -> &'static str { web_agents_rename_in(lang()) }
+#[allow(unused_variables)]
+pub fn web_agents_rename_title_in<T0: std::fmt::Display>(l: Lang, v_handle: T0) -> String { match l { Lang::En => ["Rename @".to_string(), v_handle.to_string()].concat(), Lang::De => ["@".to_string(), v_handle.to_string(), " umbenennen".to_string()].concat() } }
+pub fn web_agents_rename_title<T0: std::fmt::Display>(v_handle: T0) -> String { web_agents_rename_title_in(lang(), v_handle) }
 pub fn web_agents_resume_in(l: Lang) -> &'static str { match l { Lang::En => "Resume", Lang::De => "Fortsetzen" } }
 pub fn web_agents_resume() -> &'static str { web_agents_resume_in(lang()) }
 pub fn web_agents_revoke_in(l: Lang) -> &'static str { match l { Lang::En => "Revoke", Lang::De => "Widerrufen" } }
