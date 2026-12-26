@@ -12,7 +12,9 @@ import { changes, mergeMarkdown } from "../merge-markdown.ts";
 import { fieldLimits } from "../text-limits.ts";
 import { ownerInApp, readAgentRules, rules } from "./agent-rules.ts";
 import { defineOp, type RunContext } from "./define.ts";
+import { cardChanged } from "./draft-reminders.ts";
 import { actorRef, checkText, getActor } from "./fields.ts";
+import { markDigestLineResolved } from "./memory-core.ts";
 import { updateDoc } from "./projects.ts";
 import { update as updateTask } from "./tasks.ts";
 
@@ -84,6 +86,7 @@ async function open(ctx: RunContext, { kind, id }: Target) {
           ...(page.draft
             ? {
                 draft: false,
+                ownerId: page.ownerId ?? ctx.actor.id,
                 verifiedAt: ctx.now.toISOString(),
                 verifiedBy: ctx.actor.id,
               }
@@ -93,6 +96,9 @@ async function open(ctx: RunContext, { kind, id }: Target) {
         page.updatedAt,
       );
       if ("suggested" in saved) forbidden("Editing this page requires Edit.");
+      // As `doc.verify` does: its line in the digest is settled.
+      if (page.draft)
+        await markDigestLineResolved(ctx, "doc_draft", page.slug, "approved");
       return text;
     },
   };
@@ -257,6 +263,7 @@ const save = defineOp({
             firstPublication: input.firstPublication,
           })
           .returning();
+    if (draft?.remindedAt) cardChanged(ctx, draft.changedBy);
     return { status: "saved" as const, published, draft: saved };
   },
 });
@@ -278,6 +285,7 @@ const publish = defineOp({
     }
     const text = await source.publish(draft.text);
     await ctx.db.delete(d).where(source.where);
+    if (draft.remindedAt) cardChanged(ctx, draft.changedBy);
     return { status: "published" as const, published: text, draft: null };
   },
 });
@@ -293,6 +301,7 @@ const discard = defineOp({
     if (draft?.revision !== input.revision)
       conflict("The draft changed. Read it again.");
     await ctx.db.delete(d).where(source.where);
+    if (draft.remindedAt) cardChanged(ctx, draft.changedBy);
     return { published };
   },
 });
