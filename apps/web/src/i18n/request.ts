@@ -49,7 +49,7 @@ const resolveOnServer = createServerOnlyFn(async (): Promise<Language> => {
 
 // Pages that need both. Ideas and meetings compare stored text with its
 // original in either language; an invitation is worded for its recipient.
-const needsBoth = /^\/(?:ideen|meetings|willkommen)(?:\/|$)/;
+const needsBoth = /^\/(?:ideen|ideas|meetings|willkommen)(?:\/|$)/;
 
 /**
  * The page's language. In the browser it also waits for the messages: only

@@ -1,11 +1,10 @@
 import { useQuery } from "@tanstack/react-query";
 import { getRouteApi, Link } from "@tanstack/react-router";
 import { formatDate, type Translate } from "@zack/i18n";
-import { useMemo } from "react";
+import { lazy, Suspense, useMemo } from "react";
 import { useViewOnly } from "../groups/rights";
 import { useLanguage, useT } from "../i18n";
 import { useShortcut } from "../keyboard/registry";
-import { part } from "../lib/part";
 import { useClassic, useView } from "../settings/view";
 import { useAreaOn } from "../shell/areas";
 import { useInboxCount, useMe } from "../shell/data";
@@ -27,9 +26,11 @@ import { PulseFact } from "./PulseFact";
 import { doneTodayQuery, useTasks } from "./queries";
 import { TaskList, type TaskSection } from "./TaskList";
 
-const RoutinesPage = part(() =>
-  import("../asse/Routines").then((m) => m.RoutinesPage),
-);
+// This panel also opens directly from a reminder. Keep the same Suspense
+// boundary on the first server request and after the module is warm.
+const RoutinesPage = lazy(async () => ({
+  default: (await import("../asse/Routines")).RoutinesPage,
+}));
 
 export const dayFilter: TaskFilter = {
   mine: true,
@@ -168,7 +169,9 @@ export function MyDay() {
       />
       {routinen ? (
         <div className="asse">
-          <RoutinesPage openTask={openTask} />
+          <Suspense fallback={null}>
+            <RoutinesPage openTask={openTask} />
+          </Suspense>
         </div>
       ) : (
         <>
