@@ -74,6 +74,19 @@ async function main() {
       .click();
     await stay.click();
     assert.match(await composer.innerText(), /New reply/);
+
+    await op("comment.add", { id, text: "Another note" });
+    await op("comment.delete", { id: comment.id });
+    await thread.getByText(/no longer in the thread/).waitFor();
+    assert.match(await edit.innerText(), /Monday at noon/);
+    const other = thread.getByRole("button", { name: "Edit", exact: true });
+    page.once("dialog", (dialog) => dialog.accept());
+    await other.click();
+    await edit.fill("Updated note");
+    await button("Save").click();
+    await thread.getByText("Updated note", { exact: true }).waitFor();
+    await thread.locator("button:focus").waitFor();
+    assert.ok(await other.evaluate((el) => el === document.activeElement));
   } finally {
     await browser.close();
   }

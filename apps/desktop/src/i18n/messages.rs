@@ -17796,6 +17796,8 @@ pub fn web_tasks_comment_blocker_in(l: Lang) -> &'static str { match l { Lang::E
 pub fn web_tasks_comment_blocker() -> &'static str { web_tasks_comment_blocker_in(lang()) }
 pub fn web_tasks_comment_conflict_in(l: Lang) -> &'static str { match l { Lang::En => "This comment changed. Your draft is still here. The saved text is shown below.", Lang::De => "Der Kommentar wurde geändert. Dein Entwurf bleibt erhalten. Unten steht der gespeicherte Text." } }
 pub fn web_tasks_comment_conflict() -> &'static str { web_tasks_comment_conflict_in(lang()) }
+pub fn web_tasks_comment_gone_in(l: Lang) -> &'static str { match l { Lang::En => "This comment is no longer in the thread. Copy your draft before closing.", Lang::De => "Dieser Kommentar ist nicht mehr in der Diskussion. Kopiere deinen Entwurf vor dem Schließen." } }
+pub fn web_tasks_comment_gone() -> &'static str { web_tasks_comment_gone_in(lang()) }
 pub fn web_tasks_comment_label_in(l: Lang) -> &'static str { match l { Lang::En => "Comment", Lang::De => "Kommentar" } }
 pub fn web_tasks_comment_label() -> &'static str { web_tasks_comment_label_in(lang()) }
 pub fn web_tasks_comments_heading_in(l: Lang) -> &'static str { match l { Lang::En => "Comments", Lang::De => "Kommentare" } }

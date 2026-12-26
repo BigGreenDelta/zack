@@ -1,5 +1,5 @@
 import { useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { useLanguage, useT } from "../i18n";
 import { op, opKey } from "../lib/api";
 import type { TextFields } from "../tasks/panel/Editors";
@@ -12,25 +12,35 @@ type Comment = {
   canEdit: boolean;
 };
 
-export function useCommentEdit(kind: "task" | "idea", fields?: TextFields) {
+export function useCommentEdit<C extends Comment>(
+  kind: "task" | "idea",
+  comments: C[],
+  fields?: TextFields,
+) {
   const client = useQueryClient();
   const language = useLanguage();
   const t = useT();
   // Keep the original even when a live update replaces the query result.
-  const [base, setBase] = useState<(Comment & { drafts: string[] }) | null>(
-    null,
-  );
-  const cancel = () => setBase(null);
+  const [base, setBase] = useState<(C & { drafts: string[] }) | null>(null);
+  const returnTo = useRef<string | null>(null);
+  // Keep the keyed editor mounted if a live refresh drops the comment.
+  const missing = base && !comments.some((c) => c.id === base.id);
+  const cancel = () => {
+    returnTo.current = base?.id ?? null;
+    setBase((current) => (current === base ? null : current));
+  };
   function hide() {
     if (
       fields?.editingComment() &&
       !window.confirm(t("webTasks.discardComment"))
     )
       return false;
-    cancel();
+    setBase(null);
     return true;
   }
-  function actions(comment: Comment, writable = true) {
+  function actions(comment: C, writable = true) {
+    if (missing && comment.id === base.id)
+      return <span role="alert">{t("webTasks.commentGone")}</span>;
     const time =
       comment.editedAt &&
       t("webTasks.editedAt", {
@@ -48,11 +58,19 @@ export function useCommentEdit(kind: "task" | "idea", fields?: TextFields) {
             <span className="sr-only">{time}</span>
           </time>
         )}
-        {!base && writable && comment.canEdit && (
+        {(!base || missing) && writable && comment.canEdit && (
           <button
             type="button"
+            ref={(button) => {
+              if (button && returnTo.current === comment.id) {
+                returnTo.current = null;
+                button.focus();
+              }
+            }}
             className="press text-[12px] font-medium text-strom hover-fine:underline pointer-coarse:min-h-11"
-            onClick={() => setBase({ ...comment, drafts: [] })}
+            onClick={() => {
+              if (!base || hide()) setBase({ ...comment, drafts: [] });
+            }}
           >
             {t("webTasks.editComment")}
           </button>
@@ -96,5 +114,11 @@ export function useCommentEdit(kind: "task" | "idea", fields?: TextFields) {
       />
     );
   }
-  return { actions, editor, id: base?.id, hide };
+  return {
+    actions,
+    editor,
+    id: base?.id,
+    hide,
+    rows: missing ? [...comments, base] : comments,
+  };
 }

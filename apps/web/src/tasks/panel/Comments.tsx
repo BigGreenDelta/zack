@@ -142,11 +142,12 @@ export function Comments({
   const language = useLanguage();
   const { data } = useQuery(commentsQuery(task.num));
   const actors = useActors();
-  const edit = useCommentEdit("task", fields);
   const [only, setOnly] = useState<string | null>(null);
-  const comments = [...(data ?? [])]
+  const rows = [...(data ?? [])]
     .filter((c) => c.kind !== "suggestion")
     .reverse();
+  const edit = useCommentEdit("task", rows, fields);
+  const comments = edit.rows;
   const authors = [...new Set(comments.map((c) => c.author))];
   // One formatter per thread, including long lists of agent comments.
   const exact = new Intl.DateTimeFormat(language, {

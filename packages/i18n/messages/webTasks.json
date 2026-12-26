@@ -699,6 +699,10 @@
     "en": "Discard your changes to this comment?",
     "de": "Änderungen an diesem Kommentar verwerfen?"
   },
+  "webTasks.commentGone": {
+    "en": "This comment is no longer in the thread. Copy your draft before closing.",
+    "de": "Dieser Kommentar ist nicht mehr in der Diskussion. Kopiere deinen Entwurf vor dem Schließen."
+  },
   "webTasks.commentConflict": {
     "en": "This comment changed. Your draft is still here. The saved text is shown below.",
     "de": "Der Kommentar wurde geändert. Dein Entwurf bleibt erhalten. Unten steht der gespeicherte Text."

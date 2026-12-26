@@ -6,11 +6,11 @@ import { CommentBox } from "../markdown/CommentBox";
 import { StoredText } from "../markdown/StoredText";
 import { useCommentEdit } from "../markdown/useCommentEdit";
 import { useActors, useMe } from "../shell/data";
-import { useTextFields } from "../tasks/panel/Editors";
 import { PageColumn } from "../shell/PageHeader";
 import { useOpenTask } from "../shell/shell-state";
 import { statusKey } from "../tasks/labels";
 import { taskId } from "../tasks/model";
+import { useTextFields } from "../tasks/panel/Editors";
 import { Avatar } from "../ui/Avatar";
 import { Button } from "../ui/Button";
 import { Chip } from "../ui/Chip";
@@ -93,7 +93,7 @@ export function IdeaPage({ idea }: { idea: IdeaDetail }) {
     language,
   );
   const text = useTextFields();
-  const editComment = useCommentEdit("idea", text.fields);
+  const editComment = useCommentEdit("idea", idea.comments, text.fields);
   const me = useMe();
   const actors = useActors();
   const openTask = useOpenTask();
@@ -1354,9 +1354,9 @@ export function IdeaPage({ idea }: { idea: IdeaDetail }) {
               className="mb-5 min-h-[78px] text-meta"
             />
 
-            {idea.comments.length > 0 && (
+            {editComment.rows.length > 0 && (
               <ul className="mb-4 flex flex-col gap-2.5">
-                {idea.comments.map((c) => {
+                {editComment.rows.map((c) => {
                   const author = c.author
                     ? actors.byHandle.get(c.author)
                     : null;

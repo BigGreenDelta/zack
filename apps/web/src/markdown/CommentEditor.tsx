@@ -300,6 +300,7 @@ export default function CommentEditor({
             type="button"
             size="sm"
             variant="ghost"
+            className="max-sm:h-11 pointer-coarse:h-11"
             disabled={saving}
             onClick={cancel}
           >
@@ -309,6 +310,7 @@ export default function CommentEditor({
             type="button"
             size="sm"
             variant="primary"
+            className="max-sm:h-11 pointer-coarse:h-11"
             disabled={empty || saving || !!uploads}
             onClick={() => void submit()}
           >
