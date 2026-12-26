@@ -92,6 +92,7 @@ function SaveStatus({
     return (
       <span className="text-meta text-text-3">{t("webWiki.laedtHoch")}</span>
     );
+  if (status === "conflict" || status === "idle") return null;
   if (status === "error")
     return (
       <span className="flex items-center gap-1.5 text-meta text-danger">
