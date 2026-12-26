@@ -14,7 +14,7 @@ import { slot, useLanguage, useT } from "../i18n";
 import { RequestLog } from "../inbox/RequestCards";
 import { useShortcut } from "../keyboard/registry";
 import { ApiError, errorText } from "../lib/api";
-import { StoredText } from "../markdown/StoredText";
+import StaticText from "../markdown/StaticText";
 import { useAreaOn } from "../shell/areas";
 import { useActors, useMe, useProjects } from "../shell/data";
 import { useOpenTask } from "../shell/shell-state";
@@ -684,9 +684,13 @@ function PanelContent({ task }: { task: TaskDetail }) {
           {Description ? (
             <Description key={task.id} ref={description} task={task} />
           ) : (
-            <StoredText className="py-1 text-body text-text-2">
-              {task.body || t("webTasks.descriptionPlaceholder")}
-            </StoredText>
+            <div className="py-1 text-body text-text-2">
+              <StaticText
+                source={task.body || t("webTasks.descriptionPlaceholder")}
+                compact={false}
+                flattenTables={false}
+              />
+            </div>
           )}
         </div>
         {editingOptions ? (
