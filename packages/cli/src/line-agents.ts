@@ -169,6 +169,7 @@ export async function runProgram(
     shell?: boolean;
     /** What it reports on standard error shows in our log. */
     showErrors?: boolean;
+    killImmediately?: boolean;
   },
   onStart: (child: ChildProcess, stop: () => void) => void,
 ): Promise<Ended> {
@@ -184,6 +185,7 @@ export async function runProgram(
   let force: ReturnType<typeof setTimeout> | undefined;
   let grace: ReturnType<typeof setTimeout> | undefined;
   const stop = () => {
+    if (options.killImmediately) return killAll(child, "SIGKILL");
     killAll(child, "SIGTERM");
     force ??= setTimeout(() => killAll(child, "SIGKILL"), 3_000);
   };
@@ -217,7 +219,7 @@ export async function runProgram(
   }
 }
 
-const jsonLines = (child: ChildProcess, onRow: (row: Row) => void) => {
+export const jsonLines = (child: ChildProcess, onRow: (row: Row) => void) => {
   if (!child.stdout) return;
   createInterface({ input: child.stdout }).on("line", (line) => {
     try {

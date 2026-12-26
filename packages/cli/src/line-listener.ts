@@ -10,6 +10,7 @@ import {
 } from "./client.ts";
 import { KeychainUnavailable, reconnectAdvice } from "./keychain.ts";
 import { AgentFailed, type LineAgent } from "./line-agents.ts";
+import { type ChoreProgram, runChores } from "./line-chores.ts";
 import type { LineMessage, LineStore, Part, Queued } from "./line-state.ts";
 import {
   cutOffNote,
@@ -42,6 +43,7 @@ export type LineOptions = {
   store: LineStore;
   home: string;
   agent: LineAgent;
+  chores?: ChoreProgram;
   minutes: number;
   take?: boolean;
   credentials: () => Promise<Credentials | null>;
@@ -199,14 +201,18 @@ export async function runLine(options: LineOptions) {
     throw signal.reason;
   }
 
+  function credentialsForRequest() {
+    reading ??= readCredentials().finally(() => {
+      reading = undefined;
+    });
+    return reading;
+  }
+
   /** One request. What cannot get better by trying again ends the listener. */
   async function call(path: string, init: RequestInit, timeout?: number) {
     let token = "";
     try {
-      reading ??= readCredentials().finally(() => {
-        reading = undefined;
-      });
-      const credentials = await reading;
+      const credentials = await credentialsForRequest();
       if (!credentials) throw finals.sign_in();
       token = credentials.token;
       const response = await fetchApi(
@@ -624,6 +630,15 @@ export async function runLine(options: LineOptions) {
   const loops = [streamLoop, confirmLoop, workLoop, sendLoop].map((loop) =>
     loop().catch(fail),
   );
+  if (options.chores)
+    loops.push(
+      runChores(
+        options.chores,
+        credentialsForRequest,
+        () => data.queue.length > 0,
+        signal,
+      ).catch(fail),
+    );
   await Promise.all(loops);
   await status({ connected: false });
   if (fatal) throw fatal;

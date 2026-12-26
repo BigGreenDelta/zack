@@ -37,6 +37,8 @@ export async function startDoor() {
     /** Only this message can be confirmed, which confirms the earlier too. */
     confirmOnly: undefined as string | undefined,
     silent: false,
+    linked: true,
+    chores: [] as { status: number; body?: unknown }[],
     language: "en",
     /** Answers like a proxy whose server is away. */
     away: undefined as number | undefined,
@@ -103,6 +105,10 @@ export async function startDoor() {
     if (request.headers.authorization !== `Bearer ${token}`)
       return no(401, "sign_in");
     if (door.refuse) return no(door.refuse.status, door.refuse.reason);
+    if (path.startsWith("/api/v1/chores/") && request.method === "POST") {
+      const next = door.chores.shift();
+      return next ? reply(next.status, next.body) : no(404, "unknown");
+    }
     const at = door.broken.findIndex((b) => b.path === path);
     const broken = at < 0 ? undefined : door.broken.splice(at, 1)[0].how;
     if (broken === "before") return response.destroy();
@@ -127,7 +133,7 @@ export async function startDoor() {
         heartbeatMs: 20_000,
         agent: { handle: "desk", name: "Desk" },
         person: { handle: "mia", name: "Mia", language: door.language },
-        linked: true,
+        linked: door.linked,
       });
       for (const message of messages.slice(place + 1))
         send(response, "message", message);
