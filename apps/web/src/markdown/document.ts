@@ -103,6 +103,17 @@ export function readStored(source: string) {
       definitions && raw.includes("[") ? `${raw}\n\n${definitions}` : raw;
     const blocks = parseMarkdown(context, reader).content ?? [];
     if (token.type === "list") {
+      // The editor ends a checklist before an unindented paragraph.
+      // Marked can include that paragraph in its last list item.
+      if (blocks[0]?.type === "taskList" && blocks[1]?.type === "paragraph") {
+        const first = reader.instance.lexer(raw)[0]?.raw;
+        if (first?.endsWith("\n") && raw.startsWith(first)) {
+          const size = first.split("\n").length - 1;
+          add([blocks[0]], size);
+          add(blocks.slice(1), count - size);
+          continue;
+        }
+      }
       // Retain loose item spacing inside a list. At a switch between
       // bullets and checkboxes the gap belongs between the editor blocks.
       const items = token.items.map((item: { raw: string }) => item.raw);
@@ -121,7 +132,17 @@ export function readStored(source: string) {
             i++;
           }
           const text = items.slice(first, i).join("");
-          add([block], text.trimEnd().split("\n").length);
+          // Loose lists can split a continued checkbox into two paragraphs.
+          // Read the same lines the same way even after a neighbouring edit.
+          const group = text.trimEnd();
+          if (!definitions && blocks.length > 1 && group.length < raw.length) {
+            const part = readStored(group);
+            for (const p of part.pieces)
+              add(
+                part.doc.content.slice(p.from, p.to),
+                p.raw.split("\n").length,
+              );
+          } else add([block], group.split("\n").length);
           for (const empty of blanks(text)) add([empty], 1);
         }
         continue;

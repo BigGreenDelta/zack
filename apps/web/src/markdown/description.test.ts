@@ -162,8 +162,45 @@ it("keeps both source spellings when inserting a paragraph between mixed lists",
 
 it("matches browser hard breaks to source line feeds before patching text", () => {
   const source = "First __init__\nSecond line\nThird";
-  const expected = source + " edited";
+  const expected = `${source} edited`;
   const edited = read(expected.replaceAll("\n", "\\\n"));
   expect(descriptionBody(source, edited)).toBe(expected);
   expect(descriptionBody(expected, edited)).toBe(expected);
 });
+
+it.each([
+  ["- first\n\n- [ ] A &amp; B\n  continued", 2],
+  ["- [ ] A &amp; B\n  continued\nLast &amp; here", 1],
+] as const)(
+  "keeps the lines beside a continued checkbox in %j",
+  (source, index) => {
+    const doc = read(source);
+    const at = doc.resolve(0).posAtIndex(index);
+    const next = EditorState.create({ doc }).tr.insert(
+      at,
+      read("note").child(0),
+    ).doc;
+    const saved = descriptionBody(source, next);
+    expect(saved).toBe(
+      index === 2
+        ? source.replace("- [ ]", "note\n- [ ]")
+        : source.replace("Last", "\nnote\nLast"),
+    );
+    expect(descriptionBody(saved, next)).toBe(saved);
+  },
+);
+
+it.each(["```", "~~~~ts\nlet n = 1"])(
+  "ends an open fence before a new paragraph after %j",
+  (code) => {
+    const source = `${code}\n\n`;
+    const doc = read(source);
+    const next = EditorState.create({ doc }).tr.insertText(
+      "note",
+      doc.content.size - 1,
+    ).doc;
+    const saved = descriptionBody(source, next);
+    expect(read(saved).eq(next)).toBe(true);
+    expect(descriptionBody(saved, next)).toBe(saved);
+  },
+);

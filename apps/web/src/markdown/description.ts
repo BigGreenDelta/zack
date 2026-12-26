@@ -260,18 +260,27 @@ export function descriptionBody(source: string, doc: Node) {
       if (!original.has(p)) p.raw = encode(p.nodes[0], false);
   }
 
+  const lastText = result.findLastIndex((p) => p.raw.trim());
   return result
     .map((piece, i) => {
       const { raw, eol: ending } = piece;
       const previous = result[i - 1];
       const index = original.get(piece);
       const adjacent = index !== undefined && pieces[index - 1] === previous;
-      const separate = previous && !adjacent && needsGap(previous, piece);
+      // A blank line cannot end an unfinished fence. Close it only if
+      // another nonempty block follows, even across a run of empty lines.
+      let separator = "";
+      if (previous?.nodes.at(-1)?.type.name === "codeBlock") {
+        if (i <= lastText && needsGap(previous, result[lastText]))
+          separator =
+            (/^ {0,3}(`{3,}|~{3,})/.exec(previous.raw)?.[1] ?? "") + eol;
+      } else if (previous && !adjacent && needsGap(previous, piece))
+        separator = eol;
       const suffix =
         i < result.length - 1
           ? ending || eol
           : (/(?:\r\n?|\n)$/.exec(source)?.[0] ?? "");
-      return (separate ? eol : "") + raw + suffix;
+      return separator + raw + suffix;
     })
     .join("");
 }
