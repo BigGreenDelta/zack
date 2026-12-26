@@ -16,6 +16,7 @@ it.each([
   "  __init__.py\r\n\r\nChange me\r\n\r\n`unmodified`  ",
   "* [ ] One\n* [X] Two\n\nChange me\n\n    at build:1",
   "Next\n# Heading\nChange me\n- one\n- two",
+  "Next\n# Heading\nChange me\n- one\n- two\n\n* [ ] test\n* [X] Before\n\n   Room 2*3*4\n__init__.py\n\nLast",
   "Use [this][link]\n\nChange me\n\n[link]: https://example.org",
 ])("retains the original paragraphs of %j", (source) => {
   expect(descriptionBody(source, read(source))).toBe(source);

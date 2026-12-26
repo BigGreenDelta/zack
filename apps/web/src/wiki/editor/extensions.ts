@@ -361,6 +361,11 @@ function mergeLists(node: JSONContent): JSONContent {
   return { ...node, content };
 }
 
+/** The editor recognizes extra block boundaries, including after checklists. */
+export function editorBlocks(source: string) {
+  return markdown().instance.lexer(source);
+}
+
 /** Markdown to editor JSON, without an editor (static render, tests). */
 export function parseMarkdown(source: string): JSONContent {
   const doc = mergeLists(splitLineBreaks(markdown().parse(source)));
@@ -411,7 +416,7 @@ export function writeBack(original: string, json: JSONContent): string {
   // has to read the same.
   const target = parseMarkdown(fresh);
   const schema = documentSchema();
-  const tokens = markdown().instance.lexer(original);
+  const tokens = editorBlocks(original);
   const listSpace = restoreListSpace(tokens, original);
   if (tokens.map((token) => token.raw).join("") !== original) return fresh;
   const pieces: { start: number; end: number; blocks: number }[] = [];
