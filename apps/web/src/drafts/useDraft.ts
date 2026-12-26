@@ -19,7 +19,7 @@ const text = (row: WithDraft<Text>) =>
 const version = (row: WithDraft<Text>) => {
   const draft = row.snapshot?.draft;
   return draft
-    ? draft.revision + Number(new Date(row.updatedAt))
+    ? `draft:${draft.revision}:${Number(new Date(row.updatedAt))}`
     : row.updatedAt;
 };
 

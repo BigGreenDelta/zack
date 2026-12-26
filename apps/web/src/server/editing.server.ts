@@ -121,8 +121,14 @@ export async function editing(request: Request): Promise<Response> {
             pending = false;
             const peers = room.peers(viewer);
             const current = [];
+            // A viewer can see the person, but the draft revision and its
+            // block numbers are private to editors, just like the draft event.
+            const hideAnchors =
+              peers.some((peer) => peer.anchor?.version.startsWith("draft:")) &&
+              !(await mayEdit(db, viewer, kind, id));
             for (const peer of peers)
-              if (await allowed(peer.id)) current.push(peer);
+              if (await allowed(peer.id))
+                current.push(hideAnchors ? { ...peer, anchor: null } : peer);
             if ((await identify()) !== viewer || !(await visible()))
               return close();
             if (kind === "task" && !(await allowed(viewer)))

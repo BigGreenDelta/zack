@@ -25,7 +25,7 @@ afterAll(async () => {
   await w.database?.close();
 });
 
-function tab(actor: Actor, kind: string, id: string) {
+function tab(actor: Actor, kind: string, id: string, version?: string) {
   const url = `${origin}/api/v1/editing`;
   const target = { kind, id, tab: crypto.randomUUID() };
   let sequence = 0;
@@ -47,7 +47,10 @@ function tab(actor: Actor, kind: string, id: string) {
               : JSON.stringify({
                   ...target,
                   sequence: ++sequence,
-                  cursor: { anchor: null, typing: 4000 },
+                  cursor: {
+                    anchor: version ? { version, index: 5 } : null,
+                    typing: 4000,
+                  },
                 }),
         },
       ),
@@ -129,7 +132,12 @@ it("allows suggestions on pages, requires task Edit and ends a live subscription
   const suggest = tab(w.tom, "doc", doc);
   const page = await open(suggest);
   expect((await suggest("POST")).status).toBe(204);
-  const editingPage = await open(tab(w.boss, "doc", doc));
+  const publishing = tab(w.boss, "doc", doc, "draft:unpublished");
+  const editingPage = await open(publishing);
+  expect((await publishing("POST")).status).toBe(204);
+  await vi.waitFor(() => expect(page.last()).toContain(w.boss.id), 5000);
+  expect(page.last()).not.toContain("unpublished");
+  expect(page.last()).toContain('"anchor":null');
   draftChanged({ kind: "page", id: doc });
   await vi.waitFor(
     () => expect(editingPage.drafts).toEqual(["event: draft\ndata: {}\n\n"]),
