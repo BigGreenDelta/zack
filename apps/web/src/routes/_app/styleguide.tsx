@@ -81,6 +81,8 @@ const project = (name: string, tier: Project["tier"]): Project => ({
   name,
   tier,
   parentId: null,
+  prefix: null,
+  effectivePrefix: null,
   focus: null,
   color: null,
   sort: 0,

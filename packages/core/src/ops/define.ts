@@ -12,6 +12,7 @@ import type { Audit, EventBus } from "../events.ts";
 
 import type { Mailer } from "../mail.ts";
 import type { PushService } from "../push.ts";
+import { taskReplies } from "./task-replies.ts";
 
 export type Actor = typeof actor.$inferSelect;
 export type OpContext = {
@@ -167,8 +168,10 @@ export function defineOp<const N extends string, S extends z.ZodObject, O>(op: {
   handler: (ctx: RunContext, input: z.output<S>) => Promise<O>;
 }) {
   const input = op.input;
+  const handler = taskReplies(op.name, op.handler);
   return {
     ...op,
+    handler,
     prepareWrite:
       op.prepare &&
       ((ctx: RunContext, raw: unknown) => {
@@ -183,9 +186,9 @@ export function defineOp<const N extends string, S extends z.ZodObject, O>(op: {
       if (idempotent(op))
         delete (parsed as Record<string, unknown>).idempotencyKey;
       if (op.kind !== "destructive" || ctx.actor.kind !== "agent" || ctx.trial)
-        return op.handler(ctx, parsed);
+        return handler(ctx, parsed);
       const { dryRun: _dryRun, ...parameters } = parsed;
-      return op.handler(
+      return handler(
         { ...ctx, deletion: { operation: op.name, parameters } },
         parsed,
       );

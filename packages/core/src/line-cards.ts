@@ -173,8 +173,9 @@ export async function lineToday(ctx: LineContext, linked: Linked) {
       (task) =>
         task.status === "doing" || upTo(task.plannedOn) || upTo(task.dueOn),
     )
-    .map(({ num, title, status, plannedOn, dueOn, project }) => ({
+    .map(({ num, key, title, status, plannedOn, dueOn, project }) => ({
       num,
+      key,
       title,
       status,
       plannedOn,

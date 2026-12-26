@@ -181,6 +181,8 @@ export function useProjectActions() {
           name: values.name,
           tier: values.tier,
           parentId: values.parent?.id ?? null,
+          prefix: null,
+          effectivePrefix: values.parent?.effectivePrefix ?? null,
           focus: null,
           statusText: null,
           statusAt: null,
