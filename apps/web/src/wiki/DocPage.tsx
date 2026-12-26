@@ -344,9 +344,16 @@ function DocView({
           setTitle(saved.title);
         }
         const merged: DocDetail = { ...base.current, ...saved };
-        base.current = merged;
-        savedMarkdown.current = markdown;
         savedTitle.current = saved.title;
+        // An identical title edit can succeed as a no-op on a newer page.
+        // Rebase any typing since the request before accepting its body.
+        if (!bodyChanged && saved.bodyMd !== stored) {
+          base.current = { ...base.current, title: saved.title };
+          if (!receive.current?.(merged)) return;
+        } else {
+          base.current = merged;
+          savedMarkdown.current = markdown;
+        }
         blocked.current = false;
         client.setQueryData<DocDetail>(docQuery(saved.slug).queryKey, (prev) =>
           prev ? { ...prev, ...saved } : merged,
@@ -621,7 +628,7 @@ function DocView({
       const bodyMine = keepMine && currentMarkdown() !== savedMarkdown.current;
       const titleMine = keepMine && titleNow() !== savedTitle.current;
       if (!bodyMine || merged !== undefined) {
-        applyMarkdown(editor, merged ?? next.bodyMd);
+        applyMarkdown(editor, merged ?? next.bodyMd, keepMine);
         latestDoc.current = editor.state.doc;
         setHeadings(headingsOf(editor.state.doc));
       }

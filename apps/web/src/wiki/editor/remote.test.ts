@@ -3,7 +3,7 @@ import { history, undo } from "@tiptap/pm/history";
 import { EditorState, TextSelection } from "@tiptap/pm/state";
 import { expect, it } from "vitest";
 import { documentExtensions, parseMarkdown } from "./extensions";
-import { applyBlocks } from "./remote";
+import { applyBlocks, keepTypingLine } from "./remote";
 
 const schema = getSchema(documentExtensions());
 const doc = (text: string) => schema.nodeFromJSON(parseMarkdown(text));
@@ -40,3 +40,23 @@ it.each([
     expect(state.doc.eq(doc(after))).toBe(true);
   },
 );
+
+it("keeps an empty paragraph open while an earlier paragraph changes", () => {
+  const before = doc("first\n\nsecond\n\nlast");
+  let state = EditorState.create({ doc: before });
+  const end = before.content.size;
+  state = state.apply(state.tr.insert(end, schema.nodes.paragraph.create()));
+  state = state.apply(
+    state.tr.setSelection(TextSelection.create(state.doc, end + 1)),
+  );
+  const tr = state.tr;
+  const next = keepTypingLine(state, doc("changed\n\nsecond\n\nend"));
+  expect(next.childCount).toBe(4);
+  expect(applyBlocks(tr, next)).toBe(true);
+  state = state.apply(tr);
+  expect(
+    state.tr
+      .insertText("continued")
+      .doc.eq(doc("changed\n\nsecond\n\nend\n\ncontinued")),
+  ).toBe(true);
+});

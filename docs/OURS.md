@@ -154,6 +154,15 @@ PostgreSQL itself hides projects from people and agents who may not see them. A 
 - `RowWindow` needs rows of one height, one pixel apart (`gap-px`).
 - The desktop app still reads 500 pages.
 
+## Concurrent edits in the browser
+
+Wiki pages and open task descriptions merge changes to different Markdown blocks. The wiki still saves after a pause and task descriptions still save on blur. If two people change the same paragraph, the editor offers `Load new version` and `Keep mine`.
+
+- `apps/web/src/wiki/editor/merge.ts` uses the lexer from `writeBack`. Simple list items can merge separately. Nested lists, callouts, tables and fenced code stay whole. Insertions at the same position put the server text first. Ambiguous moves or repeated blocks can also prompt a choice.
+- `DocPage.tsx` treats the title separately and checks `expectedUpdatedAt`. Live updates and stale saves use the same merge. `editor/remote.ts` applies remote blocks outside undo history. Viewers still send suggestions.
+- `tasks/panel/Editors.tsx` sends the original description as `expectedBody` through `TaskPanel.tsx`. The server checks it under the existing write lock in `task.update`. Omitting it keeps the previous behavior. Keep it in `appFields` in `packages/core/src/tools.ts` so the agent tool list stays unchanged.
+- Both editors retry a stale write up to four times before asking. Task comments have no edit operation.
+
 ## Settings window
 
 The settings are a wide window with a search, a list of sections and one section at a time. Each section has an address, `?settings=<section>`; `?settings=true` opens the window as before, and so does `openSettings()`.

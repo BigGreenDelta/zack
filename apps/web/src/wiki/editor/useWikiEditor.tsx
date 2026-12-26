@@ -28,7 +28,7 @@ import {
 import { CodeBlockView } from "./CodeBlockView";
 import { documentExtensions, parseMarkdown, WikiCodeBlock } from "./extensions";
 import { allowedHref } from "./nodes";
-import { applyBlocks } from "./remote";
+import { applyBlocks, keepTypingLine } from "./remote";
 import { LinkPicker, type PickItem, SlashCommand } from "./SlashMenu";
 import { insertFiles, pickFiles } from "./uploads";
 import { viewExtensions } from "./views";
@@ -85,8 +85,16 @@ export function StaticDoc({ markdown }: { markdown: string }) {
  * Applies a newer server version in place: only the changed range is
  * replaced, so the cursor, scroll and undo history of the reader stay.
  */
-export function applyMarkdown(editor: Editor, markdown: string) {
-  const next = editor.schema.nodeFromJSON(parseMarkdown(markdown));
+export function applyMarkdown(
+  editor: Editor,
+  markdown: string,
+  keepMine = false,
+) {
+  const parsed = editor.schema.nodeFromJSON(parseMarkdown(markdown));
+  const next =
+    keepMine && editor.isFocused
+      ? keepTypingLine(editor.state, parsed)
+      : parsed;
   const current = editor.state.doc;
   const start = current.content.findDiffStart(next.content);
   if (start === null) return false;

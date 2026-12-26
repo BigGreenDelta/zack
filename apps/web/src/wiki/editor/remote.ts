@@ -1,6 +1,29 @@
-import type { Node } from "@tiptap/pm/model";
-import type { Transaction } from "@tiptap/pm/state";
+import { Fragment, type Node } from "@tiptap/pm/model";
+import type { EditorState, Transaction } from "@tiptap/pm/state";
 import { changes } from "./merge";
+
+/** Markdown drops the empty paragraph just opened with Enter. Keep it at
+ * the cursor, following its next neighbour when earlier blocks move. */
+export function keepTypingLine({ doc, selection }: EditorState, next: Node) {
+  const { $head } = selection;
+  const line = $head.parent;
+  if (
+    $head.depth !== 1 ||
+    line.type.name !== "paragraph" ||
+    line.content.size ||
+    doc.childCount === 1 ||
+    next.children.some((child) => child.eq(line))
+  )
+    return next;
+  const index = $head.index(0);
+  const following = doc.maybeChild(index + 1);
+  const anchor = following
+    ? next.children.findIndex((child) => child.eq(following))
+    : next.childCount;
+  const content = [...next.children];
+  content.splice(anchor < 0 ? index : anchor, 0, line);
+  return next.copy(Fragment.from(content));
+}
 
 /** Keep unchanged blocks between edits out of the replacement, so the
  * selection and undo steps there map across the transaction. */
