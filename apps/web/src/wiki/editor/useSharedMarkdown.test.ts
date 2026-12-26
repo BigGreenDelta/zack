@@ -331,6 +331,41 @@ it("finishes a guarded save after the page has destroyed its editor", async () =
   expect(page.base.current).toBe(initial);
 });
 
+it.each([
+  ["paragraph", initial],
+  ["last paragraph", "Top\n\nMid"],
+  ["quote", "Top\n\n> Mid\n\nEnd"],
+  ["last list item", "Top\n\n- First\n- Mid\n\nEnd"],
+])("follows the writer after a saved space in a %s", async (_, original) => {
+  vi.stubGlobal("document", new EventTarget());
+  vi.stubGlobal("window", new EventTarget());
+  const { editor, dispatch } = editing(original);
+  const page = useSharedMarkdown<string>({
+    editor,
+    initial: original,
+    value: original,
+    text: String,
+    version: String,
+    write: async (base, body) => ({ saved: body ?? base }),
+  });
+  const { doc, tr } = editor.state;
+  doc.descendants((node, pos) => {
+    if (node.text === "Mid")
+      tr.setSelection(TextSelection.create(doc, pos + node.nodeSize));
+  });
+  dispatch(tr.insertText(" word "));
+  page.schedule(editor);
+  expect(await page.settle()).toBe(true);
+  expect(page.base.current).toContain("Mid word");
+  const incoming = original.replace("Mid", "Mid word continues");
+  page.reconcile(incoming, true);
+  expect(page.base.current).toBe(incoming);
+  expect(editor.state.selection.$head.parent.textContent).toBe(
+    "Mid word continues",
+  );
+  expect(page.pending()).toBeUndefined();
+});
+
 it("does not let a saved empty task turn into a bullet when the list is extended", async () => {
   vi.stubGlobal("document", new EventTarget());
   vi.stubGlobal("window", new EventTarget());

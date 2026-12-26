@@ -130,14 +130,17 @@ export function useSharedMarkdown<Row>(options: Options<Row>) {
       const apply = !local || merged !== undefined;
       accept?.(next, keepMine);
       if (apply) {
-        const open = editor.state.selection.$head.parent === opened.current;
+        const line = editor.state.selection.$head.parent;
+        const open = line === opened.current;
+        const show = (original?: string) =>
+          applyMarkdown(editor, merged ?? text(next), keepMine, original);
+        // Preserve the space across edits elsewhere. If this line changed,
+        // a reader can follow its replacement once the space is saved.
+        const savedSpace =
+          open && !local && line.lastChild?.text?.endsWith(" ");
         if (
-          applyMarkdown(
-            editor,
-            merged ?? text(next),
-            keepMine,
-            open ? undefined : previous,
-          ) === null
+          show(open ? undefined : previous) === null &&
+          (!savedSpace || show(previous) === null)
         ) {
           waiting.current = { row: next, source: previous };
           return;

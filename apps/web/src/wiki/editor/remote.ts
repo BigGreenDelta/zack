@@ -97,6 +97,10 @@ const trim = (line: Node) =>
     line.content.size - (line.lastChild?.text?.match(/ +$/)?.[0].length ?? 0),
   );
 
+// A saved list item can read back without its trailing space.
+export const sameLine = (a: Node, b: Node) =>
+  a.sameMarkup(b) && trim(a).eq(trim(b));
+
 function follow(state: EditorState, next: Node, original?: string) {
   const before = lines(state.doc);
   const after = lines(next);
@@ -112,15 +116,10 @@ function follow(state: EditorState, next: Node, original?: string) {
     if (original !== undefined && !target?.node.eq(pos.parent)) {
       agreed ??= lines(state.schema.nodeFromJSON(parseMarkdown(original)));
       const old = locate(before, agreed, i);
-      if (old !== null && agreed[old].node.eq(pos.parent))
+      if (old !== null && sameLine(agreed[old].node, pos.parent))
         return replacement(before, after, i, pos.parentOffset) + shift;
     }
-    if (
-      target &&
-      target.pos > previous &&
-      target.node.sameMarkup(pos.parent) &&
-      trim(target.node).eq(trim(pos.parent))
-    ) {
+    if (target && target.pos > previous && sameLine(target.node, pos.parent)) {
       const start = target.pos + shift;
       previous = target.pos;
       if (!target.node.eq(pos.parent)) {
