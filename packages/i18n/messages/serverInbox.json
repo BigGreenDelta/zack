@@ -1,4 +1,8 @@
 {
+  "serverInbox.draftReminder": {
+    "en": "Unpublished draft of {title}",
+    "de": "Unveröffentlichter Entwurf von {title}"
+  },
   "serverInbox.meetingAddendum": {
     "en": "Addendum: {title}",
     "de": "Nachtrag: {title}"

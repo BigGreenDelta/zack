@@ -468,3 +468,61 @@ it("rebases applied agent edits and leaves the draft intact on a clash", async (
     .where(eq(textDraft.id, draft.id));
   expect(stored).toMatchObject({ text: "Unpublished\n\nAgent", clash: true });
 });
+
+it("reminds only the last editor once after a day and removes the card when the draft ends", async () => {
+  await access("edit");
+  const target = await page("forgotten");
+  const first = await start(target, "Working");
+  const last = await callOp(as(person), "draft.save", {
+    ...target,
+    draftId: first.id,
+    revision: first.revision,
+    replaces: first.text,
+    text: "Not ready",
+  });
+  if (last.status !== "saved") throw new Error("Expected a save.");
+  const due = Date.parse(last.draft.changedAt) + 86400000;
+  const sweep = (at: number) =>
+    callOp(
+      as(owner, { via: "system", now: new Date(at), memoryModel: null }),
+      "sweep",
+      {},
+    );
+  const cards = async (actor: Actor) =>
+    (await callOp(as(actor), "inbox.list", {})).filter(
+      (c) => c.id === first.id,
+    );
+  await sweep(due - 1);
+  expect(await cards(person)).toHaveLength(0);
+  await sweep(due);
+  await sweep(due + 1);
+  expect(await cards(owner)).toHaveLength(0);
+  const mine = await cards(person);
+  expect(mine).toHaveLength(1);
+  expect(JSON.stringify(mine)).not.toContain("Not ready");
+  await access("view");
+  expect(await cards(person)).toHaveLength(0);
+  await access("edit");
+  await callOp(as(owner), "draft.publish", {
+    ...target,
+    revision: last.draft.revision,
+  });
+  expect(await cards(person)).toHaveLength(0);
+  const rules = { kind: "rules" as const };
+  const reminder = await start(
+    rules,
+    "Future",
+    (await callOp(as(owner), "agent.rules", {})).text,
+  );
+  await sweep(due + 86400000);
+  const card = () =>
+    database.db.query.inboxItem.findFirst({
+      where: eq(s.inboxItem.id, reminder.id),
+    });
+  expect(await card()).toMatchObject({ actorId: owner.id, kind: "notice" });
+  await callOp(as(owner), "draft.discard", {
+    ...rules,
+    revision: reminder.revision,
+  });
+  expect(await card()).toBeUndefined();
+});

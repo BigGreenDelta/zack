@@ -235,6 +235,7 @@ const save = defineOp({
       revision: crypto.randomUUID(),
       changedAt,
       changedBy: actor.id,
+      remindedAt: null,
       contributors: [...new Set([...(draft?.contributors ?? []), actor.id])],
       helpFor: [],
       clash: false,
