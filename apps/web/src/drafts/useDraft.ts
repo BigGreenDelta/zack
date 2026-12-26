@@ -1,11 +1,13 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { OpInput, OpOutput } from "@zack/core";
-import { useCallback, useMemo } from "react";
+import { useCallback, useLayoutEffect, useMemo, useRef } from "react";
 import { ApiError, op, opQuery } from "../lib/api";
 import {
   type Options,
   useSharedMarkdown,
 } from "../wiki/editor/useSharedMarkdown";
+
+import { additions } from "./recovery";
 
 export type Target = OpInput<"draft.get">;
 export type Snapshot = OpOutput<"draft.get">;
@@ -23,6 +25,7 @@ const version = (row: WithDraft<Text>) => {
 
 type DraftOptions<Row> = Omit<Options<Row>, "write" | "text" | "version"> & {
   target: Target;
+  onRevoked?: (text?: string) => void;
   writeFields?: Options<Row>["write"];
 };
 
@@ -31,6 +34,7 @@ type DraftOptions<Row> = Omit<Options<Row>, "write" | "text" | "version"> & {
 export function useDraft<Row extends Text>({
   target,
   writeFields,
+  onRevoked,
   ...options
 }: DraftOptions<Row>) {
   const { editor, value, manual } = options;
@@ -43,12 +47,14 @@ export function useDraft<Row extends Text>({
     staleTime: 0,
     refetchInterval: kind === "rules" ? 3000 : false,
   });
+  const readOnly = useRef(manual);
   const snapshot = manual ? undefined : data;
   const refresh = useCallback(() => {
     void client.invalidateQueries({ queryKey: query.queryKey });
   }, [client, query]);
   const remember = useCallback(
     (next: Snapshot) => {
+      if (readOnly.current) return;
       // A read begun before our write may still be in flight.
       void client.cancelQueries({ queryKey: query.queryKey });
       client.setQueryData(query.queryKey, next);
@@ -99,6 +105,16 @@ export function useDraft<Row extends Text>({
       }
     },
   });
+  // Never turn the whole shared text into a View user's suggestion.
+  useLayoutEffect(() => {
+    if (!readOnly.current && manual) {
+      const pending = shared.pending();
+      onRevoked?.(pending && additions(text(shared.base.current), pending));
+      shared.reset(live);
+      void client.resetQueries({ queryKey: query.queryKey, exact: true });
+    }
+    readOnly.current = manual;
+  }, [manual, onRevoked, shared, live, client, query]);
   const { base } = shared;
   const anchors = useMemo(
     () => ({
@@ -120,8 +136,14 @@ export function useDraft<Row extends Text>({
       settle: shared.settle,
       current: () => base.current.snapshot,
       pending: shared.pending,
-      reconcile: (next: Snapshot) =>
-        shared.reconcile({ ...base.current, snapshot: next }, false),
+      reconcile: (next: Snapshot, submitted?: string) => {
+        if (readOnly.current) return;
+        // Preserve typing during a resolution request.
+        const changed = shared.pending() !== submitted;
+        shared.reconcile({ ...base.current, snapshot: next }, changed);
+        if (changed) shared.schedule();
+        else shared.setStatus("idle");
+      },
       blocked: shared.blocked,
       editor,
     },

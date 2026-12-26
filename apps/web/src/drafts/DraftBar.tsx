@@ -4,6 +4,7 @@ import { errorText, op } from "../lib/api";
 import { useActors } from "../shell/data";
 import { Button } from "../ui/Button";
 import { Dialog } from "../ui/Dialog";
+import { IconTrash } from "../ui/icons";
 import { toast, undoToast } from "../ui/Toast";
 import { Field } from "../wiki/SuggestionDiff";
 import type { Snapshot, useDraft } from "./useDraft";
@@ -87,11 +88,19 @@ export function DraftBar({
     run(async () => {
       if (!draft?.clash && !(await settle())) return;
       const next = await op("draft.changes", target);
-      setCompare(next);
+      const local = draft?.clash ? state.pending() : undefined;
+      setCompare(
+        local !== undefined &&
+          next.draft?.revision === draft?.revision &&
+          next.draft
+          ? { ...next, draft: { ...next.draft, text: local } }
+          : next,
+      );
     });
   const confirm = () =>
     run(async () => {
-      if (draft?.clash) return setDiscarding(draft);
+      if (draft?.clash)
+        return setDiscarding({ ...draft, text: state.pending() ?? draft.text });
       if (await settle()) setDiscarding(current()?.draft ?? null);
     });
   const discard = () =>
@@ -99,10 +108,11 @@ export function DraftBar({
       if (!discarding) return;
       setDiscarding(null);
       const { revision, text, firstPublication } = discarding;
+      const submitted = state.pending();
       const { published } = await op("draft.discard", { ...target, revision });
       const next = { published, draft: null };
       remember(next);
-      state.reconcile(next);
+      state.reconcile(next, submitted);
       undoToast(t("publish.discarded"), () => {
         void op("draft.save", {
           ...target,
@@ -121,15 +131,18 @@ export function DraftBar({
   const keep = () =>
     run(async () => {
       if (!draft?.clash) return;
+      const submitted = state.pending();
       const next = await op("draft.save", {
         ...target,
         draftId: draft.id,
         revision: draft.revision,
         replaces: draft.text,
-        text: state.pending() ?? draft.text,
+        text: submitted ?? draft.text,
         resolveAgainst: snapshot.published,
       });
-      remember({ published: next.published, draft: next.draft });
+      const resolved = { published: next.published, draft: next.draft };
+      remember(resolved);
+      if (next.status !== "clash") state.reconcile(resolved, submitted);
     });
   const status =
     draft &&
@@ -143,23 +156,31 @@ export function DraftBar({
       ref={slot}
       className="@container sticky top-0 z-10 pointer-events-none"
     >
-      <div className="h-[84px] @[600px]:h-14 pt-1.5">
+      <div className="h-[102px] @[600px]:h-14 pt-1.5">
         {draft && (
           <div className="pointer-events-auto flex flex-col gap-1.5 rounded-[16px] bg-bg p-2 text-meta shadow-float @[600px]:flex-row @[600px]:items-center">
             <div className="flex min-w-0 flex-1 items-center gap-2 pl-1.5">
               <span className="size-2 shrink-0 rounded-full bg-bernstein" />
-              <span role="status" className="truncate text-text" title={status}>
+              <span
+                role="status"
+                className="line-clamp-2 text-text @[600px]:block @[600px]:truncate"
+                title={status}
+              >
                 {status}
               </span>
             </div>
-            <div className="flex items-center justify-end gap-1">
+            <div className="flex items-center justify-end gap-1 @max-[420px]:[&_button]:px-1.5! @max-[360px]:[&_button]:text-[12px]!">
               <Button
                 size="sm"
                 variant="ghost"
                 disabled={off}
+                aria-label={t("publish.discard")}
                 onClick={confirm}
               >
-                {t("publish.discard")}
+                <IconTrash className="@[430px]:hidden" size={15} />
+                <span className="@max-[430px]:hidden">
+                  {t("publish.discard")}
+                </span>
               </Button>
               <Button
                 size="sm"

@@ -1000,6 +1000,7 @@ Unter Windows oder ohne Shell lies ${p.origin}/setup.md. Frag nie nach einem Pas
   "publish.keep": "Entwurf behalten",
   "publish.publish": "Veröffentlichen",
   "publish.published": "Veröffentlicht",
+  "publish.revoked": "Du kannst nicht mehr bearbeiten. Kopiere deinen ungespeicherten Text, bevor du die Seite verlässt.",
   "publish.status": (p: { names: string | number; time: string | number }) => `Noch im Entwurf: Änderungen von ${p.names} seit ${p.time}`,
   "push.answered": "Deine Frage wurde beantwortet",
   "push.approval": "Aufgabe zur Freigabe",

@@ -1,4 +1,5 @@
 {
+  "publish.revoked": { "en": "Edit access ended. Copy your unsaved text before leaving.", "de": "Du kannst nicht mehr bearbeiten. Kopiere deinen ungespeicherten Text, bevor du die Seite verlässt." },
   "publish.status": {
     "en": "Still in draft: changes by {names} since {time}",
     "de": "Noch im Entwurf: Änderungen von {names} seit {time}"

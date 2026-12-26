@@ -1000,6 +1000,7 @@ On Windows or without a shell, read ${p.origin}/setup.md. Never ask me for a pas
   "publish.keep": "Keep draft",
   "publish.publish": "Publish",
   "publish.published": "Published",
+  "publish.revoked": "Edit access ended. Copy your unsaved text before leaving.",
   "publish.status": (p: { names: string | number; time: string | number }) => `Still in draft: changes by ${p.names} since ${p.time}`,
   "push.answered": "Your question was answered",
   "push.approval": "Task awaiting approval",

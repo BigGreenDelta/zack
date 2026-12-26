@@ -234,6 +234,7 @@ function DocView({
   const sending = useRef(false);
 
   const [title, setTitle] = useState(initial.title);
+  const [recovery, setRecovery] = useState("");
   const [uploads, setUploads] = useState(0);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [reporting, setReporting] = useState(false);
@@ -451,6 +452,10 @@ function DocView({
     editor,
     older: (next, old) => parseTime(next.updatedAt) < parseTime(old.updatedAt),
     manual: viewOnly,
+    onRevoked: (text) => {
+      const title = titleNow() !== savedTitle.current ? titleNow() : "";
+      setRecovery([title, text].filter(Boolean).join("\n\n"));
+    },
     paused: () => sending.current,
     onApplied: (current) => setHeadings(headingsOf(current.state.doc)),
     dirty: () => titleNow() !== savedTitle.current,
@@ -1054,6 +1059,19 @@ function DocView({
           </p>
         </header>
 
+        {recovery && (
+          <div className="mb-4 grid gap-2 text-meta">
+            <p role="alert">{t("publish.revoked")}</p>
+            <Textarea
+              readOnly
+              value={recovery}
+              aria-label={t("publish.revoked")}
+            />
+            <Button onClick={() => setRecovery("")}>
+              {t("publish.discard")}
+            </Button>
+          </div>
+        )}
         {viewOnly && !preview && !conflict && (
           <SuggestChange
             changed={status === "dirty"}

@@ -167,6 +167,8 @@ export function useSharedMarkdown<Row>(options: Options<Row>) {
         const old = base.current;
         setStatus("saving");
         const result = await write(old, body);
+        // Access may have changed while the request was in flight.
+        if (current.current.manual) return;
         if (result === "retry") {
           again.current = true;
         } else if (result && "stale" in result) {
@@ -230,7 +232,7 @@ export function useSharedMarkdown<Row>(options: Options<Row>) {
       if (document.visibilityState === "hidden") void save();
     };
     const warn = (event: BeforeUnloadEvent) => {
-      if (!dirty() || blocked.current) return;
+      if (!dirty()) return;
       void save();
       event.preventDefault();
     };
@@ -253,6 +255,13 @@ export function useSharedMarkdown<Row>(options: Options<Row>) {
   };
   return {
     base,
+    reset: (next: Row) => {
+      timer.cancel();
+      blocked.current = false;
+      setConflict(null);
+      reconcile(next, false);
+      setStatus("idle");
+    },
     latestDoc,
     currentMarkdown,
     pending,
