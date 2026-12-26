@@ -16,6 +16,11 @@ if (args.includes("--help")) {
 const flag = (name) => args[args.indexOf(name) + 1];
 const text = readFileSync(0, "utf8");
 const home = process.env.HOME;
+if (args.includes("--no-session-persistence")) {
+  const { chore } = await import("./chore-standin.mjs");
+  await chore(args, flag, text);
+  process.exit(0);
+}
 const known = join(home, "conversations.json");
 const sessions = existsSync(known)
   ? JSON.parse(readFileSync(known, "utf8"))

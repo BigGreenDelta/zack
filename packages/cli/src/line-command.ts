@@ -20,6 +20,7 @@ import {
   requireClaudeLimits,
   requireSavedSignIn,
 } from "./line-agents.ts";
+import { claudeChores } from "./line-chores.ts";
 import { runLine } from "./line-listener.ts";
 import {
   installLine,
@@ -68,6 +69,8 @@ In the chat, /new starts a new conversation and /stop ends the running answer.
                    agent's own page reader. All its tools are allowed. The
                    address shows in the process list: no password in it.
   --program <path> Where claude or codex is, if it is not found
+  --no-chores      Skip background work with Claude Code on this computer.
+                   With --agent claude it runs even without Telegram.
   --take           Take the place of another zack line of this agent`;
 
 const valued = [
@@ -94,7 +97,9 @@ export function parseLineArgs(args: string[]) {
       if (!value) throw new Usage(`--${name} needs a value.\n${lineUsage}`);
       flags[name as Valued] = value;
     } else if (
-      ["take", "json", "allow-broader-permissions"].includes(name) &&
+      ["take", "json", "no-chores", "allow-broader-permissions"].includes(
+        name,
+      ) &&
       inline === undefined
     )
       switches.add(name);
@@ -171,6 +176,7 @@ function serviceFlags(
       const value = all[name];
       return value ? [`--${name}=${value}`] : [];
     }),
+    ...(switches.has("no-chores") ? ["--no-chores"] : []),
     ...(switches.has("allow-broader-permissions")
       ? ["--allow-broader-permissions"]
       : []),
@@ -251,7 +257,7 @@ export async function runLineCommand(
     );
   const log = (line: string) => console.error(`zack line: ${line}`);
   try {
-    const { agent, minutes, folder } = await prepare(parsed);
+    const { agent, minutes, folder, program } = await prepare(parsed);
     const store = await LineStore.open(home);
     log(`the agent's folder is ${folder}`);
     await untilStopped((signal) =>
@@ -260,6 +266,12 @@ export async function runLineCommand(
         home,
         agent,
         minutes,
+        chores:
+          parsed.flags.agent === "claude" &&
+          program &&
+          !parsed.switches.has("no-chores")
+            ? claudeChores(program)
+            : undefined,
         take: parsed.switches.has("take"),
         credentials: () => getCredentials(),
         recheck: recheckSignIn,

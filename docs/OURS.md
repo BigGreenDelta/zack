@@ -408,11 +408,16 @@ zack line install --agent claude    # the same as a user service (systemd)
 | --- | --- |
 | Command, flags, help | `line-command.ts`, `line-text.ts` |
 | Stream, confirming, running, sending | `line-listener.ts` |
+| Background work, separate from chat | `line-chores.ts` |
 | Claude Code, Codex, any program, and their limits | `line-agents.ts` |
 | What is kept on disk | `line-state.ts`, in `~/.local/state/zack/line/<profile>` |
 | The service | `line-service.ts` |
 | Tests, with a stand-in for the server and for `claude` | `line-*.test.ts`, `packages/cli/test` |
 
+- With `--agent claude`, the listener also asks `/api/v1/chores/next` for background work, even if the person has no Telegram connected. Use `--no-chores` to turn it off here. For a service, include the flag at install time. An older Zack that answers 404 is asked again in an hour.
+- Chat goes first. One chore at a time runs in a separate Claude Code process, so a message can be answered while a chore is running. The server chooses the tier (fast uses Haiku, balanced uses Sonnet, deep uses Opus). The chat model and web server do not apply.
+- Each attempt gets an empty temporary folder, up to two turns and no saved conversation. Claude Code uses `StructuredOutput` to return the answer. The listener stops if startup lists any other tool, an MCP server, a skill or a plugin whose source does not end in `@builtin`. Only the answer schema goes in an argument. Instructions, data and any correction arrive on standard input. The listener keeps none of them in its state or log. Managed settings still apply.
+- Zack checks the answer and can ask for one correction within the same lease. Losing the lease drops the answer. If the listener stops, Zack can give the chore out again when the lease ends.
 - A message is written to disk, then confirmed to Zack, then run. The answer is written to disk before it is sent. After a crash each step can be repeated: Zack knows a message by its id and an answer by its `ref`. A run that was cut off starts again with a note to check what is already done.
 - `/stop` ends the running answer and drops every message that waited before it, except `/new`.
 - Telegram and the bot cut a long text. After a message of more than 2,000 characters the listener waits until nothing has come for a second, and makes one question of all that reached Zack within 2 seconds of each other.
