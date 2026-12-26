@@ -35,6 +35,10 @@ function render(value: unknown, compact: boolean, depth = 0): string {
       .join("\n");
   }
   if (!isRecord(value)) return String(value);
+  if (depth && typeof value.draftNotice === "string") {
+    const { draftNotice, ...row } = value;
+    return `${render(row, compact, depth)}\n  ${draftNotice}`;
+  }
   if (depth && typeof value.num === "number")
     return `${"stage" in value ? "I" : "Z"}-${value.num} ${value.stage || value.status ? `[${value.stage ?? value.status}] ` : ""}${value.title ?? ""}${value.project ? ` · ${value.project}` : ""}${value.assignee ? ` · @${value.assignee}` : ""}${value.decision ? ` · ${decisionLine(value.decision)}` : ""}${value.blocker ? ` · blocked: ${value.blocker}` : ""}${waitsFor(value.blockedBy)}`;
   if (
@@ -397,7 +401,10 @@ export function formatResult(
         `${data.title} (${data.slug})${data.draft ? " [draft]" : ""}${data.faded ? " [faded]" : ""}${data.stale ? " [stale]" : ""}`,
         `Kind: ${data.kind ?? "note"} · Project: ${data.project ?? "none"} · Owner: ${data.owner ? `@${data.owner}` : "none"} · Updated: ${data.updatedAt}`,
       ];
+      if (typeof data.draftNotice === "string") header.push(data.draftNotice);
       const parts = [header.join("\n")];
+      if (typeof data.draftText === "string")
+        parts.push(`## Requested draft\n${data.draftText}\n\n## Published`);
       if (typeof data.standMd === "string" && data.standMd.trim()) {
         parts.push(`## Current status\n${data.standMd.trim()}`);
       }
@@ -486,6 +493,9 @@ export function formatResult(
       return [
         heading,
         `Assignee: ${data.assignee ?? "unassigned"}`,
+        data.draftNotice,
+        typeof data.draftText === "string" &&
+          `Requested draft\n${data.draftText}\nPublished`,
         data.plannedOn && `Planned: ${data.plannedOn}`,
         data.dueOn && `Due: ${data.dueOn}`,
         data.project && `Project: ${data.project}`,

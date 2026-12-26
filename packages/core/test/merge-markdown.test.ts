@@ -1,0 +1,86 @@
+import { describe, expect, it } from "vitest";
+import { mergeMarkdown } from "../src/merge-markdown.ts";
+
+const join = (blocks: string[]) => blocks.join("\n\n");
+
+describe("mergeMarkdown", () => {
+  it.each([
+    ["a", "a", "b", "b"],
+    ["a", "b", "a", "b"],
+    ["a", "b", "b", "b"],
+    ["a b", "a B", "A b", null],
+    ["a", "", "b", null],
+    ["a", "b", "", null],
+    ["a", "", "", ""],
+    ["", "a", "b", "b|a"],
+    ["a|b", "a|m|b", "a|t|b", "a|t|m|b"],
+    ["a|b", "a|m|b", "a|m|b", "a|m|b"],
+    ["a|b", "a|m|b", "a|B", "a|m|B"],
+    ["a|b", "a", "A|b", "A"],
+    ["a|b|c", "a", "A|b", "A"],
+    ["a|b|c", "a", "a|B|c", null],
+    ["a|b\n", "A|b\n", "a|B\n", "A|B\n"],
+    ["\na|b", "\na|B", "\nA|b", "\nA|B"],
+    ["a|b", "A|b\n", "a|B\n\n", null],
+    ["a|b|c", "A|B|c", "a|B|C", "A|B|C"],
+    ["a|a", "A|a", "a|B", null],
+    ["a|b", "b|a", "a|B", null],
+    ["a|b", "a|x|y|b", "a|y|z|b", null],
+    ["a|b", "a|x|b", "x|a|b", null],
+    ["a|b", "~~~|b", "a|B", null],
+    ["Title\n=====|body", "Title\n=====|new", "# New|body", "# New|new"],
+    ["a\nb|c", "A\nb|c", "a\nB|c", null],
+    ["- a\n- b", "- A\n- b", "- a\n- B", "- A\n- B"],
+    ["1. a\n2. b", "1. A\n2. b", "1. a\n2. B", "1. A\n2. B"],
+    ["- a\n  - b", "- A\n  - b", "- a\n  - B", null],
+  ])("%s with %s and %s", (base, mine, theirs, want) => {
+    const read = (s: string) => join(s.split("|"));
+    expect(mergeMarkdown(read(base), read(mine), read(theirs))).toBe(
+      want === null ? null : read(want),
+    );
+  });
+
+  it.each([
+    "~~~\none\n\ntwo\n~~~",
+    "> [!TIP]\n> one\n>\n> two",
+    "| col |\n| --- |\n| one |\n| two |",
+  ])("keeps %s atomic", (block) => {
+    const mine = block.replace("one", "local");
+    const theirs = block.replace("two", "remote");
+    expect(mergeMarkdown(block, mine, theirs)).toBeNull();
+    expect(
+      mergeMarkdown(
+        join([block, "end"]),
+        join([mine, "end"]),
+        join([block, "END"]),
+      ),
+    ).toBe(join([mine, "END"]));
+  });
+
+  it("combines random disjoint replacements, removals and insertions exactly once", () => {
+    let seed = 83;
+    const random = (limit: number) => {
+      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+      return seed % limit;
+    };
+    for (let trial = 0; trial < 500; trial++) {
+      const base = Array.from(
+        { length: 2 + random(24) },
+        (_, i) => `text ${i}`,
+      );
+      const mine: string[] = [],
+        theirs: string[] = [],
+        both: string[] = [];
+      for (const text of base) {
+        const side = random(3);
+        const edit = [[], [`new ${text}`], [`extra ${text}`, text]][random(3)];
+        mine.push(...(side === 1 ? edit : [text]));
+        theirs.push(...(side === 2 ? edit : [text]));
+        both.push(...(side ? edit : [text]));
+      }
+      expect(mergeMarkdown(join(base), join(mine), join(theirs))).toBe(
+        join(both),
+      );
+    }
+  });
+});

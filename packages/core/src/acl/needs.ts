@@ -25,6 +25,7 @@ const lists: Record<Need, [namespace: string, names: string][]> = {
     ["session", "touch receive receipt"],
   ],
   edit: [
+    ["draft", "save publish discard ask"],
     ["task", "create update status claim stand release assign decline block"],
     ["task", "unblock answer approve reject extend restore link unlink delete"],
     ["comment", "add edit delete"],

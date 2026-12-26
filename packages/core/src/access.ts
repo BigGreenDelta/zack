@@ -107,6 +107,12 @@ export const browserOnly: ReadonlySet<string> = new Set([
   "agent.rules",
   "comment.edit",
   "idea.comment.edit",
+  "draft.get",
+  "draft.ask",
+  "draft.changes",
+  "draft.save",
+  "draft.publish",
+  "draft.discard",
   // Ours: a member's Telegram and the credential of the line (ops/line.ts).
   "line.show",
   "line.connect",

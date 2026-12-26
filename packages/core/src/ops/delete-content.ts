@@ -19,6 +19,7 @@ import {
   projectDependencyCounts,
 } from "./delete-portfolio.ts";
 import { blocked, counted, Deletion, dryRun } from "./deletion.ts";
+import { draftsWithFile, openDrafts, planDraftLoss } from "./draft-loss.ts";
 import {
   getDoc,
   getProject,
@@ -234,6 +235,7 @@ async function taskGraphPlan(
       }
     },
   );
+  await planDraftLoss(ctx, plan, ids(tasks));
   plan.remove("task", tasks, taskLabel);
 }
 
@@ -274,6 +276,7 @@ async function docsPlan(ctx: RunContext, plan: Deletion, documents: Doc[]) {
       where: inArray(s.docVersion.docId, ids(documents)),
     }),
   );
+  await planDraftLoss(ctx, plan, ids(documents));
   plan.remove("doc", childFirst(documents), slugLabel);
 }
 
@@ -648,6 +651,7 @@ const taskDelete = defineOp({
         task.creatorId !== ctx.actor.id ||
         task.status !== "draft" ||
         deps.requests.length > 0 ||
+        (await openDrafts(ctx.db, [task.id])).length > 0 ||
         deps.comments.some(
           ({ authorId, resolvedBy }) =>
             authorId !== ctx.actor.id ||
@@ -980,6 +984,7 @@ const fileDelete = defineOp({
         }),
       ]);
     const blockers = [
+      counted("drafts", await draftsWithFile(ctx.db, path)),
       counted("sources", ids(memos)),
       counted("evidence", ids(evidence)),
       counted("documents", docs.map(slugLabel)),

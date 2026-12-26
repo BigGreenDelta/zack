@@ -1,0 +1,285 @@
+import type { Editor } from "@tiptap/core";
+import { mergeMarkdown } from "@zack/core/merge-markdown";
+import {
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
+import { useT } from "../../i18n";
+import { autosave } from "../../lib/autosave";
+import { Button } from "../../ui/Button";
+import { parseMarkdown, serializeMarkdown, writeBack } from "./extensions";
+import { applyMarkdown } from "./useWikiEditor";
+
+export type SaveStatus =
+  | "idle"
+  | "dirty"
+  | "saving"
+  | "saved"
+  | "error"
+  | "conflict";
+
+type Options<Row> = {
+  editor: Editor | null;
+  initial: Row;
+  value: Row;
+  text: (row: Row) => string;
+  /** An opaque concurrency token, e.g. the last time this draft changed. */
+  version: (row: Row) => string;
+  older?: (next: Row, base: Row) => boolean;
+  /** No text means only another field may need saving. Return null for no change. */
+  write: (
+    base: Row,
+    text?: string,
+  ) => Promise<{ saved: Row } | { stale: Row } | "retry" | null>;
+  manual?: boolean;
+  paused?: () => boolean;
+  onApplied?: (editor: Editor) => void;
+  /** Optional fields saved atomically with this editor, e.g. a title. */
+  dirty?: () => boolean;
+  clashes?: (base: Row, next: Row) => boolean;
+  accept?: (next: Row, keepMine: boolean) => void;
+};
+
+/** The server row and the editor's normalized text are separate baselines.
+ * A guarded write that loses a race brings back the new row for the same
+ * merge as a live update, with anything typed during the request included. */
+export function useSharedMarkdown<Row>(options: Options<Row>) {
+  const { editor, initial, value } = options;
+  const current = useRef(options);
+  current.current = options;
+  const base = useRef(initial);
+  const latestDoc = useRef<Editor["state"]["doc"] | null>(null);
+  const saved = useRef<string | null>(null);
+  const [timer] = useState(autosave);
+  const [status, setStatus] = useState<SaveStatus>("idle");
+  const [conflict, setConflict] = useState<Row | null>(null);
+  const blocked = useRef(false);
+  const inFlight = useRef<Promise<void> | null>(null);
+  const again = useRef(false);
+
+  const currentMarkdown = useCallback(() => {
+    const json = latestDoc.current?.toJSON();
+    return json ? serializeMarkdown(json) : null;
+  }, []);
+  const pending = useCallback(
+    (markdown = currentMarkdown()) => {
+      if (markdown === null || markdown === saved.current) return undefined;
+      const original = current.current.text(base.current);
+      return original === saved.current || !latestDoc.current
+        ? markdown
+        : writeBack(original, latestDoc.current.toJSON());
+    },
+    [currentMarkdown],
+  );
+  const ask = useCallback(
+    (next: Row) => {
+      timer.cancel();
+      blocked.current = true;
+      setConflict(next);
+      setStatus("conflict");
+    },
+    [timer],
+  );
+
+  const reconcile = useCallback(
+    (next: Row, keepMine: boolean, merged?: string) => {
+      const { editor, text, onApplied, accept } = current.current;
+      if (!editor) return;
+      const local = keepMine && currentMarkdown() !== saved.current;
+      if (!local || merged !== undefined) {
+        applyMarkdown(editor, merged ?? text(next), keepMine);
+        latestDoc.current = editor.state.doc;
+        onApplied?.(editor);
+      }
+      accept?.(next, keepMine);
+      base.current = next;
+      saved.current = local
+        ? serializeMarkdown(parseMarkdown(text(next)))
+        : currentMarkdown();
+    },
+    [currentMarkdown],
+  );
+
+  const receive = useCallback(
+    (next: Row, limit = false) => {
+      const { text, manual, clashes } = current.current;
+      const old = base.current;
+      if (limit || blocked.current || clashes?.(old, next)) return ask(next);
+      const mine = text(old) !== text(next) ? pending() : undefined;
+      if (mine === undefined) return reconcile(next, true);
+      const merged = manual ? null : mergeMarkdown(text(old), mine, text(next));
+      if (merged === null) return ask(next);
+      reconcile(next, true, merged);
+    },
+    [ask, pending, reconcile],
+  );
+
+  useEffect(() => {
+    if (!editor) return;
+    latestDoc.current = editor.state.doc;
+    saved.current ??= currentMarkdown();
+  }, [editor, currentMarkdown]);
+  useEffect(() => {
+    if (!editor) return;
+    const apply = () => {
+      const { version, older, text } = current.current;
+      if (
+        (version(value) === version(base.current) &&
+          text(value) === text(base.current)) ||
+        older?.(value, base.current)
+      )
+        return;
+      receive(value);
+    };
+    // A newer live update can arrive before our own response. Compare it
+    // with the acknowledged baseline once the write has settled.
+    if (!inFlight.current) return apply();
+    let obsolete = false;
+    void inFlight.current.then(() => {
+      if (!obsolete) apply();
+    });
+    return () => {
+      obsolete = true;
+    };
+  }, [editor, value, receive]);
+
+  const save = useCallback((): Promise<void> => {
+    timer.cancel();
+    if (blocked.current || current.current.manual || current.current.paused?.())
+      return Promise.resolve();
+    if (inFlight.current) {
+      again.current = true;
+      return inFlight.current;
+    }
+    const run = async () => {
+      let retries = 0;
+      do {
+        again.current = false;
+        timer.cancel();
+        const { write, text, manual, paused } = current.current;
+        if (blocked.current || manual || paused?.()) return;
+        const markdown = currentMarkdown() ?? saved.current;
+        if (markdown === null) return;
+        const body = pending(markdown);
+        const old = base.current;
+        setStatus("saving");
+        const result = await write(old, body);
+        if (result === "retry") {
+          again.current = true;
+        } else if (result && "stale" in result) {
+          receive(result.stale, ++retries > 4);
+          again.current = !blocked.current;
+        } else {
+          retries = 0;
+          if (result) {
+            // An identical edit to another field may succeed as a no-op
+            // even though text changed since the editor read it.
+            if (body === undefined && text(old) !== text(result.saved))
+              receive(result.saved);
+            else {
+              base.current = result.saved;
+              saved.current = markdown;
+            }
+          }
+          if (!blocked.current) setStatus("saved");
+        }
+      } while (again.current);
+    };
+    inFlight.current = run()
+      .catch(() => setStatus("error"))
+      .finally(() => {
+        inFlight.current = null;
+      });
+    return inFlight.current;
+  }, [timer, currentMarkdown, pending, receive]);
+
+  const schedule = useCallback(
+    (source?: Editor) => {
+      if (source) latestDoc.current = source.state.doc;
+      if (blocked.current) return;
+      setStatus("dirty");
+      if (!current.current.manual) timer.schedule(save);
+    },
+    [timer, save],
+  );
+  const dirty = useCallback(
+    () => currentMarkdown() !== saved.current || !!current.current.dirty?.(),
+    [currentMarkdown],
+  );
+  const settle = useCallback(async () => {
+    await save();
+    return !blocked.current && !dirty();
+  }, [save, dirty]);
+
+  useEffect(() => {
+    const flush = () => {
+      if (document.visibilityState === "hidden") void save();
+    };
+    const warn = (event: BeforeUnloadEvent) => {
+      if (!dirty() || blocked.current) return;
+      void save();
+      event.preventDefault();
+    };
+    document.addEventListener("visibilitychange", flush);
+    window.addEventListener("beforeunload", warn);
+    return () => {
+      document.removeEventListener("visibilitychange", flush);
+      window.removeEventListener("beforeunload", warn);
+      void save();
+    };
+  }, [save, dirty]);
+
+  const choose = (keep: boolean) => {
+    if (!conflict) return;
+    reconcile(conflict, keep);
+    blocked.current = false;
+    setConflict(null);
+    setStatus(keep ? "dirty" : "idle");
+    if (keep) void save();
+  };
+  return {
+    base,
+    latestDoc,
+    currentMarkdown,
+    pending,
+    schedule,
+    save,
+    settle,
+    status,
+    setStatus,
+    conflict,
+    blocked,
+    reconcile,
+    ask,
+    choose,
+  };
+}
+
+export function TextConflict({
+  children,
+  choose,
+}: {
+  children: ReactNode;
+  choose: (keep: boolean) => void;
+}) {
+  const t = useT();
+  return (
+    <div
+      role="alert"
+      className="mb-4 flex flex-wrap items-center gap-x-3 gap-y-2 rounded-[16px] bg-bernstein/10 px-4 py-3 text-meta shadow-[inset_0_0_0_1px_rgb(from_var(--color-bernstein)_r_g_b/0.38)]"
+    >
+      <span className="min-w-0 flex-1 text-text">{children}</span>
+      <span className="flex gap-1.5">
+        <Button size="sm" onClick={() => choose(false)}>
+          {t("webWiki.neueFassungLaden")}
+        </Button>
+        <Button size="sm" variant="ghost" onClick={() => choose(true)}>
+          {t("webWiki.meineBehalten")}
+        </Button>
+      </span>
+    </div>
+  );
+}

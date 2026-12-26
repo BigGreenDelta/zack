@@ -1,5 +1,6 @@
 import { and, eq, isNull } from "drizzle-orm";
 import { z } from "zod";
+import { onlyInClosedDraft } from "./acl/files.ts";
 import { areaDisabled, isAreaOn } from "./areas.ts";
 import { writeTransaction } from "./db/index.ts";
 import * as s from "./db/schema.ts";
@@ -74,6 +75,12 @@ export async function getFile(ctx: OpContext, id: string) {
       .limit(1);
     if (exported) throw areaDisabled("time");
   }
+  if (
+    file &&
+    file.createdBy !== ctx.actor.id &&
+    (await onlyInClosedDraft(ctx.db, id, ctx.actor.id))
+  )
+    found(undefined, "File");
   return found(
     file?.ownerOnly && !(await isTimeOwner(ctx)) ? undefined : file,
     "File",

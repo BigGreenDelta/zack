@@ -1,0 +1,77 @@
+import { inArray, or, sql } from "drizzle-orm";
+import { asServer } from "../acl/identity.ts";
+import type { Db } from "../db/index.ts";
+import * as s from "../db/schema.ts";
+import { textDraft as d } from "../db/schema-ours.ts";
+import { conflict } from "../errors.ts";
+import type { RunContext } from "./define.ts";
+import type { Deletion } from "./deletion.ts";
+
+const place = { page: s.doc.slug, num: s.task.num };
+const named = (row: { page: string | null; num: number | null }) =>
+  row.page ?? (row.num ? `Z-${row.num}` : "rules for agents");
+
+/** The pages somebody has an open draft of, also one the caller cannot read. */
+export async function draftedPages(db: Db) {
+  const rows = await asServer(db, async () =>
+    db.select({ id: d.docId }).from(d).where(sql`${d.docId} is not null`),
+  );
+  return rows.flatMap(({ id }) => id ?? []);
+}
+
+/** The names of these pages and tasks that have an open draft, without a word of it. */
+export async function openDrafts(db: Db, ids: string[]) {
+  if (!ids.length) return [];
+  const rows = await asServer(db, async () =>
+    db
+      .select(place)
+      .from(d)
+      .leftJoin(s.doc, sql`${s.doc.id} = ${d.docId}`)
+      .leftJoin(s.task, sql`${s.task.id} = ${d.taskId}`)
+      .where(or(inArray(d.docId, ids), inArray(d.taskId, ids))),
+  );
+  return rows.map(named);
+}
+
+/** The drafts the caller may read that use a file. Others: refuseHiddenUse. */
+export async function draftsWithFile(db: Db, path: string) {
+  const rows = await db
+    .select(place)
+    .from(d)
+    .leftJoin(s.doc, sql`${s.doc.id} = ${d.docId}`)
+    .leftJoin(s.task, sql`${s.task.id} = ${d.taskId}`)
+    .where(sql`strpos(${d.text}, ${path}) > 0`);
+  return rows.map(named);
+}
+
+/**
+ * A draft goes with its page or task. The history never holds its text, so
+ * that nobody reads it there: undoing the deletion cannot bring it back.
+ */
+export async function planDraftLoss(
+  ctx: RunContext,
+  plan: Deletion,
+  ids: string[],
+) {
+  const lost = await openDrafts(ctx.db, ids);
+  plan.add("deleted", "draft", lost);
+  if (lost.length)
+    plan.irreversible(
+      `Undo restores the published text only. Unpublished drafts are lost: ${lost.slice(0, 5).join(", ")}${lost.length > 5 ? ` and ${lost.length - 5} more` : ""}.`,
+    );
+}
+
+/** Undoing a task's creation deletes it without a preview, so this refuses. A page is only archived. */
+export async function keepDraftsOnUndo(db: Db, changes: s.Change[]) {
+  const [kept] = await openDrafts(
+    db,
+    changes
+      .filter(({ entity, before }) => entity === "task" && !before)
+      .map(({ id }) => id),
+  );
+  if (kept)
+    conflict(
+      `${kept} has an unpublished draft, which undo would delete.`,
+      "Publish or discard the draft first.",
+    );
+}

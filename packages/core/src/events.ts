@@ -22,6 +22,7 @@ import { releaseAtEnd } from "./ops/handoff-consent.ts";
 import { redactKeyReview } from "./ops/key-review-privacy.ts";
 import { publicHandoff } from "./ops/request-access.ts";
 import { publicRun } from "./run-fields.ts";
+import { extendTyping } from "./typing.ts";
 
 /**
  * What leaves the server on `/api/v1/stream`. A request event says only
@@ -258,6 +259,7 @@ const same = (a: string[] | null, b: string[] | null) =>
   JSON.stringify(a) === JSON.stringify(b);
 
 export class Audit {
+  typing = false;
   private changes: s.Change[] = [];
   /** Rows this operation touched that can belong to a project, for project activity. */
   readonly touched = {
@@ -500,21 +502,27 @@ export class Audit {
     if (this.audience === undefined && changes.some(meetingRecord))
       throw new Error("A meeting's records need an audience.");
     const audience = this.audience ?? null;
-    const [record] = await this.db
-      .insert(s.event)
-      .values({
-        ...this.identity,
-        entity: change.entity,
-        entityId: change.id,
-        before: change.before,
-        after: change.after,
-        changes,
-        summary,
-        revertsId,
-        audience,
-      })
-      .returning();
-    await addressAgentChanges(this.db, record);
+    const revision =
+      this.typing && !audience && !revertsId
+        ? await extendTyping(this.db, this.identity, changes)
+        : undefined;
+    const [record] = revision
+      ? [revision]
+      : await this.db
+          .insert(s.event)
+          .values({
+            ...this.identity,
+            entity: change.entity,
+            entityId: change.id,
+            before: change.before,
+            after: change.after,
+            changes,
+            summary,
+            revertsId,
+            audience,
+          })
+          .returning();
+    if (!revision) await addressAgentChanges(this.db, record);
     this.eventIds.push(record.id);
     if (record.entity !== "idea_round_vote") {
       const wake = [

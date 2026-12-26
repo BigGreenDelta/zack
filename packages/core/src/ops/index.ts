@@ -33,6 +33,7 @@ import { report } from "../time/report.ts";
 import { signalOps } from "../time/signals.ts";
 import { trackingOps } from "../time/tracking.ts";
 import { workflowOps } from "../time/workflow.ts";
+import { typingInput } from "../typing.ts";
 import { agentProjectOps } from "./agent-projects.ts";
 import { agentRulesOps } from "./agent-rules.ts";
 import { aiOps } from "./ai.ts";
@@ -48,6 +49,7 @@ import { deleteContentOps } from "./delete-content.ts";
 import { deleteIdeaOps } from "./delete-ideas.ts";
 import { deletePortfolioOps } from "./delete-portfolio.ts";
 import { docsOps } from "./docs.ts";
+import { draftOps, refreshDrafts } from "./drafts.ts";
 import { stamp } from "./fields.ts";
 import { groupOps } from "./groups.ts";
 import { ideaOps } from "./ideas.ts";
@@ -139,6 +141,7 @@ export const operations = [
   ...pageReviewOps,
   ...agentRulesOps,
   ...commentEditOps,
+  ...draftOps,
   ...lineOps,
   ...allPagesOps,
   ...groupOps,
@@ -407,7 +410,13 @@ export async function invokeOpWithEvents(
           // Scheduler runs and upkeep never count as a project being worked on.
           if (ctx.via !== "system" && name !== "sweep" && name !== "doc.upkeep")
             await recordProjectActivity(tx, audit, now.toISOString());
+          audit.typing =
+            ctx.via === "ui" &&
+            current.kind === "human" &&
+            !ctx.proposed &&
+            typingInput(name, own);
           await audit.flush(operation.summary);
+          await refreshDrafts(tx, audit.events);
           await markToken(tx, ctx.tokenLimit, audit.eventIds);
           await recordSessionSubjects({ ...opContext, db: tx }, audit, session);
           const result =

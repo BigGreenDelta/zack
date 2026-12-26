@@ -1,6 +1,6 @@
 {
   "id": "c4d81991-ff1a-4e0a-b30d-477f905d780b",
-  "prevId": "51296cb8-0a0f-4421-9ef8-3a91470e14af",
+  "prevId": "bd6e6ab3-acae-43a4-aad3-02b2a0da76ba",
   "version": "7",
   "dialect": "postgresql",
   "tables": {
@@ -32,15 +32,15 @@
         "ours_agent_project_agent_id_ours_agent_set_agent_id_fk": {
           "name": "ours_agent_project_agent_id_ours_agent_set_agent_id_fk",
           "tableFrom": "ours_agent_project",
+          "tableTo": "ours_agent_set",
           "columnsFrom": [
             "agent_id"
           ],
-          "tableTo": "ours_agent_set",
           "columnsTo": [
             "agent_id"
           ],
-          "onUpdate": "no action",
-          "onDelete": "cascade"
+          "onDelete": "cascade",
+          "onUpdate": "no action"
         }
       },
       "compositePrimaryKeys": {
@@ -114,15 +114,15 @@
         "ours_agent_set_agent_id_actor_id_fk": {
           "name": "ours_agent_set_agent_id_actor_id_fk",
           "tableFrom": "ours_agent_set",
+          "tableTo": "actor",
           "columnsFrom": [
             "agent_id"
           ],
-          "tableTo": "actor",
           "columnsTo": [
             "id"
           ],
-          "onUpdate": "no action",
-          "onDelete": "cascade"
+          "onDelete": "cascade",
+          "onUpdate": "no action"
         }
       },
       "compositePrimaryKeys": {},
@@ -191,24 +191,24 @@
             }
           ],
           "isUnique": false,
-          "with": {},
+          "concurrently": false,
           "method": "btree",
-          "concurrently": false
+          "with": {}
         }
       },
       "foreignKeys": {
         "ours_file_ref_file_id_file_id_fk": {
           "name": "ours_file_ref_file_id_file_id_fk",
           "tableFrom": "ours_file_ref",
+          "tableTo": "file",
           "columnsFrom": [
             "file_id"
           ],
-          "tableTo": "file",
           "columnsTo": [
             "id"
           ],
-          "onUpdate": "no action",
-          "onDelete": "cascade"
+          "onDelete": "cascade",
+          "onUpdate": "no action"
         }
       },
       "compositePrimaryKeys": {
@@ -257,10 +257,10 @@
       "uniqueConstraints": {
         "ours_group_name_unique": {
           "name": "ours_group_name_unique",
+          "nullsNotDistinct": false,
           "columns": [
             "name"
-          ],
-          "nullsNotDistinct": false
+          ]
         }
       },
       "policies": {},
@@ -296,37 +296,37 @@
             }
           ],
           "isUnique": false,
-          "with": {},
+          "concurrently": false,
           "method": "btree",
-          "concurrently": false
+          "with": {}
         }
       },
       "foreignKeys": {
         "ours_group_member_group_id_ours_group_id_fk": {
           "name": "ours_group_member_group_id_ours_group_id_fk",
           "tableFrom": "ours_group_member",
+          "tableTo": "ours_group",
           "columnsFrom": [
             "group_id"
           ],
-          "tableTo": "ours_group",
           "columnsTo": [
             "id"
           ],
-          "onUpdate": "no action",
-          "onDelete": "cascade"
+          "onDelete": "cascade",
+          "onUpdate": "no action"
         },
         "ours_group_member_actor_id_actor_id_fk": {
           "name": "ours_group_member_actor_id_actor_id_fk",
           "tableFrom": "ours_group_member",
+          "tableTo": "actor",
           "columnsFrom": [
             "actor_id"
           ],
-          "tableTo": "actor",
           "columnsTo": [
             "id"
           ],
-          "onUpdate": "no action",
-          "onDelete": "cascade"
+          "onDelete": "cascade",
+          "onUpdate": "no action"
         }
       },
       "compositePrimaryKeys": {
@@ -378,24 +378,24 @@
             }
           ],
           "isUnique": false,
-          "with": {},
+          "concurrently": false,
           "method": "btree",
-          "concurrently": false
+          "with": {}
         }
       },
       "foreignKeys": {
         "ours_group_project_group_id_ours_group_id_fk": {
           "name": "ours_group_project_group_id_ours_group_id_fk",
           "tableFrom": "ours_group_project",
+          "tableTo": "ours_group",
           "columnsFrom": [
             "group_id"
           ],
-          "tableTo": "ours_group",
           "columnsTo": [
             "id"
           ],
-          "onUpdate": "no action",
-          "onDelete": "cascade"
+          "onDelete": "cascade",
+          "onUpdate": "no action"
         }
       },
       "compositePrimaryKeys": {
@@ -440,15 +440,15 @@
         "ours_inbox_setting_actor_id_actor_id_fk": {
           "name": "ours_inbox_setting_actor_id_actor_id_fk",
           "tableFrom": "ours_inbox_setting",
+          "tableTo": "actor",
           "columnsFrom": [
             "actor_id"
           ],
-          "tableTo": "actor",
           "columnsTo": [
             "id"
           ],
-          "onUpdate": "no action",
-          "onDelete": "cascade"
+          "onDelete": "cascade",
+          "onUpdate": "no action"
         }
       },
       "compositePrimaryKeys": {},
@@ -540,15 +540,15 @@
         "ours_line_agent_agent_id_actor_id_fk": {
           "name": "ours_line_agent_agent_id_actor_id_fk",
           "tableFrom": "ours_line_agent",
+          "tableTo": "actor",
           "columnsFrom": [
             "agent_id"
           ],
-          "tableTo": "actor",
           "columnsTo": [
             "id"
           ],
-          "onUpdate": "no action",
-          "onDelete": "cascade"
+          "onDelete": "cascade",
+          "onUpdate": "no action"
         }
       },
       "compositePrimaryKeys": {},
@@ -625,30 +625,30 @@
             },
             {
               "expression": "lower(\"name\")",
-              "isExpression": true,
               "asc": true,
+              "isExpression": true,
               "nulls": "last"
             }
           ],
           "isUnique": true,
-          "with": {},
+          "concurrently": false,
           "method": "btree",
-          "concurrently": false
+          "with": {}
         }
       },
       "foreignKeys": {
         "ours_task_field_project_id_project_id_fk": {
           "name": "ours_task_field_project_id_project_id_fk",
           "tableFrom": "ours_task_field",
+          "tableTo": "project",
           "columnsFrom": [
             "project_id"
           ],
-          "tableTo": "project",
           "columnsTo": [
             "id"
           ],
-          "onUpdate": "no action",
-          "onDelete": "cascade"
+          "onDelete": "cascade",
+          "onUpdate": "no action"
         }
       },
       "compositePrimaryKeys": {},
@@ -727,9 +727,9 @@
             }
           ],
           "isUnique": true,
-          "with": {},
+          "concurrently": false,
           "method": "btree",
-          "concurrently": false
+          "with": {}
         },
         "ours_task_field_value_field": {
           "name": "ours_task_field_value_field",
@@ -742,37 +742,37 @@
             }
           ],
           "isUnique": false,
-          "with": {},
+          "concurrently": false,
           "method": "btree",
-          "concurrently": false
+          "with": {}
         }
       },
       "foreignKeys": {
         "ours_task_field_value_task_id_task_id_fk": {
           "name": "ours_task_field_value_task_id_task_id_fk",
           "tableFrom": "ours_task_field_value",
+          "tableTo": "task",
           "columnsFrom": [
             "task_id"
           ],
-          "tableTo": "task",
           "columnsTo": [
             "id"
           ],
-          "onUpdate": "no action",
-          "onDelete": "cascade"
+          "onDelete": "cascade",
+          "onUpdate": "no action"
         },
         "ours_task_field_value_field_id_ours_task_field_id_fk": {
           "name": "ours_task_field_value_field_id_ours_task_field_id_fk",
           "tableFrom": "ours_task_field_value",
+          "tableTo": "ours_task_field",
           "columnsFrom": [
             "field_id"
           ],
-          "tableTo": "ours_task_field",
           "columnsTo": [
             "id"
           ],
-          "onUpdate": "no action",
-          "onDelete": "cascade"
+          "onDelete": "cascade",
+          "onUpdate": "no action"
         }
       },
       "compositePrimaryKeys": {},
@@ -815,25 +815,25 @@
         "ours_telegram_code_actor_id_actor_id_fk": {
           "name": "ours_telegram_code_actor_id_actor_id_fk",
           "tableFrom": "ours_telegram_code",
+          "tableTo": "actor",
           "columnsFrom": [
             "actor_id"
           ],
-          "tableTo": "actor",
           "columnsTo": [
             "id"
           ],
-          "onUpdate": "no action",
-          "onDelete": "cascade"
+          "onDelete": "cascade",
+          "onUpdate": "no action"
         }
       },
       "compositePrimaryKeys": {},
       "uniqueConstraints": {
         "ours_telegram_code_code_hash_unique": {
           "name": "ours_telegram_code_code_hash_unique",
+          "nullsNotDistinct": false,
           "columns": [
             "code_hash"
-          ],
-          "nullsNotDistinct": false
+          ]
         }
       },
       "policies": {},
@@ -952,9 +952,9 @@
             }
           ],
           "isUnique": true,
-          "with": {},
+          "concurrently": false,
           "method": "btree",
-          "concurrently": false
+          "with": {}
         },
         "ours_telegram_link_actor": {
           "name": "ours_telegram_link_actor",
@@ -967,44 +967,238 @@
             }
           ],
           "isUnique": true,
-          "with": {},
-          "method": "btree",
           "where": "\"ours_telegram_link\".\"kind\" = 'private'",
-          "concurrently": false
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
         }
       },
       "foreignKeys": {
         "ours_telegram_link_actor_id_actor_id_fk": {
           "name": "ours_telegram_link_actor_id_actor_id_fk",
           "tableFrom": "ours_telegram_link",
+          "tableTo": "actor",
           "columnsFrom": [
             "actor_id"
           ],
-          "tableTo": "actor",
           "columnsTo": [
             "id"
           ],
-          "onUpdate": "no action",
-          "onDelete": "cascade"
+          "onDelete": "cascade",
+          "onUpdate": "no action"
         },
         "ours_telegram_link_agent_id_actor_id_fk": {
           "name": "ours_telegram_link_agent_id_actor_id_fk",
           "tableFrom": "ours_telegram_link",
+          "tableTo": "actor",
           "columnsFrom": [
             "agent_id"
           ],
-          "tableTo": "actor",
           "columnsTo": [
             "id"
           ],
-          "onUpdate": "no action",
-          "onDelete": "set null"
+          "onDelete": "set null",
+          "onUpdate": "no action"
         }
       },
       "compositePrimaryKeys": {},
       "uniqueConstraints": {},
       "policies": {},
       "checkConstraints": {},
+      "isRLSEnabled": false
+    },
+    "public.ours_text_draft": {
+      "name": "ours_text_draft",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true,
+          "default": "gen_random_uuid()"
+        },
+        "kind": {
+          "name": "kind",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "doc_id": {
+          "name": "doc_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "rules_id": {
+          "name": "rules_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "task_id": {
+          "name": "task_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "text": {
+          "name": "text",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "base": {
+          "name": "base",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "revision": {
+          "name": "revision",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "gen_random_uuid()"
+        },
+        "since": {
+          "name": "since",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "changed_at": {
+          "name": "changed_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "changed_by": {
+          "name": "changed_by",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "contributors": {
+          "name": "contributors",
+          "type": "uuid[]",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "help_for": {
+          "name": "help_for",
+          "type": "uuid[]",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'{}'::uuid[]"
+        },
+        "clash": {
+          "name": "clash",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true,
+          "default": false
+        },
+        "first_publication": {
+          "name": "first_publication",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true,
+          "default": false
+        },
+        "reminded_at": {
+          "name": "reminded_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {
+        "ours_text_draft_doc_id_doc_id_fk": {
+          "name": "ours_text_draft_doc_id_doc_id_fk",
+          "tableFrom": "ours_text_draft",
+          "tableTo": "doc",
+          "columnsFrom": [
+            "doc_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        },
+        "ours_text_draft_rules_id_ours_agent_rules_id_fk": {
+          "name": "ours_text_draft_rules_id_ours_agent_rules_id_fk",
+          "tableFrom": "ours_text_draft",
+          "tableTo": "ours_agent_rules",
+          "columnsFrom": [
+            "rules_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        },
+        "ours_text_draft_task_id_task_id_fk": {
+          "name": "ours_text_draft_task_id_task_id_fk",
+          "tableFrom": "ours_text_draft",
+          "tableTo": "task",
+          "columnsFrom": [
+            "task_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        },
+        "ours_text_draft_changed_by_actor_id_fk": {
+          "name": "ours_text_draft_changed_by_actor_id_fk",
+          "tableFrom": "ours_text_draft",
+          "tableTo": "actor",
+          "columnsFrom": [
+            "changed_by"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "set null",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {
+        "ours_text_draft_doc_id_unique": {
+          "name": "ours_text_draft_doc_id_unique",
+          "nullsNotDistinct": false,
+          "columns": [
+            "doc_id"
+          ]
+        },
+        "ours_text_draft_rules_id_unique": {
+          "name": "ours_text_draft_rules_id_unique",
+          "nullsNotDistinct": false,
+          "columns": [
+            "rules_id"
+          ]
+        },
+        "ours_text_draft_task_id_unique": {
+          "name": "ours_text_draft_task_id_unique",
+          "nullsNotDistinct": false,
+          "columns": [
+            "task_id"
+          ]
+        }
+      },
+      "policies": {},
+      "checkConstraints": {
+        "ours_text_draft_target": {
+          "name": "ours_text_draft_target",
+          "value": "\n      num_nonnulls(\"ours_text_draft\".\"doc_id\", \"ours_text_draft\".\"rules_id\", \"ours_text_draft\".\"task_id\") = 1 and\n      ((\"ours_text_draft\".\"kind\" = 'page' and \"ours_text_draft\".\"doc_id\" is not null) or\n       (\"ours_text_draft\".\"kind\" = 'rules' and \"ours_text_draft\".\"rules_id\" is not null) or\n       (\"ours_text_draft\".\"kind\" = 'task' and \"ours_text_draft\".\"task_id\" is not null))"
+        }
+      },
       "isRLSEnabled": false
     },
     "public.ours_token_limit": {
@@ -1035,15 +1229,15 @@
         "ours_token_limit_token_id_api_token_id_fk": {
           "name": "ours_token_limit_token_id_api_token_id_fk",
           "tableFrom": "ours_token_limit",
+          "tableTo": "api_token",
           "columnsFrom": [
             "token_id"
           ],
-          "tableTo": "api_token",
           "columnsTo": [
             "id"
           ],
-          "onUpdate": "no action",
-          "onDelete": "cascade"
+          "onDelete": "cascade",
+          "onUpdate": "no action"
         }
       },
       "compositePrimaryKeys": {},
@@ -1055,10 +1249,10 @@
   },
   "enums": {},
   "schemas": {},
-  "views": {},
   "sequences": {},
   "roles": {},
   "policies": {},
+  "views": {},
   "_meta": {
     "columns": {},
     "schemas": {},

@@ -44,18 +44,14 @@ import {
 import { cachedPages } from "./all-pages";
 import { DocMemoryBottom, DocMemoryTop } from "./DocMemory";
 import { useSections } from "./DocTree";
-import {
-  parseMarkdown,
-  serializeMarkdown,
-  writeBack,
-} from "./editor/extensions";
+import { parseMarkdown } from "./editor/extensions";
 import type { PickItem } from "./editor/SlashMenu";
 import {
-  applyMarkdown,
-  StaticDoc,
-  useWikiEditor,
-  WikiEditor,
-} from "./editor/useWikiEditor";
+  type SaveStatus as Status,
+  TextConflict,
+  useSharedMarkdown,
+} from "./editor/useSharedMarkdown";
+import { StaticDoc, useWikiEditor, WikiEditor } from "./editor/useWikiEditor";
 import { History, useRestoreVersion, type VersionPreview } from "./History";
 import { MovePicker } from "./MovePicker";
 import {
@@ -74,10 +70,6 @@ import {
 import { ReportDialog } from "./ReportDialog";
 import { SuggestChange } from "./SuggestChange";
 import { sendDraft } from "./send-draft";
-
-type Status = "idle" | "dirty" | "saving" | "saved" | "error" | "conflict";
-
-const SAVE_DELAY = 700;
 
 function SaveStatus({
   status,
@@ -100,6 +92,7 @@ function SaveStatus({
     return (
       <span className="text-meta text-text-3">{t("webWiki.laedtHoch")}</span>
     );
+  if (status === "conflict" || status === "idle") return null;
   if (status === "error")
     return (
       <span className="flex items-center gap-1.5 text-meta text-danger">
@@ -239,9 +232,7 @@ function DocView({
   const sending = useRef(false);
 
   const [title, setTitle] = useState(initial.title);
-  const [status, setStatus] = useState<Status>("idle");
   const [uploads, setUploads] = useState(0);
-  const [conflict, setConflict] = useState<DocDetail | null>(null);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [reporting, setReporting] = useState(false);
   const [preview, setPreview] = useState<VersionPreview | null>(null);
@@ -251,22 +242,9 @@ function DocView({
   );
   const titleRef = useRef<HTMLTextAreaElement>(null);
 
-  /** The server version the editor content is based on. */
-  const base = useRef(initial);
-  const savedMarkdown = useRef<string | null>(null);
   const savedTitle = useRef(initial.title);
   const latestTitle = useRef(initial.title);
-  const latestDoc = useRef<Editor["state"]["doc"] | null>(null);
-  const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
   const outlineTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
-  const inFlight = useRef<Promise<void> | null>(null);
-  const again = useRef(false);
-  const blocked = useRef(false);
-
-  const currentMarkdown = useCallback(() => {
-    const json = latestDoc.current?.toJSON();
-    return json ? serializeMarkdown(json) : null;
-  }, []);
   /** The title as it would be saved (an emptied field keeps the old one). */
   const titleNow = useCallback(
     () => latestTitle.current.trim() || savedTitle.current,
@@ -290,146 +268,6 @@ function DocView({
     if (next === current) settleFresh(current);
     return next === current ? undefined : next;
   }, [client, newDocTitle]);
-
-  const save = useCallback((): Promise<void> => {
-    clearTimeout(timer.current);
-    if (blocked.current || suggests.current || sending.current)
-      return Promise.resolve();
-    if (inFlight.current) {
-      again.current = true;
-      return inFlight.current;
-    }
-    const markdown = currentMarkdown() ?? savedMarkdown.current;
-    const typedTitle = latestTitle.current;
-    const nextTitle = titleNow();
-    const newSlug = wantedSlug();
-    if (markdown === null) return Promise.resolve();
-    // Only what changed here is sent: an untouched text stays as stored.
-    const bodyChanged = markdown !== savedMarkdown.current;
-    const json = latestDoc.current?.toJSON();
-    const stored = base.current.bodyMd;
-    if (!bodyChanged && nextTitle === savedTitle.current && !newSlug) {
-      setStatus((s) => (s === "dirty" || s === "saving" ? "saved" : s));
-      return Promise.resolve();
-    }
-    setStatus("saving");
-    const from = slugRef.current;
-    const run = (async () => {
-      try {
-        const saved = await op("doc.update", {
-          slug: from,
-          // Blocks this edit left alone keep the text they were stored with.
-          ...(bodyChanged
-            ? {
-                bodyMd:
-                  stored === savedMarkdown.current || !json
-                    ? markdown
-                    : writeBack(stored, json),
-              }
-            : {}),
-          expectedUpdatedAt: base.current.updatedAt,
-          ...(nextTitle !== savedTitle.current ? { title: nextTitle } : {}),
-          ...(newSlug ? { newSlug } : {}),
-        });
-        const renamed = saved.title !== savedTitle.current;
-        // Someone else renamed the page and the title here was left alone
-        // meanwhile: take theirs, or the next save would undo it.
-        if (saved.title !== nextTitle && latestTitle.current === typedTitle) {
-          latestTitle.current = saved.title;
-          setTitle(saved.title);
-        }
-        const merged: DocDetail = { ...base.current, ...saved };
-        base.current = merged;
-        savedMarkdown.current = markdown;
-        savedTitle.current = saved.title;
-        blocked.current = false;
-        client.setQueryData<DocDetail>(docQuery(saved.slug).queryKey, (prev) =>
-          prev ? { ...prev, ...saved } : merged,
-        );
-        void client.invalidateQueries({
-          queryKey: docQuery(saved.slug).queryKey,
-        });
-        if (saved.slug !== from) {
-          settleFresh(from);
-          slugRef.current = saved.slug;
-          setSlug(saved.slug);
-          void navigate({
-            to: "/wiki/$slug",
-            params: { slug: saved.slug },
-            replace: true,
-          });
-        }
-        if (renamed || saved.slug !== from)
-          void client.invalidateQueries({ queryKey: opKey("doc.list") });
-        void client.invalidateQueries({ queryKey: opKey("doc.history") });
-        setStatus("saved");
-      } catch (error) {
-        if (error instanceof ApiError && error.code === "conflict") {
-          const fresh = await op("doc.get", { slug: from }).catch(() => null);
-          if (fresh && fresh.updatedAt === base.current.updatedAt && newSlug) {
-            // Only the new address is taken: try the next number, or give
-            // up after a few and keep the current one.
-            clashes.current.add(newSlug);
-            if (clashes.current.size > 4) settleFresh(from);
-            again.current = true;
-            return;
-          }
-          if (fresh) {
-            blocked.current = true;
-            setConflict(fresh);
-            setStatus("conflict");
-            return;
-          }
-        }
-        setStatus("error");
-      } finally {
-        inFlight.current = null;
-        if (again.current) {
-          again.current = false;
-          void save();
-        }
-      }
-    })();
-    inFlight.current = run;
-    return run;
-  }, [client, navigate, currentMarkdown, titleNow, wantedSlug]);
-
-  const schedule = useCallback(() => {
-    if (blocked.current) return;
-    setStatus((s) => (s === "conflict" ? s : "dirty"));
-    clearTimeout(timer.current);
-    if (suggests.current) return;
-    timer.current = setTimeout(() => void save(), SAVE_DELAY);
-  }, [save]);
-
-  const node = findNode(sections, slug);
-  const newSubpage = useCallback(
-    async (editor?: Editor) => {
-      if (suggests.current) return void toast(t("groups.viewOnly"));
-      await save();
-      const parent = docs.find((d) => d.slug === slugRef.current);
-      if (!parent) return;
-      if (!editor) return void actions.create({ parent });
-      // From the text: link the new page where the cursor is, then open it.
-      const created = await actions.create({ parent, open: false });
-      if (!created) return;
-      editor
-        .chain()
-        .focus()
-        .insertContent([
-          {
-            type: "text",
-            text: created.title,
-            marks: [{ type: "link", attrs: { href: `/wiki/${created.slug}` } }],
-          },
-          { type: "text", text: " " },
-        ])
-        .run();
-      await save();
-      await navigate({ to: "/wiki/$slug", params: { slug: created.slug } });
-    },
-    [actions, docs, navigate, save, t],
-  );
 
   const lookup = useCallback(
     async (query: string): Promise<PickItem[]> => {
@@ -568,8 +406,7 @@ function DocView({
   const { editor, callbacks } = useWikiEditor({
     markdown: initial.bodyMd,
     onChange: (current) => {
-      latestDoc.current = current.state.doc;
-      schedule();
+      schedule(current);
       clearTimeout(outlineTimer.current);
       outlineTimer.current = setTimeout(
         () => setHeadings(headingsOf(current.state.doc)),
@@ -587,41 +424,38 @@ function DocView({
     people: () => people,
   });
 
-  // The normalised Markdown of what the editor shows is the saved baseline,
-  // so opening a page never writes it back.
-  useEffect(() => {
-    if (!editor) return;
-    latestDoc.current = editor.state.doc;
-    savedMarkdown.current ??= currentMarkdown();
-  }, [editor, currentMarkdown]);
-
-  // Just created here: the title is selected, typing replaces it.
-  useEffect(() => {
-    if (!editor) return;
-    const target = takeDocFocus(slug);
-    if (target === "body") editor.commands.focus("start");
-    if (target === "title") {
-      titleRef.current?.focus();
-      titleRef.current?.select();
-    }
-  }, [editor, slug]);
-
-  /**
-   * Takes a server version as the baseline, field by field: text and title
-   * changed here are kept when `keepMine` (the next save sends them);
-   * everything else follows the server, the text in place (cursor stays),
-   * the title with its selection.
-   */
-  const reconcile = useCallback(
-    (next: DocDetail, keepMine: boolean) => {
-      if (!editor) return;
-      const bodyMine = keepMine && currentMarkdown() !== savedMarkdown.current;
+  const {
+    base,
+    latestDoc,
+    currentMarkdown,
+    pending,
+    schedule,
+    save,
+    settle,
+    status,
+    setStatus,
+    conflict,
+    blocked,
+    reconcile,
+    ask,
+    choose,
+  } = useSharedMarkdown<DocDetail>({
+    initial,
+    value: doc,
+    editor,
+    text: (row) => row.bodyMd,
+    version: (row) => row.updatedAt,
+    older: (next, old) => parseTime(next.updatedAt) < parseTime(old.updatedAt),
+    manual: viewOnly,
+    paused: () => sending.current,
+    onApplied: (current) => setHeadings(headingsOf(current.state.doc)),
+    dirty: () => titleNow() !== savedTitle.current,
+    clashes: (old, next) =>
+      next.title !== old.title &&
+      titleNow() !== savedTitle.current &&
+      (viewOnly || titleNow() !== next.title),
+    accept: (next, keepMine) => {
       const titleMine = keepMine && titleNow() !== savedTitle.current;
-      if (!bodyMine) {
-        applyMarkdown(editor, next.bodyMd);
-        latestDoc.current = editor.state.doc;
-        setHeadings(headingsOf(editor.state.doc));
-      }
       if (!titleMine && latestTitle.current !== next.title) {
         const field = titleRef.current;
         const focused = field && document.activeElement === field;
@@ -636,30 +470,103 @@ function DocView({
             ),
           );
       }
-      base.current = next;
-      savedMarkdown.current = bodyMine
-        ? serializeMarkdown(parseMarkdown(next.bodyMd))
-        : currentMarkdown();
       savedTitle.current = next.title;
     },
-    [editor, currentMarkdown, titleNow],
+    async write(old, bodyMd) {
+      const typedTitle = latestTitle.current;
+      const nextTitle = titleNow();
+      const newSlug = wantedSlug();
+      if (bodyMd === undefined && nextTitle === savedTitle.current && !newSlug)
+        return null;
+      const from = slugRef.current;
+      try {
+        const saved = await op("doc.update", {
+          slug: from,
+          ...(bodyMd === undefined ? {} : { bodyMd }),
+          expectedUpdatedAt: old.updatedAt,
+          ...(nextTitle !== savedTitle.current ? { title: nextTitle } : {}),
+          ...(newSlug ? { newSlug } : {}),
+        });
+        const renamed = saved.title !== savedTitle.current;
+        if (saved.title !== nextTitle && latestTitle.current === typedTitle) {
+          latestTitle.current = saved.title;
+          setTitle(saved.title);
+        }
+        savedTitle.current = saved.title;
+        const merged: DocDetail = { ...old, ...saved };
+        client.setQueryData<DocDetail>(docQuery(saved.slug).queryKey, (prev) =>
+          prev ? { ...prev, ...saved } : merged,
+        );
+        void client.invalidateQueries({
+          queryKey: docQuery(saved.slug).queryKey,
+        });
+        if (saved.slug !== from) {
+          settleFresh(from);
+          slugRef.current = saved.slug;
+          setSlug(saved.slug);
+          void navigate({
+            to: "/wiki/$slug",
+            params: { slug: saved.slug },
+            replace: true,
+          });
+        }
+        if (renamed || saved.slug !== from)
+          void client.invalidateQueries({ queryKey: opKey("doc.list") });
+        void client.invalidateQueries({ queryKey: opKey("doc.history") });
+        return { saved: merged };
+      } catch (error) {
+        if (!(error instanceof ApiError && error.code === "conflict"))
+          throw error;
+        const fresh = await op("doc.get", { slug: from });
+        if (fresh.updatedAt === old.updatedAt && newSlug) {
+          clashes.current.add(newSlug);
+          if (clashes.current.size > 4) settleFresh(from);
+          return "retry";
+        }
+        return { stale: fresh };
+      }
+    },
+  });
+
+  const node = findNode(sections, slug);
+  const newSubpage = useCallback(
+    async (editor?: Editor) => {
+      if (suggests.current) return void toast(t("groups.viewOnly"));
+      await save();
+      const parent = docs.find((d) => d.slug === slugRef.current);
+      if (!parent) return;
+      if (!editor) return void actions.create({ parent });
+      // From the text: link the new page where the cursor is, then open it.
+      const created = await actions.create({ parent, open: false });
+      if (!created) return;
+      editor
+        .chain()
+        .focus()
+        .insertContent([
+          {
+            type: "text",
+            text: created.title,
+            marks: [{ type: "link", attrs: { href: `/wiki/${created.slug}` } }],
+          },
+          { type: "text", text: " " },
+        ])
+        .run();
+      await save();
+      await navigate({ to: "/wiki/$slug", params: { slug: created.slug } });
+    },
+    [actions, docs, navigate, save, t],
   );
-  // Someone else saved: take what they changed; ask only when they changed
-  // what is also changed here.
+
+  // Just created here: the title is selected, typing replaces it.
   useEffect(() => {
-    if (!editor || doc.updatedAt === base.current.updatedAt) return;
-    if (inFlight.current) return;
-    const clash =
-      (doc.bodyMd !== base.current.bodyMd &&
-        currentMarkdown() !== savedMarkdown.current) ||
-      (doc.title !== base.current.title && titleNow() !== savedTitle.current);
-    if (clash) {
-      blocked.current = true;
-      clearTimeout(timer.current);
-      setConflict(doc);
-      setStatus("conflict");
-    } else reconcile(doc, true);
-  }, [doc, editor, reconcile, currentMarkdown, titleNow]);
+    if (!editor) return;
+    const target = takeDocFocus(slug);
+    if (target === "body") editor.commands.focus("start");
+    if (target === "title") {
+      titleRef.current?.focus();
+      titleRef.current?.select();
+    }
+  }, [editor, slug]);
 
   // Edit now, where it was View: what was to be a suggestion is saved.
   const wasViewOnly = useRef(viewOnly);
@@ -668,39 +575,6 @@ function DocView({
     wasViewOnly.current = viewOnly;
   }, [viewOnly, save]);
 
-  // Pending changes are saved when leaving the page or the tab.
-  useEffect(() => {
-    const flush = () => {
-      if (document.visibilityState === "hidden") void save();
-    };
-    const warn = (event: BeforeUnloadEvent) => {
-      const pending =
-        currentMarkdown() !== savedMarkdown.current ||
-        titleNow() !== savedTitle.current;
-      if (!pending || blocked.current) return;
-      void save();
-      event.preventDefault();
-    };
-    document.addEventListener("visibilitychange", flush);
-    window.addEventListener("beforeunload", warn);
-    return () => {
-      document.removeEventListener("visibilitychange", flush);
-      window.removeEventListener("beforeunload", warn);
-      void save();
-    };
-  }, [save, currentMarkdown, titleNow]);
-
-  /** Saves what is pending; true once everything here is on the server. */
-  const settle = useCallback(async () => {
-    await save();
-    // A save already in flight can start a queued autosave as it finishes.
-    while (inFlight.current) await inFlight.current;
-    return (
-      !blocked.current &&
-      (currentMarkdown() ?? savedMarkdown.current) === savedMarkdown.current &&
-      titleNow() === savedTitle.current
-    );
-  }, [save, currentMarkdown, titleNow]);
   /** Leaving keeps a draft that is not on the server: say why, stay. */
   const leave = useCallback(async () => {
     if (await settle()) return true;
@@ -712,7 +586,7 @@ function DocView({
           : t("webWiki.deineAenderungenSindNoch"),
     );
     return false;
-  }, [settle, t]);
+  }, [settle, t, blocked]);
   useBlocker({
     // The page's own new address after its first title is no leaving.
     shouldBlockFn: async ({ next }) =>
@@ -723,15 +597,8 @@ function DocView({
 
   const suggest = async () => {
     if (sending.current) return;
-    const markdown = currentMarkdown();
-    const json = latestDoc.current?.toJSON();
-    const { bodyMd: stored, updatedAt } = base.current;
-    const bodyMd =
-      markdown === null || markdown === savedMarkdown.current
-        ? undefined
-        : stored === savedMarkdown.current || !json
-          ? markdown
-          : writeBack(stored, json);
+    const bodyMd = pending();
+    const { updatedAt } = base.current;
     const typed = titleNow();
     const title = typed === savedTitle.current ? undefined : typed;
     const reset = () => {
@@ -770,9 +637,7 @@ function DocView({
       if (error instanceof ApiError && error.code === "conflict") {
         const fresh = await op("doc.get", { slug }).catch(() => null);
         if (fresh) {
-          blocked.current = true;
-          setConflict(fresh);
-          setStatus("conflict");
+          ask(fresh);
           return;
         }
       }
@@ -1183,45 +1048,14 @@ function DocView({
         )}
 
         {conflict && (
-          <div
-            role="alert"
-            className="mb-4 flex flex-wrap items-center gap-x-3 gap-y-2 rounded-[16px] bg-bernstein/10 px-4 py-3 text-meta shadow-[inset_0_0_0_1px_rgb(from_var(--color-bernstein)_r_g_b/0.38)]"
-          >
-            <span className="min-w-0 flex-1 text-text">
-              {conflictAuthor ? (
-                <ActorName actor={conflictAuthor} />
-              ) : (
-                t("webWiki.jemand")
-              )}{" "}
-              {t("webWiki.hatDieSeiteGeaendert")}
-            </span>
-            <span className="flex gap-1.5">
-              <Button
-                size="sm"
-                onClick={() => {
-                  reconcile(conflict, false);
-                  blocked.current = false;
-                  setConflict(null);
-                  setStatus("idle");
-                }}
-              >
-                {t("webWiki.neueFassungLaden")}
-              </Button>
-              <Button
-                size="sm"
-                variant="ghost"
-                onClick={() => {
-                  reconcile(conflict, true);
-                  blocked.current = false;
-                  setConflict(null);
-                  if (viewOnly) setStatus("dirty");
-                  void save();
-                }}
-              >
-                {t("webWiki.meineBehalten")}
-              </Button>
-            </span>
-          </div>
+          <TextConflict choose={choose}>
+            {conflictAuthor ? (
+              <ActorName actor={conflictAuthor} />
+            ) : (
+              t("webWiki.jemand")
+            )}{" "}
+            {t("webWiki.hatDieSeiteGeaendert")}
+          </TextConflict>
         )}
 
         {preview && (

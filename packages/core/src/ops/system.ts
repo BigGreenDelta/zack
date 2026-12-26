@@ -77,6 +77,8 @@ import { guardCommentUndo } from "./comment-edit.ts";
 import { defineOp, type OpContext, type RunContext } from "./define.ts";
 import { portfolioDependencies } from "./delete-portfolio.ts";
 import { splitSubpages, undoSubpages } from "./doc-tree.ts";
+import { keepDraftsOnUndo } from "./draft-loss.ts";
+import { remindDrafts } from "./draft-reminders.ts";
 import {
   actorRef,
   clearTaskInbox,
@@ -1968,6 +1970,7 @@ const revert = defineOp({
       });
       drafts.push(id);
     }
+    await keepDraftsOnUndo(ctx.db, event.changes);
     for (const change of [...event.changes].reverse())
       await ctx.audit.reverse(change, ctx.actor.kind);
     await undoSubpages(ctx, event.changes, along);
@@ -2207,6 +2210,7 @@ const sweep = defineOp({
       result.notified +=
         ideaSweep.experimentDueNotified + ideaSweep.ideaRevisitNotified;
     }
+    result.notified += await remindDrafts(ctx, areas.wiki);
     await sweepRoutines(ctx);
     await sweepSwitchedOff(ctx);
     await sweepRequests(ctx);
