@@ -92,7 +92,7 @@ async function open(ctx: RunContext, { kind, id }: Target) {
         undefined,
         page.updatedAt,
       );
-      if (!("bodyMd" in saved)) forbidden("Editing this page requires Edit.");
+      if ("suggested" in saved) forbidden("Editing this page requires Edit.");
       return text;
     },
   };

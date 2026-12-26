@@ -526,3 +526,60 @@ it("reminds only the last editor once after a day and removes the card when the 
   });
   expect(await card()).toBeUndefined();
 });
+
+it("keeps a suggestion separate until acceptance and never groups publications", async () => {
+  const slug = "suggestions";
+  const target = await page(slug);
+  await callOp(as(owner), "doc.update", { slug, fixed: true });
+  const draft = await start(target, "Private\n\nLast");
+  const proposed = await callOp(as(agent), "doc.update", {
+    slug,
+    bodyMd: "First\n\nOffered",
+  });
+  if (!("suggestionId" in proposed)) throw new Error("Missing suggestion");
+  expect(proposed.draftNotice).toContain("Newer draft");
+  expect(JSON.stringify(proposed)).not.toContain("Private");
+  const before = await callOp(as(owner), "draft.get", target);
+  expect(before.draft).toMatchObject({ text: draft.text });
+  await callOp(as(owner), "suggestion.apply", { id: proposed.suggestionId });
+  const publish = (revision: string) =>
+    callOp(as(owner), "draft.publish", { ...target, revision });
+  const first = await publish(draft.revision);
+  expect(first.published).toBe("Private\n\nOffered");
+  const another = await start(target, "Again", first.published);
+  await publish(another.revision);
+  const history = await callOp(as(owner), "history.list", {
+    entityId: target.id,
+  });
+  expect(history.filter((e) => e.op === "draft.publish")).toHaveLength(2);
+});
+
+it("refuses an overlapping save and late writes from an ended draft", async () => {
+  const target = await page("late");
+  const original = await start(target, "Local");
+  const input = {
+    ...target,
+    draftId: original.id,
+    revision: original.revision,
+    replaces: "Local",
+  };
+  const saved = await callOp(as(owner), "draft.save", {
+    ...input,
+    text: "Newer",
+  });
+  if (saved.status !== "saved") throw new Error("Missing save");
+  expect(
+    await callOp(as(owner), "draft.save", { ...input, text: "Other" }),
+  ).toMatchObject({ status: "clash", draft: { text: "Newer" } });
+  await callOp(as(owner), "draft.discard", {
+    ...target,
+    revision: saved.draft.revision,
+  });
+  const next = await start(target, "Fresh");
+  await expect(
+    callOp(as(owner), "draft.save", { ...input, text: "Late" }),
+  ).rejects.toMatchObject({ code: "conflict" });
+  expect((await callOp(as(owner), "draft.get", target)).draft?.id).toBe(
+    next.id,
+  );
+});

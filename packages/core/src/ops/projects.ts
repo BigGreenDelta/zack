@@ -1242,7 +1242,10 @@ export async function updateDoc(
         `reason too long: ${Array.from(reason).length}/300 characters.`,
         "Say in one sentence why the page should change.",
       );
-    const suggestion = await createDocSuggestion(ctx, doc, patch, reason);
+    const suggestion = {
+      ...(await createDocSuggestion(ctx, doc, patch, reason)),
+      ...(await draftNotices(ctx, "doc", [doc.id])).get(doc.id),
+    };
     // An agent rewriting a page's text to record a fact or decision waits
     // for the owner; said here, it does not record the thing again elsewhere.
     return patch.bodyMd === undefined && patch.standMd === undefined
