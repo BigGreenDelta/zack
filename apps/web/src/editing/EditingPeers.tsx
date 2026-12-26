@@ -86,6 +86,11 @@ export function EditingPeers({ editor, kind, id, base, onDraft }: Props) {
     const root = origin.current;
     if (!root || !people.length) return;
     const prose = editor.view.dom;
+    // A panel puts the badges in the handle gutter. The hovered block
+    // can stay the same while a peer arrives or leaves.
+    const panel = kind === "doc" ? null : root.parentElement;
+    const handles = people.map(({ pos }) => `--handle-${pos}`);
+    for (const key of handles) panel?.style.setProperty(key, "hidden");
     const measure = () => {
       const box = root.getBoundingClientRect();
       let container = root.parentElement;
@@ -99,7 +104,9 @@ export function EditingPeers({ editor, kind, id, base, onDraft }: Props) {
           ? editor.view.nodeDOM(pos)
           : null;
         if (!(node instanceof HTMLElement)) {
-          badge.style.cssText = "top: 4px; left: 0";
+          badge.style.cssText = panel
+            ? "bottom: calc(100% + 10px)"
+            : "top: 4px; left: 0";
           continue;
         }
         const rect = node.getBoundingClientRect();
@@ -111,7 +118,7 @@ export function EditingPeers({ editor, kind, id, base, onDraft }: Props) {
           : left >= 60 + badge.offsetWidth
             ? "right: calc(100% + 56px)"
             : "left: calc(100% + 3px)";
-        badge.style.cssText = `top: ${top}px; transform: translateY(-50%); ${kind === "task" ? "" : side}`;
+        badge.style.cssText = `top: ${top}px; transform: translateY(-50%); ${panel ? "" : side}`;
       }
     };
     measure();
@@ -121,6 +128,7 @@ export function EditingPeers({ editor, kind, id, base, onDraft }: Props) {
     if (root.parentElement) observer.observe(root.parentElement);
     window.addEventListener("resize", measure);
     return () => {
+      for (const key of handles) panel?.style.removeProperty(key);
       observer.disconnect();
       window.removeEventListener("resize", measure);
     };

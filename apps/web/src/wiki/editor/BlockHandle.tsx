@@ -1,7 +1,13 @@
 import type { Editor } from "@tiptap/core";
 import { NodeSelection, TextSelection } from "@tiptap/pm/state";
 import { useEditorState } from "@tiptap/react";
-import { type RefObject, useEffect, useRef, useState } from "react";
+import {
+  type CSSProperties,
+  type RefObject,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
 import { useT } from "../../i18n";
 import { cx } from "../../ui/cx";
 import { IconPlus, IconTrash } from "../../ui/icons";
@@ -186,7 +192,12 @@ export function BlockHandle({
     <div
       data-block-handle
       className="wiki-handle absolute left-0 z-[2] flex -translate-y-1/2 items-center gap-0.5 select-none pointer-coarse:hidden"
-      style={{ top: block.top }}
+      style={
+        {
+          top: block.top,
+          visibility: `var(--handle-${block.pos}, visible)`,
+        } as CSSProperties
+      }
     >
       <Tooltip content={t("webWiki.blockEinfuegen")} side="left">
         <button
