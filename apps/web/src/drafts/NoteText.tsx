@@ -20,6 +20,7 @@ export function NewText({
   value: string;
   onChange: (text: string) => void;
   onUploads: (delta: number) => void;
+  onCreate?: () => void;
 }) {
   return (
     <Suspense fallback={<span>{props.value || placeholder}</span>}>

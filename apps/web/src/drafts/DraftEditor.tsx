@@ -14,6 +14,7 @@ import { op } from "../lib/api";
 import { descriptionFormat } from "../markdown/description";
 import StaticText from "../markdown/StaticText";
 import { useActors } from "../shell/data";
+import { DictateButton, dictateInto } from "../tasks/Dictate";
 import { Button } from "../ui/Button";
 import { Dialog } from "../ui/Dialog";
 import type { PickItem } from "../wiki/editor/SlashMenu";
@@ -23,6 +24,7 @@ import {
   useWikiEditor,
   WikiEditor,
 } from "../wiki/editor/useWikiEditor";
+import { createShortcut } from "./createShortcut";
 import { DraftBar } from "./DraftBar";
 import { type Target, useDraft } from "./useDraft";
 import "../markdown/text.css";
@@ -126,11 +128,13 @@ export function NewText({
   value,
   onChange,
   onUploads,
+  onCreate,
   ...labels
 }: Labels & {
   value: string;
   onChange: (text: string) => void;
   onUploads?: (delta: number) => void;
+  onCreate?: () => void;
 }) {
   const [initial] = useState(value);
   const source = useRef(initial);
@@ -151,13 +155,35 @@ export function NewText({
     applyMarkdown(editor, value, false, undefined, descriptionFormat.parse);
     source.current = last.current = value;
   }, [editor, value]);
-  return (
+  const field = (
     <section
       className="task-description relative min-w-0 py-1 text-body text-text-2 focus-within:text-text"
       aria-label={labels.label}
     >
       {editor && <WikiEditor editor={editor} callbacks={callbacks} />}
     </section>
+  );
+  if (!onCreate) return field;
+  return (
+    <>
+      <div
+        className="min-w-0 flex-1 max-h-56 overflow-y-auto px-2"
+        onKeyDownCapture={(event) => {
+          if (!createShortcut(event.nativeEvent)) return;
+          event.preventDefault();
+          event.stopPropagation();
+          onCreate();
+        }}
+      >
+        {field}
+      </div>
+      {editor && (
+        <DictateButton
+          className="-mt-1 -mr-1.5"
+          onText={(text) => dictateInto(editor, text)}
+        />
+      )}
+    </>
   );
 }
 

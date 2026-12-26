@@ -1336,8 +1336,9 @@ export function ComposerForm({
             <>
               <div className="mt-2.5 flex items-start gap-2 border-t border-line/70 pt-2.5">
                 {canCreateRoutine ? (
-                  <div className="min-w-0 flex-1 max-h-56 overflow-y-auto px-2">
+                  <div className="flex min-w-0 flex-1 items-start gap-2">
                     <NewText
+                      onCreate={() => void submit(true)}
                       value={body}
                       onChange={(next) => {
                         setBody(next);
