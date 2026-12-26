@@ -23,6 +23,10 @@
   max-width: 100%;
   overflow-x: auto;
 }
+/* The comment editor scrolls tight against the image, without a gutter. */
+.comment-content .wiki-image-handle {
+  right: 4px;
+}
 .stored-text pre {
   padding: 0.5em 0.75em;
   border-radius: 8px;

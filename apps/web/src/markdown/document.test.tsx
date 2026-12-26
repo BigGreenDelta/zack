@@ -51,8 +51,14 @@ it("renders safe links and workspace images only", () => {
     "[good](https://example.org) [bad](javascript:alert) [bad](data:text/html,x)\n\n![local](/api/v1/files/abc)\n\n![remote](https://example.org/a.png)",
   );
   expect(markup).toContain('href="https://example.org"');
+  expect(markup).toContain(
+    'target="_blank" rel="noopener noreferrer nofollow"',
+  );
   expect(markup).not.toMatch(/href="(javascript|data):|src="https:/);
   expect(markup).toContain('src="/api/v1/files/abc"');
+});
+it("opens task links in a new tab to preserve the current draft", () => {
+  expect(html("[Task](/tasks)")).toContain('href="/tasks" target="_blank"');
 });
 it("prints raw HTML and keeps artifact fences inert", () => {
   const markup = html(
@@ -87,4 +93,33 @@ it("flattens only the table in a bounded card", () => {
   expect(markup).toContain("<strong>Done</strong>");
   expect(markup).toContain("A · B · 1 · 2");
   expect(markup).not.toContain("<table");
+});
+
+it.each([
+  "Viele Gruesse\nAnna\n--\nAnna Muster",
+  "Notizen\n=====",
+  "Teil eins\n---",
+])("shows the underline in %j without creating a heading", (source) => {
+  expect(html(source)).toBe(`<p>${source}</p>`);
+  expect(markdownText(source)).toBe(source);
+});
+
+it("keeps reference links, explicit headings and code around signatures", () => {
+  const source =
+    "# Report\n\n[Plan][p]\n--\nAnna\n\n[p]: /tasks\n\n```\nTitle\n===\n```";
+  const markup = html(source);
+  expect(markup).toContain("<h1>Report</h1>");
+  expect(markup).toContain('href="/tasks"');
+  expect(markup).toContain("\n--\nAnna");
+  expect(markup).toContain("Title\n===");
+  expect(markup).not.toContain("<h2>");
+});
+
+it("keeps signatures in quoted mail and underlined list items", () => {
+  const quote = "> Regards\n> --\n> Anna";
+  expect(html(quote)).not.toMatch(/<h[12]>/);
+  expect(markdownText(quote)).toBe("Regards\n--\nAnna");
+  const list = "- First\n- Title\n  ===";
+  expect(html(list)).not.toMatch(/<h[12]>/);
+  expect(markdownText(list)).toBe("First\nTitle\n===");
 });

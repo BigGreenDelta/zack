@@ -1,6 +1,11 @@
 import type { Editor, JSONContent } from "@tiptap/core";
 import { expect, it } from "vitest";
-import { commentBody, pastedComment, shouldSend } from "./comment";
+import {
+  commentAutoLink,
+  commentBody,
+  pastedComment,
+  shouldSend,
+} from "./comment";
 import { storedDocument } from "./document";
 
 const roundTrip = (text: string) =>
@@ -30,7 +35,7 @@ it("writes page Markdown in the existing comment field", () => {
     ],
   };
   expect(commentBody(doc)).toBe(
-    "**Ready**\\\n[See docs](https://example.org)\n\n```ts\na*b < c\n```",
+    "**Ready**\n[See docs](https://example.org)\n\n```ts\na*b < c\n```",
   );
 });
 it("keeps pasted lists, tables, links and code as Markdown", () => {
@@ -80,7 +85,45 @@ it("saves consecutive lines with a single break and ignores a trailing empty blo
       type: "doc",
       content: [para("One"), para("Two"), { type: "paragraph" }],
     }),
-  ).toBe("One\\\nTwo");
+  ).toBe("One\nTwo");
   expect(roundTrip("First\n\n- item")).toBe("First\n\n- item");
-  expect(roundTrip("First\n\nSecond")).toBe("First\\\n\\\nSecond");
+  expect(roundTrip("First\n\nSecond")).toBe("First\n\nSecond");
+});
+
+it.each([
+  "First line\nsecond line",
+  "Hallo,\n\nGruesse",
+  "Use Array<string> here, a==b",
+  "See README.md",
+  "run install.sh then app.py",
+  "write to anna@example.org",
+  "~5 min or ~10 min",
+])("stores typed text byte for byte: %j", (text) => {
+  const content = text.split("\n").map((line) => ({
+    type: "paragraph",
+    content: line ? [{ type: "text", text: line }] : [],
+  }));
+  expect(commentBody({ type: "doc", content })).toBe(text);
+});
+
+it("only links explicit web addresses while typing", () => {
+  for (const text of ["README.md", "install.sh", "app.py", "anna@example.org"])
+    expect(commentAutoLink(text)).toBe(false);
+  for (const text of [
+    "http://example.org",
+    "https://example.org",
+    "www.example.org",
+  ])
+    expect(commentAutoLink(text)).toBe(true);
+});
+
+it.each([
+  "Viele Gruesse\nAnna\n--\nAnna Muster",
+  "Notizen\n=====",
+  "Teil eins\n---",
+])("pastes and sends %j as plain lines", (text) => {
+  expect(pastedComment(text, "")?.map((node) => node.type)).toEqual([
+    "paragraph",
+  ]);
+  expect(roundTrip(text)).toBe(text);
 });

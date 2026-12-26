@@ -19,7 +19,11 @@ export function renderStored(
       markMapping: {
         link: ({ mark, children }) =>
           allowedHref(mark.attrs.href) ? (
-            <a href={mark.attrs.href} rel="noopener noreferrer nofollow">
+            <a
+              href={mark.attrs.href}
+              target="_blank"
+              rel="noopener noreferrer nofollow"
+            >
               {children}
             </a>
           ) : (

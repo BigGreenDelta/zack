@@ -21,7 +21,8 @@ function blanks(raw: string) {
  */
 export function storedDocument(source: string): JSONContent {
   const tokens = markdownBlocks(source);
-  if (Object.keys(tokens.links).length) return parseMarkdown(source);
+  if (Object.keys(tokens.links).length)
+    return parseMarkdown(tokens.map((token) => token.raw).join(""));
   const content: JSONContent[] = [];
   let gap = "\n";
   for (const token of tokens) {
