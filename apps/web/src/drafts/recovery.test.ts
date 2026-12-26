@@ -16,4 +16,8 @@ it("keeps a new suffix without resurrecting the discarded text", () => {
   );
   expect(afterDiscard(old, "Replacement\n\nMine", live)).toBeNull();
   expect(afterDiscard(old, "First earlier\n\nMine too", live)).toBeNull();
+  expect(afterDiscard("First. old ", "First. old new", "First.")).toBe(
+    "First. new",
+  );
+  expect(afterDiscard("First", "Firsts", "First")).toBe("Firsts");
 });

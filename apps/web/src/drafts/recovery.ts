@@ -27,7 +27,8 @@ export function afterDiscard(before: string, mine: string, published: string) {
     if (line === edited[i]) continue;
     if (!live[i] || !line.startsWith(live[i]) || !edited[i].startsWith(line))
       return null;
-    live[i] += edited[i].slice(line.length);
+    const gap = line !== live[i] && /\S$/.test(live[i]) ? " " : "";
+    live[i] += edited[i].slice(line.length).replace(/^(?=[\p{L}\p{N}])/u, gap);
   }
   return live.join("\n") + published.slice(plain.length);
 }
