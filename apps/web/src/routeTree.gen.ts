@@ -75,6 +75,7 @@ import { Route as ApiV1StreamRouteImport } from './routes/api/v1/stream'
 import { Route as ApiV1TypesDotdDottsRouteImport } from './routes/api/v1/types[.]d[.]ts'
 import { Route as SkillsTeamSplatRouteImport } from './routes/skills.team.$'
 import { Route as SkillsZackSplatRouteImport } from './routes/skills.zack.$'
+import { Route as ApiV1ChoresSplatRouteImport } from './routes/api/v1/chores.$'
 import { Route as ApiV1CrmSplatRouteImport } from './routes/api/v1/crm.$'
 import { Route as ApiV1FilesIdRouteImport } from './routes/api/v1/files/$id'
 import { Route as ApiV1LineSplatRouteImport } from './routes/api/v1/line.$'
@@ -415,6 +416,11 @@ const SkillsZackSplatRoute = SkillsZackSplatRouteImport.update({
   path: '/skills/zack/$',
   getParentRoute: () => rootRouteImport,
 } as any)
+const ApiV1ChoresSplatRoute = ApiV1ChoresSplatRouteImport.update({
+  id: '/api/v1/chores/$',
+  path: '/api/v1/chores/$',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const ApiV1CrmSplatRoute = ApiV1CrmSplatRouteImport.update({
   id: '/api/v1/crm/$',
   path: '/api/v1/crm/$',
@@ -507,6 +513,7 @@ export interface FileRoutesByFullPath {
   '/meetings/': typeof AppMeetingsIndexRoute
   '/projekte/': typeof AppProjekteIndexRoute
   '/wiki/': typeof AppWikiIndexRoute
+  '/api/v1/chores/$': typeof ApiV1ChoresSplatRoute
   '/api/v1/crm/$': typeof ApiV1CrmSplatRoute
   '/api/v1/files/$id': typeof ApiV1FilesIdRoute
   '/api/v1/line/$': typeof ApiV1LineSplatRoute
@@ -579,6 +586,7 @@ export interface FileRoutesByTo {
   '/meetings': typeof AppMeetingsIndexRoute
   '/projekte': typeof AppProjekteIndexRoute
   '/wiki': typeof AppWikiIndexRoute
+  '/api/v1/chores/$': typeof ApiV1ChoresSplatRoute
   '/api/v1/crm/$': typeof ApiV1CrmSplatRoute
   '/api/v1/files/$id': typeof ApiV1FilesIdRoute
   '/api/v1/line/$': typeof ApiV1LineSplatRoute
@@ -653,6 +661,7 @@ export interface FileRoutesById {
   '/_app/meetings/': typeof AppMeetingsIndexRoute
   '/_app/projekte/': typeof AppProjekteIndexRoute
   '/_app/wiki/': typeof AppWikiIndexRoute
+  '/api/v1/chores/$': typeof ApiV1ChoresSplatRoute
   '/api/v1/crm/$': typeof ApiV1CrmSplatRoute
   '/api/v1/files/$id': typeof ApiV1FilesIdRoute
   '/api/v1/line/$': typeof ApiV1LineSplatRoute
@@ -727,6 +736,7 @@ export interface FileRouteTypes {
     | '/meetings/'
     | '/projekte/'
     | '/wiki/'
+    | '/api/v1/chores/$'
     | '/api/v1/crm/$'
     | '/api/v1/files/$id'
     | '/api/v1/line/$'
@@ -799,6 +809,7 @@ export interface FileRouteTypes {
     | '/meetings'
     | '/projekte'
     | '/wiki'
+    | '/api/v1/chores/$'
     | '/api/v1/crm/$'
     | '/api/v1/files/$id'
     | '/api/v1/line/$'
@@ -872,6 +883,7 @@ export interface FileRouteTypes {
     | '/_app/meetings/'
     | '/_app/projekte/'
     | '/_app/wiki/'
+    | '/api/v1/chores/$'
     | '/api/v1/crm/$'
     | '/api/v1/files/$id'
     | '/api/v1/line/$'
@@ -919,6 +931,7 @@ export interface RootRouteChildren {
   ApiV1TypesDotdDottsRoute: typeof ApiV1TypesDotdDottsRoute
   SkillsTeamSplatRoute: typeof SkillsTeamSplatRoute
   SkillsZackSplatRoute: typeof SkillsZackSplatRoute
+  ApiV1ChoresSplatRoute: typeof ApiV1ChoresSplatRoute
   ApiV1CrmSplatRoute: typeof ApiV1CrmSplatRoute
   ApiV1LineSplatRoute: typeof ApiV1LineSplatRoute
   ApiV1OpNameRoute: typeof ApiV1OpNameRoute
@@ -1389,6 +1402,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof SkillsZackSplatRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/api/v1/chores/$': {
+      id: '/api/v1/chores/$'
+      path: '/api/v1/chores/$'
+      fullPath: '/api/v1/chores/$'
+      preLoaderRoute: typeof ApiV1ChoresSplatRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/api/v1/crm/$': {
       id: '/api/v1/crm/$'
       path: '/api/v1/crm/$'
@@ -1585,6 +1605,7 @@ const rootRouteChildren: RootRouteChildren = {
   ApiV1TypesDotdDottsRoute: ApiV1TypesDotdDottsRoute,
   SkillsTeamSplatRoute: SkillsTeamSplatRoute,
   SkillsZackSplatRoute: SkillsZackSplatRoute,
+  ApiV1ChoresSplatRoute: ApiV1ChoresSplatRoute,
   ApiV1CrmSplatRoute: ApiV1CrmSplatRoute,
   ApiV1LineSplatRoute: ApiV1LineSplatRoute,
   ApiV1OpNameRoute: ApiV1OpNameRoute,

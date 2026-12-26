@@ -14,6 +14,7 @@ export type Subject =
       kind: "wiki";
       job: MemoryJob;
       day: string;
+      notified?: boolean;
       pages: { id: string; updatedAt: string }[];
     }
   | {

@@ -1,0 +1,152 @@
+import { and, eq, inArray, sql } from "drizzle-orm";
+import { AiUnavailable, problemText } from "../ai/problem.ts";
+import { type Db, resultRows, writeTransaction } from "../db/index.ts";
+import type * as s from "../db/schema.ts";
+import { chore } from "../db/schema-ours.ts";
+import { choose, sourceOwner } from "./access.ts";
+import type { Chore, Delegate } from "./types.ts";
+
+type Source = typeof s.source.$inferSelect;
+const attemptOf = (source: Source) =>
+  and(
+    sql`${chore.subject}->>'source'=${source.id}`,
+    sql`${chore.subject}->>'attempt'=${String(source.meta?.processingAttempt)}`,
+    inArray(chore.state, ["waiting", "leased", "answered", "failed"]),
+  );
+export const closed = (state: "done" | "failed", now: Date) => ({
+  state,
+  finishedAt: now.toISOString(),
+  request: null,
+  answer: null,
+  leaseId: null,
+  leaseEnd: null,
+});
+
+export async function release(db: Db, row: Chore, now: Date) {
+  await db
+    .update(chore)
+    .set(
+      row.attempts >= 3 && row.subject.kind === "personal"
+        ? closed("failed", now)
+        : { state: "waiting", leaseId: null, leaseEnd: null, retried: false },
+    )
+    .where(eq(chore.id, row.id));
+}
+
+/** Only the background extractor waits. Its existing restart scan comes back
+ * with the same source attempt and part numbers, even for long transcripts. */
+export function personalDelegate(
+  db: Db,
+  source: Source,
+  part: number,
+): Delegate {
+  return async (job, request) => {
+    if (!source.meta?.processingAttempt) return null;
+    let id = "";
+    for (;;) {
+      const result = await writeTransaction(db, async (tx) => {
+        const now = new Date();
+        const [prior] = await tx
+          .select()
+          .from(chore)
+          .where(
+            and(
+              attemptOf(source),
+              sql`(${chore.subject}->>'part')::int=${part}`,
+            ),
+          );
+        let row = prior;
+        if (!row) {
+          const owner = await sourceOwner(tx, source.id);
+          if (
+            !owner?.person ||
+            owner.attempt !== source.meta?.processingAttempt
+          )
+            return null;
+          const [present] = await tx
+            .execute(sql`select 1 from ours_chore_agent c join actor a on a.id=c.agent_id
+            where a.owner_id=${owner.person} and c.seen_at > now()-interval '2 minutes' limit 1`)
+            .then(resultRows);
+          if (!present) return null;
+          const [queued] = await tx
+            .insert(chore)
+            .values({
+              job,
+              request,
+              projects: owner.project ? [owner.project] : [],
+              subject: {
+                kind: "personal",
+                source: source.id,
+                person: owner.person,
+                attempt: owner.attempt,
+                part,
+              },
+            })
+            .returning();
+          row = queued;
+        }
+        id = row.id;
+        if (row.state === "failed") return null;
+        if (row.state === "leased" && Date.parse(row.leaseEnd ?? "") > +now)
+          return "wait";
+        if (
+          row.state === "answered" &&
+          row.agentId &&
+          row.request &&
+          JSON.parse(row.request.data).sourceText ===
+            JSON.parse(request.data).sourceText &&
+          (await choose(tx, row, now, row.agentId))
+        )
+          return { value: row.answer, model: `agent:${row.agentId}` };
+        if (row.state === "leased") await release(tx, row, now);
+        if (
+          row.state !== "answered" &&
+          row.attempts < 3 &&
+          (await choose(tx, row, now))
+        )
+          return "wait";
+        await tx
+          .update(chore)
+          .set(closed("failed", now))
+          .where(eq(chore.id, row.id));
+        return null;
+      });
+      if (result !== "wait") return result;
+      // An inexpensive unlocked read during inference. Recheck under the lock
+      // on a transition, loss of presence, or lease expiry.
+      for (let n = 0; n < 10; n++) {
+        await new Promise((resolve) => setTimeout(resolve, 500));
+        const [current] = await db
+          .select({ state: chore.state, end: chore.leaseEnd })
+          .from(chore)
+          .where(eq(chore.id, id));
+        if (
+          current?.state !== "leased" ||
+          Date.parse(current.end ?? "") <= Date.now()
+        )
+          break;
+      }
+    }
+  };
+}
+
+/** Check every part again under the source writer's lock. A lost grant on an
+ * earlier part invalidates the whole result. Never retain transcripts. */
+export async function settlePersonal(db: Db, source: Source, using: boolean) {
+  const rows = await db.select().from(chore).where(attemptOf(source));
+  const now = new Date();
+  let author: string | undefined;
+  for (const row of rows) {
+    if (row.state !== "answered" || !using) continue;
+    if (!row.agentId || !(await choose(db, row, now, row.agentId)))
+      throw new AiUnavailable("failed", problemText.failed);
+    author = row.agentId;
+  }
+  for (const row of rows)
+    if (row.state !== "failed")
+      await db
+        .update(chore)
+        .set(closed(using && row.state === "answered" ? "done" : "failed", now))
+        .where(eq(chore.id, row.id));
+  return author;
+}
