@@ -73,8 +73,8 @@ export async function editing(request: Request): Promise<Response> {
   const subject = kind + id;
   const { db, bus } = await getRuntime();
   const table = schema[kind];
-  const visible = (who = viewer) =>
-    readFor(db, who, async (tx) => {
+  const visible = () =>
+    readFor(db, viewer, async (tx) => {
       const [row] = await tx
         .select({ id: table.id })
         .from(table)
@@ -82,8 +82,7 @@ export async function editing(request: Request): Promise<Response> {
       return !!row;
     });
   // A reader may propose wiki text. Task descriptions require Edit.
-  const allowed = (who: string) =>
-    kind === "doc" ? visible(who) : mayEdit(db, who, kind, id);
+  const allowed = (who: string) => mayEdit(db, who, kind, id);
   if (!(await visible())) return empty(404);
   if (post && data.probe === true) return empty(204);
   if (post) {
@@ -103,6 +102,7 @@ export async function editing(request: Request): Promise<Response> {
       let closed = false;
       let checking = false;
       let pending = false;
+      let accessChanged = false;
       function close() {
         if (closed) return;
         cleanup();
@@ -120,21 +120,20 @@ export async function editing(request: Request): Promise<Response> {
         try {
           do {
             pending = false;
+            accessChanged = false;
             const peers = room.peers(viewer);
             const current = [];
-            // A viewer can see the person, but the draft revision and its
-            // block numbers are private to editors, just like the draft event.
-            const hideAnchors =
-              peers.some((peer) => peer.anchor?.version.startsWith("draft:")) &&
-              !(await mayEdit(db, viewer, kind, id));
-            for (const peer of peers)
-              if (await allowed(peer.id))
-                current.push(hideAnchors ? { ...peer, anchor: null } : peer);
+            // A suggestion is private. Only editors share cursors, even
+            // before the first keystroke has created a draft.
+            if (await allowed(viewer)) {
+              for (const peer of peers)
+                if (await allowed(peer.id)) current.push(peer);
+            } else room.leaveField(key);
             if ((await identify()) !== viewer || !(await visible()))
               return close();
-            if (kind === "task" && !(await allowed(viewer)))
-              room.leaveField(key);
-            if (closed || pending) continue;
+            // Continuous typing must not starve delivery. Only a permission
+            // change invalidates this snapshot before the next check.
+            if (closed || accessChanged) continue;
             if ((controller.desiredSize ?? 0) < -10) return close();
             controller.enqueue(
               encoder.encode(`data: ${JSON.stringify(current)}\n\n`),
@@ -160,12 +159,10 @@ export async function editing(request: Request): Promise<Response> {
       };
       const leave = room.join(key, viewer, refresh, signal);
       const unsubscribe = bus.subscribe((event) => {
-        if (
-          event.entity === "access" ||
-          event.accessChanged ||
-          (event.entity === kind && event.id === id)
-        )
-          void refresh();
+        if (event.entity === "access" || event.accessChanged)
+          accessChanged = true;
+        else if (event.entity !== kind || event.id !== id) return;
+        void refresh();
       });
       const heartbeat = setInterval(refresh, 15_000);
       heartbeat.unref();

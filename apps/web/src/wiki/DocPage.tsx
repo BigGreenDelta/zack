@@ -959,13 +959,13 @@ function DocView({
           </div>
         </div>
 
-        {editor && !preview && (
+        {editor && !preview && !viewOnly && (
           <EditingPeers
             editor={editor}
             kind="doc"
             id={doc.id}
             base={anchors}
-            onDraft={viewOnly ? undefined : refresh}
+            onDraft={refresh}
           />
         )}
         {!preview && !viewOnly && (
