@@ -8,13 +8,13 @@ import CodeBlock from "@tiptap/extension-code-block";
 import HardBreak from "@tiptap/extension-hard-break";
 import Highlight from "@tiptap/extension-highlight";
 import Link from "@tiptap/extension-link";
-import { TaskItem, TaskList } from "@tiptap/extension-list";
+import { ListItem, TaskItem, TaskList } from "@tiptap/extension-list";
 import { Table, TableKit } from "@tiptap/extension-table";
 import { Markdown, MarkdownManager } from "@tiptap/markdown";
 import type { Schema } from "@tiptap/pm/model";
 import { Plugin, TextSelection } from "@tiptap/pm/state";
 import StarterKit from "@tiptap/starter-kit";
-import { mergeMarkdown, restoreListSpace } from "@zack/core/merge-markdown";
+import { preserveMarkdown, restoreListSpace } from "@zack/core/merge-markdown";
 import { type Language, translator } from "@zack/i18n";
 import { tidyMarkdown } from "../model";
 import { escapeText } from "./escape";
@@ -116,6 +116,24 @@ export const WikiCodeBlock = CodeBlock.extend({
         },
       }),
     ];
+  },
+});
+
+// A bare first marker after a paragraph can turn the list into prose.
+// Use Tiptap's nested-item placeholder here too, and read it as a blank
+// paragraph even in tight lists where the lexer emits inline text.
+const WikiListItem = ListItem.extend({
+  renderMarkdown(node, helpers, context) {
+    const text = this.parent?.(node, helpers, context) ?? "";
+    return context?.index === 0 && !node.content?.[0]?.content?.length
+      ? text.replace(/^(-|\d+\.) (?=\n|$)/, "$1 &nbsp;")
+      : text;
+  },
+  parseMarkdown(token, helpers) {
+    const [first, ...tail] = token.tokens ?? [];
+    if (first?.type === "text" && first.raw?.trim() === "&nbsp;")
+      token = { ...token, tokens: [{ ...first, type: "paragraph" }, ...tail] };
+    return this.parent?.(token, helpers) ?? [];
   },
 });
 
@@ -228,6 +246,7 @@ export function documentExtensions(
       codeBlock: false,
       hardBreak: false,
       link: false,
+      listItem: false,
       underline: false,
       heading: { levels: [1, 2, 3, 4, 5, 6] },
     }),
@@ -235,6 +254,7 @@ export function documentExtensions(
     WikiLink,
     WikiHighlight,
     views.codeBlock ?? WikiCodeBlock,
+    WikiListItem,
     TaskList,
     WikiTaskItem.configure({
       nested: true,
@@ -415,6 +435,16 @@ export function parseMarkdown(
   return doc;
 }
 
+// Shift+Enter has no Markdown representation until something follows it.
+// A terminal backslash would reopen as literal text.
+function trimBreaks(node: JSONContent): JSONContent {
+  if (!node.content) return node;
+  const content = node.content.map(trimBreaks);
+  if (node.type === "paragraph")
+    while (content.at(-1)?.type === "hardBreak") content.pop();
+  return { ...node, content };
+}
+
 function render(json: JSONContent, mode: Escaping, writer: MarkdownManager) {
   escaping = mode;
   try {
@@ -433,6 +463,24 @@ function sameDocument(a: JSONContent, b: JSONContent) {
   }
 }
 
+function withStoredBlanks(
+  json: JSONContent,
+  stored = (i: number) => json.content?.[i].content !== undefined,
+) {
+  // Tiptap skips the first empty paragraph of every run. A run read
+  // from Markdown has no spare typing line, so supply one to the writer.
+  // The parser supplies [] for a stored blank. Live editors track the
+  // original nodes instead, as ProseMirror omits empty content in JSON.
+  const blank = (node?: JSONContent) =>
+    node?.type === "paragraph" && !node.content?.length;
+  const content = json.content?.flatMap((node, i, siblings) => {
+    if (!blank(node) || blank(siblings[i - 1])) return [node];
+    for (let j = i; blank(siblings[j]); j++) if (!stored(j)) return [node];
+    return [node, node];
+  });
+  return { ...json, content };
+}
+
 /**
  * Editor JSON to the Markdown that is stored. Text is escaped only where
  * needed; if reading the result back would differ from the document while
@@ -440,18 +488,26 @@ function sameDocument(a: JSONContent, b: JSONContent) {
  */
 export function serializeMarkdown(
   json: JSONContent,
-  writer = markdown(),
-  read?: (source: string) => JSONContent,
+  options: {
+    writer?: MarkdownManager;
+    read?: (source: string) => JSONContent;
+    stored?: (i: number) => boolean;
+  } = {},
 ) {
-  if (read) {
-    const literal = render(json, "literal", writer);
-    if (sameDocument(read(literal), json)) return literal;
+  const { writer = markdown(), read = parseMarkdown, stored } = options;
+  // Comments write one block at a time and join their own lines.
+  const input = trimBreaks(
+    options.writer ? json : withStoredBlanks(json, stored),
+  );
+  const target = options.writer ? input : json;
+  if (options.read) {
+    const literal = render(input, "literal", writer);
+    if (sameDocument(read(literal), target)) return literal;
   }
-  read ??= parseMarkdown;
-  const minimal = render(json, "minimal", writer);
-  if (sameDocument(read(minimal), json)) return minimal;
-  const strict = render(json, "strict", writer);
-  return sameDocument(read(strict), json) ? strict : minimal;
+  const minimal = render(input, "minimal", writer);
+  if (sameDocument(read(minimal), target)) return minimal;
+  const strict = render(input, "strict", writer);
+  return sameDocument(read(strict), target) ? strict : minimal;
 }
 
 /**
@@ -465,25 +521,21 @@ export function writeBack(
   original: string,
   json: JSONContent,
   normalized?: string | null,
+  fresh = serializeMarkdown(json),
 ): string {
-  const fresh = serializeMarkdown(json);
+  const target = parseMarkdown(fresh);
   // Reuse unchanged raw list items and explicit blank lines even inside
-  // an edited block. An unfinished blank may only match after normalization.
+  // an edited block. Compare with the stored form, without typing aids.
   if (normalized != null && normalized !== original) {
-    const preserved = mergeMarkdown(normalized, fresh, original);
-    const parsed = preserved === null ? null : parseMarkdown(preserved);
-    if (
-      preserved !== null &&
-      parsed &&
-      (sameDocument(parsed, json) || serializeMarkdown(parsed) === fresh)
-    )
-      return fresh.endsWith("\n\n&nbsp;")
-        ? preserved
-        : preserved.replace(/\n\n&nbsp;$/, "");
+    const preserved = preserveMarkdown(original, normalized, fresh);
+    if (preserved !== null) {
+      const parsed = parseMarkdown(preserved);
+      if (sameDocument(parsed, target) || sameDocument(parsed, json))
+        return preserved;
+    }
   }
   // What the fresh text reads as (no trailing empty line, …): the result
   // has to read the same.
-  const target = parseMarkdown(fresh);
   const schema = documentSchema();
   const tokens = editorBlocks(original);
   restoreListSpace(tokens, original);

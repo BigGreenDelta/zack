@@ -1,7 +1,7 @@
 {
   "taskDrag.approveFirst": {
-    "en": "A draft: approve it first",
-    "de": "Ein Entwurf: erst freigeben"
+    "en": "Approve the proposal first",
+    "de": "Vorschlag zuerst freigeben"
   },
   "taskDrag.assignTo": {
     "en": "Assign to {name}",

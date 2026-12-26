@@ -40,7 +40,8 @@ the German says "du". The name is **Zack** in both.
 | Asse | Aces | A pun on playing cards: what the team holds in its hand (products, contacts, levers). *Aces* keeps the card and the sense of "best". Alternative: *Trumps*, closer to the German game but nobody says it. |
 | Agents | Agents | German keeps the English word, so it is the same. Alternative: *Assistants*, rejected: they do work, they do not assist. |
 | Menschen | People | Not *Humans*: the rest of the product talks about people. |
-| Entwurf | Draft | A task someone proposed that is not accepted yet. |
+| Vorgeschlagen | Proposed | A task someone proposed that is not accepted yet. |
+| Entwurf | Draft | Text that has not been published yet. |
 | Freigabe | Approval | *Wartet auf Freigabe* → *Awaiting approval*. Alternative: *Review*, which sounds like a code review and is already the status key. |
 | Rückfrage | Question | An agent or person asks before going on. Alternative: *Query*, too formal. |
 | zurückgegeben | handed back | The assignee declined and the task returns to its creator. Alternative: *Declined*, which is the op's name but sounds like a refusal of the person. |

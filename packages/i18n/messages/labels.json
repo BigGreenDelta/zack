@@ -3,9 +3,13 @@
     "en": "Feedback",
     "de": "Feedback"
   },
-  "labels.statusDraft": {
+  "labels.experimentDraft": {
     "en": "Draft",
     "de": "Entwurf"
+  },
+  "labels.statusDraft": {
+    "en": "Proposed",
+    "de": "Vorgeschlagen"
   },
   "labels.statusBacklog": {
     "en": "Backlog",

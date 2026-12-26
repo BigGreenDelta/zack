@@ -1,5 +1,6 @@
 import type { OpOutput } from "@zack/core";
 import { type Area, areaDefinitions } from "@zack/core/area-definitions";
+import { connectionName } from "@zack/core/connection-name";
 import { markdownText } from "@zack/core/markdown-text";
 import {
   formatClock,
@@ -1117,10 +1118,11 @@ function describeKey(
         }),
       })
     : "";
-  const machine = facts.machine
+  const label = facts.machine && connectionName(facts.machine, language);
+  const machine = label
     ? facts.installation === false
-      ? t("keyExtensions.reportedMachine", { machine: facts.machine })
-      : facts.machine
+      ? t("keyExtensions.reportedMachine", { machine: label })
+      : label
     : t("keyExtensions.anyMachine");
   const agent = facts.handle ?? (to?.kind === "agent" ? to.handle : undefined);
   const target =

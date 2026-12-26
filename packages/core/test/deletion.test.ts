@@ -477,7 +477,7 @@ it("blocks preview and deletion of a file used in an idea comment", async () => 
   });
   const comment = await op("idea.comment.add", {
     id: idea.num,
-    text: `[Plan](/api/v1/files/${file.id})`,
+    text: `[Plan](/api/v1/files/${file.id.toUpperCase()})`,
   });
   for (const dryRun of [true, false]) {
     await expect(

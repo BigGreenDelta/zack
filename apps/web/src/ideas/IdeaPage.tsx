@@ -990,7 +990,7 @@ export function IdeaPage({ idea }: { idea: IdeaDetail }) {
                                 tone="draft"
                                 className="h-5 px-2 text-[11px]"
                               >
-                                {t("labels.statusDraft")}
+                                {t("labels.experimentDraft")}
                               </Chip>
                             )}
                           </div>

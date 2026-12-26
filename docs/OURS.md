@@ -9,6 +9,12 @@ This is a fork of [Zack](https://github.com/duozokker/zack). The author releases
 - Do not edit the author's workflows. Ours start with `ours-` in `.github/workflows`.
 - The fork is public. Use invented names and data in code, tests and commits.
 
+## Proposed tasks, ideas and wiki pages
+
+People see `Proposed` for work awaiting approval. Use `labels.statusDraft` for that state and `webTasks.draftBy` for its author. Unpublished text and unstarted experiments still use `Draft`.
+
+Keep `draft` in storage, operations and agent instructions. The task filter and CLI status flags accept both names and send `draft`. The web and desktop command palettes also match both names.
+
 ## Database changes
 
 Never add files to `packages/core/src/db/migrations`: that numbering is the author's.
@@ -300,6 +306,8 @@ A text of the workspace owner that every agent reads after the built-in manual. 
 - Control characters are removed when the text is saved, except line breaks and tabs.
 
 ## Telegram line
+
+If the keyring is locked or unavailable, `zack line` logs once and retries with pauses up to 30 seconds. A confirmed server refusal still stops the listener.
 
 A member chats with their own agent from Telegram and answers their inbox there. Zack has the door, `/api/v1/line/`; the bot and the listener on the member's computer are separate programs. No message leaves Zack until a workspace owner has made the credential of the bot and a member has connected their account.
 

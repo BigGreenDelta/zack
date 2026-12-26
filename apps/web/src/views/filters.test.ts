@@ -32,3 +32,12 @@ describe("list filters", () => {
     ).toEqual({ blockiert: true, wer: "toni" });
   });
 });
+
+it.each(["draft", "proposed", "Entwurf", "Vorgeschlagen"])(
+  "maps the %s filter to the existing task status",
+  (status) => {
+    expect(toTaskFilter(parseAlleSearch({ status })).statuses).toEqual([
+      "draft",
+    ]);
+  },
+);

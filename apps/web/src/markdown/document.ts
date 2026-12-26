@@ -21,8 +21,7 @@ const reader = withEscaping(
 export function writeBlock(block: JSONContent, literal = true) {
   return serializeMarkdown(
     { type: "doc", content: [block] },
-    reader,
-    literal ? storedDocument : undefined,
+    { writer: reader, read: literal ? storedDocument : undefined },
   );
 }
 

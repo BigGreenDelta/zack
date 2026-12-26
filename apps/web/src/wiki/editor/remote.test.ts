@@ -1,6 +1,11 @@
 import { getSchema } from "@tiptap/core";
 import { history, undo } from "@tiptap/pm/history";
-import { EditorState, TextSelection } from "@tiptap/pm/state";
+import {
+  AllSelection,
+  EditorState,
+  NodeSelection,
+  TextSelection,
+} from "@tiptap/pm/state";
 import { expect, it } from "vitest";
 import {
   documentExtensions,
@@ -12,6 +17,58 @@ import { applyBlocks, remoteTransaction } from "./remote";
 
 const schema = getSchema(documentExtensions());
 const doc = (text: string) => schema.nodeFromJSON(parseMarkdown(text));
+
+it("applies changes from inside details across a different run of blank lines", () => {
+  const original =
+    "Top\n\n<details>\n<summary>S</summary>\n\none\n\ntwo\n\n</details>\n\nWay\n\n&nbsp;\n\n&nbsp;\n\nfern\n\nEnd";
+  const before = doc(original);
+  const next = doc(
+    original.replace("two", "two river\n\nriver2").replace("&nbsp;\n\n", ""),
+  );
+  const state = EditorState.create({
+    doc: before,
+    selection: TextSelection.create(before, before.content.size - 6),
+  });
+  for (const focused of [false, true]) {
+    const tr = remoteTransaction(state, next, focused, original);
+    expect(tr?.doc.eq(next)).toBe(true);
+    expect(tr?.selection.$head.parent.textContent).toBe("fern");
+  }
+});
+
+it.each(["all", "---", "![Map](/map.png)"])(
+  "updates readers with %s selected",
+  (selected) => {
+    const original = `Top\n\n${selected}\n\nEnd`;
+    const before = doc(original);
+    const next = doc(original.replace("Top", "New top"));
+    const selection =
+      selected === "all"
+        ? new AllSelection(before)
+        : NodeSelection.create(before, before.child(0).nodeSize);
+    const state = EditorState.create({ doc: before, selection });
+    const tr = remoteTransaction(state, next, true, original);
+    expect(tr?.doc.eq(next)).toBe(true);
+    expect(tr?.selection).toBeInstanceOf(selection.constructor);
+    expect(
+      tr?.selection
+        .content()
+        .content.eq(
+          selected === "all" ? next.content : selection.content().content,
+        ),
+    ).toBe(true);
+  },
+);
+
+it("keeps paragraph edges mapped when a separate blank disappears", () => {
+  const original = "Top\n\nMiddle\n\nEnd\n\n&nbsp;";
+  const state = EditorState.create({ doc: doc(original) });
+  const next = doc("Top\n\nMiddle!\n\nEnd");
+  const tr = remoteTransaction(state, next, true, original);
+  expect(tr?.mapping.mapResult(5).deleted).toBe(false);
+  expect(tr?.mapping.mapResult(13, -1).deleted).toBe(false);
+  expect(tr?.doc.eq(next)).toBe(true);
+});
 
 it.each([
   ["first\n\nmiddle\n\nlast", "first changed\n\nmiddle\n\nnew last"],

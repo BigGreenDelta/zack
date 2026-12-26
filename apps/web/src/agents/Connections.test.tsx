@@ -33,11 +33,11 @@ it.each([
 );
 
 it.each([
-  ["en", "Use the browser with your sign-ins"],
-  ["de", "Browser mit deinen Logins"],
+  ["en", "Use the browser with your sign-ins", "Use the computer"],
+  ["de", "Browser mit deinen Logins", "Computer bedienen"],
 ] as const)(
   "draws a stored suggestion for a %s viewer and leaves typed ones as they are",
-  (language, browser) => {
+  (language, browser, computer) => {
     const client = new QueryClient();
     client.setQueryData(opKey("connection.list", {}), [
       {
@@ -51,8 +51,12 @@ it.each([
         createdAt: "2026-12-09T09:00:00Z",
         lastUsedAt: null,
         expiresAt: null,
-        // Stored as main stores them: the suggestion's German id.
-        capabilities: ["Browser mit deinen Logins", "Eigene Notiz"],
+        // Legacy suggestion, English help text and free text.
+        capabilities: [
+          "Browser mit deinen Logins",
+          "Use the computer",
+          "Eigene Notiz",
+        ],
       },
     ]);
     client.setQueryData(opKey("token.list", { actor: "demo-agent" }), []);
@@ -64,6 +68,7 @@ it.each([
       </LanguageProvider>,
     );
     expect(html).toContain(browser);
+    expect(html).toContain(computer);
     expect(html).toContain("Eigene Notiz");
     if (language === "en") expect(html).not.toContain("Browser mit");
   },
@@ -103,6 +108,10 @@ it.each([
       );
     };
     const lost = draw("2026-12-21T09:00:00Z");
+    expect(lost).toContain(
+      language === "en" ? "Codex on Mac" : "Codex auf Mac",
+    );
+    expect(lost).toMatch(/Codex<span[^>]*>@codex-toni<\/span>/);
     expect(lost).toContain(since);
     expect(lost).toContain(step);
     expect(draw(null)).not.toContain(since);

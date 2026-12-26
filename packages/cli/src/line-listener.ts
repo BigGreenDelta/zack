@@ -8,6 +8,7 @@ import {
   RemoteError,
   saveJson,
 } from "./client.ts";
+import { KeychainUnavailable, reconnectAdvice } from "./keychain.ts";
 import { AgentFailed, type LineAgent } from "./line-agents.ts";
 import type { LineMessage, LineStore, Part, Queued } from "./line-state.ts";
 import {
@@ -178,11 +179,34 @@ export async function runLine(options: LineOptions) {
       );
   };
 
+  // The stream, confirmations and answers share one wait for the keyring.
+  let reading: Promise<Credentials | null> | undefined;
+  async function readCredentials() {
+    let delay = 1_000;
+    while (!signal.aborted) {
+      try {
+        return await options.credentials();
+      } catch (error) {
+        if (!(error instanceof KeychainUnavailable)) throw error;
+        if (delay === 1_000)
+          log(
+            `The keyring is locked or unavailable. Waiting for it to open. ${reconnectAdvice()}`,
+          );
+        await pause(delay);
+        delay = Math.min(30_000, delay * 2);
+      }
+    }
+    throw signal.reason;
+  }
+
   /** One request. What cannot get better by trying again ends the listener. */
   async function call(path: string, init: RequestInit, timeout?: number) {
     let token = "";
     try {
-      const credentials = await options.credentials();
+      reading ??= readCredentials().finally(() => {
+        reading = undefined;
+      });
+      const credentials = await reading;
       if (!credentials) throw finals.sign_in();
       token = credentials.token;
       const response = await fetchApi(

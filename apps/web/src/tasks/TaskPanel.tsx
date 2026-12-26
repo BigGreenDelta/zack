@@ -746,7 +746,7 @@ function PanelContent({ task }: { task: TaskDetail }) {
         {/* What needs a decision or what an agent proposed/did comes right under the title. */}
         {draft && (
           <Banner tone="draft">
-            <span className="flex-1">
+            <span className="flex-1 max-sm:basis-full">
               {creator
                 ? (() => {
                     const [before, after] = t("webTasks.draftBy", {

@@ -110,6 +110,39 @@ function editing(initial: string) {
 }
 
 const initial = "Top\n\nMid\n\nEnd";
+
+it("distinguishes saved blanks from local typing lines and notices a deletion alone", async () => {
+  vi.stubGlobal("document", new EventTarget());
+  vi.stubGlobal("window", new EventTarget());
+  const original = "Top \n\n&nbsp;\n\nMid\n\n- last \n\nEnd\n\n&nbsp;";
+  const { editor, dispatch } = editing(original);
+  const page = useSharedMarkdown<string>({
+    editor,
+    initial: original,
+    value: original,
+    text: String,
+    version: String,
+    write: async (base, body) => ({ saved: body ?? base }),
+  });
+  const edit = (tr: Transaction) => {
+    dispatch(tr);
+    page.schedule(editor);
+  };
+  expect(page.pending()).toBeUndefined();
+  const end = editor.state.doc.content.size;
+  edit(editor.state.tr.delete(end - 2, end));
+  const shorter = original.slice(0, -8);
+  expect(page.pending()).toBe(shorter);
+  await page.save();
+  edit(editor.state.tr.split(12).split(14));
+  expect(page.pending()).toBe(shorter.replace("Mid", "Mid\n\n&nbsp;"));
+  edit(editor.state.tr.insertText("fern", 15));
+  expect(page.pending()).toBe(shorter.replace("Mid", "Mid\n\nfern"));
+  await page.save();
+  edit(editor.state.tr.delete(6, 8));
+  expect(page.pending()).toBe("Top \n\nMid\n\nfern\n\n- last \n\nEnd");
+  await page.save();
+});
 function useWaitingPage(
   write: Parameters<typeof useSharedMarkdown<string>>[0]["write"],
   value = initial,
@@ -184,6 +217,26 @@ it("saves both sides while a new paragraph is missing, then applies the next key
   expect(await page.settle()).toBe(true);
   expect(write).toHaveBeenCalledTimes(3);
   expect(page.base.current).toBe(page.currentMarkdown());
+});
+
+it("keeps explicit blank lines when typing releases a waiting edit", async () => {
+  const incoming = initial.replace("Top", "Other");
+  const write = vi.fn(async (base: string, body?: string) => ({
+    saved: body ?? base,
+  }));
+  const { page, editor, edit } = useWaitingPage(write, incoming);
+  for (let i = 0; i < 2; i++)
+    await edit(editor.state.tr.split(editor.state.selection.head));
+  expect(page.base.current).toBe(initial);
+  await edit(editor.state.tr.insertText("m"));
+  expect(page.base.current).toBe(incoming);
+  await edit(editor.state.tr.insertText("int"));
+  expect(await page.settle()).toBe(true);
+  expect(write).toHaveBeenCalledExactlyOnceWith(
+    incoming,
+    `${incoming}\n\n&nbsp;\n\nmint`,
+  );
+  expect(page.pending()).toBeUndefined();
 });
 
 it("keeps the remote edit through a failed write and a merged response", async () => {

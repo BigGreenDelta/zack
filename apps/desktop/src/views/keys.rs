@@ -1564,7 +1564,7 @@ fn extension_choices(state: &State, grant: &Grant) -> El {
         if !grant.extension_target_ids.contains(&target.id) {
             continue;
         }
-        let caption = messages::key_extensions_agent_on_machine(&target.handle, &target.machine);
+        let caption = messages::key_extensions_agent_on_machine(&target.handle, super::connection_name(&target.machine));
         let (id, connection) = (grant.id.clone(), target.id.clone());
         list = list.child(ghost(&format!("key-extend-{id}-{connection}"), &caption, None, move |s, tx| {
             s.keys.extending = None;

@@ -5,6 +5,7 @@ import {
   mkdtemp,
   readFile,
   rm,
+  stat,
   writeFile,
 } from "node:fs/promises";
 import { createServer, type Server } from "node:http";
@@ -74,7 +75,18 @@ beforeEach(async () => {
     const path = new URL(request.url ?? "/", "http://localhost").pathname;
     calls.push(path);
     let answer: Answer;
-    if (path === "/api/auth/oauth2/token") {
+    if (path === "/api/auth/oauth2/register")
+      answer = { status: 201, body: { client_id: "new-client" } };
+    else if (path === "/api/auth/device/code")
+      answer = {
+        status: 200,
+        body: {
+          device_code: "device",
+          user_code: "ABCDEFGH",
+          verification_uri: `${origin}/device`,
+        },
+      };
+    else if (path === "/api/auth/oauth2/token") {
       const spent =
         new URLSearchParams(Buffer.concat(chunks).toString()).get(
           "refresh_token",
@@ -98,7 +110,7 @@ beforeEach(async () => {
         body: {
           ok: true,
           data: path.endsWith("/me")
-            ? { kind: "agent", handle: "fixture" }
+            ? { kind: "agent", handle: "fixture", connection: { id: "agent" } }
             : path.endsWith("/worker.queue")
               ? { tasks: [], waiting: [] }
               : path.endsWith("/ops")
@@ -408,12 +420,106 @@ it("does not take a locked keychain, a rate limit or a proxy's page for a lost s
   vi.stubEnv("PATH", `${bin}:${process.env.PATH}`);
   await signIn({}, { clientId: "client-1", store: "keychain" });
   await expect(getCredentials()).rejects.toThrow(/keychain/);
-  // Over SSH it stays locked: connecting again must still be possible.
+  const before = await saved();
   const { login } = await import("./connect.ts");
   await expect(login({ url: origin, wait: 0 })).rejects.toThrow(
-    /refused to register/,
+    /keychain is locked/,
   );
+  const { loseSignIn } = await import("./client.ts");
+  await expect(loseSignIn(null)).rejects.toThrow(/keychain is locked/);
+  expect(await saved()).toEqual(before);
 }, 30_000);
+
+const linux = it.runIf(process.platform === "linux");
+
+linux.each(["logout", "login --token", "connect --new", "revoked"])(
+  "allows %s when the keychain entry is gone",
+  async (action) => {
+    await fakeKeychain();
+    await signIn(
+      {},
+      {
+        clientId: "client-1",
+        store: "keychain",
+        lostAt: action === "revoked" ? new Date().toISOString() : undefined,
+      },
+    );
+    const { logout, saveCredentials } = await import("./client.ts");
+    if (action === "logout") {
+      await logout();
+      expect(await saved()).toEqual({ url: origin });
+    } else if (action === "login --token") {
+      await saveCredentials({ url: origin, token: "replacement" });
+      expect(await saved()).toEqual({ url: origin, token: "replacement" });
+    } else {
+      const { login } = await import("./connect.ts");
+      const restart = action === "connect --new";
+      expect(await login({ url: origin, wait: 0, restart })).toMatchObject({
+        state: "pending",
+        code: "ABCDEFGH",
+      });
+    }
+  },
+);
+
+linux.each(["disabled", "no bus", "locked during refresh"])(
+  "saves rotated tokens in the profile when the keychain is %s",
+  async (reason) => {
+    await fakeKeychain();
+    const { storeTokens, getCredentials } = await import("./client.ts");
+    await storeTokens({ url: origin }, "client-1", {
+      accessToken: "access-1",
+      refreshToken: current,
+      expiresAt: 0,
+    });
+    expect((await saved()).oauth.store).toBe("keychain");
+    if (reason === "disabled") vi.stubEnv("ZACK_KEYCHAIN", "off");
+    else if (reason === "no bus")
+      vi.stubEnv("DBUS_SESSION_BUS_ADDRESS", undefined);
+    else
+      onToken = async () => {
+        await fakeKeychain("exit 1;");
+        return rotate();
+      };
+    expect(await getCredentials()).toMatchObject({ token: "access-2" });
+    expect((await saved()).oauth).toMatchObject({
+      store: "file",
+      tokens: { refreshToken: "refresh-2" },
+    });
+    expect((await stat(profilePath())).mode & 0o777).toBe(0o600);
+    expect(await getCredentials()).toMatchObject({ token: "access-2" });
+    expect(tokenCalls()).toBe(1);
+  },
+);
+
+linux(
+  "keeps an approval when the keychain stops accepting writes",
+  async () => {
+    await fakeKeychain();
+    const { storeTokens } = await import("./client.ts");
+    await storeTokens({ url: origin }, "client-1", {
+      accessToken: "access-1",
+      refreshToken: current,
+      expiresAt: Date.now() + 600_000,
+    });
+    const { login } = await import("./connect.ts");
+    await login({ url: origin, wait: 0, restart: true });
+    onToken = async () => {
+      await fakeKeychain("exit 1;");
+      return rotate();
+    };
+    expect(
+      await login({ url: origin, wait: 10, resume: "ABCDEFGH" }),
+    ).toMatchObject({
+      state: "approved",
+    });
+    expect((await saved()).oauth).toMatchObject({
+      clientId: "new-client",
+      store: "file",
+      tokens: { refreshToken: "refresh-2" },
+    });
+  },
+);
 
 it("asks with a refused sign-in once, and never again until a new approval", async () => {
   await signIn({ refreshToken: "spent-long-ago" });

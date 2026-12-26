@@ -144,8 +144,8 @@
     "de": "Seite im Baum verschieben, ein- oder ausrücken"
   },
   "webKeyboard.helpFooter": {
-    "en": "On drafts: {approve} approve, {discard} discard. Shortcuts never trigger while you’re typing.",
-    "de": "Bei Entwürfen: {approve} freigeben, {discard} verwerfen. Kürzel greifen nie, während du tippst."
+    "en": "On proposals: {approve} approve, {discard} discard. Shortcuts never trigger while you’re typing.",
+    "de": "Bei Vorschlägen: {approve} freigeben, {discard} verwerfen. Kürzel greifen nie, während du tippst."
   },
   "webKeyboard.pinnedProject": {
     "en": "Pinned · {name}",
@@ -164,12 +164,12 @@
     "de": "{name}: Alle Aufgaben"
   },
   "webKeyboard.approveDraft": {
-    "en": "Approve draft",
-    "de": "Entwurf freigeben"
+    "en": "Approve proposal",
+    "de": "Vorschlag freigeben"
   },
   "webKeyboard.rejectDraft": {
-    "en": "Discard draft",
-    "de": "Entwurf verwerfen"
+    "en": "Discard proposal",
+    "de": "Vorschlag verwerfen"
   },
   "webKeyboard.setTomorrow": {
     "en": "Set due tomorrow",

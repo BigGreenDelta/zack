@@ -1,5 +1,6 @@
 import { formatDate, formatDayMonthYear, type Language, t } from "@zack/i18n";
 import type { Access } from "./access.ts";
+import { connectionName } from "./connection-name.ts";
 import type {
   MemoryDigestLine,
   MemoryDigestLineData,
@@ -179,7 +180,7 @@ export function formatAgentConnected(
   }
   if (data.kind === "lost")
     return t(language, "serverInbox.agentLost", {
-      client: data.client,
+      client: connectionName(data.client, language),
       handle: data.agentHandle,
       since: formatDayMonthYear(language, data.since),
     });
@@ -216,7 +217,7 @@ export function formatAgentConnected(
   }
   return t(language, "serverInbox.agentConnected", {
     actor: data.actorName,
-    harness: data.harness,
+    harness: connectionName(data.harness, language),
     handle: data.agentHandle,
     level: t(language, accessTitleKeys[data.level]),
   });
@@ -913,7 +914,7 @@ export function promptWaiting(
   return t(language, "serverInbox.promptWaiting", {
     folder:
       prompt.cwd.split(/[\\/]/).filter(Boolean).slice(-2).join("/") || "/",
-    machine: prompt.machine,
+    machine: connectionName(prompt.machine, language),
     time: formatDate(language, prompt.since, {
       hour: "2-digit",
       minute: "2-digit",

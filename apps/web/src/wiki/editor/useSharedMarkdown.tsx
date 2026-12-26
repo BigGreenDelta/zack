@@ -65,6 +65,22 @@ export function useSharedMarkdown<Row>(options: Options<Row>) {
   const origin = useRef(options.text(initial));
   const latestDoc = useRef<Editor["state"]["doc"] | null>(null);
   const saved = useRef<string | null>(null);
+  // Unchanged ProseMirror nodes retain their identity across edits. Track
+  // which blanks came from Markdown, including ones restored by Undo.
+  const blanks = useRef(new WeakSet<Editor["state"]["doc"]>());
+  const rememberBlanks = useCallback((editor: Editor, source: string) => {
+    if (!source.includes("&nbsp;") && !source.includes("\n\n\n\n")) return;
+    const content = parseMarkdown(source).content;
+    editor.state.doc.forEach((node, _, i) => {
+      if (
+        content?.[i]?.type === "paragraph" &&
+        !content[i].content?.length &&
+        node.type.name === "paragraph" &&
+        !node.content.size
+      )
+        blanks.current.add(node);
+    });
+  }, []);
   // An unfinished marker or trailing space still depends on surrounding
   // Markdown after a save. Protect it until the next key or cursor move.
   const opened = useRef<Editor["state"]["doc"] | null>(null);
@@ -73,6 +89,9 @@ export function useSharedMarkdown<Row>(options: Options<Row>) {
   // from the raw source corresponding to saved on this screen.
   const waiting = useRef<{ row: Row; source: string } | null>(null);
   const recovery = useRef<((mine: string) => string | null) | null>(null);
+  // A merged draft can contain explicit blank lines that disappear on
+  // serialization. Keep their source for writeBack until the draft saves.
+  const draft = useRef<{ source: string; normalized: string } | null>(null);
   const [timer] = useState(autosave);
   const [status, setStatus] = useState<SaveStatus>("idle");
   const [conflict, setConflict] = useState<Row | null>(null);
@@ -84,19 +103,26 @@ export function useSharedMarkdown<Row>(options: Options<Row>) {
     const { format } = current.current;
     if (format && latestDoc.current)
       return format.write(origin.current, latestDoc.current);
-    const json = latestDoc.current?.toJSON();
-    return json ? serializeMarkdown(json) : null;
+    const doc = latestDoc.current;
+    return doc
+      ? serializeMarkdown(doc.toJSON(), {
+          stored: (i) => blanks.current.has(doc.child(i)),
+        })
+      : null;
   }, []);
   const pending = useCallback(
     (markdown = currentMarkdown()) => {
       if (markdown === null || markdown === saved.current) return undefined;
       const original =
-        waiting.current?.source ?? current.current.text(base.current);
+        draft.current?.source ??
+        waiting.current?.source ??
+        current.current.text(base.current);
+      const normalized = draft.current?.normalized ?? saved.current;
       return current.current.format ||
-        original === saved.current ||
+        original === normalized ||
         !latestDoc.current
         ? markdown
-        : writeBack(original, latestDoc.current.toJSON(), saved.current);
+        : writeBack(original, latestDoc.current.toJSON(), normalized, markdown);
     },
     [currentMarkdown],
   );
@@ -139,6 +165,14 @@ export function useSharedMarkdown<Row>(options: Options<Row>) {
         }
         origin.current = merged ?? text(next);
         latestDoc.current = editor.state.doc;
+        rememberBlanks(editor, merged ?? text(next));
+        draft.current =
+          local && merged !== undefined
+            ? {
+                source: merged,
+                normalized: currentMarkdown() ?? merged,
+              }
+            : null;
         opened.current =
           open && keepMine ? editor.state.selection.$head.parent : null;
         onApplied?.(editor);
@@ -152,7 +186,7 @@ export function useSharedMarkdown<Row>(options: Options<Row>) {
           : serializeMarkdown(parseMarkdown(text(next)))
         : currentMarkdown();
     },
-    [currentMarkdown],
+    [currentMarkdown, rememberBlanks],
   );
 
   // A discard can change the very line being typed. Until it is safe to
@@ -198,6 +232,7 @@ export function useSharedMarkdown<Row>(options: Options<Row>) {
   useEffect(() => {
     if (!editor) return;
     latestDoc.current = editor.state.doc;
+    rememberBlanks(editor, current.current.text(base.current));
     saved.current ??= currentMarkdown();
     // Selection updates precede onUpdate. Let the local transaction finish
     // before reading the edited document or dispatching a remote one.
@@ -222,7 +257,7 @@ export function useSharedMarkdown<Row>(options: Options<Row>) {
         .off("update", retry)
         .off("blur", retry);
     };
-  }, [editor, currentMarkdown, receive]);
+  }, [editor, currentMarkdown, receive, rememberBlanks]);
   useEffect(() => {
     if (!editor) return;
     const apply = () => {
@@ -300,6 +335,7 @@ export function useSharedMarkdown<Row>(options: Options<Row>) {
             // An identical edit to another field may succeed as a no-op
             // even though text changed since the editor read it.
             if (mine !== undefined) {
+              draft.current = null;
               saved.current = markdown;
               if (waiting.current !== null || body !== text(result.saved)) {
                 waiting.current = { row: result.saved, source: mine };
@@ -328,7 +364,9 @@ export function useSharedMarkdown<Row>(options: Options<Row>) {
       if (source) {
         const line = source.state.selection.$head.parent;
         opened.current =
-          !line.content.size || line.lastChild?.text?.endsWith(" ")
+          !line.content.size ||
+          line.lastChild?.type.name === "hardBreak" ||
+          line.lastChild?.text?.endsWith(" ")
             ? line
             : null;
         latestDoc.current = source.state.doc;
