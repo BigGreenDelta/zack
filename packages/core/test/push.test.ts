@@ -233,7 +233,7 @@ it("routes personal task events to the right recipients and suppresses self-noti
     title: "A draft",
     assignee: jonas.handle,
   });
-  await expectPush("Draft awaiting approval", jonas, draft.num);
+  await expectPush("Proposal awaiting approval", jonas, draft.num);
   const review = await callOp(colleague, "task.create", {
     title: "A big task",
     assignee: jonas.handle,
@@ -303,7 +303,7 @@ it("pushes an extracted draft to the uploader once the approval card commits", a
       actorId: uploader.id,
       payload: expect.objectContaining({
         notification: expect.objectContaining({
-          title: "Draft awaiting approval",
+          title: "Proposal awaiting approval",
           navigate: `https://zack.example.test/inbox?t=${draft?.task}`,
         }),
       }),
@@ -338,7 +338,7 @@ it("pushes one conversation once, however much an own agent took from it", async
     payload: {
       notification: {
         title: "Call with Hafenblick",
-        body: "2 drafts · Send the offer · Send the plan",
+        body: "2 proposals · Send the offer · Send the plan",
         navigate: "https://zack.example.test/inbox",
       },
     },
