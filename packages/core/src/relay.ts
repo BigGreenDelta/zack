@@ -16,6 +16,7 @@ import {
 } from "drizzle-orm";
 import { z } from "zod";
 import { mayRead } from "./acl/recipients.ts";
+import { actorHandle } from "./agent-handles.ts";
 import { queueSignal } from "./agent-signals.ts";
 import type { LiveEvent } from "./contract.ts";
 import { resultRows } from "./db/index.ts";
@@ -167,7 +168,7 @@ async function actorByHandle(ctx: RelayContext, handle: string) {
     .from(s.actor)
     .where(
       and(
-        eq(s.actor.handle, handle.replace(/^@/, "").toLowerCase()),
+        actorHandle(handle.replace(/^@/, "").toLowerCase()),
         isNull(s.actor.disabledAt),
         isNull(s.actor.removedAt),
       ),
@@ -397,7 +398,7 @@ export async function sendRelayMessage(
         .from(s.actor)
         .where(
           and(
-            inArray(s.actor.handle, handles),
+            actorHandle(handles),
             isNull(s.actor.disabledAt),
             isNull(s.actor.removedAt),
           ),
