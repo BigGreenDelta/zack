@@ -13,7 +13,7 @@ import { useRights } from "../groups/rights";
 import { slot, useLanguage, useT } from "../i18n";
 import { RequestLog } from "../inbox/RequestCards";
 import { useShortcut } from "../keyboard/registry";
-import { ApiError, errorText } from "../lib/api";
+import { ApiError, errorText, op } from "../lib/api";
 import { useAreaOn } from "../shell/areas";
 import { useActors, useMe, useProjects } from "../shell/data";
 import { useOpenTask } from "../shell/shell-state";
@@ -671,8 +671,15 @@ function PanelContent({ task }: { task: TaskDetail }) {
             multiline
             value={task.body ?? ""}
             placeholder={t("webTasks.descriptionPlaceholder")}
-            onSave={(body) =>
-              actions.update(task, { body: body || null }, { inline: true })
+            reload={async () =>
+              (await op("task.get", { id: task.num })).body ?? ""
+            }
+            onSave={(body, base) =>
+              actions.update(
+                task,
+                { body: body || null, expectedBody: base || null },
+                { inline: true },
+              )
             }
             className="text-body text-text-2 focus:text-text"
           />

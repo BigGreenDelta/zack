@@ -7,12 +7,14 @@ import {
   useSyncExternalStore,
 } from "react";
 import { useLanguage, useT } from "../../i18n";
-import { errorText } from "../../lib/api";
+import { ApiError, errorText } from "../../lib/api";
 import { Button } from "../../ui/Button";
 import { cx } from "../../ui/cx";
 import { Dialog } from "../../ui/Dialog";
 import { FieldMessage, Textarea } from "../../ui/Input";
 import { toast } from "../../ui/Toast";
+import { mergeMarkdown } from "../../wiki/editor/merge";
+import { DescriptionConflict, useDraftSelection } from "./Description";
 
 /** The text to write, or null: nothing changed, or a title left empty. */
 export function pendingText(text: string, base: string, multiline: boolean) {
@@ -33,14 +35,18 @@ type Field = {
   edited: boolean;
   multiline: boolean;
   error: unknown;
-  save: (text: string) => Promise<unknown>;
-  writing?: { text: string; done: Promise<boolean> };
+  save: (text: string, base: string) => Promise<unknown>;
+  reload?: () => Promise<string>;
+  remember?: (next: string) => void;
+  conflict?: boolean;
+  writing?: { remote?: string; text: string; done: Promise<boolean> };
   followUp?: Promise<boolean>;
 };
-type Own = Pick<Field, "multiline" | "save">;
+type Own = Pick<Field, "multiline" | "save" | "reload">;
 /** A field with nothing of its own on the way. */
 const idle = {
   edited: false,
+  conflict: false,
   error: null,
   writing: undefined,
   followUp: undefined,
@@ -70,10 +76,35 @@ export function textFields(failed: (error: unknown) => void) {
     Object.assign(field, patch);
     changed();
   };
-  const write = (field: Field, text: string) => {
+  const rebase = (field: Field, base: string, limit = false) => {
+    const draft =
+      field.conflict || limit
+        ? null
+        : mergeMarkdown(
+            field.base,
+            field.edited ? field.draft : field.base,
+            base,
+          );
+    if (draft === null) {
+      set(field, { base, conflict: true, edited: true, error: null });
+      return;
+    }
+    field.remember?.(draft);
+    set(field, {
+      base,
+      draft,
+      edited: pendingText(draft, base, true) !== null,
+      error: null,
+    });
+  };
+  const write = (
+    field: Field,
+    text: string,
+    retries: number,
+  ): Promise<boolean> => {
     const at = generation;
     const from = field.base;
-    const done = field.save(text).then(
+    const done = field.save(text, from).then(
       () => {
         if (at !== generation) return false;
         const edited = pendingText(field.draft, text, field.multiline) !== null;
@@ -82,11 +113,26 @@ export function textFields(failed: (error: unknown) => void) {
         const newer = field.base !== from && field.base !== text;
         const base = newer ? field.base : text;
         const draft = newer && !edited ? base : field.draft;
+        const remote = field.writing?.remote;
         set(field, { base, draft, edited, error: null, writing: undefined });
-        return true;
+        if (remote !== undefined && remote !== text) rebase(field, remote);
+        return !field.conflict;
       },
-      (error: unknown) => {
+      async (error: unknown) => {
         if (at !== generation) return false;
+        if (
+          field.reload &&
+          error instanceof ApiError &&
+          error.code === "conflict"
+        ) {
+          const fresh = await field.reload().catch(() => null);
+          if (at !== generation) return false;
+          if (fresh !== null && fresh !== from) {
+            field.writing = undefined;
+            rebase(field, fresh, retries >= 4);
+            return flush(field, retries + 1);
+          }
+        }
         set(field, { error, writing: undefined });
         failed(error);
         return false;
@@ -95,7 +141,8 @@ export function textFields(failed: (error: unknown) => void) {
     field.writing = { text, done };
     return done;
   };
-  const flush = (field?: Field): Promise<boolean> => {
+  const flush = (field?: Field, retries = 0): Promise<boolean> => {
+    if (field?.conflict) return Promise.resolve(false);
     if (!field) return Promise.resolve(true);
     const pending = () => pendingText(field.draft, field.base, field.multiline);
     const { writing } = field;
@@ -112,7 +159,7 @@ export function textFields(failed: (error: unknown) => void) {
       return field.followUp;
     }
     const text = pending();
-    if (field.edited && text !== null) return write(field, text);
+    if (field.edited && text !== null) return write(field, text, retries);
     // Nothing to write: back to what the server has (an emptied title, too).
     if (field.edited) set(field, { ...idle, draft: field.base });
     return Promise.resolve(true);
@@ -145,11 +192,25 @@ export function textFields(failed: (error: unknown) => void) {
     /** A value from the server: `base` follows it, a clean draft too. */
     receive(name: string, value: string) {
       const field = fields.get(name);
+      if (field?.reload) {
+        if (field.writing) field.writing.remote = value;
+        else if (field.base !== value) rebase(field, value);
+        return;
+      }
       if (field)
         set(
           field,
           clean(field) ? { base: value, draft: value } : { base: value },
         );
+    },
+    choose(name: string, keep: boolean) {
+      const field = fields.get(name);
+      if (!field?.conflict) return;
+      if (!keep) set(field, { ...idle, draft: field.base });
+      else {
+        set(field, { conflict: false });
+        void flush(field);
+      }
     },
     type: (name: string, draft: string) =>
       set(fields.get(name) as Field, { draft, edited: true, error: null }),
@@ -256,6 +317,7 @@ export function InlineText({
   name,
   value,
   onSave,
+  reload,
   placeholder,
   multiline = false,
   label,
@@ -264,17 +326,19 @@ export function InlineText({
   fields: TextFields;
   name: string;
   value: string;
-  onSave: (next: string) => Promise<unknown>;
+  onSave: Field["save"];
+  reload?: Field["reload"];
   placeholder: string;
   multiline?: boolean;
   label: string;
   className?: string;
 }) {
   const language = useLanguage();
-  const field = fields.field(name, value, { multiline, save: onSave });
+  const field = fields.field(name, value, { multiline, save: onSave, reload });
   useSyncExternalStore(fields.subscribe, fields.version, fields.version);
   useEffect(() => fields.receive(name, value), [fields, name, value]);
-  const input = useRef<HTMLTextAreaElement>(null);
+  const { input, remember } = useDraftSelection();
+  field.remember = remember;
 
   const leave = async () => {
     // The dialog took the focus: the choice is there, not another write.
@@ -300,6 +364,9 @@ export function InlineText({
   const id = `${label.replace(/\W/g, "")}-error`;
   return (
     <div>
+      {field.conflict && (
+        <DescriptionConflict choose={(keep) => fields.choose(name, keep)} />
+      )}
       <Textarea
         ref={input}
         bare

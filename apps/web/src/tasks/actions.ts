@@ -464,10 +464,15 @@ export function useTaskActions() {
           task,
           name: "task.update",
           input: { id: task.num, ...fields },
-          patch: {
-            ...fields,
-            ...(fields.options !== undefined ? { answer: null } : {}),
-          },
+          // The draft already shows the edit. Only confirmed descriptions
+          // may become the baseline for another write.
+          patch:
+            fields.expectedBody !== undefined
+              ? undefined
+              : {
+                  ...fields,
+                  ...(fields.options !== undefined ? { answer: null } : {}),
+                },
           undoLabel,
           inline,
         }),

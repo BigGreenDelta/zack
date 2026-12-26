@@ -487,6 +487,10 @@
     "en": "Title",
     "de": "Titel"
   },
+  "webTasks.descriptionChanged": {
+    "en": "Someone changed the description while you were writing.",
+    "de": "Jemand hat die Beschreibung geändert, während du geschrieben hast."
+  },
   "webTasks.descriptionLabel": {
     "en": "Description",
     "de": "Beschreibung"

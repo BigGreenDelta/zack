@@ -125,6 +125,7 @@ export function errorText(error: unknown) {
 const appFields: Record<string, string> = {
   "inbox.list": "bundles",
   "task.unblock": "comment",
+  "task.update": "expectedBody",
 };
 
 function properties(op: ManifestEntry) {
