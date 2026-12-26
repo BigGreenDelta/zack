@@ -97,6 +97,7 @@ export async function editing(request: Request): Promise<Response> {
       let closed = false;
       let checking = false;
       let pending = false;
+      let accessChanged = false;
       function close() {
         if (closed) return;
         cleanup();
@@ -114,6 +115,7 @@ export async function editing(request: Request): Promise<Response> {
         try {
           do {
             pending = false;
+            accessChanged = false;
             const peers = room.peers(viewer);
             const current = [];
             for (const peer of peers)
@@ -122,7 +124,9 @@ export async function editing(request: Request): Promise<Response> {
               return close();
             if (kind === "task" && !(await allowed(viewer)))
               room.leaveField(key);
-            if (closed || pending) continue;
+            // Continuous typing must not starve delivery. Only a permission
+            // change invalidates this snapshot before the next check.
+            if (closed || accessChanged) continue;
             if ((controller.desiredSize ?? 0) < -10) return close();
             controller.enqueue(
               encoder.encode(`data: ${JSON.stringify(current)}\n\n`),
@@ -136,12 +140,10 @@ export async function editing(request: Request): Promise<Response> {
       }
       const leave = room.join(key, viewer, refresh);
       const unsubscribe = bus.subscribe((event) => {
-        if (
-          event.entity === "access" ||
-          event.accessChanged ||
-          (event.entity === kind && event.id === id)
-        )
-          void refresh();
+        if (event.entity === "access" || event.accessChanged)
+          accessChanged = true;
+        else if (event.entity !== kind || event.id !== id) return;
+        void refresh();
       });
       const heartbeat = setInterval(refresh, 15_000);
       heartbeat.unref();

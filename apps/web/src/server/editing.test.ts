@@ -70,7 +70,12 @@ async function open(call: ReturnType<typeof tab>) {
     }
   })();
   await vi.waitFor(() => expect(frames.length).toBeGreaterThan(0), 5000);
-  return { last: () => frames.at(-1), pump, cancel: () => reader.cancel() };
+  return {
+    frames,
+    last: () => frames.at(-1),
+    pump,
+    cancel: () => reader.cancel(),
+  };
 }
 
 const row = async (kind: string, project: string) =>
@@ -148,6 +153,19 @@ it("keeps a new room when an old duplicate connection ends late", async () => {
     await vi.waitFor(() => expect(observer.last()).toContain(w.founder.id));
   } finally {
     await current.cancel();
+    await observer.cancel();
+  }
+});
+
+it("sends checked presence while more edits are arriving", async () => {
+  const id = await row("doc", w.regular.project);
+  const observer = await open(tab(w.founder, "doc", id));
+  try {
+    const edit = { entity: "doc", id, op: "doc.update", actorId: w.boss.id };
+    // The second edit arrives during the first access check.
+    bus.publish([edit, edit]);
+    await vi.waitFor(() => expect(observer.frames).toHaveLength(3), 5000);
+  } finally {
     await observer.cancel();
   }
 });
