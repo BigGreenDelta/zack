@@ -1,28 +1,19 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { OpOutput } from "@zack/core";
-import { useRef, useState } from "react";
+import { useState } from "react";
 import { type PlainKey, useLanguage, useT } from "../../i18n";
 import { errorText, op, opKey, opQuery } from "../../lib/api";
+import { CommentBox } from "../../markdown/CommentBox";
 import { StoredText } from "../../markdown/StoredText";
 import { useActors } from "../../shell/data";
 import { ActorName, Avatar } from "../../ui/Avatar";
-import { Button, Orb } from "../../ui/Button";
+import { Button } from "../../ui/Button";
 import { cx } from "../../ui/cx";
-import { FieldMessage, Textarea } from "../../ui/Input";
-import { IconArrowUp } from "../../ui/icons";
 import { toast } from "../../ui/Toast";
-import { DictateButton } from "../Dictate";
 import { type TaskDetail, timeAgo } from "../model";
 
 /** Comments by one author closer together than this read as one turn. */
 const GROUP_MS = 5 * 60_000;
-
-/** The exact moment, for the hover title of a relative time. */
-const exact = (at: string, language: string) =>
-  new Intl.DateTimeFormat(language, {
-    dateStyle: "medium",
-    timeStyle: "short",
-  }).format(new Date(at));
 
 export const commentsQuery = (num: number) =>
   opQuery("comment.list", { id: num });
@@ -148,6 +139,11 @@ export function Comments({ task }: { task: TaskDetail }) {
     .filter((c) => c.kind !== "suggestion")
     .reverse();
   const authors = [...new Set(comments.map((c) => c.author))];
+  // One formatter per thread, including long lists of agent comments.
+  const exact = new Intl.DateTimeFormat(language, {
+    dateStyle: "medium",
+    timeStyle: "short",
+  });
   const shown = only ? comments.filter((c) => c.author === only) : comments;
   // Empty comments stay quiet: the composer at the bottom is the only affordance.
   if (comments.length === 0) return null;
@@ -207,7 +203,7 @@ export function Comments({ task }: { task: TaskDetail }) {
           const stamp = (
             <time
               dateTime={comment.createdAt}
-              title={exact(comment.createdAt, language)}
+              title={exact.format(new Date(comment.createdAt))}
               className="text-[12px] text-text-3 tabular-nums"
             >
               {timeAgo(comment.createdAt, undefined, language)}
@@ -292,75 +288,19 @@ export function CommentComposer({
   placeholder?: string;
 }) {
   const t = useT();
-  const language = useLanguage();
   const client = useQueryClient();
-  const [text, setText] = useState("");
-  const field = useRef<HTMLTextAreaElement>(null);
-  const [error, setError] = useState<string | null>(null);
-  const send = useMutation({
-    mutationFn: (body: string) => op("comment.add", { id: num, text: body }),
-    onError: (failure, body) => {
-      setText((current) => (current.trim() ? `${body}\n${current}` : body));
-      setError(errorText(failure, language));
-    },
-    onSettled: () =>
-      client.invalidateQueries({ queryKey: opKey("comment.list") }),
-  });
-  const submit = () => {
-    const body = text.trim();
-    if (!body) return;
-    setText("");
-    setError(null);
-    send.mutate(body);
-  };
   return (
-    <form
-      className="relative shrink-0 px-6 pt-2 pb-[max(14px,var(--safe-bottom))] max-sm:px-5"
-      onSubmit={(event) => {
-        event.preventDefault();
-        submit();
-      }}
-    >
-      <div className="well flex items-end gap-1.5 rounded-[24px] py-[5px] pr-[5px] pl-[18px] transition-shadow duration-150 focus-within:shadow-[inset_0_0_0_1.5px_var(--color-strom),0_0_0_4px_rgb(from_var(--color-strom)_r_g_b/0.22)]">
-        <Textarea
-          bare
-          ref={field}
-          id={composerId}
-          aria-label={t("webTasks.commentLabel")}
-          aria-invalid={!!error}
-          placeholder={placeholder ?? t("webTasks.writeComment")}
-          value={text}
-          onChange={(event) => {
-            setText(event.target.value);
-            setError(null);
-          }}
-          onKeyDown={(event) => {
-            if (
-              event.key === "Enter" &&
-              !event.shiftKey &&
-              !event.nativeEvent.isComposing
-            ) {
-              event.preventDefault();
-              submit();
-            }
-          }}
-          className="max-h-40 min-h-6 self-center overflow-y-auto py-[7px] text-body"
-        />
-        <DictateButton field={field} onText={setText} />
-        {text.trim().length > 0 && (
-          <Orb
-            type="submit"
-            size="sm"
-            data-sound="press"
-            aria-label={t("webTasks.send")}
-            title={t("webTasks.sendHint")}
-            className="max-sm:size-11 pointer-coarse:size-11"
-          >
-            <IconArrowUp size={16} />
-          </Orb>
-        )}
-      </div>
-      <FieldMessage>{error}</FieldMessage>
-    </form>
+    <div className="relative shrink-0 px-6 pt-2 pb-[max(14px,var(--safe-bottom))] max-sm:px-5">
+      <CommentBox
+        key={num}
+        id={composerId}
+        placeholder={placeholder ?? t("webTasks.writeComment")}
+        send={(text) =>
+          op("comment.add", { id: num, text }).finally(() =>
+            client.invalidateQueries({ queryKey: opKey("comment.list") }),
+          )
+        }
+      />
+    </div>
   );
 }

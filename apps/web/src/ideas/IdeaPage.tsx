@@ -2,6 +2,7 @@ import { Link } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
 import { useLanguage, useT } from "../i18n";
 import { inputLimit } from "../lib/limits";
+import { CommentBox } from "../markdown/CommentBox";
 import { StoredText } from "../markdown/StoredText";
 import { useActors, useMe } from "../shell/data";
 import { PageColumn } from "../shell/PageHeader";
@@ -169,9 +170,6 @@ export function IdeaPage({ idea }: { idea: IdeaDetail }) {
   const [evAssumption, setEvAssumption] = useState("");
   const [evExperiment, setEvExperiment] = useState("");
 
-  // Comment UI
-  const [commentText, setCommentText] = useState("");
-
   const isDecided =
     idea.stage === "bauen" ||
     idea.stage === "geparkt" ||
@@ -279,16 +277,6 @@ export function IdeaPage({ idea }: { idea: IdeaDetail }) {
     setEvSource("");
     setEvLink("");
     setShowEvidenceForm(false);
-  };
-
-  const addComment = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!commentText.trim()) return;
-    await run("idea.comment.add", {
-      id: idea.num,
-      text: commentText.trim(),
-    });
-    setCommentText("");
   };
 
   const assumptionPoints: MatrixPoint[] = idea.assumptions
@@ -1444,23 +1432,11 @@ export function IdeaPage({ idea }: { idea: IdeaDetail }) {
               </ul>
             )}
 
-            <form onSubmit={addComment} className="flex gap-2">
-              <Input
-                value={commentText}
-                onChange={(e) => setCommentText(e.target.value)}
-                placeholder={t("webIdeas.kommentarSchreiben")}
-                className="h-10 flex-1 text-meta"
-              />
-              <Button
-                type="submit"
-                variant="secondary"
-                size="sm"
-                className="h-10"
-                disabled={!commentText.trim()}
-              >
-                {t("webIdeas.senden")}
-              </Button>
-            </form>
+            <CommentBox
+              key={idea.num}
+              placeholder={t("webIdeas.kommentarSchreiben")}
+              send={(text) => run("idea.comment.add", { id: idea.num, text })}
+            />
           </FoldCard>
         </div>
 

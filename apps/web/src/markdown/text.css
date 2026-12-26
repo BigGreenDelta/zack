@@ -34,3 +34,8 @@
 .stored-text[data-compact="true"] :is(th, td) {
   padding: 0.25em 0.5em;
 }
+
+.comment-content [role="toolbar"] {
+  max-width: min(320px, calc(100vw - 48px));
+  overflow-x: auto;
+}

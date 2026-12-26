@@ -8,9 +8,9 @@ const paragraph = (text: string): JSONContent => ({
 });
 
 function blanks(raw: string) {
-  return Array.from(
-    { length: Math.max(0, (/\n+$/.exec(raw)?.[0].length ?? 0) - 1) },
-    () => paragraph(""),
+  const space = raw.slice(raw.trimEnd().length);
+  return Array.from({ length: Math.max(0, space.split("\n").length - 2) }, () =>
+    paragraph(""),
   );
 }
 

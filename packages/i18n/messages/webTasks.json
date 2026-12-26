@@ -692,8 +692,8 @@
     "de": "Senden"
   },
   "webTasks.sendHint": {
-    "en": "Send (Enter) · new line with Shift+Enter",
-    "de": "Senden (Enter) · neue Zeile mit Shift+Enter"
+    "en": "Enter sends except in lists, tables and code blocks. Shift+Enter adds a line. Ctrl+Enter or Cmd+Enter always sends.",
+    "de": "Enter sendet außer in Listen, Tabellen und Codeblöcken. Shift+Enter fügt eine Zeile ein. Strg+Enter oder Cmd+Enter sendet immer."
   },
   "webTasks.historyCreated": {
     "en": "created the task",
