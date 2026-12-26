@@ -190,6 +190,46 @@ it("opens a file of the rules draft for the owner alone, and for all once publis
   }
 });
 
+it("does not delete a file whose id a text writes in capitals, nor one in the published rules", async () => {
+  await access("edit");
+  const target = await page("loud-file", "Hello");
+  const file = await upload(person);
+  const remove = (actor: Actor) =>
+    callOp(as(actor), "file.delete", { id: file.id });
+  const refused = (what: string) =>
+    Promise.all(
+      [owner, person].map((actor) =>
+        expect(remove(actor)).rejects.toMatchObject({
+          code: "conflict",
+          message: expect.stringContaining(what),
+        }),
+      ),
+    );
+  const loud = `![](/api/v1/files/${file.id.toUpperCase()})`;
+  const draft = await save(target, loud);
+  await refused("1 drafts (loud-file)");
+  await callOp(as(owner), "draft.publish", {
+    ...target,
+    revision: draft.revision,
+  });
+  await refused("1 documents (loud-file)");
+  await callOp(as(owner), "doc.update", { slug: "loud-file", bodyMd: "Gone" });
+  for (const text of [file.text, loud]) {
+    const rules = await save({ kind: "rules" }, text);
+    await callOp(as(owner), "draft.publish", {
+      kind: "rules",
+      revision: rules.revision,
+    });
+    await refused("1 published texts (rules for agents)");
+  }
+  const empty = await save({ kind: "rules" }, "Be kind.");
+  await callOp(as(owner), "draft.publish", {
+    kind: "rules",
+    revision: empty.revision,
+  });
+  expect(await remove(person)).toMatchObject({ dryRun: false });
+});
+
 it("does not delete a file that a draft uses, also one the uploader cannot read", async () => {
   await access("edit");
   const target = await page("kept-file", "Hello");
@@ -279,7 +319,8 @@ it("leaves a page with an open draft alone in the nightly upkeep", async () => {
     callOp(as(owner), "suggestion.apply", { id: proposal.id }),
   ).rejects.toMatchObject({
     code: "conflict",
-    message: expect.stringContaining("unpublished draft"),
+    message:
+      "The duplicate page has an unpublished draft. Discard it to accept this merge. If you publish it, this proposal is void: dismiss it and ask for a new one.",
   });
   expect(await pageRow(offered.id)).toMatchObject({ archivedAt: null });
 });
@@ -401,7 +442,11 @@ it("keeps the draft when a task's creation is undone or its agent drops it", asy
   const draft = await save(description, "What a person wrote");
   const drop = () =>
     callOp(as(bee), "task.delete", { id: task.num, dryRun: true });
-  await expect(drop()).rejects.toMatchObject({ code: "forbidden" });
+  await expect(drop()).rejects.toMatchObject({
+    code: "forbidden",
+    message: `Z-${task.num} has an unpublished draft of its description, which a person is writing.`,
+    hint: expect.stringContaining("Ask your person to publish or discard"),
+  });
   const [created] = await callOp(as(owner), "history.list", {
     entityId: task.id,
   });
@@ -410,12 +455,33 @@ it("keeps the draft when a task's creation is undone or its agent drops it", asy
   ).rejects.toMatchObject({
     code: "conflict",
     message: `Z-${task.num} has an unpublished draft, which undo would delete.`,
+    hint: expect.stringContaining("move the task to the trash instead"),
   });
   await callOp(as(owner), "draft.discard", {
     ...description,
     revision: draft.revision,
   });
   expect(await drop()).toMatchObject({ irreversible: [] });
+  // The other way the refusal names.
+  const { revision } = await save(description, "What a person wrote");
+  await callOp(as(owner), "draft.publish", { ...description, revision });
+  expect(await drop()).toMatchObject({ irreversible: [] });
+  // Not even with the publication undone before it.
+  const undo = (id: string) => callOp(as(owner), "history.revert", { id });
+  const [publication] = await callOp(as(owner), "history.list", {
+    entityId: task.id,
+  });
+  await undo(publication.id);
+  await database.db
+    .update(s.task)
+    .set({ status: task.status })
+    .where(eq(s.task.id, task.id));
+  await expect(undo(created.id)).rejects.toMatchObject({ code: "conflict" });
+  const id = task.num;
+  await callOp(as(owner), "task.status", { id, status: "trash" });
+  expect(
+    await callOp(as(owner), "task.delete", { id, dryRun: true }),
+  ).toMatchObject({ irreversible: [] });
 });
 
 it("tells the inbox of the one person when the reminder comes and goes", async () => {
