@@ -14,17 +14,21 @@ export function literalMath(text: string) {
 
 function words(tokens: Token[]): string {
   return tokens
-    .map((token): string => {
+    .map((token, index): string => {
       switch (token.type) {
         case "br":
           return "\n";
         case "hr":
         case "def":
           return "";
-        case "list":
-          return (token as Tokens.List).items
-            .map((item) => words(item.tokens))
-            .join("\n");
+        case "list": {
+          const list = token as Tokens.List;
+          const items = list.items.map((item, i) => {
+            const prefix = list.ordered ? `${Number(list.start) + i}. ` : "";
+            return prefix + words(item.tokens);
+          });
+          return (index ? "\n" : "") + items.join("\n");
+        }
         case "table": {
           const table = token as Tokens.Table;
           return [table.header, ...table.rows]
@@ -33,6 +37,13 @@ function words(tokens: Token[]): string {
         }
         case "html":
           return token.raw;
+        case "text":
+          if (token.tokens) return words(token.tokens);
+          return token.text
+            .replaceAll("&lt;", "<")
+            .replaceAll("&gt;", ">")
+            .replaceAll("&quot;", '"')
+            .replaceAll("&amp;", "&");
         default:
           return "tokens" in token && token.tokens
             ? words(token.tokens)
