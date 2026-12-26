@@ -1,0 +1,188 @@
+import { eq } from "drizzle-orm";
+import { afterAll, beforeAll, expect, it } from "vitest";
+import {
+  chore,
+  choreAccess,
+  choreAgent,
+  chorePick,
+} from "../src/db/schema-ours.ts";
+import { createTestDb, hideProjects } from "../src/db/testing.ts";
+import { type Actor, callOp, schema as s } from "../src/index.ts";
+import { groupedMcpManifest } from "../src/mcp.ts";
+import { manifest } from "../src/ops/index.ts";
+
+let database: Awaited<ReturnType<typeof createTestDb>>;
+let owner: Actor, member: Actor, agent: Actor;
+const as = (actor: Actor) => ({
+  db: database.db,
+  actor,
+  via: "ui" as const,
+  now: new Date(),
+});
+const show = (actor = owner) => callOp(as(actor), "ai.chores", {});
+const toggle = (actor: Actor, enabled: boolean) =>
+  callOp(as(actor), "ai.chore_switch", { agent: "sun", enabled });
+const pick = { agent: "sun", project: "art" };
+const save = (picks: { agent: string; project: string | null }[]) =>
+  callOp(as(owner), "ai.chore_picks", { picks });
+const request = (project?: string) =>
+  callOp(as(owner), "ai.chore_request", { agent: "sun", project });
+const decide = (id: string, allow: boolean) =>
+  callOp(as(member), "ai.chore_decide", { id, allow });
+beforeAll(async () => {
+  database = await createTestDb();
+  const { db } = database;
+  await hideProjects(db);
+  [owner, member] = await db
+    .insert(s.actor)
+    .values([
+      { kind: "human", role: "owner", name: "June", handle: "june" },
+      { kind: "human", name: "May", handle: "may" },
+    ])
+    .returning();
+  [agent] = await db
+    .insert(s.actor)
+    .values({ kind: "agent", name: "Sun", handle: "sun", ownerId: member.id })
+    .returning();
+  await callOp(as(owner), "project.create", { name: "Art", slug: "art" });
+  await callOp(as(owner), "project.create", {
+    name: "Paint",
+    slug: "paint",
+    parent: "art",
+  });
+  await callOp(as(owner), "doc.create", {
+    title: "Secret schedule",
+    slug: "secret-schedule",
+    project: "paint",
+  });
+  await callOp(as(owner), "group.create", { name: "Team" });
+  await callOp(as(owner), "group.member", {
+    group: "Team",
+    person: "may",
+    member: true,
+  });
+});
+afterAll(() => database.close());
+
+it("requires the app and the agent's own person, with no automatic request", async () => {
+  expect((await show()).agents).toMatchObject([
+    { agent: "sun", enabled: false },
+  ]);
+  await expect(show(agent)).rejects.toMatchObject({ code: "forbidden" });
+  await expect(
+    callOp({ ...as(owner), via: "api" }, "ai.chores", {}),
+  ).rejects.toMatchObject({ code: "forbidden" });
+  await expect(toggle(owner, true)).rejects.toMatchObject({
+    code: "forbidden",
+  });
+  await expect(save([pick])).rejects.toMatchObject({ code: "conflict" });
+  await expect(
+    callOp(as(member), "ai.chore_picks", { picks: [] }),
+  ).rejects.toMatchObject({ code: "forbidden" });
+  expect(await database.db.select().from(choreAccess)).toEqual([]);
+  expect(JSON.stringify(groupedMcpManifest(manifest))).not.toContain(
+    "chore_switch",
+  );
+});
+
+it("asks once, supports decline and re-request, and only changes the switch", async () => {
+  const opened = await request();
+  expect(await request()).toEqual(opened);
+  const inbox = await callOp(as(member), "inbox.list", {});
+  expect(JSON.stringify(inbox)).toContain(opened.id);
+  expect(
+    await database.db
+      .select()
+      .from(s.inboxItem)
+      .where(eq(s.inboxItem.action, "chore-access")),
+  ).toHaveLength(1);
+  await expect(
+    callOp(as(owner), "ai.chore_decide", { id: opened.id, allow: true }),
+  ).rejects.toMatchObject({ code: "conflict" });
+  await decide(opened.id, false);
+  expect((await show()).requests).toMatchObject([{ state: "declined" }]);
+  expect((await show()).agents[0].enabled).toBe(false);
+  await decide((await request()).id, true);
+  expect((await show()).agents[0].enabled).toBe(true);
+  expect(await database.db.select().from(chorePick)).toEqual([]);
+});
+
+it("orders and removes scopes, never names hidden pages, and sends missing human access to Groups", async () => {
+  await save([{ ...pick, project: null }, pick]);
+  await save([pick, { ...pick, project: null }]);
+  const shown = await show();
+  expect(shown.picks.map((p) => p.project)).toEqual(["art", null]);
+  expect(shown.picks[0]).toMatchObject({
+    hidden: 1,
+    total: 1,
+    warnings: expect.arrayContaining([
+      { reason: "person_access", fix: "groups" },
+      { reason: "read_only", fix: "may" },
+    ]),
+  });
+  expect(JSON.stringify(shown)).not.toContain("secret-schedule");
+  expect(JSON.stringify(shown)).not.toContain("Secret schedule");
+  expect((await show(member)).picks).toEqual([]);
+  await expect(request("art")).rejects.toMatchObject({ code: "conflict" });
+  await save([pick]);
+  expect((await show()).picks).toHaveLength(1);
+});
+
+it("rechecks access on allow and adds only the requested view rule", async () => {
+  const group = (level: "none" | "edit") =>
+    callOp(as(owner), "group.project", {
+      project: "art",
+      group: "Team",
+      level,
+    });
+  await group("edit");
+  await callOp(as(member), "access.limit", { agent: "sun", projects: [] });
+  expect((await show()).picks[0].requestable).toContain("paint");
+  const opened = await request("paint");
+  await expect(request("art")).rejects.toMatchObject({ code: "conflict" });
+  await group("none");
+  expect((await show(member)).requests).toEqual([]);
+  await expect(decide(opened.id, true)).rejects.toMatchObject({
+    code: "conflict",
+  });
+  await group("edit");
+  await decide(opened.id, true);
+  expect(
+    (await callOp(as(member), "access.projects", { agent: "sun" })).chosen,
+  ).toEqual([{ project: "paint", level: "view" }]);
+  expect((await show()).picks[0].hidden).toBe(0);
+  await expect(decide(opened.id, true)).rejects.toMatchObject({
+    code: "conflict",
+  });
+  await toggle(member, false);
+  expect((await show()).picks[0].warnings).toContainEqual({
+    reason: "switch_off",
+    fix: "may",
+  });
+  expect(await database.db.select().from(choreAgent)).toMatchObject([
+    { enabled: false },
+  ]);
+});
+
+it("does not give the workspace owner another person's personal history", async () => {
+  await database.db
+    .insert(chore)
+    .values({
+      job: "source.voice",
+      state: "done",
+      agentId: agent.id,
+      finishedAt: new Date().toISOString(),
+      projects: [],
+      subject: {
+        kind: "personal",
+        source: "sample",
+        attempt: "one",
+        part: 0,
+        person: member.id,
+      },
+    });
+  expect((await show()).work).toEqual([]);
+  expect((await show(member)).work).toMatchObject([
+    { agent: "sun", job: "source.voice", state: "done" },
+  ]);
+});
