@@ -1,4 +1,5 @@
 import { Editor } from "@tiptap/core";
+import { Plugin, TextSelection } from "@tiptap/pm/state";
 import { afterEach, expect, it, vi } from "vitest";
 import { documentExtensions, parseMarkdown } from "../wiki/editor/extensions";
 import { connect, type Location } from "./connect";
@@ -9,6 +10,7 @@ class Stream extends EventTarget {
   static CLOSED = 2;
   static all: Stream[] = [];
   readyState = Stream.OPEN;
+  onopen?: () => void;
   onerror?: () => void;
   onmessage?: (event: MessageEvent) => void;
   constructor() {
@@ -21,6 +23,7 @@ class Stream extends EventTarget {
 }
 
 afterEach(() => {
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
   vi.useRealTimers();
   Stream.all = [];
@@ -106,6 +109,114 @@ it("keeps the lock across both orders of autosave and maps edits above it", () =
   session.close();
 });
 
+it("keeps the lock on the same paragraph as blank lines shift during a version gap", () => {
+  const { editor, writer, badge } = page();
+  writer("1");
+  writer("2");
+  const blank = editor.schema.node("paragraph");
+  editor.view.dispatch(editor.state.tr.insert(5, [blank, blank]));
+  expect(badge()).toMatchObject({ pos: 9, locked: true });
+  editor.view.dispatch(editor.state.tr.insertText("x", 10));
+  expect(editor.state.doc.child(3).textContent).toBe("Middle");
+  editor.view.dispatch(editor.state.tr.delete(5, 7));
+  expect(badge()).toMatchObject({ pos: 7, locked: true });
+  editor.view.dispatch(editor.state.tr.insertText("x", 16));
+  expect(editor.state.doc.lastChild?.textContent).toBe("xEnd");
+});
+
+it("does not redirect blocked typing into the next paragraph when a blank disappears", async () => {
+  const { editor, writer, base, badge } = page();
+  const end = editor.state.doc.content.size;
+  const tr = editor.state.tr.insert(end, editor.schema.node("paragraph"));
+  editor.view.dispatch(tr.setSelection(TextSelection.create(tr.doc, 12)));
+  writer("1");
+  const next = editor.schema.nodeFromJSON(
+    parseMarkdown("Top\n\nMiddle!\n\nEnd"),
+  );
+  editor.view.dispatch(
+    editor.state.tr
+      .delete(end, end + 2)
+      .replaceWith(5, 13, next.child(1))
+      .setMeta("remoteText", true),
+  );
+  base.bodyMd = "Top\n\nMiddle!\n\nEnd";
+  base.updatedAt = "2";
+  await Promise.resolve();
+  writer("2");
+  expect(badge()).toMatchObject({ pos: 5, locked: true });
+  editor.view.dispatch(editor.state.tr.insertText("x"));
+  expect(editor.state.doc.eq(next)).toBe(true);
+});
+
+it("drops a held lock and cursor when a discard shortens the document before an appended edit", async () => {
+  const { editor, writer, tab, badge, base, session } = page();
+  editor.registerPlugin(
+    new Plugin({
+      appendTransaction(transactions, _old, state) {
+        if (transactions.some((tr) => tr.getMeta("discard")))
+          return state.tr.insert(
+            state.doc.content.size,
+            editor.schema.node("paragraph"),
+          );
+      },
+    }),
+  );
+  const view = editor.view;
+  view.hasFocus = () => true;
+  vi.spyOn(editor, "view", "get").mockReturnValue(view);
+  tab.hasFocus = () => true;
+  const send = vi.fn().mockResolvedValue({});
+  vi.stubGlobal("fetch", send);
+  const { tr, doc } = editor.state;
+  editor.view.dispatch(tr.setSelection(TextSelection.create(doc, 14)));
+  expect(JSON.parse(send.mock.calls[0][1].body).cursor.anchor.index).toBe(2);
+  writer("1");
+  writer("2");
+  expect(badge()).toMatchObject({ pos: 5, locked: true });
+  const short = editor.schema.nodeFromJSON(parseMarkdown("A"));
+  editor.view.dispatch(
+    editor.state.tr
+      .replaceWith(0, doc.content.size, short.content)
+      .setMeta("remoteText", true)
+      .setMeta("discard", true),
+  );
+  Stream.all[0].onopen?.();
+  expect(JSON.parse(send.mock.lastCall?.[1].body).cursor?.anchor).toBeNull();
+  expect(editor.state.doc.childCount).toBe(2);
+  expect(badge()).toMatchObject({ pos: null, locked: false });
+  base.bodyMd = "A";
+  base.updatedAt = "2";
+  await Promise.resolve();
+  writer("2", 199);
+  expect(badge()).toMatchObject({ pos: null, locked: false });
+  editor.view.dispatch(editor.state.tr.insertText("x", 1));
+  expect(editor.state.doc.textContent).toBe("xA");
+  session.close();
+});
+
+it("uses saved block numbers for the cursor and simultaneous typing grace", () => {
+  const { editor, writer, badge, tab, session } = page();
+  editor.view.dispatch(
+    editor.state.tr.insert(5, editor.schema.node("paragraph")),
+  );
+  const view = editor.view;
+  view.hasFocus = () => true;
+  vi.spyOn(editor, "view", "get").mockReturnValue(view);
+  tab.hasFocus = () => true;
+  const send = vi.fn().mockResolvedValue({});
+  vi.stubGlobal("fetch", send);
+  const { tr, doc } = editor.state;
+  editor.view.dispatch(tr.setSelection(TextSelection.create(doc, 8)));
+  expect(JSON.parse(send.mock.calls[0][1].body).cursor.anchor.index).toBe(1);
+  writer("1", 2);
+  expect(badge()).toMatchObject({ pos: 15, locked: true });
+  writer("1", 1);
+  expect(badge()).toMatchObject({ pos: 7, locked: false });
+  vi.advanceTimersByTime(1000);
+  expect(badge().locked).toBe(true);
+  session.close();
+});
+
 it("announces arrival and the first typing burst only once per visit", () => {
   const { writer, badge } = page();
   writer("1", 1, 0);
@@ -185,7 +296,7 @@ it("forgets uncertain positions on moves, local drafts and replacements", () => 
 });
 
 it("cancels checkbox activation only inside a locked list", () => {
-  const { editor, writer } = page("Top\n\n- [ ] One\n- [ ] Two");
+  const { editor, writer, refused } = page("Top\n\n- [ ] One\n- [ ] Two");
   const target = { type: "checkbox", tagName: "INPUT" };
   const event = { target, preventDefault: vi.fn() } as unknown as PointerEvent;
   const view = {
@@ -200,12 +311,15 @@ it("cancels checkbox activation only inside a locked list", () => {
   writer("1", 0);
   click();
   expect(event.preventDefault).not.toHaveBeenCalled();
+  expect(refused).not.toHaveBeenCalled();
   writer("1");
   click();
   expect(event.preventDefault).toHaveBeenCalledOnce();
+  expect(refused).toHaveBeenCalledOnce();
   vi.advanceTimersByTime(4000);
   click();
   expect(event.preventDefault).toHaveBeenCalledOnce();
+  expect(refused).toHaveBeenCalledOnce();
 });
 
 it("closes the editing stream while hidden and reopens once when visible", () => {
@@ -239,6 +353,7 @@ it("closes the editing stream while hidden and reopens once when visible", () =>
 
 it("backs off through a gateway outage and rate limit until the stream can reopen", async () => {
   page();
+  vi.spyOn(Math, "random").mockReturnValue(0.5);
   const probe = vi
     .fn()
     .mockResolvedValueOnce({ status: 502 })
@@ -250,12 +365,12 @@ it("backs off through a gateway outage and rate limit until the stream can reope
   stream.onerror?.();
   await vi.advanceTimersByTimeAsync(1500);
   expect(probe).toHaveBeenCalledOnce();
-  await vi.advanceTimersByTimeAsync(1400);
+  await vi.advanceTimersByTimeAsync(2999);
   expect(probe).toHaveBeenCalledOnce();
-  await vi.advanceTimersByTimeAsync(1300);
+  await vi.advanceTimersByTimeAsync(1);
   expect(probe).toHaveBeenCalledTimes(2);
   expect(Stream.all).toHaveLength(1);
-  await vi.advanceTimersByTimeAsync(5000);
+  await vi.advanceTimersByTimeAsync(6000);
   expect(Stream.all).toHaveLength(2);
 });
 
