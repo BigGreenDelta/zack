@@ -516,10 +516,15 @@ export function LinkBar({
     selector: ({ editor: e }) =>
       e.isActive("link") ? (e.getAttributes("link").href as string) : null,
   });
+  // The address and Open button can arrive after the first measurement.
+  useEffect(() => {
+    if (href) editor.commands.setMeta("wikiLinkBar", "updatePosition");
+  }, [editor, href]);
   return (
     <BubbleMenu
       editor={editor}
       pluginKey="wikiLinkBar"
+      className="absolute z-10 w-max"
       options={{
         placement: "bottom-start",
         offset: 6,

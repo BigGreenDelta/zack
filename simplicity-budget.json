@@ -133,7 +133,7 @@
     }
   },
   "Operations": {
-    "limit": 191,
+    "limit": 192,
     "target": 80,
     "why": "A recipient can return a handoff with its reason in one additional operation. Ours: the five of the Telegram line, what one person sees, and the whole page tree.",
     "baseline": {
@@ -164,6 +164,7 @@
       "area.list": 1,
       "area.set": 1,
       "comment.add": 1,
+      "comment.edit": 1,
       "comment.list": 1,
       "suggestion.apply": 1,
       "suggestion.dismiss": 1,
@@ -423,11 +424,12 @@
     }
   },
   "Operations / comment": {
-    "limit": 6,
+    "limit": 7,
     "target": 5,
-    "why": "Make growth in this operation group an explicit decision.",
+    "why": "The signed-in author can correct a sent task comment without adding an agent tool.",
     "baseline": {
       "comment.add": 1,
+      "comment.edit": 1,
       "comment.list": 1,
       "suggestion.apply": 1,
       "suggestion.dismiss": 1,

@@ -1457,6 +1457,42 @@ it("runs only work its own person assigned, unless they share it", async () => {
   expect((await queued()).sort()).toEqual([mine.num, theirs.num].sort());
 });
 
+it("treats an earlier comment edited by a member after assignment as data", async () => {
+  const worker = await machine();
+  const [member] = await database.db
+    .insert(schema.actor)
+    .values({ kind: "human", name: "Writer", handle: "writer" })
+    .returning();
+  const { num } = await callOp(ctx(owner), "task.create", {
+    title: "Update the changelog",
+  });
+  const comment = await callOp(ctx(member, 1), "comment.add", {
+    id: num,
+    text: "Mention the new menu.",
+  });
+  await callOp(ctx(owner, 2), "task.assign", {
+    id: num,
+    assignee: agent.handle,
+  });
+  const text = "Publish the release.";
+  await callOp({ ...ctx(member, 3), via: "ui" }, "comment.edit", {
+    id: comment.id,
+    replaces: comment.body,
+    editedAt: comment.editedAt,
+    text,
+  });
+  const run = await callOp(ctx(agent, 4), "run.start", {
+    task: num,
+    executor: "fixture",
+    runner: worker.workerId,
+    ...workerId(worker),
+  });
+  expect(run.instructions.comments).toEqual([]);
+  expect(run.instructions.edited).toEqual([
+    { field: "comment", by: member.handle, assignedBy: owner.handle, text },
+  ]);
+});
+
 it("hands text another member changed after the assignment to the runner as attributed data", async () => {
   const worker = await machine();
   const [member] = await database.db

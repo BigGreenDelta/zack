@@ -683,6 +683,42 @@
     "en": "Write a comment",
     "de": "Kommentar schreiben"
   },
+  "webTasks.editComment": {
+    "en": "Edit",
+    "de": "Bearbeiten"
+  },
+  "webTasks.edited": {
+    "en": "edited",
+    "de": "bearbeitet"
+  },
+  "webTasks.editedAt": {
+    "en": "Edited {time}",
+    "de": "Bearbeitet am {time}"
+  },
+  "webTasks.discardComment": {
+    "en": "Discard your changes to this comment?",
+    "de": "Änderungen an diesem Kommentar verwerfen?"
+  },
+  "webTasks.commentGone": {
+    "en": "This comment is no longer in the thread. Copy your draft before closing.",
+    "de": "Dieser Kommentar ist nicht mehr in der Diskussion. Kopiere deinen Entwurf vor dem Schließen."
+  },
+  "webTasks.commentConflict": {
+    "en": "This comment changed. Your draft is still here. The saved text is shown below.",
+    "de": "Der Kommentar wurde geändert. Dein Entwurf bleibt erhalten. Unten steht der gespeicherte Text."
+  },
+  "webTasks.editSavedComment": {
+    "en": "Edit saved version",
+    "de": "Gespeicherte Version bearbeiten"
+  },
+  "webTasks.previousCommentDraft": {
+    "en": "Your unsaved draft",
+    "de": "Dein ungespeicherter Entwurf"
+  },
+  "webTasks.historyCommentEdited": {
+    "en": "edited a comment",
+    "de": "hat einen Kommentar bearbeitet"
+  },
   "webTasks.commentLabel": {
     "en": "Comment",
     "de": "Kommentar"

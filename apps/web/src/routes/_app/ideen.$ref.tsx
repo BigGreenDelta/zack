@@ -69,5 +69,5 @@ function IdeaDetailRoute() {
     );
   }
 
-  return <IdeaPage idea={idea} />;
+  return <IdeaPage key={idea.num} idea={idea} />;
 }

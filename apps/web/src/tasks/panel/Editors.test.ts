@@ -39,6 +39,41 @@ function panel() {
 const tooLong = new Error("Title is too long: 190/120 characters");
 
 describe("text fields of one panel", () => {
+  it("asks once for unsent replies and edits without sending either on leave", async () => {
+    const { fields, sent } = panel();
+    let dirty = false;
+    const closeEdit = fields.comment("edit", () => dirty);
+    expect(await fields.leave()).toBe(false);
+    dirty = true;
+    const closeReply = fields.comment("reply", () => true);
+    const leaving = fields.leave();
+    expect(fields.asking()).toBeTruthy();
+    fields.stay();
+    expect(await leaving).toBe(true);
+    expect(fields.editingComment()).toBe(true);
+    closeEdit();
+    expect(fields.editingComment()).toBe(false);
+    expect(fields.edited()).toBe(true);
+    const again = fields.leave();
+    fields.discard();
+    expect(await again).toBe(false);
+    closeReply();
+    expect(fields.edited()).toBe(false);
+    expect(sent).toEqual([]);
+  });
+
+  it("checks the comment again after a pending title save", async () => {
+    const { fields, answers } = panel();
+    fields.type("title", "Meeting");
+    const leaving = fields.leave();
+    fields.comment("edit", () => true);
+    answers[0]();
+    await tick();
+    expect(fields.asking()).toBeTruthy();
+    fields.stay();
+    expect(await leaving).toBe(true);
+  });
+
   it("an untouched field follows a remote update and writes nothing", async () => {
     const { fields, sent, draft } = panel();
     fields.receive("title", "Angebot (von Mara)");

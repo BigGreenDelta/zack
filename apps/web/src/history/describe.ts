@@ -357,6 +357,16 @@ export function describe(
         }),
         detail: lookup.actor(row.actorId)?.name,
       };
+    case "idea.comment.edit": {
+      const idea = lookup.idea?.(row.ideaId);
+      return {
+        text: t("webHistory.commentEdited", {
+          ref: idea ? `I-${idea.num}` : t("webHistory.entityIdea"),
+        }),
+        detail: joinDetail(excerpt(row.body, 96, language), idea?.title),
+        target: idea ? { to: "idea", num: idea.num } : undefined,
+      };
+    }
     case "idea.vote":
     case "idea.rate":
     case "idea.comment.add": {
@@ -511,9 +521,15 @@ export function describe(
         target: from ? { to: "task", num: from.num } : undefined,
       };
     }
+    case "comment.edit":
     case "comment.add": {
       const base = viaTask(row.taskId, (r) =>
-        t("webHistory.commentAdd", { ref: r }),
+        t(
+          event.op === "comment.edit"
+            ? "webHistory.commentEdited"
+            : "webHistory.commentAdd",
+          { ref: r },
+        ),
       );
       return {
         ...base,
@@ -951,6 +967,13 @@ export function fieldChange(
   const t = translator(language);
   const before = event.before as Snapshot | null;
   const after = event.after as Snapshot | null;
+  if (
+    (event.entity === "comment" || event.entity === "idea_comment") &&
+    before &&
+    after &&
+    before.body !== after.body
+  )
+    return { before: str(before.body), after: str(after.body), long: true };
   if (event.entity !== "task" || !before || !after) return null;
   const keys = changedKeys(before, after);
   const byOp: Record<string, string> = {

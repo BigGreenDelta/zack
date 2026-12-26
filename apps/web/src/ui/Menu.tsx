@@ -50,7 +50,7 @@ export function Menu({
   label?: string;
   /** Controlled open state (e.g. opened from a context menu). */
   open?: boolean;
-  onOpenChange?: (open: boolean) => void;
+  onOpenChange?: Base.Root.Props["onOpenChange"];
 }) {
   // One icon in the menu, and every label starts after the icon column.
   const icons = items.some((item) => item !== "separator" && item.icon);
