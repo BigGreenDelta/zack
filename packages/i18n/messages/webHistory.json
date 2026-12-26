@@ -268,8 +268,8 @@
     "de": "hat {area} ausgeschaltet"
   },
   "webHistory.taskCreateDraft": {
-    "en": "proposed {ref} as a draft",
-    "de": "hat {ref} als Entwurf vorgeschlagen"
+    "en": "proposed {ref}",
+    "de": "hat {ref} vorgeschlagen"
   },
   "webHistory.taskCreate": {
     "en": "created {ref}",
@@ -300,8 +300,8 @@
     "de": "hat {ref} in den Papierkorb gelegt"
   },
   "webHistory.taskStatusDraft": {
-    "en": "turned {ref} into a draft",
-    "de": "hat {ref} zum Entwurf gemacht"
+    "en": "proposed {ref}",
+    "de": "hat {ref} vorgeschlagen"
   },
   "webHistory.taskStatusOther": {
     "en": "changed {ref}",
@@ -420,8 +420,8 @@
     "de": "hat {ref} freigegeben"
   },
   "webHistory.taskRejectDraft": {
-    "en": "discarded draft {ref}",
-    "de": "hat den Entwurf {ref} verworfen"
+    "en": "discarded proposal {ref}",
+    "de": "hat den Vorschlag {ref} verworfen"
   },
   "webHistory.taskReturn": {
     "en": "handed back {ref}",

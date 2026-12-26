@@ -212,8 +212,8 @@ const palette = `${web}keyboard/CommandPalette.tsx`,
   sheets = `${desktop}views/sheets.rs`;
 const commands = new Map(
   Object.entries({
-    Freigeben: "Entwurf freigeben",
-    Verwerfen: "Entwurf verwerfen",
+    Freigeben: "Vorschlag freigeben",
+    Verwerfen: "Vorschlag verwerfen",
     Erledigt: "Als erledigt markieren",
     Backlog: "In den Backlog",
     Zuweisen: "Zuweisen …",

@@ -144,12 +144,12 @@ pub const SUGGESTED_CAPABILITIES: [(&str, fn(crate::i18n::Lang) -> &'static str)
 ];
 /// A capability as the reader sees it: a suggestion's id in their words, anything typed as is.
 pub fn capability_caption(item: &str, language: crate::i18n::Lang) -> &str {
-    SUGGESTED_CAPABILITIES.iter().find(|(id, _)| *id == item).map_or(item, |(_, caption)| caption(language))
+    SUGGESTED_CAPABILITIES.iter().find(|(id, caption)| *id == item || caption(crate::i18n::Lang::En) == item).map_or(item, |(_, caption)| caption(language))
 }
 
 /// The suggestions not chosen yet: the id that is saved (as the web saves it), and its caption.
 pub fn open_suggestions(items: &[String], language: crate::i18n::Lang) -> Vec<(&'static str, &'static str)> {
-    SUGGESTED_CAPABILITIES.iter().filter(|(id, _)| !items.iter().any(|item| item == id)).map(|(id, caption)| (*id, caption(language))).collect()
+    SUGGESTED_CAPABILITIES.iter().filter(|(id, caption)| !items.iter().any(|item| item == id || item == caption(crate::i18n::Lang::En))).map(|(id, caption)| (*id, caption(language))).collect()
 }
 pub const CAPABILITY_ITEMS: usize = 12;
 pub const CAPABILITY_LENGTH: usize = 80;
@@ -675,6 +675,9 @@ mod tests {
         let browser = "Browser mit deinen Logins";
         let offered = open_suggestions(&[], Lang::En);
         assert!(offered.contains(&(browser, "Use the browser with your sign-ins")), "saved as the web saves it");
+        let english = "Use the browser with your sign-ins";
+        assert_eq!(capability_caption(english, Lang::De), browser);
+        assert!(open_suggestions(&[english.into()], Lang::De).iter().all(|(id, _)| *id != browser));
         let chosen = vec![browser.to_string(), "Eigene Notiz".to_string()];
         assert!(open_suggestions(&chosen, Lang::En).iter().all(|(id, _)| *id != browser));
         assert_eq!(capability_caption(browser, Lang::En), "Use the browser with your sign-ins");

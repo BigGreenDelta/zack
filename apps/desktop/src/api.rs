@@ -2456,7 +2456,7 @@ mod tests {
         assert_eq!(model.waiting(), 7);
         let burst = model.inbox().into_iter().find(|card| card.is_burst()).unwrap();
         assert_eq!(burst.rows.len(), 12);
-        assert_eq!(crate::card::burst_title(burst), "12 Entwürfe von @burster");
+        assert_eq!(crate::card::burst_title(burst), "12 Vorschläge von @burster");
     }
 
     #[test]

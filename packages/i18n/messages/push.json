@@ -4,8 +4,8 @@
     "de": "Neue Aufgabe für dich"
   },
   "push.draft": {
-    "en": "Draft awaiting approval",
-    "de": "Entwurf zur Freigabe"
+    "en": "Proposal awaiting approval",
+    "de": "Vorschlag zur Freigabe"
   },
   "push.approval": {
     "en": "Task awaiting approval",

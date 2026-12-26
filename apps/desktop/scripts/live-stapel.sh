@@ -120,7 +120,7 @@ check shows live-stapel "Für dich · $waiting"
 for n in $(seq 0 $((waiting - 1))); do
   desk "live-pile-$n" "$(downs "$n")"
   card="$(top "live-pile-$n")"
-  title="$(texts "live-pile-$n" | grep -E 'Entwürfe von @|Punkte im Wiki|möchte|\?$' | head -1 || true)"
+  title="$(texts "live-pile-$n" | grep -E 'Vorschläge von @|Punkte im Wiki|möchte|\?$' | head -1 || true)"
   echo "  $n: $card  $title"
   echo "$card" >>"$work/pile"
 done
@@ -133,7 +133,7 @@ check shows live-notiert "Belege vom Workshop ablegen"
 
 # 2. The first go: 25 drafts, one card.
 at="$(grep -n "^burst:$planer:" "$work/pile" | while IFS=: read -r line _; do
-  n=$((line - 1)); if shows "live-pile-$n" "25 Entwürfe von @$planer"; then echo "$n"; fi; done | head -1)"
+  n=$((line - 1)); if shows "live-pile-$n" "25 Vorschläge von @$planer"; then echo "$n"; fi; done | head -1)"
 check test -n "$at"
 desk live-burst-open "$(downs "$at" | jq -c '. + [{t: 10, type: "key", name: "Enter"}]')" 13
 mapfile -t ticks < <(jq -r '.elements[] | .key // empty | select(startswith("burst-tick-") and . != "burst-tick-all")' "$out/live-burst-open.json" | head -3)
@@ -146,11 +146,11 @@ status() { # the status of the ticked drafts' tasks on the server
 }
 # Taken and undone in one sitting: one write, one undo.
 desk live-burst-undo "$(downs "$at" | jq -c --argjson taps "$taps" '. + [{t: 10, type: "key", name: "Enter"}] + $taps + [{t: 13, type: "key", name: "1"}, {t: 17, type: "key", name: "z"}]')" 22
-check shows live-burst-undo "25 Entwürfe von @$planer"
+check shows live-burst-undo "25 Vorschläge von @$planer"
 check test "$(status)" = 3
 # Taken: the card stays with the other 22.
 desk live-burst-taken "$(downs "$at" | jq -c --argjson taps "$taps" '. + [{t: 10, type: "key", name: "Enter"}] + $taps + [{t: 13, type: "key", name: "1"}]')" 18
-check shows live-burst-taken "22 Entwürfe von @$planer"
+check shows live-burst-taken "22 Vorschläge von @$planer"
 check test "$(status)" = 0
 check shows live-burst-taken "Für dich · $waiting"
 web >"$work/web-taken.json"
@@ -159,7 +159,7 @@ check test "$(jq .waiting "$work/web-taken.json")" = "$waiting"
 desk live-pile-again '[]'
 for n in $(seq 0 $((waiting - 1))); do
   desk "live-find-$n" "$(downs "$n")"
-  if shows "live-find-$n" "22 Entwürfe von @$planer"; then at="$n"; break; fi
+  if shows "live-find-$n" "22 Vorschläge von @$planer"; then at="$n"; break; fi
 done
 desk live-burst-discarded "$(downs "$at" | jq -c '. + [{t: 10, type: "key", name: "Left"}, {t: 10.8, type: "key", name: "Left"}]')" 16
 web >"$work/web-after.json"

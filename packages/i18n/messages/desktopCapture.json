@@ -104,12 +104,12 @@
     "de": " · {created} erstellt, {pending} offen"
   },
   "desktopCapture.importHint": {
-    "en": "Transcripts create drafts and a timeline entry. Audio files are attached to a task as voice notes.",
-    "de": "Transkripte liefern Entwürfe und einen Timeline-Eintrag. Audiodateien werden als Sprachnotiz an eine Aufgabe gehängt."
+    "en": "Transcripts create proposals and a timeline entry. Audio files are attached to a task as voice notes.",
+    "de": "Transkripte liefern Vorschläge und einen Timeline-Eintrag. Audiodateien werden als Sprachnotiz an eine Aufgabe gehängt."
   },
   "desktopCapture.inboxDraftCount": {
-    "en": "{count, plural, one {# draft} other {# drafts}} in your Inbox",
-    "de": "{count, plural, one {# Entwurf} other {# Entwürfe}} in deiner Inbox"
+    "en": "{count, plural, one {# proposal} other {# proposals}} in your Inbox",
+    "de": "{count, plural, one {# Vorschlag} other {# Vorschläge}} in deiner Inbox"
   },
   "desktopCapture.invalidMeetingDate": {
     "en": "Enter a valid date (YYYY-MM-DD).",

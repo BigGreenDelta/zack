@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { profile } from "./profile.ts";
 
 /**
  * The OS credential store, when one is usable: macOS Keychain (`security`)
@@ -12,9 +13,13 @@ const service = "zack-cli";
 export class KeychainUnavailable extends Error {
   constructor() {
     super(
-      "The system keychain did not hand out Zack's sign-in. Unlock it and try again, or run zack connect for a new one.",
+      `The system keychain is locked or unavailable. Unlock the keyring and try again. ${reconnectAdvice()}`,
     );
   }
+}
+
+export function reconnectAdvice() {
+  return `If the sign-in is gone, run zack --profile ${profile()} connect --new.`;
 }
 
 function run(
@@ -86,6 +91,8 @@ export async function keychainSet(
 }
 
 export async function keychainGet(account: string, signal?: AbortSignal) {
+  const timeout = AbortSignal.timeout(5_000);
+  signal = signal ? AbortSignal.any([signal, timeout]) : timeout;
   if (process.platform === "darwin") {
     const result = await run(
       "security",
@@ -106,22 +113,35 @@ export async function keychainGet(account: string, signal?: AbortSignal) {
       signal,
     );
     if (result?.code === 0 && result.out) return result.out;
-    // A missing entry is silent; no session bus or a locked store is not.
+    // A silent miss can also mean the keyring is locked.
     if (!result || result.complained) throw new KeychainUnavailable();
     return null;
   }
   return null;
 }
 
-export async function keychainDelete(account: string) {
-  if (process.platform === "darwin")
-    await run("security", [
-      "delete-generic-password",
-      "-s",
-      service,
-      "-a",
-      account,
-    ]);
-  else if (process.platform === "linux")
-    await run("secret-tool", ["clear", "service", service, "account", account]);
+export async function keychainDelete(
+  account: string,
+  signal = AbortSignal.timeout(5_000),
+) {
+  if (signal.aborted) return false;
+  if (process.platform === "darwin") {
+    const result = await run(
+      "security",
+      ["delete-generic-password", "-s", service, "-a", account],
+      undefined,
+      signal,
+    );
+    return result?.code === 0;
+  }
+  if (process.platform === "linux") {
+    const result = await run(
+      "secret-tool",
+      ["clear", "service", service, "account", account],
+      undefined,
+      signal,
+    );
+    return result?.code === 0;
+  }
+  return false;
 }

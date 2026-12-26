@@ -1,4 +1,5 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { connectionName } from "@zack/core/connection-name";
 import { fieldLimits } from "@zack/core/text-limits";
 import { type FormEvent, type ReactNode, useState } from "react";
 import { type Language, type Translate, useLanguage, useT } from "../i18n";
@@ -317,7 +318,7 @@ function Grants({
                       grant.connectionId
                         ? "keyExtensions.verifiedInstallation"
                         : "keyExtensions.reportedMachine",
-                      { machine: grant.machine },
+                      { machine: connectionName(grant.machine, language) },
                     )
                   : t("keyExtensions.anyMachine")}
                 <span
@@ -352,7 +353,7 @@ function Grants({
                         id: connection,
                         label: t("keyExtensions.agentOnMachine", {
                           agent: handle,
-                          machine,
+                          machine: connectionName(machine, language),
                         }),
                         onSelect: async () => {
                           setBusy(grant.id);

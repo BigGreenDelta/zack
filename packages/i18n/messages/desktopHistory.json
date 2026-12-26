@@ -192,8 +192,8 @@
     "de": "hat {area} ausgeschaltet"
   },
   "desktopHistory.discardedDraft": {
-    "en": "discarded draft {task}",
-    "de": "hat den Entwurf {task} verworfen"
+    "en": "discarded proposal {task}",
+    "de": "hat den Vorschlag {task} verworfen"
   },
   "desktopHistory.dismissedSuggestion": {
     "en": "discarded a suggestion for {task}",
@@ -308,8 +308,8 @@
     "de": "hat den Stand von {name} aktualisiert"
   },
   "desktopHistory.proposedDraft": {
-    "en": "proposed {task} as a draft",
-    "de": "hat {task} als Entwurf vorgeschlagen"
+    "en": "proposed {task}",
+    "de": "hat {task} vorgeschlagen"
   },
   "desktopHistory.quote": {
     "en": "“{text}”",
@@ -400,8 +400,8 @@
     "de": "{task} ist von selbst im Papierkorb gelandet"
   },
   "desktopHistory.taskStatus": {
-    "en": "{state, select, done {completed {task}} doing {started {task}} todo {moved {task} to To do} backlog {moved {task} to Backlog} review {sent {task} for approval} trash {moved {task} to Trash} draft {changed {task} to a draft} other {updated {task}}}",
-    "de": "{state, select, done {hat {task} erledigt} doing {hat {task} gestartet} todo {hat {task} auf Offen gesetzt} backlog {hat {task} in den Backlog gelegt} review {hat {task} zur Freigabe geschickt} trash {hat {task} in den Papierkorb gelegt} draft {hat {task} zum Entwurf gemacht} other {hat {task} geändert}}"
+    "en": "{state, select, done {completed {task}} doing {started {task}} todo {moved {task} to To do} backlog {moved {task} to Backlog} review {sent {task} for approval} trash {moved {task} to Trash} draft {proposed {task}} other {updated {task}}}",
+    "de": "{state, select, done {hat {task} erledigt} doing {hat {task} gestartet} todo {hat {task} auf Offen gesetzt} backlog {hat {task} in den Backlog gelegt} review {hat {task} zur Freigabe geschickt} trash {hat {task} in den Papierkorb gelegt} draft {hat {task} vorgeschlagen} other {hat {task} geändert}}"
   },
   "desktopHistory.timelineScope": {
     "en": " for {project}",
