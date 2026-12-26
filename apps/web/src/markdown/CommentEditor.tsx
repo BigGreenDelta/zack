@@ -282,14 +282,11 @@ export default function CommentEditor({
             const left = $from.nodeBefore?.text?.slice(-1) ?? "";
             const right = $to.nodeAfter?.text?.slice(0, 1) ?? "";
             const { value } = insertDictation(left + right, text, left.length);
-            editor
-              .chain()
-              .focus()
-              .insertContent({
-                type: "text",
-                text: value.slice(left.length, value.length - right.length),
-              })
-              .run();
+            focusIfIdle(editor.view);
+            editor.commands.insertContent({
+              type: "text",
+              text: value.slice(left.length, value.length - right.length),
+            });
           }}
         />
         {!edit && (!empty || uploads > 0) && (
