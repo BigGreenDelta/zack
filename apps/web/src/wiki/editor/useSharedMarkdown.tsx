@@ -23,6 +23,10 @@ export type SaveStatus =
 
 export type Options<Row> = {
   editor: Editor | null;
+  format?: {
+    parse: typeof parseMarkdown;
+    write: (source: string, doc: Editor["state"]["doc"]) => string;
+  };
   initial: Row;
   value: Row;
   text: (row: Row) => string;
@@ -61,6 +65,9 @@ export function useSharedMarkdown<Row>(options: Options<Row>) {
   const again = useRef(false);
 
   const currentMarkdown = useCallback(() => {
+    const { format, text } = current.current;
+    if (format && latestDoc.current)
+      return format.write(text(base.current), latestDoc.current);
     const json = latestDoc.current?.toJSON();
     return json ? serializeMarkdown(json) : null;
   }, []);
@@ -68,7 +75,9 @@ export function useSharedMarkdown<Row>(options: Options<Row>) {
     (markdown = currentMarkdown()) => {
       if (markdown === null || markdown === saved.current) return undefined;
       const original = current.current.text(base.current);
-      return original === saved.current || !latestDoc.current
+      return current.current.format ||
+        original === saved.current ||
+        !latestDoc.current
         ? markdown
         : writeBack(original, latestDoc.current.toJSON());
     },
@@ -90,14 +99,21 @@ export function useSharedMarkdown<Row>(options: Options<Row>) {
       if (!editor) return;
       const local = keepMine && currentMarkdown() !== saved.current;
       if (!local || merged !== undefined) {
-        applyMarkdown(editor, merged ?? text(next), keepMine);
+        applyMarkdown(
+          editor,
+          merged ?? text(next),
+          keepMine,
+          current.current.format?.parse,
+        );
         latestDoc.current = editor.state.doc;
         onApplied?.(editor);
       }
       accept?.(next, keepMine);
       base.current = next;
       saved.current = local
-        ? serializeMarkdown(parseMarkdown(text(next)))
+        ? current.current.format
+          ? text(next)
+          : serializeMarkdown(parseMarkdown(text(next)))
         : currentMarkdown();
     },
     [currentMarkdown],

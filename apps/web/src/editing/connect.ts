@@ -1,6 +1,7 @@
 import type { Editor, EditorEvents } from "@tiptap/core";
 import { Plugin, PluginKey } from "@tiptap/pm/state";
 import { AddMarkStep, ReplaceStep } from "@tiptap/pm/transform";
+import { storedDocument } from "../markdown/document";
 import { parseMarkdown } from "../wiki/editor/extensions";
 import {
   atCursor,
@@ -131,7 +132,9 @@ export function connect(
     if (changed)
       saved = {
         version: text.updatedAt,
-        doc: editor.schema.nodeFromJSON(parseMarkdown(text.bodyMd)),
+        doc: editor.schema.nodeFromJSON(
+          (kind === "task" ? storedDocument : parseMarkdown)(text.bodyMd),
+        ),
       };
     const here =
       document.hasFocus() && !document.hidden && editor.view.hasFocus()
