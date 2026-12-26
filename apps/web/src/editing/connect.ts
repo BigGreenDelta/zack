@@ -1,5 +1,5 @@
 import type { Editor, EditorEvents } from "@tiptap/core";
-import { Plugin, PluginKey } from "@tiptap/pm/state";
+import { Plugin, PluginKey, TextSelection } from "@tiptap/pm/state";
 import { AddMarkStep, ReplaceStep } from "@tiptap/pm/transform";
 import { parseMarkdown } from "../wiki/editor/extensions";
 import {
@@ -288,6 +288,38 @@ export function connect(
   editor.registerPlugin(
     new Plugin({
       key,
+      // Replacing the locked paragraph while dropping an empty line can
+      // map the cursor into its neighbour. Keep blocked keys in the lock.
+      appendTransaction(transactions, before, after) {
+        const { selection } = before;
+        if (
+          !(selection instanceof TextSelection) ||
+          selection.$cursor?.depth !== 1 ||
+          !transactions.some(remote) ||
+          transactions.some((tr) => tr.selectionSet)
+        )
+          return;
+        const cursor = selection.$cursor;
+        const start = cursor.before(1);
+        if (!locations(Date.now()).some((p) => p.locked && p.pos === start))
+          return;
+        const old = blocks(before.doc);
+        const index = old.findIndex((block) => block.pos === start);
+        const live = blocks(after.doc);
+        const target = live[index];
+        if (
+          !target ||
+          target.editorIndex === after.selection.$head.index(0) ||
+          !target.node.sameMarkup(cursor.parent) ||
+          old.length !== live.length ||
+          old.some(({ node }, i) => i !== index && !node.eq(live[i].node))
+        )
+          return;
+        const offset = Math.min(cursor.parentOffset, target.node.content.size);
+        return after.tr.setSelection(
+          TextSelection.create(after.doc, target.pos + 1 + offset),
+        );
+      },
       props: {
         handleDOMEvents: {
           // TaskItem toggles its own checkbox before dispatching the edit.

@@ -118,6 +118,30 @@ it("keeps the lock on the same paragraph as blank lines shift during a version g
   expect(editor.state.doc.lastChild?.textContent).toBe("xEnd");
 });
 
+it("does not redirect blocked typing into the next paragraph when a blank disappears", async () => {
+  const { editor, writer, base, badge } = page();
+  const end = editor.state.doc.content.size;
+  const tr = editor.state.tr.insert(end, editor.schema.node("paragraph"));
+  editor.view.dispatch(tr.setSelection(TextSelection.create(tr.doc, 12)));
+  writer("1");
+  const next = editor.schema.nodeFromJSON(
+    parseMarkdown("Top\n\nMiddle!\n\nEnd"),
+  );
+  editor.view.dispatch(
+    editor.state.tr
+      .delete(end, end + 2)
+      .replaceWith(5, 13, next.child(1))
+      .setMeta("remoteText", true),
+  );
+  base.bodyMd = "Top\n\nMiddle!\n\nEnd";
+  base.updatedAt = "2";
+  await Promise.resolve();
+  writer("2");
+  expect(badge()).toMatchObject({ pos: 5, locked: true });
+  editor.view.dispatch(editor.state.tr.insertText("x"));
+  expect(editor.state.doc.eq(next)).toBe(true);
+});
+
 it("uses saved block numbers for the cursor and simultaneous typing grace", () => {
   const { editor, writer, badge, tab, session } = page();
   editor.view.dispatch(
