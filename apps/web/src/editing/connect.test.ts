@@ -231,6 +231,30 @@ it("keeps a reader locked when text and a blank change before the cursor packet"
   session.close();
 });
 
+it("blocks edits in another cell as the first draft drops a trailing blank", async () => {
+  const original = "Top\n\n| A | B |\n| --- | --- |\n| one | two |\n\nEnd";
+  const { editor, writer, base, badge, session } = page(original);
+  const { doc, tr } = editor.state;
+  tr.insert(doc.content.size, editor.schema.node("paragraph"));
+  doc.descendants((node, pos) => {
+    if (node.text === "two") tr.setSelection(TextSelection.create(tr.doc, pos));
+  });
+  editor.view.dispatch(tr);
+  writer("1");
+  const bodyMd = original.replace("one", "one more");
+  const next = editor.schema.nodeFromJSON(parseMarkdown(bodyMd));
+  const change = remoteTransaction(editor.state, next, true, original);
+  if (!change) throw new Error("Table update deferred");
+  editor.view.dispatch(change);
+  Object.assign(base, { bodyMd, updatedAt: "draft:one" });
+  await Promise.resolve();
+  expect(badge()).toMatchObject({ pos: 5, locked: true });
+  expect(editor.state.selection.$head.parent.textContent).toBe("two");
+  editor.view.dispatch(editor.state.tr.insertText("x"));
+  expect(editor.state.doc.eq(next)).toBe(true);
+  session.close();
+});
+
 it("drops a held lock and cursor when a discard shortens the document before an appended edit", async () => {
   const { editor, writer, tab, badge, base, session } = page();
   editor.registerPlugin(
