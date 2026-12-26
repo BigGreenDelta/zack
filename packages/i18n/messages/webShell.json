@@ -160,8 +160,8 @@
     "de": "Notizen, Transkript oder Sprachnotiz hier ablegen"
   },
   "webShell.dropBody": {
-    "en": "Zack turns text into drafts in your Inbox and a voice note into a task.",
-    "de": "Aus Text macht Zack Entwürfe in deiner Inbox, aus einer Sprachnotiz eine Aufgabe."
+    "en": "Zack turns text into proposals in your Inbox and a voice note into a task.",
+    "de": "Aus Text macht Zack Vorschläge in deiner Inbox, aus einer Sprachnotiz eine Aufgabe."
   },
   "webShell.dropAction": {
     "en": "Choose a file or paste text",

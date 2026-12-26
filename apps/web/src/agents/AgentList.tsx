@@ -114,8 +114,8 @@ export function AgentList({ requested }: { requested: boolean }) {
             >
               <Avatar actor={agent} size="md" />
               <div className="min-w-0 flex-1">
-                <p className="flex min-w-0 items-baseline gap-1.5">
-                  <span className="max-w-[70%] shrink-0 truncate font-mono text-[14.5px] font-medium text-text">
+                <p className="flex min-w-0 flex-wrap items-baseline gap-1.5">
+                  <span className="max-w-full [overflow-wrap:anywhere] font-mono text-[14.5px] font-medium text-text">
                     {agent.handle}
                   </span>
                   <span className="min-w-0 truncate text-meta text-text-2">

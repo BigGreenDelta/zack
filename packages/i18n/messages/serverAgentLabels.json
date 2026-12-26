@@ -288,8 +288,8 @@
     "en": "Analysing"
   },
   "serverAgentLabels.asDraft": {
-    "de": "{title} · als Entwurf",
-    "en": "{title} · as a draft"
+    "de": "{title} · als Vorschlag",
+    "en": "{title} · as a proposal"
   },
   "serverAgentLabels.awaitingClick": {
     "de": "{title} · wartet auf Klick",

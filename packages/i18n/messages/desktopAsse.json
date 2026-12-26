@@ -212,8 +212,8 @@
     "de": "Eingestellt"
   },
   "desktopAsse.draftsHint": {
-    "en": "Creates drafts for approval.",
-    "de": "Erstellt Entwürfe zur Freigabe."
+    "en": "Creates proposals for approval.",
+    "de": "Erstellt Vorschläge zur Freigabe."
   },
   "desktopAsse.eachDayOfWeek": {
     "en": "Every day in the starting week",

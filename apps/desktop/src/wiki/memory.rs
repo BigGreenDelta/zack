@@ -1002,7 +1002,7 @@ mod tests {
         state.memory_reject_draft(&mut tx());
         settle(&mut state);
         assert!(state.wiki.page.is_none());
-        assert_eq!(notice(&state).as_deref(), Some("Entwurf verworfen."));
+        assert_eq!(notice(&state).as_deref(), Some("Vorschlag verworfen."));
         assert_eq!(calls(&mut state, "doc.archive"), vec![json!({ "slug": "wartung" })]);
         assert!(state.wiki.archived.iter().any(|d| d.slug == "wartung"));
     }

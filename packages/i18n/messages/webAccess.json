@@ -260,8 +260,8 @@
     "de": "Mitarbeiten"
   },
   "webAccess.levelWorkDetail": {
-    "en": "Writes drafts, comments, status, wiki and time. Deletes nothing.",
-    "de": "Schreibt Entwürfe, Kommentare, Status, Wiki und Zeiten. Löscht nichts."
+    "en": "Writes proposals, comments, status, wiki and time. Deletes nothing.",
+    "de": "Schreibt Vorschläge, Kommentare, Status, Wiki und Zeiten. Löscht nichts."
   },
   "webAccess.levelAdminTitle": {
     "en": "Everything, including delete",

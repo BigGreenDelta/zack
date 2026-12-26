@@ -20,8 +20,8 @@
     "en": ".txt, .md, .vtt, .srt or audio"
   },
   "webSources.transkripteLiefernEntwuerfeUnd": {
-    "de": "Transkripte liefern Entwürfe und einen Timeline-Eintrag. Audiodateien werden als Sprachnotiz an eine Aufgabe gehängt.",
-    "en": "Transcripts produce drafts and a timeline entry. Audio files attach to a task as a voice note."
+    "de": "Transkripte liefern Vorschläge und einen Timeline-Eintrag. Audiodateien werden als Sprachnotiz an eine Aufgabe gehängt.",
+    "en": "Transcripts produce proposals and a timeline entry. Audio files attach to a task as a voice note."
   },
   "webSources.gibEinTranskriptEin": {
     "de": "Gib ein Transkript ein.",
@@ -152,8 +152,8 @@
     "en": "Failed"
   },
   "webSources.inboxDrafts": {
-    "de": "{count, plural, one {# Entwurf} other {# Entwürfe}} in deiner Inbox",
-    "en": "{count, plural, one {# draft} other {# drafts}} in your Inbox"
+    "de": "{count, plural, one {# Vorschlag} other {# Vorschläge}} in deiner Inbox",
+    "en": "{count, plural, one {# proposal} other {# proposals}} in your Inbox"
   },
   "webSources.withoutAi": {
     "de": "Hier ist noch keine KI eingerichtet. Zack behält den Text und gibt deinem Agent die Aufgabe, ihn zu lesen. Ohne Agent steht sie bei dir. Audiodateien werden als Sprachnotiz an eine Aufgabe gehängt.",

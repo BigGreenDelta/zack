@@ -12,8 +12,8 @@
     "de": "schwere Jobs"
   },
   "serverAi.jobSourceExtract": {
-    "en": "Transcripts and threads to drafts",
-    "de": "Transkripte und Threads zu Entwürfen"
+    "en": "Transcripts and threads to proposals",
+    "de": "Transkripte und Threads zu Vorschlägen"
   },
   "serverAi.jobSourceVoice": {
     "en": "Voice memos to task text",

@@ -640,7 +640,7 @@ mod tests {
         assert_eq!(pile.len(), 8, "{:?}", pile.iter().map(|c| &c.card).collect::<Vec<_>>());
         assert_eq!(state.model.waiting(), 8);
         let first = burst(&state, 25);
-        assert_eq!(burst_title(&first), "25 Entwürfe von @codex-mara");
+        assert_eq!(burst_title(&first), "25 Vorschläge von @codex-mara");
         assert_eq!(first.id, first.card);
         assert!(first.card.starts_with("burst:codex-mara:"));
     }

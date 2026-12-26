@@ -20,8 +20,8 @@
     "en": "Shortened: you can approve it after “View in full”."
   },
   "serverSlack.draft": {
-    "de": "Entwurf",
-    "en": "Draft"
+    "de": "Vorgeschlagen",
+    "en": "Proposed"
   },
   "serverSlack.accept": {
     "de": "Übernehmen",
@@ -244,8 +244,8 @@
     "en": "Z-{num} completed"
   },
   "serverSlack.draftFrom": {
-    "de": "{who, select, none {*Entwurf*: {task}} other {*Entwurf* von @{by}: {task}}}",
-    "en": "{who, select, none {*Draft*: {task}} other {*Draft* from @{by}: {task}}}"
+    "de": "{who, select, none {*Vorgeschlagen*: {task}} other {*Vorgeschlagen* von @{by}: {task}}}",
+    "en": "{who, select, none {*Proposed*: {task}} other {*Proposed* by @{by}: {task}}}"
   },
   "serverSlack.acceptedLabel": {
     "de": "Z-{num} übernommen",
@@ -332,8 +332,8 @@
     "en": "*Waiting for you ({count})*"
   },
   "serverSlack.burst": {
-    "de": "• {count, plural, other {# Entwürfe}} von @{from}: <{url}|im Posteingang durchsehen>",
-    "en": "• {count, plural, one {# draft} other {# drafts}} from @{from}: <{url}|review in the Inbox>"
+    "de": "• {count, plural, other {# Vorschläge}} von @{from}: <{url}|im Posteingang durchsehen>",
+    "en": "• {count, plural, one {# proposal} other {# proposals}} from @{from}: <{url}|review in the Inbox>"
   },
   "serverSlack.assignments": {
     "en": "• {count, plural, one {# task} other {# tasks}} from @{from}: <{url}|accept in the Inbox>",
@@ -408,12 +408,12 @@
     "en": "Refresh"
   },
   "serverSlack.homeHint": {
-    "de": "Schreib mir eine Direktnachricht oder erwähne @Zack in einem Thread. Was ich selbst ableite, kommt als Entwurf mit Buttons.",
-    "en": "Send me a direct message or mention @Zack in a thread. Anything I work out myself comes as a draft with buttons."
+    "de": "Schreib mir eine Direktnachricht oder erwähne @Zack in einem Thread. Was ich selbst ableite, kommt als Vorschlag mit Buttons.",
+    "en": "Send me a direct message or mention @Zack in a thread. Anything I work out myself comes as a proposal with buttons."
   },
   "serverSlack.statusDraft": {
-    "de": "Entwurf",
-    "en": "Draft"
+    "de": "Vorgeschlagen",
+    "en": "Proposed"
   },
   "serverSlack.statusBacklog": {
     "de": "Backlog",
@@ -464,8 +464,8 @@
     "en": "Morning digest off."
   },
   "serverSlack.draftsUndelivered": {
-    "de": "Die Entwürfe konnte ich nicht zustellen.",
-    "en": "I couldn’t deliver the drafts."
+    "de": "Die Vorschläge konnte ich nicht zustellen.",
+    "en": "I couldn’t deliver the proposals."
   },
   "serverSlack.titleMissing": {
     "de": "Ein Titel fehlt.",

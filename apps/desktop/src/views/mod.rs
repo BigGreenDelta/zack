@@ -1,5 +1,6 @@
 pub(crate) mod agents;
 mod agents_connect;
+pub(crate) use agents_connect::{connection_name, connection_name_in};
 mod agents_runner;
 mod invites;
 pub(crate) mod keys;

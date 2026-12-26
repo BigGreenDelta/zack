@@ -76,8 +76,8 @@
     "de": "Antwort · {answer}"
   },
   "inbox.draftBundle": {
-    "en": "{count, plural, one {# draft from @{agent}} other {# drafts from @{agent}}}",
-    "de": "{count, plural, one {# Entwurf von @{agent}} other {# Entwürfe von @{agent}}}"
+    "en": "{count, plural, one {# proposal from @{agent}} other {# proposals from @{agent}}}",
+    "de": "{count, plural, one {# Vorschlag von @{agent}} other {# Vorschläge von @{agent}}}"
   },
   "inbox.draftBundleHint": {
     "en": "Your agent's suggestions. Nothing here waits for you.",
