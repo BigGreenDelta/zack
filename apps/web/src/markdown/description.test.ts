@@ -1,4 +1,5 @@
 import { getSchema } from "@tiptap/core";
+import { EditorState, TextSelection } from "@tiptap/pm/state";
 import { expect, it } from "vitest";
 import { documentExtensions } from "../wiki/editor/extensions";
 import { descriptionBody } from "./description";
@@ -46,3 +47,77 @@ it.each(["- one\n- two", "| A | B |\n| --- | --- |\n| 1 | 2 |", "> quote"])(
     expect(read(written).lastChild?.textContent).toBe("Next");
   },
 );
+
+it.each([
+  "- first\n- second",
+  "1. first\n2. second",
+  "> quote",
+  "> [!NOTE]\n> note",
+  "| A | B |\n| --- | --- |\n| one | two |",
+])(
+  "keeps typing in the gap after %j outside the block on two saves",
+  (block) => {
+    const source = `Steps:\n\n${block}\n\nMore text\nLast`;
+    const doc = read(source);
+    const at = doc.content.size - doc.child(doc.childCount - 1).nodeSize - 1;
+    const next = EditorState.create({ doc }).tr.insertText("note", at).doc;
+    const body = descriptionBody(source, next);
+    expect(body).toBe(source.replace("More text", "note\nMore text"));
+    expect(read(body).child(2).eq(doc.child(2))).toBe(true);
+    expect(read(body).lastChild?.textContent).toBe("note\nMore text\nLast");
+    expect(descriptionBody(body, next)).toBe(body);
+  },
+);
+
+it.each([
+  "First __init__\nSecond line\nThird",
+  "First __init__  \r\nSecond line\r\nThird",
+  "Do __init__\n\n- one\n\n\n- [ ] two\n\nLast",
+  "Do __init__\n\n- [ ] Two\n  continued\n- bullet\n\nLast",
+  "See ![shot](/api/files/example) here\n\nLast",
+  "Do __init__\r\n\r\n* one\n* two\n\nLast",
+  "3) Same\n4) Same",
+])("changes only the last line in %j", (source) => {
+  const doc = read(source);
+  const edited = EditorState.create({ doc }).tr.insertText(
+    "!",
+    TextSelection.atEnd(doc).head,
+  ).doc;
+  const body = descriptionBody(source, edited);
+  expect(body).toBe(`${source}!`);
+  expect(read(body).eq(edited)).toBe(true);
+  expect(descriptionBody(body, edited)).toBe(body);
+});
+
+it("keeps the first line after Enter and a second save", () => {
+  const source = "Mail carol@example.test and set __name__ in Room 2*3*4";
+  const doc = read(source);
+  const end = doc.content.size - 1;
+  const tr = EditorState.create({ doc })
+    .tr.split(end)
+    .insertText("more", end + 2);
+  const first = descriptionBody(source, tr.doc);
+  expect(first).toBe(`${source}\nmore`);
+  const next = tr.insertText(" words", end + 6).doc;
+  expect(descriptionBody(first, next)).toBe(`${first} words`);
+  expect(descriptionBody(source, next)).toBe(`${first} words`);
+});
+
+it("inserts text beside an inline picture without moving it", () => {
+  const source = "See ![shot](/api/files/example) here";
+  const doc = read(source);
+  const next = EditorState.create({ doc }).tr.insertText("Now ", 1).doc;
+  const saved = descriptionBody(source, next);
+  expect(saved).toBe(`Now ${source}`);
+  expect(read(saved).eq(next)).toBe(true);
+});
+
+it("writes a divider below a paragraph as a divider", () => {
+  const source = "Some text";
+  const doc = read(source);
+  const next = doc.copy(doc.content.append(read("***\nafter").content));
+  const saved = descriptionBody(source, next);
+  expect(saved).toBe("Some text\n***\nafter");
+  expect(read(saved).eq(next)).toBe(true);
+  expect(descriptionBody(saved, next)).toBe(saved);
+});

@@ -3,129 +3,235 @@ import { markdownBlocks } from "@zack/core/markdown-text";
 import { changes } from "@zack/core/merge-markdown";
 import { publishChecks } from "../wiki/checks";
 import {
-  editorBlocks,
-  serializeMarkdown,
-  writeBack,
-} from "../wiki/editor/extensions";
-import { storedDocument } from "./document";
+  readStored,
+  type SourcePiece,
+  storedDocument,
+  writeBlock,
+} from "./document";
 
-/** The reader protects literal punctuation before parsing. Its tokens still
- * have the original line numbers, even when their byte lengths differ. */
-function sourceBlocks(source: string, split = false) {
-  const tokens = markdownBlocks(source);
-  if (Object.keys(tokens.links).length) return;
-  const lines = source.split("\n");
-  const pieces: string[] = [];
-  let line = 0;
-  let end = 0;
-  const blocks = split ? tokens.flatMap((t) => editorBlocks(t.raw)) : tokens;
-  for (const token of blocks) {
-    const start = line;
-    line += token.raw.split("\n").length - 1;
-    if (token.type === "space") continue;
-    pieces.push(...lines.slice(end, start));
-    end = line + 1 - (/\n+$/.exec(token.raw)?.[0].length ?? 0);
-    pieces.push(lines.slice(start, end).join("\n"));
+// Enter, Shift+Enter and a stored line feed can describe the same visible
+// lines. Compare the inline content (including marks) one line at a time.
+function lines(node: Node) {
+  if (node.type.name !== "paragraph") return [node];
+  const result: Node[] = [];
+  let start = 0;
+  function split(pos: number) {
+    result.push(node.cut(start, pos));
+    start = pos + 1;
   }
-  pieces.push(...lines.slice(end, source.endsWith("\n") ? -1 : undefined));
-  return pieces;
+  node.forEach((child, offset) => {
+    if (child.type.name === "hardBreak") split(offset);
+    else if (child.text)
+      for (const match of child.text.matchAll(/\n/g))
+        split(offset + match.index);
+  });
+  result.push(node.cut(start));
+  return result;
 }
 
-const keys = (doc: Node) => doc.children.map((n) => JSON.stringify(n.toJSON()));
+type Piece = { nodes: Node[]; raw: string; eol: string };
 
-/** Keep each untouched block and blank line in its original spelling. A
- * trailing paragraph added automatically by Tiptap is only a typing aid. */
-export function descriptionBody(source: string, doc: Node) {
-  const before = doc.type.schema.nodeFromJSON(storedDocument(source));
-  if (before.eq(doc)) return source;
-  const old = keys(before);
-  const next = keys(doc);
-  const last = doc.lastChild;
+function originalPieces(pieces: SourcePiece[], before: Node) {
+  return pieces.flatMap(({ from, to, raw, eol }): Piece[] => {
+    const blocks = before.children.slice(from, to);
+    const nodes = blocks.flatMap(lines);
+    if (blocks.length === 1 && nodes.length > 1) {
+      const parts = raw.split(/(\r\n?|\n)/);
+      if (parts.length === nodes.length * 2 - 1)
+        return nodes.map((node, i) => ({
+          nodes: [node],
+          raw: parts[2 * i],
+          eol: parts[2 * i + 1] ?? eol,
+        }));
+    }
+    return [{ nodes, raw, eol }];
+  });
+}
+
+const blank = (node?: Node | null) =>
+  node?.type.name === "paragraph" && !node.content.size;
+const key = (node: Node) => JSON.stringify(node.toJSON());
+
+// A text edit can be inside a list, a table cell, or one of several blocks
+// made from a single line with a picture. Locate it within that token only.
+// An apparent match may be in markup or a URL. Always verify the result.
+function inlineEdit(before: Node, after: Node, pieces: SourcePiece[]) {
+  const start = before.content.findDiffStart(after.content);
+  const end = before.content.findDiffEnd(after.content);
+  if (start === null || !end) return;
+  const overlap = Math.max(0, start - Math.min(end.a, end.b));
+  const old = before.resolve(start);
+  const next = after.resolve(start);
   if (
-    last?.type.name === "paragraph" &&
-    !last.content.size &&
+    !old.parent.inlineContent ||
+    !next.parent.inlineContent ||
+    end.a + overlap > old.end() ||
+    end.b + overlap > next.end()
+  )
+    return;
+  const piece = pieces.find(
+    (p) => p.from <= old.index(0) && p.to > old.index(0),
+  );
+  if (!piece) return;
+  const a = end.a + overlap - old.start();
+  const b = end.b + overlap - next.start();
+  const text = old.parent.textBetween(0, old.parent.content.size, "", "\n");
+  const from = old.parentOffset;
+  let first = from;
+  while (first && !/\s/.test(text[first - 1])) first--;
+  const left = text.slice(first, from);
+  const right = /^\S*/.exec(text.slice(a))?.[0] ?? "";
+  const target = left + text.slice(from, a) + right;
+  if (!target) return;
+  const insert = next.parent.textBetween(next.parentOffset, b, "", "\n");
+  const { raw } = piece;
+  // Skip previous occurrences in the same token, e.g. repeated list items.
+  const prefix = before.textBetween(
+    before.resolve(start).posAtIndex(piece.from, 0),
+    start - left.length,
+    "\n",
+    "\n",
+  );
+  let pos = raw.indexOf(target);
+  for (
+    let i = prefix.indexOf(target);
+    i >= 0 && pos >= 0;
+    i = prefix.indexOf(target, i + target.length)
+  )
+    pos = raw.indexOf(target, pos + target.length);
+  if (pos < 0) return;
+  const at = pos + left.length;
+  const candidate = raw.slice(0, at) + insert + raw.slice(at + a - from);
+  const edited = pieces
+    .map((p) => (p === piece ? candidate : p.raw) + p.eol)
+    .join("");
+  if (after.type.schema.nodeFromJSON(storedDocument(edited)).eq(after))
+    return edited;
+}
+
+function encode(node: Node) {
+  if (blank(node)) return "";
+  // Under a paragraph, three hyphens are a literal signature line.
+  if (node.type.name === "horizontalRule") return "***";
+  return writeBlock(node.toJSON());
+}
+
+// A newly adjacent line can become a list continuation, a table row, a
+// setext underline, or part of an HTML block. Ask the actual reader if the
+// boundary survives. Two ordinary paragraph lines can share a token.
+function needsGap(previous: Piece, current: Piece) {
+  const left = previous.nodes.at(-1);
+  const right = current.nodes[0];
+  if (!left || !right || !previous.raw.trim() || !current.raw.trim())
+    return false;
+  const before = previous.raw.replace(/\r\n?/g, "\n");
+  const tokens = markdownBlocks(`${before}\n${current.raw}`);
+  if (
+    left.type.name === "paragraph" &&
+    right.type.name === "paragraph" &&
+    tokens[0]?.type !== "html"
+  )
+    return false;
+  return tokens[0]?.raw.length > before.length + 1;
+}
+
+export function descriptionBody(source: string, doc: Node) {
+  const { doc: parsed, pieces: ranges } = readStored(source);
+  const before = doc.type.schema.nodeFromJSON(parsed);
+  if (before.eq(doc)) return source;
+  if (
+    doc.lastChild &&
+    blank(doc.lastChild) &&
     doc.childCount > 1 &&
     doc.child(doc.childCount - 2).type.name !== "paragraph" &&
     before.lastChild?.type.name !== "paragraph"
   )
-    next.pop();
-  if (old.length === next.length && old.every((key, i) => key === next[i]))
-    return source;
-  // Stored text goes through both lexers. The second can split a checklist
-  // and its continuation into two blocks even without a blank line.
-  let original = sourceBlocks(source);
-  if (original && original.length < old.length)
-    original = sourceBlocks(source, true);
-  if (!original || original.length !== old.length)
-    return writeBack(source, doc.toJSON());
-
-  // Ambiguous repeated blank lines still have an unambiguous common prefix
-  // and suffix. Keep those even when the block diff refuses a move.
+    doc = doc.cut(0, doc.content.size - doc.lastChild.nodeSize);
+  const edit = inlineEdit(before, doc, ranges);
+  if (edit !== undefined) return edit;
+  const pieces = originalPieces(ranges, before);
+  const slots = pieces.flatMap((piece) =>
+    piece.nodes.map((node) => ({ node, piece: piece as Piece | undefined })),
+  );
+  const next = doc.children.flatMap(lines);
+  const old = slots.map(({ node }) => key(node));
+  const keys = next.map(key);
   let head = 0;
-  let to = old.length;
+  let to = slots.length;
   let end = next.length;
-  while (head < to && old[head] === next[head]) head++;
-  while (to > head && end > head && old[to - 1] === next[end - 1]) {
+  while (head < to && old[head] === keys[head]) head++;
+  if (head === to && head === end) return source;
+  while (to > head && end > head && old[to - 1] === keys[end - 1]) {
     to--;
     end--;
   }
-  const edits = changes(old, next) ?? [{ from: head, to, start: head, end }];
-  const result = original.map((text, index) => ({ text, index }));
+  // Repeated blank lines may be ambiguous. Even then the common prefix
+  // and suffix are certain.
+  const edits = changes(old, keys) ?? [{ from: head, to, start: head, end }];
   for (const edit of edits.reverse()) {
-    const added = doc.children.slice(edit.start, edit.end).map((node, i) => {
-      const raw = original[edit.from + i];
-      if (node.type.name === "paragraph" && !node.content.size) return "";
-      const encoded = serializeMarkdown({
-        type: "doc",
-        content: [node.toJSON()],
-      });
-      // The stored reader already treats single line feeds as hard breaks.
-      const text =
-        node.type.name === "paragraph"
-          ? encoded.replace(/\\\n/g, "\n")
-          : encoded;
-      if (raw && node.type.name === "taskList") {
-        const tick = publishChecks(raw, raw, text);
-        const item =
-          tick && doc.type.schema.nodeFromJSON(storedDocument(tick)).firstChild;
-        if (item && node.eq(item)) return tick;
+    const added = next.slice(edit.start, edit.end).map((node, i) => ({
+      node,
+      piece: edit.from + i < edit.to ? slots[edit.from + i].piece : undefined,
+    }));
+    slots.splice(edit.from, edit.to - edit.from, ...added);
+  }
+
+  const eol = /\r\n?|\n/.exec(source)?.[0] ?? "\n";
+  const result: Piece[] = [];
+  const original = new Map(pieces.map((piece, i) => [piece, i]));
+  let cursor = 0;
+  for (let i = 0; i < slots.length; ) {
+    const { piece } = slots[i];
+    const nodes = [slots[i++].node];
+    if (piece) {
+      // Invisible definitions and their original spacing stay in place.
+      while (cursor < pieces.length && pieces[cursor] !== piece) {
+        if (!pieces[cursor].nodes.length) result.push(pieces[cursor]);
+        cursor++;
       }
-      return text + (raw?.endsWith("\r") ? "\r" : "");
+      cursor++;
+      while (slots[i]?.piece === piece) nodes.push(slots[i++].node);
+      if (
+        piece.nodes.length === nodes.length &&
+        nodes.every((n, j) => n.eq(piece.nodes[j]))
+      ) {
+        result.push(piece);
+        continue;
+      }
+    }
+    const encoded = nodes.map(encode).join(eol);
+    const raw =
+      piece && nodes.length === 1 && nodes[0].type.name === "taskList"
+        ? publishChecks(piece.raw, piece.raw, encoded)
+        : undefined;
+    result.push({
+      nodes,
+      raw:
+        raw &&
+        doc.type.schema
+          .nodeFromJSON(storedDocument(raw))
+          .firstChild?.eq(nodes[0])
+          ? raw
+          : encoded,
+      eol: piece?.eol ?? eol,
     });
-    result.splice(
-      edit.from,
-      edit.to - edit.from,
-      ...added.map((text, i) => ({
-        text,
-        index: edit.from + i < edit.to ? edit.from + i : -1,
-      })),
-    );
   }
-  // A line after a list or a table would be swallowed as another item or
-  // cell. Preserve a new paragraph boundary when leaving either block.
-  for (let i = result.length - 1; i > 0; i--) {
-    const previous = doc.child(i - 1).type;
-    const index = result[i - 1].index;
-    if (
-      index >= 0 &&
-      result[i].index === index + 1 &&
-      before.child(index).type === previous &&
-      before.child(index + 1).type === doc.child(i).type
-    )
-      continue;
-    if (
-      result[i].text &&
-      doc.child(i).type.name === "paragraph" &&
-      (previous.isInGroup("list") ||
-        previous.name === "table" ||
-        previous.name === "blockquote")
-    )
-      result.splice(i, 0, { text: "", index: -1 });
-  }
-  return (
-    result.map((block) => block.text).join("\n") +
-    (source.endsWith("\n") && result.length ? "\n" : "")
-  );
+  result.push(...pieces.slice(cursor).filter((p) => !p.nodes.length));
+
+  return result
+    .map((piece, i) => {
+      const { raw, eol: ending } = piece;
+      const previous = result[i - 1];
+      const index = original.get(piece);
+      const adjacent = index !== undefined && pieces[index - 1] === previous;
+      const separate = previous && !adjacent && needsGap(previous, piece);
+      const suffix =
+        i < result.length - 1
+          ? ending || eol
+          : (/(?:\r\n?|\n)$/.exec(source)?.[0] ?? "");
+      return (separate ? eol : "") + raw + suffix;
+    })
+    .join("");
 }
 
 export const descriptionFormat = {

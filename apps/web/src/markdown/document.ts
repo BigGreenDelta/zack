@@ -96,7 +96,7 @@ export function readStored(source: string) {
       continue;
     }
     const context =
-      definitions && raw.includes("[") ? raw + "\n\n" + definitions : raw;
+      definitions && raw.includes("[") ? `${raw}\n\n${definitions}` : raw;
     const blocks = parseMarkdown(context, reader).content ?? [];
     if (token.type === "list") {
       const items = blocks.flatMap((block) => block.content ?? []);
