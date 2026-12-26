@@ -40,6 +40,33 @@ function makeEvent(overrides: Partial<HistoryEvent>): HistoryEvent {
 }
 
 suite("history describe", () => {
+  it("links published drafts to the page or task", () => {
+    const op = "draft.publish";
+    expect(
+      describeHistory(
+        makeEvent({
+          op,
+          entity: "doc",
+          after: { slug: "plan", title: "Plan" },
+        }),
+        emptyLookup,
+        "en",
+      ),
+    ).toMatchObject({
+      text: expect.stringContaining("published"),
+      target: { to: "doc", slug: "plan" },
+    });
+    expect(
+      describeHistory(
+        makeEvent({ op, entity: "task", after: { num: 3 } }),
+        emptyLookup,
+        "en",
+      ),
+    ).toMatchObject({
+      text: expect.stringContaining("published"),
+      target: { to: "task", num: 3 },
+    });
+  });
   it("quotes the first non-empty line and truncates cleanly", () => {
     expect(excerpt("\n\n  Erste Zeile\nZweite Zeile", undefined, "de")).toBe(
       "„Erste Zeile“",

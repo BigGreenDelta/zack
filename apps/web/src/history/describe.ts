@@ -701,6 +701,16 @@ export function describe(
           : undefined,
       };
     }
+    case "draft.publish":
+      if (event.entity === "task")
+        return task(t("publish.historyTask", { ref }));
+      return {
+        text: t("publish.historyPage", { title: quote(row.title) }),
+        target:
+          typeof row.slug === "string"
+            ? { to: "doc", slug: row.slug }
+            : undefined,
+      };
     case "doc.create":
     case "doc.update":
     case "doc.edit":

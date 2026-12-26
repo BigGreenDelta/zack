@@ -1,4 +1,7 @@
 {
+  "publish.historyTask": { "en": "published the description of {ref}", "de": "hat die Beschreibung von {ref} veröffentlicht" },
+  "publish.historyPage": { "en": "published {title}", "de": "hat {title} veröffentlicht" },
+  "publish.missing": { "en": "This page is no longer available.", "de": "Diese Seite ist nicht mehr verfügbar." },
   "publish.empty": { "en": "No text has been published yet.", "de": "Noch kein Text veröffentlicht." },
   "publish.revoked": { "en": "Edit access ended. Copy your unsaved text before leaving.", "de": "Du kannst nicht mehr bearbeiten. Kopiere deinen ungespeicherten Text, bevor du die Seite verlässt." },
   "publish.status": {

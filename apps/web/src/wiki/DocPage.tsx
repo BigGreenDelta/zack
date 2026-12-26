@@ -542,6 +542,14 @@ function DocView({
     },
   });
 
+  const marked = draft.snapshot?.draft?.firstPublication;
+  const lastMark = useRef(marked);
+  useEffect(() => {
+    if (lastMark.current === marked) return;
+    lastMark.current = marked;
+    void client.invalidateQueries({ queryKey: opKey("doc.list") });
+  }, [client, marked]);
+
   const node = findNode(sections, slug);
   const newSubpage = useCallback(
     async (editor?: Editor) => {

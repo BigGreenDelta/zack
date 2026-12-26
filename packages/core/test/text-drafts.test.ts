@@ -141,6 +141,43 @@ const start = async (
   return result.draft;
 };
 
+it("marks drafts only in editors' trees and sends marker changes in deltas", async () => {
+  const target = await page("tree-marker", "");
+  await access("edit");
+  const tree = (actor: Actor, known?: string) =>
+    callOp(as(actor), "doc.tree", { known });
+  const initial = await tree(person);
+  const saved = await callOp(as(owner), "draft.save", {
+    ...target,
+    firstPublication: true,
+    text: "Hidden",
+    replaces: "",
+    revision: null,
+  });
+  const marker = await tree(person, initial.stamp);
+  expect(
+    (marker.changed ?? marker.pages)?.find((row) => row.id === target.id)
+      ?.sharedDraft,
+  ).toBe("first");
+  expect(JSON.stringify(marker)).not.toContain("Hidden");
+  await access("view");
+  const lost = await tree(person, marker.stamp);
+  expect(
+    (lost.changed ?? lost.pages)?.find((row) => row.id === target.id),
+  ).not.toHaveProperty("sharedDraft");
+  expect(
+    (await tree(agent)).pages?.find((row) => row.id === target.id),
+  ).not.toHaveProperty("sharedDraft");
+  if (!saved.draft) throw new Error("Expected draft");
+  await callOp(as(owner), "draft.publish", {
+    ...target,
+    revision: saved.draft.revision,
+  });
+  expect(
+    (await tree(owner)).pages?.find((row) => row.id === target.id),
+  ).not.toHaveProperty("sharedDraft");
+});
+
 it("never sends a draft to viewers, ordinary agent reads, history, links or search", async () => {
   const slug = "private-edit";
   const target = await page(slug);

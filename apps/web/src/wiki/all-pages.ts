@@ -40,7 +40,8 @@ const listQuery = (show: Show) =>
 const pagesOf = (list: PageList) => list.pages;
 
 /** The page tree: published pages, neither archived nor faded. */
-export const docsQuery = listQuery("pages");
+// A draft on another page deliberately sends no workspace event.
+export const docsQuery = { ...listQuery("pages"), refetchInterval: 30_000 };
 /** The archived pages, for "Archiv (n)". */
 export const archiveQuery = listQuery("archived");
 /** Drafts, faded pages and pages to check, for "Ruhend & Verblasst". */
