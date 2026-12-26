@@ -8,7 +8,7 @@ import { SlashCommand } from "./SlashMenu";
 
 it("dismisses the slash menu before Escape can blur the text", () => {
   const slash = SlashCommand({ upload: vi.fn() }, translator("en"), () => "en");
-  const plugins = slash.config.addProseMirrorPlugins!.call({
+  const plugins = slash.config.addProseMirrorPlugins?.call({
     editor: { isEditable: true, view: { composing: false } },
   } as never);
   const view = {
@@ -20,9 +20,10 @@ it("dismisses the slash menu before Escape can blur the text", () => {
       view.state = view.state.apply(tr);
     },
   };
-  const menu = plugins[0];
-  const escape = () =>
-    menu.props.handleDOMEvents!.keydown!.call(
+  const menu = plugins?.[0];
+  if (!menu) throw new Error("Missing slash plugin");
+  const dismissMenu = () =>
+    menu.props.handleDOMEvents?.keydown?.call(
       menu,
       view as EditorView,
       {
@@ -32,9 +33,9 @@ it("dismisses the slash menu before Escape can blur the text", () => {
       } as unknown as KeyboardEvent,
     );
   view.dispatch(view.state.tr.insertText("/"));
-  expect(escape()).toBe(true);
+  expect(dismissMenu()).toBe(true);
   expect(menu.getState(view.state).active).toBe(false);
   view.dispatch(view.state.tr.insertText("a"));
   expect(view.state.doc.textContent).toBe("/a");
-  expect(escape()).toBe(false);
+  expect(dismissMenu()).toBe(false);
 });

@@ -402,7 +402,8 @@ export function SlashCommand(
       slash.props.handleDOMEvents = {
         keydown(view, event) {
           if (event.key !== "Escape") return false;
-          if (!slash.props.handleKeyDown?.call(slash, view, event)) return false;
+          if (!slash.props.handleKeyDown?.call(slash, view, event))
+            return false;
           event.preventDefault();
           event.stopPropagation();
           return true;
