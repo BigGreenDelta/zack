@@ -22,7 +22,11 @@ export function cardChanged(ctx: RunContext, who: string | null) {
 }
 
 /** An ordinary notice, once per idle spell. Only published titles go in it. */
-export async function remindDrafts(ctx: RunContext, wiki: boolean) {
+export async function remindDrafts(
+  ctx: RunContext,
+  wiki: boolean,
+  closingTask?: string,
+) {
   const { db } = ctx;
   const due = await db
     .select({
@@ -40,8 +44,13 @@ export async function remindDrafts(ctx: RunContext, wiki: boolean) {
     .leftJoin(s.task, eq(s.task.id, d.taskId))
     .where(
       and(
-        isNull(d.remindedAt),
-        lte(d.changedAt, new Date(ctx.now.getTime() - 86400000).toISOString()),
+        closingTask ? undefined : isNull(d.remindedAt),
+        closingTask
+          ? eq(d.taskId, closingTask)
+          : lte(
+              d.changedAt,
+              new Date(ctx.now.getTime() - 86400000).toISOString(),
+            ),
         isNull(s.actor.disabledAt),
         isNull(s.doc.archivedAt),
       ),
@@ -59,17 +68,28 @@ export async function remindDrafts(ctx: RunContext, wiki: boolean) {
       continue;
     const lang = await languageOfActor(db, who);
     const at = ctx.now.toISOString();
-    await db.insert(s.inboxItem).values({
-      id,
-      actorId: who,
-      createdAt: at,
-      kind: "notice",
-      taskId,
-      title: t(lang, "serverInbox.draftReminder", {
-        title: title ?? (num ? `Z-${num}` : t(lang, "agentRules.title")),
-      }),
-      meta: { kind: "text_draft", docId },
-    });
+    await db
+      .insert(s.inboxItem)
+      .values({
+        id,
+        actorId: who,
+        createdAt: at,
+        kind: "notice",
+        taskId,
+        title: t(lang, "serverInbox.draftReminder", {
+          title: title ?? (num ? `Z-${num}` : t(lang, "agentRules.title")),
+        }),
+        meta: { kind: "text_draft", docId },
+      })
+      .onConflictDoUpdate({
+        target: s.inboxItem.id,
+        set: {
+          createdAt: at,
+          clearedAt: null,
+          snoozedUntil: null,
+          action: null,
+        },
+      });
     await db.update(d).set({ remindedAt: at }).where(eq(d.id, id));
     cardChanged(ctx, who);
     count++;

@@ -689,3 +689,105 @@ it("clears a draft on typing back or when publication catches up", async () => {
   });
   expect((await callOp(as(owner), "draft.get", target)).draft).toBeNull();
 });
+
+it.each(["done", "approve"] as const)(
+  "publishes the description in one task event on %s",
+  async (action) => {
+    await access("edit");
+    const task = await callOp(as(owner), "task.create", {
+      title: action,
+      project: "open",
+      body: "First\n\nLast",
+      status: action === "approve" ? "draft" : "todo",
+    });
+    const target = { kind: "task" as const, id: task.id };
+    const draft = await start(target, "Edited\n\nLast", undefined, person);
+    const bus = new EventBus();
+    const liveEvents: { entity: string; id: string }[] = [];
+    bus.subscribe((e) => liveEvents.push(e));
+    action === "done"
+      ? await invokeOpWithEvents(as(owner, { bus }), "task.status", {
+          id: task.num,
+          status: "done",
+        })
+      : await invokeOpWithEvents(as(owner, { bus }), "task.approve", {
+          id: task.num,
+        });
+    expect(
+      liveEvents.filter((e) => e.entity === "task" && e.id === task.id),
+    ).toHaveLength(1);
+    const history = await callOp(as(owner), "history.list", {
+      entityId: task.id,
+    });
+    expect(history).toHaveLength(2);
+    expect(await callOp(as(owner), "draft.get", target)).toEqual({
+      published: draft.text,
+      draft: null,
+    });
+    expect(
+      await callOp(as(agent), "task.get", { id: task.num }),
+    ).not.toHaveProperty("draftNotice");
+  },
+);
+
+it("keeps an agent-closed description private and immediately reminds its editor", async () => {
+  await access("edit");
+  const task = await callOp(as(owner), "task.create", {
+    title: "Verify",
+    project: "open",
+    assignee: agent.handle,
+    body: "First\n\nLast",
+  });
+  const target = { kind: "task" as const, id: task.id };
+  const draft = await start(target, "Pending", undefined, person);
+  const bus = new EventBus();
+  const live: unknown[] = [];
+  bus.subscribe((e) => live.push(e));
+  const result = await invokeOpWithEvents(as(agent, { bus }), "task.status", {
+    id: task.num,
+    status: "done",
+    note: "All tests passed.",
+  });
+  expect(result.data).toMatchObject({ status: "done", body: "First\n\nLast" });
+  expect(JSON.stringify(result)).not.toContain("Pending");
+  expect(live).toContainEqual(
+    expect.objectContaining({ op: "inbox.changed", audience: [person.id] }),
+  );
+  expect(
+    (await callOp(as(person), "inbox.list", {})).filter(
+      (c) => c.id === draft.id,
+    ),
+  ).toHaveLength(1);
+  expect(await callOp(as(owner), "draft.get", target)).toMatchObject({
+    draft: { text: "Pending" },
+  });
+  expect(await callOp(as(agent), "task.get", { id: task.num })).toMatchObject({
+    draftNotice: expect.stringContaining("@pia"),
+  });
+});
+
+it("does not overwrite a clash on close or publish when trashing or rejecting", async () => {
+  for (const proposed of [false, true]) {
+    const task = await callOp(as(owner), "task.create", {
+      title: "Park",
+      project: "open",
+      status: proposed ? "draft" : "todo",
+      body: "First\n\nLast",
+    });
+    const target = { kind: "task" as const, id: task.id };
+    await start(target, "Pending");
+    const id = task.num;
+    await callOp(as(owner), "task.update", { id, body: "Published" });
+    await expect(
+      proposed
+        ? callOp(as(owner), "task.approve", { id })
+        : callOp(as(owner), "task.status", { id, status: "done" }),
+    ).rejects.toMatchObject({ code: "conflict" });
+    if (proposed) await callOp(as(owner), "task.reject", { id });
+    else await callOp(as(owner), "task.status", { id, status: "trash" });
+    expect(await callOp(as(owner), "draft.get", target)).toMatchObject({
+      published: "Published",
+      draft: { text: "Pending", clash: true },
+    });
+  }
+});
