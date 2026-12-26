@@ -196,6 +196,12 @@ describe("wiki markdown: an edit rewrites only the blocks it touched", () => {
     expect(writeBack(agent, doc)).toBe(agent);
   });
 
+  it("keeps an empty task in a list before another paragraph", () => {
+    const original = "Top\n\n- [ ] first\n- [ ] \n\nEnd";
+    const edited = original.replace("End", "Last");
+    expect(writeBack(original, parseMarkdown(edited))).toBe(edited);
+  });
+
   it("keeps a space typed at the end of someone else's list", () => {
     const original = "Top\n\n- in progress ";
     expect(writeBack(original, parseMarkdown("New\n\n- in progress"))).toBe(
@@ -382,4 +388,27 @@ describe("what a page may load or open", () => {
       expect(allowedHref(href)).toBe(false);
     expect(html("[klick](javascript:alert(1))")).not.toContain("javascript:");
   });
+});
+
+it.each([
+  "Top\n\n- a\n- Mid\\\n\n- c\n\nEnd",
+  "Top\n\n&nbsp;\n\n- a\n- Mid\n\nEnd",
+])(
+  "retains another writer's raw markers while editing an item in %s",
+  (original) => {
+    const edited = original.replace("- a", "- a fern");
+    const normalized = serializeMarkdown(parseMarkdown(original));
+    expect(writeBack(original, parseMarkdown(edited), normalized)).toBe(edited);
+  },
+);
+
+it("can serialize an unfinished numbered item before the next item", () => {
+  const original = "1. first\n2. middle\n3. \n4. last";
+  expect(roundTrip(original)).toBe(original);
+});
+
+it("still drops the editor's trailing empty line when preserving raw blocks", () => {
+  const original = "Top\n\nEnd\n\n&nbsp;";
+  const edited = parseMarkdown(original.replace("Top", "First"));
+  expect(writeBack(original, edited, roundTrip(original))).toBe("First\n\nEnd");
 });

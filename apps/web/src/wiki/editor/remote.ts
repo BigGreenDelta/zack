@@ -1,40 +1,199 @@
-import { Fragment, type Node } from "@tiptap/pm/model";
-import type { EditorState, Transaction } from "@tiptap/pm/state";
+import type { Node, ResolvedPos } from "@tiptap/pm/model";
+import {
+  type EditorState,
+  TextSelection,
+  type Transaction,
+} from "@tiptap/pm/state";
 import { changes } from "@zack/core/merge-markdown";
-import { parseMarkdown, serializeMarkdown } from "./extensions";
+import { parseMarkdown } from "./extensions";
 
-const blanks = (doc: Node) =>
-  doc.children.filter((child) => child.isTextblock && !child.content.size)
-    .length;
+function lines(doc: Node) {
+  const result: { node: Node; pos: number; key: string; empty: boolean }[] = [];
+  doc.descendants((node, pos) => {
+    if (!node.isTextblock && !node.isLeaf) return true;
+    const parent = doc.resolve(pos);
+    let kind = node.type.name;
+    for (let d = parent.depth; d; d--)
+      kind = `${parent.node(d).type.name}/${kind}`;
+    const text = node
+      .textBetween(0, node.content.size, "", "\n")
+      .replace(/ +$/, "");
+    result.push({
+      node,
+      pos,
+      key: `${kind}:${text}`,
+      empty: node.isTextblock && !text,
+    });
+    return false;
+  });
+  return result;
+}
 
-/** Enter can leave a line or break that Markdown cannot represent. Keep
- * the active block if reading it back explains the entire difference. */
-export function keepTypingLine({ doc, selection }: EditorState, next: Node) {
-  const { $head } = selection;
-  const line = $head.parent;
-  if (!line.isTextblock) return next;
-  if ($head.depth > 1 || line.content.size) {
-    const block = $head.node(1);
-    if (next.children.some((child) => child.eq(block))) return next;
-    const text = serializeMarkdown({ type: "doc", content: [block.toJSON()] });
-    const read = doc.type.schema.nodeFromJSON(parseMarkdown(text));
-    if (read.childCount !== 1) return next;
-    const matches = next.children.filter((child) => child.eq(read.child(0)));
-    if (matches.length !== 1) return next;
-    return next.copy(
-      next.content.replaceChild(next.children.indexOf(matches[0]), block),
-    );
+/** Match the same occurrence, including its enclosing list/quote/etc.
+ * A blank only has an identity within the same run between the same neighbours. */
+function locate(before: Lines, after: Lines, i: number) {
+  function occurrence(i: number) {
+    if (i < 0) return -1;
+    if (i === before.length) return after.length;
+    const matches = (line: (typeof before)[number]) =>
+      line.key === before[i].key;
+    const old = before.filter(matches);
+    const found = after.filter(matches);
+    return old.length === found.length
+      ? after.indexOf(found[old.indexOf(before[i])])
+      : null;
   }
-  // A top-level empty line may disappear altogether. Follow its next neighbour.
-  if (doc.childCount === 1 || blanks(next) >= blanks(doc)) return next;
-  const index = $head.index(0);
-  const following = doc.maybeChild(index + 1);
-  const anchor = following
-    ? next.children.findIndex((child) => child.eq(following))
-    : next.childCount;
-  const content = [...next.children];
-  content.splice(anchor < 0 ? index : anchor, 0, line);
-  return next.copy(Fragment.from(content));
+  if (!before[i].empty) return occurrence(i);
+  let left = i - 1;
+  let right = i + 1;
+  while (before[left]?.empty) left--;
+  while (before[right]?.empty) right++;
+  const start = occurrence(left);
+  const end = occurrence(right);
+  if (start === null || end === null || end - start !== right - left)
+    return null;
+  for (let k = 1; k < right - left; k++)
+    if (before[left + k].key !== after[start + k].key) return null;
+  return start + i - left;
+}
+
+type Lines = ReturnType<typeof lines>;
+
+// Readers follow a replacement at their old offset. A deletion puts the
+// cursor at the start of the next line, or at the end of the document.
+function replacement(before: Lines, after: Lines, i: number, offset: number) {
+  // A reader can also follow a paragraph that changed its enclosing kind.
+  const keys = (list: Lines) =>
+    list.map((line) => line.node.textContent || line.key);
+  let ranges = changes(keys(before), keys(after));
+  if (!ranges && !before[i].empty && after.some((line) => !line.empty)) {
+    // Placeholder counts can differ between the screen and Markdown.
+    const current = before[i];
+    before = before.filter((line) => !line.empty);
+    after = after.filter((line) => !line.empty);
+    i = before.indexOf(current);
+    ranges = changes(keys(before), keys(after));
+  }
+  let index = i;
+  for (const { from, to, start, end } of ranges ?? []) {
+    if (i < from) break;
+    if (i < to) {
+      if (start === end) {
+        index = start;
+        offset = start < after.length ? 0 : Infinity;
+      } else index = Math.min(start + i - from, end - 1);
+      break;
+    }
+    index = end + i - to;
+  }
+  const line = after[Math.min(index, after.length - 1)];
+  if (!line?.node.isTextblock) return line?.pos ?? 0;
+  return line.pos + 1 + Math.min(offset, line.node.content.size);
+}
+
+const trim = (line: Node) =>
+  line.content.cut(
+    0,
+    line.content.size - (line.lastChild?.text?.match(/ +$/)?.[0].length ?? 0),
+  );
+
+function follow(state: EditorState, next: Node, original?: string) {
+  const before = lines(state.doc);
+  const after = lines(next);
+  let agreed: Lines | undefined;
+  let shift = 0;
+  let previous = -1;
+  function endpoint(pos: ResolvedPos) {
+    const i = before.findIndex((line) => line.pos === pos.before());
+    const j = locate(before, after, i);
+    const target = j === null ? null : after[j];
+    // A reader follows even a whitespace-only edit. Only restore the
+    // screen's whitespace if this writer changed the line.
+    if (original !== undefined && !target?.node.eq(pos.parent)) {
+      agreed ??= lines(state.schema.nodeFromJSON(parseMarkdown(original)));
+      const old = locate(before, agreed, i);
+      if (old !== null && agreed[old].node.eq(pos.parent))
+        return replacement(before, after, i, pos.parentOffset) + shift;
+    }
+    if (
+      target &&
+      target.pos > previous &&
+      target.node.sameMarkup(pos.parent) &&
+      trim(target.node).eq(trim(pos.parent))
+    ) {
+      const start = target.pos + shift;
+      previous = target.pos;
+      if (!target.node.eq(pos.parent)) {
+        next = next.replace(
+          start,
+          start + target.node.nodeSize,
+          state.doc.slice(pos.before(), pos.after()),
+        );
+        shift += pos.parent.nodeSize - target.node.nodeSize;
+      }
+      return start + 1 + pos.parentOffset;
+    }
+
+    return null;
+  }
+  const { $from, $to, anchor, head } = state.selection;
+  if (
+    !(state.selection instanceof TextSelection) ||
+    !$from.parent.isTextblock ||
+    !$to.parent.isTextblock
+  )
+    return null;
+  const from = endpoint($from);
+  if (from === null) return null;
+  const to = $from.sameParent($to)
+    ? Math.min(from + $to.pos - $from.pos, next.resolve(from).end())
+    : endpoint($to);
+  if (to === null || to < from) return null;
+  return {
+    next,
+    anchor: anchor <= head ? from : to,
+    head: anchor <= head ? to : from,
+  };
+}
+
+/** null means leave the screen alone until the selection can be located. */
+export function remoteTransaction(
+  state: EditorState,
+  parsed: Node,
+  focused: boolean,
+  original?: string,
+) {
+  const tr = state.tr;
+  if (state.doc.eq(parsed)) return tr;
+  const selection = focused ? follow(state, parsed, original) : null;
+  if (focused && !selection) return null;
+  const next = selection?.next ?? parsed;
+  const current = state.doc;
+  const start = current.content.findDiffStart(next.content);
+  if (start === null) return tr;
+  const end = current.content.findDiffEnd(next.content);
+  let endA = end?.a ?? current.content.size;
+  let endB = end?.b ?? next.content.size;
+  const overlap = start - Math.min(endA, endB);
+  if (overlap > 0) {
+    endA += overlap;
+    endB += overlap;
+  }
+  if (!applyBlocks(tr, next)) tr.replace(start, endA, next.slice(start, endB));
+  if (!tr.doc.eq(next)) return null;
+  if (selection) {
+    tr.setSelection(
+      TextSelection.between(
+        tr.doc.resolve(selection.anchor),
+        tr.doc.resolve(selection.head),
+      ),
+    );
+    if (state.storedMarks) tr.setStoredMarks(state.storedMarks);
+  }
+  return tr
+    .setMeta("addToHistory", false)
+    .setMeta("preventUpdate", true)
+    .setMeta("remoteText", true);
 }
 
 /** Keep unchanged blocks between edits out of the replacement, so the

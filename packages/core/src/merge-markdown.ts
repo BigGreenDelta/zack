@@ -1,4 +1,4 @@
-import { Marked } from "marked";
+import { Marked, type Tokens } from "marked";
 
 // The same GFM lexer used by wikiLinks and the editor, without a DOM.
 const reader = new Marked({ gfm: true });
@@ -7,7 +7,11 @@ type Range = { from: number; to: number; start: number; end: number };
 
 /** Match surviving blocks in order. Moves and ambiguous repeated lines do
  * not have a safe interpretation without persistent block identities. */
-export function changes(before: string[], after: string[]): Range[] | null {
+export function changes(
+  before: string[],
+  after: string[],
+  separator?: string,
+): Range[] | null {
   const positions = new Map<string, number[]>();
   before.forEach((key, i) => {
     const list = positions.get(key) ?? [];
@@ -22,6 +26,7 @@ export function changes(before: string[], after: string[]): Range[] | null {
     let to = before.length;
     if (end < after.length) {
       const key = after[end];
+      if (key === separator) continue;
       const list = positions.get(key);
       if (!list) continue;
       const index = seen.get(key) ?? 0;
@@ -44,6 +49,16 @@ export function restoreListSpace(
   tokens: { type: string; raw: string }[],
   source: string,
 ) {
+  // Inside a page the lexer puts the last item's spaces in the gap
+  // before the next block. A task marker needs that space to stay a task.
+  for (let i = 1; i < tokens.length; i++) {
+    if (tokens[i - 1].type !== "list" || tokens[i].type !== "space") continue;
+    const spaces = tokens[i].raw.match(/^ +/)?.[0];
+    if (spaces) {
+      tokens[i - 1].raw += spaces;
+      tokens[i].raw = tokens[i].raw.slice(spaces.length);
+    }
+  }
   const last = tokens.at(-1);
   if (
     last?.type === "list" &&
@@ -51,9 +66,7 @@ export function restoreListSpace(
     last.raw.endsWith("\n")
   ) {
     last.raw = `${last.raw.slice(0, -1)} `;
-    return " ";
   }
-  return "";
 }
 
 type Block = { text: string; gap: string; item: boolean };
@@ -68,28 +81,53 @@ function blocks(source: string) {
       gap += token.raw;
       continue;
     }
-    const raw = token.raw.replace(/\n+$/, "");
-    // Only split flat, single-line items. Continuations, nested lists and
-    // indented code belong to their enclosing list.
-    const lines = raw.split("\n");
-    const item =
-      token.type === "list" &&
-      lines.every((line) => /^(?:[-+*]|\d+[.)])\s/.test(line));
-    for (const text of item ? lines : [raw]) {
+    // Use the lexer's top-level item boundaries. A hard break, continuation
+    // or nested list belongs to its item, not to the other items in the list.
+    const item = token.type === "list";
+    const parts = item ? (token as Tokens.List).items : [token];
+    let at = 0;
+    for (const part of parts) {
+      const raw = part === parts.at(-1) ? token.raw.slice(at) : part.raw;
+      if (!token.raw.startsWith(raw, at)) return null;
+      at += raw.length;
+      const text = raw.replace(part === parts.at(-1) ? /\n+$/ : /\n$/, "");
       result.push({ text, gap, item });
-      gap = "\n";
+      gap = raw.slice(text.length);
     }
-    gap = token.raw.slice(raw.length);
   }
   return { list: result, leading: result[0]?.gap ?? "", trailing: gap };
 }
 
-const key = (block: Block) => block.text;
+const blank = "&nbsp;";
+const placeholder = (block: Block) =>
+  block.text === blank ||
+  (block.item && /^(?:[*+-]|\d+[.)])(?: +\[[ xX]\])? *$/.test(block.text));
 type Edit = { from: number; to: number; add: Block[] };
 
 function edits(base: Block[], next: Block[]) {
-  const ranges = changes(base.map(key), next.map(key));
+  // Empty paragraphs and unfinished list items can occur in several
+  // places. Match their neighbours before matching the blanks.
+  const key = (block: Block) => (placeholder(block) ? blank : block.text);
+  const ranges = changes(base.map(key), next.map(key), blank);
   return ranges?.flatMap(({ from, to, start, end }): Edit[] => {
+    while (
+      from < to &&
+      start < end &&
+      placeholder(base[from]) &&
+      base[from].text === next[start].text
+    ) {
+      from++;
+      start++;
+    }
+    while (
+      from < to &&
+      start < end &&
+      placeholder(base[to - 1]) &&
+      base[to - 1].text === next[end - 1].text
+    ) {
+      to--;
+      end--;
+    }
     const add = next.slice(start, end);
     // A shared change beside a different change should only appear once.
     if (!add.length)
@@ -99,11 +137,17 @@ function edits(base: Block[], next: Block[]) {
         add: [],
       }));
     if (to - from === add.length)
-      return add.map((block, i) => ({
-        from: from + i,
-        to: from + i + 1,
-        add: [block],
-      }));
+      return add.flatMap((block, i) => {
+        const old = base[from + i];
+        // A round trip can trim the last item while editing another one.
+        if (
+          old.item &&
+          block.item &&
+          old.text.replace(/ +$/, "") === block.text
+        )
+          return [];
+        return [{ from: from + i, to: from + i + 1, add: [block] }];
+      });
     return [{ from, to, add }];
   });
 }
@@ -136,10 +180,13 @@ export function mergeMarkdown(
       })
     : right;
 
-  // Stable sort puts both insertions before a replacement at their boundary,
-  // with the server's insertion first. Never guess at partial overlaps.
+  // Keep a continuation (e.g. the next list item) against its preceding
+  // block. Otherwise use server-first order for simultaneous insertions.
   const sorted = [...incoming, ...left].sort(
-    (a, b) => a.from - b.from || a.to - b.to,
+    (a, b) =>
+      a.from - b.from ||
+      a.to - b.to ||
+      Number(b.add[0]?.gap === "\n") - Number(a.add[0]?.gap === "\n"),
   );
   const output: Block[] = [];
   let at = 0;
@@ -156,7 +203,7 @@ export function mergeMarkdown(
     )
       continue;
     if (from < at || add.some((block) => added.has(block.text))) return null;
-    for (const block of add) added.add(block.text);
+    for (const block of add) if (!placeholder(block)) added.add(block.text);
     output.push(...original.list.slice(at, from), ...add);
     at = to;
     last = edit;
@@ -180,8 +227,8 @@ export function mergeMarkdown(
     output
       .map((block, i) => {
         if (!i) return block.text;
-        const gap = block.item && output[i - 1].item ? "\n" : "\n\n";
-        return (block.gap || gap) + block.text;
+        if (block.item && output[i - 1].item) return `\n${block.text}`;
+        return (block.gap || "\n\n") + block.text;
       })
       .join("") +
     trailing;
