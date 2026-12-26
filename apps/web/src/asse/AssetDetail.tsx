@@ -187,17 +187,15 @@ function Detail({
                 )}
               </dl>
             )}
-            <section>
-              <Heading>{t("errors.fieldIdeaNotes")}</Heading>
-              <NoteText
-                kind="asset"
-                id={asset.id}
-                text={asset.notes}
-                label={t("errors.fieldIdeaNotes")}
-                placeholder={t("publish.notesPlaceholder")}
-                readOnly={!!asset.archivedAt}
-              />
-            </section>
+            <NoteText
+              heading={<Heading>{t("errors.fieldIdeaNotes")}</Heading>}
+              kind="asset"
+              id={asset.id}
+              text={asset.notes}
+              label={t("errors.fieldIdeaNotes")}
+              placeholder={t("publish.notesPlaceholder")}
+              readOnly={!!asset.archivedAt}
+            />
             {asset.kind === "produkt" && <Metrics asset={asset} />}
             <section>
               <Heading

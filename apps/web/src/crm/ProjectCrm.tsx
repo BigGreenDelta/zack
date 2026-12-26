@@ -8,7 +8,7 @@ import {
   useRef,
   useState,
 } from "react";
-import { TextMark, useNewNotes } from "../drafts/NoteText";
+import { MarkedTitle, useNewNotes } from "../drafts/NoteText";
 import { useRights } from "../groups/rights";
 import { useLanguage } from "../i18n";
 import { useActors, useMe } from "../shell/data";
@@ -393,10 +393,12 @@ function ContactTable({
                   <button
                     type="button"
                     onClick={() => onOpen(contact.id)}
-                    className="block max-w-full truncate text-left text-body font-medium text-text outline-none after:absolute after:inset-0 after:rounded-control focus-visible:after:outline-2 focus-visible:after:outline-strom"
+                    className="block max-w-full text-left text-body font-medium text-text outline-none after:absolute after:inset-0 after:rounded-control focus-visible:after:outline-2 focus-visible:after:outline-strom"
                   >
-                    {contact.name}
-                    <TextMark show={contact.sharedDraft} />
+                    <MarkedTitle
+                      title={contact.name}
+                      show={contact.sharedDraft}
+                    />
                   </button>
                   {(contact.company || contact.role) && (
                     <p

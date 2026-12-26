@@ -1,5 +1,12 @@
 import { useQuery } from "@tanstack/react-query";
-import { lazy, type Ref, Suspense, useMemo, useState } from "react";
+import {
+  lazy,
+  type ReactNode,
+  type Ref,
+  Suspense,
+  useMemo,
+  useState,
+} from "react";
 import { useT } from "../i18n";
 import { ApiError, opQuery } from "../lib/api";
 import { StoredText } from "../markdown/StoredText";
@@ -39,12 +46,14 @@ export function NoteText({
   placeholder,
   ref,
   readOnly,
+  heading,
 }: Labels & {
   kind: Exclude<Target["kind"], "page" | "task" | "rules">;
   id: string;
   text: string | null;
   ref?: Ref<Flush>;
   readOnly?: boolean;
+  heading?: ReactNode;
 }) {
   const target = { kind, id };
   const { data, error } = useQuery({
@@ -57,14 +66,23 @@ export function NoteText({
     () => ({ bodyMd: published, updatedAt: "" }),
     [published],
   );
-  const reader = text ? <StoredText>{text}</StoredText> : null;
+  const reader = text?.trim() ? <StoredText>{text}</StoredText> : null;
+  const section = (content: ReactNode) =>
+    heading && content ? (
+      <section>
+        {heading}
+        {content}
+      </section>
+    ) : (
+      content
+    );
   if (
     readOnly ||
     !data ||
     (error instanceof ApiError && error.code !== "internal")
   )
-    return reader;
-  return (
+    return section(reader);
+  return section(
     <Suspense fallback={reader}>
       <DraftEditor
         key={id}
@@ -74,7 +92,7 @@ export function NoteText({
         label={label}
         placeholder={placeholder ?? label}
       />
-    </Suspense>
+    </Suspense>,
   );
 }
 
@@ -111,10 +129,26 @@ export function useNewNotes() {
   };
 }
 
+/** Keep the mark outside the title's ellipsis. */
+export function MarkedTitle({
+  title,
+  show,
+}: {
+  title: string;
+  show?: boolean;
+}) {
+  return (
+    <span className="flex min-w-0 items-center">
+      <span className="truncate">{title}</span>
+      <TextMark show={show} />
+    </span>
+  );
+}
+
 export function TextMark({ show }: { show?: boolean }) {
   const t = useT();
   return show ? (
-    <span className="ml-1.5 inline-block rounded-full bg-bernstein/15 px-2 text-[12px] font-medium text-bernstein">
+    <span className="ml-1.5 inline-block shrink-0 whitespace-nowrap rounded-full bg-bernstein/15 px-2 text-[12px] font-medium text-bernstein">
       {t("publish.textDraft")}
     </span>
   ) : null;
