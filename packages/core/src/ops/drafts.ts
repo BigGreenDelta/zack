@@ -137,9 +137,14 @@ export async function refreshDrafts(db: Db, events: readonly LiveEvent[]) {
   for (const { row, page, rules, task } of rows) {
     const published = row.kind === "task" ? (task ?? "") : (page ?? rules);
     if (published === null || (published === row.base && !row.clash)) continue;
+    const next = rebase(row, published);
+    if (next.text === published) {
+      await db.delete(d).where(eq(d.id, row.id));
+      continue;
+    }
     await db
       .update(d)
-      .set({ ...rebase(row, published), firstPublication: false, helpFor: [] })
+      .set({ ...next, firstPublication: false, helpFor: [] })
       .where(eq(d.id, row.id));
   }
 }
@@ -228,6 +233,13 @@ const save = defineOp({
     if (input.firstPublication && (kind !== "page" || published !== ""))
       validation("First publication needs a new empty page.");
     const { db, actor } = ctx;
+    if (
+      text === published &&
+      !(draft?.firstPublication ?? input.firstPublication)
+    ) {
+      if (draft) await db.delete(d).where(source.where);
+      return { status: "cleared" as const, published, draft: null };
+    }
     const changedAt = ctx.now.toISOString();
     const values = {
       text,

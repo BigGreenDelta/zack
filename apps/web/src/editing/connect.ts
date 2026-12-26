@@ -18,6 +18,7 @@ export function connect(
   id: string,
   base: () => Text,
   show: (people: Location[]) => void,
+  onDraft?: () => void,
 ) {
   const tab = crypto.randomUUID();
   const url = `/api/v1/editing?${new URLSearchParams({ kind, id, tab })}`;
@@ -146,7 +147,9 @@ export function connect(
   }
   function listen() {
     if (source.readyState === EventSource.CLOSED) source = new EventSource(url);
+    if (onDraft) source.addEventListener("draft", onDraft);
     source.onopen = () => {
+      onDraft?.();
       if (index !== null) send();
     };
     source.onmessage = receive;

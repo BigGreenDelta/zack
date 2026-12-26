@@ -626,3 +626,23 @@ it("refuses an overlapping save and late writes from an ended draft", async () =
     next.id,
   );
 });
+
+it("clears a draft on typing back or when publication catches up", async () => {
+  const target = await page("back-to-original");
+  const first = await start(target, "Draft");
+  expect(
+    await callOp(as(owner), "draft.save", {
+      ...target,
+      revision: first.revision,
+      draftId: first.id,
+      replaces: first.text,
+      text: "First\n\nLast",
+    }),
+  ).toMatchObject({ status: "cleared", draft: null });
+  await start(target, "New");
+  await callOp(as(owner), "doc.update", {
+    slug: "back-to-original",
+    bodyMd: "New",
+  });
+  expect((await callOp(as(owner), "draft.get", target)).draft).toBeNull();
+});

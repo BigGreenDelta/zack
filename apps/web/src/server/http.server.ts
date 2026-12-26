@@ -58,6 +58,7 @@ import { requestLanguage } from "../i18n/request";
 import { buildCommit } from "../lib/build-info";
 import { getAuth, handleAuth, sessionIdentity } from "./auth.server";
 import { distributionVersion, installer } from "./cli.server";
+import { draftChanged } from "./editing.server";
 import { createGrants } from "./grants.server";
 import {
   bearerChallenge,
@@ -366,6 +367,12 @@ export function postOp(request: Request, name: string) {
       name,
       input,
     );
+    if (
+      name === "draft.save" ||
+      name === "draft.discard" ||
+      name === "draft.publish"
+    )
+      draftChanged(input);
     // Already-installed CLI runners expect the original session array until their first upgrade.
     const legacy =
       name === "session.list" && ctx.via === "cli" && !ctx.cliVersion;

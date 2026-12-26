@@ -21,7 +21,7 @@ export type SaveStatus =
   | "error"
   | "conflict";
 
-type Options<Row> = {
+export type Options<Row> = {
   editor: Editor | null;
   initial: Row;
   value: Row;
@@ -179,7 +179,18 @@ export function useSharedMarkdown<Row>(options: Options<Row>) {
             // even though text changed since the editor read it.
             if (body === undefined && text(old) !== text(result.saved))
               receive(result.saved);
-            else {
+            else if (body !== undefined && body !== text(result.saved)) {
+              // The server merged another writer into our save. Replay only
+              // what was typed since submission over its actual answer.
+              const typed = currentMarkdown() ?? markdown;
+              const merged =
+                typed === markdown
+                  ? text(result.saved)
+                  : mergeMarkdown(markdown, typed, text(result.saved));
+              saved.current = markdown;
+              if (merged === null) ask(result.saved);
+              else reconcile(result.saved, true, merged);
+            } else {
               base.current = result.saved;
               saved.current = markdown;
             }
@@ -194,7 +205,7 @@ export function useSharedMarkdown<Row>(options: Options<Row>) {
         inFlight.current = null;
       });
     return inFlight.current;
-  }, [timer, currentMarkdown, pending, receive]);
+  }, [timer, currentMarkdown, pending, receive, ask, reconcile]);
 
   const schedule = useCallback(
     (source?: Editor) => {

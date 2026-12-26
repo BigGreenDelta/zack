@@ -9,6 +9,12 @@ import { configuredOrigin } from "./relay.server";
 import { getRuntime } from "./runtime.server";
 
 const rooms = new Map<string, EditingRoom>();
+/** After commit only. Never put a draft on the general event bus. */
+export function draftChanged(input: unknown) {
+  const { kind, id } = input as { kind: string; id?: string };
+  if (id) rooms.get((kind === "page" ? "doc" : kind) + id)?.draftChanged();
+}
+
 const counts = new Map<string, number>();
 const target = z.object({
   kind: z.enum(["doc", "task"]),
@@ -133,7 +139,19 @@ export async function editing(request: Request): Promise<Response> {
           checking = false;
         }
       }
-      const leave = room.join(key, viewer, refresh);
+      const signal = async () => {
+        try {
+          if (
+            (await identify()) === viewer &&
+            (await mayEdit(db, viewer, kind, id)) &&
+            !closed
+          )
+            controller.enqueue(encoder.encode("event: draft\ndata: {}\n\n"));
+        } catch {
+          close();
+        }
+      };
+      const leave = room.join(key, viewer, refresh, signal);
       const unsubscribe = bus.subscribe((event) => {
         if (
           event.entity === "access" ||

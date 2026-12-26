@@ -1,7 +1,7 @@
 import { type Actor, callOp, EventBus } from "@zack/core";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import * as w from "../../../../packages/core/test/hidden-projects/world";
-import { editing } from "./editing.server";
+import { draftChanged, editing } from "./editing.server";
 
 const bus = new EventBus();
 const origin = "https://zack.example.test";
@@ -60,15 +60,22 @@ async function open(call: ReturnType<typeof tab>) {
   if (!response.body) throw new Error("Missing stream");
   const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
   const frames: string[] = [];
+  const drafts: string[] = [];
   const pump = (async () => {
     for (;;) {
       const { value, done } = await reader.read();
       if (done) break;
+      if (value.startsWith("event: draft")) drafts.push(value);
       if (value.startsWith("data: ")) frames.push(value);
     }
   })();
   await vi.waitFor(() => expect(frames.length).toBeGreaterThan(0), 5000);
-  return { last: () => frames.at(-1), pump, cancel: () => reader.cancel() };
+  return {
+    drafts,
+    last: () => frames.at(-1),
+    pump,
+    cancel: () => reader.cancel(),
+  };
 }
 
 const row = async (kind: string, project: string) =>
@@ -122,8 +129,16 @@ it("allows suggestions on pages, requires task Edit and ends a live subscription
   const suggest = tab(w.tom, "doc", doc);
   const page = await open(suggest);
   expect((await suggest("POST")).status).toBe(204);
+  const editingPage = await open(tab(w.boss, "doc", doc));
+  draftChanged({ kind: "page", id: doc });
+  await vi.waitFor(
+    () => expect(editingPage.drafts).toEqual(["event: draft\ndata: {}\n\n"]),
+    5000,
+  );
+  await editingPage.cancel();
   await set("none");
   await Promise.all([page.pump, editor.pump]);
+  expect(page.drafts).toEqual([]);
   expect((await suggest("POST")).status).toBe(404);
   await observer.cancel();
   await set("edit");
