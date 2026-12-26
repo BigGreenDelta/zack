@@ -222,6 +222,28 @@ export function connect(
   editor.registerPlugin(
     new Plugin({
       key,
+      props: {
+        handleDOMEvents: {
+          // TaskItem toggles its own checkbox before dispatching the edit.
+          // Cancel activation so the browser restores the original value.
+          click(view, event) {
+            const input = event.target as HTMLInputElement | null;
+            if (input?.tagName !== "INPUT" || input.type !== "checkbox")
+              return false;
+            for (const { locked, pos } of locations(Date.now())) {
+              if (
+                locked &&
+                pos !== null &&
+                view.nodeDOM(pos)?.contains(input)
+              ) {
+                event.preventDefault();
+                return true;
+              }
+            }
+            return false;
+          },
+        },
+      },
       filterTransaction(tr) {
         if (!tr.docChanged || remote(tr)) return true;
         return locations(Date.now()).every(

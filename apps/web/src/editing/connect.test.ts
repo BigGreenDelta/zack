@@ -23,9 +23,9 @@ afterEach(() => {
   Stream.all = [];
 });
 
-function page() {
+function page(bodyMd = "Top\n\nMiddle\n\nEnd") {
   vi.useFakeTimers();
-  const base = { updatedAt: "1", bodyMd: "Top\n\nMiddle\n\nEnd" };
+  const base = { updatedAt: "1", bodyMd };
   const editor = new Editor({
     element: null,
     extensions: documentExtensions(),
@@ -121,4 +121,28 @@ it("forgets uncertain positions on moves, local drafts and replacements", () => 
     editor.state.tr.replaceWith(0, 5, replacement).setMeta("remoteText", true),
   );
   expect(badge().pos).toBeNull();
+});
+
+it("cancels checkbox activation only inside a locked list", () => {
+  const { editor, writer } = page("Top\n\n- [ ] One\n- [ ] Two");
+  const target = { type: "checkbox", tagName: "INPUT" };
+  const event = { target, preventDefault: vi.fn() } as unknown as MouseEvent;
+  const view = {
+    nodeDOM: (pos: number) => ({
+      contains: (node: unknown) => pos === 5 && node === target,
+    }),
+  } as unknown as Editor["view"];
+  function click() {
+    for (const plugin of editor.state.plugins)
+      plugin.props.handleDOMEvents?.click?.call(plugin, view, event);
+  }
+  writer("1", 0);
+  click();
+  expect(event.preventDefault).not.toHaveBeenCalled();
+  writer("1");
+  click();
+  expect(event.preventDefault).toHaveBeenCalledOnce();
+  vi.advanceTimersByTime(4000);
+  click();
+  expect(event.preventDefault).toHaveBeenCalledOnce();
 });
