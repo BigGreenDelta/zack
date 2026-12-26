@@ -4,7 +4,8 @@ import { useT } from "../i18n";
 import { useProjects } from "../shell/data";
 import { useTaskActions } from "../tasks/actions";
 import type { Project } from "../tasks/model";
-import { Input } from "../ui/Input";
+import { FieldMessage, Input } from "../ui/Input";
+import { groupingChoices } from "./choices";
 import { useTaskFields } from "./data";
 import { selectStyle } from "./FieldControl";
 
@@ -38,23 +39,16 @@ export function useGroupingSetting(project: Project) {
   const value = selected ?? group.id ?? "";
   const [name, setName] = useState(t("fields.epic"));
   const [line, setLine] = useState("");
+  const [checked, setChecked] = useState(false);
+  const { choices, problem } = groupingChoices(line);
   const create = value === "new";
   return {
+    validate: () => {
+      setChecked(create);
+      return !create || (!!name.trim() && !problem);
+    },
     save: async () => {
       if (selected === undefined || value === (group.id ?? "")) return;
-      const choices = line
-        .split(",")
-        .map((item) => item.trim())
-        .filter(Boolean);
-      if (create && !name.trim()) throw new Error(t("fields.nameMissing"));
-      if (create && !choices.length)
-        throw new Error(t("fields.choicesMissing"));
-      if (
-        create &&
-        new Set(choices.map((item) => item.toLowerCase())).size !==
-          choices.length
-      )
-        throw new Error(t("fields.choicesDistinct"));
       await group.set(
         create ? { name: name.trim(), choices } : value || null,
         true,
@@ -69,7 +63,10 @@ export function useGroupingSetting(project: Project) {
             className={selectStyle}
             value={value}
             disabled={!fields}
-            onChange={(event) => select(event.target.value)}
+            onChange={(event) => {
+              setChecked(false);
+              select(event.target.value);
+            }}
           >
             <option value="">{t("fields.groupNothing")}</option>
             {options.map((field) => (
@@ -87,11 +84,16 @@ export function useGroupingSetting(project: Project) {
             <label htmlFor={`${id}-name`} className="flex flex-col gap-1.5">
               {t("fields.name")}
               <Input
+                aria-invalid={(checked && !name.trim()) || undefined}
+                aria-describedby={`${id}-name-error`}
                 id={`${id}-name`}
                 value={name}
                 maxLength={taskFieldLimits.name}
                 onChange={(event) => setName(event.target.value)}
               />
+              <FieldMessage id={`${id}-name-error`}>
+                {checked && !name.trim() ? t("fields.nameMissing") : null}
+              </FieldMessage>
             </label>
             <label
               htmlFor={`${id}-groupNames`}
@@ -99,11 +101,16 @@ export function useGroupingSetting(project: Project) {
             >
               {t("fields.groupNames")}
               <Input
+                aria-invalid={(checked && !!problem) || undefined}
+                aria-describedby={`${id}-groupNames-error`}
                 id={`${id}-groupNames`}
                 value={line}
                 placeholder={t("fields.groupExample")}
                 onChange={(event) => setLine(event.target.value)}
               />
+              <FieldMessage id={`${id}-groupNames-error`}>
+                {checked && problem ? t(problem) : null}
+              </FieldMessage>
             </label>
           </>
         )}

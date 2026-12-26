@@ -111,8 +111,9 @@ function SettingsForm({
   const save = async () => {
     const trimmed = name.trim();
     if (!trimmed) return setError(t("webProjects.nameRequired"));
-    setBusy(true);
     setError(null);
+    if (!grouping.validate()) return;
+    setBusy(true);
     try {
       await grouping.save();
       if (Object.keys(edits).length)
