@@ -2,6 +2,7 @@
   --handle-room: 23px;
 }
 .task-description .wiki-handle {
+  visibility: var(--handle-visibility, visible);
   padding-right: 1px;
 }
 .task-description .wiki-handle > button:first-child {
