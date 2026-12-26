@@ -282,5 +282,73 @@
   "fields.errorUndoProject": {
     "en": "This project has custom fields now, so its creation cannot be undone.",
     "de": "Dieses Projekt hat inzwischen eigene Felder. Das Anlegen lässt sich nicht mehr rückgängig machen."
+  },
+  "fields.groupBy": {
+    "en": "Group the project by",
+    "de": "Projekt gruppieren nach"
+  },
+  "fields.groupNothing": {
+    "en": "Nothing",
+    "de": "Nichts"
+  },
+  "fields.groupNew": {
+    "en": "New field",
+    "de": "Neues Feld"
+  },
+  "fields.epic": {
+    "en": "Epic",
+    "de": "Epic"
+  },
+  "fields.groupNames": {
+    "en": "First choices, separated by commas",
+    "de": "Erste Optionen, durch Kommas getrennt"
+  },
+  "fields.groupExample": {
+    "en": "Design, Launch, Follow-up",
+    "de": "Entwurf, Start, Nachbereitung"
+  },
+  "fields.groupUse": {
+    "en": "Group the project by this field",
+    "de": "Projekt nach diesem Feld gruppieren"
+  },
+  "fields.groupStop": {
+    "en": "Stop grouping the project",
+    "de": "Gruppierung aufheben"
+  },
+  "fields.groupChanged": {
+    "en": "Project grouping changed",
+    "de": "Gruppierung geändert"
+  },
+  "fields.historyGroup": {
+    "en": "Grouped {project} by {field}",
+    "de": "{project} nach {field} gruppiert"
+  },
+  "fields.historyUngroup": {
+    "en": "Removed grouping in {project}",
+    "de": "Gruppierung in {project} aufgehoben"
+  },
+  "fields.noChoice": {
+    "en": "No {field}",
+    "de": "Ohne {field}"
+  },
+  "fields.progress": {
+    "en": "{done} of {total} done",
+    "de": "{done} von {total} erledigt"
+  },
+  "fields.groupAdd": {
+    "en": "Add task",
+    "de": "Aufgabe hinzufügen"
+  },
+  "fields.moveGroup": {
+    "en": "Move to another section",
+    "de": "In einen anderen Abschnitt verschieben"
+  },
+  "fields.movedGroup": {
+    "en": "Moved to {name}",
+    "de": "Nach {name} verschoben"
+  },
+  "fields.moveKeys": {
+    "en": "Shift + Left or Right moves to the previous or next section.",
+    "de": "Mit Umschalt + Links oder Rechts zum vorigen oder nächsten Abschnitt verschieben."
   }
 }

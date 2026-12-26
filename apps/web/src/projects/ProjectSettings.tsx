@@ -1,6 +1,7 @@
 import { useNavigate } from "@tanstack/react-router";
 import { fieldLimits } from "@zack/core/text-limits";
 import { useId, useState } from "react";
+import { useGroupingSetting } from "../fields/GroupingSetting";
 import { ProjectFields, ProjectFieldsButton } from "../fields/ProjectFields";
 import { type PlainKey, useLanguage, useT } from "../i18n";
 import { errorText } from "../lib/api";
@@ -82,6 +83,7 @@ function SettingsForm({
   const t = useT();
   const language = useLanguage();
   const actions = useProjectActions();
+  const grouping = useGroupingSetting(project);
   const navigate = useNavigate();
   const { hue, list } = useProjects();
   // Only what was changed here; everything else reads through to the project.
@@ -112,12 +114,14 @@ function SettingsForm({
     setBusy(true);
     setError(null);
     try {
-      await actions.update(project, {
-        name: trimmed,
-        tier,
-        color,
-        ...(tier !== "produkt" && project.focus ? { focus: null } : {}),
-      });
+      await grouping.save();
+      if (Object.keys(edits).length)
+        await actions.update(project, {
+          name: trimmed,
+          tier,
+          color,
+          ...(tier !== "produkt" && project.focus ? { focus: null } : {}),
+        });
       onDone();
     } catch (failure) {
       setError(errorText(failure, language));
@@ -252,6 +256,7 @@ function SettingsForm({
         </p>
       </fieldset>
 
+      {grouping.control}
       <ProjectFieldsButton project={project} onOpen={onFields} />
 
       <div className="flex flex-wrap items-center gap-2 pt-1 max-sm:flex-row max-sm:justify-end">
