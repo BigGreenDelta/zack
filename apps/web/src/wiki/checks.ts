@@ -1,32 +1,22 @@
 import type { JSONContent } from "@tiptap/core";
 import { parseMarkdown } from "./editor/extensions";
 
-const marker = /^([ \t]*[-+*][ \t]+\[)([ xX])\][ \t]+.+$/gm;
+const marker = /^([ \t]*[-+*][ \t]+\[)[ xX](?=\][ \t])/gm;
 
-/** Match whole lists, including nested items, by their preceding block and
- * contents. Keep the original marker offsets so only ticks are written. */
+/** Identify a whole list, including nested items, by its preceding block
+ * and its contents. Ticks in either block may already differ. */
 function lists(markdown: string) {
-  const lines = [...markdown.matchAll(marker)];
-  const blocks = parseMarkdown(markdown).content ?? [];
+  const doc = parseMarkdown(markdown);
+  const blocks = doc.content ?? [];
   const headings: JSONContent[] = [];
+  const tasks: JSONContent[] = [];
   const pairs = new Map<
     string,
-    { section: string; tasks: typeof lines } | null
+    { section: string; tasks: JSONContent[] } | null
   >();
-  let at = 0;
-  function visit(node: JSONContent): boolean {
-    // A marker in code and a quoted task can cancel out in the count.
-    if (
-      node.type === "codeBlock" &&
-      node.content?.some((p) => p.text?.match(marker))
-    )
-      return false;
-    if (node.type === "taskItem") {
-      const line = lines[at++];
-      if (!line || !!node.attrs?.checked !== (line[2] !== " ")) return false;
-      node.attrs = { ...node.attrs, checked: false };
-    }
-    return node.content?.every(visit) ?? true;
+  function visit(node: JSONContent) {
+    if (node.type === "taskItem") tasks.push(node);
+    node.content?.forEach(visit);
   }
   for (const [i, block] of blocks.entries()) {
     // The immediate heading can still be under a renamed section.
@@ -34,18 +24,20 @@ function lists(markdown: string) {
       headings.length = block.attrs?.level - 1;
       headings.push(block);
     }
-    const start = at;
-    if (!visit(block)) return;
-    if (start === at) continue;
-    const key = JSON.stringify([blocks[i - 1], block]);
+    const start = tasks.length;
+    visit(block);
+    if (start === tasks.length) continue;
+    const key = JSON.stringify([blocks[i - 1], block], (name, value) =>
+      name === "checked" ? undefined : value,
+    );
     pairs.set(
       key,
       pairs.has(key)
         ? null
-        : { section: JSON.stringify(headings), tasks: lines.slice(start, at) },
+        : { section: JSON.stringify(headings), tasks: tasks.slice(start) },
     );
   }
-  if (at === lines.length) return pairs;
+  return { doc, tasks, pairs };
 }
 
 export function publishChecks(
@@ -58,29 +50,35 @@ export function publishChecks(
   const live = lists(published);
   const old = published === before ? live : lists(before);
   const next = lists(after);
-  if (!live || !old || !next) return;
-  const changes = new Map<number, string>();
-  for (const [key, list] of live) {
-    const previous = old.get(key);
-    const changed = next.get(key);
+  const changes = new Map<JSONContent, string>();
+  for (const [key, list] of live.pairs) {
+    const previous = old.pairs.get(key);
+    const changed = next.pairs.get(key);
     if (
       !list ||
       list.section !== previous?.section ||
       list.section !== changed?.section
     )
       continue;
-    for (const [i, line] of list.tasks.entries()) {
-      const checked = line[2] !== " ";
+    for (const [i, task] of list.tasks.entries()) {
+      const checked = task.attrs?.checked;
       if (
-        checked === (previous.tasks[i][2] !== " ") &&
-        checked !== (changed.tasks[i][2] !== " ")
-      )
-        changes.set(line.index, checked ? " " : "x");
+        checked === previous.tasks[i].attrs?.checked &&
+        checked !== changed.tasks[i].attrs?.checked
+      ) {
+        task.attrs = { ...task.attrs, checked: !checked };
+        changes.set(task, checked ? " " : "x");
+      }
     }
   }
-  if (changes.size)
-    return published.replace(marker, (line, prefix, _, index) => {
-      const tick = changes.get(index);
-      return tick ? prefix + tick + line.slice(prefix.length + 1) : line;
-    });
+  if (!changes.size) return;
+  let i = 0;
+  const result = published.replace(marker, (line, prefix) => {
+    const tick = changes.get(live.tasks[i++]);
+    return tick ? prefix + tick : line;
+  });
+  // Raw markers in examples can offset quoted tasks. Verify that only the
+  // intended nodes changed, even when the marker count happens to match.
+  if (JSON.stringify(parseMarkdown(result)) === JSON.stringify(live.doc))
+    return result;
 }

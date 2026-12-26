@@ -107,3 +107,17 @@ it("checks the whole nested list and preserves an unrelated live tick", () => {
     publishChecks(live, draft, after.replace("End", "Done")),
   ).toBeUndefined();
 });
+
+it("never ticks a comment when a quoted task offsets the marker count", () => {
+  const draft = "Plan\n\n- [ ] Backup";
+  const live = `<!--\n- [ ] Example\n-->\n\n${draft}\n\n> - [ ] Other`;
+  expect(
+    publishChecks(live, draft, draft.replace("[ ]", "[x]")),
+  ).toBeUndefined();
+});
+
+it("ticks an unchanged item after an empty task", () => {
+  const live = "- [ ] \n- [ ] Backup";
+  const next = "- [ ] \n- [x] Backup";
+  expect(publishChecks(live, live, next)).toBe(next);
+});
