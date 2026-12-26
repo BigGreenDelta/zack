@@ -741,7 +741,7 @@ export async function resolveDocSuggestion(
         );
       if ((await openDrafts(ctx.db, [duplicate.id])).length)
         conflict(
-          "The duplicate page has an unpublished draft. Publish or discard it before merging.",
+          "The duplicate page has an unpublished draft. Discard it to accept this merge. If you publish it, this proposal is void: dismiss it and ask for a new one.",
         );
       const secondaryChanged = suggestion.base.mergeUpdatedAt
         ? duplicate.updatedAt !== suggestion.base.mergeUpdatedAt

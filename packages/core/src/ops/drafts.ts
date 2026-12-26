@@ -1,7 +1,6 @@
 import { eq, inArray, or } from "drizzle-orm";
 import { z } from "zod";
 import { mayEdit } from "../acl/recipients.ts";
-import { inPerson } from "../acl/rights.ts";
 import { areaDisabled, isAreaOn } from "../areas.ts";
 import type { LiveEvent } from "../contract.ts";
 import type { Db } from "../db/index.ts";
@@ -12,6 +11,7 @@ import { changes, mergeMarkdown } from "../merge-markdown.ts";
 import { fieldLimits } from "../text-limits.ts";
 import { ownerInApp, readAgentRules, rules } from "./agent-rules.ts";
 import { defineOp, type RunContext } from "./define.ts";
+import { mayReadDrafts } from "./draft-read.ts";
 import { cardChanged } from "./draft-reminders.ts";
 import { actorRef, checkText, getActor } from "./fields.ts";
 import { markDigestLineResolved } from "./memory-core.ts";
@@ -27,7 +27,7 @@ type Target = z.output<typeof target>;
 
 /** Bind the permission check, published text, draft key and ordinary writer. */
 async function open(ctx: RunContext, { kind, id }: Target) {
-  if (!inPerson(ctx) || (ctx.via !== "ui" && !ctx.app))
+  if (ctx.actor.kind !== "human" || !mayReadDrafts(ctx))
     forbidden("Open drafts in the signed-in app.");
   const { db } = ctx;
   if (kind === "rules") {
