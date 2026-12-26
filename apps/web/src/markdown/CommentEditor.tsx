@@ -2,7 +2,7 @@ import { FileHandler } from "@tiptap/extension-file-handler";
 import { Placeholder } from "@tiptap/extensions";
 import { EditorContent, useEditor } from "@tiptap/react";
 import type { ErrorDetails } from "@zack/core";
-import { useEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useState } from "react";
 import { useLanguage, useT } from "../i18n";
 import { ApiError, errorText } from "../lib/api";
 import { DictateButton, insertDictation } from "../tasks/Dictate";
@@ -148,6 +148,11 @@ export default function CommentEditor({
   }
 
   useEffect(() => fields?.comment(edit ? "edit" : "reply", dirty));
+  // Tiptap schedules autofocus for a later frame. The first keystrokes
+  // already belong to the editor as soon as the box appears.
+  useLayoutEffect(() => {
+    if (initial && editor) editor.view.focus();
+  }, [editor, initial]);
 
   function cancel() {
     if (!saving && (!dirty() || window.confirm(t("webTasks.discardComment"))))
@@ -161,6 +166,7 @@ export default function CommentEditor({
     const body = commentBody(draft);
     if (!body) return;
     if (edit) {
+      setError(null);
       setSaving(true);
       editor.setEditable(false, false);
       try {
@@ -173,7 +179,7 @@ export default function CommentEditor({
         else setError(errorText(failure, language));
         // A synthetic update would immediately clear the failure message.
         editor.setEditable(true, false);
-        editor.commands.focus();
+        editor.view.focus();
         setSaving(false);
       }
       return;
@@ -190,7 +196,7 @@ export default function CommentEditor({
           updateSelection: false,
         });
       setError(errorText(failure, language));
-      editor.commands.focus();
+      editor.view.focus();
     }
   }
 

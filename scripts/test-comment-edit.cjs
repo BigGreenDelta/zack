@@ -38,7 +38,9 @@ async function main() {
       assert.equal(await box.textContent(), `${text} and bring notes`);
     };
     await thread.getByRole("button", { name: "Edit", exact: true }).click();
-    await edit.fill("Monday at noon");
+    await edit.waitFor();
+    assert.ok(await edit.evaluate((el) => el === document.activeElement));
+    await page.keyboard.type(" at noon");
     await page.route("**/comment.edit", (route) => route.abort(), { times: 1 });
     await button("Save").click();
     await thread.getByRole("alert").waitFor();
