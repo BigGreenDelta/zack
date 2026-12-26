@@ -9,6 +9,18 @@ import { documentExtensions } from "../wiki/editor/extensions";
 import { storedDocument, writeBlock } from "./document";
 import { bareLink, commentInput } from "./input";
 
+// The editor allows no other mark on code. Keep the link, else the code.
+function singleCode(node: JSONContent): JSONContent {
+  if (node.content) return { ...node, content: node.content.map(singleCode) };
+  const types = node.marks?.map((mark) => mark.type) ?? [];
+  if (types.length < 2 || !types.includes("code")) return node;
+  const code = !types.includes("link");
+  return {
+    ...node,
+    marks: node.marks?.filter((mark) => (mark.type === "code") === code),
+  };
+}
+
 /** Plain text from the clipboard can be Markdown. Let the page schema
  * handle formatted HTML, bare URLs over a selection, and files itself. */
 export function pastedComment(
@@ -28,7 +40,7 @@ export function pastedComment(
   )
     return;
   try {
-    const doc = storedDocument(text);
+    const doc = singleCode(storedDocument(text));
     schema.nodeFromJSON(doc).check();
     return doc.content;
   } catch {
