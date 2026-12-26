@@ -184,6 +184,9 @@ export default function CommentEditor({
       }
       return;
     }
+    // Clearing removes Send. Move focus first so the panel does not try
+    // to restore it to a different control after a quick failure.
+    editor.view.focus();
     editor.commands.clearContent();
     try {
       await send(body);
