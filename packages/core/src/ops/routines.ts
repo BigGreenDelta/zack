@@ -13,6 +13,7 @@ import { areaDisabled, isAreaOn } from "../areas.ts";
 import * as s from "../db/schema.ts";
 import { conflict, found, validation } from "../errors.ts";
 import { Audit } from "../events.ts";
+import { dayAt, timezone } from "../time/calendar.ts";
 import { defineOp, type OpContext, type RunContext } from "./define.ts";
 import { Deletion, dryRun } from "./deletion.ts";
 import {
@@ -38,7 +39,7 @@ import {
   proposePortfolio,
   requireProtectedRemoval,
 } from "./portfolio-fields.ts";
-import { berlinDay, latestSlot } from "./routine-schedule.ts";
+import { latestSlot } from "./routine-schedule.ts";
 import { tellSwitchedOff } from "./switched-off.ts";
 import { createTask } from "./tasks.ts";
 
@@ -55,7 +56,7 @@ const fields = z.strictObject({
   time: z
     .string()
     .regex(/^(?:[01]\d|2[0-3]):[0-5]\d$/)
-    .describe("Berlin wall time (HH:mm)."),
+    .describe("Workspace time (HH:mm)."),
   weekdays: z
     .array(z.number().int().min(1).max(7))
     .min(1)
@@ -135,7 +136,7 @@ async function checkRoutine(
 }
 const create = defineOp({
   name: "routine.create",
-  summary: "Schedule in Berlin time. Agent-written templates create drafts.",
+  summary: "Use workspace time. Agent templates create drafts.",
   kind: "write",
   positional: ["title"],
   input: fields,
@@ -154,7 +155,7 @@ const create = defineOp({
       projectId: found(project, "Project").id,
       assigneeId: found(assignee, "Assignee").id,
       playbookDocId: playbookDoc?.id ?? null,
-      anchor: berlinDay(ctx.now),
+      anchor: dayAt(ctx.now, timezone(ctx)),
       scheduledAfter: stamp(ctx),
       scheduledBy: ctx.actor.id,
       ...authorship(ctx),
@@ -244,7 +245,7 @@ export const routineUpdate = defineOp({
           }
         : {}),
       ...(scheduleChanged
-        ? { scheduledAfter: stamp(ctx), anchor: berlinDay(ctx.now) }
+        ? { scheduledAfter: stamp(ctx), anchor: dayAt(ctx.now, timezone(ctx)) }
         : {}),
       scheduledBy: ctx.actor.id,
     });
@@ -361,7 +362,7 @@ export async function sweepRoutines(ctx: RunContext) {
     .from(s.routine)
     .where(and(isNull(s.routine.removedAt), isNull(s.routine.pausedAt)));
   for (const row of rows) {
-    const scheduledOn = latestSlot(row, ctx.now);
+    const scheduledOn = latestSlot(row, ctx.now, timezone(ctx));
     if (!scheduledOn) continue;
     const [existing] = await ctx.db
       .select({ id: s.routineRun.id })

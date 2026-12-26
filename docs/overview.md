@@ -40,7 +40,7 @@ Wiki pages carry a short human-facing **Stand**, collapsed technical **Agent-Not
 ## Asse
 
 Open **Asse** with `G S` to see products and metrics, strong contacts, levers and proof points.
-The map connects assets to each other and to projects. Berlin-time routines create recurring
+The map connects assets to each other and to projects. Routines in workspace time create recurring
 tasks and can dispatch easy work to an agent. The portfolio is also available through REST,
 MCP and the CLI. [Asse guide](asse.md)
 

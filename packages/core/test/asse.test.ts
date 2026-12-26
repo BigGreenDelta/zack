@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, expect, it } from "vitest";
+import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import { createTestDb } from "../src/db/testing.ts";
 import {
   type Actor,
@@ -660,4 +660,32 @@ it("includes idea nodes and connects to them from the idea pipeline", async () =
     }),
   );
   expect(graph.edges).toEqual([edge]);
+});
+
+it("reinterprets an existing routine on the first tick and runs once in a repeated hour", async () => {
+  const ctx = context(owner, "2026-10-24T12:00:00Z");
+  await callOp(ctx, "project.create", {
+    slug: "clocks",
+    name: "Clocks",
+    tier: "firma",
+  });
+  const routine = await callOp(ctx, "routine.create", {
+    title: "Check clocks",
+    project: "clocks",
+    assignee: owner.handle,
+    time: "01:30",
+  });
+  const tick = (at: string) => callOp(context(owner, at), "sweep", {});
+  const runs = () => callOp(ctx, "routine.runs", { id: routine.id });
+  vi.stubEnv("ZACK_TZ", "Europe/London");
+  try {
+    await tick("2026-10-24T23:30:00Z");
+    expect(await runs()).toHaveLength(0);
+    await tick("2026-10-25T00:30:00Z");
+    expect(await runs()).toMatchObject([{ scheduledOn: "2026-10-25" }]);
+    await tick("2026-10-25T01:30:00Z");
+    expect(await runs()).toHaveLength(1);
+  } finally {
+    vi.unstubAllEnvs();
+  }
 });
