@@ -30,30 +30,6 @@ const paragraph = (text: string): JSONContent => ({
   content: text ? [{ type: "text", text }] : [],
 });
 
-// Images are blocks in the editor schema. Tiptap only unwraps an image
-// when it is the sole child of its paragraph. Keep adjacent text as well.
-function imageBlocks(node: JSONContent): JSONContent[] {
-  if (!node.content) return [node];
-  if (node.type !== "paragraph" && node.type !== "heading")
-    return [{ ...node, content: node.content.flatMap(imageBlocks) }];
-  const blocks: JSONContent[] = [];
-  for (const child of node.content) {
-    if (child.type === "image") blocks.push(child);
-    else {
-      if (blocks.at(-1)?.type !== node.type)
-        blocks.push({ ...node, content: [] });
-      blocks.at(-1)?.content?.push(child);
-    }
-  }
-  return blocks.length ? blocks : [node];
-}
-
-function parseComment(source: string) {
-  const doc = parseMarkdown(source, reader);
-  if (source.includes("![")) doc.content = doc.content?.flatMap(imageBlocks);
-  return doc;
-}
-
 function blanks(raw: string) {
   const space = raw.slice(raw.trimEnd().length);
   return Array.from({ length: Math.max(0, space.split("\n").length - 2) }, () =>
@@ -68,7 +44,7 @@ function blanks(raw: string) {
  */
 export function storedDocument(source: string): JSONContent {
   const tokens = markdownBlocks(source);
-  if (Object.keys(tokens.links).length) return parseComment(source);
+  if (Object.keys(tokens.links).length) return parseMarkdown(source, reader);
   const content: JSONContent[] = [];
   let gap = "\n";
   for (const token of tokens) {
@@ -87,7 +63,7 @@ export function storedDocument(source: string): JSONContent {
       content.push(paragraph(raw));
       continue;
     }
-    const blocks = parseComment(raw).content ?? [];
+    const blocks = parseMarkdown(raw, reader).content ?? [];
     if (token.type === "list") {
       const items = blocks.flatMap((block) => block.content ?? []);
       if (items.length === token.items.length) {

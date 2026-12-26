@@ -375,12 +375,39 @@ export function editorBlocks(source: string) {
   return markdown().instance.lexer(source);
 }
 
+// Images are blocks in the editor schema. Tiptap only unwraps an image
+// when it is the sole child of its paragraph. Keep adjacent text as well.
+function imageBlocks(node: JSONContent): JSONContent[] {
+  if (!node.content) return [node];
+  if (node.type !== "paragraph" && node.type !== "heading") {
+    const content = node.content.flatMap(imageBlocks);
+    // A list item must begin with a paragraph, even for a lone image.
+    if (
+      (node.type === "listItem" || node.type === "taskItem") &&
+      content[0]?.type === "image"
+    )
+      content.unshift({ type: "paragraph" });
+    return [{ ...node, content }];
+  }
+  const blocks: JSONContent[] = [];
+  for (const child of node.content) {
+    if (child.type === "image") blocks.push(child);
+    else {
+      if (blocks.at(-1)?.type !== node.type)
+        blocks.push({ ...node, content: [] });
+      blocks.at(-1)?.content?.push(child);
+    }
+  }
+  return blocks.length ? blocks : [node];
+}
+
 /** Markdown to editor JSON, without an editor (static render, tests). */
 export function parseMarkdown(
   source: string,
   reader = markdown(),
 ): JSONContent {
   const doc = mergeLists(splitLineBreaks(reader.parse(source)));
+  if (source.includes("![")) doc.content = doc.content?.flatMap(imageBlocks);
   if (!doc.content?.length) doc.content = [{ type: "paragraph" }];
   return doc;
 }

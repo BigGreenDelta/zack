@@ -126,3 +126,28 @@ it("does not escape a typed URL after a hard break in an ordered list", () => {
   expect(body).toContain(url);
   expect(textOf(storedDocument(body))).toContain(url);
 });
+
+it.each([
+  "See ![shot](/shot.png) here",
+  "# See ![shot](/shot.png) here",
+  "- See ![shot](/shot.png) here",
+  "- ![shot](/shot.png) here",
+  "1. ![shot](/shot.png)",
+  "- [ ] ![shot](/shot.png)",
+  "> See ![shot](/shot.png) here",
+  "| See ![shot](/shot.png) here |\n| --- |\n| ok |",
+])(
+  "keeps pictures in valid comment, task and wiki documents for %j",
+  (source) => {
+    for (const parse of [storedDocument, parseMarkdown]) {
+      const doc = schema.nodeFromJSON(parse(source));
+      doc.check();
+      const images: string[] = [];
+      doc.descendants((node) => {
+        if (node.type.name === "image") images.push(node.attrs.src);
+      });
+      expect(images).toEqual(["/shot.png"]);
+      if (source.includes("here")) expect(doc.textContent).toContain("here");
+    }
+  },
+);
