@@ -314,15 +314,36 @@ it("leaves a page with an open draft alone in the nightly upkeep", async () => {
   const [proposal] = await database.db.query.docSuggestion.findMany({
     where: eq(s.docSuggestion.mergeDocId, offered.id),
   });
-  await save(offered, "Newest prices");
+  const draft = await save(offered, "Newest prices");
+  await expect(
+    callOp(as(owner), "suggestion.apply", { id: proposal.id }),
+  ).rejects.toMatchObject({
+    code: "conflict",
+    message: expect.stringContaining(
+      "Publishing the draft voids this proposal",
+    ),
+  });
+  await callOp(as(owner), "draft.publish", {
+    ...offered,
+    revision: draft.revision,
+  });
+  await save(offered, "Still editing");
   await expect(
     callOp(as(owner), "suggestion.apply", { id: proposal.id }),
   ).rejects.toMatchObject({
     code: "conflict",
     message:
-      "The duplicate page has an unpublished draft. Discard it to accept this merge. If you publish it, this proposal is void: dismiss it and ask for a new one.",
+      "The duplicate page changed after this merge proposal was filed. This proposal is void. Dismiss it, copy what you want to keep to the other page by hand, then archive the duplicate.",
   });
-  expect(await pageRow(offered.id)).toMatchObject({ archivedAt: null });
+  await callOp(as(owner), "suggestion.dismiss", { id: proposal.id });
+  await callOp(as(owner), "doc.update", {
+    slug: "price-list",
+    bodyMd: "Newest prices",
+  });
+  await callOp(as(owner), "doc.archive", { slug: "price-lists" });
+  expect((await callOp(as(owner), "draft.get", offered)).draft?.text).toBe(
+    "Still editing",
+  );
 });
 
 it("does not let an agent's page expire while a person writes on it", async () => {
