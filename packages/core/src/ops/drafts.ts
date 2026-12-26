@@ -12,11 +12,13 @@ import { changes, mergeMarkdown } from "../merge-markdown.ts";
 import { fieldLimits } from "../text-limits.ts";
 import { ownerInApp, readAgentRules, rules } from "./agent-rules.ts";
 import { defineOp, type RunContext } from "./define.ts";
+import { checkText } from "./fields.ts";
 import { updateDoc } from "./projects.ts";
+import { update as updateTask } from "./tasks.ts";
 
 type Draft = typeof d.$inferSelect;
 const target = z.strictObject({
-  kind: z.enum(["page", "rules"]),
+  kind: z.enum(["page", "rules", "task"]),
   id: z.uuid().optional(),
 });
 type Target = z.output<typeof target>;
@@ -38,7 +40,28 @@ async function open(ctx: RunContext, { kind, id }: Target) {
         (await rules.run(ctx, { text, replaces: published })).text,
     };
   }
-  if (!id) validation("A page id is required.");
+  if (!id) validation("A record id is required.");
+  if (kind === "task") {
+    const task = found(
+      await db.query.task.findFirst({ where: eq(s.task.id, id) }),
+      "Task",
+    );
+    if (!(await mayEdit(db, ctx.actor.id, "task", id)))
+      forbidden("Editing this task requires Edit.");
+    return {
+      key: { taskId: id },
+      where: eq(d.taskId, id),
+      published: task.body ?? "",
+      publish: async (text: string) =>
+        (
+          await updateTask.run(ctx, {
+            id: task.num,
+            body: text,
+            expectedBody: task.body,
+          })
+        ).body ?? "",
+    };
+  }
   if (!(await isAreaOn(db, "wiki"))) throw areaDisabled("wiki");
   const page = found(
     await db.query.doc.findFirst({ where: eq(s.doc.id, id) }),
@@ -85,22 +108,34 @@ function rebase(row: Draft, published: string) {
 /** A direct edit, accepted suggestion or undo keeps the draft beside the new
  * text. No second event. Only a person's save changes authorship or age. */
 export async function refreshDrafts(db: Db, events: readonly LiveEvent[]) {
-  const pages = events.filter((e) => e.entity === "doc" && e.id).map((e) => e.id);
+  const pages = events
+    .filter((e) => e.entity === "doc" && e.id)
+    .map((e) => e.id);
+  const tasks = events
+    .filter((e) => e.entity === "task" && e.id)
+    .map((e) => e.id);
   const settings = events.some((e) => e.id === agentRulesId);
-  if (!pages.length && !settings) return;
+  if (!pages.length && !tasks.length && !settings) return;
   const rows = await db
-    .select({ row: d, page: s.doc.bodyMd, rules: agentRules.text })
+    .select({
+      row: d,
+      task: s.task.body,
+      page: s.doc.bodyMd,
+      rules: agentRules.text,
+    })
     .from(d)
     .leftJoin(s.doc, eq(d.docId, s.doc.id))
+    .leftJoin(s.task, eq(d.taskId, s.task.id))
     .leftJoin(agentRules, eq(d.rulesId, agentRules.id))
     .where(
       or(
         inArray(d.docId, pages),
+        inArray(d.taskId, tasks),
         settings ? eq(d.rulesId, agentRulesId) : undefined,
       ),
     );
-  for (const { row, page, rules } of rows) {
-    const published = page ?? rules;
+  for (const { row, page, rules, task } of rows) {
+    const published = row.kind === "task" ? (task ?? "") : (page ?? rules);
     if (published === null || (published === row.base && !row.clash)) continue;
     await db
       .update(d)
@@ -187,6 +222,7 @@ const save = defineOp({
     const text = mergeMarkdown(replaces, input.text, current);
     if (text === null || (draft?.clash && !resolving))
       return { status: "clash" as const, published, draft };
+    if (kind === "task") checkText(ctx, "body", text);
     if (kind === "rules" && text.length > fieldLimits.agentRules)
       validation("The draft exceeds the agent rules length limit.");
     if (input.firstPublication && (kind !== "page" || published !== ""))

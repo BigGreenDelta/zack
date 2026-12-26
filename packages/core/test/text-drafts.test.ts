@@ -110,7 +110,7 @@ const page = async (slug: string, bodyMd = "First\n\nLast") => {
   });
   return { kind: "page" as const, id };
 };
-type Target = { kind: "page" | "rules"; id?: string };
+type Target = { kind: "page" | "rules" | "task"; id?: string };
 const start = async (
   target: Target,
   text: string,
@@ -312,4 +312,48 @@ it("keeps agent rules owner-only and out of the manual until publication", async
   });
   await callOp(as(owner), "history.revert", { id: entry.id });
   expect((await callOp(as(owner), "agent.rules", {})).text).toBe("Existing");
+});
+
+it("publishes a task description on the panel's publish call, with the same clash rule", async () => {
+  await access("edit");
+  const task = await callOp(as(owner), "task.create", {
+    title: "Plan",
+    body: "First\n\nLast",
+    project: "open",
+  });
+  const target = { kind: "task" as const, id: task.id };
+  const draft = await start(target, "First\n\nSecret");
+  const get = () => callOp(as(agent), "task.get", { id: task.num });
+  expect((await get()).body).toBe("First\n\nLast");
+  await access("view");
+  await expect(callOp(as(person), "draft.get", target)).rejects.toMatchObject({
+    code: "forbidden",
+  });
+  await callOp(as(owner), "task.update", {
+    id: task.num,
+    title: "New name",
+    body: "Changed\n\nLast",
+  });
+  const publish = () =>
+    callOp(as(owner), "draft.publish", { ...target, revision: draft.revision });
+  expect(await publish()).toMatchObject({
+    status: "published",
+    published: "Changed\n\nSecret",
+  });
+  expect(await get()).toMatchObject({
+    title: "New name",
+    body: "Changed\n\nSecret",
+  });
+  const later = await start(target, "Later", "Changed\n\nSecret");
+  await callOp(as(owner), "task.update", { id: task.num, body: "Outgoing" });
+  expect(
+    await callOp(as(owner), "draft.publish", {
+      ...target,
+      revision: later.revision,
+    }),
+  ).toMatchObject({
+    status: "clash",
+    published: "Outgoing",
+    draft: { text: "Later" },
+  });
 });

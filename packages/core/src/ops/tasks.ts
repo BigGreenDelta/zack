@@ -1521,7 +1521,7 @@ export function requireBigTaskDowngradeHuman(ctx: OpContext) {
     );
 }
 
-const update = defineOp({
+export const update = defineOp({
   name: "task.update",
   summary: "Edit a task or suggest text/side edits.",
   kind: "write",
