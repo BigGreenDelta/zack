@@ -1448,3 +1448,25 @@ it("cannot select a non-CLI connection with the REST via header", async () => {
   );
   expect((await post("key.fetch", cli.access_token, pickup)).ok).toBe(true);
 }, 60_000);
+
+it("keeps the renamed agent and one connection after a CLI language change", async () => {
+  const human = await humanContext();
+  const first = await (
+    await exchange((await copied()).code, "Codex auf BÜROPC1")
+  ).json();
+  await callOp(human, "actor.update", { handle: first.agent, name: "Scout" });
+  const actors = () => database.db.select().from(schema.actor);
+  const count = (await actors()).length;
+  const again = await (
+    await exchange((await copied()).code, "Codex on BÜROPC1")
+  ).json();
+  expect(again.agent).toBe(first.agent);
+  expect(await actors()).toHaveLength(count);
+  const rows = (await callOp(human, "connection.list", {})) as {
+    client: string | null;
+    agent: string;
+  }[];
+  expect(rows.filter((row) => row.client?.endsWith(" BÜROPC1"))).toEqual([
+    expect.objectContaining({ agent: first.agent, agentName: "Scout" }),
+  ]);
+});

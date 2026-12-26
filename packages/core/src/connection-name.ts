@@ -13,7 +13,9 @@ const programs = new Set([...Object.values(harnessNames), "Zack CLI"]);
 // Match only CLI labels, including the suffix used for a fresh approval.
 function cliLabel(name: string) {
   const match =
-    /^(.+?) (on|auf) ([\w.-]+)(?: · ([\w-]+))?( @ [a-f0-9]{6})?$/.exec(name);
+    /^(.+?) (on|auf) ([\p{L}\p{N}_.-]+)(?: · ([\w-]+))?( @ [a-f0-9]{6})?$/u.exec(
+      name,
+    );
   return match && programs.has(match[1]) ? match : null;
 }
 

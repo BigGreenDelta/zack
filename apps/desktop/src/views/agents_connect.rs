@@ -364,7 +364,7 @@ pub(crate) fn connection_name_in(language: crate::i18n::Lang, name: &str) -> Str
     };
     let word = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-');
     if !matches!(program, "Claude Code" | "Codex" | "Gemini CLI" | "Cursor" | "Antigravity" | "Zack CLI")
-        || machine.is_empty() || !machine.bytes().all(|b| word(b) || b == b'.')
+        || machine.is_empty() || !machine.chars().all(|c| c.is_alphanumeric() || matches!(c, '_' | '-' | '.'))
         || profile.is_some_and(|p| p.is_empty() || !p.bytes().all(word))
     {
         return name.into();
@@ -905,6 +905,10 @@ mod tests {
         let label = messages::web_agents_connection_name("laptop", "Codex");
         assert_eq!(connection_name("Codex auf laptop · demo @ abc123"), format!("{label} · demo"));
         assert_eq!(connection_name("Codex on laptop"), label);
+        for machine in ["BÜROPC1", "Сервер٢"] {
+            assert_eq!(connection_name_in(crate::i18n::Lang::En, &format!("Codex auf {machine}")), format!("Codex on {machine}"));
+        }
+        assert_eq!(connection_name("Codex on this PC"), "Codex on this PC");
         assert_eq!(connection_name("Assistant on this PC"), "Assistant on this PC");
     }
 

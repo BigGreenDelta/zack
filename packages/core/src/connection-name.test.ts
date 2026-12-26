@@ -48,3 +48,14 @@ it("renders a stored lost-connection notice for either viewer", () => {
   );
   expect(formatAgentConnected(notice, "de")).toContain(notice.client);
 });
+
+it.each(["BÜROPC1", "Сервер٢"])(
+  "recognizes Unicode computer names like %s",
+  (machine) => {
+    const german = `Codex auf ${machine}`;
+    const english = `Codex on ${machine}`;
+    expect(connectionAliases(english)).toEqual([english, german]);
+    expect(connectionName(german, "en")).toBe(english);
+    expect(connectionName(english, "de")).toBe(german);
+  },
+);
