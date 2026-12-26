@@ -34,7 +34,7 @@ function page(bodyMd = "Top\n\nMiddle\n\nEnd") {
   });
   const tab = Object.assign(new EventTarget(), {
     hidden: false,
-    hasFocus: () => false,
+    hasFocus: (): boolean => false,
   });
   vi.stubGlobal("document", tab);
   vi.stubGlobal("window", new EventTarget());
@@ -182,7 +182,7 @@ it("forgets uncertain positions on moves, local drafts and replacements", () => 
 it("cancels checkbox activation only inside a locked list", () => {
   const { editor, writer } = page("Top\n\n- [ ] One\n- [ ] Two");
   const target = { type: "checkbox", tagName: "INPUT" };
-  const event = { target, preventDefault: vi.fn() } as unknown as MouseEvent;
+  const event = { target, preventDefault: vi.fn() } as unknown as PointerEvent;
   const view = {
     nodeDOM: (pos: number) => ({
       contains: (node: unknown) => pos === 5 && node === target,
