@@ -1,4 +1,5 @@
 import { getSchema } from "@tiptap/core";
+import { liftListItem } from "@tiptap/pm/schema-list";
 import { EditorState, TextSelection } from "@tiptap/pm/state";
 import { mergeMarkdown } from "@zack/core/merge-markdown";
 import { expect, it } from "vitest";
@@ -294,4 +295,25 @@ it("keeps the numbers of identical URLs while one link is still being typed", ()
   ).doc;
   expect(edited.eq(doc)).toBe(false);
   expect(descriptionBody(source, edited)).toBe(source);
+});
+
+it("merges a peer edit after Backspace splits a list around an empty item", () => {
+  const source = "* First\n* Remove me\n* Set _limits_ here\n* Last";
+  const doc = read(source);
+  const from = doc.resolve(1).posAtIndex(1) + 2;
+  const state = EditorState.create({
+    doc,
+    selection: TextSelection.create(doc, from, from + "Remove me".length),
+  });
+  const empty = state.apply(state.tr.deleteSelection());
+  let next = empty.doc;
+  liftListItem(schema.nodes.listItem)(empty, (tr) => {
+    next = tr.doc;
+  });
+  const saved = descriptionBody(source, next);
+  expect(saved).toBe(source.replace("* Remove me", ""));
+  expect(descriptionBody(saved, next)).toBe(saved);
+  expect(mergeMarkdown(source, saved, source.replace("here", "there"))).toBe(
+    "* First\n* Set _limits_ there\n* Last",
+  );
 });

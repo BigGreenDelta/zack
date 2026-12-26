@@ -95,7 +95,7 @@ export function EditingPeers({ editor, kind, id, base, onDraft }: Props) {
       const touch = matchMedia("(pointer: coarse)").matches;
       for (const badge of root.querySelectorAll<HTMLElement>("[data-block]")) {
         const pos = Number(badge.dataset.block);
-        const node = blockAt(editor.state.doc, pos)
+        const node = blockAt(editor.state.doc, pos, kind)
           ? editor.view.nodeDOM(pos)
           : null;
         if (!(node instanceof HTMLElement)) {
@@ -111,7 +111,7 @@ export function EditingPeers({ editor, kind, id, base, onDraft }: Props) {
           : left >= 60 + badge.offsetWidth
             ? "right: calc(100% + 56px)"
             : "left: calc(100% + 3px)";
-        badge.style.cssText = `top: ${top}px; transform: translateY(-50%); ${side}`;
+        badge.style.cssText = `top: ${top}px; transform: translateY(-50%); ${kind === "task" ? "" : side}`;
       }
     };
     measure();
@@ -124,7 +124,7 @@ export function EditingPeers({ editor, kind, id, base, onDraft }: Props) {
       observer.disconnect();
       window.removeEventListener("resize", measure);
     };
-  }, [editor, people]);
+  }, [editor, kind, people]);
 
   return (
     <div ref={origin} className="relative h-0">

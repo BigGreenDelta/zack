@@ -257,6 +257,7 @@ describe("text fields of one panel", () => {
     answers[1](tooLong);
     await tick();
     expect(fields.asking()?.reason).toBe(tooLong);
+    expect(fields.edited()).toBe(true); // Keep the tab close warning active.
     fields.stay();
     expect(await leaving).toBe(true);
 

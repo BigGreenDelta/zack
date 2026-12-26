@@ -17,8 +17,27 @@
 .task-description .wiki-prose {
   min-height: 1lh;
 }
-.task-description [data-block="-1"] {
-  transform: translateX(-100%);
+/* Let the widest group of avatars size the gutter. The panel already
+   leaves room for the drag handle, which is hidden on touch screens. */
+.task-editor {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+}
+.task-editor > :has(> [data-block]) {
+  display: grid;
+  margin-right: 30px;
+  margin-left: -16px;
+}
+.task-editor [data-block] {
+  position: relative;
+  grid-area: 1 / 1;
+  place-self: start end;
+}
+@media (pointer: coarse) {
+  .task-editor > :has(> [data-block]) {
+    margin-right: 8px;
+    margin-left: -12px;
+  }
 }
 /* Floating link and table controls also need to sit above the draft bar. */
 .task-description .wiki-frame :has(> .glass-float) {

@@ -225,7 +225,7 @@ export default function DraftEditor({
         />
       )}
       {editor && (
-        <>
+        <div className="task-editor">
           {target.kind === "task" && (
             <EditingPeers
               editor={editor}
@@ -236,7 +236,7 @@ export default function DraftEditor({
             />
           )}
           <WikiEditor editor={editor} callbacks={callbacks} />
-        </>
+        </div>
       )}
       {uploads > 0 && (
         <span role="status" className="text-meta">

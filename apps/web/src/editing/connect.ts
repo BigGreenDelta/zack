@@ -88,7 +88,7 @@ export function connect(
         !prev ||
         prev.index !== anchor.index ||
         prev.expires <= now ||
-        blocks(doc)[prev.index]?.pos !== prev.pos
+        blocks(doc, kind)[prev.index]?.pos !== prev.pos
       )
         continue;
       if (anchor.version === saved.version && prev.expires === Infinity)
@@ -103,7 +103,9 @@ export function connect(
     return peers.map((peer) => {
       const last = positions.get(peer.id);
       const pos =
-        last && last.expires > now && blocks(doc)[last.index]?.pos === last.pos
+        last &&
+        last.expires > now &&
+        blocks(doc, kind)[last.index]?.pos === last.pos
           ? last.pos
           : null;
       const typing = peer.typing > now;
@@ -145,6 +147,7 @@ export function connect(
     const changed = saved?.version !== text.updatedAt;
     if (changed)
       saved = {
+        kind,
         version: text.updatedAt,
         doc: editor.schema.nodeFromJSON(
           (kind === "task" ? storedDocument : parseMarkdown)(text.bodyMd),
@@ -189,8 +192,11 @@ export function connect(
     for (const change of [tr, ...appendedTransactions]) {
       if (!change.docChanged) continue;
       for (const [id, previous] of positions) {
-        const pos = mapBlock(change, previous.pos);
-        if (pos === null || blocks(change.doc)[previous.index]?.pos !== pos) {
+        const pos = mapBlock(change, previous.pos, kind);
+        if (
+          pos === null ||
+          blocks(change.doc, kind)[previous.index]?.pos !== pos
+        ) {
           positions.delete(id);
           continue;
         }
@@ -324,9 +330,9 @@ export function connect(
           )
         )
           return;
-        const old = blocks(before.doc);
+        const old = blocks(before.doc, kind);
         const index = old.findIndex((block) => block.pos === start);
-        const live = blocks(after.doc);
+        const live = blocks(after.doc, kind);
         const target = live[index];
         if (
           !target ||
@@ -369,7 +375,8 @@ export function connect(
         // Appended transactions can already see a shorter document while
         // the editor is still dispatching the replacement to listeners.
         const allowed = locations(Date.now(), tr.before).every(
-          ({ locked, pos }) => !locked || pos === null || preserves(tr, pos),
+          ({ locked, pos }) =>
+            !locked || pos === null || preserves(tr, pos, kind),
         );
         if (allowed) return true;
         // An upload or subpage may finish after the lock arrived. Explain

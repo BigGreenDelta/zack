@@ -25,7 +25,13 @@ afterAll(async () => {
   await w.database?.close();
 });
 
-function tab(actor: Actor, kind: string, id: string, version?: string) {
+function tab(
+  actor: Actor,
+  kind: string,
+  id: string,
+  version?: string,
+  index = 5,
+) {
   const url = `${origin}/api/v1/editing`;
   const target = { kind, id, tab: crypto.randomUUID() };
   let sequence = 0;
@@ -50,7 +56,7 @@ function tab(actor: Actor, kind: string, id: string, version?: string) {
                     ...target,
                     sequence: ++sequence,
                     cursor: {
-                      anchor: version ? { version, index: 5 } : null,
+                      anchor: version ? { version, index } : null,
                       typing: 4000,
                     },
                   }),
@@ -76,6 +82,7 @@ async function open(call: ReturnType<typeof tab>) {
   })();
   await vi.waitFor(() => expect(frames.length).toBeGreaterThan(0), 5000);
   return {
+    frames,
     drafts,
     last: () => frames.at(-1),
     pump,
@@ -115,7 +122,8 @@ it.each(["doc", "task"])(
 );
 
 it("allows suggestions on pages, requires task Edit and ends a live subscription on revocation", async () => {
-  const doc = await row("doc", w.regular.project);
+  const slug = "second-kolibriwort";
+  const { id: doc, bodyMd } = await callOp(w.ctx(w.boss), "doc.get", { slug });
   const task = await row("task", w.regular.project);
   const set = (level: "view" | "none" | "edit") =>
     callOp({ ...w.ctx(w.boss), bus }, "group.project", {
@@ -131,29 +139,106 @@ it("allows suggestions on pages, requires task Edit and ends a live subscription
   expect(editor.last()).not.toContain(w.tom.id);
   await set("view");
   await vi.waitFor(() => expect(observer.last()).not.toContain(w.tom.id), 5000);
+  expect((await writer()).status).toBe(403);
+  expect((await writer("POST", {}, true)).status).toBe(403);
   expect((await writer("POST")).status).toBe(403);
+  await editor.pump;
+  expect(editor.drafts).toEqual([]);
   const suggest = tab(w.tom, "doc", doc);
   const page = await open(suggest);
   expect((await suggest("POST")).status).toBe(204);
   const publishing = tab(w.boss, "doc", doc, "draft:unpublished");
   const editingPage = await open(publishing);
+  const typing = tab(w.founder, "doc", doc, "draft:unpublished");
+  const second = await open(typing);
+  const count = page.frames.length;
   expect((await publishing("POST")).status).toBe(204);
-  await vi.waitFor(() => expect(page.last()).toContain(w.boss.id), 5000);
-  expect(page.last()).not.toContain("unpublished");
-  expect(page.last()).toContain('"anchor":null');
+  expect((await typing("POST")).status).toBe(204);
+  await vi.waitFor(() => {
+    expect(second.last()).toContain(w.boss.id);
+    expect(editingPage.last()).toContain(w.founder.id);
+    for (const stream of [editingPage, second]) {
+      expect(stream.last()).toContain("draft:unpublished");
+      expect(stream.last()).not.toContain(w.tom.id);
+    }
+  }, 5000);
+  await vi.waitFor(
+    () => expect(page.frames.length).toBeGreaterThan(count),
+    5000,
+  );
+  expect(page.last()).toBe("data: []\n\n");
+  expect((await callOp(w.ctx(w.tom), "doc.get", { slug })).bodyMd).toBe(bodyMd);
+  await expect(
+    callOp(w.ctx(w.tom), "draft.get", { kind: "page", id: doc }),
+  ).rejects.toMatchObject({ code: "forbidden" });
   draftChanged({ kind: "page", id: doc });
   await vi.waitFor(
     () => expect(editingPage.drafts).toEqual(["event: draft\ndata: {}\n\n"]),
     5000,
   );
   await editingPage.cancel();
+  await second.cancel();
   await set("none");
-  await Promise.all([page.pump, editor.pump]);
+  await page.pump;
   expect(page.drafts).toEqual([]);
   expect((await suggest("POST")).status).toBe(404);
   await observer.cancel();
   await set("edit");
 }, 30_000);
+
+it("shares typing on a task, merges an agent edit on approval and releases the departing writer", async () => {
+  const owner = { ...w.ctx(w.boss), bus };
+  const peer = { ...w.ctx(w.founder), bus };
+  const agent = { ...w.ctx(w.agentB), bus };
+  const body = "North\n\nSouth\n\nEnd";
+  const { id, num, updatedAt } = await callOp(agent, "task.create", {
+    title: "Plan the garden",
+    project: "plan-kolibriwort",
+    assignee: w.boss.handle,
+    body,
+  });
+  const first = tab(w.boss, "task", id, updatedAt, 0);
+  const second = tab(w.founder, "task", id, updatedAt, 1);
+  const a = await open(first);
+  const b = await open(second);
+  try {
+    const typing = (stream: typeof a, actor: Actor, index: number) => {
+      const data = JSON.parse(stream.last()?.slice(6) ?? "[]");
+      expect(data).toMatchObject([{ id: actor.id, anchor: { index } }]);
+      expect(data[0].typing).toBeGreaterThan(0);
+    };
+    await first("POST");
+    await second("POST");
+    await vi.waitFor(() => {
+      typing(a, w.founder, 1);
+      typing(b, w.boss, 0);
+    }, 5000);
+    const target = { kind: "task" as const, id };
+    await callOp(peer, "draft.save", {
+      ...target,
+      revision: null,
+      replaces: body,
+      text: body.replace("South", "South beds"),
+    });
+    await callOp(agent, "task.update", {
+      id: num,
+      body: body.replace("End", "End of path"),
+    });
+    expect((await callOp(agent, "task.get", { id: num })).body).toBe(
+      "North\n\nSouth\n\nEnd of path",
+    );
+    typing(a, w.founder, 1);
+    await callOp(owner, "task.approve", { id: num });
+    expect(await callOp(peer, "draft.get", target)).toEqual({
+      published: "North\n\nSouth beds\n\nEnd of path",
+      draft: null,
+    });
+    await a.cancel();
+    await vi.waitFor(() => expect(b.last()).toBe("data: []\n\n"), 5000);
+  } finally {
+    await Promise.all([a.cancel(), b.cancel()]);
+  }
+});
 
 it("keeps a new room when an old duplicate connection ends late", async () => {
   const id = await row("doc", w.regular.project);
@@ -171,6 +256,19 @@ it("keeps a new room when an old duplicate connection ends late", async () => {
     await vi.waitFor(() => expect(observer.last()).toContain(w.founder.id));
   } finally {
     await current.cancel();
+    await observer.cancel();
+  }
+});
+
+it("sends checked presence while more edits are arriving", async () => {
+  const id = await row("doc", w.regular.project);
+  const observer = await open(tab(w.founder, "doc", id));
+  try {
+    const edit = { entity: "doc", id, op: "doc.update", actorId: w.boss.id };
+    // The second edit arrives during the first access check.
+    bus.publish([edit, edit]);
+    await vi.waitFor(() => expect(observer.frames).toHaveLength(3), 5000);
+  } finally {
     await observer.cancel();
   }
 });
