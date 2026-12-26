@@ -5,8 +5,11 @@ export function additions(before: string, after: string) {
   return textDiff(before, after)
     .flatMap((row) =>
       row.type === "added"
-        ? row.parts.filter((part) => part.changed).map((part) => part.text)
+        ? row.parts
+            .filter((part) => row.parts.length === 1 || part.changed)
+            .map((part) => part.text)
         : [],
     )
-    .join("\n");
+    .join("\n")
+    .trim();
 }
