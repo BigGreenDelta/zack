@@ -6,6 +6,21 @@ import { textDraft as d } from "../db/schema-ours.ts";
 import { languageOfActor } from "../language.ts";
 import type { RunContext } from "./define.ts";
 
+/**
+ * The card comes and goes without a history entry: whoever has it looks again.
+ * The database removes it with the revision it was about (migration 0009).
+ */
+export function cardChanged(ctx: RunContext, who: string | null) {
+  if (who)
+    ctx.audit.events.push({
+      entity: "inbox_item",
+      id: "",
+      op: "inbox.changed",
+      actorId: null,
+      audience: [who],
+    });
+}
+
 /** An ordinary notice, once per idle spell. Only published titles go in it. */
 export async function remindDrafts(ctx: RunContext, wiki: boolean) {
   const { db } = ctx;
@@ -56,6 +71,7 @@ export async function remindDrafts(ctx: RunContext, wiki: boolean) {
       meta: { kind: "text_draft", docId },
     });
     await db.update(d).set({ remindedAt: at }).where(eq(d.id, id));
+    cardChanged(ctx, who);
     count++;
   }
   return count;
