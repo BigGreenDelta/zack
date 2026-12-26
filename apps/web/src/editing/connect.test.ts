@@ -219,7 +219,7 @@ it("forgets uncertain positions on moves, local drafts and replacements", () => 
 });
 
 it("cancels checkbox activation only inside a locked list", () => {
-  const { editor, writer } = page("Top\n\n- [ ] One\n- [ ] Two");
+  const { editor, writer, refused } = page("Top\n\n- [ ] One\n- [ ] Two");
   const target = { type: "checkbox", tagName: "INPUT" };
   const event = { target, preventDefault: vi.fn() } as unknown as PointerEvent;
   const view = {
@@ -234,12 +234,15 @@ it("cancels checkbox activation only inside a locked list", () => {
   writer("1", 0);
   click();
   expect(event.preventDefault).not.toHaveBeenCalled();
+  expect(refused).not.toHaveBeenCalled();
   writer("1");
   click();
   expect(event.preventDefault).toHaveBeenCalledOnce();
+  expect(refused).toHaveBeenCalledOnce();
   vi.advanceTimersByTime(4000);
   click();
   expect(event.preventDefault).toHaveBeenCalledOnce();
+  expect(refused).toHaveBeenCalledOnce();
 });
 
 it("closes the editing stream while hidden and reopens once when visible", () => {

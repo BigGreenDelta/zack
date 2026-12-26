@@ -302,6 +302,7 @@ export function connect(
                 view.nodeDOM(pos)?.contains(input)
               ) {
                 event.preventDefault();
+                refused();
                 return true;
               }
             }
