@@ -66,7 +66,15 @@ export function descriptionBody(source: string, doc: Node) {
     const added = doc.children.slice(edit.start, edit.end).map((node, i) => {
       const raw = original[edit.from + i];
       if (node.type.name === "paragraph" && !node.content.size) return "";
-      const text = serializeMarkdown({ type: "doc", content: [node.toJSON()] });
+      const encoded = serializeMarkdown({
+        type: "doc",
+        content: [node.toJSON()],
+      });
+      // The stored reader already treats single line feeds as hard breaks.
+      const text =
+        node.type.name === "paragraph"
+          ? encoded.replace(/\\\n/g, "\n")
+          : encoded;
       if (raw && node.type.name === "taskList") {
         const tick = publishChecks(raw, raw, text);
         const item =
@@ -76,6 +84,19 @@ export function descriptionBody(source: string, doc: Node) {
       return text + (raw?.endsWith("\r") ? "\r" : "");
     });
     result.splice(edit.from, edit.to - edit.from, ...added);
+  }
+  // A line after a list or a table would be swallowed as another item or
+  // cell. Preserve a new paragraph boundary when leaving either block.
+  for (let i = result.length - 1; i > 0; i--) {
+    const previous = doc.child(i - 1).type;
+    if (
+      result[i] &&
+      doc.child(i).type.name === "paragraph" &&
+      (previous.isInGroup("list") ||
+        previous.name === "table" ||
+        previous.name === "blockquote")
+    )
+      result.splice(i, 0, "");
   }
   return (
     result.join("\n") + (source.endsWith("\n") && result.length ? "\n" : "")

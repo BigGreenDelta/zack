@@ -8,6 +8,9 @@ const schema = getSchema(documentExtensions());
 const read = (text: string) => schema.nodeFromJSON(storedDocument(text));
 
 it.each([
+  "**Bold** first\nChange me\nlast",
+  "First\nChange me\n\n* [ ] Keep\n* an item\n\nLast",
+  "Change me\n\n- [x] old\n- another\n\n  Use __init__.py",
   "A\nB\n\nChange me\n\n* __Keep__  \n* this\n",
   "Title\n---\n\nChange me\n\n   \n\n  Room 2*3*4\nend",
   "  __init__.py\r\n\r\nChange me\r\n\r\n`unmodified`  ",
@@ -31,3 +34,14 @@ it("does not write the editor's extra typing line or normalize a tick", () => {
     "* [x] One\n* [X] Two",
   );
 });
+
+it.each(["- one\n- two", "| A | B |\n| --- | --- |\n| 1 | 2 |", "> quote"])(
+  "keeps typed text after %j outside the block",
+  (source) => {
+    const block = read(source);
+    const doc = block.copy(block.content.addToEnd(read("Next").child(0)));
+    const written = descriptionBody(source, doc);
+    expect(read(written).lastChild?.type.name).toBe("paragraph");
+    expect(read(written).lastChild?.textContent).toBe("Next");
+  },
+);
