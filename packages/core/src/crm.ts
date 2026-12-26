@@ -28,6 +28,7 @@ import {
 import { forbidden, found, validation } from "./errors.ts";
 import { liveMeeting, meetingVisible } from "./meetings/visibility.ts";
 import type { OpContext } from "./ops/define.ts";
+import { noteMarks } from "./ops/draft-read.ts";
 import { refreshContact } from "./ops/drafts.ts";
 import {
   date,
@@ -257,7 +258,15 @@ export async function listCrmContacts(
     if (row.stage !== "won" && row.stage !== "lost") pipeline.openCount++;
     pipeline.meetingCount += row.meetingCount;
   }
-  return { contacts: rows, pipeline };
+  const marks = await noteMarks(
+    ctx,
+    "contact",
+    rows.map((r) => r.id),
+  );
+  return {
+    contacts: rows.map((row) => ({ ...row, ...marks.get(row.id) })),
+    pipeline,
+  };
 }
 
 async function one(db: Db, id: string) {
@@ -332,7 +341,8 @@ export async function getCrmContact(ctx: OpContext, id: string) {
     history(ctx.db, visible, eq(interaction.contactId, row.id)),
     recentMeetings(ctx.db, visible),
   ]);
-  return { contact: row, interactions, meetings };
+  const marks = await noteMarks(ctx, "contact", [id]);
+  return { contact: { ...row, ...marks.get(id) }, interactions, meetings };
 }
 
 /**

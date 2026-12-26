@@ -15,6 +15,7 @@ import { conflict, found, validation } from "../errors.ts";
 import { Audit } from "../events.ts";
 import { defineOp, type OpContext, type RunContext } from "./define.ts";
 import { Deletion, dryRun } from "./deletion.ts";
+import { markedNotes } from "./draft-read.ts";
 import {
   actorRef,
   checkText,
@@ -485,7 +486,11 @@ const list = defineOp({
     active: z.boolean().optional().describe("Only active routines."),
   }),
   async handler(ctx, { assetId, active }) {
-    return listRoutines(ctx, assetId, active);
+    return markedNotes(
+      ctx,
+      "routine",
+      await listRoutines(ctx, assetId, active),
+    );
   },
 });
 const runs = defineOp({

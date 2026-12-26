@@ -7,6 +7,7 @@ import { actor } from "../db/schema.ts";
 import { textDraft as d } from "../db/schema-ours.ts";
 import { forbidden } from "../errors.ts";
 import type { OpContext } from "./define.ts";
+import type { NoteKind } from "./note-drafts.ts";
 
 type Kind = "doc" | "task";
 type Notice = { draftNotice?: string };
@@ -31,10 +32,14 @@ const instructions = (kind: Kind) =>
 
 /** Only ids already returned under this reader's rights. Even a View agent
  * gets the line. Never lift the role to read either text or a revision. */
-export async function draftNotices(ctx: Reader, kind: Kind, visible: string[]) {
+export async function draftNotices(
+  ctx: Reader,
+  kind: Kind | NoteKind,
+  visible: string[],
+) {
   const result = new Map<string, Notice>();
   if (ctx.actor.kind !== "agent" || !visible.length) return result;
-  const key = kind === "doc" ? d.docId : d.taskId;
+  const key = d[`${kind}Id`];
   const rows = await asServer(ctx.db, async () =>
     ctx.db
       .select({
@@ -50,7 +55,7 @@ export async function draftNotices(ctx: Reader, kind: Kind, visible: string[]) {
   for (const { id, who, since, first } of rows)
     if (id)
       result.set(id, {
-        draftNotice: `${first ? "Draft only" : "Newer draft"} by ${who ? `@${who}` : "a former member"} since ${new Date(since).toISOString()}. ${first ? "No text has been published yet." : "This is the published text."} Only if your person asks for help with the draft, repeat ${kind}.get with draftHelp=true (CLI --draft-help). If refused, ask your person to open the ${kind === "doc" ? "page" : "task"} and choose Draft actions > Help me with this draft.`,
+        draftNotice: `${first ? "Draft only" : "Newer draft"} by ${who ? `@${who}` : "a former member"} since ${new Date(since).toISOString()}. ${first ? "No text has been published yet." : "This is the published text."}${kind === "task" || kind === "doc" ? ` Only if your person asks for help with the draft, repeat ${kind}.get with draftHelp=true (CLI --draft-help). If refused, ask your person to open the ${kind === "doc" ? "page" : "task"} and choose Draft actions > Help me with this draft.` : ""}`,
       });
   return result;
 }
@@ -83,4 +88,47 @@ export async function draftHelp(
     );
   if (!row) forbidden(denied);
   return { draftText: row.text };
+}
+
+/** One batch per list. Even where row policies can be skipped, a marker is
+ * only for editors in the app. Agent notices carry no invitation or text. */
+export async function noteMarks(
+  ctx: OpContext,
+  kind: NoteKind,
+  ids: string[],
+): Promise<Map<string, Notice & { sharedDraft?: boolean }>> {
+  const marks = new Map<string, Notice & { sharedDraft?: boolean }>();
+  if (!ids.length) return marks;
+  if (ctx.actor.kind === "agent") return draftNotices(ctx, kind, ids);
+  if (!mayReadDrafts(ctx)) return marks;
+  const key = d[`${kind}Id`];
+  const subject = kind === "contact" ? "crm_contact" : kind;
+  const rows = await ctx.db
+    .select({ id: key })
+    .from(d)
+    .where(
+      and(
+        inArray(key, ids),
+        process.env.ZACK_ACL === "off"
+          ? undefined
+          : sql`acl.may(${ctx.actor.id}::uuid,${subject},${key}::text,2)`,
+      ),
+    );
+  for (const { id } of rows) if (id) marks.set(id, { sharedDraft: true });
+  return marks;
+}
+
+/** Call after the parallel record reads finish. Looking up an agent notice
+ * temporarily restores the server role on the transaction. */
+export async function markedNotes<T extends { id: string }>(
+  ctx: OpContext,
+  kind: NoteKind,
+  rows: T[],
+) {
+  const marks = await noteMarks(
+    ctx,
+    kind,
+    rows.map((row) => row.id),
+  );
+  return rows.map((row) => ({ ...row, ...marks.get(row.id) }));
 }

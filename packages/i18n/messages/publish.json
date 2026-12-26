@@ -1,4 +1,18 @@
 {
+  "publish.textDraft": { "en": "Text draft", "de": "Textentwurf" },
+  "publish.notesPlaceholder": { "en": "Write notes here", "de": "Hier Notizen schreiben" },
+  "publish.noteConflict": {
+    "en": "Someone else changed this part of the text.",
+    "de": "Jemand anderes hat diesen Teil des Textes geändert."
+  },
+  "publish.historyNotes": {
+    "en": "published the notes for {title}",
+    "de": "hat die Notizen zu {title} veröffentlicht"
+  },
+  "publish.historyRoutine": {
+    "en": "published the recurring task description for {title}",
+    "de": "hat die Beschreibung der wiederkehrenden Aufgabe {title} veröffentlicht"
+  },
   "publish.more": { "en": "Draft actions", "de": "Entwurfsaktionen" },
   "publish.help": {
     "en": "Help me with this draft",

@@ -10639,8 +10639,14 @@ pub fn publish_empty() -> &'static str { publish_empty_in(lang()) }
 pub fn publish_help_in(l: Lang) -> &'static str { match l { Lang::En => "Help me with this draft", Lang::De => "Hilfe bei diesem Entwurf" } }
 pub fn publish_help() -> &'static str { publish_help_in(lang()) }
 #[allow(unused_variables)]
+pub fn publish_history_notes_in<T0: std::fmt::Display>(l: Lang, v_title: T0) -> String { match l { Lang::En => ["published the notes for ".to_string(), v_title.to_string()].concat(), Lang::De => ["hat die Notizen zu ".to_string(), v_title.to_string(), " veröffentlicht".to_string()].concat() } }
+pub fn publish_history_notes<T0: std::fmt::Display>(v_title: T0) -> String { publish_history_notes_in(lang(), v_title) }
+#[allow(unused_variables)]
 pub fn publish_history_page_in<T0: std::fmt::Display>(l: Lang, v_title: T0) -> String { match l { Lang::En => ["published ".to_string(), v_title.to_string()].concat(), Lang::De => ["hat ".to_string(), v_title.to_string(), " veröffentlicht".to_string()].concat() } }
 pub fn publish_history_page<T0: std::fmt::Display>(v_title: T0) -> String { publish_history_page_in(lang(), v_title) }
+#[allow(unused_variables)]
+pub fn publish_history_routine_in<T0: std::fmt::Display>(l: Lang, v_title: T0) -> String { match l { Lang::En => ["published the recurring task description for ".to_string(), v_title.to_string()].concat(), Lang::De => ["hat die Beschreibung der wiederkehrenden Aufgabe ".to_string(), v_title.to_string(), " veröffentlicht".to_string()].concat() } }
+pub fn publish_history_routine<T0: std::fmt::Display>(v_title: T0) -> String { publish_history_routine_in(lang(), v_title) }
 #[allow(unused_variables)]
 pub fn publish_history_task_in<T0: std::fmt::Display>(l: Lang, v_ref: T0) -> String { match l { Lang::En => ["published the description of ".to_string(), v_ref.to_string()].concat(), Lang::De => ["hat die Beschreibung von ".to_string(), v_ref.to_string(), " veröffentlicht".to_string()].concat() } }
 pub fn publish_history_task<T0: std::fmt::Display>(v_ref: T0) -> String { publish_history_task_in(lang(), v_ref) }
@@ -10659,6 +10665,10 @@ pub fn publish_no_rules_in(l: Lang) -> &'static str { match l { Lang::En => "Age
 pub fn publish_no_rules() -> &'static str { publish_no_rules_in(lang()) }
 pub fn publish_not_ready_in(l: Lang) -> &'static str { match l { Lang::En => "The draft still has unsaved changes. Try again after saving.", Lang::De => "Der Entwurf hat noch ungespeicherte Änderungen. Versuche es nach dem Speichern erneut." } }
 pub fn publish_not_ready() -> &'static str { publish_not_ready_in(lang()) }
+pub fn publish_note_conflict_in(l: Lang) -> &'static str { match l { Lang::En => "Someone else changed this part of the text.", Lang::De => "Jemand anderes hat diesen Teil des Textes geändert." } }
+pub fn publish_note_conflict() -> &'static str { publish_note_conflict_in(lang()) }
+pub fn publish_notes_placeholder_in(l: Lang) -> &'static str { match l { Lang::En => "Write notes here", Lang::De => "Hier Notizen schreiben" } }
+pub fn publish_notes_placeholder() -> &'static str { publish_notes_placeholder_in(lang()) }
 pub fn publish_publish_in(l: Lang) -> &'static str { match l { Lang::En => "Publish", Lang::De => "Veröffentlichen" } }
 pub fn publish_publish() -> &'static str { publish_publish_in(lang()) }
 pub fn publish_published_in(l: Lang) -> &'static str { match l { Lang::En => "Published", Lang::De => "Veröffentlicht" } }
@@ -10681,6 +10691,8 @@ pub fn publish_rules_version<T0: std::fmt::Display>(v_date: T0) -> String { publ
 #[allow(unused_variables)]
 pub fn publish_status_in<T0: std::fmt::Display, T1: std::fmt::Display>(l: Lang, v_names: T0, v_time: T1) -> String { match l { Lang::En => ["Still in draft: changes by ".to_string(), v_names.to_string(), " since ".to_string(), v_time.to_string()].concat(), Lang::De => ["Noch im Entwurf: Änderungen von ".to_string(), v_names.to_string(), " seit ".to_string(), v_time.to_string()].concat() } }
 pub fn publish_status<T0: std::fmt::Display, T1: std::fmt::Display>(v_names: T0, v_time: T1) -> String { publish_status_in(lang(), v_names, v_time) }
+pub fn publish_text_draft_in(l: Lang) -> &'static str { match l { Lang::En => "Text draft", Lang::De => "Textentwurf" } }
+pub fn publish_text_draft() -> &'static str { publish_text_draft_in(lang()) }
 #[allow(unused_variables)]
 pub fn publish_text_status_in<T0: std::fmt::Display, T1: std::fmt::Display>(l: Lang, v_names: T0, v_time: T1) -> String { match l { Lang::En => ["Text still in draft: ".to_string(), v_names.to_string(), " since ".to_string(), v_time.to_string()].concat(), Lang::De => ["Text noch im Entwurf: ".to_string(), v_names.to_string(), " seit ".to_string(), v_time.to_string()].concat() } }
 pub fn publish_text_status<T0: std::fmt::Display, T1: std::fmt::Display>(v_names: T0, v_time: T1) -> String { publish_text_status_in(lang(), v_names, v_time) }

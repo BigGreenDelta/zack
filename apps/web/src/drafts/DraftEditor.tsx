@@ -233,7 +233,11 @@ export default function DraftEditor({
       )}
       {conflict && (
         <TextConflict choose={choose}>
-          {t("webTasks.descriptionConflict")}
+          {t(
+            target.kind === "task"
+              ? "webTasks.descriptionConflict"
+              : "publish.noteConflict",
+          )}
         </TextConflict>
       )}
       <DraftBar state={draft} disabled={!!uploads || !!conflict} />

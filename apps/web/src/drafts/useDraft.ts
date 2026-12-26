@@ -68,9 +68,25 @@ export function useDraft<Row extends Text>({
       if (readOnly.current) return;
       // A read begun before our write may still be in flight.
       void client.cancelQueries({ queryKey: query.queryKey });
+      const before = client.getQueryData(query.queryKey);
       client.setQueryData(query.queryKey, next);
+      if (kind === "page" || kind === "task" || kind === "rules") return;
+      if (
+        !!before?.draft === !!next.draft &&
+        before?.published === next.published
+      )
+        return;
+      if (kind === "contact")
+        void client.invalidateQueries({ queryKey: ["crm"] });
+      else {
+        void client.invalidateQueries({ queryKey: ["op", `${kind}.list`] });
+        if (kind !== "routine")
+          void client.invalidateQueries({ queryKey: ["op", `${kind}.get`] });
+        if (kind !== "idea")
+          void client.invalidateQueries({ queryKey: ["op", "asset.overview"] });
+      }
     },
-    [client, query],
+    [client, query, kind],
   );
   const live = useMemo(() => ({ ...value, snapshot }), [value, snapshot]);
   const shared = useSharedMarkdown<WithDraft<Row>>({

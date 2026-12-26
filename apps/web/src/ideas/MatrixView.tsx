@@ -1,5 +1,6 @@
 import { Link, useNavigate } from "@tanstack/react-router";
 import { useState } from "react";
+import { TextMark } from "../drafts/NoteText";
 import { useT } from "../i18n";
 import { Button } from "../ui/Button";
 import { Chip } from "../ui/Chip";
@@ -166,7 +167,10 @@ export function MatrixView({
                   <span className="font-mono text-[12px] text-text-3">
                     {ideaId(item.num)}
                   </span>
-                  <span className="max-w-[200px] truncate">{item.title}</span>
+                  <span className="max-w-[200px] truncate">
+                    {item.title}
+                    <TextMark show={item.sharedDraft} />
+                  </span>
                 </Link>
                 <Chip className="h-5 px-2 text-[11px]">
                   {t(stageLabel[item.stage])}

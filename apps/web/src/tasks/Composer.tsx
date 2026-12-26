@@ -12,6 +12,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { NewText } from "../drafts/NoteText";
 import { ComposerFields, unfinishedField } from "../fields/ComposerFields";
 import { useTaskFields, valuesFor } from "../fields/data";
 import { useRights } from "../groups/rights";
@@ -303,6 +304,7 @@ export function ComposerForm({
     const end = titleRef.current?.value.length ?? 0;
     titleRef.current?.setSelectionRange(end, end);
   }, []);
+  const [uploads, setUploads] = useState(0);
   const [body, setBody] = useState(initial.body);
   const [detailsOpen, setDetailsOpen] = useState(initial.detailsOpen);
   const [pasteNotice, setPasteNotice] = useState<string | null>(null);
@@ -727,7 +729,7 @@ export function ComposerForm({
 
   const submit = async (stay: boolean) => {
     const final = effective;
-    if (recording) return;
+    if (recording || uploads) return;
     if (!parsed.title && !audio) {
       setError(t("capture.missingTitle"));
       setCanRetry(false);
@@ -1333,37 +1335,56 @@ export function ComposerForm({
           {detailsOpen && (
             <>
               <div className="mt-2.5 flex items-start gap-2 border-t border-line/70 pt-2.5">
-                <Textarea
-                  ref={bodyRef}
-                  bare
-                  aria-label={t("capture.descriptionLabel")}
-                  placeholder={t("capture.descriptionPlaceholder")}
-                  value={body}
-                  onChange={(event) => {
-                    setBody(event.target.value);
-                    setPasteNotice(null);
-                    setError(null);
-                    setCanRetry(false);
-                  }}
-                  enterKeyHint="send"
-                  onKeyDown={(event) => {
-                    // Enter sends, as in the title; Shift+Enter breaks the line.
-                    if (event.key !== "Enter" || event.shiftKey) return;
-                    if (event.nativeEvent.isComposing) return;
-                    event.preventDefault();
-                    void submit(event.metaKey || event.ctrlKey);
-                  }}
-                  onFocus={() => setActive(null)}
-                  className="max-h-40 min-w-0 flex-1 overflow-y-auto text-body text-text-2"
-                />
-                <DictateButton
-                  field={bodyRef}
-                  onText={(next) => {
-                    setBody(next);
-                    setError(null);
-                  }}
-                  className="-mt-1 -mr-1.5"
-                />
+                {canCreateRoutine ? (
+                  <div className="min-w-0 flex-1 max-h-56 overflow-y-auto px-2">
+                    <NewText
+                      value={body}
+                      onChange={(next) => {
+                        setBody(next);
+                        setPasteNotice(null);
+                        setError(null);
+                        setCanRetry(false);
+                      }}
+                      onUploads={(delta) => setUploads((n) => n + delta)}
+                      label={t("capture.descriptionLabel")}
+                      placeholder={t("capture.descriptionPlaceholder")}
+                    />
+                  </div>
+                ) : (
+                  <>
+                    <Textarea
+                      ref={bodyRef}
+                      bare
+                      aria-label={t("capture.descriptionLabel")}
+                      placeholder={t("capture.descriptionPlaceholder")}
+                      value={body}
+                      onChange={(event) => {
+                        setBody(event.target.value);
+                        setPasteNotice(null);
+                        setError(null);
+                        setCanRetry(false);
+                      }}
+                      enterKeyHint="send"
+                      onKeyDown={(event) => {
+                        // Enter sends, as in the title; Shift+Enter breaks the line.
+                        if (event.key !== "Enter" || event.shiftKey) return;
+                        if (event.nativeEvent.isComposing) return;
+                        event.preventDefault();
+                        void submit(event.metaKey || event.ctrlKey);
+                      }}
+                      onFocus={() => setActive(null)}
+                      className="max-h-40 min-w-0 flex-1 overflow-y-auto text-body text-text-2"
+                    />
+                    <DictateButton
+                      field={bodyRef}
+                      onText={(next) => {
+                        setBody(next);
+                        setError(null);
+                      }}
+                      className="-mt-1 -mr-1.5"
+                    />
+                  </>
+                )}
               </div>
               <div>
                 {pasteNotice && (
@@ -1654,7 +1675,7 @@ export function ComposerForm({
           size={phone ? "lg" : "md"}
           data-sound="press"
           className="ml-auto max-w-full shrink-0 pointer-coarse:min-h-11"
-          disabled={!ready || create.isPending}
+          disabled={!ready || create.isPending || !!uploads}
           onClick={() => void submit(false)}
         >
           {audio

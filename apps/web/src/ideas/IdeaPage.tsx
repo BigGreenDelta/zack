@@ -1,5 +1,6 @@
 import { Link } from "@tanstack/react-router";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { NoteText, TextMark } from "../drafts/NoteText";
 import { useLanguage, useT } from "../i18n";
 import { inputLimit } from "../lib/limits";
 import { CommentBox } from "../markdown/CommentBox";
@@ -105,7 +106,7 @@ export function IdeaPage({ idea }: { idea: IdeaDetail }) {
     briefSolution: idea.briefSolution ?? "",
     briefWhyNow: idea.briefWhyNow ?? "",
   });
-  const [notesMd, setNotesMd] = useState(idea.notesMd ?? "");
+  const notes = useRef<() => Promise<boolean>>(null);
   const [briefOpen, setBriefOpen] = useState(
     Boolean(
       idea.briefForWhom ||
@@ -127,7 +128,6 @@ export function IdeaPage({ idea }: { idea: IdeaDetail }) {
       briefSolution: idea.briefSolution ?? "",
       briefWhyNow: idea.briefWhyNow ?? "",
     });
-    setNotesMd(idea.notesMd ?? "");
   }, [
     idea.title,
     idea.summary,
@@ -136,7 +136,6 @@ export function IdeaPage({ idea }: { idea: IdeaDetail }) {
     idea.briefToday,
     idea.briefSolution,
     idea.briefWhyNow,
-    idea.notesMd,
   ]);
 
   // Dialogs
@@ -205,17 +204,6 @@ export function IdeaPage({ idea }: { idea: IdeaDetail }) {
         briefWhyNow: brief.briefWhyNow.trim() || null,
       },
       t("webIdeas.steckbriefGespeichert"),
-      true,
-    );
-  };
-
-  const saveNotes = () => {
-    const clean = notesMd.trim() || null;
-    if (clean === (idea.notesMd ?? null)) return;
-    void run(
-      "idea.update",
-      { id: idea.num, notesMd: clean },
-      t("webIdeas.notizenGespeichert"),
       true,
     );
   };
@@ -1340,14 +1328,20 @@ export function IdeaPage({ idea }: { idea: IdeaDetail }) {
           </FoldCard>
 
           {/* Notes + Comments & Suggestions */}
-          <FoldCard title={t("webIdeas.notizenDiskussion")}>
-            <Textarea
-              value={notesMd}
-              onChange={(e) => setNotesMd(e.target.value)}
-              onBlur={saveNotes}
-              placeholder={t("webIdeas.markdownNotizenLinksOffene")}
-              className="mb-5 min-h-[78px] text-meta"
-            />
+          <FoldCard
+            title={t("webIdeas.notizenDiskussion")}
+            hint={<TextMark show={idea.sharedDraft} />}
+          >
+            <div className="mb-5">
+              <NoteText
+                kind="idea"
+                id={idea.id}
+                ref={notes}
+                text={idea.notesMd}
+                label={t("errors.fieldIdeaNotes")}
+                placeholder={t("publish.notesPlaceholder")}
+              />
+            </div>
 
             {idea.comments.length > 0 && (
               <ul className="mb-4 flex flex-col gap-2.5">

@@ -30,6 +30,7 @@ import {
   type RunContext,
 } from "./define.ts";
 import { Deletion, dryRun } from "./deletion.ts";
+import { noteMarks } from "./draft-read.ts";
 import {
   actorRef,
   checkText,
@@ -1837,6 +1838,7 @@ const ideaList = defineOp({
       }
       return map;
     };
+    const marks = await noteMarks(ctx, "idea", ids);
     const votesByIdea = groupByIdea(votes);
     const ratingsByIdea = groupByIdea(ratings);
     const evidenceByIdea = groupByIdea(evidenceRows);
@@ -1863,6 +1865,7 @@ const ideaList = defineOp({
       );
       return {
         ...row,
+        ...marks.get(row.id),
         votes: v.length,
         myVote: v.some((x) => x.actorId === ctx.actor.id),
         avgWert: avg((x) => x.wert),
@@ -2011,6 +2014,7 @@ const ideaGet = defineOp({
 
     return {
       ...base,
+      ...(await noteMarks(ctx, "idea", [base.id])).get(base.id),
       url: workspaceUrl(ctx, ideaPath(base.num)),
       owner: base.ownerId
         ? (actorById.get(base.ownerId)?.handle ?? null)

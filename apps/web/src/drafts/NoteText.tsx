@@ -1,7 +1,8 @@
 import { useQuery } from "@tanstack/react-query";
-import { lazy, type Ref, Suspense, useMemo } from "react";
+import { lazy, type Ref, Suspense, useMemo, useState } from "react";
+import { useT } from "../i18n";
 import { opQuery } from "../lib/api";
-import StaticText from "../markdown/StaticText";
+import { StoredText } from "../markdown/StoredText";
 import type { Flush } from "./DraftEditor";
 import type { Target } from "./useDraft";
 
@@ -55,9 +56,7 @@ export function NoteText({
     () => ({ bodyMd: published, updatedAt: "" }),
     [published],
   );
-  const reader = text ? (
-    <StaticText source={text} compact={false} flattenTables={false} />
-  ) : null;
+  const reader = text ? <StoredText>{text}</StoredText> : null;
   if (readOnly || !data || isError) return reader;
   return (
     <Suspense fallback={reader}>
@@ -71,4 +70,46 @@ export function NoteText({
       />
     </Suspense>
   );
+}
+
+export function useNewNotes() {
+  const t = useT();
+  const [text, setText] = useState("");
+  const [open, setOpen] = useState(false);
+  const [uploads, setUploads] = useState(0);
+  const label = t("errors.fieldIdeaNotes");
+  return {
+    value: text || undefined,
+    uploading: uploads > 0,
+    clear() {
+      setText("");
+      setOpen(false);
+    },
+    field: (
+      <details
+        className="min-w-0 w-full text-meta text-text-2"
+        open={open}
+        onToggle={(e) => setOpen(e.currentTarget.open)}
+      >
+        <summary className="cursor-pointer py-1">{label}</summary>
+        {(open || uploads > 0) && (
+          <NewText
+            label={label}
+            value={text}
+            onChange={setText}
+            onUploads={(delta) => setUploads((n) => n + delta)}
+          />
+        )}
+      </details>
+    ),
+  };
+}
+
+export function TextMark({ show }: { show?: boolean }) {
+  const t = useT();
+  return show ? (
+    <span className="ml-1.5 inline-block rounded-full bg-bernstein/15 px-2 text-[12px] font-medium text-bernstein">
+      {t("publish.textDraft")}
+    </span>
+  ) : null;
 }
