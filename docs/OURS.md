@@ -270,6 +270,7 @@ The web editor handles idea, project contact and asset notes, plus the descripti
 - Rejecting a proposed idea leaves the notes unpublished. Approving a proposal opens an active idea and also leaves its notes alone.
 - A tick on a uniquely matched published checklist item takes effect immediately. The server checks that only tick marks changed.
 - A scheduled or manual run always creates a task from the published routine. Changes to the draft never affect that run.
+- If an editor closes while someone is typing, the app tries to save the last changes. If the write fails, the signed-in person can copy their unsaved additions. This also applies to task descriptions.
 - Project contacts keep the CRM write rules and redaction. CRM has no event history. Its note publication updates the contact and timestamp under the draft write lock.
 - Migration `0012` adds four cascading keys. `ops/note-drafts.ts` checks Edit and area availability. The editor listens for draft changes and also polls for changes such as direct CRM writes. `draft.ask` remains for pages and tasks.
 

@@ -10630,9 +10630,13 @@ pub fn publish_changes_in(l: Lang) -> &'static str { match l { Lang::En => "See 
 pub fn publish_changes() -> &'static str { publish_changes_in(lang()) }
 pub fn publish_clash_in(l: Lang) -> &'static str { match l { Lang::En => "The published text changed in the same place.", Lang::De => "Der veröffentlichte Text hat sich an derselben Stelle geändert." } }
 pub fn publish_clash() -> &'static str { publish_clash_in(lang()) }
+pub fn publish_closed_unsaved_in(l: Lang) -> &'static str { match l { Lang::En => "The editor closed before your changes could be saved.", Lang::De => "Der Editor wurde geschlossen, bevor deine Änderungen gespeichert werden konnten." } }
+pub fn publish_closed_unsaved() -> &'static str { publish_closed_unsaved_in(lang()) }
 #[allow(unused_variables)]
 pub fn publish_confirm_in<T0: std::fmt::Display>(l: Lang, v_names: T0) -> String { match l { Lang::En => ["Discard changes by ".to_string(), v_names.to_string(), "?".to_string()].concat(), Lang::De => ["Änderungen von ".to_string(), v_names.to_string(), " verwerfen?".to_string()].concat() } }
 pub fn publish_confirm<T0: std::fmt::Display>(v_names: T0) -> String { publish_confirm_in(lang(), v_names) }
+pub fn publish_copy_changes_in(l: Lang) -> &'static str { match l { Lang::En => "The editor closed before your changes could be saved. Copy your text before closing this window.", Lang::De => "Der Editor wurde geschlossen, bevor deine Änderungen gespeichert werden konnten. Kopiere deinen Text, bevor du dieses Fenster schließt." } }
+pub fn publish_copy_changes() -> &'static str { publish_copy_changes_in(lang()) }
 pub fn publish_discard_in(l: Lang) -> &'static str { match l { Lang::En => "Discard", Lang::De => "Verwerfen" } }
 pub fn publish_discard() -> &'static str { publish_discard_in(lang()) }
 pub fn publish_discarded_in(l: Lang) -> &'static str { match l { Lang::En => "Draft discarded", Lang::De => "Entwurf verworfen" } }

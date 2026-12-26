@@ -2,6 +2,7 @@ import { useBlocker } from "@tanstack/react-router";
 import type { Editor } from "@tiptap/core";
 import {
   type Ref,
+  useContext,
   useEffect,
   useImperativeHandle,
   useMemo,
@@ -26,6 +27,8 @@ import {
 } from "../wiki/editor/useWikiEditor";
 import { createShortcut } from "./createShortcut";
 import { DraftBar } from "./DraftBar";
+import { additions } from "./recovery";
+import { KeepText } from "./UnsavedText";
 import { type Target, useDraft } from "./useDraft";
 import "../markdown/text.css";
 import "../tasks/panel/description.css";
@@ -200,6 +203,7 @@ export default function DraftEditor({
   writeFields?: Parameters<typeof useDraft<TextRow>>[0]["writeFields"];
 }) {
   const t = useT();
+  const keep = useContext(KeepText);
   const [initial] = useState(value);
   const { editor, callbacks, uploads } = usePanelEditor(
     initial.bodyMd,
@@ -224,6 +228,7 @@ export default function DraftEditor({
     initial,
     value,
     format: descriptionFormat,
+    onUnsavedClose: (before, after) => keep(additions(before, after)),
     paused: () => !!uploads,
     writeFields,
   });

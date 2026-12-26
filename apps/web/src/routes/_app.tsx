@@ -7,6 +7,7 @@ import {
   useRouter,
 } from "@tanstack/react-router";
 import { useEffect, useRef } from "react";
+import { UnsavedText } from "../drafts/UnsavedText";
 import { hasLanguageOverride } from "../i18n";
 import { ApiError } from "../lib/api";
 import { renewPushOnLaunch } from "../settings/push-device";
@@ -106,5 +107,9 @@ function AppRoute() {
     window.addEventListener("pageshow", onShow);
     return () => window.removeEventListener("pageshow", onShow);
   }, [client, router]);
-  return <AppShell>{visible && <Outlet />}</AppShell>;
+  return (
+    <UnsavedText key={me.id}>
+      <AppShell>{visible && <Outlet />}</AppShell>
+    </UnsavedText>
+  );
 }
