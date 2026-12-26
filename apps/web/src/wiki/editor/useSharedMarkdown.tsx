@@ -225,12 +225,17 @@ export function useSharedMarkdown<Row>(options: Options<Row>) {
             : mergeMarkdown(waiting.current.source, mine, text(old));
         if (body === null) return ask(old);
         setStatus("saving");
-        const result = await write(old, body);
+        const result = await write(old, body).catch((error) => {
+          if (!again.current) throw error;
+          return "retry" as const;
+        });
         if (result === "retry" || (result && "stale" in result)) {
           if (result !== "retry") receive(result.stale);
           if (blocked.current) return;
-          // Repeated races are a failed save, not a text conflict.
-          if (++retries > 4) return setStatus("error");
+          // A save queued during this request gets its own attempts,
+          // including a final flush while leaving the page.
+          if (again.current) retries = 0;
+          else if (++retries > 4) return setStatus("error");
           // A merged edit already has a new baseline. Retry it before
           // the other writer's next autosave, backing off on other races.
           if (result === "retry" || text(old) === text(result.stale)) {

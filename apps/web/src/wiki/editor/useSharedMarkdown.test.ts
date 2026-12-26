@@ -230,6 +230,37 @@ it("stops repeated races without turning reader updates into a clash", async () 
   expect(page.currentMarkdown()).toBe("Top!\n\nMid\n\nNew5");
 });
 
+it.each(["offline", "stale"])(
+  "honours a queued save even when the active request ends %s",
+  async (reason) => {
+    let attempts = 0;
+    const last = reason === "stale" ? 5 : 1;
+    const pending = Promise.withResolvers<void>();
+    const started = Promise.withResolvers<void>();
+    const { page, editor, edit } = useWaitingPage(async (base, body) => {
+      if (++attempts > last) return { saved: body ?? base };
+      if (attempts === last) {
+        started.resolve();
+        await pending.promise;
+        if (reason === "offline") throw new Error("offline");
+      }
+      return { stale: initial.replace("Mid", `Edit${attempts}`) };
+    });
+    await edit(editor.state.tr.insertText("!", 4));
+    const saving = page.save();
+    await started.promise;
+    await edit(editor.state.tr.insertText("typed"));
+    const queued = page.settle();
+    pending.resolve();
+    await saving;
+    expect(await queued).toBe(true);
+    expect(attempts).toBe(last + 1);
+    expect(page.base.current).toBe(
+      `Top!\n\n${reason === "offline" ? "Mid" : "Edit5"}\n\nEndtyped`,
+    );
+  },
+);
+
 it("finishes a guarded save after the page has destroyed its editor", async () => {
   const stale = initial.replace("Mid", "Other");
   const write = vi.fn(async (base: string, body?: string) =>
