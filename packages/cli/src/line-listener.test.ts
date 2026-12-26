@@ -500,3 +500,20 @@ it("writes no message or answer into its log", async () => {
   await until(() => door.answers.length === 1);
   expect(line.log.join("\n")).not.toContain("Private");
 });
+
+it("updates line status on the same stream when its agent is renamed", async () => {
+  const { log } = await start();
+  await until(() => log.some((line) => line.includes("@desk")));
+  door.rename("robin");
+  await vi.waitFor(async () => {
+    expect(
+      JSON.parse(await readFile(join(home, "status.json"), "utf8")),
+    ).toMatchObject({
+      connected: true,
+      agent: "robin",
+    });
+  });
+  door.say("Still here?");
+  await until(() => door.answers.length === 1);
+  expect(door.streams).toBe(1);
+});

@@ -211,7 +211,7 @@ it("leaves room for an international identity within the standing block budget",
     Buffer.byteLength(
       standingBlock({
         url: `https://zack.example.test/${"x".repeat(300)}`,
-        handle: "h".repeat(64),
+        handle: "h".repeat(80),
         person: "界".repeat(150),
       }),
     ),
@@ -730,4 +730,35 @@ it("waits for a setup in the background before it removes hooks, then says what 
     clock.mockRestore();
     await stuck();
   }
+});
+
+it("refreshes only the saved connection's handle, hooks and standing text", async () => {
+  const { installConnection } = await import("./connect-install.ts");
+  const { rememberHandle, writeProfile, readProfile } = await import(
+    "./client.ts"
+  );
+  const { readConnectLedger } = await import("./connect-ledger.ts");
+  const { readHookIdentity } = await import("./hook-runtime.ts");
+  await fixture(".claude/CLAUDE.md", "Keep this text.\n");
+  await installConnection(identity, ["claude-code"]);
+  await writeProfile({
+    url: identity.url,
+    oauth: { clientId: "one", store: "keychain" },
+  });
+  const saved = await readProfile();
+  const credentials = { url: identity.url, cacheKey: "default:one" };
+  await rememberHandle({ ...credentials, cacheKey: "default:two" }, "other");
+  await rememberHandle(
+    { ...credentials, url: "https://other.example.test" },
+    "other",
+  );
+  await rememberHandle(credentials, "not a handle");
+  expect((await readHookIdentity())?.handle).toBe(identity.handle);
+  await rememberHandle(credentials, "robin");
+  expect((await readHookIdentity())?.handle).toBe("robin");
+  expect((await readConnectLedger())?.identity.handle).toBe("robin");
+  const instructions = (await harnessFiles()).get(".claude/CLAUDE.md");
+  expect(instructions).toContain("@robin");
+  expect(instructions).toContain("Keep this text.");
+  expect(await readProfile()).toEqual(saved);
 });
