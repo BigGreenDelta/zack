@@ -481,3 +481,14 @@ it("keeps the other writer's list intact when starting a new one", () => {
   const mine = writeBack(base, edited, roundTrip(base));
   expect(mergeMarkdown(base, mine, theirs)).toBe(`${theirs}\n\n- Second`);
 });
+
+it("moves a blank without rewriting a task another writer is continuing", () => {
+  const base = "Top\n\n&nbsp;\n\nPlan\n\n- [ ] First\n- [ ]  Next \n\nEnd";
+  const moved = `${base.replace("&nbsp;\n\n", "")}\n\n&nbsp;`;
+  const mine = writeBack(base, parseMarkdown(moved), roundTrip(base));
+  expect(mine).toBe(moved);
+  const theirs = base.replace("Next ", "Next step ");
+  expect(mergeMarkdown(base, mine, theirs)).toBe(
+    moved.replace("Next ", "Next step "),
+  );
+});
