@@ -13,6 +13,7 @@ import * as s from "../db/schema.ts";
 import { conflict, validation } from "../errors.ts";
 import { fieldLimits } from "../text-limits.ts";
 import { defineOp, type OpContext } from "./define.ts";
+import { markedNotes, noteMarks } from "./draft-read.ts";
 import {
   date,
   getProject,
@@ -22,6 +23,7 @@ import {
   stamp,
   today,
 } from "./fields.ts";
+import { finishAssetNotes } from "./idea-draft.ts";
 import { listLinks, listWins } from "./portfolio-evidence.ts";
 import {
   agentWritten,
@@ -179,7 +181,10 @@ const archive = defineOp({
   async handler(ctx, { id }) {
     const row = await getAsset(ctx, id);
     requireProtectedRemoval(ctx, row);
-    return ctx.audit.update("asset", row, { archivedAt: stamp(ctx) });
+    return ctx.audit.update("asset", row, {
+      ...(await finishAssetNotes(ctx, row)),
+      archivedAt: stamp(ctx),
+    });
   },
 });
 const rate = defineOp({
@@ -279,7 +284,7 @@ const list = defineOp({
   kind: "read",
   input: filters,
   async handler(ctx, input) {
-    return listAssets(ctx, input);
+    return markedNotes(ctx, "asset", await listAssets(ctx, input));
   },
 });
 function metrics(ctx: OpContext, ids: string[]) {
@@ -336,11 +341,12 @@ const get = defineOp({
       ]);
     return {
       ...asset,
+      ...(await noteMarks(ctx, "asset", [asset.id])).get(asset.id),
       links,
       wins,
       metrics: numbers,
       openTasks,
-      routines,
+      routines: await markedNotes(ctx, "routine", routines),
       project: project[0] ?? null,
     };
   },
@@ -424,29 +430,31 @@ const overview = defineOp({
       ctx,
       products.map(({ id }) => id),
     );
-    const productsWithNumbers = products.map((product) => {
-      const latest =
-        numbers.find(({ assetId }) => assetId === product.id) ?? null;
-      const previous =
-        latest &&
-        numbers.find(
-          ({ assetId, label, id }) =>
-            assetId === product.id &&
-            label === latest.label &&
-            id !== latest.id,
-        );
-      return {
-        ...product,
-        latest,
-        trend: latest && previous ? latest.value - previous.value : null,
-      };
-    });
+    const productsWithNumbers = (await markedNotes(ctx, "asset", products)).map(
+      (product) => {
+        const latest =
+          numbers.find(({ assetId }) => assetId === product.id) ?? null;
+        const previous =
+          latest &&
+          numbers.find(
+            ({ assetId, label, id }) =>
+              assetId === product.id &&
+              label === latest.label &&
+              id !== latest.id,
+          );
+        return {
+          ...product,
+          latest,
+          trend: latest && previous ? latest.value - previous.value : null,
+        };
+      },
+    );
     return {
       products: productsWithNumbers,
       latestWins,
       pinnedWins,
-      routines,
-      contacts: contacts
+      routines: await markedNotes(ctx, "routine", routines),
+      contacts: (await markedNotes(ctx, "asset", contacts))
         .sort((a, b) => b.confidence - a.confidence || b.value - a.value)
         .slice(0, 6),
     };

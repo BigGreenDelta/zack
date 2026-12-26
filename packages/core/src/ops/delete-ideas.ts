@@ -8,6 +8,7 @@ import {
   portfolioDependencies,
 } from "./delete-portfolio.ts";
 import { blocked, counted, Deletion, dryRun } from "./deletion.ts";
+import { planDraftLoss } from "./draft-loss.ts";
 import { getIdea, human, ideaRef, owner, recordId, slug } from "./fields.ts";
 
 const ids = (rows: { id: string }[]) => rows.map(({ id }) => id);
@@ -140,6 +141,7 @@ const ideaDelete = defineOp({
       keys,
       await portfolioDependencies(ctx, keys),
     );
+    await planDraftLoss(ctx, plan, [idea.id]);
     plan.remove("idea", [idea], () => label);
     return plan.finish(`Deleted idea ${label}.`, {
       entity: "idea",

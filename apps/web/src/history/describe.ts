@@ -720,7 +720,25 @@ export function describe(
           : undefined,
       };
     }
+    case "draft.save":
     case "draft.publish":
+      if (
+        event.entity === "idea" ||
+        event.entity === "asset" ||
+        event.entity === "routine"
+      )
+        return {
+          text: t(
+            event.entity === "routine"
+              ? "publish.historyRoutine"
+              : "publish.historyNotes",
+            { title: quote(row.title) },
+          ),
+          target:
+            event.entity === "idea" && typeof row.num === "number"
+              ? { to: "idea", num: row.num }
+              : undefined,
+        };
       if (event.entity === "task")
         return task(t("publish.historyTask", { ref }));
       return {

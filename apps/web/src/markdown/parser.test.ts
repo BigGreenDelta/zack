@@ -127,6 +127,31 @@ it("does not escape a typed URL after a hard break in an ordered list", () => {
   expect(textOf(storedDocument(body))).toContain(url);
 });
 
+it.each([
+  "See ![shot](/shot.png) here",
+  "# See ![shot](/shot.png) here",
+  "- See ![shot](/shot.png) here",
+  "- ![shot](/shot.png) here",
+  "1. ![shot](/shot.png)",
+  "- [ ] ![shot](/shot.png)",
+  "> See ![shot](/shot.png) here",
+  "| See ![shot](/shot.png) here |\n| --- |\n| ok |",
+])(
+  "keeps pictures in valid comment, task and wiki documents for %j",
+  (source) => {
+    for (const parse of [storedDocument, parseMarkdown]) {
+      const doc = schema.nodeFromJSON(parse(source));
+      doc.check();
+      const images: string[] = [];
+      doc.descendants((node) => {
+        if (node.type.name === "image") images.push(node.attrs.src);
+      });
+      expect(images).toEqual(["/shot.png"]);
+      if (source.includes("here")) expect(doc.textContent).toContain("here");
+    }
+  },
+);
+
 it("keeps a bare link before a pasted picture", () => {
   const address = "https://example.org/~anna/x";
   const source = `See ${address}\n![shot](https://example.org/s.png)`;
@@ -163,10 +188,22 @@ it.each([
   }
 });
 
-it("leaves a list starting with a block image to plain paste", () => {
+it("pastes a valid list starting with a block image", () => {
   const source = `- ${picture}\n- next`;
-  expect(() => schema.nodeFromJSON(storedDocument(source)).check()).toThrow();
-  expect(pastedComment(source, "", schema)).toBeUndefined();
+  schema.nodeFromJSON(storedDocument(source)).check();
+  expect(pastedComment(source, "", schema)).toEqual(
+    storedDocument(source).content,
+  );
+});
+
+it("keeps a picture inside a toggle summary as editable source", () => {
+  const source =
+    "<details>\n<summary>See ![shot](/x) here</summary>\n\nBody\n\n</details>";
+  for (const parse of [storedDocument, parseMarkdown]) {
+    const doc = schema.nodeFromJSON(parse(source));
+    doc.check();
+    expect(doc.textContent).toBe(source);
+  }
 });
 
 it.each([

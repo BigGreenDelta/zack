@@ -101,7 +101,12 @@ const trim = (line: Node) =>
 export const sameLine = (a: Node, b: Node) =>
   a.sameMarkup(b) && trim(a).eq(trim(b));
 
-function follow(state: EditorState, next: Node, original?: string) {
+function follow(
+  state: EditorState,
+  next: Node,
+  original?: string,
+  parse = parseMarkdown,
+) {
   const before = lines(state.doc);
   const after = lines(next);
   let agreed: Lines | undefined;
@@ -114,7 +119,7 @@ function follow(state: EditorState, next: Node, original?: string) {
     // A reader follows even a whitespace-only edit. Only restore the
     // screen's whitespace if this writer changed the line.
     if (original !== undefined && !target?.node.eq(pos.parent)) {
-      agreed ??= lines(state.schema.nodeFromJSON(parseMarkdown(original)));
+      agreed ??= lines(state.schema.nodeFromJSON(parse(original)));
       const old = locate(before, agreed, i);
       if (old !== null && sameLine(agreed[old].node, pos.parent))
         return replacement(before, after, i, pos.parentOffset) + shift;
@@ -161,10 +166,11 @@ export function remoteTransaction(
   parsed: Node,
   focused: boolean,
   original?: string,
+  parse = parseMarkdown,
 ) {
   let tr = state.tr;
   if (state.doc.eq(parsed)) return tr;
-  const selection = focused ? follow(state, parsed, original) : null;
+  const selection = focused ? follow(state, parsed, original, parse) : null;
   // Let ProseMirror map a reader's node or whole-document selection.
   if (
     focused &&

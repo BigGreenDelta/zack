@@ -150,12 +150,12 @@ An Admin can open **Edit** in a project's menu and choose **Group the project by
 - The signed-in app sets the field with `field.group` (Admin, `ours_project_grouping`, migration `0016`). The field ID survives a rename. Archiving the field suspends grouping until the field is restored or another is chosen. Agents still use `task.update` with `customFields`.
 - `ops/project-layouts.ts` supplies the signed-in app's layout and totals with `project.list`. `projects/GroupedTasks.tsx` uses the shared task list and drag layer. The native client does not manage custom fields yet.
 
-## Who is editing a wiki page
+## Who is editing a wiki page or task description
 
 The avatar beside a block means that person has the cursor there. A ring means typing. A small stop sign protects the block from local edits until the writer moves, leaves or pauses for four seconds. A list counts as one block. Two people who start together can keep typing. Saves and incoming changes always go through.
 
-- `apps/web/src/editing/EditingPeers.tsx` takes the editor, text kind, record id and a reference to the saved Markdown and its version. Only the wiki uses it today.
-- `editing/blocks.ts` matches a top-level position in that version. On a different version or an ambiguous match the avatar goes to the header and nothing locks. A reader's own changed block stays editable.
+- `apps/web/src/editing/EditingPeers.tsx` takes the editor, text kind, record id and a reference to the saved Markdown and its version. In panel editors, avatars and locks take the place of the drag handle on that block so the text stays put.
+- `editing/blocks.ts` matches a top-level position in that version. A confirmed lock can follow the same block for up to two seconds while the next version arrives. Without a match the avatar moves to the top and nothing locks. A reader's own changed block stays editable.
 - `GET /api/v1/editing` streams the other people on this text. `POST` announces focus, typing or departure. The server holds tabs in memory and expires a silent cursor after 30 seconds. Draft text never travels this way.
 - `server/editing.server.ts` accepts browser sessions only and checks row access again before sending. Only editors share avatars and locks. They follow the shared draft when one exists and the published text otherwise. Page readers can still suggest changes privately.
 
@@ -187,7 +187,7 @@ Wiki pages save after a 700 ms pause or about every two seconds during continuou
 - Import `mergeMarkdown(base, mine, theirs)` from `@zack/core/merge-markdown` on the server or in the browser. It uses the existing Marked lexer. Flat list items can merge separately. Nested lists, callouts, tables and fenced code stay whole. Insertions at the same position put the server text first. Overlaps and ambiguous moves or repetitions return `null`.
 - `apps/web/src/wiki/editor/useSharedMarkdown.tsx` takes an editor, text and version accessors and a write callback. It serializes saves and merges live updates and stale replies, retrying up to four times. `DocPage.tsx` supplies the page operation and handles the title separately. Viewers still send suggestions.
 - `editor/remote.ts` maps selections across remote changes. `applyMarkdown` marks the transaction with `remoteText` and keeps it out of undo history.
-- `task.update` optionally checks the original description (`expectedBody`, including `null`) under the write lock. The task panel still saves on blur without this check. `appFields` in `packages/core/src/tools.ts` keeps the field out of the agent tool list. See Editing a sent comment below for comment changes.
+- `task.update` optionally checks the original description (`expectedBody`, including `null`) under the write lock. The task panel uses this check for immediate checklist updates. `appFields` in `packages/core/src/tools.ts` keeps the field out of the agent tool list. See Editing a sent comment below for comment changes.
 - `packages/core/src/typing.ts` groups consecutive guarded browser text saves by one person within ten seconds into one reversible history entry. Another editor or a different change to that record starts a new entry. Each save still reaches live editors.
 
 ## Settings window
@@ -257,16 +257,44 @@ People with Edit work on one shared draft in the wiki. Reading alone creates no 
 - `apps/web/src/drafts/useDraft.ts` and `DraftBar.tsx` take a target and the shared editor. The editing stream sends an empty `draft` event to editors after a save, discard or publication. The browser reads again on reconnect. The rules editor refreshes every three seconds while open.
 - The native desktop editor still updates the published version directly. Its missing operations are listed in `scripts/parity/open-gaps.json`.
 
+### Editing a task description
+
+Open an existing task with Edit and type in the formatted description. This includes proposals that still need approval. A new task gets this editor as soon as it has a task number. View shows only published text. The server requires Edit to open or keep a task editing stream.
+
+- Type Markdown or use `/` to insert blocks and files. Use `Ctrl+K` for links. Escape leaves the text first.
+- The first key locks the paragraph even in an empty description, before the first draft saves. A list locks as one block.
+- **Text still in draft** refers to the description. The task's own Draft status still means the proposal awaits approval.
+- The shared bar below the text offers **Publish**, **See changes** and **Discard**. Use `Ctrl+Enter` or `Cmd+Enter` to publish from the text. Leaving the panel saves the draft.
+- The title and ticks on uniquely matched published checklist items save directly. Other description edits stay private to editors until publication.
+- Marking a task done or approving a proposed task in the signed-in app includes the draft in the same task update. Resolve overlapping edits before completing the action. The server applies this rule to each task in a batch.
+- Rejecting, cancelling, archiving or trashing leaves the text draft in place. Restoring the task keeps it available. Permanent deletion follows the draft loss rules below.
+- When an agent or another caller without access to the draft closes the task, the published description stays as it was. The last editor gets an immediate inbox reminder if they still have Edit.
+- `tasks/panel/Description.tsx` loads after the task reader. Its editor, incoming changes and presence anchors all use `markdown/document.ts`. The description writer reuses untouched source blocks, including the line spacing in older text.
+
+## Notes and recurring tasks
+
+The web editor handles idea, project contact and asset notes, plus the description of a recurring task. A new record saves its first text with the form. After that the text has its own **Publish** button and shortcut. Saving a schedule or other fields leaves the text alone.
+
+- Editors share one draft. The same avatars and paragraph locks as in task descriptions appear after creation. Lists mark it as a text draft. After a day without changes the last editor gets an inbox reminder if they still have Edit.
+- Readers see the published Markdown. Agents get the published text and one line naming the last editor and when the draft began. They cannot open or publish these drafts.
+- When a person archives an asset, records an idea decision, archives an idea or promotes it to a task or project in the signed-in app, the same transaction publishes its notes. An overlap stops the action until resolved. Promotion keeps the existing task and project templates. Notes stay with the idea.
+- Rejecting a proposed idea leaves the notes unpublished. Approving a proposal opens an active idea and also leaves its notes alone.
+- A tick on a uniquely matched published checklist item takes effect immediately. The server checks that only tick marks changed.
+- A scheduled or manual run always creates a task from the published routine. Changes to the draft never affect that run.
+- If an editor closes while someone is typing, the app tries to save the last changes. If the write fails, the signed-in person can copy their unsaved additions. This also applies to task descriptions.
+- Project contacts keep the CRM write rules and redaction. CRM has no event history. Its note publication updates the contact and timestamp under the draft write lock.
+- Migration `0012` adds four cascading keys. `ops/note-drafts.ts` checks Edit and area availability. The editor listens for draft changes and also polls for changes such as direct CRM writes. `draft.ask` remains for pages and tasks.
+
 ## Shared drafts on the server
 
-The signed-in app can keep one draft beside a page body, a task description or the workspace's rules for agents. Sending a comment publishes it.
+The signed-in app can keep one draft beside a page body, a task description, notes, a routine or the workspace's rules for agents. Sending a comment publishes it.
 
 | Operation | Input and result |
 | --- | --- |
-| `draft.get` | Give `kind` (`page`, `task` or `rules`) and the record UUID in `id`. Omit the id for rules. Returns `published` and a nullable `draft`. |
+| `draft.get` | Give `kind` (`page`, `task`, `rules`, `idea`, `contact`, `asset` or `routine`) and the record UUID in `id`. Omit the id for rules. Returns `published` and a nullable `draft`. |
 | `draft.save` | Send the new `text` and the exact text it `replaces`. Start with `revision: null`. For later saves send the draft's `id` as `draftId` and its `revision`. A stale edit merges by Markdown block. |
 | `draft.changes` | Returns both texts and changed line ranges. Ambiguous moves or repetitions give a whole-text comparison. |
-| `draft.publish` | Send the revision you read. Also use this when closing a task panel with an open description draft. A changed publication merges first. The write lock covers the revision check, the ordinary text writer and draft removal. |
+| `draft.publish` | Send the revision you read. A changed publication merges first. The write lock covers the revision check, the ordinary text writer and draft removal. |
 | `draft.discard` | Remove just the draft at the given revision. |
 | `draft.ask` | Give your own agent's handle in `agent` and the current revision. It needs Edit. Use `draftId` to keep the request valid across saves and `revoke: true` to end access. Rules stay owner-only. |
 

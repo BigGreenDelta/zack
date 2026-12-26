@@ -4,6 +4,7 @@ import {
   type CSSProperties,
   type ReactNode,
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
 } from "react";
@@ -14,6 +15,7 @@ import { slot, useLanguage, useT } from "../i18n";
 import { RequestLog } from "../inbox/RequestCards";
 import { useShortcut } from "../keyboard/registry";
 import { ApiError, errorText } from "../lib/api";
+import StaticText from "../markdown/StaticText";
 import { useAreaOn } from "../shell/areas";
 import { useActors, useMe, useProjects } from "../shell/data";
 import { useOpenTask } from "../shell/shell-state";
@@ -81,6 +83,7 @@ import {
   Suggestions,
 } from "./panel/Comments";
 import { InlineText, useTextFields } from "./panel/Editors";
+import { finishTask, registerPanelFlush } from "./panel/finish";
 import { History } from "./panel/History";
 import { Links } from "./panel/Links";
 import { hasStand, TaskStand } from "./panel/Stand";
@@ -198,8 +201,31 @@ function PanelContent({ task }: { task: TaskDetail }) {
   const timer = useTimer();
   const actions = useTaskActions();
   const apply = useApplyField();
-  // Title, description and comments share one leave guard and its dialog.
+  // Title and comments share one leave guard and its dialog.
   const text = useTextFields();
+  // Paint the published reader with the panel while the editor loads.
+  const [Description, setDescription] =
+    useState<typeof import("./panel/Description").default>();
+  useEffect(() => {
+    void import("./panel/Description").then(
+      (module) => setDescription(() => module.default),
+      (error) => toast.error(errorText(error)),
+    );
+  }, []);
+  const description = useRef<() => Promise<boolean>>(null);
+  useLayoutEffect(
+    () =>
+      registerPanelFlush(task.num, async () => {
+        if (description.current && !(await description.current())) {
+          toast.error(t("webWiki.deineAenderungenSindNoch"));
+          return false;
+        }
+        return text.fields.flush("title");
+      }),
+    [task.num, text.fields, t],
+  );
+  const finish = (action: typeof actions.complete) =>
+    finishTask(task.num, () => action(task));
   const [field, setField] = useState<FieldKind | null>(null);
   const [addOpen, setAddOpen] = useState(false);
   const [addingTag, setAddingTag] = useState(false);
@@ -270,7 +296,7 @@ function PanelContent({ task }: { task: TaskDetail }) {
         ? actions.reject(task)
         : closed
           ? undefined
-          : actions.complete(task),
+          : finish(actions.complete),
     on,
   );
   useShortcut(
@@ -285,7 +311,7 @@ function PanelContent({ task }: { task: TaskDetail }) {
   );
   useShortcut(
     "task.assign",
-    () => (draft ? actions.approve(task) : setField("assignee")),
+    () => (draft ? finish(actions.approve) : setField("assignee")),
     on,
   );
   useShortcut("task.priority", () => setField("priority"), on);
@@ -332,7 +358,7 @@ function PanelContent({ task }: { task: TaskDetail }) {
           label: t("webTasks.approveOpen"),
           icon: <IconCheck size={14} />,
           shortcut: "task.assign",
-          onSelect: () => actions.approve(task),
+          onSelect: () => finish(actions.approve),
         },
         {
           label: t("webTasks.discard"),
@@ -418,7 +444,7 @@ function PanelContent({ task }: { task: TaskDetail }) {
             icon: <StateRing state="done" size={14} />,
             shortcut: "task.done",
             disabled: done || (review && !canApprove),
-            onSelect: () => actions.complete(task),
+            onSelect: () => finish(actions.complete),
           },
           {
             label: t("webTasks.toTrash"),
@@ -558,7 +584,7 @@ function PanelContent({ task }: { task: TaskDetail }) {
               onClick={() =>
                 done
                   ? actions.setStatus(task, "todo", t("webTasks.reopened"))
-                  : actions.complete(task)
+                  : finish(actions.complete)
               }
               className="press -ml-1 grid size-9 shrink-0 place-items-center rounded-full outline-none transition-colors duration-150 focus-visible:outline-solid disabled:opacity-45 hover-fine:enabled:bg-fill-2 max-sm:size-11 pointer-coarse:size-11"
             >
@@ -665,18 +691,17 @@ function PanelContent({ task }: { task: TaskDetail }) {
             }
             className="text-panel font-semibold tracking-[-0.018em] text-balance"
           />
-          <InlineText
-            fields={text.fields}
-            name="body"
-            label={t("webTasks.descriptionLabel")}
-            multiline
-            value={task.body ?? ""}
-            placeholder={t("webTasks.descriptionPlaceholder")}
-            onSave={(body) =>
-              actions.update(task, { body: body || null }, { inline: true })
-            }
-            className="text-body text-text-2 focus:text-text"
-          />
+          {Description ? (
+            <Description key={task.id} ref={description} task={task} />
+          ) : (
+            <div className="py-1 text-body text-text-2">
+              <StaticText
+                source={task.body || t("webTasks.descriptionPlaceholder")}
+                compact={false}
+                flattenTables={false}
+              />
+            </div>
+          )}
         </div>
         {editingOptions ? (
           <OptionsForm
@@ -747,7 +772,7 @@ function PanelContent({ task }: { task: TaskDetail }) {
               variant="primary"
               shortcut="task.assign"
               className="max-sm:h-11 pointer-coarse:h-11"
-              onClick={() => actions.approve(task)}
+              onClick={() => finish(actions.approve)}
             >
               {t("webTasks.approve")}
             </Button>
@@ -777,7 +802,7 @@ function PanelContent({ task }: { task: TaskDetail }) {
                   size="sm"
                   variant="primary"
                   className="max-sm:h-11 pointer-coarse:h-11"
-                  onClick={() => actions.approve(task)}
+                  onClick={() => finish(actions.approve)}
                 >
                   {t("webTasks.approve")}
                 </Button>

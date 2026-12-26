@@ -1,5 +1,6 @@
 import { Link } from "@tanstack/react-router";
 import { useMemo, useRef, useState } from "react";
+import { TextMark, useNewNotes } from "../drafts/NoteText";
 import { useT } from "../i18n";
 import { inputLimit } from "../lib/limits";
 import { useActors, useMe } from "../shell/data";
@@ -31,6 +32,7 @@ export function WandView({
 }) {
   const t = useT();
   const [title, setTitle] = useState("");
+  const notes = useNewNotes();
   const [summary, setSummary] = useState("");
   const [showSummary, setShowSummary] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -69,7 +71,7 @@ export function WandView({
   async function capture(e: React.FormEvent) {
     e.preventDefault();
     const clean = title.trim();
-    if (!clean || busy) return;
+    if (!clean || busy || notes.uploading) return;
     setBusy(true);
     try {
       const created = await run(
@@ -77,6 +79,7 @@ export function WandView({
         {
           title: clean,
           summary: summary.trim() || undefined,
+          notesMd: notes.value,
         },
         t("webIdeas.ideaOnBoard"),
         true,
@@ -84,6 +87,7 @@ export function WandView({
       if (!created) return;
       setTitle("");
       setSummary("");
+      notes.clear();
       setShowSummary(false);
       // Keep focus in the capture bar so ideas can be typed one after another
       if (created) inputRef.current?.focus();
@@ -122,7 +126,7 @@ export function WandView({
               type="submit"
               variant="primary"
               size="md"
-              disabled={!title.trim() || busy}
+              disabled={!title.trim() || busy || notes.uploading}
               className="max-sm:flex-1"
             >
               {t("webIdeas.anDieWand")}
@@ -140,6 +144,7 @@ export function WandView({
           />
         )}
 
+        {notes.field}
         {similar.length > 0 && (
           <div className="rounded-card bg-fill-1 px-3 py-2 shadow-[inset_0_0_0_1px_var(--color-line)]">
             <p className="mb-1 text-[12px] font-medium text-text-3">
@@ -156,7 +161,10 @@ export function WandView({
                   <span className="font-mono text-[11.5px] text-text-3">
                     {ideaId(item.num)}
                   </span>
-                  <span className="max-w-[210px] truncate">{item.title}</span>
+                  <span className="max-w-[210px] truncate">
+                    {item.title}
+                    <TextMark show={item.sharedDraft} />
+                  </span>
                   <span className="text-[11px] text-text-3">
                     · {t(stageLabel[item.stage])}
                   </span>
@@ -281,6 +289,7 @@ export function WandView({
                 >
                   <h3 className="line-clamp-2 text-title font-semibold break-words text-text group-hover:text-contrast">
                     {item.title}
+                    <TextMark show={item.sharedDraft} />
                   </h3>
                   {item.summary && (
                     <p className="line-clamp-2 text-meta text-text-2">
