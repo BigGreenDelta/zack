@@ -5,7 +5,6 @@ import { documentExtensions, parseMarkdown } from "../wiki/editor/extensions";
 import { connect, type Location } from "./connect";
 
 class Stream extends EventTarget {
-  onopen?: () => void;
   static OPEN = 1;
   static CLOSED = 2;
   static all: Stream[] = [];
