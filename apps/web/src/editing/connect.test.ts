@@ -40,6 +40,7 @@ function page(bodyMd = "Top\n\nMiddle\n\nEnd") {
   vi.stubGlobal("window", new EventTarget());
   vi.stubGlobal("EventSource", Stream);
   let people: Location[] = [];
+  const refused = vi.fn();
   const session = connect(
     editor,
     "doc",
@@ -48,6 +49,7 @@ function page(bodyMd = "Top\n\nMiddle\n\nEnd") {
     (p) => {
       people = p;
     },
+    refused,
   );
   function writer(version: string, index = 1, typing = 4000) {
     const data = JSON.stringify([
@@ -55,7 +57,7 @@ function page(bodyMd = "Top\n\nMiddle\n\nEnd") {
     ]);
     Stream.all.at(-1)?.onmessage?.(new MessageEvent("message", { data }));
   }
-  return { editor, base, writer, session, tab, badge: () => people[0] };
+  return { editor, base, writer, session, tab, refused, badge: () => people[0] };
 }
 
 it("keeps the lock across both orders of autosave and maps edits above it", () => {
@@ -202,4 +204,23 @@ it.each([401, 403, 404])("stops reconnecting on %i", async (status) => {
   await vi.advanceTimersByTimeAsync(60000);
   expect(probe).toHaveBeenCalledOnce();
   expect(Stream.all).toHaveLength(1);
+});
+
+it("explains blocked images, file links and page links without toasting keystrokes", () => {
+  const { editor, writer, refused } = page();
+  writer("1");
+  const { schema, state } = editor;
+  const link = schema.mark("link", { href: "/wiki/example" });
+  const image = schema.node("image", { src: "/api/v1/files/example" });
+  editor.view.dispatch(state.tr.insertText("x", 7));
+  expect(refused).not.toHaveBeenCalled();
+  editor.view.dispatch(state.tr.insert(7, image));
+  editor.view.dispatch(state.tr.insert(7, schema.node("paragraph", null, schema.text("file", [link]))));
+  editor.view.dispatch(state.tr.insert(7, schema.text("Page", [link])));
+  editor.view.dispatch(state.tr.addMark(7, 8, link));
+  expect(refused).toHaveBeenCalledTimes(4);
+  expect(editor.state.doc.eq(state.doc)).toBe(true);
+  editor.view.dispatch(state.tr.insert(2, schema.text("Page", [link])));
+  expect(refused).toHaveBeenCalledTimes(4);
+  expect(editor.state.doc.textContent).toContain("Page");
 });
