@@ -136,11 +136,10 @@ export function useSharedMarkdown<Row>(options: Options<Row>) {
           applyMarkdown(editor, merged ?? text(next), keepMine, original);
         // Preserve the space across edits elsewhere. If this line changed,
         // a reader can follow its replacement once the space is saved.
-        const savedSpace =
-          open && !local && line.lastChild?.text?.endsWith(" ");
+        const deferred = show(open ? undefined : previous) === null;
         if (
-          show(open ? undefined : previous) === null &&
-          (!savedSpace || show(previous) === null)
+          deferred &&
+          (!open || local || !line.content.size || show(previous) === null)
         ) {
           waiting.current = { row: next, source: previous };
           return;
@@ -155,7 +154,9 @@ export function useSharedMarkdown<Row>(options: Options<Row>) {
               }
             : null;
         opened.current =
-          open && keepMine ? editor.state.selection.$head.parent : null;
+          open && keepMine && !deferred
+            ? editor.state.selection.$head.parent
+            : null;
         onApplied?.(editor);
       }
       waiting.current = null;

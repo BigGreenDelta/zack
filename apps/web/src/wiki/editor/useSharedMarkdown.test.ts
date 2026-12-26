@@ -375,6 +375,12 @@ it.each([
   expect(editor.state.selection.$head.parent.textContent).toBe(
     "Mid word continues",
   );
+  const later = incoming.replace("continues", "continues again");
+  page.reconcile(later, true);
+  expect(page.base.current).toBe(later);
+  expect(editor.state.selection.$head.parent.textContent).toBe(
+    "Mid word continues again",
+  );
   expect(page.pending()).toBeUndefined();
 });
 
