@@ -194,20 +194,53 @@ export function connect(
     peers = incoming;
     render();
   }
-  function offline() {
+  let retry: ReturnType<typeof setTimeout>;
+  let delay = 1000;
+  // EventSource hides the HTTP status. Once it gives up, check access
+  // without joining a room or repeatedly reopening a forbidden stream.
+  function reconnect(closed: EventSource) {
+    retry = setTimeout(
+      async () => {
+        const response = await fetch("/api/v1/editing", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ kind, id, tab, probe: true }),
+          signal: AbortSignal.timeout(10_000),
+        }).catch(() => null);
+        if (source !== closed) return;
+        if (response && [401, 403, 404].includes(response.status)) return;
+        if (!response?.ok) return reconnect(closed);
+        source = undefined;
+        listen();
+      },
+      delay + Math.random() * 250,
+    );
+    delay = Math.min(delay * 2, 30_000);
+  }
+  function disconnect() {
+    clearTimeout(retry);
     source?.close();
     source = undefined;
     clearTimeout(stale);
+  }
+  function offline() {
+    disconnect();
     clear();
   }
   function listen() {
     if (document.hidden || source) return;
-    source = new EventSource(url);
-    source.onopen = () => {
+    const stream = new EventSource(url);
+    source = stream;
+    stream.onopen = () => {
+      delay = 1000;
       if (index !== null) send();
     };
-    source.onmessage = receive;
-    source.onerror = clear;
+    stream.onmessage = receive;
+    stream.onerror = () => {
+      if (stream !== source) return;
+      clear();
+      if (stream.readyState === EventSource.CLOSED) reconnect(stream);
+    };
   }
   function visibility() {
     if (document.hidden) {
@@ -282,9 +315,8 @@ export function connect(
       window.removeEventListener("online", listen);
       document.removeEventListener("visibilitychange", visibility);
       leave();
-      source?.close();
+      disconnect();
       clearInterval(heartbeat);
-      clearTimeout(stale);
       clearTimeout(expiry);
       clearTimeout(trailing);
     },

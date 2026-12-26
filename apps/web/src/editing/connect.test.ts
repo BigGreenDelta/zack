@@ -8,6 +8,7 @@ class Stream {
   static CLOSED = 2;
   static all: Stream[] = [];
   readyState = Stream.OPEN;
+  onerror?: () => void;
   onmessage?: (event: MessageEvent) => void;
   constructor() {
     Stream.all.push(this);
@@ -168,4 +169,37 @@ it("closes the editing stream while hidden and reopens once when visible", () =>
   visibility(false);
   expect(Stream.all).toHaveLength(2);
   expect(Stream.all[1].readyState).toBe(Stream.CLOSED);
+});
+
+it("backs off through a gateway outage and rate limit until the stream can reopen", async () => {
+  page();
+  const probe = vi
+    .fn()
+    .mockResolvedValueOnce({ status: 502 })
+    .mockResolvedValueOnce({ status: 429 })
+    .mockResolvedValue({ status: 204, ok: true });
+  vi.stubGlobal("fetch", probe);
+  const stream = Stream.all[0];
+  stream.close();
+  stream.onerror?.();
+  await vi.advanceTimersByTimeAsync(1500);
+  expect(probe).toHaveBeenCalledOnce();
+  await vi.advanceTimersByTimeAsync(1400);
+  expect(probe).toHaveBeenCalledOnce();
+  await vi.advanceTimersByTimeAsync(1300);
+  expect(probe).toHaveBeenCalledTimes(2);
+  expect(Stream.all).toHaveLength(1);
+  await vi.advanceTimersByTimeAsync(5000);
+  expect(Stream.all).toHaveLength(2);
+});
+
+it.each([401, 403, 404])("stops reconnecting on %i", async (status) => {
+  page();
+  const probe = vi.fn().mockResolvedValue({ status });
+  vi.stubGlobal("fetch", probe);
+  Stream.all[0].close();
+  Stream.all[0].onerror?.();
+  await vi.advanceTimersByTimeAsync(60000);
+  expect(probe).toHaveBeenCalledOnce();
+  expect(Stream.all).toHaveLength(1);
 });

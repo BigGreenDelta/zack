@@ -29,7 +29,7 @@ function tab(actor: Actor, kind: string, id: string) {
   const url = `${origin}/api/v1/editing`;
   const target = { kind, id, tab: crypto.randomUUID() };
   let sequence = 0;
-  return (method = "GET", extra = {}) =>
+  return (method = "GET", extra = {}, probe = false) =>
     editing(
       new Request(
         method === "GET" ? `${url}?${new URLSearchParams(target)}` : url,
@@ -44,11 +44,13 @@ function tab(actor: Actor, kind: string, id: string) {
           body:
             method === "GET"
               ? undefined
-              : JSON.stringify({
-                  ...target,
-                  sequence: ++sequence,
-                  cursor: { anchor: null, typing: 4000 },
-                }),
+              : probe
+                ? JSON.stringify({ ...target, probe })
+                : JSON.stringify({
+                    ...target,
+                    sequence: ++sequence,
+                    cursor: { anchor: null, typing: 4000 },
+                  }),
         },
       ),
     );
@@ -82,6 +84,7 @@ it.each(["doc", "task"])(
   "hides %s on both paths and rejects tokens, agents and foreign origins",
   async (kind) => {
     const id = await row(kind, w.management.project);
+    expect((await tab(w.tom, kind, id)("POST", {}, true)).status).toBe(404);
     for (const method of ["GET", "POST"]) {
       const hidden = await tab(w.tom, kind, id)(method);
       const absent = await tab(w.tom, kind, crypto.randomUUID())(method);
@@ -132,6 +135,7 @@ it("allows suggestions on pages, requires task Edit and ends a live subscription
 it("keeps a new room when an old duplicate connection ends late", async () => {
   const id = await row("doc", w.regular.project);
   const writer = tab(w.tom, "doc", id);
+  expect((await writer("POST", {}, true)).status).toBe(204);
   const old = await writer();
   const replacement = await writer();
   await replacement.body?.cancel();
