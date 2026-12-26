@@ -19,7 +19,12 @@ import {
   projectDependencyCounts,
 } from "./delete-portfolio.ts";
 import { blocked, counted, Deletion, dryRun } from "./deletion.ts";
-import { draftsWithFile, openDrafts, planDraftLoss } from "./draft-loss.ts";
+import {
+  draftsWithFile,
+  openDrafts,
+  planDraftLoss,
+  rulesWithFile,
+} from "./draft-loss.ts";
 import {
   getDoc,
   getProject,
@@ -651,7 +656,6 @@ const taskDelete = defineOp({
         task.creatorId !== ctx.actor.id ||
         task.status !== "draft" ||
         deps.requests.length > 0 ||
-        (await openDrafts(ctx.db, [task.id])).length > 0 ||
         deps.comments.some(
           ({ authorId, resolvedBy }) =>
             authorId !== ctx.actor.id ||
@@ -662,6 +666,11 @@ const taskDelete = defineOp({
       )
         forbidden(
           "Agents may delete only their own drafts without others' contributions.",
+        );
+      if ((await openDrafts(ctx.db, [task.id])).length)
+        forbidden(
+          `${taskLabel(task)} has an unpublished draft of its description, which a person is writing.`,
+          "Ask your person to publish or discard the draft in Zack first, then delete the task.",
         );
     } else if (task.status !== "trash") {
       blocked(
@@ -965,19 +974,19 @@ const fileDelete = defineOp({
           where: eq(s.source.voiceFileId, file.id),
         }),
         ctx.db.query.doc.findMany({
-          where: sql`strpos(${s.doc.bodyMd}, ${path}) > 0`,
+          where: sql`strpos(lower(${s.doc.bodyMd}), ${path}) > 0`,
         }),
         ctx.db.query.task.findMany({
-          where: sql`strpos(${s.task.body}, ${path}) > 0`,
+          where: sql`strpos(lower(${s.task.body}), ${path}) > 0`,
         }),
         ctx.db.query.comment.findMany({
-          where: sql`strpos(${s.comment.body}, ${path}) > 0`,
+          where: sql`strpos(lower(${s.comment.body}), ${path}) > 0`,
         }),
         ctx.db.query.ideaComment.findMany({
           where: sql`strpos(${s.ideaComment.body}, ${path}) > 0`,
         }),
         ctx.db.query.timelineEntry.findMany({
-          where: sql`strpos(${s.timelineEntry.body}, ${path}) > 0`,
+          where: sql`strpos(lower(${s.timelineEntry.body}), ${path}) > 0`,
         }),
         ctx.db.query.evidence.findMany({
           where: eq(s.evidence.fileId, file.id),
@@ -985,6 +994,7 @@ const fileDelete = defineOp({
       ]);
     const blockers = [
       counted("drafts", await draftsWithFile(ctx.db, path)),
+      counted("published texts", await rulesWithFile(ctx.db, path)),
       counted("sources", ids(memos)),
       counted("evidence", ids(evidence)),
       counted("documents", docs.map(slugLabel)),

@@ -2,6 +2,7 @@ import { and, arrayContains, eq, inArray } from "drizzle-orm";
 import { permits } from "../access.ts";
 import { asServer } from "../acl/identity.ts";
 import { mayEdit } from "../acl/recipients.ts";
+import { inPerson } from "../acl/rights.ts";
 import { actor } from "../db/schema.ts";
 import { textDraft as d } from "../db/schema-ours.ts";
 import { forbidden } from "../errors.ts";
@@ -10,6 +11,20 @@ import type { OpContext } from "./define.ts";
 type Kind = "doc" | "task";
 type Notice = { draftNotice?: string };
 type Reader = Pick<OpContext, "actor" | "db">;
+
+/**
+ * Whether a request that came in this way may read drafts at all: a person in
+ * the signed-in app, or an agent that may write. The one test for the text of
+ * a draft and for a file that is only in one (files.ts). Edit on the record and
+ * an agent's invitation come on top.
+ */
+export const mayReadDrafts = (ctx: OpContext) =>
+  ctx.actor.kind === "agent"
+    ? !!ctx.actor.ownerId &&
+      !ctx.tokenLimit &&
+      !ctx.readonly &&
+      permits(ctx.scopes, { kind: "write" })
+    : inPerson(ctx) && (ctx.via === "ui" || !!ctx.app);
 
 /** Only ids already returned under this reader's rights. Even a View agent
  * gets the line. Never lift the role to read either text or a revision. */
@@ -48,10 +63,7 @@ export async function draftHelp(
     "Draft help requires a request from your person and Edit on this record.";
   if (
     ctx.actor.kind !== "agent" ||
-    !ctx.actor.ownerId ||
-    ctx.tokenLimit ||
-    ctx.readonly ||
-    !permits(ctx.scopes, { kind: "write" }) ||
+    !mayReadDrafts(ctx) ||
     !(await mayEdit(ctx.db, ctx.actor.id, kind, id))
   )
     forbidden(denied);
