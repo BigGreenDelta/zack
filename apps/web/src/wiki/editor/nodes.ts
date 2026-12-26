@@ -218,13 +218,9 @@ export const WikiDetails = Details.extend({
     const title = summary?.content
       ? helpers.renderChildren(summary.content)
       : "";
-    let body = content?.content
+    const body = content?.content
       ? helpers.renderChildren(content.content, "\n\n")
       : "";
-    // The details parser trims the final newline, leaving a literal backslash.
-    const last = content?.content?.at(-1);
-    if (last?.content?.at(-1)?.type === "hardBreak")
-      body = body.replace(/\\\n?$/, "<br>");
     return `<details>\n<summary>${title}</summary>\n\n${body}\n\n</details>`;
   },
 });

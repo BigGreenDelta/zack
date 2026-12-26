@@ -69,7 +69,41 @@ export function restoreListSpace(
   }
 }
 
-type Block = { text: string; gap: string; item: boolean };
+type Block = { text: string; gap: string; depth: number; first?: string };
+const marker = /^ *(?:[*+-]|\d+[.)])/;
+
+// Use the lexer's item boundaries, including child lists. Continuations
+// and fenced code stay attached to their item. Keep the source indentation.
+function splitItem(block: Block, part: Tokens.ListItem, result: Block[]) {
+  const nested = part.tokens.findLast((token) => token.type !== "space");
+  if (nested?.type !== "list") return result.push(block);
+  const child = nested as Tokens.List;
+  const lines = block.text.split("\n");
+  const start = lines.length - child.raw.trimEnd().split("\n").length;
+  if (start < 1) return result.push(block);
+  const children: Block[] = [];
+  let at = start;
+  for (const item of child.items) {
+    const end = at + item.raw.trimEnd().split("\n").length;
+    if (!marker.test(lines[at]) || end > lines.length)
+      return result.push(block);
+    children.push({
+      depth: block.depth + 1,
+      first: child.raw.match(marker)?.[0].trim(),
+      text: lines.slice(at, end).join("\n"),
+      gap: "\n".repeat(1 + (lines[at - 1] === "" ? 1 : 0)),
+    });
+    at += item.raw.split("\n").length - 1;
+  }
+  const text = lines.slice(0, start).join("\n").replace(/\n+$/, "");
+  if (text + children.map((c) => c.gap + c.text).join("") !== block.text)
+    return result.push(block);
+  result.push({ ...block, text });
+  children.forEach((line, i) => {
+    splitItem(line, child.items[i], result);
+  });
+}
+
 function blocks(source: string) {
   const tokens = reader.lexer(source);
   restoreListSpace(tokens, source);
@@ -81,8 +115,6 @@ function blocks(source: string) {
       gap += token.raw;
       continue;
     }
-    // Use the lexer's top-level item boundaries. A hard break, continuation
-    // or nested list belongs to its item, not to the other items in the list.
     const item = token.type === "list";
     const parts = item ? (token as Tokens.List).items : [token];
     let at = 0;
@@ -90,8 +122,18 @@ function blocks(source: string) {
       const raw = part === parts.at(-1) ? token.raw.slice(at) : part.raw;
       if (!token.raw.startsWith(raw, at)) return null;
       at += raw.length;
-      const text = raw.replace(part === parts.at(-1) ? /\n+$/ : /\n$/, "");
-      result.push({ text, gap, item });
+      // The extra newline after a hard break is part of the item.
+      const text = raw.replace(
+        part !== parts.at(-1) && /\\\n\n$/.test(raw) ? /\n$/ : /\n+$/,
+        "",
+      );
+      if (item)
+        splitItem(
+          { text, gap, depth: 1, first: token.raw.match(marker)?.[0].trim() },
+          part as Tokens.ListItem,
+          result,
+        );
+      else result.push({ text, gap, depth: 0 });
       gap = raw.slice(text.length);
     }
   }
@@ -101,20 +143,32 @@ function blocks(source: string) {
 const blank = "&nbsp;";
 const placeholder = (block: Block) =>
   block.text === blank ||
-  (block.item && /^(?:[*+-]|\d+[.)])(?: +\[[ xX]\])? *$/.test(block.text));
+  (block.depth > 0 &&
+    /^ *(?:[*+-]|\d+[.)])(?: +\[[ xX]\])? *(?:&nbsp;)?$/.test(block.text));
+const ordered = (block: Block) => /^\d/.test(block.first ?? "");
+// A new item renumbers later siblings. Neither those numbers nor the
+// editor's preferred bullet are edits to the siblings.
+const identity = (block: Block) =>
+  block.depth
+    ? JSON.stringify([
+        block.depth,
+        ordered(block),
+        block.text.replace(marker, ""),
+      ])
+    : JSON.stringify(block.text);
 type Edit = { from: number; to: number; add: Block[] };
 
-function edits(base: Block[], next: Block[]) {
+function edits(base: Block[], next: Block[], normalized = false) {
   // Empty paragraphs and unfinished list items can occur in several
   // places. Match their neighbours before matching the blanks.
-  const key = (block: Block) => (placeholder(block) ? blank : block.text);
+  const key = (block: Block) => (placeholder(block) ? blank : identity(block));
   const ranges = changes(base.map(key), next.map(key), blank);
   return ranges?.flatMap(({ from, to, start, end }): Edit[] => {
     while (
       from < to &&
       start < end &&
       placeholder(base[from]) &&
-      base[from].text === next[start].text
+      identity(base[from]) === identity(next[start])
     ) {
       from++;
       start++;
@@ -123,7 +177,7 @@ function edits(base: Block[], next: Block[]) {
       from < to &&
       start < end &&
       placeholder(base[to - 1]) &&
-      base[to - 1].text === next[end - 1].text
+      identity(base[to - 1]) === identity(next[end - 1])
     ) {
       to--;
       end--;
@@ -141,15 +195,116 @@ function edits(base: Block[], next: Block[]) {
         const old = base[from + i];
         // A round trip can trim the last item while editing another one.
         if (
-          old.item &&
-          block.item &&
-          old.text.replace(/ +$/, "") === block.text
+          !normalized &&
+          old.depth &&
+          block.depth &&
+          (next[start + i + 1]?.depth ?? 0) < block.depth &&
+          identity({ ...old, text: old.text.trimEnd() }) === identity(block)
         )
           return [];
         return [{ from: from + i, to: from + i + 1, add: [block] }];
       });
     return [{ from, to, add }];
   });
+}
+
+// An inserted or rewritten item inherits the list's original marker.
+function inherit(base: Block[], { from, to, add }: Edit) {
+  for (const [i, block] of add.entries()) {
+    if (!block.depth) continue;
+    // The previous sibling may end in a nested list.
+    let previous = from - 1;
+    while (base[previous]?.depth > block.depth) previous--;
+    const source = [
+      from + i < to ? base[from + i] : undefined,
+      base[from],
+      base[previous],
+      base[to],
+    ].find(
+      (old) => old?.depth === block.depth && ordered(old) === ordered(block),
+    );
+    if (source) block.first = source.first;
+  }
+}
+
+function renumber(output: Block[]) {
+  const lists: { first: string; number: number; indent: number }[] = [];
+  for (const block of output) {
+    const { depth, first } = block;
+    lists.length = Math.min(lists.length, depth);
+    if (!first) continue;
+    const prior = lists[depth - 1];
+    const number =
+      prior && /^\d/.test(prior.first) && ordered(block)
+        ? prior.number + 1
+        : Number.parseInt(first, 10);
+    const sign = ordered(block) ? String(number) + first.at(-1) : first;
+    // Growing from 9 to 10 also moves the required indentation of
+    // the child list by a column.
+    const indent = Math.max(
+      lists[depth - 2]?.indent ?? 0,
+      block.text.search(/\S/),
+    );
+    lists[depth - 1] = { first, number, indent: indent + sign.length + 1 };
+    block.text = block.text.replace(marker, " ".repeat(indent) + sign);
+    if (depth === 1 && block.gap === "\n" && ordered(block) && !prior)
+      block.gap = "\n\n";
+  }
+}
+
+/** Replay just this editor's changes onto the source it was given. Formatting
+ * differences between that source and its first render are not edits. */
+export function preserveMarkdown(
+  source: string,
+  normalized: string,
+  fresh: string,
+) {
+  const raw = blocks(source);
+  const before = blocks(normalized);
+  const after = blocks(fresh);
+  if (!raw || !before || !after) return null;
+  const original: Block[] = [];
+  for (const block of raw.list) {
+    // The editor also reads four newlines as a visible blank paragraph.
+    while (
+      block.gap.startsWith("\n\n\n\n") &&
+      before.list[original.length]?.text === blank
+    ) {
+      original.push({ text: "", gap: "\n\n", depth: 0 });
+      block.gap = block.gap.slice(2);
+    }
+    original.push(block);
+  }
+  if (original.length !== before.list.length)
+    return mergeMarkdown(normalized, fresh, source);
+  const local = edits(before.list, after.list, true);
+  if (!local) return null;
+  const output = original.slice();
+  for (const edit of local.reverse()) {
+    inherit(original, edit);
+    const { from, to, add } = edit;
+    if (
+      to === from + 1 &&
+      add.length === 1 &&
+      original[from].depth === add[0].depth
+    )
+      add[0].gap = original[from].gap;
+    output.splice(from, to - from, ...add);
+  }
+  if (!output.length) return "";
+  renumber(output);
+  return (
+    raw.leading +
+    output
+      .map((block, i) => {
+        const prior = output[i - 1];
+        if (!prior) return block.text;
+        if (prior.depth && block.depth) return (block.gap || "\n") + block.text;
+        return (block.gap.length >= 2 ? block.gap : "\n\n") + block.text;
+      })
+      .join("") +
+    raw.trailing
+  );
 }
 
 /** Three-way merge on raw Markdown blocks, as in writeBack.
@@ -186,12 +341,14 @@ export function mergeMarkdown(
     (a, b) =>
       a.from - b.from ||
       a.to - b.to ||
+      (b.add[0]?.depth ?? 0) - (a.add[0]?.depth ?? 0) ||
       Number(b.add[0]?.gap === "\n") - Number(a.add[0]?.gap === "\n"),
   );
   const output: Block[] = [];
   let at = 0;
   let last: Edit | undefined;
   const added = new Set<string>();
+  const removed = new Set<number>();
   for (const edit of sorted) {
     const { from, to, add } = edit;
     if (
@@ -199,17 +356,30 @@ export function mergeMarkdown(
       last.from === from &&
       last.to === to &&
       last.add.length === add.length &&
-      last.add.every((b, i) => b.text === add[i].text)
+      last.add.every((b, i) => identity(b) === identity(add[i]))
     )
       continue;
-    if (from < at || add.some((block) => added.has(block.text))) return null;
-    for (const block of add) if (!placeholder(block)) added.add(block.text);
+    if (from < at || add.some((block) => added.has(identity(block))))
+      return null;
+    // Do not attach a newly inserted child to the previous family when
+    // the other writer removed its parent and all its siblings.
+    if (!add.length) removed.add(from);
+    if (from === to && add[0]?.depth > 1) {
+      let parent = from - 1;
+      while (parent >= 0 && original.list[parent].depth >= add[0].depth)
+        parent--;
+      if (removed.has(parent)) return null;
+    }
+    for (const block of add)
+      if (!placeholder(block)) added.add(identity(block));
+    inherit(original.list, edit);
     output.push(...original.list.slice(at, from), ...add);
     at = to;
     last = edit;
   }
   output.push(...original.list.slice(at));
   if (!output.length) return "";
+  renumber(output);
   // Preserve raw margins, including a final newline from an imported file.
   const margin = (key: "leading" | "trailing") =>
     local[key] === remote[key] || remote[key] === original[key]
@@ -227,7 +397,8 @@ export function mergeMarkdown(
     output
       .map((block, i) => {
         if (!i) return block.text;
-        if (block.item && output[i - 1].item) return `\n${block.text}`;
+        if (block.depth && output[i - 1].depth)
+          return (block.gap || "\n") + block.text;
         return (block.gap || "\n\n") + block.text;
       })
       .join("") +
@@ -237,7 +408,7 @@ export function mergeMarkdown(
   return check?.list.length === output.length &&
     check.list.every(
       (block, i) =>
-        block.text === output[i].text && block.item === output[i].item,
+        block.text === output[i].text && block.depth === output[i].depth,
     )
     ? text
     : null;

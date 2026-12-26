@@ -49,7 +49,7 @@ const canonical = {
   ].join("\n\n"),
   details:
     "<details>\n<summary>Mehr *dazu*</summary>\n\nInhalt mit **fett**\n\n- Punkt\n\n</details>",
-  detailsBreak: "<details>\n<summary>More</summary>\n\nEnd<br>\n\n</details>",
+  detailsBreak: "<details>\n<summary>More</summary>\n\nEnd\\\nMore\n\n</details>",
   nestedDetails:
     "<details>\n<summary>Außen</summary>\n\n<details>\n<summary>Innen</summary>\n\nTief\n\n</details>\n\n</details>",
   code: "```ts\nconst answer = 2 * 21; // a_b <tag> & `tick`\n```",
@@ -409,16 +409,74 @@ it("can serialize an unfinished numbered item before the next item", () => {
   expect(roundTrip(original)).toBe(original);
 });
 
-it("still drops the editor's trailing empty line when preserving raw blocks", () => {
+it.each([
+  "Intro\n\n1. &nbsp;\n2. two",
+  "Intro\n\n- &nbsp;\n- two",
+  "- parent\n  - &nbsp;\n  - two",
+  "- &amp;nbsp;\n- two",
+])(
+  "round-trips unfinished items without displaying the marker in %s",
+  (source) => {
+    const doc = parseMarkdown(source);
+    expect(serializeMarkdown(doc)).toBe(source);
+    expect(textOf(doc).includes("&nbsp;")).toBe(source.includes("&amp;"));
+  },
+);
+
+it("keeps the original bullet across an edit and an insertion", () => {
+  const source = "* first\n* last";
+  const edited = parseMarkdown("- changed\n- added\n- last");
+  expect(writeBack(source, edited, roundTrip(source))).toBe(
+    "* changed\n* added\n* last",
+  );
+});
+
+it("retains a stored last line and drops only a new typing line", () => {
   const original = "Top\n\nEnd\n\n&nbsp;";
   const edited = parseMarkdown(original.replace("Top", "First"));
-  expect(writeBack(original, edited, roundTrip(original))).toBe("First\n\nEnd");
+  expect(writeBack(original, edited, roundTrip(original))).toBe(
+    "First\n\nEnd\n\n&nbsp;",
+  );
+  edited.content?.push({ type: "paragraph" });
+  expect(writeBack(original, edited, roundTrip(original))).toBe(
+    "First\n\nEnd\n\n&nbsp;",
+  );
+});
+
+it("does not store a hard break until the next word", () => {
+  const doc = parseMarkdown("One\n\nTwo");
+  for (const node of doc.content ?? [])
+    node.content?.push({ type: "hardBreak" });
+  expect(serializeMarkdown(doc)).toBe("One\n\nTwo");
+  doc.content?.[0].content?.push({ type: "text", text: "more" });
+  expect(serializeMarkdown(doc)).toBe("One\\\nmore\n\nTwo");
+});
+
+it("replays separate changes without rewriting the raw blocks between them", () => {
+  const original = "Title\n=====\n\nOne \n\n&nbsp;\n\n__two__\n\n\n\nThree\n";
+  const edited = parseMarkdown(
+    original.replace("Title", "Heading").replace("Three", "Last"),
+  );
+  expect(writeBack(original, edited, roundTrip(original))).toBe(
+    "# Heading\n\nOne \n\n&nbsp;\n\n__two__\n\n\n\nLast\n",
+  );
+});
+
+it("omits an unfinished break at the end of details without a backslash", () => {
+  const source = "<details>\n<summary>More</summary>\n\nEnd<br>\n\n</details>";
+  expect(roundTrip(source)).toBe(source.replace("<br>", ""));
 });
 
 it("keeps the other writer's list intact when starting a new one", () => {
   const base = "&nbsp;\n\n- First \n\nNotes";
   const edited = parseMarkdown(`${base}\n\n&nbsp;\n\n- Second`);
-  const mine = writeBack(base, edited, roundTrip(base));
   const theirs = "- First continued\n\nNotes";
+  const stored = writeBack(base, edited, roundTrip(base));
+  expect(mergeMarkdown(base, stored, theirs)).toBe(
+    `${theirs}\n\n&nbsp;\n\n- Second`,
+  );
+  // A fresh typing line has no stored content.
+  edited.content?.splice(-2, 1, { type: "paragraph" });
+  const mine = writeBack(base, edited, roundTrip(base));
   expect(mergeMarkdown(base, mine, theirs)).toBe(`${theirs}\n\n- Second`);
 });
