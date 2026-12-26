@@ -983,7 +983,7 @@ const fileDelete = defineOp({
           where: sql`strpos(lower(${s.comment.body}), ${path}) > 0`,
         }),
         ctx.db.query.ideaComment.findMany({
-          where: sql`strpos(${s.ideaComment.body}, ${path}) > 0`,
+          where: sql`strpos(lower(${s.ideaComment.body}), ${path}) > 0`,
         }),
         ctx.db.query.timelineEntry.findMany({
           where: sql`strpos(lower(${s.timelineEntry.body}), ${path}) > 0`,
