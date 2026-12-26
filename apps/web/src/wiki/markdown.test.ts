@@ -389,3 +389,15 @@ describe("what a page may load or open", () => {
     expect(html("[klick](javascript:alert(1))")).not.toContain("javascript:");
   });
 });
+
+it.each([
+  "Top\n\n- a\n- Mid\\\n\n- c\n\nEnd",
+  "Top\n\n&nbsp;\n\n- a\n- Mid\n\nEnd",
+])(
+  "retains another writer's raw markers while editing an item in %s",
+  (original) => {
+    const edited = original.replace("- a", "- a fern");
+    const normalized = serializeMarkdown(parseMarkdown(original));
+    expect(writeBack(original, parseMarkdown(edited), normalized)).toBe(edited);
+  },
+);

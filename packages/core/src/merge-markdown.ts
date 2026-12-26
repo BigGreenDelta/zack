@@ -7,7 +7,11 @@ type Range = { from: number; to: number; start: number; end: number };
 
 /** Match surviving blocks in order. Moves and ambiguous repeated lines do
  * not have a safe interpretation without persistent block identities. */
-export function changes(before: string[], after: string[]): Range[] | null {
+export function changes(
+  before: string[],
+  after: string[],
+  separator?: string,
+): Range[] | null {
   const positions = new Map<string, number[]>();
   before.forEach((key, i) => {
     const list = positions.get(key) ?? [];
@@ -22,6 +26,7 @@ export function changes(before: string[], after: string[]): Range[] | null {
     let to = before.length;
     if (end < after.length) {
       const key = after[end];
+      if (key === separator) continue;
       const list = positions.get(key);
       if (!list) continue;
       const index = seen.get(key) ?? 0;
@@ -93,12 +98,33 @@ function blocks(source: string) {
   return { list: result, leading: result[0]?.gap ?? "", trailing: gap };
 }
 
-const key = (block: Block) => block.text;
+const blank = "&nbsp;";
 type Edit = { from: number; to: number; add: Block[] };
 
 function edits(base: Block[], next: Block[]) {
-  const ranges = changes(base.map(key), next.map(key));
+  // Empty paragraphs are separators, not unique anchors. Match the text
+  // around them first, then keep the blanks shared by the two versions.
+  const key = (block: Block) => block.text;
+  const ranges = changes(base.map(key), next.map(key), blank);
   return ranges?.flatMap(({ from, to, start, end }): Edit[] => {
+    while (
+      from < to &&
+      start < end &&
+      base[from].text === blank &&
+      next[start].text === blank
+    ) {
+      from++;
+      start++;
+    }
+    while (
+      from < to &&
+      start < end &&
+      base[to - 1].text === blank &&
+      next[end - 1].text === blank
+    ) {
+      to--;
+      end--;
+    }
     const add = next.slice(start, end);
     // A shared change beside a different change should only appear once.
     if (!add.length)
@@ -174,7 +200,7 @@ export function mergeMarkdown(
     )
       continue;
     if (from < at || add.some((block) => added.has(block.text))) return null;
-    for (const block of add) added.add(block.text);
+    for (const block of add) if (block.text !== blank) added.add(block.text);
     output.push(...original.list.slice(at, from), ...add);
     at = to;
     last = edit;

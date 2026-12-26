@@ -14,7 +14,7 @@ import { Markdown, MarkdownManager } from "@tiptap/markdown";
 import type { Schema } from "@tiptap/pm/model";
 import { Plugin, TextSelection } from "@tiptap/pm/state";
 import StarterKit from "@tiptap/starter-kit";
-import { restoreListSpace } from "@zack/core/merge-markdown";
+import { mergeMarkdown, restoreListSpace } from "@zack/core/merge-markdown";
 import { type Language, translator } from "@zack/i18n";
 import { tidyMarkdown } from "../model";
 import { escapeText } from "./escape";
@@ -405,8 +405,19 @@ export function serializeMarkdown(json: JSONContent) {
  * changed run of blocks is written fresh. When the stored text does not
  * line up block by block, the whole document is written fresh.
  */
-export function writeBack(original: string, json: JSONContent): string {
+export function writeBack(
+  original: string,
+  json: JSONContent,
+  normalized?: string | null,
+): string {
   const fresh = serializeMarkdown(json);
+  // Reuse unchanged raw list items and explicit blank lines even inside
+  // an edited block. Only accept a result that reads exactly as displayed.
+  if (normalized != null && normalized !== original) {
+    const preserved = mergeMarkdown(normalized, fresh, original);
+    if (preserved !== null && sameDocument(parseMarkdown(preserved), json))
+      return preserved;
+  }
   // What the fresh text reads as (no trailing empty line, …): the result
   // has to read the same.
   const target = parseMarkdown(fresh);
