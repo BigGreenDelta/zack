@@ -426,7 +426,7 @@ function Consent({ request, name }: { request: RequestRef; name: string }) {
               type="button"
               aria-pressed={days === span.days}
               onClick={() => setDays(span.days)}
-              className="segment flex-1 px-2 outline-none focus-visible:outline-solid"
+              className="segment flex-1 px-2 outline-none focus-visible:outline-solid max-sm:px-1"
             >
               {t(span.label)}
             </button>
