@@ -2,7 +2,7 @@ import { getSchema } from "@tiptap/core";
 import { EditorState } from "@tiptap/pm/state";
 import { expect, it } from "vitest";
 import { documentExtensions, parseMarkdown } from "../wiki/editor/extensions";
-import { atCursor, locate, preserves } from "./blocks";
+import { atCursor, blockAt, locate, mapBlock, preserves } from "./blocks";
 
 const schema = getSchema(documentExtensions());
 const page = (md: string) => schema.nodeFromJSON(parseMarkdown(md));
@@ -76,17 +76,37 @@ it.each([
   checkPair(live, live);
 });
 
-it("maps independent random blank lines on both sides to the same saved blocks", () => {
+it("maps random blank lines on both sides and drops locks on whole-document replacements", () => {
   let seed = 42;
-  function randomPage() {
-    return withBlanks(
-      Array.from({ length: 4 }, () => {
-        seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
-        return seed >>> 30;
-      }),
-    );
+  function random() {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    return seed >>> 30;
   }
-  for (let i = 0; i < 100; i++) checkPair(randomPage(), randomPage());
+  function randomPage() {
+    return withBlanks(Array.from({ length: 4 }, random));
+  }
+  for (let i = 0; i < 100; i++) {
+    const reader = randomPage();
+    checkPair(randomPage(), reader);
+    const replacement = page(
+      Array.from({ length: random() }, () => "x".repeat(random() + 1)).join(
+        "\n\n",
+      ),
+    );
+    const tr = EditorState.create({ doc: reader })
+      .tr.replaceWith(0, reader.content.size, replacement.content)
+      .setMeta("remoteText", true);
+    const edit = EditorState.create({ doc: tr.doc }).tr.insertText("y", 1);
+    reader.forEach((node, pos) => {
+      if (!node.content.size) return;
+      expect(mapBlock(tr, pos)).toBeNull();
+      if (!blockAt(tr.doc, pos)) {
+        expect(mapBlock(edit, pos)).toBeNull();
+        expect(preserves(edit, pos)).toBe(true);
+      }
+    });
+    expect(locate(tr.doc, saved, anchor)).toBeNull();
+  }
 });
 
 it("does not guess through a real insertion or a duplicate beside a blank", () => {

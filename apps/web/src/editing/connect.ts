@@ -41,6 +41,7 @@ export function connect(
   let positions = new Map<string, Position>();
   let index: number | null = null;
   let anchor: Anchor | null = null;
+  let cursorDoc = editor.state.doc;
   let until = 0;
   let grace = 0;
   let sequence = 0;
@@ -57,7 +58,7 @@ export function connect(
       index === null
         ? null
         : {
-            anchor,
+            anchor: editor.state.doc === cursorDoc ? anchor : null,
             typing: Math.max(0, until - last),
           };
     void fetch("/api/v1/editing", {
@@ -81,7 +82,13 @@ export function connect(
         continue;
       }
       const prev = positions.get(id);
-      if (!prev || prev.index !== anchor.index || prev.expires <= now) continue;
+      if (
+        !prev ||
+        prev.index !== anchor.index ||
+        prev.expires <= now ||
+        blocks(doc)[prev.index]?.pos !== prev.pos
+      )
+        continue;
       if (anchor.version === saved.version && prev.expires === Infinity)
         continue;
       prev.expires = Math.min(prev.expires, now + 2000);
@@ -90,10 +97,13 @@ export function connect(
     positions = next;
   }
 
-  function locations(now: number) {
+  function locations(now: number, doc = editor.state.doc) {
     return peers.map((peer) => {
       const last = positions.get(peer.id);
-      const pos = last && last.expires > now ? last.pos : null;
+      const pos =
+        last && last.expires > now && blocks(doc)[last.index]?.pos === last.pos
+          ? last.pos
+          : null;
       const typing = peer.typing > now;
       const previous = displayed.get(peer.id);
       const mine =
@@ -151,6 +161,7 @@ export function connect(
       next?.version !== anchor?.version ||
       next?.index !== anchor?.index;
     anchor = next;
+    cursorDoc = doc;
     if (update || (typed && !wasTyping)) send();
     else if (typed && here !== null) {
       clearTimeout(trailing);
@@ -301,7 +312,11 @@ export function connect(
           return;
         const cursor = selection.$cursor;
         const start = cursor.before(1);
-        if (!locations(Date.now()).some((p) => p.locked && p.pos === start))
+        if (
+          !locations(Date.now(), before.doc).some(
+            (p) => p.locked && p.pos === start,
+          )
+        )
           return;
         const old = blocks(before.doc);
         const index = old.findIndex((block) => block.pos === start);
@@ -345,7 +360,9 @@ export function connect(
       },
       filterTransaction(tr) {
         if (!tr.docChanged || remote(tr)) return true;
-        const allowed = locations(Date.now()).every(
+        // Appended transactions can already see a shorter document while
+        // the editor is still dispatching the replacement to listeners.
+        const allowed = locations(Date.now(), tr.before).every(
           ({ locked, pos }) => !locked || pos === null || preserves(tr, pos),
         );
         if (allowed) return true;

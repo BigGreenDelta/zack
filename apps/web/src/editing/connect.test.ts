@@ -1,5 +1,5 @@
 import { Editor } from "@tiptap/core";
-import { TextSelection } from "@tiptap/pm/state";
+import { Plugin, TextSelection } from "@tiptap/pm/state";
 import { afterEach, expect, it, vi } from "vitest";
 import { documentExtensions, parseMarkdown } from "../wiki/editor/extensions";
 import { connect, type Location } from "./connect";
@@ -9,6 +9,7 @@ class Stream {
   static CLOSED = 2;
   static all: Stream[] = [];
   readyState = Stream.OPEN;
+  onopen?: () => void;
   onerror?: () => void;
   onmessage?: (event: MessageEvent) => void;
   constructor() {
@@ -140,6 +141,52 @@ it("does not redirect blocked typing into the next paragraph when a blank disapp
   expect(badge()).toMatchObject({ pos: 5, locked: true });
   editor.view.dispatch(editor.state.tr.insertText("x"));
   expect(editor.state.doc.eq(next)).toBe(true);
+});
+
+it("drops a held lock and cursor when a discard shortens the document before an appended edit", async () => {
+  const { editor, writer, tab, badge, base, session } = page();
+  editor.registerPlugin(
+    new Plugin({
+      appendTransaction(transactions, _old, state) {
+        if (transactions.some((tr) => tr.getMeta("discard")))
+          return state.tr.insert(
+            state.doc.content.size,
+            editor.schema.node("paragraph"),
+          );
+      },
+    }),
+  );
+  const view = editor.view;
+  view.hasFocus = () => true;
+  vi.spyOn(editor, "view", "get").mockReturnValue(view);
+  tab.hasFocus = () => true;
+  const send = vi.fn().mockResolvedValue({});
+  vi.stubGlobal("fetch", send);
+  const { tr, doc } = editor.state;
+  editor.view.dispatch(tr.setSelection(TextSelection.create(doc, 14)));
+  expect(JSON.parse(send.mock.calls[0][1].body).cursor.anchor.index).toBe(2);
+  writer("1");
+  writer("2");
+  expect(badge()).toMatchObject({ pos: 5, locked: true });
+  const short = editor.schema.nodeFromJSON(parseMarkdown("A"));
+  editor.view.dispatch(
+    editor.state.tr
+      .replaceWith(0, doc.content.size, short.content)
+      .setMeta("remoteText", true)
+      .setMeta("discard", true),
+  );
+  Stream.all[0].onopen?.();
+  expect(JSON.parse(send.mock.lastCall?.[1].body).cursor?.anchor).toBeNull();
+  expect(editor.state.doc.childCount).toBe(2);
+  expect(badge()).toMatchObject({ pos: null, locked: false });
+  base.bodyMd = "A";
+  base.updatedAt = "2";
+  await Promise.resolve();
+  writer("2", 199);
+  expect(badge()).toMatchObject({ pos: null, locked: false });
+  editor.view.dispatch(editor.state.tr.insertText("x", 1));
+  expect(editor.state.doc.textContent).toBe("xA");
+  session.close();
 });
 
 it("uses saved block numbers for the cursor and simultaneous typing grace", () => {
