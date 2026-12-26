@@ -101,6 +101,26 @@ it("keeps the lock across both orders of autosave and maps edits above it", () =
   session.close();
 });
 
+it("announces arrival and the first typing burst only once per visit", () => {
+  const { writer, badge } = page();
+  writer("1", 1, 0);
+  expect(badge()).toMatchObject({ live: true, typing: false });
+  writer("1");
+  expect(badge()).toMatchObject({ live: true, typing: true });
+  vi.advanceTimersByTime(4000);
+  expect(badge()).toMatchObject({ live: false, typing: false });
+  writer("1", 2);
+  expect(badge()).toMatchObject({ live: false, typing: true });
+  writer("1", 2, 0);
+  expect(badge()).toMatchObject({ live: false, typing: false });
+  Stream.all[0].onmessage?.(new MessageEvent("message", { data: "[]" }));
+  expect(badge()).toBeUndefined();
+  writer("1");
+  expect(badge()).toMatchObject({ live: true, typing: true });
+  writer("1", 1, 0);
+  expect(badge()).toMatchObject({ live: false, typing: false });
+});
+
 it("bounds a version gap even when more typing arrives", () => {
   const { writer, badge } = page();
   writer("1");

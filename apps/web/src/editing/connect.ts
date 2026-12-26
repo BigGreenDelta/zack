@@ -17,6 +17,7 @@ export type Location = {
   pos: number | null;
   typing: boolean;
   locked: boolean;
+  live: boolean;
 };
 export type Text = { bodyMd: string; updatedAt: string };
 type Position = { pos: number; index: number; expires: number };
@@ -34,6 +35,7 @@ export function connect(
   let source: EventSource | undefined;
   let saved: Saved;
   let peers: Peer[] = [];
+  let displayed = new Map<string, Location>();
   let positions = new Map<string, Position>();
   let index: number | null = null;
   let anchor: Anchor | null = null;
@@ -91,11 +93,15 @@ export function connect(
       const last = positions.get(peer.id);
       const pos = last && last.expires > now ? last.pos : null;
       const typing = peer.typing > now;
+      const previous = displayed.get(peer.id);
       const mine = peer.anchor?.index === index && Math.max(grace, until) > now;
       return {
         id: peer.id,
         pos,
         typing,
+        // After the first pause, keep the label current outside the live
+        // region until this person leaves and comes back.
+        live: !previous || (previous.live && (!previous.typing || typing)),
         locked: pos !== null && typing && !mine,
       };
     });
@@ -105,7 +111,9 @@ export function connect(
     clearTimeout(expiry);
     const now = Date.now();
     locatePeers(now);
-    show(locations(now));
+    const people = locations(now);
+    displayed = new Map(people.map((person) => [person.id, person]));
+    show(people);
     // The last packet might have been a typing packet. Release locally too.
     const next = Math.min(
       ...[grace, until, ...peers.map((p) => p.typing)].filter((t) => t > now),

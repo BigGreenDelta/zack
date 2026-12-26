@@ -116,9 +116,16 @@ export function EditingPeers({ editor, kind, id, base }: Props) {
         className="sr-only"
         role="status"
         aria-live="polite"
-        aria-atomic="true"
+        aria-atomic="false"
       >
-        {[...labels.values()].join(". ")}
+        {people.map(({ id, live }) =>
+          live ? <span key={id}>{labels.get(id)} </span> : null,
+        )}
+      </span>
+      <span className="sr-only">
+        {people.map(({ id, live }) =>
+          live ? null : <span key={id}>{labels.get(id)} </span>,
+        )}
       </span>
       {[...groups].map(([pos, group]) => (
         <span
