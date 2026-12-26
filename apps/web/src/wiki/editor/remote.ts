@@ -65,9 +65,17 @@ function replacement(before: Lines, after: Lines, i: number, offset: number) {
   // A reader can also follow a paragraph that changed its enclosing kind.
   const keys = (list: Lines) =>
     list.map((line) => line.node.textContent || line.key);
+  let ranges = changes(keys(before), keys(after));
+  if (!ranges && !before[i].empty && after.some((line) => !line.empty)) {
+    // Placeholder counts can differ between the screen and Markdown.
+    const current = before[i];
+    before = before.filter((line) => !line.empty);
+    after = after.filter((line) => !line.empty);
+    i = before.indexOf(current);
+    ranges = changes(keys(before), keys(after));
+  }
   let index = i;
-  for (const { from, to, start, end } of changes(keys(before), keys(after)) ??
-    []) {
+  for (const { from, to, start, end } of ranges ?? []) {
     if (i < from) break;
     if (i < to) {
       if (start === end) {
@@ -99,6 +107,14 @@ function follow(state: EditorState, next: Node, original?: string) {
     const i = before.findIndex((line) => line.pos === pos.before());
     const j = locate(before, after, i);
     const target = j === null ? null : after[j];
+    // A reader follows even a whitespace-only edit. Only restore the
+    // screen's whitespace if this writer changed the line.
+    if (original !== undefined && !target?.node.eq(pos.parent)) {
+      agreed ??= lines(state.schema.nodeFromJSON(parseMarkdown(original)));
+      const old = locate(before, agreed, i);
+      if (old !== null && agreed[old].node.eq(pos.parent))
+        return replacement(before, after, i, pos.parentOffset) + shift;
+    }
     if (
       target &&
       target.pos > previous &&
@@ -118,13 +134,7 @@ function follow(state: EditorState, next: Node, original?: string) {
       return start + 1 + pos.parentOffset;
     }
 
-    // Only a line that still exists verbatim in our agreed version may
-    // follow a replacement. This also protects an unrepresentable Enter.
-    if (original === undefined) return null;
-    agreed ??= lines(state.schema.nodeFromJSON(parseMarkdown(original)));
-    const old = locate(before, agreed, i);
-    if (old === null || !agreed[old].node.eq(pos.parent)) return null;
-    return replacement(before, after, i, pos.parentOffset) + shift;
+    return null;
   }
   const { $from, $to, anchor, head } = state.selection;
   if (

@@ -6,6 +6,7 @@ import {
   documentExtensions,
   parseMarkdown,
   serializeMarkdown,
+  writeBack,
 } from "./extensions";
 import { applyBlocks, remoteTransaction } from "./remote";
 
@@ -100,12 +101,13 @@ it.each([
   if (tr) state = state.apply(tr);
   state = state.apply(state.tr.insertText("typed"));
   if (!tr) {
-    const updated =
-      kind === "another empty paragraph"
-        ? incoming.replace("Mid", "Mid\n\ntyped")
-        : serializeMarkdown(state.doc.toJSON())
-            .replace("Top", "Top!")
-            .replace("End", "End!");
+    const updated = writeBack(
+      original,
+      state.doc.toJSON(),
+      serializeMarkdown(doc(original).toJSON()),
+    )
+      .replace("Top", "Top!")
+      .replace("End", "End!");
     const retry = remoteTransaction(state, doc(updated), true);
     expect(retry).not.toBeNull();
     if (retry) state = state.apply(retry);
@@ -203,4 +205,39 @@ it("follows a reader's line with a local edit elsewhere, but protects a newly op
   ).toBe("Two changed");
   state = state.apply(state.tr.split(state.selection.head));
   expect(remoteTransaction(state, incoming, true, original)).toBeNull();
+});
+
+it("follows a reader's paragraph when unrelated empty lines collapse", () => {
+  const original = "First\n\n&nbsp;\n\nSecond\n\nThird\n\n&nbsp;";
+  const before = doc(original);
+  const state = EditorState.create({
+    doc: before,
+    selection: TextSelection.create(before, 16),
+  });
+  expect(state.selection.$head.parent.textContent).toBe("Second");
+  const next = doc("First\n\nSecond edited\n\nThird\n\n&nbsp;");
+  const tr = remoteTransaction(state, next, true, original);
+  expect(tr?.selection.$head.parent.textContent).toBe("Second edited");
+  expect(tr?.selection.$head.parentOffset).toBe(
+    state.selection.$head.parentOffset,
+  );
+});
+
+it("lets a reader follow a space and the next word", () => {
+  const before = doc("Mid");
+  const reader = EditorState.create({
+    doc: before,
+    selection: TextSelection.atEnd(before),
+  });
+  const space = remoteTransaction(reader, doc("Mid "), true, "Mid");
+  expect(space?.doc.eq(doc("Mid "))).toBe(true);
+  if (!space) return;
+  const word = remoteTransaction(
+    reader.apply(space),
+    doc("Mid word"),
+    true,
+    "Mid ",
+  );
+  expect(word?.doc.eq(doc("Mid word"))).toBe(true);
+  expect(word?.selection.$head.parentOffset).toBe(3);
 });

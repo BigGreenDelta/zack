@@ -53,8 +53,8 @@ export function useSharedMarkdown<Row>(options: Options<Row>) {
   const base = useRef(initial);
   const latestDoc = useRef<Editor["state"]["doc"] | null>(null);
   const saved = useRef<string | null>(null);
-  // A locally opened line may have been saved as an empty list marker.
-  // Its meaning still depends on the surrounding Markdown until we type.
+  // An unfinished marker or trailing space still depends on surrounding
+  // Markdown after a save. Protect it until the next key or cursor move.
   const opened = useRef<Editor["state"]["doc"] | null>(null);
   // Avatars use base to identify what is actually on screen. While the
   // selection prevents display, guard writes with the newer row and merge
@@ -267,7 +267,10 @@ export function useSharedMarkdown<Row>(options: Options<Row>) {
     (source?: Editor) => {
       if (source) {
         const line = source.state.selection.$head.parent;
-        opened.current = line.content.size ? null : line;
+        opened.current =
+          !line.content.size || line.lastChild?.text?.endsWith(" ")
+            ? line
+            : null;
         latestDoc.current = source.state.doc;
       }
       if (blocked.current) return;

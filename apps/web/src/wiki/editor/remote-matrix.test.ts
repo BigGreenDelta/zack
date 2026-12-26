@@ -148,8 +148,10 @@ function exercise(kind: string, original: string) {
         if (remote === base) continue;
         count++;
         let merged = mergeMarkdown(base, local, remote);
+        const active = state.selection.$head.parent;
         const open =
-          action !== "none" && !state.selection.$head.parent.content.size;
+          (action !== "none" && !active.content.size) ||
+          active.lastChild?.text?.endsWith(" ");
         let tr =
           merged === null
             ? null
