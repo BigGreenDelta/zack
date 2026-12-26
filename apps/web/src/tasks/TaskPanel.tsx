@@ -4,6 +4,7 @@ import {
   type CSSProperties,
   type ReactNode,
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
 } from "react";
@@ -81,6 +82,7 @@ import {
   Suggestions,
 } from "./panel/Comments";
 import { InlineText, useTextFields } from "./panel/Editors";
+import { finishTask, registerPanelFlush } from "./panel/finish";
 import { History } from "./panel/History";
 import { Links } from "./panel/Links";
 import { hasStand, TaskStand } from "./panel/Stand";
@@ -209,13 +211,19 @@ function PanelContent({ task }: { task: TaskDetail }) {
     );
   }, []);
   const description = useRef<() => Promise<boolean>>(null);
-  const finish = async (action: typeof actions.complete) => {
-    if (description.current && !(await description.current())) {
-      toast.error(t("webWiki.deineAenderungenSindNoch"));
-      return;
-    }
-    if (await text.fields.flush("title")) await action(task);
-  };
+  useLayoutEffect(
+    () =>
+      registerPanelFlush(task.num, async () => {
+        if (description.current && !(await description.current())) {
+          toast.error(t("webWiki.deineAenderungenSindNoch"));
+          return false;
+        }
+        return text.fields.flush("title");
+      }),
+    [task.num, text.fields, t],
+  );
+  const finish = (action: typeof actions.complete) =>
+    finishTask(task.num, () => action(task));
   const [field, setField] = useState<FieldKind | null>(null);
   const [addOpen, setAddOpen] = useState(false);
   const [addingTag, setAddingTag] = useState(false);
