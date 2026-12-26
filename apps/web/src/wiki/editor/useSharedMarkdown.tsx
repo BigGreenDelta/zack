@@ -156,6 +156,7 @@ export function useSharedMarkdown<Row>(options: Options<Row>) {
     }
     const run = async () => {
       let retries = 0;
+      let delay = 0;
       do {
         again.current = false;
         timer.cancel();
@@ -167,13 +168,15 @@ export function useSharedMarkdown<Row>(options: Options<Row>) {
         const old = base.current;
         setStatus("saving");
         const result = await write(old, body);
-        if (result === "retry") {
+        if (result === "retry" || (result && "stale" in result)) {
+          if (result !== "retry") receive(result.stale, ++retries > 4);
+          if (blocked.current) return;
+          delay += 100;
+          await new Promise((resolve) => setTimeout(resolve, delay));
           again.current = true;
-        } else if (result && "stale" in result) {
-          receive(result.stale, ++retries > 4);
-          again.current = !blocked.current;
         } else {
           retries = 0;
+          delay = 0;
           if (result) {
             // An identical edit to another field may succeed as a no-op
             // even though text changed since the editor read it.
@@ -216,7 +219,7 @@ export function useSharedMarkdown<Row>(options: Options<Row>) {
 
   useEffect(() => {
     const flush = () => {
-      if (document.visibilityState === "hidden") void save();
+      if (document.visibilityState === "hidden" && dirty()) void save();
     };
     const warn = (event: BeforeUnloadEvent) => {
       if (!dirty() || blocked.current) return;
