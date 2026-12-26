@@ -102,7 +102,7 @@ function plainText(blocks: JSONContent[]) {
 
 // Mixed formatting still needs the page serializer. Keep URLs and pending
 // __two words__ (sent before typing a space) out of its punctuation escaper.
-function preserveInline(node: JSONContent): JSONContent[] {
+export function preserveInline(node: JSONContent): JSONContent[] {
   if (node.content && node.type !== "codeBlock" && node.type !== "rawBlock")
     return [{ ...node, content: node.content.flatMap(preserveInline) }];
   if (!node.text || node.marks?.length) return [node];

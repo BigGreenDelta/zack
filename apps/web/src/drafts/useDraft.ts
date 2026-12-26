@@ -9,6 +9,7 @@ import {
   useRef,
 } from "react";
 import { ApiError, op, opQuery } from "../lib/api";
+import { publishChecks } from "../wiki/checks";
 import {
   type Options,
   useSharedMarkdown,
@@ -23,8 +24,24 @@ type WithDraft<Row> = Row & { snapshot?: Snapshot };
 export const draftText = (s: Snapshot) => s.draft?.text ?? s.published;
 const text = (row: WithDraft<Text>) =>
   row.snapshot ? draftText(row.snapshot) : row.bodyMd;
+const noteVersions = new WeakMap<WithDraft<Text>, string>();
 const version = (row: WithDraft<Text>) => {
   const draft = row.snapshot?.draft;
+  // Notes have no timestamp in draft.get. Distinguish both fresh drafts
+  // and published replacements without putting their text on the stream.
+  if (!row.updatedAt) {
+    // Direct writes can rebase a draft without advancing its revision.
+    // Calculate the published version once per row, not on every key.
+    const cached = noteVersions.get(row);
+    if (cached) return cached;
+    const source = row.snapshot?.published ?? row.bodyMd;
+    let hash = 2166136261;
+    for (let i = 0; i < source.length; i++)
+      hash = Math.imul(hash ^ source.charCodeAt(i), 16777619);
+    const token = `${draft?.revision ?? "published"}:${source.length}:${hash}`;
+    noteVersions.set(row, token);
+    return token;
+  }
   return draft
     ? `draft:${draft.revision}:${Number(new Date(row.updatedAt))}`
     : row.updatedAt;
@@ -56,7 +73,7 @@ export function useDraft<Row extends Text>({
     ...query,
     enabled: !manual,
     staleTime: 0,
-    refetchInterval: kind === "rules" ? 3000 : false,
+    refetchInterval: kind === "page" || kind === "task" ? false : 3000,
   });
   const readOnly = useRef(manual);
   const snapshot = manual ? undefined : data;
@@ -68,9 +85,25 @@ export function useDraft<Row extends Text>({
       if (readOnly.current) return;
       // A read begun before our write may still be in flight.
       void client.cancelQueries({ queryKey: query.queryKey });
+      const before = client.getQueryData(query.queryKey);
       client.setQueryData(query.queryKey, next);
+      if (kind === "page" || kind === "task" || kind === "rules") return;
+      if (
+        !!before?.draft === !!next.draft &&
+        before?.published === next.published
+      )
+        return;
+      if (kind === "contact")
+        void client.invalidateQueries({ queryKey: ["crm"] });
+      else {
+        void client.invalidateQueries({ queryKey: ["op", `${kind}.list`] });
+        if (kind !== "routine")
+          void client.invalidateQueries({ queryKey: ["op", `${kind}.get`] });
+        if (kind !== "idea")
+          void client.invalidateQueries({ queryKey: ["op", "asset.overview"] });
+      }
     },
-    [client, query],
+    [client, query, kind],
   );
   const live = useMemo(() => ({ ...value, snapshot }), [value, snapshot]);
   const shared = useSharedMarkdown<WithDraft<Row>>({
@@ -101,8 +134,20 @@ export function useDraft<Row extends Text>({
       const draft = previous?.draft;
       try {
         const immediate = fields && row.bodyMd !== old.bodyMd;
+        // Notes have no separate compare-and-set writer. Send only uniquely
+        // matched ticks with the save that owns the publication guard.
+        const checks =
+          kind === "page" || kind === "rules" || kind === "task"
+            ? undefined
+            : publishChecks(previous?.published ?? old.bodyMd, text(old), body);
         const result = await op("draft.save", {
           ...target,
+          ...(checks !== undefined && {
+            checks: {
+              before: previous?.published ?? old.bodyMd,
+              after: checks,
+            },
+          }),
           // The immediate write already rebased the server draft on its ticks.
           replaces: immediate
             ? (mergeMarkdown(old.bodyMd, text(old), row.bodyMd) ?? text(old))

@@ -354,6 +354,12 @@ function popup(label: string, empty?: string) {
           props: { ...props, label, empty },
           editor: props.editor,
         });
+        // Keep the picker in the same stacking and focus context as the editor.
+        const dialog = props.editor.view.dom.closest('[role="dialog"]');
+        if (dialog) {
+          component.element.classList.add("z-50");
+          dialog.appendChild(component.element);
+        }
         unmount = props.mount(component.element as HTMLElement);
       },
       onUpdate: (props: SuggestionProps<PickItem>) =>
@@ -382,18 +388,28 @@ export function SlashCommand(
   return Extension.create({
     name: "slashCommand",
     addProseMirrorPlugins() {
-      return [
-        Suggestion<PickItem>({
-          pluginKey: new PluginKey("wikiSlash"),
-          editor: this.editor,
-          char: "/",
-          allowedPrefixes: [" ", " "],
-          allow: ({ state }) => !state.selection.$from.parent.type.spec.code,
-          items: ({ query }) => filterItems(items, query),
-          command: ({ editor, range, props }) => props.run(editor, range),
-          render: popup(t("webWiki.blocks")),
-        }),
-      ];
+      const slash = Suggestion<PickItem>({
+        pluginKey: new PluginKey("wikiSlash"),
+        editor: this.editor,
+        char: "/",
+        allowedPrefixes: [" ", " "],
+        allow: ({ state }) => !state.selection.$from.parent.type.spec.code,
+        items: ({ query }) => filterItems(items, query),
+        command: ({ editor, range, props }) => props.run(editor, range),
+        render: popup(t("webWiki.blocks")),
+      });
+      // The editor's regular key handler blurs on Escape before plugins run.
+      slash.props.handleDOMEvents = {
+        keydown(view, event) {
+          if (event.key !== "Escape") return false;
+          if (!slash.props.handleKeyDown?.call(slash, view, event))
+            return false;
+          event.preventDefault();
+          event.stopPropagation();
+          return true;
+        },
+      };
+      return [slash];
     },
   });
 }

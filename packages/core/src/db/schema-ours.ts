@@ -13,7 +13,18 @@ import {
   uniqueIndex,
   uuid,
 } from "drizzle-orm/pg-core";
-import { actor, apiToken, doc, file, project, task } from "./schema.ts";
+import {
+  actor,
+  apiToken,
+  asset,
+  crmContact,
+  doc,
+  file,
+  idea,
+  project,
+  routine,
+  task,
+} from "./schema.ts";
 
 /**
  * Tables of this fork only; `schema.ts` stays the author's. A table name starts
@@ -317,7 +328,9 @@ export const textDraft = pgTable(
   "ours_text_draft",
   {
     id: uuid("id").defaultRandom().primaryKey(),
-    kind: text("kind", { enum: ["page", "rules", "task"] }).notNull(),
+    kind: text("kind", {
+      enum: ["page", "rules", "task", "idea", "contact", "asset", "routine"],
+    }).notNull(),
     docId: uuid("doc_id")
       .unique()
       .references(() => doc.id, { onDelete: "cascade" }),
@@ -327,6 +340,18 @@ export const textDraft = pgTable(
     taskId: uuid("task_id")
       .unique()
       .references(() => task.id, { onDelete: "cascade" }),
+    ideaId: uuid("idea_id")
+      .unique()
+      .references(() => idea.id, { onDelete: "cascade" }),
+    contactId: uuid("contact_id")
+      .unique()
+      .references(() => crmContact.id, { onDelete: "cascade" }),
+    assetId: uuid("asset_id")
+      .unique()
+      .references(() => asset.id, { onDelete: "cascade" }),
+    routineId: uuid("routine_id")
+      .unique()
+      .references(() => routine.id, { onDelete: "cascade" }),
     text: text("text").notNull(),
     base: text("base").notNull(),
     revision: uuid("revision").notNull().defaultRandom(),
@@ -349,10 +374,14 @@ export const textDraft = pgTable(
     check(
       "ours_text_draft_target",
       sql`
-      num_nonnulls(${t.docId}, ${t.rulesId}, ${t.taskId}) = 1 and
+      num_nonnulls(${t.docId}, ${t.rulesId}, ${t.taskId}, ${t.ideaId}, ${t.contactId}, ${t.assetId}, ${t.routineId}) = 1 and
       ((${t.kind} = 'page' and ${t.docId} is not null) or
        (${t.kind} = 'rules' and ${t.rulesId} is not null) or
-       (${t.kind} = 'task' and ${t.taskId} is not null))`,
+       (${t.kind} = 'task' and ${t.taskId} is not null) or
+       (${t.kind} = 'idea' and ${t.ideaId} is not null) or
+       (${t.kind} = 'contact' and ${t.contactId} is not null) or
+       (${t.kind} = 'asset' and ${t.assetId} is not null) or
+       (${t.kind} = 'routine' and ${t.routineId} is not null))`,
     ),
   ],
 );

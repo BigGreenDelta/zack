@@ -89,6 +89,13 @@
     {
       "idx": 12,
       "version": "7",
+      "when": 1798320615637,
+      "tag": "0012_note_drafts",
+      "breakpoints": true
+    },
+    {
+      "idx": 13,
+      "version": "7",
       "when": 1798324001791,
       "tag": "0015_task_prefix",
       "breakpoints": true

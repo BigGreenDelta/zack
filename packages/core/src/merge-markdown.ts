@@ -69,7 +69,13 @@ export function restoreListSpace(
   }
 }
 
-type Block = { text: string; gap: string; depth: number; first?: string };
+type Block = {
+  text: string;
+  gap: string;
+  depth: number;
+  first?: string;
+  repeated?: boolean;
+};
 const marker = /^ *(?:[*+-]|\d+[.)])/;
 
 // Use the lexer's item boundaries, including child lists. Continuations
@@ -117,6 +123,13 @@ function blocks(source: string) {
     }
     const item = token.type === "list";
     const parts = item ? (token as Tokens.List).items : [token];
+    const first = item ? token.raw.match(marker)?.[0].trim() : undefined;
+    // Some writers use the same number on every line, e.g. "1. 1. 1.".
+    const repeated =
+      !!first &&
+      /^\d/.test(first) &&
+      parts.length > 1 &&
+      parts.every((part) => part.raw.match(marker)?.[0].trim() === first);
     let at = 0;
     for (const part of parts) {
       const raw = part === parts.at(-1) ? token.raw.slice(at) : part.raw;
@@ -129,7 +142,7 @@ function blocks(source: string) {
       );
       if (item)
         splitItem(
-          { text, gap, depth: 1, first: token.raw.match(marker)?.[0].trim() },
+          { text, gap, depth: 1, first, repeated },
           part as Tokens.ListItem,
           result,
         );
@@ -223,7 +236,10 @@ function inherit(base: Block[], { from, to, add }: Edit) {
     ].find(
       (old) => old?.depth === block.depth && ordered(old) === ordered(block),
     );
-    if (source) block.first = source.first;
+    if (source) {
+      block.first = source.first;
+      block.repeated = source.repeated;
+    }
   }
 }
 
@@ -235,7 +251,7 @@ function renumber(output: Block[]) {
     if (!first) continue;
     const prior = lists[depth - 1];
     const number =
-      prior && /^\d/.test(prior.first) && ordered(block)
+      prior && !block.repeated && /^\d/.test(prior.first) && ordered(block)
         ? prior.number + 1
         : Number.parseInt(first, 10);
     const sign = ordered(block) ? String(number) + first.at(-1) : first;
@@ -317,6 +333,15 @@ export function mergeMarkdown(
 ): string | null {
   if (mine === base || mine === theirs) return theirs;
   if (theirs === base) return mine;
+  // Marked normalizes CRLF before reporting block boundaries.
+  if (
+    base.includes("\r\n") &&
+    !/\r(?!\n)|(?<!\r)\n/.test(base + mine + theirs)
+  ) {
+    const lf = (text: string) => text.replaceAll("\r\n", "\n");
+    const merged = mergeMarkdown(lf(base), lf(mine), lf(theirs), preferMine);
+    return merged?.replaceAll("\n", "\r\n") ?? null;
+  }
   const original = blocks(base);
   const local = blocks(mine);
   const remote = blocks(theirs);
