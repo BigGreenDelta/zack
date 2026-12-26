@@ -1,5 +1,6 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { OpInput, OpOutput } from "@zack/core";
+import { mergeMarkdown } from "@zack/core/merge-markdown";
 import {
   useCallback,
   useEffect,
@@ -97,7 +98,11 @@ export function useDraft<Row extends Text>({
       try {
         const result = await op("draft.save", {
           ...target,
-          replaces: text(old),
+          // The immediate write already rebased the server draft on its ticks.
+          replaces:
+            fields && row.bodyMd !== old.bodyMd
+              ? (mergeMarkdown(old.bodyMd, text(old), row.bodyMd) ?? text(old))
+              : text(old),
           text: body,
           revision: draft?.revision ?? null,
           draftId: draft?.id,

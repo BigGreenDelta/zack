@@ -84,3 +84,46 @@ it.each(["keep", "publish", "discard"])(
     );
   },
 );
+
+it.each(["", "Private\n\n"])(
+  "saves an adjacent edit against just the published ticks (prefix %j)",
+  async (prefix) => {
+    vi.useFakeTimers();
+    vi.stubGlobal("document", new EventTarget());
+    vi.stubGlobal("window", new EventTarget());
+    refs.index = 0;
+    const published = "- [ ] Backup\n- [ ] Deploy";
+    const ticked = published.replace("[ ]", "[x]");
+    const initial = { bodyMd: published, updatedAt: "2026-01-01" };
+    const before = prefix + published + (prefix ? "\n- [ ] Private task" : "");
+    const after = before
+      .replace("Backup", "Backup\n- [ ] Next")
+      .replace("[ ]", "[x]")
+      .replace("[ ] Private", "[x] Private");
+    query.data = {
+      published,
+      draft: prefix ? { text: before, revision: "first" } : null,
+    };
+    const editor = {
+      state: { doc: { toJSON: () => parseMarkdown(published) } },
+    };
+    const shared = useDraft({
+      target: { kind: "page", id: "page" },
+      initial,
+      value: initial,
+      editor: editor as Editor,
+      writeFields: async () => ({ saved: { ...initial, bodyMd: ticked } }),
+    });
+    editor.state.doc = { toJSON: () => parseMarkdown(after) };
+    shared.schedule(editor as Editor);
+    save.mockResolvedValue({ published: ticked, draft: { text: after } });
+    await shared.save();
+    expect(save).toHaveBeenCalledWith(
+      "draft.save",
+      expect.objectContaining({
+        text: after,
+        replaces: before.replace("[ ]", "[x]"),
+      }),
+    );
+  },
+);
