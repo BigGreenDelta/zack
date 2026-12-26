@@ -408,11 +408,18 @@ it("does not take a locked keychain, a rate limit or a proxy's page for a lost s
   vi.stubEnv("PATH", `${bin}:${process.env.PATH}`);
   await signIn({}, { clientId: "client-1", store: "keychain" });
   await expect(getCredentials()).rejects.toThrow(/keychain/);
-  // Over SSH it stays locked: connecting again must still be possible.
+  const before = await saved();
   const { login } = await import("./connect.ts");
   await expect(login({ url: origin, wait: 0 })).rejects.toThrow(
-    /refused to register/,
+    /keychain is locked/,
   );
+  const { logout, saveCredentials, loseSignIn } = await import("./client.ts");
+  await expect(logout()).rejects.toThrow(/keychain is locked/);
+  await expect(saveCredentials({ url: origin, token: "new" })).rejects.toThrow(
+    /keychain is locked/,
+  );
+  await expect(loseSignIn(null)).rejects.toThrow(/keychain is locked/);
+  expect(await saved()).toEqual(before);
 }, 30_000);
 
 it("asks with a refused sign-in once, and never again until a new approval", async () => {

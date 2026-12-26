@@ -225,6 +225,8 @@ export async function storeTokens(
     JSON.stringify({ ...tokens, url: saved.url, clientId } as KeychainEntry),
     AbortSignal.timeout(keychainMs),
   );
+  if (!inKeychain && saved.oauth?.store === "keychain")
+    throw new KeychainUnavailable();
   const next: Profile = {
     ...saved,
     token: undefined,
@@ -237,6 +239,7 @@ export async function storeTokens(
 }
 export async function logout() {
   const saved = await readProfile();
+  if (saved.oauth?.store === "keychain") await oauthTokens(saved);
   if (saved.oauth && saved.url) {
     // Ends the connection on the server, so Zack shows it as disconnected.
     await getCredentials()
@@ -251,7 +254,7 @@ export async function logout() {
           });
       })
       .catch(() => undefined);
-    const tokens = await oauthTokens(saved).catch(() => null);
+    const tokens = await oauthTokens(saved);
     if (tokens)
       await fetchApi(saved.url, "/api/auth/oauth2/revoke", {
         method: "POST",
@@ -726,7 +729,10 @@ function identity({ url, token }: Credentials) {
 export const readCredential = getCredentials;
 export async function saveCredentials({ url, token }: Credentials) {
   // A refresh under way would write its connection over the new sign-in.
-  await withProfileLock(() => writeProfile({ url, token }));
+  await withProfileLock(async () => {
+    await oauthTokens(await readProfile());
+    await writeProfile({ url, token });
+  });
 }
 /**
  * Credentials for a hook, whose harness may end it any moment. An expired

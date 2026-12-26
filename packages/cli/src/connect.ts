@@ -15,6 +15,7 @@ import {
   invoke,
   normalizeUrl,
   type OAuthTokens,
+  oauthTokens,
   type Pending,
   ProfileBusy,
   profile,
@@ -42,7 +43,6 @@ import {
   geminiHome,
   type Harness,
 } from "./hook-events.ts";
-import { KeychainUnavailable } from "./keychain.ts";
 import { update } from "./local.ts";
 import { connectedRunner, runnerInstalled } from "./runner-service.ts";
 
@@ -510,6 +510,7 @@ export async function login(options: {
 
   const pendingRequest = await withProfileLock(async () => {
     saved = await readProfile();
+    await oauthTokens(saved);
     const pending =
       (saved.pending?.origin ?? saved.url) === url ? saved.pending : undefined;
     if (
@@ -657,6 +658,7 @@ async function waitForApproval(
         return { state: "expired" } as const;
       }
       if (Date.now() >= pollBy) return { state: "pending" } as const;
+      await oauthTokens(current);
       const polled = await poll(url, pending).catch(
         () =>
           ({
@@ -717,11 +719,7 @@ async function currentConnection(
       budget?.deadline,
     );
   } catch (error) {
-    // A keychain that stays locked (over SSH) must not block a new approval.
-    if (
-      (error instanceof RemoteError && error.code === "unauthorized") ||
-      (error instanceof KeychainUnavailable && !savedOnly)
-    )
+    if (error instanceof RemoteError && error.code === "unauthorized")
       return null;
     throw error;
   }
