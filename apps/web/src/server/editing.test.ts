@@ -26,26 +26,31 @@ afterAll(async () => {
 });
 
 function tab(actor: Actor, kind: string, id: string) {
-  const url = `${origin}/api/v1/editing?kind=${kind}&id=${id}&tab=${crypto.randomUUID()}`;
+  const url = `${origin}/api/v1/editing`;
+  const target = { kind, id, tab: crypto.randomUUID() };
   let sequence = 0;
   return (method = "GET", extra = {}) =>
     editing(
-      new Request(url, {
-        method,
-        headers: {
-          origin,
-          person: actor.handle,
-          cookie: "better-auth.session_token=test",
-          ...extra,
+      new Request(
+        method === "GET" ? `${url}?${new URLSearchParams(target)}` : url,
+        {
+          method,
+          headers: {
+            origin,
+            person: actor.handle,
+            cookie: "better-auth.session_token=test",
+            ...extra,
+          },
+          body:
+            method === "GET"
+              ? undefined
+              : JSON.stringify({
+                  ...target,
+                  sequence: ++sequence,
+                  cursor: { anchor: null, typing: 4000 },
+                }),
         },
-        body:
-          method === "GET"
-            ? undefined
-            : JSON.stringify({
-                sequence: ++sequence,
-                cursor: { anchor: null, typing: 4000 },
-              }),
-      }),
+      ),
     );
 }
 

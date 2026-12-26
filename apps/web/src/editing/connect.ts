@@ -45,10 +45,10 @@ export function connect(
             anchor,
             typing: Math.max(0, until - last),
           };
-    void fetch(url, {
+    void fetch("/api/v1/editing", {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ sequence: ++sequence, cursor }),
+      body: JSON.stringify({ kind, id, tab, sequence: ++sequence, cursor }),
       keepalive: !cursor,
     }).catch(() => {});
   }
