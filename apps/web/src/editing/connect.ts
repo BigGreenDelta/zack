@@ -29,7 +29,7 @@ export function connect(
 ) {
   const tab = crypto.randomUUID();
   const url = `/api/v1/editing?${new URLSearchParams({ kind, id, tab })}`;
-  let source = new EventSource(url);
+  let source: EventSource | undefined;
   let saved: Saved;
   let peers: Peer[] = [];
   let positions = new Map<string, Position>();
@@ -45,7 +45,7 @@ export function connect(
 
   function send() {
     clearTimeout(trailing);
-    if (source.readyState !== EventSource.OPEN) return;
+    if (source?.readyState !== EventSource.OPEN) return;
     last = Date.now();
     const cursor =
       index === null
@@ -195,16 +195,28 @@ export function connect(
     render();
   }
   function offline() {
-    source.close();
+    source?.close();
+    source = undefined;
+    clearTimeout(stale);
     clear();
   }
   function listen() {
-    if (source.readyState === EventSource.CLOSED) source = new EventSource(url);
+    if (document.hidden || source) return;
+    source = new EventSource(url);
     source.onopen = () => {
       if (index !== null) send();
     };
     source.onmessage = receive;
     source.onerror = clear;
+  }
+  function visibility() {
+    if (document.hidden) {
+      leave();
+      offline();
+    } else {
+      listen();
+      sync();
+    }
   }
   listen();
   window.addEventListener("offline", offline);
@@ -216,7 +228,7 @@ export function connect(
   window.addEventListener("blur", leave);
   window.addEventListener("pagehide", leave);
   window.addEventListener("focus", focus);
-  document.addEventListener("visibilitychange", focus);
+  document.addEventListener("visibilitychange", visibility);
   sync();
   const key = new PluginKey("editingPeers");
   editor.registerPlugin(
@@ -268,9 +280,9 @@ export function connect(
       window.removeEventListener("focus", focus);
       window.removeEventListener("offline", offline);
       window.removeEventListener("online", listen);
-      document.removeEventListener("visibilitychange", focus);
+      document.removeEventListener("visibilitychange", visibility);
       leave();
-      source.close();
+      source?.close();
       clearInterval(heartbeat);
       clearTimeout(stale);
       clearTimeout(expiry);

@@ -146,3 +146,26 @@ it("cancels checkbox activation only inside a locked list", () => {
   click();
   expect(event.preventDefault).toHaveBeenCalledOnce();
 });
+
+it("closes the editing stream while hidden and reopens once when visible", () => {
+  const { tab, writer, badge, session } = page();
+  writer("1");
+  function visibility(hidden: boolean) {
+    tab.hidden = hidden;
+    tab.dispatchEvent(new Event("visibilitychange"));
+  }
+  visibility(true);
+  expect(Stream.all[0].readyState).toBe(Stream.CLOSED);
+  expect(badge()).toBeUndefined();
+  window.dispatchEvent(new Event("online"));
+  expect(Stream.all).toHaveLength(1);
+  visibility(false);
+  visibility(false);
+  expect(Stream.all).toHaveLength(2);
+  writer("1");
+  expect(badge().locked).toBe(true);
+  session.close();
+  visibility(false);
+  expect(Stream.all).toHaveLength(2);
+  expect(Stream.all[1].readyState).toBe(Stream.CLOSED);
+});
