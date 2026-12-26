@@ -214,6 +214,13 @@ export default function CommentEditor({
       <div className="well flex items-end gap-1.5 rounded-[24px] p-[5px] transition-shadow duration-150 focus-within:shadow-[inset_0_0_0_1.5px_var(--color-strom),0_0_0_4px_rgb(from_var(--color-strom)_r_g_b/0.22)]">
         <Menu
           label={t("webWiki.blockEinfuegen")}
+          onOpenChange={(open, { reason }) => {
+            if (
+              !open &&
+              (reason === "escape-key" || reason === "trigger-press")
+            )
+              editor.view.focus();
+          }}
           align="start"
           trigger={
             <button
@@ -226,7 +233,11 @@ export default function CommentEditor({
           items={[
             {
               label: t("webWiki.bildOderDatei"),
-              onSelect: () => pickFiles(editor, busy),
+              onSelect: () => {
+                // Cancelling the picker leaves focus where it opened.
+                editor.view.focus();
+                pickFiles(editor, busy);
+              },
             },
             {
               label: t("webWiki.tabelle"),
