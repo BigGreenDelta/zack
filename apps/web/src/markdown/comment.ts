@@ -28,30 +28,72 @@ export function pastedComment(text: string, html: string) {
   }
 }
 
-export function commentBody(doc: JSONContent) {
-  // Shift+Enter starts a paragraph for typing rules, but consecutive lines
-  // in a comment are one Markdown paragraph with explicit line breaks.
-  const content: JSONContent[] = [];
-  let breaks = 1;
-  for (const node of doc.content ?? []) {
-    if (node.type === "paragraph" && !node.content?.length) {
-      breaks++;
-      continue;
+export const commentAutoLink = (url: string) =>
+  /^(https?:\/\/|www\.)/i.test(url);
+
+function plainText(blocks: JSONContent[]) {
+  const lines: string[] = [];
+  for (const block of blocks) {
+    if (block.type !== "paragraph") return;
+    let line = "";
+    for (const child of block.content ?? []) {
+      if (child.type === "hardBreak") line += "\n";
+      else if (
+        child.type === "text" &&
+        !child.marks?.some(
+          (mark) =>
+            mark.type !== "rawInline" &&
+            !(
+              mark.type === "link" &&
+              mark.attrs?.href === `mailto:${child.text}`
+            ),
+        )
+      )
+        line += child.text;
+      else return;
     }
-    const last = content.at(-1);
-    if (
-      node.type === "paragraph" &&
-      last?.type === "paragraph" &&
-      last.content
-    ) {
-      for (let i = 0; i < breaks; i++) last.content.push({ type: "hardBreak" });
-      last.content.push(...(node.content ?? []));
-    } else if (node.type === "paragraph") {
-      content.push({ ...node, content: [...(node.content ?? [])] });
-    } else content.push(node);
-    breaks = 1;
+    lines.push(line);
   }
-  return serializeMarkdown({ ...doc, content }).trim();
+  return lines.join("\n");
+}
+
+function paragraphBody(blocks: JSONContent[]) {
+  // Keep the original spelling whenever it reads back without formatting.
+  const text = plainText(blocks);
+  if (
+    text !== undefined &&
+    plainText(storedDocument(text).content ?? []) === text
+  )
+    return text;
+  return blocks
+    .map((block) =>
+      serializeMarkdown({ type: "doc", content: [block] }).replace(
+        /\\\n/g,
+        "\n",
+      ),
+    )
+    .join("\n");
+}
+
+export function commentBody(doc: JSONContent) {
+  // Shift+Enter starts a paragraph for typing rules. Only transitions to
+  // other block types need Markdown's blank line separator.
+  const parts: string[] = [];
+  let paragraphs: JSONContent[] = [];
+  const flush = () => {
+    if (paragraphs.length)
+      parts.push(paragraphBody(paragraphs).replace(/^\n+|\n+$/g, ""));
+    paragraphs = [];
+  };
+  for (const block of doc.content ?? []) {
+    if (block.type === "paragraph") paragraphs.push(block);
+    else {
+      flush();
+      parts.push(serializeMarkdown({ type: "doc", content: [block] }));
+    }
+  }
+  flush();
+  return parts.filter(Boolean).join("\n\n").trim();
 }
 
 export function shouldSend(event: KeyboardEvent, editor: Editor) {

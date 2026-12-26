@@ -23,6 +23,7 @@ import { viewExtensions } from "../wiki/editor/views";
 import type { CommentProps } from "./CommentBox";
 import {
   CommentTable,
+  commentAutoLink,
   commentBody,
   pastedComment,
   shouldSend,
@@ -42,7 +43,11 @@ export default function CommentEditor({ id, placeholder, send }: CommentProps) {
     immediatelyRender: false,
     shouldRerenderOnTransaction: false,
     extensions: [
-      ...documentExtensions(viewExtensions, language),
+      ...documentExtensions(viewExtensions, language).map((extension) =>
+        extension.name === "link"
+          ? extension.configure({ shouldAutoLink: commentAutoLink })
+          : extension,
+      ),
       CommentTable,
       Placeholder.configure({ placeholder, showOnlyWhenEditable: true }),
       FileHandler.configure({
