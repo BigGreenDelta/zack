@@ -3,7 +3,8 @@ import { afterEach, expect, it, vi } from "vitest";
 import { documentExtensions, parseMarkdown } from "../wiki/editor/extensions";
 import { connect, type Location } from "./connect";
 
-class Stream {
+class Stream extends EventTarget {
+  onopen?: () => void;
   static OPEN = 1;
   static CLOSED = 2;
   static all: Stream[] = [];
@@ -11,6 +12,7 @@ class Stream {
   onerror?: () => void;
   onmessage?: (event: MessageEvent) => void;
   constructor() {
+    super();
     Stream.all.push(this);
   }
   close() {
@@ -41,6 +43,7 @@ function page(bodyMd = "Top\n\nMiddle\n\nEnd") {
   vi.stubGlobal("EventSource", Stream);
   let people: Location[] = [];
   const refused = vi.fn();
+  const draft = vi.fn();
   const session = connect(
     editor,
     "doc",
@@ -50,6 +53,7 @@ function page(bodyMd = "Top\n\nMiddle\n\nEnd") {
       people = p;
     },
     refused,
+    draft,
   );
   function writer(version: string, index = 1, typing = 4000) {
     const data = JSON.stringify([
@@ -64,6 +68,7 @@ function page(bodyMd = "Top\n\nMiddle\n\nEnd") {
     session,
     tab,
     refused,
+    draft,
     badge: () => people[0],
   };
 }
@@ -204,7 +209,10 @@ it("cancels checkbox activation only inside a locked list", () => {
 });
 
 it("closes the editing stream while hidden and reopens once when visible", () => {
-  const { tab, writer, badge, session } = page();
+  const { tab, writer, badge, session, draft } = page();
+  Stream.all[0].onopen?.();
+  Stream.all[0].dispatchEvent(new Event("draft"));
+  expect(draft).toHaveBeenCalledTimes(2);
   writer("1");
   function visibility(hidden: boolean) {
     tab.hidden = hidden;
@@ -218,6 +226,9 @@ it("closes the editing stream while hidden and reopens once when visible", () =>
   visibility(false);
   visibility(false);
   expect(Stream.all).toHaveLength(2);
+  Stream.all[1].onopen?.();
+  Stream.all[1].dispatchEvent(new Event("draft"));
+  expect(draft).toHaveBeenCalledTimes(4);
   writer("1");
   expect(badge().locked).toBe(true);
   session.close();
