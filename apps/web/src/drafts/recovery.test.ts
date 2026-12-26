@@ -6,6 +6,9 @@ it("recovers typing after a downgrade without retaining unrelated draft text", (
   expect(additions(old, old.replace("First", "First new"))).toContain("new");
   expect(additions(old, `${old}\n\nMore notes.`)).toBe("More notes.");
   expect(additions(old, "")).toBe("");
+  expect(additions("Private", "PrivateX")).toBe("X");
+  expect(additions("Private", "PriXYvate")).toBe("XY");
+  expect(additions("Private", "Private  ")).toBe("  ");
 });
 
 it("keeps a new suffix without resurrecting the discarded text", () => {

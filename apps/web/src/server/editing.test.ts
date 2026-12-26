@@ -1,5 +1,6 @@
 import { type Actor, callOp, EventBus } from "@zack/core";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
+import { createCrmContact } from "../../../../packages/core/src/crm";
 import * as w from "../../../../packages/core/test/hidden-projects/world";
 import { draftChanged, editing } from "./editing.server";
 
@@ -272,6 +273,51 @@ it("sends checked presence while more edits are arriving", async () => {
     await observer.cancel();
   }
 });
+
+it("requires Edit for all note streams, updates and probes, including after a downgrade", async () => {
+  const ctx = { ...w.ctx(w.boss), bus };
+  const project = "plan-kolibriwort";
+  const contact = await createCrmContact(ctx, { project, name: "Sam" });
+  const routine = await callOp(ctx, "routine.create", {
+    project,
+    title: "Water plants",
+    time: "08:00",
+    assignee: w.boss.handle,
+  });
+  const targets = [
+    ["idea", await row("idea", w.regular.project)],
+    ["asset", await row("asset", w.regular.project)],
+    ["routine", routine.id],
+    ["contact", contact.id],
+  ] as const;
+  const set = (level: "view" | "edit") =>
+    callOp(ctx, "group.project", { group: "Team", project, level });
+  const writers = targets.map(([kind, id]) => tab(w.tom, kind, id, "draft:1"));
+  const streams = await Promise.all(writers.map(open));
+  const viewers = await Promise.all(
+    targets.map(([kind, id]) => open(tab(w.boss, kind, id))),
+  );
+  try {
+    for (const writer of writers)
+      expect((await writer("POST")).status).toBe(204);
+    await vi.waitFor(() => {
+      for (const viewer of viewers) expect(viewer.last()).toContain(w.tom.id);
+    }, 5000);
+    await set("view");
+    await Promise.all(streams.map((s) => s.pump));
+    // Allow the shared quota for the previous burst of requests to expire.
+    await new Promise((resolve) => setTimeout(resolve, 1050));
+    for (const writer of writers) {
+      expect((await writer()).status).toBe(403);
+      expect((await writer("POST", {}, true)).status).toBe(403);
+      expect((await writer("POST")).status).toBe(403);
+    }
+    for (const viewer of viewers) expect(viewer.last()).toBe("data: []\n\n");
+  } finally {
+    await Promise.all([...streams, ...viewers].map((s) => s.cancel()));
+    await set("edit");
+  }
+}, 30000);
 
 it("bounds requests across a person's tabs", async () => {
   const id = "unknown";

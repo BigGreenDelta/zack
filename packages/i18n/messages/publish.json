@@ -1,4 +1,21 @@
 {
+  "publish.textDraft": { "en": "Text draft", "de": "Textentwurf" },
+  "publish.notesPlaceholder": {
+    "en": "Write notes here",
+    "de": "Hier Notizen schreiben"
+  },
+  "publish.noteConflict": {
+    "en": "Someone else changed this part of the text.",
+    "de": "Jemand anderes hat diesen Teil des Textes geändert."
+  },
+  "publish.historyNotes": {
+    "en": "published the notes for {title}",
+    "de": "hat die Notizen zu {title} veröffentlicht"
+  },
+  "publish.historyRoutine": {
+    "en": "published the recurring task description for {title}",
+    "de": "hat die Beschreibung der wiederkehrenden Aufgabe {title} veröffentlicht"
+  },
   "publish.more": { "en": "Draft actions", "de": "Entwurfsaktionen" },
   "publish.help": {
     "en": "Help me with this draft",
@@ -59,6 +76,14 @@
   "publish.recover": {
     "en": "Could not restore the draft. Copy the discarded text here.",
     "de": "Der Entwurf konnte nicht wiederhergestellt werden. Kopiere hier den verworfenen Text."
+  },
+  "publish.copyChanges": {
+    "en": "The editor closed before your changes could be saved. Copy your text before closing this window.",
+    "de": "Der Editor wurde geschlossen, bevor deine Änderungen gespeichert werden konnten. Kopiere deinen Text, bevor du dieses Fenster schließt."
+  },
+  "publish.closedUnsaved": {
+    "en": "The editor closed before your changes could be saved.",
+    "de": "Der Editor wurde geschlossen, bevor deine Änderungen gespeichert werden konnten."
   },
   "publish.revoked": {
     "en": "Edit access ended. Copy your unsaved text before leaving.",

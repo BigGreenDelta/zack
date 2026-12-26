@@ -16,12 +16,13 @@ import { mayReadDrafts } from "./draft-read.ts";
 import { cardChanged } from "./draft-reminders.ts";
 import { actorRef, checkText, getActor } from "./fields.ts";
 import { markDigestLineResolved } from "./memory-core.ts";
+import { checkNote, noteKinds, openNote } from "./note-drafts.ts";
 import { updateDoc } from "./projects.ts";
 import { update as updateTask } from "./tasks.ts";
 
 type Draft = typeof d.$inferSelect;
 const target = z.strictObject({
-  kind: z.enum(["page", "rules", "task"]),
+  kind: z.enum(["page", "rules", "task", ...noteKinds]),
   id: z.uuid().optional(),
 });
 type Target = z.output<typeof target>;
@@ -65,6 +66,7 @@ async function open(ctx: RunContext, { kind, id }: Target) {
         ).body ?? "",
     };
   }
+  if (kind !== "page") return openNote(ctx, kind, id);
   if (!(await isAreaOn(db, "wiki"))) throw areaDisabled("wiki");
   const page = found(
     await db.query.doc.findFirst({ where: eq(s.doc.id, id) }),
@@ -121,44 +123,73 @@ export async function refreshDrafts(db: Db, events: readonly LiveEvent[]) {
   const tasks = events
     .filter((e) => e.entity === "task" && e.id)
     .map((e) => e.id);
+  const notes = events
+    .filter(
+      (e) =>
+        e.entity === "idea" || e.entity === "asset" || e.entity === "routine",
+    )
+    .map((e) => e.id);
   const settings = events.some((e) => e.id === agentRulesId);
   const rights = events.some(
     (e) => e.entity === "access" || e.entity === "actor",
   );
-  if (!pages.length && !tasks.length && !settings && !rights) return;
+  if (!pages.length && !tasks.length && !notes.length && !settings && !rights)
+    return;
   const rows = await db
     .select({
       row: d,
       task: s.task.body,
       page: s.doc.bodyMd,
       rules: agentRules.text,
+      idea: s.idea.notesMd,
+      asset: s.asset.notes,
+      routine: s.routine.body,
     })
     .from(d)
     .leftJoin(s.doc, eq(d.docId, s.doc.id))
     .leftJoin(s.task, eq(d.taskId, s.task.id))
+    .leftJoin(s.idea, eq(d.ideaId, s.idea.id))
+    .leftJoin(s.asset, eq(d.assetId, s.asset.id))
+    .leftJoin(s.routine, eq(d.routineId, s.routine.id))
     .leftJoin(agentRules, eq(d.rulesId, agentRules.id))
     .where(
       or(
         rights ? sql`cardinality(${d.helpFor}) > 0` : undefined,
         inArray(d.docId, pages),
         inArray(d.taskId, tasks),
+        inArray(d.ideaId, notes),
+        inArray(d.routineId, notes),
+        inArray(d.assetId, notes),
         settings ? eq(d.rulesId, agentRulesId) : undefined,
       ),
     );
-  for (const { row, page, rules, task } of rows) {
+  for (const { row, page, rules, task, idea, asset, routine } of rows) {
     if (row.helpFor.length) await revokeLostHelp(db, row);
-    const published = row.kind === "task" ? (task ?? "") : (page ?? rules);
+    const published =
+      row.kind === "task" || row.kind === "idea"
+        ? (task ?? idea ?? "")
+        : (page ?? rules ?? asset ?? routine);
     if (published === null || (published === row.base && !row.clash)) continue;
-    const next = rebase(row, published);
-    if (next.text === published) {
-      await db.delete(d).where(eq(d.id, row.id));
-      continue;
-    }
-    await db
-      .update(d)
-      .set({ ...next, firstPublication: false })
-      .where(eq(d.id, row.id));
+    await refreshText(db, row, published);
   }
+}
+
+// The CRM endpoint writes outside the operation registry.
+export async function refreshContact(db: Db, id: string, notes: string | null) {
+  const [row] = await db.select().from(d).where(eq(d.contactId, id));
+  if (row) await refreshText(db, row, notes ?? "");
+}
+
+async function refreshText(db: Db, row: Draft, published: string) {
+  const next = rebase(row, published);
+  if (next.text === published) {
+    await db.delete(d).where(eq(d.id, row.id));
+    return;
+  }
+  await db
+    .update(d)
+    .set({ ...next, firstPublication: false })
+    .where(eq(d.id, row.id));
 }
 
 async function state(ctx: RunContext, input: Target) {
@@ -221,9 +252,13 @@ const save = defineOp({
     resolveAgainst: z.string().optional(),
     restoreClash: z.boolean().optional(),
     firstPublication: z.boolean().optional(),
+    checks: z
+      .strictObject({ before: z.string(), after: z.string() })
+      .optional(),
   }),
   async handler(ctx, input) {
-    const { source, published, draft } = await state(ctx, input);
+    const { source, published: original, draft } = await state(ctx, input);
+    let published = original;
     const { kind, replaces, revision, resolveAgainst } = input;
     if (revision && (!draft || input.draftId !== draft.id))
       conflict("The draft ended. Read the published text again.");
@@ -250,6 +285,20 @@ const save = defineOp({
       validation("The draft exceeds the agent rules length limit.");
     if (input.firstPublication && (kind !== "page" || published !== ""))
       validation("First publication needs a new empty page.");
+    // A checkbox can take effect without publishing the surrounding draft.
+    // Reject a stale preview or a client trying to change any other byte.
+    if (input.checks && input.checks.after !== published) {
+      if (kind === "page" || kind === "task" || kind === "rules")
+        validation("Use the ordinary checkbox writer.");
+      const untick = (s: string) =>
+        s.replace(/^([ \t]*[-+*][ \t]+\[)[ xX](?=\][ \t])/gm, "$1 ");
+      if (
+        input.checks.before !== published ||
+        untick(input.checks.after) !== untick(published)
+      )
+        conflict("Read the current checklist again.");
+      published = await source.publish(input.checks.after);
+    }
     const { db, actor } = ctx;
     if (
       text === published &&
@@ -260,7 +309,7 @@ const save = defineOp({
     }
     const changedAt = ctx.now.toISOString();
     const values = {
-      text,
+      text: checkNote(kind, text),
       base: restore ? replaces : published,
       revision: crypto.randomUUID(),
       changedAt,
@@ -342,7 +391,8 @@ const ask = defineOp({
   }),
   async handler(ctx, input) {
     const { draft } = await state(ctx, input);
-    if (input.kind === "rules") forbidden("Agents only read published rules.");
+    if (input.kind !== "page" && input.kind !== "task")
+      forbidden("Agents only read the published text here.");
     if (
       !draft ||
       (input.draftId

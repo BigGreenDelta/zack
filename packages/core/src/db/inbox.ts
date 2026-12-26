@@ -6,7 +6,15 @@ import * as s from "./schema.ts";
 import { textDraft } from "./schema-ours.ts";
 
 export function visibleInboxAreas(areas: AreaState) {
-  return visibleInboxRecord(areas, (field) => s.inboxItem[field]);
+  return and(
+    visibleInboxRecord(areas, (field) => s.inboxItem[field]),
+    areas.ideas
+      ? undefined
+      : sql`(${s.inboxItem.meta}->>'kind' is distinct from 'text_draft' or ${s.inboxItem.meta}->>'ideaNum' is null)`,
+    areas.asse
+      ? undefined
+      : sql`(${s.inboxItem.meta}->>'kind' is distinct from 'text_draft' or ${s.inboxItem.meta}->>'assetId' is null)`,
+  );
 }
 
 // A revert can reopen the inbox row without changing its task or suggestion.

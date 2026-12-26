@@ -108,6 +108,7 @@ type Contact = {
   phone: string | null;
   email: string | null;
   notes: string | null;
+  draftNotice?: string;
   owner: { handle: string } | null;
 };
 type Entry = {
@@ -139,7 +140,7 @@ const line = (row: Contact) =>
     row.nextStepTask && `Z-${row.nextStepTask}`,
   ]
     .filter(Boolean)
-    .join(" · ");
+    .join(" · ") + (row.draftNotice ? `\n  ${row.draftNotice}` : "");
 
 function terminalData(value: unknown): unknown {
   if (typeof value === "string") return terminalText(value);

@@ -4,6 +4,8 @@ import { afterEach, expect, it, vi } from "vitest";
 import { documentExtensions, parseMarkdown } from "./extensions";
 import { useSharedMarkdown } from "./useSharedMarkdown";
 
+let unmount: (() => void) | undefined;
+
 vi.mock("react", async (original) => ({
   ...(await original<typeof import("react")>()),
   useCallback: (fn: unknown) => fn,
@@ -12,7 +14,9 @@ vi.mock("react", async (original) => ({
     typeof value === "function" ? value() : value,
     vi.fn(),
   ],
-  useEffect: (run: () => void) => run(),
+  useEffect: (run: () => (() => void) | undefined) => {
+    unmount = run();
+  },
 }));
 
 afterEach(() => {
@@ -108,6 +112,46 @@ function editing(initial: string) {
     trigger: (name: string) => handlers.get(name)?.(),
   };
 }
+
+it.each([true, false])(
+  "flushes an in-flight edit on forced close and reports only a failed final write (allowed: %s)",
+  async (allowed) => {
+    vi.stubGlobal("document", new EventTarget());
+    vi.stubGlobal("window", new EventTarget());
+    const { editor, dispatch } = editing("Start");
+    const onUnsavedClose = vi.fn();
+    const writes: string[] = [];
+    const page = useSharedMarkdown<string>({
+      editor,
+      initial: "Start",
+      value: "Start",
+      text: String,
+      version: String,
+      onUnsavedClose,
+      async write(base, body) {
+        if (!body) return null;
+        writes.push(body);
+        if (!allowed && base === "Start saved") throw new Error("Edit ended");
+        return { saved: body };
+      },
+    });
+    dispatch(editor.state.tr.insertText(" saved"));
+    page.schedule(editor);
+    const first = page.save();
+    dispatch(editor.state.tr.insertText(" final"));
+    page.schedule(editor);
+    if (!unmount) throw new Error("Missing cleanup");
+    unmount();
+    await first;
+    expect(writes).toEqual(["Start saved", "Start saved final"]);
+    if (allowed) expect(onUnsavedClose).not.toHaveBeenCalled();
+    else
+      expect(onUnsavedClose).toHaveBeenCalledWith(
+        "Start saved",
+        "Start saved final",
+      );
+  },
+);
 
 const initial = "Top\n\nMid\n\nEnd";
 

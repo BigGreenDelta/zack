@@ -34,6 +34,13 @@
   right: 0;
   bottom: -6px;
 }
+/* Reserve the avatar gutter on every note before a peer joins. */
+.task-editor[data-note] {
+  margin-inline-start: 16px;
+}
+.task-editor[data-note] [data-block] {
+  right: calc(100% + 6px);
+}
 /* Floating link and table controls also need to sit above the draft bar. */
 .task-description .wiki-frame :has(> .glass-float) {
   z-index: 2;

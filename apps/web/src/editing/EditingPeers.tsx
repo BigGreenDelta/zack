@@ -16,9 +16,11 @@ import { toast } from "../ui/Toast";
 import { blockAt } from "./blocks";
 import { connect, type Location, type Text } from "./connect";
 
+import type { EditingKind } from "./presence";
+
 type Props = {
   editor: Editor;
-  kind: "doc" | "task";
+  kind: EditingKind;
   id: string;
   base: RefObject<Text>;
   onDraft?: () => void;
