@@ -66,6 +66,9 @@ it("keeps the token, tasks, history and old mentions across a rename", async () 
   expect(await callOp(ctx, "task.list", { assignee: "robin" })).toMatchObject([
     { assignee: "wren" },
   ]);
+  expect(
+    (await callOp(ctx, "search", { query: "@robin" })).actors,
+  ).toMatchObject([{ handle: "wren" }]);
   expect(await callOp(ctx, "history.list", { actor: "robin" })).toContainEqual(
     expect.objectContaining({ actor: "wren" }),
   );

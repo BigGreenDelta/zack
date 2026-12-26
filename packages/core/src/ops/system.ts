@@ -23,6 +23,7 @@ import { aboutRights } from "../acl/identity.ts";
 import { openToEveryone } from "../acl/rights.ts";
 import { throughToken, tokenEnds } from "../acl/tokens.ts";
 import { releaseUnseen } from "../acl/unseen.ts";
+import { actorHandle } from "../agent-handles.ts";
 import { readAgentPage } from "../agent-page.ts";
 import { renderAgentRules } from "../agent-rules.ts";
 import {
@@ -1062,6 +1063,7 @@ const search = defineOp({
               and(
                 isNull(s.actor.disabledAt),
                 or(
+                  actorHandle(query.replace(/^@/, "")),
                   searchLike(s.actor.handle, query.replace(/^@/, "")),
                   searchLike(s.actor.name, query),
                 ),

@@ -75,9 +75,9 @@ export type RelayMessage = {
 
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const slug = /^[a-z0-9][a-z0-9_-]{0,63}$/;
-const handlePattern = /^[a-z0-9][a-z0-9_.-]{0,63}$/i;
+const handlePattern = /^[a-z0-9][a-z0-9_.-]{0,79}$/i;
 const taskRef = /^(?:z-|task:)\d{1,9}$/i;
-const mention = /(?<![\w@.+-])@([a-z0-9][a-z0-9-]*)\b/gi;
+const mention = /(?<![\w@.+-])@([a-z0-9][a-z0-9-]*)(?![\w-])/gi;
 // Credentials in chat are replaced, not refused: a pasted log stays sendable.
 const credential =
   /-----BEGIN [^-\n]*PRIVATE KEY-----[\s\S]*?(?:-----END [^-\n]*PRIVATE KEY-----|$)|\b(?:Bearer\s+[\w.\-/+=]{12,}|(?:zk_|sk[-_]|rk_live_|gh[pousr]_|github_pat_|xox[baprs]-|AIza|AKIA)[\w-]{12,})|(?:password|passwort|api[ _-]?key|secret|token)\s*[:=]\s*["']?\S{8,}|(?<=:\/\/)[^\s/:@]+:[^\s/@]+(?=@)/gi;

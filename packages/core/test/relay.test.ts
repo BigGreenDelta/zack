@@ -592,3 +592,22 @@ it("continues from an exact timestamp and id after the cursor disappears", async
   );
   expect((await relayTail(ctx(leo), first.id, first.createdAt)).id).toBeNull();
 });
+
+it("addresses old mentions and DMs to the renamed agent even at the handle limit", async () => {
+  const former = `${"a".repeat(79)}-`;
+  const bird = await agent(former, leo);
+  await callOp(ctx(leo), "actor.update", { handle: former, newHandle: "bird" });
+  const dm = await sendRelayMessage(ctx(jp), {
+    to: `@${former}`,
+    body: "Hello",
+  });
+  expect(dm.channel).toBe(dmChannel(jp.id, bird.id));
+  await sendRelayMessage(ctx(jp), {
+    channel: "room:birds",
+    body: `@${former} hello`,
+  });
+  expect((await signals(bird.id)).map((row) => row.kind)).toEqual([
+    "chat",
+    "mention",
+  ]);
+});

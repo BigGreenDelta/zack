@@ -9,6 +9,7 @@ import {
   RemoteError,
   readProfile,
   recheckSignIn,
+  rememberHandle,
   responseData,
   signInReturned,
 } from "./client.ts";
@@ -41,6 +42,7 @@ on its own. --exec pipes each message as JSON to the command's stdin; with
 export type RelayActor = {
   id: string;
   handle: string;
+  aliases?: string[];
   name: string;
   kind: "human" | "agent";
 };
@@ -208,10 +210,10 @@ export function shouldAutoReply(message: RelayMessage, me?: RelayActor) {
   if (!me || message.sender.id === me.id) return false;
   const addressed = message.channel.startsWith("dm:")
     ? message.recipient?.id === me.id
-    : new RegExp(
-        `(?<![\\w@.+-])@${me.handle.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`,
-        "i",
-      ).test(message.body);
+    : Array.from(
+        message.body.matchAll(/(?<![\w@.+-])@([a-z0-9][a-z0-9-]*)(?![\w-])/gi),
+        (match) => match[1].toLowerCase(),
+      ).some((name) => name === me.handle || me.aliases?.includes(name));
   return addressed && Number(message.metadata?.hop ?? 0) < replyHopCap;
 }
 
@@ -465,6 +467,7 @@ async function listen(
               heartbeatMs?: number;
             };
             me = ready.me;
+            void rememberHandle(credentials, me.handle);
             heartbeat = ready.heartbeatMs ?? heartbeat;
             if (failures || refused) err("zack chat: connected again.");
             else if (!switches.has("json"))

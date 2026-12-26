@@ -646,3 +646,24 @@ it("delivers in commit order when the second publication arrives first and resum
     await stream.close();
   }
 });
+
+it("refreshes the listening agent's room mentions on rename and reuse", async () => {
+  const owner = { ...ctx(actors.leo), bus };
+  const stream = listen("scout");
+  try {
+    await stream.until(() => stream.frames.length > 0);
+    await callOp(owner, "actor.update", {
+      handle: "scout",
+      newHandle: "sparrow",
+    });
+    await stream.until(() => stream.frames.length > 1);
+    expect(stream.frames.at(-1)?.data).toMatchObject({
+      me: { handle: "sparrow", aliases: ["scout"] },
+    });
+    await callOp(owner, "agent.create", { handle: "scout" });
+    await stream.until(() => stream.frames.length > 2);
+    expect(stream.frames.at(-1)?.data).not.toHaveProperty("me.aliases");
+  } finally {
+    await stream.close();
+  }
+});

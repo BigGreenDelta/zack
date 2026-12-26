@@ -651,7 +651,7 @@ export async function addComment(
   );
   const handles = new Set(
     Array.from(
-      values.body.matchAll(/(?<![\w@.+-])@([a-z0-9][a-z0-9-]*)\b/gi),
+      values.body.matchAll(/(?<![\w@.+-])@([a-z0-9][a-z0-9-]*)(?![\w-])/gi),
       (match) => match[1].toLowerCase(),
     ),
   );
