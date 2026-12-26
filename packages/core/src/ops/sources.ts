@@ -256,7 +256,9 @@ async function extractSource(ctx: OpContext, source: Source, attempt?: string) {
         const defaultProject = projects.find(
           (project) => project.id === source.projectId,
         );
-        const home = await homeOf(db, author ?? ctx.actor.id, source.projectId);
+        const home =
+          (await homeOf(db, ctx.actor.id, source.projectId)) ??
+          (author && (await homeOf(db, author, source.projectId)));
         if (home) result = keepHome(result, defaultProject);
         const actorByHandle = new Map(
           actors.map((actor) => [actor.handle, actor]),

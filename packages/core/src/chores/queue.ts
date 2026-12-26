@@ -61,11 +61,13 @@ export async function nextChore(
       Date.parse(r.leaseEnd ?? "") > +now,
   );
   if (busy) return null;
-  for (const row of rows) {
-    if (row.state === "leased") {
-      if (Date.parse(row.leaseEnd ?? "") > +now) continue;
+  // Clear every expired lease before assigning an older waiting row.
+  for (const row of rows)
+    if (row.state === "leased" && Date.parse(row.leaseEnd ?? "") <= +now)
       await retry(db, row, now);
-    }
+  for (const row of rows) {
+    if (row.state === "leased" && Date.parse(row.leaseEnd ?? "") > +now)
+      continue;
     if (!row.request || row.attempts >= 3) continue;
     if ((await choose(db, row, now)) !== actor.id) continue;
     if (row.subject.kind === "wiki" && !(await currentWiki(db, row, now))) {
@@ -113,11 +115,13 @@ function validate(row: Chore, text: string) {
         return null;
       if (
         "standSources" in value &&
-        !value.standSources.every((id) =>
-          (data as MemoryJobInput["stand_refresh"]).entries.some(
-            (e) => e.id === id,
-          ),
-        )
+        !output.stand_refresh
+          .parse(value)
+          .standSources.every((id) =>
+            (data as MemoryJobInput["stand_refresh"]).entries.some(
+              (e) => e.id === id,
+            ),
+          )
       )
         return null;
       if ("ref" in value) {

@@ -11363,6 +11363,14 @@ pub fn server_inbox_budget_unit_hours() -> &'static str { server_inbox_budget_un
 pub fn server_inbox_budget_unit_money_in(l: Lang) -> &'static str { match l { Lang::En => "Budget", Lang::De => "Budget" } }
 pub fn server_inbox_budget_unit_money() -> &'static str { server_inbox_budget_unit_money_in(lang()) }
 #[allow(unused_variables)]
+pub fn server_inbox_chores_enable_in<T0: std::fmt::Display>(l: Lang, v_agent: T0) -> String { match l { Lang::En => ["Allow @".to_string(), v_agent.to_string(), " to do workspace chores?".to_string()].concat(), Lang::De => ["Darf @".to_string(), v_agent.to_string(), " Hintergrundaufgaben im Arbeitsbereich übernehmen?".to_string()].concat() } }
+pub fn server_inbox_chores_enable<T0: std::fmt::Display>(v_agent: T0) -> String { server_inbox_chores_enable_in(lang(), v_agent) }
+#[allow(unused_variables)]
+pub fn server_inbox_chores_view_in<T0: std::fmt::Display, T1: std::fmt::Display>(l: Lang, v_agent: T0, v_project: T1) -> String { match l { Lang::En => ["Allow @".to_string(), v_agent.to_string(), " to view ".to_string(), v_project.to_string(), " and its subprojects for workspace chores?".to_string()].concat(), Lang::De => ["Darf @".to_string(), v_agent.to_string(), " für Hintergrundaufgaben das Projekt ".to_string(), v_project.to_string(), " und seine Unterprojekte sehen?".to_string()].concat() } }
+pub fn server_inbox_chores_view<T0: std::fmt::Display, T1: std::fmt::Display>(v_agent: T0, v_project: T1) -> String { server_inbox_chores_view_in(lang(), v_agent, v_project) }
+pub fn server_inbox_chores_waiting_in(l: Lang) -> &'static str { match l { Lang::En => "Wiki checks are waiting. Connect a workspace agent or configure a model.", Lang::De => "Wiki-Prüfungen warten. Verbinde einen Agenten für den Arbeitsbereich oder richte ein Modell ein." } }
+pub fn server_inbox_chores_waiting() -> &'static str { server_inbox_chores_waiting_in(lang()) }
+#[allow(unused_variables)]
 pub fn server_inbox_clarified_comment_in<T0: std::fmt::Display, T1: std::fmt::Display>(l: Lang, v_answer: T0, v_question: T1) -> String { match l { Lang::En => ["Clarified · ".to_string(), v_question.to_string(), " → ".to_string(), v_answer.to_string()].concat(), Lang::De => ["Geklärt · ".to_string(), v_question.to_string(), " → ".to_string(), v_answer.to_string()].concat() } }
 pub fn server_inbox_clarified_comment<T0: std::fmt::Display, T1: std::fmt::Display>(v_answer: T0, v_question: T1) -> String { server_inbox_clarified_comment_in(lang(), v_answer, v_question) }
 pub fn server_inbox_clarify_activity_in(l: Lang) -> &'static str { match l { Lang::En => "Before I start, I’ll clarify the brief.", Lang::De => "Bevor ich anfange, kläre ich den Auftrag." } }

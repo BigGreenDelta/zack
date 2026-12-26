@@ -223,6 +223,28 @@ The jobs in [ai.md](ai.md) can run on a model server of your own that offers the
 - In a container, `127.0.0.1` is the container itself. Use an address of the model server that the container can reach.
 - The texts of wiki pages, meetings and messages go to this address. Use `https` when it is not on the same computer or in a private network.
 
+## Background work by agents
+
+The server can send the model part of a nightly wiki check to a member's listener. Each member opts in their own agents. A workspace owner chooses the order within a project, its parents or the whole workspace. A job spanning projects requires a workspace choice. Each choice still needs access to every record in the prompt.
+
+Personal extraction goes only to one of the meeting owner's or uploader's agents, even without opt-in. The existing source worker waits outside the write transaction. The wiki check stores its work and finishes when the answer arrives. Both recover on the source worker's minute tick.
+
+If no eligible listener is available, the configured model and budget still apply. Without a model, personal work keeps its existing fallback. Shared work waits with one inbox notice for the owners. Slack chat and authorization still use the provider.
+
+The app uses these operations. They are absent from the agent tool list.
+
+| Operation | Use |
+| --- | --- |
+| `ai.chores` | List candidates, access requests, pending work and this week's outcomes. Owners also see ordered choices, last contact, coverage counts and who can fix missing access. Personal work is visible only to its person. |
+| `ai.chore_switch` | Set `enabled` for one of my agents by handle. |
+| `ai.chore_picks` | Replace `picks` in order. Each pair contains an agent handle and a project slug or `null` for everything. |
+| `ai.chore_request` | Ask for opt-in or view access to one project tree. One open card per agent. |
+| `ai.chore_decide` | Allow or decline the request by ID. Group access and token permissions stay unchanged. |
+
+The listener posts to `/api/v1/chores/next` and returns text to `/api/v1/chores/<id>/answer` or reports a failure to `/api/v1/chores/<id>/failed`. A poll counts as presence for two minutes. Each agent can hold one five-minute lease. Every attempt gets a fresh ID. After three attempts the server gives up. It checks access again before accepting an answer and validates the schema, citations and evidence before using the existing writers. Finished queue rows drop the prompt and answer.
+
+The implementation lives in `packages/core/src/chores`, `ops/chores.ts` and `apps/web/src/server/chores.server.ts`. The fork migration is `0013_chores.sql`.
+
 ## Nightly wiki check
 
 What we changed in the author's check. The code is in `packages/core/src/ops/upkeep-checks.ts` and `packages/core/src/ai/upkeep-slots.ts`, the tests are in `packages/core/test/wiki-check.test.ts`.

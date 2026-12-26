@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { t } from "@zack/i18n";
 import { and, eq, sql } from "drizzle-orm";
 import { z } from "zod";
 import { asServer } from "../acl/identity.ts";
@@ -13,6 +14,7 @@ import {
   chorePick,
 } from "../db/schema-ours.ts";
 import { conflict, forbidden, found, validation } from "../errors.ts";
+import { languageOfActor } from "../language.ts";
 import { ownerInApp } from "./agent-rules.ts";
 import { defineOp, type RunContext } from "./define.ts";
 import { actorRef, getProject, projectRef } from "./fields.ts";
@@ -126,6 +128,8 @@ async function mayRequest(
   who: Awaited<ReturnType<typeof candidate>>,
   projectId: string,
 ) {
+  if (process.env.ZACK_ACL === "off")
+    conflict("Project restrictions are disabled.");
   const [pick] = resultRows(
     await ctx.db.execute(sql`select 1 from ours_chore_pick o where o.agent_id=${who.id}
     and (o.project_id is null or o.project_id in (select at from acl.chain() where project_id=${projectId}))`),
@@ -171,14 +175,18 @@ const request = defineOp({
       }
       const id = randomUUID();
       ctx.audit.restrictTo([who.personId]);
+      const language = await languageOfActor(db, who.personId);
       const card = await ctx.audit.insert("inbox_item", {
         actorId: who.personId,
         kind: "notice",
         action: "chore-access",
         projectId: project?.id ?? null,
         title: project
-          ? `Allow @${who.agent} to view ${project.name} and its subprojects for workspace chores?`
-          : `Allow @${who.agent} to do workspace chores?`,
+          ? t(language, "serverInbox.choresView", {
+              agent: who.agent,
+              project: project.name,
+            })
+          : t(language, "serverInbox.choresEnable", { agent: who.agent }),
         meta: {
           kind: "chore_access",
           id,
@@ -187,16 +195,14 @@ const request = defineOp({
           access: project ? "view" : "enable",
         },
       });
-      await db
-        .insert(choreAccess)
-        .values({
-          id,
-          agentId: who.id,
-          personId: who.personId,
-          kind: project ? "view" : "enable",
-          projectId: project?.id ?? null,
-          cardId: card.id,
-        });
+      await db.insert(choreAccess).values({
+        id,
+        agentId: who.id,
+        personId: who.personId,
+        kind: project ? "view" : "enable",
+        projectId: project?.id ?? null,
+        cardId: card.id,
+      });
       return { id, cardId: card.id };
     });
   },
@@ -238,13 +244,11 @@ const decide = defineOp({
           await mayRequest(ctx, who, ask.projectId);
           // Add just this rule. Replacing the person's whole agent list would
           // also remove rules they currently cannot see.
-          await db
-            .insert(agentProject)
-            .values({
-              agentId: who.id,
-              projectId: ask.projectId,
-              level: "view",
-            });
+          await db.insert(agentProject).values({
+            agentId: who.id,
+            projectId: ask.projectId,
+            level: "view",
+          });
           await record(
             ctx,
             "access.limit",

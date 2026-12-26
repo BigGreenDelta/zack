@@ -140,11 +140,7 @@ export async function runWiki(db: Db, id: string) {
         .update(chore)
         .set({ subject: { ...row.subject, notified: true } })
         .where(eq(chore.id, row.id));
-      await noticeOwners(
-        tx,
-        "Wiki checks are waiting. Connect a workspace agent or configure a model.",
-        now,
-      );
+      await noticeOwners(tx, { kind: "chores_waiting" }, now);
       return;
     }
     const leaseEnd = new Date(+now + 600_000).toISOString();
@@ -181,6 +177,20 @@ export async function runWiki(db: Db, id: string) {
 }
 
 export async function resumeWiki(db: Db) {
+  // A meeting can be removed or a source retried while the server is down.
+  await writeTransaction(db, (tx) =>
+    tx
+      .update(chore)
+      .set(closed("failed", new Date()))
+      .where(
+        and(
+          inArray(chore.state, ["waiting", "leased", "answered"]),
+          sql`${chore.subject}->>'kind'='personal' and not exists (
+      select 1 from source x where x.id::text=${chore.subject}->>'source'
+      and x.status='processing' and x.meta->>'processingAttempt'=${chore.subject}->>'attempt')`,
+        ),
+      ),
+  );
   const rows = await db
     .select({ id: chore.id })
     .from(chore)

@@ -18,7 +18,9 @@ export const active = sql`a.kind = 'agent' and a.disabled_at is null and a.remov
 export function online(now: Date) {
   return sql`c.seen_at > ${new Date(+now - 120_000).toISOString()} and
     (c.pause_until is null or c.pause_until <= ${now.toISOString()}) and
-    (c.connection_id is null or exists (select 1 from agent_connection k
+    ((c.connection_id is null and exists (select 1 from api_token t where t.actor_id=a.id
+      and t.revoked_at is null and not exists (select 1 from ours_token_limit l where l.token_id=t.id)))
+     or exists (select 1 from agent_connection k
        where k.id=c.connection_id and k.agent_id=a.id and k.owner_id=p.id and k.revoked_at is null
        and k.issued_at is not null and (k.expires_at is null or k.expires_at > ${now.toISOString()})
        and k.scopes && array['zack:work','zack:admin']))`;
@@ -26,7 +28,12 @@ export function online(now: Date) {
 
 /** Resolve the records under the actual reader's role. Missing rows fail closed.
  * A cross-project citation also counts towards the scope of the job. */
-export async function wikiProjects(db: Db, subject: Wiki, data: string) {
+export async function wikiProjects(
+  db: Db,
+  subject: Wiki,
+  data: string,
+  agent?: string,
+) {
   const ids = subject.pages.map((p) => p.id);
   const docs = await db
     .select()
@@ -56,7 +63,11 @@ export async function wikiProjects(db: Db, subject: Wiki, data: string) {
       union all select ref,t.project_id from refs join task t on ref='Z-'||t.num
       union all select ref,t.project_id from refs join comment c on ref='comment:'||c.id join task t on t.id=c.task_id
       union all select ref,x.project_id from refs join source x on ref='source:'||x.id
-        where not exists (select 1 from meeting m where m.source_id=x.id and m.shared_at is null)
+        join actor uploader on uploader.id=x.created_by
+        left join meeting m on m.source_id=x.id
+        where (m.id is null or m.shared_at is not null)
+          and (${agent ?? null}::uuid is null or x.kind='manual' or
+            coalesce(m.owner_id,uploader.owner_id,uploader.id)=(select owner_id from actor where id=${agent ?? null}::uuid))
     `),
     );
     if (rows.length !== refs.length) return null;
@@ -207,7 +218,7 @@ export async function readable(db: Db, row: Chore, id: string) {
     if (subject.kind === "personal")
       return personalAccess(tx, id, subject, request.data);
     if (!(await isAreaOn(tx, "wiki"))) return false;
-    const projects = await wikiProjects(tx, subject, request.data);
+    const projects = await wikiProjects(tx, subject, request.data, id);
     return projects !== null && projects.join() === row.projects.join();
   });
 }

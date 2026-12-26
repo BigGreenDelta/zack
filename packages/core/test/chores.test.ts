@@ -165,22 +165,20 @@ it("rechecks access on allow and adds only the requested view rule", async () =>
 });
 
 it("does not give the workspace owner another person's personal history", async () => {
-  await database.db
-    .insert(chore)
-    .values({
-      job: "source.voice",
-      state: "done",
-      agentId: agent.id,
-      finishedAt: new Date().toISOString(),
-      projects: [],
-      subject: {
-        kind: "personal",
-        source: "sample",
-        attempt: "one",
-        part: 0,
-        person: member.id,
-      },
-    });
+  await database.db.insert(chore).values({
+    job: "source.voice",
+    state: "done",
+    agentId: agent.id,
+    finishedAt: new Date().toISOString(),
+    projects: [],
+    subject: {
+      kind: "personal",
+      source: "sample",
+      attempt: "one",
+      part: 0,
+      person: member.id,
+    },
+  });
   expect((await show()).work).toEqual([]);
   expect((await show(member)).work).toMatchObject([
     { agent: "sun", job: "source.voice", state: "done" },

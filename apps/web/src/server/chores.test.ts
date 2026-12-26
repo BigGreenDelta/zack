@@ -1,4 +1,10 @@
-import { type Actor, callOp, schema as s } from "@zack/core";
+import {
+  type Actor,
+  callOp,
+  resumeSources,
+  schema as s,
+  storeFile,
+} from "@zack/core";
 import { eq, sql } from "drizzle-orm";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import {
@@ -252,7 +258,7 @@ it("keeps personal work with its uploader without a switch or a provider", async
     text: "Order red paper.",
   });
   expect(source.status).toBe("processing");
-  const lease = await post(other, "next", { ...poll, wait: 3 });
+  const lease = await post(other, "next", { ...poll, wait: 10 });
   expect(lease.data.prompt).toContain("Order red paper.");
   expect((await next(first)).status).toBe(204);
   expect(
@@ -281,4 +287,221 @@ it("keeps personal work with its uploader without a switch or a provider", async
   expect(await database.db.select().from(chore)).toMatchObject([
     { state: "done", agentId: other.id, request: null, answer: null },
   ]);
+});
+
+it("runs a meeting and a voice note through only the person's agent", async () => {
+  await callOp(ctx(owner), "area.set", { area: "meetings", enabled: true });
+  await pick(first, 0);
+  await next(first);
+  await next(other);
+  const meeting = await callOp(ctx(person), "meeting.add", {
+    title: "One to one",
+    text: "We chose lime paper.",
+  });
+  const lease = await post(other, "next", { ...poll, wait: 10 });
+  expect(lease.data.prompt).toContain("We chose lime paper.");
+  expect((await next(first)).status).toBe(204);
+  expect(
+    (
+      await answer(other, lease.data.id, {
+        tasks: [],
+        timeline: [],
+        meeting: {
+          decisions: [{ text: "Lime", evidence: "lime paper" }],
+          open: [],
+        },
+      })
+    ).data.state,
+  ).toBe("done");
+  await settle();
+  expect(
+    await database.db
+      .select()
+      .from(s.meeting)
+      .where(eq(s.meeting.id, meeting.id)),
+  ).toMatchObject([{ state: "ready", ownerId: person.id }]);
+  const file = await storeFile(ctx(person), {
+    name: "memo.webm",
+    mime: "audio/webm;codecs=opus",
+    data: Buffer.from([0x1a, 0x45, 0xdf, 0xa3]),
+  });
+  const task = await callOp(
+    {
+      ...ctx(person),
+      transcriber: { transcribe: async () => "Buy blue paper." },
+    },
+    "source.voice",
+    { fileId: file.id, assignee: null },
+  );
+  const voice = await post(other, "next", { ...poll, wait: 10 });
+  expect(voice.data.tier).toBe("fast");
+  expect(voice.data.prompt).toContain("Buy blue paper.");
+  expect(
+    (
+      await answer(other, voice.data.id, {
+        tasks: [{ title: "Buy paper", evidence: "blue paper" }],
+        timeline: [],
+      })
+    ).data.state,
+  ).toBe("done");
+  await settle();
+  expect(
+    await database.db.select().from(s.task).where(eq(s.task.id, task.id)),
+  ).toMatchObject([{ title: "Buy paper" }]);
+});
+
+it("recovers a personal answer after the original source worker disappeared", async () => {
+  const { db } = database;
+  await next(other);
+  const [source] = await db
+    .insert(s.source)
+    .values({
+      createdBy: person.id,
+      kind: "slack",
+      occurredAt: ctx(person).now.toISOString(),
+      text: "Read the draft.",
+      title: "Thread",
+      meta: {
+        processingAttempt: "retry",
+        processingStartedAt: ctx(person).now.toISOString(),
+      },
+    })
+    .returning();
+  const { createExtractor } = await import(
+    "../../../../packages/core/src/ai/index"
+  );
+  const initial = createExtractor(db).extract({
+    source,
+    uploader: person.handle,
+    projects: [],
+    actors: [],
+    openTasks: [],
+    recentDoneTasks: [],
+  });
+  const lease = await post(other, "next", { ...poll, wait: 10 });
+  expect(
+    (
+      await answer(other, lease.data.id, {
+        tasks: [{ title: "Read draft", evidence: "Read the draft" }],
+        timeline: [],
+      })
+    ).status,
+  ).toBe(200);
+  await initial;
+  // No finish() from this worker. The minute scan reconstructs its work.
+  await resumeSources({ db });
+  expect(await db.select().from(s.task)).toMatchObject([
+    { title: "Read draft" },
+  ]);
+  expect(await db.select().from(chore)).toMatchObject([
+    { state: "done", request: null, answer: null, attempts: 1 },
+  ]);
+});
+
+it("prefers a live pick over the key, then refuses disabled and removed picks", async () => {
+  const provider = new FakeAiProvider(testModels, async (p) =>
+    textReply(JSON.stringify(supported), p.model),
+  );
+  registerAiProvider(() => provider);
+  await pick(first, 0);
+  await pick(second, 1);
+  await next(first);
+  await next(second);
+  await night();
+  expect(provider.calls).toHaveLength(0);
+  const [a, b] = await Promise.all([next(first), next(second)]);
+  expect(a.status).toBe(200);
+  expect(b.status).toBe(204);
+  await callOp(ctx(owner), "ai.chore_switch", {
+    agent: first.handle,
+    enabled: false,
+  });
+  expect((await answer(first, a.data.id, supported)).status).toBe(409);
+  const lease = await next(second);
+  await callOp(ctx(owner), "ai.chore_picks", { picks: [] });
+  expect((await answer(second, lease.data.id, supported)).status).toBe(409);
+  await resumeSources({ db: database.db });
+  expect(provider.calls).toHaveLength(1);
+});
+
+it("routes both wiki suggestions and rejects an entry outside the Stand request", async () => {
+  await pick(first, 0);
+  await next(first);
+  await pick(second, 1, "studio");
+  await next(second);
+  await callOp(ctx(owner), "group.project", {
+    group: "Everyone",
+    project: "studio",
+    level: "edit",
+    openToEveryone: true,
+  });
+  await callOp(ctx(owner), "doc.create", {
+    slug: "planting",
+    title: "Planting dates",
+  });
+  for (const day of [1, 2, 3]) {
+    await callOp(
+      { ...ctx(owner), now: new Date(+ctx(owner).now + day * 1000) },
+      "doc.remember",
+      { doc: "planting", text: `Plant on July ${day}.`, source: "Plan" },
+    );
+  }
+  for (const [slug, title, standMd, project] of [
+    ["kiln-hall-one", "Kiln in hall 1", "Electric, 1200 degrees.", "studio"],
+    ["kiln-hall-two", "Kiln in hall 2", "Gas, bought in 2019.", "print"],
+  ]) {
+    await callOp(ctx(owner), "doc.create", {
+      slug,
+      title,
+      standMd,
+      project,
+      kind: "entity",
+    });
+  }
+  await callOp({ ...ctx(owner), via: "system" }, "sweep", {});
+  await settle();
+  const jobs = await database.db.select().from(chore);
+  expect(jobs.map((r) => r.job).sort()).toEqual([
+    "memory.merge",
+    "memory.stand",
+  ]);
+  // Even the common parent doesn't qualify for a cross-project proposal.
+  expect(jobs.find((r) => r.job === "memory.merge")?.projects).toHaveLength(2);
+  expect((await next(second)).status).toBe(204);
+  for (const _job of jobs) {
+    const lease = await next(first);
+    const input = JSON.parse(lease.data.prompt.split("\n")[1]);
+    if (input.entries) {
+      const proposal = {
+        standMd: "Plant in July.",
+        standSources: ["unrelated"],
+        reason: "Plan",
+      };
+      expect((await answer(first, lease.data.id, proposal)).data.state).toBe(
+        "again",
+      );
+      expect(
+        (
+          await answer(first, lease.data.id, {
+            ...proposal,
+            standSources: [input.entries[0].id],
+          })
+        ).data.state,
+      ).toBe("done");
+    } else {
+      expect(input.secondary).toBeDefined();
+      expect(
+        (
+          await answer(first, lease.data.id, {
+            standMd: "Two kilns",
+            reason: "Shared workshop",
+          })
+        ).data.state,
+      ).toBe("done");
+    }
+  }
+  const suggestions = await database.db.select().from(s.docSuggestion);
+  expect(suggestions).toHaveLength(2);
+  expect(suggestions.every((r) => r.authorId === first.id)).toBe(true);
+  expect(suggestions.some((r) => !!r.mergeDocId)).toBe(true);
 });

@@ -1,4 +1,16 @@
 {
+  "serverInbox.choresWaiting": {
+    "en": "Wiki checks are waiting. Connect a workspace agent or configure a model.",
+    "de": "Wiki-Prüfungen warten. Verbinde einen Agenten für den Arbeitsbereich oder richte ein Modell ein."
+  },
+  "serverInbox.choresEnable": {
+    "en": "Allow @{agent} to do workspace chores?",
+    "de": "Darf @{agent} Hintergrundaufgaben im Arbeitsbereich übernehmen?"
+  },
+  "serverInbox.choresView": {
+    "en": "Allow @{agent} to view {project} and its subprojects for workspace chores?",
+    "de": "Darf @{agent} für Hintergrundaufgaben das Projekt {project} und seine Unterprojekte sehen?"
+  },
   "serverInbox.draftReminder": {
     "en": "Unpublished draft of {title}",
     "de": "Unveröffentlichter Entwurf von {title}"
