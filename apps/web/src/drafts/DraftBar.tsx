@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { type MouseEvent, useEffect, useRef, useState } from "react";
 import { useFormat, useT } from "../i18n";
 import { errorText, op } from "../lib/api";
 import { useActors, useMe } from "../shell/data";
@@ -183,6 +183,11 @@ export function DraftBar({
       );
     }, false);
   const compact = target.kind !== "rules" && target.kind !== "page";
+  // Blurring the editor can apply a deferred change and move the bar
+  // between mouse down and click. Keep the selection until the action runs.
+  const keepSelection = (event: MouseEvent) => {
+    if (compact && editor?.isFocused) event.preventDefault();
+  };
   const status =
     draft &&
     t(compact ? "publish.textStatus" : "publish.status", {
@@ -260,6 +265,7 @@ export function DraftBar({
                 variant="ghost"
                 disabled={off}
                 aria-label={t("publish.discard")}
+                onMouseDown={keepSelection}
                 onClick={confirm}
               >
                 <IconTrash className="@[430px]:hidden" size={15} />
@@ -271,12 +277,18 @@ export function DraftBar({
                 size="sm"
                 variant="ghost"
                 disabled={off}
+                onMouseDown={keepSelection}
                 onClick={changes}
               >
                 {t("publish.changes")}
               </Button>
               {draft.clash ? (
-                <Button size="sm" disabled={off} onClick={keep}>
+                <Button
+                  size="sm"
+                  disabled={off}
+                  onMouseDown={keepSelection}
+                  onClick={keep}
+                >
                   {t("publish.keep")}
                 </Button>
               ) : (
@@ -284,6 +296,7 @@ export function DraftBar({
                   size="sm"
                   variant="primary"
                   disabled={off}
+                  onMouseDown={keepSelection}
                   onClick={publish}
                 >
                   {t("publish.publish")}
