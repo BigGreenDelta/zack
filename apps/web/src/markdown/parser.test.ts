@@ -168,3 +168,44 @@ it("leaves a list starting with a block image to plain paste", () => {
   expect(() => schema.nodeFromJSON(storedDocument(source)).check()).toThrow();
   expect(pastedComment(source, "", schema)).toBeUndefined();
 });
+
+it.each([
+  ["**`npm test`** is slow", "`npm test` is slow"],
+  [
+    "See [`input.ts`](https://example.org/input.ts) please",
+    "See [input.ts](https://example.org/input.ts) please",
+  ],
+  [
+    "- **`x`**: does this\n- **`y`**: does that\n\n```\nls\n```",
+    "- `x`: does this\n- `y`: does that\n\n```\nls\n```",
+  ],
+  ["## _`title`_", "## `title`"],
+  ["> ~~`old`~~", "> `old`"],
+  [
+    "| **a** | b |\n|---|---|\n| ==`x`== | y |",
+    "| **a** | b |\n|---|---|\n| `x` | y |",
+  ],
+  [
+    "1. [**`go`**](https://example.org/a)",
+    "1. [**go**](https://example.org/a)",
+  ],
+  ["****bold****", "**bold**"],
+  ["[[docs](/docs)](/docs)", "[docs](/docs)"],
+  ["**<kbd>X</kbd>**", "**&lt;kbd>X&lt;/kbd>**"],
+  ["![**`alt`**](/image.png)", "![**`alt`**](/image.png)"],
+])("keeps compatible formatting when pasting %j", (source, expected) => {
+  const content = pastedComment(source, "", schema);
+  expect(content).toBeDefined();
+  const body = commentBody({ type: "doc", content });
+  expect(storedDocument(body)).toEqual(storedDocument(expected));
+});
+
+it("leaves conflicting link destinations to plain paste", () => {
+  expect(pastedComment("[[docs](/one)](/two)", "", schema)).toBeUndefined();
+});
+
+it("keeps links after a fence in a nested task item", () => {
+  const source =
+    "- outer\n  - [ ] Run\n    ```\n    ls\n    ```\n    then see [docs](https://example.org/a)";
+  expect(pasted(source)).toContain("[docs](https://example.org/a)");
+});

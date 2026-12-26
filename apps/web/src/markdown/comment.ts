@@ -18,6 +18,27 @@ export function commentEditDocument(body: string) {
   return doc;
 }
 
+// Code excludes all other marks. Prefer a link and its styling, then
+// code. Raw HTML can stay visible as ordinary text under another mark.
+function pasteMarks(node: JSONContent): JSONContent {
+  if (node.content) return { ...node, content: node.content.map(pasteMarks) };
+  if (!node.marks || node.marks.length < 2) return node;
+  // Collapse identical marks, but never silently discard a different URL.
+  const marks = Array.from(
+    new Map(node.marks.map((mark) => [JSON.stringify(mark), mark])).values(),
+  );
+  if (marks.length === 1) return { ...node, marks };
+  const code = marks.find((mark) => mark.type === "code");
+  if (code && !marks.some((mark) => mark.type === "link"))
+    return { ...node, marks: [code] };
+  return {
+    ...node,
+    marks: marks.filter(
+      (mark) => mark.type !== "code" && mark.type !== "rawInline",
+    ),
+  };
+}
+
 /** Plain text from the clipboard can be Markdown. Let the page schema
  * handle formatted HTML, bare URLs over a selection, and files itself. */
 export function pastedComment(
@@ -37,7 +58,7 @@ export function pastedComment(
   )
     return;
   try {
-    const doc = storedDocument(text);
+    const doc = pasteMarks(storedDocument(text));
     schema.nodeFromJSON(doc).check();
     return doc.content;
   } catch {
