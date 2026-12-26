@@ -176,7 +176,7 @@ Wiki pages save after a 700 ms pause or about every two seconds during continuou
 - Import `mergeMarkdown(base, mine, theirs)` from `@zack/core/merge-markdown` on the server or in the browser. It uses the existing Marked lexer. Flat list items can merge separately. Nested lists, callouts, tables and fenced code stay whole. Insertions at the same position put the server text first. Overlaps and ambiguous moves or repetitions return `null`.
 - `apps/web/src/wiki/editor/useSharedMarkdown.tsx` takes an editor, text and version accessors and a write callback. It serializes saves and merges live updates and stale replies, retrying up to four times. `DocPage.tsx` supplies the page operation and handles the title separately. Viewers still send suggestions.
 - `editor/remote.ts` maps selections across remote changes. `applyMarkdown` marks the transaction with `remoteText` and keeps it out of undo history.
-- `task.update` optionally checks the original description (`expectedBody`, including `null`) under the write lock. The task panel still saves on blur without this check. `appFields` in `packages/core/src/tools.ts` keeps the field out of the agent tool list. Task comments have no edit operation.
+- `task.update` optionally checks the original description (`expectedBody`, including `null`) under the write lock. The task panel still saves on blur without this check. `appFields` in `packages/core/src/tools.ts` keeps the field out of the agent tool list. See Editing a sent comment below for comment changes.
 - `packages/core/src/typing.ts` groups consecutive guarded browser text saves by one person within ten seconds into one reversible history entry. Another editor or a different change to that record starts a new entry. Each save still reaches live editors.
 
 ## Settings window
@@ -422,6 +422,16 @@ The comment editor, reader and previews share the marked tokenizer rules in `pac
 - Mail addresses in angle brackets keep their brackets. Asterisks between digits stay visible in calculations.
 - Backticks with whitespace just inside them stay visible. Underlining a line with dashes or equals signs leaves it as text. Use `# Title` for a heading.
 - Paste Markdown to insert a picture. Typing picture syntax leaves the text editable.
+
+### Editing a sent comment
+
+In the web app choose Edit beside your own task or idea comment. Save with the button, Ctrl+Enter or Cmd+Enter. Enter continues the text. Esc or Cancel asks before discarding a changed draft. The edited mark gives the time on hover and to screen readers.
+
+- The signed-in author still needs write access. Only comments created with `comment.add` or `idea.comment.add` qualify. Some status notes have the same kind but a different creation event.
+- `comment.edit` and `idea.comment.edit` check both the original text and edit time under the write lock. A conflict keeps the draft and shows the saved text. Choose Edit saved version to work from that text. Your unsaved draft stays below the editor for copying until you save or discard the edit. Both operations stay out of agent catalogs.
+- History keeps the previous text under the project's access rules. Undo checks authorship and access again. Search reads the live text. The existing file triggers follow added and removed links.
+- Only newly mentioned people who can read the parent receive a mention. A delivered mention stays delivered on undo. Edits never signal agents.
+- See `packages/core/src/ops/comment-edit.ts` and `apps/web/src/markdown/useCommentEdit.tsx`. Migration `0010_comment_edits.sql` adds nullable timestamps to both comment tables. The native app has no edit control yet.
 
 ## Merge a release from the author
 

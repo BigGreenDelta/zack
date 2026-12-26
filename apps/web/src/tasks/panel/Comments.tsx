@@ -5,12 +5,14 @@ import { type PlainKey, useLanguage, useT } from "../../i18n";
 import { errorText, op, opKey, opQuery } from "../../lib/api";
 import { CommentBox } from "../../markdown/CommentBox";
 import { StoredText } from "../../markdown/StoredText";
+import { useCommentEdit } from "../../markdown/useCommentEdit";
 import { useActors } from "../../shell/data";
 import { ActorName, Avatar } from "../../ui/Avatar";
 import { Button } from "../../ui/Button";
 import { cx } from "../../ui/cx";
 import { toast } from "../../ui/Toast";
 import { type TaskDetail, timeAgo } from "../model";
+import type { TextFields } from "./Editors";
 
 /** Comments by one author closer together than this read as one turn. */
 const GROUP_MS = 5 * 60_000;
@@ -129,15 +131,23 @@ export function Suggestions({ task }: { task: TaskDetail }) {
 }
 
 /** Comments, oldest first, filterable by author (avatar toggles). */
-export function Comments({ task }: { task: TaskDetail }) {
+export function Comments({
+  task,
+  fields,
+}: {
+  task: TaskDetail;
+  fields?: TextFields;
+}) {
   const t = useT();
   const language = useLanguage();
   const { data } = useQuery(commentsQuery(task.num));
   const actors = useActors();
   const [only, setOnly] = useState<string | null>(null);
-  const comments = [...(data ?? [])]
+  const rows = [...(data ?? [])]
     .filter((c) => c.kind !== "suggestion")
     .reverse();
+  const edit = useCommentEdit("task", rows, fields);
+  const comments = edit.rows;
   const authors = [...new Set(comments.map((c) => c.author))];
   // One formatter per thread, including long lists of agent comments.
   const exact = new Intl.DateTimeFormat(language, {
@@ -173,7 +183,15 @@ export function Comments({ task }: { task: TaskDetail }) {
                   title={t("webTasks.onlyPerson", {
                     name: actor.kind === "agent" ? actor.handle : actor.name,
                   })}
-                  onClick={() => setOnly(active ? null : handle)}
+                  onClick={() => {
+                    const hidesEdit =
+                      !active &&
+                      comments.some(
+                        (c) => c.id === edit.id && c.author !== handle,
+                      );
+                    if (!hidesEdit || edit.hide())
+                      setOnly(active ? null : handle);
+                  }}
                   className={cx(
                     "press rounded-full p-0.5 outline-none transition-opacity duration-150 focus-visible:outline-solid",
                     only && !active ? "opacity-35" : "opacity-100",
@@ -201,13 +219,16 @@ export function Comments({ task }: { task: TaskDetail }) {
             Date.parse(comment.createdAt) - Date.parse(previous.createdAt) <
               GROUP_MS;
           const stamp = (
-            <time
-              dateTime={comment.createdAt}
-              title={exact.format(new Date(comment.createdAt))}
-              className="text-[12px] text-text-3 tabular-nums"
-            >
-              {timeAgo(comment.createdAt, undefined, language)}
-            </time>
+            <>
+              <time
+                dateTime={comment.createdAt}
+                title={exact.format(new Date(comment.createdAt))}
+                className="text-[12px] text-text-3 tabular-nums"
+              >
+                {timeAgo(comment.createdAt, undefined, language)}
+              </time>
+              {edit.actions(comment, task.status !== "trash")}
+            </>
           );
           return (
             <li
@@ -222,9 +243,17 @@ export function Comments({ task }: { task: TaskDetail }) {
               </span>
               <div className="min-w-0">
                 {grouped ? (
-                  <p className="sr-only">{stamp}</p>
+                  <p
+                    className={
+                      comment.editedAt || comment.canEdit
+                        ? "flex items-baseline gap-2"
+                        : "sr-only"
+                    }
+                  >
+                    {stamp}
+                  </p>
                 ) : (
-                  <p className="flex items-baseline gap-2 text-meta">
+                  <p className="flex flex-wrap items-baseline gap-x-2 text-meta">
                     {author ? (
                       <ActorName
                         actor={author}
@@ -250,18 +279,20 @@ export function Comments({ task }: { task: TaskDetail }) {
                     {stamp}
                   </p>
                 )}
-                <StoredText
-                  compact
-                  className={cx(
-                    "text-body text-text",
-                    grouped ? "mt-0" : "mt-1",
-                    // An agent speaks from a quiet outlined tile, never a person's bare line.
-                    agent &&
-                      "rounded-[12px] bg-fill-1 px-3.5 py-2.5 shadow-[inset_0_0_0_1px_var(--color-line-strong)]",
-                  )}
-                >
-                  {comment.body}
-                </StoredText>
+                {edit.editor(comment) ?? (
+                  <StoredText
+                    compact
+                    className={cx(
+                      "text-body text-text",
+                      grouped ? "mt-0" : "mt-1",
+                      // An agent speaks from a quiet outlined tile, never a person's bare line.
+                      agent &&
+                        "rounded-[12px] bg-fill-1 px-3.5 py-2.5 shadow-[inset_0_0_0_1px_var(--color-line-strong)]",
+                    )}
+                  >
+                    {comment.body}
+                  </StoredText>
+                )}
               </div>
             </li>
           );
@@ -281,9 +312,11 @@ export const composerId = "task-composer";
  * back if sending fails, so typing on during a slow send loses nothing.
  */
 export function CommentComposer({
+  fields,
   num,
   placeholder,
 }: {
+  fields: TextFields;
   num: number;
   placeholder?: string;
 }) {
@@ -292,6 +325,7 @@ export function CommentComposer({
   return (
     <div className="relative shrink-0 px-6 pt-2 pb-[max(14px,var(--safe-bottom))] max-sm:px-5">
       <CommentBox
+        fields={fields}
         key={num}
         id={composerId}
         placeholder={placeholder ?? t("webTasks.writeComment")}

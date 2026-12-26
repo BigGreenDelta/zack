@@ -835,6 +835,7 @@ export const comment = pgTable(
       .notNull()
       .references(() => actor.id),
     kind: commentKind("kind").notNull().default("comment"),
+    editedAt: time("edited_at"),
     body: text("body").notNull(),
     // Accepted from a meeting: reference data for agents.
     fromMeeting: boolean("from_meeting").notNull().default(false),
@@ -1978,6 +1979,7 @@ export const ideaComment = pgTable(
       .notNull()
       .references(() => actor.id),
     kind: commentKind("kind").notNull().default("comment"),
+    editedAt: time("edited_at"),
     body: text("body").notNull(),
     patch: jsonb("patch").$type<IdeaPatch>(),
     resolvedAt: time("resolved_at"),

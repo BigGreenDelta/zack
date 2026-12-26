@@ -1,6 +1,12 @@
 [
   {
     "side": "web",
+    "branch": "AJIADb9/edit-comments",
+    "reason": "The native client has no Markdown editor for existing task comments yet.",
+    "items": ["operation comment.edit"]
+  },
+  {
+    "side": "web",
     "branch": "AJIADb9/publish-screen2",
     "reason": "The native editor still works on published text. Shared drafts, publication and requests for draft help are available in the browser.",
     "items": [

@@ -13984,6 +13984,9 @@ pub fn web_history_before_prefix() -> &'static str { web_history_before_prefix_i
 pub fn web_history_comment_add_in<T0: std::fmt::Display>(l: Lang, v_ref: T0) -> String { match l { Lang::En => ["commented on ".to_string(), v_ref.to_string()].concat(), Lang::De => ["hat ".to_string(), v_ref.to_string(), " kommentiert".to_string()].concat() } }
 pub fn web_history_comment_add<T0: std::fmt::Display>(v_ref: T0) -> String { web_history_comment_add_in(lang(), v_ref) }
 #[allow(unused_variables)]
+pub fn web_history_comment_edited_in<T0: std::fmt::Display>(l: Lang, v_ref: T0) -> String { match l { Lang::En => ["edited a comment on ".to_string(), v_ref.to_string()].concat(), Lang::De => ["hat einen Kommentar zu ".to_string(), v_ref.to_string(), " bearbeitet".to_string()].concat() } }
+pub fn web_history_comment_edited<T0: std::fmt::Display>(v_ref: T0) -> String { web_history_comment_edited_in(lang(), v_ref) }
+#[allow(unused_variables)]
 pub fn web_history_doc_archive_in<T0: std::fmt::Display>(l: Lang, v_title: T0) -> String { match l { Lang::En => ["archived ".to_string(), v_title.to_string()].concat(), Lang::De => ["hat ".to_string(), v_title.to_string(), " archiviert".to_string()].concat() } }
 pub fn web_history_doc_archive<T0: std::fmt::Display>(v_title: T0) -> String { web_history_doc_archive_in(lang(), v_title) }
 #[allow(unused_variables)]
@@ -17874,6 +17877,10 @@ pub fn web_tasks_comment_answer_in(l: Lang) -> &'static str { match l { Lang::En
 pub fn web_tasks_comment_answer() -> &'static str { web_tasks_comment_answer_in(lang()) }
 pub fn web_tasks_comment_blocker_in(l: Lang) -> &'static str { match l { Lang::En => "Blocker", Lang::De => "Blocker" } }
 pub fn web_tasks_comment_blocker() -> &'static str { web_tasks_comment_blocker_in(lang()) }
+pub fn web_tasks_comment_conflict_in(l: Lang) -> &'static str { match l { Lang::En => "This comment changed. Your draft is still here. The saved text is shown below.", Lang::De => "Der Kommentar wurde geändert. Dein Entwurf bleibt erhalten. Unten steht der gespeicherte Text." } }
+pub fn web_tasks_comment_conflict() -> &'static str { web_tasks_comment_conflict_in(lang()) }
+pub fn web_tasks_comment_gone_in(l: Lang) -> &'static str { match l { Lang::En => "This comment is no longer in the thread. Copy your draft before closing.", Lang::De => "Dieser Kommentar ist nicht mehr in der Diskussion. Kopiere deinen Entwurf vor dem Schließen." } }
+pub fn web_tasks_comment_gone() -> &'static str { web_tasks_comment_gone_in(lang()) }
 pub fn web_tasks_comment_label_in(l: Lang) -> &'static str { match l { Lang::En => "Comment", Lang::De => "Kommentar" } }
 pub fn web_tasks_comment_label() -> &'static str { web_tasks_comment_label_in(lang()) }
 pub fn web_tasks_comments_heading_in(l: Lang) -> &'static str { match l { Lang::En => "Comments", Lang::De => "Kommentare" } }
@@ -17908,6 +17915,8 @@ pub fn web_tasks_discard_in(l: Lang) -> &'static str { match l { Lang::En => "Di
 pub fn web_tasks_discard() -> &'static str { web_tasks_discard_in(lang()) }
 pub fn web_tasks_discard_and_leave_in(l: Lang) -> &'static str { match l { Lang::En => "Discard changes and leave", Lang::De => "Änderungen verwerfen und gehen" } }
 pub fn web_tasks_discard_and_leave() -> &'static str { web_tasks_discard_and_leave_in(lang()) }
+pub fn web_tasks_discard_comment_in(l: Lang) -> &'static str { match l { Lang::En => "Discard your changes to this comment?", Lang::De => "Änderungen an diesem Kommentar verwerfen?" } }
+pub fn web_tasks_discard_comment() -> &'static str { web_tasks_discard_comment_in(lang()) }
 pub fn web_tasks_discarded_in(l: Lang) -> &'static str { match l { Lang::En => "Discarded", Lang::De => "Verworfen" } }
 pub fn web_tasks_discarded() -> &'static str { web_tasks_discarded_in(lang()) }
 #[allow(unused_variables)]
@@ -17936,8 +17945,17 @@ pub fn web_tasks_edit_answer_options_in(l: Lang) -> &'static str { match l { Lan
 pub fn web_tasks_edit_answer_options() -> &'static str { web_tasks_edit_answer_options_in(lang()) }
 pub fn web_tasks_edit_blocker_ellipsis_in(l: Lang) -> &'static str { match l { Lang::En => "Edit blocker …", Lang::De => "Blocker ändern …" } }
 pub fn web_tasks_edit_blocker_ellipsis() -> &'static str { web_tasks_edit_blocker_ellipsis_in(lang()) }
+pub fn web_tasks_edit_comment_in(l: Lang) -> &'static str { match l { Lang::En => "Edit", Lang::De => "Bearbeiten" } }
+pub fn web_tasks_edit_comment() -> &'static str { web_tasks_edit_comment_in(lang()) }
+pub fn web_tasks_edit_saved_comment_in(l: Lang) -> &'static str { match l { Lang::En => "Edit saved version", Lang::De => "Gespeicherte Version bearbeiten" } }
+pub fn web_tasks_edit_saved_comment() -> &'static str { web_tasks_edit_saved_comment_in(lang()) }
 pub fn web_tasks_edit_title_body_hint_in(l: Lang) -> &'static str { match l { Lang::En => "You can edit the title and description directly.", Lang::De => "Titel und Beschreibung kannst du direkt bearbeiten." } }
 pub fn web_tasks_edit_title_body_hint() -> &'static str { web_tasks_edit_title_body_hint_in(lang()) }
+pub fn web_tasks_edited_in(l: Lang) -> &'static str { match l { Lang::En => "edited", Lang::De => "bearbeitet" } }
+pub fn web_tasks_edited() -> &'static str { web_tasks_edited_in(lang()) }
+#[allow(unused_variables)]
+pub fn web_tasks_edited_at_in<T0: std::fmt::Display>(l: Lang, v_time: T0) -> String { match l { Lang::En => ["Edited ".to_string(), v_time.to_string()].concat(), Lang::De => ["Bearbeitet am ".to_string(), v_time.to_string()].concat() } }
+pub fn web_tasks_edited_at<T0: std::fmt::Display>(v_time: T0) -> String { web_tasks_edited_at_in(lang(), v_time) }
 #[allow(unused_variables)]
 pub fn web_tasks_expiry_days_in<T0: std::fmt::Display>(l: Lang, v_days: T0) -> String { match l { Lang::En => ["Expires in ".to_string(), v_days.to_string(), " days".to_string()].concat(), Lang::De => ["Läuft in ".to_string(), v_days.to_string(), " Tagen ab".to_string()].concat() } }
 pub fn web_tasks_expiry_days<T0: std::fmt::Display>(v_days: T0) -> String { web_tasks_expiry_days_in(lang(), v_days) }
@@ -17971,6 +17989,8 @@ pub fn web_tasks_history_blocked_in(l: Lang) -> &'static str { match l { Lang::E
 pub fn web_tasks_history_blocked() -> &'static str { web_tasks_history_blocked_in(lang()) }
 pub fn web_tasks_history_body_changed_in(l: Lang) -> &'static str { match l { Lang::En => "changed the description", Lang::De => "hat die Beschreibung geändert" } }
 pub fn web_tasks_history_body_changed() -> &'static str { web_tasks_history_body_changed_in(lang()) }
+pub fn web_tasks_history_comment_edited_in(l: Lang) -> &'static str { match l { Lang::En => "edited a comment", Lang::De => "hat einen Kommentar bearbeitet" } }
+pub fn web_tasks_history_comment_edited() -> &'static str { web_tasks_history_comment_edited_in(lang()) }
 pub fn web_tasks_history_commented_in(l: Lang) -> &'static str { match l { Lang::En => "commented", Lang::De => "hat kommentiert" } }
 pub fn web_tasks_history_commented() -> &'static str { web_tasks_history_commented_in(lang()) }
 pub fn web_tasks_history_created_in(l: Lang) -> &'static str { match l { Lang::En => "created the task", Lang::De => "hat die Aufgabe angelegt" } }
@@ -18141,6 +18161,8 @@ pub fn web_tasks_play_voice_memo_in(l: Lang) -> &'static str { match l { Lang::E
 pub fn web_tasks_play_voice_memo() -> &'static str { web_tasks_play_voice_memo_in(lang()) }
 pub fn web_tasks_position_in(l: Lang) -> &'static str { match l { Lang::En => "Position", Lang::De => "Position" } }
 pub fn web_tasks_position() -> &'static str { web_tasks_position_in(lang()) }
+pub fn web_tasks_previous_comment_draft_in(l: Lang) -> &'static str { match l { Lang::En => "Your unsaved draft", Lang::De => "Dein ungespeicherter Entwurf" } }
+pub fn web_tasks_previous_comment_draft() -> &'static str { web_tasks_previous_comment_draft_in(lang()) }
 pub fn web_tasks_priority_ellipsis_in(l: Lang) -> &'static str { match l { Lang::En => "Priority …", Lang::De => "Priorität …" } }
 pub fn web_tasks_priority_ellipsis() -> &'static str { web_tasks_priority_ellipsis_in(lang()) }
 pub fn web_tasks_project_ellipsis_in(l: Lang) -> &'static str { match l { Lang::En => "Project …", Lang::De => "Projekt …" } }

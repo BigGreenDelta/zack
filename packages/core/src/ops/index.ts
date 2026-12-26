@@ -42,6 +42,7 @@ import { areaOps } from "./areas.ts";
 import { assetOps } from "./assets.ts";
 import { collaborationOps } from "./collaboration.ts";
 import { identifierCollision } from "./collision.ts";
+import { commentEditOps } from "./comment-edit.ts";
 import { connectionOps } from "./connections.ts";
 import { idempotent, type OpContext } from "./define.ts";
 import { deleteContentOps } from "./delete-content.ts";
@@ -139,6 +140,7 @@ export const operations = [
   ...taskFieldOps,
   ...pageReviewOps,
   ...agentRulesOps,
+  ...commentEditOps,
   ...draftOps,
   ...lineOps,
   ...allPagesOps,

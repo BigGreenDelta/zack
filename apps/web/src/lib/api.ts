@@ -105,7 +105,11 @@ export async function opWithEvents<N extends OpName>(
       result.error.code,
       result.error.message,
       result.error.hint,
-      { blockers: result.error.blockers, next: result.error.next },
+      {
+        blockers: result.error.blockers,
+        next: result.error.next,
+        commentConflict: result.error.commentConflict,
+      },
     );
   return { data: result.data as OpOutput<N>, events: result.events ?? [] };
 }

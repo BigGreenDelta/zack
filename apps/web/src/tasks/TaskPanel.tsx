@@ -200,6 +200,7 @@ function PanelContent({ task }: { task: TaskDetail }) {
   const timer = useTimer();
   const actions = useTaskActions();
   const apply = useApplyField();
+  // Title and comments share one leave guard and its dialog.
   const text = useTextFields();
   // Paint the published reader with the panel while the editor loads.
   const [Description, setDescription] =
@@ -1154,7 +1155,7 @@ function PanelContent({ task }: { task: TaskDetail }) {
         </div>
 
         {/* Conversation immediately follows metadata; empty states stay hidden. */}
-        <Comments task={task} />
+        <Comments task={task} fields={text.fields} />
         <Links
           task={task}
           adding={addingLink}
@@ -1168,6 +1169,7 @@ function PanelContent({ task }: { task: TaskDetail }) {
         <History num={task.num} />
       </div>
       <CommentComposer
+        fields={text.fields}
         num={task.num}
         placeholder={
           answeringFreely ? t("webTasks.freeAnswerPlaceholder") : undefined

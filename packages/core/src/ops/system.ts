@@ -73,6 +73,7 @@ import { sweepTimeGuardrails } from "../time/preferences.ts";
 import { readAgentRules, undoAgentRules } from "./agent-rules.ts";
 import { searchPortfolio } from "./assets.ts";
 import { countWaitingInbox, inboxPage, waitingInbox } from "./collaboration.ts";
+import { guardCommentUndo } from "./comment-edit.ts";
 import { defineOp, type OpContext, type RunContext } from "./define.ts";
 import { portfolioDependencies } from "./delete-portfolio.ts";
 import { splitSubpages, undoSubpages } from "./doc-tree.ts";
@@ -1031,6 +1032,7 @@ const search = defineOp({
                   searchLike(s.idea.briefProblem, query),
                   searchLike(s.idea.briefSolution, query),
                   searchLike(s.idea.notesMd, query),
+                  sql`exists (select 1 from ${s.ideaComment} where ${s.ideaComment.ideaId} = ${s.idea.id} and ${searchLike(s.ideaComment.body, query)})`,
                 ),
               ),
             )
@@ -1402,6 +1404,11 @@ const historyList = defineOp({
         ...(facts[i] ? { keys: facts[i], undoable: false } : {}),
         ...((forOwnerId && ctx.actor.kind === "agent") ||
         meetingRecord({ ...row, before, after }) ||
+        ((row.entity === "comment" || row.entity === "idea_comment") &&
+          before &&
+          after &&
+          before.body !== after.body &&
+          after.authorId !== ctx.actor.id) ||
         aboutRights.test(row.op) ||
         (row.entity === "workspace_settings" && ctx.actor.role !== "owner") ||
         (row.entity === "actor" &&
@@ -1520,6 +1527,7 @@ const revert = defineOp({
       );
     const { author, event: entry } = found(row, "Event");
     const { event, along } = splitSubpages(entry);
+    await guardCommentUndo(ctx, event);
     if (ctx.actor.kind === "agent" && delegatedTaskOwner(event))
       forbidden("Only humans can undo a delegated task write.");
     // A meeting has its own delete; its records are not undone one by one.

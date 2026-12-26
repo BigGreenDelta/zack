@@ -40,6 +40,7 @@ import {
 } from "../meetings/visibility.ts";
 import { agentCommentRule } from "../rules.ts";
 import { assetUpdate } from "./assets.ts";
+import { editableComment } from "./comment-edit.ts";
 import { defineOp, idempotencyKey, type OpContext } from "./define.ts";
 import {
   actorRef,
@@ -139,6 +140,7 @@ const commentList = defineOp({
     const rows = await ctx.db
       .select({
         ...commentFields,
+        canEdit: editableComment(ctx),
         fromMeeting: s.comment.fromMeeting,
         author: s.actor.handle,
         authorName: s.actor.name,
@@ -168,6 +170,7 @@ const commentFields = {
   body: s.comment.body,
   patch: s.comment.patch,
   createdAt: s.comment.createdAt,
+  editedAt: s.comment.editedAt,
   resolvedAt: s.comment.resolvedAt,
   resolvedBy: s.comment.resolvedBy,
 };

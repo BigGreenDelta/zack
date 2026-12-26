@@ -5,6 +5,7 @@ import {
   count,
   desc,
   eq,
+  getTableColumns,
   inArray,
   isNull,
   lte,
@@ -23,6 +24,7 @@ import { resolvedWorkspaceLanguage } from "../language.ts";
 import { configuredPush, sendPush } from "../push.ts";
 import { agentCommentRule } from "../rules.ts";
 import { textLimits } from "../text-limits.ts";
+import { editableComment } from "./comment-edit.ts";
 import {
   defineOp,
   idempotencyKey,
@@ -238,7 +240,12 @@ function oneOrMany<T extends z.ZodType>(item: T, max?: number) {
 export async function notifyIdeaInbox(
   ctx: RunContext,
   params: {
-    kind: "experiment_due" | "idea_revisit" | "idea_draft" | "idea_suggestion";
+    kind:
+      | "experiment_due"
+      | "idea_revisit"
+      | "idea_draft"
+      | "idea_suggestion"
+      | "mention";
     actorId: string | null;
     ideaId: string;
     ideaNum: number;
@@ -253,6 +260,7 @@ export async function notifyIdeaInbox(
   const initiator = params.initiatorId ?? ctx.actor.id;
   if (push && params.actorId !== initiator) {
     const titles = {
+      mention: "push.mention",
       experiment_due: "push.experimentDue",
       idea_revisit: "push.ideaRevisitShort",
       idea_draft: "push.ideaDraftShort",
@@ -1956,7 +1964,10 @@ const ideaGet = defineOp({
         .from(s.ideaRating)
         .where(eq(s.ideaRating.ideaId, base.id)),
       ctx.db
-        .select()
+        .select({
+          ...getTableColumns(s.ideaComment),
+          canEdit: editableComment(ctx, true),
+        })
         .from(s.ideaComment)
         .where(eq(s.ideaComment.ideaId, base.id))
         .orderBy(asc(s.ideaComment.createdAt)),

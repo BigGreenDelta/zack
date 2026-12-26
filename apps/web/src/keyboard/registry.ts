@@ -116,6 +116,21 @@ function rowControl(event: KeyboardEvent) {
   );
 }
 
+// A button or the panel can keep focus long after the typing guard expires.
+export function commentBlocksShortcut(
+  scope: Scope,
+  event: Pick<KeyboardEvent, "key" | "ctrlKey" | "metaKey" | "altKey">,
+) {
+  return (
+    scope === "panel" &&
+    event.key.length === 1 &&
+    !event.ctrlKey &&
+    !event.metaKey &&
+    !event.altKey &&
+    !!document.querySelector("[role='dialog'] [data-comment-draft]")
+  );
+}
+
 /** Runs the active handler of a shortcut; false when none took the event. */
 function dispatch(id: ShortcutId, event: KeyboardEvent, keys: string) {
   const def: ShortcutDef = shortcuts[id];
@@ -126,6 +141,7 @@ function dispatch(id: ShortcutId, event: KeyboardEvent, keys: string) {
   if (!def.inInputs && typingIn(event.target)) return false;
   if (!def.inInputs && quietLetter(event)) return false;
   const scope = activeScope();
+  if (commentBlocksShortcut(scope, event)) return false;
   const handler = handlers
     .get(id)
     ?.findLast(
