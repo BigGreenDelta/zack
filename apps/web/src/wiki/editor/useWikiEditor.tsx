@@ -224,7 +224,7 @@ export function useWikiEditor(
 
   const editor = useEditor(
     {
-      immediatelyRender: hydrated,
+      immediatelyRender: hydrated && !options.parse,
       shouldRerenderOnTransaction: false,
       content: useMemo(
         () => (options.parse ?? parseMarkdown)(options.markdown),

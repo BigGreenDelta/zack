@@ -487,6 +487,10 @@
     "en": "Title",
     "de": "Titel"
   },
+  "webTasks.descriptionConflict": {
+    "en": "Someone else changed this part of the description.",
+    "de": "Jemand anderes hat diesen Teil der Beschreibung geändert."
+  },
   "webTasks.descriptionLabel": {
     "en": "Description",
     "de": "Beschreibung"

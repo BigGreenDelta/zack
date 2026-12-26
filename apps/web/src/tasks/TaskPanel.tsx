@@ -2,7 +2,9 @@ import { Link } from "@tanstack/react-router";
 import { fieldLimits } from "@zack/core/text-limits";
 import {
   type CSSProperties,
+  lazy,
   type ReactNode,
+  Suspense,
   useEffect,
   useRef,
   useState,
@@ -14,6 +16,7 @@ import { slot, useLanguage, useT } from "../i18n";
 import { RequestLog } from "../inbox/RequestCards";
 import { useShortcut } from "../keyboard/registry";
 import { ApiError, errorText } from "../lib/api";
+import { StoredText } from "../markdown/StoredText";
 import { useAreaOn } from "../shell/areas";
 import { useActors, useMe, useProjects } from "../shell/data";
 import { useOpenTask } from "../shell/shell-state";
@@ -88,6 +91,8 @@ import { type FieldKind, PickerCommand, useApplyField } from "./pickers";
 import { useTask } from "./queries";
 import { ViewTask } from "./ViewTask";
 import { VoiceMemo } from "./VoiceMemo";
+
+const Description = lazy(() => import("./panel/Description"));
 
 const TOUCH_CHIP =
   "max-sm:h-11! max-sm:pr-4 max-sm:pl-3 max-sm:text-body pointer-coarse:h-11!";
@@ -197,8 +202,15 @@ function PanelContent({ task }: { task: TaskDetail }) {
   const timer = useTimer();
   const actions = useTaskActions();
   const apply = useApplyField();
-  // Title and description share one leave guard and its one dialog.
   const text = useTextFields();
+  const description = useRef<() => Promise<boolean>>(null);
+  const finish = async (action: typeof actions.complete) => {
+    if (description.current && !(await description.current())) {
+      toast.error(t("webWiki.deineAenderungenSindNoch"));
+      return;
+    }
+    if (await text.fields.flush("title")) await action(task);
+  };
   const [field, setField] = useState<FieldKind | null>(null);
   const [addOpen, setAddOpen] = useState(false);
   const [addingTag, setAddingTag] = useState(false);
@@ -269,7 +281,7 @@ function PanelContent({ task }: { task: TaskDetail }) {
         ? actions.reject(task)
         : closed
           ? undefined
-          : actions.complete(task),
+          : finish(actions.complete),
     on,
   );
   useShortcut(
@@ -284,7 +296,7 @@ function PanelContent({ task }: { task: TaskDetail }) {
   );
   useShortcut(
     "task.assign",
-    () => (draft ? actions.approve(task) : setField("assignee")),
+    () => (draft ? finish(actions.approve) : setField("assignee")),
     on,
   );
   useShortcut("task.priority", () => setField("priority"), on);
@@ -331,7 +343,7 @@ function PanelContent({ task }: { task: TaskDetail }) {
           label: t("webTasks.approveOpen"),
           icon: <IconCheck size={14} />,
           shortcut: "task.assign",
-          onSelect: () => actions.approve(task),
+          onSelect: () => finish(actions.approve),
         },
         {
           label: t("webTasks.discard"),
@@ -417,7 +429,7 @@ function PanelContent({ task }: { task: TaskDetail }) {
             icon: <StateRing state="done" size={14} />,
             shortcut: "task.done",
             disabled: done || (review && !canApprove),
-            onSelect: () => actions.complete(task),
+            onSelect: () => finish(actions.complete),
           },
           {
             label: t("webTasks.toTrash"),
@@ -557,7 +569,7 @@ function PanelContent({ task }: { task: TaskDetail }) {
               onClick={() =>
                 done
                   ? actions.setStatus(task, "todo", t("webTasks.reopened"))
-                  : actions.complete(task)
+                  : finish(actions.complete)
               }
               className="press -ml-1 grid size-9 shrink-0 place-items-center rounded-full outline-none transition-colors duration-150 focus-visible:outline-solid disabled:opacity-45 hover-fine:enabled:bg-fill-2 max-sm:size-11 pointer-coarse:size-11"
             >
@@ -664,18 +676,15 @@ function PanelContent({ task }: { task: TaskDetail }) {
             }
             className="text-panel font-semibold tracking-[-0.018em] text-balance"
           />
-          <InlineText
-            fields={text.fields}
-            name="body"
-            label={t("webTasks.descriptionLabel")}
-            multiline
-            value={task.body ?? ""}
-            placeholder={t("webTasks.descriptionPlaceholder")}
-            onSave={(body) =>
-              actions.update(task, { body: body || null }, { inline: true })
+          <Suspense
+            fallback={
+              <StoredText className="py-1 text-body text-text-2">
+                {task.body || t("webTasks.descriptionPlaceholder")}
+              </StoredText>
             }
-            className="text-body text-text-2 focus:text-text"
-          />
+          >
+            <Description key={task.id} ref={description} task={task} />
+          </Suspense>
         </div>
         {editingOptions ? (
           <OptionsForm
@@ -746,7 +755,7 @@ function PanelContent({ task }: { task: TaskDetail }) {
               variant="primary"
               shortcut="task.assign"
               className="max-sm:h-11 pointer-coarse:h-11"
-              onClick={() => actions.approve(task)}
+              onClick={() => finish(actions.approve)}
             >
               {t("webTasks.approve")}
             </Button>
@@ -776,7 +785,7 @@ function PanelContent({ task }: { task: TaskDetail }) {
                   size="sm"
                   variant="primary"
                   className="max-sm:h-11 pointer-coarse:h-11"
-                  onClick={() => actions.approve(task)}
+                  onClick={() => finish(actions.approve)}
                 >
                   {t("webTasks.approve")}
                 </Button>

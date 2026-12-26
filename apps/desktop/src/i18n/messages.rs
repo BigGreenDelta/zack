@@ -10662,6 +10662,9 @@ pub fn publish_rules_version<T0: std::fmt::Display>(v_date: T0) -> String { publ
 #[allow(unused_variables)]
 pub fn publish_status_in<T0: std::fmt::Display, T1: std::fmt::Display>(l: Lang, v_names: T0, v_time: T1) -> String { match l { Lang::En => ["Still in draft: changes by ".to_string(), v_names.to_string(), " since ".to_string(), v_time.to_string()].concat(), Lang::De => ["Noch im Entwurf: Änderungen von ".to_string(), v_names.to_string(), " seit ".to_string(), v_time.to_string()].concat() } }
 pub fn publish_status<T0: std::fmt::Display, T1: std::fmt::Display>(v_names: T0, v_time: T1) -> String { publish_status_in(lang(), v_names, v_time) }
+#[allow(unused_variables)]
+pub fn publish_text_status_in<T0: std::fmt::Display, T1: std::fmt::Display>(l: Lang, v_names: T0, v_time: T1) -> String { match l { Lang::En => ["Text still in draft: ".to_string(), v_names.to_string(), " since ".to_string(), v_time.to_string()].concat(), Lang::De => ["Text noch im Entwurf: ".to_string(), v_names.to_string(), " seit ".to_string(), v_time.to_string()].concat() } }
+pub fn publish_text_status<T0: std::fmt::Display, T1: std::fmt::Display>(v_names: T0, v_time: T1) -> String { publish_text_status_in(lang(), v_names, v_time) }
 pub fn push_answered_in(l: Lang) -> &'static str { match l { Lang::En => "Your question was answered", Lang::De => "Deine Frage wurde beantwortet" } }
 pub fn push_answered() -> &'static str { push_answered_in(lang()) }
 pub fn push_approval_in(l: Lang) -> &'static str { match l { Lang::En => "Task awaiting approval", Lang::De => "Aufgabe zur Freigabe" } }
@@ -17864,6 +17867,8 @@ pub fn web_tasks_creating_task_text() -> &'static str { web_tasks_creating_task_
 #[allow(unused_variables)]
 pub fn web_tasks_day_bar_progress_in<T0: std::fmt::Display, T1: std::fmt::Display>(l: Lang, v_done: T0, v_total: T1) -> String { match l { Lang::En => [v_done.to_string(), " of ".to_string(), v_total.to_string(), " done".to_string()].concat(), Lang::De => [v_done.to_string(), " von ".to_string(), v_total.to_string(), " erledigt".to_string()].concat() } }
 pub fn web_tasks_day_bar_progress<T0: std::fmt::Display, T1: std::fmt::Display>(v_done: T0, v_total: T1) -> String { web_tasks_day_bar_progress_in(lang(), v_done, v_total) }
+pub fn web_tasks_description_conflict_in(l: Lang) -> &'static str { match l { Lang::En => "Someone else changed this part of the description.", Lang::De => "Jemand anderes hat diesen Teil der Beschreibung geändert." } }
+pub fn web_tasks_description_conflict() -> &'static str { web_tasks_description_conflict_in(lang()) }
 pub fn web_tasks_description_label_in(l: Lang) -> &'static str { match l { Lang::En => "Description", Lang::De => "Beschreibung" } }
 pub fn web_tasks_description_label() -> &'static str { web_tasks_description_label_in(lang()) }
 pub fn web_tasks_description_placeholder_in(l: Lang) -> &'static str { match l { Lang::En => "A sentence or two about it", Lang::De => "Ein, zwei Sätze dazu" } }
