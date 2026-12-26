@@ -184,3 +184,59 @@ it("does not give the workspace owner another person's personal history", async 
     { agent: "sun", job: "source.voice", state: "done" },
   ]);
 });
+
+it("approves Collaborate only for the connection on the card", async () => {
+  await toggle(member, true);
+  const { db } = database;
+  const clients = ["north", "south"];
+  await db
+    .insert(s.oauthClient)
+    .values(
+      clients.map((clientId) => ({
+        id: clientId,
+        clientId,
+        name: clientId,
+        redirectUris: [],
+      })),
+    );
+  const [north, south] = await db
+    .insert(s.agentConnection)
+    .values(
+      clients.map((clientId) => ({
+        agentId: agent.id,
+        ownerId: member.id,
+        clientId,
+        issuedAt: new Date().toISOString(),
+        scopes: ["zack:read"],
+      })),
+    )
+    .returning();
+  const ask = (connection: string) =>
+    callOp(as(owner), "ai.chore_request", { agent: "sun", connection });
+  const opened = await ask(north.id);
+  expect(await ask(north.id)).toEqual(opened);
+  await expect(ask(south.id)).rejects.toMatchObject({ code: "conflict" });
+  const [card] = await db
+    .select()
+    .from(s.inboxItem)
+    .where(eq(s.inboxItem.id, opened.cardId));
+  expect(card.title).toContain("north");
+  await db
+    .update(s.agentConnection)
+    .set({ revokedAt: new Date().toISOString() })
+    .where(eq(s.agentConnection.id, north.id));
+  await expect(decide(opened.id, true)).rejects.toMatchObject({
+    code: "conflict",
+  });
+  await decide(opened.id, false);
+  await decide((await ask(south.id)).id, true);
+  const rows = await db
+    .select()
+    .from(s.agentConnection)
+    .orderBy(s.agentConnection.clientId);
+  expect(rows.map((r) => r.scopes)).toEqual([
+    ["zack:read"],
+    ["zack:read", "zack:work"],
+  ]);
+  expect((await show()).agents[0].writable).toBe(true);
+});

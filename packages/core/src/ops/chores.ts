@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { t } from "@zack/i18n";
 import { and, eq, sql } from "drizzle-orm";
 import { z } from "zod";
+import { scopesFor } from "../access.ts";
 import { asServer } from "../acl/identity.ts";
 import { inPerson } from "../acl/rights.ts";
 import { candidates, coverage, dashboard } from "../chores/status.ts";
@@ -142,13 +143,40 @@ async function mayRequest(
   if (!gap.person) conflict("Give the person access in Groups first.");
 }
 
+async function workConnection(
+  ctx: RunContext,
+  who: Awaited<ReturnType<typeof candidate>>,
+  id: unknown,
+) {
+  if (typeof id !== "string" || !who.readOnlyConnections.includes(id))
+    conflict("This read-only connection is no longer available.");
+  const [pick] = resultRows(
+    await ctx.db.execute(sql`select 1 from ours_chore_pick where agent_id=${who.id}
+      and (project_id is null or ${process.env.ZACK_ACL === "off" ? sql`true` : sql`acl.may(${who.personId},'project',project_id::text,1)`}) limit 1`),
+  );
+  if (!pick) conflict("Choose a scope the person can see first.");
+  const [row] = await ctx.db
+    .select({ connection: s.agentConnection, name: s.oauthClient.name })
+    .from(s.agentConnection)
+    .innerJoin(
+      s.oauthClient,
+      eq(s.oauthClient.clientId, s.agentConnection.clientId),
+    )
+    .where(eq(s.agentConnection.id, id));
+  return found(row, "Connection");
+}
+
 const request = defineOp({
   name: "ai.chore_request",
   mcp: "code-only",
   kind: "write",
   summary:
-    "Ask an agent's person to turn on shared work or include one project for viewing.",
-  input: z.strictObject({ agent: actorRef, project: projectRef.optional() }),
+    "Ask for opt-in, project viewing or Collaborate on one read-only connection.",
+  input: z.strictObject({
+    agent: actorRef,
+    project: projectRef.optional(),
+    connection: z.uuid().optional(),
+  }),
   async handler(ctx, input) {
     ownerInApp(ctx);
     return asServer(ctx.db, async () => {
@@ -157,8 +185,15 @@ const request = defineOp({
       const project = input.project
         ? await getProject(ctx, input.project)
         : null;
+      if (project && input.connection)
+        validation("Ask for one change at a time.");
+      const work = input.connection
+        ? await workConnection(ctx, who, input.connection)
+        : null;
+      const kind = project ? "view" : work ? "work" : "enable";
       if (project) await mayRequest(ctx, who, project.id);
-      else if (who.enabled) conflict("Workspace chores are already enabled.");
+      else if (!work && who.enabled)
+        conflict("Workspace chores are already enabled.");
       const [open] = await db
         .select()
         .from(choreAccess)
@@ -169,7 +204,15 @@ const request = defineOp({
           ),
         );
       if (open) {
-        if (open.projectId !== (project?.id ?? null))
+        const [card] = await db
+          .select()
+          .from(s.inboxItem)
+          .where(eq(s.inboxItem.id, open.cardId));
+        if (
+          open.kind !== kind ||
+          open.projectId !== (project?.id ?? null) ||
+          (work && card?.meta?.connection !== input.connection)
+        )
           conflict("This agent already has an open request.");
         return { id: open.id, cardId: open.cardId };
       }
@@ -181,25 +224,33 @@ const request = defineOp({
         kind: "notice",
         action: "chore-access",
         projectId: project?.id ?? null,
-        title: project
-          ? t(language, "serverInbox.choresView", {
+        title: work
+          ? t(language, "serverInbox.choresWork", {
               agent: who.agent,
-              project: project.name,
+              connection: [work.name, work.connection.id.slice(0, 8)]
+                .filter(Boolean)
+                .join(" "),
             })
-          : t(language, "serverInbox.choresEnable", { agent: who.agent }),
+          : project
+            ? t(language, "serverInbox.choresView", {
+                agent: who.agent,
+                project: project.name,
+              })
+            : t(language, "serverInbox.choresEnable", { agent: who.agent }),
         meta: {
           kind: "chore_access",
           id,
           agent: who.agent,
           project: project?.slug ?? null,
-          access: project ? "view" : "enable",
+          access: kind,
+          ...(work && { connection: work.connection.id }),
         },
       });
       await db.insert(choreAccess).values({
         id,
         agentId: who.id,
         personId: who.personId,
-        kind: project ? "view" : "enable",
+        kind,
         projectId: project?.id ?? null,
         cardId: card.id,
       });
@@ -229,6 +280,10 @@ const decide = defineOp({
           ),
         );
       if (!ask) conflict("There is no open request for you.");
+      const [card] = await db
+        .select()
+        .from(s.inboxItem)
+        .where(eq(s.inboxItem.id, ask.cardId));
       const state = allow ? ("allowed" as const) : ("declined" as const);
       if (allow) {
         const who = found(
@@ -238,7 +293,18 @@ const decide = defineOp({
           "Agent",
         );
         if (ask.kind === "enable") await setSwitch(ctx, who.id, true);
-        else {
+        else if (ask.kind === "work") {
+          if (!card || card.actorId !== ctx.actor.id || card.meta?.id !== id)
+            conflict("This card no longer applies.");
+          const { connection } = await workConnection(
+            ctx,
+            who,
+            card.meta.connection,
+          );
+          await ctx.audit.update("agent_connection", connection, {
+            scopes: scopesFor("work"),
+          });
+        } else {
           if (!ask.projectId || ask.kind !== "view")
             conflict("This request no longer applies.");
           await mayRequest(ctx, who, ask.projectId);
@@ -266,10 +332,7 @@ const decide = defineOp({
       }
       await db.update(choreAccess).set({ state }).where(eq(choreAccess.id, id));
       ctx.audit.restrictTo([ctx.actor.id]);
-      const [card] = await db
-        .select()
-        .from(s.inboxItem)
-        .where(eq(s.inboxItem.id, ask.cardId));
+
       if (card)
         await ctx.audit.update("inbox_item", card, {
           clearedAt: ctx.now.toISOString(),

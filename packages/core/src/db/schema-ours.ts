@@ -432,7 +432,7 @@ export const choreAccess = pgTable(
     projectId: uuid("project_id").references(() => project.id, {
       onDelete: "cascade",
     }),
-    kind: text("kind", { enum: ["enable", "view", "edit"] }).notNull(),
+    kind: text("kind", { enum: ["enable", "view", "work"] }).notNull(),
     state: text("state", { enum: ["requested", "allowed", "declined"] })
       .notNull()
       .default("requested"),

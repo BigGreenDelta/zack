@@ -16,11 +16,16 @@ export async function candidates(ctx: RunContext) {
     online: boolean;
     pauseUntil: string | null;
     writable: boolean;
+    readOnlyConnections: string[];
   }>(
     await ctx.db.execute(sql`
     select a.id,a.handle agent,a.name,p.handle person,p.id "personId",
       coalesce(c.enabled,false) enabled,c.seen_at "seenAt",c.pause_until "pauseUntil",
       coalesce(${online(ctx.now)},false) online,
+      array(select k.id::text from agent_connection k where k.agent_id=a.id and k.owner_id=p.id
+        and k.revoked_at is null and k.issued_at is not null and k.scopes=array['zack:read']::text[]
+        and (k.expires_at is null or k.expires_at>${ctx.now.toISOString()})
+        order by k.last_used_at desc nulls last,k.id) "readOnlyConnections",
       (exists(select 1 from api_token t where t.actor_id=a.id and t.revoked_at is null
         and not exists(select 1 from ours_token_limit l where l.token_id=t.id))
        or exists(select 1 from agent_connection k where k.agent_id=a.id and k.owner_id=p.id
@@ -75,11 +80,11 @@ export async function dashboard(ctx: RunContext) {
     cardId: string;
   }>(
     await db.execute(sql`
-    select distinct on (r.agent_id,r.project_id) r.id,a.handle agent,p.slug project,r.kind,r.state,r.card_id "cardId"
+    select distinct on (r.agent_id,r.kind,r.project_id) r.id,a.handle agent,p.slug project,r.kind,r.state,r.card_id "cardId"
     from ours_chore_access r join actor a on a.id=r.agent_id left join project p on p.id=r.project_id
     where ${owner} or (r.person_id=${ctx.actor.id} and r.state='requested'
       and (r.project_id is null or ${process.env.ZACK_ACL === "off" ? sql`true` : sql`acl.may(${ctx.actor.id},'project',r.project_id::text,1)`}))
-    order by r.agent_id,r.project_id,r.created_at desc,r.id desc`),
+    order by r.agent_id,r.kind,r.project_id,r.created_at desc,r.id desc`),
   );
   const rows = owner
     ? resultRows<{

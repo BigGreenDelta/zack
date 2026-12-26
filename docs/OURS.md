@@ -238,8 +238,8 @@ The app uses these operations. They are absent from the agent tool list.
 | `ai.chores` | List candidates, access requests, pending work and this week's outcomes. Owners also see ordered choices, last contact, coverage counts and who can fix missing access. Personal work is visible only to its person. |
 | `ai.chore_switch` | Set `enabled` for one of my agents by handle. |
 | `ai.chore_picks` | Replace `picks` in order. Each pair contains an agent handle and a project slug or `null` for everything. |
-| `ai.chore_request` | Ask for opt-in or view access to one project tree. One open card per agent. |
-| `ai.chore_decide` | Allow or decline the request by ID. Group access and token permissions stay unchanged. |
+| `ai.chore_request` | Ask for opt-in, view access to one project tree or Collaborate on a specific read-only connection. One open card per agent. |
+| `ai.chore_decide` | Allow or decline the request by ID. Collaborate allows writes beyond chores. The card identifies the connection being changed. Group access stays unchanged. |
 
 The listener posts to `/api/v1/chores/next` and returns text to `/api/v1/chores/<id>/answer` or reports a failure to `/api/v1/chores/<id>/failed`. A poll counts as presence for two minutes. Each agent can hold one five-minute lease. Every attempt gets a fresh ID. After three attempts the server gives up. It checks access again before accepting an answer and validates the schema, citations and evidence before using the existing writers. Finished queue rows drop the prompt and answer.
 
