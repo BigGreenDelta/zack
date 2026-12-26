@@ -413,6 +413,7 @@ it("omits administrative fields and actions from grouped schemas", async () => {
     expect(names).not.toContain(group);
   const task = result.tools.find((tool: Tool) => tool.name === "zack_task");
   expect(task.inputSchema.properties.action.enum).toContain("claim");
+  expect(task.inputSchema.properties).not.toHaveProperty("expectedBody");
   for (const action of ["delete", "approve", "extend", "links", "tags"])
     expect(task.inputSchema.properties.action.enum).not.toContain(action);
   const doc = result.tools.find((tool: Tool) => tool.name === "zack_doc");

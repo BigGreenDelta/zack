@@ -160,6 +160,16 @@ PostgreSQL itself hides projects from people and agents who may not see them. A 
 - `RowWindow` needs rows of one height, one pixel apart (`gap-px`).
 - The desktop app still reads 500 pages.
 
+## Concurrent edits in the browser
+
+Wiki pages save after a 700 ms pause or about every two seconds during continuous typing. Two people can change different paragraphs at once. If both change the same paragraph, the editor offers `Load new version` and `Keep mine`.
+
+- Import `mergeMarkdown(base, mine, theirs)` from `@zack/core/merge-markdown` on the server or in the browser. It uses the existing Marked lexer. Flat list items can merge separately. Nested lists, callouts, tables and fenced code stay whole. Insertions at the same position put the server text first. Overlaps and ambiguous moves or repetitions return `null`.
+- `apps/web/src/wiki/editor/useSharedMarkdown.tsx` takes an editor, text and version accessors and a write callback. It serializes saves and merges live updates and stale replies, retrying up to four times. `DocPage.tsx` supplies the page operation and handles the title separately. Viewers still send suggestions.
+- `editor/remote.ts` maps selections across remote changes. `applyMarkdown` marks the transaction with `remoteText` and keeps it out of undo history.
+- `task.update` optionally checks the original description (`expectedBody`, including `null`) under the write lock. The task panel still saves on blur without this check. `appFields` in `packages/core/src/tools.ts` keeps the field out of the agent tool list. Task comments have no edit operation.
+- `packages/core/src/typing.ts` groups consecutive guarded browser text saves by one person within ten seconds into one reversible history entry. Another editor or a different change to that record starts a new entry. Each save still reaches live editors.
+
 ## Settings window
 
 The settings are a wide window with a search, a list of sections and one section at a time. Each section has an address, `?settings=<section>`; `?settings=true` opens the window as before, and so does `openSettings()`.
@@ -211,6 +221,32 @@ What we changed in the author's check. The code is in `packages/core/src/ops/upk
 - The model may answer that two pages with similar titles are about different things. Then nobody gets a suggestion, and the pair is asked about again only after one of the pages changed. The answer is kept as `keptApart` in the summary of that night.
 - A new history entry makes a page due again, also when the page itself did not change.
 - The reason of a correction and the names of its sources are in the language of the workspace.
+
+## Shared drafts on the server
+
+The signed-in app can keep one draft beside a page body, a task description or the workspace's rules for agents. The existing browser still saves directly. Titles and checkbox clicks continue to use the normal update operations. Sending a comment publishes it.
+
+| Operation | Input and result |
+| --- | --- |
+| `draft.get` | Give `kind` (`page`, `task` or `rules`) and the record UUID in `id`. Omit the id for rules. Returns `published` and a nullable `draft`. |
+| `draft.save` | Send the new `text` and the exact text it `replaces`. Start with `revision: null`. For later saves send the draft's `id` as `draftId` and its `revision`. A stale edit merges by Markdown block. |
+| `draft.changes` | Returns both texts and changed line ranges. Ambiguous moves or repetitions give a whole-text comparison. |
+| `draft.publish` | Send the revision you read. Also use this when closing a task panel with an open description draft. A changed publication merges first. The write lock covers the revision check, the ordinary text writer and draft removal. |
+| `draft.discard` | Remove just the draft at the given revision. |
+| `draft.ask` | Give your own agent's handle in `agent` and the current revision. It needs Edit. A save or a rebase ends the invitation. Rules stay owner-only. |
+
+Both save and publish can return `status: "clash"` with the current publication and draft. Keep the editor open and retain the unsaved local text. To settle an overlap with the publication, save the chosen text against the current draft and pass the exact published text in `resolveAgainst`. A change since that decision requires another look.
+
+- For a new page, create the title and empty body, then pass `firstPublication: true` on the first save. The author's `doc.draft` belongs to the agent and import review workflow. That workflow puts text in page history and can archive old unverified pages. Shared drafts live entirely in `ours_text_draft` (migration `0009`).
+- Each target has a unique cascading foreign key. The ACL in `acl/install.ts` follows the current record and requires Edit even for reads. Only a signed-in owner may work on rules. The agent's ordinary response contains a notice. For invited reads see [Wiki documents](wiki.md).
+- `ops/drafts.ts` uses `merge-markdown.ts` and the existing page, task and agent rules writers. An applied edit or undo rebases the draft. An overlap preserves the draft and marks the clash. Saving bypasses history and live events. Each changed publication has its own event outside typing groups.
+- `sweep` leaves the last editor one Inbox notice after 24 idle hours. It contains only a public title or task number. A new save, publication, discard or target deletion removes the notice. The live event `inbox.changed` tells that person's open Inbox to look again.
+- A file that is only in a draft opens for whoever may read the draft, and for whoever uploaded it. The rule is `acl.file_visible`. The kind of sign-in counts as for the text, with the same test (`mayReadDrafts` in `ops/draft-read.ts`): a person in the signed-in app, not with an API token, and an agent whose connection may write. The database knows neither that nor any limit for the owner's agents, so the query in `getFile` asks for both. Once published, the file follows the page or task. A file in the published rules for agents is open to everyone.
+- `file.delete` counts the drafts that use the file, also one the caller cannot read, and the published rules for agents. It finds an id in capitals too. If only chat messages use a file, a workspace owner can delete it. The messages stay. With an API token, a file of somebody else that is only in a draft is not found.
+- The nightly upkeep never archives or merges a page with an open draft and proposes no merge for it. An earlier merge proposal waits while the duplicate has a draft. Publishing that draft voids the proposal.
+- Deleting a page, task or project deletes its drafts. The preview and the result name them under `irreversible`: the history never holds a draft's text, so undo restores the published text only. Undoing the creation of a task with an open draft is refused, and an agent cannot delete such a task.
+- Publishing a page that an agent proposed (`doc.draft`) is its review, as `doc.verify` is. The helpers for all this are in `ops/draft-loss.ts`.
+- When merging a release, check the call to `refreshDrafts` in `ops/index.ts`, the agent reads in `ops/draft-read.ts`, the tool catalog limit, `test/text-drafts.test.ts`, `test/draft-files.test.ts` and the route in `apps/web/src/server/draft-files.test.ts`.
 
 ## Our rules for agents
 

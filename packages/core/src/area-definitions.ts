@@ -165,6 +165,7 @@ export const operationNamespaces = {
     "connection",
     "session",
     "docs",
+    "draft",
     "field",
     "file",
     "group",

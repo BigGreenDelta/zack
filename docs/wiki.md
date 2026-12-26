@@ -1,12 +1,18 @@
 # Wiki documents
 
-<!-- operations: doc search file -->
+<!-- operations: doc draft search file -->
 
 Use `search` to match wiki titles and bodies. Use `doc.list` for a project’s
 pages (use limit and offset to page) and `doc.get` with the page slug for its current Markdown. Create a
 page with `doc.create` using a unique lowercase slug. Keep related pages in
 the same project. Link pages with Markdown such as `[Team notes](/wiki/team-notes)`.
 If the requested slug already exists, read it and patch the existing page if it is the intended page. Otherwise choose a distinct slug.
+
+The body is the published text. A draft notice gives its editor and start time.
+Only when your person asks for help through `draft.ask` in the app and you
+have Edit, repeat `doc.get` or `task.get` with `draftHelp` set to true
+(CLI `--draft-help`). The requested revision comes separately in `draftText`.
+Keep it out of shared memory and published edits.
 
 `doc.move` changes the parent, project or order. Pass `before` or `after`
 with a sibling's slug to place a page next to it (it takes that page's

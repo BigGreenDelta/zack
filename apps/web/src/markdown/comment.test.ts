@@ -38,6 +38,13 @@ it("writes page Markdown in the existing comment field", () => {
     "**Ready**\n[See docs](https://example.org)\n\n```ts\na*b < c\n```",
   );
 });
+it("drops an unfinished break without escaping identifiers or changing comment spacing", () => {
+  const text = "**Ready** __init__\n\n\nNext";
+  const doc = storedDocument(text);
+  doc.content?.[0].content?.push({ type: "hardBreak" });
+  expect(commentBody(doc)).toBe(text);
+});
+
 it("keeps pasted lists, tables, links and code as Markdown", () => {
   const text = roundTrip(
     "- one\n- two\n\n| Item | Status |\n| --- | --- |\n| A | **ok** |\n\n[Plan](/wiki/plan)\n\n```\nconst x = 2\n```",

@@ -28,6 +28,7 @@ import { fromMeeting, meetingReference } from "../meetings/visibility.ts";
 import { nearDuplicateSql, pageThresholds } from "../similar.ts";
 import { dayAt, localDateTime, midnight, timezone } from "../time/calendar.ts";
 import type { OpContext, RunContext } from "./define.ts";
+import { openDrafts } from "./draft-loss.ts";
 import { checkText, getProject, getTask, stamp, title } from "./fields.ts";
 import { memoryVisibility } from "./memory-visibility.ts";
 import {
@@ -717,7 +718,9 @@ export async function resolveDocSuggestion(
       )
     )
       conflict(
-        "The page changed after this suggestion was filed. Dismiss it and ask for a new one.",
+        suggestion.mergeDocId
+          ? "The page changed after this merge proposal was filed. Dismiss it, copy what you want to keep by hand, then archive the duplicate."
+          : "The page changed after this suggestion was filed. Dismiss it and ask for a new one.",
       );
     let mergeDuplicate: Doc | null = null;
     if (suggestion.mergeDocId) {
@@ -743,7 +746,11 @@ export async function resolveDocSuggestion(
         : duplicate.updatedAt > suggestion.createdAt;
       if (secondaryChanged)
         conflict(
-          "The duplicate page changed after this merge proposal was filed. This proposal is void — dismiss it and ask for a new one.",
+          "The duplicate page changed after this merge proposal was filed. This proposal is void. Dismiss it, copy what you want to keep to the other page by hand, then archive the duplicate.",
+        );
+      if ((await openDrafts(ctx.db, [duplicate.id])).length)
+        conflict(
+          "The duplicate page has an unpublished draft. Discard it only if you want to accept this merge without it. Publishing the draft voids this proposal. In that case, copy what you want to keep by hand and archive the duplicate.",
         );
       mergeDuplicate = duplicate;
     }

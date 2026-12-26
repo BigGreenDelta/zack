@@ -20,7 +20,7 @@ export async function readAgentRules(db: Db) {
  * Every agent follows this text, so no token changes it, not even one of the
  * owner's: only the app the owner is signed in to.
  */
-function ownerInApp(ctx: RunContext) {
+export function ownerInApp(ctx: RunContext) {
   if (!ownerInPerson(ctx) || (ctx.via !== "ui" && !ctx.app))
     forbidden(
       "Only a workspace owner can see and change the rules for agents here, signed in to Zack.",
@@ -98,7 +98,7 @@ export async function undoAgentRules(
   return id;
 }
 
-const rules = defineOp({
+export const rules = defineOp({
   name: "agent.rules",
   mcp: "code-only",
   summary:
