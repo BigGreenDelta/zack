@@ -15,6 +15,14 @@ it("separates nested list items in excerpts", () => {
   expect(markdownText("1. a\n   1. b\n   2. c")).toBe("1. a\n1. b\n2. c");
 });
 
+it.each([
+  "- Run this:\n  ```\n  bun install\n  ```",
+  "- Run this:\n  > bun install",
+  "> Run this:\n> ```\n> bun install\n> ```",
+])("separates nested code and quotes in %j", (text) => {
+  expect(markdownText(text)).toBe("Run this:\nbun install");
+});
+
 it("decodes escaped text once and leaves code alone", () => {
   expect(markdownText("Array&lt;string&gt; &amp; &quot;ok&quot;")).toBe(
     'Array<string> & "ok"',

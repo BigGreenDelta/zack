@@ -68,6 +68,12 @@ it("prints raw HTML and keeps artifact fences inert", () => {
   expect(markup).toContain("&lt;img");
   expect(markup).toContain("<strong>safe</strong>");
 });
+it("shows inline tags as plain text without code chips", () => {
+  expect(html("Array<string> and <b>x</b>")).toBe(
+    "<p>Array&lt;string&gt; and &lt;b&gt;x&lt;/b&gt;</p>",
+  );
+  expect(html("`Array<string>`")).toContain("<code>Array&lt;string&gt;</code>");
+});
 it("scrolls tables in their own wrapper and flattens previews", () => {
   const source =
     "| Item | Status |\n| --- | --- |\n| **Sync** | [Ready](/tasks) |";
@@ -129,7 +135,7 @@ it("preserves filename markers and spaced backticks without changing code or lin
   expect(html(text)).toBe(`<p>${text}</p>`);
   expect(markdownText(text)).toBe(text);
   const url = "https://example.org/__init__.py";
-  const formatted = html(`__bold__ [source](${url}) ` + "`__main__.py`");
+  const formatted = html(`__bold__ [source](${url}) \`__main__.py\``);
   expect(formatted).toContain("<strong>bold</strong>");
   expect(formatted).toContain(`href="${url}"`);
   expect(formatted).toContain("<code>__main__.py</code>");
