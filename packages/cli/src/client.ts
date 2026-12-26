@@ -16,7 +16,7 @@ import type {
 import { fileTransferMs } from "@zack/core/file-limit";
 import { embeddedVersion } from "./embedded.ts";
 import { mkdir, rename, rm, rmdir, unlink, writeFile } from "./home-fs.ts";
-import { keychainDelete, keychainGet, keychainSet } from "./keychain.ts";
+import { keychainDelete, keychainGet, keychainSet, KeychainUnavailable } from "./keychain.ts";
 import { trustedHttp } from "./trusted-http.ts";
 
 export const directory = join(
@@ -173,6 +173,13 @@ export async function oauthTokens(
   saved: Profile,
   signal?: AbortSignal,
 ): Promise<OAuthTokens | null> {
+  const tokens = await readTokens(saved, signal);
+  if (!tokens && saved.oauth?.store === "keychain")
+    throw new KeychainUnavailable();
+  return tokens;
+}
+
+async function readTokens(saved: Profile, signal?: AbortSignal) {
   const { oauth } = saved;
   if (!oauth) return null;
   if (oauth.store === "file") return oauth.tokens ?? null;
@@ -199,7 +206,7 @@ export async function oauthTokens(
   return (
     own(await keychainGet(account(), signal)) ??
     // Older versions shared a slot across config directories.
-    own(await keychainGet(profile(), signal).catch(() => null))
+    own(await keychainGet(profile(), signal))
   );
 }
 /**
@@ -633,7 +640,7 @@ export async function getCredentials(
   explicitUrl?: string | null,
   deadline?: number,
 ): Promise<Credentials | null> {
-  const load = async () => {
+  const load = async (read = oauthTokens) => {
     const { url, token, connected } = await getConfig(explicitUrl);
     if (!url) return null;
     const origin = normalizeUrl(url);
@@ -643,7 +650,7 @@ export async function getCredentials(
     if (!saved.url || normalizeUrl(saved.url) !== origin || !saved.oauth)
       return null;
     if (saved.oauth.lostAt) throw disconnected(saved.oauth.lostAt);
-    const tokens = await oauthTokens(saved, signal);
+    const tokens = await read(saved, signal);
     signal?.throwIfAborted();
     return { origin, tokens, clientId: saved.oauth.clientId };
   };
@@ -652,7 +659,7 @@ export async function getCredentials(
   // caller only when they do not belong together.
   let loaded =
     deadline === undefined
-      ? await load()
+      ? await load(readTokens)
       : await withProfileLock(load, deadline);
   if (deadline === undefined && loaded?.tokens === null)
     loaded = await withProfileLock(load, signal && Date.now() + 1_000);

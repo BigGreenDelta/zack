@@ -12,7 +12,7 @@ const service = "zack-cli";
 export class KeychainUnavailable extends Error {
   constructor() {
     super(
-      "The system keychain did not hand out Zack's sign-in. Unlock it and try again, or run zack connect for a new one.",
+      "The system keychain is locked or unavailable. Unlock the keyring and try again.",
     );
   }
 }
@@ -86,6 +86,8 @@ export async function keychainSet(
 }
 
 export async function keychainGet(account: string, signal?: AbortSignal) {
+  const timeout = AbortSignal.timeout(5_000);
+  signal = signal ? AbortSignal.any([signal, timeout]) : timeout;
   if (process.platform === "darwin") {
     const result = await run(
       "security",
