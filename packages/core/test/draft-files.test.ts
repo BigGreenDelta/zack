@@ -301,7 +301,7 @@ it("lets an owner delete a chat attachment without revealing the conversation", 
   for (const dryRun of [true, false]) {
     const result = await remove(dryRun);
     expect(result.irreversible).toEqual([
-      "Chat messages will stay, but the file will be gone.",
+      "Chat messages keep their link, but it stops working.",
     ]);
     const output = JSON.stringify(result);
     expect(output).not.toContain(message.id);

@@ -1042,7 +1042,7 @@ const fileDelete = defineOp({
           "This attachment is still used somewhere.",
           "Ask a workspace owner to remove it.",
         );
-      plan.irreversible("Chat messages will stay, but the file will be gone.");
+      plan.irreversible("Chat messages keep their link, but it stops working.");
     }
     plan.add("deleted", "file", [file.name], () =>
       ctx.audit.update("file", file, { deletedAt: stamp(ctx) }),
