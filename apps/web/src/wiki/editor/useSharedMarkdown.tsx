@@ -154,7 +154,10 @@ export function useSharedMarkdown<Row>(options: Options<Row>) {
     }
     const merged = mergeMarkdown(source, mine, text(next));
     if (merged !== null || !recover) return merged;
-    const carry = recover(waiting.current?.row ?? base.current, source, next);
+    // The discard can already be waiting when the next key arrives.
+    const carry =
+      recover(base.current, source, next) ??
+      (waiting.current && recover(waiting.current.row, source, next));
     if (!carry) return null;
     const recovered = carry(mine);
     if (recovered !== null) recovery.current = carry;

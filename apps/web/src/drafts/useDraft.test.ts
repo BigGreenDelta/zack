@@ -43,12 +43,12 @@ afterEach(() => {
   refs.values = [];
 });
 
+function setText(editor: Editor, text: string) {
+  Object.assign(editor.state, { doc: { toJSON: () => parseMarkdown(text) } });
+}
+
 function editing(text: string) {
-  apply.mockImplementation((editor: Editor, value: string) =>
-    Object.assign(editor.state, {
-      doc: { toJSON: () => parseMarkdown(value) },
-    }),
-  );
+  apply.mockImplementation(setText);
   return {
     on() {
       return this;
@@ -57,7 +57,7 @@ function editing(text: string) {
       doc: { toJSON: () => parseMarkdown(text) },
       selection: { $head: { parent: { content: { size: 1 } } } },
     },
-  };
+  } as unknown as Editor;
 }
 
 it.each(["keep", "publish", "discard"])(
@@ -74,14 +74,14 @@ it.each(["keep", "publish", "discard"])(
         target: { kind: "page", id: "page" },
         initial: row,
         value: row,
-        editor: editor as Editor,
+        editor,
       });
     };
     const draft = { text: "Mine", revision: "first", clash: true };
     query.data = { published: "Other", draft };
     const second = render();
-    editor.state.doc = { toJSON: () => parseMarkdown("Mine\n\nAddition") };
-    second.schedule(editor as Editor);
+    setText(editor, "Mine\n\nAddition");
+    second.schedule(editor);
     await vi.advanceTimersByTimeAsync(3000);
     expect(save).not.toHaveBeenCalled();
     const published = action === "publish" ? "Mine" : "Other";
@@ -132,11 +132,11 @@ it.each([
       target: { kind: "page", id: "page" },
       initial,
       value: initial,
-      editor: editor as Editor,
+      editor,
       writeFields: async () => ({ saved: { ...initial, bodyMd: ticked } }),
     });
-    editor.state.doc = { toJSON: () => parseMarkdown(after) };
-    shared.schedule(editor as Editor);
+    setText(editor, after);
+    shared.schedule(editor);
     save.mockResolvedValue({ published: ticked, draft: { text: after } });
     await shared.save();
     expect(save).toHaveBeenCalledWith(
@@ -162,7 +162,7 @@ it("saves an addition on the same line after a remote discard", async () => {
       target: { kind: "page", id: "page" },
       initial: row,
       value: row,
-      editor: editor as Editor,
+      editor,
     });
   };
   const draft = {
@@ -172,10 +172,8 @@ it("saves an addition on the same line after a remote discard", async () => {
   };
   query.data = { published: "First\n\nPrevious", draft };
   const second = render();
-  editor.state.doc = {
-    toJSON: () => parseMarkdown("First earlier later\n\nDraft"),
-  };
-  second.schedule(editor as Editor);
+  setText(editor, "First earlier later\n\nDraft");
+  second.schedule(editor);
   await vi.advanceTimersByTimeAsync(3000);
   expect(save).not.toHaveBeenCalled();
   query.data = { published, draft: null };
@@ -207,7 +205,7 @@ it("keeps a separately edited title when discarding the body", () => {
     target: { kind: "page", id: "page" },
     initial: row,
     value: row,
-    editor: editor as Editor,
+    editor,
     dirty: () => true,
     accept,
   });
@@ -228,7 +226,7 @@ function waitingDraft() {
       target: { kind: "page", id: "page" },
       initial: row,
       value: row,
-      editor: editor as Editor,
+      editor,
     });
   };
   return { editor, render };
@@ -248,8 +246,8 @@ it("keeps the displayed revision for publication but guards saves with the waiti
   expect(await shared.settle()).toBe(true);
   expect(shared.draft.current()?.draft?.revision).toBe("displayed");
   expect(shared.anchors.current.bodyMd).toBe(displayed.text);
-  editor.state.doc = { toJSON: () => parseMarkdown("First earlier\n\nNext") };
-  shared.schedule(editor as Editor);
+  setText(editor, "First earlier\n\nNext");
+  shared.schedule(editor);
   save.mockResolvedValue({
     published: "First",
     draft: { text: "First other\n\nNext", revision: "saved" },
@@ -263,53 +261,53 @@ it("keeps the displayed revision for publication but guards saves with the waiti
     }),
   );
   expect(shared.draft.current()?.draft?.revision).toBe("displayed");
-  apply.mockImplementationOnce((_: Editor, text: string) => {
-    editor.state.doc = { toJSON: () => parseMarkdown(text) };
-  });
+  apply.mockImplementationOnce(setText);
   shared.reset({ bodyMd: "First", updatedAt: "2026-01-01" });
   expect(shared.currentMarkdown()).toBe("First");
   expect(shared.draft.current()).toBeUndefined();
 });
 
-it("keeps typing across a discarded line until it can be redrawn", async () => {
-  const { editor, render } = waitingDraft();
-  query.data = {
-    published: "First",
-    draft: { text: "First earlier", revision: "old" },
-  };
-  const shared = render();
-  apply.mockReturnValue(null);
-  const type = (suffix: string) => {
-    editor.state.doc = {
-      toJSON: () => parseMarkdown(`First earlier ${suffix}`),
-    };
-    shared.schedule(editor as Editor);
-  };
-  type("later");
-  query.data = { published: "First", draft: null };
-  render();
-  save.mockImplementationOnce(async () => {
-    type("later again");
-    return {
+it.each(["before", "after"])(
+  "keeps typing begun %s a discard while the line cannot be redrawn",
+  async (when) => {
+    const { editor, render } = waitingDraft();
+    query.data = {
       published: "First",
-      draft: { text: "First later", revision: "new" },
+      draft: { text: "First earlier", revision: "old" },
     };
-  });
-  await shared.save();
-  save.mockResolvedValue({
-    published: "First",
-    draft: { text: "First later again", revision: "last" },
-  });
-  expect(await shared.settle()).toBe(true);
-  expect(save).toHaveBeenNthCalledWith(
-    1,
-    "draft.save",
-    expect.objectContaining({ revision: null, text: "First later" }),
-  );
-  expect(save).toHaveBeenNthCalledWith(
-    2,
-    "draft.save",
-    expect.objectContaining({ revision: "new", text: "First later again" }),
-  );
-  expect(shared.blocked.current).toBe(false);
-});
+    const shared = render();
+    apply.mockReturnValue(null);
+    const type = (suffix: string) => {
+      setText(editor, `First earlier ${suffix}`);
+      shared.schedule(editor);
+    };
+    if (when === "before") type("later");
+    query.data = { published: "First", draft: null };
+    render();
+    if (when === "after") type("later");
+    save.mockImplementationOnce(async () => {
+      type("later again");
+      return {
+        published: "First",
+        draft: { text: "First later", revision: "new" },
+      };
+    });
+    await shared.save();
+    save.mockResolvedValue({
+      published: "First",
+      draft: { text: "First later again", revision: "last" },
+    });
+    expect(await shared.settle()).toBe(true);
+    expect(save).toHaveBeenNthCalledWith(
+      1,
+      "draft.save",
+      expect.objectContaining({ revision: null, text: "First later" }),
+    );
+    expect(save).toHaveBeenNthCalledWith(
+      2,
+      "draft.save",
+      expect.objectContaining({ revision: "new", text: "First later again" }),
+    );
+    expect(shared.blocked.current).toBe(false);
+  },
+);
