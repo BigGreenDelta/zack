@@ -12,7 +12,7 @@ import {
 import { alias } from "drizzle-orm/pg-core";
 import { z } from "zod";
 import { requireAccess } from "./access.ts";
-import { actAs } from "./acl/identity.ts";
+import { actAs, asServer } from "./acl/identity.ts";
 import { isAreaOn } from "./areas.ts";
 import { type Db, deferredTransaction } from "./db/index.ts";
 import {
@@ -28,6 +28,7 @@ import {
 import { forbidden, found, validation } from "./errors.ts";
 import { liveMeeting, meetingVisible } from "./meetings/visibility.ts";
 import type { OpContext } from "./ops/define.ts";
+import { refreshContact } from "./ops/drafts.ts";
 import {
   date,
   datetime,
@@ -478,6 +479,10 @@ export async function updateCrmContact(
       .update(contact)
       .set({ ...values, ownerId, updatedAt: now })
       .where(eq(contact.id, row.id));
+    if (values.notes !== undefined)
+      await asServer(db, () =>
+        refreshContact(db, row.id, values.notes ?? null),
+      );
     await setNextStep(tx, row.id, { nextStep, nextStepOn });
     return one(db, row.id);
   });

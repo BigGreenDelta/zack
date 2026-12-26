@@ -522,7 +522,7 @@ const ideaTextFields = [
   "notesMd",
 ] as const;
 
-const ideaUpdate = defineOp({
+export const ideaUpdate = defineOp({
   name: "idea.update",
   summary: "Edit an idea. Agent edits to approved text become suggestions.",
   kind: "write",
