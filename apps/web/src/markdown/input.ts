@@ -1,4 +1,10 @@
-import { type AnyExtension, InputRule, type JSONContent } from "@tiptap/core";
+import {
+  type AnyExtension,
+  InputRule,
+  type JSONContent,
+  type MarkdownParseHelpers,
+  type MarkdownToken,
+} from "@tiptap/core";
 import type { MarkdownManager } from "@tiptap/markdown";
 import { commentMarked, markdownBlocks } from "@zack/core/markdown-text";
 
@@ -10,7 +16,7 @@ export const commentParser = () =>
 export function bareLink(mark: JSONContent, text = "") {
   if (mark.type !== "link" || mark.attrs?.title || !text) return false;
   const [block] = markdownBlocks(text);
-  const link = block?.type === "paragraph" && block.tokens[0];
+  const link = block?.type === "paragraph" && block.tokens?.[0];
   return (
     link &&
     link.type === "link" &&
@@ -56,7 +62,7 @@ export function commentInput(extension: AnyExtension): AnyExtension {
   if (extension.name === "orderedList")
     return extension.extend({
       markdownTokenizer: null as never,
-      parseMarkdown(token, helpers) {
+      parseMarkdown(token: MarkdownToken, helpers: MarkdownParseHelpers) {
         if (!token.ordered) return [];
         return helpers.createNode(
           "orderedList",
