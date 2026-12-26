@@ -1,0 +1,70 @@
+const assert = require("node:assert/strict");
+const { chromium } = require(process.env.PW ?? "playwright");
+
+async function main() {
+  const origin = process.env.BETTER_AUTH_URL || "http://localhost:4310";
+  assert.match(new URL(origin).hostname, /^(localhost|127\.0\.0\.1)$/);
+  const email = process.env.ZACK_SMOKE_EMAIL || "toni@example.test";
+  const otp = process.env.ZACK_DEV_OTP;
+  assert.ok(otp, "Set the local server's ZACK_DEV_OTP.");
+  const browser = await chromium.launch();
+  try {
+    const page = await browser.newPage({ locale: "en-GB" });
+    const post = async (path, data) => {
+      const response = await page.request.post(origin + path, {
+        headers: { origin },
+        data,
+      });
+      assert.ok(response.ok(), path);
+      return (await response.json()).data;
+    };
+    await post("/api/auth/email-otp/send-verification-otp", {
+      email,
+      type: "sign-in",
+    });
+    await post("/api/auth/sign-in/email-otp", { email, otp });
+    const op = (name, data) => post(`/api/v1/op/${name}`, data);
+    const { num: id } = await op("task.create", { title: "Meeting" });
+    const comment = await op("comment.add", { id, text: "Monday" });
+    await page.goto(`${origin}/inbox?t=${id}`);
+    const thread = page.locator("section[aria-labelledby=comments-heading]");
+    const button = (name) => page.getByRole("button", { name, exact: true });
+    const edit = thread.locator(".tiptap");
+    const composer = page.locator("#task-composer");
+    const keepTyping = async (box, text) => {
+      await page.locator(".tiptap:focus").waitFor();
+      assert.ok(await box.evaluate((el) => el === document.activeElement));
+      await page.keyboard.type(" and bring notes");
+      assert.equal(await box.innerText(), text + " and bring notes");
+    };
+    await thread.getByRole("button", { name: "Edit", exact: true }).click();
+    await edit.fill("Monday at noon");
+    await page.route("**/comment.edit", (route) => route.abort(), { times: 1 });
+    await button("Save").click();
+    await thread.getByRole("alert").waitFor();
+    await keepTyping(edit, "Monday at noon");
+
+    await op("comment.edit", {
+      id: comment.id,
+      replaces: comment.body,
+      editedAt: null,
+      text: "Tuesday",
+    });
+    await page.keyboard.press("Control+Enter");
+    await thread.getByRole("alert").filter({ hasText: "Tuesday" }).waitFor();
+    await keepTyping(edit, "Monday at noon and bring notes");
+
+    await composer.fill("New reply");
+    await page.route("**/comment.add", (route) => route.abort());
+    await button("Send").click();
+    await page.locator("p[role=alert]").waitFor();
+    await keepTyping(composer, "New reply");
+  } finally {
+    await browser.close();
+  }
+}
+
+main().catch((error) => {
+  console.error(error);
+  process.exitCode = 1;
+});

@@ -158,7 +158,7 @@ export default function CommentEditor({
     if (!body) return;
     if (edit) {
       setSaving(true);
-      editor.setEditable(false);
+      editor.setEditable(false, false);
       try {
         await send(body);
       } catch (failure) {
@@ -167,7 +167,9 @@ export default function CommentEditor({
           failure instanceof ApiError && failure.details?.commentConflict;
         if (changed) setConflict(changed);
         else setError(errorText(failure, language));
-        editor.setEditable(true);
+        // A synthetic update would immediately clear the failure message.
+        editor.setEditable(true, false);
+        editor.commands.focus();
         setSaving(false);
       }
       return;
@@ -184,6 +186,7 @@ export default function CommentEditor({
           updateSelection: false,
         });
       setError(errorText(failure, language));
+      editor.commands.focus();
     }
   }
 
