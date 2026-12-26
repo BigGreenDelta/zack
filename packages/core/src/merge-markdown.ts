@@ -1,4 +1,4 @@
-import { Marked } from "marked";
+import { Marked, type Tokens } from "marked";
 
 // The same GFM lexer used by wikiLinks and the editor, without a DOM.
 const reader = new Marked({ gfm: true });
@@ -76,18 +76,19 @@ function blocks(source: string) {
       gap += token.raw;
       continue;
     }
-    const raw = token.raw.replace(/\n+$/, "");
-    // Only split flat, single-line items. Continuations, nested lists and
-    // indented code belong to their enclosing list.
-    const lines = raw.split("\n");
-    const item =
-      token.type === "list" &&
-      lines.every((line) => /^(?:[-+*]|\d+[.)])(?:\s|$)/.test(line));
-    for (const text of item ? lines : [raw]) {
+    // Use the lexer's top-level item boundaries. A hard break, continuation
+    // or nested list belongs to its item, not to the other items in the list.
+    const item = token.type === "list";
+    const parts = item ? (token as Tokens.List).items : [token];
+    let at = 0;
+    for (const part of parts) {
+      const raw = part === parts.at(-1) ? token.raw.slice(at) : part.raw;
+      if (!token.raw.startsWith(raw, at)) return null;
+      at += raw.length;
+      const text = raw.replace(part === parts.at(-1) ? /\n+$/ : /\n$/, "");
       result.push({ text, gap, item });
-      gap = "\n";
+      gap = raw.slice(text.length);
     }
-    gap = token.raw.slice(raw.length);
   }
   return { list: result, leading: result[0]?.gap ?? "", trailing: gap };
 }
@@ -110,7 +111,11 @@ function edits(base: Block[], next: Block[]) {
       return add.flatMap((block, i) => {
         const old = base[from + i];
         // A round trip can trim the last item while editing another one.
-        if (old.item && block.item && old.text.trimEnd() === block.text)
+        if (
+          old.item &&
+          block.item &&
+          old.text.replace(/ +$/, "") === block.text
+        )
           return [];
         return [{ from: from + i, to: from + i + 1, add: [block] }];
       });
@@ -146,10 +151,13 @@ export function mergeMarkdown(
       })
     : right;
 
-  // Stable sort puts both insertions before a replacement at their boundary,
-  // with the server's insertion first. Never guess at partial overlaps.
+  // Keep a continuation (e.g. the next list item) against its preceding
+  // block. Otherwise use server-first order for simultaneous insertions.
   const sorted = [...incoming, ...left].sort(
-    (a, b) => a.from - b.from || a.to - b.to,
+    (a, b) =>
+      a.from - b.from ||
+      a.to - b.to ||
+      Number(b.add[0]?.gap === "\n") - Number(a.add[0]?.gap === "\n"),
   );
   const output: Block[] = [];
   let at = 0;
@@ -190,8 +198,8 @@ export function mergeMarkdown(
     output
       .map((block, i) => {
         if (!i) return block.text;
-        const gap = block.item && output[i - 1].item ? "\n" : "\n\n";
-        return (block.gap || gap) + block.text;
+        if (block.item && output[i - 1].item) return `\n${block.text}`;
+        return (block.gap || "\n\n") + block.text;
       })
       .join("") +
     trailing;

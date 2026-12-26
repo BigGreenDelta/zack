@@ -43,6 +43,25 @@ describe("mergeMarkdown", () => {
     ],
     ["1. a\n2. b", "1. A\n2. b", "1. a\n2. B", "1. A\n2. B"],
     ["- a\n  - b", "- A\n  - b", "- a\n  - B", null],
+    [
+      "- a\n- Mid\n- c",
+      "- A\n- Mid\n- c",
+      "- a\n- Mid\\\n\n- c",
+      "- A\n- Mid\\\n\n- c",
+    ],
+    [
+      "- a\n- Mid\n- c",
+      "- A\n- Mid\n- c",
+      "- a\n- Mid\\\ntyped\n- c",
+      "- A\n- Mid\\\ntyped\n- c",
+    ],
+    [
+      "- a\n- b\n  - c",
+      "- A\n- b\n  - c",
+      "- a\n- b\n  - C",
+      "- A\n- b\n  - C",
+    ],
+    ["- a|end", "- a\n- typed|end", "- a|new|end", "- a\n- typed|new|end"],
   ])("%s with %s and %s", (base, mine, theirs, want) => {
     const read = (s: string) => join(s.split("|"));
     expect(mergeMarkdown(read(base), read(mine), read(theirs))).toBe(
