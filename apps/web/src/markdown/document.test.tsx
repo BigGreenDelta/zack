@@ -2,6 +2,7 @@ import { markdownText } from "@zack/core/markdown-text";
 import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it } from "vitest";
 import { textOf } from "../wiki/editor/nodes";
+import { commentBody, pastedComment } from "./comment";
 import { storedDocument } from "./document";
 import { renderStored } from "./StaticText";
 
@@ -135,8 +136,45 @@ it("preserves filename markers and spaced backticks without changing code or lin
   expect(html(text)).toBe(`<p>${text}</p>`);
   expect(markdownText(text)).toBe(text);
   const url = "https://example.org/__init__.py";
-  const formatted = html(`__bold__ [source](${url}) \`__main__.py\``);
-  expect(formatted).toContain("<strong>bold</strong>");
+  const formatted = html(`__two words__ [source](${url}) \`__main__.py\``);
+  expect(formatted).toContain("<strong>two words</strong>");
   expect(formatted).toContain(`href="${url}"`);
   expect(formatted).toContain("<code>__main__.py</code>");
+});
+
+it.each([
+  "- __init__.py\n- __main__.py",
+  "1. __init__.py\n2. app.py",
+  "> __init__.py is empty\nok",
+  "Files\n\n- src/__init__.py",
+  "# __init__.py",
+  "**see __init__.py**",
+  "| a | b |\n|---|---|\n| __init__.py | <anna@example.org> |",
+  "[__init__.py](https://example.org/__init__.py) __init__.py",
+  "- a\n  ```\n  __init__.py\n  ```\n- __init__.py",
+])("preserves filenames when posting and pasting %j", (source) => {
+  const names = (text: string) => text.match(/__\w+__\.py/g);
+  const expected = names(source.replace(/\]\(.*?\)/g, "]"));
+  const stored = commentBody({
+    type: "doc",
+    content: pastedComment(source, ""),
+  });
+  for (const body of [source, stored]) {
+    expect(names(html(body).replace(/<[^>]*>/g, ""))).toEqual(expected);
+    expect(names(markdownText(body))).toEqual(expected);
+  }
+});
+
+it("keeps pasted identifiers literal beside intentional bold text", () => {
+  const source = 'if __name__ == "__main__":\n    return __item_2__';
+  const stored = commentBody({
+    type: "doc",
+    content: pastedComment(source, ""),
+  });
+  expect(stored).toBe(source);
+  expect(markdownText(stored)).toBe(source);
+  expect(html(stored)).toContain("__item_2__");
+  expect(html("__name__ __two words__ **bold**")).toBe(
+    "<p>__name__ <strong>two words</strong> <strong>bold</strong></p>",
+  );
 });

@@ -121,6 +121,12 @@ it.each([
   "from __init__.py and __main__.py",
   "some__name__more",
   "__name__more",
+  "__name__",
+  "the __init__ method",
+  "__tests__/foo.test.ts",
+  "__foo_bar2__ next",
+  "__Größe__ next",
+  'if __name__ == "__main__":',
 ])("keeps plain input literal: %s", (text) => {
   const doc = type(text);
   expect(doc.content?.[0].content).toEqual([{ type: "text", text }]);
@@ -142,7 +148,7 @@ it.each(["**", "__", "*", "_", "~~", "==", "`"])(
 
 it.each([
   ["**bold**", "bold", "**bold**"],
-  ["__bold__", "bold", "**bold**"],
+  ["__two words__", "bold", "**two words**"],
   ["*em*", "italic", "*em*"],
   ["_em_", "italic", "*em*"],
   ["~~strike~~", "strike", "~~strike~~"],
@@ -154,4 +160,15 @@ it.each([
   expect(commentBody(doc)).toBe(`${stored} next`);
   const atEnd = storedDocument(commentBody(type(source)));
   expect(atEnd.content?.[0].content?.[0].marks?.[0].type).toBe(mark);
+});
+
+it.each([
+  "![shot](https://example.org/a.png) see",
+  "before ![shot](https://example.org/a.png) after",
+])("keeps typed image syntax and following text in %s", (text) => {
+  const doc = type(text);
+  expect(textOf(doc)).toBe(text);
+  const body = commentBody(doc);
+  expect(textOf(storedDocument(body))).toBe(text);
+  expect(markdownText(body)).toBe(text);
 });

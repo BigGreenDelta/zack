@@ -4,32 +4,60 @@ const reader = new Marked({ gfm: true });
 
 // Protect only complete inline tokens. A filename inside a link target
 // or a backtick inside a longer code fence must stay untouched.
-function literalMarkers(token: Token) {
-  if (token.type !== "paragraph") return token.raw;
-  const { tokens } = token as Tokens.Paragraph;
-  const text = tokens
-    .map(({ type, raw }, i) => {
-      if (type === "link" && /^<[^\s<>:@]+@[^\s<>]+>$/.test(raw))
-        return `\\${raw}`;
-      if (
-        type === "strong" &&
-        raw.startsWith("__") &&
-        /^\.[\p{L}\p{N}_]/u.test(tokens[i + 1]?.raw ?? "")
+function literalMarkers(raw: string, children: Token[]) {
+  let at = 0;
+  function visit(tokens: Token[]) {
+    for (const token of tokens) {
+      if (token.type === "list") {
+        visit((token as Tokens.List).items);
+        continue;
+      }
+      if (token.type === "table") {
+        const { header, rows } = token as Tokens.Table;
+        for (const cell of [header, ...rows].flat()) visit(cell.tokens);
+        continue;
+      }
+      let next = token.raw;
+      if (token.type === "link" && /^<[^\s<>:@]+@[^\s<>]+>$/.test(next))
+        next = `\\${next}`;
+      else if (token.type === "strong" && /^__[\p{L}\p{N}_]+__$/u.test(next))
+        next = next.replaceAll("_", "\\_");
+      else if (
+        token.type === "codespan" &&
+        /^`[^`]*`$/.test(next) &&
+        /^`\s|\s`$/.test(next)
       )
-        return raw.replaceAll("_", "\\_");
-      if (type === "codespan" && /^`[^`]*`$/.test(raw) && /^`\s|\s`$/.test(raw))
-        return raw.replaceAll("`", "\\`");
-      return raw;
-    })
-    .join("");
-  return text + token.raw.slice(token.text.length);
+        next = next.replaceAll("`", "\\`");
+      else if (token.type === "link") next = literalMarkers(next, token.tokens);
+      else if ("tokens" in token && token.tokens?.length) {
+        visit(token.tokens);
+        continue;
+      }
+      const start = raw.indexOf(token.raw, at);
+      if (start < 0) {
+        // Nested code loses its indentation, so step over it line by line.
+        for (const line of token.raw.split("\n")) {
+          const found = raw.indexOf(line, at);
+          if (found >= 0) at = found + line.length;
+        }
+        continue;
+      }
+      if (next !== token.raw)
+        raw = raw.slice(0, start) + next + raw.slice(start + token.raw.length);
+      at = start + next.length;
+    }
+  }
+  visit(children);
+  return raw;
 }
 
 /** Keep the raw lines for spacing. Never run the HTML renderer. */
 export function markdownBlocks(source: string) {
   let tokens = reader.lexer(source);
-  if (/__\.|\s`|`\s|<[^\s<>:@]+@/.test(source)) {
-    const protectedSource = tokens.map(literalMarkers).join("");
+  if (/__|\s`|`\s|<[^\s<>:@]+@/.test(source)) {
+    const protectedSource = tokens
+      .map((block) => literalMarkers(block.raw, [block]))
+      .join("");
     if (protectedSource !== source) {
       source = protectedSource;
       tokens = reader.lexer(source);
