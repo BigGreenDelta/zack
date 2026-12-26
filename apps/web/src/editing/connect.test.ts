@@ -2,6 +2,7 @@ import { Editor } from "@tiptap/core";
 import { Plugin, TextSelection } from "@tiptap/pm/state";
 import { afterEach, expect, it, vi } from "vitest";
 import { documentExtensions, parseMarkdown } from "../wiki/editor/extensions";
+import { remoteTransaction } from "../wiki/editor/remote";
 import { connect, type Location } from "./connect";
 
 class Stream {
@@ -141,6 +142,30 @@ it("does not redirect blocked typing into the next paragraph when a blank disapp
   expect(badge()).toMatchObject({ pos: 5, locked: true });
   editor.view.dispatch(editor.state.tr.insertText("x"));
   expect(editor.state.doc.eq(next)).toBe(true);
+});
+
+it("keeps a reader locked when text and a blank change before the cursor packet", async () => {
+  const { editor, writer, base, badge, session } = page(
+    "Top\n\nMiddle\n\nEnd\n\n&nbsp;",
+  );
+  editor.view.dispatch(
+    editor.state.tr.setSelection(TextSelection.create(editor.state.doc, 12)),
+  );
+  writer("1");
+  const bodyMd = "Top\n\nMiddle!\n\nEnd";
+  const next = editor.schema.nodeFromJSON(parseMarkdown(bodyMd));
+  const tr = remoteTransaction(editor.state, next, true, base.bodyMd);
+  if (!tr) throw new Error("Reader update deferred");
+  editor.view.dispatch(tr);
+  base.bodyMd = bodyMd;
+  base.updatedAt = "2";
+  await Promise.resolve();
+  expect(badge()).toMatchObject({ pos: 5, locked: true });
+  editor.view.dispatch(editor.state.tr.insertText("x"));
+  expect(editor.state.doc.eq(next)).toBe(true);
+  writer("2");
+  expect(badge()).toMatchObject({ pos: 5, locked: true });
+  session.close();
 });
 
 it("drops a held lock and cursor when a discard shortens the document before an appended edit", async () => {

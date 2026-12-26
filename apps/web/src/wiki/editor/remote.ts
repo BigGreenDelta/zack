@@ -222,6 +222,16 @@ export function applyBlocks(tr: Transaction, next: Node) {
           continue;
         // For a single changed paragraph keep the finer inline diff.
         if (!offset && ranges.length === 1) return false;
+        // Another edit (even just a disappearing blank line) must not
+        // replace the paragraph edges used to map a reader's lock.
+        if (list.isTextblock && list.sameMarkup(updated)) {
+          tr.replaceWith(
+            positions[from] + 1,
+            positions[to] - 1,
+            updated.content,
+          );
+          continue;
+        }
       }
       tr.replaceWith(
         positions[from],
