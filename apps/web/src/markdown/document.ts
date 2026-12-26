@@ -1,6 +1,7 @@
 import type { JSONContent } from "@tiptap/core";
 import { MarkdownManager } from "@tiptap/markdown";
 import { markdownBlocks } from "@zack/core/markdown-text";
+import { restoreListSpace } from "@zack/core/merge-markdown";
 import {
   documentExtensions,
   parseMarkdown,
@@ -52,6 +53,7 @@ export function readStored(source: string) {
   const tokens = /^ {0,3}<details[\s>]/im.test(source)
     ? reader.instance.lexer(source.replace(/\r\n?/g, "\n"))
     : markdownBlocks(source);
+  restoreListSpace(tokens, source.replace(/\r\n?/g, "\n"));
   const definitions = tokens
     .filter((t) => t.type === "def")
     .map((t) => t.raw.trimEnd())

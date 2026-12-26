@@ -218,3 +218,27 @@ it("keeps an inserted divider outside a multiline HTML block", () => {
   expect(read(saved).child(2).type.name).toBe("horizontalRule");
   expect(descriptionBody(saved, next)).toBe(saved);
 });
+
+it.each(["\n", "\n\nMore"])(
+  "retains the last empty checkbox before %j",
+  (suffix) => {
+    const source = "- [ ] one\n- [ ] two";
+    const next = read(`${source}\n- [ ] ${suffix}`);
+    expect(next.firstChild?.type.name).toBe("taskList");
+    expect(next.firstChild?.childCount).toBe(3);
+    expect(next.firstChild?.lastChild?.textContent).toBe("");
+    expect(descriptionBody(source + suffix, next)).toBe(
+      `${source}\n- [ ] ${suffix}`,
+    );
+  },
+);
+
+it.each(["- Last\n- two", "1. Last\n2. two"])(
+  "keeps an unfinished first item in %j",
+  (source) => {
+    const doc = read(source);
+    const next = EditorState.create({ doc }).tr.split(3, 2).doc;
+    const saved = descriptionBody(source, next);
+    expect(read(saved).eq(next), saved).toBe(true);
+  },
+);
