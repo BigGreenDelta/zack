@@ -396,9 +396,30 @@ describe("runDrop: each operation calls its action with these arguments", () => 
     toBacklog: vi.fn(async () => undefined),
     release: vi.fn(async () => undefined),
     assign: vi.fn(async () => undefined),
+    run: vi.fn(async () => undefined),
     update: vi.fn(async () => undefined),
     complete: vi.fn(async () => undefined),
     setStatus: vi.fn(async () => undefined),
+  });
+
+  it("only writes the grouping field and keeps other values while saving", async () => {
+    const card = task({ customFields: { Epic: "Old", Size: 3 } });
+    const fake = actions();
+    const result = dropVerdict(
+      card,
+      { kind: "choice", field: "Epic", value: null, label: "No Epic" },
+      who,
+    );
+    if (!result || !("op" in result) || result.op.op !== "choice")
+      throw new Error("Expected a move");
+    await runDrop(fake, card, result.op, { t, projectName: () => "" });
+    expect(fake.run).toHaveBeenCalledWith({
+      task: card,
+      name: "task.update",
+      input: { id: 7, customFields: { Epic: null } },
+      patch: { customFields: { Epic: null, Size: 3 } },
+      undoLabel: 'fields.movedGroup{"name":"No Epic"}',
+    });
   });
 
   it.each<[Exclude<DropOp, { op: "side" }>, string, unknown[]]>([
@@ -518,4 +539,42 @@ it("uses the project placement runner for disjoint sets and checks every member 
   move(11, 12);
   expect(send).toHaveBeenCalledTimes(2);
   await flush();
+});
+
+it("moves a selection as one undoable field batch, skipping unchanged tasks", async () => {
+  const steps: unknown[] = [];
+  const send = vi.fn(async (jobs: import("./batch").TaskJob[]) => {
+    steps.push(...jobs.map((job) => job.step()).filter(Boolean));
+    return [10, 11];
+  });
+  const { drop, target } = board(send);
+  const tasks = [
+    task({ customFields: { Epic: "Launch" } }),
+    task({ num: 10 }),
+    task({ num: 11, customFields: { epic: "Design" } }),
+  ];
+  drop(
+    tasks[0],
+    [
+      target({
+        kind: "choice",
+        field: "Epic",
+        value: "Launch",
+        label: "Launch",
+      }),
+    ],
+    tasks,
+  );
+  await flush();
+  expect(send).toHaveBeenCalledOnce();
+  expect(steps).toEqual([
+    {
+      name: "task.update",
+      input: { id: 10, customFields: { Epic: "Launch" } },
+    },
+    {
+      name: "task.update",
+      input: { id: 11, customFields: { epic: "Launch" } },
+    },
+  ]);
 });

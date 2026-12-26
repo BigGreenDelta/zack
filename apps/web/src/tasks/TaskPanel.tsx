@@ -70,6 +70,7 @@ import {
   daysLeft,
   dueLabel,
   expiryPhrase,
+  showsSides,
   type TaskDetail,
   taskId,
 } from "./model";
@@ -233,7 +234,7 @@ function PanelContent({ task }: { task: TaskDetail }) {
   const tracked = task.time.seconds > 0;
   const canTime = !!timer && (myTimer || (!!task.project && !draft && !closed));
   const showProject = !!project;
-  const showSide = project?.tier === "produkt" && !!task.side;
+  const showSide = showsSides(project) && !!task.side;
   const showPlan = !draft && !closed && !!task.plannedOn;
   const showDue = !!task.dueOn;
   const showPriority = task.priority !== "mid";
@@ -253,7 +254,7 @@ function PanelContent({ task }: { task: TaskDetail }) {
     (!draft && !closed && !showPlan) ||
     !showDue ||
     !showProject ||
-    (project?.tier === "produkt" && !showSide) ||
+    (showsSides(project) && !showSide) ||
     !showPriority ||
     !showWeight;
   const expiring =
@@ -1031,7 +1032,7 @@ function PanelContent({ task }: { task: TaskDetail }) {
                       onClick={() => setField("project")}
                     />
                   )}
-                  {project?.tier === "produkt" && !showSide && (
+                  {showsSides(project) && !showSide && (
                     <AddMenuItem
                       icon={<IconFolder size={14} />}
                       label={t("webTasks.sideEllipsis")}

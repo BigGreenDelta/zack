@@ -31,6 +31,8 @@ import { SelectionContext, useTaskSelection } from "./useTaskSelection";
 export type TaskSection = {
   id: string;
   label?: string;
+  header?: ReactNode;
+  wrapRow?: (row: ReactNode) => ReactNode;
   tasks: TaskCard[];
   /** `needs`: these wait for you, and the heading says so. */
   tone?: "needs";
@@ -43,11 +45,18 @@ type Item =
       type: "header";
       key: string;
       label: string;
+      header?: ReactNode;
       count: number;
       tone?: TaskSection["tone"];
       fold?: TaskSection["fold"];
     }
-  | { type: "task"; key: string; task: TaskCard; leaving: boolean };
+  | {
+      type: "task";
+      key: string;
+      task: TaskCard;
+      leaving: boolean;
+      wrapRow?: TaskSection["wrapRow"];
+    };
 
 /** Lists longer than this render only the visible rows. */
 const VIRTUAL_FROM = 150;
@@ -61,6 +70,7 @@ function flatten(sections: TaskSection[], ghosts: Map<number, Ghost>) {
       key: String(task.num),
       task,
       leaving: false,
+      wrapRow: section.wrapRow,
     }));
     for (const ghost of ghosts.values()) {
       if (ghost.section !== section.id) continue;
@@ -77,12 +87,13 @@ function flatten(sections: TaskSection[], ghosts: Map<number, Ghost>) {
         leaving: true,
       });
     }
-    if (!rows.length && !section.fold?.count) continue;
+    if (!rows.length && !section.fold?.count && !section.header) continue;
     if (section.label)
       items.push({
         type: "header",
         key: `h-${section.id}`,
         label: section.label,
+        header: section.header,
         count: section.fold?.count ?? section.tasks.length,
         tone: section.tone,
         fold: section.fold,
@@ -113,6 +124,7 @@ export function TaskList({
   footer,
   rowActions,
   rowMenuItem,
+  sectionMenu,
   drag = {},
   placeholder,
   selectNum,
@@ -133,6 +145,9 @@ export function TaskList({
   /** Extra controls per row (see `TaskRow` `actions`). */
   rowActions?: (task: TaskCard) => ReactNode;
   rowMenuItem?: (task: TaskCard) => MenuEntry | undefined;
+  sectionMenu?: (
+    tasks: TaskCard[],
+  ) => Exclude<MenuEntry, "separator"> | undefined;
   /**
    * Rows are mouse drag sources unless `false`; touch on a row is swipe and
    * the long-press menu. `hideSource` leaves a gap where the page shows a
@@ -445,6 +460,7 @@ export function TaskList({
     },
     keyboard,
     selectionKey,
+    sectionMenu,
   );
   if (!items.length)
     return (
@@ -475,7 +491,7 @@ export function TaskList({
             : undefined
       : undefined;
 
-  const render = (item: Item) =>
+  const renderItem = (item: Item) =>
     item.type === "header" ? (
       <h2
         data-group={item.key.slice(2)}
@@ -554,13 +570,19 @@ export function TaskList({
             <TaskRowMenu
               task={item.task}
               onOpen={onOpen}
-              extra={rowMenuItem?.(item.task)}
+              extra={sectionMenu?.([item.task]) ?? rowMenuItem?.(item.task)}
             />
           )
         }
       />
     );
 
+  const render = (item: Item) =>
+    item.type === "header" && item.header
+      ? item.header
+      : item.type === "task" && item.wrapRow
+        ? item.wrapRow(renderItem(item))
+        : renderItem(item);
   const content = (
     <div
       role="listbox"

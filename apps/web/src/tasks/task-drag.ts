@@ -45,6 +45,7 @@ export type DragTask = Pick<
   | "plannedOn"
   | "side"
   | "weight"
+  | "customFields"
 >;
 
 type BoardStatus = "backlog" | "todo" | "doing" | "review" | "done";
@@ -56,6 +57,7 @@ export type TaskDrop =
   | { kind: "project"; slug: string; name: string }
   | { kind: "person"; handle: string; name: string; agent: boolean }
   | { kind: "status"; status: BoardStatus; label: string }
+  | { kind: "choice"; field: string; value: string | null; label: string }
   | { kind: "side"; side: Side; newestFirst?: boolean };
 
 export type DropOp =
@@ -70,6 +72,7 @@ export type DropOp =
       status: Exclude<BoardStatus, "done">;
       label: string;
     }
+  | { op: "choice"; field: string; value: string | null; label: string }
   | { op: "side"; side: Side };
 
 type Reason =
@@ -161,6 +164,21 @@ export function dropVerdict(
       return {
         op: { op: "status", status: target.status, label: target.label },
       };
+    case "choice": {
+      const { field, value, label } = target;
+      const name =
+        Object.keys(task.customFields ?? {}).find(
+          (key) => key.toLowerCase() === field.toLowerCase(),
+        ) ?? field;
+      const current = task.customFields?.[name] ?? null;
+      if (
+        current === value ||
+        (typeof current === "string" &&
+          current.toLowerCase() === value?.toLowerCase())
+      )
+        return null;
+      return { op: { op: "choice", field: name, value, label } };
+    }
     case "side":
       if ((task.side ?? "produkt") === target.side) return null;
       return { op: { op: "side", side: target.side } };
@@ -192,6 +210,7 @@ type DropActions = Pick<
   | "toBacklog"
   | "release"
   | "assign"
+  | "run"
   | "update"
   | "complete"
   | "setStatus"
@@ -227,6 +246,14 @@ export function runDrop(
           }),
         },
       );
+    case "choice":
+      return actions.run({
+        task,
+        name: "task.update",
+        input: { id: task.num, customFields: { [op.field]: op.value } },
+        patch: { customFields: { ...task.customFields, [op.field]: op.value } },
+        undoLabel: t("fields.movedGroup", { name: op.label }),
+      });
     case "complete":
       return actions.complete(task);
     case "status":
@@ -321,6 +348,11 @@ function land(
               return { name: "todo.plan", input: { id, on: op.on } };
             case "project":
               return { name: "task.update", input: { id, project: op.slug } };
+            case "choice":
+              return {
+                name: "task.update",
+                input: { id, customFields: { [op.field]: op.value } },
+              };
             case "side":
               return { name: "task.update", input: { id, side: op.side } };
             case "backlog":
@@ -716,6 +748,8 @@ export function hintText(
       return t("webTasks.backToPinboard");
     case "person":
       return t("taskDrag.assignTo", { name: target.name });
+    case "choice":
+      return t("taskDrag.moveTo", { name: target.label });
     case "project":
       return t("taskDrag.moveTo", { name: target.name });
     case "status":
