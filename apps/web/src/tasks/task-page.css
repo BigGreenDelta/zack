@@ -1,3 +1,12 @@
+/* An open keyboard leaves no room for the desks. */
+@media (width < 48rem) and (height < 600px) {
+  :root[data-desks][data-design="glass"]:has(.task-page) {
+    --dock: 0px;
+  }
+  :root[data-design="glass"]:has(.task-page) .desks {
+    display: none;
+  }
+}
 @media (width < 48rem) {
   #workspace > div:has(> main .task-page),
   #main:has(.task-page) {
