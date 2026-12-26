@@ -1,5 +1,7 @@
 import { getSchema } from "@tiptap/core";
-import { EditorState } from "@tiptap/pm/state";
+import { joinBackward } from "@tiptap/pm/commands";
+import { splitListItem } from "@tiptap/pm/schema-list";
+import { EditorState, TextSelection } from "@tiptap/pm/state";
 import { expect, it } from "vitest";
 import { documentExtensions } from "../wiki/editor/extensions";
 import { descriptionBody } from "./description";
@@ -8,12 +10,16 @@ import { storedDocument } from "./document";
 const schema = getSchema(documentExtensions());
 const read = (text: string) => schema.nodeFromJSON(storedDocument(text));
 
-it("keeps every other byte and reads back the edited document on both saves", () => {
+function random() {
   let seed = Number(process.env.DESCRIPTION_SEED ?? 47);
-  const pick = <T>(values: T[]) => {
+  return <T>(values: T[]) => {
     seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
     return values[Math.floor((seed * values.length) / 2 ** 32)];
   };
+}
+
+it("keeps every other byte and reads back the edited document on both saves", () => {
+  const pick = random();
   let serial = 0;
   function line() {
     const value = pick([
@@ -93,5 +99,63 @@ it("keeps every other byte and reads back the edited document on both saves", ()
     expect(saved, source).toBe(expected);
     expect(read(saved).eq(edited), saved).toBe(true);
     expect(descriptionBody(saved, edited), source).toBe(saved);
+  }
+});
+
+it("keeps untouched items across Enter, removal, Backspace and paste", () => {
+  const pick = random();
+  for (let i = 0; i < Number(process.env.DESCRIPTION_CASES ?? 320); i++) {
+    const sign = pick(["*", "+", "-", "1.", "3)", "- [ ]", "* [ ]"]);
+    const marker = (n: number) => (sign === "3)" ? `${3 + n})` : sign);
+    const eol = pick(["\n", "\r\n"]);
+    const item = (n: number) =>
+      marker(n).replace("[ ]", pick(["[X]", "[ ]"])) +
+      pick([" ", "  "]) +
+      pick(["_keep_", "A &amp; B", "**bold**", "foo*.ts"]) +
+      n;
+    const lines = [
+      item(0),
+      `${marker(1)} Before`,
+      `${marker(2)} Target`,
+      item(3),
+    ];
+    const source = lines.join(eol);
+    const doc = read(source);
+    const list = doc.child(0);
+    const at = doc.resolve(1).posAtIndex(2);
+    const action = pick(["enter", "delete", "backspace", "paste"]);
+    const pos = at + 2 + (action === "backspace" ? 0 : "Target".length);
+    let state = EditorState.create({
+      doc,
+      selection: TextSelection.create(doc, pos),
+    });
+    if (action === "enter") {
+      splitListItem(list.child(2).type)(state, (tr) => {
+        state = state.apply(tr);
+      });
+      state = state.apply(state.tr.insertText("added"));
+      lines.splice(3, 0, `${marker(3)} added`);
+    } else if (action === "delete") {
+      state = state.apply(state.tr.delete(at, at + list.child(2).nodeSize));
+      lines.splice(2, 1);
+    } else if (action === "backspace") {
+      joinBackward(state, (tr) => {
+        state = state.apply(tr);
+      });
+      expect(state.doc.child(0).childCount).toBe(3);
+    } else {
+      const pasted = read("**pasted** text");
+      state = state.apply(
+        state.tr.replaceSelection(pasted.slice(1, pasted.content.size - 1)),
+      );
+      lines[2] += "**pasted** text";
+    }
+    const saved = descriptionBody(source, state.doc);
+    if (action === "backspace") {
+      expect(saved.split(eol).at(0)).toBe(lines[0]);
+      expect(saved.split(eol).at(-1)).toBe(lines[3]);
+    } else expect(saved, `${action} ${source}`).toBe(lines.join(eol));
+    expect(read(saved).eq(state.doc), `${action} ${saved}`).toBe(true);
+    expect(descriptionBody(saved, state.doc), source).toBe(saved);
   }
 });
