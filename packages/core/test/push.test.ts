@@ -387,3 +387,38 @@ it("notifies the colleague who re-asked with identical options when the creator 
     );
   }
 });
+
+it("pushes a new idea comment mention only once across edits", async () => {
+  const author = { ...context(jonas), via: "ui" as const };
+  const device = await callOp(
+    context(toni),
+    "push.subscribe",
+    subscription("Idea reader"),
+  );
+  const idea = await callOp(author, "idea.create", { title: "Workshop" });
+  const row = await callOp(author, "idea.comment.add", {
+    id: idea.num,
+    text: "Monday",
+  });
+  const edit = await callOp(author, "idea.comment.edit", {
+    id: row.id,
+    replaces: row.body,
+    editedAt: null,
+    text: `Monday @${toni.handle}`,
+  });
+  await callOp(author, "idea.comment.edit", {
+    id: row.id,
+    replaces: edit.body,
+    editedAt: edit.editedAt,
+    text: `Tuesday @${toni.handle}`,
+  });
+  const delivered = (await notifications()).filter(
+    (m) => m.device === "Idea reader",
+  );
+  expect(delivered).toHaveLength(1);
+  expect(delivered[0].payload.notification).toMatchObject({
+    title: "You were mentioned",
+    navigate: `https://zack.example.test/ideas/I-${idea.num}`,
+  });
+  await callOp(context(toni), "push.unsubscribe", { id: device.id });
+});

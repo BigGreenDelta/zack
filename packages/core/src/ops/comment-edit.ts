@@ -108,6 +108,12 @@ async function mentionPeople(
       ),
     );
   const idea = typeof parent === "string";
+  const details = idea
+    ? await ctx.db.query.idea.findFirst({
+        columns: { num: true, title: true },
+        where: eq(s.idea.id, parent),
+      })
+    : undefined;
   for (const person of people) {
     if (
       person.id === ctx.actor.id ||
@@ -127,14 +133,18 @@ async function mentionPeople(
       ),
     });
     if (prior) continue;
-    if (idea)
-      await ctx.audit.insert("inbox_item", {
+    if (idea) {
+      if (!details) continue;
+      const { notifyIdeaInbox } = await import("./ideas.ts");
+      await notifyIdeaInbox(ctx, {
         kind: "mention",
         actorId: person.id,
         ideaId: parent,
+        ideaNum: details.num,
+        ideaTitle: details.title,
         ideaCommentId: id,
       });
-    else await notify(ctx, parent, "mention", person.id, id);
+    } else await notify(ctx, parent, "mention", person.id, id);
   }
 }
 

@@ -240,7 +240,12 @@ function oneOrMany<T extends z.ZodType>(item: T, max?: number) {
 export async function notifyIdeaInbox(
   ctx: RunContext,
   params: {
-    kind: "experiment_due" | "idea_revisit" | "idea_draft" | "idea_suggestion";
+    kind:
+      | "experiment_due"
+      | "idea_revisit"
+      | "idea_draft"
+      | "idea_suggestion"
+      | "mention";
     actorId: string | null;
     ideaId: string;
     ideaNum: number;
@@ -255,6 +260,7 @@ export async function notifyIdeaInbox(
   const initiator = params.initiatorId ?? ctx.actor.id;
   if (push && params.actorId !== initiator) {
     const titles = {
+      mention: "push.mention",
       experiment_due: "push.experimentDue",
       idea_revisit: "push.ideaRevisitShort",
       idea_draft: "push.ideaDraftShort",
