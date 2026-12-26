@@ -1526,13 +1526,19 @@ const update = defineOp({
   summary: "Edit a task or suggest text/side edits.",
   kind: "write",
   positional: ["id"],
-  input: z.strictObject({ ...details, title: title.optional(), id }),
+  input: z.strictObject({
+    ...details,
+    title: title.optional(),
+    id,
+    expectedBody: z.string().nullable().optional(),
+  }),
   async handler(
     ctx,
     {
       id,
       title,
       body,
+      expectedBody,
       project,
       side,
       options,
@@ -1568,6 +1574,14 @@ const update = defineOp({
     if (title === task.title) title = undefined;
     // An emptied body is null, never an empty string that reads as text.
     if (body != null && !body.trim()) body = null;
+    // getTask ran under the operation's transaction-wide write lock.
+    if (
+      body !== undefined &&
+      body !== task.body &&
+      expectedBody !== undefined &&
+      expectedBody !== task.body
+    )
+      conflict("The task description changed since it was read.");
     if (body === task.body) body = undefined;
     const change: Partial<typeof s.task.$inferInsert> = { ...fields };
     let suggestedSide: NonNullable<Task["side"]> | undefined;

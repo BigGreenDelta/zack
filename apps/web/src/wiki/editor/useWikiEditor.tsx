@@ -28,6 +28,7 @@ import {
 import { CodeBlockView } from "./CodeBlockView";
 import { documentExtensions, parseMarkdown, WikiCodeBlock } from "./extensions";
 import { allowedHref } from "./nodes";
+import { remoteTransaction } from "./remote";
 import { LinkPicker, type PickItem, SlashCommand } from "./SlashMenu";
 import { insertFiles, pickFiles } from "./uploads";
 import { viewExtensions } from "./views";
@@ -84,22 +85,21 @@ export function StaticDoc({ markdown }: { markdown: string }) {
  * Applies a newer server version in place: only the changed range is
  * replaced, so the cursor, scroll and undo history of the reader stay.
  */
-export function applyMarkdown(editor: Editor, markdown: string) {
-  const next = editor.schema.nodeFromJSON(parseMarkdown(markdown));
-  const current = editor.state.doc;
-  const start = current.content.findDiffStart(next.content);
-  if (start === null) return false;
-  const end = current.content.findDiffEnd(next.content);
-  let endA = end?.a ?? current.content.size;
-  let endB = end?.b ?? next.content.size;
-  const overlap = start - Math.min(endA, endB);
-  if (overlap > 0) {
-    endA += overlap;
-    endB += overlap;
-  }
-  const tr = editor.state.tr.replace(start, endA, next.slice(start, endB));
-  tr.setMeta("addToHistory", false);
-  tr.setMeta("preventUpdate", true);
+export function applyMarkdown(
+  editor: Editor,
+  markdown: string,
+  keepMine = false,
+  original?: string,
+) {
+  const parsed = editor.schema.nodeFromJSON(parseMarkdown(markdown));
+  const tr = remoteTransaction(
+    editor.state,
+    parsed,
+    keepMine && editor.isFocused,
+    original,
+  );
+  if (!tr) return null;
+  if (!tr.docChanged) return false;
   editor.view.dispatch(tr);
   return true;
 }

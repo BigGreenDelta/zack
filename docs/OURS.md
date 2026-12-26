@@ -160,6 +160,16 @@ PostgreSQL itself hides projects from people and agents who may not see them. A 
 - `RowWindow` needs rows of one height, one pixel apart (`gap-px`).
 - The desktop app still reads 500 pages.
 
+## Concurrent edits in the browser
+
+Wiki pages save after a 700 ms pause or about every two seconds during continuous typing. Two people can change different paragraphs at once. If both change the same paragraph, the editor offers `Load new version` and `Keep mine`.
+
+- Import `mergeMarkdown(base, mine, theirs)` from `@zack/core/merge-markdown` on the server or in the browser. It uses the existing Marked lexer. Flat list items can merge separately. Nested lists, callouts, tables and fenced code stay whole. Insertions at the same position put the server text first. Overlaps and ambiguous moves or repetitions return `null`.
+- `apps/web/src/wiki/editor/useSharedMarkdown.tsx` takes an editor, text and version accessors and a write callback. It serializes saves and merges live updates and stale replies, retrying up to four times. `DocPage.tsx` supplies the page operation and handles the title separately. Viewers still send suggestions.
+- `editor/remote.ts` maps selections across remote changes. `applyMarkdown` marks the transaction with `remoteText` and keeps it out of undo history.
+- `task.update` optionally checks the original description (`expectedBody`, including `null`) under the write lock. The task panel still saves on blur without this check. `appFields` in `packages/core/src/tools.ts` keeps the field out of the agent tool list. Task comments have no edit operation.
+- `packages/core/src/typing.ts` groups consecutive guarded browser text saves by one person within ten seconds into one reversible history entry. Another editor or a different change to that record starts a new entry. Each save still reaches live editors.
+
 ## Settings window
 
 The settings are a wide window with a search, a list of sections and one section at a time. Each section has an address, `?settings=<section>`; `?settings=true` opens the window as before, and so does `openSettings()`.
