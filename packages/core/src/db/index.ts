@@ -8,7 +8,7 @@ import { installAcl, rebuildAcl, uninstallAcl } from "../acl/install.ts";
 import { type DispatchDeadline, remainingTime } from "../deadline.ts";
 import { OpError } from "../errors.ts";
 import { installBuiltInPlaybooks } from "../ops/playbooks-install.ts";
-import { backfillCommentEdits, oursMigrations, upToDate } from "./ours.ts";
+import { oursMigrations, upToDate } from "./ours.ts";
 import * as schema from "./schema.ts";
 
 export type Db = PgDatabase<PgQueryResultHKT, typeof schema>;
@@ -34,7 +34,6 @@ export function createDb(url: string) {
       const lockDb = drizzle(connection);
       try {
         await lockDb.execute(sql`select pg_advisory_lock(60217001)`);
-        await backfillCommentEdits(db, folder);
         if (await upToDate(db, folder)) await rebuildAcl(db);
         else {
           await uninstallAcl(db);
