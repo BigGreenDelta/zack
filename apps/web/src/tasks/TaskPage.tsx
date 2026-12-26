@@ -19,7 +19,7 @@ export function TaskPage({ taskRef }: { taskRef: string }) {
     );
   return (
     <FullPage.Provider value>
-      <article className="task-page relative mx-auto flex min-w-0 flex-col tabular-nums wrap-anywhere md:h-full [&_button]:touch-manipulation">
+      <article className="task-page relative mx-auto flex min-w-0 flex-col tabular-nums wrap-anywhere h-full [&_button]:touch-manipulation">
         <PanelBody key={num} num={num} />
       </article>
     </FullPage.Provider>

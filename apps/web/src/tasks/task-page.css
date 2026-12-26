@@ -1,3 +1,10 @@
+@media (width < 48rem) {
+  #workspace > div:has(> main .task-page),
+  #main:has(.task-page) {
+    height: 100%;
+    min-height: 0;
+  }
+}
 .task-page {
   container-type: inline-size;
   max-width: 1160px;
