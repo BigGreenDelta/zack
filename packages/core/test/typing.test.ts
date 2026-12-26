@@ -38,7 +38,7 @@ it("keeps one reversible revision for a stretch of browser typing, with live upd
       assignee: agent.handle,
     });
     const slug = "route";
-    let page = await callOp(ctx, "doc.create", {
+    let { updatedAt } = await callOp(ctx, "doc.create", {
       slug,
       title: "Trip",
       bodyMd: "a",
@@ -60,11 +60,11 @@ it("keeps one reversible revision for a stretch of browser typing, with live upd
         body: `${body}b`,
       });
       body += "b";
-      page = await callOp(ctx, "doc.update", {
+      ({ updatedAt } = await callOp(ctx, "doc.update", {
         slug,
-        expectedUpdatedAt: page.updatedAt,
+        expectedUpdatedAt: updatedAt,
         bodyMd: body,
-      });
+      }));
     }
     expect(heard.filter((event) => event.op === "doc.update")).toHaveLength(10);
     expect(heard.filter((event) => event.op === "task.update")).toHaveLength(
