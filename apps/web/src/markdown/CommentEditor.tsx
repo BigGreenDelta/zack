@@ -2,7 +2,7 @@ import { FileHandler } from "@tiptap/extension-file-handler";
 import { Placeholder } from "@tiptap/extensions";
 import { EditorContent, useEditor } from "@tiptap/react";
 import type { ErrorDetails } from "@zack/core";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useLanguage, useT } from "../i18n";
 import { ApiError, errorText } from "../lib/api";
 import { DictateButton, insertDictation } from "../tasks/Dictate";
@@ -32,6 +32,7 @@ import {
 import "./text.css";
 
 export default function CommentEditor({
+  fields,
   id,
   placeholder,
   send,
@@ -141,12 +142,15 @@ export default function CommentEditor({
     return initial && editor?.state.doc.eq(editor.schema.nodeFromJSON(initial));
   }
 
+  function dirty() {
+    if (!editor || editor.isDestroyed) return false;
+    return edit ? !!edit.drafts.length || !unchanged() : !editor.isEmpty;
+  }
+
+  useEffect(() => fields?.comment(edit ? "edit" : "reply", dirty));
+
   function cancel() {
-    if (
-      !saving &&
-      ((!edit?.drafts.length && unchanged()) ||
-        window.confirm(t("webTasks.discardComment")))
-    )
+    if (!saving && (!dirty() || window.confirm(t("webTasks.discardComment"))))
       edit?.cancel();
   }
 

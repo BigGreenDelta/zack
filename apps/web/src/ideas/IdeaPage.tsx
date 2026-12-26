@@ -6,6 +6,7 @@ import { CommentBox } from "../markdown/CommentBox";
 import { StoredText } from "../markdown/StoredText";
 import { useCommentEdit } from "../markdown/useCommentEdit";
 import { useActors, useMe } from "../shell/data";
+import { useTextFields } from "../tasks/panel/Editors";
 import { PageColumn } from "../shell/PageHeader";
 import { useOpenTask } from "../shell/shell-state";
 import { statusKey } from "../tasks/labels";
@@ -91,7 +92,8 @@ export function IdeaPage({ idea }: { idea: IdeaDetail }) {
     idea.suggestedNextStep,
     language,
   );
-  const editComment = useCommentEdit("idea");
+  const text = useTextFields();
+  const editComment = useCommentEdit("idea", text.fields);
   const me = useMe();
   const actors = useActors();
   const openTask = useOpenTask();
@@ -305,6 +307,7 @@ export function IdeaPage({ idea }: { idea: IdeaDetail }) {
 
   return (
     <PageColumn wide>
+      {text.dialog}
       {/* The title where every page has it (see shell/PageHeader). */}
       <div className="pt-[30px] max-md:pt-5">
         <Textarea
@@ -1438,6 +1441,7 @@ export function IdeaPage({ idea }: { idea: IdeaDetail }) {
             )}
 
             <CommentBox
+              fields={text.fields}
               key={idea.num}
               placeholder={t("webIdeas.kommentarSchreiben")}
               send={(text) => run("idea.comment.add", { id: idea.num, text })}

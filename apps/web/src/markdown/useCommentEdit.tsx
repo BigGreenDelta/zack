@@ -2,6 +2,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { useLanguage, useT } from "../i18n";
 import { op, opKey } from "../lib/api";
+import type { TextFields } from "../tasks/panel/Editors";
 import { CommentBox } from "./CommentBox";
 
 type Comment = {
@@ -11,7 +12,7 @@ type Comment = {
   canEdit: boolean;
 };
 
-export function useCommentEdit(kind: "task" | "idea") {
+export function useCommentEdit(kind: "task" | "idea", fields?: TextFields) {
   const client = useQueryClient();
   const language = useLanguage();
   const t = useT();
@@ -20,6 +21,15 @@ export function useCommentEdit(kind: "task" | "idea") {
     null,
   );
   const cancel = () => setBase(null);
+  function hide() {
+    if (
+      fields?.editingComment() &&
+      !window.confirm(t("webTasks.discardComment"))
+    )
+      return false;
+    cancel();
+    return true;
+  }
   function actions(comment: Comment, writable = true) {
     const time =
       comment.editedAt &&
@@ -54,6 +64,7 @@ export function useCommentEdit(kind: "task" | "idea") {
     if (base?.id !== comment.id) return null;
     return (
       <CommentBox
+        fields={fields}
         key={`${base.id}:${base.editedAt}`}
         placeholder={t("webTasks.writeComment")}
         edit={{
@@ -85,5 +96,5 @@ export function useCommentEdit(kind: "task" | "idea") {
       />
     );
   }
-  return { actions, editor };
+  return { actions, editor, id: base?.id, hide };
 }

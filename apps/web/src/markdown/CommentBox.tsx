@@ -1,8 +1,10 @@
 import { lazy, Suspense } from "react";
+import type { TextFields } from "../tasks/panel/Editors";
 
 const Editor = lazy(() => import("./CommentEditor"));
 
 export type CommentProps = {
+  fields?: TextFields;
   id?: string;
   placeholder: string;
   edit?: {

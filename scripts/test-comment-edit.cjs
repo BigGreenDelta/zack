@@ -59,6 +59,21 @@ async function main() {
     await button("Send").click();
     await page.locator("p[role=alert]").waitFor();
     await keepTyping(composer, "New reply");
+
+    const stay = button("Stay and keep the text");
+    for (const name of ["Cancel", "Save"]) {
+      await button(name).focus();
+      await page.keyboard.press("Escape");
+      await stay.click();
+      assert.match(await edit.innerText(), /Monday at noon/);
+    }
+    await page
+      .getByRole("dialog")
+      .getByRole("button", { name: "Close", exact: true })
+      .first()
+      .click();
+    await stay.click();
+    assert.match(await composer.innerText(), /New reply/);
   } finally {
     await browser.close();
   }
