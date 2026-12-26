@@ -1039,8 +1039,8 @@ const fileDelete = defineOp({
     if (inChat) {
       if (ctx.actor.role !== "owner")
         conflict(
-          "Chat messages still use this attachment.",
-          "A workspace owner can delete it.",
+          "This attachment is still used somewhere.",
+          "Ask a workspace owner to remove it.",
         );
       plan.irreversible("Chat messages will stay, but the file will be gone.");
     }

@@ -254,24 +254,39 @@ it("finds uppercase file ids in tasks, comments and timeline entries", async () 
   });
 });
 
-it("lets only an owner delete a chat attachment without revealing the conversation", async () => {
+async function chatAttachment(sender: Actor, recipient: Actor) {
   const file = await upload(person);
   const [message] = await database.db
     .insert(s.relayMessage)
     .values({
-      senderId: person.id,
-      recipientId: pip.id,
-      channel: `dm:${[person.id, pip.id].sort().join(":")}`,
+      senderId: sender.id,
+      recipientId: recipient.id,
+      channel: `dm:${[sender.id, recipient.id].sort().join(":")}`,
       body: `Private sketch /api/v1/files/${file.id.toUpperCase()}`,
     })
     .returning();
-  await expect(
-    callOp(as(person), "file.delete", { id: file.id }),
-  ).rejects.toMatchObject({
-    code: "conflict",
-    message: "Chat messages still use this attachment.",
-    hint: "A workspace owner can delete it.",
-  });
+  return { file, message };
+}
+
+it("gives the uploader the same refusal inside and outside the chat", async () => {
+  for (const [sender, recipient] of [
+    [person, pip],
+    [owner, bee],
+  ]) {
+    const { file } = await chatAttachment(sender, recipient);
+    for (const dryRun of [true, false])
+      await expect(
+        callOp(as(person), "file.delete", { id: file.id, dryRun }),
+      ).rejects.toMatchObject({
+        code: "conflict",
+        message: "This attachment is still used somewhere.",
+        hint: "Ask a workspace owner to remove it.",
+      });
+  }
+});
+
+it("lets an owner delete a chat attachment without revealing the conversation", async () => {
+  const { file, message } = await chatAttachment(person, pip);
   const remove = (dryRun: boolean) =>
     callOp(as(owner), "file.delete", { id: file.id, dryRun });
   await page("chat-sketch", file.text);
