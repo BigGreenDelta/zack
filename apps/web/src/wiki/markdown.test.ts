@@ -196,6 +196,12 @@ describe("wiki markdown: an edit rewrites only the blocks it touched", () => {
     expect(writeBack(agent, doc)).toBe(agent);
   });
 
+  it("keeps an empty task in a list before another paragraph", () => {
+    const original = "Top\n\n- [ ] first\n- [ ] \n\nEnd";
+    const edited = original.replace("End", "Last");
+    expect(writeBack(original, parseMarkdown(edited))).toBe(edited);
+  });
+
   it("keeps a space typed at the end of someone else's list", () => {
     const original = "Top\n\n- in progress ";
     expect(writeBack(original, parseMarkdown("New\n\n- in progress"))).toBe(

@@ -44,6 +44,16 @@ export function restoreListSpace(
   tokens: { type: string; raw: string }[],
   source: string,
 ) {
+  // Inside a page the lexer puts the last item's spaces in the gap
+  // before the next block. A task marker needs that space to stay a task.
+  for (let i = 1; i < tokens.length; i++) {
+    if (tokens[i - 1].type !== "list" || tokens[i].type !== "space") continue;
+    const spaces = tokens[i].raw.match(/^ +/)?.[0];
+    if (spaces) {
+      tokens[i - 1].raw += spaces;
+      tokens[i].raw = tokens[i].raw.slice(spaces.length);
+    }
+  }
   const last = tokens.at(-1);
   if (
     last?.type === "list" &&
@@ -51,9 +61,7 @@ export function restoreListSpace(
     last.raw.endsWith("\n")
   ) {
     last.raw = `${last.raw.slice(0, -1)} `;
-    return " ";
   }
-  return "";
 }
 
 type Block = { text: string; gap: string; item: boolean };
@@ -74,7 +82,7 @@ function blocks(source: string) {
     const lines = raw.split("\n");
     const item =
       token.type === "list" &&
-      lines.every((line) => /^(?:[-+*]|\d+[.)])\s/.test(line));
+      lines.every((line) => /^(?:[-+*]|\d+[.)])(?:\s|$)/.test(line));
     for (const text of item ? lines : [raw]) {
       result.push({ text, gap, item });
       gap = "\n";
@@ -99,11 +107,13 @@ function edits(base: Block[], next: Block[]) {
         add: [],
       }));
     if (to - from === add.length)
-      return add.map((block, i) => ({
-        from: from + i,
-        to: from + i + 1,
-        add: [block],
-      }));
+      return add.flatMap((block, i) => {
+        const old = base[from + i];
+        // A round trip can trim the last item while editing another one.
+        if (old.item && block.item && old.text.trimEnd() === block.text)
+          return [];
+        return [{ from: from + i, to: from + i + 1, add: [block] }];
+      });
     return [{ from, to, add }];
   });
 }

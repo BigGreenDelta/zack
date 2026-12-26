@@ -33,6 +33,14 @@ describe("mergeMarkdown", () => {
     ["- a\n- b", "- A\n- b", "- a\n- B", "- A\n- B"],
     ["a|b", "a|b|- one\n- ", "A|b", "A|b|- one\n- "],
     ["a|- b", "A|- b", "a|- b ", "A|- b "],
+    ["- a\n- b|end", "- a\n- b\n-|end", "- A\n- b|end", "- A\n- b\n-|end"],
+    ["- a\n- b |end", "- a\n- b x|end", "- A\n- b|end", "- A\n- b x|end"],
+    [
+      "- [ ] a|end",
+      "- [ ] a\n- [ ] |end",
+      "- [x] a|end",
+      "- [x] a\n- [ ] |end",
+    ],
     ["1. a\n2. b", "1. A\n2. b", "1. a\n2. B", "1. A\n2. B"],
     ["- a\n  - b", "- A\n  - b", "- a\n  - B", null],
   ])("%s with %s and %s", (base, mine, theirs, want) => {

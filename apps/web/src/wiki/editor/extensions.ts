@@ -412,16 +412,26 @@ export function writeBack(original: string, json: JSONContent): string {
   const target = parseMarkdown(fresh);
   const schema = documentSchema();
   const tokens = markdown().instance.lexer(original);
-  const listSpace = restoreListSpace(tokens, original);
+  restoreListSpace(tokens, original);
   if (tokens.map((token) => token.raw).join("") !== original) return fresh;
-  const pieces: { start: number; end: number; blocks: number }[] = [];
+  const pieces: {
+    start: number;
+    end: number;
+    blocks: number;
+    list: boolean;
+  }[] = [];
   let at = 0;
   for (const token of tokens) {
     const start = at;
     at += token.raw.length;
     // Definitions show nothing; every other block is one node.
     if (token.type !== "space")
-      pieces.push({ start, end: at, blocks: token.type === "def" ? 0 : 1 });
+      pieces.push({
+        start,
+        end: at,
+        blocks: token.type === "def" ? 0 : 1,
+        list: token.type === "list",
+      });
   }
   /** The stored text of pieces `from` to `to`, with its own spacing. */
   const written = (from: number, to: number) =>
@@ -429,7 +439,7 @@ export function writeBack(original: string, json: JSONContent): string {
       ? original
           .slice(pieces[from].start, pieces[to - 1].end)
           .replace(/^\n+/, "")
-          .trimEnd() + (to === pieces.length ? listSpace : "")
+          .replace(pieces[to - 1].list ? /\n+$/ : /\s+$/, "")
       : "";
   const before = schema.nodeFromJSON(parseMarkdown(original));
   const after = schema.nodeFromJSON(target);
