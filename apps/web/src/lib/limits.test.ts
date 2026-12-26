@@ -56,8 +56,14 @@ const webPlaces: Place[] = [
   {
     field: "routine description",
     file: "asse/Routines.tsx",
-    anchor: 'name="body"',
-    cap: 'inputLimit("body", me.kind)',
+    anchor: "<NoteText",
+    cap: null,
+  },
+  {
+    field: "new routine description",
+    file: "asse/Routines.tsx",
+    anchor: "<NewText",
+    cap: null,
   },
   {
     field: "imported fact in review",

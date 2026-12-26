@@ -252,9 +252,13 @@ const save = defineOp({
     resolveAgainst: z.string().optional(),
     restoreClash: z.boolean().optional(),
     firstPublication: z.boolean().optional(),
+    checks: z
+      .strictObject({ before: z.string(), after: z.string() })
+      .optional(),
   }),
   async handler(ctx, input) {
-    const { source, published, draft } = await state(ctx, input);
+    const { source, published: original, draft } = await state(ctx, input);
+    let published = original;
     const { kind, replaces, revision, resolveAgainst } = input;
     if (revision && (!draft || input.draftId !== draft.id))
       conflict("The draft ended. Read the published text again.");
@@ -281,6 +285,20 @@ const save = defineOp({
       validation("The draft exceeds the agent rules length limit.");
     if (input.firstPublication && (kind !== "page" || published !== ""))
       validation("First publication needs a new empty page.");
+    // A checkbox can take effect without publishing the surrounding draft.
+    // Reject a stale preview or a client trying to change any other byte.
+    if (input.checks && input.checks.after !== published) {
+      if (kind === "page" || kind === "task" || kind === "rules")
+        validation("Use the ordinary checkbox writer.");
+      const untick = (s: string) =>
+        s.replace(/^([ \t]*[-+*][ \t]+\[)[ xX](?=\][ \t])/gm, "$1 ");
+      if (
+        input.checks.before !== published ||
+        untick(input.checks.after) !== untick(published)
+      )
+        conflict("Read the current checklist again.");
+      published = await source.publish(input.checks.after);
+    }
     const { db, actor } = ctx;
     if (
       text === published &&

@@ -1,6 +1,9 @@
 {
   "publish.textDraft": { "en": "Text draft", "de": "Textentwurf" },
-  "publish.notesPlaceholder": { "en": "Write notes here", "de": "Hier Notizen schreiben" },
+  "publish.notesPlaceholder": {
+    "en": "Write notes here",
+    "de": "Hier Notizen schreiben"
+  },
   "publish.noteConflict": {
     "en": "Someone else changed this part of the text.",
     "de": "Jemand anderes hat diesen Teil des Textes geändert."

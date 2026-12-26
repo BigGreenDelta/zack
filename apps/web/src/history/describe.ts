@@ -719,6 +719,7 @@ export function describe(
           : undefined,
       };
     }
+    case "draft.save":
     case "draft.publish":
       if (
         event.entity === "idea" ||

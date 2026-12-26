@@ -1,7 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { lazy, type Ref, Suspense, useMemo, useState } from "react";
 import { useT } from "../i18n";
-import { opQuery } from "../lib/api";
+import { ApiError, opQuery } from "../lib/api";
 import { StoredText } from "../markdown/StoredText";
 import type { Flush } from "./DraftEditor";
 import type { Target } from "./useDraft";
@@ -46,7 +46,7 @@ export function NoteText({
   readOnly?: boolean;
 }) {
   const target = { kind, id };
-  const { data, isError } = useQuery({
+  const { data, error } = useQuery({
     ...opQuery("draft.get", target),
     enabled: !readOnly,
     retry: false,
@@ -57,7 +57,12 @@ export function NoteText({
     [published],
   );
   const reader = text ? <StoredText>{text}</StoredText> : null;
-  if (readOnly || !data || isError) return reader;
+  if (
+    readOnly ||
+    !data ||
+    (error instanceof ApiError && error.code !== "internal")
+  )
+    return reader;
   return (
     <Suspense fallback={reader}>
       <DraftEditor

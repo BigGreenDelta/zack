@@ -267,6 +267,7 @@ The web editor handles idea, project contact and asset notes, plus the descripti
 - Readers see the published Markdown. Agents get the published text and one line naming the last editor and when the draft began. They cannot open or publish these drafts.
 - When a person records a decision, archives an idea or promotes it to a task or project in the signed-in app, the same transaction publishes its notes. An overlap stops the action until resolved. Promotion keeps the existing task and project templates. Notes stay with the idea.
 - Rejecting a proposed idea leaves the notes unpublished. Approving a proposal opens an active idea and also leaves its notes alone.
+- A tick on a uniquely matched published checklist item takes effect immediately. The server checks that only tick marks changed.
 - A scheduled or manual run always creates a task from the published routine. Changes to the draft never affect that run.
 - Project contacts keep the CRM write rules and redaction. CRM has no event history. Its note publication updates the contact and timestamp under the draft write lock.
 - Migration `0012` adds four cascading keys. `ops/note-drafts.ts` checks Edit and area availability. The editor polls these drafts like workspace rules. `draft.ask` remains for pages and tasks.

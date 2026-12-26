@@ -9,6 +9,7 @@ import {
   useRef,
 } from "react";
 import { ApiError, op, opQuery } from "../lib/api";
+import { publishChecks } from "../wiki/checks";
 import {
   type Options,
   useSharedMarkdown,
@@ -117,8 +118,20 @@ export function useDraft<Row extends Text>({
       const draft = previous?.draft;
       try {
         const immediate = fields && row.bodyMd !== old.bodyMd;
+        // Notes have no separate compare-and-set writer. Send only uniquely
+        // matched ticks with the save that owns the publication guard.
+        const checks =
+          kind === "page" || kind === "rules" || kind === "task"
+            ? undefined
+            : publishChecks(previous?.published ?? old.bodyMd, text(old), body);
         const result = await op("draft.save", {
           ...target,
+          ...(checks !== undefined && {
+            checks: {
+              before: previous?.published ?? old.bodyMd,
+              after: checks,
+            },
+          }),
           // The immediate write already rebased the server draft on its ticks.
           replaces: immediate
             ? (mergeMarkdown(old.bodyMd, text(old), row.bodyMd) ?? text(old))

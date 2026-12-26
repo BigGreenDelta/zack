@@ -2,6 +2,7 @@ import { useBlocker } from "@tanstack/react-router";
 import type { Editor } from "@tiptap/core";
 import {
   type Ref,
+  useEffect,
   useImperativeHandle,
   useMemo,
   useRef,
@@ -17,7 +18,11 @@ import { Button } from "../ui/Button";
 import { Dialog } from "../ui/Dialog";
 import type { PickItem } from "../wiki/editor/SlashMenu";
 import { TextConflict } from "../wiki/editor/useSharedMarkdown";
-import { useWikiEditor, WikiEditor } from "../wiki/editor/useWikiEditor";
+import {
+  applyMarkdown,
+  useWikiEditor,
+  WikiEditor,
+} from "../wiki/editor/useWikiEditor";
 import { DraftBar } from "./DraftBar";
 import { type Target, useDraft } from "./useDraft";
 import "../markdown/text.css";
@@ -127,13 +132,25 @@ export function NewText({
   onChange: (text: string) => void;
   onUploads?: (delta: number) => void;
 }) {
-  const [source] = useState(value);
+  const [initial] = useState(value);
+  const source = useRef(initial);
+  const last = useRef(initial);
   const { editor, callbacks } = usePanelEditor(
-    source,
+    initial,
     labels,
-    (current) => onChange(descriptionFormat.write(source, current.state.doc)),
+    (current) => {
+      last.current = descriptionFormat.write(source.current, current.state.doc);
+      onChange(last.current);
+    },
     onUploads,
   );
+  // The task composer can reset after Send, restore a failed send or
+  // move pasted lines from the title into an already open description.
+  useEffect(() => {
+    if (!editor || last.current === value) return;
+    applyMarkdown(editor, value, false, undefined, descriptionFormat.parse);
+    source.current = last.current = value;
+  }, [editor, value]);
   return (
     <section
       className="task-description relative min-w-0 py-1 text-body text-text-2 focus-within:text-text"
