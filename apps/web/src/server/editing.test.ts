@@ -1,5 +1,6 @@
 import { type Actor, callOp, EventBus } from "@zack/core";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
+import { createCrmContact } from "../../../../packages/core/src/crm";
 import * as w from "../../../../packages/core/test/hidden-projects/world";
 import { draftChanged, editing } from "./editing.server";
 
@@ -25,7 +26,13 @@ afterAll(async () => {
   await w.database?.close();
 });
 
-function tab(actor: Actor, kind: string, id: string, version?: string) {
+function tab(
+  actor: Actor,
+  kind: string,
+  id: string,
+  version?: string,
+  index = 5,
+) {
   const url = `${origin}/api/v1/editing`;
   const target = { kind, id, tab: crypto.randomUUID() };
   let sequence = 0;
@@ -50,7 +57,7 @@ function tab(actor: Actor, kind: string, id: string, version?: string) {
                     ...target,
                     sequence: ++sequence,
                     cursor: {
-                      anchor: version ? { version, index: 5 } : null,
+                      anchor: version ? { version, index } : null,
                       typing: 4000,
                     },
                   }),
@@ -133,7 +140,11 @@ it("allows suggestions on pages, requires task Edit and ends a live subscription
   expect(editor.last()).not.toContain(w.tom.id);
   await set("view");
   await vi.waitFor(() => expect(observer.last()).not.toContain(w.tom.id), 5000);
+  expect((await writer()).status).toBe(403);
+  expect((await writer("POST", {}, true)).status).toBe(403);
   expect((await writer("POST")).status).toBe(403);
+  await editor.pump;
+  expect(editor.drafts).toEqual([]);
   const suggest = tab(w.tom, "doc", doc);
   const page = await open(suggest);
   expect((await suggest("POST")).status).toBe(204);
@@ -169,12 +180,66 @@ it("allows suggestions on pages, requires task Edit and ends a live subscription
   await editingPage.cancel();
   await second.cancel();
   await set("none");
-  await Promise.all([page.pump, editor.pump]);
+  await page.pump;
   expect(page.drafts).toEqual([]);
   expect((await suggest("POST")).status).toBe(404);
   await observer.cancel();
   await set("edit");
 }, 30_000);
+
+it("shares typing on a task, merges an agent edit on approval and releases the departing writer", async () => {
+  const owner = { ...w.ctx(w.boss), bus };
+  const peer = { ...w.ctx(w.founder), bus };
+  const agent = { ...w.ctx(w.agentB), bus };
+  const body = "North\n\nSouth\n\nEnd";
+  const { id, num, updatedAt } = await callOp(agent, "task.create", {
+    title: "Plan the garden",
+    project: "plan-kolibriwort",
+    assignee: w.boss.handle,
+    body,
+  });
+  const first = tab(w.boss, "task", id, updatedAt, 0);
+  const second = tab(w.founder, "task", id, updatedAt, 1);
+  const a = await open(first);
+  const b = await open(second);
+  try {
+    const typing = (stream: typeof a, actor: Actor, index: number) => {
+      const data = JSON.parse(stream.last()?.slice(6) ?? "[]");
+      expect(data).toMatchObject([{ id: actor.id, anchor: { index } }]);
+      expect(data[0].typing).toBeGreaterThan(0);
+    };
+    await first("POST");
+    await second("POST");
+    await vi.waitFor(() => {
+      typing(a, w.founder, 1);
+      typing(b, w.boss, 0);
+    }, 5000);
+    const target = { kind: "task" as const, id };
+    await callOp(peer, "draft.save", {
+      ...target,
+      revision: null,
+      replaces: body,
+      text: body.replace("South", "South beds"),
+    });
+    await callOp(agent, "task.update", {
+      id: num,
+      body: body.replace("End", "End of path"),
+    });
+    expect((await callOp(agent, "task.get", { id: num })).body).toBe(
+      "North\n\nSouth\n\nEnd of path",
+    );
+    typing(a, w.founder, 1);
+    await callOp(owner, "task.approve", { id: num });
+    expect(await callOp(peer, "draft.get", target)).toEqual({
+      published: "North\n\nSouth beds\n\nEnd of path",
+      draft: null,
+    });
+    await a.cancel();
+    await vi.waitFor(() => expect(b.last()).toBe("data: []\n\n"), 5000);
+  } finally {
+    await Promise.all([a.cancel(), b.cancel()]);
+  }
+});
 
 it("keeps a new room when an old duplicate connection ends late", async () => {
   const id = await row("doc", w.regular.project);
@@ -208,6 +273,51 @@ it("sends checked presence while more edits are arriving", async () => {
     await observer.cancel();
   }
 });
+
+it("requires Edit for all note streams, updates and probes, including after a downgrade", async () => {
+  const ctx = { ...w.ctx(w.boss), bus };
+  const project = "plan-kolibriwort";
+  const contact = await createCrmContact(ctx, { project, name: "Sam" });
+  const routine = await callOp(ctx, "routine.create", {
+    project,
+    title: "Water plants",
+    time: "08:00",
+    assignee: w.boss.handle,
+  });
+  const targets = [
+    ["idea", await row("idea", w.regular.project)],
+    ["asset", await row("asset", w.regular.project)],
+    ["routine", routine.id],
+    ["contact", contact.id],
+  ] as const;
+  const set = (level: "view" | "edit") =>
+    callOp(ctx, "group.project", { group: "Team", project, level });
+  const writers = targets.map(([kind, id]) => tab(w.tom, kind, id, "draft:1"));
+  const streams = await Promise.all(writers.map(open));
+  const viewers = await Promise.all(
+    targets.map(([kind, id]) => open(tab(w.boss, kind, id))),
+  );
+  try {
+    for (const writer of writers)
+      expect((await writer("POST")).status).toBe(204);
+    await vi.waitFor(() => {
+      for (const viewer of viewers) expect(viewer.last()).toContain(w.tom.id);
+    }, 5000);
+    await set("view");
+    await Promise.all(streams.map((s) => s.pump));
+    // Allow the shared quota for the previous burst of requests to expire.
+    await new Promise((resolve) => setTimeout(resolve, 1050));
+    for (const writer of writers) {
+      expect((await writer()).status).toBe(403);
+      expect((await writer("POST", {}, true)).status).toBe(403);
+      expect((await writer("POST")).status).toBe(403);
+    }
+    for (const viewer of viewers) expect(viewer.last()).toBe("data: []\n\n");
+  } finally {
+    await Promise.all([...streams, ...viewers].map((s) => s.cancel()));
+    await set("edit");
+  }
+}, 30000);
 
 it("bounds requests across a person's tabs", async () => {
   const id = "unknown";

@@ -10,6 +10,7 @@ import {
   useId,
   useState,
 } from "react";
+import { NoteText } from "../drafts/NoteText";
 import { useRights } from "../groups/rights";
 import { useLanguage, useT } from "../i18n";
 import { useActors } from "../shell/data";
@@ -611,11 +612,17 @@ function Dossier({
               value={contact.phone ?? ""}
               onSave={(text) => save({ phone: text || null })}
             />
-            <NotesField
-              value={contact.notes ?? ""}
-              examples={editable}
-              onSave={(text) => save({ notes: text || null })}
-            />
+            <div className="sm:col-span-2 min-w-0">
+              <p className={label}>{copy.notes}</p>
+              <NoteText
+                kind="contact"
+                id={contact.id}
+                text={contact.notes}
+                label={copy.notes}
+                placeholder={copy.notesPlaceholder}
+                readOnly={!editable}
+              />
+            </div>
           </fieldset>
         </section>
 
@@ -875,37 +882,6 @@ function ValueField({
           if (event.key === "Enter") event.currentTarget.blur();
         }}
         className={cx(quiet, "tabular-nums")}
-      />
-    </div>
-  );
-}
-
-function NotesField({
-  value,
-  examples,
-  onSave,
-}: {
-  value: string;
-  examples: boolean;
-  onSave: (value: string) => void;
-}) {
-  const copy = useCrmCopy();
-  const id = useId();
-  const [text, setText] = useState(value);
-  useEffect(() => setText(value), [value]);
-  return (
-    <div className="sm:col-span-2">
-      <label htmlFor={id} className={label}>
-        {copy.notes}
-      </label>
-      <Textarea
-        id={id}
-        rows={2}
-        value={text}
-        placeholder={examples ? copy.notesPlaceholder : undefined}
-        onChange={(event) => setText(event.target.value)}
-        onBlur={() => text.trim() !== value && onSave(text.trim())}
-        className="min-h-20 resize-none rounded-[12px] bg-transparent px-3 py-2.5 shadow-[inset_0_0_0_1px_var(--color-line)] hover-fine:bg-fill-1"
       />
     </div>
   );

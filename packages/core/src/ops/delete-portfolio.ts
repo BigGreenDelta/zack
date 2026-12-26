@@ -12,6 +12,7 @@ import {
 } from "../meetings/visibility.ts";
 import { defineOp, type RunContext } from "./define.ts";
 import { blocked, counted, Deletion, dryRun } from "./deletion.ts";
+import { planDraftLoss } from "./draft-loss.ts";
 import { human, owner, recordId } from "./fields.ts";
 
 export async function portfolioDependencies(ctx: RunContext, refs: string[]) {
@@ -298,6 +299,11 @@ export async function planProjectReferences(
         ),
       }),
     );
+    await planDraftLoss(
+      ctx,
+      plan,
+      deps.routines.map((r) => r.id),
+    );
     plan.remove("routine", deps.routines, ({ title }) => title);
   }
 }
@@ -475,6 +481,7 @@ const assetDelete = defineOp({
       }),
       ({ label }) => label,
     );
+    await planDraftLoss(ctx, plan, [asset.id]);
     plan.remove("asset", [asset], ({ title }) => title);
     return plan.finish("Deleted Asse entry.", { entity: "asset", id });
   },

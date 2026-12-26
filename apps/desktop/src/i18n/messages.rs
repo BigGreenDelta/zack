@@ -9078,6 +9078,8 @@ pub fn errors_already_uses_zack_in<T0: std::fmt::Display>(l: Lang, v_handle: T0)
 pub fn errors_already_uses_zack<T0: std::fmt::Display>(v_handle: T0) -> String { errors_already_uses_zack_in(lang(), v_handle) }
 pub fn errors_area_disabled_in(l: Lang) -> &'static str { match l { Lang::En => "This area is turned off in this workspace.", Lang::De => "Dieser Bereich ist in diesem Workspace ausgeschaltet." } }
 pub fn errors_area_disabled() -> &'static str { errors_area_disabled_in(lang()) }
+pub fn errors_asset_draft_conflict_in(l: Lang) -> &'static str { match l { Lang::En => "The draft conflicts with the published notes. Resolve the conflict in Notes before archiving.", Lang::De => "Der Entwurf steht im Konflikt mit den veröffentlichten Notizen. Löse den Konflikt in den Notizen vor dem Archivieren." } }
+pub fn errors_asset_draft_conflict() -> &'static str { errors_asset_draft_conflict_in(lang()) }
 pub fn errors_assignee_answers_in(l: Lang) -> &'static str { match l { Lang::En => "Only whoever has the task can answer.", Lang::De => "Antworten kann nur, wer die Aufgabe hat." } }
 pub fn errors_assignee_answers() -> &'static str { errors_assignee_answers_in(lang()) }
 pub fn errors_assignee_declines_in(l: Lang) -> &'static str { match l { Lang::En => "Only whoever has the task can hand it back.", Lang::De => "Zurückgeben kann nur, wer die Aufgabe hat." } }
@@ -9159,6 +9161,9 @@ pub fn errors_hard_needs_human_in(l: Lang) -> &'static str { match l { Lang::En 
 pub fn errors_hard_needs_human() -> &'static str { errors_hard_needs_human_in(lang()) }
 pub fn errors_humans_only_in(l: Lang) -> &'static str { match l { Lang::En => "Only a person can do that.", Lang::De => "Das kann nur ein Mensch." } }
 pub fn errors_humans_only() -> &'static str { errors_humans_only_in(lang()) }
+#[allow(unused_variables)]
+pub fn errors_idea_draft_conflict_in<T0: std::fmt::Display>(l: Lang, v_idea: T0) -> String { match l { Lang::En => ["The draft conflicts with the published notes in ".to_string(), v_idea.to_string(), ". Open Notes in that idea and resolve the conflict first.".to_string()].concat(), Lang::De => ["Der Entwurf steht im Konflikt mit den veröffentlichten Notizen in ".to_string(), v_idea.to_string(), ". Öffne die Notizen der Idee und löse zuerst den Konflikt.".to_string()].concat() } }
+pub fn errors_idea_draft_conflict<T0: std::fmt::Display>(v_idea: T0) -> String { errors_idea_draft_conflict_in(lang(), v_idea) }
 pub fn errors_identifier_taken_in(l: Lang) -> &'static str { match l { Lang::En => "That exists already. Use another name or handle.", Lang::De => "Das gibt es schon. Nimm einen anderen Namen oder ein anderes Kürzel." } }
 pub fn errors_identifier_taken() -> &'static str { errors_identifier_taken_in(lang()) }
 pub fn errors_invite_failed_in(l: Lang) -> &'static str { match l { Lang::En => "Couldn’t send the invitation. Try again.", Lang::De => "Die Einladung ließ sich nicht senden. Es wurde nichts gespeichert, versuch es noch mal." } }
@@ -9298,6 +9303,9 @@ pub fn errors_suggestion_resolved_in(l: Lang) -> &'static str { match l { Lang::
 pub fn errors_suggestion_resolved() -> &'static str { errors_suggestion_resolved_in(lang()) }
 pub fn errors_suggestion_stale_in(l: Lang) -> &'static str { match l { Lang::En => "The task has changed in the meantime. The suggestion no longer fits.", Lang::De => "Die Aufgabe wurde inzwischen geändert. Der Vorschlag passt nicht mehr." } }
 pub fn errors_suggestion_stale() -> &'static str { errors_suggestion_stale_in(lang()) }
+#[allow(unused_variables)]
+pub fn errors_task_draft_conflict_in<T0: std::fmt::Display>(l: Lang, v_task: T0) -> String { match l { Lang::En => ["The unpublished text in ".to_string(), v_task.to_string(), " conflicts with the published description. Open the task and resolve the conflict first.".to_string()].concat(), Lang::De => ["Der unveröffentlichte Text in ".to_string(), v_task.to_string(), " steht im Konflikt mit der veröffentlichten Beschreibung. Öffne die Aufgabe und löse zuerst den Konflikt.".to_string()].concat() } }
+pub fn errors_task_draft_conflict<T0: std::fmt::Display>(v_task: T0) -> String { errors_task_draft_conflict_in(lang(), v_task) }
 pub fn errors_task_taken_in(l: Lang) -> &'static str { match l { Lang::En => "Someone else has already taken the task.", Lang::De => "Die Aufgabe hat schon jemand anderes genommen." } }
 pub fn errors_task_taken() -> &'static str { errors_task_taken_in(lang()) }
 pub fn errors_time_after_now_in(l: Lang) -> &'static str { match l { Lang::En => "Start and end must be now or earlier.", Lang::De => "Start und Ende dürfen nicht nach jetzt liegen." } }
@@ -10622,9 +10630,13 @@ pub fn publish_changes_in(l: Lang) -> &'static str { match l { Lang::En => "See 
 pub fn publish_changes() -> &'static str { publish_changes_in(lang()) }
 pub fn publish_clash_in(l: Lang) -> &'static str { match l { Lang::En => "The published text changed in the same place.", Lang::De => "Der veröffentlichte Text hat sich an derselben Stelle geändert." } }
 pub fn publish_clash() -> &'static str { publish_clash_in(lang()) }
+pub fn publish_closed_unsaved_in(l: Lang) -> &'static str { match l { Lang::En => "The editor closed before your changes could be saved.", Lang::De => "Der Editor wurde geschlossen, bevor deine Änderungen gespeichert werden konnten." } }
+pub fn publish_closed_unsaved() -> &'static str { publish_closed_unsaved_in(lang()) }
 #[allow(unused_variables)]
 pub fn publish_confirm_in<T0: std::fmt::Display>(l: Lang, v_names: T0) -> String { match l { Lang::En => ["Discard changes by ".to_string(), v_names.to_string(), "?".to_string()].concat(), Lang::De => ["Änderungen von ".to_string(), v_names.to_string(), " verwerfen?".to_string()].concat() } }
 pub fn publish_confirm<T0: std::fmt::Display>(v_names: T0) -> String { publish_confirm_in(lang(), v_names) }
+pub fn publish_copy_changes_in(l: Lang) -> &'static str { match l { Lang::En => "The editor closed before your changes could be saved. Copy your text before closing this window.", Lang::De => "Der Editor wurde geschlossen, bevor deine Änderungen gespeichert werden konnten. Kopiere deinen Text, bevor du dieses Fenster schließt." } }
+pub fn publish_copy_changes() -> &'static str { publish_copy_changes_in(lang()) }
 pub fn publish_discard_in(l: Lang) -> &'static str { match l { Lang::En => "Discard", Lang::De => "Verwerfen" } }
 pub fn publish_discard() -> &'static str { publish_discard_in(lang()) }
 pub fn publish_discarded_in(l: Lang) -> &'static str { match l { Lang::En => "Draft discarded", Lang::De => "Entwurf verworfen" } }
@@ -10636,8 +10648,14 @@ pub fn publish_empty() -> &'static str { publish_empty_in(lang()) }
 pub fn publish_help_in(l: Lang) -> &'static str { match l { Lang::En => "Help me with this draft", Lang::De => "Hilfe bei diesem Entwurf" } }
 pub fn publish_help() -> &'static str { publish_help_in(lang()) }
 #[allow(unused_variables)]
+pub fn publish_history_notes_in<T0: std::fmt::Display>(l: Lang, v_title: T0) -> String { match l { Lang::En => ["published the notes for ".to_string(), v_title.to_string()].concat(), Lang::De => ["hat die Notizen zu ".to_string(), v_title.to_string(), " veröffentlicht".to_string()].concat() } }
+pub fn publish_history_notes<T0: std::fmt::Display>(v_title: T0) -> String { publish_history_notes_in(lang(), v_title) }
+#[allow(unused_variables)]
 pub fn publish_history_page_in<T0: std::fmt::Display>(l: Lang, v_title: T0) -> String { match l { Lang::En => ["published ".to_string(), v_title.to_string()].concat(), Lang::De => ["hat ".to_string(), v_title.to_string(), " veröffentlicht".to_string()].concat() } }
 pub fn publish_history_page<T0: std::fmt::Display>(v_title: T0) -> String { publish_history_page_in(lang(), v_title) }
+#[allow(unused_variables)]
+pub fn publish_history_routine_in<T0: std::fmt::Display>(l: Lang, v_title: T0) -> String { match l { Lang::En => ["published the recurring task description for ".to_string(), v_title.to_string()].concat(), Lang::De => ["hat die Beschreibung der wiederkehrenden Aufgabe ".to_string(), v_title.to_string(), " veröffentlicht".to_string()].concat() } }
+pub fn publish_history_routine<T0: std::fmt::Display>(v_title: T0) -> String { publish_history_routine_in(lang(), v_title) }
 #[allow(unused_variables)]
 pub fn publish_history_task_in<T0: std::fmt::Display>(l: Lang, v_ref: T0) -> String { match l { Lang::En => ["published the description of ".to_string(), v_ref.to_string()].concat(), Lang::De => ["hat die Beschreibung von ".to_string(), v_ref.to_string(), " veröffentlicht".to_string()].concat() } }
 pub fn publish_history_task<T0: std::fmt::Display>(v_ref: T0) -> String { publish_history_task_in(lang(), v_ref) }
@@ -10656,6 +10674,10 @@ pub fn publish_no_rules_in(l: Lang) -> &'static str { match l { Lang::En => "Age
 pub fn publish_no_rules() -> &'static str { publish_no_rules_in(lang()) }
 pub fn publish_not_ready_in(l: Lang) -> &'static str { match l { Lang::En => "The draft still has unsaved changes. Try again after saving.", Lang::De => "Der Entwurf hat noch ungespeicherte Änderungen. Versuche es nach dem Speichern erneut." } }
 pub fn publish_not_ready() -> &'static str { publish_not_ready_in(lang()) }
+pub fn publish_note_conflict_in(l: Lang) -> &'static str { match l { Lang::En => "Someone else changed this part of the text.", Lang::De => "Jemand anderes hat diesen Teil des Textes geändert." } }
+pub fn publish_note_conflict() -> &'static str { publish_note_conflict_in(lang()) }
+pub fn publish_notes_placeholder_in(l: Lang) -> &'static str { match l { Lang::En => "Write notes here", Lang::De => "Hier Notizen schreiben" } }
+pub fn publish_notes_placeholder() -> &'static str { publish_notes_placeholder_in(lang()) }
 pub fn publish_publish_in(l: Lang) -> &'static str { match l { Lang::En => "Publish", Lang::De => "Veröffentlichen" } }
 pub fn publish_publish() -> &'static str { publish_publish_in(lang()) }
 pub fn publish_published_in(l: Lang) -> &'static str { match l { Lang::En => "Published", Lang::De => "Veröffentlicht" } }
@@ -10678,6 +10700,11 @@ pub fn publish_rules_version<T0: std::fmt::Display>(v_date: T0) -> String { publ
 #[allow(unused_variables)]
 pub fn publish_status_in<T0: std::fmt::Display, T1: std::fmt::Display>(l: Lang, v_names: T0, v_time: T1) -> String { match l { Lang::En => ["Still in draft: changes by ".to_string(), v_names.to_string(), " since ".to_string(), v_time.to_string()].concat(), Lang::De => ["Noch im Entwurf: Änderungen von ".to_string(), v_names.to_string(), " seit ".to_string(), v_time.to_string()].concat() } }
 pub fn publish_status<T0: std::fmt::Display, T1: std::fmt::Display>(v_names: T0, v_time: T1) -> String { publish_status_in(lang(), v_names, v_time) }
+pub fn publish_text_draft_in(l: Lang) -> &'static str { match l { Lang::En => "Text draft", Lang::De => "Textentwurf" } }
+pub fn publish_text_draft() -> &'static str { publish_text_draft_in(lang()) }
+#[allow(unused_variables)]
+pub fn publish_text_status_in<T0: std::fmt::Display, T1: std::fmt::Display>(l: Lang, v_names: T0, v_time: T1) -> String { match l { Lang::En => ["Text still in draft: ".to_string(), v_names.to_string(), " since ".to_string(), v_time.to_string()].concat(), Lang::De => ["Text noch im Entwurf: ".to_string(), v_names.to_string(), " seit ".to_string(), v_time.to_string()].concat() } }
+pub fn publish_text_status<T0: std::fmt::Display, T1: std::fmt::Display>(v_names: T0, v_time: T1) -> String { publish_text_status_in(lang(), v_names, v_time) }
 pub fn push_answered_in(l: Lang) -> &'static str { match l { Lang::En => "Your question was answered", Lang::De => "Deine Frage wurde beantwortet" } }
 pub fn push_answered() -> &'static str { push_answered_in(lang()) }
 pub fn push_approval_in(l: Lang) -> &'static str { match l { Lang::En => "Task awaiting approval", Lang::De => "Aufgabe zur Freigabe" } }
@@ -17896,6 +17923,8 @@ pub fn web_tasks_creating_task_text() -> &'static str { web_tasks_creating_task_
 #[allow(unused_variables)]
 pub fn web_tasks_day_bar_progress_in<T0: std::fmt::Display, T1: std::fmt::Display>(l: Lang, v_done: T0, v_total: T1) -> String { match l { Lang::En => [v_done.to_string(), " of ".to_string(), v_total.to_string(), " done".to_string()].concat(), Lang::De => [v_done.to_string(), " von ".to_string(), v_total.to_string(), " erledigt".to_string()].concat() } }
 pub fn web_tasks_day_bar_progress<T0: std::fmt::Display, T1: std::fmt::Display>(v_done: T0, v_total: T1) -> String { web_tasks_day_bar_progress_in(lang(), v_done, v_total) }
+pub fn web_tasks_description_conflict_in(l: Lang) -> &'static str { match l { Lang::En => "Someone else changed this part of the description.", Lang::De => "Jemand anderes hat diesen Teil der Beschreibung geändert." } }
+pub fn web_tasks_description_conflict() -> &'static str { web_tasks_description_conflict_in(lang()) }
 pub fn web_tasks_description_label_in(l: Lang) -> &'static str { match l { Lang::En => "Description", Lang::De => "Beschreibung" } }
 pub fn web_tasks_description_label() -> &'static str { web_tasks_description_label_in(lang()) }
 pub fn web_tasks_description_placeholder_in(l: Lang) -> &'static str { match l { Lang::En => "A sentence or two about it", Lang::De => "Ein, zwei Sätze dazu" } }

@@ -41,6 +41,24 @@ function useCards(items: InboxItem[]): Card[] {
     const google = item.action === reconnectAction;
     const openDraft = async () => {
       if (item.task != null) return openTask(item.task);
+      const { ideaNum, assetId, contactId, project, routineId } =
+        item.meta ?? {};
+      if (typeof ideaNum === "number")
+        return navigate({ to: "/ideen/$ref", params: { ref: `I-${ideaNum}` } });
+      if (typeof assetId === "string")
+        return navigate({ to: "/asse", search: { ass: assetId } });
+      if (typeof contactId === "string" && typeof project === "string")
+        return navigate({
+          to: "/projekte/$slug",
+          params: { slug: project },
+          search: { tab: "crm", kontakt: contactId },
+        });
+      if (typeof routineId === "string")
+        return navigate({
+          to: "/",
+          search: { routinen: true },
+          hash: routineId,
+        });
       const id = item.meta?.docId;
       if (typeof id !== "string" || !id) return openSettingsAt("agent-rules");
       try {

@@ -2,7 +2,22 @@ import { textDiff } from "../lib/text-diff";
 
 /** Offer the unsaved additions for copying, without redisplaying the draft. */
 export function additions(before: string, after: string) {
-  return textDiff(before, after)
+  // A final key may extend a word. Exclude its saved prefix and suffix
+  // before the word diff so a partial word never restores that whole line.
+  let start = 0;
+  let end = 0;
+  while (start < before.length && before[start] === after[start]) start++;
+  while (
+    end < Math.min(before.length, after.length) - start &&
+    before.at(-1 - end) === after.at(-1 - end)
+  )
+    end++;
+  if (start + end === before.length)
+    return after.slice(start, after.length - end).replace(/^\n+|\n+$/g, "");
+  return textDiff(
+    before.slice(start, before.length - end),
+    after.slice(start, after.length - end),
+  )
     .flatMap((row) =>
       row.type === "added"
         ? row.parts

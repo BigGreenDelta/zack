@@ -18,7 +18,7 @@ const eligible = (row: Draft) =>
   );
 
 export async function draftHelpers(ctx: OpContext, row: Draft) {
-  if (row.rulesId) return [];
+  if (!row.docId && !row.taskId) return [];
   const agents = await ctx.db
     .select({ id: actor.id, handle: actor.handle })
     .from(actor)

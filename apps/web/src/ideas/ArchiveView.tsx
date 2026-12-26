@@ -1,5 +1,6 @@
 import { Link } from "@tanstack/react-router";
 import { useMemo, useState } from "react";
+import { TextMark } from "../drafts/NoteText";
 import { useLanguage, useT } from "../i18n";
 import { useActors, useMe } from "../shell/data";
 import { Avatar } from "../ui/Avatar";
@@ -235,6 +236,7 @@ export function ArchiveView({
                           className="font-semibold text-text hover-fine:underline"
                         >
                           {item.title}
+                          <TextMark show={item.sharedDraft} />
                         </Link>
                         {item.decisionReason && (
                           <p className="mt-1 text-[12.5px] text-text-2">
@@ -340,6 +342,7 @@ export function ArchiveView({
                 </div>
                 <p className="text-body font-semibold text-text">
                   {item.title}
+                  <TextMark show={item.sharedDraft} />
                 </p>
                 {item.decisionReason && (
                   <p className="text-meta text-text-2">

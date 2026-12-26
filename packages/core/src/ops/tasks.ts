@@ -92,6 +92,7 @@ import {
 } from "./records.ts";
 import { closeTaskRequests, recordTaskRunText } from "./requests.ts";
 import { awaitingDecision, taskDecision } from "./task-decisions.ts";
+import { finishDescription } from "./task-draft.ts";
 import {
   customFields,
   readTaskFields,
@@ -1086,6 +1087,11 @@ export async function transition(
   if (next === "done" && (await isAreaOn(ctx.db, "time")))
     await stopTaskTimer(ctx, task);
   const changed = await updateTask(ctx, task, {
+    body:
+      (next === "done" && task.status !== "done") ||
+      (task.status === "draft" && action === "approve")
+        ? await finishDescription(ctx, task)
+        : undefined,
     assigneeId,
     runPreference:
       assigneeId !== undefined && assigneeId !== task.assigneeId

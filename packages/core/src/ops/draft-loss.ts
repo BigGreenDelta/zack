@@ -8,9 +8,18 @@ import { readAgentRules } from "./agent-rules.ts";
 import type { RunContext } from "./define.ts";
 import type { Deletion } from "./deletion.ts";
 
-const place = { page: s.doc.slug, num: s.task.num };
-const named = (row: { page: string | null; num: number | null }) =>
-  row.page ?? (row.num ? `Z-${row.num}` : "rules for agents");
+const place = { page: s.doc.slug, num: s.task.num, kind: d.kind };
+const named = (row: {
+  page: string | null;
+  num: number | null;
+  kind: string;
+}) =>
+  row.page ??
+  (row.num
+    ? `Z-${row.num}`
+    : row.kind === "rules"
+      ? "rules for agents"
+      : row.kind);
 
 /** The pages somebody has an open draft of, also one the caller cannot read. */
 export async function draftedPages(db: Db) {
@@ -20,7 +29,7 @@ export async function draftedPages(db: Db) {
   return rows.flatMap(({ id }) => id ?? []);
 }
 
-/** The names of these pages and tasks that have an open draft, without a word of it. */
+/** The names or kinds of these records that have an open draft, without a word of it. */
 export async function openDrafts(db: Db, ids: string[]) {
   if (!ids.length) return [];
   const rows = await asServer(db, async () =>
@@ -29,7 +38,16 @@ export async function openDrafts(db: Db, ids: string[]) {
       .from(d)
       .leftJoin(s.doc, sql`${s.doc.id} = ${d.docId}`)
       .leftJoin(s.task, sql`${s.task.id} = ${d.taskId}`)
-      .where(or(inArray(d.docId, ids), inArray(d.taskId, ids))),
+      .where(
+        or(
+          inArray(d.docId, ids),
+          inArray(d.taskId, ids),
+          inArray(d.ideaId, ids),
+          inArray(d.assetId, ids),
+          inArray(d.contactId, ids),
+          inArray(d.routineId, ids),
+        ),
+      ),
   );
   return rows.map(named);
 }
@@ -72,8 +90,43 @@ export async function planDraftLoss(
     );
 }
 
+/** These transitions consume a shared draft. Reverse only the action so the
+ * published text remains the base for any edits made since. */
+export function keepPublishedText(op: string, change: s.Change): s.Change {
+  const { entity, before, after } = change;
+  if (!before || !after) return change;
+  if (entity === "asset" && op === "asset.archive") {
+    const { notes, textBy, agentWritten } = after;
+    return { ...change, before: { ...before, notes, textBy, agentWritten } };
+  }
+  if (
+    entity === "idea" &&
+    ["idea.archive", "idea.decide", "idea.promote"].includes(op)
+  )
+    return { ...change, before: { ...before, notesMd: after.notesMd } };
+  if (entity === "task" && (op === "task.status" || op === "task.approve"))
+    return { ...change, before: { ...before, body: after.body } };
+  return change;
+}
+
 /** Undoing a task's creation deletes it without a preview, so this refuses. A page is only archived. */
 export async function keepDraftsOnUndo(db: Db, changes: s.Change[]) {
+  const notes = changes.filter(
+    ({ entity, before }) =>
+      !before && ["idea", "asset", "routine"].includes(entity),
+  );
+  if (
+    notes.length &&
+    (
+      await openDrafts(
+        db,
+        notes.map(({ id }) => id),
+      )
+    ).length
+  )
+    conflict(
+      "Undo would delete an unpublished draft. Publish or discard it first.",
+    );
   const created = changes.filter(
     ({ entity, before }) => entity === "task" && !before,
   );

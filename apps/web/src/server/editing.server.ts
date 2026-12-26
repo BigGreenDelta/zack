@@ -1,8 +1,8 @@
-import { mayEdit, readFor, schema } from "@zack/core";
+import { isAreaOn, mayEdit, readFor, schema } from "@zack/core";
 import { getSessionCookie } from "better-auth/cookies";
-import { eq } from "drizzle-orm";
+import { and, eq, isNull } from "drizzle-orm";
 import { z } from "zod";
-import { typingMs } from "../editing/presence";
+import { editingKinds, typingMs } from "../editing/presence";
 import { sessionIdentity } from "./auth.server";
 import { EditingRoom } from "./editing-room";
 import { configuredOrigin } from "./relay.server";
@@ -17,7 +17,7 @@ export function draftChanged(input: unknown) {
 
 const counts = new Map<string, number>();
 const target = z.object({
-  kind: z.enum(["doc", "task"]),
+  kind: z.enum(editingKinds),
   id: z.uuid(),
   tab: z.uuid(),
 });
@@ -72,21 +72,46 @@ export async function editing(request: Request): Promise<Response> {
   const key = viewer + tab;
   const subject = kind + id;
   const { db, bus } = await getRuntime();
-  const table = schema[kind];
+  const table = schema[kind === "contact" ? "crmContact" : kind];
+  const area = kind === "idea" ? "ideas" : kind === "asset" ? "asse" : null;
   const visible = () =>
     readFor(db, viewer, async (tx) => {
+      if (area && !(await isAreaOn(tx, area))) return false;
+      if (kind === "contact") {
+        const [contact] = await tx
+          .select({ id: schema.crmContact.id })
+          .from(schema.crmContact)
+          .innerJoin(
+            schema.project,
+            eq(schema.project.id, schema.crmContact.projectId),
+          )
+          .where(
+            and(
+              eq(schema.crmContact.id, id),
+              isNull(schema.project.archivedAt),
+            ),
+          );
+        return !!contact;
+      }
       const [row] = await tx
         .select({ id: table.id })
         .from(table)
-        .where(eq(table.id, id));
+        .where(
+          and(
+            eq(table.id, id),
+            kind === "asset" ? isNull(schema.asset.archivedAt) : undefined,
+            kind === "routine" ? isNull(schema.routine.removedAt) : undefined,
+          ),
+        );
       return !!row;
     });
-  // A reader may propose wiki text. Task descriptions require Edit.
-  const allowed = (who: string) => mayEdit(db, who, kind, id);
+  // A reader may propose wiki text. Other texts require Edit.
+  const allowed = (who: string) =>
+    mayEdit(db, who, kind === "contact" ? "crm_contact" : kind, id);
   if (!(await visible())) return empty(404);
+  if (kind !== "doc" && !(await allowed(viewer))) return empty(403);
   if (post && data.probe === true) return empty(204);
   if (post) {
-    if (kind === "task" && !(await allowed(viewer))) return empty(403);
     const result = update.safeParse(data);
     if (!result.success) return empty(400);
     rooms.get(subject)?.update(key, result.data.sequence, result.data.cursor);
@@ -128,7 +153,8 @@ export async function editing(request: Request): Promise<Response> {
             if (await allowed(viewer)) {
               for (const peer of peers)
                 if (await allowed(peer.id)) current.push(peer);
-            } else room.leaveField(key);
+            } else if (kind !== "doc") return close();
+            else room.leaveField(key);
             if ((await identify()) !== viewer || !(await visible()))
               return close();
             // Continuous typing must not starve delivery. Only a permission
@@ -149,7 +175,8 @@ export async function editing(request: Request): Promise<Response> {
         try {
           if (
             (await identify()) === viewer &&
-            (await mayEdit(db, viewer, kind, id)) &&
+            (await allowed(viewer)) &&
+            (await visible()) &&
             !closed
           )
             controller.enqueue(encoder.encode("event: draft\ndata: {}\n\n"));
