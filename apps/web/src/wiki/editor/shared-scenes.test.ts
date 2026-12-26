@@ -279,6 +279,13 @@ async function scene(kind: string, id: number) {
   if (!reader.editor.state.doc.eq(stored))
     problems.push("reader differs from storage");
   for (const c of clients) {
+    if (!c.editor.state.doc.eq(stored)) {
+      const markdown = c.page.currentMarkdown() ?? "";
+      if (!schema.nodeFromJSON(parseMarkdown(markdown)).eq(stored))
+        problems.push(`${c.name} stored form differs: ${markdown}`);
+    }
+    if (c.page.base.current.v !== row.v)
+      problems.push(`${c.name} version ${c.page.base.current.v} != ${row.v}`);
     const shown = visible(c.editor.state.doc);
     check(c.name, shown);
     if (c.page.blocked.current) problems.push(`${c.name} conflict`);
