@@ -195,7 +195,7 @@ export function BlockHandle({
       style={
         {
           top: block.top,
-          visibility: `var(--handle-${block.pos}, visible)`,
+          "--handle-visibility": `var(--handle-${block.pos}, visible)`,
         } as CSSProperties
       }
     >
