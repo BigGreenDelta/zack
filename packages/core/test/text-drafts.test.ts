@@ -1,21 +1,22 @@
 import { eq } from "drizzle-orm";
-import { afterAll, beforeAll, expect, it } from "vitest";
+import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import { readAs } from "../src/acl/identity.ts";
 import { textDraft } from "../src/db/schema-ours.ts";
-import { createTestDb, hideProjects } from "../src/db/testing.ts";
 import {
   type Actor,
   callOp,
   EventBus,
   invokeOpWithEvents,
   type OpContext,
+  type OpInput,
   schema as s,
 } from "../src/index.ts";
 import { manifest } from "../src/ops/index.ts";
 import { formatResult } from "../src/output.ts";
 import { groupedTools } from "../src/tools.ts";
+import { realRules } from "./any-db.ts";
 
-let database: Awaited<ReturnType<typeof createTestDb>>;
+let database: Awaited<ReturnType<typeof realRules>>;
 let owner: Actor;
 let person: Actor;
 let agent: Actor;
@@ -27,13 +28,23 @@ const as = (actor: Actor, more: Partial<OpContext> = {}): OpContext => ({
   via: actor.kind === "agent" ? "mcp" : "ui",
   ...more,
 });
+// Only the full role can set group rights, even in ZACK_ACL=always tests.
+async function grant<
+  N extends "group.create" | "group.member" | "group.project" | "access.limit",
+>(name: N, input: OpInput<N>) {
+  vi.stubEnv("ZACK_ACL", undefined);
+  try {
+    await callOp(as(owner), name, input);
+  } finally {
+    vi.unstubAllEnvs();
+  }
+}
 const access = (level: "edit" | "view" | "none") =>
-  callOp(as(owner), "group.project", { group: "Team", project: "open", level });
+  grant("group.project", { group: "Team", project: "open", level });
 
 beforeAll(async () => {
-  database = await createTestDb();
+  database = await realRules();
   const { db } = database;
-  await hideProjects(db);
   [owner, person] = await db
     .insert(s.actor)
     .values([
@@ -47,8 +58,8 @@ beforeAll(async () => {
     .returning();
   for (const slug of ["open", "closed"])
     await callOp(as(owner), "project.create", { slug, name: slug });
-  await callOp(as(owner), "group.create", { name: "Team" });
-  await callOp(as(owner), "group.member", {
+  await grant("group.create", { name: "Team" });
+  await grant("group.member", {
     group: "Team",
     person: "pia",
     member: true,
@@ -76,12 +87,12 @@ it("guards the row itself on a downgrade, move and deletion", async () => {
     readAs(as(actor), (tx) => tx.select().from(textDraft));
   await access("edit");
   expect(await read(person)).toHaveLength(1);
-  await callOp(as(owner), "access.limit", {
+  await grant("access.limit", {
     agent: agent.handle,
     projects: [],
   });
   expect(await read(agent)).toEqual([]);
-  await callOp(as(owner), "access.limit", {
+  await grant("access.limit", {
     agent: agent.handle,
     projects: null,
   });
@@ -291,6 +302,11 @@ it("keeps agent rules owner-only and out of the manual until publication", async
   const target = { kind: "rules" as const };
   await callOp(as(owner), "agent.rules", { text: "Existing" });
   const draft = await start(target, "Unseen", "Existing");
+  expect(
+    await readAs(as(person), (db) =>
+      db.select().from(textDraft).where(eq(textDraft.id, draft.id)),
+    ),
+  ).toEqual([]);
   for (const caller of [
     as(person),
     as(agent),
@@ -397,7 +413,7 @@ it("gives an agent the line, and the text only on both a personal request and Ed
       agent: agent.handle,
     });
   const limit = (level: "view" | "edit") =>
-    callOp(as(owner), "access.limit", {
+    grant("access.limit", {
       agent: agent.handle,
       projects: [{ project: "open", level }],
     });
@@ -425,8 +441,14 @@ it("gives an agent the line, and the text only on both a personal request and Ed
   ).toBe(ordinary.draftNotice);
   await expect(invite()).rejects.toMatchObject({ code: "forbidden" });
   await limit("edit");
+  const asAgent = () =>
+    readAs(as(agent), (db) =>
+      db.select().from(textDraft).where(eq(textDraft.id, saved.draft.id)),
+    );
+  expect(await asAgent()).toEqual([]);
   await expect(read(true)).rejects.toMatchObject({ code: "forbidden" });
   await invite();
+  expect(await asAgent()).toHaveLength(1);
   expect(await read()).not.toHaveProperty("draftText");
   const helped = await read(true);
   expect(helped.draftText).toBe(secret);
@@ -443,13 +465,14 @@ it("gives an agent the line, and the text only on both a personal request and Ed
     (await tool?.resolve({ action: "get", slug, draftHelp: true }))?.input,
   ).toMatchObject({ draftHelp: true });
   await limit("view");
+  expect(await asAgent()).toEqual([]);
   await expect(read(true)).rejects.toMatchObject({ code: "forbidden" });
-  await callOp(as(owner), "access.limit", {
+  await grant("access.limit", {
     agent: agent.handle,
     projects: [],
   });
   await expect(read()).rejects.toMatchObject({ code: "not_found" });
-  await callOp(as(owner), "access.limit", {
+  await grant("access.limit", {
     agent: agent.handle,
     projects: null,
   });
