@@ -17,6 +17,7 @@ export function renderStored(
     content: storedDocument(source),
     options: {
       markMapping: {
+        rawInline: ({ children }) => children,
         link: ({ mark, children }) =>
           allowedHref(mark.attrs.href) ? (
             <a

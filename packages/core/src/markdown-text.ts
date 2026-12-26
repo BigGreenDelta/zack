@@ -73,6 +73,10 @@ function words(tokens: Token[]): string {
         case "hr":
         case "def":
           return "";
+        case "code":
+          return (index ? "\n" : "") + token.text;
+        case "blockquote":
+          return (index ? "\n" : "") + words(token.tokens);
         case "list": {
           const list = token as Tokens.List;
           const items = list.items.map((item, i) => {
