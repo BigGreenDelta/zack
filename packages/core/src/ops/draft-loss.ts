@@ -90,6 +90,25 @@ export async function planDraftLoss(
     );
 }
 
+/** These transitions consume a shared draft. Reverse only the action so the
+ * published text remains the base for any edits made since. */
+export function keepPublishedText(op: string, change: s.Change): s.Change {
+  const { entity, before, after } = change;
+  if (!before || !after) return change;
+  if (entity === "asset" && op === "asset.archive") {
+    const { notes, textBy, agentWritten } = after;
+    return { ...change, before: { ...before, notes, textBy, agentWritten } };
+  }
+  if (
+    entity === "idea" &&
+    ["idea.archive", "idea.decide", "idea.promote"].includes(op)
+  )
+    return { ...change, before: { ...before, notesMd: after.notesMd } };
+  if (entity === "task" && (op === "task.status" || op === "task.approve"))
+    return { ...change, before: { ...before, body: after.body } };
+  return change;
+}
+
 /** Undoing a task's creation deletes it without a preview, so this refuses. A page is only archived. */
 export async function keepDraftsOnUndo(db: Db, changes: s.Change[]) {
   const notes = changes.filter(
