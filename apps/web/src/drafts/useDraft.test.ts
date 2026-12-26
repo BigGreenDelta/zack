@@ -174,3 +174,30 @@ it("saves an addition on the same line after a remote discard", async () => {
     }),
   );
 });
+
+it("keeps a separately edited title when discarding the body", () => {
+  vi.useFakeTimers();
+  vi.stubGlobal("document", new EventTarget());
+  vi.stubGlobal("window", new EventTarget());
+  refs.index = 0;
+  const row = { bodyMd: "Original", updatedAt: "2026-01-01" };
+  const editor = {
+    state: { doc: { toJSON: () => parseMarkdown("Original") } },
+  };
+  const accept = vi.fn();
+  query.data = {
+    published: "Original",
+    draft: { revision: "first", text: "Draft", clash: true },
+  };
+  const shared = useDraft({
+    target: { kind: "page", id: "page" },
+    initial: row,
+    value: row,
+    editor: editor as Editor,
+    dirty: () => true,
+    accept,
+  });
+  shared.draft.reconcile({ published: "Original", draft: null });
+  expect(accept).toHaveBeenLastCalledWith(expect.anything(), true);
+  expect(shared.currentMarkdown()).toBe("Original");
+});

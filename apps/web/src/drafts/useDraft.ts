@@ -185,8 +185,14 @@ export function useDraft<Row extends Text>({
         if (readOnly.current) return;
         // Preserve typing during a resolution request.
         const changed = shared.pending() !== submitted;
-        shared.reconcile({ ...base.current, snapshot: next }, changed);
-        if (changed) shared.schedule();
+        // Resolving the text must not reset a separately edited title.
+        const keep = changed || !!options.dirty?.();
+        shared.reconcile(
+          { ...base.current, snapshot: next },
+          keep,
+          changed ? undefined : draftText(next),
+        );
+        if (keep) shared.schedule();
         else shared.setStatus("idle");
       },
       blocked: shared.blocked,
