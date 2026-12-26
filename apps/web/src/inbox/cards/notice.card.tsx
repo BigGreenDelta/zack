@@ -1,3 +1,4 @@
+import { useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import {
   pageCard,
@@ -5,8 +6,12 @@ import {
   unreadMeeting,
 } from "@zack/core/inbox-cards";
 import { useT } from "../../i18n";
+import { errorText } from "../../lib/api";
 import { openSettingsAt } from "../../settings/settings-place";
+import { useOpenTask } from "../../shell/shell-state";
 import { useTaskActions } from "../../tasks/actions";
+import { toast } from "../../ui/Toast";
+import { draftPage } from "../../wiki/all-pages";
 import type { Card, CardType } from "../contract";
 import type { InboxItem } from "../model";
 
@@ -30,8 +35,23 @@ function useCards(items: InboxItem[]): Card[] {
   const t = useT();
   const actions = useTaskActions();
   const navigate = useNavigate();
+  const client = useQueryClient();
+  const openTask = useOpenTask();
   return items.filter(own).map((item) => {
     const google = item.action === reconnectAction;
+    const openDraft = async () => {
+      if (item.task != null) return openTask(item.task);
+      const id = item.meta?.docId;
+      if (typeof id !== "string" || !id) return openSettingsAt("agent-rules");
+      try {
+        const page = await draftPage(client, id);
+        if (page)
+          await navigate({ to: "/wiki/$slug", params: { slug: page.slug } });
+        else toast.error(t("publish.missing"));
+      } catch (error) {
+        toast.error(errorText(error));
+      }
+    };
     const toMeetings = () => void navigate({ to: "/meetings" });
     return {
       key: item.card,
@@ -44,12 +64,15 @@ function useCards(items: InboxItem[]): Card[] {
           ? item.meta.detail
           : undefined,
       ask: google ? t("webInbox.googleAsk") : undefined,
-      open: google
-        ? toMeetings
-        : () =>
-            openSettingsAt(
-              item.action === "telegram" ? "telegram" : "background-ai",
-            ),
+      open:
+        item.meta?.kind === "text_draft"
+          ? openDraft
+          : google
+            ? toMeetings
+            : () =>
+                openSettingsAt(
+                  item.action === "telegram" ? "telegram" : "background-ai",
+                ),
       options: [
         ...(google
           ? [

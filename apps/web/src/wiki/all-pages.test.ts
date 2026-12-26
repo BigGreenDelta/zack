@@ -5,6 +5,7 @@ import {
   applyChanges,
   cachedPages,
   docsQuery,
+  draftPage,
   patchPages,
   refreshPages,
 } from "./all-pages";
@@ -107,4 +108,14 @@ it("puts the server's changes on the server's list, not on the shown one", async
     show: "pages",
     known: "1",
   });
+});
+
+it("locates a reminder's page in the resting tree after a rename", async () => {
+  await vi.advanceTimersByTimeAsync(1100);
+  op.mockResolvedValueOnce(same).mockResolvedValueOnce({
+    stamp: "2",
+    pages: [page("resting")],
+  });
+  expect((await draftPage(client, "resting"))?.slug).toBe("resting");
+  expect(op).toHaveBeenLastCalledWith("doc.tree", { show: "resting" });
 });

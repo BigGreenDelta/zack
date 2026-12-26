@@ -157,3 +157,30 @@ it("leaves unrelated grants out of a partial decision receipt", () => {
     ),
   ).toBe("Zugestimmt. Über tonis-sammlung/TOKEN entscheidet jetzt noch Toni.");
 });
+
+it.each([
+  ["en", "Zack CLI auf laptop", "Zack CLI on laptop (verified installation)"],
+  ["de", "Zack CLI on laptop", "Zack CLI auf laptop (bestätigte Installation)"],
+] as const)(
+  "localizes the key card installation in %s",
+  (language, machine, expected) => {
+    const request = {
+      ...card([item(["TOKEN"], null)]),
+      machine,
+      installation: true,
+    };
+    const keys = ["team/TOKEN"];
+    const result = keyReviewCard({
+      base: { key: "request:1", type: "request", at: "", items: [] },
+      card: request,
+      review: { batch: "batch", keys, stage: "person", card: request },
+      me: "jonas",
+      language,
+      t: translator(language),
+      values: keys,
+      toggle: () => {},
+      answer: async () => {},
+    });
+    expect(result.facts?.map((fact) => fact.value)).toContain(expected);
+  },
+);

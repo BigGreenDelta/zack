@@ -3,6 +3,7 @@ import { type Cursor, hereMs, type Peer, typingMs } from "../editing/presence";
 type Tab = {
   id: string;
   notify: () => void;
+  draft?: () => void;
   sequence: number;
   cursor?: Cursor;
   timer?: ReturnType<typeof setTimeout>;
@@ -16,8 +17,12 @@ export class EditingRoom {
     return !this.tabs.size;
   }
 
-  join(key: string, id: string, notify: () => void) {
-    const tab = { id, notify, sequence: 0 };
+  draftChanged() {
+    for (const tab of this.tabs.values()) tab.draft?.();
+  }
+
+  join(key: string, id: string, notify: () => void, draft?: () => void) {
+    const tab = { id, notify, draft, sequence: 0 };
     const old = this.tabs.get(key);
     if (old) this.clear(old);
     this.tabs.set(key, tab);

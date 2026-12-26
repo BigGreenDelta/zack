@@ -322,7 +322,15 @@ pub fn palette_entries(state: &State) -> Vec<Entry> {
     // 2. The task's verbs, then what the query names for it: a date, a person.
     if let Some(task) = crate::shell::context_task(state) {
         entries.extend(crate::shell::task_commands(&task, state.panel.is_some())
-            .into_iter().filter(|(caption, _)| hit(caption))
+            .into_iter().filter(|(caption, command)| {
+                use crate::shell::TaskCommand::{ApproveDraft, DiscardDraft};
+                let proposed = || hit("proposed") || hit("vorgeschlagen");
+                hit(caption) || match command {
+                    ApproveDraft => proposed() || hit("approve draft") || hit("entwurf freigeben"), // i18n-ignore: legacy search terms in both languages.
+                    DiscardDraft => proposed() || hit("discard draft") || hit("entwurf verwerfen"), // i18n-ignore: legacy search terms in both languages.
+                    _ => false,
+                }
+            })
             .map(|(caption, command)| Entry::Context(task.num, caption, command)));
         if let Some(date) = found.and_then(|hits| hits.date.as_ref())
             && let Some(day) = date.found.as_ref().and_then(|m| m.date.as_ref().map(|d| (d, &m.label)))

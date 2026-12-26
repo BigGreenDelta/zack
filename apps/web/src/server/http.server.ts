@@ -58,6 +58,7 @@ import { requestLanguage } from "../i18n/request";
 import { buildCommit } from "../lib/build-info";
 import { getAuth, handleAuth, sessionIdentity } from "./auth.server";
 import { distributionVersion, installer } from "./cli.server";
+import { draftChanged } from "./editing.server";
 import { createGrants } from "./grants.server";
 import {
   bearerChallenge,
@@ -366,6 +367,12 @@ export function postOp(request: Request, name: string) {
       name,
       input,
     );
+    if (
+      name === "draft.save" ||
+      name === "draft.discard" ||
+      name === "draft.publish"
+    )
+      draftChanged(input);
     // Already-installed CLI runners expect the original session array until their first upgrade.
     const legacy =
       name === "session.list" && ctx.via === "cli" && !ctx.cliVersion;
@@ -780,7 +787,7 @@ Your human approves you once per machine with one click. Never ask them for a pa
 
     ${connect}
 
-Add \`--can "<what you can do>"\` for each thing you can do from this machine, in plain words (for example "Browser mit deinen Logins", "Computer bedienen", "E-Mails senden"); a shell here is declared for you.
+Add \`--can "<what you can do>"\` for each thing you can do from this machine, in plain words (for example "Use the browser with your sign-ins", "Use the computer", "Send emails"); a shell here is declared for you.
 Show the approval link immediately in a progress message. Run the printed continuation with \`~/.local/bin/zack\` in the same turn. Keep the profile, URL and approval code. Follow each command Zack prints, and run the printed \`--finish\` command after approval. Keep working without asking your human to reply. See ${origin}/setup.md for shell timeouts and expiry.
 It installs the skill, registers the \`zack\` MCP server in Code Mode for Claude Code, Codex and Cursor (other harnesses: add the command \`zack mcp --code\`), and ends with \`zack prime\`${start ? ` and \`${start.cli}\`` : ""}.
 
@@ -847,7 +854,7 @@ It installs the CLI if it is missing (an installed one is kept: it updates only 
     POST ${origin}/api/v1/pair
     content-type: application/json
 
-    {"code":"<CODE>","client_name":"<your harness> auf <this machine>"}
+    {"code":"<CODE>","client_name":"<your harness> on <this machine>"}
 
 The answer holds \`access_token\`, \`refresh_token\`, \`expires_in\` and \`client_id\`. Keep them private: not in chat, not in shared files. Call ${origin}/api/v1/op/prime with \`Authorization: Bearer <access_token>\` and \`{"since":"last"}\` (or use ${origin}/mcp/code with that header). Before the access token expires, POST ${origin}/api/auth/oauth2/token as a form: \`grant_type=refresh_token\`, \`refresh_token\`, \`client_id\`, \`resource=${origin}/mcp\`; each refresh token works once.
 

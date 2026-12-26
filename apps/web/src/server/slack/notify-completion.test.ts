@@ -246,7 +246,7 @@ it("tells of what an own agent took from one conversation once, by its title", a
     .filter((m) => m.text?.includes("schicken"));
   expect(notes).toHaveLength(1);
   const line = (count: number) =>
-    `${count} Entwürfe: <${config.appUrl}/inbox|Telefonat Hafenblick>`;
+    `${count} Vorschläge: <${config.appUrl}/inbox|Telefonat Hafenblick>`;
   expect(notes[0].text).toBe(`${line(2)}\n• Angebot schicken\n• Plan schicken`);
 
   const [, waiting] = todayBlocks(config, await today(runtime, jp), "de");

@@ -1,4 +1,8 @@
 {
+  "serverInbox.draftReminder": {
+    "en": "Unpublished draft of {title}",
+    "de": "Unveröffentlichter Entwurf von {title}"
+  },
   "serverInbox.meetingAddendum": {
     "en": "Addendum: {title}",
     "de": "Nachtrag: {title}"
@@ -116,8 +120,8 @@
     "de": "Neuer Stand für „{title}“ von @{author} übernehmen?"
   },
   "serverInbox.digestDraft": {
-    "en": "Approve draft “{title}” from @{author}?",
-    "de": "Entwurf „{title}“ von @{author} freigeben?"
+    "en": "Approve proposal “{title}” from @{author}?",
+    "de": "Vorschlag „{title}“ von @{author} freigeben?"
   },
   "serverInbox.digestStale": {
     "en": "{days, plural, one {Is “{title}” still accurate? Last confirmed # day ago.} other {Is “{title}” still accurate? Last confirmed # days ago.}}",

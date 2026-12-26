@@ -60,8 +60,8 @@
     "de": "Konkrete Zielgruppe / Rolle"
   },
   "desktopIdeaDetail.awaitingApproval": {
-    "en": "The draft idea is awaiting approval before it appears on the wall.",
-    "de": "Ideen-Entwurf wartet auf Freigabe für die Wand."
+    "en": "The proposed idea is awaiting approval before it appears on the wall.",
+    "de": "Die vorgeschlagene Idee wartet auf Freigabe für die Wand."
   },
   "desktopIdeaDetail.backToIdeas": {
     "en": "Back to Ideas",

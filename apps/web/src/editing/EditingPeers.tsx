@@ -21,11 +21,12 @@ type Props = {
   kind: "doc" | "task";
   id: string;
   base: RefObject<Text>;
+  onDraft?: () => void;
 };
 
 /** The zero-height origin sits in the header. Keep all badges outside the
  * editable DOM, including on a table or another block with a node view. */
-export function EditingPeers({ editor, kind, id, base }: Props) {
+export function EditingPeers({ editor, kind, id, base, onDraft }: Props) {
   const t = useT();
   const { byId } = useActors();
   const origin = useRef<HTMLDivElement>(null);
@@ -45,6 +46,7 @@ export function EditingPeers({ editor, kind, id, base }: Props) {
           notify();
         },
         () => toast(t("editing.locked")),
+        onDraft,
       );
       session.current = stream;
       return () => {
@@ -52,7 +54,7 @@ export function EditingPeers({ editor, kind, id, base }: Props) {
         stream.close();
       };
     },
-    [editor, kind, id, base, t],
+    [editor, kind, id, base, t, onDraft],
   );
   const snapshot = () => current.current;
   const people = useSyncExternalStore(subscribe, snapshot, snapshot);

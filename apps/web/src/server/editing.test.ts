@@ -1,7 +1,7 @@
 import { type Actor, callOp, EventBus } from "@zack/core";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import * as w from "../../../../packages/core/test/hidden-projects/world";
-import { editing } from "./editing.server";
+import { draftChanged, editing } from "./editing.server";
 
 const bus = new EventBus();
 const origin = "https://zack.example.test";
@@ -25,7 +25,7 @@ afterAll(async () => {
   await w.database?.close();
 });
 
-function tab(actor: Actor, kind: string, id: string) {
+function tab(actor: Actor, kind: string, id: string, version?: string) {
   const url = `${origin}/api/v1/editing`;
   const target = { kind, id, tab: crypto.randomUUID() };
   let sequence = 0;
@@ -49,7 +49,10 @@ function tab(actor: Actor, kind: string, id: string) {
                 : JSON.stringify({
                     ...target,
                     sequence: ++sequence,
-                    cursor: { anchor: null, typing: 4000 },
+                    cursor: {
+                      anchor: version ? { version, index: 5 } : null,
+                      typing: 4000,
+                    },
                   }),
         },
       ),
@@ -62,16 +65,19 @@ async function open(call: ReturnType<typeof tab>) {
   if (!response.body) throw new Error("Missing stream");
   const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
   const frames: string[] = [];
+  const drafts: string[] = [];
   const pump = (async () => {
     for (;;) {
       const { value, done } = await reader.read();
       if (done) break;
+      if (value.startsWith("event: draft")) drafts.push(value);
       if (value.startsWith("data: ")) frames.push(value);
     }
   })();
   await vi.waitFor(() => expect(frames.length).toBeGreaterThan(0), 5000);
   return {
     frames,
+    drafts,
     last: () => frames.at(-1),
     pump,
     cancel: () => reader.cancel(),
@@ -130,8 +136,21 @@ it("allows suggestions on pages, requires task Edit and ends a live subscription
   const suggest = tab(w.tom, "doc", doc);
   const page = await open(suggest);
   expect((await suggest("POST")).status).toBe(204);
+  const publishing = tab(w.boss, "doc", doc, "draft:unpublished");
+  const editingPage = await open(publishing);
+  expect((await publishing("POST")).status).toBe(204);
+  await vi.waitFor(() => expect(page.last()).toContain(w.boss.id), 5000);
+  expect(page.last()).not.toContain("unpublished");
+  expect(page.last()).toContain('"anchor":null');
+  draftChanged({ kind: "page", id: doc });
+  await vi.waitFor(
+    () => expect(editingPage.drafts).toEqual(["event: draft\ndata: {}\n\n"]),
+    5000,
+  );
+  await editingPage.cancel();
   await set("none");
   await Promise.all([page.pump, editor.pump]);
+  expect(page.drafts).toEqual([]);
   expect((await suggest("POST")).status).toBe(404);
   await observer.cancel();
   await set("edit");

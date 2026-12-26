@@ -21,7 +21,7 @@ export type SaveStatus =
   | "error"
   | "conflict";
 
-type Options<Row> = {
+export type Options<Row> = {
   editor: Editor | null;
   initial: Row;
   value: Row;
@@ -40,6 +40,11 @@ type Options<Row> = {
   /** Optional fields saved atomically with this editor, e.g. a title. */
   dirty?: () => boolean;
   clashes?: (base: Row, next: Row) => boolean;
+  recover?: (
+    base: Row,
+    source: string,
+    next: Row,
+  ) => ((mine: string) => string | null) | null;
   accept?: (next: Row, keepMine: boolean) => void;
 };
 
@@ -76,6 +81,7 @@ export function useSharedMarkdown<Row>(options: Options<Row>) {
   // selection prevents display, guard writes with the newer row and merge
   // from the raw source corresponding to saved on this screen.
   const waiting = useRef<{ row: Row; source: string } | null>(null);
+  const recovery = useRef<((mine: string) => string | null) | null>(null);
   // A merged draft can contain explicit blank lines that disappear on
   // serialization. Keep their source for writeBack until the draft saves.
   const draft = useRef<{ source: string; normalized: string } | null>(null);
@@ -160,6 +166,7 @@ export function useSharedMarkdown<Row>(options: Options<Row>) {
         onApplied?.(editor);
       }
       waiting.current = null;
+      recovery.current = null;
       base.current = next;
       saved.current = local
         ? serializeMarkdown(parseMarkdown(text(next)))
@@ -167,6 +174,31 @@ export function useSharedMarkdown<Row>(options: Options<Row>) {
     },
     [currentMarkdown, rememberBlanks],
   );
+
+  // A discard can change the very line being typed. Until it is safe to
+  // redraw, strip the discarded portion from both sides of each local edit,
+  // including keys typed while the previous save was in flight.
+  const merge = useCallback((source: string, mine: string, next: Row) => {
+    const { text, recover } = current.current;
+    const project = recovery.current;
+    if (project) {
+      const before = project(source);
+      const after = project(mine);
+      return before === null || after === null
+        ? null
+        : mergeMarkdown(before, after, text(next));
+    }
+    const merged = mergeMarkdown(source, mine, text(next));
+    if (merged !== null || !recover) return merged;
+    // The discard can already be waiting when the next key arrives.
+    const carry =
+      recover(base.current, source, next) ??
+      (waiting.current && recover(waiting.current.row, source, next));
+    if (!carry) return null;
+    const recovered = carry(mine);
+    if (recovered !== null) recovery.current = carry;
+    return recovered;
+  }, []);
 
   const receive = useCallback(
     (next: Row) => {
@@ -176,11 +208,11 @@ export function useSharedMarkdown<Row>(options: Options<Row>) {
       const original = waiting.current?.source ?? text(old);
       const mine = original !== text(next) ? pending() : undefined;
       if (mine === undefined) return reconcile(next, true);
-      const merged = manual ? null : mergeMarkdown(original, mine, text(next));
+      const merged = manual ? null : merge(original, mine, next);
       if (merged === null) return ask(next);
       reconcile(next, true, merged);
     },
-    [ask, pending, reconcile],
+    [ask, pending, reconcile, merge],
   );
 
   useEffect(() => {
@@ -259,13 +291,15 @@ export function useSharedMarkdown<Row>(options: Options<Row>) {
         const body =
           waiting.current === null || mine === undefined
             ? mine
-            : mergeMarkdown(waiting.current.source, mine, text(old));
+            : merge(waiting.current.source, mine, old);
         if (body === null) return ask(old);
         setStatus("saving");
         const result = await write(old, body).catch((error) => {
           if (!again.current) throw error;
           return "retry" as const;
         });
+        // Access may have changed while the request was in flight.
+        if (current.current.manual) return;
         if (result === "retry" || (result && "stale" in result)) {
           if (result !== "retry") receive(result.stale);
           if (blocked.current) return;
@@ -309,7 +343,7 @@ export function useSharedMarkdown<Row>(options: Options<Row>) {
           receive(waiting.current.row);
       });
     return inFlight.current;
-  }, [timer, currentMarkdown, pending, receive, ask]);
+  }, [timer, currentMarkdown, pending, receive, ask, merge]);
 
   const schedule = useCallback(
     (source?: Editor) => {
@@ -381,6 +415,13 @@ export function useSharedMarkdown<Row>(options: Options<Row>) {
   };
   return {
     base,
+    reset: (next: Row) => {
+      timer.cancel();
+      blocked.current = false;
+      setConflict(null);
+      reconcile(next, false);
+      setStatus("idle");
+    },
     latestDoc,
     currentMarkdown,
     pending,

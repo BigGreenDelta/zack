@@ -364,8 +364,8 @@
     "de": "Neuer Stand für „Farnquadrat-Handbuch“ von @claude-toni übernehmen?"
   },
   "desktopMockInbox.digestTemplate": {
-    "en": "Approve the draft “Offer template” from @claude-toni?",
-    "de": "Entwurf „Angebotsvorlage“ von @claude-toni freigeben?"
+    "en": "Approve the proposal “Offer template” from @claude-toni?",
+    "de": "Vorschlag „Angebotsvorlage“ von @claude-toni freigeben?"
   },
   "desktopMockInbox.digestStale": {
     "en": "Is “Price list 2026” still correct?",

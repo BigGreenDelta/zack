@@ -215,11 +215,18 @@ async function fill(
     old: "Long body",
     new: "Longer body, see [[handbook]]",
   });
-  await callOp(c, "doc.create", {
+  const secondPage = await callOp(c, "doc.create", {
     slug: `second-${word}`,
     title: text("Second page"),
     bodyMd: `${text("See")} [[${doc}]] and [[handbook]], Z-${num}, [one](/wiki/${doc}), [two](/wiki/handbook)`,
     project: slug,
+  });
+  await callOp(c, "draft.save", {
+    kind: "page",
+    id: secondPage.id,
+    replaces: secondPage.bodyMd,
+    text: text("Shared draft"),
+    revision: null,
   });
   await callOp(c, "field.add", {
     project: slug,

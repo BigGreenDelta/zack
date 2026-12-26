@@ -372,7 +372,7 @@ it("keeps the wiki digest apart from a burst by the same agent on the same day",
         {
           id: "doc_draft:protokoll",
           kind: "doc_draft",
-          label: "Entwurf „Protokoll“ von @scribe freigeben?",
+          label: "Vorschlag „Protokoll“ von @scribe freigeben?",
           ref: "protokoll",
           actionId: "protokoll",
         },
@@ -384,7 +384,8 @@ it("keeps the wiki digest apart from a burst by the same agent on the same day",
           actionId: crypto.randomUUID(),
         },
       ],
-      summaryText: "• Entwurf „Protokoll“\n• Neuer Stand für „Export-Handbuch“",
+      summaryText:
+        "• Vorgeschlagen „Protokoll“\n• Neuer Stand für „Export-Handbuch“",
     })
     .returning();
   await db.insert(schema.inboxItem).values({
@@ -423,7 +424,7 @@ it("keeps the wiki digest apart from a burst by the same agent on the same day",
   ).text.text.split("\n");
   expect(heading).toBe(`*Wartet auf dich (${pile.length})*`);
   expect(lines).toHaveLength(slackLines(pile.length));
-  expect(lines.filter((line) => line.includes("5 Entwürfe"))).toHaveLength(1);
+  expect(lines.filter((line) => line.includes("5 Vorschläge"))).toHaveLength(1);
   expect(
     lines.filter((line) => line.includes("Gedächtnis: 2 Punkte")),
   ).toHaveLength(1);
@@ -552,12 +553,12 @@ it("counts a key request, an ended grant, a digest and a burst on the same day a
         {
           id: "doc_draft:tagesrunde",
           kind: "doc_draft",
-          label: "Entwurf „Tagesrunde“ von @writer freigeben?",
+          label: "Vorschlag „Tagesrunde“ von @writer freigeben?",
           ref: "tagesrunde",
           actionId: "tagesrunde",
         },
       ],
-      summaryText: "• Entwurf „Tagesrunde“",
+      summaryText: "• Vorgeschlagen „Tagesrunde“",
     })
     .returning();
   await db.insert(schema.inboxItem).values({
@@ -643,7 +644,7 @@ it("counts a key request, an ended grant, a digest and a burst on the same day a
   ).text.text.split("\n");
   expect(heading).toBe(`*Wartet auf dich (${pile.length})*`);
   expect(lines).toHaveLength(slackLines(pile.length));
-  expect(lines.filter((line) => line.includes("4 Entwürfe"))).toHaveLength(1);
+  expect(lines.filter((line) => line.includes("4 Vorschläge"))).toHaveLength(1);
   expect(
     lines.filter((line) => line.includes(`r=${waitingCard}`)),
   ).toHaveLength(1);

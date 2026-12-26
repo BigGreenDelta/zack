@@ -266,6 +266,8 @@ const sharedDescriptions = new Set<string>(sharedFieldHelp);
 export const mcpFieldInstructions = `Common fields: tasks use Z-12 or a number, projects use slugs, actors use handles, record IDs are UUIDs, dates YYYY-MM-DD, timestamps ISO 8601 with timezone. dryRun previews without writing. limit caps results (normally 100); clear lists nullable fields to reset without sending them. Agent task titles are actionable, up to 100 characters, and emoji-free. ${agentBodyRule} ${agentCommentRule} Creating actions take an optional idempotencyKey: one random key per intended write; a retry with the same key within a day returns the first result.`;
 
 function advertisedFields(fields: Fields) {
+  // The draft notice tells an invited agent how to ask. Keep the catalog unchanged.
+  delete fields.draftHelp;
   return Object.fromEntries(
     Object.entries(fields).map(([key, field]) => [
       key,

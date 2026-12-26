@@ -90,6 +90,11 @@ function fieldType(schema: Field): Field {
     : (schema.anyOf?.find((value) => value.type === "array") ?? schema);
 }
 function decode(schema: Field, value: string) {
+  if (
+    schema.enum?.includes("draft") &&
+    /^(draft|proposed|entwurf|vorgeschlagen)$/i.test(value)
+  )
+    return "draft";
   if (value === "null" && hasType(schema, "null")) return null;
   if (hasType(schema, "boolean")) {
     if (value !== "true" && value !== "false")

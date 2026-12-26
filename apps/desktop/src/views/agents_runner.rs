@@ -209,7 +209,7 @@ fn worker_card(state: &State, worker: &Worker) -> El {
         .child(
             row()
                 .gap(6.0)
-                .child(label(&worker.machine, META_STRONG, text_1()))
+                .child(label(super::connection_name(&worker.machine), META_STRONG, text_1()))
                 .child(label(format!("@{}", worker.handle), MONO, text_2())),
         )
         .child(line(messages::desktop_runner_worker_status(&worker.platform, status, &worker.version)))

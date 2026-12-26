@@ -1046,7 +1046,7 @@ fn experiments_section(state: &State, idea: &IdeaDetail) -> El {
             };
             super::lists::capsule(outcome_label(out), c)
         } else {
-            super::lists::capsule(messages::labels_status_draft(), text_3())
+            super::lists::capsule(messages::labels_experiment_draft(), text_3())
         };
 
         let commands = super::ideas::experiment_actions(&exp_id, idea.num);

@@ -1,4 +1,4 @@
-import { eq } from "drizzle-orm";
+import { desc, eq } from "drizzle-orm";
 import { z } from "zod";
 import { ownerInPerson, workspaceOwners } from "../acl/rights.ts";
 import type { Db } from "../db/index.ts";
@@ -20,7 +20,7 @@ export async function readAgentRules(db: Db) {
  * Every agent follows this text, so no token changes it, not even one of the
  * owner's: only the app the owner is signed in to.
  */
-function ownerInApp(ctx: RunContext) {
+export function ownerInApp(ctx: RunContext) {
   if (!ownerInPerson(ctx) || (ctx.via !== "ui" && !ctx.app))
     forbidden(
       "Only a workspace owner can see and change the rules for agents here, signed in to Zack.",
@@ -98,7 +98,7 @@ export async function undoAgentRules(
   return id;
 }
 
-const rules = defineOp({
+export const rules = defineOp({
   name: "agent.rules",
   mcp: "code-only",
   summary:
@@ -134,7 +134,16 @@ const rules = defineOp({
         conflict("The rules for agents changed since you read them.");
       await change(ctx, text);
     }
-    return { text: await readAgentRules(ctx.db) };
+    const [latest] = await ctx.db
+      .select({ at: s.event.at })
+      .from(s.event)
+      .where(eq(s.event.entityId, agentRulesId))
+      .orderBy(desc(s.event.at))
+      .limit(1);
+    return {
+      text: await readAgentRules(ctx.db),
+      publishedAt: latest?.at ?? null,
+    };
   },
 });
 

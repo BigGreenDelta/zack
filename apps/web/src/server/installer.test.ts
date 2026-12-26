@@ -98,3 +98,12 @@ it("bootstraps without following redirects to another server", async () => {
   ])
     expect(text).not.toMatch(noRedirect);
 }, 60_000);
+
+it("gives agents English capability and machine examples", async () => {
+  const { agentText, pairingText } = await import("./http.server");
+  const origin = "https://zack.example.test";
+  expect(agentText(origin, null)).toContain(
+    '"Use the browser with your sign-ins", "Use the computer", "Send emails"',
+  );
+  expect(pairingText(origin)).toContain("<your harness> on <this machine>");
+});

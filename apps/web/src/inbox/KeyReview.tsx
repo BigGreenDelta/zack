@@ -1,4 +1,5 @@
 import type { OpOutput } from "@zack/core";
+import { connectionName } from "@zack/core/connection-name";
 import { fieldLimits } from "@zack/core/text-limits";
 import { translator } from "@zack/i18n";
 import { useState } from "react";
@@ -216,13 +217,17 @@ export function keyTiming(card: Card, language: Language, ticked?: string[]) {
 /** What the person decides on, in full: who decided before, which collection, which machine and task. */
 const machineLabel = (
   t: Translate,
+  language: Language,
   machine: string | null,
   installation?: boolean,
 ) =>
   machine
-    ? installation
-      ? t("keyExtensions.verifiedInstallation", { machine })
-      : t("keyExtensions.reportedMachine", { machine })
+    ? t(
+        installation
+          ? "keyExtensions.verifiedInstallation"
+          : "keyExtensions.reportedMachine",
+        { machine: connectionName(machine, language) },
+      )
     : t("keyExtensions.anyMachine");
 
 /** The heading over a collection's keys: "Sammlung orchard", or someone's own keys. */
@@ -257,7 +262,7 @@ function keyFacts(
       });
   facts.push({
     name: t("keyExtensions.machine"),
-    value: machineLabel(t, card.machine, card.installation),
+    value: machineLabel(t, language, card.machine, card.installation),
   });
   if (card.task !== null)
     facts.push({ name: t("webInbox.task"), value: `Z-${card.task}` });
@@ -329,14 +334,24 @@ export function keyReviewCard({
   const extension =
     card.installation &&
     card.items.every(({ prior }) => prior && !prior.differences.length);
-  const targetMachine = machineLabel(t, card.machine, card.installation);
+  const targetMachine = machineLabel(
+    t,
+    language,
+    card.machine,
+    card.installation,
+  );
   const priorLines = card.items.flatMap(({ bundle, prior }) =>
     prior
       ? [
           t("keyExtensions.prior", {
             collection: bundle,
             agent: prior.handle,
-            machine: machineLabel(t, prior.machine, prior.installation),
+            machine: machineLabel(
+              t,
+              language,
+              prior.machine,
+              prior.installation,
+            ),
             until: until(prior.until, undefined, language),
           }),
           ...prior.differences.map((difference) => {

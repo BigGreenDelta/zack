@@ -44,20 +44,20 @@
     "de": "Verworfen"
   },
   "desktopActivity.draftAccepted": {
-    "en": "Draft accepted",
-    "de": "Entwurf übernommen"
+    "en": "Proposal accepted",
+    "de": "Vorschlag übernommen"
   },
   "desktopActivity.draftDiscarded": {
-    "en": "Draft discarded",
-    "de": "Entwurf verworfen"
+    "en": "Proposal discarded",
+    "de": "Vorschlag verworfen"
   },
   "desktopActivity.draftsAccepted": {
-    "en": "Accepted {count, plural, one {# draft} other {# drafts}}",
-    "de": "{count, plural, one {#} other {#}} Entwürfe übernommen"
+    "en": "Accepted {count, plural, one {# proposal} other {# proposals}}",
+    "de": "{count, plural, one {#} other {#}} Vorschläge übernommen"
   },
   "desktopActivity.draftsDiscarded": {
-    "en": "Discarded {count, plural, one {# draft} other {# drafts}}",
-    "de": "{count, plural, one {#} other {#}} Entwürfe verworfen"
+    "en": "Discarded {count, plural, one {# proposal} other {# proposals}}",
+    "de": "{count, plural, one {#} other {#}} Vorschläge verworfen"
   },
   "desktopActivity.dueChanged": {
     "en": "Due date updated",

@@ -16,21 +16,20 @@ import type {
 import { fileTransferMs } from "@zack/core/file-limit";
 import { embeddedVersion } from "./embedded.ts";
 import { mkdir, rename, rm, rmdir, unlink, writeFile } from "./home-fs.ts";
-import { keychainDelete, keychainGet, keychainSet } from "./keychain.ts";
+import {
+  KeychainUnavailable,
+  keychainDelete,
+  keychainGet,
+  keychainSet,
+} from "./keychain.ts";
+import { profile } from "./profile.ts";
 import { trustedHttp } from "./trusted-http.ts";
 
 export const directory = join(
   process.env.XDG_CONFIG_HOME || join(homedir(), ".config"),
   "zack",
 );
-export function profile() {
-  const name = process.env.ZACK_PROFILE || "default";
-  if (!/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/.test(name))
-    throw new Error(
-      "Profile names use letters, numbers, hyphens and underscores.",
-    );
-  return name;
-}
+export { profile };
 export const configPath = () =>
   join(
     directory,
@@ -173,6 +172,13 @@ export async function oauthTokens(
   saved: Profile,
   signal?: AbortSignal,
 ): Promise<OAuthTokens | null> {
+  const tokens = await readTokens(saved, signal);
+  if (!tokens && saved.oauth?.store === "keychain")
+    throw new KeychainUnavailable();
+  return tokens;
+}
+
+async function readTokens(saved: Profile, signal?: AbortSignal) {
   const { oauth } = saved;
   if (!oauth) return null;
   if (oauth.store === "file") return oauth.tokens ?? null;
@@ -199,7 +205,7 @@ export async function oauthTokens(
   return (
     own(await keychainGet(account(), signal)) ??
     // Older versions shared a slot across config directories.
-    own(await keychainGet(profile(), signal).catch(() => null))
+    own(await keychainGet(profile(), signal))
   );
 }
 /**
@@ -230,6 +236,8 @@ export async function storeTokens(
 }
 export async function logout() {
   const saved = await readProfile();
+  const timeout = AbortSignal.timeout(5_000);
+  let unavailable = false;
   if (saved.oauth && saved.url) {
     // Ends the connection on the server, so Zack shows it as disconnected.
     await getCredentials()
@@ -243,8 +251,12 @@ export async function logout() {
             id: me.connection.id,
           });
       })
-      .catch(() => undefined);
-    const tokens = await oauthTokens(saved).catch(() => null);
+      .catch((error) => {
+        unavailable = error instanceof KeychainUnavailable;
+      });
+    const tokens = unavailable
+      ? null
+      : await oauthTokens(saved).catch(() => null);
     if (tokens)
       await fetchApi(saved.url, "/api/auth/oauth2/revoke", {
         method: "POST",
@@ -256,10 +268,13 @@ export async function logout() {
         }),
       }).catch(() => undefined);
   }
-  if (saved.oauth?.store === "keychain") await keychainDelete(account());
+  const removed =
+    saved.oauth?.store !== "keychain" ||
+    (await keychainDelete(account(), unavailable ? timeout : undefined));
   await rm(configPath(), { force: true });
   // Keep the host, so `zack connect` alone reconnects.
   if (saved.url) await writeProfile({ url: saved.url });
+  return removed;
 }
 /** Pass null to read only the saved profile; a URL takes precedence over the environment. */
 export async function getConfig(explicitUrl?: string | null) {
@@ -633,7 +648,7 @@ export async function getCredentials(
   explicitUrl?: string | null,
   deadline?: number,
 ): Promise<Credentials | null> {
-  const load = async () => {
+  const load = async (read = oauthTokens) => {
     const { url, token, connected } = await getConfig(explicitUrl);
     if (!url) return null;
     const origin = normalizeUrl(url);
@@ -643,7 +658,7 @@ export async function getCredentials(
     if (!saved.url || normalizeUrl(saved.url) !== origin || !saved.oauth)
       return null;
     if (saved.oauth.lostAt) throw disconnected(saved.oauth.lostAt);
-    const tokens = await oauthTokens(saved, signal);
+    const tokens = await read(saved, signal);
     signal?.throwIfAborted();
     return { origin, tokens, clientId: saved.oauth.clientId };
   };
@@ -652,7 +667,7 @@ export async function getCredentials(
   // caller only when they do not belong together.
   let loaded =
     deadline === undefined
-      ? await load()
+      ? await load(readTokens)
       : await withProfileLock(load, deadline);
   if (deadline === undefined && loaded?.tokens === null)
     loaded = await withProfileLock(load, signal && Date.now() + 1_000);
@@ -719,7 +734,9 @@ function identity({ url, token }: Credentials) {
 export const readCredential = getCredentials;
 export async function saveCredentials({ url, token }: Credentials) {
   // A refresh under way would write its connection over the new sign-in.
-  await withProfileLock(() => writeProfile({ url, token }));
+  await withProfileLock(async () => {
+    await writeProfile({ url, token });
+  });
 }
 /**
  * Credentials for a hook, whose harness may end it any moment. An expired

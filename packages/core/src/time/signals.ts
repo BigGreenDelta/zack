@@ -70,6 +70,7 @@ const TASK_WORK_OPS = new Set([
   "task.answer",
   "task.create",
   "task.update",
+  "draft.publish",
 ]);
 
 function clampInterval(

@@ -30,6 +30,7 @@ export function connect(
   base: () => Text,
   show: (people: Location[]) => void,
   refused: () => void,
+  onDraft?: () => void,
 ) {
   const tab = crypto.randomUUID();
   const url = `/api/v1/editing?${new URLSearchParams({ kind, id, tab })}`;
@@ -263,7 +264,9 @@ export function connect(
     if (document.hidden || source) return;
     const stream = new EventSource(url);
     source = stream;
+    if (onDraft) stream.addEventListener("draft", onDraft);
     stream.onopen = () => {
+      onDraft?.();
       delay = 1000;
       if (index !== null) send();
     };

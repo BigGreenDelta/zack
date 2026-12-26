@@ -1,5 +1,6 @@
 import type { OpOutput } from "@zack/core";
 import { type Area, areaDefinitions } from "@zack/core/area-definitions";
+import { connectionName } from "@zack/core/connection-name";
 import {
   formatClock,
   formatDate,
@@ -701,6 +702,16 @@ export function describe(
           : undefined,
       };
     }
+    case "draft.publish":
+      if (event.entity === "task")
+        return task(t("publish.historyTask", { ref }));
+      return {
+        text: t("publish.historyPage", { title: quote(row.title) }),
+        target:
+          typeof row.slug === "string"
+            ? { to: "doc", slug: row.slug }
+            : undefined,
+      };
     case "doc.create":
     case "doc.update":
     case "doc.edit":
@@ -1106,10 +1117,11 @@ function describeKey(
         }),
       })
     : "";
-  const machine = facts.machine
+  const label = facts.machine && connectionName(facts.machine, language);
+  const machine = label
     ? facts.installation === false
-      ? t("keyExtensions.reportedMachine", { machine: facts.machine })
-      : facts.machine
+      ? t("keyExtensions.reportedMachine", { machine: label })
+      : label
     : t("keyExtensions.anyMachine");
   const agent = facts.handle ?? (to?.kind === "agent" ? to.handle : undefined);
   const target =

@@ -32,7 +32,7 @@ export type PickItem = {
 
 export type SlashActions = {
   upload: (editor: Editor) => void;
-  newSubpage: (editor: Editor) => void;
+  newSubpage?: (editor: Editor) => void;
 };
 
 /** The block menu (`/` and `+`), in the order of the design. */
@@ -224,7 +224,7 @@ export function slashItems(
       keywords: ["unterseite", "subpage", "page", "neu", "seite"],
       run: (e, r) => {
         e.chain().focus().deleteRange(r).run();
-        actions.newSubpage(e);
+        actions.newSubpage?.(e);
       },
     },
   ];
@@ -376,7 +376,9 @@ export function SlashCommand(
   t: Translate,
   workspaceLanguage: () => Language,
 ) {
-  const items = slashItems(actions, t, workspaceLanguage);
+  const items = slashItems(actions, t, workspaceLanguage).filter(
+    (item) => actions.newSubpage || item.id !== "subpage",
+  );
   return Extension.create({
     name: "slashCommand",
     addProseMirrorPlugins() {

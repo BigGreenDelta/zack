@@ -1,5 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { OpInput } from "@zack/core";
+import { connectionName } from "@zack/core/connection-name";
 import { useState } from "react";
 import { slot, useLanguage, useT } from "../i18n";
 import { errorText, op, opKey, opQuery } from "../lib/api";
@@ -83,7 +84,7 @@ export function WorkerList() {
           className="glass-tile flex flex-col gap-1 rounded-[18px] p-3 break-words"
         >
           <h3 className="font-medium text-text">
-            {worker.machine}{" "}
+            {connectionName(worker.machine, language)}{" "}
             <span className="text-meta text-text-2">· @{worker.handle}</span>
           </h3>
           <p className="text-meta text-text-2">
@@ -382,6 +383,7 @@ export function TaskDispatch(props: { task: TaskDetail }) {
 
 function TaskDispatchContent({ task }: { task: TaskDetail }) {
   const t = useT();
+  const language = useLanguage();
   const { data: workers = [] } = useQuery(workerQuery);
   const { data: defaults } = useQuery(defaultsQuery);
   const { data: runs = [] } = useQuery({
@@ -419,9 +421,11 @@ function TaskDispatchContent({ task }: { task: TaskDetail }) {
           ? worker.id === pref.workerId
           : worker.online && worker.state === "ready"),
     );
-  const label =
-    target?.machine ??
-    (pref ? (byId.get(pref.agentId)?.handle ?? "Agent") : null);
+  const label = target
+    ? connectionName(target.machine, language)
+    : pref
+      ? (byId.get(pref.agentId)?.handle ?? "Agent")
+      : null;
   const available = workers.filter(
     (worker) => worker.online && worker.state === "ready",
   );
@@ -438,7 +442,7 @@ function TaskDispatchContent({ task }: { task: TaskDetail }) {
                 active.state === "needs_input"
                   ? "webAgents.waitingForReplyOn"
                   : "webAgents.runningNowOn",
-                { machine: active.machine },
+                { machine: connectionName(active.machine, language) },
               )
             : t(
                 active.state === "needs_input"
@@ -509,7 +513,7 @@ function TaskDispatchContent({ task }: { task: TaskDetail }) {
                   })
                 }
               >
-                {worker.machine} · {harness}
+                {connectionName(worker.machine, language)} · {harness}
               </Button>
             )),
           )}
