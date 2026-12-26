@@ -238,7 +238,7 @@ it.runIf(process.platform === "linux")(
     await until(() => door.connected());
     line.child.kill("SIGTERM");
     expect(await line.ended).toBe(0);
-    expect(line.output()).not.toContain("zack connect");
+    expect(line.output()).toContain("zack connect --new");
   },
   60_000,
 );
@@ -261,7 +261,7 @@ it.runIf(process.platform === "linux")(
     const status = zack("auth", "status");
     expect(await status.ended).not.toBe(0);
     expect(status.output()).toContain("keychain is locked");
-    expect(status.output()).not.toContain("zack connect");
+    expect(status.output()).toContain("zack connect --new");
   },
   60_000,
 );
