@@ -99,6 +99,7 @@ const rights = [
   "ours_agent_project",
   "ours_token_limit",
   "ours_deleted_project",
+  "ours_prefix_claim",
   "ours_file_ref",
   "ours_line",
   "ours_line_agent",
@@ -108,7 +109,7 @@ const rights = [
 /** Stands for "some project, nobody knows which" in the history. */
 export const unknown = "00000000-0000-0000-0000-000000000000";
 /** What a project looks like, not what is in it: only its Admin changes these. */
-const settings = new Set(["ours_task_field"]);
+const settings = new Set(["ours_task_field", "ours_project_prefix"]);
 /** Columns of a project that daily work moves; all others need Admin. */
 const lively =
   "'{status_text,health,status_at,status_by,last_activity_at}'::text[]";
