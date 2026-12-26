@@ -142,17 +142,18 @@ A credential card says next to its field where the value goes: stored encrypted 
 agent, fetched once within an hour, then gone.
 The free-text reply field accepts typed text.
 
-## Noted drafts
+## Noted proposals
 
-Cards with `batch: { key, label }` in Notiert are one row: the drafts a person's own agent made
-without a source ("44 Entwürfe von @agent"). Its only action is "Durchsehen"; accepting in a group
-is offered after they are shown.
+Cards with `batch: { key, label }` in Notiert (Noted) show proposals from a person's own agent
+without a source in one row, "44 Vorschläge von @agent" (44 proposals from @agent).
+Its only action is "Durchsehen" (Review). Group approval is offered once the proposals are shown.
 
 ## Bursts
 
-Drafts that one agent made for one person in one go are **one card**, "47 Entwürfe von
-@agent", and what one conversation held is one card with its title (`sourceTitle`). Nothing is stored: `groupBursts` (`inbox-cards.ts`) re-keys the rows
-`listInbox` stamps, so the counters follow without knowing about it. Only drafts that wait
+Proposals from one agent for one person in one go are **one card**,
+"47 Vorschläge von @agent" (47 proposals from @agent). One conversation gets one card
+with its title (`sourceTitle`). Nothing is stored. `groupBursts` (`inbox-cards.ts`) re-keys the rows
+`listInbox` stamps, so the counters follow without knowing about it. Only proposals that wait
 for the person (`role: "blocker"`, with a task) take part.
 
 - **One go:** same person, and either the same `source` (however long it took and whoever filed

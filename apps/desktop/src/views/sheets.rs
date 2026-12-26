@@ -324,8 +324,12 @@ pub fn palette_entries(state: &State) -> Vec<Entry> {
         entries.extend(crate::shell::task_commands(&task, state.panel.is_some())
             .into_iter().filter(|(caption, command)| {
                 use crate::shell::TaskCommand::{ApproveDraft, DiscardDraft};
-                hit(caption) || matches!(command, ApproveDraft | DiscardDraft) &&
-                    ["draft", "proposed", "entwurf", "vorgeschlagen"].iter().any(|alias| hit(alias))
+                let proposed = || hit("proposed") || hit("vorgeschlagen");
+                hit(caption) || match command {
+                    ApproveDraft => proposed() || hit("approve draft") || hit("entwurf freigeben"), // i18n-ignore: legacy search terms in both languages.
+                    DiscardDraft => proposed() || hit("discard draft") || hit("entwurf verwerfen"), // i18n-ignore: legacy search terms in both languages.
+                    _ => false,
+                }
             })
             .map(|(caption, command)| Entry::Context(task.num, caption, command)));
         if let Some(date) = found.and_then(|hits| hits.date.as_ref())
