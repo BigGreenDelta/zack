@@ -81,6 +81,12 @@ it("requires a unique pair on each side even when the ticks differ", () => {
   expect(publishChecks(live, live, twice)).toBeUndefined();
 });
 
+it("uses position within one unchanged list when labels repeat", () => {
+  const live = "- [ ] Same\n- [ ] Same";
+  const next = "- [ ] Same\n- [x] Same";
+  expect(publishChecks(live, live, next)).toBe(next);
+});
+
 it("locates a unique list after other edits without leaking them", () => {
   const live = "Intro\n\nPlan\n\n* [ ] Water\n* [x] Feed";
   const draft = "Other\n\n- [ ] Extra\n\nPlan\n\n- [ ] Water\n- [x] Feed";
