@@ -28,7 +28,7 @@ import {
 import { CodeBlockView } from "./CodeBlockView";
 import { documentExtensions, parseMarkdown, WikiCodeBlock } from "./extensions";
 import { allowedHref } from "./nodes";
-import { applyBlocks, keepTypingLine } from "./remote";
+import { remoteTransaction } from "./remote";
 import { LinkPicker, type PickItem, SlashCommand } from "./SlashMenu";
 import { insertFiles, pickFiles } from "./uploads";
 import { viewExtensions } from "./views";
@@ -91,26 +91,13 @@ export function applyMarkdown(
   keepMine = false,
 ) {
   const parsed = editor.schema.nodeFromJSON(parseMarkdown(markdown));
-  const next =
-    keepMine && editor.isFocused
-      ? keepTypingLine(editor.state, parsed)
-      : parsed;
-  const current = editor.state.doc;
-  const start = current.content.findDiffStart(next.content);
-  if (start === null) return false;
-  const end = current.content.findDiffEnd(next.content);
-  let endA = end?.a ?? current.content.size;
-  let endB = end?.b ?? next.content.size;
-  const overlap = start - Math.min(endA, endB);
-  if (overlap > 0) {
-    endA += overlap;
-    endB += overlap;
-  }
-  const tr = editor.state.tr;
-  if (!applyBlocks(tr, next)) tr.replace(start, endA, next.slice(start, endB));
-  tr.setMeta("addToHistory", false);
-  tr.setMeta("preventUpdate", true);
-  tr.setMeta("remoteText", true);
+  const tr = remoteTransaction(
+    editor.state,
+    parsed,
+    keepMine && editor.isFocused,
+  );
+  if (!tr) return null;
+  if (!tr.docChanged) return false;
   editor.view.dispatch(tr);
   return true;
 }

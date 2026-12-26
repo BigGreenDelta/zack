@@ -7,7 +7,7 @@ import {
   parseMarkdown,
   serializeMarkdown,
 } from "./extensions";
-import { applyBlocks, keepTypingLine } from "./remote";
+import { applyBlocks, remoteTransaction } from "./remote";
 
 const schema = getSchema(documentExtensions());
 const doc = (text: string) => schema.nodeFromJSON(parseMarkdown(text));
@@ -45,7 +45,7 @@ it.each([
   },
 );
 
-it("keeps an empty paragraph open while an earlier paragraph changes", () => {
+it("waits when the empty paragraph at the end has lost its neighbour", () => {
   const before = doc("first\n\nsecond\n\nlast");
   let state = EditorState.create({ doc: before });
   const end = before.content.size;
@@ -53,16 +53,9 @@ it("keeps an empty paragraph open while an earlier paragraph changes", () => {
   state = state.apply(
     state.tr.setSelection(TextSelection.create(state.doc, end + 1)),
   );
-  const tr = state.tr;
-  const next = keepTypingLine(state, doc("changed\n\nsecond\n\nend"));
-  expect(next.childCount).toBe(4);
-  expect(applyBlocks(tr, next)).toBe(true);
-  state = state.apply(tr);
   expect(
-    state.tr
-      .insertText("continued")
-      .doc.eq(doc("changed\n\nsecond\n\nend\n\ncontinued")),
-  ).toBe(true);
+    remoteTransaction(state, doc("changed\n\nsecond\n\nend"), true),
+  ).toBeNull();
 });
 
 it.each([
@@ -103,8 +96,72 @@ it.each([
   )
     .replace("Top", "Top!")
     .replace("End", "End!");
-  const next = keepTypingLine(state, doc(incoming));
-  const tr = state.tr;
-  expect(applyBlocks(tr, next)).toBe(true);
-  expect(state.apply(tr).tr.insertText("typed").doc.eq(expected)).toBe(true);
+  const tr = remoteTransaction(state, doc(incoming), true);
+  if (tr) state = state.apply(tr);
+  state = state.apply(state.tr.insertText("typed"));
+  if (!tr) {
+    const updated =
+      kind === "another empty paragraph"
+        ? incoming.replace("Mid", "Mid\n\ntyped")
+        : serializeMarkdown(state.doc.toJSON())
+            .replace("Top", "Top!")
+            .replace("End", "End!");
+    const retry = remoteTransaction(state, doc(updated), true);
+    expect(retry).not.toBeNull();
+    if (retry) state = state.apply(retry);
+  }
+  expect(state.doc.eq(expected)).toBe(true);
+});
+
+it("follows both ends of a backwards selection across a list edit", () => {
+  const before = doc("- first\n- middle\n- last");
+  let state = EditorState.create({ doc: before });
+  const positions: number[] = [];
+  before.descendants((node, pos) => {
+    if (node.isText) positions.push(pos);
+  });
+  state = state.apply(
+    state.tr
+      .insertText(" ", positions[2] + 4)
+      .insertText(" ", positions[1] + 6),
+  );
+  state = state.apply(
+    state.tr.setSelection(
+      TextSelection.create(state.doc, positions[2] + 6, positions[1] + 7),
+    ),
+  );
+  const tr = remoteTransaction(
+    state,
+    doc("- first edited\n- middle\n- last"),
+    true,
+  );
+  expect(tr?.selection.anchor).toBeGreaterThan(tr?.selection.head ?? 0);
+  expect(tr?.selection.$anchor.parent.textContent).toBe("last ");
+  expect(tr?.selection.$anchor.parentOffset).toBe(5);
+  expect(tr?.selection.$head.parent.textContent).toBe("middle ");
+  expect(tr?.selection.$head.parentOffset).toBe(7);
+  expect(
+    remoteTransaction(state, doc("- first\n- middle\n- changed"), true),
+  ).toBeNull();
+});
+
+it("requires the same occurrence and kind of line", () => {
+  const before = doc("same\n\nother\n\nsame");
+  const state = EditorState.create({
+    doc: before,
+    selection: TextSelection.create(before, before.content.size - 1),
+  });
+  const tr = remoteTransaction(
+    state,
+    doc("same\n\nnew\n\nother\n\nsame"),
+    true,
+  );
+  expect(tr?.selection.$head.index(0)).toBe(3);
+  for (const next of [
+    "same\n\nother",
+    "same\n\nother\n\n- same",
+    "same\n\nother\n\nsame\n\nsame",
+    "same\n\nother\n\n**same**",
+  ])
+    expect(remoteTransaction(state, doc(next), true)).toBeNull();
 });
