@@ -254,7 +254,7 @@ it("finds uppercase file ids in tasks, comments and timeline entries", async () 
   });
 });
 
-it("keeps files referenced only in chat without identifying private messages", async () => {
+it("lets only an owner delete a chat attachment without revealing the conversation", async () => {
   const file = await upload(person);
   const [message] = await database.db
     .insert(s.relayMessage)
@@ -262,21 +262,43 @@ it("keeps files referenced only in chat without identifying private messages", a
       senderId: person.id,
       recipientId: pip.id,
       channel: `dm:${[person.id, pip.id].sort().join(":")}`,
-      body: `See /api/v1/files/${file.id.toUpperCase()}`,
+      body: `Private sketch /api/v1/files/${file.id.toUpperCase()}`,
     })
     .returning();
   await expect(
     callOp(as(person), "file.delete", { id: file.id }),
   ).rejects.toMatchObject({
     code: "conflict",
-    message: expect.stringContaining(`1 chat messages (${message.id})`),
+    message: "Chat messages still use this attachment.",
+    hint: "A workspace owner can delete it.",
   });
-  await expect(
-    callOp(as(owner), "file.delete", { id: file.id }),
-  ).rejects.toMatchObject({
+  const remove = (dryRun: boolean) =>
+    callOp(as(owner), "file.delete", { id: file.id, dryRun });
+  await page("chat-sketch", file.text);
+  await expect(remove(false)).rejects.toMatchObject({
     code: "conflict",
-    message: "This attachment is still used where you cannot see it.",
+    message: expect.stringContaining("1 documents (chat-sketch)"),
   });
+  await callOp(as(owner), "doc.update", {
+    slug: "chat-sketch",
+    bodyMd: "Gone",
+  });
+  for (const dryRun of [true, false]) {
+    const result = await remove(dryRun);
+    expect(result.irreversible).toEqual([
+      "Chat messages will stay, but the file will be gone.",
+    ]);
+    const output = JSON.stringify(result);
+    expect(output).not.toContain(message.id);
+    expect(output).not.toContain(message.channel);
+    expect(output).not.toContain("Private sketch");
+  }
+  expect(await readers(file.id)).toEqual([]);
+  expect(
+    await database.db.query.relayMessage.findFirst({
+      where: eq(s.relayMessage.id, message.id),
+    }),
+  ).toEqual(message);
 });
 
 it("does not delete a file that a draft uses, also one the uploader cannot read", async () => {
