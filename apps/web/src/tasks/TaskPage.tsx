@@ -1,6 +1,8 @@
+import type { QueryClient } from "@tanstack/react-query";
 import { useSearch } from "@tanstack/react-router";
 import { useT } from "../i18n";
 import { useScope } from "../keyboard/registry";
+import { taskQuery } from "./queries";
 import { FullPage } from "./TaskDisplay";
 import { PanelBody } from "./TaskPanel";
 import { taskNumber } from "./task-link";
@@ -24,4 +26,10 @@ export function TaskPage({ taskRef }: { taskRef: string }) {
       </article>
     </FullPage.Provider>
   );
+}
+
+export async function taskPageTitle(client: QueryClient, ref: string) {
+  const num = taskNumber(ref);
+  const task = num && (await client.query(taskQuery(num)).catch(() => null));
+  return task ? `Z-${task.num} ${task.title}` : "Zack";
 }
