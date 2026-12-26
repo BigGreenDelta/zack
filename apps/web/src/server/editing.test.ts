@@ -116,7 +116,8 @@ it.each(["doc", "task"])(
 );
 
 it("allows suggestions on pages, requires task Edit and ends a live subscription on revocation", async () => {
-  const doc = await row("doc", w.regular.project);
+  const slug = "second-kolibriwort";
+  const { id: doc, bodyMd } = await callOp(w.ctx(w.boss), "doc.get", { slug });
   const task = await row("task", w.regular.project);
   const set = (level: "view" | "none" | "edit") =>
     callOp({ ...w.ctx(w.boss), bus }, "group.project", {
@@ -138,16 +139,29 @@ it("allows suggestions on pages, requires task Edit and ends a live subscription
   expect((await suggest("POST")).status).toBe(204);
   const publishing = tab(w.boss, "doc", doc, "draft:unpublished");
   const editingPage = await open(publishing);
+  const second = await open(tab(w.founder, "doc", doc));
+  const count = page.frames.length;
   expect((await publishing("POST")).status).toBe(204);
-  await vi.waitFor(() => expect(page.last()).toContain(w.boss.id), 5000);
-  expect(page.last()).not.toContain("unpublished");
-  expect(page.last()).toContain('"anchor":null');
+  await vi.waitFor(
+    () => expect(second.last()).toContain("draft:unpublished"),
+    5000,
+  );
+  await vi.waitFor(
+    () => expect(page.frames.length).toBeGreaterThan(count),
+    5000,
+  );
+  expect(page.last()).toBe("data: []\n\n");
+  expect((await callOp(w.ctx(w.tom), "doc.get", { slug })).bodyMd).toBe(bodyMd);
+  await expect(
+    callOp(w.ctx(w.tom), "draft.get", { kind: "page", id: doc }),
+  ).rejects.toMatchObject({ code: "forbidden" });
   draftChanged({ kind: "page", id: doc });
   await vi.waitFor(
     () => expect(editingPage.drafts).toEqual(["event: draft\ndata: {}\n\n"]),
     5000,
   );
   await editingPage.cancel();
+  await second.cancel();
   await set("none");
   await Promise.all([page.pump, editor.pump]);
   expect(page.drafts).toEqual([]);
