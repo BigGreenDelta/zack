@@ -149,7 +149,7 @@ export async function editing(request: Request): Promise<Response> {
         clearInterval(heartbeat);
         unsubscribe();
         leave();
-        if (room.empty) rooms.delete(subject);
+        if (room.empty && rooms.get(subject) === room) rooms.delete(subject);
         request.signal.removeEventListener("abort", close);
       };
       if (request.signal.aborted) return close();

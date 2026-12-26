@@ -129,6 +129,24 @@ it("allows suggestions on pages, requires task Edit and ends a live subscription
   await set("edit");
 }, 30_000);
 
+it("keeps a new room when an old duplicate connection ends late", async () => {
+  const id = await row("doc", w.regular.project);
+  const writer = tab(w.tom, "doc", id);
+  const old = await writer();
+  const replacement = await writer();
+  await replacement.body?.cancel();
+  const observer = await open(tab(w.boss, "doc", id));
+  const current = await open(writer);
+  try {
+    await old.body?.cancel();
+    expect((await writer("POST")).status).toBe(204);
+    await vi.waitFor(() => expect(observer.last()).toContain(w.tom.id));
+  } finally {
+    await current.cancel();
+    await observer.cancel();
+  }
+});
+
 it("bounds requests across a person's tabs", async () => {
   const id = "unknown";
   const statuses = [];
