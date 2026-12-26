@@ -1,4 +1,5 @@
 import { Editor } from "@tiptap/core";
+import { TextSelection } from "@tiptap/pm/state";
 import { afterEach, expect, it, vi } from "vitest";
 import { documentExtensions, parseMarkdown } from "../wiki/editor/extensions";
 import { connect, type Location } from "./connect";
@@ -98,6 +99,44 @@ it("keeps the lock across both orders of autosave and maps edits above it", () =
   writer("3");
   vi.advanceTimersByTime(2100);
   expect(badge()).toMatchObject({ pos: 6, locked: true });
+  session.close();
+});
+
+it("keeps the lock on the same paragraph as blank lines shift during a version gap", () => {
+  const { editor, writer, badge } = page();
+  writer("1");
+  writer("2");
+  const blank = editor.schema.node("paragraph");
+  editor.view.dispatch(editor.state.tr.insert(5, [blank, blank]));
+  expect(badge()).toMatchObject({ pos: 9, locked: true });
+  editor.view.dispatch(editor.state.tr.insertText("x", 10));
+  expect(editor.state.doc.child(3).textContent).toBe("Middle");
+  editor.view.dispatch(editor.state.tr.delete(5, 7));
+  expect(badge()).toMatchObject({ pos: 7, locked: true });
+  editor.view.dispatch(editor.state.tr.insertText("x", 16));
+  expect(editor.state.doc.lastChild?.textContent).toBe("xEnd");
+});
+
+it("uses saved block numbers for the cursor and simultaneous typing grace", () => {
+  const { editor, writer, badge, tab, session } = page();
+  editor.view.dispatch(
+    editor.state.tr.insert(5, editor.schema.node("paragraph")),
+  );
+  const view = editor.view;
+  view.hasFocus = () => true;
+  vi.spyOn(editor, "view", "get").mockReturnValue(view);
+  tab.hasFocus = () => true;
+  const send = vi.fn().mockResolvedValue({});
+  vi.stubGlobal("fetch", send);
+  const { tr, doc } = editor.state;
+  editor.view.dispatch(tr.setSelection(TextSelection.create(doc, 8)));
+  expect(JSON.parse(send.mock.calls[0][1].body).cursor.anchor.index).toBe(1);
+  writer("1", 2);
+  expect(badge()).toMatchObject({ pos: 15, locked: true });
+  writer("1", 1);
+  expect(badge()).toMatchObject({ pos: 7, locked: false });
+  vi.advanceTimersByTime(1000);
+  expect(badge().locked).toBe(true);
   session.close();
 });
 

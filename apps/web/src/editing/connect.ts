@@ -4,6 +4,7 @@ import { AddMarkStep, ReplaceStep } from "@tiptap/pm/transform";
 import { parseMarkdown } from "../wiki/editor/extensions";
 import {
   atCursor,
+  blocks,
   locate,
   mapBlock,
   preserves,
@@ -95,7 +96,10 @@ export function connect(
       const pos = last && last.expires > now ? last.pos : null;
       const typing = peer.typing > now;
       const previous = displayed.get(peer.id);
-      const mine = peer.anchor?.index === index && Math.max(grace, until) > now;
+      const mine =
+        anchor !== null &&
+        peer.anchor?.index === anchor.index &&
+        Math.max(grace, until) > now;
       return {
         id: peer.id,
         pos,
@@ -136,12 +140,12 @@ export function connect(
       document.hasFocus() && !document.hidden && editor.view.hasFocus()
         ? selection.$head.index(0)
         : null;
-    const moved = here !== index;
+    const next = here === null ? null : atCursor(doc, saved, here);
+    const moved = next && anchor ? next.index !== anchor.index : here !== index;
     const wasTyping = until > Date.now();
     if (moved) grace = until = 0;
     index = here;
     if (typed && here !== null) until = Date.now() + typingMs;
-    const next = here === null ? null : atCursor(doc, saved, here);
     const update =
       moved ||
       next?.version !== anchor?.version ||
@@ -171,10 +175,7 @@ export function connect(
       if (!change.docChanged) continue;
       for (const [id, previous] of positions) {
         const pos = mapBlock(change, previous.pos);
-        if (
-          pos === null ||
-          change.doc.resolve(pos).index(0) !== previous.index
-        ) {
+        if (pos === null || blocks(change.doc)[previous.index]?.pos !== pos) {
           positions.delete(id);
           continue;
         }
@@ -207,7 +208,8 @@ export function connect(
     }));
     // Both cursors were already here when the first keystroke arrived.
     // Give the other typist a second to start, once per typing interval.
-    const besideMe = (p: Peer) => p.typing > now && p.anchor?.index === index;
+    const besideMe = (p: Peer) =>
+      p.typing > now && anchor !== null && p.anchor?.index === anchor.index;
     if (incoming.some(besideMe) && !peers.some(besideMe)) grace = now + 1000;
     peers = incoming;
     render();

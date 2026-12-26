@@ -37,6 +37,74 @@ it("ignores the empty typing line the editor adds after a list", () => {
   expect(atCursor(live, list, 2)).toBeNull();
 });
 
+function withBlanks(counts: number[]) {
+  const children = counts.flatMap((count, i) => {
+    const lines = Array.from({ length: count }, () =>
+      schema.nodes.paragraph.create(),
+    );
+    const block = saved.doc.maybeChild(i);
+    return block ? [...lines, block] : lines;
+  });
+  return schema.node("doc", null, children);
+}
+
+function checkPair(writer: typeof saved.doc, reader: typeof saved.doc) {
+  writer.forEach((node, pos, index) => {
+    if (!node.content.size) {
+      expect(atCursor(writer, saved, index)).toBeNull();
+      return;
+    }
+    const draft = EditorState.create({ doc: writer }).tr.insertText(
+      "x",
+      pos + 1,
+    ).doc;
+    const sent = atCursor(draft, saved, index);
+    expect(sent?.index).toBe(saved.doc.children.indexOf(node));
+    const found = locate(reader, saved, sent);
+    expect(found === null ? null : reader.nodeAt(found)).toBe(node);
+  });
+}
+
+it.each([
+  [0, 0, 0, 1],
+  [0, 1, 0, 0],
+  [2, 3, 1, 2],
+])("ignores %i/%i/%i/%i blank lines on either side", (...counts) => {
+  const live = withBlanks(counts);
+  checkPair(live, saved.doc);
+  checkPair(saved.doc, live);
+  checkPair(live, live);
+});
+
+it("maps independent random blank lines on both sides to the same saved blocks", () => {
+  let seed = 42;
+  function randomPage() {
+    return withBlanks(
+      Array.from({ length: 4 }, () => {
+        seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+        return seed >>> 30;
+      }),
+    );
+  }
+  for (let i = 0; i < 100; i++) checkPair(randomPage(), randomPage());
+});
+
+it("does not guess through a real insertion or a duplicate beside a blank", () => {
+  const live = withBlanks([0, 1, 0, 0]);
+  const inserted = EditorState.create({ doc: live }).tr.insertText(
+    "new",
+    9,
+  ).doc;
+  expect(atCursor(inserted, saved, 2)).toBeNull();
+  expect(locate(inserted, saved, anchor)).toBeNull();
+  const duplicate = EditorState.create({ doc: live }).tr.insertText(
+    "Middle",
+    1,
+    7,
+  ).doc;
+  expect(locate(duplicate, saved, anchor)).toBeNull();
+});
+
 it("rejects edits, paste, formatting, either join, drag and delete across the block", () => {
   const state = EditorState.create({ doc: saved.doc });
   const from = saved.doc.child(0).nodeSize;
