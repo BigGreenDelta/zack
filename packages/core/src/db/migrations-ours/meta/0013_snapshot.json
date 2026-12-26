@@ -1,6 +1,6 @@
 {
-  "id": "91509fc5-275b-4e9a-921c-e7ced0088921",
-  "prevId": "f3f3d495-6703-4fc7-87cd-dc6245c9e45c",
+  "id": "a457823e-a04c-4ff0-a32e-7f9af9681428",
+  "prevId": "6acf1c61-2d3c-41fa-9975-50e76f4e8ee4",
   "version": "7",
   "dialect": "postgresql",
   "tables": {
@@ -557,73 +557,6 @@
       "checkConstraints": {},
       "isRLSEnabled": false
     },
-    "public.ours_project_grouping": {
-      "name": "ours_project_grouping",
-      "schema": "",
-      "columns": {
-        "id": {
-          "name": "id",
-          "type": "uuid",
-          "primaryKey": true,
-          "notNull": true,
-          "default": "gen_random_uuid()"
-        },
-        "project_id": {
-          "name": "project_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "field_id": {
-          "name": "field_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": true
-        }
-      },
-      "indexes": {},
-      "foreignKeys": {
-        "ours_project_grouping_project_id_project_id_fk": {
-          "name": "ours_project_grouping_project_id_project_id_fk",
-          "tableFrom": "ours_project_grouping",
-          "tableTo": "project",
-          "columnsFrom": [
-            "project_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
-          "onDelete": "cascade",
-          "onUpdate": "no action"
-        },
-        "ours_project_grouping_field_id_ours_task_field_id_fk": {
-          "name": "ours_project_grouping_field_id_ours_task_field_id_fk",
-          "tableFrom": "ours_project_grouping",
-          "tableTo": "ours_task_field",
-          "columnsFrom": [
-            "field_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
-          "onDelete": "cascade",
-          "onUpdate": "no action"
-        }
-      },
-      "compositePrimaryKeys": {},
-      "uniqueConstraints": {
-        "ours_project_grouping_project_id_unique": {
-          "name": "ours_project_grouping_project_id_unique",
-          "nullsNotDistinct": false,
-          "columns": [
-            "project_id"
-          ]
-        }
-      },
-      "policies": {},
-      "checkConstraints": {},
-      "isRLSEnabled": false
-    },
     "public.ours_task_field": {
       "name": "ours_task_field",
       "schema": "",
@@ -1109,6 +1042,30 @@
           "primaryKey": false,
           "notNull": false
         },
+        "idea_id": {
+          "name": "idea_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "contact_id": {
+          "name": "contact_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "asset_id": {
+          "name": "asset_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "routine_id": {
+          "name": "routine_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
         "text": {
           "name": "text",
           "type": "text",
@@ -1228,6 +1185,58 @@
           "onDelete": "cascade",
           "onUpdate": "no action"
         },
+        "ours_text_draft_idea_id_idea_id_fk": {
+          "name": "ours_text_draft_idea_id_idea_id_fk",
+          "tableFrom": "ours_text_draft",
+          "tableTo": "idea",
+          "columnsFrom": [
+            "idea_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        },
+        "ours_text_draft_contact_id_crm_contact_id_fk": {
+          "name": "ours_text_draft_contact_id_crm_contact_id_fk",
+          "tableFrom": "ours_text_draft",
+          "tableTo": "crm_contact",
+          "columnsFrom": [
+            "contact_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        },
+        "ours_text_draft_asset_id_asset_id_fk": {
+          "name": "ours_text_draft_asset_id_asset_id_fk",
+          "tableFrom": "ours_text_draft",
+          "tableTo": "asset",
+          "columnsFrom": [
+            "asset_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        },
+        "ours_text_draft_routine_id_routine_id_fk": {
+          "name": "ours_text_draft_routine_id_routine_id_fk",
+          "tableFrom": "ours_text_draft",
+          "tableTo": "routine",
+          "columnsFrom": [
+            "routine_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        },
         "ours_text_draft_changed_by_actor_id_fk": {
           "name": "ours_text_draft_changed_by_actor_id_fk",
           "tableFrom": "ours_text_draft",
@@ -1264,13 +1273,41 @@
           "columns": [
             "task_id"
           ]
+        },
+        "ours_text_draft_idea_id_unique": {
+          "name": "ours_text_draft_idea_id_unique",
+          "nullsNotDistinct": false,
+          "columns": [
+            "idea_id"
+          ]
+        },
+        "ours_text_draft_contact_id_unique": {
+          "name": "ours_text_draft_contact_id_unique",
+          "nullsNotDistinct": false,
+          "columns": [
+            "contact_id"
+          ]
+        },
+        "ours_text_draft_asset_id_unique": {
+          "name": "ours_text_draft_asset_id_unique",
+          "nullsNotDistinct": false,
+          "columns": [
+            "asset_id"
+          ]
+        },
+        "ours_text_draft_routine_id_unique": {
+          "name": "ours_text_draft_routine_id_unique",
+          "nullsNotDistinct": false,
+          "columns": [
+            "routine_id"
+          ]
         }
       },
       "policies": {},
       "checkConstraints": {
         "ours_text_draft_target": {
           "name": "ours_text_draft_target",
-          "value": "\n      num_nonnulls(\"ours_text_draft\".\"doc_id\", \"ours_text_draft\".\"rules_id\", \"ours_text_draft\".\"task_id\") = 1 and\n      ((\"ours_text_draft\".\"kind\" = 'page' and \"ours_text_draft\".\"doc_id\" is not null) or\n       (\"ours_text_draft\".\"kind\" = 'rules' and \"ours_text_draft\".\"rules_id\" is not null) or\n       (\"ours_text_draft\".\"kind\" = 'task' and \"ours_text_draft\".\"task_id\" is not null))"
+          "value": "\n      num_nonnulls(\"ours_text_draft\".\"doc_id\", \"ours_text_draft\".\"rules_id\", \"ours_text_draft\".\"task_id\", \"ours_text_draft\".\"idea_id\", \"ours_text_draft\".\"contact_id\", \"ours_text_draft\".\"asset_id\", \"ours_text_draft\".\"routine_id\") = 1 and\n      ((\"ours_text_draft\".\"kind\" = 'page' and \"ours_text_draft\".\"doc_id\" is not null) or\n       (\"ours_text_draft\".\"kind\" = 'rules' and \"ours_text_draft\".\"rules_id\" is not null) or\n       (\"ours_text_draft\".\"kind\" = 'task' and \"ours_text_draft\".\"task_id\" is not null) or\n       (\"ours_text_draft\".\"kind\" = 'idea' and \"ours_text_draft\".\"idea_id\" is not null) or\n       (\"ours_text_draft\".\"kind\" = 'contact' and \"ours_text_draft\".\"contact_id\" is not null) or\n       (\"ours_text_draft\".\"kind\" = 'asset' and \"ours_text_draft\".\"asset_id\" is not null) or\n       (\"ours_text_draft\".\"kind\" = 'routine' and \"ours_text_draft\".\"routine_id\" is not null))"
         }
       },
       "isRLSEnabled": false
@@ -1314,6 +1351,37 @@
           "onUpdate": "no action"
         }
       },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {},
+      "isRLSEnabled": false
+    },
+    "public.ours_agent_alias": {
+      "name": "ours_agent_alias",
+      "schema": "",
+      "columns": {
+        "handle": {
+          "name": "handle",
+          "type": "text",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "agent_id": {
+          "name": "agent_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "owner_id": {
+          "name": "owner_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {},
       "compositePrimaryKeys": {},
       "uniqueConstraints": {},
       "policies": {},

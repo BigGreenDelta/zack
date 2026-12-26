@@ -19,6 +19,7 @@ import {
 } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { z } from "zod";
+import { actorHandle } from "../agent-handles.ts";
 import {
   queueSignal,
   unreadRequestFollowUps,
@@ -659,7 +660,7 @@ async function applyRecovery(
             .from(actor)
             .where(
               and(
-                eq(actor.handle, assignee),
+                actorHandle(assignee),
                 eq(actor.ownerId, ctx.actor.id),
                 routable(ctx),
               ),
@@ -2528,15 +2529,15 @@ const handoff = defineOp({
       validation("key names the key a credential need is for.");
     const address = input.target ? splitAddress(input.target) : null;
     // `handle@machine` names one installation, resolved and stored now.
-    const installation = address?.machine
-      ? await resolveInstallation(
-          ctx,
-          await getActor(ctx, address.handle),
-          address.machine,
-        )
+    const addressed = address?.machine
+      ? await getActor(ctx, address.handle)
       : null;
+    const installation =
+      addressed && address?.machine
+        ? await resolveInstallation(ctx, addressed, address.machine)
+        : null;
     // Your own agent is addressable only as another installation.
-    const self = address?.handle === ctx.actor.handle;
+    const self = (addressed?.handle ?? address?.handle) === ctx.actor.handle;
     if (
       self &&
       (!installation ||
@@ -2564,7 +2565,7 @@ const handoff = defineOp({
       .where(
         and(
           address
-            ? eq(actor.handle, address.handle)
+            ? actorHandle(address.handle)
             : input.shared
               ? undefined
               : eq(actor.ownerId, owner.id),
@@ -3509,7 +3510,7 @@ export const capabilityProfile = defineOp({
       .from(actor)
       .where(
         and(
-          eq(actor.handle, input.agent),
+          actorHandle(input.agent),
           eq(actor.ownerId, ctx.actor.id),
           eq(actor.kind, "agent"),
           isNull(actor.disabledAt),

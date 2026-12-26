@@ -12,8 +12,10 @@ import {
   requireAccess,
 } from "@zack/core";
 import { getSessionCookie } from "better-auth/cookies";
-import { eq } from "drizzle-orm";
-import { actor as actorTable } from "../../../../packages/core/src/db/schema";
+import {
+  agentIdFor,
+  relayIdentity,
+} from "../../../../packages/core/src/agent-handles";
 import {
   canSeeChannel,
   listRelayChannels,
@@ -347,19 +349,17 @@ async function stream(
     );
   let fromId: string | null = null;
   if (filter.from) {
-    const [row] = await ctx.db
-      .select({ id: actorTable.id })
-      .from(actorTable)
-      .where(
-        eq(actorTable.handle, filter.from.replace(/^@/, "").toLowerCase()),
-      );
-    if (!row)
+    const id = await agentIdFor(
+      ctx.db,
+      filter.from.replace(/^@/, "").toLowerCase(),
+    );
+    if (!id)
       // i18n-ignore: stable agent or HTTP protocol text
       throw new OpError(
         "not_found",
         `@${filter.from.replace(/^@/, "")} not found.`,
       );
-    fromId = row.id;
+    fromId = id;
   }
   const me = ctx.actor.id;
   const wanted = (message: RelayMessage) =>
@@ -378,10 +378,16 @@ async function stream(
     ),
   );
   const filters = { channel, senderId: fromId };
+  // A room listener decides which mentions to answer. Send only its own
+  // current names, including changes while the stream stays open.
+  let shown = await relayIdentity(ctx.db, me);
+  let changed = false;
   let pending = false;
   let wake: (() => void) | undefined;
   const unsubscribe = deps.bus?.subscribe((event) => {
-    if (event.op !== "relay.message") return;
+    if (event.entity === "actor" && (event.id === me || shown.aliases?.length))
+      changed = true;
+    else if (event.op !== "relay.message") return;
     pending = true;
     wake?.();
   });
@@ -417,12 +423,24 @@ async function stream(
         if (chunk) send(chunk);
         if (truncated) abort();
       };
+      const ready = () =>
+        send(
+          `event: ready\ndata: ${JSON.stringify({ me: shown, channel, heartbeatMs: relayHeartbeatMs })}\n\n`,
+        );
       // Only one drain may advance the cursor. A burst needs at most one
       // further read for everything committed while a read was in flight.
       async function drain() {
         wake = undefined;
         while (pending && !closed) {
           pending = false;
+          if (changed) {
+            changed = false;
+            const next = await relayIdentity(ctx.db, me);
+            if (JSON.stringify(next) !== JSON.stringify(shown)) {
+              shown = next;
+              ready();
+            }
+          }
           deliver(await readBacklog(ctx, cursor, filters));
         }
         wake = schedule;
@@ -455,18 +473,7 @@ async function stream(
       if (request.signal.aborted) return abort();
       request.signal.addEventListener("abort", abort, { once: true });
       send("retry: 3000\n\n");
-      send(
-        `event: ready\ndata: ${JSON.stringify({
-          me: {
-            id: ctx.actor.id,
-            handle: ctx.actor.handle,
-            name: ctx.actor.name,
-            kind: ctx.actor.kind,
-          },
-          channel,
-          heartbeatMs: relayHeartbeatMs,
-        })}\n\n`,
-      );
+      ready();
       deliver(initial);
       if (!closed) schedule();
     },

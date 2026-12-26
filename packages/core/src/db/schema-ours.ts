@@ -397,3 +397,10 @@ export const textDraft = pgTable(
     ),
   ],
 );
+
+/** Keep the reservation even if an unused agent is hard-deleted. */
+export const agentAlias = pgTable("ours_agent_alias", {
+  handle: text("handle").primaryKey(),
+  agentId: uuid("agent_id").notNull(),
+  ownerId: uuid("owner_id"),
+});

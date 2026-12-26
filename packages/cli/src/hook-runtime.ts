@@ -16,6 +16,7 @@ import {
   profile,
   RemoteError,
   readJson,
+  rememberHandle,
   responseData,
   saveJson,
 } from "./client.ts";
@@ -169,7 +170,10 @@ async function call<T>(op: string, args: object, signal: AbortSignal) {
   if (response.status === 401) throw disconnected();
   if (response.status === 403)
     throw new RemoteError("forbidden", "Connection inactive.");
-  return responseData<T>(response);
+  const data = await responseData<T>(response);
+  if (op === "prime")
+    await rememberHandle(credential, (data as Prime)?.actor?.handle);
+  return data;
 }
 
 function asNames(value: unknown): Name[] {
@@ -214,6 +218,7 @@ function formatNames(names: Name[]) {
 }
 
 type Prime = {
+  actor?: { handle?: string };
   recipientLanguage?: Language;
   manual?: string;
   workspaceRules?: string;

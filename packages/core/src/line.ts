@@ -3,6 +3,7 @@ import { t } from "@zack/i18n";
 import { and, asc, eq, inArray, isNull, or, type SQL, sql } from "drizzle-orm";
 import { z } from "zod";
 import { readFor } from "./acl/recipients.ts";
+import { agentIdFor } from "./agent-handles.ts";
 import type { LiveEvent } from "./contract.ts";
 import { type Db, writeTransaction } from "./db/index.ts";
 import * as s from "./db/schema.ts";
@@ -462,7 +463,8 @@ export function sendToAgent(
         );
     } else if (input.agent) {
       const handle = input.agent.replace(/^@/, "").toLowerCase();
-      agent = agents.find((one) => one.handle === handle);
+      const id = await agentIdFor(ctx.db, handle);
+      agent = agents.find((one) => one.id === id);
       if (!agent)
         throw new LineError("not_yours", "This is not an agent of yours.");
     } else agent = answering(agents, link.agentId);
@@ -1044,9 +1046,8 @@ export async function changeSettings(
   let agentId: string | null | undefined;
   if (typeof input.agent === "string") {
     const handle = input.agent.replace(/^@/, "").toLowerCase();
-    const agent = (await ownAgents(db, member.id)).find(
-      (one) => one.handle === handle,
-    );
+    const id = await agentIdFor(db, handle);
+    const agent = (await ownAgents(db, member.id)).find((one) => one.id === id);
     if (!agent)
       throw new LineError("not_yours", "This is not an agent of yours.");
     if (!agent.firstAt)

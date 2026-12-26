@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { and, eq, inArray, isNull, sql } from "drizzle-orm";
 import { z } from "zod";
+import { handleTaken } from "../agent-handles.ts";
 import * as s from "../db/schema.ts";
 import { conflict, found, OpError, validation } from "../errors.ts";
 import { Audit } from "../events.ts";
@@ -533,12 +534,8 @@ async function applyBatch(ctx: RunContext, input: z.output<typeof schema>) {
       (await ctx.audit.insert("actor", {
         kind: "human",
         role: "member",
-        handle: await availableHandle(
-          email.split("@")[0],
-          async (handle) =>
-            !!(await ctx.db.query.actor.findFirst({
-              where: eq(s.actor.handle, handle),
-            })),
+        handle: await availableHandle(email.split("@")[0], (handle) =>
+          handleTaken(ctx.db, handle),
         ),
         name: row.name,
         inviteEmail: email,
