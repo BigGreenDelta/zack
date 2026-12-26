@@ -8,7 +8,7 @@ import {
   RemoteError,
   saveJson,
 } from "./client.ts";
-import { KeychainUnavailable } from "./keychain.ts";
+import { KeychainUnavailable, reconnectAdvice } from "./keychain.ts";
 import { AgentFailed, type LineAgent } from "./line-agents.ts";
 import type { LineMessage, LineStore, Part, Queued } from "./line-state.ts";
 import {
@@ -190,7 +190,7 @@ export async function runLine(options: LineOptions) {
         if (!(error instanceof KeychainUnavailable)) throw error;
         if (delay === 1_000)
           log(
-            "The keyring is locked or unavailable. Waiting for it to open. If the sign-in is gone, run zack connect --new.",
+            `The keyring is locked or unavailable. Waiting for it to open. ${reconnectAdvice()}`,
           );
         await pause(delay);
         delay = Math.min(30_000, delay * 2);

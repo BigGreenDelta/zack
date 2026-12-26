@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { profile } from "./profile.ts";
 
 /**
  * The OS credential store, when one is usable: macOS Keychain (`security`)
@@ -12,9 +13,13 @@ const service = "zack-cli";
 export class KeychainUnavailable extends Error {
   constructor() {
     super(
-      "The system keychain is locked or unavailable. Unlock the keyring and try again. If the sign-in is gone, run zack connect --new.",
+      `The system keychain is locked or unavailable. Unlock the keyring and try again. ${reconnectAdvice()}`,
     );
   }
+}
+
+export function reconnectAdvice() {
+  return `If the sign-in is gone, run zack --profile ${profile()} connect --new.`;
 }
 
 function run(
