@@ -19,7 +19,7 @@ export type TimePhrase = {
   /** "seit 9" / "ab 9": a start without an end. */
   since: boolean;
   billable?: boolean;
-  task?: number | string;
+  task?: number;
   project?: string;
   /** What is left once the time words are gone. */
   text: string;
@@ -227,14 +227,8 @@ function read(input: string, today: string, language: PhraseLanguage) {
     text: "",
   };
 
-  const task = cut(
-    state,
-    new RegExp(
-      `${B}(?:z-?(\\d{1,10})|(?<![#_-])([a-z][a-z0-9]{1,9}-\\d{1,10}))${E}`,
-      "iu",
-    ),
-  );
-  if (task) result.task = task[2]?.toUpperCase() ?? Number(task[1]);
+  const task = cut(state, new RegExp(`${B}z-?(\\d{1,7})${E}`, "iu"));
+  if (task) result.task = Number(task[1]);
   const project = cut(state, /(?:^|\s)#([a-z0-9][a-z0-9-]*)/i);
   if (project) result.project = project[1].toLowerCase();
 

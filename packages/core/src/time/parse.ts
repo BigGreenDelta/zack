@@ -11,6 +11,7 @@ import { z } from "zod";
 import * as s from "../db/schema.ts";
 import { defineOp, type OpContext } from "../ops/define.ts";
 import { actorRef, date, getProject, getTask } from "../ops/fields.ts";
+import { projectKey, taskNum } from "../task-keys.ts";
 import { fieldLimits } from "../text-limits.ts";
 import { subject } from "./access.ts";
 import { dayAt, plusDays, timezone } from "./calendar.ts";
@@ -454,6 +455,16 @@ const parse = defineOp({
     const person = await subject(ctx, actor);
     const zone = timezone(ctx);
     const today = dayAt(ctx.now, zone);
+    // A word like COVID-19 is prose unless it names a visible task.
+    for (const { 0: word, index } of text.matchAll(
+      /(?<![#\p{L}\d_-])[a-zA-Z][a-zA-Z0-9]*-\d+(?![\p{L}\d_-])/gu,
+    )) {
+      if (!projectKey.test(word)) continue;
+      const num = await taskNum(ctx.db, word);
+      if (!num) continue;
+      text = text.slice(0, index) + `Z-${num}` + text.slice(index + word.length);
+      break;
+    }
     const phrase = parseTimePhrase(text, day ?? today);
     const missing: string[] = [];
     let place: Awaited<ReturnType<typeof resolve>>;

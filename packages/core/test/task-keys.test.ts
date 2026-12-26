@@ -88,6 +88,31 @@ it("resolves old and new references only through visible tasks, including bulk r
   expect(await readAs(ctx(member), (db) => keyOf(db, task))).toBeUndefined();
 });
 
+it("keeps unresolved words in time descriptions and skips them to find a visible task", async () => {
+  for (const [text, description] of [
+    ["2h COVID-19 webinar", "COVID-19 webinar"],
+    ["1h sprint-12 planning", "sprint-12 planning"],
+    ["2h gestern Q4-2026 Planung", "Q4-2026 Planung"],
+    ["1h issue-9999999999", "issue-9999999999"],
+  ]) {
+    expect(await callOp(ctx(), "time.phrase", { text })).toMatchObject({
+      description,
+      task: null,
+    });
+  }
+  await project("training", "TRAIN");
+  const lesson = await task("training", "Lesson");
+  const text = "1h COVID-19 train-1";
+  expect(await callOp(ctx(member), "time.phrase", { text })).toMatchObject({
+    description: "COVID-19 train-1",
+    task: null,
+  });
+  expect(await callOp(ctx(), "time.phrase", { text })).toMatchObject({
+    description: "COVID-19",
+    task: { num: lesson.num },
+  });
+});
+
 const project = (slug: string, prefix?: string, parent?: string) =>
   callOp(ctx(), "project.create", { slug, name: slug, prefix, parent });
 const task = (project: string, title: string) =>
