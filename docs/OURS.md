@@ -334,6 +334,16 @@ The web app uses the page schema in `apps/web/src/markdown/`. Task and idea comm
 
 The reader preserves plain line spacing, including blank lines before lists. Old text has no format flag. Valid Markdown such as a line starting with `- `, a quote, or matching emphasis delimiters can therefore change appearance. Use a fenced code block for a literal log. Clamped previews use text so a table never gets cut in half.
 
+### Editing a sent comment
+
+In the web app choose Edit beside your own task or idea comment. Save with the button, Ctrl+Enter or Cmd+Enter. Enter continues the text. Esc or Cancel asks before discarding a changed draft. The edited mark gives the time on hover and to screen readers.
+
+- The signed-in author still needs write access. Only comments created with `comment.add` or `idea.comment.add` qualify. Some status notes have the same kind but a different creation event.
+- `comment.edit` and `idea.comment.edit` check both the original text and edit time under the write lock. A conflict keeps the draft and shows the saved text. Both operations stay out of agent catalogs.
+- History keeps the previous text under the project's access rules. Undo checks authorship and access again. Search reads the live text. The existing file triggers follow added and removed links.
+- Only newly mentioned people who can read the parent receive a mention. A delivered mention stays delivered on undo. Edits never signal agents.
+- See `packages/core/src/ops/comment-edit.ts` and `apps/web/src/markdown/useCommentEdit.tsx`. Migration `0010_comment_edits.sql` adds nullable timestamps to both comment tables. The native app has no edit control yet.
+
 ## Merge a release from the author
 
 1. Fetch the author's repository, make a branch from our `main` and merge the release into it. Merge, do not rebase.
