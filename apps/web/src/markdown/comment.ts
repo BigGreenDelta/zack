@@ -9,6 +9,15 @@ import { documentExtensions } from "../wiki/editor/extensions";
 import { storedDocument, writeBlock } from "./document";
 import { bareLink, commentInput } from "./input";
 
+export function commentEditDocument(body: string) {
+  const doc = storedDocument(body);
+  // Tiptap adds a place to type after a final list, table or other block.
+  // Include it in the baseline so focus alone never counts as an edit.
+  if (doc.content?.at(-1)?.type !== "paragraph")
+    doc.content?.push({ type: "paragraph" });
+  return doc;
+}
+
 // Code excludes all other marks. Prefer a link and its styling, then
 // code. Raw HTML can stay visible as ordinary text under another mark.
 function pasteMarks(node: JSONContent): JSONContent {

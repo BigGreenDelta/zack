@@ -201,7 +201,7 @@ function bodyOf(item: InboxItem, kind: InboxKind, title: string, t: Translate) {
   }
   switch (kind) {
     case "mention":
-      return item.comment ?? undefined;
+      return item.comment ?? item.ideaComment ?? undefined;
     case "suggestion":
       return (
         [
@@ -612,7 +612,9 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
         option(text.option.open, {
           tone: "primary",
           run: async () => {
-            openTask(id);
+            if (isIdea)
+              void navigate({ to: "/ideen/$ref", params: { ref: ideaId(id) } });
+            else openTask(id);
             await clearOnly(clears(["mention"], "opened"), text.undo.read);
           },
         }),

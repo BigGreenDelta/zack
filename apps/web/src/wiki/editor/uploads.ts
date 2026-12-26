@@ -40,8 +40,16 @@ export async function insertFiles(
       if (!content) failed = true;
       if (!content || editor.isDestroyed) continue;
       const chain = editor.chain();
-      if (at === undefined) chain.focus().insertContent(content).run();
-      else {
+      if (at === undefined) {
+        // The user may have started typing elsewhere during the upload.
+        const active = document.activeElement;
+        const typing =
+          active instanceof HTMLElement &&
+          (active.isContentEditable ||
+            active.matches("input, textarea, select"));
+        if (!typing) chain.focus();
+        chain.insertContent(content).run();
+      } else {
         at = blockBoundary(editor.state.doc, at);
         chain.insertContentAt(at, content).run();
       }

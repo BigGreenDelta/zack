@@ -46,6 +46,7 @@ const idle = {
   followUp: undefined,
 };
 const clean = (field: Field) => !field.edited && !field.writing;
+const unsent = Symbol("unsent comment");
 
 /**
  * A panel's text fields and its one leave guard. One write at a time per
@@ -55,6 +56,7 @@ const clean = (field: Field) => !field.edited && !field.writing;
  */
 export function textFields(failed: (error: unknown) => void) {
   const fields = new Map<string, Field>();
+  const comments = new Map<"edit" | "reply", () => boolean>();
   const listeners = new Set<() => void>();
   let version = 0;
   let generation = 0;
@@ -130,7 +132,16 @@ export function textFields(failed: (error: unknown) => void) {
   };
   const each = () => [...fields.values()];
   const edited = () => !each().every(clean);
+  const hasComment = () => [...comments.values()].some((dirty) => dirty());
   return {
+    // Comments only send on request. Never flush them with the title and body.
+    comment(name: "edit" | "reply", dirty: () => boolean) {
+      comments.set(name, dirty);
+      return () => {
+        comments.delete(name);
+      };
+    },
+    editingComment: () => comments.get("edit")?.() ?? false,
     subscribe(listener: () => void) {
       listeners.add(listener);
       return () => listeners.delete(listener);
@@ -154,10 +165,10 @@ export function textFields(failed: (error: unknown) => void) {
     type: (name: string, draft: string) =>
       set(fields.get(name) as Field, { draft, edited: true, error: null }),
     flush: (name: string) => flush(fields.get(name)),
-    edited,
+    edited: () => edited() || hasComment(),
     /** True keeps the panel open. */
     async leave() {
-      if (!edited()) return false;
+      if (!edited()) return hasComment() && ask(unsent);
       const mine = ++attempt;
       // Still waiting for the server: ask now, nobody waits behind it.
       if (waiting || asking) return ask(null);
@@ -168,7 +179,8 @@ export function textFields(failed: (error: unknown) => void) {
         saved = (await Promise.all(each().map(flush))).every(Boolean);
       waiting = false;
       if (mine !== attempt) return true; // a later attempt asked: its answer counts
-      return saved ? false : ask(each().find((field) => field.error)?.error);
+      if (!saved) return ask(each().find((field) => field.error)?.error);
+      return hasComment() && ask(unsent);
     },
     asking: () => asking,
     stay: () => answer(true),
@@ -201,6 +213,10 @@ export function useTextFields() {
   const back = useRef<() => void>(null);
   useEffect(() => {
     const left = ({ target }: FocusEvent) => {
+      if (target instanceof HTMLElement && target.isContentEditable) {
+        back.current = () => target.focus();
+        return;
+      }
       if (!(target instanceof HTMLTextAreaElement)) return;
       const { selectionStart, selectionEnd } = target;
       back.current = () => {
@@ -227,9 +243,11 @@ export function useTextFields() {
       onOpenChange={(open) => !open && stay()}
       title={t("webTasks.notSavedTitle")}
       description={
-        asking?.reason
-          ? errorText(asking.reason, language)
-          : t("webTasks.stillSaving")
+        asking?.reason === unsent
+          ? t("webTasks.discardComment")
+          : asking?.reason
+            ? errorText(asking.reason, language)
+            : t("webTasks.stillSaving")
       }
       initialFocus={stayButton}
     >

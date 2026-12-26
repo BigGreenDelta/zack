@@ -5,11 +5,13 @@ import { useLanguage, useT } from "../i18n";
 import { inputLimit } from "../lib/limits";
 import { CommentBox } from "../markdown/CommentBox";
 import { StoredText } from "../markdown/StoredText";
+import { useCommentEdit } from "../markdown/useCommentEdit";
 import { useActors, useMe } from "../shell/data";
 import { PageColumn } from "../shell/PageHeader";
 import { useOpenTask } from "../shell/shell-state";
 import { statusKey } from "../tasks/labels";
 import { taskId } from "../tasks/model";
+import { useTextFields } from "../tasks/panel/Editors";
 import { Avatar } from "../ui/Avatar";
 import { Button } from "../ui/Button";
 import { Chip } from "../ui/Chip";
@@ -91,6 +93,8 @@ export function IdeaPage({ idea }: { idea: IdeaDetail }) {
     idea.suggestedNextStep,
     language,
   );
+  const text = useTextFields();
+  const editComment = useCommentEdit("idea", idea.comments, text.fields);
   const me = useMe();
   const actors = useActors();
   const openTask = useOpenTask();
@@ -291,6 +295,7 @@ export function IdeaPage({ idea }: { idea: IdeaDetail }) {
 
   return (
     <PageColumn wide>
+      {text.dialog}
       {/* The title where every page has it (see shell/PageHeader). */}
       <div className="pt-[30px] max-md:pt-5">
         <Textarea
@@ -1343,9 +1348,9 @@ export function IdeaPage({ idea }: { idea: IdeaDetail }) {
               />
             </div>
 
-            {idea.comments.length > 0 && (
+            {editComment.rows.length > 0 && (
               <ul className="mb-4 flex flex-col gap-2.5">
-                {idea.comments.map((c) => {
+                {editComment.rows.map((c) => {
                   const author = c.author
                     ? actors.byHandle.get(c.author)
                     : null;
@@ -1360,7 +1365,7 @@ export function IdeaPage({ idea }: { idea: IdeaDetail }) {
                           : "bg-fill-1",
                       )}
                     >
-                      <div className="mb-1 flex items-center gap-2">
+                      <div className="mb-1 flex flex-wrap items-center gap-2">
                         {author && (
                           <Avatar
                             actor={author}
@@ -1385,10 +1390,13 @@ export function IdeaPage({ idea }: { idea: IdeaDetail }) {
                         <span className="ml-auto text-[11.5px] text-text-3">
                           {formatShortDate(c.createdAt, language)}
                         </span>
+                        {editComment.actions(c)}
                       </div>
-                      <StoredText compact className="text-text-2">
-                        {c.body}
-                      </StoredText>
+                      {editComment.editor(c) ?? (
+                        <StoredText compact className="text-text-2">
+                          {c.body}
+                        </StoredText>
+                      )}
                       {isSuggestion && (
                         <div className="mt-2.5 flex items-center gap-2">
                           <Button
@@ -1427,6 +1435,7 @@ export function IdeaPage({ idea }: { idea: IdeaDetail }) {
             )}
 
             <CommentBox
+              fields={text.fields}
               key={idea.num}
               placeholder={t("webIdeas.kommentarSchreiben")}
               send={(text) => run("idea.comment.add", { id: idea.num, text })}
