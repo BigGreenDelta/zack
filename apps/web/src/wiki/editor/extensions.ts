@@ -279,7 +279,7 @@ type Encoder = (
 let escaping: Escaping = "minimal";
 let manager: MarkdownManager | undefined;
 let schema: Schema | undefined;
-function markdown() {
+export function markdown() {
   if (manager) return manager;
   const created = new MarkdownManager({ extensions: documentExtensions() });
   // The manager escapes every special character; agents read what people
