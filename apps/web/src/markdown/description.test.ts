@@ -121,3 +121,15 @@ it("writes a divider below a paragraph as a divider", () => {
   expect(read(saved).eq(next)).toBe(true);
   expect(descriptionBody(saved, next)).toBe(saved);
 });
+
+it("keeps a toggle and its body editable after reopening", () => {
+  const source =
+    "First\n\n<details>\n<summary>Open</summary>\n\nInside\n\n</details>\n\nLast";
+  const doc = read(source);
+  doc.check();
+  expect(doc.child(2).type.name).toBe("details");
+  const next = read(source.replace("Inside", "Changed"));
+  expect(descriptionBody(source, next)).toBe(
+    source.replace("Inside", "Changed"),
+  );
+});

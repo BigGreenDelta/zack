@@ -48,7 +48,11 @@ export type SourcePiece = {
 };
 
 export function readStored(source: string) {
-  const tokens = markdownBlocks(source);
+  // The editor's details tokenizer owns its whole body, including blank
+  // lines that would end an ordinary HTML block.
+  const tokens = /^ {0,3}<details[\s>]/im.test(source)
+    ? reader.instance.lexer(source.replace(/\r\n?/g, "\n"))
+    : markdownBlocks(source);
   const definitions = tokens
     .filter((t) => t.type === "def")
     .map((t) => t.raw.trimEnd())

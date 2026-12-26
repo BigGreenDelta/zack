@@ -195,3 +195,13 @@ it("pastes a valid list starting with a block image", () => {
     storedDocument(source).content,
   );
 });
+
+it("keeps a picture inside a toggle summary as editable source", () => {
+  const source =
+    "<details>\n<summary>See ![shot](/x) here</summary>\n\nBody\n\n</details>";
+  for (const parse of [storedDocument, parseMarkdown]) {
+    const doc = schema.nodeFromJSON(parse(source));
+    doc.check();
+    expect(doc.textContent).toBe(source);
+  }
+});
