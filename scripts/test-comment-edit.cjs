@@ -98,13 +98,14 @@ async function main() {
     await stay.click();
     assert.match(await composer.textContent(), /New reply/);
 
-    await op("comment.add", { id, text: "Another note" });
+    await op("comment.add", { id, text: "Another note\n\n".repeat(18) });
     await op("comment.delete", { id: comment.id });
     await thread.getByText(/no longer in the thread/).waitFor();
     assert.match(await edit.textContent(), /Monday at noon/);
     const other = thread.getByRole("button", { name: "Edit", exact: true });
     page.once("dialog", (dialog) => dialog.accept());
     await other.click();
+    assert.ok(await edit.evaluate((el) => el.scrollTop > 0));
     await edit.fill("Updated note");
     await button("Save").click();
     await thread.getByText("Updated note", { exact: true }).waitFor();

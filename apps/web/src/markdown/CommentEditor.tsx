@@ -154,6 +154,7 @@ export default function CommentEditor({
     const { state, view } = editor;
     view.dispatch(state.tr.setSelection(Selection.atEnd(state.doc)));
     focusIfIdle(view);
+    if (view.hasFocus()) editor.commands.scrollIntoView();
   }, [editor, initial]);
 
   function cancel() {
