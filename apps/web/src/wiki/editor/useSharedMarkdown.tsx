@@ -171,8 +171,12 @@ export function useSharedMarkdown<Row>(options: Options<Row>) {
         if (result === "retry" || (result && "stale" in result)) {
           if (result !== "retry") receive(result.stale, ++retries > 4);
           if (blocked.current) return;
-          delay += 100;
-          await new Promise((resolve) => setTimeout(resolve, delay));
+          // A merged edit already has a new baseline. Retry it before
+          // the other writer's next autosave, backing off on other races.
+          if (result === "retry" || text(old) === text(result.stale)) {
+            delay += 100;
+            await new Promise((resolve) => setTimeout(resolve, delay));
+          }
           again.current = true;
         } else {
           retries = 0;

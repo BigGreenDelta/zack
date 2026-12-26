@@ -64,3 +64,18 @@ it.each(["retry", "stale"])(
     expect(times.map((t) => t - start)).toEqual([0, 100, 300, 600]);
   },
 );
+
+it("retries against new text immediately but stops after five races", async () => {
+  vi.useFakeTimers();
+  const times: number[] = [];
+  const save = usePage(async () => {
+    times.push(Date.now());
+    if (times.length > 5) return null;
+    return { stale: `revision ${times.length}` };
+  });
+  const done = save();
+  await vi.runAllTimersAsync();
+  await done;
+  expect(times).toHaveLength(5);
+  expect(times.at(-1)).toBe(times[0]);
+});
