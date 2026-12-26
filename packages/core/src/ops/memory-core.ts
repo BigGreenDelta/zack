@@ -28,6 +28,7 @@ import { fromMeeting, meetingReference } from "../meetings/visibility.ts";
 import { nearDuplicateSql, pageThresholds } from "../similar.ts";
 import { dayAt, localDateTime, midnight, timezone } from "../time/calendar.ts";
 import type { OpContext, RunContext } from "./define.ts";
+import { openDrafts } from "./draft-loss.ts";
 import { checkText, getProject, getTask, stamp, title } from "./fields.ts";
 import { memoryVisibility } from "./memory-visibility.ts";
 import {
@@ -737,6 +738,10 @@ export async function resolveDocSuggestion(
       if (ctx.actor.role !== "owner" && duplicateOwnerId !== ctx.actor.id)
         forbidden(
           "You cannot archive the duplicate page; its owner or a workspace owner must accept this merge.",
+        );
+      if ((await openDrafts(ctx.db, [duplicate.id])).length)
+        conflict(
+          "The duplicate page has an unpublished draft. Publish or discard it before merging.",
         );
       const secondaryChanged = suggestion.base.mergeUpdatedAt
         ? duplicate.updatedAt !== suggestion.base.mergeUpdatedAt

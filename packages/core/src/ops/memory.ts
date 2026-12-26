@@ -49,6 +49,7 @@ import { differentLabels, trigramFloor, workThresholds } from "../similar.ts";
 import { fieldLimits, textLimit } from "../text-limits.ts";
 import { aiIdentity, ensureAiActor } from "./ai-actor.ts";
 import { defineOp, type OpContext, type RunContext } from "./define.ts";
+import { draftedPages, openDrafts } from "./draft-loss.ts";
 import {
   date,
   datetime,
@@ -1050,6 +1051,7 @@ async function writeMergeProposal(
     duplicate.archivedAt ||
     duplicate.draft ||
     duplicate.fadedAt ||
+    (await openDrafts(run.db, [doc.id, duplicate.id])).length ||
     (await hasOpenSuggestion(run, doc.id)) ||
     (await hasOpenSuggestion(run, duplicate.id))
   )
@@ -1468,6 +1470,8 @@ async function upkeepPass(
 
   // 3. Drafts and suggestions nobody looked at expire (archived / resolved, never deleted).
   const cutoff = daysAfter(ctx.now, -settings.draftExpireDays).toISOString();
+  // Ours: a page somebody has an open draft of is never archived or merged here.
+  const writing = await draftedPages(ctx.db);
   const oldDrafts = await ctx.db
     .select()
     .from(s.doc)
@@ -1475,6 +1479,7 @@ async function upkeepPass(
       and(
         eq(s.doc.draft, true),
         isNull(s.doc.archivedAt),
+        notInArray(s.doc.id, writing),
         lt(s.doc.createdAt, cutoff),
       ),
     );
@@ -1605,6 +1610,7 @@ async function upkeepPass(
             and orig.changes @> jsonb_build_array(jsonb_build_object('entity', 'doc', 'id', b.id::text))
         )
         and not ${keptApart}
+        and not (array[a.id, b.id] && ${`{${writing.join(",")}}`}::uuid[])
       order by similarity desc limit 10`),
   );
 
