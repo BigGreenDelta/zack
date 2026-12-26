@@ -17,7 +17,7 @@ import { useLanguage, useT } from "../../i18n";
 import { useWorkspaceLanguage } from "../../shell/data";
 import { usePhone } from "../../ui/media";
 import { BlockHandle } from "./BlockHandle";
-import { blockBoundary } from "./blocks";
+import { blockBoundary, firstLineHome } from "./blocks";
 import {
   LinkBar,
   LinkEditor,
@@ -285,6 +285,7 @@ export function useWikiEditor(
                 callbacks.current.openLink();
                 return true;
               },
+              Home: ({ editor: e }) => firstLineHome(e.view),
               "Mod-Shift-ArrowUp": ({ editor: e }) => moveBlock(e, -1),
               "Mod-Shift-ArrowDown": ({ editor: e }) => moveBlock(e, 1),
             };
