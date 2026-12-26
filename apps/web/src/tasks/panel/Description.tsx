@@ -47,9 +47,11 @@ export default function Description({
   const [uploads, setUploads] = useState(0);
   const { editor, callbacks } = useWikiEditor({
     markdown: initial.bodyMd,
-    label: t("webTasks.descriptionLabel"),
-    placeholder: t("webTasks.descriptionPlaceholder"),
-    parse: descriptionFormat.parse,
+    panel: {
+      label: t("webTasks.descriptionLabel"),
+      placeholder: t("webTasks.descriptionPlaceholder"),
+      parse: descriptionFormat.parse,
+    },
     people: () => people,
     onChange: (current) => schedule(current),
     onUploads: (delta) => setUploads((n) => n + delta),

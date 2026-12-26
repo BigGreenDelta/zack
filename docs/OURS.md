@@ -239,6 +239,19 @@ People with Edit work on one shared draft in the wiki. Reading alone creates no 
 - `apps/web/src/drafts/useDraft.ts` and `DraftBar.tsx` take a target and the shared editor. The editing stream sends an empty `draft` event to editors after a save, discard or publication. The browser reads again on reconnect. The rules editor refreshes every three seconds while open.
 - The native desktop editor still updates the published version directly. Its missing operations are listed in `scripts/parity/open-gaps.json`.
 
+### Editing a task description
+
+Open an existing task with Edit and type in the formatted description. This includes proposals that still need approval. A new task gets this editor as soon as it has a task number. View keeps the published reader and existing permissions.
+
+- Type Markdown or use `/` to insert blocks and files. Use `Ctrl+K` for links. Escape leaves the text first.
+- **Text still in draft** refers to the description. The task's own Draft status still means the proposal awaits approval.
+- The shared bar below the text offers **Publish**, **See changes** and **Discard**. Use `Ctrl+Enter` or `Cmd+Enter` to publish from the text. Leaving the panel saves the draft.
+- The title and ticks on uniquely matched published checklist items save directly. Other description edits stay private to editors until publication.
+- Marking a task done or approving a proposed task in the signed-in app includes the draft in the same task update. Resolve overlapping edits before completing the action. The server applies this rule to each task in a batch.
+- Rejecting, cancelling, archiving or trashing leaves the text draft in place. Restoring the task keeps it available. Permanent deletion follows the draft loss rules below.
+- When an agent or another caller without access to the draft closes the task, the published description stays as it was. The last editor gets an immediate inbox reminder if they still have Edit.
+- `tasks/panel/Description.tsx` loads after the task reader. Its editor, incoming changes and presence anchors all use `markdown/document.ts`. The description writer reuses untouched source blocks, including the line spacing in older text.
+
 ## Shared drafts on the server
 
 The signed-in app can keep one draft beside a page body, a task description or the workspace's rules for agents. Sending a comment publishes it.
@@ -248,7 +261,7 @@ The signed-in app can keep one draft beside a page body, a task description or t
 | `draft.get` | Give `kind` (`page`, `task` or `rules`) and the record UUID in `id`. Omit the id for rules. Returns `published` and a nullable `draft`. |
 | `draft.save` | Send the new `text` and the exact text it `replaces`. Start with `revision: null`. For later saves send the draft's `id` as `draftId` and its `revision`. A stale edit merges by Markdown block. |
 | `draft.changes` | Returns both texts and changed line ranges. Ambiguous moves or repetitions give a whole-text comparison. |
-| `draft.publish` | Send the revision you read. Also use this when closing a task panel with an open description draft. A changed publication merges first. The write lock covers the revision check, the ordinary text writer and draft removal. |
+| `draft.publish` | Send the revision you read. A changed publication merges first. The write lock covers the revision check, the ordinary text writer and draft removal. |
 | `draft.discard` | Remove just the draft at the given revision. |
 | `draft.ask` | Give your own agent's handle in `agent` and the current revision. It needs Edit. A save or a rebase ends the invitation. Rules stay owner-only. |
 

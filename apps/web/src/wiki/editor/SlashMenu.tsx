@@ -354,6 +354,12 @@ function popup(label: string, empty?: string) {
           props: { ...props, label, empty },
           editor: props.editor,
         });
+        // Keep the picker in the same stacking and focus context as the editor.
+        const dialog = props.editor.view.dom.closest('[role="dialog"]');
+        if (dialog) {
+          component.element.classList.add("z-50");
+          dialog.appendChild(component.element);
+        }
         unmount = props.mount(component.element as HTMLElement);
       },
       onUpdate: (props: SuggestionProps<PickItem>) =>

@@ -2,9 +2,7 @@ import { Link } from "@tanstack/react-router";
 import { fieldLimits } from "@zack/core/text-limits";
 import {
   type CSSProperties,
-  lazy,
   type ReactNode,
-  Suspense,
   useEffect,
   useRef,
   useState,
@@ -91,8 +89,6 @@ import { type FieldKind, PickerCommand, useApplyField } from "./pickers";
 import { useTask } from "./queries";
 import { ViewTask } from "./ViewTask";
 import { VoiceMemo } from "./VoiceMemo";
-
-const Description = lazy(() => import("./panel/Description"));
 
 const TOUCH_CHIP =
   "max-sm:h-11! max-sm:pr-4 max-sm:pl-3 max-sm:text-body pointer-coarse:h-11!";
@@ -203,6 +199,15 @@ function PanelContent({ task }: { task: TaskDetail }) {
   const actions = useTaskActions();
   const apply = useApplyField();
   const text = useTextFields();
+  // Paint the published reader with the panel while the editor loads.
+  const [Description, setDescription] =
+    useState<typeof import("./panel/Description").default>();
+  useEffect(() => {
+    void import("./panel/Description").then(
+      (module) => setDescription(() => module.default),
+      (error) => toast.error(errorText(error)),
+    );
+  }, []);
   const description = useRef<() => Promise<boolean>>(null);
   const finish = async (action: typeof actions.complete) => {
     if (description.current && !(await description.current())) {
@@ -676,15 +681,13 @@ function PanelContent({ task }: { task: TaskDetail }) {
             }
             className="text-panel font-semibold tracking-[-0.018em] text-balance"
           />
-          <Suspense
-            fallback={
-              <StoredText className="py-1 text-body text-text-2">
-                {task.body || t("webTasks.descriptionPlaceholder")}
-              </StoredText>
-            }
-          >
+          {Description ? (
             <Description key={task.id} ref={description} task={task} />
-          </Suspense>
+          ) : (
+            <StoredText className="py-1 text-body text-text-2">
+              {task.body || t("webTasks.descriptionPlaceholder")}
+            </StoredText>
+          )}
         </div>
         {editingOptions ? (
           <OptionsForm

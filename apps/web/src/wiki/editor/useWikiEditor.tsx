@@ -202,9 +202,11 @@ type Callbacks = {
 export function useWikiEditor(
   options: Omit<Callbacks, "openLink" | "navigate"> & {
     markdown: string;
-    parse?: typeof parseMarkdown;
-    label?: string;
-    placeholder?: string;
+    panel?: {
+      parse: typeof parseMarkdown;
+      label: string;
+      placeholder: string;
+    };
   },
 ) {
   const t = useT();
@@ -213,6 +215,8 @@ export function useWikiEditor(
   const workspaceLanguageRef = useRef(workspaceLanguage);
   workspaceLanguageRef.current = workspaceLanguage;
   const hydrated = useHydrated();
+  const { panel } = options;
+  const parse = panel?.parse ?? parseMarkdown;
   const router = useRouter();
   const callbacks = useRef<Callbacks>({
     ...options,
@@ -224,18 +228,22 @@ export function useWikiEditor(
 
   const editor = useEditor(
     {
-      immediatelyRender: hydrated && !options.parse,
+      // A lazy panel can suspend past Tiptap's unmounted-editor timeout.
+      immediatelyRender: hydrated && !panel,
       shouldRerenderOnTransaction: false,
       content: useMemo(
-        () => (options.parse ?? parseMarkdown)(options.markdown),
-        [options.markdown, options.parse],
+        () => parse(options.markdown),
+        [options.markdown, parse],
       ),
       extensions: [
         ...documentExtensions(
           {
-            codeBlock: WikiCodeBlock.extend({
-              addNodeView: () => ReactNodeViewRenderer(CodeBlockView),
-            }),
+            // Task readers see code as source, including HTML artifacts.
+            codeBlock: panel
+              ? WikiCodeBlock
+              : WikiCodeBlock.extend({
+                  addNodeView: () => ReactNodeViewRenderer(CodeBlockView),
+                }),
             ...viewExtensions,
           },
           language,
@@ -249,7 +257,7 @@ export function useWikiEditor(
               return t("errors.fieldTitle");
             if (node.type.name !== "paragraph") return "";
             return e.isEmpty
-              ? (options.placeholder ?? t("webWiki.schreibLosOderTippe"))
+              ? (panel?.placeholder ?? t("webWiki.schreibLosOderTippe"))
               : t("webWiki.tippeFuerBloecke");
           },
         }),
@@ -295,8 +303,8 @@ export function useWikiEditor(
       ],
       editorProps: {
         attributes: {
-          class: options.label ? "wiki-prose stored-text" : "wiki-prose",
-          "aria-label": options.label ?? t("webWiki.textDerSeite"),
+          class: panel ? "wiki-prose stored-text" : "wiki-prose",
+          "aria-label": panel?.label ?? t("webWiki.textDerSeite"),
           "aria-multiline": "true",
           role: "textbox",
         },
@@ -325,7 +333,7 @@ export function useWikiEditor(
           if (!text || !markdownish.test(text)) return false;
           if (html && richBlocks.test(html)) return false;
           if (view.state.selection.$from.parent.type.spec.code) return false;
-          const doc = (options.parse ?? parseMarkdown)(text);
+          const doc = parse(text);
           const e = editorRef.current;
           if (!e) return false;
           e.chain()
@@ -336,7 +344,7 @@ export function useWikiEditor(
         },
         handleKeyDown: (view, event) => {
           if (event.key === "Escape") {
-            event.stopPropagation();
+            if (panel) event.stopPropagation();
             (view.dom as HTMLElement).blur();
             return true;
           }

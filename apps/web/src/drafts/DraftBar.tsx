@@ -167,7 +167,7 @@ export function DraftBar({
       ref={slot}
       className={
         target.kind === "task"
-          ? "@container sticky bottom-0 z-10 pointer-events-none"
+          ? "@container pointer-events-none"
           : "@container sticky top-0 z-10 pointer-events-none"
       }
     >
