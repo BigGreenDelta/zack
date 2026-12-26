@@ -85,7 +85,11 @@ function Row({ row }: { row: DiffRow }) {
   );
 }
 
-function Field({ field, before, after }: SuggestionPreview["fields"][number]) {
+export function Field({
+  field,
+  before,
+  after,
+}: SuggestionPreview["fields"][number]) {
   const t = useT();
   const [all, setAll] = useState(false);
   const rows = useMemo(() => {

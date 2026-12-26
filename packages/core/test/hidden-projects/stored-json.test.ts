@@ -93,6 +93,7 @@ const decisions: Record<string, Decision> = {
   "oauth_refresh_token.confirmation": "none",
   "oauth_resource.custom_claims": "none",
   "oauth_resource.metadata": "none",
+  "ours_text_draft.help_until": "row",
   "playbook.steps": "row",
   "portfolio_suggestion.base": "names",
   "portfolio_suggestion.input": "names",

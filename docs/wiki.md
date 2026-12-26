@@ -9,10 +9,12 @@ the same project. Link pages with Markdown such as `[Team notes](/wiki/team-note
 If the requested slug already exists, read it and patch the existing page if it is the intended page. Otherwise choose a distinct slug.
 
 The body is the published text. A draft notice gives its editor and start time.
-Only when your person asks for help through `draft.ask` in the app and you
-have Edit, repeat `doc.get` or `task.get` with `draftHelp` set to true
-(CLI `--draft-help`). The requested revision comes separately in `draftText`.
-Keep it out of shared memory and published edits.
+Only when your person asks for help with the draft, repeat `doc.get` or
+`task.get` with `draftHelp` set to true (CLI `--draft-help`). If refused,
+ask them to open the page or task and pick you under **Draft actions > Help
+me with this draft**. You both need Edit. Access lasts until publication,
+discard or withdrawal, at most 24 hours. Each read returns the latest saved
+text in `draftText`. Keep it out of shared memory and published edits.
 
 `doc.move` changes the parent, project or order. Pass `before` or `after`
 with a sibling's slug to place a page next to it (it takes that page's

@@ -2,8 +2,12 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useBlocker, useNavigate } from "@tanstack/react-router";
 import type { Editor } from "@tiptap/core";
 import type { Node as PMNode } from "@tiptap/pm/model";
+import { mergeMarkdown } from "@zack/core/merge-markdown";
 import { t as message } from "@zack/i18n";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { DraftBar } from "../drafts/DraftBar";
+import { useDraft } from "../drafts/useDraft";
+import { EditingPeers } from "../editing/EditingPeers";
 import { useMayEditIn, useRights } from "../groups/rights";
 import { useLanguage, useT } from "../i18n";
 import { useShortcut } from "../keyboard/registry";
@@ -42,6 +46,7 @@ import {
   useWikiActions,
 } from "./actions";
 import { cachedPages } from "./all-pages";
+import { publishChecks } from "./checks";
 import { DocMemoryBottom, DocMemoryTop } from "./DocMemory";
 import { useSections } from "./DocTree";
 import { parseMarkdown } from "./editor/extensions";
@@ -49,7 +54,6 @@ import type { PickItem } from "./editor/SlashMenu";
 import {
   type SaveStatus as Status,
   TextConflict,
-  useSharedMarkdown,
 } from "./editor/useSharedMarkdown";
 import { StaticDoc, useWikiEditor, WikiEditor } from "./editor/useWikiEditor";
 import { History, useRestoreVersion, type VersionPreview } from "./History";
@@ -232,6 +236,7 @@ function DocView({
   const sending = useRef(false);
 
   const [title, setTitle] = useState(initial.title);
+  const [recovery, setRecovery] = useState("");
   const [uploads, setUploads] = useState(0);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [reporting, setReporting] = useState(false);
@@ -426,6 +431,9 @@ function DocView({
 
   const {
     base,
+    anchors,
+    draft,
+    refresh,
     latestDoc,
     currentMarkdown,
     pending,
@@ -439,14 +447,17 @@ function DocView({
     reconcile,
     ask,
     choose,
-  } = useSharedMarkdown<DocDetail>({
+  } = useDraft<DocDetail>({
+    target: { kind: "page", id: doc.id },
     initial,
     value: doc,
     editor,
-    text: (row) => row.bodyMd,
-    version: (row) => row.updatedAt,
     older: (next, old) => parseTime(next.updatedAt) < parseTime(old.updatedAt),
     manual: viewOnly,
+    onRevoked: (text) => {
+      const title = titleNow() !== savedTitle.current ? titleNow() : "";
+      setRecovery([title, text].filter(Boolean).join("\n\n"));
+    },
     paused: () => sending.current,
     onApplied: (current) => setHeadings(headingsOf(current.state.doc)),
     dirty: () => titleNow() !== savedTitle.current,
@@ -472,18 +483,27 @@ function DocView({
       }
       savedTitle.current = next.title;
     },
-    async write(old, bodyMd) {
+    async writeFields(old, body, baseline) {
+      const ticks =
+        body === undefined
+          ? undefined
+          : publishChecks(old.bodyMd, baseline, body);
+      // Keep ticks in the draft if the server could not rebase it on them.
+      const bodyMd =
+        ticks && mergeMarkdown(old.bodyMd, baseline, ticks) === null
+          ? undefined
+          : ticks;
       const typedTitle = latestTitle.current;
       const nextTitle = titleNow();
       const newSlug = wantedSlug();
-      if (bodyMd === undefined && nextTitle === savedTitle.current && !newSlug)
+      if (nextTitle === savedTitle.current && !newSlug && bodyMd === undefined)
         return null;
       const from = slugRef.current;
       try {
         const saved = await op("doc.update", {
           slug: from,
-          ...(bodyMd === undefined ? {} : { bodyMd }),
           expectedUpdatedAt: old.updatedAt,
+          bodyMd,
           ...(nextTitle !== savedTitle.current ? { title: nextTitle } : {}),
           ...(newSlug ? { newSlug } : {}),
         });
@@ -528,6 +548,14 @@ function DocView({
     },
   });
 
+  const marked = draft.snapshot?.draft?.firstPublication;
+  const lastMark = useRef(marked);
+  useEffect(() => {
+    if (lastMark.current === marked) return;
+    lastMark.current = marked;
+    void client.invalidateQueries({ queryKey: opKey("doc.list") });
+  }, [client, marked]);
+
   const node = findNode(sections, slug);
   const newSubpage = useCallback(
     async (editor?: Editor) => {
@@ -539,6 +567,7 @@ function DocView({
       // From the text: link the new page where the cursor is, then open it.
       const created = await actions.create({ parent, open: false });
       if (!created) return;
+      const before = editor.state.doc;
       editor
         .chain()
         .focus()
@@ -551,6 +580,8 @@ function DocView({
           { type: "text", text: " " },
         ])
         .run();
+      // Stay on the parent so navigation doesn't dismiss the lock notice.
+      if (editor.state.doc === before) return;
       await save();
       await navigate({ to: "/wiki/$slug", params: { slug: created.slug } });
     },
@@ -653,7 +684,10 @@ function DocView({
   const versions = useRestoreVersion({
     slug,
     beforeRestore: settle,
-    onRestored: (next) => reconcile(next, false),
+    onRestored: (next) => {
+      reconcile(next, false);
+      if (draft.snapshot?.draft) toast(t("publish.restored"));
+    },
   });
   useShortcut("close", () => setPreview(null), {
     enabled: preview !== null && !versions.busy,
@@ -671,9 +705,11 @@ function DocView({
     ? projects.find((p) => p.slug === doc.project)
     : undefined;
   const editorActor = doc.editor ? byHandle.get(doc.editor) : undefined;
-  const conflictAuthor = conflict?.editor
-    ? byHandle.get(conflict.editor)
-    : undefined;
+  const conflictAuthor = conflict?.snapshot?.draft
+    ? actors.find((actor) => actor.id === conflict.snapshot?.draft?.changedBy)
+    : conflict?.editor
+      ? byHandle.get(conflict.editor)
+      : undefined;
   const previewAuthor = preview ? byHandle.get(preview.actor) : undefined;
   const pinned = !!doc.pinnedAt;
   const children = node?.children ?? [];
@@ -923,7 +959,21 @@ function DocView({
           </div>
         </div>
 
-        <header className="pt-8 pb-5 sm:pt-12">
+        {editor && !preview && (
+          <EditingPeers
+            editor={editor}
+            kind="doc"
+            id={doc.id}
+            base={anchors}
+            onDraft={viewOnly ? undefined : refresh}
+          />
+        )}
+        {!preview && !viewOnly && (
+          <DraftBar state={draft} disabled={!!uploads || !!conflict} />
+        )}
+        <header
+          className={cx("pb-5", viewOnly || preview ? "pt-8 sm:pt-12" : "pt-2")}
+        >
           {preview ? (
             <h1 className="text-[30px] leading-[1.15] font-bold tracking-[-0.025em] break-words text-text sm:text-[36px]">
               {preview.title || t("webWiki.ohneTitel")}
@@ -931,6 +981,7 @@ function DocView({
           ) : (
             <Textarea
               ref={titleRef}
+              data-draft-title=""
               bare
               rows={1}
               value={title}
@@ -955,6 +1006,9 @@ function DocView({
                     return;
                   event.preventDefault();
                   editor?.commands.focus("start");
+                  // Do not let the next keystrokes land in the public title
+                  // while the editor waits for its next animation frame.
+                  editor?.view.focus();
                 }
               }}
               onBlur={() => void save()}
@@ -990,6 +1044,11 @@ function DocView({
                     </Link>
                     <span aria-hidden="true">·</span>
                   </>
+                )}
+                {draft.snapshot?.draft?.firstPublication && (
+                  <span className="font-semibold text-bernstein">
+                    {t("publish.draft")}
+                  </span>
                 )}
                 {doc.kind === "playbook" && (
                   <>
@@ -1036,6 +1095,19 @@ function DocView({
           </p>
         </header>
 
+        {recovery && (
+          <div className="mb-4 grid gap-2 text-meta">
+            <p role="alert">{t("publish.revoked")}</p>
+            <Textarea
+              readOnly
+              value={recovery}
+              aria-label={t("publish.revoked")}
+            />
+            <Button onClick={() => setRecovery("")}>
+              {t("publish.discard")}
+            </Button>
+          </div>
+        )}
         {viewOnly && !preview && !conflict && (
           <SuggestChange
             changed={status === "dirty"}
@@ -1101,6 +1173,9 @@ function DocView({
           </section>
         )}
         {!preview && <DocMemoryTop doc={doc} />}
+        {viewOnly && !preview && !doc.bodyMd && status === "idle" && (
+          <p className="text-meta text-text-2">{t("publish.empty")}</p>
+        )}
         <div className={cx("min-h-[30vh]", preview && "hidden")}>
           {editor ? (
             <WikiEditor editor={editor} callbacks={callbacks} />

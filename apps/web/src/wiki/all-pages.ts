@@ -40,11 +40,21 @@ const listQuery = (show: Show) =>
 const pagesOf = (list: PageList) => list.pages;
 
 /** The page tree: published pages, neither archived nor faded. */
-export const docsQuery = listQuery("pages");
+// A draft on another page deliberately sends no workspace event.
+export const docsQuery = { ...listQuery("pages"), refetchInterval: 30_000 };
 /** The archived pages, for "Archiv (n)". */
 export const archiveQuery = listQuery("archived");
 /** Drafts, faded pages and pages to check, for "Ruhend & Verblasst". */
 export const restingQuery = listQuery("resting");
+
+/** A reminder can outlive a rename or a move out of the ordinary tree. */
+export async function draftPage(client: QueryClient, id: string) {
+  for (const query of [docsQuery, restingQuery, archiveQuery]) {
+    const { pages } = await client.fetchQuery({ ...query, staleTime: 0 });
+    const page = pages.find((row) => row.id === id);
+    if (page) return page;
+  }
+}
 
 function load(client: QueryClient, show: Show): Promise<PageList> {
   if (typeof window === "undefined") return fetchList(client, show);

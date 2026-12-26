@@ -87,7 +87,8 @@ const referenced = ["project", "idea", "asset", "experiment", "task", "doc"];
  */
 const drafts = "ours_text_draft";
 const draftReader = (who: string) =>
-  `exists (select 1 from actor a where a.id = ${who} and case when rules_id is not null then a.kind = 'human' and a.role = 'owner' else a.kind = 'human' or a.id = any(help_for) end)`;
+  `exists (select 1 from actor a where a.id = ${who} and case when rules_id is not null then a.kind = 'human' and a.role = 'owner' else a.kind = 'human' or
+    (a.id = any(help_for) and (help_until ->> a.id::text)::timestamptz > statement_timestamp()) end)`;
 
 /** The rights themselves and our bookkeeping: closed to limited callers. */
 const rights = [

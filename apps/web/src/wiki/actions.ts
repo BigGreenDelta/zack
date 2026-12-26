@@ -163,6 +163,14 @@ export function useWikiActions() {
             project: parent ? undefined : (project ?? null),
             sort,
           });
+          await op("draft.save", {
+            kind: "page",
+            id: doc.id,
+            firstPublication: true,
+            replaces: "",
+            revision: null,
+            text: "",
+          });
           void client.invalidateQueries({
             queryKey: docQuery(doc.slug).queryKey,
           });

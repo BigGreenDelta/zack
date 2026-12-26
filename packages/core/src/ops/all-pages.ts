@@ -1,7 +1,9 @@
 import { createHash } from "node:crypto";
-import { and, asc, eq, isNotNull, isNull } from "drizzle-orm";
+import { and, asc, eq, isNotNull, isNull, sql } from "drizzle-orm";
 import { z } from "zod";
+import { inPerson } from "../acl/rights.ts";
 import * as s from "../db/schema.ts";
+import { textDraft } from "../db/schema-ours.ts";
 import { defineOp, type RunContext } from "./define.ts";
 import { draftNotices } from "./draft-read.ts";
 import { getMemorySettings, isDocStale } from "./memory-core.ts";
@@ -63,8 +65,27 @@ async function read(ctx: RunContext, show: (typeof what)[number]) {
     "doc",
     rows.map((row) => row.id),
   );
+  // A View-only caller can run without row policies. Check Edit explicitly
+  // in the same query for every marker, even in a workspace with no hidden pages.
+  const markers = new Map<string, { sharedDraft?: "first" | "changed" }>();
+  if (inPerson(ctx) && (ctx.via === "ui" || ctx.app)) {
+    const drafts = await ctx.db
+      .select({ id: textDraft.docId, first: textDraft.firstPublication })
+      .from(textDraft)
+      .where(
+        and(
+          isNotNull(textDraft.docId),
+          process.env.ZACK_ACL === "off"
+            ? undefined
+            : sql`acl.may(${ctx.actor.id}::uuid, 'doc', ${textDraft.docId}::text, 2)`,
+        ),
+      );
+    for (const { id, first } of drafts)
+      if (id) markers.set(id, { sharedDraft: first ? "first" : "changed" });
+  }
   const pages = rows.map((row) => ({
     ...notices.get(row.id),
+    ...markers.get(row.id),
     id: row.id,
     slug: row.slug,
     title: row.title,
