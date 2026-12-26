@@ -17803,8 +17803,6 @@ pub fn web_tasks_creating_task_text() -> &'static str { web_tasks_creating_task_
 #[allow(unused_variables)]
 pub fn web_tasks_day_bar_progress_in<T0: std::fmt::Display, T1: std::fmt::Display>(l: Lang, v_done: T0, v_total: T1) -> String { match l { Lang::En => [v_done.to_string(), " of ".to_string(), v_total.to_string(), " done".to_string()].concat(), Lang::De => [v_done.to_string(), " von ".to_string(), v_total.to_string(), " erledigt".to_string()].concat() } }
 pub fn web_tasks_day_bar_progress<T0: std::fmt::Display, T1: std::fmt::Display>(v_done: T0, v_total: T1) -> String { web_tasks_day_bar_progress_in(lang(), v_done, v_total) }
-pub fn web_tasks_description_changed_in(l: Lang) -> &'static str { match l { Lang::En => "Someone changed the description while you were writing.", Lang::De => "Jemand hat die Beschreibung geändert, während du geschrieben hast." } }
-pub fn web_tasks_description_changed() -> &'static str { web_tasks_description_changed_in(lang()) }
 pub fn web_tasks_description_label_in(l: Lang) -> &'static str { match l { Lang::En => "Description", Lang::De => "Beschreibung" } }
 pub fn web_tasks_description_label() -> &'static str { web_tasks_description_label_in(lang()) }
 pub fn web_tasks_description_placeholder_in(l: Lang) -> &'static str { match l { Lang::En => "A sentence or two about it", Lang::De => "Ein, zwei Sätze dazu" } }
