@@ -29,18 +29,17 @@ export const levelScope: Record<Access, string> = {
 /** One line each, shown on the consent page and the Agents page. */
 export const accessLabels: Record<Access, { title: string; detail: string }> = {
   read: {
-    title: "Nur lesen",
-    detail: "Sieht Aufgaben, Wiki und Zeiten. Ändert nichts.",
+    title: "Read only",
+    detail: "Sees tasks, wiki and time. Changes nothing.",
   },
   work: {
-    title: "Mitarbeiten",
+    title: "Collaborate",
     detail:
-      "Schreibt Vorschläge, Kommentare, Status, Wiki und Zeiten. Löscht nichts.",
+      "Writes proposals, comments, status, wiki and time. Deletes nothing.",
   },
   admin: {
-    title: "Alles, auch Löschen",
-    detail:
-      "Zusätzlich Papierkorb, archivieren, entfernen und Änderungen zurücknehmen.",
+    title: "Everything, including delete",
+    detail: "Also trash, archive, remove and undo changes.",
   },
 };
 

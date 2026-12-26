@@ -20,6 +20,7 @@
     "./desk-figures": "./src/desk-figures.json",
     "./audio": "./src/audio.ts",
     "./access": "./src/access.ts",
+    "./connection-name": "./src/connection-name.ts",
     "./start": "./src/start.ts",
     "./skills/team": "./src/skills/team.ts",
     "./pairing": "./src/pairing.ts",

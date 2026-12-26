@@ -1,5 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { OpOutput } from "@zack/core";
+import { connectionName } from "@zack/core/connection-name";
 import { fieldLimits } from "@zack/core/text-limits";
 import { useState } from "react";
 import { type PlainKey, useLanguage, useT } from "../i18n";
@@ -197,7 +198,7 @@ function TaskRunHistoryContent({ task }: { task: number }) {
               </p>
             )}
             <p className="break-words">
-              {run.machine && `${run.machine} · `}
+              {run.machine && `${connectionName(run.machine, language)} · `}
               {run.executor}
             </p>
             {run.finalMessage && run.finalMessage !== run.evidence && (

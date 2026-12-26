@@ -7,6 +7,8 @@ import {
   hookHarnesses,
   suggestedCapabilities,
 } from "@zack/core/access";
+import { connectionName, connectionProgram } from "@zack/core/connection-name";
+import { translator } from "@zack/i18n";
 import { useId, useState } from "react";
 import { type PlainKey, useFormat, useLanguage, useT } from "../i18n";
 import { errorText, op, opKey, opQuery } from "../lib/api";
@@ -95,6 +97,14 @@ const suggestionText: Record<(typeof suggestedCapabilities)[number], PlainKey> =
     "Code schreiben und testen": "webAgents.capabilityCoding",
   };
 
+const english = translator("en");
+const suggestionKeys = new Map<string, PlainKey>();
+for (const item of suggestedCapabilities) {
+  const key = suggestionText[item];
+  suggestionKeys.set(item, key);
+  suggestionKeys.set(english(key), key);
+}
+
 /**
  * Everything connected by browser approval, as a plain list: who, from where,
  * since when, last use and access, each changeable or disconnectable.
@@ -150,12 +160,17 @@ export function Connections() {
             className="flex flex-wrap items-center gap-x-3 gap-y-2 py-3"
           >
             <div className="min-w-0 flex-1 basis-[220px]">
-              <p className="truncate text-body text-text">
-                {row.client ?? row.agentName}{" "}
+              <p className="flex flex-wrap items-baseline gap-x-2 text-body text-text [overflow-wrap:anywhere]">
+                {row.agentName}
                 <span className="font-mono text-meta text-text-2">
                   @{row.agent}
                 </span>
               </p>
+              {row.client && (
+                <p className="text-meta text-text-2 [overflow-wrap:anywhere]">
+                  {connectionName(row.client, language)}
+                </p>
+              )}
               <p className="text-meta text-text-2" suppressHydrationWarning>
                 {[
                   row.verifiedHost,
@@ -181,9 +196,9 @@ export function Connections() {
                 <p className="text-meta text-glut">
                   {t("webAgents.connectionLost", {
                     date: format.dayMonth(row.lastUsedAt ?? row.createdAt),
-                    harness:
-                      row.client?.split(/\s+(?:auf|on|@)\s+/)[0] ??
-                      row.agentName,
+                    harness: row.client
+                      ? connectionProgram(row.client)
+                      : row.agentName,
                   })}
                 </p>
               )}
@@ -197,7 +212,7 @@ export function Connections() {
                   <span title={session.session}>
                     {t("agentsConnect.session", {
                       harness: session.harness,
-                      machine: session.machine,
+                      machine: connectionName(session.machine, language),
                       state: session.state,
                       seen: format.clock(session.lastSeen),
                     })}{" "}
@@ -280,14 +295,14 @@ export function Connections() {
                 {t("webAgents.startsOthers")}
               </label>
             </div>
-            <div className="flex w-full items-center gap-2 sm:w-auto">
+            <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto">
               <fieldset className="contents">
                 <legend className="sr-only">
                   {t("webAgents.accessOf", { agent: row.agent })}
                 </legend>
                 <div
                   aria-busy={saving[row.id] !== undefined}
-                  className="segmented min-w-0 flex-1 sm:w-[300px] sm:flex-none"
+                  className="segmented min-w-min flex-1 sm:w-[270px] sm:flex-none"
                 >
                   {accessLevels.map((level) => {
                     // Until the save and the refresh are done the control
@@ -317,7 +332,7 @@ export function Connections() {
                             setSaving(({ [row.id]: _done, ...rest }) => rest),
                           );
                         }}
-                        className="segment flex-1 px-2 text-meta outline-none focus-visible:outline-solid disabled:cursor-wait"
+                        className="segment flex-1 justify-center px-2 text-meta outline-none focus-visible:outline-solid disabled:cursor-wait"
                       >
                         {t(shortAccess[level])}
                       </button>
@@ -373,10 +388,10 @@ function Capabilities({
   save: (capabilities: string[]) => Promise<unknown>;
 }) {
   const t = useT();
-  const shown = (item: string) =>
-    Object.hasOwn(suggestionText, item)
-      ? t(suggestionText[item as keyof typeof suggestionText])
-      : item;
+  const shown = (item: string) => {
+    const key = suggestionKeys.get(item);
+    return key ? t(key) : item;
+  };
   const [draft, setDraft] = useState<string[] | null>(null);
   const [text, setText] = useState("");
   const input = useId();
@@ -410,7 +425,10 @@ function Capabilities({
     setText("");
   };
   const suggestions = suggestedCapabilities.filter(
-    (item) => !draft.includes(item),
+    (item) =>
+      !draft.some(
+        (chosen) => suggestionKeys.get(chosen) === suggestionText[item],
+      ),
   );
   return (
     <form

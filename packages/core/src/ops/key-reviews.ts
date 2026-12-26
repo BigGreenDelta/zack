@@ -3,6 +3,7 @@ import { t } from "@zack/i18n";
 import { and, eq, inArray, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { z } from "zod";
+import { connectionName } from "../connection-name.ts";
 import type { Db } from "../db/index.ts";
 import {
   actor,
@@ -183,10 +184,11 @@ async function card(
     minuten: first.minutes,
     beginn: t(language, "serverInbox.keyReviewStartsAfterApproval"),
   };
-  values.maschine = first.machine
+  const machine = first.machine && connectionName(first.machine, language);
+  values.maschine = machine
     ? first.connectionId
-      ? `${t(language, "keyExtensions.verifiedInstallation", { machine: first.machine })} · ${first.connectionId}`
-      : t(language, "keyExtensions.reportedMachine", { machine: first.machine })
+      ? `${t(language, "keyExtensions.verifiedInstallation", { machine })} · ${first.connectionId}`
+      : t(language, "keyExtensions.reportedMachine", { machine })
     : t(language, "keyExtensions.anyMachine");
   if (task) values.aufgabe = `Z-${task.num}`;
   if (first.context.runId) values.lauf = first.context.runId;
@@ -200,8 +202,9 @@ async function card(
         {
           agent: part.prior.handle,
           collection: part.bundle,
-          machine:
-            part.prior.machine ?? t(language, "keyExtensions.anyMachine"),
+          machine: part.prior.machine
+            ? connectionName(part.prior.machine, language)
+            : t(language, "keyExtensions.anyMachine"),
           until: part.prior.until,
         },
       )} · ${part.prior.id}`;

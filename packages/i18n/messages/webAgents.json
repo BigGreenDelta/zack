@@ -7,6 +7,10 @@
     "en": "Connect any agent to Zack with a prompt.",
     "de": "Ein Prompt, und jeder Agent arbeitet mit Zack."
   },
+  "webAgents.connectionName": {
+    "en": "{program} on {machine}",
+    "de": "{program} auf {machine}"
+  },
   "webAgents.yourAgents": {
     "en": "Your agents",
     "de": "Deine Agents"
