@@ -3,6 +3,7 @@ import { useFormat, useT } from "../i18n";
 import { errorText, op } from "../lib/api";
 import { useActors, useMe } from "../shell/data";
 import { Button } from "../ui/Button";
+import { cx } from "../ui/cx";
 import { Dialog } from "../ui/Dialog";
 import { Textarea } from "../ui/Input";
 import { IconAgent, IconMore, IconTrash } from "../ui/icons";
@@ -248,7 +249,12 @@ export function DraftBar({
                   />
                 )}
             </div>
-            <div className="flex items-center justify-end gap-1 @max-[420px]:[&_button]:px-1.5! @max-[360px]:[&_button]:text-[12px]!">
+            <div
+              className={cx(
+                "flex items-center justify-end gap-1 @max-[420px]:[&_button]:px-1.5! @max-[360px]:[&_button]:text-[12px]!",
+                compact && target.kind !== "task" && "flex-wrap gap-y-4",
+              )}
+            >
               <Button
                 size="sm"
                 variant="ghost"
