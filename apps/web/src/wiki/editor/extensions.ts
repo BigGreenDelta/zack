@@ -8,7 +8,7 @@ import CodeBlock from "@tiptap/extension-code-block";
 import HardBreak from "@tiptap/extension-hard-break";
 import Highlight from "@tiptap/extension-highlight";
 import Link from "@tiptap/extension-link";
-import { TaskItem, TaskList } from "@tiptap/extension-list";
+import { ListItem, TaskItem, TaskList } from "@tiptap/extension-list";
 import { Table, TableKit } from "@tiptap/extension-table";
 import { Markdown, MarkdownManager } from "@tiptap/markdown";
 import type { Schema } from "@tiptap/pm/model";
@@ -116,6 +116,24 @@ export const WikiCodeBlock = CodeBlock.extend({
         },
       }),
     ];
+  },
+});
+
+// A bare first marker after a paragraph can turn the list into prose.
+// Use Tiptap's nested-item placeholder here too, and read it as a blank
+// paragraph even in tight lists where the lexer emits inline text.
+const WikiListItem = ListItem.extend({
+  renderMarkdown(node, helpers, context) {
+    const text = this.parent?.(node, helpers, context) ?? "";
+    return context?.index === 0 && !node.content?.[0]?.content?.length
+      ? text.replace(/^(-|\d+\.) (?=\n|$)/, "$1 &nbsp;")
+      : text;
+  },
+  parseMarkdown(token, helpers) {
+    const [first, ...tail] = token.tokens ?? [];
+    if (first?.type === "text" && first.raw?.trim() === "&nbsp;")
+      token = { ...token, tokens: [{ ...first, type: "paragraph" }, ...tail] };
+    return this.parent?.(token, helpers) ?? [];
   },
 });
 
@@ -228,6 +246,7 @@ export function documentExtensions(
       codeBlock: false,
       hardBreak: false,
       link: false,
+      listItem: false,
       underline: false,
       heading: { levels: [1, 2, 3, 4, 5, 6] },
     }),
@@ -235,6 +254,7 @@ export function documentExtensions(
     WikiLink,
     WikiHighlight,
     views.codeBlock ?? WikiCodeBlock,
+    WikiListItem,
     TaskList,
     WikiTaskItem.configure({
       nested: true,

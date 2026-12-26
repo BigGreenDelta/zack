@@ -407,6 +407,28 @@ it("can serialize an unfinished numbered item before the next item", () => {
   expect(roundTrip(original)).toBe(original);
 });
 
+it.each([
+  "Intro\n\n1. &nbsp;\n2. two",
+  "Intro\n\n- &nbsp;\n- two",
+  "- parent\n  - &nbsp;\n  - two",
+  "- &amp;nbsp;\n- two",
+])(
+  "round-trips unfinished items without displaying the marker in %s",
+  (source) => {
+    const doc = parseMarkdown(source);
+    expect(serializeMarkdown(doc)).toBe(source);
+    expect(textOf(doc).includes("&nbsp;")).toBe(source.includes("&amp;"));
+  },
+);
+
+it("keeps the original bullet across an edit and an insertion", () => {
+  const source = "* first\n* last";
+  const edited = parseMarkdown("- changed\n- added\n- last");
+  expect(writeBack(source, edited, roundTrip(source))).toBe(
+    "* changed\n* added\n* last",
+  );
+});
+
 it("retains a stored last line and drops only a new typing line", () => {
   const original = "Top\n\nEnd\n\n&nbsp;";
   const edited = parseMarkdown(original.replace("Top", "First"));
