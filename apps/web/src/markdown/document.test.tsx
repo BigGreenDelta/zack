@@ -74,3 +74,17 @@ it("removes Markdown from notifications without rewriting calculations", () => {
   );
   expect(markdownText("2*3*4 and snake_case")).toBe("2*3*4 and snake_case");
 });
+
+it("counts whitespace-only lines before a list", () => {
+  expect(html("First\n  \n\n- one")).toContain(
+    "<p>First</p><p></p><p></p><ul>",
+  );
+});
+it("flattens only the table in a bounded card", () => {
+  const markup = renderToStaticMarkup(
+    renderStored("**Done**\n\n| A | B |\n|---|---|\n| 1 | 2 |", "en", true),
+  );
+  expect(markup).toContain("<strong>Done</strong>");
+  expect(markup).toContain("A · B · 1 · 2");
+  expect(markup).not.toContain("<table");
+});
