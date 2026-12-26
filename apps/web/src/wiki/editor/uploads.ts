@@ -45,7 +45,8 @@ export async function insertFiles(
         const active = document.activeElement;
         const typing =
           active instanceof HTMLElement &&
-          (active.isContentEditable || active.matches("input, textarea, select"));
+          (active.isContentEditable ||
+            active.matches("input, textarea, select"));
         if (!typing) chain.focus();
         chain.insertContent(content).run();
       } else {

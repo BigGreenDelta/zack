@@ -144,6 +144,68 @@ async function main() {
     await page.locator("p[role=alert]").waitFor();
     await keepTyping(edit, "Another edit");
     assert.equal(await composer.textContent(), "My reply and bring notes");
+
+    const typeAfterClose = async (box) => {
+      await page.waitForTimeout(500);
+      await page.keyboard.type("see");
+      assert.match(await box.textContent(), /see/);
+      assert.equal((await op("task.get", { id })).status, status);
+    };
+    const insert = thread.getByRole("button", { name: "Insert block" });
+    await insert.click();
+    await page.getByRole("menu").waitFor();
+    await page.keyboard.press("Escape");
+    await typeAfterClose(edit);
+
+    await edit.fill("Meeting");
+    await insert.click();
+    const picker = page.waitForEvent("filechooser");
+    await page.getByRole("menuitem", { name: "Image or file" }).click();
+    await (await picker).setFiles([]);
+    await typeAfterClose(edit);
+
+    for (const box of [edit, composer]) {
+      for (const [key, url] of [
+        ["Enter", "https://example.org"],
+        ["Escape", "https://example.org"],
+        ["Enter", ""],
+      ]) {
+        await box.fill("Meeting on Monday");
+        await page.keyboard.press("Control+End");
+        await page.keyboard.press("Control+Shift+ArrowLeft");
+        await page.keyboard.press("Control+k");
+        const address = page.getByLabel("Link address or page");
+        await address.fill(url);
+        await address.press(key);
+        await address.waitFor({ state: "hidden" });
+        await typeAfterClose(box);
+      }
+    }
+
+    // Hold the upload until the reply has focus, then finish typing there.
+    await page.route(
+      "**/files",
+      async (route) => {
+        await composer.fill("My reply");
+        await route.continue();
+      },
+      { times: 1 },
+    );
+    await edit.click();
+    await edit.evaluate((el) => {
+      const data = new DataTransfer();
+      data.items.add(new File(["Notes"], "notes.txt", { type: "text/plain" }));
+      el.dispatchEvent(
+        new ClipboardEvent("paste", {
+          clipboardData: data,
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+    });
+    await edit.getByText("notes.txt").waitFor();
+    await page.waitForTimeout(500);
+    await keepTyping(composer, "My reply");
   } finally {
     await browser.close();
   }
