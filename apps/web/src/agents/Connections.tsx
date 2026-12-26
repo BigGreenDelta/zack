@@ -8,6 +8,7 @@ import {
   suggestedCapabilities,
 } from "@zack/core/access";
 import { connectionName, connectionProgram } from "@zack/core/connection-name";
+import { translator } from "@zack/i18n";
 import { useId, useState } from "react";
 import { type PlainKey, useFormat, useLanguage, useT } from "../i18n";
 import { errorText, op, opKey, opQuery } from "../lib/api";
@@ -95,6 +96,14 @@ const suggestionText: Record<(typeof suggestedCapabilities)[number], PlainKey> =
     "E-Mails senden": "webAgents.capabilityEmail",
     "Code schreiben und testen": "webAgents.capabilityCoding",
   };
+
+const english = translator("en");
+const suggestionKeys = new Map<string, PlainKey>();
+for (const item of suggestedCapabilities) {
+  const key = suggestionText[item];
+  suggestionKeys.set(item, key);
+  suggestionKeys.set(english(key), key);
+}
 
 /**
  * Everything connected by browser approval, as a plain list: who, from where,
@@ -379,10 +388,10 @@ function Capabilities({
   save: (capabilities: string[]) => Promise<unknown>;
 }) {
   const t = useT();
-  const shown = (item: string) =>
-    Object.hasOwn(suggestionText, item)
-      ? t(suggestionText[item as keyof typeof suggestionText])
-      : item;
+  const shown = (item: string) => {
+    const key = suggestionKeys.get(item);
+    return key ? t(key) : item;
+  };
   const [draft, setDraft] = useState<string[] | null>(null);
   const [text, setText] = useState("");
   const input = useId();
@@ -416,7 +425,10 @@ function Capabilities({
     setText("");
   };
   const suggestions = suggestedCapabilities.filter(
-    (item) => !draft.includes(item),
+    (item) =>
+      !draft.some(
+        (chosen) => suggestionKeys.get(chosen) === suggestionText[item],
+      ),
   );
   return (
     <form
