@@ -34,10 +34,16 @@
 .task-logs:empty {
   display: none;
 }
-.task-page > .scroll-fade + div {
-  width: 100%;
-  max-width: 788px;
-  margin-inline: auto;
+@container (width < 880px) {
+  /* Reserve the same scrollbar space as the description above. */
+  .task-page > .scroll-fade + div {
+    overflow: hidden;
+    scrollbar-gutter: stable;
+  }
+  .task-page > .scroll-fade + div > * {
+    max-width: 740px;
+    margin-inline: auto;
+  }
 }
 @container (min-width: 880px) {
   .task-status {
@@ -69,6 +75,5 @@
   }
   .task-page > .scroll-fade + div {
     width: min(70% - 22px, 788px);
-    margin-inline: 0;
   }
 }
