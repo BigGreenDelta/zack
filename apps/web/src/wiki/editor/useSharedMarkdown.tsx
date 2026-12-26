@@ -342,7 +342,7 @@ export function useSharedMarkdown<Row>(options: Options<Row>) {
       if (document.visibilityState === "hidden" && dirty()) void save();
     };
     const warn = (event: BeforeUnloadEvent) => {
-      if (!dirty() || blocked.current) return;
+      if (!dirty()) return;
       void save();
       event.preventDefault();
     };

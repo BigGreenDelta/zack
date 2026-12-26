@@ -270,6 +270,18 @@ it("only asks once typing actually conflicts with the waiting change", async () 
   expect(write).not.toHaveBeenCalled();
 });
 
+it("warns before closing with unsaved words during a conflict", async () => {
+  const write = vi.fn(async () => null);
+  const { page, editor, edit } = useWaitingPage(write);
+  const close = () =>
+    window.dispatchEvent(new Event("beforeunload", { cancelable: true }));
+  expect(close()).toBe(true);
+  await edit(editor.state.tr.insertText(" mine"));
+  page.ask(`${initial} theirs`);
+  expect(close()).toBe(false);
+  expect(write).not.toHaveBeenCalled();
+});
+
 it("stops repeated races without turning reader updates into a clash", async () => {
   let n = 0;
   const { page, editor, edit } = useWaitingPage(async () => ({
