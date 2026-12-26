@@ -349,6 +349,33 @@ impl State {
     }
 }
 
+// Match the CLI labels in core/connection-name.ts, leaving custom names alone.
+pub(crate) fn connection_name(name: &str) -> String {
+    connection_name_in(crate::i18n::lang(), name)
+}
+
+pub(crate) fn connection_name_in(language: crate::i18n::Lang, name: &str) -> String {
+    let bare = name.rsplit_once(" @ ").filter(|(_, id)| {
+        id.len() == 6 && id.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+    }).map_or(name, |(label, _)| label);
+    let (label, profile) = bare.split_once(" · ").map_or((bare, None), |(label, p)| (label, Some(p)));
+    let Some((program, machine)) = label.split_once(" on ").or_else(|| label.split_once(" auf ")) else {
+        return name.into();
+    };
+    let word = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-');
+    if !matches!(program, "Claude Code" | "Codex" | "Gemini CLI" | "Cursor" | "Antigravity" | "Zack CLI")
+        || machine.is_empty() || !machine.chars().all(|c| c.is_alphanumeric() || matches!(c, '_' | '-' | '.'))
+        || profile.is_some_and(|p| p.is_empty() || !p.bytes().all(word))
+    {
+        return name.into();
+    }
+    let text = messages::web_agents_connection_name_in(language, machine, program);
+    match profile {
+        None | Some("default") => text,
+        Some(p) => format!("{text} · {p}"),
+    }
+}
+
 fn line(text: impl Into<String>) -> El {
     label(text.into(), META, text_2()).wrap()
 }
@@ -445,7 +472,7 @@ pub fn consent(state: &State) -> Option<El> {
                 .unwrap_or(messages::desktop_agents_connect_an_agent());
             let mut sheet = sheet
                 .child(label(messages::desktop_agents_connect_confirm_browser(), TITLE, text_1()))
-                .child(line(messages::desktop_agents_connect_browser_explanation(who)));
+                .child(line(messages::desktop_agents_connect_browser_explanation(connection_name(who))));
             if let Some(request) = request {
                 let claimed = request
                     .verified_host
@@ -573,7 +600,7 @@ pub fn consent(state: &State) -> Option<El> {
                 .child(label(messages::desktop_agents_connect_connect_question(), TITLE, text_1()))
                 .child(
                     label(
-                        messages::desktop_agents_connect_wants_access(request.client_name.as_deref().unwrap_or(messages::desktop_agents_connect_unnamed_agent())),
+                        messages::desktop_agents_connect_wants_access(connection_name(request.client_name.as_deref().unwrap_or(messages::desktop_agents_connect_unnamed_agent()))),
                         BODY,
                         text_1(),
                     )
@@ -774,15 +801,17 @@ pub fn connections(state: &State, no_agent_tokens: bool) -> El {
                 row()
                     .w_full()
                     .gap(6.0)
-                    .child(label(conn.client.as_deref().unwrap_or(&conn.agent_name), META_STRONG, text_1()).wrap())
-                    .child(label(format!("@{}", conn.agent), MONO, text_2())),
+                    .flex_wrap()
+                    .child(label(&conn.agent_name, META_STRONG, text_1()).wrap())
+                    .child(label(format!("@{}", conn.agent), MONO, text_2()).wrap()),
             )
+            .children(conn.client.as_deref().map(|name| line(connection_name(name))))
             .child(line(meta))
             .children(conn.wake_status.as_deref().map(|state| line(messages::agents_connect_wake_mode(state))))
             .children(conn.sessions.iter().map(|session| {
                 let activity = messages::agents_connect_session(
                     &session.harness,
-                    &session.machine,
+                    connection_name(&session.machine),
                     &session.last_seen,
                     &session.state,
                 );
@@ -870,6 +899,18 @@ pub fn connections(state: &State, no_agent_tokens: bool) -> El {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn localizes_only_cli_connection_names() {
+        let label = messages::web_agents_connection_name("laptop", "Codex");
+        assert_eq!(connection_name("Codex auf laptop · demo @ abc123"), format!("{label} · demo"));
+        assert_eq!(connection_name("Codex on laptop"), label);
+        for machine in ["BÜROPC1", "Сервер٢"] {
+            assert_eq!(connection_name_in(crate::i18n::Lang::En, &format!("Codex auf {machine}")), format!("Codex on {machine}"));
+        }
+        assert_eq!(connection_name("Codex on this PC"), "Codex on this PC");
+        assert_eq!(connection_name("Assistant on this PC"), "Assistant on this PC");
+    }
 
     #[test]
     fn codes_are_typed_as_on_the_web() {

@@ -91,3 +91,22 @@ describe("the start list", () => {
     expect(holdsUp(tasks).get(1)).toBeUndefined();
   });
 });
+
+it("labels proposals separately from unpublished drafts", () => {
+  const tasks = [1, 2, 3, 4].map((n) => task(n, { status: "draft" }));
+  const groups = byState(tasks, new Map(), [], new Set(), none, t);
+  expect(groups.find((group) => group.id === "drafts")).toMatchObject({
+    label: "Proposed",
+    fold: { count: 4 },
+  });
+  const actor = "telegram-assistant";
+  expect(t("webTasks.draftBy", { actor })).toBe(
+    "Proposed by telegram-assistant",
+  );
+  expect(translate("de", "webTasks.draftBy", { actor })).toBe(
+    "Vorgeschlagen von telegram-assistant",
+  );
+  expect(translate("de", "desks.drafts")).toBe("Vorschläge");
+  expect(t("labels.statusDraft")).toBe("Proposed");
+  expect(t("labels.experimentDraft")).toBe("Draft");
+});

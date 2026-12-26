@@ -26,8 +26,8 @@ import {
   hookStates,
   levelOf,
   scopesFor,
-  suggestedCapabilities,
 } from "../access.ts";
+import { connectionAliases } from "../connection-name.ts";
 import { type Db, writeTransaction } from "../db/index.ts";
 import * as s from "../db/schema.ts";
 import { conflict, forbidden, found, validation } from "../errors.ts";
@@ -190,7 +190,7 @@ async function sameMachineConnections(
   // Of a connection that lost its sign-in, that is still the same machine:
   // nothing else will ever use it again.
   const lost = sql`${s.agentConnection.hooks}->>'lostAt' is not null
-    and ${clientLabelSql(s.oauthClient.name)} = ${clientLabel(clientName)}`;
+    and ${clientLabelSql(s.oauthClient.name)} in ${connectionAliases(clientLabel(clientName))}`;
   return ctx.db
     .select({ connection: s.agentConnection, agent: s.actor })
     .from(s.agentConnection)
@@ -202,7 +202,7 @@ async function sameMachineConnections(
     .where(
       and(
         eq(s.agentConnection.ownerId, ctx.actor.id),
-        or(eq(s.oauthClient.name, clientName), lost),
+        or(inArray(s.oauthClient.name, connectionAliases(clientName)), lost),
         isNull(s.agentConnection.revokedAt),
         isNull(s.actor.disabledAt),
         agentId ? eq(s.agentConnection.agentId, agentId) : undefined,
@@ -775,7 +775,7 @@ const update = defineOp({
       .max(capabilityLimit.items)
       .optional()
       .describe(
-        `What the agent can do from this machine, in plain words (e.g. ${suggestedCapabilities.slice(0, 3).join(", ")}). Replaces the list.`,
+        "Capabilities here (e.g. Shell, Use the browser with your sign-ins, Use the computer). Replaces the list.",
       ),
     wakeCheck: z
       .strictObject({

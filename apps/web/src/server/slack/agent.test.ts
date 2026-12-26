@@ -1806,7 +1806,7 @@ describe("Slack turn and action recovery", () => {
     await due(late.id);
     await drain();
     const [lost] = finalReplies("C36", root).filter(
-      (reply) => reply.text === "Die Entwürfe konnte ich nicht zustellen.",
+      (reply) => reply.text === "Die Vorschläge konnte ich nicht zustellen.",
     );
     const [retry] = buttons(lost.blocks);
     await press("ULEA", "zack:source", retry.value, {
@@ -2129,7 +2129,7 @@ describe("Recovering Slack card and notice delivery", () => {
   }
   const lost = (channel: string, root: string) =>
     finalReplies(channel, root).filter(
-      (reply) => reply.text === "Die Entwürfe konnte ich nicht zustellen.",
+      (reply) => reply.text === "Die Vorschläge konnte ich nicht zustellen.",
     );
 
   it("does not post the cards again when a retry follows a delivery Slack did apply", async () => {

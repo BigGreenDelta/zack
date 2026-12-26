@@ -63,13 +63,18 @@ const text = (value: unknown, pattern: RegExp) =>
 
 /** Keeps only valid filters; anything else in the URL is dropped. */
 export function parseAlleSearch(search: Record<string, unknown>): AlleSearch {
+  const status = search.status;
   const result: AlleSearch = {
     wer: text(search.wer, slug),
     projekt: text(search.projekt, slug),
     ebene: pick(search.ebene, tiers),
     gewicht: pick(search.gewicht, weights),
     prio: pick(search.prio, priorities),
-    status: pick(search.status, statuses),
+    status:
+      typeof status === "string" &&
+      /^(draft|proposed|entwurf|vorgeschlagen)$/i.test(status)
+        ? "draft"
+        : pick(status, statuses),
     tag: text(search.tag, /^.{1,60}$/),
     urheber: pick(search.urheber, origins),
     blockiert:

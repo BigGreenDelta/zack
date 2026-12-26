@@ -84,6 +84,10 @@ export async function startDoor() {
     const path = url.pathname.replace("/api/v1/line/agent/", "");
     let raw = "";
     for await (const chunk of request) raw += chunk;
+    if (path === "/api/auth/oauth2/token") {
+      response.writeHead(400).end(JSON.stringify({ error: "invalid_grant" }));
+      return;
+    }
     const body = raw ? JSON.parse(raw) : undefined;
     door.calls.push({ path, body });
     const reply = (status: number, value: unknown) =>

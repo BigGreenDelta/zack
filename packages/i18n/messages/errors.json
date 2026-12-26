@@ -132,8 +132,8 @@
     "de": "Agents dürfen nur Änderungen von Agents rückgängig machen."
   },
   "errors.sourceNotRevertible": {
-    "en": "An analysis cannot be undone. Reject the drafts one by one.",
-    "de": "Eine Auswertung lässt sich nicht rückgängig machen. Lehne die Entwürfe einzeln ab."
+    "en": "An analysis cannot be undone. Reject the proposals one by one.",
+    "de": "Eine Auswertung lässt sich nicht rückgängig machen. Lehne die Vorschläge einzeln ab."
   },
   "errors.linkSelf": {
     "en": "A task cannot be linked to itself.",

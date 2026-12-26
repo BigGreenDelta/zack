@@ -1,6 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { type Access, accessLevels } from "@zack/core/access";
+import { connectionName } from "@zack/core/connection-name";
 import { fieldLimits } from "@zack/core/text-limits";
 import { t as translate } from "@zack/i18n";
 import { type FormEvent, useEffect, useId, useState } from "react";
@@ -270,8 +271,10 @@ function Consent({ request, name }: { request: RequestRef; name: string }) {
         {t("webAccess.connectQuestion")}
       </h1>
       <p className="mt-2 text-body text-text">
-        <span className="font-semibold">
-          {data.clientName ?? t("webAccess.connectUnnamedAgent")}
+        <span className="font-semibold [overflow-wrap:anywhere]">
+          {data.clientName
+            ? connectionName(data.clientName, language)
+            : t("webAccess.connectUnnamedAgent")}
         </span>{" "}
         {t("webAccess.connectWantsAccess")}
       </p>
@@ -374,8 +377,9 @@ function Consent({ request, name }: { request: RequestRef; name: string }) {
               onChange={() => pickAgent(item.handle)}
               className="accent-[var(--color-strom)]"
             />
-            <span className="min-w-0 text-body break-words">
-              {item.name} <span className="text-text-2">@{item.handle}</span>
+            <span className="flex min-w-0 flex-wrap items-baseline gap-x-2 text-body [overflow-wrap:anywhere]">
+              {item.name}
+              <span className="text-text-2">@{item.handle}</span>
             </span>
           </label>
         ))}
@@ -422,7 +426,7 @@ function Consent({ request, name }: { request: RequestRef; name: string }) {
               type="button"
               aria-pressed={days === span.days}
               onClick={() => setDays(span.days)}
-              className="segment flex-1 px-2 outline-none focus-visible:outline-solid"
+              className="segment flex-1 px-2 outline-none focus-visible:outline-solid max-sm:px-1"
             >
               {t(span.label)}
             </button>
