@@ -7,7 +7,7 @@ const reader = new Marked({ gfm: true });
 function literalMarkers(raw: string, children: Token[]) {
   let at = 0;
   function visit(tokens: Token[]) {
-    for (const [i, token] of tokens.entries()) {
+    for (const token of tokens) {
       if (token.type === "list") {
         visit((token as Tokens.List).items);
         continue;
@@ -20,11 +20,7 @@ function literalMarkers(raw: string, children: Token[]) {
       let next = token.raw;
       if (token.type === "link" && /^<[^\s<>:@]+@[^\s<>]+>$/.test(next))
         next = `\\${next}`;
-      else if (
-        token.type === "strong" &&
-        next.startsWith("__") &&
-        /^\.[\p{L}\p{N}_]/u.test(tokens[i + 1]?.raw ?? "")
-      )
+      else if (token.type === "strong" && /^__[\p{L}\p{N}_]+__$/u.test(next))
         next = next.replaceAll("_", "\\_");
       else if (
         token.type === "codespan" &&
@@ -58,7 +54,7 @@ function literalMarkers(raw: string, children: Token[]) {
 /** Keep the raw lines for spacing. Never run the HTML renderer. */
 export function markdownBlocks(source: string) {
   let tokens = reader.lexer(source);
-  if (/__\.|\s`|`\s|<[^\s<>:@]+@/.test(source)) {
+  if (/__|\s`|`\s|<[^\s<>:@]+@/.test(source)) {
     const protectedSource = tokens
       .map((block) => literalMarkers(block.raw, [block]))
       .join("");

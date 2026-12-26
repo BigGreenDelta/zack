@@ -78,7 +78,7 @@ function plainText(blocks: JSONContent[]) {
 }
 
 // Mixed formatting still needs the page serializer. Keep URLs and pending
-// __bold__ (sent before typing a space) out of its punctuation escaper.
+// __two words__ (sent before typing a space) out of its punctuation escaper.
 function preserveInline(node: JSONContent): JSONContent[] {
   if (!node.text || node.marks?.some((mark) => !bareLink(mark, node.text)))
     return [node];
