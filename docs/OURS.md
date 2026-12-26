@@ -216,6 +216,27 @@ What we changed in the author's check. The code is in `packages/core/src/ops/upk
 - A new history entry makes a page due again, also when the page itself did not change.
 - The reason of a correction and the names of its sources are in the language of the workspace.
 
+## Shared drafts on the server
+
+The signed-in app can keep one draft beside a page body, a task description or the workspace's rules for agents. The existing browser still saves directly. Titles and checkbox clicks continue to use the normal update operations. Sending a comment publishes it.
+
+| Operation | Input and result |
+| --- | --- |
+| `draft.get` | Give `kind` (`page`, `task` or `rules`) and the record UUID in `id`. Omit the id for rules. Returns `published` and a nullable `draft`. |
+| `draft.save` | Send the new `text` and the exact text it `replaces`. Start with `revision: null`. For later saves send the draft's `id` as `draftId` and its `revision`. A stale edit merges by Markdown block. |
+| `draft.changes` | Returns both texts and changed line ranges. Ambiguous moves or repetitions give a whole-text comparison. |
+| `draft.publish` | Send the revision you read. Also use this when closing a task panel with an open description draft. A changed publication merges first. The write lock covers the revision check, the ordinary text writer and draft removal. |
+| `draft.discard` | Remove just the draft at the given revision. |
+| `draft.ask` | Give your own agent's handle in `agent` and the current revision. It needs Edit. A save or a rebase ends the invitation. Rules stay owner-only. |
+
+Both save and publish can return `status: "clash"` with the current publication and draft. Keep the editor open and retain the unsaved local text. To settle an overlap with the publication, save the chosen text against the current draft and pass the exact published text in `resolveAgainst`. A change since that decision requires another look.
+
+- For a new page, create the title and empty body, then pass `firstPublication: true` on the first save. The author's `doc.draft` belongs to the agent and import review workflow. That workflow puts text in page history and can archive old unverified pages. Shared drafts live entirely in `ours_text_draft` (migration `0009`).
+- Each target has a unique cascading foreign key. The ACL in `acl/install.ts` follows the current record and requires Edit even for reads. Only a signed-in owner may work on rules. The agent's ordinary response contains a notice. For invited reads see [Wiki documents](wiki.md).
+- `ops/drafts.ts` uses `merge-markdown.ts` and the existing page, task and agent rules writers. An applied edit or undo rebases the draft. An overlap preserves the draft and marks the clash. Saving bypasses history and live events. Each changed publication has its own event outside typing groups.
+- `sweep` leaves the last editor one Inbox notice after 24 idle hours. It contains only a public title or task number. A new save, publication, discard or target deletion removes the notice.
+- When merging a release, check the call to `refreshDrafts` in `ops/index.ts`, the agent reads in `ops/draft-read.ts`, the tool catalog limit and `test/text-drafts.test.ts`.
+
 ## Our rules for agents
 
 A text of the workspace owner that every agent reads after the built-in manual. It is set in the browser: Settings, "Our rules for agents". At most 4,000 characters, empty by default. An empty text changes no output.
