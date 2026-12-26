@@ -49,6 +49,8 @@ describe("mergeMarkdown", () => {
       "- [x] a|end",
       "- [x] a\n- [ ] |end",
     ],
+    ["1. a\n1. b", "1. a\n1. b\n1. c", "1. A\n1. b", "1. A\n1. b\n1. c"],
+    ["* a\r\n* b", "* a\r\n* b\r\n* c", "* A\r\n* b", "* A\r\n* b\r\n* c"],
     ["1. a\n2. b", "1. A\n2. b", "1. a\n2. B", "1. A\n2. B"],
     ["- a\n  - b", "- A\n  - b", "- a\n  - B", "- A\n  - B"],
     ["* a\n* b\n* c", "- A\n- b\n- c", "- a\n- b\n- C", "* A\n* b\n* C"],
