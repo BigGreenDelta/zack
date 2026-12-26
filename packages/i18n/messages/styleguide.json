@@ -28,8 +28,8 @@
     "de": "Warten auf die überarbeitete SLA-Anlage vom Anbieter."
   },
   "styleguide.agentDraft": {
-    "en": "Agent draft",
-    "de": "Entwurf vom Agent"
+    "en": "Agent proposal",
+    "de": "Vorschlag vom Agent"
   },
   "styleguide.backlogExpiresTomorrow": {
     "en": "Backlog, expires tomorrow",

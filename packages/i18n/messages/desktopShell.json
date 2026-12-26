@@ -4,8 +4,8 @@
     "de": "Agent von {name}"
   },
   "desktopShell.approveDraft": {
-    "en": "Approve draft",
-    "de": "Entwurf freigeben"
+    "en": "Approve proposal",
+    "de": "Vorschlag freigeben"
   },
   "desktopShell.assign": {
     "en": "Assign …",
@@ -80,8 +80,8 @@
     "de": "Details öffnen"
   },
   "desktopShell.discardDraft": {
-    "en": "Discard draft",
-    "de": "Entwurf verwerfen"
+    "en": "Discard proposal",
+    "de": "Vorschlag verwerfen"
   },
   "desktopShell.done": {
     "en": "Mark as done",

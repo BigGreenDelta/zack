@@ -120,8 +120,8 @@
     "de": "Ruhend seit {since}"
   },
   "desktopWikiMemory.draftHint": {
-    "en": "Draft — appears in briefings and search after you approve it.",
-    "de": "Entwurf — erscheint erst nach deiner Freigabe in Briefings und der Suche."
+    "en": "Proposed - appears in briefings and search after you approve it.",
+    "de": "Vorgeschlagen - erscheint erst nach deiner Freigabe in Briefings und der Suche."
   },
   "desktopWikiMemory.edit": {
     "en": "Edit",
@@ -156,12 +156,12 @@
     "de": "Aufklappen"
   },
   "desktopWikiMemory.fadingPageCount": {
-    "en": "Faded, stale and draft pages ({count})",
-    "de": "Verblasste, veraltete & Entwurfsseiten ({count})"
+    "en": "Faded, stale and proposed pages ({count})",
+    "de": "Verblasste, veraltete und vorgeschlagene Seiten ({count})"
   },
   "desktopWikiMemory.fadingPages": {
-    "en": "Faded, stale and draft pages",
-    "de": "Verblasste, veraltete & Entwurfsseiten"
+    "en": "Faded, stale and proposed pages",
+    "de": "Verblasste, veraltete und vorgeschlagene Seiten"
   },
   "desktopWikiMemory.general": {
     "en": "General",
@@ -220,8 +220,8 @@
     "de": "Braucht Freigabe"
   },
   "desktopWikiMemory.newDraft": {
-    "en": "New draft",
-    "de": "Neuer Entwurf"
+    "en": "New proposal",
+    "de": "Neuer Vorschlag"
   },
   "desktopWikiMemory.noAgentNotes": {
     "en": "No technical notes for agents yet.",

@@ -232,8 +232,8 @@
     "de": "Nichts offen."
   },
   "webTasks.openDraft": {
-    "en": "Open draft",
-    "de": "Entwurf öffnen"
+    "en": "Open proposal",
+    "de": "Vorschlag öffnen"
   },
   "webTasks.markDone": {
     "en": "Mark as done",
@@ -500,8 +500,8 @@
     "de": "Antwortoptionen geändert"
   },
   "webTasks.draftBy": {
-    "en": "Draft by {actor}",
-    "de": "Entwurf von {actor}"
+    "en": "Proposed by {actor}",
+    "de": "Vorgeschlagen von {actor}"
   },
   "webTasks.draftHint": {
     "en": "Only counts once a person approves.",

@@ -460,8 +460,8 @@
     "de": "Erfolg aus Transkript vorgeschlagen."
   },
   "serverErrors.auditSourceDraftCreated": {
-    "en": "Draft Z-{num} created.",
-    "de": "Entwurf Z-{num} erstellt."
+    "en": "Proposal Z-{num} created.",
+    "de": "Vorschlag Z-{num} erstellt."
   },
   "serverErrors.auditSourceTimelineCreated": {
     "en": "Timeline entry created.",

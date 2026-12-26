@@ -63,7 +63,7 @@ function summarize(results: string[]) {
   if (first.startsWith("Wartet auf Klick"))
     return "Das wartet auf deine Bestätigung, siehe Button."; // i18n-ignore
   if (first.startsWith("Entwürfe") || first.startsWith("Entwurf"))
-    return "Ich habe Entwürfe angelegt. Übernimm sie unten per Button."; // i18n-ignore
+    return "Ich habe Aufgaben vorgeschlagen. Übernimm sie unten per Button."; // i18n-ignore
   if (first.startsWith("Keine neuen")) return "Keine neuen Aufgaben gefunden."; // i18n-ignore
   if (first.startsWith("Ausgeführt")) return "Erledigt.";
   try {

@@ -35,7 +35,7 @@ export const accessLabels: Record<Access, { title: string; detail: string }> = {
   work: {
     title: "Mitarbeiten",
     detail:
-      "Schreibt Entwürfe, Kommentare, Status, Wiki und Zeiten. Löscht nichts.",
+      "Schreibt Vorschläge, Kommentare, Status, Wiki und Zeiten. Löscht nichts.",
   },
   admin: {
     title: "Alles, auch Löschen",

@@ -80,8 +80,8 @@
     "en": "Lock"
   },
   "webWiki.entwurfErscheintErstNach": {
-    "de": "Entwurf — erscheint erst nach deiner Freigabe in Briefings und der Suche.",
-    "en": "Draft — appears in briefings and search once you approve it."
+    "de": "Vorgeschlagen - erscheint erst nach deiner Freigabe in Briefings und der Suche.",
+    "en": "Proposed - appears in briefings and search once you approve it."
   },
   "webWiki.freigeben": {
     "de": "Freigeben",
@@ -552,8 +552,8 @@
     "en": "Undo entire import"
   },
   "webWiki.neuerEntwurf": {
-    "de": "Neuer Entwurf",
-    "en": "New draft"
+    "de": "Neuer Vorschlag",
+    "en": "New proposal"
   },
   "webWiki.offen3": {
     "de": "{length} / {length2} offen",
@@ -632,8 +632,8 @@
     "en": "Wake up"
   },
   "webWiki.verblassteVeralteteEntwurfsseiten": {
-    "de": "Verblasste, veraltete & Entwurfsseiten ({length})",
-    "en": "Faded, stale and draft pages ({length})"
+    "de": "Verblasste, veraltete und vorgeschlagene Seiten ({length})",
+    "en": "Faded, stale and proposed pages ({length})"
   },
   "webWiki.nichtsWirdGeloeschtBleibt": {
     "de": "Nichts wird gelöscht — bleibt über die Suche erreichbar",
@@ -1144,8 +1144,8 @@
     "en": "Page approved."
   },
   "webWiki.draftDiscarded": {
-    "de": "Entwurf verworfen.",
-    "en": "Draft discarded."
+    "de": "Vorschlag verworfen.",
+    "en": "Proposal discarded."
   },
   "webWiki.pageShown": {
     "de": "Wieder eingeblendet.",
