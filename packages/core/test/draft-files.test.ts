@@ -254,29 +254,66 @@ it("finds uppercase file ids in tasks, comments and timeline entries", async () 
   });
 });
 
-it("keeps files referenced only in chat without identifying private messages", async () => {
+async function chatAttachment(sender: Actor, recipient: Actor) {
   const file = await upload(person);
   const [message] = await database.db
     .insert(s.relayMessage)
     .values({
-      senderId: person.id,
-      recipientId: pip.id,
-      channel: `dm:${[person.id, pip.id].sort().join(":")}`,
-      body: `See /api/v1/files/${file.id.toUpperCase()}`,
+      senderId: sender.id,
+      recipientId: recipient.id,
+      channel: `dm:${[sender.id, recipient.id].sort().join(":")}`,
+      body: `Private sketch /api/v1/files/${file.id.toUpperCase()}`,
     })
     .returning();
-  await expect(
-    callOp(as(person), "file.delete", { id: file.id }),
-  ).rejects.toMatchObject({
+  return { file, message };
+}
+
+it("gives the uploader the same refusal inside and outside the chat", async () => {
+  for (const [sender, recipient] of [
+    [person, pip],
+    [owner, bee],
+  ]) {
+    const { file } = await chatAttachment(sender, recipient);
+    for (const dryRun of [true, false])
+      await expect(
+        callOp(as(person), "file.delete", { id: file.id, dryRun }),
+      ).rejects.toMatchObject({
+        code: "conflict",
+        message: "This attachment is still used somewhere.",
+        hint: "Ask a workspace owner to remove it.",
+      });
+  }
+});
+
+it("lets an owner delete a chat attachment without revealing the conversation", async () => {
+  const { file, message } = await chatAttachment(person, pip);
+  const remove = (dryRun: boolean) =>
+    callOp(as(owner), "file.delete", { id: file.id, dryRun });
+  await page("chat-sketch", file.text);
+  await expect(remove(false)).rejects.toMatchObject({
     code: "conflict",
-    message: expect.stringContaining(`1 chat messages (${message.id})`),
+    message: expect.stringContaining("1 documents (chat-sketch)"),
   });
-  await expect(
-    callOp(as(owner), "file.delete", { id: file.id }),
-  ).rejects.toMatchObject({
-    code: "conflict",
-    message: "This attachment is still used where you cannot see it.",
+  await callOp(as(owner), "doc.update", {
+    slug: "chat-sketch",
+    bodyMd: "Gone",
   });
+  for (const dryRun of [true, false]) {
+    const result = await remove(dryRun);
+    expect(result.irreversible).toEqual([
+      "Chat messages keep their link, but it stops working.",
+    ]);
+    const output = JSON.stringify(result);
+    expect(output).not.toContain(message.id);
+    expect(output).not.toContain(message.channel);
+    expect(output).not.toContain("Private sketch");
+  }
+  expect(await readers(file.id)).toEqual([]);
+  expect(
+    await database.db.query.relayMessage.findFirst({
+      where: eq(s.relayMessage.id, message.id),
+    }),
+  ).toEqual(message);
 });
 
 it("does not delete a file that a draft uses, also one the uploader cannot read", async () => {
@@ -499,7 +536,7 @@ it("names the draft before a deletion, and undo brings back the published text o
 });
 
 it.each([false, true])(
-  "offers a way past a draft when undoing creation (published: %s)",
+  "keeps a draft when a comment also blocks undoing creation (published: %s)",
   async (published) => {
     const task = await callOp(as(owner), "task.create", {
       title: "Check notes",
@@ -514,29 +551,16 @@ it.each([false, true])(
       const { revision } = await save(target, "First description");
       await callOp(as(owner), "draft.publish", { ...target, revision });
     }
-    const { revision } = await save(target, "Unfinished");
-    if (published) {
-      await expect(undo()).rejects.toMatchObject({
-        code: "conflict",
-        hint: "Move the task to the trash. Its unpublished draft will stay with it.",
-      });
-      await callOp(as(owner), "task.status", { id: task.num, status: "trash" });
-      expect((await callOp(as(owner), "draft.get", target)).draft?.text).toBe(
-        "Unfinished",
-      );
-    } else {
-      await expect(undo()).rejects.toMatchObject({
-        code: "conflict",
-        hint: expect.stringContaining("Discard the draft first"),
-      });
-      await callOp(as(owner), "draft.discard", { ...target, revision });
-      await undo();
-      expect(
-        await database.db.query.task.findFirst({
-          where: eq(s.task.id, task.id),
-        }),
-      ).toBeUndefined();
-    }
+    await save(target, "Unfinished");
+    await callOp(as(owner), "comment.add", { id: task.num, text: "Keep this" });
+    await expect(undo()).rejects.toMatchObject({
+      code: "conflict",
+      hint: "Move the task to the trash. Its unpublished draft will stay with it.",
+    });
+    await callOp(as(owner), "task.status", { id: task.num, status: "trash" });
+    expect((await callOp(as(owner), "draft.get", target)).draft?.text).toBe(
+      "Unfinished",
+    );
   },
 );
 
@@ -567,7 +591,7 @@ it("keeps the draft when a task's creation is undone or its agent drops it", asy
   ).rejects.toMatchObject({
     code: "conflict",
     message: `Z-${task.num} has an unpublished draft, which undo would delete.`,
-    hint: expect.stringContaining("move the task to the trash"),
+    hint: expect.stringContaining("Move the task to the trash"),
   });
   await callOp(as(owner), "draft.discard", {
     ...description,

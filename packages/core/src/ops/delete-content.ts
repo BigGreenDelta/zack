@@ -1,6 +1,7 @@
 import { and, eq, inArray, isNull, or, sql } from "drizzle-orm";
 import { z } from "zod";
 import { refuseHiddenUse } from "../acl/files.ts";
+import { asServer } from "../acl/identity.ts";
 import { openToEveryone } from "../acl/rights.ts";
 import { readAreas } from "../areas.ts";
 import type { NextCall } from "../contract.ts";
@@ -9,7 +10,6 @@ import * as s from "../db/schema.ts";
 import { conflict, forbidden, found, validation } from "../errors.ts";
 import { getFile } from "../files.ts";
 import { sourceVisible } from "../meetings/visibility.ts";
-import { canSeeChannel } from "../relay.ts";
 import { protectTime } from "../time/deletion.ts";
 import { clientRef, getClient } from "../time/master.ts";
 import { defineOp, type RunContext } from "./define.ts";
@@ -961,7 +961,7 @@ const fileDelete = defineOp({
   name: "file.delete",
   mcp: "code-only",
   summary:
-    "Human only. Remove an unused attachment you uploaded, or any unused attachment as owner. Preview with dryRun.",
+    "Human only. Remove your unused attachment. Owners can remove any unused attachment or one used only in chat. Preview with dryRun.",
   kind: "destructive",
   positional: ["id"],
   input: z.strictObject({ id: recordId, dryRun }),
@@ -971,7 +971,7 @@ const fileDelete = defineOp({
     if (file.createdBy !== ctx.actor.id || file.ownerOnly) owner(ctx);
     const path = `/api/v1/files/${file.id}`;
     const pattern = `%${path}%`;
-    const [memos, docs, tasks, comments, notes, timeline, evidence, messages] =
+    const [memos, docs, tasks, comments, notes, timeline, evidence] =
       await Promise.all([
         ctx.db.query.source.findMany({
           where: eq(s.source.voiceFileId, file.id),
@@ -994,13 +994,7 @@ const fileDelete = defineOp({
         ctx.db.query.evidence.findMany({
           where: eq(s.evidence.fileId, file.id),
         }),
-        ctx.db.query.relayMessage.findMany({
-          columns: { id: true, channel: true },
-          where: mentionsFile(s.relayMessage.body, path),
-        }),
       ]);
-    if (messages.some(({ channel }) => !canSeeChannel(ctx.actor.id, channel)))
-      conflict("This attachment is still used where you cannot see it.");
     const blockers = [
       counted("drafts", await draftsWithFile(ctx.db, path)),
       counted("published texts", await rulesWithFile(ctx.db, path)),
@@ -1010,7 +1004,6 @@ const fileDelete = defineOp({
       counted("tasks", tasks.map(taskLabel)),
       counted("comments", ids(comments)),
       counted("idea comments", ids(notes)),
-      counted("chat messages", ids(messages)),
       counted("timeline entries", ids(timeline)),
     ].filter(({ count }) => count);
     if (blockers.length)
@@ -1044,6 +1037,21 @@ const fileDelete = defineOp({
       ]);
     await refuseHiddenUse(ctx.db, file.id);
     const plan = new Deletion(ctx, file.id, input.dryRun);
+    const [inChat] = await asServer(ctx.db, () =>
+      ctx.db
+        .select({ used: sql`true` })
+        .from(s.relayMessage)
+        .where(mentionsFile(s.relayMessage.body, path))
+        .limit(1),
+    );
+    if (inChat) {
+      if (ctx.actor.role !== "owner")
+        conflict(
+          "This attachment is still used somewhere.",
+          "Ask a workspace owner to remove it.",
+        );
+      plan.irreversible("Chat messages keep their link, but it stops working.");
+    }
     plan.add("deleted", "file", [file.name], () =>
       ctx.audit.update("file", file, { deletedAt: stamp(ctx) }),
     );
