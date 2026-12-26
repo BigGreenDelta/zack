@@ -4,6 +4,7 @@ import type { Editor } from "@tiptap/core";
 import type { Node as PMNode } from "@tiptap/pm/model";
 import { t as message } from "@zack/i18n";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { EditingPeers } from "../editing/EditingPeers";
 import { useMayEditIn, useRights } from "../groups/rights";
 import { useLanguage, useT } from "../i18n";
 import { useShortcut } from "../keyboard/registry";
@@ -923,6 +924,9 @@ function DocView({
           </div>
         </div>
 
+        {editor && !preview && (
+          <EditingPeers editor={editor} kind="doc" id={doc.id} base={base} />
+        )}
         <header className="pt-8 pb-5 sm:pt-12">
           {preview ? (
             <h1 className="text-[30px] leading-[1.15] font-bold tracking-[-0.025em] break-words text-text sm:text-[36px]">

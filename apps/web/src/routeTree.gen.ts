@@ -64,6 +64,7 @@ import { Route as ApiSlackCommandsRouteImport } from './routes/api/slack/command
 import { Route as ApiSlackEventsRouteImport } from './routes/api/slack/events'
 import { Route as ApiSlackInteractionsRouteImport } from './routes/api/slack/interactions'
 import { Route as ApiV1CodeRouteImport } from './routes/api/v1/code'
+import { Route as ApiV1EditingRouteImport } from './routes/api/v1/editing'
 import { Route as ApiV1FilesRouteImport } from './routes/api/v1/files'
 import { Route as ApiV1OnboardingDotpromptRouteImport } from './routes/api.v1.onboarding[.]prompt'
 import { Route as ApiV1OpenapiDotjsonRouteImport } from './routes/api/v1/openapi[.]json'
@@ -358,6 +359,11 @@ const ApiV1CodeRoute = ApiV1CodeRouteImport.update({
   path: '/api/v1/code',
   getParentRoute: () => rootRouteImport,
 } as any)
+const ApiV1EditingRoute = ApiV1EditingRouteImport.update({
+  id: '/api/v1/editing',
+  path: '/api/v1/editing',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const ApiV1FilesRoute = ApiV1FilesRouteImport.update({
   id: '/api/v1/files',
   path: '/api/v1/files',
@@ -486,6 +492,7 @@ export interface FileRoutesByFullPath {
   '/api/slack/events': typeof ApiSlackEventsRoute
   '/api/slack/interactions': typeof ApiSlackInteractionsRoute
   '/api/v1/code': typeof ApiV1CodeRoute
+  '/api/v1/editing': typeof ApiV1EditingRoute
   '/api/v1/files': typeof ApiV1FilesRouteWithChildren
   '/api/v1/onboarding.prompt': typeof ApiV1OnboardingDotpromptRoute
   '/api/v1/openapi.json': typeof ApiV1OpenapiDotjsonRoute
@@ -557,6 +564,7 @@ export interface FileRoutesByTo {
   '/api/slack/events': typeof ApiSlackEventsRoute
   '/api/slack/interactions': typeof ApiSlackInteractionsRoute
   '/api/v1/code': typeof ApiV1CodeRoute
+  '/api/v1/editing': typeof ApiV1EditingRoute
   '/api/v1/files': typeof ApiV1FilesRouteWithChildren
   '/api/v1/onboarding.prompt': typeof ApiV1OnboardingDotpromptRoute
   '/api/v1/openapi.json': typeof ApiV1OpenapiDotjsonRoute
@@ -630,6 +638,7 @@ export interface FileRoutesById {
   '/api/slack/events': typeof ApiSlackEventsRoute
   '/api/slack/interactions': typeof ApiSlackInteractionsRoute
   '/api/v1/code': typeof ApiV1CodeRoute
+  '/api/v1/editing': typeof ApiV1EditingRoute
   '/api/v1/files': typeof ApiV1FilesRouteWithChildren
   '/api/v1/onboarding.prompt': typeof ApiV1OnboardingDotpromptRoute
   '/api/v1/openapi.json': typeof ApiV1OpenapiDotjsonRoute
@@ -703,6 +712,7 @@ export interface FileRouteTypes {
     | '/api/slack/events'
     | '/api/slack/interactions'
     | '/api/v1/code'
+    | '/api/v1/editing'
     | '/api/v1/files'
     | '/api/v1/onboarding.prompt'
     | '/api/v1/openapi.json'
@@ -774,6 +784,7 @@ export interface FileRouteTypes {
     | '/api/slack/events'
     | '/api/slack/interactions'
     | '/api/v1/code'
+    | '/api/v1/editing'
     | '/api/v1/files'
     | '/api/v1/onboarding.prompt'
     | '/api/v1/openapi.json'
@@ -846,6 +857,7 @@ export interface FileRouteTypes {
     | '/api/slack/events'
     | '/api/slack/interactions'
     | '/api/v1/code'
+    | '/api/v1/editing'
     | '/api/v1/files'
     | '/api/v1/onboarding.prompt'
     | '/api/v1/openapi.json'
@@ -896,6 +908,7 @@ export interface RootRouteChildren {
   ApiSlackEventsRoute: typeof ApiSlackEventsRoute
   ApiSlackInteractionsRoute: typeof ApiSlackInteractionsRoute
   ApiV1CodeRoute: typeof ApiV1CodeRoute
+  ApiV1EditingRoute: typeof ApiV1EditingRoute
   ApiV1FilesRoute: typeof ApiV1FilesRouteWithChildren
   ApiV1OnboardingDotpromptRoute: typeof ApiV1OnboardingDotpromptRoute
   ApiV1OpenapiDotjsonRoute: typeof ApiV1OpenapiDotjsonRoute
@@ -1299,6 +1312,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ApiV1CodeRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/api/v1/editing': {
+      id: '/api/v1/editing'
+      path: '/api/v1/editing'
+      fullPath: '/api/v1/editing'
+      preLoaderRoute: typeof ApiV1EditingRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/api/v1/files': {
       id: '/api/v1/files'
       path: '/api/v1/files'
@@ -1554,6 +1574,7 @@ const rootRouteChildren: RootRouteChildren = {
   ApiSlackEventsRoute: ApiSlackEventsRoute,
   ApiSlackInteractionsRoute: ApiSlackInteractionsRoute,
   ApiV1CodeRoute: ApiV1CodeRoute,
+  ApiV1EditingRoute: ApiV1EditingRoute,
   ApiV1FilesRoute: ApiV1FilesRouteWithChildren,
   ApiV1OnboardingDotpromptRoute: ApiV1OnboardingDotpromptRoute,
   ApiV1OpenapiDotjsonRoute: ApiV1OpenapiDotjsonRoute,
