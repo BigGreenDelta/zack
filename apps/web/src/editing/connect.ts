@@ -1,7 +1,15 @@
-import type { Editor } from "@tiptap/core";
-import { Plugin, PluginKey, type Transaction } from "@tiptap/pm/state";
+import type { Editor, EditorEvents } from "@tiptap/core";
+import { Plugin, PluginKey } from "@tiptap/pm/state";
+import { AddMarkStep, ReplaceStep } from "@tiptap/pm/transform";
 import { parseMarkdown } from "../wiki/editor/extensions";
-import { atCursor, locate, preserves, remote, type Saved } from "./blocks";
+import {
+  atCursor,
+  locate,
+  mapBlock,
+  preserves,
+  remote,
+  type Saved,
+} from "./blocks";
 import { type Anchor, type Peer, typingMs } from "./presence";
 
 export type Location = {
@@ -9,8 +17,10 @@ export type Location = {
   pos: number | null;
   typing: boolean;
   locked: boolean;
+  live: boolean;
 };
 export type Text = { bodyMd: string; updatedAt: string };
+type Position = { pos: number; index: number; expires: number };
 
 export function connect(
   editor: Editor,
@@ -18,13 +28,17 @@ export function connect(
   id: string,
   base: () => Text,
   show: (people: Location[]) => void,
+  refused: () => void,
   onDraft?: () => void,
 ) {
   const tab = crypto.randomUUID();
   const url = `/api/v1/editing?${new URLSearchParams({ kind, id, tab })}`;
-  let source = new EventSource(url);
+  let source: EventSource | undefined;
+  let closed = false;
   let saved: Saved;
   let peers: Peer[] = [];
+  let displayed = new Map<string, Location>();
+  let positions = new Map<string, Position>();
   let index: number | null = null;
   let anchor: Anchor | null = null;
   let until = 0;
@@ -37,7 +51,7 @@ export function connect(
 
   function send() {
     clearTimeout(trailing);
-    if (source.readyState !== EventSource.OPEN) return;
+    if (source?.readyState !== EventSource.OPEN) return;
     last = Date.now();
     const cursor =
       index === null
@@ -54,15 +68,42 @@ export function connect(
     }).catch(() => {});
   }
 
-  function locations(doc: Saved["doc"], now: number) {
+  // Either the cursor packet or the saved text can arrive first. Only a
+  // confirmed match can start a new two-second window.
+  function locatePeers(now: number) {
+    const doc = editor.state.doc;
+    const next = new Map<string, Position>();
+    for (const { id, anchor } of peers) {
+      if (!anchor) continue;
+      const pos = locate(doc, saved, anchor);
+      if (pos !== null) {
+        next.set(id, { pos, index: anchor.index, expires: Infinity });
+        continue;
+      }
+      const prev = positions.get(id);
+      if (!prev || prev.index !== anchor.index || prev.expires <= now) continue;
+      if (anchor.version === saved.version && prev.expires === Infinity)
+        continue;
+      prev.expires = Math.min(prev.expires, now + 2000);
+      next.set(id, prev);
+    }
+    positions = next;
+  }
+
+  function locations(now: number) {
     return peers.map((peer) => {
-      const pos = locate(doc, saved, peer.anchor);
+      const last = positions.get(peer.id);
+      const pos = last && last.expires > now ? last.pos : null;
       const typing = peer.typing > now;
+      const previous = displayed.get(peer.id);
       const mine = peer.anchor?.index === index && Math.max(grace, until) > now;
       return {
         id: peer.id,
         pos,
         typing,
+        // After the first pause, keep the label current outside the live
+        // region until this person leaves and comes back.
+        live: !previous || (previous.live && (!previous.typing || typing)),
         locked: pos !== null && typing && !mine,
       };
     });
@@ -71,10 +112,14 @@ export function connect(
   function render() {
     clearTimeout(expiry);
     const now = Date.now();
-    show(locations(editor.state.doc, now));
+    locatePeers(now);
+    const people = locations(now);
+    displayed = new Map(people.map((person) => [person.id, person]));
+    show(people);
     // The last packet might have been a typing packet. Release locally too.
     const next = Math.min(
       ...[grace, until, ...peers.map((p) => p.typing)].filter((t) => t > now),
+      ...Array.from(positions.values(), (p) => p.expires),
     );
     if (Number.isFinite(next)) expiry = setTimeout(render, next - now);
   }
@@ -119,8 +164,35 @@ export function connect(
     if (peers.length) render();
   };
   const focus = () => sync();
-  const transaction = ({ transaction: tr }: { transaction: Transaction }) => {
-    if (tr.docChanged || tr.selectionSet) sync(tr.docChanged && !remote(tr));
+  const transaction = ({
+    transaction: tr,
+    appendedTransactions,
+  }: EditorEvents["transaction"]) => {
+    for (const change of [tr, ...appendedTransactions]) {
+      if (!change.docChanged) continue;
+      for (const [id, previous] of positions) {
+        const pos = mapBlock(change, previous.pos);
+        if (
+          pos === null ||
+          change.doc.resolve(pos).index(0) !== previous.index
+        ) {
+          positions.delete(id);
+          continue;
+        }
+        // applyMarkdown dispatches before advancing the saved version.
+        if (remote(change))
+          previous.expires = Math.min(previous.expires, Date.now() + 2000);
+        previous.pos = pos;
+      }
+    }
+    if (!tr.docChanged && !tr.selectionSet) return;
+    if (!remote(tr)) return sync(tr.docChanged);
+    // Map locks immediately, but publish our cursor only once reconcile
+    // has advanced the baseline to match the incoming text.
+    if (peers.length) render();
+    queueMicrotask(() => {
+      if (!closed) sync();
+    });
   };
   const clear = () => {
     peers = [];
@@ -141,19 +213,64 @@ export function connect(
     peers = incoming;
     render();
   }
+  let retry: ReturnType<typeof setTimeout>;
+  let delay = 1000;
+  // EventSource hides the HTTP status. Once it gives up, check access
+  // without joining a room or repeatedly reopening a forbidden stream.
+  function reconnect(closed: EventSource) {
+    retry = setTimeout(
+      async () => {
+        const response = await fetch("/api/v1/editing", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ kind, id, tab, probe: true }),
+          signal: AbortSignal.timeout(10_000),
+        }).catch(() => null);
+        if (source !== closed) return;
+        if (response && [401, 403, 404].includes(response.status)) return;
+        if (!response?.ok) return reconnect(closed);
+        source = undefined;
+        listen();
+      },
+      delay + Math.random() * 250,
+    );
+    delay = Math.min(delay * 2, 30_000);
+  }
+  function disconnect() {
+    clearTimeout(retry);
+    source?.close();
+    source = undefined;
+    clearTimeout(stale);
+  }
   function offline() {
-    source.close();
+    disconnect();
     clear();
   }
   function listen() {
-    if (source.readyState === EventSource.CLOSED) source = new EventSource(url);
-    if (onDraft) source.addEventListener("draft", onDraft);
-    source.onopen = () => {
+    if (document.hidden || source) return;
+    const stream = new EventSource(url);
+    source = stream;
+    if (onDraft) stream.addEventListener("draft", onDraft);
+    stream.onopen = () => {
       onDraft?.();
+      delay = 1000;
       if (index !== null) send();
     };
-    source.onmessage = receive;
-    source.onerror = clear;
+    stream.onmessage = receive;
+    stream.onerror = () => {
+      if (stream !== source) return;
+      clear();
+      if (stream.readyState === EventSource.CLOSED) reconnect(stream);
+    };
+  }
+  function visibility() {
+    if (document.hidden) {
+      leave();
+      offline();
+    } else {
+      listen();
+      sync();
+    }
   }
   listen();
   window.addEventListener("offline", offline);
@@ -165,18 +282,62 @@ export function connect(
   window.addEventListener("blur", leave);
   window.addEventListener("pagehide", leave);
   window.addEventListener("focus", focus);
-  document.addEventListener("visibilitychange", focus);
+  document.addEventListener("visibilitychange", visibility);
   sync();
   const key = new PluginKey("editingPeers");
   editor.registerPlugin(
     new Plugin({
       key,
+      props: {
+        handleDOMEvents: {
+          // TaskItem toggles its own checkbox before dispatching the edit.
+          // Cancel activation so the browser restores the original value.
+          click(view, event) {
+            const input = event.target as HTMLInputElement | null;
+            if (input?.tagName !== "INPUT" || input.type !== "checkbox")
+              return false;
+            for (const { locked, pos } of locations(Date.now())) {
+              if (
+                locked &&
+                pos !== null &&
+                view.nodeDOM(pos)?.contains(input)
+              ) {
+                event.preventDefault();
+                return true;
+              }
+            }
+            return false;
+          },
+        },
+      },
       filterTransaction(tr) {
-        if (!tr.docChanged || remote(tr) || saved.version !== base().updatedAt)
-          return true;
-        return locations(tr.before, Date.now()).every(
+        if (!tr.docChanged || remote(tr)) return true;
+        const allowed = locations(Date.now()).every(
           ({ locked, pos }) => !locked || pos === null || preserves(tr, pos),
         );
+        if (allowed) return true;
+        // An upload or subpage may finish after the lock arrived. Explain
+        // why its link is missing, but keep ordinary keystrokes quiet.
+        const inserted = tr.steps.some((step, i) => {
+          if (step instanceof AddMarkStep)
+            return step.mark.type.name === "link";
+          if (!(step instanceof ReplaceStep)) return false;
+          const inherited = tr.docs[i].resolve(step.from).marks();
+          let found = false;
+          step.slice.content.descendants((node) => {
+            if (
+              node.type.name === "image" ||
+              node.marks.some(
+                (m) => m.type.name === "link" && !m.isInSet(inherited),
+              )
+            )
+              found = true;
+            return !found;
+          });
+          return found;
+        });
+        if (inserted) refused();
+        return false;
       },
     }),
   );
@@ -186,6 +347,7 @@ export function connect(
       if (saved.version !== base().updatedAt) sync();
     },
     close() {
+      closed = true;
       editor.unregisterPlugin(key);
       editor
         .off("focus", focus)
@@ -196,11 +358,10 @@ export function connect(
       window.removeEventListener("focus", focus);
       window.removeEventListener("offline", offline);
       window.removeEventListener("online", listen);
-      document.removeEventListener("visibilitychange", focus);
+      document.removeEventListener("visibilitychange", visibility);
       leave();
-      source.close();
+      disconnect();
       clearInterval(heartbeat);
-      clearTimeout(stale);
       clearTimeout(expiry);
       clearTimeout(trailing);
     },

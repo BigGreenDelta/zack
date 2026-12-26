@@ -11,6 +11,7 @@ import { useActors } from "../shell/data";
 import { Avatar, type AvatarActor } from "../ui/Avatar";
 import { cx } from "../ui/cx";
 import { IconBlock } from "../ui/icons";
+import { toast } from "../ui/Toast";
 import { connect, type Location, type Text } from "./connect";
 
 type Props = {
@@ -30,13 +31,21 @@ export function EditingPeers({ editor, kind, id, base, onDraft }: Props) {
   const session = useRef<ReturnType<typeof connect> | null>(null);
   const [people, show] = useState<Location[]>([]);
   useEffect(() => {
-    const stream = connect(editor, kind, id, () => base.current, show, onDraft);
+    const stream = connect(
+      editor,
+      kind,
+      id,
+      () => base.current,
+      show,
+      () => toast(t("editing.locked")),
+      onDraft,
+    );
     session.current = stream;
     return () => {
       session.current = null;
       stream.close();
     };
-  }, [editor, kind, id, base, onDraft]);
+  }, [editor, kind, id, base, t, onDraft]);
   useEffect(() => {
     const frame = requestAnimationFrame(() => session.current?.saved());
     return () => cancelAnimationFrame(frame);
@@ -109,9 +118,16 @@ export function EditingPeers({ editor, kind, id, base, onDraft }: Props) {
         className="sr-only"
         role="status"
         aria-live="polite"
-        aria-atomic="true"
+        aria-atomic="false"
       >
-        {[...labels.values()].join(". ")}
+        {people.map(({ id, live }) =>
+          live ? <span key={id}>{labels.get(id)} </span> : null,
+        )}
+      </span>
+      <span className="sr-only">
+        {people.map(({ id, live }) =>
+          live ? null : <span key={id}>{labels.get(id)} </span>,
+        )}
       </span>
       {[...groups].map(([pos, group]) => (
         <span

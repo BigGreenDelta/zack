@@ -1,0 +1,292 @@
+import { Editor } from "@tiptap/core";
+import { afterEach, expect, it, vi } from "vitest";
+import { documentExtensions, parseMarkdown } from "../wiki/editor/extensions";
+import { connect, type Location } from "./connect";
+
+class Stream {
+  static OPEN = 1;
+  static CLOSED = 2;
+  static all: Stream[] = [];
+  readyState = Stream.OPEN;
+  onerror?: () => void;
+  onmessage?: (event: MessageEvent) => void;
+  constructor() {
+    Stream.all.push(this);
+  }
+  close() {
+    this.readyState = Stream.CLOSED;
+  }
+}
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.useRealTimers();
+  Stream.all = [];
+});
+
+function page(bodyMd = "Top\n\nMiddle\n\nEnd") {
+  vi.useFakeTimers();
+  const base = { updatedAt: "1", bodyMd };
+  const editor = new Editor({
+    element: null,
+    extensions: documentExtensions(),
+    content: parseMarkdown(base.bodyMd),
+  });
+  const tab = Object.assign(new EventTarget(), {
+    hidden: false,
+    hasFocus: (): boolean => false,
+  });
+  vi.stubGlobal("document", tab);
+  vi.stubGlobal("window", new EventTarget());
+  vi.stubGlobal("EventSource", Stream);
+  let people: Location[] = [];
+  const refused = vi.fn();
+  const session = connect(
+    editor,
+    "doc",
+    "page",
+    () => base,
+    (p) => {
+      people = p;
+    },
+    refused,
+  );
+  function writer(version: string, index = 1, typing = 4000) {
+    const data = JSON.stringify([
+      { id: "a", anchor: { version, index }, typing },
+    ]);
+    Stream.all.at(-1)?.onmessage?.(new MessageEvent("message", { data }));
+  }
+  return {
+    editor,
+    base,
+    writer,
+    session,
+    tab,
+    refused,
+    badge: () => people[0],
+  };
+}
+
+it("keeps the lock across both orders of autosave and maps edits above it", () => {
+  const { editor, writer, base, session, badge } = page();
+  const type = (pos: number) =>
+    editor.view.dispatch(editor.state.tr.insertText("x", pos));
+  writer("1");
+  writer("2");
+  expect(badge()).toMatchObject({ pos: 5, locked: true });
+  type(1);
+  expect(badge()).toMatchObject({ pos: 6, locked: true });
+  type(7);
+  expect(editor.state.doc.child(1).textContent).toBe("Middle");
+  editor.view.dispatch(
+    editor.state.tr.insertText("a", 7).setMeta("remoteText", true),
+  );
+  base.bodyMd = "Top\n\naMiddle\n\nEnd";
+  base.updatedAt = "2";
+  type(7);
+  session.saved();
+  expect(editor.state.doc.child(1).textContent).toBe("aMiddle");
+  editor.view.dispatch(
+    editor.state.tr.insertText("b", 7).setMeta("remoteText", true),
+  );
+  expect(badge()).toMatchObject({ pos: 6, locked: true });
+  base.bodyMd = "Top\n\nbaMiddle\n\nEnd";
+  base.updatedAt = "3";
+  session.saved();
+  expect(badge()).toMatchObject({ pos: 6, locked: true });
+  writer("3");
+  vi.advanceTimersByTime(2100);
+  expect(badge()).toMatchObject({ pos: 6, locked: true });
+  session.close();
+});
+
+it("announces arrival and the first typing burst only once per visit", () => {
+  const { writer, badge } = page();
+  writer("1", 1, 0);
+  expect(badge()).toMatchObject({ live: true, typing: false });
+  writer("1");
+  expect(badge()).toMatchObject({ live: true, typing: true });
+  vi.advanceTimersByTime(4000);
+  expect(badge()).toMatchObject({ live: false, typing: false });
+  writer("1", 2);
+  expect(badge()).toMatchObject({ live: false, typing: true });
+  writer("1", 2, 0);
+  expect(badge()).toMatchObject({ live: false, typing: false });
+  Stream.all[0].onmessage?.(new MessageEvent("message", { data: "[]" }));
+  expect(badge()).toBeUndefined();
+  writer("1");
+  expect(badge()).toMatchObject({ live: true, typing: true });
+  writer("1", 1, 0);
+  expect(badge()).toMatchObject({ live: false, typing: false });
+});
+
+it("never sends an empty anchor while a remote edit advances the baseline", async () => {
+  const { editor, base, tab, session } = page();
+  const view = editor.view;
+  view.hasFocus = () => true;
+  vi.spyOn(editor, "view", "get").mockReturnValue(view);
+  tab.hasFocus = () => true;
+  const anchors: unknown[] = [];
+  vi.stubGlobal("fetch", async (_url: string, init: RequestInit) => {
+    anchors.push(JSON.parse(String(init.body)).cursor?.anchor);
+  });
+  editor.view.dispatch(editor.state.tr.insertText("mine", 1));
+  editor.view.dispatch(
+    editor.state.tr.insertText("a", 10).setMeta("remoteText", true),
+  );
+  base.bodyMd = "Top\n\naMiddle\n\nEnd";
+  base.updatedAt = "2";
+  await Promise.resolve();
+  session.saved();
+  expect(anchors).toEqual([
+    { index: 0, version: "1" },
+    { index: 0, version: "2" },
+  ]);
+  session.close();
+});
+
+it("bounds a version gap even when more typing arrives", () => {
+  const { writer, badge } = page();
+  writer("1");
+  writer("2");
+  vi.advanceTimersByTime(1500);
+  writer("3");
+  expect(badge().locked).toBe(true);
+  vi.advanceTimersByTime(500);
+  expect(badge()).toMatchObject({ pos: null, locked: false });
+});
+
+it("forgets uncertain positions on moves, local drafts and replacements", () => {
+  const { editor, writer, badge } = page();
+  writer("1");
+  writer("2", 0);
+  expect(badge().pos).toBeNull();
+  writer("1", 1, 0);
+  editor.view.dispatch(editor.state.tr.insertText("draft", 6));
+  writer("2");
+  expect(badge().pos).toBeNull();
+  writer("1", 0);
+  writer("2", 0);
+  const replacement = editor.schema.node(
+    "paragraph",
+    null,
+    editor.schema.text("new"),
+  );
+  editor.view.dispatch(
+    editor.state.tr.replaceWith(0, 5, replacement).setMeta("remoteText", true),
+  );
+  expect(badge().pos).toBeNull();
+});
+
+it("cancels checkbox activation only inside a locked list", () => {
+  const { editor, writer } = page("Top\n\n- [ ] One\n- [ ] Two");
+  const target = { type: "checkbox", tagName: "INPUT" };
+  const event = { target, preventDefault: vi.fn() } as unknown as PointerEvent;
+  const view = {
+    nodeDOM: (pos: number) => ({
+      contains: (node: unknown) => pos === 5 && node === target,
+    }),
+  } as unknown as Editor["view"];
+  function click() {
+    for (const plugin of editor.state.plugins)
+      plugin.props.handleDOMEvents?.click?.call(plugin, view, event);
+  }
+  writer("1", 0);
+  click();
+  expect(event.preventDefault).not.toHaveBeenCalled();
+  writer("1");
+  click();
+  expect(event.preventDefault).toHaveBeenCalledOnce();
+  vi.advanceTimersByTime(4000);
+  click();
+  expect(event.preventDefault).toHaveBeenCalledOnce();
+});
+
+it("closes the editing stream while hidden and reopens once when visible", () => {
+  const { tab, writer, badge, session } = page();
+  writer("1");
+  function visibility(hidden: boolean) {
+    tab.hidden = hidden;
+    tab.dispatchEvent(new Event("visibilitychange"));
+  }
+  visibility(true);
+  expect(Stream.all[0].readyState).toBe(Stream.CLOSED);
+  expect(badge()).toBeUndefined();
+  window.dispatchEvent(new Event("online"));
+  expect(Stream.all).toHaveLength(1);
+  visibility(false);
+  visibility(false);
+  expect(Stream.all).toHaveLength(2);
+  writer("1");
+  expect(badge().locked).toBe(true);
+  session.close();
+  visibility(false);
+  expect(Stream.all).toHaveLength(2);
+  expect(Stream.all[1].readyState).toBe(Stream.CLOSED);
+});
+
+it("backs off through a gateway outage and rate limit until the stream can reopen", async () => {
+  page();
+  const probe = vi
+    .fn()
+    .mockResolvedValueOnce({ status: 502 })
+    .mockResolvedValueOnce({ status: 429 })
+    .mockResolvedValue({ status: 204, ok: true });
+  vi.stubGlobal("fetch", probe);
+  const stream = Stream.all[0];
+  stream.close();
+  stream.onerror?.();
+  await vi.advanceTimersByTimeAsync(1500);
+  expect(probe).toHaveBeenCalledOnce();
+  await vi.advanceTimersByTimeAsync(1400);
+  expect(probe).toHaveBeenCalledOnce();
+  await vi.advanceTimersByTimeAsync(1300);
+  expect(probe).toHaveBeenCalledTimes(2);
+  expect(Stream.all).toHaveLength(1);
+  await vi.advanceTimersByTimeAsync(5000);
+  expect(Stream.all).toHaveLength(2);
+});
+
+it.each([401, 403, 404])("stops reconnecting on %i", async (status) => {
+  page();
+  const probe = vi.fn().mockResolvedValue({ status });
+  vi.stubGlobal("fetch", probe);
+  Stream.all[0].close();
+  Stream.all[0].onerror?.();
+  await vi.advanceTimersByTimeAsync(60000);
+  expect(probe).toHaveBeenCalledOnce();
+  expect(Stream.all).toHaveLength(1);
+});
+
+it("stays quiet for typing within an existing link", () => {
+  const { editor, writer, refused } = page("Top\n\n[Middle](/wiki/example)");
+  writer("1");
+  editor.view.dispatch(editor.state.tr.insertText("x", 7));
+  expect(editor.state.doc.child(1).textContent).toBe("Middle");
+  expect(refused).not.toHaveBeenCalled();
+});
+
+it("explains blocked images, file links and page links without toasting keystrokes", () => {
+  const { editor, writer, refused } = page();
+  writer("1");
+  const { schema, state } = editor;
+  const link = schema.mark("link", { href: "/wiki/example" });
+  const image = schema.node("image", { src: "/api/v1/files/example" });
+  editor.view.dispatch(state.tr.insertText("x", 7));
+  expect(refused).not.toHaveBeenCalled();
+  editor.view.dispatch(state.tr.insert(7, image));
+  editor.view.dispatch(
+    state.tr.insert(
+      7,
+      schema.node("paragraph", null, schema.text("file", [link])),
+    ),
+  );
+  editor.view.dispatch(state.tr.insert(7, schema.text("Page", [link])));
+  editor.view.dispatch(state.tr.addMark(7, 8, link));
+  expect(refused).toHaveBeenCalledTimes(4);
+  expect(editor.state.doc.eq(state.doc)).toBe(true);
+  editor.view.dispatch(state.tr.insert(2, schema.text("Page", [link])));
+  expect(refused).toHaveBeenCalledTimes(4);
+  expect(editor.state.doc.textContent).toContain("Page");
+});

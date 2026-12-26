@@ -85,6 +85,7 @@ export async function editing(request: Request): Promise<Response> {
   const allowed = (who: string) =>
     kind === "doc" ? visible(who) : mayEdit(db, who, kind, id);
   if (!(await visible())) return empty(404);
+  if (post && data.probe === true) return empty(204);
   if (post) {
     if (kind === "task" && !(await allowed(viewer))) return empty(403);
     const result = update.safeParse(data);
@@ -173,7 +174,7 @@ export async function editing(request: Request): Promise<Response> {
         clearInterval(heartbeat);
         unsubscribe();
         leave();
-        if (room.empty) rooms.delete(subject);
+        if (room.empty && rooms.get(subject) === room) rooms.delete(subject);
         request.signal.removeEventListener("abort", close);
       };
       if (request.signal.aborted) return close();
