@@ -1009,6 +1009,7 @@ Unter Windows oder ohne Shell lies ${p.origin}/setup.md. Frag nie nach einem Pas
   "publish.noRules": "Für Agents sind noch keine Regeln veröffentlicht.",
   "publish.publish": "Veröffentlichen",
   "publish.published": "Veröffentlicht",
+  "publish.recover": "Der Entwurf konnte nicht wiederhergestellt werden. Kopiere hier den verworfenen Text.",
   "publish.revoked": "Du kannst nicht mehr bearbeiten. Kopiere deinen ungespeicherten Text, bevor du die Seite verlässt.",
   "publish.rulesVersion": (p: { date: string | number }) => `Agents erhalten weiterhin die Fassung vom ${p.date}.`,
   "publish.status": (p: { names: string | number; time: string | number }) => `Noch im Entwurf: Änderungen von ${p.names} seit ${p.time}`,

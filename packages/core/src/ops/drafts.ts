@@ -211,6 +211,7 @@ const save = defineOp({
     revision: z.uuid().nullable(),
     draftId: z.uuid().optional(),
     resolveAgainst: z.string().optional(),
+    restoreClash: z.boolean().optional(),
     firstPublication: z.boolean().optional(),
   }),
   async handler(ctx, input) {
@@ -230,7 +231,10 @@ const save = defineOp({
       conflict("The draft or publication changed during resolution.");
     // Two first saves can race. Rebase edits made on either an older draft
     // or an older publication. Never trust a revision alone after a rebase.
-    const text = mergeMarkdown(replaces, input.text, current);
+    // Undo can recreate a discarded clash, but never over a new draft.
+    const merged = mergeMarkdown(replaces, input.text, current);
+    const restore = input.restoreClash && !draft && merged === null;
+    const text = restore ? input.text : merged;
     if (text === null || (draft?.clash && !resolving))
       return { status: "clash" as const, published, draft };
     if (kind === "task") checkText(ctx, "body", text);
@@ -249,14 +253,14 @@ const save = defineOp({
     const changedAt = ctx.now.toISOString();
     const values = {
       text,
-      base: published,
+      base: restore ? replaces : published,
       revision: crypto.randomUUID(),
       changedAt,
       changedBy: actor.id,
       remindedAt: null,
       contributors: [...new Set([...(draft?.contributors ?? []), actor.id])],
       helpFor: [],
-      clash: false,
+      clash: !!restore,
     };
     if (!draft && kind === "rules")
       await db

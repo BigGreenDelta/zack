@@ -36,6 +36,10 @@
     "en": "No text has been published yet.",
     "de": "Noch kein Text veröffentlicht."
   },
+  "publish.recover": {
+    "en": "Could not restore the draft. Copy the discarded text here.",
+    "de": "Der Entwurf konnte nicht wiederhergestellt werden. Kopiere hier den verworfenen Text."
+  },
   "publish.revoked": {
     "en": "Edit access ended. Copy your unsaved text before leaving.",
     "de": "Du kannst nicht mehr bearbeiten. Kopiere deinen ungespeicherten Text, bevor du die Seite verlässt."

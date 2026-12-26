@@ -10654,6 +10654,8 @@ pub fn publish_publish_in(l: Lang) -> &'static str { match l { Lang::En => "Publ
 pub fn publish_publish() -> &'static str { publish_publish_in(lang()) }
 pub fn publish_published_in(l: Lang) -> &'static str { match l { Lang::En => "Published", Lang::De => "Veröffentlicht" } }
 pub fn publish_published() -> &'static str { publish_published_in(lang()) }
+pub fn publish_recover_in(l: Lang) -> &'static str { match l { Lang::En => "Could not restore the draft. Copy the discarded text here.", Lang::De => "Der Entwurf konnte nicht wiederhergestellt werden. Kopiere hier den verworfenen Text." } }
+pub fn publish_recover() -> &'static str { publish_recover_in(lang()) }
 pub fn publish_revoked_in(l: Lang) -> &'static str { match l { Lang::En => "Edit access ended. Copy your unsaved text before leaving.", Lang::De => "Du kannst nicht mehr bearbeiten. Kopiere deinen ungespeicherten Text, bevor du die Seite verlässt." } }
 pub fn publish_revoked() -> &'static str { publish_revoked_in(lang()) }
 #[allow(unused_variables)]

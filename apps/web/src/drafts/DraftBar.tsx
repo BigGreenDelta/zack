@@ -4,6 +4,7 @@ import { errorText, op } from "../lib/api";
 import { useActors, useMe } from "../shell/data";
 import { Button } from "../ui/Button";
 import { Dialog } from "../ui/Dialog";
+import { Textarea } from "../ui/Input";
 import { IconAgent, IconMore, IconTrash } from "../ui/icons";
 import { Menu } from "../ui/Menu";
 import { toast, undoToast } from "../ui/Toast";
@@ -33,6 +34,7 @@ export function DraftBar({
   const draft = snapshot?.draft;
   const [compare, setCompare] = useState<Snapshot | null>(null);
   const [discarding, setDiscarding] = useState<Draft | null>(null);
+  const [recovery, setRecovery] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const running = useRef(false);
   const slot = useRef<HTMLDivElement>(null);
@@ -117,15 +119,19 @@ export function DraftBar({
         void op("draft.save", {
           ...target,
           text,
-          replaces: published,
+          replaces: discarding.base,
+          restoreClash: discarding.clash,
           revision: null,
           firstPublication,
         })
           .then((answer) => {
             refresh();
-            if (answer.status === "clash") toast.error(t("publish.changed"));
+            if (answer.status === "clash") setRecovery(text);
           })
-          .catch(fail);
+          .catch((error) => {
+            setRecovery(text);
+            fail(error);
+          });
       });
     });
   const keep = () =>
@@ -248,6 +254,19 @@ export function DraftBar({
         >
           {t("publish.clash")}
         </p>
+      )}
+      {recovery !== null && (
+        <div className="pointer-events-auto grid max-h-[50vh] gap-2 overflow-auto bg-bg p-3 text-meta">
+          <p role="alert">{t("publish.recover")}</p>
+          <Textarea
+            readOnly
+            value={recovery}
+            aria-label={t("publish.recover")}
+          />
+          <Button onClick={() => setRecovery(null)}>
+            {t("publish.discard")}
+          </Button>
+        </div>
       )}
       <Dialog
         open={!!inviting}

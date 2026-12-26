@@ -689,3 +689,31 @@ it("clears a draft on typing back or when publication catches up", async () => {
   });
   expect((await callOp(as(owner), "draft.get", target)).draft).toBeNull();
 });
+
+it("undo retains a discarded clash and cannot overwrite a newer edit", async () => {
+  const target = await page("undo-clash", "Published");
+  const undo = () =>
+    callOp(as(owner), "draft.save", {
+      ...target,
+      text: "Discarded",
+      replaces: "Previous",
+      revision: null,
+      restoreClash: true,
+    });
+  const first = await undo();
+  expect(first).toMatchObject({
+    status: "saved",
+    draft: { clash: true, text: "Discarded" },
+  });
+  if (!first.draft) throw new Error("Missing draft");
+  const input = { ...target, revision: first.draft.revision };
+  expect(await callOp(as(owner), "draft.publish", input)).toMatchObject({
+    status: "clash",
+  });
+  await callOp(as(owner), "draft.discard", input);
+  await start(target, "Replacement", "Published");
+  expect(await undo()).toMatchObject({
+    status: "clash",
+    draft: { text: "Replacement" },
+  });
+});

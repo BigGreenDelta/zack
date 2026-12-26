@@ -1009,6 +1009,7 @@ On Windows or without a shell, read ${p.origin}/setup.md. Never ask me for a pas
   "publish.noRules": "Agents have no published rules yet.",
   "publish.publish": "Publish",
   "publish.published": "Published",
+  "publish.recover": "Could not restore the draft. Copy the discarded text here.",
   "publish.revoked": "Edit access ended. Copy your unsaved text before leaving.",
   "publish.rulesVersion": (p: { date: string | number }) => `Agents still get the version from ${p.date}.`,
   "publish.status": (p: { names: string | number; time: string | number }) => `Still in draft: changes by ${p.names} since ${p.time}`,
