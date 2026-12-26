@@ -37,33 +37,66 @@ function blanks(raw: string) {
   );
 }
 
-/**
- * Page Markdown uses paragraph spacing. Old comments use the actual number
- * of line feeds, including between a paragraph and a list. A block boundary
- * already consumes one. Marked can attach the rest to either neighbour.
- */
-export function storedDocument(source: string): JSONContent {
+/** A token may produce several top-level blocks, for instance a list that
+ * switches between bullets and checkboxes. Keep its source range together. */
+export type SourcePiece = {
+  from: number;
+  to: number;
+  raw: string;
+  eol: string;
+};
+
+export function readStored(source: string) {
   const tokens = markdownBlocks(source);
-  if (Object.keys(tokens.links).length) return parseMarkdown(source, reader);
+  const definitions = tokens
+    .filter((t) => t.type === "def")
+    .map((t) => t.raw.trimEnd())
+    .join("\n");
   const content: JSONContent[] = [];
-  let gap = "\n";
+  const pieces: SourcePiece[] = [];
+  // Marked normalizes line endings. Slice the original lines, including
+  // their individual terminators, so a local edit also preserves mixed EOLs.
+  const lines = source.split(/(?<=\n)|(?<=\r)(?!\n)/);
+  let line = 0;
+  function add(blocks: JSONContent[], count: number) {
+    const text = lines.slice(line, line + count).join("");
+    line += count;
+    const eol = /(?:\r\n?|\n)$/.exec(text)?.[0] ?? "";
+    const from = content.length;
+    content.push(...blocks);
+    pieces.push({
+      from,
+      to: content.length,
+      raw: text.slice(0, text.length - eol.length),
+      eol,
+    });
+  }
+  let at = 0;
+  function gap(end: number) {
+    while (line < end) add(definitions ? [] : [paragraph("")], 1);
+  }
   for (const token of tokens) {
-    if (token.type === "space") {
-      gap += token.raw;
+    const start = at;
+    at += token.raw.split("\n").length - 1;
+    if (token.type === "space") continue;
+    gap(start);
+    const raw = token.raw.replace(/\n+$/, "");
+    const count = raw.split("\n").length;
+    if (token.type === "def") {
+      add([], count);
       continue;
     }
-    content.push(...blanks(gap));
-    gap = /\n+$/.exec(token.raw)?.[0] ?? "";
-    const raw = token.raw.slice(0, token.raw.length - gap.length);
     if (
       token.type === "html" ||
       (token.type === "heading" && !token.text) ||
       (token.type === "code" && token.codeBlockStyle === "indented")
     ) {
-      content.push(paragraph(raw));
+      add([paragraph(raw)], count);
       continue;
     }
-    const blocks = parseMarkdown(raw, reader).content ?? [];
+    const context =
+      definitions && raw.includes("[") ? raw + "\n\n" + definitions : raw;
+    const blocks = parseMarkdown(context, reader).content ?? [];
     if (token.type === "list") {
       const items = blocks.flatMap((block) => block.content ?? []);
       if (items.length === token.items.length) {
@@ -73,13 +106,18 @@ export function storedDocument(source: string): JSONContent {
         });
       }
     }
-    if (token.type === "paragraph" && blocks.length > 1)
-      blocks.forEach((block, i) => {
-        if (i) content.push(paragraph(""));
-        content.push(block);
-      });
-    else content.push(...blocks);
+    add(
+      token.type === "paragraph" && blocks.length > 1
+        ? blocks.flatMap((block, i) => (i ? [paragraph(""), block] : [block]))
+        : blocks,
+      count,
+    );
   }
-  content.push(...blanks(gap));
-  return { type: "doc", content: content.length ? content : [paragraph("")] };
+  gap(lines.length);
+  if (!content.length) add([paragraph("")], 0);
+  return { doc: { type: "doc", content }, pieces };
+}
+
+export function storedDocument(source: string): JSONContent {
+  return readStored(source).doc;
 }
