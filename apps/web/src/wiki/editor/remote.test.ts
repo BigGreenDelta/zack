@@ -2,7 +2,11 @@ import { getSchema } from "@tiptap/core";
 import { history, undo } from "@tiptap/pm/history";
 import { EditorState, TextSelection } from "@tiptap/pm/state";
 import { expect, it } from "vitest";
-import { documentExtensions, parseMarkdown } from "./extensions";
+import {
+  documentExtensions,
+  parseMarkdown,
+  serializeMarkdown,
+} from "./extensions";
 import { applyBlocks, keepTypingLine } from "./remote";
 
 const schema = getSchema(documentExtensions());
@@ -59,4 +63,48 @@ it("keeps an empty paragraph open while an earlier paragraph changes", () => {
       .insertText("continued")
       .doc.eq(doc("changed\n\nsecond\n\nend\n\ncontinued")),
   ).toBe(true);
+});
+
+it.each([
+  ["callout", "> [!TIP]\n> Mid"],
+  ["nested item", "- a\n  - Mid"],
+  ["details", "<details>\n<summary>S</summary>\n\nMid\n\n</details>"],
+  ["empty heading", "Mid"],
+  ["Shift+Enter", "Mid"],
+  ["another empty paragraph", "&nbsp;\n\nMid"],
+])("continues typing in the same block after Enter: %s", (kind, middle) => {
+  const original = `Top\n\n${middle}\n\nEnd`;
+  let state = EditorState.create({ doc: doc(original) });
+  let end = 0;
+  state.doc.descendants((node, pos) => {
+    if (node.text === "Mid") end = pos + node.nodeSize;
+  });
+  const enter = state.tr.setSelection(TextSelection.create(state.doc, end));
+  if (kind === "Shift+Enter")
+    enter.replaceSelectionWith(schema.nodes.hardBreak.create());
+  else {
+    enter.split(end, kind === "nested item" ? 2 : 1);
+    if (kind === "empty heading")
+      enter.setBlockType(
+        enter.selection.head,
+        enter.selection.head,
+        schema.nodes.heading,
+        { level: 2 },
+      );
+  }
+  state = state.apply(enter);
+  const expected = state.tr
+    .insertText("!", state.doc.content.size - 1)
+    .insertText("typed")
+    .insertText("!", 4).doc;
+  const local = serializeMarkdown(state.doc.toJSON());
+  const incoming = (
+    local === serializeMarkdown(doc(original).toJSON()) ? original : local
+  )
+    .replace("Top", "Top!")
+    .replace("End", "End!");
+  const next = keepTypingLine(state, doc(incoming));
+  const tr = state.tr;
+  expect(applyBlocks(tr, next)).toBe(true);
+  expect(state.apply(tr).tr.insertText("typed").doc.eq(expected)).toBe(true);
 });

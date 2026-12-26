@@ -1,20 +1,32 @@
 import { Fragment, type Node } from "@tiptap/pm/model";
 import type { EditorState, Transaction } from "@tiptap/pm/state";
 import { changes } from "@zack/core/merge-markdown";
+import { parseMarkdown, serializeMarkdown } from "./extensions";
 
-/** Markdown drops the empty paragraph just opened with Enter. Keep it at
- * the cursor, following its next neighbour when earlier blocks move. */
+const blanks = (doc: Node) =>
+  doc.children.filter((child) => child.isTextblock && !child.content.size)
+    .length;
+
+/** Enter can leave a line or break that Markdown cannot represent. Keep
+ * the active block if reading it back explains the entire difference. */
 export function keepTypingLine({ doc, selection }: EditorState, next: Node) {
   const { $head } = selection;
   const line = $head.parent;
-  if (
-    $head.depth !== 1 ||
-    line.type.name !== "paragraph" ||
-    line.content.size ||
-    doc.childCount === 1 ||
-    next.children.some((child) => child.eq(line))
-  )
-    return next;
+  if (!line.isTextblock) return next;
+  if ($head.depth > 1 || line.content.size) {
+    const block = $head.node(1);
+    if (next.children.some((child) => child.eq(block))) return next;
+    const text = serializeMarkdown({ type: "doc", content: [block.toJSON()] });
+    const read = doc.type.schema.nodeFromJSON(parseMarkdown(text));
+    if (read.childCount !== 1) return next;
+    const matches = next.children.filter((child) => child.eq(read.child(0)));
+    if (matches.length !== 1) return next;
+    return next.copy(
+      next.content.replaceChild(next.children.indexOf(matches[0]), block),
+    );
+  }
+  // A top-level empty line may disappear altogether. Follow its next neighbour.
+  if (doc.childCount === 1 || blanks(next) >= blanks(doc)) return next;
   const index = $head.index(0);
   const following = doc.maybeChild(index + 1);
   const anchor = following
