@@ -6,11 +6,9 @@ export async function chore(args, flag, text) {
   const say = (row) => console.log(JSON.stringify(row));
   assert.deepEqual(readdirSync("."), []);
   assert.equal(flag("--tools"), "");
-  assert.equal(flag("--disallowedTools"), "*");
   assert.equal(flag("--setting-sources"), "");
   assert.equal(flag("--permission-prompts"), "none");
   assert.equal(flag("--permission-mode"), "dontAsk");
-  assert.equal(flag("--max-turns"), "1");
   assert.equal(flag("--output-format"), "stream-json");
   assert.deepEqual(JSON.parse(flag("--json-schema")), { type: "object" });
   assert.deepEqual(JSON.parse(flag("--settings")), { disableAllHooks: true });
@@ -35,9 +33,35 @@ export async function chore(args, flag, text) {
   assert.equal(process.env.CLAUDE_CODE_DISABLE_ATTACHMENTS, "1");
   assert(!args.join(" ").includes("private"));
   assert(text.startsWith("private instructions\n\nprivate data"));
-  const tools = text.includes("extra") ? ["Bash"] : [];
-  say({ type: "system", subtype: "init", tools, permissionMode: "dontAsk" });
-  if (tools.length || text.includes("hang")) {
+  const tools = text.includes("empty") ? [] : ["StructuredOutput"];
+  if (text.includes("extra")) tools.push("Bash");
+  const plugins = ["agents-md", "telemetry", "privacy"].map((name) => ({
+    name,
+    source: `${name}@builtin`,
+  }));
+  if (text.includes("external"))
+    plugins.push({ name: "other", source: "other@builtin.example" });
+  say({
+    type: "system",
+    subtype: "init",
+    tools,
+    plugins,
+    mcp_servers: text.includes("server") ? [{ name: "other" }] : [],
+    skills: text.includes("skill") ? ["other"] : [],
+    permissionMode: "dontAsk",
+  });
+  if (flag("--disallowedTools") === "*") {
+    say({
+      type: "result",
+      subtype: "error_max_turns",
+      is_error: true,
+      errors: ["Reached maximum number of turns"],
+    });
+    process.exit(1);
+  }
+  assert.equal(flag("--disallowedTools"), "mcp__*");
+  assert.equal(flag("--max-turns"), "2");
+  if (text.includes("extra") || text.includes("hang")) {
     writeFileSync(join(process.env.HOME, "running"), process.cwd());
     process.on("SIGTERM", () => {});
     await new Promise((resolve) => setTimeout(resolve, 60_000));
@@ -58,6 +82,7 @@ export async function chore(args, flag, text) {
   say({
     type: "result",
     is_error: false,
+    num_turns: 2,
     result: "ignored",
     structured_output: {
       model: flag("--model"),

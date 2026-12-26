@@ -350,7 +350,7 @@ it("does one chore at a time without Telegram and corrects an answer once", asyn
     chore("fast"),
     again,
     done,
-    chore("balanced"),
+    chore("balanced", "empty"),
     { status: 409 },
     chore("deep"),
     done,
@@ -386,9 +386,15 @@ it("does one chore at a time without Telegram and corrects an answer once", asyn
   expect(await line.ended).toBe(0);
 });
 
-it("reports failures without logging the input or accepting tools", async () => {
+it("reports failures without logging the input or accepting unsafe startup events", async () => {
   door.chores.push(
     chore("fast", "extra"),
+    done,
+    chore("fast", "external"),
+    done,
+    chore("fast", "server"),
+    done,
+    chore("fast", "skill"),
     done,
     chore("fast", "out"),
     done,
@@ -406,6 +412,9 @@ it("reports failures without logging the input or accepting tools", async () => 
       .filter((call) => call.path.endsWith("/failed"))
       .map((call) => call.body),
   ).toEqual([
+    { reason: "program" },
+    { reason: "program" },
+    { reason: "program" },
     { reason: "program" },
     { reason: "signed_out" },
     { reason: "limit", until: "2030-01-01T00:00:00.000Z" },

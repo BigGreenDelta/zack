@@ -33,7 +33,7 @@ export function claudeChores(program: string): ChoreProgram {
         "--model",
         models[job.tier],
         "--max-turns",
-        "1",
+        "2",
         "--no-session-persistence",
         "--output-format",
         "stream-json",
@@ -51,7 +51,7 @@ export function claudeChores(program: string): ChoreProgram {
         "--tools",
         "",
         "--disallowedTools",
-        "*",
+        "mcp__*",
         "--permission-mode",
         "dontAsk",
         "--permission-prompts",
@@ -77,12 +77,27 @@ export function claudeChores(program: string): ChoreProgram {
         (child, stop) =>
           jsonLines(child, (row) => {
             if (row.type === "system" && row.subtype === "init") {
+              // Claude Code delivers --json-schema answers through StructuredOutput.
+              const {
+                tools,
+                mcp_servers = [],
+                plugins = [],
+                skills = [],
+              } = row;
               if (
-                !Array.isArray(row.tools) ||
-                row.tools.length ||
-                row.mcp_servers?.length ||
-                row.plugins?.length ||
-                row.skills?.length ||
+                !Array.isArray(tools) ||
+                tools.length > 1 ||
+                (tools.length === 1 && tools[0] !== "StructuredOutput") ||
+                !Array.isArray(mcp_servers) ||
+                mcp_servers.length ||
+                !Array.isArray(plugins) ||
+                !plugins.every(
+                  (plugin) =>
+                    typeof plugin?.source === "string" &&
+                    plugin.source.endsWith("@builtin"),
+                ) ||
+                !Array.isArray(skills) ||
+                skills.length ||
                 row.permissionMode !== "dontAsk"
               ) {
                 unsafe = true;
