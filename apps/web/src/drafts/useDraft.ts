@@ -1,6 +1,12 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { OpInput, OpOutput } from "@zack/core";
-import { useCallback, useLayoutEffect, useMemo, useRef } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+} from "react";
 import { ApiError, op, opQuery } from "../lib/api";
 import {
   type Options,
@@ -109,6 +115,12 @@ export function useDraft<Row extends Text>({
       }
     },
   });
+  // A paused timer may have fired while someone else resolved the clash.
+  const clash = !!snapshot?.draft?.clash;
+  const { pending, schedule } = shared;
+  useEffect(() => {
+    if (!manual && !clash && pending() !== undefined) schedule();
+  }, [manual, clash, pending, schedule]);
   // Never turn the whole shared text into a View user's suggestion.
   useLayoutEffect(() => {
     if (!readOnly.current && manual) {

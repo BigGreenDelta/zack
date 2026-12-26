@@ -1,0 +1,86 @@
+import type { Editor } from "@tiptap/core";
+import { afterEach, expect, it, vi } from "vitest";
+import { parseMarkdown } from "../wiki/editor/extensions";
+import { useDraft } from "./useDraft";
+
+const { query, save, refs } = vi.hoisted(() => ({
+  query: { data: {} },
+  save: vi.fn(),
+  refs: { index: 0, values: [] as { current: unknown }[] },
+}));
+
+vi.mock("../wiki/editor/useWikiEditor", () => ({
+  applyMarkdown: (editor: Editor, text: string) =>
+    Object.assign(editor.state, { doc: { toJSON: () => parseMarkdown(text) } }),
+}));
+vi.mock("../lib/api", () => ({ op: save, opQuery: () => ({}) }));
+vi.mock("@tanstack/react-query", () => ({
+  useQuery: () => query,
+  useQueryClient: () => ({
+    getQueryData: () => query.data,
+    cancelQueries: vi.fn(),
+    setQueryData: vi.fn(),
+  }),
+}));
+vi.mock("react", async (original) => ({
+  ...(await original<typeof import("react")>()),
+  useCallback: (fn: unknown) => fn,
+  useMemo: (fn: () => unknown) => fn(),
+  useRef: (current: unknown) => (refs.values[refs.index++] ??= { current }),
+  useState: (value: unknown) => [
+    typeof value === "function" ? value() : value,
+    vi.fn(),
+  ],
+  useEffect: (run: () => void) => run(),
+  useLayoutEffect: (run: () => void) => run(),
+}));
+
+afterEach(() => {
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+  vi.clearAllMocks();
+  refs.values = [];
+});
+
+it.each(["keep", "publish", "discard"])(
+  "resumes a second editor's paused save after a remote %s",
+  async (action) => {
+    vi.useFakeTimers();
+    vi.stubGlobal("document", new EventTarget());
+    vi.stubGlobal("window", new EventTarget());
+    const row = { bodyMd: "Other", updatedAt: "2026-01-01" };
+    const editor = { state: { doc: { toJSON: () => parseMarkdown("Mine") } } };
+    const render = () => {
+      refs.index = 0;
+      return useDraft({
+        target: { kind: "page", id: "page" },
+        initial: row,
+        value: row,
+        editor: editor as Editor,
+      });
+    };
+    const draft = { text: "Mine", revision: "first", clash: true };
+    query.data = { published: "Other", draft };
+    const second = render();
+    editor.state.doc = { toJSON: () => parseMarkdown("Mine\n\nAddition") };
+    second.schedule(editor as Editor);
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(save).not.toHaveBeenCalled();
+    const published = action === "publish" ? "Mine" : "Other";
+    query.data = {
+      published,
+      draft:
+        action === "keep" ? { ...draft, revision: "next", clash: false } : null,
+    };
+    save.mockResolvedValue({ published, draft: null });
+    render();
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(save).toHaveBeenCalledWith(
+      "draft.save",
+      expect.objectContaining({
+        text: action === "discard" ? "Other\n\nAddition" : "Mine\n\nAddition",
+        revision: action === "keep" ? "next" : null,
+      }),
+    );
+  },
+);
