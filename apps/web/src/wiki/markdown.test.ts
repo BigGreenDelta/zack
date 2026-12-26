@@ -1,5 +1,6 @@
 import { getSchema, type JSONContent } from "@tiptap/core";
 import { renderToHTMLString } from "@tiptap/static-renderer/pm/html-string";
+import { mergeMarkdown } from "@zack/core/merge-markdown";
 import { describe, expect, it } from "vitest";
 import { escapeText } from "./editor/escape";
 import {
@@ -411,4 +412,12 @@ it("still drops the editor's trailing empty line when preserving raw blocks", ()
   const original = "Top\n\nEnd\n\n&nbsp;";
   const edited = parseMarkdown(original.replace("Top", "First"));
   expect(writeBack(original, edited, roundTrip(original))).toBe("First\n\nEnd");
+});
+
+it("keeps the other writer's list intact when starting a new one", () => {
+  const base = "&nbsp;\n\n- First \n\nNotes";
+  const edited = parseMarkdown(`${base}\n\n&nbsp;\n\n- Second`);
+  const mine = writeBack(base, edited, roundTrip(base));
+  const theirs = "- First continued\n\nNotes";
+  expect(mergeMarkdown(base, mine, theirs)).toBe(`${theirs}\n\n- Second`);
 });

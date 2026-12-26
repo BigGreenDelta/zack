@@ -416,10 +416,15 @@ export function writeBack(
 ): string {
   const fresh = serializeMarkdown(json);
   // Reuse unchanged raw list items and explicit blank lines even inside
-  // an edited block. Only accept a result that reads exactly as displayed.
+  // an edited block. An unfinished blank may only match after normalization.
   if (normalized != null && normalized !== original) {
     const preserved = mergeMarkdown(normalized, fresh, original);
-    if (preserved !== null && sameDocument(parseMarkdown(preserved), json))
+    const parsed = preserved === null ? null : parseMarkdown(preserved);
+    if (
+      preserved !== null &&
+      parsed &&
+      (sameDocument(parsed, json) || serializeMarkdown(parsed) === fresh)
+    )
       return fresh.endsWith("\n\n&nbsp;")
         ? preserved
         : preserved.replace(/\n\n&nbsp;$/, "");
