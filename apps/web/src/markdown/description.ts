@@ -215,7 +215,11 @@ export function descriptionBody(source: string, doc: Node) {
   if (edit !== undefined) return edit;
   const pieces = originalPieces(ranges, before);
   const slots = pieces.flatMap((piece) =>
-    piece.nodes.map((node) => ({ node, piece: piece as Piece | undefined })),
+    piece.nodes.map((node) => ({
+      node,
+      piece: piece as Piece | undefined,
+      split: undefined as Piece | undefined,
+    })),
   );
   const next = doc.children.flatMap(lines);
   const old = slots.map(({ node }) => key(node));
@@ -233,9 +237,16 @@ export function descriptionBody(source: string, doc: Node) {
   // and suffix are certain.
   const edits = changes(old, keys) ?? [{ from: head, to, start: head, end }];
   for (const edit of edits.reverse()) {
+    // Backspace on an item, or Enter twice, splits its list in two.
+    const lists = slots
+      .slice(edit.from, edit.to)
+      .flatMap(({ piece: p }) =>
+        p?.nodes.length === 1 && p.nodes[0].type.isInGroup("list") ? [p] : [],
+      );
     const added = next.slice(edit.start, edit.end).map((node, i) => ({
       node,
       piece: edit.from + i < edit.to ? slots[edit.from + i].piece : undefined,
+      split: lists.find((p) => p.nodes[0].type === node.type),
     }));
     slots.splice(edit.from, edit.to - edit.from, ...added);
   }
@@ -245,7 +256,7 @@ export function descriptionBody(source: string, doc: Node) {
   const original = new Map(pieces.map((piece, i) => [piece, i]));
   let cursor = 0;
   for (let i = 0; i < slots.length; ) {
-    const { piece } = slots[i];
+    const { piece, split } = slots[i];
     const nodes = [slots[i++].node];
     if (piece) {
       // Invisible definitions and their original spacing stay in place.
@@ -265,13 +276,12 @@ export function descriptionBody(source: string, doc: Node) {
       }
     }
     let encoded = nodes.map((node) => encode(node)).join("\n");
-    if (
-      piece?.nodes.length === 1 &&
-      nodes.length === 1 &&
-      nodes[0].type.isInGroup("list") &&
-      nodes[0].type === piece.nodes[0].type
-    )
-      encoded = writeList(piece.raw, piece.nodes[0], nodes[0], encoded);
+    const list =
+      piece?.nodes.length === 1 && nodes[0].type === piece.nodes[0].type
+        ? piece
+        : split;
+    if (list && nodes.length === 1 && nodes[0].type.isInGroup("list"))
+      encoded = writeList(list.raw, list.nodes[0], nodes[0], encoded);
     encoded = encoded.replace(/\n/g, eol);
     const raw =
       piece && nodes.length === 1 && nodes[0].type.name === "taskList"
