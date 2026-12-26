@@ -16,7 +16,12 @@ import type {
 import { fileTransferMs } from "@zack/core/file-limit";
 import { embeddedVersion } from "./embedded.ts";
 import { mkdir, rename, rm, rmdir, unlink, writeFile } from "./home-fs.ts";
-import { keychainDelete, keychainGet, keychainSet, KeychainUnavailable } from "./keychain.ts";
+import {
+  KeychainUnavailable,
+  keychainDelete,
+  keychainGet,
+  keychainSet,
+} from "./keychain.ts";
 import { trustedHttp } from "./trusted-http.ts";
 
 export const directory = join(

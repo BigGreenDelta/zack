@@ -228,6 +228,8 @@ A text of the workspace owner that every agent reads after the built-in manual. 
 
 ## Telegram line
 
+If the keyring is locked or unavailable, `zack line` logs once and retries with pauses up to 30 seconds. A confirmed server refusal still stops the listener.
+
 A member chats with their own agent from Telegram and answers their inbox there. Zack has the door, `/api/v1/line/`; the bot and the listener on the member's computer are separate programs. No message leaves Zack until a workspace owner has made the credential of the bot and a member has connected their account.
 
 | What | Where |
