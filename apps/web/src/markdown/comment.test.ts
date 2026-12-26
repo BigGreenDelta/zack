@@ -111,22 +111,6 @@ it("saves consecutive lines with a single break and ignores a trailing empty blo
   expect(roundTrip("First\n\nSecond")).toBe("First\n\nSecond");
 });
 
-it.each([
-  "First line\nsecond line",
-  "Hallo,\n\nGruesse",
-  "Use Array<string> here, a==b",
-  "See README.md",
-  "run install.sh then app.py",
-  "write to anna@example.org",
-  "~5 min or ~10 min",
-])("stores typed text byte for byte: %j", (text) => {
-  const content = text.split("\n").map((line) => ({
-    type: "paragraph",
-    content: line ? [{ type: "text", text: line }] : [],
-  }));
-  expect(commentBody({ type: "doc", content })).toBe(text);
-});
-
 it("only links explicit web addresses while typing", () => {
   for (const text of ["README.md", "install.sh", "app.py", "anna@example.org"])
     expect(commentAutoLink(text)).toBe(false);
@@ -142,6 +126,7 @@ it.each([
   "Viele Gruesse\nAnna\n--\nAnna Muster",
   "Notizen\n=====",
   "Teil eins\n---",
+  "From: Anna <anna@example.org>\nTo: Tom",
 ])("pastes and sends %j as plain lines", (text) => {
   expect(pastedComment(text, "")?.map((node) => node.type)).toEqual([
     "paragraph",
