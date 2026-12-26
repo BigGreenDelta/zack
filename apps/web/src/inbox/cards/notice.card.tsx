@@ -42,7 +42,7 @@ function useCards(items: InboxItem[]): Card[] {
     const openDraft = async () => {
       if (item.task != null) return openTask(item.task);
       const id = item.meta?.docId;
-      if (!id) return openSettingsAt("agent-rules");
+      if (typeof id !== "string" || !id) return openSettingsAt("agent-rules");
       try {
         const page = await draftPage(client, id);
         if (page)
