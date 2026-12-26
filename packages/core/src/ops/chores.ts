@@ -86,35 +86,33 @@ const picks = defineOp({
     ownerInApp(ctx);
     return asServer(ctx.db, async () => {
       const agents = await candidates(ctx);
+      // A disabled agent can stay in its current scopes while the owner
+      // edits other picks. It cannot be added to any new ones.
+      const existing = await ctx.db
+        .select({
+          id: chorePick.agentId,
+          agent: s.actor.handle,
+          projectId: chorePick.projectId,
+        })
+        .from(chorePick)
+        .innerJoin(s.actor, eq(s.actor.id, chorePick.agentId));
       const keys = new Set<string>();
       const rows = [];
       for (const pick of input.picks) {
-        const agent = found(
-          agents.find((a) => a.agent === pick.agent),
-          "Agent",
-        );
         const projectId = pick.project
           ? (await getProject(ctx, pick.project)).id
           : null;
+        const active = agents.find((a) => a.agent === pick.agent);
+        const retained = existing.find(
+          (p) => p.agent === pick.agent && p.projectId === projectId,
+        );
+        const agent = found(active ?? retained, "Agent");
         const key = `${agent.id}/${projectId}`;
         if (keys.has(key))
           validation("An agent can appear only once in each scope.");
         keys.add(key);
-        if (!agent.enabled) {
-          const [existing] = await ctx.db
-            .select()
-            .from(chorePick)
-            .where(
-              and(
-                eq(chorePick.agentId, agent.id),
-                sql`${chorePick.projectId} is not distinct from ${projectId}::uuid`,
-              ),
-            );
-          if (!existing)
-            conflict(
-              "Ask the agent's person to enable workspace chores first.",
-            );
-        }
+        if (!active?.enabled && !retained)
+          conflict("Ask the agent's person to enable workspace chores first.");
         rows.push({ agentId: agent.id, projectId, position: rows.length });
       }
       await ctx.db.delete(chorePick);

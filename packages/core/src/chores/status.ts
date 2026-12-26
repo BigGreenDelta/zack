@@ -78,13 +78,15 @@ export async function dashboard(ctx: RunContext) {
     kind: string;
     state: string;
     cardId: string;
+    connection: string | null;
   }>(
     await db.execute(sql`
-    select distinct on (r.agent_id,r.kind,r.project_id) r.id,a.handle agent,p.slug project,r.kind,r.state,r.card_id "cardId"
+    select distinct on (r.agent_id,r.kind,r.project_id,i.meta->>'connection') r.id,a.handle agent,p.slug project,r.kind,r.state,r.card_id "cardId",i.meta->>'connection' connection
     from ours_chore_access r join actor a on a.id=r.agent_id left join project p on p.id=r.project_id
+    left join inbox_item i on i.id=r.card_id
     where ${owner} or (r.person_id=${ctx.actor.id} and r.state='requested'
       and (r.project_id is null or ${process.env.ZACK_ACL === "off" ? sql`true` : sql`acl.may(${ctx.actor.id},'project',r.project_id::text,1)`}))
-    order by r.agent_id,r.kind,r.project_id,r.created_at desc,r.id desc`),
+    order by r.agent_id,r.kind,r.project_id,i.meta->>'connection',r.created_at desc,r.id desc`),
   );
   const rows = owner
     ? resultRows<{

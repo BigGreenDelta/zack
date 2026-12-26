@@ -136,11 +136,22 @@ export async function runWiki(db: Db, id: string) {
     if (await choose(tx, row, now)) return;
     if (!aiProvider()) {
       if (row.subject.notified) return;
+      // Dismissing the notice covers the whole backlog, including new arrivals.
+      const [waiting] = await tx
+        .select({ id: chore.id })
+        .from(chore)
+        .where(
+          and(
+            eq(chore.state, "waiting"),
+            sql`${chore.subject}->>'notified'='true'`,
+          ),
+        )
+        .limit(1);
       await tx
         .update(chore)
         .set({ subject: { ...row.subject, notified: true } })
         .where(eq(chore.id, row.id));
-      await noticeOwners(tx, { kind: "chores_waiting" }, now);
+      if (!waiting) await noticeOwners(tx, { kind: "chores_waiting" }, now);
       return;
     }
     const leaseEnd = new Date(+now + 600_000).toISOString();

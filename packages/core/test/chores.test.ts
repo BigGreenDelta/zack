@@ -89,7 +89,13 @@ it("asks once, supports decline and re-request, and only changes the switch", as
   const opened = await request();
   expect(await request()).toEqual(opened);
   const inbox = await callOp(as(member), "inbox.list", {});
-  expect(JSON.stringify(inbox)).toContain(opened.id);
+  expect(inbox.find((item) => item.id === opened.cardId)).toMatchObject({
+    role: "blocker",
+    meta: { id: opened.id },
+  });
+  await expect(
+    callOp(as(member), "inbox.clear", { id: opened.cardId, action: "read" }),
+  ).rejects.toMatchObject({ code: "conflict" });
   expect(
     await database.db
       .select()
@@ -212,6 +218,9 @@ it("approves Collaborate only for the connection on the card", async () => {
   const ask = (connection: string) =>
     callOp(as(owner), "ai.chore_request", { agent: "sun", connection });
   const opened = await ask(north.id);
+  expect((await show()).requests).toContainEqual(
+    expect.objectContaining({ connection: north.id, state: "requested" }),
+  );
   expect(await ask(north.id)).toEqual(opened);
   await expect(ask(south.id)).rejects.toMatchObject({ code: "conflict" });
   const [card] = await db
@@ -256,4 +265,12 @@ it("keeps picks and open requests attached to the same agent across a rename", a
   expect((await show()).picks).toMatchObject([
     { agent: "star", enabled: true },
   ]);
+  await callOp(as(owner), "actor.update", { handle: "star", disabled: true });
+  await save([{ agent: "star", project: "art" }]);
+  expect((await show()).picks[0].warnings).toContainEqual({
+    reason: "removed",
+    fix: "owner",
+  });
+  await expect(save([{ agent: "star", project: null }])).rejects.toThrow();
+  await save([]);
 });

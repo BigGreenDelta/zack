@@ -505,3 +505,33 @@ it("routes both wiki suggestions and rejects an entry outside the Stand request"
   expect(suggestions.every((r) => r.authorId === first.id)).toBe(true);
   expect(suggestions.some((r) => !!r.mergeDocId)).toBe(true);
 });
+
+it("keeps one owner notice across new jobs while earlier checks still wait", async () => {
+  await night();
+  const notices = () =>
+    database.db
+      .select()
+      .from(s.inboxItem)
+      .where(eq(s.inboxItem.kind, "notice"));
+  const [notice] = await notices();
+  expect(notice.actorId).toBe(owner.id);
+  await callOp(ctx(owner), "inbox.clear", { id: notice.id, action: "read" });
+  await callOp(ctx(owner), "doc.create", {
+    slug: "ferry",
+    title: "Ferry times",
+    standMd: "Departs at noon.",
+  });
+  await callOp(ctx(owner), "doc.remember", {
+    doc: "ferry",
+    source: "New timetable",
+    text: "Departs at 1pm.",
+  });
+  await callOp(
+    { ...ctx(owner), via: "system", now: new Date("2026-10-03T12:00:00Z") },
+    "sweep",
+    {},
+  );
+  await settle();
+  expect(await database.db.select().from(chore)).toHaveLength(2);
+  expect(await notices()).toHaveLength(1);
+});
