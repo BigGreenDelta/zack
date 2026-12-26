@@ -144,7 +144,7 @@ PostgreSQL itself hides projects from people and agents who may not see them. A 
 The avatar beside a block means that person has the cursor there. A ring means typing. A small stop sign protects the block from local edits until the writer moves, leaves or pauses for four seconds. A list counts as one block. Two people who start together can keep typing. Saves and incoming changes always go through.
 
 - `apps/web/src/editing/EditingPeers.tsx` takes the editor, text kind, record id and a reference to the saved Markdown and its version. The task panel reserves a column to the left of the text for avatars and locks.
-- `editing/blocks.ts` matches a top-level position in that version. On a different version or an ambiguous match the avatar goes to the header and nothing locks. A reader's own changed block stays editable.
+- `editing/blocks.ts` matches a top-level position in that version. A confirmed lock can follow the same block for up to two seconds while the next version arrives. Without a match the avatar moves to the top and nothing locks. A reader's own changed block stays editable.
 - `GET /api/v1/editing` streams the other people on this text. `POST` announces focus, typing or departure. The server holds tabs in memory and expires a silent cursor after 30 seconds. Draft text never travels this way.
 - `server/editing.server.ts` accepts browser sessions only and checks row access again before sending. Only editors share avatars and locks. They follow the shared draft when one exists and the published text otherwise. Page readers can still suggest changes privately.
 
@@ -251,6 +251,7 @@ People with Edit work on one shared draft in the wiki. Reading alone creates no 
 Open an existing task with Edit and type in the formatted description. This includes proposals that still need approval. A new task gets this editor as soon as it has a task number. View shows only published text. The server requires Edit to open or keep a task editing stream.
 
 - Type Markdown or use `/` to insert blocks and files. Use `Ctrl+K` for links. Escape leaves the text first.
+- The first key locks the paragraph even in an empty description, before the first draft saves. A list locks as one block.
 - **Text still in draft** refers to the description. The task's own Draft status still means the proposal awaits approval.
 - The shared bar below the text offers **Publish**, **See changes** and **Discard**. Use `Ctrl+Enter` or `Cmd+Enter` to publish from the text. Leaving the panel saves the draft.
 - The title and ticks on uniquely matched published checklist items save directly. Other description edits stay private to editors until publication.
