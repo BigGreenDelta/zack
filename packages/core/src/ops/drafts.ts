@@ -12,7 +12,7 @@ import { changes, mergeMarkdown } from "../merge-markdown.ts";
 import { fieldLimits } from "../text-limits.ts";
 import { ownerInApp, readAgentRules, rules } from "./agent-rules.ts";
 import { defineOp, type RunContext } from "./define.ts";
-import { checkText } from "./fields.ts";
+import { actorRef, checkText, getActor } from "./fields.ts";
 import { updateDoc } from "./projects.ts";
 import { update as updateTask } from "./tasks.ts";
 
@@ -139,7 +139,7 @@ export async function refreshDrafts(db: Db, events: readonly LiveEvent[]) {
     if (published === null || (published === row.base && !row.clash)) continue;
     await db
       .update(d)
-      .set({ ...rebase(row, published), firstPublication: false })
+      .set({ ...rebase(row, published), firstPublication: false, helpFor: [] })
       .where(eq(d.id, row.id));
   }
 }
@@ -236,6 +236,7 @@ const save = defineOp({
       changedAt,
       changedBy: actor.id,
       contributors: [...new Set([...(draft?.contributors ?? []), actor.id])],
+      helpFor: [],
       clash: false,
     };
     if (!draft && kind === "rules")
@@ -295,4 +296,34 @@ const discard = defineOp({
   },
 });
 
-export const draftOps = [get, compare, save, publish, discard] as const;
+/** Only the agent's person can ask for help, for this revision alone. */
+const ask = defineOp({
+  name: "draft.ask",
+  kind: "write",
+  mcp: "code-only",
+  summary: "Let my agent read this revision on request.",
+  input: expected.extend({ agent: actorRef }),
+  async handler(ctx, input) {
+    const { draft } = await state(ctx, input);
+    if (input.kind === "rules") forbidden("Agents only read published rules.");
+    if (!draft || draft.revision !== input.revision)
+      conflict("The draft changed. Read it again.");
+    const agent = await getActor(ctx, input.agent);
+    if (agent.kind !== "agent" || agent.ownerId !== ctx.actor.id)
+      forbidden("Choose one of your own agents.");
+    if (
+      !(await mayEdit(
+        ctx.db,
+        agent.id,
+        input.kind === "page" ? "doc" : "task",
+        found(input.id, "Record"),
+      ))
+    )
+      forbidden("This agent needs Edit on the record.");
+    const helpFor = [...new Set([...draft.helpFor, agent.id])];
+    await ctx.db.update(d).set({ helpFor }).where(eq(d.id, draft.id));
+    return { agent: agent.handle, revision: draft.revision };
+  },
+});
+
+export const draftOps = [get, compare, save, publish, discard, ask] as const;

@@ -106,6 +106,7 @@ export const browserOnly: ReadonlySet<string> = new Set([
   // Ours: the text every agent follows (ops/agent-rules.ts).
   "agent.rules",
   "draft.get",
+  "draft.ask",
   "draft.changes",
   "draft.save",
   "draft.publish",

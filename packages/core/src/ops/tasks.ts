@@ -38,6 +38,7 @@ import {
 } from "./define.ts";
 import { Deletion, dryRun } from "./deletion.ts";
 import { dispatchableTask } from "./dispatch-policy.ts";
+import { draftHelp, draftNotices } from "./draft-read.ts";
 import {
   actorRef,
   addComment,
@@ -1364,8 +1365,8 @@ const get = defineOp({
   summary: "Get task details, links and recent comments.",
   kind: "read",
   positional: ["id"],
-  input: byId,
-  async handler(ctx, { id }) {
+  input: byId.extend({ draftHelp: z.boolean().optional() }),
+  async handler(ctx, { id, draftHelp: requested }) {
     const task = await getTask(ctx, id);
     const areas = await readAreas(ctx.db);
     const [card] = await ctx.db
@@ -1485,6 +1486,8 @@ const get = defineOp({
       : undefined;
     return {
       ...task,
+      ...(await draftNotices(ctx, "task", [task.id])).get(task.id),
+      ...(await draftHelp(ctx, "task", task.id, requested)),
       ...fields,
       ...(await taskFieldsOf(ctx.db, task)),
       ...(decision ? { decision } : {}),

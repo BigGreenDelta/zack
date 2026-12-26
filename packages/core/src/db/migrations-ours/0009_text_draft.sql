@@ -11,6 +11,7 @@ CREATE TABLE "ours_text_draft" (
 	"changed_at" timestamp with time zone NOT NULL,
 	"changed_by" uuid,
 	"contributors" uuid[] NOT NULL,
+	"help_for" uuid[] DEFAULT '{}'::uuid[] NOT NULL,
 	"clash" boolean DEFAULT false NOT NULL,
 	"first_publication" boolean DEFAULT false NOT NULL,
 	"reminded_at" timestamp with time zone,

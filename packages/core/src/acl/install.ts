@@ -588,7 +588,7 @@ async function build(db: Db) {
     // Even reading a shared draft requires Edit on the current target.
     const visible =
       table === "ours_text_draft"
-        ? `${check(keys, 2)} and (rules_id is null or exists (select 1 from actor where id = current_setting('zack.actor')::uuid and kind = 'human' and role = 'owner'))`
+        ? `${check(keys, 2)} and exists (select 1 from actor a where a.id = current_setting('zack.actor')::uuid and case when rules_id is not null then a.kind = 'human' and a.role = 'owner' else a.kind = 'human' or a.id = any(help_for) end)`
         : check(keys, 1);
     const inside = `((select acl.outside()) or not (${keys.map((key) => `${held(key)} is null`).join(" and ")}))`;
     const readable = personal.has(table) || proposals.has(table);

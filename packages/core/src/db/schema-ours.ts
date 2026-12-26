@@ -331,6 +331,7 @@ export const textDraft = pgTable(
       onDelete: "set null",
     }),
     contributors: uuid("contributors").array().notNull(),
+    helpFor: uuid("help_for").array().notNull().default(sql`'{}'::uuid[]`),
     clash: boolean("clash").notNull().default(false),
     firstPublication: boolean("first_publication").notNull().default(false),
     remindedAt: time("reminded_at"),

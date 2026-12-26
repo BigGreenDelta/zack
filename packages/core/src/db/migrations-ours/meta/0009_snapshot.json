@@ -1,5 +1,5 @@
 {
-  "id": "a44cde00-c1d9-457b-a84b-27ff5f13de14",
+  "id": "bd6e6ab3-acae-43a4-aad3-02b2a0da76ba",
   "prevId": "51296cb8-0a0f-4421-9ef8-3a91470e14af",
   "version": "7",
   "dialect": "postgresql",
@@ -1084,6 +1084,13 @@
           "type": "uuid[]",
           "primaryKey": false,
           "notNull": true
+        },
+        "help_for": {
+          "name": "help_for",
+          "type": "uuid[]",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'{}'::uuid[]"
         },
         "clash": {
           "name": "clash",

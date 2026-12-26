@@ -46,6 +46,7 @@ import {
 } from "./define.ts";
 import { Deletion, dryRun } from "./deletion.ts";
 import { bringSubpages, previewMove, tellFormerReaders } from "./doc-tree.ts";
+import { draftHelp, draftNotices } from "./draft-read.ts";
 import {
   actorRef,
   body,
@@ -1166,6 +1167,7 @@ async function docView(
   ]);
   return {
     ...doc,
+    ...(await draftNotices(ctx, "doc", [doc.id])).get(doc.id),
     project: project?.slug ?? null,
     /** Handle of whoever changed the page last. */
     editor: editor?.handle ?? null,
@@ -1354,8 +1356,14 @@ const docList = defineOp({
       )
       .limit(limit ?? 100)
       .offset(offset ?? 0);
+    const notices = await draftNotices(
+      ctx,
+      "doc",
+      rows.map((row) => row.id),
+    );
     return rows.map((row) => ({
       ...row,
+      ...notices.get(row.id),
       stale: isDocStale(row, settings, ctx.now),
       faded: Boolean(row.fadedAt),
     }));
@@ -1369,8 +1377,9 @@ const docGet = defineOp({
   input: z.strictObject({
     slug,
     allVerlauf: z.boolean().optional().describe("All Verlauf entries."),
+    draftHelp: z.boolean().optional(),
   }),
-  async handler(ctx, { slug, allVerlauf }) {
+  async handler(ctx, { slug, allVerlauf, draftHelp: requested }) {
     const vis = memoryVisibility(ctx.actor);
     const doc = await findDoc(ctx, slug);
     const baseView = await docView(ctx, doc);
@@ -1527,6 +1536,7 @@ const docGet = defineOp({
 
     return {
       ...baseView,
+      ...(await draftHelp(ctx, "doc", doc.id, requested)),
       owner: ownerRow[0]?.handle ?? null,
       stale: isDocStale(doc, settings, ctx.now),
       faded: Boolean(doc.fadedAt),

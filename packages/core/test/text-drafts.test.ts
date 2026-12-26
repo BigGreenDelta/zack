@@ -11,6 +11,9 @@ import {
   type OpContext,
   schema as s,
 } from "../src/index.ts";
+import { manifest } from "../src/ops/index.ts";
+import { formatResult } from "../src/output.ts";
+import { groupedTools } from "../src/tools.ts";
 
 let database: Awaited<ReturnType<typeof createTestDb>>;
 let owner: Actor;
@@ -356,4 +359,112 @@ it("publishes a task description on the panel's publish call, with the same clas
     published: "Outgoing",
     draft: { text: "Later" },
   });
+});
+
+it("gives an agent the line, and the text only on both a personal request and Edit", async () => {
+  const slug = "ask-here";
+  const target = await page(slug, "");
+  const secret = "meadowlark";
+  const saved = await callOp(as(owner), "draft.save", {
+    ...target,
+    firstPublication: true,
+    text: secret,
+    replaces: "",
+    revision: null,
+  });
+  if (saved.status !== "saved") throw new Error("Missing first draft");
+  const read = (draftHelp?: boolean) =>
+    callOp(as(agent), "doc.get", { slug, draftHelp });
+  const invite = () =>
+    callOp(as(owner), "draft.ask", {
+      ...target,
+      revision: saved.draft.revision,
+      agent: agent.handle,
+    });
+  const limit = (level: "view" | "edit") =>
+    callOp(as(owner), "access.limit", {
+      agent: agent.handle,
+      projects: [{ project: "open", level }],
+    });
+  await limit("view");
+  const ordinary = await read();
+  expect(ordinary.draftNotice).toMatch(/Draft only by @lee since .*draftHelp/);
+  expect(ordinary.bodyMd).toBe("");
+  expect(JSON.stringify(ordinary)).not.toContain(secret);
+  expect(formatResult("doc.get", ordinary, { compact: true })).toContain(
+    ordinary.draftNotice,
+  );
+  expect(
+    (await callOp(as(agent), "doc.list", {})).find((p) => p.id === target.id)
+      ?.draftNotice,
+  ).toBe(ordinary.draftNotice);
+  expect(
+    (await callOp(as(agent), "doc.tree", {})).pages?.find(
+      (p) => p.id === target.id,
+    )?.draftNotice,
+  ).toBe(ordinary.draftNotice);
+  await expect(invite()).rejects.toMatchObject({ code: "forbidden" });
+  await limit("edit");
+  await expect(read(true)).rejects.toMatchObject({ code: "forbidden" });
+  await invite();
+  expect(await read()).not.toHaveProperty("draftText");
+  const helped = await read(true);
+  expect(helped.draftText).toBe(secret);
+  expect(formatResult("doc.get", helped)).toContain(secret);
+  await expect(
+    callOp(as(agent, { scopes: ["zack:read"] }), "doc.get", {
+      slug,
+      draftHelp: true,
+    }),
+  ).rejects.toMatchObject({ code: "forbidden" });
+  const tool = groupedTools(manifest).find((t) => t.name === "zack_doc");
+  expect(JSON.stringify(tool?.inputSchema)).not.toContain("draftHelp");
+  expect(
+    (await tool?.resolve({ action: "get", slug, draftHelp: true }))?.input,
+  ).toMatchObject({ draftHelp: true });
+  await limit("view");
+  await expect(read(true)).rejects.toMatchObject({ code: "forbidden" });
+  await callOp(as(owner), "access.limit", {
+    agent: agent.handle,
+    projects: [],
+  });
+  await expect(read()).rejects.toMatchObject({ code: "not_found" });
+  await callOp(as(owner), "access.limit", {
+    agent: agent.handle,
+    projects: null,
+  });
+  await callOp(as(owner), "draft.save", {
+    ...target,
+    draftId: saved.draft.id,
+    revision: saved.draft.revision,
+    replaces: secret,
+    text: "Next",
+  });
+  await expect(read(true)).rejects.toMatchObject({ code: "forbidden" });
+});
+
+it("rebases applied agent edits and leaves the draft intact on a clash", async () => {
+  const slug = "apply-agent";
+  const target = await page(slug);
+  const draft = await start(target, "Unpublished\n\nLast");
+  const edit = async (bodyMd: string) => {
+    const { updatedAt } = await callOp(as(agent), "doc.get", { slug });
+    const result = await callOp(as(agent), "doc.update", {
+      slug,
+      bodyMd,
+      expectedUpdatedAt: updatedAt,
+    });
+    expect(JSON.stringify(result)).not.toContain("Unpublished");
+    expect(result).toMatchObject({
+      bodyMd,
+      draftNotice: expect.stringMatching(/Newer draft/),
+    });
+  };
+  await edit("First\n\nAgent");
+  await edit("Conflict\n\nAgent");
+  const [stored] = await database.db
+    .select()
+    .from(textDraft)
+    .where(eq(textDraft.id, draft.id));
+  expect(stored).toMatchObject({ text: "Unpublished\n\nAgent", clash: true });
 });
