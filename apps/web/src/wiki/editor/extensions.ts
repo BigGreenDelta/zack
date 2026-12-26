@@ -420,7 +420,9 @@ export function writeBack(
   if (normalized != null && normalized !== original) {
     const preserved = mergeMarkdown(normalized, fresh, original);
     if (preserved !== null && sameDocument(parseMarkdown(preserved), json))
-      return preserved;
+      return fresh.endsWith("\n\n&nbsp;")
+        ? preserved
+        : preserved.replace(/\n\n&nbsp;$/, "");
   }
   // What the fresh text reads as (no trailing empty line, …): the result
   // has to read the same.

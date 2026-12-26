@@ -406,3 +406,9 @@ it("can serialize an unfinished numbered item before the next item", () => {
   const original = "1. first\n2. middle\n3. \n4. last";
   expect(roundTrip(original)).toBe(original);
 });
+
+it("still drops the editor's trailing empty line when preserving raw blocks", () => {
+  const original = "Top\n\nEnd\n\n&nbsp;";
+  const edited = parseMarkdown(original.replace("Top", "First"));
+  expect(writeBack(original, edited, roundTrip(original))).toBe("First\n\nEnd");
+});
