@@ -1660,6 +1660,7 @@ Unter Windows oder ohne Shell lies ${p.origin}/setup.md. Frag nie nach einem Pas
   "settings.pushOn": "Benachrichtigungen aktiviert.",
   "settings.pushSafari": "Wähle in Safari „Zum Home-Bildschirm hinzufügen“ und öffne Zack dort.",
   "settings.pushUnsupported": "Dieser Browser unterstützt keine Push-Benachrichtigungen.",
+  "settings.reclaimHandle": (p: { handle: string | number }) => `Nachrichten an @${p.handle} gehen dann an dich statt an deinen Agenten.`,
   "settings.save": "Speichern",
   "settings.saved": "Gespeichert.",
   "settings.saving": "Speichert …",

@@ -13,6 +13,7 @@ import { FieldMessage, Input } from "../ui/Input";
 import { IconLogout, IconView } from "../ui/icons";
 import { toast } from "../ui/Toast";
 import { Areas } from "./Areas";
+import { HandleHint } from "./HandleHint";
 import { PushSettings } from "./PushSettings";
 import { setPref, usePrefs } from "./prefs";
 import { SuggestionSettings } from "./SuggestionSettings";
@@ -137,7 +138,7 @@ function SettingsForm({ close, only }: Shown) {
               className="pl-7 font-mono text-[14px]"
             />
           </div>
-          <p className="text-[12px] text-text-3">{t("settings.handleHint")}</p>
+          <HandleHint handle={handle.trim()} />
           <FieldMessage id={errorId}>{error}</FieldMessage>
         </div>
         <div className="flex justify-end">

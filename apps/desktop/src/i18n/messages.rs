@@ -12402,6 +12402,9 @@ pub fn settings_push_safari_in(l: Lang) -> &'static str { match l { Lang::En => 
 pub fn settings_push_safari() -> &'static str { settings_push_safari_in(lang()) }
 pub fn settings_push_unsupported_in(l: Lang) -> &'static str { match l { Lang::En => "This browser does not support push notifications.", Lang::De => "Dieser Browser unterstützt keine Push-Benachrichtigungen." } }
 pub fn settings_push_unsupported() -> &'static str { settings_push_unsupported_in(lang()) }
+#[allow(unused_variables)]
+pub fn settings_reclaim_handle_in<T0: std::fmt::Display>(l: Lang, v_handle: T0) -> String { match l { Lang::En => ["Messages to @".to_string(), v_handle.to_string(), " will now reach you instead of your agent.".to_string()].concat(), Lang::De => ["Nachrichten an @".to_string(), v_handle.to_string(), " gehen dann an dich statt an deinen Agenten.".to_string()].concat() } }
+pub fn settings_reclaim_handle<T0: std::fmt::Display>(v_handle: T0) -> String { settings_reclaim_handle_in(lang(), v_handle) }
 pub fn settings_save_in(l: Lang) -> &'static str { match l { Lang::En => "Save", Lang::De => "Speichern" } }
 pub fn settings_save() -> &'static str { settings_save_in(lang()) }
 pub fn settings_saved_in(l: Lang) -> &'static str { match l { Lang::En => "Saved.", Lang::De => "Gespeichert." } }

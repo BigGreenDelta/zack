@@ -1660,6 +1660,7 @@ On Windows or without a shell, read ${p.origin}/setup.md. Never ask me for a pas
   "settings.pushOn": "Notifications are on.",
   "settings.pushSafari": "In Safari, choose “Add to Home Screen” and open Zack from there.",
   "settings.pushUnsupported": "This browser does not support push notifications.",
+  "settings.reclaimHandle": (p: { handle: string | number }) => `Messages to @${p.handle} will now reach you instead of your agent.`,
   "settings.save": "Save",
   "settings.saved": "Saved.",
   "settings.saving": "Saving …",
