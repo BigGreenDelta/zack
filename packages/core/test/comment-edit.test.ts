@@ -95,6 +95,32 @@ it("edits in place, conflicts across tabs, mentions only new humans once and und
   expect(await signals()).toEqual(before);
 });
 
+it("removes a retained mention when undoing the comment itself and restores both on redo", async () => {
+  const added = await invokeOpWithEvents(asTom(), "comment.add", {
+    id: task(),
+    text: "First",
+  });
+  const row = added.data as typeof s.comment.$inferSelect;
+  const edit = await invokeOpWithEvents(
+    asTom(),
+    "comment.edit",
+    change(row, "First @fee"),
+  );
+  const undo = (id?: string) =>
+    invokeOpWithEvents(asTom(), "history.revert", { id: id ?? "" });
+  const cards = () =>
+    w.database.db.query.inboxItem.findMany({
+      where: eq(s.inboxItem.commentId, row.id),
+    });
+  await undo(edit.events?.[0]);
+  const retained = await cards();
+  expect(retained).toHaveLength(1);
+  const removed = await undo(added.events?.[0]);
+  expect(await cards()).toEqual([]);
+  await undo(removed.events?.[0]);
+  expect(await cards()).toEqual(retained);
+});
+
 it("edits an idea, including its search result and mention, and undoes", async () => {
   const idea = await callOp(w.ctx(w.founder), "idea.create", {
     title: "Workshop",

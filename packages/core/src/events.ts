@@ -1,4 +1,5 @@
 import {
+  and,
   eq,
   getTableColumns,
   type InferInsertModel,
@@ -714,6 +715,18 @@ export class Audit {
       } else {
         await assertNoDependents(this.db, entity, id);
         await detachUnseen({ db: this.db, audit: this }, entity, [id]);
+        // Undoing an edit keeps its delivered mentions. Undoing the comment
+        // itself removes those cards with it, just like deleting the comment.
+        if (entity === "comment" || entity === "idea_comment") {
+          const key =
+            entity === "comment"
+              ? s.inboxItem.commentId
+              : s.inboxItem.ideaCommentId;
+          const mentions = await this.db.query.inboxItem.findMany({
+            where: and(eq(key, id), eq(s.inboxItem.kind, "mention")),
+          });
+          for (const card of mentions) await this.remove("inbox_item", card);
+        }
         await this.db.delete(table).where(eq(table.id, id));
         this.remember(entity, actual, null);
       }
