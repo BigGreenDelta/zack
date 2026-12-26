@@ -626,7 +626,7 @@ it("tells the agent's person once that it lost its connection, until it is back"
   expect(lostAt).toBeTruthy();
   expect(cards).toHaveLength(1);
   expect(cards[0]).toMatchObject({ role: "blocker", kind: "agent_connected" });
-  expect(cards[0].title).toContain("Codex auf fundbox (@verloren-toni)");
+  expect(cards[0].title).toContain("Codex on fundbox (@verloren-toni)");
   expect(JSON.stringify(cards[0])).not.toContain(issued.refresh_token);
   stop();
   const human = await humanContext();
@@ -652,7 +652,7 @@ it("tells the agent's person once that it lost its connection, until it is back"
 
   // Connected again from the same machine: a new client, whose name carries
   // the CLI's suffix. The old row and its card are gone.
-  const back = await register("Codex auf fundbox @ 1a2b3c", "zack-cli");
+  const back = await register("Codex on fundbox @ 1a2b3c", "zack-cli");
   await approve(back, { agent: "verloren-toni", access: "read" });
   const after = await lostNotices(client);
   expect(after).toEqual({ lostAt: undefined, cards: [] });

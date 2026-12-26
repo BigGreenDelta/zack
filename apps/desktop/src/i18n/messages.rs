@@ -13145,6 +13145,9 @@ pub fn web_agents_connected_when<T0: std::fmt::Display>(v_when: T0) -> String { 
 #[allow(unused_variables)]
 pub fn web_agents_connection_lost_in<T0: std::fmt::Display, T1: std::fmt::Display>(l: Lang, v_date: T0, v_harness: T1) -> String { match l { Lang::En => ["Not connected since ".to_string(), v_date.to_string(), ". Copy the prompt above and paste it into ".to_string(), v_harness.to_string(), " there.".to_string()].concat(), Lang::De => ["Seit ".to_string(), v_date.to_string(), " nicht mehr verbunden. Kopier oben den Prompt und füg ihn dort in ".to_string(), v_harness.to_string(), " ein.".to_string()].concat() } }
 pub fn web_agents_connection_lost<T0: std::fmt::Display, T1: std::fmt::Display>(v_date: T0, v_harness: T1) -> String { web_agents_connection_lost_in(lang(), v_date, v_harness) }
+#[allow(unused_variables)]
+pub fn web_agents_connection_name_in<T0: std::fmt::Display, T1: std::fmt::Display>(l: Lang, v_machine: T0, v_program: T1) -> String { match l { Lang::En => [v_program.to_string(), " on ".to_string(), v_machine.to_string()].concat(), Lang::De => [v_program.to_string(), " auf ".to_string(), v_machine.to_string()].concat() } }
+pub fn web_agents_connection_name<T0: std::fmt::Display, T1: std::fmt::Display>(v_machine: T0, v_program: T1) -> String { web_agents_connection_name_in(lang(), v_machine, v_program) }
 pub fn web_agents_copy_in(l: Lang) -> &'static str { match l { Lang::En => "Copy", Lang::De => "Kopieren" } }
 pub fn web_agents_copy() -> &'static str { web_agents_copy_in(lang()) }
 #[allow(unused_variables)]

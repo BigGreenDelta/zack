@@ -7,6 +7,7 @@ import {
   hookHarnesses,
   suggestedCapabilities,
 } from "@zack/core/access";
+import { connectionName, connectionProgram } from "@zack/core/connection-name";
 import { useId, useState } from "react";
 import { type PlainKey, useFormat, useLanguage, useT } from "../i18n";
 import { errorText, op, opKey, opQuery } from "../lib/api";
@@ -150,12 +151,17 @@ export function Connections() {
             className="flex flex-wrap items-center gap-x-3 gap-y-2 py-3"
           >
             <div className="min-w-0 flex-1 basis-[220px]">
-              <p className="truncate text-body text-text">
-                {row.client ?? row.agentName}{" "}
+              <p className="flex flex-wrap items-baseline gap-x-2 text-body text-text [overflow-wrap:anywhere]">
+                {row.agentName}
                 <span className="font-mono text-meta text-text-2">
                   @{row.agent}
                 </span>
               </p>
+              {row.client && (
+                <p className="text-meta text-text-2 [overflow-wrap:anywhere]">
+                  {connectionName(row.client, language)}
+                </p>
+              )}
               <p className="text-meta text-text-2" suppressHydrationWarning>
                 {[
                   row.verifiedHost,
@@ -181,9 +187,9 @@ export function Connections() {
                 <p className="text-meta text-glut">
                   {t("webAgents.connectionLost", {
                     date: format.dayMonth(row.lastUsedAt ?? row.createdAt),
-                    harness:
-                      row.client?.split(/\s+(?:auf|on|@)\s+/)[0] ??
-                      row.agentName,
+                    harness: row.client
+                      ? connectionProgram(row.client)
+                      : row.agentName,
                   })}
                 </p>
               )}
@@ -280,14 +286,14 @@ export function Connections() {
                 {t("webAgents.startsOthers")}
               </label>
             </div>
-            <div className="flex w-full items-center gap-2 sm:w-auto">
+            <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto">
               <fieldset className="contents">
                 <legend className="sr-only">
                   {t("webAgents.accessOf", { agent: row.agent })}
                 </legend>
                 <div
                   aria-busy={saving[row.id] !== undefined}
-                  className="segmented min-w-0 flex-1 sm:w-[300px] sm:flex-none"
+                  className="segmented min-w-min flex-1 sm:w-[270px] sm:flex-none"
                 >
                   {accessLevels.map((level) => {
                     // Until the save and the refresh are done the control
@@ -317,7 +323,7 @@ export function Connections() {
                             setSaving(({ [row.id]: _done, ...rest }) => rest),
                           );
                         }}
-                        className="segment flex-1 px-2 text-meta outline-none focus-visible:outline-solid disabled:cursor-wait"
+                        className="segment flex-1 justify-center px-2 text-meta outline-none focus-visible:outline-solid disabled:cursor-wait"
                       >
                         {t(shortAccess[level])}
                       </button>

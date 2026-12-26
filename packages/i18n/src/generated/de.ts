@@ -2016,6 +2016,7 @@ Unter Windows oder ohne Shell lies ${p.origin}/setup.md. Frag nie nach einem Pas
   "webAgents.connectAfter": "Danach verbinden (Skill und MCP inklusive)",
   "webAgents.connectedWhen": (p: { when: string | number }) => `verbunden ${p.when}`,
   "webAgents.connectionLost": (p: { date: string | number; harness: string | number }) => `Seit ${p.date} nicht mehr verbunden. Kopier oben den Prompt und füg ihn dort in ${p.harness} ein.`,
+  "webAgents.connectionName": (p: { machine: string | number; program: string | number }) => `${p.program} auf ${p.machine}`,
   "webAgents.copy": "Kopieren",
   "webAgents.copyItem": (p: { label: string | number }) => `${p.label} kopieren`,
   "webAgents.copyManually": "Kopieren nicht möglich. Bitte von Hand markieren.",

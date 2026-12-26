@@ -103,6 +103,10 @@ it.each([
       );
     };
     const lost = draw("2026-12-21T09:00:00Z");
+    expect(lost).toContain(
+      language === "en" ? "Codex on Mac" : "Codex auf Mac",
+    );
+    expect(lost).toMatch(/Codex<span[^>]*>@codex-toni<\/span>/);
     expect(lost).toContain(since);
     expect(lost).toContain(step);
     expect(draw(null)).not.toContain(since);

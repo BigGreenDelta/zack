@@ -1,5 +1,6 @@
 import type { OpOutput } from "@zack/core";
 import { wakeModeText } from "@zack/core/access";
+import { connectionName } from "@zack/core/connection-name";
 import { versionLabel } from "@zack/core/version";
 import {
   type Credentials,
@@ -27,7 +28,8 @@ export function wakeLines(view: OpOutput<"session.list">) {
   return view.listenerMode
     ? [view.listenerMode]
     : (view.connections ?? []).map(
-        (c) => `${c.client ?? c.id}: ${wakeModeText(c.wakeStatus)}`,
+        (c) =>
+          `${c.client ? connectionName(c.client, "en") : c.id}: ${wakeModeText(c.wakeStatus)}`,
       );
 }
 

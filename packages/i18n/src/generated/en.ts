@@ -2016,6 +2016,7 @@ On Windows or without a shell, read ${p.origin}/setup.md. Never ask me for a pas
   "webAgents.connectAfter": "Then connect (includes the skill and MCP)",
   "webAgents.connectedWhen": (p: { when: string | number }) => `connected ${p.when}`,
   "webAgents.connectionLost": (p: { date: string | number; harness: string | number }) => `Not connected since ${p.date}. Copy the prompt above and paste it into ${p.harness} there.`,
+  "webAgents.connectionName": (p: { machine: string | number; program: string | number }) => `${p.program} on ${p.machine}`,
   "webAgents.copy": "Copy",
   "webAgents.copyItem": (p: { label: string | number }) => `Copy ${p.label}`,
   "webAgents.copyManually": "Could not copy. Select the text directly.",
