@@ -76,6 +76,7 @@ import {
   quickAssignQuery,
   scorePaletteItem,
 } from "./palette-rank";
+import { approveKeywords, discardKeywords } from "./proposal-keywords";
 import { type RecentPlace, useRecents } from "./recents";
 import type { ShortcutId } from "./shortcuts";
 
@@ -322,11 +323,10 @@ export function Palette({ close }: { close: () => void }) {
         });
 
       if (task.status === "draft") {
-        const aliases = ["draft", "proposed", "entwurf", "vorgeschlagen"];
         pushVerb({
           id: "verb:approve",
           label: t("webKeyboard.approveDraft"),
-          keywords: ["freigeben", "annehmen", "approve", ...aliases],
+          keywords: approveKeywords,
           icon: <IconCheck size={14} />,
           shortcut: "task.assign",
           onSelect: run(() => actions.approve(task)),
@@ -334,7 +334,7 @@ export function Palette({ close }: { close: () => void }) {
         pushVerb({
           id: "verb:reject",
           label: t("webKeyboard.rejectDraft"),
-          keywords: ["verwerfen", "ablehnen", "reject", "discard", ...aliases],
+          keywords: discardKeywords,
           icon: <IconTrash size={14} />,
           shortcut: "task.done",
           onSelect: run(() => actions.reject(task)),
