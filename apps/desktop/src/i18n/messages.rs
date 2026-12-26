@@ -10627,6 +10627,8 @@ pub fn publish_discarded_in(l: Lang) -> &'static str { match l { Lang::En => "Dr
 pub fn publish_discarded() -> &'static str { publish_discarded_in(lang()) }
 pub fn publish_draft_in(l: Lang) -> &'static str { match l { Lang::En => "Draft", Lang::De => "Entwurf" } }
 pub fn publish_draft() -> &'static str { publish_draft_in(lang()) }
+pub fn publish_empty_in(l: Lang) -> &'static str { match l { Lang::En => "No text has been published yet.", Lang::De => "Noch kein Text veröffentlicht." } }
+pub fn publish_empty() -> &'static str { publish_empty_in(lang()) }
 pub fn publish_keep_in(l: Lang) -> &'static str { match l { Lang::En => "Keep draft", Lang::De => "Entwurf behalten" } }
 pub fn publish_keep() -> &'static str { publish_keep_in(lang()) }
 pub fn publish_publish_in(l: Lang) -> &'static str { match l { Lang::En => "Publish", Lang::De => "Veröffentlichen" } }

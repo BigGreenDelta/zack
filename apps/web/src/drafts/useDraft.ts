@@ -26,7 +26,11 @@ const version = (row: WithDraft<Text>) => {
 type DraftOptions<Row> = Omit<Options<Row>, "write" | "text" | "version"> & {
   target: Target;
   onRevoked?: (text?: string) => void;
-  writeFields?: Options<Row>["write"];
+  writeFields?: (
+    row: Row,
+    body: string | undefined,
+    baseline: string,
+  ) => ReturnType<Options<Row>["write"]>;
 };
 
 /** Leave the published row in its own cache. Only the editor and the
@@ -73,7 +77,7 @@ export function useDraft<Row extends Text>({
       (!manual && next.snapshot !== client.getQueryData(query.queryKey)),
     async write(old, body) {
       const { snapshot: previous, ...published } = old;
-      const fields = await writeFields?.(published as Row, body);
+      const fields = await writeFields?.(published as Row, body, text(old));
       if (fields === "retry") return fields;
       if (fields && "stale" in fields) {
         const next = await op("draft.get", target);

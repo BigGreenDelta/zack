@@ -997,6 +997,7 @@ Unter Windows oder ohne Shell lies ${p.origin}/setup.md. Frag nie nach einem Pas
   "publish.discard": "Verwerfen",
   "publish.discarded": "Entwurf verworfen",
   "publish.draft": "Entwurf",
+  "publish.empty": "Noch kein Text veröffentlicht.",
   "publish.keep": "Entwurf behalten",
   "publish.publish": "Veröffentlichen",
   "publish.published": "Veröffentlicht",

@@ -45,6 +45,7 @@ import {
   useWikiActions,
 } from "./actions";
 import { cachedPages } from "./all-pages";
+import { publishChecks } from "./checks";
 import { DocMemoryBottom, DocMemoryTop } from "./DocMemory";
 import { useSections } from "./DocTree";
 import { parseMarkdown } from "./editor/extensions";
@@ -481,16 +482,22 @@ function DocView({
       }
       savedTitle.current = next.title;
     },
-    async writeFields(old) {
+    async writeFields(old, body, baseline) {
+      const bodyMd =
+        body === undefined
+          ? undefined
+          : publishChecks(old.bodyMd, baseline, body);
       const typedTitle = latestTitle.current;
       const nextTitle = titleNow();
       const newSlug = wantedSlug();
-      if (nextTitle === savedTitle.current && !newSlug) return null;
+      if (nextTitle === savedTitle.current && !newSlug && bodyMd === undefined)
+        return null;
       const from = slugRef.current;
       try {
         const saved = await op("doc.update", {
           slug: from,
           expectedUpdatedAt: old.updatedAt,
+          bodyMd,
           ...(nextTitle !== savedTitle.current ? { title: nextTitle } : {}),
           ...(newSlug ? { newSlug } : {}),
         });
@@ -1014,6 +1021,11 @@ function DocView({
                     <span aria-hidden="true">·</span>
                   </>
                 )}
+                {draft.snapshot?.draft?.firstPublication && (
+                  <span className="font-semibold text-bernstein">
+                    {t("publish.draft")}
+                  </span>
+                )}
                 {doc.kind === "playbook" && (
                   <>
                     <span className="font-medium text-text-2">
@@ -1137,6 +1149,9 @@ function DocView({
           </section>
         )}
         {!preview && <DocMemoryTop doc={doc} />}
+        {viewOnly && !preview && !doc.bodyMd && status === "idle" && (
+          <p className="text-meta text-text-2">{t("publish.empty")}</p>
+        )}
         <div className={cx("min-h-[30vh]", preview && "hidden")}>
           {editor ? (
             <WikiEditor editor={editor} callbacks={callbacks} />

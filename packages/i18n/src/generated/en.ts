@@ -997,6 +997,7 @@ On Windows or without a shell, read ${p.origin}/setup.md. Never ask me for a pas
   "publish.discard": "Discard",
   "publish.discarded": "Draft discarded",
   "publish.draft": "Draft",
+  "publish.empty": "No text has been published yet.",
   "publish.keep": "Keep draft",
   "publish.publish": "Publish",
   "publish.published": "Published",
