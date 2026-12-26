@@ -1,11 +1,14 @@
 import { FileHandler } from "@tiptap/extension-file-handler";
 import { Placeholder } from "@tiptap/extensions";
+import { Selection } from "@tiptap/pm/state";
 import { EditorContent, useEditor } from "@tiptap/react";
-import { useState } from "react";
+import type { ErrorDetails } from "@zack/core";
+import { useEffect, useLayoutEffect, useState } from "react";
 import { useLanguage, useT } from "../i18n";
-import { errorText } from "../lib/api";
+import { useScope } from "../keyboard/registry";
+import { ApiError, errorText } from "../lib/api";
 import { DictateButton, insertDictation } from "../tasks/Dictate";
-import { Orb } from "../ui/Button";
+import { Button, Orb } from "../ui/Button";
 import { FieldMessage } from "../ui/Input";
 import { IconArrowUp, IconPlus } from "../ui/icons";
 import { Menu } from "../ui/Menu";
@@ -19,27 +22,41 @@ import {
 import { allowedHref } from "../wiki/editor/nodes";
 import { insertFiles, pickFiles } from "../wiki/editor/uploads";
 import { viewExtensions } from "../wiki/editor/views";
-import type { CommentProps } from "./CommentBox";
+import { CommentLoading, type CommentProps, focusIfIdle } from "./CommentBox";
 import {
   CommentTable,
   commentBody,
+  commentEditDocument,
   commentExtensions,
   pastedComment,
   shouldSend,
 } from "./comment";
 import "./text.css";
 
-export default function CommentEditor({ id, placeholder, send }: CommentProps) {
+export default function CommentEditor({
+  fields,
+  id,
+  placeholder,
+  send,
+  edit,
+}: CommentProps) {
   const t = useT();
   const language = useLanguage();
   const [link, setLink] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [uploads, setUploads] = useState(0);
-  const [empty, setEmpty] = useState(true);
+  const [empty, setEmpty] = useState(!edit);
+  const [saving, setSaving] = useState(false);
+  useScope("modal", saving);
+  const [initial] = useState(() =>
+    edit ? commentEditDocument(edit.body) : undefined,
+  );
+  const [conflict, setConflict] = useState<ErrorDetails["commentConflict"]>();
   const busy = (delta: number) => setUploads((n) => n + delta);
   const openLink = () => setLink(true);
   const editor = useEditor({
     immediatelyRender: false,
+    content: initial,
     shouldRerenderOnTransaction: false,
     extensions: [
       ...commentExtensions(viewExtensions, language),
@@ -103,7 +120,15 @@ export default function CommentEditor({ id, placeholder, send }: CommentProps) {
           editor.isActive("paragraph")
         )
           return editor.commands.splitBlock();
-        if (shouldSend(event, editor)) {
+        if (edit && event.key === "Escape" && !link) {
+          event.stopPropagation();
+          cancel();
+          return true;
+        }
+        if (
+          (!edit || event.ctrlKey || event.metaKey) &&
+          shouldSend(event, editor)
+        ) {
           void submit();
           return true;
         }
@@ -116,11 +141,60 @@ export default function CommentEditor({ id, placeholder, send }: CommentProps) {
     },
   });
 
+  function unchanged() {
+    return initial && editor?.state.doc.eq(editor.schema.nodeFromJSON(initial));
+  }
+
+  function dirty() {
+    if (!editor || editor.isDestroyed) return false;
+    return edit ? !!edit.drafts.length || !unchanged() : !editor.isEmpty;
+  }
+
+  useEffect(() => fields?.comment(edit ? "edit" : "reply", dirty));
+  // Set the caret now. Tiptap's delayed autofocus could steal it back.
+  useLayoutEffect(() => {
+    if (!initial || !editor) return;
+    const { state, view } = editor;
+    view.dispatch(state.tr.setSelection(Selection.atEnd(state.doc)));
+    focusIfIdle(view);
+    if (view.hasFocus()) editor.commands.scrollIntoView();
+  }, [editor, initial]);
+
+  function cancel() {
+    if (saving) return;
+    if (!dirty() || window.confirm(t("webTasks.discardComment")))
+      edit?.cancel();
+    else editor?.view.focus();
+  }
+
   async function submit() {
-    if (!editor || uploads || editor.isEmpty) return;
+    if (!editor || uploads || saving || editor.isEmpty) return;
+    if (edit && unchanged()) return cancel();
     const draft = editor.getJSON();
     const body = commentBody(draft);
     if (!body) return;
+    if (edit) {
+      setError(null);
+      setSaving(true);
+      editor.setEditable(false, false);
+      try {
+        await send(body);
+      } catch (failure) {
+        if (editor.isDestroyed) return;
+        const changed =
+          failure instanceof ApiError && failure.details?.commentConflict;
+        if (changed) setConflict(changed);
+        else setError(errorText(failure, language));
+        // A synthetic update would immediately clear the failure message.
+        editor.setEditable(true, false);
+        focusIfIdle(editor.view);
+        setSaving(false);
+      }
+      return;
+    }
+    // Clearing removes Send. Move focus first so the panel does not try
+    // to restore it to a different control after a quick failure.
+    focusIfIdle(editor.view);
     editor.commands.clearContent();
     try {
       await send(body);
@@ -133,16 +207,23 @@ export default function CommentEditor({ id, placeholder, send }: CommentProps) {
           updateSelection: false,
         });
       setError(errorText(failure, language));
+      focusIfIdle(editor.view);
     }
   }
 
-  if (!editor)
-    return <div className="well h-12 rounded-[24px]" aria-busy="true" />;
+  if (!editor) return <CommentLoading edit={edit} placeholder={placeholder} />;
   return (
     <>
-      <div className="well flex items-end gap-1.5 rounded-[24px] p-[5px] transition-shadow duration-150 focus-within:shadow-[inset_0_0_0_1.5px_var(--color-strom),0_0_0_4px_rgb(from_var(--color-strom)_r_g_b/0.22)]">
+      <div className="well relative z-10 flex items-end gap-1.5 rounded-[24px] p-[5px] transition-shadow duration-150 focus-within:shadow-[inset_0_0_0_1.5px_var(--color-strom),0_0_0_4px_rgb(from_var(--color-strom)_r_g_b/0.22)]">
         <Menu
           label={t("webWiki.blockEinfuegen")}
+          onOpenChange={(open, { reason }) => {
+            if (
+              !open &&
+              (reason === "escape-key" || reason === "trigger-press")
+            )
+              editor.view.focus();
+          }}
           align="start"
           trigger={
             <button
@@ -155,7 +236,11 @@ export default function CommentEditor({ id, placeholder, send }: CommentProps) {
           items={[
             {
               label: t("webWiki.bildOderDatei"),
-              onSelect: () => pickFiles(editor, busy),
+              onSelect: () => {
+                // Restore focus after the menu closes even if no file is chosen.
+                editor.commands.focus();
+                pickFiles(editor, busy);
+              },
             },
             {
               label: t("webWiki.tabelle"),
@@ -182,6 +267,7 @@ export default function CommentEditor({ id, placeholder, send }: CommentProps) {
           ]}
         />
         <EditorContent
+          data-comment-draft={edit || !empty ? "" : undefined}
           editor={editor}
           className="comment-content min-w-0 flex-1 self-center text-body"
         />
@@ -211,17 +297,14 @@ export default function CommentEditor({ id, placeholder, send }: CommentProps) {
             const left = $from.nodeBefore?.text?.slice(-1) ?? "";
             const right = $to.nodeAfter?.text?.slice(0, 1) ?? "";
             const { value } = insertDictation(left + right, text, left.length);
-            editor
-              .chain()
-              .focus()
-              .insertContent({
-                type: "text",
-                text: value.slice(left.length, value.length - right.length),
-              })
-              .run();
+            focusIfIdle(editor.view);
+            editor.commands.insertContent({
+              type: "text",
+              text: value.slice(left.length, value.length - right.length),
+            });
           }}
         />
-        {(!empty || uploads > 0) && (
+        {!edit && (!empty || uploads > 0) && (
           <Orb
             type="button"
             size="sm"
@@ -236,6 +319,60 @@ export default function CommentEditor({ id, placeholder, send }: CommentProps) {
           </Orb>
         )}
       </div>
+      {edit && (
+        <div className="mt-2 flex justify-end gap-3">
+          <Button
+            type="button"
+            size="sm"
+            variant="ghost"
+            className="max-sm:h-11 pointer-coarse:h-11"
+            disabled={saving}
+            onClick={cancel}
+          >
+            {t("webTasks.cancel")}
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            variant="primary"
+            className="max-sm:h-11 pointer-coarse:h-11"
+            disabled={empty || saving || !!uploads}
+            onClick={() => void submit()}
+          >
+            {t("webTasks.save")}
+          </Button>
+        </div>
+      )}
+      {edit && conflict && (
+        <div role="alert" className="mt-2 text-meta">
+          {t("webTasks.commentConflict")}
+          <div className="mt-1 whitespace-pre-wrap wrap-anywhere">
+            {conflict.current}
+          </div>
+          <Button
+            type="button"
+            size="sm"
+            disabled={saving || !!uploads}
+            onClick={() =>
+              edit.resume(
+                conflict.current,
+                conflict.editedAt,
+                commentBody(editor.getJSON()) || conflict.draft,
+              )
+            }
+          >
+            {t("webTasks.editSavedComment")}
+          </Button>
+        </div>
+      )}
+      {edit?.drafts.map((draft) => (
+        <div key={draft} className="mt-2 text-meta">
+          {t("webTasks.previousCommentDraft")}
+          <div className="mt-1 whitespace-pre-wrap wrap-anywhere select-text">
+            {draft}
+          </div>
+        </div>
+      ))}
       <FieldMessage>{error}</FieldMessage>
     </>
   );

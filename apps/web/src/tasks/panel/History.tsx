@@ -172,6 +172,11 @@ export function describeTaskEvent(
       return { text: t("webTasks.historyExtended") };
     case "task.restore":
       return { text: t("webTasks.historyRestored") };
+    case "comment.edit":
+      return {
+        text: t("webTasks.historyCommentEdited"),
+        detail: excerpt(after.body, 96, language),
+      };
     case "comment.add":
       return {
         text: t("webTasks.historyCommented"),

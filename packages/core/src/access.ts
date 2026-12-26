@@ -104,6 +104,8 @@ export const browserOnly: ReadonlySet<string> = new Set([
   "connection.pair",
   // Ours: the text every agent follows (ops/agent-rules.ts).
   "agent.rules",
+  "comment.edit",
+  "idea.comment.edit",
   "draft.get",
   "draft.ask",
   "draft.changes",

@@ -182,7 +182,7 @@ export function inboxCardKey(row: InboxRowFacts) {
     switch (row.kind) {
       case "suggestion":
       case "mention":
-        return `${row.kind}:${row.commentId}`;
+        return `${row.kind}:${row.commentId ?? row.ideaCommentId}`;
       case "experiment_due":
         return `experiment_due:${row.experimentId}`;
       case "idea_revisit":
