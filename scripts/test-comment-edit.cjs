@@ -119,6 +119,9 @@ async function main() {
       await page.route(
         "**/comment.edit",
         async (route) => {
+          // The disabled editor has lost focus and the typing guard expires.
+          await page.waitForTimeout(500);
+          await page.keyboard.type("see");
           await composer.fill("My reply");
           if (fail) await route.abort();
           else await route.continue();
@@ -129,6 +132,7 @@ async function main() {
       if (fail) await thread.getByRole("alert").waitFor();
       else await thread.getByText("Final note", { exact: true }).waitFor();
       await keepTyping(composer, "My reply");
+      assert.equal((await op("task.get", { id })).status, status);
     }
 
     await page.route("**/comment.add", async (route) => {

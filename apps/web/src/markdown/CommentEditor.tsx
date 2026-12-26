@@ -5,6 +5,7 @@ import { EditorContent, useEditor } from "@tiptap/react";
 import type { ErrorDetails } from "@zack/core";
 import { useEffect, useLayoutEffect, useState } from "react";
 import { useLanguage, useT } from "../i18n";
+import { useScope } from "../keyboard/registry";
 import { ApiError, errorText } from "../lib/api";
 import { DictateButton, insertDictation } from "../tasks/Dictate";
 import { Button, Orb } from "../ui/Button";
@@ -46,6 +47,7 @@ export default function CommentEditor({
   const [uploads, setUploads] = useState(0);
   const [empty, setEmpty] = useState(!edit);
   const [saving, setSaving] = useState(false);
+  useScope("modal", saving);
   const [initial] = useState(() =>
     edit ? commentEditDocument(edit.body) : undefined,
   );
