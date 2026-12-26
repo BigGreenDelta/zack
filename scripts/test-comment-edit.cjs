@@ -61,7 +61,30 @@ async function main() {
     await start.click();
     await edit.waitFor();
     assert.ok(await edit.evaluate((el) => el === document.activeElement));
+    const startShortcut = async (target, enabled) => {
+      await target.focus();
+      await page.waitForTimeout(500); // Outlast the typing guard.
+      const handled = await target.evaluate((el) => {
+        if (document.activeElement !== el) throw Error("Lost focus");
+        return !el.dispatchEvent(
+          new KeyboardEvent("keydown", {
+            key: "s",
+            code: "KeyS",
+            bubbles: true,
+            cancelable: true,
+          }),
+        );
+      });
+      assert.equal(handled, enabled);
+    };
+    await startShortcut(button("Cancel"), false);
+    await edit.focus();
     await page.keyboard.type(" at noon");
+    page.once("dialog", (dialog) => dialog.dismiss());
+    await button("Cancel").click();
+    await keepTyping(edit, "Monday at noon");
+    await edit.fill("Monday at noon");
+    await page.keyboard.press("Control+End");
     await page.route("**/comment.edit", (route) => route.abort(), { times: 1 });
     await button("Save").click();
     await thread.getByRole("alert").waitFor();
@@ -206,6 +229,43 @@ async function main() {
     await edit.getByText("notes.txt").waitFor();
     await page.waitForTimeout(500);
     await keepTyping(composer, "My reply");
+
+    const viewport = page.viewportSize();
+    for (const width of [viewport.width, 320]) {
+      await page.setViewportSize({ width, height: 880 });
+      await edit.fill("");
+      await edit.evaluate((el) => {
+        const data = new DataTransfer();
+        data.setData("text/plain", "See [notes](https://example.org) x");
+        el.dispatchEvent(
+          new ClipboardEvent("paste", {
+            clipboardData: data,
+            bubbles: true,
+            cancelable: true,
+          }),
+        );
+      });
+      await edit.locator("a").click();
+      const remove = page.locator(".glass-float").getByRole("button", {
+        name: "Remove",
+        exact: true,
+      });
+      await remove.waitFor();
+      const rect = await remove.boundingBox();
+      assert.ok(rect.x >= 0 && rect.x + rect.width <= width);
+      await remove.click();
+      await edit.locator("a").waitFor({ state: "detached" });
+      assert.equal(await edit.textContent(), "See notes x");
+    }
+    await page.setViewportSize(viewport);
+    page.once("dialog", (dialog) => dialog.accept());
+    await button("Cancel").click();
+    await edit.waitFor({ state: "detached" });
+    const panel = page.getByRole("dialog");
+    await startShortcut(panel, false);
+    assert.equal((await op("task.get", { id })).status, status);
+    await composer.fill("");
+    await startShortcut(panel, true);
   } finally {
     await browser.close();
   }
