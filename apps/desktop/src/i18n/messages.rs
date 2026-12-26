@@ -17733,7 +17733,7 @@ pub fn web_shell_tier_hint_company_in(l: Lang) -> &'static str { match l { Lang:
 pub fn web_shell_tier_hint_company() -> &'static str { web_shell_tier_hint_company_in(lang()) }
 pub fn web_shell_tier_hint_consulting_in(l: Lang) -> &'static str { match l { Lang::En => "Client projects we deliver for others.", Lang::De => "Kundenprojekte, die wir für andere umsetzen." } }
 pub fn web_shell_tier_hint_consulting() -> &'static str { web_shell_tier_hint_consulting_in(lang()) }
-pub fn web_shell_tier_hint_products_in(l: Lang) -> &'static str { match l { Lang::En => "Our own products, each with Sales and Product.", Lang::De => "Unsere eigenen Produkte, jedes mit Sales und Produkt." } }
+pub fn web_shell_tier_hint_products_in(l: Lang) -> &'static str { match l { Lang::En => "Products we build and sell ourselves.", Lang::De => "Produkte, die wir selbst entwickeln und verkaufen." } }
 pub fn web_shell_tier_hint_products() -> &'static str { web_shell_tier_hint_products_in(lang()) }
 pub fn web_shell_welcome_in(l: Lang) -> &'static str { match l { Lang::En => "Welcome to Zack", Lang::De => "Willkommen bei Zack" } }
 pub fn web_shell_welcome() -> &'static str { web_shell_welcome_in(lang()) }

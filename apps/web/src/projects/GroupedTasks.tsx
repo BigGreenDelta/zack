@@ -1,5 +1,6 @@
 import { type ReactNode, useEffect, useState } from "react";
 import type { TaskField } from "../fields/data";
+import { GroupedField } from "../fields/FieldMeta";
 import { useRights } from "../groups/rights";
 import { useT } from "../i18n";
 import { useMe } from "../shell/data";
@@ -79,7 +80,11 @@ export function GroupedTasks({
   const field = fields?.find((item) => item.id === project.grouping?.fieldId);
   if (!field || !fields || !tasks || loading)
     return <div className="min-h-48" />;
-  return <Sections key={field.id} {...{ project, field, fields, tasks }} />;
+  return (
+    <GroupedField.Provider value={field.name.toLowerCase()}>
+      <Sections key={field.id} {...{ project, field, fields, tasks }} />
+    </GroupedField.Provider>
+  );
 }
 
 function Sections({
@@ -139,7 +144,7 @@ function Sections({
   return (
     <>
       <TaskList
-        hideProject={tasks.every((task) => task.project === project.slug)}
+        hideProject={project.slug}
         selectionKey={field.id}
         selectNum={focus}
         onSelectionFocused={() => setFocus(undefined)}

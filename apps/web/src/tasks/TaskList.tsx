@@ -139,7 +139,8 @@ export function TaskList({
   /** A quieter line under `empty`: what belongs here, how it gets here. */
   emptyHint?: ReactNode;
   hideAssignee?: boolean;
-  hideProject?: boolean;
+  /** A slug hides just the current project, leaving child names visible. */
+  hideProject?: boolean | string;
   keyboard?: boolean;
   footer?: ReactNode;
   /** Extra controls per row (see `TaskRow` `actions`). */
@@ -537,7 +538,7 @@ export function TaskList({
         leaving={item.leaving}
         selected={!item.leaving && item.task.num === selectedTask?.num}
         hideAssignee={hideAssignee}
-        hideProject={hideProject}
+        hideProject={hideProject === true || hideProject === item.task.project}
         assignee={
           item.task.assignee
             ? actors.byHandle.get(item.task.assignee)
