@@ -1,5 +1,6 @@
 import type { Node } from "@tiptap/pm/model";
 import type { Transaction } from "@tiptap/pm/state";
+import { sameLine } from "../wiki/editor/remote";
 import type { Anchor } from "./presence";
 
 export type Saved = { version: string; doc: Node };
@@ -25,16 +26,30 @@ export function blocks(doc: Node) {
 export const blockAt = (doc: Node, pos: number) =>
   blocks(doc).find((block) => block.pos === pos)?.node;
 
+// Ignore spaces lost on a Markdown round trip, including inside lists.
+function sameBlock(a: Node, b: Node): boolean {
+  if (a.eq(b)) return true;
+  if (a.isTextblock) return sameLine(a, b);
+  return (
+    !a.isLeaf &&
+    a.sameMarkup(b) &&
+    a.childCount === b.childCount &&
+    a.children.every((child, i) => sameBlock(child, b.child(i)))
+  );
+}
+
 // A list, table, quote or callout is one top-level unit. Never guess by
 // proximity: repeated text and structural edits can put a different block
 // under the same index. No draft text goes over the wire.
 function unchanged(live: Block[], saved: Block[], index: number) {
   if (live.length !== saved.length || !saved[index]) return false;
   const block = saved[index].node;
-  if (!block.eq(live[index].node)) return false;
-  if (live.every(({ node }, i) => node.eq(saved[i].node))) return true;
+  if (!sameBlock(block, live[index].node)) return false;
+  if (live.every(({ node }, i) => sameBlock(node, saved[i].node))) return true;
   return !live.some(
-    ({ node }, i) => i !== index && (block.eq(saved[i].node) || block.eq(node)),
+    ({ node }, i) =>
+      i !== index &&
+      (sameBlock(block, saved[i].node) || sameBlock(block, node)),
   );
 }
 
@@ -51,7 +66,7 @@ export function atCursor(
     // The writer's own paragraph differs while typing. Only identify it
     // when the other blocks still delimit exactly that one slot.
     for (let i = 0; i < base.length; i++)
-      if (i !== index && !live[i].node.eq(base[i].node)) return null;
+      if (i !== index && !sameBlock(live[i].node, base[i].node)) return null;
   }
   return { version: saved.version, index };
 }

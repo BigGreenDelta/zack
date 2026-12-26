@@ -26,6 +26,27 @@ it("falls back for a different version, an inserted, reordered or ambiguous bloc
   expect(locate(page("Middle\n\nMiddle\n\nAfter"), saved, anchor)).toBeNull();
 });
 
+it.each(["- First\n- Last", "> Last", "Last", "- First\n  - Last"])(
+  "finds the writer after a trailing space in %s",
+  (before) => {
+    const doc = page(`${before}\n\nNext`);
+    const base = { version: "1", doc };
+    let end = 0;
+    doc.descendants((node, pos) => {
+      if (node.text === "Last") end = pos + node.nodeSize;
+    });
+    const tr = EditorState.create({ doc }).tr.insertText(" ", end);
+    const first = { ...anchor, index: 0 };
+    expect(locate(tr.doc, base, first)).toBe(0);
+    tr.insertText("!", tr.doc.content.size - 1);
+    expect(atCursor(tr.doc, base, 1)).toEqual(anchor);
+    expect(locate(tr.doc, base, first)).toBe(0);
+    tr.insertText("word", end + 1);
+    expect(atCursor(tr.doc, base, 1)).toBeNull();
+    expect(locate(tr.doc, base, first)).toBeNull();
+  },
+);
+
 it("ignores the empty typing line the editor adds after a list", () => {
   const list = { version: "1", doc: page("Before\n\n- one\n- two") };
   const live = EditorState.create({ doc: list.doc }).tr.insert(
