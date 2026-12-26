@@ -1006,6 +1006,9 @@ function DocView({
                     return;
                   event.preventDefault();
                   editor?.commands.focus("start");
+                  // Do not let the next keystrokes land in the public title
+                  // while the editor waits for its next animation frame.
+                  editor?.view.focus();
                 }
               }}
               onBlur={() => void save()}
