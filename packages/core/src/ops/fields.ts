@@ -10,7 +10,11 @@ import {
 } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { z } from "zod";
-import { actorHandle } from "../agent-handles.ts";
+import {
+  actorHandle,
+  mentionFallbacks,
+  mentionName,
+} from "../agent-handles.ts";
 import * as s from "../db/schema.ts";
 import { forbidden, found, OpError, validation } from "../errors.ts";
 import { markdownText } from "../markdown-text.ts";
@@ -655,13 +659,16 @@ export async function addComment(
       (match) => match[1].toLowerCase(),
     ),
   );
+  const free = await mentionFallbacks(ctx.db, [...handles]);
   const mentioned = new Set<string>();
   let reachedPerson = false;
   for (const handle of handles) {
     const [recipient] = await ctx.db
       .select()
       .from(s.actor)
-      .where(and(actorHandle(handle), isNull(s.actor.disabledAt)));
+      .where(
+        and(actorHandle(mentionName(handle, free)), isNull(s.actor.disabledAt)),
+      );
     if (!recipient) mentions?.unresolved.push(handle);
     else if (recipient.id !== ctx.actor.id && !mentioned.has(recipient.id)) {
       mentioned.add(recipient.id);

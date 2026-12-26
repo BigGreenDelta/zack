@@ -393,6 +393,30 @@ describe("agent to agent", () => {
     expect((await signals(scout.id)).length).toBe(before + 1);
   });
 
+  it("treats a trailing hyphen as punctuation only for unclaimed names", async () => {
+    const channel = "room:punctuation";
+    const short = await agent("pip", leo);
+    const start = await sendRelayMessage(ctx(jp), { channel, body: "Hi" });
+    const post = () =>
+      sendRelayMessage(ctx(jp), { channel, body: "@pip- please" });
+    await post();
+    expect(await signals(short.id)).toHaveLength(1);
+    const read = () => relayBacklog(ctx(short), { since: start.id, channel });
+    expect((await read())[0].mentionFallbacks).toEqual(["pip-"]);
+    const exact = await agent("pip-", leo);
+    await post();
+    expect(await signals(short.id)).toHaveLength(1);
+    expect(await signals(exact.id)).toHaveLength(1);
+    expect((await read())[1].mentionFallbacks).toBeUndefined();
+    await callOp(ctx(leo), "actor.update", {
+      handle: "pip-",
+      newHandle: "peep",
+    });
+    await post();
+    expect(await signals(exact.id)).toHaveLength(2);
+    expect(await signals(short.id)).toHaveLength(1);
+  });
+
   it("links a task and keeps an agent loop from running away", async () => {
     const created = await callOp(ctx(leo), "task.create", {
       title: "Relay testen",

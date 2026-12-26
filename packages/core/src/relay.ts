@@ -16,7 +16,7 @@ import {
 } from "drizzle-orm";
 import { z } from "zod";
 import { mayRead } from "./acl/recipients.ts";
-import { actorHandle } from "./agent-handles.ts";
+import { actorHandle, mentionFallbacks, mentionName } from "./agent-handles.ts";
 import { queueSignal } from "./agent-signals.ts";
 import type { LiveEvent } from "./contract.ts";
 import { resultRows } from "./db/index.ts";
@@ -61,6 +61,7 @@ export const relayRate = { agent: 30, human: 60 } as const;
 
 export type RelayActor = Pick<Actor, "id" | "handle" | "name" | "kind">;
 export type RelayMessage = {
+  mentionFallbacks?: string[];
   id: string;
   channel: string;
   body: string;
@@ -392,13 +393,14 @@ export async function sendRelayMessage(
     const handles = [
       ...new Set(Array.from(body.matchAll(mention), (m) => m[1].toLowerCase())),
     ].slice(0, 10);
+    const free = await mentionFallbacks(ctx.db, handles);
     if (handles.length)
       for (const row of await ctx.db
         .select()
         .from(s.actor)
         .where(
           and(
-            actorHandle(handles),
+            actorHandle(handles.map((name) => mentionName(name, free))),
             isNull(s.actor.disabledAt),
             isNull(s.actor.removedAt),
           ),
@@ -852,7 +854,7 @@ export async function relayBacklog(
     typeof input.since === "string"
       ? await relayTail(ctx, input.since)
       : input.since;
-  return loadMessages(
+  const messages = await loadMessages(
     ctx,
     and(
       visibleTo(ctx.actor.id),
@@ -863,4 +865,14 @@ export async function relayBacklog(
     "asc",
     Math.max(1, Math.min(relayPageLimit, input.limit ?? relayPageLimit)),
   );
+  // Only the server knows if another actor owns the spelling with the hyphen.
+  const names = messages.map((message) =>
+    Array.from(message.body.matchAll(mention), (m) => m[1].toLowerCase()),
+  );
+  const free = await mentionFallbacks(ctx.db, names.flat());
+  messages.forEach((message, i) => {
+    const fallback = names[i].filter((name) => free.has(name));
+    if (fallback.length) message.mentionFallbacks = fallback;
+  });
+  return messages;
 }

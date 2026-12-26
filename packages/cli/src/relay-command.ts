@@ -47,6 +47,7 @@ export type RelayActor = {
   kind: "human" | "agent";
 };
 export type RelayMessage = {
+  mentionFallbacks?: string[];
   id: string;
   channel: string;
   body: string;
@@ -213,7 +214,12 @@ export function shouldAutoReply(message: RelayMessage, me?: RelayActor) {
     : Array.from(
         message.body.matchAll(/(?<![\w@.+-])@([a-z0-9][a-z0-9-]*)(?![\w-])/gi),
         (match) => match[1].toLowerCase(),
-      ).some((name) => name === me.handle || me.aliases?.includes(name));
+      ).some((name) => {
+        const handle = message.mentionFallbacks?.includes(name)
+          ? name.replace(/-+$/, "")
+          : name;
+        return handle === me.handle || me.aliases?.includes(handle);
+      });
   return addressed && Number(message.metadata?.hop ?? 0) < replyHopCap;
 }
 

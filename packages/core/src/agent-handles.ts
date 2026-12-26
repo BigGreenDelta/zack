@@ -13,6 +13,29 @@ export function actorHandle(handle: string | string[]) {
   );
 }
 
+/** A trailing hyphen is punctuation only when the full spelling is free. */
+export async function mentionFallbacks(db: Db, handles: string[]) {
+  const dashed = [...new Set(handles.filter((name) => name.endsWith("-")))];
+  if (!dashed.length) return new Set<string>();
+  const taken = await db
+    .select({ handle: actor.handle })
+    .from(actor)
+    .where(inArray(actor.handle, dashed))
+    .unionAll(
+      db
+        .select({ handle: agentAlias.handle })
+        .from(agentAlias)
+        .where(inArray(agentAlias.handle, dashed)),
+    );
+  const free = new Set(dashed);
+  for (const row of taken) free.delete(row.handle);
+  return free;
+}
+
+export function mentionName(name: string, free: Set<string>) {
+  return free.has(name) ? name.replace(/-+$/, "") : name;
+}
+
 /** Generated handles must skip reservations, even for a deleted agent. */
 export async function handleTaken(db: Db, handle: string) {
   return (

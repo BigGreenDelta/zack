@@ -16,6 +16,12 @@ it("answers an exact room mention by current or reserved handle", () => {
   };
   expect(shouldAutoReply(message, { ...me, aliases: ["robin-"] })).toBe(true);
   expect(shouldAutoReply(message, { ...me, aliases: ["robin"] })).toBe(false);
+  expect(
+    shouldAutoReply(
+      { ...message, mentionFallbacks: ["robin-"] },
+      { ...me, aliases: ["robin"] },
+    ),
+  ).toBe(true);
   expect(shouldAutoReply(message, me)).toBe(false);
   expect(shouldAutoReply({ ...message, body: "Hi @BIRD" }, me)).toBe(true);
 });

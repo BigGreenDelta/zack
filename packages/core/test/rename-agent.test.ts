@@ -75,6 +75,13 @@ it("keeps the token, tasks, history and old mentions across a rename", async () 
   expect(
     await callOp(ctx, "comment.list", { id: task.num, author: "robin" }),
   ).toMatchObject([{ author: "wren", body: "From @robin" }]);
+  const dashed = await callOp(ctx, "comment.add", {
+    id: task.num,
+    text: "@robin- please",
+  });
+  expect(await test.db.select().from(schema.inboxItem)).toContainEqual(
+    expect.objectContaining({ actorId: agent.id, commentId: dashed.id }),
+  );
   const comment = await callOp(ctx, "comment.add", {
     id: task.num,
     text: "Hello @robin and @wren",
@@ -104,7 +111,15 @@ it("reserves aliases for the agent's owner and follows the latest claimant", asy
   ]);
   await expect(
     callOp(admin, "agent.create", { handle: "finch" }),
-  ).rejects.toMatchObject({ code: "conflict" });
+  ).rejects.toMatchObject({
+    code: "conflict",
+    message: expect.stringContaining("remains reserved"),
+  });
+  await expect(
+    callOp(context({ ...owner, language: "de" }), "agent.create", {
+      handle: "finch",
+    }),
+  ).rejects.toThrow("reserviert");
   await expect(
     callOp(admin, "actor.update", { handle: owner.handle, newHandle: "swift" }),
   ).rejects.toMatchObject({ code: "conflict" });
@@ -126,4 +141,17 @@ it("reserves aliases for the agent's owner and follows the latest claimant", asy
   expect(await callOp(mine, "actor.list", { query: "kite" })).toMatchObject([
     { id: first.id, handle: "swift" },
   ]);
+});
+
+it("lets a person reclaim their own agent's handle", async () => {
+  const mine = context(member);
+  await callOp(mine, "agent.create", { handle: "pip" });
+  await callOp(mine, "actor.update", { handle: "pip", newHandle: "pip-bot" });
+  await callOp(mine, "actor.update", {
+    handle: member.handle,
+    newHandle: "pip",
+  });
+  expect(await callOp(mine, "actor.list", { query: "@pip" })).toContainEqual(
+    expect.objectContaining({ id: member.id, handle: "pip" }),
+  );
 });
