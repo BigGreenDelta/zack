@@ -40,6 +40,7 @@ export type Options<Row> = {
   /** Optional fields saved atomically with this editor, e.g. a title. */
   dirty?: () => boolean;
   clashes?: (base: Row, next: Row) => boolean;
+  recover?: (base: Row, mine: string, next: Row) => string | null;
   accept?: (next: Row, keepMine: boolean) => void;
 };
 
@@ -110,7 +111,11 @@ export function useSharedMarkdown<Row>(options: Options<Row>) {
       if (limit || blocked.current || clashes?.(old, next)) return ask(next);
       const mine = text(old) !== text(next) ? pending() : undefined;
       if (mine === undefined) return reconcile(next, true);
-      const merged = manual ? null : mergeMarkdown(text(old), mine, text(next));
+      const merged = manual
+        ? null
+        : (mergeMarkdown(text(old), mine, text(next)) ??
+          current.current.recover?.(old, mine, next) ??
+          null);
       if (merged === null) return ask(next);
       reconcile(next, true, merged);
     },

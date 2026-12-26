@@ -14,7 +14,7 @@ import {
   useSharedMarkdown,
 } from "../wiki/editor/useSharedMarkdown";
 
-import { additions } from "./recovery";
+import { additions, afterDiscard } from "./recovery";
 
 export type Target = OpInput<"draft.get">;
 export type Snapshot = OpOutput<"draft.get">;
@@ -76,6 +76,12 @@ export function useDraft<Row extends Text>({
   const shared = useSharedMarkdown<WithDraft<Row>>({
     ...options,
     value: live,
+    recover: (old, mine, next) =>
+      old.snapshot?.draft &&
+      next.snapshot?.draft === null &&
+      old.snapshot.published === next.snapshot.published
+        ? afterDiscard(text(old), mine, text(next))
+        : null,
     paused: () => !!snapshot?.draft?.clash || !!options.paused?.(),
     text,
     version,
@@ -123,9 +129,17 @@ export function useDraft<Row extends Text>({
   // A paused timer may have fired while someone else resolved the clash.
   const clash = !!snapshot?.draft?.clash;
   const { pending, schedule } = shared;
+  const paused = useRef(clash);
   useEffect(() => {
-    if (!manual && !clash && pending() !== undefined) schedule();
-  }, [manual, clash, pending, schedule]);
+    if (
+      paused.current &&
+      !manual &&
+      !clash &&
+      (pending() !== undefined || options.dirty?.())
+    )
+      schedule();
+    paused.current = clash;
+  }, [manual, clash, pending, schedule, options.dirty]);
   const { status, save } = shared;
   useEffect(() => {
     if (status !== "error" || manual) return;

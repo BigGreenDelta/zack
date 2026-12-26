@@ -127,3 +127,45 @@ it.each(["", "Private\n\n"])(
     );
   },
 );
+
+it("saves an addition on the same line after a remote discard", async () => {
+  vi.useFakeTimers();
+  vi.stubGlobal("document", new EventTarget());
+  vi.stubGlobal("window", new EventTarget());
+  const published = "First\n\nPublication\n";
+  const row = { bodyMd: published, updatedAt: "2026-01-01" };
+  const editor = { state: { doc: { toJSON: () => parseMarkdown(published) } } };
+  const render = () => {
+    refs.index = 0;
+    return useDraft({
+      target: { kind: "page", id: "page" },
+      initial: row,
+      value: row,
+      editor: editor as Editor,
+    });
+  };
+  const draft = {
+    text: "First earlier\n\nDraft",
+    revision: "first",
+    clash: true,
+  };
+  query.data = { published, draft };
+  const second = render();
+  editor.state.doc = {
+    toJSON: () => parseMarkdown("First earlier later\n\nDraft"),
+  };
+  second.schedule(editor as Editor);
+  await vi.advanceTimersByTimeAsync(3000);
+  expect(save).not.toHaveBeenCalled();
+  query.data = { published, draft: null };
+  save.mockResolvedValue({ published, draft: null });
+  render();
+  await vi.advanceTimersByTimeAsync(3000);
+  expect(save).toHaveBeenCalledWith(
+    "draft.save",
+    expect.objectContaining({
+      text: expect.stringMatching(/^First later\n\nPublication\n?$/),
+      revision: null,
+    }),
+  );
+});
