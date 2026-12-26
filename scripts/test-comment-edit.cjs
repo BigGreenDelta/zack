@@ -35,7 +35,7 @@ async function main() {
       await page.locator(".tiptap:focus").waitFor();
       assert.ok(await box.evaluate((el) => el === document.activeElement));
       await page.keyboard.type(" and bring notes");
-      assert.equal(await box.innerText(), text + " and bring notes");
+      assert.equal(await box.textContent(), `${text} and bring notes`);
     };
     await thread.getByRole("button", { name: "Edit", exact: true }).click();
     await edit.fill("Monday at noon");
@@ -65,7 +65,7 @@ async function main() {
       await button(name).focus();
       await page.keyboard.press("Escape");
       await stay.click();
-      assert.match(await edit.innerText(), /Monday at noon/);
+      assert.match(await edit.textContent(), /Monday at noon/);
     }
     await page
       .getByRole("dialog")
@@ -73,12 +73,12 @@ async function main() {
       .first()
       .click();
     await stay.click();
-    assert.match(await composer.innerText(), /New reply/);
+    assert.match(await composer.textContent(), /New reply/);
 
     await op("comment.add", { id, text: "Another note" });
     await op("comment.delete", { id: comment.id });
     await thread.getByText(/no longer in the thread/).waitFor();
-    assert.match(await edit.innerText(), /Monday at noon/);
+    assert.match(await edit.textContent(), /Monday at noon/);
     const other = thread.getByRole("button", { name: "Edit", exact: true });
     page.once("dialog", (dialog) => dialog.accept());
     await other.click();
