@@ -972,6 +972,7 @@ function DocView({
           ) : (
             <Textarea
               ref={titleRef}
+              data-draft-title=""
               bare
               rows={1}
               value={title}

@@ -8,6 +8,7 @@ import { IconAgent, IconMore, IconTrash } from "../ui/icons";
 import { Menu } from "../ui/Menu";
 import { toast, undoToast } from "../ui/Toast";
 import { Field } from "../wiki/SuggestionDiff";
+import { publishShortcut } from "./shortcut";
 import type { Snapshot, useDraft } from "./useDraft";
 
 type State = ReturnType<typeof useDraft>["draft"];
@@ -74,12 +75,7 @@ export function DraftBar({
     const root = slot.current?.parentElement;
     if (!root) return;
     const key = (event: KeyboardEvent) => {
-      if (
-        event.key !== "Enter" ||
-        !(event.ctrlKey || event.metaKey) ||
-        event.isComposing
-      )
-        return;
+      if (!publishShortcut(event, editor?.view.dom)) return;
       event.preventDefault();
       event.stopPropagation();
       if (!event.repeat) void publish();
