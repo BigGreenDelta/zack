@@ -9,6 +9,8 @@ function literalMarkers(token: Token) {
   const { tokens } = token as Tokens.Paragraph;
   const text = tokens
     .map(({ type, raw }, i) => {
+      if (type === "link" && /^<[^\s<>:@]+@[^\s<>]+>$/.test(raw))
+        return `\\${raw}`;
       if (
         type === "strong" &&
         raw.startsWith("__") &&
@@ -26,7 +28,7 @@ function literalMarkers(token: Token) {
 /** Keep the raw lines for spacing. Never run the HTML renderer. */
 export function markdownBlocks(source: string) {
   let tokens = reader.lexer(source);
-  if (/__\.|\s`|`\s/.test(source)) {
+  if (/__\.|\s`|`\s|<[^\s<>:@]+@/.test(source)) {
     const protectedSource = tokens.map(literalMarkers).join("");
     if (protectedSource !== source) {
       source = protectedSource;

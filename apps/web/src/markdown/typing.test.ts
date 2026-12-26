@@ -1,6 +1,7 @@
 import { Editor } from "@tiptap/core";
 import { markdownText } from "@zack/core/markdown-text";
 import { expect, it } from "vitest";
+import { textOf } from "../wiki/editor/nodes";
 import { commentBody, commentExtensions } from "./comment";
 import { storedDocument } from "./document";
 
@@ -34,6 +35,44 @@ function type(text: string) {
 }
 
 it.each([
+  "First line\nsecond line",
+  "Hallo,\n\nGruesse",
+  "Use Array<string> here, a==b",
+  "See README.md",
+  "run install.sh then app.py",
+  "write to anna@example.org",
+  "~5 min or ~10 min",
+  "Viele Gruesse\nAnna\n--\nAnna Muster",
+  "Notizen\n=====",
+  "24. Dezember geht nicht, lieber 3. Januar",
+  "2026. Plan",
+  "5*3*2",
+  "@anna and Z-12",
+  "From: Anna <anna@example.org>",
+  "cost $5 | 3 | 4",
+  "Привет, Анна!",
+  "👍🏽 and 👨‍👩‍👧",
+])("stores typed lines byte for byte: %j", (text) => {
+  expect(commentBody(type(text))).toBe(text);
+});
+
+it("keeps a typed horizontal rule separate from the preceding text", () => {
+  const doc = type("Teil eins\n---");
+  expect(doc.content?.[1].type).toBe("horizontalRule");
+  expect(commentBody(doc)).toBe("Teil eins\n\n---");
+});
+
+it.each([
+  "src/*.ts test/*.ts",
+  "PATH=~/bin:~/go/bin",
+  "if (a==b && c==d)",
+  "C:\\Users\\me\\.ssh",
+])("reads back ambiguous punctuation in %s", (text) => {
+  const stored = commentBody(type(text));
+  expect(storedDocument(stored).content?.map(textOf).join("\n")).toBe(text);
+});
+
+it.each([
   "https://en.wikipedia.example/wiki/Foo_(bar)",
   "https://example.org/~anna/x",
   "https://example.org/_next/image",
@@ -41,6 +80,11 @@ it.each([
   "https://example.org/a==b",
   "https://example.org/a[b]c",
   "https://example.org/[a](b)",
+  "https://example.org/a*b",
+  "https://example.org/x_(y)",
+  "https://example.org/a_b?x=1&y=2 ok",
+  "see https://example.org/a_b and Array<string>",
+  "(https://example.org/x)",
   "https://example.org/x ~5 min or ~10 min, a==b, List<int>",
   "look at https://example.org/x\nthen run foo<T> and *.ts",
   "www.example.org ok",
