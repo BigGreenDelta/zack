@@ -13,6 +13,12 @@ function items(markdown: string) {
   const duplicate = new Set<string>();
   let ambiguous = false;
   function visit(node: JSONContent, parents: string[] = []) {
+    // A marker in code and a quoted task can cancel out in the count.
+    if (
+      node.type === "codeBlock" &&
+      node.content?.some((part) => part.text?.match(marker))
+    )
+      ambiguous = true;
     if (node.type === "heading") {
       headings.length = node.attrs?.level - 1;
       headings.push(node);

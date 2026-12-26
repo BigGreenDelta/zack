@@ -49,3 +49,10 @@ it("ticks the same label in the right section only", () => {
   const next = published.replace("[ ]", "[x]");
   expect(publishChecks(published, published, next)).toBe(next);
 });
+
+it("never pairs an example in code with a task inside a quote", () => {
+  const published = "~~~\n- [ ] Backup\n~~~\n\n> - [ ] Deploy";
+  expect(
+    publishChecks(published, "- [ ] Backup", "- [x] Backup"),
+  ).toBeUndefined();
+});
