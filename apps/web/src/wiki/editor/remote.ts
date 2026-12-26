@@ -237,6 +237,30 @@ export function applyBlocks(tr: Transaction, next: Node) {
     positions.push(offset + before.content.size);
     // Work backwards so all positions are still in the old document.
     for (const { from, to, start, end } of ranges.reverse()) {
+      // Discard can remove additions from several adjacent paragraphs.
+      // Keep their edges mapped until the writers announce the new version.
+      if (!offset && to - from > 1 && to - from === end - start) {
+        const kept = after.children.slice(start, end);
+        if (
+          kept.every((node, i) => {
+            const old = before.child(from + i);
+            return (
+              node.isTextblock &&
+              old.sameMarkup(node) &&
+              node.content.size > 0 &&
+              node.content.size < old.content.size &&
+              old.cut(0, node.content.size).eq(node)
+            );
+          })
+        ) {
+          for (let i = to - 1; i >= from; i--)
+            tr.delete(
+              positions[i] + 1 + kept[i - from].content.size,
+              positions[i + 1] - 1,
+            );
+          continue;
+        }
+      }
       if (to === from + 1 && end === start + 1) {
         const list = before.child(from);
         const updated = after.child(start);

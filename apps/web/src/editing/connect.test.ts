@@ -113,6 +113,28 @@ it.each(["publish", "discard"])(
   },
 );
 
+it("keeps the other writer locked when discard trims adjacent paragraphs", async () => {
+  const { editor, base, writer, badge, session } = page(
+    "Top draft\n\nMiddle draft\n\nEnd",
+  );
+  base.updatedAt = "draft:one";
+  session.saved();
+  writer("draft:one");
+  expect(badge()).toMatchObject({ pos: 11, locked: true });
+  const bodyMd = "Top\n\nMiddle\n\nEnd";
+  const next = editor.schema.nodeFromJSON(parseMarkdown(bodyMd));
+  const tr = remoteTransaction(editor.state, next, false);
+  if (!tr) throw new Error("Discard deferred");
+  editor.view.dispatch(tr);
+  Object.assign(base, { bodyMd, updatedAt: "published" });
+  await Promise.resolve();
+  // The writer has not yet announced the return to the published row.
+  expect(badge()).toMatchObject({ pos: 5, locked: true });
+  editor.view.dispatch(editor.state.tr.insertText("x", 6));
+  expect(editor.state.doc.eq(next)).toBe(true);
+  session.close();
+});
+
 it("keeps the lock across both orders of autosave and maps edits above it", () => {
   const { editor, writer, base, session, badge } = page();
   const type = (pos: number) =>
