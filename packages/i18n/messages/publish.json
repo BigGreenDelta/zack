@@ -64,6 +64,10 @@
     "en": "Edit access ended. Copy your unsaved text before leaving.",
     "de": "Du kannst nicht mehr bearbeiten. Kopiere deinen ungespeicherten Text, bevor du die Seite verlässt."
   },
+  "publish.textStatus": {
+    "en": "Text still in draft: {names} since {time}",
+    "de": "Text noch im Entwurf: {names} seit {time}"
+  },
   "publish.status": {
     "en": "Still in draft: changes by {names} since {time}",
     "de": "Noch im Entwurf: Änderungen von {names} seit {time}"

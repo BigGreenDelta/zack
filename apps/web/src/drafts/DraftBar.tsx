@@ -183,7 +183,7 @@ export function DraftBar({
     }, false);
   const status =
     draft &&
-    t("publish.status", {
+    t(target.kind === "task" ? "publish.textStatus" : "publish.status", {
       names: names(draft),
       time:
         format.dayMonthYear(draft.since) === format.dayMonthYear(Date.now())
@@ -197,9 +197,21 @@ export function DraftBar({
   return (
     <div
       ref={slot}
-      className="@container sticky top-0 z-10 pointer-events-none"
+      className={
+        target.kind === "task"
+          ? "@container pointer-events-none"
+          : "@container sticky top-0 z-10 pointer-events-none"
+      }
     >
-      <div className="h-[102px] @[600px]:h-14 pt-1.5">
+      <div
+        className={
+          target.kind === "task"
+            ? draft
+              ? "pt-2"
+              : "hidden"
+            : "h-[102px] @[600px]:h-14 pt-1.5"
+        }
+      >
         {draft && (
           <div className="pointer-events-auto flex flex-col gap-1.5 rounded-[16px] bg-bg p-2 text-meta shadow-float @[600px]:flex-row @[600px]:items-center">
             <div className="flex min-w-0 flex-1 items-center gap-2 pl-1.5">
@@ -276,7 +288,7 @@ export function DraftBar({
       {draft?.clash && (
         <p
           role="alert"
-          className="pointer-events-auto bg-bg px-3 py-2 text-meta text-glut"
+          className="pointer-events-auto mt-1.5 rounded-[16px] bg-bg px-3 py-2 text-meta text-glut shadow-float"
         >
           {t("publish.clash")}
         </p>

@@ -1,0 +1,40 @@
+.task-description .wiki-frame {
+  --handle-room: 23px;
+}
+.task-description .wiki-handle {
+  visibility: var(--handle-visibility, visible);
+  padding-right: 1px;
+}
+.task-description .wiki-handle > button:first-child {
+  display: none;
+}
+.task-description .wiki-image-handle {
+  right: 4px;
+}
+.task-description [role="toolbar"] {
+  max-width: min(320px, calc(100vw - 48px));
+  overflow-x: auto;
+}
+.task-description .wiki-prose {
+  min-height: 1lh;
+}
+/* Share the handle gutter without changing the width of the text. */
+.task-editor [data-block] {
+  right: calc(100% + 2px);
+  flex-direction: column;
+}
+.task-editor [data-block] > span:not([data-typing], [data-locked]) {
+  padding: 0;
+  line-height: 12px;
+}
+.task-editor [data-block] > span + span:not([data-locked]) {
+  margin: -4px 0 0;
+}
+.task-editor [data-locked] {
+  right: 0;
+  bottom: -6px;
+}
+/* Floating link and table controls also need to sit above the draft bar. */
+.task-description .wiki-frame :has(> .glass-float) {
+  z-index: 2;
+}

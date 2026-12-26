@@ -23,6 +23,10 @@ export type SaveStatus =
 
 export type Options<Row> = {
   editor: Editor | null;
+  format?: {
+    parse: typeof parseMarkdown;
+    write: (source: string, doc: Editor["state"]["doc"]) => string;
+  };
   initial: Row;
   value: Row;
   text: (row: Row) => string;
@@ -56,6 +60,9 @@ export function useSharedMarkdown<Row>(options: Options<Row>) {
   const current = useRef(options);
   current.current = options;
   const base = useRef(initial);
+  // A successful write advances the guard, but the editor still contains
+  // the blocks built from the last text actually applied to it.
+  const origin = useRef(options.text(initial));
   const latestDoc = useRef<Editor["state"]["doc"] | null>(null);
   const saved = useRef<string | null>(null);
   // Unchanged ProseMirror nodes retain their identity across edits. Track
@@ -93,6 +100,9 @@ export function useSharedMarkdown<Row>(options: Options<Row>) {
   const again = useRef(false);
 
   const currentMarkdown = useCallback(() => {
+    const { format } = current.current;
+    if (format && latestDoc.current)
+      return format.write(origin.current, latestDoc.current);
     const doc = latestDoc.current;
     return doc
       ? serializeMarkdown(doc.toJSON(), {
@@ -108,7 +118,9 @@ export function useSharedMarkdown<Row>(options: Options<Row>) {
         waiting.current?.source ??
         current.current.text(base.current);
       const normalized = draft.current?.normalized ?? saved.current;
-      return original === normalized || !latestDoc.current
+      return current.current.format ||
+        original === normalized ||
+        !latestDoc.current
         ? markdown
         : writeBack(original, latestDoc.current.toJSON(), normalized, markdown);
     },
@@ -141,7 +153,13 @@ export function useSharedMarkdown<Row>(options: Options<Row>) {
         const line = editor.state.selection.$head.parent;
         const open = line === opened.current;
         const show = (original?: string) =>
-          applyMarkdown(editor, merged ?? text(next), keepMine, original);
+          applyMarkdown(
+            editor,
+            merged ?? text(next),
+            keepMine,
+            original,
+            current.current.format?.parse,
+          );
         // Preserve the space across edits elsewhere. If this line changed,
         // a reader can follow its replacement once the space is saved.
         const deferred = show(open ? undefined : previous) === null;
@@ -152,6 +170,7 @@ export function useSharedMarkdown<Row>(options: Options<Row>) {
           waiting.current = { row: next, source: previous };
           return;
         }
+        origin.current = merged ?? text(next);
         latestDoc.current = editor.state.doc;
         rememberBlanks(editor, merged ?? text(next));
         draft.current =
@@ -171,7 +190,9 @@ export function useSharedMarkdown<Row>(options: Options<Row>) {
       recovery.current = null;
       base.current = next;
       saved.current = local
-        ? serializeMarkdown(parseMarkdown(text(next)))
+        ? current.current.format
+          ? text(next)
+          : serializeMarkdown(parseMarkdown(text(next)))
         : currentMarkdown();
     },
     [currentMarkdown, rememberBlanks],

@@ -415,3 +415,35 @@ it("does not let a saved empty task turn into a bullet when the list is extended
   expect(page.base.current).toContain("- [ ] typed");
   expect(page.base.current).toContain("- z");
 });
+
+it("writes against the last applied source across consecutive saves", async () => {
+  vi.stubGlobal("document", new EventTarget());
+  vi.stubGlobal("window", new EventTarget());
+  const { editor, dispatch } = editing("First");
+  const sources = new Set<string>();
+  const page = useSharedMarkdown<string>({
+    editor,
+    initial: "First",
+    value: "First",
+    text: String,
+    version: String,
+    format: {
+      parse: parseMarkdown,
+      write(source, doc) {
+        sources.add(source);
+        return doc.textContent;
+      },
+    },
+    write: async (old, body) => ({ saved: body ?? old }),
+  });
+  for (const key of ["a", "b"]) {
+    dispatch(editor.state.tr.insertText(key));
+    page.schedule(editor);
+    expect(await page.settle()).toBe(true);
+  }
+  expect(page.base.current).toBe("Firstab");
+  expect([...sources]).toEqual(["First"]);
+  page.reset("Replacement");
+  expect(page.currentMarkdown()).toBe("Replacement");
+  expect([...sources]).toEqual(["First", "Replacement"]);
+});

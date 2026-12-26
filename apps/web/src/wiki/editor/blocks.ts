@@ -1,6 +1,6 @@
 import type { ChainedCommands, Editor } from "@tiptap/core";
 import type { Node as PmNode } from "@tiptap/pm/model";
-import type { Transaction } from "@tiptap/pm/state";
+import { Selection, type Transaction } from "@tiptap/pm/state";
 import type { Translate } from "../../i18n";
 
 /** A block type people can turn text into ("Umwandeln in"). */
@@ -150,3 +150,20 @@ export function blockBoundary(doc: PmNode, pos: number) {
  */
 export const mapThrough = (pos: number, transactions: readonly Transaction[]) =>
   transactions.reduce((at, tr) => tr.mapping.map(at, 1), pos);
+
+// Immediately after focus, ProseMirror treats a native move to the start
+// as a browser reset. Record a deliberate Home in the editor state first.
+export function firstLineHome(
+  view: Pick<Editor["view"], "state" | "endOfTextblock" | "dispatch">,
+) {
+  const { state } = view;
+  const first = Selection.atStart(state.doc);
+  if (
+    !state.selection.empty ||
+    first.from !== state.selection.$head.start() ||
+    !view.endOfTextblock("up")
+  )
+    return false;
+  view.dispatch(state.tr.setSelection(first).scrollIntoView());
+  return true;
+}

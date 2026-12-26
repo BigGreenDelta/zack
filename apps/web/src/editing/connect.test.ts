@@ -1,6 +1,8 @@
 import { Editor } from "@tiptap/core";
 import { Plugin, TextSelection } from "@tiptap/pm/state";
 import { afterEach, expect, it, vi } from "vitest";
+import { commentExtensions } from "../markdown/comment";
+import { descriptionFormat } from "../markdown/description";
 import { documentExtensions, parseMarkdown } from "../wiki/editor/extensions";
 import { remoteTransaction } from "../wiki/editor/remote";
 import { connect, type Location } from "./connect";
@@ -29,13 +31,14 @@ afterEach(() => {
   Stream.all = [];
 });
 
-function page(bodyMd = "Top\n\nMiddle\n\nEnd") {
+function page(bodyMd = "Top\n\nMiddle\n\nEnd", kind: "doc" | "task" = "doc") {
   vi.useFakeTimers();
   const base = { updatedAt: "1", bodyMd };
+  const parse = kind === "task" ? descriptionFormat.parse : parseMarkdown;
   const editor = new Editor({
     element: null,
-    extensions: documentExtensions(),
-    content: parseMarkdown(base.bodyMd),
+    extensions: kind === "task" ? commentExtensions() : documentExtensions(),
+    content: parse(base.bodyMd),
   });
   const tab = Object.assign(new EventTarget(), {
     hidden: false,
@@ -49,7 +52,7 @@ function page(bodyMd = "Top\n\nMiddle\n\nEnd") {
   const draft = vi.fn();
   const session = connect(
     editor,
-    "doc",
+    kind,
     "page",
     () => base,
     (p) => {
@@ -66,6 +69,7 @@ function page(bodyMd = "Top\n\nMiddle\n\nEnd") {
   }
   return {
     editor,
+    parse,
     base,
     writer,
     session,
@@ -76,20 +80,29 @@ function page(bodyMd = "Top\n\nMiddle\n\nEnd") {
   };
 }
 
-it.each(["publish", "discard"])(
-  "keeps the first key locked through draft creation and %s",
-  async (action) => {
-    const { editor, base, writer, badge, session } = page();
+it.each([
+  ["doc", "publish"],
+  ["doc", "discard"],
+  ["task", "done"],
+  ["task", "discard"],
+] as const)(
+  "%s keeps the first key locked through draft creation and %s",
+  async (kind, action) => {
+    const { editor, base, writer, badge, session, parse } = page(
+      undefined,
+      kind,
+    );
     const published = base.bodyMd;
     const draft = published.replace("Middle", "Middle!");
+    const pos = kind === "task" ? 7 : 5;
     const blocked = () => {
-      expect(badge()).toMatchObject({ id: "a", pos: 5, locked: true });
+      expect(badge()).toMatchObject({ id: "a", pos, locked: true });
       const { doc, tr } = editor.state;
-      editor.view.dispatch(tr.insertText("x", 6));
+      editor.view.dispatch(tr.insertText("x", pos + 1));
       expect(editor.state.doc.eq(doc)).toBe(true);
     };
     const display = async (bodyMd: string, updatedAt: string) => {
-      const next = editor.schema.nodeFromJSON(parseMarkdown(bodyMd));
+      const next = editor.schema.nodeFromJSON(parse(bodyMd));
       const tr = remoteTransaction(editor.state, next, false);
       if (tr?.docChanged) editor.view.dispatch(tr);
       Object.assign(base, { bodyMd, updatedAt });
@@ -104,7 +117,7 @@ it.each(["publish", "discard"])(
     await display(draft, "draft:one");
     vi.advanceTimersByTime(2100);
     blocked();
-    const publish = action === "publish";
+    const publish = action !== "discard";
     await display(publish ? draft : published, publish ? "2" : "1");
     writer(base.updatedAt);
     vi.advanceTimersByTime(2100);
@@ -112,6 +125,57 @@ it.each(["publish", "discard"])(
     session.close();
   },
 );
+
+it("protects the only line of an empty description before its first save", async () => {
+  const { editor, writer, badge, base, session, parse } = page("", "task");
+  writer("1", 0);
+  expect(badge()).toMatchObject({ pos: 0, locked: true });
+  editor.view.dispatch(editor.state.tr.insertText("x", 1));
+  expect(editor.state.doc.textContent).toBe("");
+  const next = editor.schema.nodeFromJSON(parse("W"));
+  const tr = remoteTransaction(editor.state, next, false);
+  if (!tr) throw new Error("First save deferred");
+  editor.view.dispatch(tr);
+  Object.assign(base, { bodyMd: "W", updatedAt: "draft:one" });
+  await Promise.resolve();
+  expect(badge()).toMatchObject({ pos: 0, locked: true });
+  writer("draft:one", 0);
+  expect(badge()).toMatchObject({ pos: 0, locked: true });
+  session.close();
+});
+
+it("locks a whole task list and tracks the next paragraph through a removal", async () => {
+  const source = "* First\n* Remove\n* _Last_\n\nNotes";
+  const { editor, base, writer, badge, session, parse } = page(source, "task");
+  writer("1", 0);
+  expect(badge()).toMatchObject({ pos: 0, locked: true });
+  const { doc } = editor.state;
+  const list = doc.child(0);
+  for (const at of [3, list.nodeSize - 3])
+    editor.view.dispatch(editor.state.tr.insertText("x", at));
+  expect(editor.state.doc.eq(doc)).toBe(true);
+
+  writer("1", 1);
+  const item = 1 + list.child(0).nodeSize;
+  editor.view.dispatch(
+    editor.state.tr.delete(item, item + list.child(1).nodeSize),
+  );
+  const saved = descriptionFormat.write(source, editor.state.doc);
+  expect(saved).toBe("* First\n* _Last_\n\nNotes");
+  const incoming = `${saved} by a peer`;
+  const next = editor.schema.nodeFromJSON(parse(incoming));
+  const tr = remoteTransaction(editor.state, next, false);
+  if (!tr) throw new Error("Peer edit deferred");
+  editor.view.dispatch(tr);
+  Object.assign(base, { bodyMd: incoming, updatedAt: "draft:two" });
+  await Promise.resolve();
+  const pos = next.content.size - next.child(next.childCount - 1).nodeSize;
+  expect(badge()).toMatchObject({ pos, locked: true });
+  writer("draft:two", 1);
+  editor.view.dispatch(editor.state.tr.insertText("x", pos + 1));
+  expect(editor.state.doc.eq(next)).toBe(true);
+  session.close();
+});
 
 it("keeps the other writer locked when discard trims adjacent paragraphs", async () => {
   const { editor, base, writer, badge, session } = page(

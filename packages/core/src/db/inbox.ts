@@ -15,6 +15,10 @@ export function visibleInboxItems(includeIdeas = false) {
     sql`(${s.inboxItem.meta}->>'kind' is distinct from 'text_draft' or exists (select 1 from ${textDraft} where ${textDraft.id} = ${s.inboxItem.id} and ${textDraft.changedBy} = ${s.inboxItem.actorId}))`,
     or(
       eq(s.inboxItem.kind, "request"),
+      and(
+        eq(s.task.status, "done"),
+        sql`${s.inboxItem.meta}->>'kind' = 'text_draft'`,
+      ),
       isNull(s.task.id),
       inArray(s.inboxItem.kind, [
         "time_reminder",

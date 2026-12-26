@@ -251,6 +251,10 @@ const known: Known[] = [
     /^Only drafts and tasks in review can be rejected/,
     "errors.notAwaitingApprovalReject",
   ],
+  [
+    /^Unpublished text conflicts with the published description of (Z-\d+)\./,
+    (m, t) => t("errors.taskDraftConflict", { task: m[1] }),
+  ],
   [/^Use task\.approve/, "errors.useApproval"],
   [/^Reopen the task before changing its weight/, "errors.reopenBeforeBig"],
   [/^Only the workspace owner can lower the weight/, "errors.ownerLowersBig"],
