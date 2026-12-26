@@ -9049,6 +9049,14 @@ pub fn desktop_wiki_memory_when_to_use_in<T0: std::fmt::Display>(l: Lang, v_desc
 pub fn desktop_wiki_memory_when_to_use<T0: std::fmt::Display>(v_description: T0) -> String { desktop_wiki_memory_when_to_use_in(lang(), v_description) }
 pub fn desktop_wiki_memory_workspace_intervals_in(l: Lang) -> &'static str { match l { Lang::En => "Workspace-wide review intervals", Lang::De => "Fristen für den ganzen Arbeitsbereich" } }
 pub fn desktop_wiki_memory_workspace_intervals() -> &'static str { desktop_wiki_memory_workspace_intervals_in(lang()) }
+#[allow(unused_variables)]
+pub fn editing_here_in<T0: std::fmt::Display>(l: Lang, v_name: T0) -> String { match l { Lang::En => [v_name.to_string(), " is here".to_string()].concat(), Lang::De => [v_name.to_string(), " ist hier".to_string()].concat() } }
+pub fn editing_here<T0: std::fmt::Display>(v_name: T0) -> String { editing_here_in(lang(), v_name) }
+pub fn editing_locked_in(l: Lang) -> &'static str { match l { Lang::En => "This block is locked while someone else is typing.", Lang::De => "Dieser Block ist gesperrt, solange jemand anderes tippt." } }
+pub fn editing_locked() -> &'static str { editing_locked_in(lang()) }
+#[allow(unused_variables)]
+pub fn editing_typing_in<T0: std::fmt::Display>(l: Lang, v_name: T0) -> String { match l { Lang::En => [v_name.to_string(), " is typing".to_string()].concat(), Lang::De => [v_name.to_string(), " tippt gerade".to_string()].concat() } }
+pub fn editing_typing<T0: std::fmt::Display>(v_name: T0) -> String { editing_typing_in(lang(), v_name) }
 pub fn errors_account_disabled_in(l: Lang) -> &'static str { match l { Lang::En => "Your access is disabled. Ask the owner.", Lang::De => "Dein Zugang ist deaktiviert. Frag den Inhaber." } }
 pub fn errors_account_disabled() -> &'static str { errors_account_disabled_in(lang()) }
 pub fn errors_address_removed_in(l: Lang) -> &'static str { match l { Lang::En => "That address was removed. Restore the person in History first.", Lang::De => "Diese Adresse wurde entfernt. Hol die Person zuerst im Verlauf zurück." } }

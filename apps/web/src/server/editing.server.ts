@@ -48,8 +48,9 @@ export async function editing(request: Request): Promise<Response> {
       ? actor.id
       : null;
   };
-  const viewer = await identify();
-  if (!viewer) return empty(401);
+  const who = await identify();
+  if (!who) return empty(401);
+  const viewer = who;
   // A shared limit across the person's tabs, even with invented tab ids.
   const count = counts.get(viewer) ?? 0;
   if (count >= 20) return empty(429);
