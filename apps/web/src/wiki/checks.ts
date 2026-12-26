@@ -3,27 +3,44 @@ import { parseMarkdown } from "./editor/extensions";
 
 const marker = /^([ \t]*[-+*][ \t]+\[)([ xX])\][ \t]+(.+)$/gm;
 
-/** Match only actual task items. A line in a code fence can look identical. */
+/** Pair raw markers with parsed tasks. Code fences and quoted lists can
+ * make that ambiguous. A heading or a parent task is part of the identity. */
 function items(markdown: string) {
   const lines = [...markdown.matchAll(marker)];
-  const checked: boolean[] = [];
-  function visit(node: JSONContent) {
-    if (node.type === "taskItem") checked.push(!!node.attrs?.checked);
-    node.content?.forEach(visit);
+  const headings: JSONContent[] = [];
+  const keys: string[] = [];
+  const unique = new Set<string>();
+  const duplicate = new Set<string>();
+  let ambiguous = false;
+  function visit(node: JSONContent, parents: string[] = []) {
+    if (node.type === "heading") {
+      headings.length = node.attrs?.level - 1;
+      headings.push(node);
+    }
+    if (node.type === "taskItem") {
+      const line = lines[keys.length];
+      if (!line || !!node.attrs?.checked !== (line[2] !== " ")) {
+        ambiguous = true;
+        return;
+      }
+      parents = [...parents, line[3].trim()];
+      const key = JSON.stringify([headings, parents]);
+      if (unique.has(key)) duplicate.add(key);
+      unique.add(key);
+      keys.push(key);
+    }
+    for (const child of node.content ?? []) visit(child, parents);
   }
   visit(parseMarkdown(markdown));
-  if (checked.length !== lines.length) return;
-  const unique = new Map<string, boolean | null>();
-  for (const [i, line] of lines.entries()) {
-    if (checked[i] !== (line[2] !== " ")) return;
-    const key = line[3].trim();
-    unique.set(key, unique.has(key) ? null : checked[i]);
-  }
-  return unique;
+  if (ambiguous || keys.length !== lines.length) return;
+  return keys.map((key, i) => ({
+    key: duplicate.has(key) ? null : key,
+    checked: lines[i][2] !== " ",
+  }));
 }
 
-/** Carry only a changed tick across to a matching published item. New,
- * renamed and ambiguous items stay with the rest of the draft. */
+/** A reused label after an insertion or a move may be a different task.
+ * Only publish if it still occupies the same place in all three lists. */
 export function publishChecks(
   published: string,
   before: string,
@@ -35,12 +52,22 @@ export function publishChecks(
   const old = published === before ? live : items(before);
   const next = items(after);
   if (!live || !old || !next) return;
-  const result = published.replace(marker, (line, prefix, _, label: string) => {
-    const key = label.trim();
-    const tick = next.get(key);
-    if (tick == null || old.get(key) !== !tick || live.get(key) !== !tick)
+  let i = 0;
+  const result = published.replace(marker, (line, prefix) => {
+    const item = live[i];
+    const previous = old[i];
+    const changed = next[i++];
+    if (
+      !item.key ||
+      item.key !== previous?.key ||
+      item.key !== changed?.key ||
+      item.checked !== previous.checked ||
+      item.checked === changed.checked
+    )
       return line;
-    return prefix + (tick ? "x" : " ") + line.slice(prefix.length + 1);
+    return (
+      prefix + (changed.checked ? "x" : " ") + line.slice(prefix.length + 1)
+    );
   });
   return result === published ? undefined : result;
 }
