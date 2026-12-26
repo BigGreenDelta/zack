@@ -1,4 +1,6 @@
 {
+  "publish.rulesVersion": { "en": "Agents still get the version from {date}.", "de": "Agents erhalten weiterhin die Fassung vom {date}." },
+  "publish.noRules": { "en": "Agents have no published rules yet.", "de": "Für Agents sind noch keine Regeln veröffentlicht." },
   "publish.historyTask": { "en": "published the description of {ref}", "de": "hat die Beschreibung von {ref} veröffentlicht" },
   "publish.historyPage": { "en": "published {title}", "de": "hat {title} veröffentlicht" },
   "publish.missing": { "en": "This page is no longer available.", "de": "Diese Seite ist nicht mehr verfügbar." },

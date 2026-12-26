@@ -188,7 +188,7 @@ export interface Zack {
     /** As owner, set an action category to self, approval or never. */
     "action-policy"(input: { /** Actor handle. */ "agent": string; "actionKind": "move-money" | "send-external" | "delete" | "other" | "run-task"; "mode": "self" | "approval" | "never"; }): Promise<{ "agent": string; "actionPolicy": { "move-money"?: undefined | "never" | "self" | "approval"; "send-external"?: undefined | "never" | "self" | "approval"; "delete"?: undefined | "never" | "self" | "approval"; "other"?: undefined | "never" | "self" | "approval"; "run-task"?: undefined | "never" | "self" | "approval"; }; }>;
     /** Workspace owner only, in the signed-in app. Show the workspace's own rules for agents, or change them with text. Every agent reads them with its manual. */
-    rules(input?: { /** Plain text or Markdown, at most 4000 characters. Empty for no rules. */ "text"?: string; /** The rules as you read them before the change. Refused with a conflict if they are different by now. */ "replaces"?: string; }): Promise<{ "text": string; }>;
+    rules(input?: { /** Plain text or Markdown, at most 4000 characters. Empty for no rules. */ "text"?: string; /** The rules as you read them before the change. Refused with a conflict if they are different by now. */ "replaces"?: string; }): Promise<{ "text": string; "publishedAt": string; }>;
   };
   readonly token: {
     /** Mint a token and show it once. */

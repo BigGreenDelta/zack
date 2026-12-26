@@ -338,7 +338,12 @@ it("merges incoming changes and requires a current resolution on overlapping tex
 it("keeps agent rules owner-only and out of the manual until publication", async () => {
   const target = { kind: "rules" as const };
   await callOp(as(owner), "agent.rules", { text: "Existing" });
+  const date = async () =>
+    (await callOp(as(owner), "agent.rules", {})).publishedAt;
+  const before = await date();
+  expect(before).toBeTruthy();
   const draft = await start(target, "Unseen", "Existing");
+  expect(await date()).toBe(before);
   expect(
     await readAs(as(person), (db) =>
       db.select().from(textDraft).where(eq(textDraft.id, draft.id)),
@@ -363,6 +368,7 @@ it("keeps agent rules owner-only and out of the manual until publication", async
   expect((await callOp(as(agent), "prime", {})).workspaceRules).toContain(
     "Unseen",
   );
+  expect(await date()).not.toBe(before);
   const [entry] = await callOp(as(owner), "history.list", {
     entity: "workspace_settings",
   });

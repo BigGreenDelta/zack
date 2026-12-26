@@ -10639,12 +10639,17 @@ pub fn publish_keep_in(l: Lang) -> &'static str { match l { Lang::En => "Keep dr
 pub fn publish_keep() -> &'static str { publish_keep_in(lang()) }
 pub fn publish_missing_in(l: Lang) -> &'static str { match l { Lang::En => "This page is no longer available.", Lang::De => "Diese Seite ist nicht mehr verfügbar." } }
 pub fn publish_missing() -> &'static str { publish_missing_in(lang()) }
+pub fn publish_no_rules_in(l: Lang) -> &'static str { match l { Lang::En => "Agents have no published rules yet.", Lang::De => "Für Agents sind noch keine Regeln veröffentlicht." } }
+pub fn publish_no_rules() -> &'static str { publish_no_rules_in(lang()) }
 pub fn publish_publish_in(l: Lang) -> &'static str { match l { Lang::En => "Publish", Lang::De => "Veröffentlichen" } }
 pub fn publish_publish() -> &'static str { publish_publish_in(lang()) }
 pub fn publish_published_in(l: Lang) -> &'static str { match l { Lang::En => "Published", Lang::De => "Veröffentlicht" } }
 pub fn publish_published() -> &'static str { publish_published_in(lang()) }
 pub fn publish_revoked_in(l: Lang) -> &'static str { match l { Lang::En => "Edit access ended. Copy your unsaved text before leaving.", Lang::De => "Du kannst nicht mehr bearbeiten. Kopiere deinen ungespeicherten Text, bevor du die Seite verlässt." } }
 pub fn publish_revoked() -> &'static str { publish_revoked_in(lang()) }
+#[allow(unused_variables)]
+pub fn publish_rules_version_in<T0: std::fmt::Display>(l: Lang, v_date: T0) -> String { match l { Lang::En => ["Agents still get the version from ".to_string(), v_date.to_string(), ".".to_string()].concat(), Lang::De => ["Agents erhalten weiterhin die Fassung vom ".to_string(), v_date.to_string(), ".".to_string()].concat() } }
+pub fn publish_rules_version<T0: std::fmt::Display>(v_date: T0) -> String { publish_rules_version_in(lang(), v_date) }
 #[allow(unused_variables)]
 pub fn publish_status_in<T0: std::fmt::Display, T1: std::fmt::Display>(l: Lang, v_names: T0, v_time: T1) -> String { match l { Lang::En => ["Still in draft: changes by ".to_string(), v_names.to_string(), " since ".to_string(), v_time.to_string()].concat(), Lang::De => ["Noch im Entwurf: Änderungen von ".to_string(), v_names.to_string(), " seit ".to_string(), v_time.to_string()].concat() } }
 pub fn publish_status<T0: std::fmt::Display, T1: std::fmt::Display>(v_names: T0, v_time: T1) -> String { publish_status_in(lang(), v_names, v_time) }

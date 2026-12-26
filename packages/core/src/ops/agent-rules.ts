@@ -1,4 +1,4 @@
-import { eq } from "drizzle-orm";
+import { desc, eq } from "drizzle-orm";
 import { z } from "zod";
 import { ownerInPerson, workspaceOwners } from "../acl/rights.ts";
 import type { Db } from "../db/index.ts";
@@ -134,7 +134,16 @@ export const rules = defineOp({
         conflict("The rules for agents changed since you read them.");
       await change(ctx, text);
     }
-    return { text: await readAgentRules(ctx.db) };
+    const [latest] = await ctx.db
+      .select({ at: s.event.at })
+      .from(s.event)
+      .where(eq(s.event.entityId, agentRulesId))
+      .orderBy(desc(s.event.at))
+      .limit(1);
+    return {
+      text: await readAgentRules(ctx.db),
+      publishedAt: latest?.at ?? null,
+    };
   },
 });
 

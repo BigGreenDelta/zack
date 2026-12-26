@@ -186,7 +186,7 @@ type Callbacks = {
   onChange: (editor: Editor) => void;
   onUploads: (delta: number) => void;
   onLeaveTop: () => void;
-  onNewSubpage: (editor: Editor) => void;
+  onNewSubpage?: (editor: Editor) => void;
   lookup: (query: string) => Promise<PickItem[]>;
   people: () => Map<string, string>;
   openLink: () => void;
@@ -261,7 +261,9 @@ export function useWikiEditor(
         SlashCommand(
           {
             upload: (e) => pickFiles(e, (d) => callbacks.current.onUploads(d)),
-            newSubpage: (e) => callbacks.current.onNewSubpage(e),
+            newSubpage: options.onNewSubpage
+              ? (e) => callbacks.current.onNewSubpage?.(e)
+              : undefined,
           },
           t,
           () => workspaceLanguageRef.current,
