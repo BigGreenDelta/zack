@@ -1,0 +1,262 @@
+import { eq, inArray, or } from "drizzle-orm";
+import { z } from "zod";
+import { mayEdit } from "../acl/recipients.ts";
+import { inPerson } from "../acl/rights.ts";
+import { areaDisabled, isAreaOn } from "../areas.ts";
+import type { LiveEvent } from "../contract.ts";
+import type { Db } from "../db/index.ts";
+import * as s from "../db/schema.ts";
+import { agentRules, agentRulesId, textDraft as d } from "../db/schema-ours.ts";
+import { conflict, forbidden, found, validation } from "../errors.ts";
+import { changes, mergeMarkdown } from "../merge-markdown.ts";
+import { fieldLimits } from "../text-limits.ts";
+import { ownerInApp, readAgentRules, rules } from "./agent-rules.ts";
+import { defineOp, type RunContext } from "./define.ts";
+import { updateDoc } from "./projects.ts";
+
+type Draft = typeof d.$inferSelect;
+const target = z.strictObject({
+  kind: z.enum(["page", "rules"]),
+  id: z.uuid().optional(),
+});
+type Target = z.output<typeof target>;
+
+/** Bind the permission check, published text, draft key and ordinary writer. */
+async function open(ctx: RunContext, { kind, id }: Target) {
+  if (!inPerson(ctx) || (ctx.via !== "ui" && !ctx.app))
+    forbidden("Open drafts in the signed-in app.");
+  const { db } = ctx;
+  if (kind === "rules") {
+    ownerInApp(ctx);
+    if (id && id !== agentRulesId) validation("Unknown workspace rules.");
+    const published = await readAgentRules(db);
+    return {
+      key: { rulesId: agentRulesId },
+      where: eq(d.rulesId, agentRulesId),
+      published,
+      publish: async (text: string) =>
+        (await rules.run(ctx, { text, replaces: published })).text,
+    };
+  }
+  if (!id) validation("A page id is required.");
+  if (!(await isAreaOn(db, "wiki"))) throw areaDisabled("wiki");
+  const page = found(
+    await db.query.doc.findFirst({ where: eq(s.doc.id, id) }),
+    "Page",
+  );
+  if (!(await mayEdit(db, ctx.actor.id, "doc", id)))
+    forbidden("Editing this page requires Edit.");
+  return {
+    key: { docId: id },
+    where: eq(d.docId, id),
+    published: page.bodyMd,
+    publish: async (text: string) => {
+      if (page.draft && page.archivedAt)
+        conflict("Restore the page before publishing it.");
+      const saved = await updateDoc(
+        ctx,
+        page,
+        {
+          bodyMd: text,
+          ...(page.draft
+            ? {
+                draft: false,
+                verifiedAt: ctx.now.toISOString(),
+                verifiedBy: ctx.actor.id,
+              }
+            : {}),
+        },
+        undefined,
+        page.updatedAt,
+      );
+      if (!("bodyMd" in saved)) forbidden("Editing this page requires Edit.");
+      return text;
+    },
+  };
+}
+
+function rebase(row: Draft, published: string) {
+  const text = mergeMarkdown(row.base, row.text, published);
+  return text === null
+    ? { text: row.text, base: row.base, clash: true }
+    : { text, base: published, clash: false };
+}
+
+/** A direct edit, accepted suggestion or undo keeps the draft beside the new
+ * text. No second event. Only a person's save changes authorship or age. */
+export async function refreshDrafts(db: Db, events: readonly LiveEvent[]) {
+  const pages = events.filter((e) => e.entity === "doc" && e.id).map((e) => e.id);
+  const settings = events.some((e) => e.id === agentRulesId);
+  if (!pages.length && !settings) return;
+  const rows = await db
+    .select({ row: d, page: s.doc.bodyMd, rules: agentRules.text })
+    .from(d)
+    .leftJoin(s.doc, eq(d.docId, s.doc.id))
+    .leftJoin(agentRules, eq(d.rulesId, agentRules.id))
+    .where(
+      or(
+        inArray(d.docId, pages),
+        settings ? eq(d.rulesId, agentRulesId) : undefined,
+      ),
+    );
+  for (const { row, page, rules } of rows) {
+    const published = page ?? rules;
+    if (published === null || (published === row.base && !row.clash)) continue;
+    await db
+      .update(d)
+      .set({ ...rebase(row, published), firstPublication: false })
+      .where(eq(d.id, row.id));
+  }
+}
+
+async function state(ctx: RunContext, input: Target) {
+  const source = await open(ctx, input);
+  const [row] = await ctx.db.select().from(d).where(source.where);
+  const draft = row ? { ...row, ...rebase(row, source.published) } : null;
+  return { source, draft, published: source.published };
+}
+
+const get = defineOp({
+  name: "draft.get",
+  kind: "read",
+  mcp: "code-only",
+  summary: "Read both texts in the signed-in app.",
+  input: target,
+  async handler(ctx, input) {
+    const { published, draft } = await state(ctx, input);
+    return { published, draft };
+  },
+});
+
+const compare = defineOp({
+  name: "draft.changes",
+  kind: "read",
+  mcp: "code-only",
+  summary: "Compare the draft with the current publication.",
+  input: target,
+  async handler(ctx, input) {
+    const { published, draft } = await state(ctx, input);
+    const before = published.split("\n"),
+      after = (draft?.text ?? published).split("\n");
+    const ranges = changes(before, after) ?? [
+      { from: 0, to: before.length, start: 0, end: after.length },
+    ];
+    return {
+      published,
+      draft,
+      changes: ranges.map(({ from, to, start, end }) => ({
+        from,
+        to,
+        removed: before.slice(from, to),
+        added: after.slice(start, end),
+      })),
+    };
+  },
+});
+
+const save = defineOp({
+  name: "draft.save",
+  kind: "write",
+  mcp: "code-only",
+  summary: "Save a shared draft without publishing.",
+  input: target.extend({
+    text: z.string(),
+    replaces: z.string(),
+    revision: z.uuid().nullable(),
+    draftId: z.uuid().optional(),
+    resolveAgainst: z.string().optional(),
+    firstPublication: z.boolean().optional(),
+  }),
+  async handler(ctx, input) {
+    const { source, published, draft } = await state(ctx, input);
+    const { kind, replaces, revision, resolveAgainst } = input;
+    if (revision && (!draft || input.draftId !== draft.id))
+      conflict("The draft ended. Read the published text again.");
+    const current = draft?.text ?? published;
+    const resolving = resolveAgainst !== undefined;
+    if (
+      resolving &&
+      (!draft ||
+        draft.revision !== revision ||
+        resolveAgainst !== published ||
+        current !== replaces)
+    )
+      conflict("The draft or publication changed during resolution.");
+    // Two first saves can race. Rebase edits made on either an older draft
+    // or an older publication. Never trust a revision alone after a rebase.
+    const text = mergeMarkdown(replaces, input.text, current);
+    if (text === null || (draft?.clash && !resolving))
+      return { status: "clash" as const, published, draft };
+    if (kind === "rules" && text.length > fieldLimits.agentRules)
+      validation("The draft exceeds the agent rules length limit.");
+    if (input.firstPublication && (kind !== "page" || published !== ""))
+      validation("First publication needs a new empty page.");
+    const { db, actor } = ctx;
+    const changedAt = ctx.now.toISOString();
+    const values = {
+      text,
+      base: published,
+      revision: crypto.randomUUID(),
+      changedAt,
+      changedBy: actor.id,
+      contributors: [...new Set([...(draft?.contributors ?? []), actor.id])],
+      clash: false,
+    };
+    if (!draft && kind === "rules")
+      await db
+        .insert(agentRules)
+        .values({ id: agentRulesId })
+        .onConflictDoNothing();
+    const [saved] = draft
+      ? await db.update(d).set(values).where(eq(d.id, draft.id)).returning()
+      : await db
+          .insert(d)
+          .values({
+            ...values,
+            ...source.key,
+            kind,
+            since: changedAt,
+            firstPublication: input.firstPublication,
+          })
+          .returning();
+    return { status: "saved" as const, published, draft: saved };
+  },
+});
+
+const expected = target.extend({ revision: z.uuid() });
+const publish = defineOp({
+  name: "draft.publish",
+  kind: "write",
+  mcp: "code-only",
+  summary: "Published a shared draft.",
+  input: expected,
+  async handler(ctx, input) {
+    const { source, published, draft } = await state(ctx, input);
+    if (!draft) conflict("The draft ended.");
+    if (draft.clash || draft.revision !== input.revision) {
+      if (draft.clash)
+        await ctx.db.update(d).set({ clash: true }).where(source.where);
+      return { status: "clash" as const, published, draft };
+    }
+    const text = await source.publish(draft.text);
+    await ctx.db.delete(d).where(source.where);
+    return { status: "published" as const, published: text, draft: null };
+  },
+});
+
+const discard = defineOp({
+  name: "draft.discard",
+  kind: "write",
+  mcp: "code-only",
+  summary: "Discard the draft you read.",
+  input: expected,
+  async handler(ctx, input) {
+    const { source, published, draft } = await state(ctx, input);
+    if (draft?.revision !== input.revision)
+      conflict("The draft changed. Read it again.");
+    await ctx.db.delete(d).where(source.where);
+    return { published };
+  },
+});
+
+export const draftOps = [get, compare, save, publish, discard] as const;

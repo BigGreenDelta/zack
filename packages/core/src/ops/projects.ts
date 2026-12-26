@@ -1194,7 +1194,7 @@ async function version(ctx: RunContext, doc: Doc) {
  * person's page; otherwise it becomes a suggestion (or is
  * refused for fields only a human may change).
  */
-async function updateDoc(
+export async function updateDoc(
   ctx: RunContext,
   doc: Doc,
   values: Partial<typeof s.doc.$inferInsert>,
