@@ -9,6 +9,7 @@ import * as s from "../db/schema.ts";
 import { conflict, forbidden, found, validation } from "../errors.ts";
 import { getFile } from "../files.ts";
 import { sourceVisible } from "../meetings/visibility.ts";
+import { canSeeChannel } from "../relay.ts";
 import { protectTime } from "../time/deletion.ts";
 import { clientRef, getClient } from "../time/master.ts";
 import { defineOp, type RunContext } from "./define.ts";
@@ -970,7 +971,7 @@ const fileDelete = defineOp({
     if (file.createdBy !== ctx.actor.id || file.ownerOnly) owner(ctx);
     const path = `/api/v1/files/${file.id}`;
     const pattern = `%${path}%`;
-    const [memos, docs, tasks, comments, timeline, evidence] =
+    const [memos, docs, tasks, comments, timeline, evidence, messages] =
       await Promise.all([
         ctx.db.query.source.findMany({
           where: eq(s.source.voiceFileId, file.id),
@@ -990,7 +991,13 @@ const fileDelete = defineOp({
         ctx.db.query.evidence.findMany({
           where: eq(s.evidence.fileId, file.id),
         }),
+        ctx.db.query.relayMessage.findMany({
+          columns: { id: true, channel: true },
+          where: mentionsFile(s.relayMessage.body, path),
+        }),
       ]);
+    if (messages.some(({ channel }) => !canSeeChannel(ctx.actor.id, channel)))
+      conflict("This attachment is still used where you cannot see it.");
     const blockers = [
       counted("drafts", await draftsWithFile(ctx.db, path)),
       counted("published texts", await rulesWithFile(ctx.db, path)),
@@ -999,6 +1006,7 @@ const fileDelete = defineOp({
       counted("documents", docs.map(slugLabel)),
       counted("tasks", tasks.map(taskLabel)),
       counted("comments", ids(comments)),
+      counted("chat messages", ids(messages)),
       counted("timeline entries", ids(timeline)),
     ].filter(({ count }) => count);
     if (blockers.length)

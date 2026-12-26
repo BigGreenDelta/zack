@@ -254,6 +254,31 @@ it("finds uppercase file ids in tasks, comments and timeline entries", async () 
   });
 });
 
+it("keeps files referenced only in chat without identifying private messages", async () => {
+  const file = await upload(person);
+  const [message] = await database.db
+    .insert(s.relayMessage)
+    .values({
+      senderId: person.id,
+      recipientId: pip.id,
+      channel: `dm:${[person.id, pip.id].sort().join(":")}`,
+      body: `See /api/v1/files/${file.id.toUpperCase()}`,
+    })
+    .returning();
+  await expect(
+    callOp(as(person), "file.delete", { id: file.id }),
+  ).rejects.toMatchObject({
+    code: "conflict",
+    message: expect.stringContaining(`1 chat messages (${message.id})`),
+  });
+  await expect(
+    callOp(as(owner), "file.delete", { id: file.id }),
+  ).rejects.toMatchObject({
+    code: "conflict",
+    message: "This attachment is still used where you cannot see it.",
+  });
+});
+
 it("does not delete a file that a draft uses, also one the uploader cannot read", async () => {
   await access("edit");
   const target = await page("kept-file", "Hello");
