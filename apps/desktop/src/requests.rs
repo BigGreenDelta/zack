@@ -237,7 +237,7 @@ impl Prompt {
             language,
             if folder.is_empty() { "/" } else { &folder },
             label,
-            &self.machine,
+            crate::views::connection_name_in(language, &self.machine),
             since.with_timezone(&chrono::Local).format("%H:%M"),
         ))
     }
@@ -974,7 +974,7 @@ pub fn key_sentence(card: &KeyCard, me: &str) -> String {
 
 pub fn key_machine_label(machine: Option<&str>, installation: bool) -> String {
     use crate::i18n::messages;
-    match machine {
+    match machine.map(crate::views::connection_name) {
         Some(machine) if installation => messages::key_extensions_verified_installation(machine),
         Some(machine) => messages::key_extensions_reported_machine(machine),
         None => messages::key_extensions_any_machine().into(),

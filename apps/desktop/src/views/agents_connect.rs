@@ -350,7 +350,11 @@ impl State {
 }
 
 // Match the CLI labels in core/connection-name.ts, leaving custom names alone.
-fn connection_name(name: &str) -> String {
+pub(crate) fn connection_name(name: &str) -> String {
+    connection_name_in(crate::i18n::lang(), name)
+}
+
+pub(crate) fn connection_name_in(language: crate::i18n::Lang, name: &str) -> String {
     let bare = name.rsplit_once(" @ ").filter(|(_, id)| {
         id.len() == 6 && id.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
     }).map_or(name, |(label, _)| label);
@@ -365,7 +369,7 @@ fn connection_name(name: &str) -> String {
     {
         return name.into();
     }
-    let text = messages::web_agents_connection_name(machine, program);
+    let text = messages::web_agents_connection_name_in(language, machine, program);
     match profile {
         None | Some("default") => text,
         Some(p) => format!("{text} · {p}"),
@@ -807,7 +811,7 @@ pub fn connections(state: &State, no_agent_tokens: bool) -> El {
             .children(conn.sessions.iter().map(|session| {
                 let activity = messages::agents_connect_session(
                     &session.harness,
-                    &session.machine,
+                    connection_name(&session.machine),
                     &session.last_seen,
                     &session.state,
                 );

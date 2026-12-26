@@ -1,6 +1,7 @@
 import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import type { OpOutput } from "@zack/core";
+import { connectionName } from "@zack/core/connection-name";
 import { requestAsks, takenOver } from "@zack/core/inbox-cards";
 import {
   renderRequestCopy,
@@ -176,11 +177,11 @@ export function handoffPresentation(row: Request, t: Translate) {
   };
 }
 
-function promptLines(row: Request, t: Translate) {
+function promptLines(row: Request, t: Translate, language: Language) {
   const prompt = row.prompt;
   if (!prompt) return [];
   return [
-    `${prompt.harness} · ${prompt.machine}`,
+    `${prompt.harness} · ${connectionName(prompt.machine, language)}`,
     prompt.cwd,
     t("webInbox.session", { session: prompt.session }),
   ];
@@ -447,7 +448,7 @@ function RequestDetail({
     ...fields,
     [text.detail.fallback, q.fallback],
     [text.detail.deadline, dateTime(language, row.deadline)],
-    [t("webInbox.detailSession"), promptLines(row, t).join("\n")],
+    [t("webInbox.detailSession"), promptLines(row, t, language).join("\n")],
   ];
   return (
     <div className="grid gap-4">
@@ -1013,7 +1014,7 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
           ...(handoff?.lines ?? []),
           q.reason,
           credentialAsked && destination,
-          ...promptLines(row, t),
+          ...promptLines(row, t, language),
           terminalOnly && text.terminal,
         ),
         ask: terminalOnly

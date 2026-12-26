@@ -850,7 +850,7 @@ pub fn run_section(
                 })),
         );
         if let Some(machine) = run.machine.as_ref().filter(|_| !team) {
-            item = item.child(label(format!("{machine} · {}", run.executor), META, text_3()));
+            item = item.child(label(format!("{} · {}", super::connection_name(machine), run.executor), META, text_3()));
         }
         if let Some(message) = run.final_message.as_ref().filter(|m| Some(*m) != run.evidence.as_ref()) {
             item = item.child(label(message, META, text_2()).wrap().selectable(true));
@@ -1024,7 +1024,7 @@ pub fn dispatch(state: &State, task: &Task) -> Option<El> {
                 }
         })
     });
-    let name = target.map(|worker| worker.machine.clone()).or_else(|| {
+    let name = target.map(|worker| super::connection_name(&worker.machine)).or_else(|| {
         pref.map(|pref| {
             data.actors
                 .iter()
@@ -1036,7 +1036,7 @@ pub fn dispatch(state: &State, task: &Task) -> Option<El> {
         (Some(run), _) => Some(format!(
             "{}{}",
             if run.state == "needs_input" { messages::desktop_task_detail_needs_reply() } else { messages::desktop_task_detail_running_now() },
-            run.machine.as_ref().map_or(String::new(), |machine| messages::desktop_task_detail_on_machine(machine))
+            run.machine.as_ref().map_or(String::new(), |machine| messages::desktop_task_detail_on_machine(super::connection_name(machine)))
         )),
         (None, Some(name)) => Some(if task.blocked() {
             messages::desktop_task_detail_blocked().into()
@@ -1098,7 +1098,7 @@ pub fn dispatch(state: &State, task: &Task) -> Option<El> {
                 choices = choices.child(
                     ghost(
                         &format!("dispatch-{}-{harness}", worker.id),
-                        &format!("{} · {harness}", worker.machine),
+                        &format!("{} · {harness}", super::connection_name(&worker.machine)),
                         None,
                         move |s, tx| {
                             if let Some(panel) = &mut s.panel {

@@ -914,7 +914,7 @@ export function promptWaiting(
   return t(language, "serverInbox.promptWaiting", {
     folder:
       prompt.cwd.split(/[\\/]/).filter(Boolean).slice(-2).join("/") || "/",
-    machine: prompt.machine,
+    machine: connectionName(prompt.machine, language),
     time: formatDate(language, prompt.since, {
       hour: "2-digit",
       minute: "2-digit",

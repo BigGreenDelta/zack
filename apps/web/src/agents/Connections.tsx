@@ -203,7 +203,7 @@ export function Connections() {
                   <span title={session.session}>
                     {t("agentsConnect.session", {
                       harness: session.harness,
-                      machine: session.machine,
+                      machine: connectionName(session.machine, language),
                       state: session.state,
                       seen: format.clock(session.lastSeen),
                     })}{" "}
