@@ -986,7 +986,7 @@ const fileDelete = defineOp({
           where: sql`lower(${s.comment.body}) like ${pattern}`,
         }),
         ctx.db.query.ideaComment.findMany({
-          where: sql`strpos(lower(${s.ideaComment.body}), ${path}) > 0`,
+          where: sql`lower(${s.ideaComment.body}) like ${pattern}`,
         }),
         ctx.db.query.timelineEntry.findMany({
           where: mentionsFile(s.timelineEntry.body, path),
