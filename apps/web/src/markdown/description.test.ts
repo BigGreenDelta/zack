@@ -159,3 +159,11 @@ it("keeps both source spellings when inserting a paragraph between mixed lists",
   expect(descriptionBody(saved, next)).toBe(saved);
   expect(saved).toBe("- A &amp; B\n\nnote\n- [ ] Also &amp; later");
 });
+
+it("matches browser hard breaks to source line feeds before patching text", () => {
+  const source = "First __init__\nSecond line\nThird";
+  const expected = source + " edited";
+  const edited = read(expected.replaceAll("\n", "\\\n"));
+  expect(descriptionBody(source, edited)).toBe(expected);
+  expect(descriptionBody(expected, edited)).toBe(expected);
+});

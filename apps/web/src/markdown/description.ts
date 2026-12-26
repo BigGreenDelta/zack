@@ -85,6 +85,9 @@ function inlineEdit(before: Node, after: Node, pieces: SourcePiece[]) {
   const target = left + text.slice(from, a) + right;
   if (!target) return;
   const insert = next.parent.textBetween(next.parentOffset, b, "", "\n");
+  // Browsers can replace every line feed by a hardBreak on the first
+  // keystroke. Match those lines separately before serializing anything.
+  if (target.includes("\n") || insert.includes("\n")) return;
   const { raw } = piece;
   // Skip previous occurrences in the same token, e.g. repeated list items.
   const prefix = before.textBetween(
