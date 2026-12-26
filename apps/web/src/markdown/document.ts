@@ -18,11 +18,11 @@ const reader = withEscaping(
   (node) => !!node.marks?.some((mark) => bareLink(mark, node.text)),
 );
 
-export function writeBlock(block: JSONContent) {
+export function writeBlock(block: JSONContent, literal = true) {
   return serializeMarkdown(
     { type: "doc", content: [block] },
     reader,
-    storedDocument,
+    literal ? storedDocument : undefined,
   );
 }
 

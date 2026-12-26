@@ -2,6 +2,7 @@ import type { Node } from "@tiptap/pm/model";
 import { markdownBlocks } from "@zack/core/markdown-text";
 import { changes } from "@zack/core/merge-markdown";
 import { publishChecks } from "../wiki/checks";
+import { preserveInline } from "./comment";
 import {
   readStored,
   type SourcePiece,
@@ -109,11 +110,11 @@ function inlineEdit(before: Node, after: Node, pieces: SourcePiece[]) {
     return edited;
 }
 
-function encode(node: Node) {
+function encode(node: Node, literal = true) {
   if (blank(node)) return "";
   // Under a paragraph, three hyphens are a literal signature line.
   if (node.type.name === "horizontalRule") return "***";
-  return writeBlock(node.toJSON());
+  return writeBlock(preserveInline(node.toJSON())[0], literal);
 }
 
 // A newly adjacent line can become a list continuation, a table row, a
@@ -124,6 +125,7 @@ function needsGap(previous: Piece, current: Piece) {
   const right = current.nodes[0];
   if (!left || !right || !previous.raw.trim() || !current.raw.trim())
     return false;
+  if (left.type.isInGroup("list") && right.type.isInGroup("list")) return false;
   const before = previous.raw.replace(/\r\n?/g, "\n");
   const tokens = markdownBlocks(`${before}\n${current.raw}`);
   if (
@@ -199,7 +201,7 @@ export function descriptionBody(source: string, doc: Node) {
         continue;
       }
     }
-    const encoded = nodes.map(encode).join(eol);
+    const encoded = nodes.map((node) => encode(node)).join(eol);
     const raw =
       piece && nodes.length === 1 && nodes[0].type.name === "taskList"
         ? publishChecks(piece.raw, piece.raw, encoded)
@@ -217,6 +219,30 @@ export function descriptionBody(source: string, doc: Node) {
     });
   }
   result.push(...pieces.slice(cursor).filter((p) => !p.nodes.length));
+
+  // A literal delimiter on one line can pair with another line when the
+  // two become a paragraph. Escape only the newly written lines in that run.
+  const paragraph = (p?: Piece) =>
+    p?.nodes.length === 1 &&
+    p.nodes[0].type.name === "paragraph" &&
+    p.raw.trim();
+  for (let i = 0; i < result.length; i++) {
+    if (!paragraph(result[i])) continue;
+    const start = i;
+    while (paragraph(result[i + 1])) i++;
+    if (i === start) continue;
+    const run = result.slice(start, i + 1);
+    if (run.every((p) => original.has(p))) continue;
+    const raw = run.map((p) => p.raw).join("\n");
+    const parsed = doc.type.schema.nodeFromJSON(storedDocument(raw));
+    if (
+      parsed.textBetween(0, parsed.content.size, "\n", "\n") ===
+      run.map((p) => p.nodes[0].textContent).join("\n")
+    )
+      continue;
+    for (const p of run)
+      if (!original.has(p)) p.raw = encode(p.nodes[0], false);
+  }
 
   return result
     .map((piece, i) => {

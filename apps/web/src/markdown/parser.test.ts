@@ -191,5 +191,7 @@ it.each([
 it("pastes a valid list starting with a block image", () => {
   const source = `- ${picture}\n- next`;
   schema.nodeFromJSON(storedDocument(source)).check();
-  expect(pastedComment(source, "", schema)).toEqual(storedDocument(source).content);
+  expect(pastedComment(source, "", schema)).toEqual(
+    storedDocument(source).content,
+  );
 });
