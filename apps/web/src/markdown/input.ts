@@ -71,6 +71,19 @@ export function commentInput(extension: AnyExtension): AnyExtension {
         );
       },
     });
+  // Tiptap reads a tight item's text after another block as raw text.
+  if (extension.name === "listItem")
+    return extension.extend({
+      parseMarkdown(token: MarkdownToken, helpers: MarkdownParseHelpers) {
+        const split = token.tokens?.some((t, i) => i && t.type === "text");
+        const tokens = token.tokens?.map((child) =>
+          split && child.type === "text"
+            ? { ...child, type: "paragraph" }
+            : child,
+        );
+        return this.parent?.({ ...token, tokens }, helpers) ?? [];
+      },
+    });
   if (extension.name === "starterKit")
     return extension.extend({
       addExtensions() {

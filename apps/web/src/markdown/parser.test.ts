@@ -126,3 +126,45 @@ it("does not escape a typed URL after a hard break in an ordered list", () => {
   expect(body).toContain(url);
   expect(textOf(storedDocument(body))).toContain(url);
 });
+
+it("keeps a bare link before a pasted picture", () => {
+  const address = "https://example.org/~anna/x";
+  const source = `See ${address}\n![shot](https://example.org/s.png)`;
+  const content = pastedComment(source, "");
+  expect(content?.at(-1)?.type).toBe("image");
+  expect(commentBody({ type: "doc", content })).toContain(address);
+});
+
+it.each([
+  "1. Run this:\n   ```\n   ls\n   ```\n   ",
+  "- Run this:\n  ```\n  ls\n  ```\n  ",
+  "1. ### Step\n   ",
+])("keeps inline marks in tight list text after %j", (prefix) => {
+  const next = prefix.startsWith("-") ? "- Done" : "2. Done";
+  const source = `${prefix}then see [the docs](https://example.org/a) and \`x\`\n${next}`;
+  const doc = storedDocument(source);
+  expect(pastedComment(source, "")).toEqual(doc.content);
+  schema.nodeFromJSON(doc).check();
+  for (const read of [doc, storedDocument(commentBody(doc))]) {
+    const step = read.content?.[0].content?.[0];
+    expect(step?.content?.at(-1)).toMatchObject({
+      type: "paragraph",
+      content: [
+        { text: "then see " },
+        {
+          text: "the docs",
+          marks: [{ type: "link", attrs: { href: "https://example.org/a" } }],
+        },
+        { text: " and " },
+        { text: "x", marks: [{ type: "code" }] },
+      ],
+    });
+    if (prefix.includes("ls")) expect(step && textOf(step)).toContain("ls");
+  }
+});
+
+it("leaves a list starting with a block image to plain paste", () => {
+  const source = `- ${picture}\n- next`;
+  expect(() => schema.nodeFromJSON(storedDocument(source)).check()).toThrow();
+  expect(pastedComment(source, "", schema)).toBeUndefined();
+});

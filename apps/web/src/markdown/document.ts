@@ -8,13 +8,14 @@ import {
   withEscaping,
 } from "../wiki/editor/extensions";
 
-import { commentInput, commentParser } from "./input";
+import { bareLink, commentInput, commentParser } from "./input";
 
 const reader = withEscaping(
   new MarkdownManager({
     extensions: documentExtensions().map(commentInput),
     marked: commentParser(),
   }),
+  (node) => !!node.marks?.some((mark) => bareLink(mark, node.text)),
 );
 
 export function writeBlock(block: JSONContent) {
