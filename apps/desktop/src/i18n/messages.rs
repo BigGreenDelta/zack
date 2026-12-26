@@ -18122,6 +18122,10 @@ pub fn web_tasks_open_and_restore_in(l: Lang) -> &'static str { match l { Lang::
 pub fn web_tasks_open_and_restore() -> &'static str { web_tasks_open_and_restore_in(lang()) }
 pub fn web_tasks_open_draft_in(l: Lang) -> &'static str { match l { Lang::En => "Open proposal", Lang::De => "Vorschlag öffnen" } }
 pub fn web_tasks_open_draft() -> &'static str { web_tasks_open_draft_in(lang()) }
+pub fn web_tasks_open_full_page_in(l: Lang) -> &'static str { match l { Lang::En => "Open full page", Lang::De => "Als ganze Seite öffnen" } }
+pub fn web_tasks_open_full_page() -> &'static str { web_tasks_open_full_page_in(lang()) }
+pub fn web_tasks_open_in_panel_in(l: Lang) -> &'static str { match l { Lang::En => "Open in panel", Lang::De => "Im Seitenbereich öffnen" } }
+pub fn web_tasks_open_in_panel() -> &'static str { web_tasks_open_in_panel_in(lang()) }
 pub fn web_tasks_open_question_in(l: Lang) -> &'static str { match l { Lang::En => "Open question", Lang::De => "Offene Frage" } }
 pub fn web_tasks_open_question() -> &'static str { web_tasks_open_question_in(lang()) }
 #[allow(unused_variables)]
@@ -18313,9 +18317,8 @@ pub fn web_tasks_tags_changed_in(l: Lang) -> &'static str { match l { Lang::En =
 pub fn web_tasks_tags_changed() -> &'static str { web_tasks_tags_changed_in(lang()) }
 pub fn web_tasks_task_in(l: Lang) -> &'static str { match l { Lang::En => "Task", Lang::De => "Aufgabe" } }
 pub fn web_tasks_task() -> &'static str { web_tasks_task_in(lang()) }
-#[allow(unused_variables)]
-pub fn web_tasks_task_not_found_in<T0: std::fmt::Display>(l: Lang, v_taskId: T0) -> String { match l { Lang::En => [v_taskId.to_string(), " does not exist.".to_string()].concat(), Lang::De => [v_taskId.to_string(), " gibt es nicht.".to_string()].concat() } }
-pub fn web_tasks_task_not_found<T0: std::fmt::Display>(v_taskId: T0) -> String { web_tasks_task_not_found_in(lang(), v_taskId) }
+pub fn web_tasks_task_not_found_in(l: Lang) -> &'static str { match l { Lang::En => "This task was not found.", Lang::De => "Diese Aufgabe wurde nicht gefunden." } }
+pub fn web_tasks_task_not_found() -> &'static str { web_tasks_task_not_found_in(lang()) }
 #[allow(unused_variables)]
 pub fn web_tasks_task_title_in<T0: std::fmt::Display>(l: Lang, v_taskId: T0) -> String { match l { Lang::En => ["Task ".to_string(), v_taskId.to_string()].concat(), Lang::De => ["Aufgabe ".to_string(), v_taskId.to_string()].concat() } }
 pub fn web_tasks_task_title<T0: std::fmt::Display>(v_taskId: T0) -> String { web_tasks_task_title_in(lang(), v_taskId) }

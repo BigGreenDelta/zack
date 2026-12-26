@@ -9,6 +9,12 @@ This is a fork of [Zack](https://github.com/duozokker/zack). The author releases
 - Do not edit the author's workflows. Ours start with `ours-` in `.github/workflows`.
 - The fork is public. Use invented names and data in code, tests and commits.
 
+## Task pages
+
+Click the task key in the panel or choose `Open full page` in its menu. Use `Shift+F` to switch between the page and the panel. Browser Back returns to the original view. The key is a link, so the browser can also open it in another tab or copy its address.
+
+Both `/tasks/Z-12` and `/t/z-12` open a page. The prefix is required. `/tasks` opens the list and `/?t=12` still opens the panel. Extend `taskNumber` in `apps/web/src/tasks/task-link.ts` for new project prefixes. The page renders the same `PanelBody` as the drawer. `TaskSections` places the fields, handover and history on the right when there is room.
+
 ## Proposed tasks, ideas and wiki pages
 
 People see `Proposed` for work awaiting approval. Use `labels.statusDraft` for that state and `webTasks.draftBy` for its author. Unpublished text and unstarted experiments still use `Draft`.

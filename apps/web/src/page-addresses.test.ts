@@ -12,6 +12,8 @@ const inward = (path: string) => {
   return url.href.slice(origin.length);
 };
 const pairs = [
+  ["/alle/Z-299", "/tasks/Z-299"],
+  ["/t/z-299", "/t/z-299"],
   [
     "/alle?ansicht=board&wer=mia&ordnung=faellig",
     "/tasks?view=board&who=mia&sort=due",
