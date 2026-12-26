@@ -14,6 +14,7 @@ import {
 import { renderToReactElement } from "@tiptap/static-renderer/pm/react";
 import { useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { useLanguage, useT } from "../../i18n";
+import { commentExtensions } from "../../markdown/comment";
 import { useWorkspaceLanguage } from "../../shell/data";
 import { usePhone } from "../../ui/media";
 import { BlockHandle } from "./BlockHandle";
@@ -207,6 +208,7 @@ export function useWikiEditor(
   const hydrated = useHydrated();
   const { panel } = options;
   const parse = panel?.parse ?? parseMarkdown;
+  const extensions = panel ? commentExtensions : documentExtensions;
   const router = useRouter();
   const callbacks = useRef<Callbacks>({
     ...options,
@@ -226,7 +228,7 @@ export function useWikiEditor(
         [options.markdown, parse],
       ),
       extensions: [
-        ...documentExtensions(
+        ...extensions(
           {
             // Task readers see code as source, including HTML artifacts.
             codeBlock: panel
