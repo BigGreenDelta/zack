@@ -20,6 +20,7 @@ export type ErrorCode =
 export type NextCall = { op: string; input: Record<string, unknown> };
 export type Blocker = { kind: string; count: number; examples: string[] };
 export type ErrorDetails = {
+  commentConflict?: { current: string; draft: string };
   blockers?: Blocker[];
   next?: NextCall[];
   candidates?: { slug: string; title: string }[];

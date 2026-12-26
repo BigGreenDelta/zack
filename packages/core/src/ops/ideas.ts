@@ -5,6 +5,7 @@ import {
   count,
   desc,
   eq,
+  getTableColumns,
   inArray,
   isNull,
   lte,
@@ -15,6 +16,7 @@ import {
 import { alias } from "drizzle-orm/pg-core";
 import { z } from "zod";
 import { whoSees } from "../acl/levels.ts";
+import { editableComment } from "./comment-edit.ts";
 import { isAreaOn } from "../areas.ts";
 import type { Db } from "../db/index.ts";
 import * as s from "../db/schema.ts";
@@ -1956,7 +1958,10 @@ const ideaGet = defineOp({
         .from(s.ideaRating)
         .where(eq(s.ideaRating.ideaId, base.id)),
       ctx.db
-        .select()
+        .select({
+          ...getTableColumns(s.ideaComment),
+          canEdit: editableComment(ctx, true),
+        })
         .from(s.ideaComment)
         .where(eq(s.ideaComment.ideaId, base.id))
         .orderBy(asc(s.ideaComment.createdAt)),

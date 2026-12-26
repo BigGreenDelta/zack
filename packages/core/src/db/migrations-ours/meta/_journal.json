@@ -64,6 +64,13 @@
       "when": 1798241068532,
       "tag": "0008_history_gone",
       "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "7",
+      "when": 1798300721023,
+      "tag": "0010_comment_edits",
+      "breakpoints": true
     }
   ]
 }

@@ -35,6 +35,7 @@ import { trackingOps } from "../time/tracking.ts";
 import { workflowOps } from "../time/workflow.ts";
 import { agentProjectOps } from "./agent-projects.ts";
 import { agentRulesOps } from "./agent-rules.ts";
+import { commentEditOps } from "./comment-edit.ts";
 import { aiOps } from "./ai.ts";
 import { allPagesOps } from "./all-pages.ts";
 import { areaOps } from "./areas.ts";
@@ -137,6 +138,7 @@ export const operations = [
   ...taskFieldOps,
   ...pageReviewOps,
   ...agentRulesOps,
+  ...commentEditOps,
   ...lineOps,
   ...allPagesOps,
   ...groupOps,

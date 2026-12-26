@@ -71,6 +71,7 @@ import { protectTime } from "../time/deletion.ts";
 import { assertCurrencyChangeSafe } from "../time/master.ts";
 import { sweepTimeGuardrails } from "../time/preferences.ts";
 import { readAgentRules, undoAgentRules } from "./agent-rules.ts";
+import { guardCommentUndo } from "./comment-edit.ts";
 import { searchPortfolio } from "./assets.ts";
 import { countWaitingInbox, inboxPage, waitingInbox } from "./collaboration.ts";
 import { defineOp, type OpContext, type RunContext } from "./define.ts";
@@ -1029,6 +1030,7 @@ const search = defineOp({
                   searchLike(s.idea.briefProblem, query),
                   searchLike(s.idea.briefSolution, query),
                   searchLike(s.idea.notesMd, query),
+                  sql`exists (select 1 from ${s.ideaComment} where ${s.ideaComment.ideaId} = ${s.idea.id} and ${searchLike(s.ideaComment.body, query)})`,
                 ),
               ),
             )
@@ -1518,6 +1520,7 @@ const revert = defineOp({
       );
     const { author, event: entry } = found(row, "Event");
     const { event, along } = splitSubpages(entry);
+    await guardCommentUndo(ctx, event);
     if (ctx.actor.kind === "agent" && delegatedTaskOwner(event))
       forbidden("Only humans can undo a delegated task write.");
     // A meeting has its own delete; its records are not undone one by one.
