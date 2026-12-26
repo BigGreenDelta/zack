@@ -486,10 +486,19 @@ it("blocks preview and deletion of a file used in an idea comment", async () => 
       code: "conflict",
       details: {
         blockers: [{ kind: "idea comments", count: 1, examples: [comment.id] }],
-        next: [{ op: "idea.get", input: { id: idea.num } }],
+        next: [
+          {
+            op: "idea.comment.delete",
+            input: { id: comment.id, dryRun: true },
+          },
+        ],
       },
     });
   }
+  await op("idea.comment.delete", { id: comment.id });
+  expect(await op("file.delete", { id: file.id, dryRun: true })).toMatchObject({
+    dryRun: true,
+  });
 });
 
 it("removes comments, task tags, files, archived collections, timeline items and trashed tasks with undo", async () => {

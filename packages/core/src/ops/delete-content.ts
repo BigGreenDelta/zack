@@ -969,11 +969,9 @@ const fileDelete = defineOp({
         ctx.db.query.comment.findMany({
           where: sql`strpos(${s.comment.body}, ${path}) > 0`,
         }),
-        ctx.db
-          .select({ id: s.ideaComment.id, num: s.idea.num })
-          .from(s.ideaComment)
-          .innerJoin(s.idea, eq(s.idea.id, s.ideaComment.ideaId))
-          .where(sql`strpos(${s.ideaComment.body}, ${path}) > 0`),
+        ctx.db.query.ideaComment.findMany({
+          where: sql`strpos(${s.ideaComment.body}, ${path}) > 0`,
+        }),
         ctx.db.query.timelineEntry.findMany({
           where: sql`strpos(${s.timelineEntry.body}, ${path}) > 0`,
         }),
@@ -1010,9 +1008,9 @@ const fileDelete = defineOp({
           op: "comment.delete",
           input: { id, dryRun: true },
         })),
-        ...notes.slice(0, 3).map(({ num }) => ({
-          op: "idea.get",
-          input: { id: num },
+        ...notes.slice(0, 3).map(({ id }) => ({
+          op: "idea.comment.delete",
+          input: { id, dryRun: true },
         })),
         ...timeline.slice(0, 3).map(({ id }) => ({
           op: "timeline.remove",
