@@ -1,5 +1,6 @@
 import { Link, useNavigate } from "@tanstack/react-router";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { TextMark, useNewNotes } from "../drafts/NoteText";
 import { useT } from "../i18n";
 import { inputLimit } from "../lib/limits";
 import { useMe } from "../shell/data";
@@ -44,6 +45,7 @@ function QuickIdeaForm({ close }: { close: () => void }) {
   const t = useT();
   const me = useMe();
   const [title, setTitle] = useState("");
+  const notes = useNewNotes();
   const [summary, setSummary] = useState("");
   const [busy, setBusy] = useState(false);
   const titleRef = useRef<HTMLInputElement>(null);
@@ -57,7 +59,7 @@ function QuickIdeaForm({ close }: { close: () => void }) {
 
   async function submit(openAfter: boolean) {
     const clean = title.trim();
-    if (!clean || busy) return;
+    if (!clean || busy || notes.uploading) return;
     setBusy(true);
     try {
       const created = await run(
@@ -65,6 +67,7 @@ function QuickIdeaForm({ close }: { close: () => void }) {
         {
           title: clean,
           summary: summary.trim() || undefined,
+          notesMd: notes.value,
         },
         t("webIdeas.ideeGespeichert", { replace: ideaId(0).replace("0", "") }),
         true,
@@ -78,6 +81,7 @@ function QuickIdeaForm({ close }: { close: () => void }) {
       } else {
         setTitle("");
         setSummary("");
+        notes.clear();
         titleRef.current?.focus();
       }
     } finally {
@@ -113,6 +117,7 @@ function QuickIdeaForm({ close }: { close: () => void }) {
         onChange={(e) => setSummary(e.target.value)}
         className="min-h-[68px]"
       />
+      {notes.field}
       {similar.length > 0 && (
         <div className="glass-tile rounded-card px-3.5 py-2.5">
           <p className="mb-1.5 text-eyebrow font-medium text-text-3">
@@ -130,7 +135,10 @@ function QuickIdeaForm({ close }: { close: () => void }) {
                   <span className="font-mono text-[12px] text-text-3">
                     {ideaId(item.num)}
                   </span>
-                  <span className="min-w-0 flex-1 truncate">{item.title}</span>
+                  <span className="min-w-0 flex-1 truncate">
+                    {item.title}
+                    <TextMark show={item.sharedDraft} />
+                  </span>
                   <Chip
                     tone={
                       item.stage === "verworfen"
@@ -155,7 +163,7 @@ function QuickIdeaForm({ close }: { close: () => void }) {
         </Button>
         <Button
           variant="secondary"
-          disabled={!title.trim() || busy}
+          disabled={!title.trim() || busy || notes.uploading}
           onClick={() => void submit(false)}
         >
           {t("webIdeas.speichernNaechste")}
@@ -164,7 +172,7 @@ function QuickIdeaForm({ close }: { close: () => void }) {
           variant="primary"
           type="submit"
           data-sound="press"
-          disabled={!title.trim() || busy}
+          disabled={!title.trim() || busy || notes.uploading}
         >
           {t("webIdeas.festhalten")}
         </Button>

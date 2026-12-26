@@ -1,5 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { NewText, NoteText, TextMark } from "../drafts/NoteText";
 import { type Language, type Translate, useLanguage, useT } from "../i18n";
 import { opQuery } from "../lib/api";
 import { inputLimit } from "../lib/limits";
@@ -9,7 +10,7 @@ import { statusKey } from "../tasks/labels";
 import { taskId } from "../tasks/model";
 import { weekdayLabel } from "../time/model";
 import { Button } from "../ui/Button";
-import { FieldMessage, Input, Textarea } from "../ui/Input";
+import { FieldMessage, Input } from "../ui/Input";
 import { IconCheck, IconClock, IconPlay, IconPlus } from "../ui/icons";
 import {
   formatDay,
@@ -67,13 +68,16 @@ export function RoutineSummary({
   const t = useT();
   const agent = routine.assigneeKind === "agent";
   return (
-    <article className="asse-routine glass-tile">
+    <article id={routine.id} className="asse-routine glass-tile">
       <div className="asse-routine-head">
         <span className="asse-routine-symbol" aria-hidden="true">
           <IconClock size={19} />
         </span>
         <div>
-          <h3>{routine.title}</h3>
+          <h3>
+            {routine.title}
+            <TextMark show={routine.sharedDraft} />
+          </h3>
           <p>{schedule(routine, t, language)}</p>
         </div>
         {routine.pausedAt ? (
@@ -179,6 +183,19 @@ export function RoutineSection({
     opQuery("routine.list", { assetId }),
   );
   const { write, busy } = usePortfolioWrite();
+  const linked =
+    !assetId &&
+    routines?.find(
+      (row) =>
+        typeof window !== "undefined" && window.location.hash === `#${row.id}`,
+    )?.id;
+  useEffect(() => {
+    if (!linked) return;
+    setEditing(linked);
+    requestAnimationFrame(() =>
+      document.getElementById(linked)?.scrollIntoView(),
+    );
+  }, [linked]);
   const close = () => setEditing(undefined);
   return (
     <section className="asse-routine-section">
@@ -321,13 +338,18 @@ function RoutineForm({
     enabled: asse,
   });
   const [error, setError] = useState("");
+  const [body, setBody] = useState("");
+  const [uploads, setUploads] = useState(0);
+  const flush = useRef<() => Promise<boolean>>(null);
   const { write, busy } = usePortfolioWrite();
   return (
     <form
+      id={routine?.id}
       className="asse-form asse-routine-form glass-tile"
       onSubmit={async (event) => {
         event.preventDefault();
         const data = new FormData(event.currentTarget);
+        if (uploads || (flush.current && !(await flush.current()))) return;
         const chosen = data.getAll("weekdays").map(Number);
         if (!chosen.length) {
           setError(t("webAsse.weekdayRequired"));
@@ -336,7 +358,7 @@ function RoutineForm({
         setError("");
         const input = {
           title: formString(data, "title"),
-          body: formString(data, "body"),
+          ...(!routine && { body }),
           project: formString(data, "project"),
           assignee: formString(data, "assignee"),
           weight: formString(data, "weight") as Routine["weight"],
@@ -364,14 +386,29 @@ function RoutineForm({
           placeholder={t("webAsse.wasSollRegelmaessigPassieren")}
         />
       </Field>
-      <Field label={t("errors.fieldTimelineBody")}>
-        <Textarea
-          name="body"
-          maxLength={inputLimit("body", me.kind)}
-          defaultValue={routine?.body ?? ""}
-          placeholder={t("webAsse.wasGehoertDazu")}
-        />
-      </Field>
+      <div className="min-w-0">
+        <span className="text-meta font-medium text-text-2">
+          {t("capture.descriptionLabel")}
+        </span>
+        {routine ? (
+          <NoteText
+            ref={flush}
+            kind="routine"
+            id={routine.id}
+            text={routine.body}
+            label={t("capture.descriptionLabel")}
+            placeholder={t("webAsse.wasGehoertDazu")}
+          />
+        ) : (
+          <NewText
+            value={body}
+            onChange={setBody}
+            onUploads={(delta) => setUploads((n) => n + delta)}
+            label={t("capture.descriptionLabel")}
+            placeholder={t("webAsse.wasGehoertDazu")}
+          />
+        )}
+      </div>
       <div className="asse-form-grid">
         <Field label={t("labels.fieldProject")}>
           <Select required name="project" defaultValue={routine?.project ?? ""}>
@@ -480,7 +517,7 @@ function RoutineForm({
         <Button variant="ghost" onClick={close}>
           {t("webAsse.abbrechen")}
         </Button>
-        <Button type="submit" variant="primary" disabled={busy}>
+        <Button type="submit" variant="primary" disabled={busy || !!uploads}>
           {t("settings.save")}
         </Button>
       </div>

@@ -19,6 +19,7 @@ export function DecisionDialog({
   open,
   onOpenChange,
   idea,
+  flushNotes,
   initialDecision = "geparkt",
 }: {
   open: boolean;
@@ -28,6 +29,7 @@ export function DecisionDialog({
     title: string;
     project?: { slug: string; name: string } | string | null;
   };
+  flushNotes?: () => Promise<boolean>;
   initialDecision?: IdeaDecision;
 }) {
   return (
@@ -42,6 +44,7 @@ export function DecisionDialog({
         <DecisionForm
           idea={idea}
           initialDecision={initialDecision}
+          flushNotes={flushNotes}
           close={() => onOpenChange(false)}
         />
       )}
@@ -52,6 +55,7 @@ export function DecisionDialog({
 function DecisionForm({
   idea,
   initialDecision,
+  flushNotes,
   close,
 }: {
   idea: {
@@ -59,6 +63,7 @@ function DecisionForm({
     title: string;
     project?: { slug: string; name: string } | string | null;
   };
+  flushNotes?: () => Promise<boolean>;
   initialDecision: IdeaDecision;
   close: () => void;
 }) {
@@ -86,6 +91,10 @@ function DecisionForm({
     setError(null);
     setBusy(true);
     try {
+      if (flushNotes && !(await flushNotes())) {
+        setError(t("publish.notReady"));
+        return;
+      }
       if (decision === "bauen") {
         if (createProject) {
           const promoted = await run(

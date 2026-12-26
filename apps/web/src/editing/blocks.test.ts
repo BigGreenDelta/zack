@@ -58,6 +58,18 @@ it("ignores the empty typing line the editor adds after a list", () => {
   expect(atCursor(live, list, 2)).toBeNull();
 });
 
+it("anchors the first character only on a task's single empty line", () => {
+  const empty = page("");
+  const typed = EditorState.create({ doc: empty }).tr.insertText("W", 1).doc;
+  const wiki = { version: "1", doc: empty };
+  const task = { ...wiki, kind: "task" as const };
+  expect(atCursor(typed, wiki, 0)).toBeNull();
+  const first = atCursor(typed, task, 0);
+  expect(first).toEqual({ index: 0, version: "1" });
+  expect(locate(empty, task, first)).toBe(0);
+  expect(locate(typed, task, first)).toBeNull();
+});
+
 function withBlanks(counts: number[]) {
   const children = counts.flatMap((count, i) => {
     const lines = Array.from({ length: count }, () =>

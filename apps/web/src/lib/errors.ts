@@ -46,7 +46,7 @@ const known: Known[] = [
     "errors.mailNotSent",
   ],
   [
-    /Too big: expected string to have <=(\d+) characters/,
+    /(?:Too big: expected string to have <=|^Use at most )(\d+) characters/,
     (m, t) => t("errors.tooLongLimit", { limit: m[1] }),
   ],
   [
@@ -250,6 +250,18 @@ const known: Known[] = [
   [
     /^Only drafts and tasks in review can be rejected/,
     "errors.notAwaitingApprovalReject",
+  ],
+  [
+    /^Unpublished text conflicts with the published description of (Z-\d+)\./,
+    (m, t) => t("errors.taskDraftConflict", { task: m[1] }),
+  ],
+  [
+    /^Resolve the notes conflict in (I-\d+) first\./,
+    (m, t) => t("errors.ideaDraftConflict", { idea: m[1] }),
+  ],
+  [
+    /^Resolve the asset notes conflict before archiving\./,
+    "errors.assetDraftConflict",
   ],
   [/^Use task\.approve/, "errors.useApproval"],
   [/^Reopen the task before changing its weight/, "errors.reopenBeforeBig"],

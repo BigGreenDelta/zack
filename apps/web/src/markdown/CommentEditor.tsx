@@ -7,7 +7,7 @@ import { useEffect, useLayoutEffect, useState } from "react";
 import { useLanguage, useT } from "../i18n";
 import { useScope } from "../keyboard/registry";
 import { ApiError, errorText } from "../lib/api";
-import { DictateButton, insertDictation } from "../tasks/Dictate";
+import { DictateButton, dictateInto } from "../tasks/Dictate";
 import { Button, Orb } from "../ui/Button";
 import { FieldMessage } from "../ui/Input";
 import { IconArrowUp, IconPlus } from "../ui/icons";
@@ -290,20 +290,7 @@ export default function CommentEditor({
           }}
         />
         <TableBar editor={editor} />
-        <DictateButton
-          onText={(text) => {
-            if (editor.isDestroyed) return;
-            const { $from, $to } = editor.state.selection;
-            const left = $from.nodeBefore?.text?.slice(-1) ?? "";
-            const right = $to.nodeAfter?.text?.slice(0, 1) ?? "";
-            const { value } = insertDictation(left + right, text, left.length);
-            focusIfIdle(editor.view);
-            editor.commands.insertContent({
-              type: "text",
-              text: value.slice(left.length, value.length - right.length),
-            });
-          }}
-        />
+        <DictateButton onText={(text) => dictateInto(editor, text)} />
         {!edit && (!empty || uploads > 0) && (
           <Orb
             type="button"

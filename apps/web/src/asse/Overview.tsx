@@ -1,5 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
+import { TextMark } from "../drafts/NoteText";
 import { useLanguage, useT } from "../i18n";
 import { opQuery } from "../lib/api";
 import { useProjects } from "../shell/data";
@@ -118,7 +119,10 @@ export function Overview({
                         const inner = (
                           <>
                             <span>
-                              <strong>{product.title}</strong>
+                              <strong>
+                                {product.title}
+                                <TextMark show={product.sharedDraft} />
+                              </strong>
                               {line && <small>{line}</small>}
                             </span>
                             {product.latest && (
@@ -239,7 +243,10 @@ export function Overview({
                   {shortTitle(contact.title)}
                 </span>
                 <span className="min-w-0 flex-1">
-                  <strong>{contact.title}</strong>
+                  <strong>
+                    {contact.title}
+                    <TextMark show={contact.sharedDraft} />
+                  </strong>
                   <small>
                     {contact.useFor ||
                       contact.summary ||

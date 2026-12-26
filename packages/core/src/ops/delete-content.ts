@@ -504,6 +504,7 @@ const projectDelete = defineOp({
     } else {
       // Both CRM foreign keys cascade when the project is deleted.
       plan.add("deleted", "crm_interaction", ids(interactions));
+      await planDraftLoss(ctx, plan, ids(contacts));
       plan.add("deleted", "crm_contact", ids(contacts));
       await protectTime(ctx, time, [...move, archive]);
       checkSources(sources);

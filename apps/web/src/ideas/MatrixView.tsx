@@ -1,5 +1,6 @@
 import { Link, useNavigate } from "@tanstack/react-router";
 import { useState } from "react";
+import { MarkedTitle } from "../drafts/NoteText";
 import { useT } from "../i18n";
 import { Button } from "../ui/Button";
 import { Chip } from "../ui/Chip";
@@ -156,17 +157,19 @@ export function MatrixView({
             {unrated.map((item) => (
               <div
                 key={item.id}
-                className="flex items-center gap-2 rounded-full bg-fill-1 py-1 pr-1.5 pl-3 text-meta shadow-[inset_0_0_0_1px_var(--color-line)]"
+                className="flex max-w-full flex-wrap items-center gap-2 rounded-2xl bg-fill-1 py-1 pr-1.5 pl-3 text-meta shadow-[inset_0_0_0_1px_var(--color-line)]"
               >
                 <Link
                   to="/ideen/$ref"
                   params={{ ref: ideaId(item.num) }}
-                  className="flex items-center gap-1.5 text-text hover-fine:underline"
+                  className="flex min-w-0 max-w-full items-center gap-1.5 text-text hover-fine:underline"
                 >
                   <span className="font-mono text-[12px] text-text-3">
                     {ideaId(item.num)}
                   </span>
-                  <span className="max-w-[200px] truncate">{item.title}</span>
+                  <span className="min-w-0 max-w-[200px]">
+                    <MarkedTitle title={item.title} show={item.sharedDraft} />
+                  </span>
                 </Link>
                 <Chip className="h-5 px-2 text-[11px]">
                   {t(stageLabel[item.stage])}

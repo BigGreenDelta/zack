@@ -2,6 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { fieldLimits } from "@zack/core/text-limits";
 import { useState } from "react";
+import { NoteText } from "../drafts/NoteText";
 import { useLanguage, useT } from "../i18n";
 import { opQuery } from "../lib/api";
 import { useProjects } from "../shell/data";
@@ -11,7 +12,6 @@ import { Button } from "../ui/Button";
 import { Sheet, SheetClose } from "../ui/Dialog";
 import { Input, Textarea } from "../ui/Input";
 import { IconChevron, IconClose, IconLink, IconPlus } from "../ui/icons";
-import { StaticDoc } from "../wiki/editor/useWikiEditor";
 import { ConnectDialog, ConnectionList } from "./Connections";
 import {
   type AssetDetail,
@@ -187,14 +187,15 @@ function Detail({
                 )}
               </dl>
             )}
-            {asset.notes && (
-              <section>
-                <Heading>{t("errors.fieldIdeaNotes")}</Heading>
-                <div className="asse-notes">
-                  <StaticDoc markdown={asset.notes} />
-                </div>
-              </section>
-            )}
+            <NoteText
+              heading={<Heading>{t("errors.fieldIdeaNotes")}</Heading>}
+              kind="asset"
+              id={asset.id}
+              text={asset.notes}
+              label={t("errors.fieldIdeaNotes")}
+              placeholder={t("publish.notesPlaceholder")}
+              readOnly={!!asset.archivedAt}
+            />
             {asset.kind === "produkt" && <Metrics asset={asset} />}
             <section>
               <Heading
@@ -337,7 +338,6 @@ function AssetForm({
           id: asset.id,
           title: formString(data, "title"),
           summary: formString(data, "summary"),
-          notes: formString(data, "notes"),
           tags: formString(data, "tags")
             .split(",")
             .map((tag) => tag.trim())
@@ -460,13 +460,6 @@ function AssetForm({
       </div>
       <Field label={t("webAsse.tagsDurchKommasGetrennt")}>
         <Input name="tags" defaultValue={asset.tags.join(", ")} />
-      </Field>
-      <Field label={t("webAsse.notizenMarkdown")}>
-        <Textarea
-          name="notes"
-          defaultValue={asset.notes}
-          maxLength={fieldLimits.assetNotes}
-        />
       </Field>
       <div className="asse-form-actions">
         <Button

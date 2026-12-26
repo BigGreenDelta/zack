@@ -33,6 +33,7 @@ import { useTaskActions } from "../tasks/actions";
 import { requestBlocker } from "../tasks/blocker-request";
 import { statusKey, tierKey } from "../tasks/labels";
 import { addDays, isoDate, type TaskCard, taskId } from "../tasks/model";
+import { finishTask } from "../tasks/panel/finish";
 import { useParsedDate } from "../tasks/pickers";
 import { useTask } from "../tasks/queries";
 import { useTimer } from "../time/Timer";
@@ -329,7 +330,9 @@ export function Palette({ close }: { close: () => void }) {
           keywords: approveKeywords,
           icon: <IconCheck size={14} />,
           shortcut: "task.assign",
-          onSelect: run(() => actions.approve(task)),
+          onSelect: run(() =>
+            finishTask(task.num, () => actions.approve(task)),
+          ),
         });
         pushVerb({
           id: "verb:reject",
@@ -363,7 +366,9 @@ export function Palette({ close }: { close: () => void }) {
           keywords: ["erledigt", "fertig", "abschließen", "done", "complete"],
           icon: <IconCheck size={14} />,
           shortcut: "task.done",
-          onSelect: run(() => actions.complete(task)),
+          onSelect: run(() =>
+            finishTask(task.num, () => actions.complete(task)),
+          ),
         });
         pushVerb({
           id: "verb:tomorrow",
