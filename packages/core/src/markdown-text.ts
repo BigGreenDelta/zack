@@ -2,9 +2,37 @@ import { Marked, type Token, type Tokens } from "marked";
 
 const reader = new Marked({ gfm: true });
 
+// Protect only complete inline tokens. A filename inside a link target
+// or a backtick inside a longer code fence must stay untouched.
+function literalMarkers(token: Token) {
+  if (token.type !== "paragraph") return token.raw;
+  const { tokens } = token as Tokens.Paragraph;
+  const text = tokens
+    .map(({ type, raw }, i) => {
+      if (
+        type === "strong" &&
+        raw.startsWith("__") &&
+        /^\.[\p{L}\p{N}_]/u.test(tokens[i + 1]?.raw ?? "")
+      )
+        return raw.replaceAll("_", "\\_");
+      if (type === "codespan" && /^`[^`]*`$/.test(raw) && /^`\s|\s`$/.test(raw))
+        return raw.replaceAll("`", "\\`");
+      return raw;
+    })
+    .join("");
+  return text + token.raw.slice(token.text.length);
+}
+
 /** Keep the raw lines for spacing. Never run the HTML renderer. */
 export function markdownBlocks(source: string) {
-  const tokens = reader.lexer(source);
+  let tokens = reader.lexer(source);
+  if (/__\.|\s`|`\s/.test(source)) {
+    const protectedSource = tokens.map(literalMarkers).join("");
+    if (protectedSource !== source) {
+      source = protectedSource;
+      tokens = reader.lexer(source);
+    }
+  }
   if (!/^[ \t>]*[-=]+[ \t]*$/m.test(source)) return tokens;
   // Escape only setext underlines. A quoted signature has a prefix the
   // lexer removes, so find its original line by counting block breaks.

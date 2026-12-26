@@ -123,3 +123,14 @@ it("keeps signatures in quoted mail and underlined list items", () => {
   expect(html(list)).not.toMatch(/<h[12]>/);
   expect(markdownText(list)).toBe("First\nTitle\n===");
 });
+
+it("preserves filename markers and spaced backticks without changing code or links", () => {
+  const text = "__init__.py and __main__.py with ` spaces `";
+  expect(html(text)).toBe(`<p>${text}</p>`);
+  expect(markdownText(text)).toBe(text);
+  const url = "https://example.org/__init__.py";
+  const formatted = html(`__bold__ [source](${url}) ` + "`__main__.py`");
+  expect(formatted).toContain("<strong>bold</strong>");
+  expect(formatted).toContain(`href="${url}"`);
+  expect(formatted).toContain("<code>__main__.py</code>");
+});

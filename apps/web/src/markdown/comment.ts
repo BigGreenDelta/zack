@@ -9,6 +9,7 @@ import {
   serializeMarkdown,
 } from "../wiki/editor/extensions";
 import { storedDocument } from "./document";
+import { commentInput } from "./input";
 
 export function commentEditDocument(body: string) {
   const doc = storedDocument(body);
@@ -49,7 +50,7 @@ export function commentExtensions(
   return documentExtensions(...args).map((extension) =>
     extension.name === "link"
       ? extension.configure({ shouldAutoLink: commentAutoLink })
-      : extension,
+      : commentInput(extension),
   );
 }
 
@@ -85,12 +86,14 @@ function plainText(blocks: JSONContent[]) {
   return lines.join("\n");
 }
 
-// Mixed formatting still needs the page serializer. Its raw inline mark
-// keeps punctuation inside a bare URL out of the Markdown escaper.
-function preserveAddresses(node: JSONContent): JSONContent[] {
+// Mixed formatting still needs the page serializer. Keep URLs and pending
+// __bold__ (sent before typing a space) out of its punctuation escaper.
+function preserveInline(node: JSONContent): JSONContent[] {
   if (!node.text || node.marks?.some((mark) => !bareLink(mark, node.text)))
     return [node];
-  const parts = node.text.split(/(\b(?:www\.|https?:\/\/)[^\s<>`]+)/i);
+  const parts = node.text.split(
+    /(\b(?:www\.|https?:\/\/)[^\s<>`]+|(?<!\S)__(?!\s)[^_\n]+(?<!\s)__)/i,
+  );
   if (parts.length === 1) return [node];
   return parts.flatMap((text, i) =>
     text
@@ -112,7 +115,7 @@ function paragraphBody(blocks: JSONContent[]) {
       serializeMarkdown({
         type: "doc",
         content: [
-          { ...block, content: block.content?.flatMap(preserveAddresses) },
+          { ...block, content: block.content?.flatMap(preserveInline) },
         ],
       }).replace(/\\\n/g, "\n"),
     )
