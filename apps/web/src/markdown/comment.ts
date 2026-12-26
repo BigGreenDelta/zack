@@ -9,15 +9,24 @@ import { documentExtensions } from "../wiki/editor/extensions";
 import { storedDocument, writeBlock } from "./document";
 import { bareLink, commentInput } from "./input";
 
-// The editor allows no other mark on code. Keep the link, else the code.
-function singleCode(node: JSONContent): JSONContent {
-  if (node.content) return { ...node, content: node.content.map(singleCode) };
-  const types = node.marks?.map((mark) => mark.type) ?? [];
-  if (types.length < 2 || !types.includes("code")) return node;
-  const code = !types.includes("link");
+// Code excludes all other marks. Prefer a link and its styling, then
+// code. Raw HTML can stay visible as ordinary text under another mark.
+function pasteMarks(node: JSONContent): JSONContent {
+  if (node.content) return { ...node, content: node.content.map(pasteMarks) };
+  if (!node.marks || node.marks.length < 2) return node;
+  // Collapse identical marks, but never silently discard a different URL.
+  const marks = Array.from(
+    new Map(node.marks.map((mark) => [JSON.stringify(mark), mark])).values(),
+  );
+  if (marks.length === 1) return { ...node, marks };
+  const code = marks.find((mark) => mark.type === "code");
+  if (code && !marks.some((mark) => mark.type === "link"))
+    return { ...node, marks: [code] };
   return {
     ...node,
-    marks: node.marks?.filter((mark) => (mark.type === "code") === code),
+    marks: marks.filter(
+      (mark) => mark.type !== "code" && mark.type !== "rawInline",
+    ),
   };
 }
 
@@ -40,7 +49,7 @@ export function pastedComment(
   )
     return;
   try {
-    const doc = singleCode(storedDocument(text));
+    const doc = pasteMarks(storedDocument(text));
     schema.nodeFromJSON(doc).check();
     return doc.content;
   } catch {
