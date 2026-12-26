@@ -29,7 +29,8 @@ it.each(["[role='dialog']", ".task-page"])(
   (surface) => {
     vi.stubGlobal("document", {
       querySelector: (selector: string) =>
-        selector.includes(surface) && selector.endsWith(" [data-comment-draft]"),
+        selector.includes(surface) &&
+        selector.endsWith(" [data-comment-draft]"),
     });
     try {
       for (const key of ["s", "x", "F"]) {
