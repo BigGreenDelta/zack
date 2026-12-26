@@ -1,6 +1,7 @@
 import type { OpOutput } from "@zack/core";
 import { type Area, areaDefinitions } from "@zack/core/area-definitions";
 import { connectionName } from "@zack/core/connection-name";
+import { markdownText } from "@zack/core/markdown-text";
 import {
   formatClock,
   formatDate,
@@ -74,7 +75,7 @@ export function excerpt(
   max = 96,
   language: Language,
 ): string | undefined {
-  const line = str(value)
+  const line = markdownText(str(value))
     .split(/\r?\n/)
     .map((part) => part.trim())
     .find(Boolean);

@@ -15,6 +15,7 @@
     "./version": "./src/version.ts",
     "./contract": "./src/contract.ts",
     "./inbox-copy": "./src/inbox-copy.ts",
+    "./markdown-text": "./src/markdown-text.ts",
     "./inbox-cards": "./src/inbox-cards.ts",
     "./desks": "./src/desks.ts",
     "./view": "./src/view.ts",

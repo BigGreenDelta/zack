@@ -392,6 +392,24 @@ A file attached to a page or a task may have 50 MB; the author allows 10. The nu
 - A browser downloads a PDF and does not show it in the page. Parts of a file (range requests) are served only for audio.
 - One transfer may take 5 minutes in the CLI and in the Obsidian tool, and Node ends an upload to the server after the same time. 50 MB need about 1.5 Mbit/s. A proxy in front needs a body limit of at least 51 MB.
 
+## Markdown in comments and task descriptions
+
+The web app uses the page schema in `apps/web/src/markdown/`. Task and idea comments still go through the same operations as Markdown strings. The server keeps the original text for agents. Only display excerpts and push notifications lose formatting.
+
+- Enter sends a comment. In a list, table or code block it continues editing.
+- Shift+Enter adds a line. Ctrl+Enter or Cmd+Enter sends from any block.
+- Use the selection toolbar or Ctrl+K for links. The plus menu inserts a table or uploads a file. Typing `/table` followed by a space starts a table.
+- Only workspace images load automatically. Raw HTML and artifact code stay visible as source.
+
+The reader preserves plain line spacing, including blank lines before lists. Old text has no format flag. Valid Markdown such as a line starting with `- `, a quote, or matching emphasis delimiters can therefore change appearance. Use a fenced code block for a literal log. Clamped previews use text so a table never gets cut in half.
+
+The comment editor, reader and previews share the marked tokenizer rules in `packages/core/src/markdown-text.ts`. Each editor gets its own parser so wiki pages keep their usual Markdown syntax.
+
+- Names such as `__init__` and `__tests__/file.ts` stay literal. Use `**bold**` for one word. `__two words__` also makes text bold.
+- Mail addresses in angle brackets keep their brackets. Asterisks between digits stay visible in calculations.
+- Backticks with whitespace just inside them stay visible. Underlining a line with dashes or equals signs leaves it as text. Use `# Title` for a heading.
+- Paste Markdown to insert a picture. Typing picture syntax leaves the text editable.
+
 ## Merge a release from the author
 
 1. Fetch the author's repository, make a branch from our `main` and merge the release into it. Merge, do not rebase.

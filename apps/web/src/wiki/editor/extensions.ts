@@ -290,7 +290,7 @@ export function documentExtensions(
   ];
 }
 
-type Escaping = "minimal" | "strict";
+type Escaping = "literal" | "minimal" | "strict";
 type Encoder = (
   text: string,
   node: JSONContent,
@@ -301,13 +301,22 @@ let escaping: Escaping = "minimal";
 let manager: MarkdownManager | undefined;
 let schema: Schema | undefined;
 function markdown() {
-  if (manager) return manager;
-  const created = new MarkdownManager({ extensions: documentExtensions() });
+  manager ??= withEscaping(
+    new MarkdownManager({ extensions: documentExtensions() }),
+  );
+  return manager;
+}
+
+export function withEscaping(
+  created: MarkdownManager,
+  verbatim?: (node: JSONContent) => boolean,
+) {
   // The manager escapes every special character; agents read what people
   // write, so escape only where meaning would change (see escape.ts).
   const internals = created as unknown as { encodeTextForMarkdown: Encoder };
   const strict = internals.encodeTextForMarkdown.bind(created);
   internals.encodeTextForMarkdown = (text, node, parent) => {
+    if (escaping === "literal" || verbatim?.(node)) return text;
     if (escaping === "strict") return strict(text, node, parent);
     const code = (node.marks ?? []).some(
       (mark) => mark.type === "code" || mark.type === "rawInline",
@@ -321,7 +330,6 @@ function markdown() {
     const lineStart = index <= 0 || siblings[index - 1]?.type === "hardBreak";
     return escapeText(text, lineStart);
   };
-  manager = created;
   return created;
 }
 function documentSchema() {
@@ -386,8 +394,11 @@ function mergeLists(node: JSONContent): JSONContent {
 }
 
 /** Markdown to editor JSON, without an editor (static render, tests). */
-export function parseMarkdown(source: string): JSONContent {
-  const doc = mergeLists(splitLineBreaks(markdown().parse(source)));
+export function parseMarkdown(
+  source: string,
+  reader = markdown(),
+): JSONContent {
+  const doc = mergeLists(splitLineBreaks(reader.parse(source)));
   if (!doc.content?.length) doc.content = [{ type: "paragraph" }];
   return doc;
 }
@@ -402,10 +413,10 @@ function trimBreaks(node: JSONContent): JSONContent {
   return { ...node, content };
 }
 
-function render(json: JSONContent, mode: Escaping) {
+function render(json: JSONContent, mode: Escaping, writer: MarkdownManager) {
   escaping = mode;
   try {
-    return tidyMarkdown(markdown().serialize(json));
+    return tidyMarkdown(writer.serialize(json));
   } finally {
     escaping = "minimal";
   }
@@ -420,12 +431,7 @@ function sameDocument(a: JSONContent, b: JSONContent) {
   }
 }
 
-/**
- * Editor JSON to the Markdown that is stored. Text is escaped only where
- * needed; if reading the result back would differ from the document while
- * escaping everything would not, the fully escaped form is stored instead.
- */
-export function serializeMarkdown(
+function withStoredBlanks(
   json: JSONContent,
   stored = (i: number) => json.content?.[i].content !== undefined,
 ) {
@@ -440,11 +446,36 @@ export function serializeMarkdown(
     for (let j = i; blank(siblings[j]); j++) if (!stored(j)) return [node];
     return [node, node];
   });
-  const input = trimBreaks({ ...json, content });
-  const minimal = render(input, "minimal");
-  if (sameDocument(parseMarkdown(minimal), json)) return minimal;
-  const strict = render(input, "strict");
-  return sameDocument(parseMarkdown(strict), json) ? strict : minimal;
+  return { ...json, content };
+}
+
+/**
+ * Editor JSON to the Markdown that is stored. Text is escaped only where
+ * needed; if reading the result back would differ from the document while
+ * escaping everything would not, the fully escaped form is stored instead.
+ */
+export function serializeMarkdown(
+  json: JSONContent,
+  options: {
+    writer?: MarkdownManager;
+    read?: (source: string) => JSONContent;
+    stored?: (i: number) => boolean;
+  } = {},
+) {
+  const { writer = markdown(), read = parseMarkdown, stored } = options;
+  // Comments write one block at a time and join their own lines.
+  const input = trimBreaks(
+    options.writer ? json : withStoredBlanks(json, stored),
+  );
+  const target = options.writer ? input : json;
+  if (options.read) {
+    const literal = render(input, "literal", writer);
+    if (sameDocument(read(literal), target)) return literal;
+  }
+  const minimal = render(input, "minimal", writer);
+  if (sameDocument(read(minimal), target)) return minimal;
+  const strict = render(input, "strict", writer);
+  return sameDocument(read(strict), target) ? strict : minimal;
 }
 
 /**

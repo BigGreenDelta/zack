@@ -5,6 +5,7 @@ import { useRights } from "../groups/rights";
 import { useLanguage, useT } from "../i18n";
 import { useScope, useShortcut } from "../keyboard/registry";
 import type { ShortcutId } from "../keyboard/shortcuts";
+import { StoredText } from "../markdown/StoredText";
 import { useActors, useProjects } from "../shell/data";
 import { ActorName, Avatar } from "../ui/Avatar";
 import { Bead } from "../ui/Bead";
@@ -114,7 +115,7 @@ export function TaskPeek({
     : undefined;
   const project = task.project ? projects.bySlug.get(task.project) : undefined;
   const blocker = blockerText(t, detail ?? task);
-  const body = detail?.body?.trim();
+  const body = detail?.body;
   const stand = detail?.stand;
   const standLines = stand ? peekStand.filter((key) => stand[key]) : [];
   const comments = (thread ?? [])
@@ -249,9 +250,12 @@ export function TaskPeek({
             )}
 
             {body && (
-              <p className="max-h-36 shrink-0 overflow-y-auto text-body whitespace-pre-wrap text-text-2 wrap-anywhere">
+              <StoredText
+                compact
+                className="max-h-36 shrink-0 overflow-y-auto text-body text-text-2"
+              >
                 {body}
-              </p>
+              </StoredText>
             )}
 
             {comments.length > 0 && (
@@ -295,9 +299,12 @@ export function TaskPeek({
                               {timeAgo(comment.createdAt, undefined, language)}
                             </time>
                           </p>
-                          <p className="line-clamp-2 text-meta whitespace-pre-wrap text-text-2 wrap-anywhere">
+                          <StoredText
+                            preview
+                            className="line-clamp-2 text-meta text-text-2"
+                          >
                             {comment.body}
-                          </p>
+                          </StoredText>
                         </div>
                       </li>
                     );

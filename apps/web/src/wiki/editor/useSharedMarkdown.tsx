@@ -95,7 +95,9 @@ export function useSharedMarkdown<Row>(options: Options<Row>) {
   const currentMarkdown = useCallback(() => {
     const doc = latestDoc.current;
     return doc
-      ? serializeMarkdown(doc.toJSON(), (i) => blanks.current.has(doc.child(i)))
+      ? serializeMarkdown(doc.toJSON(), {
+          stored: (i) => blanks.current.has(doc.child(i)),
+        })
       : null;
   }, []);
   const pending = useCallback(
