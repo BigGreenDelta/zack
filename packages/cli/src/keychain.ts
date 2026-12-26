@@ -12,7 +12,7 @@ const service = "zack-cli";
 export class KeychainUnavailable extends Error {
   constructor() {
     super(
-      "The system keychain is locked or unavailable. Unlock the keyring and try again.",
+      "The system keychain is locked or unavailable. Unlock the keyring and try again. If the sign-in is gone, run zack connect --new.",
     );
   }
 }
@@ -108,7 +108,7 @@ export async function keychainGet(account: string, signal?: AbortSignal) {
       signal,
     );
     if (result?.code === 0 && result.out) return result.out;
-    // A missing entry is silent; no session bus or a locked store is not.
+    // A silent miss can also mean the keyring is locked.
     if (!result || result.complained) throw new KeychainUnavailable();
     return null;
   }

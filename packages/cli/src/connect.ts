@@ -43,6 +43,7 @@ import {
   geminiHome,
   type Harness,
 } from "./hook-events.ts";
+import { KeychainUnavailable } from "./keychain.ts";
 import { update } from "./local.ts";
 import { connectedRunner, runnerInstalled } from "./runner-service.ts";
 
@@ -483,7 +484,12 @@ export async function login(options: {
   // Only a live agent connection counts as connected. A person's own
   // sign-in (a token) stays untouched: the agent gets its own profile, which
   // the MCP bridge and the runner then use.
-  let existing = await currentConnection(url);
+  const existingConnection = () =>
+    currentConnection(url).catch((error) => {
+      if (options.restart && error instanceof KeychainUnavailable) return null;
+      throw error;
+    });
+  let existing = await existingConnection();
   const personal =
     !!process.env.ZACK_TOKEN || !!process.env.ZACK_TOKEN_FILE || !!saved.token;
   if (personal || (existing && !existing.actor.connection?.id)) {
@@ -497,7 +503,7 @@ export async function login(options: {
       throw new Error(
         `Profile ${profile()} holds a personal sign-in. Connect with --profile <another name>.`,
       );
-    existing = await currentConnection(url);
+    existing = await existingConnection();
     if (!existing?.actor.connection?.id) existing = null;
   }
   if (existing && !options.restart) {
@@ -510,7 +516,7 @@ export async function login(options: {
 
   const pendingRequest = await withProfileLock(async () => {
     saved = await readProfile();
-    await oauthTokens(saved);
+    if (!options.restart && !saved.oauth?.lostAt) await oauthTokens(saved);
     const pending =
       (saved.pending?.origin ?? saved.url) === url ? saved.pending : undefined;
     if (
@@ -658,7 +664,6 @@ async function waitForApproval(
         return { state: "expired" } as const;
       }
       if (Date.now() >= pollBy) return { state: "pending" } as const;
-      await oauthTokens(current);
       const polled = await poll(url, pending).catch(
         () =>
           ({

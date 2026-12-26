@@ -189,7 +189,9 @@ export async function runLine(options: LineOptions) {
       } catch (error) {
         if (!(error instanceof KeychainUnavailable)) throw error;
         if (delay === 1_000)
-          log("The keyring is locked or unavailable. Waiting for it to open.");
+          log(
+            "The keyring is locked or unavailable. Waiting for it to open. If the sign-in is gone, run zack connect --new.",
+          );
         await pause(delay);
         delay = Math.min(30_000, delay * 2);
       }
