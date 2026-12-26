@@ -1,6 +1,10 @@
 import { getSchema } from "@tiptap/core";
 import { joinBackward } from "@tiptap/pm/commands";
-import { splitListItem } from "@tiptap/pm/schema-list";
+import {
+  liftListItem,
+  sinkListItem,
+  splitListItem,
+} from "@tiptap/pm/schema-list";
 import { EditorState, TextSelection } from "@tiptap/pm/state";
 import { expect, it } from "vitest";
 import { documentExtensions } from "../wiki/editor/extensions";
@@ -157,5 +161,109 @@ it("keeps untouched items across Enter, removal, Backspace and paste", () => {
     } else expect(saved, `${action} ${source}`).toBe(lines.join(eol));
     expect(read(saved).eq(state.doc), `${action} ${saved}`).toBe(true);
     expect(descriptionBody(saved, state.doc), source).toBe(saved);
+  }
+});
+
+it("retains source across list splits, joins, indents, outdents and kind changes", () => {
+  const pick = random();
+  for (let i = 0; i < Number(process.env.DESCRIPTION_CASES ?? 320); i++) {
+    const action = pick([
+      "split",
+      "join",
+      "indent",
+      "outdent",
+      "kind",
+      "selection",
+      "enter",
+    ]);
+    const nested =
+      action === "outdent" || (action !== "split" && pick([true, false]));
+    const eol = pick(["\n", "\r\n"]);
+    const sign = pick(["*", "+", "-", "1.", "3)", "* [ ]", "- [ ]"]);
+    const marker = (n: number) =>
+      sign === "3)" ? `${3 + n})` : sign.replace("[ ]", pick(["[ ]", "[X]"]));
+    const text = () => pick(["_limits_", "A &amp; B", "foo*.ts", "__bold__"]);
+    const lines = [`Left ${text()}`, "Before", "Target", `Right ${text()}`].map(
+      (value, n) =>
+        (nested ? "    " : "") + marker(n) + pick([" ", "  "]) + value,
+    );
+    const source = (
+      nested ? ["* _Root_", ...lines, "* End &amp; more"] : lines
+    ).join(eol);
+    const doc = read(source);
+    let at = 0;
+    doc.descendants((node, pos) => {
+      if (node.text === "Target") at = pos;
+    });
+    const context = `${action} ${source}`;
+    expect(at, context).toBeGreaterThan(0);
+    let state = EditorState.create({
+      doc,
+      selection: TextSelection.create(doc, at + (action === "enter" ? 3 : 0)),
+    });
+    const item = state.selection.$from.node(-1).type;
+    const list = state.selection.$from.node(-2);
+    const start = state.selection.$from.before(-2);
+    if (action === "kind") {
+      const kind = pick(
+        ["orderedList", "taskList", "bulletList"].filter(
+          (name) => name !== list.type.name,
+        ),
+      );
+      const child = schema.nodes[kind === "taskList" ? "taskItem" : "listItem"];
+      const replacement = schema.nodes[kind].create(
+        null,
+        list.children.map((n) => child.create(null, n.content)),
+      );
+      state = state.apply(
+        state.tr.replaceWith(start, start + list.nodeSize, replacement),
+      );
+    } else if (action === "selection") {
+      state = state.apply(state.tr.delete(at - 7, at + 3));
+    } else {
+      if (action === "split") state = state.apply(state.tr.delete(at, at + 6));
+      const command =
+        action === "join"
+          ? joinBackward
+          : action === "indent"
+            ? sinkListItem(item)
+            : action === "enter"
+              ? splitListItem(item)
+              : liftListItem(item);
+      expect(
+        command(state, (tr) => {
+          state = state.apply(tr);
+        }),
+        context,
+      ).toBe(true);
+    }
+    state.doc.check();
+    const saved = descriptionBody(source, state.doc);
+    const output = saved.split(eol);
+    for (const index of [0, 3]) {
+      const line = output.find((line) =>
+        line.includes(index ? "Right" : "Left"),
+      );
+      if (action === "kind")
+        expect(line, context).toContain(
+          lines[index].slice(lines[index].indexOf(index ? "Right" : "Left")),
+        );
+      else if (
+        index &&
+        sign === "3)" &&
+        (action === "split" || action === "outdent")
+      )
+        expect(line, context).toBe(lines[index].replace("6)", "3)"));
+      else expect(line, context).toBe(lines[index]);
+    }
+    if (nested) {
+      expect(output[0], context).toBe("* _Root_");
+      expect(output.at(-1), context).toBe("* End &amp; more");
+    }
+    // A blank between two lists can read back as a loose list.
+    if (action === "split")
+      expect(read(saved).textContent, context).toBe(state.doc.textContent);
+    else expect(read(saved).eq(state.doc), `${context}\n${saved}`).toBe(true);
+    expect(descriptionBody(saved, state.doc), context).toBe(saved);
   }
 });
