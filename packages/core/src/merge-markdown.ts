@@ -212,10 +212,13 @@ function edits(base: Block[], next: Block[], normalized = false) {
 function inherit(base: Block[], { from, to, add }: Edit) {
   for (const [i, block] of add.entries()) {
     if (!block.depth) continue;
+    // The previous sibling may end in a nested list.
+    let previous = from - 1;
+    while (base[previous]?.depth > block.depth) previous--;
     const source = [
       from + i < to ? base[from + i] : undefined,
       base[from],
-      base[from - 1],
+      base[previous],
       base[to],
     ].find(
       (old) => old?.depth === block.depth && ordered(old) === ordered(block),
