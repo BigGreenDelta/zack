@@ -16,6 +16,7 @@ import { markdownText } from "../markdown-text.ts";
 import { pageAddress } from "../page-addresses.ts";
 import { getConfiguredPush, sendPush } from "../push.ts";
 import { agentBodyRule } from "../rules.ts";
+import { findTask, taskReference } from "../task-keys.ts";
 import { fieldLimits, type TextField, textLimit } from "../text-limits.ts";
 import type { Actor, OpContext, RunContext } from "./define.ts";
 import { ownAgentDraftFor, sourceDrafts, taskIsRecord } from "./records.ts";
@@ -24,7 +25,7 @@ import { rejectCredential } from "./request-text.ts";
 export const taskRef = z
   .union([
     z.number().int().positive().max(2147483647),
-    z.string().regex(/^(?:Z-)?\d{1,10}$/i),
+    z.string().regex(taskReference),
   ])
   .describe("Task number, e.g. Z-12.");
 export const ideaRef = z
@@ -184,11 +185,7 @@ export const taskNumsIn = (text: string) =>
 export const ideaNo = (id: string | number) =>
   Number(String(id).replace(/^I-/i, ""));
 export async function getTask(ctx: OpContext, id: string | number) {
-  const num = taskNo(id);
-  if (num < 1 || num > 2147483647)
-    validation("Use a valid task number, e.g. Z-12.");
-  const [row] = await ctx.db.select().from(s.task).where(eq(s.task.num, num));
-  return found(row, "Task");
+  return found(await findTask(ctx.db, id), "Task");
 }
 export async function getIdea(ctx: OpContext, id: string | number) {
   const num = ideaNo(id);

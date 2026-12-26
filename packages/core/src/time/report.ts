@@ -4,6 +4,7 @@ import { areaDisabled, isAreaOn } from "../areas.ts";
 import * as s from "../db/schema.ts";
 import { validation } from "../errors.ts";
 import { defineOp, type RunContext } from "../ops/define.ts";
+import { taskMatch } from "../task-keys.ts";
 import { isTimeOwner, type Settings, settings } from "./access.ts";
 import {
   dayAt,
@@ -277,6 +278,7 @@ async function addAgentRuns(
     .leftJoin(s.client, eq(s.client.id, s.project.clientId))
     .where(
       and(
+        filters.tasks ? or(...filters.tasks.map(taskMatch)) : undefined,
         lt(s.agentRun.createdAt, iso(bounds.end)),
         or(
           gt(s.agentRun.endedAt, iso(bounds.start)),
@@ -302,13 +304,6 @@ async function addAgentRuns(
     }
   >();
   for (const run of runs) {
-    if (
-      filters.tasks &&
-      !filters.tasks.some(
-        (ref) => Number(String(ref).replace(/^Z-/i, "")) === run.task.num,
-      )
-    )
-      continue;
     const start = Math.max(bounds.start, Date.parse(run.startedAt));
     const end = Math.min(bounds.end, spanEnd(run, ctx.now));
     if (end <= start) continue;

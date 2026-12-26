@@ -11,6 +11,7 @@ import {
 } from "drizzle-orm";
 import { readAreas } from "../areas.ts";
 import { actor, apiToken, event, keyVersion, task } from "../db/schema.ts";
+import { taskNum } from "../task-keys.ts";
 import { agentMachines } from "./agent-machines.ts";
 import type { RunContext } from "./define.ts";
 import { searchLike } from "./fields.ts";
@@ -132,7 +133,7 @@ export async function whoHas(ctx: RunContext, query: string) {
     reasons.set(id, list);
   };
   const history = historyAudience(ctx, await readAreas(ctx.db));
-  const num = /^(?:Z-)?(\d{1,9})$/i.exec(query)?.[1];
+  const num = await taskNum(ctx.db, query);
   if (num) {
     const [row] = await ctx.db
       .select()

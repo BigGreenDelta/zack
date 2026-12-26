@@ -26,6 +26,7 @@ import {
 } from "../language.ts";
 import { fromMeeting, meetingReference } from "../meetings/visibility.ts";
 import { nearDuplicateSql, pageThresholds } from "../similar.ts";
+import { taskNum as numberForTask } from "../task-keys.ts";
 import { dayAt, localDateTime, midnight, timezone } from "../time/calendar.ts";
 import type { OpContext, RunContext } from "./define.ts";
 import { openDrafts } from "./draft-loss.ts";
@@ -1297,8 +1298,7 @@ export async function searchMemory(
   const contains = `%${escaped}%`;
   const startsWith = `${escaped}%`;
   const docText = s.docSearchText(s.doc);
-  const ref = /^(?:z-)?\d{1,10}$/i.test(q) ? Number(q.replace(/^z-/i, "")) : 0;
-  const taskNum = ref > 0 && ref <= 2147483647 ? ref : null;
+  const taskNum = await numberForTask(ctx.db, q);
 
   // Names, words and typos apart: with all of them in one "or", Postgres
   // parses every page's text, because it does not know what that costs.

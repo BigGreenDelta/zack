@@ -24,6 +24,7 @@ import { forbidden, found, OpError, validation } from "./errors.ts";
 import type { Actor, OpContext } from "./ops/define.ts";
 import { wakeText } from "./ops/request-text.ts";
 import { configuredPush, sendPush } from "./push.ts";
+import { projectKey, taskNum } from "./task-keys.ts";
 
 /**
  * The relay: people and agents write to each other through the server.
@@ -176,8 +177,8 @@ async function actorByHandle(ctx: RelayContext, handle: string) {
 }
 
 async function taskByNum(ctx: RelayContext, raw: string | number) {
-  const num = Number(String(raw).replace(/^(?:z-|task:|#)/i, ""));
-  if (!Number.isSafeInteger(num) || num < 1)
+  const num = await taskNum(ctx.db, String(raw).replace(/^(?:task:|#)/i, ""));
+  if (!num)
     validation(`Unknown task "${String(raw).slice(0, 40)}".`, "Use Z-12.");
   const [row] = await ctx.db
     .select({ id: s.task.id, num: s.task.num })
@@ -209,7 +210,8 @@ export async function resolveRelayTarget(
   const raw = input.to
     ? /^[a-z0-9]/i.test(input.to) &&
       handlePattern.test(input.to) &&
-      !taskRef.test(input.to)
+      !taskRef.test(input.to) &&
+      !projectKey.test(input.to)
       ? `@${input.to}`
       : input.to
     : input.channel;
@@ -219,6 +221,10 @@ export async function resolveRelayTarget(
       recipient: null,
       taskId: linked?.id ?? null,
     };
+  if (projectKey.test(raw.trim())) {
+    const row = await taskByNum(ctx, raw.trim());
+    return { channel: `task:${row.num}`, recipient: null, taskId: row.id };
+  }
   const ref = parseChannel(raw);
   switch (ref.kind) {
     case "dm": {
