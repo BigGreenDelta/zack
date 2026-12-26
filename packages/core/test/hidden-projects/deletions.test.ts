@@ -242,17 +242,20 @@ const accepted = new Set([
 // author's new ones. For each table others refer to: its closed rows go, and
 // every key that can be cleared is. What opens must be named by the refusal.
 it("names every row that would open, whichever table is deleted from", async () => {
+  // A draft must have exactly one target. Track its mandatory cascade even
+  // when this simulation disables triggers and drops the one-target check.
   const all = await w.query<{
     from: string;
     column: string;
     to: string;
     required: boolean;
   }>(
-    `select c.relname as "from", a.attname as "column", t.relname as "to", a.attnotnull as required
+    `select c.relname as "from", a.attname as "column", t.relname as "to",
+            a.attnotnull or (c.relname = 'ours_text_draft' and k.confdeltype = 'c') as required
      from pg_constraint k join pg_class c on c.oid = k.conrelid join pg_class t on t.oid = k.confrelid
      join pg_attribute a on a.attrelid = c.oid and a.attnum = k.conkey[1]
      where k.contype = 'f' and to_regprocedure('acl.below_' || t.relname || '(integer)') is not null
-       and c.relnamespace = 'public'::regnamespace and c.relname not like 'ours%' and c.relname <> 'event'
+       and c.relnamespace = 'public'::regnamespace and (c.relname not like 'ours%' or c.relname = 'ours_text_draft') and c.relname <> 'event'
      union all select 'win', 'of_ref', t, false from unnest('{project,idea,asset}'::text[]) t`,
   );
   const keys = all.filter(({ required }) => !required);
