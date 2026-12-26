@@ -78,7 +78,7 @@ function words(tokens: Token[]): string {
         case "code":
           return (index ? "\n" : "") + token.text;
         case "blockquote":
-          return (index ? "\n" : "") + words(token.tokens);
+          return (index ? "\n" : "") + words(token.tokens ?? []);
         case "list": {
           const list = token as Tokens.List;
           const items = list.items.map((item, i) => {

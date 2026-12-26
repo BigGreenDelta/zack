@@ -23,8 +23,8 @@ function type(text: string) {
     const { from, to } = editor.state.selection;
     const insert = () => editor.state.tr.insertText(key, from, to);
     if (
-      !plugins.some(({ props }) =>
-        props.handleTextInput?.(view, from, to, key, insert),
+      !plugins.some((plugin) =>
+        plugin.props.handleTextInput?.call(plugin, view, from, to, key, insert),
       )
     )
       view.dispatch(insert());
