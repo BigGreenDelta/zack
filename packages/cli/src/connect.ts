@@ -15,6 +15,7 @@ import {
   invoke,
   normalizeUrl,
   type OAuthTokens,
+  oauthTokens,
   type Pending,
   ProfileBusy,
   profile,
@@ -483,7 +484,12 @@ export async function login(options: {
   // Only a live agent connection counts as connected. A person's own
   // sign-in (a token) stays untouched: the agent gets its own profile, which
   // the MCP bridge and the runner then use.
-  let existing = await currentConnection(url);
+  const existingConnection = () =>
+    currentConnection(url).catch((error) => {
+      if (options.restart && error instanceof KeychainUnavailable) return null;
+      throw error;
+    });
+  let existing = await existingConnection();
   const personal =
     !!process.env.ZACK_TOKEN || !!process.env.ZACK_TOKEN_FILE || !!saved.token;
   if (personal || (existing && !existing.actor.connection?.id)) {
@@ -497,7 +503,7 @@ export async function login(options: {
       throw new Error(
         `Profile ${profile()} holds a personal sign-in. Connect with --profile <another name>.`,
       );
-    existing = await currentConnection(url);
+    existing = await existingConnection();
     if (!existing?.actor.connection?.id) existing = null;
   }
   if (existing && !options.restart) {
@@ -510,6 +516,7 @@ export async function login(options: {
 
   const pendingRequest = await withProfileLock(async () => {
     saved = await readProfile();
+    if (!options.restart && !saved.oauth?.lostAt) await oauthTokens(saved);
     const pending =
       (saved.pending?.origin ?? saved.url) === url ? saved.pending : undefined;
     if (
@@ -717,11 +724,7 @@ async function currentConnection(
       budget?.deadline,
     );
   } catch (error) {
-    // A keychain that stays locked (over SSH) must not block a new approval.
-    if (
-      (error instanceof RemoteError && error.code === "unauthorized") ||
-      (error instanceof KeychainUnavailable && !savedOnly)
-    )
+    if (error instanceof RemoteError && error.code === "unauthorized")
       return null;
     throw error;
   }

@@ -204,3 +204,123 @@ it.runIf(process.platform === "linux")(
   },
   60_000,
 );
+
+async function keyring(file = "config.json") {
+  const config = join(home, ".config", "zack", file);
+  const oauth = { clientId: "agent", store: "keychain" };
+  await writeFile(config, JSON.stringify({ url: door.url, oauth }));
+  const entry = JSON.stringify({
+    clientId: oauth.clientId,
+    accessToken: door.token,
+    refreshToken: "invented-refresh",
+    expiresAt: Date.now() + 600_000,
+  });
+  await writeFile(
+    join(home, "bin", "secret-tool"),
+    `#!/bin/sh
+echo "$1" >> "$HOME/lookups"
+[ -f "$HOME/unlocked" ] || exit 1
+echo '${entry}'
+`,
+    { mode: 0o755 },
+  );
+  return () => writeFile(join(home, "unlocked"), "");
+}
+
+it.runIf(process.platform === "linux")(
+  "starts listening by itself when the keyring unlocks",
+  async () => {
+    const unlock = await keyring();
+    const line = zack("line", "--exec", "cat");
+    await until(() => line.output().includes("keyring is locked"));
+    expect(door.calls).toEqual([]);
+    await unlock();
+    await until(() => door.connected());
+    line.child.kill("SIGTERM");
+    expect(await line.ended).toBe(0);
+    expect(line.output()).toContain("zack --profile default connect --new");
+  },
+  60_000,
+);
+
+it.runIf(process.platform === "linux")(
+  "keeps waiting quietly for an unavailable keyring until stopped",
+  async () => {
+    await keyring("profile-desk.json");
+    const line = zack("--profile", "desk", "line", "--exec", "cat");
+    await until(() => line.output().includes("keyring is locked"));
+    const lookups = () => readFile(join(home, "lookups"), "utf8");
+    const first = await lookups();
+    await vi.waitFor(async () => expect(await lookups()).not.toBe(first), {
+      timeout: 10_000,
+    });
+    expect(door.calls).toEqual([]);
+    expect(line.output()).toContain("zack --profile desk connect --new");
+    expect(line.output().match(/keyring is locked/g)).toHaveLength(1);
+    line.child.kill("SIGTERM");
+    expect(await line.ended).toBe(0);
+    const status = zack("--profile", "desk", "auth", "status");
+    expect(await status.ended).not.toBe(0);
+    expect(status.output()).toContain("keychain is locked");
+    expect(status.output()).toContain("zack --profile desk connect --new");
+  },
+  60_000,
+);
+
+it.runIf(process.platform === "linux")(
+  "stops when the server rejects the keyring sign-in and its refresh",
+  async () => {
+    const unlock = await keyring();
+    await unlock();
+    door.refuse = { status: 401, reason: "sign_in" };
+    const line = zack("line", "--exec", "cat");
+    expect(await line.ended).toBe(3);
+    expect(line.output()).toContain("no longer accepts");
+  },
+  60_000,
+);
+
+it.runIf(process.platform === "linux")(
+  "bounds a keyring lookup that never answers",
+  async () => {
+    await keyring();
+    await writeFile(
+      join(home, "bin", "secret-tool"),
+      "#!/bin/sh\nexec sleep 60\n",
+    );
+    const status = zack("auth", "status");
+    expect(await status.ended).not.toBe(0);
+    expect(status.output()).toContain("keychain is locked");
+    expect(door.calls).toEqual([]);
+  },
+  20_000,
+);
+
+it
+  .runIf(process.platform === "linux")
+  .each(["locked", "hanging lookup", "hanging deletion"])(
+  "reports incomplete keyring cleanup on logout (%s)",
+  async (state) => {
+    await keyring();
+    if (state !== "locked")
+      await writeFile(
+        join(home, "bin", "secret-tool"),
+        `#!/bin/sh
+[ "$1" = "${state === "hanging lookup" ? "lookup" : "clear"}" ] && exec sleep 60
+exit 1
+`,
+      );
+    const logout = zack("logout");
+    expect(await logout.ended).toBe(0);
+    expect(logout.output()).toContain(
+      "Could not remove the stored sign-in from the keyring",
+    );
+    expect(logout.output()).not.toContain("Disconnected");
+    expect(door.calls).toEqual([]);
+    const config = join(home, ".config", "zack", "config.json");
+    expect(JSON.parse(await readFile(config, "utf8"))).toEqual({
+      url: door.url,
+    });
+  },
+  10_000,
+);
