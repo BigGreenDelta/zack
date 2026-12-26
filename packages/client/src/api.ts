@@ -225,7 +225,7 @@ export interface Zack {
     archive(input: { /** Client name or UUID. */ "client": string; /** Set false to restore. */ "archived"?: boolean; }): Promise<{ "id": string; "name": string; "createdAt": string; "archivedAt": null | string; "note": null | string; "address": null | string; "roundingMinutes": null | number; "externalRef": null | string; }>;
   };
   readonly file: {
-    /** Human only. Remove an unused attachment you uploaded, or any unused attachment as owner. Preview with dryRun. */
+    /** Human only. Remove your unused attachment. Owners can remove any unused attachment or one used only in chat. Preview with dryRun. */
     delete(input: { /** Record UUID. */ "id": string; /** Preview counts and examples. No writes or history. */ "dryRun"?: boolean; }): Promise<{ "id": string; "dryRun": false | true; "deleted": Array<{ "kind": string; "count": number; "examples": Array<string>; }>; "moved": Array<{ "kind": string; "count": number; "examples": Array<string>; }>; "kept": Array<{ "kind": string; "count": number; "examples": Array<string>; }>; "irreversible": Array<string>; "eventId": null | string; "approvalPayload"?: undefined | { "kind": "move-money" | "send-external" | "delete" | "other" | "run-task"; "target": string; "values": Array<{ "name": string; "value": string | number | false | true; }>; }; }>;
   };
   readonly tag: {
