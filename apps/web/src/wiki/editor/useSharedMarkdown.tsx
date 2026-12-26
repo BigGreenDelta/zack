@@ -53,6 +53,22 @@ export function useSharedMarkdown<Row>(options: Options<Row>) {
   const base = useRef(initial);
   const latestDoc = useRef<Editor["state"]["doc"] | null>(null);
   const saved = useRef<string | null>(null);
+  // Unchanged ProseMirror nodes retain their identity across edits. Track
+  // which blanks came from Markdown, including ones restored by Undo.
+  const blanks = useRef(new WeakSet<Editor["state"]["doc"]>());
+  const rememberBlanks = useCallback((editor: Editor, source: string) => {
+    if (!source.includes("&nbsp;") && !source.includes("\n\n\n\n")) return;
+    const content = parseMarkdown(source).content;
+    editor.state.doc.forEach((node, _, i) => {
+      if (
+        content?.[i]?.type === "paragraph" &&
+        !content[i].content?.length &&
+        node.type.name === "paragraph" &&
+        !node.content.size
+      )
+        blanks.current.add(node);
+    });
+  }, []);
   // An unfinished marker or trailing space still depends on surrounding
   // Markdown after a save. Protect it until the next key or cursor move.
   const opened = useRef<Editor["state"]["doc"] | null>(null);
@@ -71,8 +87,10 @@ export function useSharedMarkdown<Row>(options: Options<Row>) {
   const again = useRef(false);
 
   const currentMarkdown = useCallback(() => {
-    const json = latestDoc.current?.toJSON();
-    return json ? serializeMarkdown(json) : null;
+    const doc = latestDoc.current;
+    return doc
+      ? serializeMarkdown(doc.toJSON(), (i) => blanks.current.has(doc.child(i)))
+      : null;
   }, []);
   const pending = useCallback(
     (markdown = currentMarkdown()) => {
@@ -84,7 +102,7 @@ export function useSharedMarkdown<Row>(options: Options<Row>) {
       const normalized = draft.current?.normalized ?? saved.current;
       return original === normalized || !latestDoc.current
         ? markdown
-        : writeBack(original, latestDoc.current.toJSON(), normalized);
+        : writeBack(original, latestDoc.current.toJSON(), normalized, markdown);
     },
     [currentMarkdown],
   );
@@ -125,11 +143,12 @@ export function useSharedMarkdown<Row>(options: Options<Row>) {
           return;
         }
         latestDoc.current = editor.state.doc;
+        rememberBlanks(editor, merged ?? text(next));
         draft.current =
-          local && merged?.includes("\n\n&nbsp;\n\n")
+          local && merged !== undefined
             ? {
                 source: merged,
-                normalized: serializeMarkdown(editor.state.doc.toJSON()),
+                normalized: currentMarkdown() ?? merged,
               }
             : null;
         opened.current =
@@ -142,7 +161,7 @@ export function useSharedMarkdown<Row>(options: Options<Row>) {
         ? serializeMarkdown(parseMarkdown(text(next)))
         : currentMarkdown();
     },
-    [currentMarkdown],
+    [currentMarkdown, rememberBlanks],
   );
 
   const receive = useCallback(
@@ -163,6 +182,7 @@ export function useSharedMarkdown<Row>(options: Options<Row>) {
   useEffect(() => {
     if (!editor) return;
     latestDoc.current = editor.state.doc;
+    rememberBlanks(editor, current.current.text(base.current));
     saved.current ??= currentMarkdown();
     // Selection updates precede onUpdate. Let the local transaction finish
     // before reading the edited document or dispatching a remote one.
@@ -187,7 +207,7 @@ export function useSharedMarkdown<Row>(options: Options<Row>) {
         .off("update", retry)
         .off("blur", retry);
     };
-  }, [editor, currentMarkdown, receive]);
+  }, [editor, currentMarkdown, receive, rememberBlanks]);
   useEffect(() => {
     if (!editor) return;
     const apply = () => {
@@ -292,7 +312,9 @@ export function useSharedMarkdown<Row>(options: Options<Row>) {
       if (source) {
         const line = source.state.selection.$head.parent;
         opened.current =
-          !line.content.size || line.lastChild?.text?.endsWith(" ")
+          !line.content.size ||
+          line.lastChild?.type.name === "hardBreak" ||
+          line.lastChild?.text?.endsWith(" ")
             ? line
             : null;
         latestDoc.current = source.state.doc;

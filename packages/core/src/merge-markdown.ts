@@ -90,7 +90,11 @@ function blocks(source: string) {
       const raw = part === parts.at(-1) ? token.raw.slice(at) : part.raw;
       if (!token.raw.startsWith(raw, at)) return null;
       at += raw.length;
-      const text = raw.replace(part === parts.at(-1) ? /\n+$/ : /\n$/, "");
+      // The extra newline after a hard break is part of the item.
+      const text = raw.replace(
+        part !== parts.at(-1) && /\\\n\n$/.test(raw) ? /\n$/ : /\n+$/,
+        "",
+      );
       result.push({ text, gap, item });
       gap = raw.slice(text.length);
     }
@@ -114,6 +118,7 @@ function edits(base: Block[], next: Block[]) {
       from < to &&
       start < end &&
       placeholder(base[from]) &&
+      base[from].item === next[start].item &&
       base[from].text === next[start].text
     ) {
       from++;
@@ -123,6 +128,7 @@ function edits(base: Block[], next: Block[]) {
       from < to &&
       start < end &&
       placeholder(base[to - 1]) &&
+      base[to - 1].item === next[end - 1].item &&
       base[to - 1].text === next[end - 1].text
     ) {
       to--;
@@ -150,6 +156,58 @@ function edits(base: Block[], next: Block[]) {
       });
     return [{ from, to, add }];
   });
+}
+
+/** Replay just this editor's changes onto the source it was given. Formatting
+ * differences between that source and its first render are not edits. */
+export function preserveMarkdown(
+  source: string,
+  normalized: string,
+  fresh: string,
+) {
+  const raw = blocks(source);
+  const before = blocks(normalized);
+  const after = blocks(fresh);
+  if (!raw || !before || !after) return null;
+  const original: Block[] = [];
+  for (const block of raw.list) {
+    // The editor also reads four newlines as a visible blank paragraph.
+    while (
+      block.gap.startsWith("\n\n\n\n") &&
+      before.list[original.length]?.text === blank
+    ) {
+      original.push({ text: "", gap: "\n\n", item: false });
+      block.gap = block.gap.slice(2);
+    }
+    original.push(block);
+  }
+  if (original.length !== before.list.length)
+    return mergeMarkdown(normalized, fresh, source);
+  const local = edits(before.list, after.list);
+  if (!local) return null;
+  const output = original.slice();
+  for (const { from, to, add } of local.reverse()) {
+    if (
+      to === from + 1 &&
+      add.length === 1 &&
+      original[from].item === add[0].item
+    )
+      add[0].gap = original[from].gap;
+    output.splice(from, to - from, ...add);
+  }
+  if (!output.length) return "";
+  return (
+    raw.leading +
+    output
+      .map((block, i) => {
+        const prior = output[i - 1];
+        if (!prior) return block.text;
+        if (prior.item && block.item) return (block.gap || "\n") + block.text;
+        return (block.gap.length >= 2 ? block.gap : "\n\n") + block.text;
+      })
+      .join("") +
+    raw.trailing
+  );
 }
 
 /** Three-way merge on raw Markdown blocks, as in writeBack.
@@ -227,7 +285,8 @@ export function mergeMarkdown(
     output
       .map((block, i) => {
         if (!i) return block.text;
-        if (block.item && output[i - 1].item) return `\n${block.text}`;
+        if (block.item && output[i - 1].item)
+          return (block.gap || "\n") + block.text;
         return (block.gap || "\n\n") + block.text;
       })
       .join("") +

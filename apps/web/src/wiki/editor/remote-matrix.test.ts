@@ -219,5 +219,5 @@ it("keeps both writers' words in their own blocks before and after autosave", ()
     for (const blank of ["", "&nbsp;\n\n"])
       count += exercise(kind, `Top\n\n${blank}Way\n\n${middle}\n\nEnd`);
   }
-  expect(count).toBe(10071);
+  expect(count).toBe(10080);
 }, 20000);

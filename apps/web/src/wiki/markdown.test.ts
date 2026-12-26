@@ -407,8 +407,33 @@ it("can serialize an unfinished numbered item before the next item", () => {
   expect(roundTrip(original)).toBe(original);
 });
 
-it("still drops the editor's trailing empty line when preserving raw blocks", () => {
+it("retains a stored last line and drops only a new typing line", () => {
   const original = "Top\n\nEnd\n\n&nbsp;";
   const edited = parseMarkdown(original.replace("Top", "First"));
-  expect(writeBack(original, edited, roundTrip(original))).toBe("First\n\nEnd");
+  expect(writeBack(original, edited, roundTrip(original))).toBe(
+    "First\n\nEnd\n\n&nbsp;",
+  );
+  edited.content?.push({ type: "paragraph" });
+  expect(writeBack(original, edited, roundTrip(original))).toBe(
+    "First\n\nEnd\n\n&nbsp;",
+  );
+});
+
+it("does not store a hard break until the next word", () => {
+  const doc = parseMarkdown("One\n\nTwo");
+  for (const node of doc.content ?? [])
+    node.content?.push({ type: "hardBreak" });
+  expect(serializeMarkdown(doc)).toBe("One\n\nTwo");
+  doc.content?.[0].content?.push({ type: "text", text: "more" });
+  expect(serializeMarkdown(doc)).toBe("One\\\nmore\n\nTwo");
+});
+
+it("replays separate changes without rewriting the raw blocks between them", () => {
+  const original = "Title\n=====\n\nOne \n\n&nbsp;\n\n__two__\n\n\n\nThree\n";
+  const edited = parseMarkdown(
+    original.replace("Title", "Heading").replace("Three", "Last"),
+  );
+  expect(writeBack(original, edited, roundTrip(original))).toBe(
+    "# Heading\n\nOne \n\n&nbsp;\n\n__two__\n\n\n\nLast\n",
+  );
 });
