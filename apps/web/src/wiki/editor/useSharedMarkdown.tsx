@@ -60,6 +60,9 @@ export function useSharedMarkdown<Row>(options: Options<Row>) {
   // selection prevents display, guard writes with the newer row and merge
   // from the raw source corresponding to saved on this screen.
   const waiting = useRef<{ row: Row; source: string } | null>(null);
+  // A merged draft can contain explicit blank lines that disappear on
+  // serialization. Keep their source for writeBack until the draft saves.
+  const draft = useRef<{ source: string; normalized: string } | null>(null);
   const [timer] = useState(autosave);
   const [status, setStatus] = useState<SaveStatus>("idle");
   const [conflict, setConflict] = useState<Row | null>(null);
@@ -75,10 +78,13 @@ export function useSharedMarkdown<Row>(options: Options<Row>) {
     (markdown = currentMarkdown()) => {
       if (markdown === null || markdown === saved.current) return undefined;
       const original =
-        waiting.current?.source ?? current.current.text(base.current);
-      return original === saved.current || !latestDoc.current
+        draft.current?.source ??
+        waiting.current?.source ??
+        current.current.text(base.current);
+      const normalized = draft.current?.normalized ?? saved.current;
+      return original === normalized || !latestDoc.current
         ? markdown
-        : writeBack(original, latestDoc.current.toJSON(), saved.current);
+        : writeBack(original, latestDoc.current.toJSON(), normalized);
     },
     [currentMarkdown],
   );
@@ -119,6 +125,13 @@ export function useSharedMarkdown<Row>(options: Options<Row>) {
           return;
         }
         latestDoc.current = editor.state.doc;
+        draft.current =
+          local && merged?.includes("\n\n&nbsp;\n\n")
+            ? {
+                source: merged,
+                normalized: serializeMarkdown(editor.state.doc.toJSON()),
+              }
+            : null;
         opened.current =
           open && keepMine ? editor.state.selection.$head.parent : null;
         onApplied?.(editor);
@@ -250,6 +263,7 @@ export function useSharedMarkdown<Row>(options: Options<Row>) {
             // An identical edit to another field may succeed as a no-op
             // even though text changed since the editor read it.
             if (mine !== undefined) {
+              draft.current = null;
               saved.current = markdown;
               if (waiting.current !== null || body !== text(result.saved)) {
                 waiting.current = { row: result.saved, source: mine };
