@@ -53,10 +53,6 @@ export async function setPrefix(
   else if (current) await ctx.audit.remove("project_prefix", current);
   else if (prefix)
     await ctx.audit.insert("project_prefix", { projectId, prefix });
-  ctx.audit.annotate("project", projectId, {
-    before: { prefix: before },
-    after: { prefix },
-  });
 }
 
 /** Delete after moving/removing tasks, so undo restores the settings first. */

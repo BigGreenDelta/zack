@@ -498,13 +498,25 @@ export class Audit {
       ? this.changes.find(
           (item) => item.entity === primary.entity && item.id === primary.id,
         )
-      : this.changes[0];
+      : this.changes.find((item) => item.entity !== "project_prefix");
     if (
       !change ||
       change.entity === "doc_version" ||
       isOurEntity(change.entity)
     )
       throw new Error("Missing primary audit entity.");
+    if (change.entity === "project") {
+      const setting = this.changes.find(
+        (item) =>
+          item.entity === "project_prefix" &&
+          (item.before ?? item.after)?.projectId === change.id,
+      );
+      if (setting)
+        this.annotate("project", change.id, {
+          before: { prefix: setting.before?.prefix ?? null },
+          after: { prefix: setting.after?.prefix ?? null },
+        });
+    }
     const changes = onlyPrimary ? [change] : this.changes;
     if (this.audience === undefined && changes.some(meetingRecord))
       throw new Error("A meeting's records need an audience.");
@@ -813,7 +825,10 @@ async function assertNoDependents(db: Db, entity: Entity, id: string) {
               : entity === "task_field"
                 ? [["values", taskFieldValue, taskFieldValue.fieldId]]
                 : entity === "project"
-                  ? [["fields", taskField, taskField.projectId]]
+                  ? [
+                      ["fields", taskField, taskField.projectId],
+                      ["task prefix", projectPrefix, projectPrefix.projectId],
+                    ]
                   : [];
   if (checks.length === 0) return;
   if (entity === "task_field")

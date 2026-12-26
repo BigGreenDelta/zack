@@ -744,6 +744,9 @@ const update = defineOp({
         }
       }
     }
+    // When moving too, never number tasks under an intermediate parent.
+    // Take an own prefix before moving, drop it after. Undo runs in reverse.
+    if (prefix) await setPrefix(ctx, project.id, prefix);
     const updated = await ctx.audit.update("project", project, {
       ...values,
       tier,
@@ -755,7 +758,7 @@ const update = defineOp({
     if (newSlug && newSlug !== project.slug) {
       await renamePortfolioProject(ctx, project.slug, newSlug);
     }
-    await setPrefix(ctx, updated.id, prefix);
+    if (prefix === null) await setPrefix(ctx, updated.id, null);
     return projectView(ctx, updated);
   },
 });

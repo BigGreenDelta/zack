@@ -235,3 +235,144 @@ it("requires project settings rights and conceals the prefix of a hidden parent"
   ).toMatchObject({ prefix: null, effectivePrefix: null });
   expect(await keyOf(ctx().db, t)).toBe("HUSH-1");
 });
+
+it("puts display keys beside stable numbers on single tasks, lists and nested replies", async () => {
+  await project("paper", "P2");
+  const a = await task("paper", "Bind manuscript");
+  const b = await task("paper", "Order paper");
+  expect(a.key).toBe("P2-1");
+  expect(b.key).toBe("P2-2");
+  expect(await callOp(ctx(), "task.get", { id: a.num })).toMatchObject({
+    num: a.num,
+    key: "P2-1",
+  });
+  const rows = await callOp(ctx(), "task.list", { project: "paper" });
+  expect(rows.map((row) => row.key).sort()).toEqual(["P2-1", "P2-2"]);
+  expect(await callOp(ctx(), "search", { query: "P2-2" })).toMatchObject({
+    tasks: [{ num: b.num, key: "P2-2" }],
+  });
+  expect(
+    await callOp(ctx(), "time.phrase", { text: "30m P2-2" }),
+  ).toMatchObject({ task: { num: b.num, key: "P2-2" } });
+  expect(
+    await callOp(ctx(), "task.update", {
+      id: "p2-2",
+      project: null,
+      ...{ openToEveryone: true },
+    }),
+  ).toMatchObject({ num: b.num, key: `Z-${b.num}` });
+  expect(await callOp(ctx(), "task.get", { id: "P2-2" })).toMatchObject({
+    num: b.num,
+    key: `Z-${b.num}`,
+  });
+  const [entry] = await callOp(ctx(), "history.list", {
+    task: "P2-2",
+    limit: 1,
+  });
+  expect(entry.after).not.toHaveProperty("key");
+});
+
+it("numbers imported proposals once, including approval and a limited inbox lookup", async () => {
+  await project("library", "LB");
+  await callOp(ctx(), "doc.import", {
+    label: "Books",
+    tasks: [
+      { title: "Choose shelves", project: "library" },
+      { title: "Label maps", project: "library" },
+    ],
+  });
+  const [batch] = await callOp(ctx(), "doc.import_list", { limit: 1 });
+  expect(batch.tasks.map((row) => row.key).sort()).toEqual(["LB-1", "LB-2"]);
+  const limited: OpContext = {
+    ...ctx(),
+    tokenLimit: {
+      only: "inbox",
+      name: "Test",
+      expiresAt: "2026-12-31T12:00:00Z",
+    },
+  };
+  const approved = await callOp(ctx(), "task.approve", { id: "lb-1" });
+  expect(approved).toMatchObject({ status: "todo", key: "LB-1" });
+  await expect(
+    callOp(limited, "task.get", { id: "LB-1" }),
+  ).rejects.toMatchObject({ code: "forbidden" });
+  await callOp(ctx(), "group.project", {
+    group: "Everyone",
+    project: "library",
+    level: "edit",
+    openToEveryone: true,
+  });
+  const assigned = await callOp(ctx(), "task.create", {
+    title: "Check catalogue",
+    project: "library",
+    assignee: member.handle,
+  });
+  expect(assigned.key).toBe("LB-3");
+  expect(
+    await callOp({ ...limited, actor: member }, "task.get", { id: "lb-3" }),
+  ).toMatchObject({ num: assigned.num, key: "LB-3" });
+});
+
+it("lets a project admin assign a prefix and undo an assignment or removal", async () => {
+  const c = ctx(member);
+  const p = await project("lab");
+  await callOp(ctx(), "group.create", { name: "Editors" });
+  await callOp(ctx(), "group.member", {
+    group: "Editors",
+    person: member.handle,
+    member: true,
+  });
+  await callOp(ctx(), "group.project", {
+    group: "Editors",
+    project: p.slug,
+    level: "admin",
+  });
+  const a = await task(p.slug, "Write manual");
+  const change = (prefix: string | null) =>
+    callOp(c, "project.update", { slug: p.slug, prefix });
+  const revert = async () => {
+    const [event] = await callOp(c, "history.list", {
+      project: p.slug,
+      limit: 1,
+    });
+    return callOp(c, "history.revert", { id: event.id });
+  };
+  await change("LAB");
+  await revert();
+  expect(await keyOf(ctx().db, a)).toBe(`Z-${a.num}`);
+  expect(await callOp(c, "task.get", { id: "LAB-1" })).toMatchObject({
+    num: a.num,
+  });
+  await change("LAB");
+  await change(null);
+  await revert();
+  expect(await keyOf(ctx().db, a)).toBe("LAB-1");
+  expect(
+    await callOp(c, "project.create", {
+      slug: "bench",
+      name: "Bench",
+      parent: p.slug,
+      prefix: "BE",
+    }),
+  ).toMatchObject({ prefix: "BE" });
+});
+
+it("does not spend a parent's number during a simultaneous move and prefix change or its undo", async () => {
+  await project("port", "PO");
+  await project("lake", "LK");
+  await project("island", undefined, "port");
+  const t = await task("island", "Count birds");
+  await callOp(ctx(), "project.update", {
+    slug: "island",
+    parent: "lake",
+    prefix: "IS",
+  });
+  expect(await keyOf(ctx().db, t)).toBe("IS-1");
+  const [event] = await callOp(ctx(), "history.list", {
+    project: "island",
+    limit: 1,
+  });
+  await undo(event.id);
+  expect(await keyOf(ctx().db, t)).toBe("PO-1");
+  expect((await task("lake", "Fix boat")).key).toBe("LK-1");
+});
