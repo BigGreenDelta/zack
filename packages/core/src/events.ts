@@ -17,7 +17,12 @@ import type { LiveEvent } from "./contract.ts";
 import type { Db } from "./db/index.ts";
 import { requireRecordChange } from "./db/record-areas.ts";
 import * as s from "./db/schema.ts";
-import { isOurEntity, taskField, taskFieldValue } from "./db/schema-ours.ts";
+import {
+  isOurEntity,
+  projectPrefix,
+  taskField,
+  taskFieldValue,
+} from "./db/schema-ours.ts";
 import { conflict } from "./errors.ts";
 import { releaseAtEnd } from "./ops/handoff-consent.ts";
 import { redactKeyReview } from "./ops/key-review-privacy.ts";
@@ -132,6 +137,7 @@ const tables = {
   key_lease: s.keyLease,
   ssh_registration: s.sshRegistration,
   invitation: s.invitation,
+  project_prefix: projectPrefix,
   task_field: taskField,
   task_field_value: taskFieldValue,
 };

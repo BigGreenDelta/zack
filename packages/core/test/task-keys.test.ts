@@ -87,3 +87,151 @@ it("resolves old and new references only through visible tasks, including bulk r
   }
   expect(await readAs(ctx(member), (db) => keyOf(db, task))).toBeUndefined();
 });
+
+const project = (slug: string, prefix?: string, parent?: string) =>
+  callOp(ctx(), "project.create", { slug, name: slug, prefix, parent });
+const task = (project: string, title: string) =>
+  callOp(ctx(), "task.create", { project, title });
+const set = (slug: string, prefix: string | null) =>
+  callOp(ctx(), "project.update", { slug, prefix });
+const undo = (id: string) => callOp(ctx(), "history.revert", { id });
+
+it("validates prefixes, suggests a free spelling, and previews only inheriting tasks", async () => {
+  expect(
+    await callOp(ctx(), "project.prefix", { name: "Home and life" }),
+  ).toMatchObject({ suggested: "HOME" });
+  for (const prefix of [
+    "Z",
+    "x",
+    "1A",
+    "A-B",
+    "X_",
+    "ABCDEFGHIJK",
+    "AA ",
+    "ÄB",
+  ]) {
+    await expect(project("invalid", prefix)).rejects.toMatchObject({
+      code: "validation",
+    });
+  }
+  await project("house");
+  await project("garden", undefined, "house");
+  await project("orchard", "A234567890", "house");
+  const a = await task("garden", "Collect pots");
+  const b = await task("house", "Restock tea");
+  const c = await task("orchard", "Pick apples");
+  expect(
+    await callOp(ctx(), "project.prefix", { slug: "house", prefix: "home" }),
+  ).toMatchObject({ prefix: "HOME", changes: 2, available: true });
+  expect(await keyOf(ctx().db, [a, b, c])).toEqual([
+    `Z-${a.num}`,
+    `Z-${b.num}`,
+    "A234567890-1",
+  ]);
+  expect(await set("house", "home")).toMatchObject({
+    prefix: "HOME",
+    effectivePrefix: "HOME",
+  });
+  expect(await keyOf(ctx().db, [a, b, c])).toEqual([
+    "HOME-1",
+    "HOME-2",
+    "A234567890-1",
+  ]);
+  expect(await callOp(ctx(), "project.get", { slug: "garden" })).toMatchObject({
+    prefix: null,
+    effectivePrefix: "HOME",
+  });
+  expect(
+    await callOp(ctx(), "project.prefix", { slug: "house", prefix: "HOME" }),
+  ).toMatchObject({ changes: 0 });
+  expect(
+    await callOp(ctx(member), "project.prefix", { name: "Home" }),
+  ).toMatchObject({ suggested: "HOME2" });
+  await expect(project("duplicate", "hOmE")).rejects.toThrow(
+    "This prefix is taken.",
+  );
+  await set("garden", "GA");
+  expect(await keyOf(ctx().db, a)).toBe("GA-1");
+  await set("garden", null);
+  expect(await keyOf(ctx().db, a)).toBe("HOME-1");
+  await set("house", null);
+  expect(await keyOf(ctx().db, a)).toBe(`Z-${a.num}`);
+  await expect(project("duplicate", "HOME")).rejects.toThrow(
+    "This prefix is taken.",
+  );
+  await set("house", "HOME");
+  expect(await keyOf(ctx().db, a)).toBe("HOME-1");
+});
+
+it("restores old keys on moves, including a whole subproject and undo of a rename", async () => {
+  await project("north", "NO");
+  await project("south", "SO");
+  await project("shed", undefined, "north");
+  const a = await task("shed", "Move the mower");
+  const b = await task("south", "Fix the roof");
+  await callOp(ctx(), "task.update", { id: "NO-1", project: "south" });
+  expect(await keyOf(ctx().db, [a, b])).toEqual(["SO-2", "SO-1"]);
+  await callOp(ctx(), "task.update", { id: "no-1", project: "shed" });
+  expect(await keyOf(ctx().db, a)).toBe("NO-1");
+  await callOp(ctx(), "project.update", { slug: "shed", parent: "south" });
+  expect(await keyOf(ctx().db, a)).toBe("SO-2");
+  await set("south", "SE");
+  const [event] = await callOp(ctx(), "history.list", {
+    project: "south",
+    limit: 1,
+  });
+  expect(event).toMatchObject({
+    op: "project.update",
+    before: { prefix: "SO" },
+    after: { prefix: "SE" },
+  });
+  expect(await keyOf(ctx().db, a)).toBe("SE-2");
+  await undo(event.id);
+  expect(await keyOf(ctx().db, a)).toBe("SO-2");
+  for (const ref of ["SO-2", "se-2", "no-1", `Z-${a.num}`])
+    expect((await findTask(ctx().db, ref))?.id).toBe(a.id);
+  await expect(set("north", "SE")).rejects.toThrow("This prefix is taken.");
+});
+
+it("keeps reservations on archive, hard delete and undo", async () => {
+  await project("archive", "AR");
+  const a = await task("archive", "Keep invoices");
+  await callOp(ctx(), "task.status", { id: "AR-1", status: "trash" });
+  await callOp(ctx(), "project.archive", { slug: "archive" });
+  expect(await keyOf(ctx().db, a)).toBe("AR-1");
+  await callOp(ctx(), "project.restore", { slug: "archive" });
+  const deleted = await callOp(ctx(), "task.delete", { id: "AR-1" });
+  expect(await findTask(ctx().db, "AR-1")).toBeUndefined();
+  const b = await task("archive", "Scan receipts");
+  expect(await keyOf(ctx().db, b)).toBe("AR-2");
+  await undo(deleted.eventId ?? "");
+  const removed = await callOp(ctx(), "project.delete", {
+    slug: "archive",
+    content: "delete",
+  });
+  await expect(project("replacement", "AR")).rejects.toThrow(
+    "This prefix is taken.",
+  );
+  await undo(removed.eventId ?? "");
+  expect(await keyOf(ctx().db, [a, b])).toEqual(["AR-1", "AR-2"]);
+});
+
+it("requires project settings rights and conceals the prefix of a hidden parent", async () => {
+  await project("hidden", "HUSH");
+  await project("shared", undefined, "hidden");
+  const t = await task("shared", "Read a book");
+  await callOp(ctx(), "group.project", {
+    group: "Everyone",
+    project: "shared",
+    level: "edit",
+    openToEveryone: true,
+  });
+  await expect(
+    callOp(ctx(member), "project.update", { slug: "shared", prefix: "NOPE" }),
+  ).rejects.toMatchObject({ code: "forbidden" });
+  expect(await readAs(ctx(member), (db) => keyOf(db, t))).toBe(`Z-${t.num}`);
+  expect(
+    await callOp(ctx(member), "project.get", { slug: "shared" }),
+  ).toMatchObject({ prefix: null, effectivePrefix: null });
+  expect(await keyOf(ctx().db, t)).toBe("HUSH-1");
+});

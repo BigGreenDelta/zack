@@ -40,6 +40,7 @@ import {
   type Task,
   taskRef,
 } from "./fields.ts";
+import { removePrefixes } from "./project-prefix.ts";
 import { planTaskFieldRemoval } from "./task-fields.ts";
 
 type Doc = typeof s.doc.$inferSelect;
@@ -554,8 +555,10 @@ const projectDelete = defineOp({
         "source attachments",
         sources.flatMap(({ voiceFileId }) => voiceFileId ?? []),
       );
+      await removePrefixes(ctx, plan, ids(children));
       plan.remove("project", children, slugLabel);
     }
+    await removePrefixes(ctx, plan, [root.id]);
     plan.remove("project", [root], slugLabel);
     return plan.finish(`Deleted project ${root.slug}.`, {
       entity: "project",

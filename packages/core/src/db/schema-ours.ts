@@ -86,7 +86,11 @@ export const taskFieldValue = pgTable(
 );
 
 /** What these tables are called in the history (`schema.ts` has the author's). */
-export const ourEntities = ["task_field", "task_field_value"] as const;
+export const ourEntities = [
+  "task_field",
+  "task_field_value",
+  "project_prefix",
+] as const;
 export type OurEntity = (typeof ourEntities)[number];
 /** Ours can be part of a history entry, never the record it is filed under. */
 export const isOurEntity = (entity: string): entity is OurEntity =>

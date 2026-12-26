@@ -91,6 +91,12 @@ import {
   syncDocLinks,
 } from "./memory-core.ts";
 import { memoryVisibility } from "./memory-visibility.ts";
+import {
+  prefixColumns,
+  prefixInput,
+  previewPrefix,
+  setPrefix,
+} from "./project-prefix.ts";
 import { taskDecision } from "./task-decisions.ts";
 import { openBlockers, taskBlocked } from "./tasks.ts";
 
@@ -176,10 +182,11 @@ async function projectView(ctx: RunContext, project: Project) {
   const client =
     time && project.clientId ? await getClient(ctx, project.clientId) : null;
   const [counts] = await ctx.db
-    .select(healthCounts(ctx))
+    .select({ ...healthCounts(ctx), ...prefixColumns })
     .from(s.project)
     .leftJoin(s.task, openProjectTasks(ctx))
-    .where(eq(s.project.id, project.id));
+    .where(eq(s.project.id, project.id))
+    .groupBy(s.project.id);
   return withHealth({
     ...counts,
     ...publicProject(
@@ -195,6 +202,7 @@ import { fieldLimits } from "../text-limits.ts";
 import { renamePortfolioProject } from "./portfolio-evidence.ts";
 
 const fields = {
+  prefix: prefixInput,
   client: clientRef.nullable().optional(),
   billable: z
     .boolean()
@@ -251,6 +259,7 @@ const list = defineOp({
     const rows = await ctx.db
       .select({
         ...getTableColumns(s.project),
+        ...prefixColumns,
         ...healthCounts(ctx),
         client: { id: s.client.id, name: s.client.name },
         open: {
@@ -393,9 +402,7 @@ const get = defineOp({
     brief: z
       .boolean()
       .optional()
-      .describe(
-        "Show the next eight milestones or active tasks and your visible project knowledge.",
-      ),
+      .describe("Next 8 milestones or tasks and project knowledge."),
   }),
   async handler(ctx, { slug, brief }) {
     const project = await projectView(ctx, await getProject(ctx, slug));
@@ -534,7 +541,10 @@ const create = defineOp({
       .describe("Tier (default: parent's, else produkt)."),
     color: fields.color.describe("Defaults to an unused bead color for roots."),
   }),
-  async handler(ctx, { parent, client, slug: given, color, tier, ...rest }) {
+  async handler(
+    ctx,
+    { parent, client, slug: given, color, tier, prefix, ...rest },
+  ) {
     if (
       [
         client,
@@ -565,17 +575,16 @@ const create = defineOp({
               and(isNull(s.project.archivedAt), isNull(s.project.parentId)),
             )
         : null;
-    const created = await projectView(
-      ctx,
-      await ctx.audit.insert("project", {
-        ...values,
-        slug,
-        color: used ? pickProjectColor(used.map((row) => row.color)) : color,
-        parentId,
-        clientId,
-        lastActivityAt: stamp(ctx),
-      }),
-    );
+    const row = await ctx.audit.insert("project", {
+      ...values,
+      slug,
+      color: used ? pickProjectColor(used.map((row) => row.color)) : color,
+      parentId,
+      clientId,
+      lastActivityAt: stamp(ctx),
+    });
+    await setPrefix(ctx, row.id, prefix);
+    const created = await projectView(ctx, row);
     return { ...created, visibility: await whoSees(ctx.db, created.id) };
   },
 });
@@ -599,6 +608,7 @@ const update = defineOp({
     {
       slug,
       newSlug,
+      prefix,
       parent,
       before,
       after,
@@ -745,6 +755,7 @@ const update = defineOp({
     if (newSlug && newSlug !== project.slug) {
       await renamePortfolioProject(ctx, project.slug, newSlug);
     }
+    await setPrefix(ctx, updated.id, prefix);
     return projectView(ctx, updated);
   },
 });
@@ -2025,6 +2036,7 @@ const docRestore = defineOp({
 });
 
 export const projectOps = [
+  previewPrefix,
   list,
   get,
   create,
