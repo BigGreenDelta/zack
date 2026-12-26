@@ -28,7 +28,8 @@ function literalMarkers(raw: string, children: Token[]) {
         /^`\s|\s`$/.test(next)
       )
         next = next.replaceAll("`", "\\`");
-      else if (token.type === "link") next = literalMarkers(next, token.tokens);
+      else if (token.type === "link")
+        next = literalMarkers(next, token.tokens ?? []);
       else if ("tokens" in token && token.tokens?.length) {
         visit(token.tokens);
         continue;
