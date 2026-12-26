@@ -76,6 +76,43 @@ function page(bodyMd = "Top\n\nMiddle\n\nEnd") {
   };
 }
 
+it.each(["publish", "discard"])(
+  "keeps the first key locked through draft creation and %s",
+  async (action) => {
+    const { editor, base, writer, badge, session } = page();
+    const published = base.bodyMd;
+    const draft = published.replace("Middle", "Middle!");
+    const blocked = () => {
+      expect(badge()).toMatchObject({ id: "a", pos: 5, locked: true });
+      const { doc, tr } = editor.state;
+      editor.view.dispatch(tr.insertText("x", 6));
+      expect(editor.state.doc.eq(doc)).toBe(true);
+    };
+    const display = async (bodyMd: string, updatedAt: string) => {
+      const next = editor.schema.nodeFromJSON(parseMarkdown(bodyMd));
+      const tr = remoteTransaction(editor.state, next, false);
+      if (tr?.docChanged) editor.view.dispatch(tr);
+      Object.assign(base, { bodyMd, updatedAt });
+      await Promise.resolve();
+      session.saved();
+      blocked();
+    };
+    writer("1");
+    blocked();
+    writer("draft:one");
+    blocked();
+    await display(draft, "draft:one");
+    vi.advanceTimersByTime(2100);
+    blocked();
+    const publish = action === "publish";
+    await display(publish ? draft : published, publish ? "2" : "1");
+    writer(base.updatedAt);
+    vi.advanceTimersByTime(2100);
+    blocked();
+    session.close();
+  },
+);
+
 it("keeps the lock across both orders of autosave and maps edits above it", () => {
   const { editor, writer, base, session, badge } = page();
   const type = (pos: number) =>

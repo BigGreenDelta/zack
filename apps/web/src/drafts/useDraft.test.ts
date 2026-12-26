@@ -220,17 +220,49 @@ function waitingDraft() {
   vi.stubGlobal("window", new EventTarget());
   const row = { bodyMd: "First", updatedAt: "2026-01-01" };
   const editor = editing("First");
-  const render = () => {
+  const render = (value = row) => {
     refs.index = 0;
     return useDraft({
       target: { kind: "page", id: "page" },
       initial: row,
-      value: row,
+      value,
       editor,
     });
   };
   return { editor, render };
 }
+
+it.each(["publish", "discard"])(
+  "anchors the first save and keeps typing across a remote %s",
+  async (action) => {
+    const { editor, render } = waitingDraft();
+    const published = { bodyMd: "First", updatedAt: "2026-01-01" };
+    query.data = { published: published.bodyMd, draft: null };
+    const shared = render();
+    setText(editor, "First!");
+    shared.schedule(editor);
+    expect(shared.anchors.current).toEqual(published);
+    save.mockResolvedValueOnce({
+      published: published.bodyMd,
+      draft: { text: "First!", revision: "one" },
+    });
+    await shared.save();
+    expect(shared.anchors.current).toEqual({
+      bodyMd: "First!",
+      updatedAt: expect.stringMatching(/^draft:one:/),
+    });
+    setText(editor, "First! more");
+    shared.schedule(editor);
+    const bodyMd = action === "publish" ? "First!" : "First";
+    query.data = { published: bodyMd, draft: null };
+    const next =
+      action === "publish" ? { bodyMd, updatedAt: "2026-01-02" } : published;
+    render(next);
+    expect(shared.anchors.current).toEqual(next);
+    expect(shared.pending()).toBe(`${bodyMd} more`);
+    expect(shared.blocked.current).toBe(false);
+  },
+);
 
 it("keeps the displayed revision for publication but guards saves with the waiting revision", async () => {
   const { editor, render } = waitingDraft();

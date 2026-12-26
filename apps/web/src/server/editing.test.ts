@@ -139,13 +139,19 @@ it("allows suggestions on pages, requires task Edit and ends a live subscription
   expect((await suggest("POST")).status).toBe(204);
   const publishing = tab(w.boss, "doc", doc, "draft:unpublished");
   const editingPage = await open(publishing);
-  const second = await open(tab(w.founder, "doc", doc));
+  const typing = tab(w.founder, "doc", doc, "draft:unpublished");
+  const second = await open(typing);
   const count = page.frames.length;
   expect((await publishing("POST")).status).toBe(204);
-  await vi.waitFor(
-    () => expect(second.last()).toContain("draft:unpublished"),
-    5000,
-  );
+  expect((await typing("POST")).status).toBe(204);
+  await vi.waitFor(() => {
+    expect(second.last()).toContain(w.boss.id);
+    expect(editingPage.last()).toContain(w.founder.id);
+    for (const stream of [editingPage, second]) {
+      expect(stream.last()).toContain("draft:unpublished");
+      expect(stream.last()).not.toContain(w.tom.id);
+    }
+  }, 5000);
   await vi.waitFor(
     () => expect(page.frames.length).toBeGreaterThan(count),
     5000,
