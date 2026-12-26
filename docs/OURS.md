@@ -370,6 +370,13 @@ The web app uses the page schema in `apps/web/src/markdown/`. Task and idea comm
 
 The reader preserves plain line spacing, including blank lines before lists. Old text has no format flag. Valid Markdown such as a line starting with `- `, a quote, or matching emphasis delimiters can therefore change appearance. Use a fenced code block for a literal log. Clamped previews use text so a table never gets cut in half.
 
+The comment editor, reader and previews share the marked tokenizer rules in `packages/core/src/markdown-text.ts`. Each editor gets its own parser so wiki pages keep their usual Markdown syntax.
+
+- Names such as `__init__` and `__tests__/file.ts` stay literal. Use `**bold**` for one word. `__two words__` also makes text bold.
+- Mail addresses in angle brackets keep their brackets. Asterisks between digits stay visible in calculations.
+- Backticks with whitespace just inside them stay visible. Underlining a line with dashes or equals signs leaves it as text. Use `# Title` for a heading.
+- Paste Markdown to insert a picture. Typing picture syntax leaves the text editable.
+
 ### Editing a sent comment
 
 In the web app choose Edit beside your own task or idea comment. Save with the button, Ctrl+Enter or Cmd+Enter. Enter continues the text. Esc or Cancel asks before discarding a changed draft. The edited mark gives the time on hover and to screen readers.

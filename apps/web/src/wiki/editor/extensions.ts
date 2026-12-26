@@ -269,7 +269,7 @@ export function documentExtensions(
   ];
 }
 
-type Escaping = "minimal" | "strict";
+type Escaping = "literal" | "minimal" | "strict";
 type Encoder = (
   text: string,
   node: JSONContent,
@@ -280,13 +280,19 @@ let escaping: Escaping = "minimal";
 let manager: MarkdownManager | undefined;
 let schema: Schema | undefined;
 function markdown() {
-  if (manager) return manager;
-  const created = new MarkdownManager({ extensions: documentExtensions() });
+  manager ??= withEscaping(
+    new MarkdownManager({ extensions: documentExtensions() }),
+  );
+  return manager;
+}
+
+export function withEscaping(created: MarkdownManager) {
   // The manager escapes every special character; agents read what people
   // write, so escape only where meaning would change (see escape.ts).
   const internals = created as unknown as { encodeTextForMarkdown: Encoder };
   const strict = internals.encodeTextForMarkdown.bind(created);
   internals.encodeTextForMarkdown = (text, node, parent) => {
+    if (escaping === "literal") return text;
     if (escaping === "strict") return strict(text, node, parent);
     const code = (node.marks ?? []).some(
       (mark) => mark.type === "code" || mark.type === "rawInline",
@@ -300,7 +306,6 @@ function markdown() {
     const lineStart = index <= 0 || siblings[index - 1]?.type === "hardBreak";
     return escapeText(text, lineStart);
   };
-  manager = created;
   return created;
 }
 function documentSchema() {
@@ -361,16 +366,19 @@ function mergeLists(node: JSONContent): JSONContent {
 }
 
 /** Markdown to editor JSON, without an editor (static render, tests). */
-export function parseMarkdown(source: string): JSONContent {
-  const doc = mergeLists(splitLineBreaks(markdown().parse(source)));
+export function parseMarkdown(
+  source: string,
+  reader = markdown(),
+): JSONContent {
+  const doc = mergeLists(splitLineBreaks(reader.parse(source)));
   if (!doc.content?.length) doc.content = [{ type: "paragraph" }];
   return doc;
 }
 
-function render(json: JSONContent, mode: Escaping) {
+function render(json: JSONContent, mode: Escaping, writer: MarkdownManager) {
   escaping = mode;
   try {
-    return tidyMarkdown(markdown().serialize(json));
+    return tidyMarkdown(writer.serialize(json));
   } finally {
     escaping = "minimal";
   }
@@ -390,11 +398,20 @@ function sameDocument(a: JSONContent, b: JSONContent) {
  * needed; if reading the result back would differ from the document while
  * escaping everything would not, the fully escaped form is stored instead.
  */
-export function serializeMarkdown(json: JSONContent) {
-  const minimal = render(json, "minimal");
-  if (sameDocument(parseMarkdown(minimal), json)) return minimal;
-  const strict = render(json, "strict");
-  return sameDocument(parseMarkdown(strict), json) ? strict : minimal;
+export function serializeMarkdown(
+  json: JSONContent,
+  writer = markdown(),
+  read?: (source: string) => JSONContent,
+) {
+  if (read) {
+    const literal = render(json, "literal", writer);
+    if (sameDocument(read(literal), json)) return literal;
+  }
+  read ??= parseMarkdown;
+  const minimal = render(json, "minimal", writer);
+  if (sameDocument(read(minimal), json)) return minimal;
+  const strict = render(json, "strict", writer);
+  return sameDocument(read(strict), json) ? strict : minimal;
 }
 
 /**
