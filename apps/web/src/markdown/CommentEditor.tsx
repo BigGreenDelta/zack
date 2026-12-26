@@ -79,6 +79,7 @@ export default function CommentEditor({ id, placeholder, send }: CommentProps) {
         const content = pastedComment(
           data.getData("text/plain"),
           data.getData("text/html"),
+          view.state.schema,
         );
         return !!content && !!editor?.commands.insertContent(content);
       },

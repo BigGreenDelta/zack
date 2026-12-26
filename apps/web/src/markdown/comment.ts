@@ -1,6 +1,7 @@
 import {
   type Editor,
   Extension,
+  getSchema,
   InputRule,
   type JSONContent,
 } from "@tiptap/core";
@@ -10,7 +11,11 @@ import { bareLink, commentInput } from "./input";
 
 /** Plain text from the clipboard can be Markdown. Let the page schema
  * handle formatted HTML, bare URLs over a selection, and files itself. */
-export function pastedComment(text: string, html: string) {
+export function pastedComment(
+  text: string,
+  html: string,
+  schema = getSchema(commentExtensions()),
+) {
   if (
     !text ||
     /<(h[1-6]|ul|ol|li|table|blockquote|pre|p|strong|em|b|i|a)[\s>]/i.test(html)
@@ -23,7 +28,9 @@ export function pastedComment(text: string, html: string) {
   )
     return;
   try {
-    return storedDocument(text).content;
+    const doc = storedDocument(text);
+    schema.nodeFromJSON(doc).check();
+    return doc.content;
   } catch {
     return;
   }
