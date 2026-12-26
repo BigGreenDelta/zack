@@ -25,7 +25,13 @@ afterAll(async () => {
   await w.database?.close();
 });
 
-function tab(actor: Actor, kind: string, id: string, version?: string) {
+function tab(
+  actor: Actor,
+  kind: string,
+  id: string,
+  version?: string,
+  index = 5,
+) {
   const url = `${origin}/api/v1/editing`;
   const target = { kind, id, tab: crypto.randomUUID() };
   let sequence = 0;
@@ -50,7 +56,7 @@ function tab(actor: Actor, kind: string, id: string, version?: string) {
                     ...target,
                     sequence: ++sequence,
                     cursor: {
-                      anchor: version ? { version, index: 5 } : null,
+                      anchor: version ? { version, index } : null,
                       typing: 4000,
                     },
                   }),
@@ -179,6 +185,60 @@ it("allows suggestions on pages, requires task Edit and ends a live subscription
   await observer.cancel();
   await set("edit");
 }, 30_000);
+
+it("shares typing on a task, merges an agent edit on approval and releases the departing writer", async () => {
+  const owner = { ...w.ctx(w.boss), bus };
+  const peer = { ...w.ctx(w.founder), bus };
+  const agent = { ...w.ctx(w.agentB), bus };
+  const body = "North\n\nSouth\n\nEnd";
+  const { id, num, updatedAt } = await callOp(agent, "task.create", {
+    title: "Plan the garden",
+    project: "plan-kolibriwort",
+    assignee: w.boss.handle,
+    body,
+  });
+  const first = tab(w.boss, "task", id, updatedAt, 0);
+  const second = tab(w.founder, "task", id, updatedAt, 1);
+  const a = await open(first);
+  const b = await open(second);
+  try {
+    const typing = (stream: typeof a, actor: Actor, index: number) => {
+      const data = JSON.parse(stream.last()?.slice(6) ?? "[]");
+      expect(data).toMatchObject([{ id: actor.id, anchor: { index } }]);
+      expect(data[0].typing).toBeGreaterThan(0);
+    };
+    await first("POST");
+    await second("POST");
+    await vi.waitFor(() => {
+      typing(a, w.founder, 1);
+      typing(b, w.boss, 0);
+    }, 5000);
+    const target = { kind: "task" as const, id };
+    await callOp(peer, "draft.save", {
+      ...target,
+      revision: null,
+      replaces: body,
+      text: body.replace("South", "South beds"),
+    });
+    await callOp(agent, "task.update", {
+      id: num,
+      body: body.replace("End", "End of path"),
+    });
+    expect((await callOp(agent, "task.get", { id: num })).body).toBe(
+      "North\n\nSouth\n\nEnd of path",
+    );
+    typing(a, w.founder, 1);
+    await callOp(owner, "task.approve", { id: num });
+    expect(await callOp(peer, "draft.get", target)).toEqual({
+      published: "North\n\nSouth beds\n\nEnd of path",
+      draft: null,
+    });
+    await a.cancel();
+    await vi.waitFor(() => expect(b.last()).toBe("data: []\n\n"), 5000);
+  } finally {
+    await Promise.all([a.cancel(), b.cancel()]);
+  }
+});
 
 it("keeps a new room when an old duplicate connection ends late", async () => {
   const id = await row("doc", w.regular.project);
