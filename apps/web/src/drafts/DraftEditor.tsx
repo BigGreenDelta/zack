@@ -257,7 +257,10 @@ export default function DraftEditor({
         />
       )}
       {editor && (
-        <div className="task-editor">
+        <div
+          className="task-editor"
+          data-note={target.kind !== "task" || undefined}
+        >
           <EditingPeers
             editor={editor}
             kind={target.kind}

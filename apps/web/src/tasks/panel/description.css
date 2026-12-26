@@ -34,12 +34,11 @@
   right: 0;
   bottom: -6px;
 }
-/* Asset sheets and routine forms have as little as 15px of padding.
-   Keep the whole avatar ring inside the card even before a peer joins. */
-:is(.asse-sheet-scroll, .asse-routine-form) .task-editor {
+/* Reserve the avatar gutter on every note before a peer joins. */
+.task-editor[data-note] {
   margin-inline-start: 16px;
 }
-:is(.asse-sheet-scroll, .asse-routine-form) .task-editor [data-block] {
+.task-editor[data-note] [data-block] {
   right: calc(100% + 6px);
 }
 /* Floating link and table controls also need to sit above the draft bar. */
