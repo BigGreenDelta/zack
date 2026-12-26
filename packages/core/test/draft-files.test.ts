@@ -230,6 +230,55 @@ it("does not delete a file whose id a text writes in capitals, nor one in the pu
   expect(await remove(person)).toMatchObject({ dryRun: false });
 });
 
+it("finds uppercase file ids in tasks, comments and timeline entries", async () => {
+  const file = await upload();
+  const body = `See /api/v1/files/${file.id.toUpperCase()} here`;
+  const task = await callOp(as(owner), "task.create", {
+    title: "Sketch",
+    project: "open",
+    body,
+  });
+  await callOp(as(owner), "comment.add", { id: task.num, text: body });
+  await callOp(as(owner), "timeline.add", {
+    title: "Sketch ready",
+    project: "open",
+    body,
+  });
+  await expect(
+    callOp(as(owner), "file.delete", { id: file.id }),
+  ).rejects.toMatchObject({
+    code: "conflict",
+    message: expect.stringMatching(
+      /1 tasks .*1 comments .*1 timeline entries /,
+    ),
+  });
+});
+
+it("keeps files referenced only in chat without identifying private messages", async () => {
+  const file = await upload(person);
+  const [message] = await database.db
+    .insert(s.relayMessage)
+    .values({
+      senderId: person.id,
+      recipientId: pip.id,
+      channel: `dm:${[person.id, pip.id].sort().join(":")}`,
+      body: `See /api/v1/files/${file.id.toUpperCase()}`,
+    })
+    .returning();
+  await expect(
+    callOp(as(person), "file.delete", { id: file.id }),
+  ).rejects.toMatchObject({
+    code: "conflict",
+    message: expect.stringContaining(`1 chat messages (${message.id})`),
+  });
+  await expect(
+    callOp(as(owner), "file.delete", { id: file.id }),
+  ).rejects.toMatchObject({
+    code: "conflict",
+    message: "This attachment is still used where you cannot see it.",
+  });
+});
+
 it("does not delete a file that a draft uses, also one the uploader cannot read", async () => {
   await access("edit");
   const target = await page("kept-file", "Hello");
@@ -314,15 +363,36 @@ it("leaves a page with an open draft alone in the nightly upkeep", async () => {
   const [proposal] = await database.db.query.docSuggestion.findMany({
     where: eq(s.docSuggestion.mergeDocId, offered.id),
   });
-  await save(offered, "Newest prices");
+  const draft = await save(offered, "Newest prices");
+  await expect(
+    callOp(as(owner), "suggestion.apply", { id: proposal.id }),
+  ).rejects.toMatchObject({
+    code: "conflict",
+    message: expect.stringContaining(
+      "Publishing the draft voids this proposal",
+    ),
+  });
+  await callOp(as(owner), "draft.publish", {
+    ...offered,
+    revision: draft.revision,
+  });
+  await save(offered, "Still editing");
   await expect(
     callOp(as(owner), "suggestion.apply", { id: proposal.id }),
   ).rejects.toMatchObject({
     code: "conflict",
     message:
-      "The duplicate page has an unpublished draft. Discard it to accept this merge. If you publish it, this proposal is void: dismiss it and ask for a new one.",
+      "The duplicate page changed after this merge proposal was filed. This proposal is void. Dismiss it, copy what you want to keep to the other page by hand, then archive the duplicate.",
   });
-  expect(await pageRow(offered.id)).toMatchObject({ archivedAt: null });
+  await callOp(as(owner), "suggestion.dismiss", { id: proposal.id });
+  await callOp(as(owner), "doc.update", {
+    slug: "price-list",
+    bodyMd: "Newest prices",
+  });
+  await callOp(as(owner), "doc.archive", { slug: "price-lists" });
+  expect((await callOp(as(owner), "draft.get", offered)).draft?.text).toBe(
+    "Still editing",
+  );
 });
 
 it("does not let an agent's page expire while a person writes on it", async () => {
@@ -428,6 +498,48 @@ it("names the draft before a deletion, and undo brings back the published text o
   ).not.toContain(secret);
 });
 
+it.each([false, true])(
+  "offers a way past a draft when undoing creation (published: %s)",
+  async (published) => {
+    const task = await callOp(as(owner), "task.create", {
+      title: "Check notes",
+      project: "open",
+    });
+    const target = { kind: "task" as const, id: task.id };
+    const [created] = await callOp(as(owner), "history.list", {
+      entityId: task.id,
+    });
+    const undo = () => callOp(as(owner), "history.revert", { id: created.id });
+    if (published) {
+      const { revision } = await save(target, "First description");
+      await callOp(as(owner), "draft.publish", { ...target, revision });
+    }
+    const { revision } = await save(target, "Unfinished");
+    if (published) {
+      await expect(undo()).rejects.toMatchObject({
+        code: "conflict",
+        hint: "Move the task to the trash. Its unpublished draft will stay with it.",
+      });
+      await callOp(as(owner), "task.status", { id: task.num, status: "trash" });
+      expect((await callOp(as(owner), "draft.get", target)).draft?.text).toBe(
+        "Unfinished",
+      );
+    } else {
+      await expect(undo()).rejects.toMatchObject({
+        code: "conflict",
+        hint: expect.stringContaining("Discard the draft first"),
+      });
+      await callOp(as(owner), "draft.discard", { ...target, revision });
+      await undo();
+      expect(
+        await database.db.query.task.findFirst({
+          where: eq(s.task.id, task.id),
+        }),
+      ).toBeUndefined();
+    }
+  },
+);
+
 it("keeps the draft when a task's creation is undone or its agent drops it", async () => {
   await access("edit");
   const task = await callOp(as(bee), "task.create", {
@@ -455,7 +567,7 @@ it("keeps the draft when a task's creation is undone or its agent drops it", asy
   ).rejects.toMatchObject({
     code: "conflict",
     message: `Z-${task.num} has an unpublished draft, which undo would delete.`,
-    hint: expect.stringContaining("move the task to the trash instead"),
+    hint: expect.stringContaining("move the task to the trash"),
   });
   await callOp(as(owner), "draft.discard", {
     ...description,

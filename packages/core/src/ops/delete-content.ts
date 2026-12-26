@@ -9,6 +9,7 @@ import * as s from "../db/schema.ts";
 import { conflict, forbidden, found, validation } from "../errors.ts";
 import { getFile } from "../files.ts";
 import { sourceVisible } from "../meetings/visibility.ts";
+import { canSeeChannel } from "../relay.ts";
 import { protectTime } from "../time/deletion.ts";
 import { clientRef, getClient } from "../time/master.ts";
 import { defineOp, type RunContext } from "./define.ts";
@@ -21,6 +22,7 @@ import {
 import { blocked, counted, Deletion, dryRun } from "./deletion.ts";
 import {
   draftsWithFile,
+  mentionsFile,
   openDrafts,
   planDraftLoss,
   rulesWithFile,
@@ -968,30 +970,37 @@ const fileDelete = defineOp({
     const file = await getFile(ctx, input.id);
     if (file.createdBy !== ctx.actor.id || file.ownerOnly) owner(ctx);
     const path = `/api/v1/files/${file.id}`;
-    const [memos, docs, tasks, comments, notes, timeline, evidence] =
+    const pattern = `%${path}%`;
+    const [memos, docs, tasks, comments, notes, timeline, evidence, messages] =
       await Promise.all([
         ctx.db.query.source.findMany({
           where: eq(s.source.voiceFileId, file.id),
         }),
         ctx.db.query.doc.findMany({
-          where: sql`strpos(lower(${s.doc.bodyMd}), ${path}) > 0`,
+          where: mentionsFile(s.doc.bodyMd, path),
         }),
         ctx.db.query.task.findMany({
-          where: sql`strpos(lower(${s.task.body}), ${path}) > 0`,
+          where: sql`lower(coalesce(${s.task.body}, '')) like ${pattern}`,
         }),
         ctx.db.query.comment.findMany({
-          where: sql`strpos(lower(${s.comment.body}), ${path}) > 0`,
+          where: sql`lower(${s.comment.body}) like ${pattern}`,
         }),
         ctx.db.query.ideaComment.findMany({
           where: sql`strpos(lower(${s.ideaComment.body}), ${path}) > 0`,
         }),
         ctx.db.query.timelineEntry.findMany({
-          where: sql`strpos(lower(${s.timelineEntry.body}), ${path}) > 0`,
+          where: mentionsFile(s.timelineEntry.body, path),
         }),
         ctx.db.query.evidence.findMany({
           where: eq(s.evidence.fileId, file.id),
         }),
+        ctx.db.query.relayMessage.findMany({
+          columns: { id: true, channel: true },
+          where: mentionsFile(s.relayMessage.body, path),
+        }),
       ]);
+    if (messages.some(({ channel }) => !canSeeChannel(ctx.actor.id, channel)))
+      conflict("This attachment is still used where you cannot see it.");
     const blockers = [
       counted("drafts", await draftsWithFile(ctx.db, path)),
       counted("published texts", await rulesWithFile(ctx.db, path)),
@@ -1001,6 +1010,7 @@ const fileDelete = defineOp({
       counted("tasks", tasks.map(taskLabel)),
       counted("comments", ids(comments)),
       counted("idea comments", ids(notes)),
+      counted("chat messages", ids(messages)),
       counted("timeline entries", ids(timeline)),
     ].filter(({ count }) => count);
     if (blockers.length)
