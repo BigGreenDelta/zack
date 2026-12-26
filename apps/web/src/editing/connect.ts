@@ -33,6 +33,7 @@ export function connect(
   const tab = crypto.randomUUID();
   const url = `/api/v1/editing?${new URLSearchParams({ kind, id, tab })}`;
   let source: EventSource | undefined;
+  let closed = false;
   let saved: Saved;
   let peers: Peer[] = [];
   let displayed = new Map<string, Location>();
@@ -183,7 +184,14 @@ export function connect(
         previous.pos = pos;
       }
     }
-    if (tr.docChanged || tr.selectionSet) sync(tr.docChanged && !remote(tr));
+    if (!tr.docChanged && !tr.selectionSet) return;
+    if (!remote(tr)) return sync(tr.docChanged);
+    // Map locks immediately, but publish our cursor only once reconcile
+    // has advanced the baseline to match the incoming text.
+    if (peers.length) render();
+    queueMicrotask(() => {
+      if (!closed) sync();
+    });
   };
   const clear = () => {
     peers = [];
@@ -336,6 +344,7 @@ export function connect(
       if (saved.version !== base().updatedAt) sync();
     },
     close() {
+      closed = true;
       editor.unregisterPlugin(key);
       editor
         .off("focus", focus)

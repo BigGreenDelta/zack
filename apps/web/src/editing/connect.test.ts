@@ -121,6 +121,31 @@ it("announces arrival and the first typing burst only once per visit", () => {
   expect(badge()).toMatchObject({ live: false, typing: false });
 });
 
+it("never sends an empty anchor while a remote edit advances the baseline", async () => {
+  const { editor, base, tab, session } = page();
+  const view = editor.view;
+  view.hasFocus = () => true;
+  vi.spyOn(editor, "view", "get").mockReturnValue(view);
+  tab.hasFocus = () => true;
+  const anchors: unknown[] = [];
+  vi.stubGlobal("fetch", async (_url: string, init: RequestInit) => {
+    anchors.push(JSON.parse(String(init.body)).cursor?.anchor);
+  });
+  editor.view.dispatch(editor.state.tr.insertText("mine", 1));
+  editor.view.dispatch(
+    editor.state.tr.insertText("a", 10).setMeta("remoteText", true),
+  );
+  base.bodyMd = "Top\n\naMiddle\n\nEnd";
+  base.updatedAt = "2";
+  await Promise.resolve();
+  session.saved();
+  expect(anchors).toEqual([
+    { index: 0, version: "1" },
+    { index: 0, version: "2" },
+  ]);
+  session.close();
+});
+
 it("bounds a version gap even when more typing arrives", () => {
   const { writer, badge } = page();
   writer("1");
