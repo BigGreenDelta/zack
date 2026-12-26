@@ -1,4 +1,7 @@
-import { markdown } from "./extensions";
+import { Marked } from "marked";
+
+// The same GFM lexer used by wikiLinks and the editor, without a DOM.
+const reader = new Marked({ gfm: true });
 
 type Range = { from: number; to: number; start: number; end: number };
 
@@ -37,7 +40,7 @@ export function changes(before: string[], after: string[]): Range[] | null {
 
 type Block = { text: string; gap: string; item: boolean };
 function blocks(source: string) {
-  const tokens = markdown().instance.lexer(source);
+  const tokens = reader.lexer(source);
   if (tokens.map((token) => token.raw).join("") !== source) return null;
   const result: Block[] = [];
   let gap = "";
@@ -59,7 +62,7 @@ function blocks(source: string) {
     }
     gap = token.raw.slice(raw.length);
   }
-  return result;
+  return { list: result, leading: result[0]?.gap ?? "", trailing: gap };
 }
 
 const key = (block: Block) => block.text;
@@ -70,6 +73,12 @@ function edits(base: Block[], next: Block[]) {
   return ranges?.flatMap(({ from, to, start, end }): Edit[] => {
     const add = next.slice(start, end);
     // A shared change beside a different change should only appear once.
+    if (!add.length)
+      return base.slice(from, to).map((_, i) => ({
+        from: from + i,
+        to: from + i + 1,
+        add: [],
+      }));
     if (to - from === add.length)
       return add.map((block, i) => ({
         from: from + i,
@@ -80,7 +89,7 @@ function edits(base: Block[], next: Block[]) {
   });
 }
 
-/** Three-way merge on the same raw Markdown tokens as writeBack.
+/** Three-way merge on raw Markdown blocks, as in writeBack.
  * null leaves both versions with the caller for an explicit choice. */
 export function mergeMarkdown(
   base: string,
@@ -93,8 +102,8 @@ export function mergeMarkdown(
   const local = blocks(mine);
   const remote = blocks(theirs);
   if (!original || !local || !remote) return null;
-  const left = edits(original, local);
-  const right = edits(original, remote);
+  const left = edits(original.list, local.list);
+  const right = edits(original.list, remote.list);
   if (!left || !right) return null;
 
   // Stable sort puts both insertions before a replacement at their boundary,
@@ -118,22 +127,36 @@ export function mergeMarkdown(
       continue;
     if (from < at || add.some((block) => added.has(block.text))) return null;
     for (const block of add) added.add(block.text);
-    output.push(...original.slice(at, from), ...add);
+    output.push(...original.list.slice(at, from), ...add);
     at = to;
     last = edit;
   }
-  output.push(...original.slice(at));
-  const text = output
-    .map((block, i) => {
-      if (!i) return block.text;
-      const gap = block.item && output[i - 1].item ? "\n" : "\n\n";
-      return (block.gap || gap) + block.text;
-    })
-    .join("");
+  output.push(...original.list.slice(at));
+  if (!output.length) return "";
+  // Preserve raw margins, including a final newline from an imported file.
+  const margin = (key: "leading" | "trailing") =>
+    local[key] === remote[key] || remote[key] === original[key]
+      ? local[key]
+      : local[key] === original[key]
+        ? remote[key]
+        : null;
+  const leading = margin("leading");
+  const trailing = margin("trailing");
+  if (leading === null || trailing === null) return null;
+  const text =
+    leading +
+    output
+      .map((block, i) => {
+        if (!i) return block.text;
+        const gap = block.item && output[i - 1].item ? "\n" : "\n\n";
+        return (block.gap || gap) + block.text;
+      })
+      .join("") +
+    trailing;
   // A new neighbour can, for example, disappear into an unclosed fence.
   const check = blocks(text);
-  return check?.length === output.length &&
-    check.every(
+  return check?.list.length === output.length &&
+    check.list.every(
       (block, i) =>
         block.text === output[i].text && block.item === output[i].item,
     )

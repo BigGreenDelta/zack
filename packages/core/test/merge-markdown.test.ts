@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { mergeMarkdown } from "./merge";
+import { mergeMarkdown } from "../src/merge-markdown.ts";
 
 const join = (blocks: string[]) => blocks.join("\n\n");
 
@@ -17,6 +17,11 @@ describe("mergeMarkdown", () => {
     ["a|b", "a|m|b", "a|m|b", "a|m|b"],
     ["a|b", "a|m|b", "a|B", "a|m|B"],
     ["a|b", "a", "A|b", "A"],
+    ["a|b|c", "a", "A|b", "A"],
+    ["a|b|c", "a", "a|B|c", null],
+    ["a|b\n", "A|b\n", "a|B\n", "A|B\n"],
+    ["\na|b", "\na|B", "\nA|b", "\nA|B"],
+    ["a|b", "A|b\n", "a|B\n\n", null],
     ["a|b|c", "A|B|c", "a|B|C", "A|B|C"],
     ["a|a", "A|a", "a|B", null],
     ["a|b", "b|a", "a|B", null],

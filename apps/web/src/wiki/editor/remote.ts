@@ -1,6 +1,6 @@
 import { Fragment, type Node } from "@tiptap/pm/model";
 import type { EditorState, Transaction } from "@tiptap/pm/state";
-import { changes } from "./merge";
+import { changes } from "@zack/core/merge-markdown";
 
 /** Markdown drops the empty paragraph just opened with Enter. Keep it at
  * the cursor, following its next neighbour when earlier blocks move. */

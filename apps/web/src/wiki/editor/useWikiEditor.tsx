@@ -110,6 +110,7 @@ export function applyMarkdown(
   if (!applyBlocks(tr, next)) tr.replace(start, endA, next.slice(start, endB));
   tr.setMeta("addToHistory", false);
   tr.setMeta("preventUpdate", true);
+  tr.setMeta("remoteText", true);
   editor.view.dispatch(tr);
   return true;
 }
