@@ -173,7 +173,7 @@ async function actorByHandle(ctx: RelayContext, handle: string) {
         isNull(s.actor.removedAt),
       ),
     );
-  return found(row, `@${handle.replace(/^@/, "")}`);
+  return row;
 }
 
 async function taskByNum(ctx: RelayContext, raw: string | number) {
@@ -207,29 +207,32 @@ export async function resolveRelayTarget(
       : null;
   // A bare word is a handle (jp → @jp), unless it names a task: Z-12 is
   // the task's thread, never a DM to someone called z-12.
-  const raw = input.to
-    ? /^[a-z0-9]/i.test(input.to) &&
-      handlePattern.test(input.to) &&
-      !taskRef.test(input.to) &&
-      !projectKey.test(input.to)
-      ? `@${input.to}`
-      : input.to
-    : input.channel;
+  const target = input.to || input.channel;
+  const raw = target?.trim() || target;
   if (!raw)
     return {
       channel: linked ? `task:${linked.num}` : defaultRelayChannel,
       recipient: null,
       taskId: linked?.id ?? null,
     };
-  if (projectKey.test(raw.trim())) {
-    const row = await taskByNum(ctx, raw.trim());
-    return { channel: `task:${row.num}`, recipient: null, taskId: row.id };
+  const bare = input.to && handlePattern.test(raw) && !taskRef.test(raw);
+  const partner = bare ? await actorByHandle(ctx, raw) : undefined;
+  if (!partner && projectKey.test(raw)) {
+    const num = await taskNum(ctx.db, raw);
+    if (num) {
+      const row = await taskByNum(ctx, num);
+      return { channel: `task:${row.num}`, recipient: null, taskId: row.id };
+    }
   }
-  const ref = parseChannel(raw);
+  const ref = parseChannel(bare ? `@${raw}` : raw);
   switch (ref.kind) {
     case "dm": {
       let other: Actor;
-      if ("handle" in ref) other = await actorByHandle(ctx, ref.handle);
+      if ("handle" in ref)
+        other = found(
+          bare ? partner : await actorByHandle(ctx, ref.handle),
+          `@${ref.handle}`,
+        );
       else {
         if (!ref.ids.includes(ctx.actor.id))
           forbidden("This conversation is private to its two participants.");

@@ -13,7 +13,7 @@ import {
   type OpContext,
   schema as s,
 } from "../src/index.ts";
-import { resolveRelayTarget } from "../src/relay.ts";
+import { dmChannel, resolveRelayTarget, sendRelayMessage } from "../src/relay.ts";
 import { findTask, keyOf } from "../src/task-keys.ts";
 
 let database: Awaited<ReturnType<typeof createTestDb>>;
@@ -400,4 +400,33 @@ it("does not spend a parent's number during a simultaneous move and prefix chang
   await undo(event.id);
   expect(await keyOf(ctx().db, t)).toBe("PO-1");
   expect((await task("lake", "Fix boat")).key).toBe("LK-1");
+});
+
+it("keeps numbered handles private and unresolved channels in rooms", async () => {
+  const c = ctx();
+  const [max] = await c.db
+    .insert(s.actor)
+    .values({ kind: "human", role: "member", name: "Max", handle: "max-2" })
+    .returning();
+  const check = async (to: string) => {
+    expect(await sendRelayMessage(c, { to, body: "Private" })).toMatchObject({
+      channel: dmChannel(owner.id, max.id),
+      recipient: { id: max.id },
+      task: null,
+    });
+  };
+  await check("max-2");
+  await project("maximum", "MAX");
+  await task("maximum", "First");
+  const second = await task("maximum", "Second");
+  await check("max-2");
+  await check(" MAX-2 ");
+  await check("@max-2");
+  for (const [channel, expected] of [
+    ["release-12", "room:release-12"],
+    ["room:max-2", "room:max-2"],
+    ["max-2", `task:${second.num}`],
+  ]) {
+    expect((await resolveRelayTarget(c, { channel })).channel).toBe(expected);
+  }
 });
