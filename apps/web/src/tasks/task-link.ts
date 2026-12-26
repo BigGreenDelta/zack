@@ -5,6 +5,10 @@ export function taskNumber(ref: string) {
   return num > 0 && num <= 2147483647 ? num : undefined;
 }
 
+export function taskPageNumber(path: string) {
+  return taskNumber(/^\/(?:alle|t)\/([^/]+)\/?$/.exec(path)?.[1] ?? "");
+}
+
 export function plainClick(event: MouseEvent) {
   return (
     event.button === 0 &&

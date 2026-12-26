@@ -1,8 +1,17 @@
 import type { MouseEvent } from "react";
 import { describe, expect, it } from "vitest";
-import { plainClick, taskNumber } from "./task-link";
+import { plainClick, taskNumber, taskPageNumber } from "./task-link";
 
 describe("task links", () => {
+  it.each(["/alle/Z-299", "/t/z-299/"])("recognizes task page %s", (path) => {
+    expect(taskPageNumber(path)).toBe(299);
+  });
+
+  it.each(["/alle", "/t/299", "/wiki/Z-299", "/alle/Z-299/more"])(
+    "ignores %s outside task pages",
+    (path) => expect(taskPageNumber(path)).toBeUndefined(),
+  );
+
   it.each(["Z-299", "z-299"])("reads %s", (ref) => {
     expect(taskNumber(ref)).toBe(299);
   });
