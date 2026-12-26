@@ -126,6 +126,24 @@ it.each([
   },
 );
 
+it("protects the only line of an empty description before its first save", async () => {
+  const { editor, writer, badge, base, session, parse } = page("", "task");
+  writer("1", 0);
+  expect(badge()).toMatchObject({ pos: 0, locked: true });
+  editor.view.dispatch(editor.state.tr.insertText("x", 1));
+  expect(editor.state.doc.textContent).toBe("");
+  const next = editor.schema.nodeFromJSON(parse("W"));
+  const tr = remoteTransaction(editor.state, next, false);
+  if (!tr) throw new Error("First save deferred");
+  editor.view.dispatch(tr);
+  Object.assign(base, { bodyMd: "W", updatedAt: "draft:one" });
+  await Promise.resolve();
+  expect(badge()).toMatchObject({ pos: 0, locked: true });
+  writer("draft:one", 0);
+  expect(badge()).toMatchObject({ pos: 0, locked: true });
+  session.close();
+});
+
 it("locks a whole task list and tracks the next paragraph through a removal", async () => {
   const source = "* First\n* Remove\n* _Last_\n\nNotes";
   const { editor, base, writer, badge, session, parse } = page(source, "task");

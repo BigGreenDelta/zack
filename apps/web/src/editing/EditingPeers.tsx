@@ -95,7 +95,7 @@ export function EditingPeers({ editor, kind, id, base, onDraft }: Props) {
       const touch = matchMedia("(pointer: coarse)").matches;
       for (const badge of root.querySelectorAll<HTMLElement>("[data-block]")) {
         const pos = Number(badge.dataset.block);
-        const node = blockAt(editor.state.doc, pos)
+        const node = blockAt(editor.state.doc, pos, kind)
           ? editor.view.nodeDOM(pos)
           : null;
         if (!(node instanceof HTMLElement)) {
