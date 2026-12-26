@@ -114,6 +114,7 @@ export function mergeMarkdown(
   base: string,
   mine: string,
   theirs: string,
+  preferMine = false,
 ): string | null {
   if (mine === base || mine === theirs) return theirs;
   if (theirs === base) return mine;
@@ -125,9 +126,19 @@ export function mergeMarkdown(
   const right = edits(original.list, remote.list);
   if (!left || !right) return null;
 
+  // After "Keep mine", skip only server edits that overlap a local edit.
+  // Both sides are in source order. Insertions on a boundary still fit.
+  let i = 0;
+  const incoming = preferMine
+    ? right.filter(({ from, to }) => {
+        while (i < left.length && left[i].to <= from) i++;
+        return i === left.length || left[i].from >= to;
+      })
+    : right;
+
   // Stable sort puts both insertions before a replacement at their boundary,
   // with the server's insertion first. Never guess at partial overlaps.
-  const sorted = [...right, ...left].sort(
+  const sorted = [...incoming, ...left].sort(
     (a, b) => a.from - b.from || a.to - b.to,
   );
   const output: Block[] = [];
@@ -158,7 +169,9 @@ export function mergeMarkdown(
       ? local[key]
       : local[key] === original[key]
         ? remote[key]
-        : null;
+        : preferMine
+          ? local[key]
+          : null;
   const leading = margin("leading");
   const trailing = margin("trailing");
   if (leading === null || trailing === null) return null;

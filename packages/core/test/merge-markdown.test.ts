@@ -43,6 +43,23 @@ describe("mergeMarkdown", () => {
   });
 
   it.each([
+    ["a|b|c", "a|mine|c", "A|theirs|C", "A|mine|C"],
+    ["a|b|c", "a|c", "A|theirs|C", "A|C"],
+    ["a|b|c", "a|mine|c", "A|b|c|extra", "A|mine|c|extra"],
+    ["a|b|c", "a|mine|c", "a|extra|b|C", "a|extra|mine|C"],
+    ["a|b|c", "a|mine|c", "a|c|extra", "a|mine|c|extra"],
+    ["- a\n- b", "- a\n- mine", "- A\n- theirs", "- A\n- mine"],
+  ])(
+    "keeps mine only for overlapping edits in %s with %s and %s",
+    (base, mine, theirs, want) => {
+      const read = (s: string) => join(s.split("|"));
+      expect(mergeMarkdown(read(base), read(mine), read(theirs), true)).toBe(
+        read(want),
+      );
+    },
+  );
+
+  it.each([
     "~~~\none\n\ntwo\n~~~",
     "> [!TIP]\n> one\n>\n> two",
     "| col |\n| --- |\n| one |\n| two |",

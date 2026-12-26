@@ -237,7 +237,17 @@ export function useSharedMarkdown<Row>(options: Options<Row>) {
 
   const choose = (keep: boolean) => {
     if (!conflict) return;
-    reconcile(conflict, keep);
+    const mine = keep ? pending() : undefined;
+    const { text } = current.current;
+    const merged =
+      mine === undefined
+        ? null
+        : mergeMarkdown(text(base.current), mine, text(conflict), true);
+    reconcile(
+      conflict,
+      keep,
+      merged === mine ? undefined : (merged ?? undefined),
+    );
     blocked.current = false;
     setConflict(null);
     setStatus(keep ? "dirty" : "idle");
