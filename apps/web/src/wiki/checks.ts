@@ -1,52 +1,53 @@
 import type { JSONContent } from "@tiptap/core";
 import { parseMarkdown } from "./editor/extensions";
 
-const marker = /^([ \t]*[-+*][ \t]+\[)([ xX])\][ \t]+(.+)$/gm;
+const marker = /^([ \t]*[-+*][ \t]+\[)([ xX])\][ \t]+.+$/gm;
 
-/** Pair raw markers with parsed tasks. Code fences and quoted lists can
- * make that ambiguous. A heading or a parent task is part of the identity. */
-function items(markdown: string) {
+/** Match whole lists, including nested items, by their preceding block and
+ * contents. Keep the original marker offsets so only ticks are written. */
+function lists(markdown: string) {
   const lines = [...markdown.matchAll(marker)];
+  const blocks = parseMarkdown(markdown).content ?? [];
   const headings: JSONContent[] = [];
-  const keys: string[] = [];
-  const unique = new Set<string>();
-  const duplicate = new Set<string>();
-  let ambiguous = false;
-  function visit(node: JSONContent, parents: string[] = []) {
+  const pairs = new Map<
+    string,
+    { section: string; tasks: typeof lines } | null
+  >();
+  let at = 0;
+  function visit(node: JSONContent): boolean {
     // A marker in code and a quoted task can cancel out in the count.
     if (
       node.type === "codeBlock" &&
-      node.content?.some((part) => part.text?.match(marker))
+      node.content?.some((p) => p.text?.match(marker))
     )
-      ambiguous = true;
-    if (node.type === "heading") {
-      headings.length = node.attrs?.level - 1;
-      headings.push(node);
-    }
+      return false;
     if (node.type === "taskItem") {
-      const line = lines[keys.length];
-      if (!line || !!node.attrs?.checked !== (line[2] !== " ")) {
-        ambiguous = true;
-        return;
-      }
-      parents = [...parents, line[3].trim()];
-      const key = JSON.stringify([headings, parents]);
-      if (unique.has(key)) duplicate.add(key);
-      unique.add(key);
-      keys.push(key);
+      const line = lines[at++];
+      if (!line || !!node.attrs?.checked !== (line[2] !== " ")) return false;
+      node.attrs = { ...node.attrs, checked: false };
     }
-    for (const child of node.content ?? []) visit(child, parents);
+    return node.content?.every(visit) ?? true;
   }
-  visit(parseMarkdown(markdown));
-  if (ambiguous || keys.length !== lines.length) return;
-  return keys.map((key, i) => ({
-    key: duplicate.has(key) ? null : key,
-    checked: lines[i][2] !== " ",
-  }));
+  for (const [i, block] of blocks.entries()) {
+    // The immediate heading can still be under a renamed section.
+    if (block.type === "heading") {
+      headings.length = block.attrs?.level - 1;
+      headings.push(block);
+    }
+    const start = at;
+    if (!visit(block)) return;
+    if (start === at) continue;
+    const key = JSON.stringify([blocks[i - 1], block]);
+    pairs.set(
+      key,
+      pairs.has(key)
+        ? null
+        : { section: JSON.stringify(headings), tasks: lines.slice(start, at) },
+    );
+  }
+  if (at === lines.length) return pairs;
 }
 
-/** A reused label after an insertion or a move may be a different task.
- * Only publish if it still occupies the same place in all three lists. */
 export function publishChecks(
   published: string,
   before: string,
@@ -54,26 +55,32 @@ export function publishChecks(
 ) {
   if (!published.includes("[") || !before.includes("[") || !after.includes("["))
     return;
-  const live = items(published);
-  const old = published === before ? live : items(before);
-  const next = items(after);
+  const live = lists(published);
+  const old = published === before ? live : lists(before);
+  const next = lists(after);
   if (!live || !old || !next) return;
-  let i = 0;
-  const result = published.replace(marker, (line, prefix) => {
-    const item = live[i];
-    const previous = old[i];
-    const changed = next[i++];
+  const changes = new Map<number, string>();
+  for (const [key, list] of live) {
+    const previous = old.get(key);
+    const changed = next.get(key);
     if (
-      !item.key ||
-      item.key !== previous?.key ||
-      item.key !== changed?.key ||
-      item.checked !== previous.checked ||
-      item.checked === changed.checked
+      !list ||
+      list.section !== previous?.section ||
+      list.section !== changed?.section
     )
-      return line;
-    return (
-      prefix + (changed.checked ? "x" : " ") + line.slice(prefix.length + 1)
-    );
-  });
-  return result === published ? undefined : result;
+      continue;
+    for (const [i, line] of list.tasks.entries()) {
+      const checked = line[2] !== " ";
+      if (
+        checked === (previous.tasks[i][2] !== " ") &&
+        checked !== (changed.tasks[i][2] !== " ")
+      )
+        changes.set(line.index, checked ? " " : "x");
+    }
+  }
+  if (changes.size)
+    return published.replace(marker, (line, prefix, _, index) => {
+      const tick = changes.get(index);
+      return tick ? prefix + tick + line.slice(prefix.length + 1) : line;
+    });
 }

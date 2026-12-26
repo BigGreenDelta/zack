@@ -1,17 +1,21 @@
 import { expect, it } from "vitest";
 import { publishChecks } from "./checks";
 
-it("passes on only the checkbox change, even with pending edits to adjacent lines", () => {
+it("keeps ticks private when the preceding paragraph or list changes", () => {
   const live = "Original\n\n* [ ] Water\n* [x] Feed";
   const before = "Unpublished\n\n- [ ] Water\n- [x] Feed";
   const after = "More edits\n\n- [x] Water\n- [ ] Feed\n- [x] New";
-  expect(publishChecks(live, before, after)).toBe(
-    "Original\n\n* [x] Water\n* [ ] Feed",
-  );
+  expect(publishChecks(live, before, after)).toBeUndefined();
+  expect(
+    publishChecks(live, live, `${live.replace("[ ]", "[x]")}\n* [ ] New`),
+  ).toBeUndefined();
 });
 
 it("leaves ambiguous ticks, code samples and draft-only items private", () => {
-  for (const text of ["- [ ] Same\n- [ ] Same", "~~~\n- [ ] Example\n~~~"]) {
+  for (const text of [
+    "Plan\n\n- [ ] Same\n\nPlan\n\n- [ ] Same",
+    "~~~\n- [ ] Example\n~~~",
+  ]) {
     expect(
       publishChecks(text, text, text.replace("[ ]", "[x]")),
     ).toBeUndefined();
@@ -54,5 +58,46 @@ it("never pairs an example in code with a task inside a quote", () => {
   const published = "~~~\n- [ ] Backup\n~~~\n\n> - [ ] Deploy";
   expect(
     publishChecks(published, "- [ ] Backup", "- [x] Backup"),
+  ).toBeUndefined();
+});
+
+it.each(["Week 1:", "**Week 1**", "Week 1", "Any paragraph."])(
+  "keeps resets private after changing %s",
+  (label) => {
+    const live = `${label}\n\n- [x] Backup\n- [x] Deploy`;
+    const draft = live.replace(label, "Week 2");
+    const after = draft.replace("[x]", "[ ]");
+    expect(publishChecks(live, draft, after)).toBeUndefined();
+    expect(publishChecks(live, live, after)).toBeUndefined();
+  },
+);
+
+it("requires a unique pair on each side even when the ticks differ", () => {
+  const live = "Plan\n\n- [ ] Backup";
+  const checked = live.replace("[ ]", "[x]");
+  const twice = `${live}\n\n${checked}`;
+  expect(publishChecks(twice, live, checked)).toBeUndefined();
+  expect(publishChecks(live, twice, checked)).toBeUndefined();
+  expect(publishChecks(live, live, twice)).toBeUndefined();
+});
+
+it("locates a unique list after other edits without leaking them", () => {
+  const live = "Intro\n\nPlan\n\n* [ ] Water\n* [x] Feed";
+  const draft = "Other\n\n- [ ] Extra\n\nPlan\n\n- [ ] Water\n- [x] Feed";
+  const after = draft
+    .replace("[ ] Water", "[x] Water")
+    .replace("[x] Feed", "[ ] Feed");
+  expect(publishChecks(live, draft, after)).toBe(
+    "Intro\n\nPlan\n\n* [x] Water\n* [ ] Feed",
+  );
+});
+
+it("checks the whole nested list and preserves an unrelated live tick", () => {
+  const live = "- [x] Plan\n  - [ ] Work\n- [ ] End";
+  const draft = live.replace("[x]", "[ ]");
+  const after = draft.replace("[ ] Work", "[x] Work");
+  expect(publishChecks(live, draft, after)).toBe(live.replace("[ ]", "[x]"));
+  expect(
+    publishChecks(live, draft, after.replace("End", "Done")),
   ).toBeUndefined();
 });
