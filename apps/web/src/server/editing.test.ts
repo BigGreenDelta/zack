@@ -10,7 +10,7 @@ vi.mock("./runtime.server", () => ({
 }));
 vi.mock("./auth.server", () => ({
   sessionIdentity: async (headers: Headers) => ({
-    actor: [w.tom, w.agentA, w.boss].find(
+    actor: [w.tom, w.agentA, w.boss, w.founder].find(
       (actor) => actor.handle === headers.get("person"),
     ),
   }),
@@ -134,7 +134,8 @@ it("allows suggestions on pages, requires task Edit and ends a live subscription
 
 it("keeps a new room when an old duplicate connection ends late", async () => {
   const id = await row("doc", w.regular.project);
-  const writer = tab(w.tom, "doc", id);
+  // The access checks above can consume most of Tom's one-second limit.
+  const writer = tab(w.founder, "doc", id);
   expect((await writer("POST", {}, true)).status).toBe(204);
   const old = await writer();
   const replacement = await writer();
@@ -144,7 +145,7 @@ it("keeps a new room when an old duplicate connection ends late", async () => {
   try {
     await old.body?.cancel();
     expect((await writer("POST")).status).toBe(204);
-    await vi.waitFor(() => expect(observer.last()).toContain(w.tom.id));
+    await vi.waitFor(() => expect(observer.last()).toContain(w.founder.id));
   } finally {
     await current.cancel();
     await observer.cancel();
