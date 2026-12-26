@@ -34,7 +34,7 @@ function words(tokens: Token[]): string {
         case "html":
           return token.raw;
         default:
-          return token.tokens
+          return "tokens" in token && token.tokens
             ? words(token.tokens)
             : "text" in token
               ? token.text

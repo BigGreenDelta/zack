@@ -1,6 +1,7 @@
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import { ClassicHead, ClassicOption, type Source } from "../classic/CardParts";
 import { useLanguage, useT } from "../i18n";
+import { StoredText } from "../markdown/StoredText";
 import { useClassic } from "../settings/view";
 import { useActors, useMe, useProjects } from "../shell/data";
 import { type Actor, timeAgo } from "../tasks/model";
@@ -339,10 +340,20 @@ export function CardFrame({
             </>
           ) : (
             <>
-              {card.body && (
-                <p className="whitespace-pre-line leading-6 glass:text-[16px] glass:text-text-2 classic:text-[16.5px] classic:text-contrast/90">
+              {card.body && card.type === "task" ? (
+                <StoredText
+                  compact
+                  flattenTables
+                  className="leading-6 glass:text-[16px] glass:text-text-2 classic:text-[16.5px] classic:text-contrast/90"
+                >
                   {card.body}
-                </p>
+                </StoredText>
+              ) : (
+                card.body && (
+                  <p className="whitespace-pre-line leading-6 glass:text-[16px] glass:text-text-2 classic:text-[16.5px] classic:text-contrast/90">
+                    {card.body}
+                  </p>
+                )
               )}
               {factList}
             </>

@@ -28,11 +28,13 @@ export const StoredText = memo(function StoredText({
   children: source,
   compact = false,
   preview = false,
+  flattenTables = false,
   className,
 }: {
   children: string;
   compact?: boolean;
   preview?: boolean;
+  flattenTables?: boolean;
   className?: string;
 }) {
   const ref = useRef<HTMLDivElement>(null);
@@ -62,7 +64,11 @@ export const StoredText = memo(function StoredText({
       ) : visible ? (
         <PlainOnError key={source} source={source}>
           <Suspense fallback={source}>
-            <StaticText source={source} compact={compact} />
+            <StaticText
+              source={source}
+              compact={compact}
+              flattenTables={flattenTables}
+            />
           </Suspense>
         </PlainOnError>
       ) : (

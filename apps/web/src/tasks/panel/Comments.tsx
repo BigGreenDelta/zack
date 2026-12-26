@@ -3,6 +3,7 @@ import type { OpOutput } from "@zack/core";
 import { useRef, useState } from "react";
 import { type PlainKey, useLanguage, useT } from "../../i18n";
 import { errorText, op, opKey, opQuery } from "../../lib/api";
+import { StoredText } from "../../markdown/StoredText";
 import { useActors } from "../../shell/data";
 import { ActorName, Avatar } from "../../ui/Avatar";
 import { Button, Orb } from "../../ui/Button";
@@ -92,9 +93,9 @@ export function Suggestions({ task }: { task: TaskDetail }) {
               </div>
             )}
             {suggestion.patch?.body !== undefined && (
-              <p className="mt-1.5 text-meta whitespace-pre-wrap text-text-2">
+              <StoredText compact className="mt-1.5 text-meta text-text-2">
                 {suggestion.patch.body || t("webTasks.clearDescription")}
-              </p>
+              </StoredText>
             )}
             {suggestion.patch?.side && (
               <p className="mt-1.5 text-meta text-text-2">
@@ -253,9 +254,10 @@ export function Comments({ task }: { task: TaskDetail }) {
                     {stamp}
                   </p>
                 )}
-                <p
+                <StoredText
+                  compact
                   className={cx(
-                    "text-body break-words whitespace-pre-wrap text-text",
+                    "text-body text-text",
                     grouped ? "mt-0" : "mt-1",
                     // An agent speaks from a quiet outlined tile, never a person's bare line.
                     agent &&
@@ -263,7 +265,7 @@ export function Comments({ task }: { task: TaskDetail }) {
                   )}
                 >
                   {comment.body}
-                </p>
+                </StoredText>
               </div>
             </li>
           );

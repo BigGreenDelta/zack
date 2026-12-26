@@ -2,6 +2,7 @@ import { Link } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
 import { useLanguage, useT } from "../i18n";
 import { inputLimit } from "../lib/limits";
+import { StoredText } from "../markdown/StoredText";
 import { useActors, useMe } from "../shell/data";
 import { PageColumn } from "../shell/PageHeader";
 import { useOpenTask } from "../shell/shell-state";
@@ -1403,9 +1404,9 @@ export function IdeaPage({ idea }: { idea: IdeaDetail }) {
                           {formatShortDate(c.createdAt, language)}
                         </span>
                       </div>
-                      <p className="whitespace-pre-line text-text-2">
+                      <StoredText compact className="text-text-2">
                         {c.body}
-                      </p>
+                      </StoredText>
                       {isSuggestion && (
                         <div className="mt-2.5 flex items-center gap-2">
                           <Button

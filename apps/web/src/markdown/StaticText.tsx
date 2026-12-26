@@ -7,7 +7,11 @@ import { storedDocument } from "./document";
 import "./text.css";
 
 /** StaticDoc's schema, with inert checkboxes and independently scrolling tables. */
-export function renderStored(source: string, language: Language) {
+export function renderStored(
+  source: string,
+  language: Language,
+  flattenTables = false,
+) {
   return renderToReactElement({
     extensions: documentExtensions({}, language),
     content: storedDocument(source),
@@ -23,13 +27,16 @@ export function renderStored(source: string, language: Language) {
           ),
       },
       nodeMapping: {
-        table: ({ children }) => (
-          <div className="tableWrapper">
-            <table>
-              <tbody>{children}</tbody>
-            </table>
-          </div>
-        ),
+        table: ({ node, children }) =>
+          flattenTables ? (
+            <p>{node.textBetween(0, node.content.size, " · ")}</p>
+          ) : (
+            <div className="tableWrapper">
+              <table>
+                <tbody>{children}</tbody>
+              </table>
+            </div>
+          ),
         taskItem: ({ node, children }) => (
           <li data-type="taskItem" data-checked={node.attrs.checked}>
             <label>
@@ -47,14 +54,16 @@ export function renderStored(source: string, language: Language) {
 export default function StaticText({
   source,
   compact,
+  flattenTables,
 }: {
   source: string;
   compact: boolean;
+  flattenTables: boolean;
 }) {
   const language = useLanguage();
   return (
     <div className="wiki-prose stored-text" data-compact={compact}>
-      {renderStored(source, language)}
+      {renderStored(source, language, flattenTables)}
     </div>
   );
 }
