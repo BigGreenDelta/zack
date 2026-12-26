@@ -2,6 +2,7 @@ import { markdownText } from "@zack/core/markdown-text";
 import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it } from "vitest";
 import { textOf } from "../wiki/editor/nodes";
+import { commentBody, pastedComment } from "./comment";
 import { storedDocument } from "./document";
 import { renderStored } from "./StaticText";
 
@@ -139,4 +140,27 @@ it("preserves filename markers and spaced backticks without changing code or lin
   expect(formatted).toContain("<strong>bold</strong>");
   expect(formatted).toContain(`href="${url}"`);
   expect(formatted).toContain("<code>__main__.py</code>");
+});
+
+it.each([
+  "- __init__.py\n- __main__.py",
+  "1. __init__.py\n2. app.py",
+  "> __init__.py is empty\nok",
+  "Files\n\n- src/__init__.py",
+  "# __init__.py",
+  "**see __init__.py**",
+  "| a | b |\n|---|---|\n| __init__.py | <anna@example.org> |",
+  "[__init__.py](https://example.org/__init__.py) __init__.py",
+  "- a\n  ```\n  __init__.py\n  ```\n- __init__.py",
+])("preserves filenames when posting and pasting %j", (source) => {
+  const names = (text: string) => text.match(/__\w+__\.py/g);
+  const expected = names(source.replace(/\]\(.*?\)/g, "]"));
+  const stored = commentBody({
+    type: "doc",
+    content: pastedComment(source, ""),
+  });
+  for (const body of [source, stored]) {
+    expect(names(html(body).replace(/<[^>]*>/g, ""))).toEqual(expected);
+    expect(names(markdownText(body))).toEqual(expected);
+  }
 });

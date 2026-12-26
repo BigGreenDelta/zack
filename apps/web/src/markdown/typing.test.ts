@@ -155,3 +155,14 @@ it.each([
   const atEnd = storedDocument(commentBody(type(source)));
   expect(atEnd.content?.[0].content?.[0].marks?.[0].type).toBe(mark);
 });
+
+it.each([
+  "![shot](https://example.org/a.png) see",
+  "before ![shot](https://example.org/a.png) after",
+])("keeps typed image syntax and following text in %s", (text) => {
+  const doc = type(text);
+  expect(textOf(doc)).toBe(text);
+  const body = commentBody(doc);
+  expect(textOf(storedDocument(body))).toBe(text);
+  expect(markdownText(body)).toBe(text);
+});

@@ -24,6 +24,9 @@ export function commentInput(extension: AnyExtension): AnyExtension {
         return (this.parent?.() ?? []).map(commentInput);
       },
     });
+  // The page rule selects the new image, so the next key would delete it.
+  if (extension.name === "image")
+    return extension.extend({ addInputRules: () => [] });
   if (
     !["bold", "italic", "code", "strike", "highlight"].includes(extension.name)
   )
