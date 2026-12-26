@@ -955,7 +955,7 @@ const fileDelete = defineOp({
     const file = await getFile(ctx, input.id);
     if (file.createdBy !== ctx.actor.id || file.ownerOnly) owner(ctx);
     const path = `/api/v1/files/${file.id}`;
-    const [memos, docs, tasks, comments, timeline, evidence] =
+    const [memos, docs, tasks, comments, notes, timeline, evidence] =
       await Promise.all([
         ctx.db.query.source.findMany({
           where: eq(s.source.voiceFileId, file.id),
@@ -969,6 +969,11 @@ const fileDelete = defineOp({
         ctx.db.query.comment.findMany({
           where: sql`strpos(${s.comment.body}, ${path}) > 0`,
         }),
+        ctx.db
+          .select({ id: s.ideaComment.id, num: s.idea.num })
+          .from(s.ideaComment)
+          .innerJoin(s.idea, eq(s.idea.id, s.ideaComment.ideaId))
+          .where(sql`strpos(${s.ideaComment.body}, ${path}) > 0`),
         ctx.db.query.timelineEntry.findMany({
           where: sql`strpos(${s.timelineEntry.body}, ${path}) > 0`,
         }),
@@ -982,6 +987,7 @@ const fileDelete = defineOp({
       counted("documents", docs.map(slugLabel)),
       counted("tasks", tasks.map(taskLabel)),
       counted("comments", ids(comments)),
+      counted("idea comments", ids(notes)),
       counted("timeline entries", ids(timeline)),
     ].filter(({ count }) => count);
     if (blockers.length)
@@ -1003,6 +1009,10 @@ const fileDelete = defineOp({
         ...comments.slice(0, 3).map(({ id }) => ({
           op: "comment.delete",
           input: { id, dryRun: true },
+        })),
+        ...notes.slice(0, 3).map(({ num }) => ({
+          op: "idea.get",
+          input: { id: num },
         })),
         ...timeline.slice(0, 3).map(({ id }) => ({
           op: "timeline.remove",

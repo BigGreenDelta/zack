@@ -468,6 +468,30 @@ it("protects client detachment, supports undo, and forbids project and client de
   await undo((await op("agent.delete", { handle: "test-deleter" })).eventId);
 });
 
+it("blocks preview and deletion of a file used in an idea comment", async () => {
+  const idea = await op("idea.create", { title: "Launch plan" });
+  const file = await storeFile(ctx(), {
+    data: Buffer.from("plan"),
+    mime: "text/plain",
+    name: "plan.txt",
+  });
+  const comment = await op("idea.comment.add", {
+    id: idea.num,
+    text: `[Plan](/api/v1/files/${file.id})`,
+  });
+  for (const dryRun of [true, false]) {
+    await expect(
+      op("file.delete", { id: file.id, dryRun }),
+    ).rejects.toMatchObject({
+      code: "conflict",
+      details: {
+        blockers: [{ kind: "idea comments", count: 1, examples: [comment.id] }],
+        next: [{ op: "idea.get", input: { id: idea.num } }],
+      },
+    });
+  }
+});
+
 it("removes comments, task tags, files, archived collections, timeline items and trashed tasks with undo", async () => {
   const task = await op("task.create", {
     title: "Trash later",
