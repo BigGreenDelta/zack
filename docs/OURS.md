@@ -139,11 +139,11 @@ PostgreSQL itself hides projects from people and agents who may not see them. A 
 - A start with nothing to migrate replaces the rules in one step, so another server on the same database keeps working. A start that migrates takes them off first: stop the other server before it.
 - Before you restore a dump on a new server, run `create role zack_member nologin;`.
 
-## Who is editing a wiki page
+## Who is editing a wiki page or task description
 
 The avatar beside a block means that person has the cursor there. A ring means typing. A small stop sign protects the block from local edits until the writer moves, leaves or pauses for four seconds. A list counts as one block. Two people who start together can keep typing. Saves and incoming changes always go through.
 
-- `apps/web/src/editing/EditingPeers.tsx` takes the editor, text kind, record id and a reference to the saved Markdown and its version. Only the wiki uses it today.
+- `apps/web/src/editing/EditingPeers.tsx` takes the editor, text kind, record id and a reference to the saved Markdown and its version. The task panel reserves a column to the left of the text for avatars and locks.
 - `editing/blocks.ts` matches a top-level position in that version. On a different version or an ambiguous match the avatar goes to the header and nothing locks. A reader's own changed block stays editable.
 - `GET /api/v1/editing` streams the other people on this text. `POST` announces focus, typing or departure. The server holds tabs in memory and expires a silent cursor after 30 seconds. Draft text never travels this way.
 - `server/editing.server.ts` accepts browser sessions only and checks row access again before sending. Only editors share avatars and locks. They follow the shared draft when one exists and the published text otherwise. Page readers can still suggest changes privately.
@@ -176,7 +176,7 @@ Wiki pages save after a 700 ms pause or about every two seconds during continuou
 - Import `mergeMarkdown(base, mine, theirs)` from `@zack/core/merge-markdown` on the server or in the browser. It uses the existing Marked lexer. Flat list items can merge separately. Nested lists, callouts, tables and fenced code stay whole. Insertions at the same position put the server text first. Overlaps and ambiguous moves or repetitions return `null`.
 - `apps/web/src/wiki/editor/useSharedMarkdown.tsx` takes an editor, text and version accessors and a write callback. It serializes saves and merges live updates and stale replies, retrying up to four times. `DocPage.tsx` supplies the page operation and handles the title separately. Viewers still send suggestions.
 - `editor/remote.ts` maps selections across remote changes. `applyMarkdown` marks the transaction with `remoteText` and keeps it out of undo history.
-- `task.update` optionally checks the original description (`expectedBody`, including `null`) under the write lock. The task panel still saves on blur without this check. `appFields` in `packages/core/src/tools.ts` keeps the field out of the agent tool list. See Editing a sent comment below for comment changes.
+- `task.update` optionally checks the original description (`expectedBody`, including `null`) under the write lock. The task panel uses this check for immediate checklist updates. `appFields` in `packages/core/src/tools.ts` keeps the field out of the agent tool list. See Editing a sent comment below for comment changes.
 - `packages/core/src/typing.ts` groups consecutive guarded browser text saves by one person within ten seconds into one reversible history entry. Another editor or a different change to that record starts a new entry. Each save still reaches live editors.
 
 ## Settings window
@@ -248,7 +248,7 @@ People with Edit work on one shared draft in the wiki. Reading alone creates no 
 
 ### Editing a task description
 
-Open an existing task with Edit and type in the formatted description. This includes proposals that still need approval. A new task gets this editor as soon as it has a task number. View keeps the published reader and existing permissions.
+Open an existing task with Edit and type in the formatted description. This includes proposals that still need approval. A new task gets this editor as soon as it has a task number. View shows only published text. The server requires Edit to open or keep a task editing stream.
 
 - Type Markdown or use `/` to insert blocks and files. Use `Ctrl+K` for links. Escape leaves the text first.
 - **Text still in draft** refers to the description. The task's own Draft status still means the proposal awaits approval.

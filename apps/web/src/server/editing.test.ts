@@ -133,7 +133,11 @@ it("allows suggestions on pages, requires task Edit and ends a live subscription
   expect(editor.last()).not.toContain(w.tom.id);
   await set("view");
   await vi.waitFor(() => expect(observer.last()).not.toContain(w.tom.id), 5000);
+  expect((await writer()).status).toBe(403);
+  expect((await writer("POST", {}, true)).status).toBe(403);
   expect((await writer("POST")).status).toBe(403);
+  await editor.pump;
+  expect(editor.drafts).toEqual([]);
   const suggest = tab(w.tom, "doc", doc);
   const page = await open(suggest);
   expect((await suggest("POST")).status).toBe(204);
@@ -169,7 +173,7 @@ it("allows suggestions on pages, requires task Edit and ends a live subscription
   await editingPage.cancel();
   await second.cancel();
   await set("none");
-  await Promise.all([page.pump, editor.pump]);
+  await page.pump;
   expect(page.drafts).toEqual([]);
   expect((await suggest("POST")).status).toBe(404);
   await observer.cancel();

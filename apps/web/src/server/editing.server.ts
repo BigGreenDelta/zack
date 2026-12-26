@@ -84,9 +84,9 @@ export async function editing(request: Request): Promise<Response> {
   // A reader may propose wiki text. Task descriptions require Edit.
   const allowed = (who: string) => mayEdit(db, who, kind, id);
   if (!(await visible())) return empty(404);
+  if (kind === "task" && !(await allowed(viewer))) return empty(403);
   if (post && data.probe === true) return empty(204);
   if (post) {
-    if (kind === "task" && !(await allowed(viewer))) return empty(403);
     const result = update.safeParse(data);
     if (!result.success) return empty(400);
     rooms.get(subject)?.update(key, result.data.sequence, result.data.cursor);
@@ -128,7 +128,8 @@ export async function editing(request: Request): Promise<Response> {
             if (await allowed(viewer)) {
               for (const peer of peers)
                 if (await allowed(peer.id)) current.push(peer);
-            } else room.leaveField(key);
+            } else if (kind === "task") return close();
+            else room.leaveField(key);
             if ((await identify()) !== viewer || !(await visible()))
               return close();
             // Continuous typing must not starve delivery. Only a permission

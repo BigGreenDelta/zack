@@ -176,7 +176,7 @@ export default function Description({
         />
       )}
       {editor && (
-        <>
+        <div className="task-editor">
           <EditingPeers
             editor={editor}
             kind="task"
@@ -185,7 +185,7 @@ export default function Description({
             onDraft={refresh}
           />
           <WikiEditor editor={editor} callbacks={callbacks} />
-        </>
+        </div>
       )}
       {uploads > 0 && (
         <span role="status" className="text-meta">
