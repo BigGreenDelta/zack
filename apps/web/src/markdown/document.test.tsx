@@ -51,8 +51,14 @@ it("renders safe links and workspace images only", () => {
     "[good](https://example.org) [bad](javascript:alert) [bad](data:text/html,x)\n\n![local](/api/v1/files/abc)\n\n![remote](https://example.org/a.png)",
   );
   expect(markup).toContain('href="https://example.org"');
+  expect(markup).toContain(
+    'target="_blank" rel="noopener noreferrer nofollow"',
+  );
   expect(markup).not.toMatch(/href="(javascript|data):|src="https:/);
   expect(markup).toContain('src="/api/v1/files/abc"');
+});
+it("opens task links in a new tab to preserve the current draft", () => {
+  expect(html("[Task](/tasks)")).toContain('href="/tasks" target="_blank"');
 });
 it("prints raw HTML and keeps artifact fences inert", () => {
   const markup = html(
