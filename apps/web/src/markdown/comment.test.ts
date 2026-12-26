@@ -3,6 +3,7 @@ import { expect, it } from "vitest";
 import {
   commentAutoLink,
   commentBody,
+  commentEditDocument,
   pastedComment,
   shouldSend,
 } from "./comment";
@@ -10,6 +11,26 @@ import { storedDocument } from "./document";
 
 const roundTrip = (text: string) =>
   commentBody({ type: "doc", content: pastedComment(text, "") });
+
+it.each([
+  "See README.md\n\nUse Array<string>, a==b",
+  "Room size 2*3*4\n--\nTeam",
+  "Write to anna@example.org\n~5 min or ~10 min",
+])("opens plain comments without changing their spelling: %j", (text) => {
+  const doc = commentEditDocument(text);
+  expect(doc).toEqual(storedDocument(text));
+  expect(commentBody(doc)).toBe(text);
+});
+
+it.each(["First\n- one\n- two", "| A | B |\n|---|---|\n| 1 | 2 |", "> Quote"])(
+  "includes the editor's trailing paragraph in the unchanged baseline: %j",
+  (text) => {
+    expect(commentEditDocument(text).content).toEqual([
+      ...(storedDocument(text).content ?? []),
+      { type: "paragraph" },
+    ]);
+  },
+);
 
 it("writes page Markdown in the existing comment field", () => {
   const doc: JSONContent = {

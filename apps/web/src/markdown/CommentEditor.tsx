@@ -25,10 +25,10 @@ import {
   CommentTable,
   commentAutoLink,
   commentBody,
+  commentEditDocument,
   pastedComment,
   shouldSend,
 } from "./comment";
-import { storedDocument } from "./document";
 import "./text.css";
 
 export default function CommentEditor({
@@ -45,7 +45,7 @@ export default function CommentEditor({
   const [empty, setEmpty] = useState(!edit);
   const [saving, setSaving] = useState(false);
   const [initial] = useState(() =>
-    edit ? storedDocument(edit.body) : undefined,
+    edit ? commentEditDocument(edit.body) : undefined,
   );
   const [conflict, setConflict] = useState<string | null>(null);
   const busy = (delta: number) => setUploads((n) => n + delta);

@@ -7,6 +7,15 @@ import {
 import { serializeMarkdown } from "../wiki/editor/extensions";
 import { storedDocument } from "./document";
 
+export function commentEditDocument(body: string) {
+  const doc = storedDocument(body);
+  // Tiptap adds a place to type after a final list, table or other block.
+  // Include it in the baseline so focus alone never counts as an edit.
+  if (doc.content?.at(-1)?.type !== "paragraph")
+    doc.content?.push({ type: "paragraph" });
+  return doc;
+}
+
 /** Plain text from the clipboard can be Markdown. Let the page schema
  * handle formatted HTML, bare URLs over a selection, and files itself. */
 export function pastedComment(text: string, html: string) {
