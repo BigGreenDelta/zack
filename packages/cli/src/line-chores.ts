@@ -1,8 +1,8 @@
-import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { type Credentials, fetchApi } from "./client.ts";
+import { mkdtemp, rm } from "./home-fs.ts";
 import { claudeEnv, jsonLines, runProgram } from "./line-agents.ts";
 
 const models = { fast: "haiku", balanced: "sonnet", deep: "opus" };
