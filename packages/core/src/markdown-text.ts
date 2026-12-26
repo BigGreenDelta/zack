@@ -5,22 +5,30 @@ const reader = new Marked({ gfm: true });
 /** Keep the raw lines for spacing. Never run the HTML renderer. */
 export function markdownBlocks(source: string) {
   const tokens = reader.lexer(source);
-  // A mail signature or an underline belongs to the text. Escape just
-  // that line for both readers, leaving rules and fenced code alone.
-  if (!tokens.some(underlined)) return tokens;
-  return reader.lexer(
-    tokens
-      .map((token) =>
-        underlined(token)
-          ? token.raw.replace(/(\n {0,3})([-=])(?=[-=]*\s*$)/, "$1\\$2")
-          : token.raw,
-      )
-      .join(""),
-  );
-}
-
-function underlined(token: Token) {
-  return token.type === "heading" && !/^ {0,3}#/.test(token.raw);
+  if (!/^[ \t>]*[-=]+[ \t]*$/m.test(source)) return tokens;
+  // Escape only setext underlines. A quoted signature has a prefix the
+  // lexer removes, so find its original line by counting block breaks.
+  const lines = source.split(/\r\n?|\n/);
+  let changed = false;
+  function visit(blocks: Token[], line: number) {
+    for (const block of blocks) {
+      if (block.type === "heading" && !/^ {0,3}#/.test(block.raw)) {
+        const at = line + block.text.split("\n").length;
+        if (lines[at]) {
+          lines[at] = lines[at].replace(
+            /^([ \t>]*)([-=])(?=[-=]*[ \t]*$)/,
+            "$1\\$2",
+          );
+          changed = true;
+        }
+      } else if (block.type === "list") visit(block.items, line);
+      else if (block.type === "blockquote" || block.type === "list_item")
+        visit(block.tokens ?? [], line);
+      line += block.raw.split("\n").length - 1;
+    }
+  }
+  visit(tokens, 0);
+  return changed ? reader.lexer(lines.join("\n")) : tokens;
 }
 
 // A pasted calculation is much more likely than italics between digits.

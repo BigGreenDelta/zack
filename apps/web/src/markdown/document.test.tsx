@@ -114,3 +114,12 @@ it("keeps reference links, explicit headings and code around signatures", () => 
   expect(markup).toContain("Title\n===");
   expect(markup).not.toContain("<h2>");
 });
+
+it("keeps signatures in quoted mail and underlined list items", () => {
+  const quote = "> Regards\n> --\n> Anna";
+  expect(html(quote)).not.toMatch(/<h[12]>/);
+  expect(markdownText(quote)).toBe("Regards\n--\nAnna");
+  const list = "- First\n- Title\n  ===";
+  expect(html(list)).not.toMatch(/<h[12]>/);
+  expect(markdownText(list)).toBe("First\nTitle\n===");
+});
