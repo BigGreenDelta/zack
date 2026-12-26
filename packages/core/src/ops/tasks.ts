@@ -38,6 +38,7 @@ import {
 } from "./define.ts";
 import { Deletion, dryRun } from "./deletion.ts";
 import { dispatchableTask } from "./dispatch-policy.ts";
+import { draftHelp, draftNotices } from "./draft-read.ts";
 import {
   actorRef,
   addComment,
@@ -1364,8 +1365,8 @@ const get = defineOp({
   summary: "Get task details, links and recent comments.",
   kind: "read",
   positional: ["id"],
-  input: byId,
-  async handler(ctx, { id }) {
+  input: byId.extend({ draftHelp: z.boolean().optional() }),
+  async handler(ctx, { id, draftHelp: requested }) {
     const task = await getTask(ctx, id);
     const areas = await readAreas(ctx.db);
     const [card] = await ctx.db
@@ -1485,6 +1486,8 @@ const get = defineOp({
       : undefined;
     return {
       ...task,
+      ...(await draftNotices(ctx, "task", [task.id])).get(task.id),
+      ...(await draftHelp(ctx, "task", task.id, requested)),
       ...fields,
       ...(await taskFieldsOf(ctx.db, task)),
       ...(decision ? { decision } : {}),
@@ -1511,7 +1514,15 @@ const list = defineOp({
   summary: "List tasks, open by default.",
   kind: "read",
   input: listInput,
-  handler: listTasks,
+  async handler(ctx, input) {
+    const rows = await listTasks(ctx, input);
+    const notices = await draftNotices(
+      ctx,
+      "task",
+      rows.map((row) => row.id),
+    );
+    return rows.map((row) => ({ ...row, ...notices.get(row.id) }));
+  },
 });
 export function requireBigTaskDowngradeHuman(ctx: OpContext) {
   if (ctx.actor.kind !== "human")
@@ -1521,7 +1532,7 @@ export function requireBigTaskDowngradeHuman(ctx: OpContext) {
     );
 }
 
-const update = defineOp({
+export const update = defineOp({
   name: "task.update",
   summary: "Edit a task or suggest text/side edits.",
   kind: "write",
@@ -1663,7 +1674,10 @@ const update = defineOp({
       delete change.multiple;
       await addComment(ctx, task, { body: privateStatus });
     }
-    const receipt = recordedPrivately ? { recordedPrivately } : {};
+    const receipt = {
+      ...(recordedPrivately ? { recordedPrivately } : {}),
+      ...(await draftNotices(ctx, "task", [task.id])).get(task.id),
+    };
     const patch = {
       ...(title === undefined ? {} : { title }),
       ...(body === undefined ? {} : { body }),

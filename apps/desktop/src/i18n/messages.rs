@@ -11342,6 +11342,9 @@ pub fn server_inbox_digest_title(v_count: i64) -> String { server_inbox_digest_t
 pub fn server_inbox_doc_edited_in<T0: std::fmt::Display, T1: std::fmt::Display>(l: Lang, v_handle: T0, v_title: T1) -> String { match l { Lang::En => ["@".to_string(), v_handle.to_string(), " edited “".to_string(), v_title.to_string(), "”".to_string()].concat(), Lang::De => ["@".to_string(), v_handle.to_string(), " hat „".to_string(), v_title.to_string(), "“ geändert".to_string()].concat() } }
 pub fn server_inbox_doc_edited<T0: std::fmt::Display, T1: std::fmt::Display>(v_handle: T0, v_title: T1) -> String { server_inbox_doc_edited_in(lang(), v_handle, v_title) }
 #[allow(unused_variables)]
+pub fn server_inbox_draft_reminder_in<T0: std::fmt::Display>(l: Lang, v_title: T0) -> String { match l { Lang::En => ["Unpublished draft of ".to_string(), v_title.to_string()].concat(), Lang::De => ["Unveröffentlichter Entwurf von ".to_string(), v_title.to_string()].concat() } }
+pub fn server_inbox_draft_reminder<T0: std::fmt::Display>(v_title: T0) -> String { server_inbox_draft_reminder_in(lang(), v_title) }
+#[allow(unused_variables)]
 pub fn server_inbox_fact_checks_waiting_no_worker_in(l: Lang, v_count: i64) -> String { match l { Lang::En => [{ if v_count.abs() == 1 { [int(l, v_count), " page is waiting for a source check.".to_string()].concat() } else { [int(l, v_count), " pages are waiting for a source check.".to_string()].concat() } }].concat(), Lang::De => [{ if v_count.abs() == 1 { [int(l, v_count), " Seite wartet auf die Quellenprüfung.".to_string()].concat() } else { [int(l, v_count), " Seiten warten auf die Quellenprüfung.".to_string()].concat() } }].concat() } }
 pub fn server_inbox_fact_checks_waiting_no_worker(v_count: i64) -> String { server_inbox_fact_checks_waiting_no_worker_in(lang(), v_count) }
 #[allow(unused_variables)]

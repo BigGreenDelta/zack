@@ -1,5 +1,6 @@
 import { and, eq, isNull } from "drizzle-orm";
 import { z } from "zod";
+import { onlyInClosedDraft } from "./acl/files.ts";
 import { areaDisabled, isAreaOn } from "./areas.ts";
 import { writeTransaction } from "./db/index.ts";
 import * as s from "./db/schema.ts";
@@ -7,6 +8,7 @@ import { found, validation } from "./errors.ts";
 import { Audit } from "./events.ts";
 import { maxFileSize, tooLargeText } from "./file-limit.ts";
 import type { OpContext, RunContext } from "./ops/define.ts";
+import { mayReadDrafts } from "./ops/draft-read.ts";
 import { stamp } from "./ops/fields.ts";
 import { currentWriter } from "./ops/people.ts";
 import { isTimeOwner } from "./time/access.ts";
@@ -56,8 +58,11 @@ export async function fileSize(ctx: OpContext, id: string) {
 }
 export async function getFile(ctx: OpContext, id: string) {
   if (!z.uuid().safeParse(id).success) found(undefined, "File");
-  const [file] = await ctx.db
-    .select()
+  const [{ file, closed } = {}] = await ctx.db
+    .select({
+      file: s.file,
+      closed: onlyInClosedDraft(ctx.actor.id, mayReadDrafts(ctx)),
+    })
     .from(s.file)
     .where(and(eq(s.file.id, id), isNull(s.file.deletedAt)));
   if (file && !(await isAreaOn(ctx.db, "time"))) {
@@ -75,7 +80,7 @@ export async function getFile(ctx: OpContext, id: string) {
     if (exported) throw areaDisabled("time");
   }
   return found(
-    file?.ownerOnly && !(await isTimeOwner(ctx)) ? undefined : file,
+    closed || (file?.ownerOnly && !(await isTimeOwner(ctx))) ? undefined : file,
     "File",
   );
 }

@@ -1,6 +1,7 @@
 import { and, eq, inArray, isNull, or, sql } from "drizzle-orm";
 import { z } from "zod";
 import { refuseHiddenUse } from "../acl/files.ts";
+import { asServer } from "../acl/identity.ts";
 import { openToEveryone } from "../acl/rights.ts";
 import { readAreas } from "../areas.ts";
 import type { NextCall } from "../contract.ts";
@@ -19,6 +20,13 @@ import {
   projectDependencyCounts,
 } from "./delete-portfolio.ts";
 import { blocked, counted, Deletion, dryRun } from "./deletion.ts";
+import {
+  draftsWithFile,
+  mentionsFile,
+  openDrafts,
+  planDraftLoss,
+  rulesWithFile,
+} from "./draft-loss.ts";
 import {
   getDoc,
   getProject,
@@ -234,6 +242,7 @@ async function taskGraphPlan(
       }
     },
   );
+  await planDraftLoss(ctx, plan, ids(tasks));
   plan.remove("task", tasks, taskLabel);
 }
 
@@ -274,6 +283,7 @@ async function docsPlan(ctx: RunContext, plan: Deletion, documents: Doc[]) {
       where: inArray(s.docVersion.docId, ids(documents)),
     }),
   );
+  await planDraftLoss(ctx, plan, ids(documents));
   plan.remove("doc", childFirst(documents), slugLabel);
 }
 
@@ -659,6 +669,11 @@ const taskDelete = defineOp({
         forbidden(
           "Agents may delete only their own drafts without others' contributions.",
         );
+      if ((await openDrafts(ctx.db, [task.id])).length)
+        forbidden(
+          `${taskLabel(task)} has an unpublished draft of its description, which a person is writing.`,
+          "Ask your person to publish or discard the draft in Zack first, then delete the task.",
+        );
     } else if (task.status !== "trash") {
       blocked(
         "Move the task to the trash first.",
@@ -946,7 +961,7 @@ const fileDelete = defineOp({
   name: "file.delete",
   mcp: "code-only",
   summary:
-    "Human only. Remove an unused attachment you uploaded, or any unused attachment as owner. Preview with dryRun.",
+    "Human only. Remove your unused attachment. Owners can remove any unused attachment or one used only in chat. Preview with dryRun.",
   kind: "destructive",
   positional: ["id"],
   input: z.strictObject({ id: recordId, dryRun }),
@@ -955,28 +970,31 @@ const fileDelete = defineOp({
     const file = await getFile(ctx, input.id);
     if (file.createdBy !== ctx.actor.id || file.ownerOnly) owner(ctx);
     const path = `/api/v1/files/${file.id}`;
+    const pattern = `%${path}%`;
     const [memos, docs, tasks, comments, timeline, evidence] =
       await Promise.all([
         ctx.db.query.source.findMany({
           where: eq(s.source.voiceFileId, file.id),
         }),
         ctx.db.query.doc.findMany({
-          where: sql`strpos(${s.doc.bodyMd}, ${path}) > 0`,
+          where: mentionsFile(s.doc.bodyMd, path),
         }),
         ctx.db.query.task.findMany({
-          where: sql`strpos(${s.task.body}, ${path}) > 0`,
+          where: sql`lower(coalesce(${s.task.body}, '')) like ${pattern}`,
         }),
         ctx.db.query.comment.findMany({
-          where: sql`strpos(${s.comment.body}, ${path}) > 0`,
+          where: sql`lower(${s.comment.body}) like ${pattern}`,
         }),
         ctx.db.query.timelineEntry.findMany({
-          where: sql`strpos(${s.timelineEntry.body}, ${path}) > 0`,
+          where: mentionsFile(s.timelineEntry.body, path),
         }),
         ctx.db.query.evidence.findMany({
           where: eq(s.evidence.fileId, file.id),
         }),
       ]);
     const blockers = [
+      counted("drafts", await draftsWithFile(ctx.db, path)),
+      counted("published texts", await rulesWithFile(ctx.db, path)),
       counted("sources", ids(memos)),
       counted("evidence", ids(evidence)),
       counted("documents", docs.map(slugLabel)),
@@ -1011,6 +1029,21 @@ const fileDelete = defineOp({
       ]);
     await refuseHiddenUse(ctx.db, file.id);
     const plan = new Deletion(ctx, file.id, input.dryRun);
+    const [inChat] = await asServer(ctx.db, () =>
+      ctx.db
+        .select({ used: sql`true` })
+        .from(s.relayMessage)
+        .where(mentionsFile(s.relayMessage.body, path))
+        .limit(1),
+    );
+    if (inChat) {
+      if (ctx.actor.role !== "owner")
+        conflict(
+          "This attachment is still used somewhere.",
+          "Ask a workspace owner to remove it.",
+        );
+      plan.irreversible("Chat messages keep their link, but it stops working.");
+    }
     plan.add("deleted", "file", [file.name], () =>
       ctx.audit.update("file", file, { deletedAt: stamp(ctx) }),
     );

@@ -48,6 +48,7 @@ import { deleteContentOps } from "./delete-content.ts";
 import { deleteIdeaOps } from "./delete-ideas.ts";
 import { deletePortfolioOps } from "./delete-portfolio.ts";
 import { docsOps } from "./docs.ts";
+import { draftOps, refreshDrafts } from "./drafts.ts";
 import { stamp } from "./fields.ts";
 import { groupOps } from "./groups.ts";
 import { ideaOps } from "./ideas.ts";
@@ -138,6 +139,7 @@ export const operations = [
   ...taskFieldOps,
   ...pageReviewOps,
   ...agentRulesOps,
+  ...draftOps,
   ...lineOps,
   ...allPagesOps,
   ...groupOps,
@@ -412,6 +414,7 @@ export async function invokeOpWithEvents(
             !ctx.proposed &&
             typingInput(name, own);
           await audit.flush(operation.summary);
+          await refreshDrafts(tx, audit.events);
           await markToken(tx, ctx.tokenLimit, audit.eventIds);
           await recordSessionSubjects({ ...opContext, db: tx }, audit, session);
           const result =

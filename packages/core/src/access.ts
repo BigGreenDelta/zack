@@ -104,6 +104,12 @@ export const browserOnly: ReadonlySet<string> = new Set([
   "connection.pair",
   // Ours: the text every agent follows (ops/agent-rules.ts).
   "agent.rules",
+  "draft.get",
+  "draft.ask",
+  "draft.changes",
+  "draft.save",
+  "draft.publish",
+  "draft.discard",
   // Ours: a member's Telegram and the credential of the line (ops/line.ts).
   "line.show",
   "line.connect",

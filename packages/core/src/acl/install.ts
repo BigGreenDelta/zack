@@ -80,6 +80,15 @@ const cardPage = (row = "") =>
   `coalesce(${row}"meta"->>'docId', ${row}"meta"->>'doc')`;
 const referenced = ["project", "idea", "asset", "experiment", "task", "doc"];
 
+/**
+ * Beside Edit on its page or task: a shared draft is for people, and for an
+ * agent only while its person has invited it. The one of the rules for agents
+ * is for the workspace owner. For a row of ours_text_draft.
+ */
+const drafts = "ours_text_draft";
+const draftReader = (who: string) =>
+  `exists (select 1 from actor a where a.id = ${who} and case when rules_id is not null then a.kind = 'human' and a.role = 'owner' else a.kind = 'human' or a.id = any(help_for) end)`;
+
 /** The rights themselves and our bookkeeping: closed to limited callers. */
 const rights = [
   "ours_group",
@@ -582,19 +591,22 @@ async function build(db: Db) {
     const page = keys.filter((key) => key.column === "from_doc_id");
     return `${check(page, 2, row)} and ${check(keys, 1, row)}`;
   };
+  // Even reading a shared draft requires Edit on the current target.
+  const draftVisible = `${check(edges.get(drafts) ?? [], 2)} and ${draftReader("current_setting('zack.actor')::uuid")}`;
   for (const [table, own] of edges) {
     const keys =
       table === "project" ? [{ table, column: "id", target: "project" }] : own;
-    const visible = check(keys, 1);
+    const visible = table === drafts ? draftVisible : check(keys, 1);
     const inside = `((select acl.outside()) or not (${keys.map((key) => `${held(key)} is null`).join(" and ")}))`;
     const readable = personal.has(table) || proposals.has(table);
     // A new project is not in the list yet: its parent decides. Without one it
     // is for the workspace owner.
-    const editable = readable
-      ? visible
-      : table === "project"
-        ? `current_setting('zack.free')::boolean or (parent_id is not null and parent_id not in (select acl.below_project(3))) or acl.returns(id, parent_id)`
-        : `${changeable(table, keys)} and ${inside}`;
+    const editable =
+      readable || table === drafts
+        ? visible
+        : table === "project"
+          ? `current_setting('zack.free')::boolean or (parent_id is not null and parent_id not in (select acl.below_project(3))) or acl.returns(id, parent_id)`
+          : `${changeable(table, keys)} and ${inside}`;
     // What of a project may change, its trigger says.
     const updatable = table === "project" ? check(keys, 2) : editable;
     const full = `public.${q(table)}`;
@@ -777,21 +789,45 @@ async function build(db: Db) {
     // Live updates carry only an id: the newest history entry about it decides.
     `create or replace function acl.event_open(subject uuid) returns boolean language sql stable security definer set search_path = public, pg_temp as $$
        select coalesce((select not acl_projects && acl.projects(1) from event where entity_id = subject order by created_at desc, id limit 1), true) $$`,
+    // The published rules for agents are for everyone, and so is a file in them.
+    `create or replace function acl.file_in_rules(file uuid) returns boolean
+     language plpgsql stable security definer set search_path = public, pg_temp as $$ begin
+       return exists (select 1 from ours_agent_rules where text ilike '%/files/' || file || '%'); end $$`,
+    // In a shared draft and nowhere else: whoever sees everything published
+    // does not see this one for that.
+    `create or replace function acl.file_only_drafted(file uuid) returns boolean
+     language plpgsql stable security definer set search_path = public, pg_temp as $$ begin
+       return exists (select 1 from ours_file_ref r where r.file_id = file and r.source = '${drafts}')
+         and not exists (select 1 from ours_file_ref r where r.file_id = file and r.source <> '${drafts}')
+         and not (acl.file_in_rules(file) ${files.map(({ table, column }) => `or exists (select 1 from public.${q(table)} where ${q(column)} = file)`).join(" ")});
+     end $$`,
+    // For callers without a limited role, who pass by every rule here
+    // (files.ts): the owner's own agent needs an invitation too.
+    `create or replace function acl.file_draft_closed(file uuid, who uuid) returns boolean
+     language plpgsql stable security definer set search_path = public, pg_temp as $$ begin
+       return acl.file_only_drafted(file)
+         and not exists (select 1 from ours_file_ref r join ${drafts} d on d.id = r.row_id
+           where r.file_id = file and r.source = '${drafts}' and ${draftReader("who")});
+     end $$`,
     `create or replace function acl.file_visible(file uuid, author uuid) returns boolean
      language plpgsql stable security definer set search_path = public, pg_temp as $$ begin
-       return cardinality(acl.projects(1)) = 0
+       return (cardinality(acl.projects(1)) = 0 and not acl.file_only_drafted(file))
          or author = current_setting('zack.actor')::uuid
+         or acl.file_in_rules(file)
          ${referring.join(" ")}
          or exists (select 1 from ours_file_ref r where r.file_id = file and case r.source ${embedding
-           .map(
-             (table) =>
-               `when '${table}' then r.row_id not in (select acl.below_${table}(1))`,
+           .map((table) =>
+             table === drafts
+               ? `when '${table}' then exists (select 1 from ${table} d where d.id = r.row_id and ${draftVisible})`
+               : `when '${table}' then r.row_id not in (select acl.below_${table}(1))`,
            )
            .join(" ")} end);
      end $$`,
     // Used by a row that this caller cannot see (files.ts).
     `create or replace function acl.file_used(file uuid) returns boolean
      language plpgsql stable security definer set search_path = public, pg_temp as $$ begin
+       if coalesce(current_setting('zack.actor', true), '') <> '' and exists (select 1 from ours_file_ref r join ${drafts} d on d.id = r.row_id
+         where r.file_id = file and r.source = '${drafts}' and not (${draftVisible})) then return true; end if;
        if coalesce(current_setting('zack.hidden', true), '') in ('', '{}') then return false; end if;
        return exists (select 1 from ours_file_ref r where r.file_id = file and case r.source ${embedding
          .map(

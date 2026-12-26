@@ -1,8 +1,9 @@
-import { and, eq, inArray, isNull, ne, notInArray, or } from "drizzle-orm";
+import { and, eq, inArray, isNull, ne, notInArray, or, sql } from "drizzle-orm";
 import type { AreaState } from "../area-definitions.ts";
 import { visibleSuggestionsCard } from "./page-card-rows.ts";
 import { visibleInboxRecord } from "./record-areas.ts";
 import * as s from "./schema.ts";
+import { textDraft } from "./schema-ours.ts";
 
 export function visibleInboxAreas(areas: AreaState) {
   return visibleInboxRecord(areas, (field) => s.inboxItem[field]);
@@ -11,6 +12,7 @@ export function visibleInboxAreas(areas: AreaState) {
 // A revert can reopen the inbox row without changing its task or suggestion.
 export function visibleInboxItems(includeIdeas = false) {
   return and(
+    sql`(${s.inboxItem.meta}->>'kind' is distinct from 'text_draft' or exists (select 1 from ${textDraft} where ${textDraft.id} = ${s.inboxItem.id} and ${textDraft.changedBy} = ${s.inboxItem.actorId}))`,
     or(
       eq(s.inboxItem.kind, "request"),
       isNull(s.task.id),

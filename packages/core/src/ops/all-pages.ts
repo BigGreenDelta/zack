@@ -3,6 +3,7 @@ import { and, asc, eq, isNotNull, isNull } from "drizzle-orm";
 import { z } from "zod";
 import * as s from "../db/schema.ts";
 import { defineOp, type RunContext } from "./define.ts";
+import { draftNotices } from "./draft-read.ts";
 import { getMemorySettings, isDocStale } from "./memory-core.ts";
 import { memoryVisibility } from "./memory-visibility.ts";
 
@@ -57,7 +58,13 @@ async function read(ctx: RunContext, show: (typeof what)[number]) {
       ),
     )
     .orderBy(asc(s.doc.sort), asc(s.doc.title), asc(s.doc.slug));
+  const notices = await draftNotices(
+    ctx,
+    "doc",
+    rows.map((row) => row.id),
+  );
   const pages = rows.map((row) => ({
+    ...notices.get(row.id),
     id: row.id,
     slug: row.slug,
     title: row.title,
