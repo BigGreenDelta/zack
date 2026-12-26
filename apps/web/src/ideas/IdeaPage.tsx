@@ -1552,7 +1552,7 @@ export function IdeaPage({ idea }: { idea: IdeaDetail }) {
                   "idea.promote",
                   { id: idea.num, to: "task" },
                   t("webIdeas.taskCreated", { idea: ideaId(idea.num) }),
-                );
+                ).catch(() => {}); // run already showed the error.
               }}
             >
               {t("webIdeas.aufgabeDarausMachen")}
