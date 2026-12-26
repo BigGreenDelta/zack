@@ -327,6 +327,21 @@ it("publishes a task description on the panel's publish call, with the same clas
   const target = { kind: "task" as const, id: task.id };
   const draft = await start(target, "First\n\nSecret");
   const get = () => callOp(as(agent), "task.get", { id: task.num });
+  const list = await callOp(as(agent), "task.list", {});
+  const brief = formatResult("task.list", list, { compact: true });
+  expect(brief).toContain("Newer draft");
+  expect(brief).not.toContain("Secret");
+  await callOp(as(owner), "draft.ask", {
+    ...target,
+    revision: draft.revision,
+    agent: agent.handle,
+  });
+  const helped = await callOp(as(agent), "task.get", {
+    id: task.num,
+    draftHelp: true,
+  });
+  expect(helped.draftText).toBe(draft.text);
+  expect(formatResult("task.get", helped)).toContain(draft.text);
   expect((await get()).body).toBe("First\n\nLast");
   await access("view");
   await expect(callOp(as(person), "draft.get", target)).rejects.toMatchObject({
@@ -390,6 +405,11 @@ it("gives an agent the line, and the text only on both a personal request and Ed
   const ordinary = await read();
   expect(ordinary.draftNotice).toMatch(/Draft only by @lee since .*draftHelp/);
   expect(ordinary.bodyMd).toBe("");
+  expect(
+    formatResult("doc.list", await callOp(as(agent), "doc.list", {}), {
+      compact: true,
+    }),
+  ).toContain("Draft only");
   expect(JSON.stringify(ordinary)).not.toContain(secret);
   expect(formatResult("doc.get", ordinary, { compact: true })).toContain(
     ordinary.draftNotice,

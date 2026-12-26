@@ -1514,7 +1514,15 @@ const list = defineOp({
   summary: "List tasks, open by default.",
   kind: "read",
   input: listInput,
-  handler: listTasks,
+  async handler(ctx, input) {
+    const rows = await listTasks(ctx, input);
+    const notices = await draftNotices(
+      ctx,
+      "task",
+      rows.map((row) => row.id),
+    );
+    return rows.map((row) => ({ ...row, ...notices.get(row.id) }));
+  },
 });
 export function requireBigTaskDowngradeHuman(ctx: OpContext) {
   if (ctx.actor.kind !== "human")
@@ -1666,7 +1674,10 @@ export const update = defineOp({
       delete change.multiple;
       await addComment(ctx, task, { body: privateStatus });
     }
-    const receipt = recordedPrivately ? { recordedPrivately } : {};
+    const receipt = {
+      ...(recordedPrivately ? { recordedPrivately } : {}),
+      ...(await draftNotices(ctx, "task", [task.id])).get(task.id),
+    };
     const patch = {
       ...(title === undefined ? {} : { title }),
       ...(body === undefined ? {} : { body }),

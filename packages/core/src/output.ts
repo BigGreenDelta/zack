@@ -35,6 +35,10 @@ function render(value: unknown, compact: boolean, depth = 0): string {
       .join("\n");
   }
   if (!isRecord(value)) return String(value);
+  if (depth && typeof value.draftNotice === "string") {
+    const { draftNotice, ...row } = value;
+    return `${render(row, compact, depth)}\n  ${draftNotice}`;
+  }
   if (depth && typeof value.num === "number")
     return `${"stage" in value ? "I" : "Z"}-${value.num} ${value.stage || value.status ? `[${value.stage ?? value.status}] ` : ""}${value.title ?? ""}${value.project ? ` · ${value.project}` : ""}${value.assignee ? ` · @${value.assignee}` : ""}${value.decision ? ` · ${decisionLine(value.decision)}` : ""}${value.blocker ? ` · blocked: ${value.blocker}` : ""}${waitsFor(value.blockedBy)}`;
   if (
