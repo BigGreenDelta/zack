@@ -156,6 +156,7 @@ export function useSharedMarkdown<Row>(options: Options<Row>) {
     }
     const run = async () => {
       let retries = 0;
+      let delay = 0;
       do {
         again.current = false;
         timer.cancel();
@@ -169,13 +170,19 @@ export function useSharedMarkdown<Row>(options: Options<Row>) {
         const result = await write(old, body);
         // Access may have changed while the request was in flight.
         if (current.current.manual) return;
-        if (result === "retry") {
+        if (result === "retry" || (result && "stale" in result)) {
+          if (result !== "retry") receive(result.stale, ++retries > 4);
+          if (blocked.current) return;
+          // A merged edit already has a new baseline. Retry it before
+          // the other writer's next autosave, backing off on other races.
+          if (result === "retry" || text(old) === text(result.stale)) {
+            delay += 100;
+            await new Promise((resolve) => setTimeout(resolve, delay));
+          }
           again.current = true;
-        } else if (result && "stale" in result) {
-          receive(result.stale, ++retries > 4);
-          again.current = !blocked.current;
         } else {
           retries = 0;
+          delay = 0;
           if (result) {
             // An identical edit to another field may succeed as a no-op
             // even though text changed since the editor read it.
@@ -229,7 +236,7 @@ export function useSharedMarkdown<Row>(options: Options<Row>) {
 
   useEffect(() => {
     const flush = () => {
-      if (document.visibilityState === "hidden") void save();
+      if (document.visibilityState === "hidden" && dirty()) void save();
     };
     const warn = (event: BeforeUnloadEvent) => {
       if (!dirty()) return;
@@ -247,7 +254,17 @@ export function useSharedMarkdown<Row>(options: Options<Row>) {
 
   const choose = (keep: boolean) => {
     if (!conflict) return;
-    reconcile(conflict, keep);
+    const mine = keep ? pending() : undefined;
+    const { text } = current.current;
+    const merged =
+      mine === undefined
+        ? null
+        : mergeMarkdown(text(base.current), mine, text(conflict), true);
+    reconcile(
+      conflict,
+      keep,
+      merged === mine ? undefined : (merged ?? undefined),
+    );
     blocked.current = false;
     setConflict(null);
     setStatus(keep ? "dirty" : "idle");

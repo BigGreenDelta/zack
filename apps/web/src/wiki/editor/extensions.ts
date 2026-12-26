@@ -14,6 +14,7 @@ import { Markdown, MarkdownManager } from "@tiptap/markdown";
 import type { Schema } from "@tiptap/pm/model";
 import { Plugin, TextSelection } from "@tiptap/pm/state";
 import StarterKit from "@tiptap/starter-kit";
+import { restoreListSpace } from "@zack/core/merge-markdown";
 import { type Language, translator } from "@zack/i18n";
 import { tidyMarkdown } from "../model";
 import { escapeText } from "./escape";
@@ -411,6 +412,7 @@ export function writeBack(original: string, json: JSONContent): string {
   const target = parseMarkdown(fresh);
   const schema = documentSchema();
   const tokens = markdown().instance.lexer(original);
+  const listSpace = restoreListSpace(tokens, original);
   if (tokens.map((token) => token.raw).join("") !== original) return fresh;
   const pieces: { start: number; end: number; blocks: number }[] = [];
   let at = 0;
@@ -427,7 +429,7 @@ export function writeBack(original: string, json: JSONContent): string {
       ? original
           .slice(pieces[from].start, pieces[to - 1].end)
           .replace(/^\n+/, "")
-          .trimEnd()
+          .trimEnd() + (to === pieces.length ? listSpace : "")
       : "";
   const before = schema.nodeFromJSON(parseMarkdown(original));
   const after = schema.nodeFromJSON(target);

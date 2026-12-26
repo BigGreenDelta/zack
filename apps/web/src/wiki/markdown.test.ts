@@ -196,6 +196,13 @@ describe("wiki markdown: an edit rewrites only the blocks it touched", () => {
     expect(writeBack(agent, doc)).toBe(agent);
   });
 
+  it("keeps a space typed at the end of someone else's list", () => {
+    const original = "Top\n\n- in progress ";
+    expect(writeBack(original, parseMarkdown("New\n\n- in progress"))).toBe(
+      "New\n\n- in progress ",
+    );
+  });
+
   it("drops a deleted block and nothing else", () => {
     const { stored } = edit((blocks) => blocks.splice(2, 1));
     expect(stored).not.toContain("eins");
