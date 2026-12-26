@@ -37,6 +37,7 @@ export function CommentLoading({
   return (
     <textarea
       readOnly
+      data-comment-draft=""
       ref={focusIfIdle}
       aria-busy="true"
       aria-label={placeholder}

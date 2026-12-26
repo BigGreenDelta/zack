@@ -267,6 +267,7 @@ export default function CommentEditor({
           ]}
         />
         <EditorContent
+          data-comment-draft={edit || !empty ? "" : undefined}
           editor={editor}
           className="comment-content min-w-0 flex-1 self-center text-body"
         />
