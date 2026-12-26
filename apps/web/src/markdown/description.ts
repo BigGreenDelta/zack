@@ -1,8 +1,9 @@
 import type { Node } from "@tiptap/pm/model";
 import { markdownBlocks } from "@zack/core/markdown-text";
-import { changes, preserveMarkdown } from "@zack/core/merge-markdown";
+import { changes } from "@zack/core/merge-markdown";
 import { publishChecks } from "../wiki/checks";
 import { preserveInline } from "./comment";
+import { listWriter } from "./description-list";
 import {
   readStored,
   type SourcePiece,
@@ -135,50 +136,6 @@ function encode(node: Node, literal = true) {
   return writeBlock(preserveInline(node.toJSON())[0], literal);
 }
 
-// Replay edits inside nested items with the page writer. Its merge rules
-// renumber siblings and reject moves. In a single editor we can also match
-// intact items by their content and reuse their exact source in any order.
-function writeList(source: string, before: Node, after: Node, fresh: string) {
-  const raw = source.replace(/\r\n?/g, "\n");
-  const read = (text: string) =>
-    after.type.schema.nodeFromJSON(storedDocument(text));
-  const target = read(fresh);
-  if (target.childCount === 1 && target.child(0).eq(before)) return raw;
-  const kept = preserveMarkdown(raw, encode(before), fresh);
-  const candidate = kept !== null && read(kept).eq(target) ? kept : fresh;
-  if (candidate === kept && after.type.name !== "orderedList") return candidate;
-  const [old] = markdownBlocks(raw);
-  const [next] = markdownBlocks(candidate);
-  if (
-    old?.type !== "list" ||
-    next?.type !== "list" ||
-    old.items.length !== before.childCount ||
-    next.items.length !== after.childCount
-  )
-    return candidate;
-  const items = new Map<string, string[]>();
-  before.forEach((child, _, i) => {
-    const id = key(child);
-    const copies = items.get(id) ?? [];
-    copies.push(old.items[i].raw.replace(/\n+$/, ""));
-    items.set(id, copies);
-  });
-  const result = after.children
-    .map((child, i) => {
-      const item = next.items[i].raw;
-      let original = items.get(key(child))?.shift();
-      if (original === undefined) return item;
-      // Only the first number sets the list's start in Markdown.
-      if (i === 0 && after.type.name === "orderedList")
-        original = original.replace(/^ *\d+/, (n) =>
-          Number(n) === after.attrs.start ? n : String(after.attrs.start),
-        );
-      return original + (/\n+$/.exec(item)?.[0] ?? "");
-    })
-    .join("");
-  return read(result).eq(target) ? result : candidate;
-}
-
 // A newly adjacent line can become a list continuation, a table row, a
 // setext underline, or part of an HTML block. Ask the actual reader if the
 // boundary survives. Two ordinary paragraph lines can share a token.
@@ -214,12 +171,13 @@ export function descriptionBody(source: string, doc: Node) {
   const edit = inlineEdit(before, doc, ranges);
   if (edit !== undefined) return edit;
   const pieces = originalPieces(ranges, before);
-  const slots = pieces.flatMap((piece) =>
-    piece.nodes.map((node) => ({
-      node,
-      piece: piece as Piece | undefined,
-      split: undefined as Piece | undefined,
-    })),
+  type Slot = {
+    node: Node;
+    piece?: Piece;
+    writeList?: ReturnType<typeof listWriter>;
+  };
+  const slots: Slot[] = pieces.flatMap((piece) =>
+    piece.nodes.map((node) => ({ node, piece })),
   );
   const next = doc.children.flatMap(lines);
   const old = slots.map(({ node }) => key(node));
@@ -236,27 +194,47 @@ export function descriptionBody(source: string, doc: Node) {
   // Repeated blank lines may be ambiguous. Even then the common prefix
   // and suffix are certain.
   const edits = changes(old, keys) ?? [{ from: head, to, start: head, end }];
+  const eol = /\r\n?|\n/.exec(source)?.[0] ?? "\n";
+  // A surviving block owns its source, even after a move. A replacement
+  // inherits only its position and line ending. Within one changed range
+  // split or joined lists may each claim surviving items, once per copy.
   for (const edit of edits.reverse()) {
-    // Backspace on an item, or Enter twice, splits its list in two.
-    const lists = slots
-      .slice(edit.from, edit.to)
-      .flatMap(({ piece: p }) =>
-        p?.nodes.length === 1 && p.nodes[0].type.isInGroup("list") ? [p] : [],
-      );
-    const added = next.slice(edit.start, edit.end).map((node, i) => ({
+    const removed = slots.slice(edit.from, edit.to);
+    const available = new Map<string, Piece[]>();
+    for (const { node, piece } of removed) {
+      if (piece?.nodes.length !== 1) continue;
+      const id = key(node);
+      const matches = available.get(id) ?? [];
+      matches.push(piece);
+      available.set(id, matches);
+    }
+    const added: Slot[] = next.slice(edit.start, edit.end).map((node) => ({
       node,
-      piece: edit.from + i < edit.to ? slots[edit.from + i].piece : undefined,
-      split: lists.find((p) => p.nodes[0].type === node.type),
+      piece: available.get(key(node))?.shift(),
     }));
+    const taken = new Set(added.map((s) => s.piece));
+    const lists = removed.flatMap(({ piece: p }) =>
+      p?.nodes.length === 1 &&
+      p.nodes[0].type.isInGroup("list") &&
+      !taken.has(p)
+        ? [p]
+        : [],
+    );
+    const writeList = lists.length ? listWriter(lists, encode, eol) : undefined;
+    for (const [i, slot] of added.entries()) {
+      if (slot.piece) continue;
+      const piece = removed[i]?.piece;
+      if (!taken.has(piece)) slot.piece = piece;
+      if (slot.node.type.isInGroup("list")) slot.writeList = writeList;
+    }
     slots.splice(edit.from, edit.to - edit.from, ...added);
   }
 
-  const eol = /\r\n?|\n/.exec(source)?.[0] ?? "\n";
   const result: Piece[] = [];
   const original = new Map(pieces.map((piece, i) => [piece, i]));
   let cursor = 0;
   for (let i = 0; i < slots.length; ) {
-    const { piece, split } = slots[i];
+    const { piece, writeList } = slots[i];
     const nodes = [slots[i++].node];
     if (piece) {
       // Invisible definitions and their original spacing stay in place.
@@ -265,7 +243,7 @@ export function descriptionBody(source: string, doc: Node) {
         if (!pieces[cursor].nodes.length) result.push(pieces[cursor]);
         cursor++;
       }
-      cursor = index + 1;
+      cursor = Math.max(cursor, index + 1);
       while (slots[i]?.piece === piece) nodes.push(slots[i++].node);
       if (
         piece.nodes.length === nodes.length &&
@@ -275,14 +253,11 @@ export function descriptionBody(source: string, doc: Node) {
         continue;
       }
     }
-    let encoded = nodes.map((node) => encode(node)).join("\n");
-    const list =
-      piece?.nodes.length === 1 && nodes[0].type === piece.nodes[0].type
-        ? piece
-        : split;
-    if (list && nodes.length === 1 && nodes[0].type.isInGroup("list"))
-      encoded = writeList(list.raw, list.nodes[0], nodes[0], encoded);
-    encoded = encoded.replace(/\n/g, eol);
+    const fresh = nodes.map((node) => encode(node)).join("\n");
+    const encoded =
+      writeList && nodes.length === 1
+        ? writeList(nodes[0], fresh)
+        : fresh.replace(/\n/g, eol);
     const raw =
       piece && nodes.length === 1 && nodes[0].type.name === "taskList"
         ? publishChecks(piece.raw, piece.raw, encoded)
