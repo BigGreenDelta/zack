@@ -5,6 +5,7 @@ import {
   type Transaction,
 } from "@tiptap/pm/state";
 import { changes } from "@zack/core/merge-markdown";
+import { parseMarkdown } from "./extensions";
 
 function lines(doc: Node) {
   const result: { node: Node; pos: number; key: string; empty: boolean }[] = [];
@@ -30,9 +31,7 @@ function lines(doc: Node) {
 
 /** Match the same occurrence, including its enclosing list/quote/etc.
  * A blank only has an identity within the same run between the same neighbours. */
-function follow(state: EditorState, next: Node) {
-  const before = lines(state.doc);
-  const after = lines(next);
+function locate(before: Lines, after: Lines, i: number) {
   function occurrence(i: number) {
     if (i < 0) return -1;
     if (i === before.length) return after.length;
@@ -44,49 +43,88 @@ function follow(state: EditorState, next: Node) {
       ? after.indexOf(found[old.indexOf(before[i])])
       : null;
   }
-  function locate(i: number) {
-    if (!before[i].empty) return occurrence(i);
-    let left = i - 1;
-    let right = i + 1;
-    while (before[left]?.empty) left--;
-    while (before[right]?.empty) right++;
-    const start = occurrence(left);
-    const end = occurrence(right);
-    if (start === null || end === null || end - start !== right - left)
-      return null;
-    for (let k = 1; k < right - left; k++)
-      if (before[left + k].key !== after[start + k].key) return null;
-    return start + i - left;
-  }
+  if (!before[i].empty) return occurrence(i);
+  let left = i - 1;
+  let right = i + 1;
+  while (before[left]?.empty) left--;
+  while (before[right]?.empty) right++;
+  const start = occurrence(left);
+  const end = occurrence(right);
+  if (start === null || end === null || end - start !== right - left)
+    return null;
+  for (let k = 1; k < right - left; k++)
+    if (before[left + k].key !== after[start + k].key) return null;
+  return start + i - left;
+}
 
+type Lines = ReturnType<typeof lines>;
+
+// Readers follow a replacement at their old offset. A deletion puts the
+// cursor at the start of the next line, or at the end of the document.
+function replacement(before: Lines, after: Lines, i: number, offset: number) {
+  // A reader can also follow a paragraph that changed its enclosing kind.
+  const keys = (list: Lines) =>
+    list.map((line) => line.node.textContent || line.key);
+  let index = i;
+  for (const { from, to, start, end } of changes(keys(before), keys(after)) ??
+    []) {
+    if (i < from) break;
+    if (i < to) {
+      if (start === end) {
+        index = start;
+        offset = start < after.length ? 0 : Infinity;
+      } else index = Math.min(start + i - from, end - 1);
+      break;
+    }
+    index = end + i - to;
+  }
+  const line = after[Math.min(index, after.length - 1)];
+  if (!line?.node.isTextblock) return line?.pos ?? 0;
+  return line.pos + 1 + Math.min(offset, line.node.content.size);
+}
+
+const trim = (line: Node) =>
+  line.content.cut(
+    0,
+    line.content.size - (line.lastChild?.text?.match(/ +$/)?.[0].length ?? 0),
+  );
+
+function follow(state: EditorState, next: Node, original?: string) {
+  const before = lines(state.doc);
+  const after = lines(next);
+  let agreed: Lines | undefined;
   let shift = 0;
   let previous = -1;
   function endpoint(pos: ResolvedPos) {
     const i = before.findIndex((line) => line.pos === pos.before());
-    const j = locate(i);
-    if (j === null || j <= previous) return null;
-    previous = j;
-    const { node, pos: at } = after[j];
-    const start = at + shift;
-    // Only restore space lost to Markdown. Never overwrite an incoming
-    // formatting change or an inline object that happens to have no text.
-    const trim = (line: Node) =>
-      line.content.cut(
-        0,
-        line.content.size -
-          (line.lastChild?.text?.match(/ +$/)?.[0].length ?? 0),
-      );
-    if (!node.eq(pos.parent)) {
-      if (!node.sameMarkup(pos.parent) || !trim(node).eq(trim(pos.parent)))
-        return null;
-      next = next.replace(
-        start,
-        start + node.nodeSize,
-        state.doc.slice(pos.before(), pos.after()),
-      );
-      shift += pos.parent.nodeSize - node.nodeSize;
+    const j = locate(before, after, i);
+    const target = j === null ? null : after[j];
+    if (
+      target &&
+      target.pos > previous &&
+      target.node.sameMarkup(pos.parent) &&
+      trim(target.node).eq(trim(pos.parent))
+    ) {
+      const start = target.pos + shift;
+      previous = target.pos;
+      if (!target.node.eq(pos.parent)) {
+        next = next.replace(
+          start,
+          start + target.node.nodeSize,
+          state.doc.slice(pos.before(), pos.after()),
+        );
+        shift += pos.parent.nodeSize - target.node.nodeSize;
+      }
+      return start + 1 + pos.parentOffset;
     }
-    return start + 1 + pos.parentOffset;
+
+    // Only a line that still exists verbatim in our agreed version may
+    // follow a replacement. This also protects an unrepresentable Enter.
+    if (original === undefined) return null;
+    agreed ??= lines(state.schema.nodeFromJSON(parseMarkdown(original)));
+    const old = locate(before, agreed, i);
+    if (old === null || !agreed[old].node.eq(pos.parent)) return null;
+    return replacement(before, after, i, pos.parentOffset) + shift;
   }
   const { $from, $to, anchor, head } = state.selection;
   if (
@@ -97,7 +135,9 @@ function follow(state: EditorState, next: Node) {
     return null;
   const from = endpoint($from);
   if (from === null) return null;
-  const to = $from.sameParent($to) ? from + $to.pos - $from.pos : endpoint($to);
+  const to = $from.sameParent($to)
+    ? Math.min(from + $to.pos - $from.pos, next.resolve(from).end())
+    : endpoint($to);
   if (to === null || to < from) return null;
   return {
     next,
@@ -111,10 +151,11 @@ export function remoteTransaction(
   state: EditorState,
   parsed: Node,
   focused: boolean,
+  original?: string,
 ) {
   const tr = state.tr;
   if (state.doc.eq(parsed)) return tr;
-  const selection = focused ? follow(state, parsed) : null;
+  const selection = focused ? follow(state, parsed, original) : null;
   if (focused && !selection) return null;
   const next = selection?.next ?? parsed;
   const current = state.doc;
@@ -132,7 +173,10 @@ export function remoteTransaction(
   if (!tr.doc.eq(next)) return null;
   if (selection) {
     tr.setSelection(
-      TextSelection.create(tr.doc, selection.anchor, selection.head),
+      TextSelection.between(
+        tr.doc.resolve(selection.anchor),
+        tr.doc.resolve(selection.head),
+      ),
     );
     if (state.storedMarks) tr.setStoredMarks(state.storedMarks);
   }

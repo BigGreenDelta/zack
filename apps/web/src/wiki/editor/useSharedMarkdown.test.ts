@@ -84,7 +84,7 @@ function editing(initial: string) {
   const doc = schema.nodeFromJSON(parseMarkdown(initial));
   let state = EditorState.create({
     doc,
-    selection: TextSelection.create(doc, doc.content.size - 1),
+    selection: TextSelection.atEnd(doc),
   });
   const handlers = new Map<string, () => void>();
   const dispatch = (tr: Transaction) => {
@@ -117,6 +117,8 @@ function useWaitingPage(
   vi.stubGlobal("document", new EventTarget());
   vi.stubGlobal("window", new EventTarget());
   const { editor, dispatch, trigger } = editing(initial);
+  if (value !== initial)
+    dispatch(editor.state.tr.split(editor.state.selection.head));
   const page = useSharedMarkdown<string>({
     editor,
     initial,
@@ -147,7 +149,7 @@ it("keeps a saved line on screen until the cursor moves, even after another publ
     body ? { saved: body } : null,
   );
   const { page, editor, edit, move } = useWaitingPage(write, published);
-  expect(page.base.current).toBe(published);
+  expect(page.base.current).toBe(initial);
   expect(page.currentMarkdown()).toBe(initial);
   expect(page.pending()).toBeUndefined();
   await edit(editor.state.tr.insertText("!", 4));
@@ -159,6 +161,7 @@ it("keeps a saved line on screen until the cursor moves, even after another publ
   page.reconcile(next, true);
   await move();
   expect(page.currentMarkdown()).toBe(next);
+  expect(page.base.current).toBe(next);
   expect(page.pending()).toBeUndefined();
   expect(page.blocked.current).toBe(false);
 });
@@ -173,7 +176,8 @@ it("saves both sides while a new paragraph is missing, then applies the next key
   await edit(editor.state.tr.split(end).insertText("!", 4));
   expect(await page.settle()).toBe(true);
   expect(write).toHaveBeenCalledTimes(2);
-  expect(page.base.current).toBe("Top!\n\nOther\n\nEnd");
+  expect(page.base.current).toBe(initial);
+  expect(write.mock.calls[1]).toEqual([stale, "Top!\n\nOther\n\nEnd"]);
   expect(editor.state.selection.$head.parent.textContent).toBe("");
   await edit(editor.state.tr.insertText("typed"));
   expect(page.currentMarkdown()).toBe("Top!\n\nOther\n\nEnd\n\ntyped");
@@ -205,13 +209,15 @@ it("only asks once typing actually conflicts with the waiting change", async () 
     initial.replace("End", "New"),
   );
   expect(page.blocked.current).toBe(false);
-  await edit(editor.state.tr.insertText("!"));
+  await edit(
+    editor.state.tr.insertText("!", editor.state.doc.content.size - 3),
+  );
   expect(page.blocked.current).toBe(true);
   expect(await page.settle()).toBe(false);
   expect(write).not.toHaveBeenCalled();
 });
 
-it("stops repeated races without turning a waiting update into a clash", async () => {
+it("stops repeated races without turning reader updates into a clash", async () => {
   let n = 0;
   const { page, editor, edit } = useWaitingPage(async () => ({
     stale: initial.replace("End", `New${++n}`),
@@ -221,5 +227,37 @@ it("stops repeated races without turning a waiting update into a clash", async (
   expect(n).toBe(5);
   expect(page.blocked.current).toBe(false);
   expect(page.base.current).toBe("Top\n\nMid\n\nNew5");
-  expect(page.currentMarkdown()).toBe("Top!\n\nMid\n\nEnd");
+  expect(page.currentMarkdown()).toBe("Top!\n\nMid\n\nNew5");
+});
+
+it("does not let a saved empty task turn into a bullet when the list is extended", async () => {
+  vi.stubGlobal("document", new EventTarget());
+  vi.stubGlobal("window", new EventTarget());
+  const original = "- [ ] Mid";
+  const { editor, dispatch, trigger } = editing(original);
+  const write = vi.fn(async (_: string, body?: string) => ({
+    saved: body ?? original,
+  }));
+  const page = useSharedMarkdown<string>({
+    editor,
+    initial: original,
+    value: original,
+    text: String,
+    version: String,
+    write,
+  });
+  dispatch(editor.state.tr.split(editor.state.selection.head, 2));
+  page.schedule(editor);
+  await page.save();
+  const saved = page.base.current;
+  expect(saved).toContain("- [ ] Mid\n- [ ]");
+  page.reconcile(`- z\n${saved}`, true);
+  expect(editor.state.selection.$head.node(-1).type.name).toBe("taskItem");
+  dispatch(editor.state.tr.insertText("typed"));
+  page.schedule(editor);
+  trigger("update");
+  await Promise.resolve();
+  expect(await page.settle()).toBe(true);
+  expect(page.base.current).toContain("- [ ] typed");
+  expect(page.base.current).toContain("- z");
 });

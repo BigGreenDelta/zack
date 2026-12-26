@@ -53,10 +53,13 @@ export function useSharedMarkdown<Row>(options: Options<Row>) {
   const base = useRef(initial);
   const latestDoc = useRef<Editor["state"]["doc"] | null>(null);
   const saved = useRef<string | null>(null);
-  // While a selection prevents display, base still advances for guarded
-  // writes. Keep the raw text corresponding to saved on this screen so
-  // later typing can be merged onto the latest row, even after a save.
-  const waiting = useRef<string | null>(null);
+  // A locally opened line may have been saved as an empty list marker.
+  // Its meaning still depends on the surrounding Markdown until we type.
+  const opened = useRef<Editor["state"]["doc"] | null>(null);
+  // Avatars use base to identify what is actually on screen. While the
+  // selection prevents display, guard writes with the newer row and merge
+  // from the raw source corresponding to saved on this screen.
+  const waiting = useRef<{ row: Row; source: string } | null>(null);
   const [timer] = useState(autosave);
   const [status, setStatus] = useState<SaveStatus>("idle");
   const [conflict, setConflict] = useState<Row | null>(null);
@@ -71,10 +74,11 @@ export function useSharedMarkdown<Row>(options: Options<Row>) {
   const pending = useCallback(
     (markdown = currentMarkdown()) => {
       if (markdown === null || markdown === saved.current) return undefined;
-      const original = waiting.current ?? current.current.text(base.current);
+      const original =
+        waiting.current?.source ?? current.current.text(base.current);
       return original === saved.current || !latestDoc.current
         ? markdown
-        : writeBack(original, latestDoc.current.toJSON());
+        : writeBack(original, latestDoc.current.toJSON(), saved.current);
     },
     [currentMarkdown],
   );
@@ -94,18 +98,28 @@ export function useSharedMarkdown<Row>(options: Options<Row>) {
       if (!editor) return;
       const local = keepMine && currentMarkdown() !== saved.current;
       const apply = !local || merged !== undefined;
-      const previous = text(base.current);
+      const previous = waiting.current?.source ?? text(base.current);
       accept?.(next, keepMine);
-      base.current = next;
       if (apply) {
-        if (applyMarkdown(editor, merged ?? text(next), keepMine) === null) {
-          waiting.current ??= previous;
+        const open = editor.state.selection.$head.parent === opened.current;
+        if (
+          applyMarkdown(
+            editor,
+            merged ?? text(next),
+            keepMine,
+            open ? undefined : previous,
+          ) === null
+        ) {
+          waiting.current = { row: next, source: previous };
           return;
         }
         latestDoc.current = editor.state.doc;
+        opened.current =
+          open && keepMine ? editor.state.selection.$head.parent : null;
         onApplied?.(editor);
       }
       waiting.current = null;
+      base.current = next;
       saved.current = local
         ? serializeMarkdown(parseMarkdown(text(next)))
         : currentMarkdown();
@@ -116,9 +130,9 @@ export function useSharedMarkdown<Row>(options: Options<Row>) {
   const receive = useCallback(
     (next: Row) => {
       const { text, manual, clashes } = current.current;
-      const old = base.current;
+      const old = waiting.current?.row ?? base.current;
       if (blocked.current || clashes?.(old, next)) return ask(next);
-      const original = waiting.current ?? text(old);
+      const original = waiting.current?.source ?? text(old);
       const mine = original !== text(next) ? pending() : undefined;
       if (mine === undefined) return reconcile(next, true);
       const merged = manual ? null : mergeMarkdown(original, mine, text(next));
@@ -135,6 +149,8 @@ export function useSharedMarkdown<Row>(options: Options<Row>) {
     // Selection updates precede onUpdate. Let the local transaction finish
     // before reading the edited document or dispatching a remote one.
     const retry = () => {
+      if (opened.current !== editor.state.selection.$head.parent)
+        opened.current = null;
       if (waiting.current === null) return;
       queueMicrotask(() => {
         if (
@@ -143,7 +159,7 @@ export function useSharedMarkdown<Row>(options: Options<Row>) {
           !inFlight.current &&
           !editor.isDestroyed
         )
-          receive(base.current);
+          receive(waiting.current.row);
       });
     };
     editor.on("selectionUpdate", retry).on("update", retry).on("blur", retry);
@@ -158,10 +174,10 @@ export function useSharedMarkdown<Row>(options: Options<Row>) {
     if (!editor) return;
     const apply = () => {
       const { version, older, text } = current.current;
+      const latest = waiting.current?.row ?? base.current;
       if (
-        (version(value) === version(base.current) &&
-          text(value) === text(base.current)) ||
-        older?.(value, base.current)
+        (version(value) === version(latest) && text(value) === text(latest)) ||
+        older?.(value, latest)
       )
         return;
       receive(value);
@@ -197,11 +213,11 @@ export function useSharedMarkdown<Row>(options: Options<Row>) {
         const markdown = currentMarkdown() ?? saved.current;
         if (markdown === null) return;
         const mine = pending(markdown);
-        const old = base.current;
+        const old = waiting.current?.row ?? base.current;
         const body =
           waiting.current === null || mine === undefined
             ? mine
-            : mergeMarkdown(waiting.current, mine, text(old));
+            : mergeMarkdown(waiting.current.source, mine, text(old));
         if (body === null) return ask(old);
         setStatus("saving");
         const result = await write(old, body);
@@ -226,10 +242,11 @@ export function useSharedMarkdown<Row>(options: Options<Row>) {
             if (mine !== undefined) {
               saved.current = markdown;
               if (waiting.current !== null || body !== text(result.saved)) {
-                waiting.current = mine;
+                waiting.current = { row: result.saved, source: mine };
                 receive(result.saved);
               } else base.current = result.saved;
-            } else if (text(old) !== text(result.saved)) receive(result.saved);
+            } else if (waiting.current || text(old) !== text(result.saved))
+              receive(result.saved);
             else base.current = result.saved;
           }
           if (!blocked.current) setStatus("saved");
@@ -240,14 +257,19 @@ export function useSharedMarkdown<Row>(options: Options<Row>) {
       .catch(() => setStatus("error"))
       .finally(() => {
         inFlight.current = null;
-        if (waiting.current !== null && !blocked.current) receive(base.current);
+        if (waiting.current !== null && !blocked.current)
+          receive(waiting.current.row);
       });
     return inFlight.current;
   }, [timer, currentMarkdown, pending, receive, ask]);
 
   const schedule = useCallback(
     (source?: Editor) => {
-      if (source) latestDoc.current = source.state.doc;
+      if (source) {
+        const line = source.state.selection.$head.parent;
+        opened.current = line.content.size ? null : line;
+        latestDoc.current = source.state.doc;
+      }
       if (blocked.current) return;
       setStatus("dirty");
       if (!current.current.manual) timer.schedule(save);
@@ -289,7 +311,7 @@ export function useSharedMarkdown<Row>(options: Options<Row>) {
       mine === undefined
         ? null
         : mergeMarkdown(
-            waiting.current ?? text(base.current),
+            waiting.current?.source ?? text(base.current),
             mine,
             text(conflict),
             true,

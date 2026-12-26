@@ -89,12 +89,14 @@ export function applyMarkdown(
   editor: Editor,
   markdown: string,
   keepMine = false,
+  original?: string,
 ) {
   const parsed = editor.schema.nodeFromJSON(parseMarkdown(markdown));
   const tr = remoteTransaction(
     editor.state,
     parsed,
     keepMine && editor.isFocused,
+    original,
   );
   if (!tr) return null;
   if (!tr.docChanged) return false;

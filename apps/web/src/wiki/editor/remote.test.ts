@@ -165,3 +165,42 @@ it("requires the same occurrence and kind of line", () => {
   ])
     expect(remoteTransaction(state, doc(next), true)).toBeNull();
 });
+
+it.each([
+  ["One\n\nLonger text\n\nThree", "Longer text", 3],
+  ["One\n\nX\n\nThree", "X", 1],
+  ["One\n\nThree", "Three", 0],
+  ["One", "One", 3],
+  ["One\n\n**Two**\n\nThree", "Two", 3],
+] as const)(
+  "lets a reader follow a replacement or deletion in %s",
+  (incoming, text, offset) => {
+    const original = "One\n\nTwo\n\nThree";
+    const before = doc(original);
+    const state = EditorState.create({
+      doc: before,
+      selection: TextSelection.create(before, 9),
+    });
+    const tr = remoteTransaction(state, doc(incoming), true, original);
+    expect(tr?.doc.eq(doc(incoming))).toBe(true);
+    expect(tr?.selection.$head.parent.textContent).toBe(text);
+    expect(tr?.selection.$head.parentOffset).toBe(offset);
+  },
+);
+
+it("follows a reader's line with a local edit elsewhere, but protects a newly opened line", () => {
+  const original = "One\n\nTwo\n\nThree";
+  const before = doc(original);
+  let state = EditorState.create({
+    doc: before,
+    selection: TextSelection.create(before, 9),
+  });
+  state = state.apply(state.tr.insertText("!", 2));
+  const incoming = doc("O!ne\n\nTwo changed\n\nThree");
+  expect(
+    remoteTransaction(state, incoming, true, original)?.selection.$head.parent
+      .textContent,
+  ).toBe("Two changed");
+  state = state.apply(state.tr.split(state.selection.head));
+  expect(remoteTransaction(state, incoming, true, original)).toBeNull();
+});
