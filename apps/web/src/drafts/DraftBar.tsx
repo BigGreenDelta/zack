@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from "react";
 import { useFormat, useT } from "../i18n";
 import { errorText, op } from "../lib/api";
-import { useActors } from "../shell/data";
+import { useActors, useMe } from "../shell/data";
 import { Button } from "../ui/Button";
 import { Dialog } from "../ui/Dialog";
-import { IconTrash } from "../ui/icons";
+import { IconAgent, IconMore, IconTrash } from "../ui/icons";
+import { Menu } from "../ui/Menu";
 import { toast, undoToast } from "../ui/Toast";
 import { Field } from "../wiki/SuggestionDiff";
 import type { Snapshot, useDraft } from "./useDraft";
@@ -22,7 +23,10 @@ export function DraftBar({
 }) {
   const t = useT();
   const format = useFormat();
-  const { byId } = useActors();
+  const { byId, agents } = useActors();
+  const me = useMe();
+  const own = agents.filter((agent) => agent.ownerId === me.id);
+  const [inviting, setInviting] = useState<string | null>(null);
   const { target, snapshot, refresh, remember, settle, current, editor } =
     state;
   const draft = snapshot?.draft;
@@ -144,6 +148,13 @@ export function DraftBar({
       remember(resolved);
       if (next.status !== "clash") state.reconcile(resolved, submitted);
     });
+  const invite = (agent: string) =>
+    run(async () => {
+      if (!inviting) return;
+      setInviting(null);
+      await op("draft.ask", { ...target, revision: inviting, agent });
+      toast(t("publish.invited", { agent }));
+    });
   const status =
     draft &&
     t("publish.status", {
@@ -168,6 +179,32 @@ export function DraftBar({
               >
                 {status}
               </span>
+              {target.kind !== "rules" && own.length > 0 && (
+                <Menu
+                  label={t("publish.more")}
+                  trigger={
+                    <Button
+                      className="ml-auto"
+                      variant="ghost"
+                      size="sm"
+                      square
+                      icon={<IconMore size={15} />}
+                    />
+                  }
+                  items={[
+                    {
+                      label: t("publish.help"),
+                      icon: <IconAgent size={14} />,
+                      disabled: off || draft.clash,
+                      onSelect: () =>
+                        void run(async () => {
+                          if (await settle())
+                            setInviting(current()?.draft?.revision ?? null);
+                        }),
+                    },
+                  ]}
+                />
+              )}
             </div>
             <div className="flex items-center justify-end gap-1 @max-[420px]:[&_button]:px-1.5! @max-[360px]:[&_button]:text-[12px]!">
               <Button
@@ -216,6 +253,24 @@ export function DraftBar({
           {t("publish.clash")}
         </p>
       )}
+      <Dialog
+        open={!!inviting}
+        onOpenChange={() => setInviting(null)}
+        title={t("publish.help")}
+        description={t("publish.access")}
+      >
+        <div className="grid gap-2 overflow-y-auto px-6 pt-4 pb-6">
+          {own.map((agent) => (
+            <Button
+              key={agent.id}
+              disabled={off}
+              onClick={() => invite(agent.handle)}
+            >
+              @{agent.handle}
+            </Button>
+          ))}
+        </div>
+      </Dialog>
       <Dialog
         open={!!compare}
         onOpenChange={() => setCompare(null)}

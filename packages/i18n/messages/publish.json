@@ -1,4 +1,11 @@
 {
+  "publish.more": { "en": "Draft actions", "de": "Entwurfsaktionen" },
+  "publish.help": { "en": "Help me with this draft", "de": "Hilfe bei diesem Entwurf" },
+  "publish.access": {
+    "en": "Choose your agent, then ask it to read this revision with draftHelp=true. It needs Edit. Access ends at the next change.",
+    "de": "Wähle deinen Agent aus und bitte ihn, diese Fassung mit draftHelp=true zu lesen. Er braucht Bearbeitungsrechte. Der Zugriff endet mit der nächsten Änderung."
+  },
+  "publish.invited": { "en": "Ask @{agent} to read this draft with draftHelp=true.", "de": "Bitte @{agent}, diesen Entwurf mit draftHelp=true zu lesen." },
   "publish.rulesVersion": { "en": "Agents still get the version from {date}.", "de": "Agents erhalten weiterhin die Fassung vom {date}." },
   "publish.noRules": { "en": "Agents have no published rules yet.", "de": "Für Agents sind noch keine Regeln veröffentlicht." },
   "publish.historyTask": { "en": "published the description of {ref}", "de": "hat die Beschreibung von {ref} veröffentlicht" },

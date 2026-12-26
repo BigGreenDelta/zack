@@ -10612,6 +10612,8 @@ pub fn project_task_side_sales_in(l: Lang) -> &'static str { match l { Lang::En 
 pub fn project_task_side_sales() -> &'static str { project_task_side_sales_in(lang()) }
 pub fn project_task_side_sides_in(l: Lang) -> &'static str { match l { Lang::En => "Project sides", Lang::De => "Projektseiten" } }
 pub fn project_task_side_sides() -> &'static str { project_task_side_sides_in(lang()) }
+pub fn publish_access_in(l: Lang) -> &'static str { match l { Lang::En => "Choose your agent, then ask it to read this revision with draftHelp=true. It needs Edit. Access ends at the next change.", Lang::De => "Wähle deinen Agent aus und bitte ihn, diese Fassung mit draftHelp=true zu lesen. Er braucht Bearbeitungsrechte. Der Zugriff endet mit der nächsten Änderung." } }
+pub fn publish_access() -> &'static str { publish_access_in(lang()) }
 pub fn publish_changed_in(l: Lang) -> &'static str { match l { Lang::En => "The draft changed. Check it again.", Lang::De => "Der Entwurf hat sich geändert. Prüfe ihn erneut." } }
 pub fn publish_changed() -> &'static str { publish_changed_in(lang()) }
 pub fn publish_changes_in(l: Lang) -> &'static str { match l { Lang::En => "See changes", Lang::De => "Änderungen ansehen" } }
@@ -10629,16 +10631,23 @@ pub fn publish_draft_in(l: Lang) -> &'static str { match l { Lang::En => "Draft"
 pub fn publish_draft() -> &'static str { publish_draft_in(lang()) }
 pub fn publish_empty_in(l: Lang) -> &'static str { match l { Lang::En => "No text has been published yet.", Lang::De => "Noch kein Text veröffentlicht." } }
 pub fn publish_empty() -> &'static str { publish_empty_in(lang()) }
+pub fn publish_help_in(l: Lang) -> &'static str { match l { Lang::En => "Help me with this draft", Lang::De => "Hilfe bei diesem Entwurf" } }
+pub fn publish_help() -> &'static str { publish_help_in(lang()) }
 #[allow(unused_variables)]
 pub fn publish_history_page_in<T0: std::fmt::Display>(l: Lang, v_title: T0) -> String { match l { Lang::En => ["published ".to_string(), v_title.to_string()].concat(), Lang::De => ["hat ".to_string(), v_title.to_string(), " veröffentlicht".to_string()].concat() } }
 pub fn publish_history_page<T0: std::fmt::Display>(v_title: T0) -> String { publish_history_page_in(lang(), v_title) }
 #[allow(unused_variables)]
 pub fn publish_history_task_in<T0: std::fmt::Display>(l: Lang, v_ref: T0) -> String { match l { Lang::En => ["published the description of ".to_string(), v_ref.to_string()].concat(), Lang::De => ["hat die Beschreibung von ".to_string(), v_ref.to_string(), " veröffentlicht".to_string()].concat() } }
 pub fn publish_history_task<T0: std::fmt::Display>(v_ref: T0) -> String { publish_history_task_in(lang(), v_ref) }
+#[allow(unused_variables)]
+pub fn publish_invited_in<T0: std::fmt::Display>(l: Lang, v_agent: T0) -> String { match l { Lang::En => ["Ask @".to_string(), v_agent.to_string(), " to read this draft with draftHelp=true.".to_string()].concat(), Lang::De => ["Bitte @".to_string(), v_agent.to_string(), ", diesen Entwurf mit draftHelp=true zu lesen.".to_string()].concat() } }
+pub fn publish_invited<T0: std::fmt::Display>(v_agent: T0) -> String { publish_invited_in(lang(), v_agent) }
 pub fn publish_keep_in(l: Lang) -> &'static str { match l { Lang::En => "Keep draft", Lang::De => "Entwurf behalten" } }
 pub fn publish_keep() -> &'static str { publish_keep_in(lang()) }
 pub fn publish_missing_in(l: Lang) -> &'static str { match l { Lang::En => "This page is no longer available.", Lang::De => "Diese Seite ist nicht mehr verfügbar." } }
 pub fn publish_missing() -> &'static str { publish_missing_in(lang()) }
+pub fn publish_more_in(l: Lang) -> &'static str { match l { Lang::En => "Draft actions", Lang::De => "Entwurfsaktionen" } }
+pub fn publish_more() -> &'static str { publish_more_in(lang()) }
 pub fn publish_no_rules_in(l: Lang) -> &'static str { match l { Lang::En => "Agents have no published rules yet.", Lang::De => "Für Agents sind noch keine Regeln veröffentlicht." } }
 pub fn publish_no_rules() -> &'static str { publish_no_rules_in(lang()) }
 pub fn publish_publish_in(l: Lang) -> &'static str { match l { Lang::En => "Publish", Lang::De => "Veröffentlichen" } }
