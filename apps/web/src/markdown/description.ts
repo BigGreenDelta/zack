@@ -140,10 +140,11 @@ function encode(node: Node, literal = true) {
 // intact items by their content and reuse their exact source in any order.
 function writeList(source: string, before: Node, after: Node, fresh: string) {
   const raw = source.replace(/\r\n?/g, "\n");
-  const kept = preserveMarkdown(raw, encode(before), fresh);
   const read = (text: string) =>
     after.type.schema.nodeFromJSON(storedDocument(text));
   const target = read(fresh);
+  if (target.childCount === 1 && target.child(0).eq(before)) return raw;
+  const kept = preserveMarkdown(raw, encode(before), fresh);
   const candidate = kept !== null && read(kept).eq(target) ? kept : fresh;
   if (candidate === kept && after.type.name !== "orderedList") return candidate;
   const [old] = markdownBlocks(raw);

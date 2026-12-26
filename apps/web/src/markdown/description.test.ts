@@ -282,3 +282,16 @@ it("keeps the list start when moving a numbered item to the front", () => {
   const expected = "3)  A &amp; B\n3) _One_\n5) Last";
   expect(descriptionBody(source, read(expected))).toBe(expected);
 });
+
+it("keeps the numbers of identical URLs while one link is still being typed", () => {
+  const url = "https://example.org/path";
+  const source = `1. First\n2. ${url}\n3. ${url}`;
+  const doc = read(source);
+  const edited = EditorState.create({ doc }).tr.removeMark(
+    0,
+    doc.child(0).child(0).nodeSize + doc.child(0).child(1).nodeSize + 1,
+    schema.marks.link,
+  ).doc;
+  expect(edited.eq(doc)).toBe(false);
+  expect(descriptionBody(source, edited)).toBe(source);
+});
