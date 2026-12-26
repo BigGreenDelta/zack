@@ -312,7 +312,7 @@ export async function runInstructions(ctx: Pick<OpContext, "db">, task: Task) {
     (comment) =>
       !assigner ||
       comment.authorId === assigner.actorId ||
-      changes.findIndex(
+      changes.findLastIndex(
         ({ entity, id }) => entity === "comment" && id === comment.id,
       ) < assigned,
   );
