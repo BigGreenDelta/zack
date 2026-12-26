@@ -234,8 +234,13 @@ Both save and publish can return `status: "clash"` with the current publication 
 - For a new page, create the title and empty body, then pass `firstPublication: true` on the first save. The author's `doc.draft` belongs to the agent and import review workflow. That workflow puts text in page history and can archive old unverified pages. Shared drafts live entirely in `ours_text_draft` (migration `0009`).
 - Each target has a unique cascading foreign key. The ACL in `acl/install.ts` follows the current record and requires Edit even for reads. Only a signed-in owner may work on rules. The agent's ordinary response contains a notice. For invited reads see [Wiki documents](wiki.md).
 - `ops/drafts.ts` uses `merge-markdown.ts` and the existing page, task and agent rules writers. An applied edit or undo rebases the draft. An overlap preserves the draft and marks the clash. Saving bypasses history and live events. Each changed publication has its own event outside typing groups.
-- `sweep` leaves the last editor one Inbox notice after 24 idle hours. It contains only a public title or task number. A new save, publication, discard or target deletion removes the notice.
-- When merging a release, check the call to `refreshDrafts` in `ops/index.ts`, the agent reads in `ops/draft-read.ts`, the tool catalog limit and `test/text-drafts.test.ts`.
+- `sweep` leaves the last editor one Inbox notice after 24 idle hours. It contains only a public title or task number. A new save, publication, discard or target deletion removes the notice. The live event `inbox.changed` tells that person's open Inbox to look again.
+- A file that is only in a draft opens for whoever may read the draft, and for whoever uploaded it. The rule is `acl.file_visible`. The owner's agents run without any rule of the database, so `getFile` asks `acl.file_draft_closed` as well. Once published, the file follows the page or task. A file in the published rules for agents is open to everyone.
+- `file.delete` counts the drafts that use the file, also one the caller cannot read.
+- The nightly upkeep never archives or merges a page with an open draft and proposes no merge for it. A merge that was proposed earlier waits until the draft of the duplicate is published or discarded.
+- Deleting a page, task or project deletes its drafts. The preview and the result name them under `irreversible`: the history never holds a draft's text, so undo restores the published text only. Undoing the creation of a task with an open draft is refused, and an agent cannot delete such a task.
+- Publishing a page that an agent proposed (`doc.draft`) is its review, as `doc.verify` is. The helpers for all this are in `ops/draft-loss.ts`.
+- When merging a release, check the call to `refreshDrafts` in `ops/index.ts`, the agent reads in `ops/draft-read.ts`, the tool catalog limit, `test/text-drafts.test.ts` and `test/draft-files.test.ts`.
 
 ## Our rules for agents
 
