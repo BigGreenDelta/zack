@@ -95,10 +95,15 @@ export function useSharedMarkdown<Row>(options: Options<Row>) {
   const reconcile = useCallback(
     (next: Row, keepMine: boolean, merged?: string) => {
       const { editor, text, onApplied, accept } = current.current;
-      if (!editor) return;
+      const previous = waiting.current?.source ?? text(base.current);
+      // The last guarded save can race another writer after unmount.
+      // Keep merging against the captured document without touching the view.
+      if (!editor || editor.isDestroyed) {
+        waiting.current = { row: next, source: previous };
+        return;
+      }
       const local = keepMine && currentMarkdown() !== saved.current;
       const apply = !local || merged !== undefined;
-      const previous = waiting.current?.source ?? text(base.current);
       accept?.(next, keepMine);
       if (apply) {
         const open = editor.state.selection.$head.parent === opened.current;

@@ -230,6 +230,23 @@ it("stops repeated races without turning reader updates into a clash", async () 
   expect(page.currentMarkdown()).toBe("Top!\n\nMid\n\nNew5");
 });
 
+it("finishes a guarded save after the page has destroyed its editor", async () => {
+  const stale = initial.replace("Mid", "Other");
+  const write = vi.fn(async (base: string, body?: string) =>
+    base === initial ? { stale } : { saved: body ?? base },
+  );
+  const { page, editor, edit } = useWaitingPage(write);
+  await edit(editor.state.tr.insertText("!", 4));
+  Object.defineProperties(editor, {
+    isDestroyed: { value: true },
+    schema: { value: null },
+  });
+  expect(await page.settle()).toBe(true);
+  expect(write).toHaveBeenCalledTimes(2);
+  expect(write.mock.calls[1]).toEqual([stale, "Top!\n\nOther\n\nEnd"]);
+  expect(page.base.current).toBe(initial);
+});
+
 it("does not let a saved empty task turn into a bullet when the list is extended", async () => {
   vi.stubGlobal("document", new EventTarget());
   vi.stubGlobal("window", new EventTarget());
