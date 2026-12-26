@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { NewText, NoteText, TextMark } from "../drafts/NoteText";
 import { type Language, type Translate, useLanguage, useT } from "../i18n";
 import { opQuery } from "../lib/api";
@@ -177,16 +177,25 @@ export function RoutineSection({
   openTask: (num: number) => void;
 }) {
   const t = useT();
-  const [editing, setEditing] = useState<string>(() =>
-    !assetId && typeof window !== "undefined"
-      ? window.location.hash.slice(1) || undefined
-      : undefined,
-  );
+  const [editing, setEditing] = useState<string>();
   const [history, setHistory] = useState<string>();
   const { data: routines, isError } = useQuery(
     opQuery("routine.list", { assetId }),
   );
   const { write, busy } = usePortfolioWrite();
+  const linked =
+    !assetId &&
+    routines?.find(
+      (row) =>
+        typeof window !== "undefined" && window.location.hash === `#${row.id}`,
+    )?.id;
+  useEffect(() => {
+    if (!linked) return;
+    setEditing(linked);
+    requestAnimationFrame(() =>
+      document.getElementById(linked)?.scrollIntoView(),
+    );
+  }, [linked]);
   const close = () => setEditing(undefined);
   return (
     <section className="asse-routine-section">
