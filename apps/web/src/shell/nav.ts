@@ -1,3 +1,4 @@
+import { taskPageNumber } from "../tasks/task-link";
 import type { ComponentType } from "react";
 import type { PlainKey } from "../i18n";
 import type { ShortcutId } from "../keyboard/shortcuts";
@@ -69,7 +70,8 @@ export const navId = (item: NavItem) =>
 
 /** The tab that is lit for `path`; none on a place behind the menu. */
 export function activeTab(path: string): NavItem["to"] | undefined {
-  if (path === "/" || path === "/alle" || path === "/inbox") return "/";
+  if (path === "/" || path === "/alle" || path === "/inbox" || taskPageNumber(path))
+    return "/";
   return navTabs.find(
     (item) =>
       item.to !== "/" && (path === item.to || path.startsWith(`${item.to}/`)),
