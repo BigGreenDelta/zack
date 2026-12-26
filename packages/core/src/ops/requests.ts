@@ -3481,6 +3481,7 @@ export const capabilityProfile = defineOp({
       fieldLimits.agentProfile,
       "In your own words, what this agent can reach and do. Omit to keep it.",
     ).optional(),
+    draftLimit: z.number().int().min(1).max(1000).nullable().optional(),
     tags: tagList.optional().describe("Omit to keep the current tags."),
     questions: z
       .enum(["workspace", "own", "approval"])
@@ -3504,18 +3505,41 @@ export const capabilityProfile = defineOp({
   async handler(ctx, input) {
     if (ctx.actor.kind !== "human")
       forbidden("Only a human can manage agent capabilities.");
+    const settingLimit = input.draftLimit !== undefined;
+    if (settingLimit && ctx.via !== "ui" && !(ctx.app && ctx.via === "api"))
+      forbidden("Set the draft limit while signed in on the Agents page.");
     const [target] = await ctx.db
       .select()
       .from(actor)
       .where(
         and(
           eq(actor.handle, input.agent),
-          eq(actor.ownerId, ctx.actor.id),
+          settingLimit && ctx.actor.role === "owner"
+            ? undefined
+            : eq(actor.ownerId, ctx.actor.id),
           eq(actor.kind, "agent"),
           isNull(actor.disabledAt),
         ),
       );
     const current = found(target, "Owned agent");
+    if (settingLimit) {
+      if (
+        Object.keys(input).some(
+          (key) => key !== "agent" && key !== "draftLimit",
+        )
+      )
+        validation("Set the draft limit separately from other profile edits.");
+      const profile: NonNullable<typeof current.capabilityProfile> = {
+        description: "",
+        tags: [],
+        allowed: [],
+        ...current.capabilityProfile,
+      };
+      if (input.draftLimit == null) delete profile.draftLimit;
+      else profile.draftLimit = input.draftLimit;
+      await ctx.audit.update("actor", current, { capabilityProfile: profile });
+      return profile;
+    }
     const tags = [...new Set(input.tags ?? current.capabilityProfile?.tags)];
     const questions = input.questions ?? current.capabilityProfile?.questions;
     const allowed = [
@@ -3586,6 +3610,9 @@ export const capabilityProfile = defineOp({
       ),
       tags,
       allowed,
+      ...(current.capabilityProfile?.draftLimit
+        ? { draftLimit: current.capabilityProfile.draftLimit }
+        : {}),
       ...(questions ? { questions } : {}),
     };
     await ctx.audit.update("actor", current, { capabilityProfile: profile });

@@ -15,7 +15,6 @@ import {
   resumeSources,
   schema,
 } from "../src/index.ts";
-import { draftLimit } from "../src/ops/tasks.ts";
 import { testModels } from "./ai-models.ts";
 
 let database: Awaited<ReturnType<typeof createTestDb>>;
@@ -663,12 +662,14 @@ it("offers transcript proof in the uploader inbox and writes it only on approval
 });
 
 it("files what a conversation holds although this agent's other drafts fill the person's pile", async () => {
+  const draftLimit = 3;
   const [listener] = await database.db
     .insert(schema.actor)
     .values({
       kind: "agent",
       name: "Zuhörer",
       handle: "zuhoerer",
+      capabilityProfile: { description: "", tags: [], allowed: [], draftLimit },
       ownerId: uploader.id,
     })
     .returning();
