@@ -230,8 +230,6 @@ export async function storeTokens(
     JSON.stringify({ ...tokens, url: saved.url, clientId } as KeychainEntry),
     AbortSignal.timeout(keychainMs),
   );
-  if (!inKeychain && saved.oauth?.store === "keychain")
-    throw new KeychainUnavailable();
   const next: Profile = {
     ...saved,
     token: undefined,
