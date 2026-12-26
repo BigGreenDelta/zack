@@ -30,7 +30,7 @@ function lines(node: Node) {
   return result;
 }
 
-type Piece = { nodes: Node[]; raw: string; eol: string };
+type Piece = { nodes: Node[]; raw: string; eol: string; block?: string };
 
 function originalPieces(pieces: SourcePiece[], before: Node) {
   return pieces.flatMap(({ from, to, raw, eol }): Piece[] => {
@@ -43,6 +43,9 @@ function originalPieces(pieces: SourcePiece[], before: Node) {
           nodes: [node],
           raw: parts[2 * i],
           eol: parts[2 * i + 1] ?? eol,
+          // A final line alone cannot tell us whether HTML is still open.
+          block:
+            i === nodes.length - 1 && /^ {0,3}</.test(raw) ? raw : undefined,
         }));
     }
     return [{ nodes, raw, eol }];
@@ -141,7 +144,7 @@ function needsGap(previous: Piece, current: Piece) {
   if (!left || !right || !previous.raw.trim() || !current.raw.trim())
     return false;
   if (left.type.isInGroup("list") && right.type.isInGroup("list")) return false;
-  const before = previous.raw.replace(/\r\n?/g, "\n");
+  const before = (previous.block ?? previous.raw).replace(/\r\n?/g, "\n");
   const tokens = markdownBlocks(`${before}\n${current.raw}`);
   if (
     left.type.name === "paragraph" &&

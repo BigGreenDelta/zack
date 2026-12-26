@@ -204,3 +204,17 @@ it.each(["```", "~~~~ts\nlet n = 1"])(
     expect(descriptionBody(saved, next)).toBe(saved);
   },
 );
+
+it("keeps an inserted divider outside a multiline HTML block", () => {
+  const html = "<div>\nfirst\n</div>\n* text";
+  const source = `${html}\n\nLast`;
+  const doc = read(source);
+  const next = EditorState.create({ doc }).tr.insert(
+    doc.child(0).nodeSize,
+    schema.nodes.horizontalRule.create(),
+  ).doc;
+  const saved = descriptionBody(source, next);
+  expect(saved).toBe(`${html}\n\n***\n\nLast`);
+  expect(read(saved).child(2).type.name).toBe("horizontalRule");
+  expect(descriptionBody(saved, next)).toBe(saved);
+});
