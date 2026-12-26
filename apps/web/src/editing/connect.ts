@@ -1,7 +1,14 @@
-import type { Editor } from "@tiptap/core";
-import { Plugin, PluginKey, type Transaction } from "@tiptap/pm/state";
+import type { Editor, EditorEvents } from "@tiptap/core";
+import { Plugin, PluginKey } from "@tiptap/pm/state";
 import { parseMarkdown } from "../wiki/editor/extensions";
-import { atCursor, locate, preserves, remote, type Saved } from "./blocks";
+import {
+  atCursor,
+  locate,
+  mapBlock,
+  preserves,
+  remote,
+  type Saved,
+} from "./blocks";
 import { type Anchor, type Peer, typingMs } from "./presence";
 
 export type Location = {
@@ -11,6 +18,7 @@ export type Location = {
   locked: boolean;
 };
 export type Text = { bodyMd: string; updatedAt: string };
+type Position = { pos: number; index: number; expires: number };
 
 export function connect(
   editor: Editor,
@@ -24,6 +32,7 @@ export function connect(
   let source = new EventSource(url);
   let saved: Saved;
   let peers: Peer[] = [];
+  let positions = new Map<string, Position>();
   let index: number | null = null;
   let anchor: Anchor | null = null;
   let until = 0;
@@ -53,9 +62,32 @@ export function connect(
     }).catch(() => {});
   }
 
-  function locations(doc: Saved["doc"], now: number) {
+  // Either the cursor packet or the saved text can arrive first. Only a
+  // confirmed match can start a new two-second window.
+  function locatePeers(now: number) {
+    const doc = editor.state.doc;
+    const next = new Map<string, Position>();
+    for (const { id, anchor } of peers) {
+      if (!anchor) continue;
+      const pos = locate(doc, saved, anchor);
+      if (pos !== null) {
+        next.set(id, { pos, index: anchor.index, expires: Infinity });
+        continue;
+      }
+      const prev = positions.get(id);
+      if (!prev || prev.index !== anchor.index || prev.expires <= now) continue;
+      if (anchor.version === saved.version && prev.expires === Infinity)
+        continue;
+      prev.expires = Math.min(prev.expires, now + 2000);
+      next.set(id, prev);
+    }
+    positions = next;
+  }
+
+  function locations(now: number) {
     return peers.map((peer) => {
-      const pos = locate(doc, saved, peer.anchor);
+      const last = positions.get(peer.id);
+      const pos = last && last.expires > now ? last.pos : null;
       const typing = peer.typing > now;
       const mine = peer.anchor?.index === index && Math.max(grace, until) > now;
       return {
@@ -70,10 +102,12 @@ export function connect(
   function render() {
     clearTimeout(expiry);
     const now = Date.now();
-    show(locations(editor.state.doc, now));
+    locatePeers(now);
+    show(locations(now));
     // The last packet might have been a typing packet. Release locally too.
     const next = Math.min(
       ...[grace, until, ...peers.map((p) => p.typing)].filter((t) => t > now),
+      ...Array.from(positions.values(), (p) => p.expires),
     );
     if (Number.isFinite(next)) expiry = setTimeout(render, next - now);
   }
@@ -118,7 +152,27 @@ export function connect(
     if (peers.length) render();
   };
   const focus = () => sync();
-  const transaction = ({ transaction: tr }: { transaction: Transaction }) => {
+  const transaction = ({
+    transaction: tr,
+    appendedTransactions,
+  }: EditorEvents["transaction"]) => {
+    for (const change of [tr, ...appendedTransactions]) {
+      if (!change.docChanged) continue;
+      for (const [id, previous] of positions) {
+        const pos = mapBlock(change, previous.pos);
+        if (
+          pos === null ||
+          change.doc.resolve(pos).index(0) !== previous.index
+        ) {
+          positions.delete(id);
+          continue;
+        }
+        // applyMarkdown dispatches before advancing the saved version.
+        if (remote(change))
+          previous.expires = Math.min(previous.expires, Date.now() + 2000);
+        previous.pos = pos;
+      }
+    }
     if (tr.docChanged || tr.selectionSet) sync(tr.docChanged && !remote(tr));
   };
   const clear = () => {
@@ -169,9 +223,8 @@ export function connect(
     new Plugin({
       key,
       filterTransaction(tr) {
-        if (!tr.docChanged || remote(tr) || saved.version !== base().updatedAt)
-          return true;
-        return locations(tr.before, Date.now()).every(
+        if (!tr.docChanged || remote(tr)) return true;
+        return locations(Date.now()).every(
           ({ locked, pos }) => !locked || pos === null || preserves(tr, pos),
         );
       },

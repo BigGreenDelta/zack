@@ -67,14 +67,25 @@ export const remote = (tr: Transaction) =>
  * deletion or move takes an edge with it. Mark steps can have empty maps. */
 export function preserves(tr: Transaction, pos: number) {
   if (!tr.docChanged || remote(tr)) return true;
+  return mapBlock(tr, pos) !== null;
+}
+
+// Follow both edges. Remote text may change inside the block, but a
+// replacement, split or join no longer identifies the same block.
+export function mapBlock(tr: Transaction, pos: number) {
   const block = tr.before.nodeAt(pos);
-  if (!block) return true;
+  if (!block) return null;
   const start = tr.mapping.mapResult(pos, 1);
   const end = tr.mapping.mapResult(pos + block.nodeSize, -1);
-  return (
-    !start.deleted &&
-    !end.deleted &&
-    tr.doc.resolve(start.pos).depth === 0 &&
-    tr.doc.nodeAt(start.pos)?.eq(block) === true
-  );
+  const next = tr.doc.nodeAt(start.pos);
+  if (
+    start.deleted ||
+    end.deleted ||
+    tr.doc.resolve(start.pos).depth !== 0 ||
+    !next ||
+    start.pos + next.nodeSize !== end.pos ||
+    !(remote(tr) ? next.sameMarkup(block) : next.eq(block))
+  )
+    return null;
+  return start.pos;
 }

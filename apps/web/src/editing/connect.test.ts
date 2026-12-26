@@ -1,0 +1,124 @@
+import { Editor } from "@tiptap/core";
+import { afterEach, expect, it, vi } from "vitest";
+import { documentExtensions, parseMarkdown } from "../wiki/editor/extensions";
+import { connect, type Location } from "./connect";
+
+class Stream {
+  static OPEN = 1;
+  static CLOSED = 2;
+  static all: Stream[] = [];
+  readyState = Stream.OPEN;
+  onmessage?: (event: MessageEvent) => void;
+  constructor() {
+    Stream.all.push(this);
+  }
+  close() {
+    this.readyState = Stream.CLOSED;
+  }
+}
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.useRealTimers();
+  Stream.all = [];
+});
+
+function page() {
+  vi.useFakeTimers();
+  const base = { updatedAt: "1", bodyMd: "Top\n\nMiddle\n\nEnd" };
+  const editor = new Editor({
+    element: null,
+    extensions: documentExtensions(),
+    content: parseMarkdown(base.bodyMd),
+  });
+  const tab = Object.assign(new EventTarget(), {
+    hidden: false,
+    hasFocus: () => false,
+  });
+  vi.stubGlobal("document", tab);
+  vi.stubGlobal("window", new EventTarget());
+  vi.stubGlobal("EventSource", Stream);
+  let people: Location[] = [];
+  const session = connect(
+    editor,
+    "doc",
+    "page",
+    () => base,
+    (p) => {
+      people = p;
+    },
+  );
+  function writer(version: string, index = 1, typing = 4000) {
+    const data = JSON.stringify([
+      { id: "a", anchor: { version, index }, typing },
+    ]);
+    Stream.all.at(-1)?.onmessage?.(new MessageEvent("message", { data }));
+  }
+  return { editor, base, writer, session, tab, badge: () => people[0] };
+}
+
+it("keeps the lock across both orders of autosave and maps edits above it", () => {
+  const { editor, writer, base, session, badge } = page();
+  const type = (pos: number) =>
+    editor.view.dispatch(editor.state.tr.insertText("x", pos));
+  writer("1");
+  writer("2");
+  expect(badge()).toMatchObject({ pos: 5, locked: true });
+  type(1);
+  expect(badge()).toMatchObject({ pos: 6, locked: true });
+  type(7);
+  expect(editor.state.doc.child(1).textContent).toBe("Middle");
+  editor.view.dispatch(
+    editor.state.tr.insertText("a", 7).setMeta("remoteText", true),
+  );
+  base.bodyMd = "Top\n\naMiddle\n\nEnd";
+  base.updatedAt = "2";
+  type(7);
+  session.saved();
+  expect(editor.state.doc.child(1).textContent).toBe("aMiddle");
+  editor.view.dispatch(
+    editor.state.tr.insertText("b", 7).setMeta("remoteText", true),
+  );
+  expect(badge()).toMatchObject({ pos: 6, locked: true });
+  base.bodyMd = "Top\n\nbaMiddle\n\nEnd";
+  base.updatedAt = "3";
+  session.saved();
+  expect(badge()).toMatchObject({ pos: 6, locked: true });
+  writer("3");
+  vi.advanceTimersByTime(2100);
+  expect(badge()).toMatchObject({ pos: 6, locked: true });
+  session.close();
+});
+
+it("bounds a version gap even when more typing arrives", () => {
+  const { writer, badge } = page();
+  writer("1");
+  writer("2");
+  vi.advanceTimersByTime(1500);
+  writer("3");
+  expect(badge().locked).toBe(true);
+  vi.advanceTimersByTime(500);
+  expect(badge()).toMatchObject({ pos: null, locked: false });
+});
+
+it("forgets uncertain positions on moves, local drafts and replacements", () => {
+  const { editor, writer, badge } = page();
+  writer("1");
+  writer("2", 0);
+  expect(badge().pos).toBeNull();
+  writer("1", 1, 0);
+  editor.view.dispatch(editor.state.tr.insertText("draft", 6));
+  writer("2");
+  expect(badge().pos).toBeNull();
+  writer("1", 0);
+  writer("2", 0);
+  const replacement = editor.schema.node(
+    "paragraph",
+    null,
+    editor.schema.text("new"),
+  );
+  editor.view.dispatch(
+    editor.state.tr.replaceWith(0, 5, replacement).setMeta("remoteText", true),
+  );
+  expect(badge().pos).toBeNull();
+});
