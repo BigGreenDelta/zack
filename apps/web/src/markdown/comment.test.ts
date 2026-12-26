@@ -116,3 +116,14 @@ it("only links explicit web addresses while typing", () => {
   ])
     expect(commentAutoLink(text)).toBe(true);
 });
+
+it.each([
+  "Viele Gruesse\nAnna\n--\nAnna Muster",
+  "Notizen\n=====",
+  "Teil eins\n---",
+])("pastes and sends %j as plain lines", (text) => {
+  expect(pastedComment(text, "")?.map((node) => node.type)).toEqual([
+    "paragraph",
+  ]);
+  expect(roundTrip(text)).toBe(text);
+});

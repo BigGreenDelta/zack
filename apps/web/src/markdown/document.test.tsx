@@ -94,3 +94,23 @@ it("flattens only the table in a bounded card", () => {
   expect(markup).toContain("A · B · 1 · 2");
   expect(markup).not.toContain("<table");
 });
+
+it.each([
+  "Viele Gruesse\nAnna\n--\nAnna Muster",
+  "Notizen\n=====",
+  "Teil eins\n---",
+])("shows the underline in %j without creating a heading", (source) => {
+  expect(html(source)).toBe(`<p>${source}</p>`);
+  expect(markdownText(source)).toBe(source);
+});
+
+it("keeps reference links, explicit headings and code around signatures", () => {
+  const source =
+    "# Report\n\n[Plan][p]\n--\nAnna\n\n[p]: /tasks\n\n```\nTitle\n===\n```";
+  const markup = html(source);
+  expect(markup).toContain("<h1>Report</h1>");
+  expect(markup).toContain('href="/tasks"');
+  expect(markup).toContain("\n--\nAnna");
+  expect(markup).toContain("Title\n===");
+  expect(markup).not.toContain("<h2>");
+});

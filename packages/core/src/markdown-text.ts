@@ -4,7 +4,23 @@ const reader = new Marked({ gfm: true });
 
 /** Keep the raw lines for spacing. Never run the HTML renderer. */
 export function markdownBlocks(source: string) {
-  return reader.lexer(source);
+  const tokens = reader.lexer(source);
+  // A mail signature or an underline belongs to the text. Escape just
+  // that line for both readers, leaving rules and fenced code alone.
+  if (!tokens.some(underlined)) return tokens;
+  return reader.lexer(
+    tokens
+      .map((token) =>
+        underlined(token)
+          ? token.raw.replace(/(\n {0,3})([-=])(?=[-=]*\s*$)/, "$1\\$2")
+          : token.raw,
+      )
+      .join(""),
+  );
+}
+
+function underlined(token: Token) {
+  return token.type === "heading" && !/^ {0,3}#/.test(token.raw);
 }
 
 // A pasted calculation is much more likely than italics between digits.
