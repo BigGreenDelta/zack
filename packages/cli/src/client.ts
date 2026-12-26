@@ -236,6 +236,8 @@ export async function storeTokens(
 }
 export async function logout() {
   const saved = await readProfile();
+  const timeout = AbortSignal.timeout(5_000);
+  let unavailable = false;
   if (saved.oauth && saved.url) {
     // Ends the connection on the server, so Zack shows it as disconnected.
     await getCredentials()
@@ -249,8 +251,12 @@ export async function logout() {
             id: me.connection.id,
           });
       })
-      .catch(() => undefined);
-    const tokens = await oauthTokens(saved).catch(() => null);
+      .catch((error) => {
+        unavailable = error instanceof KeychainUnavailable;
+      });
+    const tokens = unavailable
+      ? null
+      : await oauthTokens(saved).catch(() => null);
     if (tokens)
       await fetchApi(saved.url, "/api/auth/oauth2/revoke", {
         method: "POST",
@@ -262,10 +268,13 @@ export async function logout() {
         }),
       }).catch(() => undefined);
   }
-  if (saved.oauth?.store === "keychain") await keychainDelete(account());
+  const removed =
+    saved.oauth?.store !== "keychain" ||
+    (await keychainDelete(account(), unavailable ? timeout : undefined));
   await rm(configPath(), { force: true });
   // Keep the host, so `zack connect` alone reconnects.
   if (saved.url) await writeProfile({ url: saved.url });
+  return removed;
 }
 /** Pass null to read only the saved profile; a URL takes precedence over the environment. */
 export async function getConfig(explicitUrl?: string | null) {

@@ -295,3 +295,32 @@ it.runIf(process.platform === "linux")(
   },
   20_000,
 );
+
+it
+  .runIf(process.platform === "linux")
+  .each(["locked", "hanging lookup", "hanging deletion"])(
+  "reports incomplete keyring cleanup on logout (%s)",
+  async (state) => {
+    await keyring();
+    if (state !== "locked")
+      await writeFile(
+        join(home, "bin", "secret-tool"),
+        `#!/bin/sh
+[ "$1" = "${state === "hanging lookup" ? "lookup" : "clear"}" ] && exec sleep 60
+exit 1
+`,
+      );
+    const logout = zack("logout");
+    expect(await logout.ended).toBe(0);
+    expect(logout.output()).toContain(
+      "Could not remove the stored sign-in from the keyring",
+    );
+    expect(logout.output()).not.toContain("Disconnected");
+    expect(door.calls).toEqual([]);
+    const config = join(home, ".config", "zack", "config.json");
+    expect(JSON.parse(await readFile(config, "utf8"))).toEqual({
+      url: door.url,
+    });
+  },
+  10_000,
+);

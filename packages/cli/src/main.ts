@@ -799,12 +799,13 @@ Example: ${builtin.example}`);
   }
   if (first === "logout") {
     if (inputArgs.length) throw new Usage("Use zack logout.");
-    await logout();
+    const removed = await logout();
     await deactivateHooks().catch(() => undefined);
     const env = !!process.env.ZACK_TOKEN;
-    const message = env
-      ? "Disconnected and removed the saved credential. ZACK_TOKEN is still set."
-      : "Disconnected and removed the saved credential.";
+    let message = removed
+      ? "Disconnected and removed the saved credential."
+      : "Signed out locally. Could not remove the stored sign-in from the keyring. Check the connection in Zack.";
+    if (env) message += " ZACK_TOKEN is still set.";
     print(
       { profile: profile(), environmentToken: env },
       message,
