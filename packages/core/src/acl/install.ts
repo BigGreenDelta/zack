@@ -585,16 +585,21 @@ async function build(db: Db) {
   for (const [table, own] of edges) {
     const keys =
       table === "project" ? [{ table, column: "id", target: "project" }] : own;
-    const visible = check(keys, 1);
+    // Even reading a shared draft requires Edit on the current target.
+    const visible =
+      table === "ours_text_draft"
+        ? `${check(keys, 2)} and (rules_id is null or exists (select 1 from actor where id = current_setting('zack.actor')::uuid and kind = 'human' and role = 'owner'))`
+        : check(keys, 1);
     const inside = `((select acl.outside()) or not (${keys.map((key) => `${held(key)} is null`).join(" and ")}))`;
     const readable = personal.has(table) || proposals.has(table);
     // A new project is not in the list yet: its parent decides. Without one it
     // is for the workspace owner.
-    const editable = readable
-      ? visible
-      : table === "project"
-        ? `current_setting('zack.free')::boolean or (parent_id is not null and parent_id not in (select acl.below_project(3))) or acl.returns(id, parent_id)`
-        : `${changeable(table, keys)} and ${inside}`;
+    const editable =
+      readable || table === "ours_text_draft"
+        ? visible
+        : table === "project"
+          ? `current_setting('zack.free')::boolean or (parent_id is not null and parent_id not in (select acl.below_project(3))) or acl.returns(id, parent_id)`
+          : `${changeable(table, keys)} and ${inside}`;
     // What of a project may change, its trigger says.
     const updatable = table === "project" ? check(keys, 2) : editable;
     const full = `public.${q(table)}`;

@@ -1,5 +1,6 @@
 import { sql } from "drizzle-orm";
 import {
+  boolean,
   check,
   doublePrecision,
   index,
@@ -11,7 +12,7 @@ import {
   uniqueIndex,
   uuid,
 } from "drizzle-orm/pg-core";
-import { actor, apiToken, file, project, task } from "./schema.ts";
+import { actor, apiToken, doc, file, project, task } from "./schema.ts";
 
 /**
  * Tables of this fork only; `schema.ts` stays the author's. A table name starts
@@ -305,3 +306,43 @@ export const lineAgent = pgTable("ours_line_agent", {
   placeAt: time("place_at").notNull(),
   placeId: uuid("place_id").notNull(),
 });
+
+/** One open draft per text. Real keys make a draft follow moves and deletion. */
+export const textDraft = pgTable(
+  "ours_text_draft",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    kind: text("kind", { enum: ["page", "rules", "task"] }).notNull(),
+    docId: uuid("doc_id")
+      .unique()
+      .references(() => doc.id, { onDelete: "cascade" }),
+    rulesId: uuid("rules_id")
+      .unique()
+      .references(() => agentRules.id, { onDelete: "cascade" }),
+    taskId: uuid("task_id")
+      .unique()
+      .references(() => task.id, { onDelete: "cascade" }),
+    text: text("text").notNull(),
+    base: text("base").notNull(),
+    revision: uuid("revision").notNull().defaultRandom(),
+    since: time("since").notNull(),
+    changedAt: time("changed_at").notNull(),
+    changedBy: uuid("changed_by").references(() => actor.id, {
+      onDelete: "set null",
+    }),
+    contributors: uuid("contributors").array().notNull(),
+    clash: boolean("clash").notNull().default(false),
+    firstPublication: boolean("first_publication").notNull().default(false),
+    remindedAt: time("reminded_at"),
+  },
+  (t) => [
+    check(
+      "ours_text_draft_target",
+      sql`
+      num_nonnulls(${t.docId}, ${t.rulesId}, ${t.taskId}) = 1 and
+      ((${t.kind} = 'page' and ${t.docId} is not null) or
+       (${t.kind} = 'rules' and ${t.rulesId} is not null) or
+       (${t.kind} = 'task' and ${t.taskId} is not null))`,
+    ),
+  ],
+);
