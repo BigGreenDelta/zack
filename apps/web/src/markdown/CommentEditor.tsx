@@ -16,15 +16,14 @@ import {
   SelectionToolbar,
   TableBar,
 } from "../wiki/editor/Chrome";
-import { documentExtensions } from "../wiki/editor/extensions";
 import { allowedHref } from "../wiki/editor/nodes";
 import { insertFiles, pickFiles } from "../wiki/editor/uploads";
 import { viewExtensions } from "../wiki/editor/views";
 import type { CommentProps } from "./CommentBox";
 import {
   CommentTable,
-  commentAutoLink,
   commentBody,
+  commentExtensions,
   pastedComment,
   shouldSend,
 } from "./comment";
@@ -43,11 +42,7 @@ export default function CommentEditor({ id, placeholder, send }: CommentProps) {
     immediatelyRender: false,
     shouldRerenderOnTransaction: false,
     extensions: [
-      ...documentExtensions(viewExtensions, language).map((extension) =>
-        extension.name === "link"
-          ? extension.configure({ shouldAutoLink: commentAutoLink })
-          : extension,
-      ),
+      ...commentExtensions(viewExtensions, language),
       CommentTable,
       Placeholder.configure({ placeholder, showOnlyWhenEditable: true }),
       FileHandler.configure({
