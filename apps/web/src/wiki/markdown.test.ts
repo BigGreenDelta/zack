@@ -401,3 +401,8 @@ it.each([
     expect(writeBack(original, parseMarkdown(edited), normalized)).toBe(edited);
   },
 );
+
+it("can serialize an unfinished numbered item before the next item", () => {
+  const original = "1. first\n2. middle\n3. \n4. last";
+  expect(roundTrip(original)).toBe(original);
+});

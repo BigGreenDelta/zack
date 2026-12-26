@@ -341,6 +341,10 @@ const lists = new Set(["bulletList", "orderedList", "taskList"]);
  * as Markdown; merge them right away so reading is stable.
  */
 function mergeLists(node: JSONContent): JSONContent {
+  // An empty numbered item can parse without its required paragraph.
+  // It must remain a valid typing target and serialize during a live merge.
+  if (node.type === "listItem" && !node.content?.length)
+    return { ...node, content: [{ type: "paragraph" }] };
   if (!node.content) return node;
   const content: JSONContent[] = [];
   for (const child of node.content.map(mergeLists)) {
