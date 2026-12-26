@@ -1,6 +1,7 @@
 import { and, eq, inArray, isNull, or, sql } from "drizzle-orm";
 import { z } from "zod";
 import { refuseHiddenUse } from "../acl/files.ts";
+import { asServer } from "../acl/identity.ts";
 import { openToEveryone } from "../acl/rights.ts";
 import { readAreas } from "../areas.ts";
 import type { NextCall } from "../contract.ts";
@@ -21,6 +22,7 @@ import {
 import { blocked, counted, Deletion, dryRun } from "./deletion.ts";
 import {
   draftsWithFile,
+  mentionsFile,
   openDrafts,
   planDraftLoss,
   rulesWithFile,
@@ -959,7 +961,7 @@ const fileDelete = defineOp({
   name: "file.delete",
   mcp: "code-only",
   summary:
-    "Human only. Remove an unused attachment you uploaded, or any unused attachment as owner. Preview with dryRun.",
+    "Human only. Remove your unused attachment. Owners can remove any unused attachment or one used only in chat. Preview with dryRun.",
   kind: "destructive",
   positional: ["id"],
   input: z.strictObject({ id: recordId, dryRun }),
@@ -968,25 +970,26 @@ const fileDelete = defineOp({
     const file = await getFile(ctx, input.id);
     if (file.createdBy !== ctx.actor.id || file.ownerOnly) owner(ctx);
     const path = `/api/v1/files/${file.id}`;
+    const pattern = `%${path}%`;
     const [memos, docs, tasks, comments, notes, timeline, evidence] =
       await Promise.all([
         ctx.db.query.source.findMany({
           where: eq(s.source.voiceFileId, file.id),
         }),
         ctx.db.query.doc.findMany({
-          where: sql`strpos(lower(${s.doc.bodyMd}), ${path}) > 0`,
+          where: mentionsFile(s.doc.bodyMd, path),
         }),
         ctx.db.query.task.findMany({
-          where: sql`strpos(lower(${s.task.body}), ${path}) > 0`,
+          where: sql`lower(coalesce(${s.task.body}, '')) like ${pattern}`,
         }),
         ctx.db.query.comment.findMany({
-          where: sql`strpos(lower(${s.comment.body}), ${path}) > 0`,
+          where: sql`lower(${s.comment.body}) like ${pattern}`,
         }),
         ctx.db.query.ideaComment.findMany({
           where: sql`strpos(${s.ideaComment.body}, ${path}) > 0`,
         }),
         ctx.db.query.timelineEntry.findMany({
-          where: sql`strpos(lower(${s.timelineEntry.body}), ${path}) > 0`,
+          where: mentionsFile(s.timelineEntry.body, path),
         }),
         ctx.db.query.evidence.findMany({
           where: eq(s.evidence.fileId, file.id),
@@ -1034,6 +1037,21 @@ const fileDelete = defineOp({
       ]);
     await refuseHiddenUse(ctx.db, file.id);
     const plan = new Deletion(ctx, file.id, input.dryRun);
+    const [inChat] = await asServer(ctx.db, () =>
+      ctx.db
+        .select({ used: sql`true` })
+        .from(s.relayMessage)
+        .where(mentionsFile(s.relayMessage.body, path))
+        .limit(1),
+    );
+    if (inChat) {
+      if (ctx.actor.role !== "owner")
+        conflict(
+          "This attachment is still used somewhere.",
+          "Ask a workspace owner to remove it.",
+        );
+      plan.irreversible("Chat messages keep their link, but it stops working.");
+    }
     plan.add("deleted", "file", [file.name], () =>
       ctx.audit.update("file", file, { deletedAt: stamp(ctx) }),
     );

@@ -1,29 +1,45 @@
 import type { JSONContent } from "@tiptap/core";
 import { parseMarkdown } from "./editor/extensions";
 
-const marker = /^([ \t]*[-+*][ \t]+\[)([ xX])\][ \t]+(.+)$/gm;
+const marker = /^([ \t]*[-+*][ \t]+\[)[ xX](?=\][ \t])/gm;
 
-/** Match only actual task items. A line in a code fence can look identical. */
-function items(markdown: string) {
-  const lines = [...markdown.matchAll(marker)];
-  const checked: boolean[] = [];
+/** Identify a whole list, including nested items, by its preceding block
+ * and its contents. Ticks in either block may already differ. */
+function lists(markdown: string) {
+  const doc = parseMarkdown(markdown);
+  const blocks = doc.content ?? [];
+  const headings: JSONContent[] = [];
+  const tasks: JSONContent[] = [];
+  const pairs = new Map<
+    string,
+    { section: string; tasks: JSONContent[] } | null
+  >();
   function visit(node: JSONContent) {
-    if (node.type === "taskItem") checked.push(!!node.attrs?.checked);
+    if (node.type === "taskItem") tasks.push(node);
     node.content?.forEach(visit);
   }
-  visit(parseMarkdown(markdown));
-  if (checked.length !== lines.length) return;
-  const unique = new Map<string, boolean | null>();
-  for (const [i, line] of lines.entries()) {
-    if (checked[i] !== (line[2] !== " ")) return;
-    const key = line[3].trim();
-    unique.set(key, unique.has(key) ? null : checked[i]);
+  for (const [i, block] of blocks.entries()) {
+    // The immediate heading can still be under a renamed section.
+    if (block.type === "heading") {
+      headings.length = block.attrs?.level - 1;
+      headings.push(block);
+    }
+    const start = tasks.length;
+    visit(block);
+    if (start === tasks.length) continue;
+    const key = JSON.stringify([blocks[i - 1], block], (name, value) =>
+      name === "checked" ? undefined : value,
+    );
+    pairs.set(
+      key,
+      pairs.has(key)
+        ? null
+        : { section: JSON.stringify(headings), tasks: tasks.slice(start) },
+    );
   }
-  return unique;
+  return { doc, tasks, pairs };
 }
 
-/** Carry only a changed tick across to a matching published item. New,
- * renamed and ambiguous items stay with the rest of the draft. */
 export function publishChecks(
   published: string,
   before: string,
@@ -31,16 +47,38 @@ export function publishChecks(
 ) {
   if (!published.includes("[") || !before.includes("[") || !after.includes("["))
     return;
-  const live = items(published);
-  const old = published === before ? live : items(before);
-  const next = items(after);
-  if (!live || !old || !next) return;
-  const result = published.replace(marker, (line, prefix, _, label: string) => {
-    const key = label.trim();
-    const tick = next.get(key);
-    if (tick == null || old.get(key) !== !tick || live.get(key) !== !tick)
-      return line;
-    return prefix + (tick ? "x" : " ") + line.slice(prefix.length + 1);
+  const live = lists(published);
+  const old = published === before ? live : lists(before);
+  const next = lists(after);
+  const changes = new Map<JSONContent, string>();
+  for (const [key, list] of live.pairs) {
+    const previous = old.pairs.get(key);
+    const changed = next.pairs.get(key);
+    if (
+      !list ||
+      list.section !== previous?.section ||
+      list.section !== changed?.section
+    )
+      continue;
+    for (const [i, task] of list.tasks.entries()) {
+      const checked = task.attrs?.checked;
+      if (
+        checked === previous.tasks[i].attrs?.checked &&
+        checked !== changed.tasks[i].attrs?.checked
+      ) {
+        task.attrs = { ...task.attrs, checked: !checked };
+        changes.set(task, checked ? " " : "x");
+      }
+    }
+  }
+  if (!changes.size) return;
+  let i = 0;
+  const result = published.replace(marker, (line, prefix) => {
+    const tick = changes.get(live.tasks[i++]);
+    return tick ? prefix + tick : line;
   });
-  return result === published ? undefined : result;
+  // Raw markers in examples can offset quoted tasks. Verify that only the
+  // intended nodes changed, even when the marker count happens to match.
+  if (JSON.stringify(parseMarkdown(result)) === JSON.stringify(live.doc))
+    return result;
 }

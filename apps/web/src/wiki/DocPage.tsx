@@ -2,6 +2,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useBlocker, useNavigate } from "@tanstack/react-router";
 import type { Editor } from "@tiptap/core";
 import type { Node as PMNode } from "@tiptap/pm/model";
+import { mergeMarkdown } from "@zack/core/merge-markdown";
 import { t as message } from "@zack/i18n";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { DraftBar } from "../drafts/DraftBar";
@@ -483,10 +484,15 @@ function DocView({
       savedTitle.current = next.title;
     },
     async writeFields(old, body, baseline) {
-      const bodyMd =
+      const ticks =
         body === undefined
           ? undefined
           : publishChecks(old.bodyMd, baseline, body);
+      // Keep ticks in the draft if the server could not rebase it on them.
+      const bodyMd =
+        ticks && mergeMarkdown(old.bodyMd, baseline, ticks) === null
+          ? undefined
+          : ticks;
       const typedTitle = latestTitle.current;
       const nextTitle = titleNow();
       const newSlug = wantedSlug();
@@ -678,7 +684,10 @@ function DocView({
   const versions = useRestoreVersion({
     slug,
     beforeRestore: settle,
-    onRestored: (next) => reconcile(next, false),
+    onRestored: (next) => {
+      reconcile(next, false);
+      if (draft.snapshot?.draft) toast(t("publish.restored"));
+    },
   });
   useShortcut("close", () => setPreview(null), {
     enabled: preview !== null && !versions.busy,
@@ -972,6 +981,7 @@ function DocView({
           ) : (
             <Textarea
               ref={titleRef}
+              data-draft-title=""
               bare
               rows={1}
               value={title}
@@ -996,6 +1006,9 @@ function DocView({
                     return;
                   event.preventDefault();
                   editor?.commands.focus("start");
+                  // Do not let the next keystrokes land in the public title
+                  // while the editor waits for its next animation frame.
+                  editor?.view.focus();
                 }
               }}
               onBlur={() => void save()}

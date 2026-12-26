@@ -1,13 +1,20 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { OpInput, OpOutput } from "@zack/core";
-import { useCallback, useLayoutEffect, useMemo, useRef } from "react";
+import { mergeMarkdown } from "@zack/core/merge-markdown";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+} from "react";
 import { ApiError, op, opQuery } from "../lib/api";
 import {
   type Options,
   useSharedMarkdown,
 } from "../wiki/editor/useSharedMarkdown";
 
-import { additions } from "./recovery";
+import { additions, afterDiscard } from "./recovery";
 
 export type Target = OpInput<"draft.get">;
 export type Snapshot = OpOutput<"draft.get">;
@@ -69,6 +76,10 @@ export function useDraft<Row extends Text>({
   const shared = useSharedMarkdown<WithDraft<Row>>({
     ...options,
     value: live,
+    recover: (old, source, next) =>
+      old.snapshot?.draft && next.snapshot?.draft === null
+        ? (mine) => afterDiscard(source, mine, text(next))
+        : null,
     paused: () => !!snapshot?.draft?.clash || !!options.paused?.(),
     text,
     version,
@@ -89,10 +100,19 @@ export function useDraft<Row extends Text>({
         return fields ? { saved: { ...row, snapshot: old.snapshot } } : null;
       const draft = previous?.draft;
       try {
+        const immediate = fields && row.bodyMd !== old.bodyMd;
         const result = await op("draft.save", {
           ...target,
-          replaces: text(old),
-          text: body,
+          // The immediate write already rebased the server draft on its ticks.
+          replaces: immediate
+            ? (mergeMarkdown(old.bodyMd, text(old), row.bodyMd) ?? text(old))
+            : text(old),
+          // The editor strips trailing newlines. A tick alone should not
+          // leave a draft whose only change is the missing line ending.
+          text:
+            immediate && !draft && row.bodyMd.replace(/\n+$/, "") === body
+              ? row.bodyMd
+              : body,
           revision: draft?.revision ?? null,
           draftId: draft?.id,
         });
@@ -109,6 +129,27 @@ export function useDraft<Row extends Text>({
       }
     },
   });
+  // A paused timer may have fired while someone else resolved the clash.
+  const clash = !!snapshot?.draft?.clash;
+  const { pending, schedule } = shared;
+  const paused = useRef(clash);
+  useEffect(() => {
+    if (
+      paused.current &&
+      !manual &&
+      !clash &&
+      (pending() !== undefined || options.dirty?.())
+    )
+      schedule();
+    paused.current = clash;
+  }, [manual, clash, pending, schedule, options.dirty]);
+  const { status, save } = shared;
+  useEffect(() => {
+    if (status !== "error" || manual) return;
+    const retry = () => void save();
+    window.addEventListener("online", retry);
+    return () => window.removeEventListener("online", retry);
+  }, [manual, save, status]);
   // Never turn the whole shared text into a View user's suggestion.
   useLayoutEffect(() => {
     if (!readOnly.current && manual) {
@@ -144,8 +185,14 @@ export function useDraft<Row extends Text>({
         if (readOnly.current) return;
         // Preserve typing during a resolution request.
         const changed = shared.pending() !== submitted;
-        shared.reconcile({ ...base.current, snapshot: next }, changed);
-        if (changed) shared.schedule();
+        // Resolving the text must not reset a separately edited title.
+        const keep = changed || !!options.dirty?.();
+        shared.reconcile(
+          { ...base.current, snapshot: next },
+          keep,
+          changed ? undefined : draftText(next),
+        );
+        if (keep) shared.schedule();
         else shared.setStatus("idle");
       },
       blocked: shared.blocked,

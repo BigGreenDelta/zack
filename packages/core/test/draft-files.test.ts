@@ -1,6 +1,7 @@
 import { eq } from "drizzle-orm";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import { readAs } from "../src/acl/identity.ts";
+import { textDraft } from "../src/db/schema-ours.ts";
 import { getFile, storeFile } from "../src/files.ts";
 import {
   type Actor,
@@ -149,8 +150,15 @@ it.each(["none", "view"] as const)(
       await access("view");
       expect(await readers(file.id)).toEqual(["lee", "bee"]);
       await access("edit");
-      // The next save ends the invitations.
+      // The downgrade ended only the invitation from the affected person.
       const last = await save(target, `Hello all\n\n${file.text}`);
+      expect(await readers(file.id)).toEqual(["lee", "pia", "bee"]);
+      await database.db
+        .update(textDraft)
+        .set({
+          helpUntil: { [bee.id]: new Date(Date.now() - 1).toISOString() },
+        })
+        .where(eq(textDraft.id, last.id));
       expect(await readers(file.id)).toEqual(["lee", "pia"]);
       await callOp(as(owner), "draft.publish", {
         ...target,
@@ -228,6 +236,92 @@ it("does not delete a file whose id a text writes in capitals, nor one in the pu
     revision: empty.revision,
   });
   expect(await remove(person)).toMatchObject({ dryRun: false });
+});
+
+it("finds uppercase file ids in tasks, comments and timeline entries", async () => {
+  const file = await upload();
+  const body = `See /api/v1/files/${file.id.toUpperCase()} here`;
+  const task = await callOp(as(owner), "task.create", {
+    title: "Sketch",
+    project: "open",
+    body,
+  });
+  await callOp(as(owner), "comment.add", { id: task.num, text: body });
+  await callOp(as(owner), "timeline.add", {
+    title: "Sketch ready",
+    project: "open",
+    body,
+  });
+  await expect(
+    callOp(as(owner), "file.delete", { id: file.id }),
+  ).rejects.toMatchObject({
+    code: "conflict",
+    message: expect.stringMatching(
+      /1 tasks .*1 comments .*1 timeline entries /,
+    ),
+  });
+});
+
+async function chatAttachment(sender: Actor, recipient: Actor) {
+  const file = await upload(person);
+  const [message] = await database.db
+    .insert(s.relayMessage)
+    .values({
+      senderId: sender.id,
+      recipientId: recipient.id,
+      channel: `dm:${[sender.id, recipient.id].sort().join(":")}`,
+      body: `Private sketch /api/v1/files/${file.id.toUpperCase()}`,
+    })
+    .returning();
+  return { file, message };
+}
+
+it("gives the uploader the same refusal inside and outside the chat", async () => {
+  for (const [sender, recipient] of [
+    [person, pip],
+    [owner, bee],
+  ]) {
+    const { file } = await chatAttachment(sender, recipient);
+    for (const dryRun of [true, false])
+      await expect(
+        callOp(as(person), "file.delete", { id: file.id, dryRun }),
+      ).rejects.toMatchObject({
+        code: "conflict",
+        message: "This attachment is still used somewhere.",
+        hint: "Ask a workspace owner to remove it.",
+      });
+  }
+});
+
+it("lets an owner delete a chat attachment without revealing the conversation", async () => {
+  const { file, message } = await chatAttachment(person, pip);
+  const remove = (dryRun: boolean) =>
+    callOp(as(owner), "file.delete", { id: file.id, dryRun });
+  await page("chat-sketch", file.text);
+  await expect(remove(false)).rejects.toMatchObject({
+    code: "conflict",
+    message: expect.stringContaining("1 documents (chat-sketch)"),
+  });
+  await callOp(as(owner), "doc.update", {
+    slug: "chat-sketch",
+    bodyMd: "Gone",
+  });
+  for (const dryRun of [true, false]) {
+    const result = await remove(dryRun);
+    expect(result.irreversible).toEqual([
+      "Chat messages keep their link, but it stops working.",
+    ]);
+    const output = JSON.stringify(result);
+    expect(output).not.toContain(message.id);
+    expect(output).not.toContain(message.channel);
+    expect(output).not.toContain("Private sketch");
+  }
+  expect(await readers(file.id)).toEqual([]);
+  expect(
+    await database.db.query.relayMessage.findFirst({
+      where: eq(s.relayMessage.id, message.id),
+    }),
+  ).toEqual(message);
 });
 
 it("does not delete a file that a draft uses, also one the uploader cannot read", async () => {
@@ -314,15 +408,36 @@ it("leaves a page with an open draft alone in the nightly upkeep", async () => {
   const [proposal] = await database.db.query.docSuggestion.findMany({
     where: eq(s.docSuggestion.mergeDocId, offered.id),
   });
-  await save(offered, "Newest prices");
+  const draft = await save(offered, "Newest prices");
+  await expect(
+    callOp(as(owner), "suggestion.apply", { id: proposal.id }),
+  ).rejects.toMatchObject({
+    code: "conflict",
+    message: expect.stringContaining(
+      "Publishing the draft voids this proposal",
+    ),
+  });
+  await callOp(as(owner), "draft.publish", {
+    ...offered,
+    revision: draft.revision,
+  });
+  await save(offered, "Still editing");
   await expect(
     callOp(as(owner), "suggestion.apply", { id: proposal.id }),
   ).rejects.toMatchObject({
     code: "conflict",
     message:
-      "The duplicate page has an unpublished draft. Discard it to accept this merge. If you publish it, this proposal is void: dismiss it and ask for a new one.",
+      "The duplicate page changed after this merge proposal was filed. This proposal is void. Dismiss it, copy what you want to keep to the other page by hand, then archive the duplicate.",
   });
-  expect(await pageRow(offered.id)).toMatchObject({ archivedAt: null });
+  await callOp(as(owner), "suggestion.dismiss", { id: proposal.id });
+  await callOp(as(owner), "doc.update", {
+    slug: "price-list",
+    bodyMd: "Newest prices",
+  });
+  await callOp(as(owner), "doc.archive", { slug: "price-lists" });
+  expect((await callOp(as(owner), "draft.get", offered)).draft?.text).toBe(
+    "Still editing",
+  );
 });
 
 it("does not let an agent's page expire while a person writes on it", async () => {
@@ -428,6 +543,35 @@ it("names the draft before a deletion, and undo brings back the published text o
   ).not.toContain(secret);
 });
 
+it.each([false, true])(
+  "keeps a draft when a comment also blocks undoing creation (published: %s)",
+  async (published) => {
+    const task = await callOp(as(owner), "task.create", {
+      title: "Check notes",
+      project: "open",
+    });
+    const target = { kind: "task" as const, id: task.id };
+    const [created] = await callOp(as(owner), "history.list", {
+      entityId: task.id,
+    });
+    const undo = () => callOp(as(owner), "history.revert", { id: created.id });
+    if (published) {
+      const { revision } = await save(target, "First description");
+      await callOp(as(owner), "draft.publish", { ...target, revision });
+    }
+    await save(target, "Unfinished");
+    await callOp(as(owner), "comment.add", { id: task.num, text: "Keep this" });
+    await expect(undo()).rejects.toMatchObject({
+      code: "conflict",
+      hint: "Move the task to the trash. Its unpublished draft will stay with it.",
+    });
+    await callOp(as(owner), "task.status", { id: task.num, status: "trash" });
+    expect((await callOp(as(owner), "draft.get", target)).draft?.text).toBe(
+      "Unfinished",
+    );
+  },
+);
+
 it("keeps the draft when a task's creation is undone or its agent drops it", async () => {
   await access("edit");
   const task = await callOp(as(bee), "task.create", {
@@ -455,7 +599,7 @@ it("keeps the draft when a task's creation is undone or its agent drops it", asy
   ).rejects.toMatchObject({
     code: "conflict",
     message: `Z-${task.num} has an unpublished draft, which undo would delete.`,
-    hint: expect.stringContaining("move the task to the trash instead"),
+    hint: expect.stringContaining("Move the task to the trash"),
   });
   await callOp(as(owner), "draft.discard", {
     ...description,

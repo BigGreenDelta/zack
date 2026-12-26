@@ -1,10 +1,11 @@
 import type { Editor, EditorEvents } from "@tiptap/core";
-import { Plugin, PluginKey } from "@tiptap/pm/state";
+import { Plugin, PluginKey, TextSelection } from "@tiptap/pm/state";
 import { AddMarkStep, ReplaceStep } from "@tiptap/pm/transform";
 import { storedDocument } from "../markdown/document";
 import { parseMarkdown } from "../wiki/editor/extensions";
 import {
   atCursor,
+  blocks,
   locate,
   mapBlock,
   preserves,
@@ -42,6 +43,7 @@ export function connect(
   let positions = new Map<string, Position>();
   let index: number | null = null;
   let anchor: Anchor | null = null;
+  let cursorDoc = editor.state.doc;
   let until = 0;
   let grace = 0;
   let sequence = 0;
@@ -58,7 +60,7 @@ export function connect(
       index === null
         ? null
         : {
-            anchor,
+            anchor: editor.state.doc === cursorDoc ? anchor : null,
             typing: Math.max(0, until - last),
           };
     void fetch("/api/v1/editing", {
@@ -82,7 +84,13 @@ export function connect(
         continue;
       }
       const prev = positions.get(id);
-      if (!prev || prev.index !== anchor.index || prev.expires <= now) continue;
+      if (
+        !prev ||
+        prev.index !== anchor.index ||
+        prev.expires <= now ||
+        blocks(doc)[prev.index]?.pos !== prev.pos
+      )
+        continue;
       if (anchor.version === saved.version && prev.expires === Infinity)
         continue;
       prev.expires = Math.min(prev.expires, now + 2000);
@@ -91,13 +99,19 @@ export function connect(
     positions = next;
   }
 
-  function locations(now: number) {
+  function locations(now: number, doc = editor.state.doc) {
     return peers.map((peer) => {
       const last = positions.get(peer.id);
-      const pos = last && last.expires > now ? last.pos : null;
+      const pos =
+        last && last.expires > now && blocks(doc)[last.index]?.pos === last.pos
+          ? last.pos
+          : null;
       const typing = peer.typing > now;
       const previous = displayed.get(peer.id);
-      const mine = peer.anchor?.index === index && Math.max(grace, until) > now;
+      const mine =
+        anchor !== null &&
+        peer.anchor?.index === anchor.index &&
+        Math.max(grace, until) > now;
       return {
         id: peer.id,
         pos,
@@ -140,17 +154,18 @@ export function connect(
       document.hasFocus() && !document.hidden && editor.view.hasFocus()
         ? selection.$head.index(0)
         : null;
-    const moved = here !== index;
+    const next = here === null ? null : atCursor(doc, saved, here);
+    const moved = next && anchor ? next.index !== anchor.index : here !== index;
     const wasTyping = until > Date.now();
     if (moved) grace = until = 0;
     index = here;
     if (typed && here !== null) until = Date.now() + typingMs;
-    const next = here === null ? null : atCursor(doc, saved, here);
     const update =
       moved ||
       next?.version !== anchor?.version ||
       next?.index !== anchor?.index;
     anchor = next;
+    cursorDoc = doc;
     if (update || (typed && !wasTyping)) send();
     else if (typed && here !== null) {
       clearTimeout(trailing);
@@ -175,10 +190,7 @@ export function connect(
       if (!change.docChanged) continue;
       for (const [id, previous] of positions) {
         const pos = mapBlock(change, previous.pos);
-        if (
-          pos === null ||
-          change.doc.resolve(pos).index(0) !== previous.index
-        ) {
+        if (pos === null || blocks(change.doc)[previous.index]?.pos !== pos) {
           positions.delete(id);
           continue;
         }
@@ -211,7 +223,8 @@ export function connect(
     }));
     // Both cursors were already here when the first keystroke arrived.
     // Give the other typist a second to start, once per typing interval.
-    const besideMe = (p: Peer) => p.typing > now && p.anchor?.index === index;
+    const besideMe = (p: Peer) =>
+      p.typing > now && anchor !== null && p.anchor?.index === anchor.index;
     if (incoming.some(besideMe) && !peers.some(besideMe)) grace = now + 1000;
     peers = incoming;
     render();
@@ -235,9 +248,10 @@ export function connect(
         source = undefined;
         listen();
       },
-      delay + Math.random() * 250,
+      // Spread tabs sharing one rate limit across the whole backoff window.
+      delay * (1 + Math.random()),
     );
-    delay = Math.min(delay * 2, 30_000);
+    delay = Math.min(delay * 2, 15_000);
   }
   function disconnect() {
     clearTimeout(retry);
@@ -291,6 +305,42 @@ export function connect(
   editor.registerPlugin(
     new Plugin({
       key,
+      // Replacing the locked paragraph while dropping an empty line can
+      // map the cursor into its neighbour. Keep blocked keys in the lock.
+      appendTransaction(transactions, before, after) {
+        const { selection } = before;
+        if (
+          !(selection instanceof TextSelection) ||
+          selection.$cursor?.depth !== 1 ||
+          !transactions.some(remote) ||
+          transactions.some((tr) => tr.selectionSet)
+        )
+          return;
+        const cursor = selection.$cursor;
+        const start = cursor.before(1);
+        if (
+          !locations(Date.now(), before.doc).some(
+            (p) => p.locked && p.pos === start,
+          )
+        )
+          return;
+        const old = blocks(before.doc);
+        const index = old.findIndex((block) => block.pos === start);
+        const live = blocks(after.doc);
+        const target = live[index];
+        if (
+          !target ||
+          target.editorIndex === after.selection.$head.index(0) ||
+          !target.node.sameMarkup(cursor.parent) ||
+          old.length !== live.length ||
+          old.some(({ node }, i) => i !== index && !node.eq(live[i].node))
+        )
+          return;
+        const offset = Math.min(cursor.parentOffset, target.node.content.size);
+        return after.tr.setSelection(
+          TextSelection.create(after.doc, target.pos + 1 + offset),
+        );
+      },
       props: {
         handleDOMEvents: {
           // TaskItem toggles its own checkbox before dispatching the edit.
@@ -306,6 +356,7 @@ export function connect(
                 view.nodeDOM(pos)?.contains(input)
               ) {
                 event.preventDefault();
+                refused();
                 return true;
               }
             }
@@ -315,7 +366,9 @@ export function connect(
       },
       filterTransaction(tr) {
         if (!tr.docChanged || remote(tr)) return true;
-        const allowed = locations(Date.now()).every(
+        // Appended transactions can already see a shorter document while
+        // the editor is still dispatching the replacement to listeners.
+        const allowed = locations(Date.now(), tr.before).every(
           ({ locked, pos }) => !locked || pos === null || preserves(tr, pos),
         );
         if (allowed) return true;

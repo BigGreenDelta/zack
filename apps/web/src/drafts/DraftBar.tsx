@@ -4,10 +4,12 @@ import { errorText, op } from "../lib/api";
 import { useActors, useMe } from "../shell/data";
 import { Button } from "../ui/Button";
 import { Dialog } from "../ui/Dialog";
+import { Textarea } from "../ui/Input";
 import { IconAgent, IconMore, IconTrash } from "../ui/icons";
 import { Menu } from "../ui/Menu";
 import { toast, undoToast } from "../ui/Toast";
 import { Field } from "../wiki/SuggestionDiff";
+import { publishShortcut } from "./shortcut";
 import type { Snapshot, useDraft } from "./useDraft";
 
 type State = ReturnType<typeof useDraft>["draft"];
@@ -26,12 +28,12 @@ export function DraftBar({
   const { byId, agents } = useActors();
   const me = useMe();
   const own = agents.filter((agent) => agent.ownerId === me.id);
-  const [inviting, setInviting] = useState<string | null>(null);
-  const { target, snapshot, refresh, remember, settle, current, editor } =
-    state;
+  const [inviting, setInviting] = useState<Snapshot | null>(null);
+  const { target, snapshot, refresh, remember, current, editor } = state;
   const draft = snapshot?.draft;
   const [compare, setCompare] = useState<Snapshot | null>(null);
   const [discarding, setDiscarding] = useState<Draft | null>(null);
+  const [recovery, setRecovery] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const running = useRef(false);
   const slot = useRef<HTMLDivElement>(null);
@@ -44,8 +46,8 @@ export function DraftBar({
     refresh();
     toast.error(errorText(error));
   };
-  const run = async (action: () => Promise<void>) => {
-    if (disabled || running.current) return;
+  const run = async (action: () => Promise<void>, editing = true) => {
+    if ((editing && disabled) || running.current) return;
     running.current = true;
     setBusy(true);
     try {
@@ -56,6 +58,11 @@ export function DraftBar({
       running.current = false;
       setBusy(false);
     }
+  };
+  const settle = async () => {
+    if (await state.settle()) return true;
+    toast.error(t("publish.notReady"));
+    return false;
   };
   const publish = () =>
     run(async () => {
@@ -74,12 +81,7 @@ export function DraftBar({
     const root = slot.current?.parentElement;
     if (!root) return;
     const key = (event: KeyboardEvent) => {
-      if (
-        event.key !== "Enter" ||
-        !(event.ctrlKey || event.metaKey) ||
-        event.isComposing
-      )
-        return;
+      if (!publishShortcut(event, editor?.view.dom)) return;
       event.preventDefault();
       event.stopPropagation();
       if (!event.repeat) void publish();
@@ -121,15 +123,19 @@ export function DraftBar({
         void op("draft.save", {
           ...target,
           text,
-          replaces: published,
+          replaces: discarding.base,
+          restoreClash: discarding.clash,
           revision: null,
           firstPublication,
         })
           .then((answer) => {
             refresh();
-            if (answer.status === "clash") toast.error(t("publish.changed"));
+            if (answer.status === "clash") setRecovery(text);
           })
-          .catch(fail);
+          .catch((error) => {
+            setRecovery(text);
+            fail(error);
+          });
       });
     });
   const keep = () =>
@@ -148,18 +154,44 @@ export function DraftBar({
       remember(resolved);
       if (next.status !== "clash") state.reconcile(resolved, submitted);
     });
-  const invite = (agent: string) =>
+  const helpers = () =>
     run(async () => {
-      if (!inviting) return;
+      const next = await op("draft.get", { ...target, helpers: true });
+      if (!next.draft || next.draft.id !== draft?.id) {
+        refresh();
+        toast.error(t("publish.changed"));
+        return;
+      }
+      setInviting(next);
+    }, false);
+  const invite = (agent: string, revoke: boolean) =>
+    run(async () => {
+      if (!inviting?.draft) return;
       setInviting(null);
-      await op("draft.ask", { ...target, revision: inviting, agent });
-      toast(t("publish.invited", { agent }));
-    });
+      await op("draft.ask", {
+        ...target,
+        revision: inviting.draft.revision,
+        draftId: inviting.draft.id,
+        agent,
+        revoke,
+      });
+      toast(
+        revoke
+          ? t("publish.removed", { agent })
+          : t("publish.invited", { agent }),
+      );
+    }, false);
   const status =
     draft &&
     t(target.kind === "task" ? "publish.textStatus" : "publish.status", {
       names: names(draft),
-      time: format.clock(draft.since),
+      time:
+        format.dayMonthYear(draft.since) === format.dayMonthYear(Date.now())
+          ? format.clock(draft.since)
+          : format.date(draft.since, {
+              dateStyle: "medium",
+              timeStyle: "short",
+            }),
     });
   const off = busy || disabled || !editor;
   return (
@@ -207,12 +239,8 @@ export function DraftBar({
                     {
                       label: t("publish.help"),
                       icon: <IconAgent size={14} />,
-                      disabled: off || draft.clash,
-                      onSelect: () =>
-                        void run(async () => {
-                          if (await settle())
-                            setInviting(current()?.draft?.revision ?? null);
-                        }),
+                      disabled: busy,
+                      onSelect: helpers,
                     },
                   ]}
                 />
@@ -265,6 +293,19 @@ export function DraftBar({
           {t("publish.clash")}
         </p>
       )}
+      {recovery !== null && (
+        <div className="pointer-events-auto grid max-h-[50vh] gap-2 overflow-auto bg-bg p-3 text-meta">
+          <p role="alert">{t("publish.recover")}</p>
+          <Textarea
+            readOnly
+            value={recovery}
+            aria-label={t("publish.recover")}
+          />
+          <Button onClick={() => setRecovery(null)}>
+            {t("publish.discard")}
+          </Button>
+        </div>
+      )}
       <Dialog
         open={!!inviting}
         onOpenChange={() => setInviting(null)}
@@ -272,13 +313,14 @@ export function DraftBar({
         description={t("publish.access")}
       >
         <div className="grid gap-2 overflow-y-auto px-6 pt-4 pb-6">
-          {own.map((agent) => (
+          {!inviting?.helpers?.length && <p>{t("publish.noHelpers")}</p>}
+          {inviting?.helpers?.map(({ handle, invited }) => (
             <Button
-              key={agent.id}
-              disabled={off}
-              onClick={() => invite(agent.handle)}
+              key={handle}
+              disabled={busy}
+              onClick={() => invite(handle, invited)}
             >
-              @{agent.handle}
+              {invited ? t("publish.remove", { agent: handle }) : `@${handle}`}
             </Button>
           ))}
         </div>

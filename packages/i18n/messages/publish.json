@@ -5,12 +5,24 @@
     "de": "Hilfe bei diesem Entwurf"
   },
   "publish.access": {
-    "en": "Choose your agent, then ask it to read this revision with draftHelp=true. It needs Edit. Access ends at the next change.",
-    "de": "Wähle deinen Agent aus und bitte ihn, diese Fassung mit draftHelp=true zu lesen. Er braucht Bearbeitungsrechte. Der Zugriff endet mit der nächsten Änderung."
+    "en": "Which agent should help? It can read this draft until you publish it. Then tell it what you need, for example: Help me with the draft of this page. Access lasts at most 24 hours.",
+    "de": "Welcher Agent soll helfen? Er kann diesen Entwurf lesen, bis du ihn veröffentlichst. Sag ihm dann, was du brauchst, zum Beispiel: Hilf mir mit dem Entwurf dieser Seite. Der Zugriff gilt höchstens 24 Stunden."
   },
   "publish.invited": {
-    "en": "Ask @{agent} to read this draft with draftHelp=true.",
-    "de": "Bitte @{agent}, diesen Entwurf mit draftHelp=true zu lesen."
+    "en": "@{agent} can read this draft now. Tell it what you need.",
+    "de": "@{agent} kann diesen Entwurf jetzt lesen. Sag ihm, was du brauchst."
+  },
+  "publish.noHelpers": {
+    "en": "None of your agents has Edit access here.",
+    "de": "Keiner deiner Agenten hat hier Bearbeitungsrechte."
+  },
+  "publish.remove": {
+    "en": "Remove access for @{agent}",
+    "de": "Zugriff für @{agent} entziehen"
+  },
+  "publish.removed": {
+    "en": "@{agent} can no longer read this draft.",
+    "de": "@{agent} kann diesen Entwurf nicht mehr lesen."
   },
   "publish.rulesVersion": {
     "en": "Agents still get the version from {date}.",
@@ -35,6 +47,18 @@
   "publish.empty": {
     "en": "No text has been published yet.",
     "de": "Noch kein Text veröffentlicht."
+  },
+  "publish.notReady": {
+    "en": "The draft still has unsaved changes. Try again after saving.",
+    "de": "Der Entwurf hat noch ungespeicherte Änderungen. Versuche es nach dem Speichern erneut."
+  },
+  "publish.restored": {
+    "en": "The restored version is published. You are still editing the draft.",
+    "de": "Die wiederhergestellte Version ist veröffentlicht. Du bearbeitest weiterhin den Entwurf."
+  },
+  "publish.recover": {
+    "en": "Could not restore the draft. Copy the discarded text here.",
+    "de": "Der Entwurf konnte nicht wiederhergestellt werden. Kopiere hier den verworfenen Text."
   },
   "publish.revoked": {
     "en": "Edit access ended. Copy your unsaved text before leaving.",

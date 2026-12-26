@@ -1,10 +1,11 @@
 import type { Editor } from "@tiptap/core";
 import {
   type RefObject,
+  useCallback,
   useEffect,
   useLayoutEffect,
   useRef,
-  useState,
+  useSyncExternalStore,
 } from "react";
 import { useT } from "../i18n";
 import { useActors } from "../shell/data";
@@ -12,6 +13,7 @@ import { Avatar, type AvatarActor } from "../ui/Avatar";
 import { cx } from "../ui/cx";
 import { IconBlock } from "../ui/icons";
 import { toast } from "../ui/Toast";
+import { blockAt } from "./blocks";
 import { connect, type Location, type Text } from "./connect";
 
 type Props = {
@@ -29,23 +31,33 @@ export function EditingPeers({ editor, kind, id, base, onDraft }: Props) {
   const { byId } = useActors();
   const origin = useRef<HTMLDivElement>(null);
   const session = useRef<ReturnType<typeof connect> | null>(null);
-  const [people, show] = useState<Location[]>([]);
-  useEffect(() => {
-    const stream = connect(
-      editor,
-      kind,
-      id,
-      () => base.current,
-      show,
-      () => toast(t("editing.locked")),
-      onDraft,
-    );
-    session.current = stream;
-    return () => {
-      session.current = null;
-      stream.close();
-    };
-  }, [editor, kind, id, base, t, onDraft]);
+  // ProseMirror updates its DOM synchronously. A deferred state update can
+  // leave badges pointing at the previous document for a frame.
+  const current = useRef<Location[]>([]);
+  const subscribe = useCallback(
+    (notify: () => void) => {
+      const stream = connect(
+        editor,
+        kind,
+        id,
+        () => base.current,
+        (next) => {
+          current.current = next;
+          notify();
+        },
+        () => toast(t("editing.locked")),
+        onDraft,
+      );
+      session.current = stream;
+      return () => {
+        session.current = null;
+        stream.close();
+      };
+    },
+    [editor, kind, id, base, t, onDraft],
+  );
+  const snapshot = () => current.current;
+  const people = useSyncExternalStore(subscribe, snapshot, snapshot);
   useEffect(() => {
     const frame = requestAnimationFrame(() => session.current?.saved());
     return () => cancelAnimationFrame(frame);
@@ -83,7 +95,9 @@ export function EditingPeers({ editor, kind, id, base, onDraft }: Props) {
       const touch = matchMedia("(pointer: coarse)").matches;
       for (const badge of root.querySelectorAll<HTMLElement>("[data-block]")) {
         const pos = Number(badge.dataset.block);
-        const node = pos < 0 ? null : editor.view.nodeDOM(pos);
+        const node = blockAt(editor.state.doc, pos)
+          ? editor.view.nodeDOM(pos)
+          : null;
         if (!(node instanceof HTMLElement)) {
           badge.style.cssText = "top: 4px; left: 0";
           continue;

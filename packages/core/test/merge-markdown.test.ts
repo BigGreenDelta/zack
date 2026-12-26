@@ -23,6 +23,14 @@ describe("mergeMarkdown", () => {
     ["\na|b", "\na|B", "\nA|b", "\nA|B"],
     ["a|b", "A|b\n", "a|B\n\n", null],
     ["a|b|c", "A|B|c", "a|B|C", "A|B|C"],
+    ["a|b|c", "a|&nbsp;|b|c", "a|b|&nbsp;|c", "a|&nbsp;|b|&nbsp;|c"],
+    [
+      "a|&nbsp;|b|c",
+      "a|&nbsp;|B|c",
+      "a|&nbsp;|b|&nbsp;|c",
+      "a|&nbsp;|B|&nbsp;|c",
+    ],
+    ["a|&nbsp;|b", "a|&nbsp;|mine", "a|&nbsp;|theirs", null],
     ["a|a", "A|a", "a|B", null],
     ["a|b", "b|a", "a|B", null],
     ["a|b", "a|x|y|b", "a|y|z|b", null],
@@ -33,8 +41,41 @@ describe("mergeMarkdown", () => {
     ["- a\n- b", "- A\n- b", "- a\n- B", "- A\n- B"],
     ["a|b", "a|b|- one\n- ", "A|b", "A|b|- one\n- "],
     ["a|- b", "A|- b", "a|- b ", "A|- b "],
+    ["- a\n- b|end", "- a\n- b\n-|end", "- A\n- b|end", "- A\n- b\n-|end"],
+    ["- a\n- b |end", "- a\n- b x|end", "- A\n- b|end", "- A\n- b x|end"],
+    [
+      "- [ ] a|end",
+      "- [ ] a\n- [ ] |end",
+      "- [x] a|end",
+      "- [x] a\n- [ ] |end",
+    ],
     ["1. a\n2. b", "1. A\n2. b", "1. a\n2. B", "1. A\n2. B"],
     ["- a\n  - b", "- A\n  - b", "- a\n  - B", null],
+    [
+      "- a\n- Mid\n- c",
+      "- A\n- Mid\n- c",
+      "- a\n- Mid\\\n\n- c",
+      "- A\n- Mid\\\n\n- c",
+    ],
+    [
+      "- a\n- Mid\n- c",
+      "- A\n- Mid\n- c",
+      "- a\n- Mid\\\ntyped\n- c",
+      "- A\n- Mid\\\ntyped\n- c",
+    ],
+    [
+      "- a\n- b\n  - c",
+      "- A\n- b\n  - c",
+      "- a\n- b\n  - C",
+      "- A\n- b\n  - C",
+    ],
+    ["- a|end", "- a\n- typed|end", "- a|new|end", "- a\n- typed|new|end"],
+    [
+      "first|- one\n- two",
+      "first added|- new|- one\n- two",
+      "first|- one\n- changed",
+      "first added|- new|- one\n- changed",
+    ],
   ])("%s with %s and %s", (base, mine, theirs, want) => {
     const read = (s: string) => join(s.split("|"));
     expect(mergeMarkdown(read(base), read(mine), read(theirs))).toBe(
@@ -55,6 +96,23 @@ describe("mergeMarkdown", () => {
       const read = (s: string) => join(s.split("|"));
       expect(mergeMarkdown(read(base), read(mine), read(theirs), true)).toBe(
         read(want),
+      );
+    },
+  );
+
+  it.each(["- ", "-", "- [ ] ", "2. "])(
+    "lets two writers open and then fill separate empty items (%s)",
+    (marker) => {
+      const first = marker === "2. " ? "1. " : `${marker.trimEnd()} `;
+      const page = (left = "", right = "") =>
+        join([`${first}one${left}`, "Other", `${first}two${right}`]);
+      const empty = `\n${marker}`;
+      const both = page(empty, empty);
+      expect(mergeMarkdown(page(), page(empty), page("", empty))).toBe(both);
+      const left = `\n${marker.trimEnd()} left`;
+      const right = `\n${marker.trimEnd()} right`;
+      expect(mergeMarkdown(both, page(left, empty), page(empty, right))).toBe(
+        page(left, right),
       );
     },
   );

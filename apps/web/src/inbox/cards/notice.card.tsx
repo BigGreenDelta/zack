@@ -11,7 +11,7 @@ import { openSettingsAt } from "../../settings/settings-place";
 import { useOpenTask } from "../../shell/shell-state";
 import { useTaskActions } from "../../tasks/actions";
 import { toast } from "../../ui/Toast";
-import { docsQuery } from "../../wiki/all-pages";
+import { draftPage } from "../../wiki/all-pages";
 import type { Card, CardType } from "../contract";
 import type { InboxItem } from "../model";
 
@@ -42,13 +42,9 @@ function useCards(items: InboxItem[]): Card[] {
     const openDraft = async () => {
       if (item.task != null) return openTask(item.task);
       const id = item.meta?.docId;
-      if (!id) return openSettingsAt("agent-rules");
+      if (typeof id !== "string" || !id) return openSettingsAt("agent-rules");
       try {
-        const { pages } = await client.fetchQuery({
-          ...docsQuery,
-          staleTime: 0,
-        });
-        const page = pages.find((row) => row.id === id);
+        const page = await draftPage(client, id);
         if (page)
           await navigate({ to: "/wiki/$slug", params: { slug: page.slug } });
         else toast.error(t("publish.missing"));

@@ -1,5 +1,6 @@
 import { getSchema, type JSONContent } from "@tiptap/core";
 import { renderToHTMLString } from "@tiptap/static-renderer/pm/html-string";
+import { mergeMarkdown } from "@zack/core/merge-markdown";
 import { describe, expect, it } from "vitest";
 import { escapeText } from "./editor/escape";
 import {
@@ -48,6 +49,7 @@ const canonical = {
   ].join("\n\n"),
   details:
     "<details>\n<summary>Mehr *dazu*</summary>\n\nInhalt mit **fett**\n\n- Punkt\n\n</details>",
+  detailsBreak: "<details>\n<summary>More</summary>\n\nEnd<br>\n\n</details>",
   nestedDetails:
     "<details>\n<summary>Außen</summary>\n\n<details>\n<summary>Innen</summary>\n\nTief\n\n</details>\n\n</details>",
   code: "```ts\nconst answer = 2 * 21; // a_b <tag> & `tick`\n```",
@@ -194,6 +196,12 @@ describe("wiki markdown: an edit rewrites only the blocks it touched", () => {
     const doc = parseMarkdown(agent);
     doc.content?.push({ type: "paragraph" });
     expect(writeBack(agent, doc)).toBe(agent);
+  });
+
+  it("keeps an empty task in a list before another paragraph", () => {
+    const original = "Top\n\n- [ ] first\n- [ ] \n\nEnd";
+    const edited = original.replace("End", "Last");
+    expect(writeBack(original, parseMarkdown(edited))).toBe(edited);
   });
 
   it("keeps a space typed at the end of someone else's list", () => {
@@ -382,4 +390,35 @@ describe("what a page may load or open", () => {
       expect(allowedHref(href)).toBe(false);
     expect(html("[klick](javascript:alert(1))")).not.toContain("javascript:");
   });
+});
+
+it.each([
+  "Top\n\n- a\n- Mid\\\n\n- c\n\nEnd",
+  "Top\n\n&nbsp;\n\n- a\n- Mid\n\nEnd",
+])(
+  "retains another writer's raw markers while editing an item in %s",
+  (original) => {
+    const edited = original.replace("- a", "- a fern");
+    const normalized = serializeMarkdown(parseMarkdown(original));
+    expect(writeBack(original, parseMarkdown(edited), normalized)).toBe(edited);
+  },
+);
+
+it("can serialize an unfinished numbered item before the next item", () => {
+  const original = "1. first\n2. middle\n3. \n4. last";
+  expect(roundTrip(original)).toBe(original);
+});
+
+it("still drops the editor's trailing empty line when preserving raw blocks", () => {
+  const original = "Top\n\nEnd\n\n&nbsp;";
+  const edited = parseMarkdown(original.replace("Top", "First"));
+  expect(writeBack(original, edited, roundTrip(original))).toBe("First\n\nEnd");
+});
+
+it("keeps the other writer's list intact when starting a new one", () => {
+  const base = "&nbsp;\n\n- First \n\nNotes";
+  const edited = parseMarkdown(`${base}\n\n&nbsp;\n\n- Second`);
+  const mine = writeBack(base, edited, roundTrip(base));
+  const theirs = "- First continued\n\nNotes";
+  expect(mergeMarkdown(base, mine, theirs)).toBe(`${theirs}\n\n- Second`);
 });
