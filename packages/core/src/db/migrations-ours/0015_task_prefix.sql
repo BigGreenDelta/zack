@@ -23,15 +23,17 @@ ALTER TABLE "ours_project_prefix" ADD CONSTRAINT "ours_project_prefix_project_id
 CREATE UNIQUE INDEX "ours_number_once" ON "ours_task_number" USING btree ("project_id","number");
 --> statement-breakpoint
 -- Invoker rights for reads: an invisible parent cannot supply a display prefix.
+-- Undo can briefly form a cycle before the hierarchy check rejects the move.
 CREATE FUNCTION ours_prefix_owner(start_at uuid) RETURNS uuid
 LANGUAGE sql STABLE AS $$
   WITH RECURSIVE chain AS (
-    SELECT id, parent_id, 0 AS depth FROM project WHERE id = start_at
+    SELECT id, parent_id, ARRAY[id] AS path FROM project WHERE id = start_at
     UNION ALL
-    SELECT p.id, p.parent_id, c.depth + 1 FROM project p JOIN chain c ON p.id = c.parent_id
+    SELECT p.id, p.parent_id, c.path || p.id FROM project p JOIN chain c ON p.id = c.parent_id
+    WHERE NOT p.id = ANY(c.path)
   )
   SELECT c.id FROM chain c JOIN ours_project_prefix f ON f.project_id = c.id
-  ORDER BY c.depth LIMIT 1
+  ORDER BY cardinality(c.path) LIMIT 1
 $$;
 --> statement-breakpoint
 -- A child with its own prefix cuts off inheritance for its entire branch.
@@ -39,7 +41,7 @@ CREATE FUNCTION ours_prefix_tasks(root uuid) RETURNS SETOF uuid
 LANGUAGE sql STABLE AS $$
   WITH RECURSIVE family(id) AS (
     SELECT root
-    UNION ALL
+    UNION
     SELECT p.id FROM project p JOIN family f ON p.parent_id = f.id
     WHERE NOT EXISTS (SELECT FROM ours_project_prefix k WHERE k.project_id = p.id)
   )
