@@ -102,14 +102,19 @@ export function useDraft<Row extends Text>({
         return fields ? { saved: { ...row, snapshot: old.snapshot } } : null;
       const draft = previous?.draft;
       try {
+        const immediate = fields && row.bodyMd !== old.bodyMd;
         const result = await op("draft.save", {
           ...target,
           // The immediate write already rebased the server draft on its ticks.
-          replaces:
-            fields && row.bodyMd !== old.bodyMd
-              ? (mergeMarkdown(old.bodyMd, text(old), row.bodyMd) ?? text(old))
-              : text(old),
-          text: body,
+          replaces: immediate
+            ? (mergeMarkdown(old.bodyMd, text(old), row.bodyMd) ?? text(old))
+            : text(old),
+          // The editor strips trailing newlines. A tick alone should not
+          // leave a draft whose only change is the missing line ending.
+          text:
+            immediate && !draft && row.bodyMd.replace(/\n+$/, "") === body
+              ? row.bodyMd
+              : body,
           revision: draft?.revision ?? null,
           draftId: draft?.id,
         });

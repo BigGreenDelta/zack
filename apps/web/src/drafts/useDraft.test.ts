@@ -85,19 +85,24 @@ it.each(["keep", "publish", "discard"])(
   },
 );
 
-it.each(["", "Private\n\n"])(
-  "saves an adjacent edit against just the published ticks (prefix %j)",
-  async (prefix) => {
+it.each([
+  ["", true],
+  ["Private\n\n", true],
+  ["", false],
+] as const)(
+  "saves only outstanding changes after a tick (prefix %j, adjacent edit %s)",
+  async (prefix, edit) => {
     vi.useFakeTimers();
     vi.stubGlobal("document", new EventTarget());
     vi.stubGlobal("window", new EventTarget());
     refs.index = 0;
-    const published = "- [ ] Backup\n- [ ] Deploy";
+    const published = `- [ ] Backup\n- [ ] Deploy${edit ? "" : "\n"}`;
     const ticked = published.replace("[ ]", "[x]");
     const initial = { bodyMd: published, updatedAt: "2026-01-01" };
     const before = prefix + published + (prefix ? "\n- [ ] Private task" : "");
-    const after = before
-      .replace("Backup", "Backup\n- [ ] Next")
+    const after = (
+      edit ? before.replace("Backup", "Backup\n- [ ] Next") : before
+    )
       .replace("[ ]", "[x]")
       .replace("[ ] Private", "[x] Private");
     query.data = {
