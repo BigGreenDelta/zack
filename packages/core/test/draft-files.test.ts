@@ -230,6 +230,30 @@ it("does not delete a file whose id a text writes in capitals, nor one in the pu
   expect(await remove(person)).toMatchObject({ dryRun: false });
 });
 
+it("finds uppercase file ids in tasks, comments and timeline entries", async () => {
+  const file = await upload();
+  const body = `See /api/v1/files/${file.id.toUpperCase()} here`;
+  const task = await callOp(as(owner), "task.create", {
+    title: "Sketch",
+    project: "open",
+    body,
+  });
+  await callOp(as(owner), "comment.add", { id: task.num, text: body });
+  await callOp(as(owner), "timeline.add", {
+    title: "Sketch ready",
+    project: "open",
+    body,
+  });
+  await expect(
+    callOp(as(owner), "file.delete", { id: file.id }),
+  ).rejects.toMatchObject({
+    code: "conflict",
+    message: expect.stringMatching(
+      /1 tasks .*1 comments .*1 timeline entries /,
+    ),
+  });
+});
+
 it("does not delete a file that a draft uses, also one the uploader cannot read", async () => {
   await access("edit");
   const target = await page("kept-file", "Hello");

@@ -1,4 +1,4 @@
-import { inArray, or, sql } from "drizzle-orm";
+import { inArray, or, type SQLWrapper, sql } from "drizzle-orm";
 import { asServer } from "../acl/identity.ts";
 import type { Db } from "../db/index.ts";
 import * as s from "../db/schema.ts";
@@ -35,6 +35,10 @@ export async function openDrafts(db: Db, ids: string[]) {
   return rows.map(named);
 }
 
+/** Without a trigram index, skip texts without the fixed route before folding the UUID. */
+export const mentionsFile = (body: SQLWrapper, path: string) =>
+  sql`strpos(${body}, '/api/v1/files/') > 0 and strpos(lower(${body}), ${path}) > 0`;
+
 /** The drafts the caller may read that use a file. Others: refuseHiddenUse. */
 export async function draftsWithFile(db: Db, path: string) {
   const rows = await db
@@ -42,7 +46,7 @@ export async function draftsWithFile(db: Db, path: string) {
     .from(d)
     .leftJoin(s.doc, sql`${s.doc.id} = ${d.docId}`)
     .leftJoin(s.task, sql`${s.task.id} = ${d.taskId}`)
-    .where(sql`strpos(lower(${d.text}), ${path}) > 0`);
+    .where(mentionsFile(d.text, path));
   return rows.map(named);
 }
 

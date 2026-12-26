@@ -21,6 +21,7 @@ import {
 import { blocked, counted, Deletion, dryRun } from "./deletion.ts";
 import {
   draftsWithFile,
+  mentionsFile,
   openDrafts,
   planDraftLoss,
   rulesWithFile,
@@ -968,22 +969,23 @@ const fileDelete = defineOp({
     const file = await getFile(ctx, input.id);
     if (file.createdBy !== ctx.actor.id || file.ownerOnly) owner(ctx);
     const path = `/api/v1/files/${file.id}`;
+    const pattern = `%${path}%`;
     const [memos, docs, tasks, comments, timeline, evidence] =
       await Promise.all([
         ctx.db.query.source.findMany({
           where: eq(s.source.voiceFileId, file.id),
         }),
         ctx.db.query.doc.findMany({
-          where: sql`strpos(lower(${s.doc.bodyMd}), ${path}) > 0`,
+          where: mentionsFile(s.doc.bodyMd, path),
         }),
         ctx.db.query.task.findMany({
-          where: sql`strpos(lower(${s.task.body}), ${path}) > 0`,
+          where: sql`lower(coalesce(${s.task.body}, '')) like ${pattern}`,
         }),
         ctx.db.query.comment.findMany({
-          where: sql`strpos(lower(${s.comment.body}), ${path}) > 0`,
+          where: sql`lower(${s.comment.body}) like ${pattern}`,
         }),
         ctx.db.query.timelineEntry.findMany({
-          where: sql`strpos(lower(${s.timelineEntry.body}), ${path}) > 0`,
+          where: mentionsFile(s.timelineEntry.body, path),
         }),
         ctx.db.query.evidence.findMany({
           where: eq(s.evidence.fileId, file.id),
