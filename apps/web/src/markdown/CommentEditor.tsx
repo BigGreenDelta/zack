@@ -234,8 +234,8 @@ export default function CommentEditor({
             {
               label: t("webWiki.bildOderDatei"),
               onSelect: () => {
-                // Cancelling the picker leaves focus where it opened.
-                editor.view.focus();
+                // Restore focus after the menu closes even if no file is chosen.
+                editor.commands.focus();
                 pickFiles(editor, busy);
               },
             },
