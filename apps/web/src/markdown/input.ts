@@ -1,4 +1,31 @@
-import { type AnyExtension, InputRule } from "@tiptap/core";
+import {
+  type AnyExtension,
+  InputRule,
+  type JSONContent,
+  type MarkdownParseHelpers,
+  type MarkdownToken,
+} from "@tiptap/core";
+import type { MarkdownManager } from "@tiptap/markdown";
+import { commentMarked, markdownBlocks } from "@zack/core/markdown-text";
+
+// Tiptap types the injectable Marked instance as the callable singleton.
+export const commentParser = () =>
+  commentMarked() as unknown as MarkdownManager["instance"];
+
+// A URL ending in "__" loses the suffix when written without its brackets.
+export function bareLink(mark: JSONContent, text = "") {
+  if (mark.type !== "link" || mark.attrs?.title || !text) return false;
+  const [block] = markdownBlocks(text);
+  const link = block?.type === "paragraph" && block.tokens?.[0];
+  return (
+    link &&
+    link.type === "link" &&
+    link.raw === text &&
+    link.text === text &&
+    (link.href === mark.attrs?.href ||
+      (text.startsWith("www.") && mark.attrs?.href === `https://${text}`))
+  );
+}
 
 // Wait for a space after __two words__ so identifiers stay literal.
 function guard(rule: InputRule) {
@@ -18,6 +45,32 @@ function guard(rule: InputRule) {
 }
 
 export function commentInput(extension: AnyExtension): AnyExtension {
+  if (extension.name === "markdown")
+    return extension.configure({ marked: commentParser() });
+  if (extension.name === "link")
+    return extension.extend({
+      renderMarkdown(node, helpers, context) {
+        if (bareLink(node, context.meta?.markText))
+          return helpers.renderChildren(node);
+        return this.parent?.(node, helpers, context) ?? "";
+      },
+    });
+  // Keep marked's own table and list tokens. Tiptap otherwise rewrites
+  // pipes in code and can lose inline marks in continued quoted lists.
+  if (extension.name === "table")
+    return extension.extend({ markdownTokenizer: null as never });
+  if (extension.name === "orderedList")
+    return extension.extend({
+      markdownTokenizer: null as never,
+      parseMarkdown(token: MarkdownToken, helpers: MarkdownParseHelpers) {
+        if (!token.ordered) return [];
+        return helpers.createNode(
+          "orderedList",
+          token.start === 1 ? undefined : { start: token.start },
+          helpers.parseChildren(token.items ?? []),
+        );
+      },
+    });
   if (extension.name === "starterKit")
     return extension.extend({
       addExtensions() {
