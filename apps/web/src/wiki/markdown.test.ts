@@ -196,6 +196,19 @@ describe("wiki markdown: an edit rewrites only the blocks it touched", () => {
     expect(writeBack(agent, doc)).toBe(agent);
   });
 
+  it("keeps an empty task in a list before another paragraph", () => {
+    const original = "Top\n\n- [ ] first\n- [ ] \n\nEnd";
+    const edited = original.replace("End", "Last");
+    expect(writeBack(original, parseMarkdown(edited))).toBe(edited);
+  });
+
+  it("keeps a space typed at the end of someone else's list", () => {
+    const original = "Top\n\n- in progress ";
+    expect(writeBack(original, parseMarkdown("New\n\n- in progress"))).toBe(
+      "New\n\n- in progress ",
+    );
+  });
+
   it("drops a deleted block and nothing else", () => {
     const { stored } = edit((blocks) => blocks.splice(2, 1));
     expect(stored).not.toContain("eins");
@@ -375,4 +388,74 @@ describe("what a page may load or open", () => {
       expect(allowedHref(href)).toBe(false);
     expect(html("[klick](javascript:alert(1))")).not.toContain("javascript:");
   });
+});
+
+it.each([
+  "Top\n\n- a\n- Mid\\\n\n- c\n\nEnd",
+  "Top\n\n&nbsp;\n\n- a\n- Mid\n\nEnd",
+])(
+  "retains another writer's raw markers while editing an item in %s",
+  (original) => {
+    const edited = original.replace("- a", "- a fern");
+    const normalized = serializeMarkdown(parseMarkdown(original));
+    expect(writeBack(original, parseMarkdown(edited), normalized)).toBe(edited);
+  },
+);
+
+it("can serialize an unfinished numbered item before the next item", () => {
+  const original = "1. first\n2. middle\n3. \n4. last";
+  expect(roundTrip(original)).toBe(original);
+});
+
+it.each([
+  "Intro\n\n1. &nbsp;\n2. two",
+  "Intro\n\n- &nbsp;\n- two",
+  "- parent\n  - &nbsp;\n  - two",
+  "- &amp;nbsp;\n- two",
+])(
+  "round-trips unfinished items without displaying the marker in %s",
+  (source) => {
+    const doc = parseMarkdown(source);
+    expect(serializeMarkdown(doc)).toBe(source);
+    expect(textOf(doc).includes("&nbsp;")).toBe(source.includes("&amp;"));
+  },
+);
+
+it("keeps the original bullet across an edit and an insertion", () => {
+  const source = "* first\n* last";
+  const edited = parseMarkdown("- changed\n- added\n- last");
+  expect(writeBack(source, edited, roundTrip(source))).toBe(
+    "* changed\n* added\n* last",
+  );
+});
+
+it("retains a stored last line and drops only a new typing line", () => {
+  const original = "Top\n\nEnd\n\n&nbsp;";
+  const edited = parseMarkdown(original.replace("Top", "First"));
+  expect(writeBack(original, edited, roundTrip(original))).toBe(
+    "First\n\nEnd\n\n&nbsp;",
+  );
+  edited.content?.push({ type: "paragraph" });
+  expect(writeBack(original, edited, roundTrip(original))).toBe(
+    "First\n\nEnd\n\n&nbsp;",
+  );
+});
+
+it("does not store a hard break until the next word", () => {
+  const doc = parseMarkdown("One\n\nTwo");
+  for (const node of doc.content ?? [])
+    node.content?.push({ type: "hardBreak" });
+  expect(serializeMarkdown(doc)).toBe("One\n\nTwo");
+  doc.content?.[0].content?.push({ type: "text", text: "more" });
+  expect(serializeMarkdown(doc)).toBe("One\\\nmore\n\nTwo");
+});
+
+it("replays separate changes without rewriting the raw blocks between them", () => {
+  const original = "Title\n=====\n\nOne \n\n&nbsp;\n\n__two__\n\n\n\nThree\n";
+  const edited = parseMarkdown(
+    original.replace("Title", "Heading").replace("Three", "Last"),
+  );
+  expect(writeBack(original, edited, roundTrip(original))).toBe(
+    "# Heading\n\nOne \n\n&nbsp;\n\n__two__\n\n\n\nLast\n",
+  );
 });
