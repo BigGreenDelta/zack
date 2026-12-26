@@ -60,6 +60,9 @@ export function useSharedMarkdown<Row>(options: Options<Row>) {
   const current = useRef(options);
   current.current = options;
   const base = useRef(initial);
+  // A successful write advances the guard, but the editor still contains
+  // the blocks built from the last text actually applied to it.
+  const origin = useRef(options.text(initial));
   const latestDoc = useRef<Editor["state"]["doc"] | null>(null);
   const saved = useRef<string | null>(null);
   // An unfinished marker or trailing space still depends on surrounding
@@ -78,9 +81,9 @@ export function useSharedMarkdown<Row>(options: Options<Row>) {
   const again = useRef(false);
 
   const currentMarkdown = useCallback(() => {
-    const { format, text } = current.current;
+    const { format } = current.current;
     if (format && latestDoc.current)
-      return format.write(text(base.current), latestDoc.current);
+      return format.write(origin.current, latestDoc.current);
     const json = latestDoc.current?.toJSON();
     return json ? serializeMarkdown(json) : null;
   }, []);
@@ -134,6 +137,7 @@ export function useSharedMarkdown<Row>(options: Options<Row>) {
           waiting.current = { row: next, source: previous };
           return;
         }
+        origin.current = merged ?? text(next);
         latestDoc.current = editor.state.doc;
         opened.current =
           open && keepMine ? editor.state.selection.$head.parent : null;
