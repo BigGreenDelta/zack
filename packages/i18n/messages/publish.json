@@ -1,18 +1,45 @@
 {
   "publish.more": { "en": "Draft actions", "de": "Entwurfsaktionen" },
-  "publish.help": { "en": "Help me with this draft", "de": "Hilfe bei diesem Entwurf" },
+  "publish.help": {
+    "en": "Help me with this draft",
+    "de": "Hilfe bei diesem Entwurf"
+  },
   "publish.access": {
     "en": "Choose your agent, then ask it to read this revision with draftHelp=true. It needs Edit. Access ends at the next change.",
     "de": "Wähle deinen Agent aus und bitte ihn, diese Fassung mit draftHelp=true zu lesen. Er braucht Bearbeitungsrechte. Der Zugriff endet mit der nächsten Änderung."
   },
-  "publish.invited": { "en": "Ask @{agent} to read this draft with draftHelp=true.", "de": "Bitte @{agent}, diesen Entwurf mit draftHelp=true zu lesen." },
-  "publish.rulesVersion": { "en": "Agents still get the version from {date}.", "de": "Agents erhalten weiterhin die Fassung vom {date}." },
-  "publish.noRules": { "en": "Agents have no published rules yet.", "de": "Für Agents sind noch keine Regeln veröffentlicht." },
-  "publish.historyTask": { "en": "published the description of {ref}", "de": "hat die Beschreibung von {ref} veröffentlicht" },
-  "publish.historyPage": { "en": "published {title}", "de": "hat {title} veröffentlicht" },
-  "publish.missing": { "en": "This page is no longer available.", "de": "Diese Seite ist nicht mehr verfügbar." },
-  "publish.empty": { "en": "No text has been published yet.", "de": "Noch kein Text veröffentlicht." },
-  "publish.revoked": { "en": "Edit access ended. Copy your unsaved text before leaving.", "de": "Du kannst nicht mehr bearbeiten. Kopiere deinen ungespeicherten Text, bevor du die Seite verlässt." },
+  "publish.invited": {
+    "en": "Ask @{agent} to read this draft with draftHelp=true.",
+    "de": "Bitte @{agent}, diesen Entwurf mit draftHelp=true zu lesen."
+  },
+  "publish.rulesVersion": {
+    "en": "Agents still get the version from {date}.",
+    "de": "Agents erhalten weiterhin die Fassung vom {date}."
+  },
+  "publish.noRules": {
+    "en": "Agents have no published rules yet.",
+    "de": "Für Agents sind noch keine Regeln veröffentlicht."
+  },
+  "publish.historyTask": {
+    "en": "published the description of {ref}",
+    "de": "hat die Beschreibung von {ref} veröffentlicht"
+  },
+  "publish.historyPage": {
+    "en": "published {title}",
+    "de": "hat {title} veröffentlicht"
+  },
+  "publish.missing": {
+    "en": "This page is no longer available.",
+    "de": "Diese Seite ist nicht mehr verfügbar."
+  },
+  "publish.empty": {
+    "en": "No text has been published yet.",
+    "de": "Noch kein Text veröffentlicht."
+  },
+  "publish.revoked": {
+    "en": "Edit access ended. Copy your unsaved text before leaving.",
+    "de": "Du kannst nicht mehr bearbeiten. Kopiere deinen ungespeicherten Text, bevor du die Seite verlässt."
+  },
   "publish.status": {
     "en": "Still in draft: changes by {names} since {time}",
     "de": "Noch im Entwurf: Änderungen von {names} seit {time}"
@@ -22,9 +49,18 @@
   "publish.published": { "en": "Published", "de": "Veröffentlicht" },
   "publish.changes": { "en": "See changes", "de": "Änderungen ansehen" },
   "publish.discard": { "en": "Discard", "de": "Verwerfen" },
-  "publish.confirm": { "en": "Discard changes by {names}?", "de": "Änderungen von {names} verwerfen?" },
+  "publish.confirm": {
+    "en": "Discard changes by {names}?",
+    "de": "Änderungen von {names} verwerfen?"
+  },
   "publish.discarded": { "en": "Draft discarded", "de": "Entwurf verworfen" },
-  "publish.changed": { "en": "The draft changed. Check it again.", "de": "Der Entwurf hat sich geändert. Prüfe ihn erneut." },
-  "publish.clash": { "en": "The published text changed in the same place.", "de": "Der veröffentlichte Text hat sich an derselben Stelle geändert." },
+  "publish.changed": {
+    "en": "The draft changed. Check it again.",
+    "de": "Der Entwurf hat sich geändert. Prüfe ihn erneut."
+  },
+  "publish.clash": {
+    "en": "The published text changed in the same place.",
+    "de": "Der veröffentlichte Text hat sich an derselben Stelle geändert."
+  },
   "publish.keep": { "en": "Keep draft", "de": "Entwurf behalten" }
 }

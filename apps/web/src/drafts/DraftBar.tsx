@@ -134,7 +134,7 @@ export function DraftBar({
     });
   const keep = () =>
     run(async () => {
-      if (!draft?.clash) return;
+      if (!snapshot || !draft?.clash) return;
       const submitted = state.pending();
       const next = await op("draft.save", {
         ...target,
@@ -175,7 +175,7 @@ export function DraftBar({
               <span
                 role="status"
                 className="line-clamp-2 text-text @[600px]:block @[600px]:truncate"
-                title={status}
+                title={status ?? undefined}
               >
                 {status}
               </span>

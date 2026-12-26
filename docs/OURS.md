@@ -225,9 +225,23 @@ What we changed in the author's check. The code is in `packages/core/src/ops/upk
 - A new history entry makes a page due again, also when the page itself did not change.
 - The reason of a correction and the names of its sources are in the language of the workspace.
 
+## Publishing in the browser
+
+People with Edit work on one shared draft in the wiki. Reading alone creates no draft. The bar names the contributors and stays above the text while scrolling.
+
+- Choose **See changes** to compare with the published version.
+- Choose **Publish** or press Ctrl+Enter (Cmd+Enter on Mac). Only publication puts the text in history.
+- **Discard** asks first. Undo restores the text as a new draft by the person who undid the discard.
+- **Draft actions** offers **Help me with this draft** for your own agents. Choose an agent with Edit, then ask it to read the record with `draftHelp=true`. This gives access to one revision. It sends no message to the agent.
+- If the publication changes in the same place, the editor keeps local typing until you choose **Keep draft** or **Discard**. Copy any unsaved additions before leaving if you lose Edit.
+- View keeps the published text and the usual suggestion workflow. On a new page readers see the title and an empty body until publication. Titles save directly. Ticking a uniquely matched published checklist item changes only its check mark. New, renamed or ambiguous items stay in the draft.
+- The sidebar marks drafts for editors through `doc.tree`. A first publication also has a Draft label. The open page refreshes the tree when its marker changes. Other pages refresh through the tree's periodic delta request. A reminder opens the current address by page ID.
+- `apps/web/src/drafts/useDraft.ts` and `DraftBar.tsx` take a target and the shared editor. The editing stream sends an empty `draft` event to editors after a save, discard or publication. The browser reads again on reconnect. The rules editor refreshes every three seconds while open.
+- The native desktop editor still updates the published version directly. Its missing operations are listed in `scripts/parity/open-gaps.json`.
+
 ## Shared drafts on the server
 
-The signed-in app can keep one draft beside a page body, a task description or the workspace's rules for agents. The existing browser still saves directly. Titles and checkbox clicks continue to use the normal update operations. Sending a comment publishes it.
+The signed-in app can keep one draft beside a page body, a task description or the workspace's rules for agents. Sending a comment publishes it.
 
 | Operation | Input and result |
 | --- | --- |
@@ -260,14 +274,15 @@ A text of the workspace owner that every agent reads after the built-in manual. 
 | The text | `ours_agent_rules`, one row |
 | Reading, changing, undoing | `agent.rules` in `packages/core/src/ops/agent-rules.ts` |
 | Heading, and adding it to a text | `packages/core/src/agent-rules.ts` |
-| The screen | `apps/web/src/agent-rules/AgentRules.tsx` |
+| The screen | `apps/web/src/agent-rules/AgentRules.tsx` and `RulesEditor.tsx` |
 | Tests | `packages/core/test/agent-rules.test.ts`, `packages/cli/src/hook-runtime.test.ts` |
 
 - Only the workspace owner changes it, signed in to the browser or the app. This is stricter than for groups: a personal token of the owner is refused too.
 - Agents limited to some projects read it as well. Do not write anything in it that not every agent may know.
 - `prime` returns it as `workspaceRules`, beside `manual` and not in it: hooks that are already installed refuse a manual of more than 6,144 bytes. A CLI from before this change does not show the rules at the start of a session. `zack update` brings them.
 - Claude Code shows a hook's output only up to 10,000 characters. If the manual and the rules are longer together, the hook cuts the rules at the end of a line and points to `zack prime`.
-- Every change is in the history of the workspace owners and can be undone there.
+- The owner edits a shared draft in the Markdown editor. The counter includes the Markdown syntax. The bar publishes up to 4,000 characters.
+- While a draft is open, the settings show the last publication date from the rules history. Only published rules go to agents. Owners can undo publication in history.
 - Saving over a text that somebody changed meanwhile asks first (`replaces` in the operation). Closing the settings with an unsaved text asks too.
 - Control characters are removed when the text is saved, except line breaks and tabs.
 
