@@ -9298,6 +9298,9 @@ pub fn errors_suggestion_resolved_in(l: Lang) -> &'static str { match l { Lang::
 pub fn errors_suggestion_resolved() -> &'static str { errors_suggestion_resolved_in(lang()) }
 pub fn errors_suggestion_stale_in(l: Lang) -> &'static str { match l { Lang::En => "The task has changed in the meantime. The suggestion no longer fits.", Lang::De => "Die Aufgabe wurde inzwischen geändert. Der Vorschlag passt nicht mehr." } }
 pub fn errors_suggestion_stale() -> &'static str { errors_suggestion_stale_in(lang()) }
+#[allow(unused_variables)]
+pub fn errors_task_draft_conflict_in<T0: std::fmt::Display>(l: Lang, v_task: T0) -> String { match l { Lang::En => ["The unpublished text in ".to_string(), v_task.to_string(), " conflicts with the published description. Open the task and resolve the conflict first.".to_string()].concat(), Lang::De => ["Der unveröffentlichte Text in ".to_string(), v_task.to_string(), " steht im Konflikt mit der veröffentlichten Beschreibung. Öffne die Aufgabe und löse zuerst den Konflikt.".to_string()].concat() } }
+pub fn errors_task_draft_conflict<T0: std::fmt::Display>(v_task: T0) -> String { errors_task_draft_conflict_in(lang(), v_task) }
 pub fn errors_task_taken_in(l: Lang) -> &'static str { match l { Lang::En => "Someone else has already taken the task.", Lang::De => "Die Aufgabe hat schon jemand anderes genommen." } }
 pub fn errors_task_taken() -> &'static str { errors_task_taken_in(lang()) }
 pub fn errors_time_after_now_in(l: Lang) -> &'static str { match l { Lang::En => "Start and end must be now or earlier.", Lang::De => "Start und Ende dürfen nicht nach jetzt liegen." } }

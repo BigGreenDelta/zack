@@ -425,6 +425,7 @@ Unter Windows oder ohne Shell lies ${p.origin}/setup.md. Frag nie nach einem Pas
   "errors.sourceRetryOwnerOnly": "Nur der Uploader oder der Workspace-Inhaber kann die Auswertung erneut starten.",
   "errors.suggestionResolved": "Der Vorschlag ist schon erledigt.",
   "errors.suggestionStale": "Die Aufgabe wurde inzwischen geändert. Der Vorschlag passt nicht mehr.",
+  "errors.taskDraftConflict": (p: { task: string | number }) => `Der unveröffentlichte Text in ${p.task} steht im Konflikt mit der veröffentlichten Beschreibung. Öffne die Aufgabe und löse zuerst den Konflikt.`,
   "errors.taskTaken": "Die Aufgabe hat schon jemand anderes genommen.",
   "errors.timeAfterNow": "Start und Ende dürfen nicht nach jetzt liegen.",
   "errors.timeChanged": "Die Leistungen haben sich geändert, seit du sie angesehen hast. Sieh dir die Beträge noch mal an.",

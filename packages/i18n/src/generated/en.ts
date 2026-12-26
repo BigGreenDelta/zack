@@ -425,6 +425,7 @@ On Windows or without a shell, read ${p.origin}/setup.md. Never ask me for a pas
   "errors.sourceRetryOwnerOnly": "Only the uploader or the workspace owner can restart the analysis.",
   "errors.suggestionResolved": "The suggestion is already dealt with.",
   "errors.suggestionStale": "The task has changed in the meantime. The suggestion no longer fits.",
+  "errors.taskDraftConflict": (p: { task: string | number }) => `The unpublished text in ${p.task} conflicts with the published description. Open the task and resolve the conflict first.`,
   "errors.taskTaken": "Someone else has already taken the task.",
   "errors.timeAfterNow": "Start and end must be now or earlier.",
   "errors.timeChanged": "Those entries have changed. Check the amounts again.",

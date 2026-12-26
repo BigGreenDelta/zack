@@ -782,7 +782,10 @@ it("does not overwrite a clash on close or publish when trashing or rejecting", 
       proposed
         ? callOp(as(owner), "task.approve", { id })
         : callOp(as(owner), "task.status", { id, status: "done" }),
-    ).rejects.toMatchObject({ code: "conflict" });
+    ).rejects.toMatchObject({
+      code: "conflict",
+      message: `Unpublished text conflicts with the published description of Z-${id}. Resolve the conflict in the task first.`,
+    });
     if (proposed) await callOp(as(owner), "task.reject", { id });
     else await callOp(as(owner), "task.status", { id, status: "trash" });
     expect(await callOp(as(owner), "draft.get", target)).toMatchObject({

@@ -13,7 +13,7 @@ import { checkText } from "./fields.ts";
  * A caller that cannot see the draft must never publish it implicitly. */
 export async function finishDescription(
   ctx: RunContext,
-  task: { id: string; body: string | null },
+  task: { id: string; num: number; body: string | null },
 ) {
   const { db, actor } = ctx;
   if (actor.kind !== "human" || !mayReadDrafts(ctx)) {
@@ -28,7 +28,7 @@ export async function finishDescription(
   const body = mergeMarkdown(draft.base, draft.text, task.body ?? "");
   if (body === null)
     conflict(
-      "Resolve the description draft before closing or approving this task.",
+      `Unpublished text conflicts with the published description of Z-${task.num}. Resolve the conflict in the task first.`,
     );
   checkText(ctx, "body", body);
   await db.delete(textDraft).where(eq(textDraft.id, draft.id));
