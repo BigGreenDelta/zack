@@ -5,6 +5,7 @@ import { useRights } from "../../groups/rights";
 import { useLanguage, useT } from "../../i18n";
 import { useShortcut } from "../../keyboard/registry";
 import { opQuery } from "../../lib/api";
+import { StoredText } from "../../markdown/StoredText";
 import { useActors, useMe, useProjects } from "../../shell/data";
 import { NewTaskButton } from "../../shell/NewTaskButton";
 import { PageColumn, PageHeader } from "../../shell/PageHeader";
@@ -212,9 +213,9 @@ function Card({
         </p>
       )}
       {task.preview && (
-        <p className="line-clamp-3 break-words text-body text-text-2">
+        <StoredText preview className="line-clamp-3 text-body text-text-2">
           {task.preview}
-        </p>
+        </StoredText>
       )}
       {task.voiceFileId && (
         <div className="relative z-10">

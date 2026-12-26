@@ -12,6 +12,7 @@ import { alias } from "drizzle-orm/pg-core";
 import { z } from "zod";
 import * as s from "../db/schema.ts";
 import { forbidden, found, OpError, validation } from "../errors.ts";
+import { markdownText } from "../markdown-text.ts";
 import { pageAddress } from "../page-addresses.ts";
 import { getConfiguredPush, sendPush } from "../push.ts";
 import { agentBodyRule } from "../rules.ts";
@@ -356,10 +357,10 @@ export async function notify(
         body: [
           `Z-${task.num} · ${task.title.slice(0, 200)}`,
           ...(kind === "answered" && task.answer
-            ? [task.answer.slice(0, 300)]
+            ? [markdownText(task.answer).slice(0, 300)]
             : []),
           ...(kind === "blocker" && task.blocker
-            ? [task.blocker.slice(0, 300)]
+            ? [markdownText(task.blocker).slice(0, 300)]
             : []),
           ...(kind === "assigned" && task.stand
             ? [task.stand.next, task.stand.open]
@@ -448,7 +449,8 @@ export function pushTaskUpdate(
           tag,
         };
       }
-      const excerpt = update.kind === "comment" ? update.body : update.note;
+      const source = update.kind === "comment" ? update.body : update.note;
+      const excerpt = source && markdownText(source);
       return {
         title: `${by} ${t(language, update.kind === "comment" ? "webHistory.commentAdd" : "webHistory.taskStatusDone", { ref })}`,
         body: excerpt ? `${label} — ${excerpt.slice(0, 300)}` : label,
