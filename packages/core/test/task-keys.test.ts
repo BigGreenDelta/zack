@@ -13,7 +13,11 @@ import {
   type OpContext,
   schema as s,
 } from "../src/index.ts";
-import { dmChannel, resolveRelayTarget, sendRelayMessage } from "../src/relay.ts";
+import {
+  dmChannel,
+  resolveRelayTarget,
+  sendRelayMessage,
+} from "../src/relay.ts";
 import { findTask, keyOf } from "../src/task-keys.ts";
 
 let database: Awaited<ReturnType<typeof createTestDb>>;
@@ -93,6 +97,7 @@ it("keeps unresolved words in time descriptions and skips them to find a visible
     ["2h COVID-19 webinar", "COVID-19 webinar"],
     ["1h sprint-12 planning", "sprint-12 planning"],
     ["2h gestern Q4-2026 Planung", "Q4-2026 Planung"],
+    ["1h Z99999-12 planning", "Z99999-12 planning"],
     ["1h issue-9999999999", "issue-9999999999"],
   ]) {
     expect(await callOp(ctx(), "time.phrase", { text })).toMatchObject({
@@ -125,6 +130,11 @@ it("validates prefixes, suggests a free spelling, and previews only inheriting t
   expect(
     await callOp(ctx(), "project.prefix", { name: "Home and life" }),
   ).toMatchObject({ suggested: "HOME" });
+  expect(
+    await callOp(ctx(), "project.prefix", { name: "Übung" }),
+  ).toMatchObject({
+    suggested: "UBUN",
+  });
   for (const prefix of [
     "Z",
     "x",
@@ -259,6 +269,9 @@ it("requires project settings rights and conceals the prefix of a hidden parent"
     await callOp(ctx(member), "project.get", { slug: "shared" }),
   ).toMatchObject({ prefix: null, effectivePrefix: null });
   expect(await keyOf(ctx().db, t)).toBe("HUSH-1");
+  await expect(
+    callOp(ctx(member), "task.get", { id: "HUSH-1" }),
+  ).rejects.toMatchObject({ code: "not_found" });
 });
 
 it("puts display keys beside stable numbers on single tasks, lists and nested replies", async () => {

@@ -227,7 +227,7 @@ function read(input: string, today: string, language: PhraseLanguage) {
     text: "",
   };
 
-  const task = cut(state, new RegExp(`${B}z-?(\\d{1,7})${E}`, "iu"));
+  const task = cut(state, new RegExp(`${B}z-?(\\d{1,7})(?!-\\d)${E}`, "iu"));
   if (task) result.task = Number(task[1]);
   const project = cut(state, /(?:^|\s)#([a-z0-9][a-z0-9-]*)/i);
   if (project) result.project = project[1].toLowerCase();

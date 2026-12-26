@@ -88,6 +88,7 @@ export const previewPrefix = defineOp({
     const word =
       title
         .normalize("NFKD")
+        .replace(/\p{M}/gu, "")
         .toUpperCase()
         .match(/[A-Z][A-Z0-9]*/)?.[0] ?? "PR";
     const base = word.slice(0, 4).padEnd(2, "X");

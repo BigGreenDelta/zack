@@ -462,7 +462,7 @@ const parse = defineOp({
       if (!projectKey.test(word)) continue;
       const num = await taskNum(ctx.db, word);
       if (!num) continue;
-      text = text.slice(0, index) + `Z-${num}` + text.slice(index + word.length);
+      text = `${text.slice(0, index)}Z-${num}${text.slice(index + word.length)}`;
       break;
     }
     const phrase = parseTimePhrase(text, day ?? today);
