@@ -260,7 +260,7 @@ export function DraftBar({
       {draft?.clash && (
         <p
           role="alert"
-          className="pointer-events-auto bg-bg px-3 py-2 text-meta text-glut"
+          className="pointer-events-auto mt-1.5 rounded-[16px] bg-bg px-3 py-2 text-meta text-glut shadow-float"
         >
           {t("publish.clash")}
         </p>
