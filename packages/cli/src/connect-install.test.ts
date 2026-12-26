@@ -1,8 +1,10 @@
 import {
+  lstat,
   mkdir,
   mkdtemp,
   readdir,
   readFile,
+  rename,
   rm,
   symlink,
   writeFile,
@@ -754,7 +756,17 @@ it("refreshes only the saved connection's handle, hooks and standing text", asyn
   );
   await rememberHandle(credentials, "not a handle");
   expect((await readHookIdentity())?.handle).toBe(identity.handle);
+  const path = join(home, ".claude/CLAUDE.md");
+  const target = join(home, "instructions.md");
+  await rename(path, target);
+  await mkdir(path);
   await rememberHandle(credentials, "robin");
+  expect((await readConnectLedger())?.identity.handle).toBe(identity.handle);
+  await rm(path, { recursive: true });
+  await symlink(target, path);
+  await rememberHandle(credentials, "robin");
+  expect((await lstat(path)).isSymbolicLink()).toBe(true);
+  expect(await readFile(target, "utf8")).toContain("@robin");
   expect((await readHookIdentity())?.handle).toBe("robin");
   expect((await readConnectLedger())?.identity.handle).toBe("robin");
   const instructions = (await harnessFiles()).get(".claude/CLAUDE.md");

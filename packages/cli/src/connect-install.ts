@@ -232,13 +232,12 @@ export async function refreshHandle(
       return;
     const hooks = await readHookIdentity();
     if (hooks?.handle) await saveJson(hookIdentityPath(), { handle });
-    ledger.identity.handle = handle;
-    await refreshBlocks(ledger, true);
+    if (await refreshBlocks(ledger, handle)) ledger.identity.handle = handle;
     await saveConnectLedger(ledger);
   });
 }
 
-async function refreshBlocks(ledger: ConnectLedger, renamed = false) {
+async function refreshBlocks(ledger: ConnectLedger, handle?: string) {
   const files = new ConnectFiles(ledger);
   let complete = true;
   for (const entry of ledger.entries.filter(
@@ -248,12 +247,14 @@ async function refreshBlocks(ledger: ConnectLedger, renamed = false) {
       const block = findStandingBlock((await readLocal(entry.path)) ?? "");
       if (
         block.state === "present" &&
-        (renamed || block.version !== standingVersion)
+        (handle || block.version !== standingVersion)
       )
         await files.replaceBlock(
           entry.path,
           block.text,
-          standingBlock(ledger.identity),
+          standingBlock(
+            handle ? { ...ledger.identity, handle } : ledger.identity,
+          ),
         );
     } catch {
       complete = false;
