@@ -5,7 +5,7 @@ import { useWikiActions } from "./actions";
 
 const { op, workspace } = vi.hoisted(() => ({
   workspace: { language: "de" },
-  op: vi.fn(async () => ({ slug: "neue-seite" })),
+  op: vi.fn(async () => ({ id: "page-id", slug: "neue-seite" })),
 }));
 vi.mock("../shell/data", () => ({
   useWorkspaceLanguage: () => workspace.language,
@@ -46,8 +46,16 @@ it("writes the original untitled payload in English and retains explicitly typed
     "doc.create",
     expect.objectContaining({ title: "Neue Seite", slug: "neue-seite" }),
   );
+  expect(op).toHaveBeenNthCalledWith(2, "draft.save", {
+    kind: "page",
+    id: "page-id",
+    firstPublication: true,
+    replaces: "",
+    revision: null,
+    text: "",
+  });
   expect(op).toHaveBeenNthCalledWith(
-    2,
+    3,
     "doc.create",
     expect.objectContaining({
       title: "Aster field notes",
