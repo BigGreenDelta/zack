@@ -1,5 +1,6 @@
 import { FileHandler } from "@tiptap/extension-file-handler";
 import { Placeholder } from "@tiptap/extensions";
+import { Selection } from "@tiptap/pm/state";
 import { EditorContent, useEditor } from "@tiptap/react";
 import type { ErrorDetails } from "@zack/core";
 import { useEffect, useLayoutEffect, useState } from "react";
@@ -20,7 +21,7 @@ import {
 import { allowedHref } from "../wiki/editor/nodes";
 import { insertFiles, pickFiles } from "../wiki/editor/uploads";
 import { viewExtensions } from "../wiki/editor/views";
-import { type CommentProps, focusIfIdle } from "./CommentBox";
+import { CommentLoading, type CommentProps, focusIfIdle } from "./CommentBox";
 import {
   CommentTable,
   commentBody,
@@ -54,7 +55,6 @@ export default function CommentEditor({
   const editor = useEditor({
     immediatelyRender: false,
     content: initial,
-    autofocus: edit ? "end" : false,
     shouldRerenderOnTransaction: false,
     extensions: [
       ...commentExtensions(viewExtensions, language),
@@ -148,10 +148,12 @@ export default function CommentEditor({
   }
 
   useEffect(() => fields?.comment(edit ? "edit" : "reply", dirty));
-  // Tiptap schedules autofocus for a later frame. The first keystrokes
-  // already belong to the editor as soon as the box appears.
+  // Set the caret now. Tiptap's delayed autofocus could steal it back.
   useLayoutEffect(() => {
-    if (initial && editor) editor.view.focus();
+    if (!initial || !editor) return;
+    const { state, view } = editor;
+    view.dispatch(state.tr.setSelection(Selection.atEnd(state.doc)));
+    focusIfIdle(view);
   }, [editor, initial]);
 
   function cancel() {
@@ -203,8 +205,7 @@ export default function CommentEditor({
     }
   }
 
-  if (!editor)
-    return <div className="well h-12 rounded-[24px]" aria-busy="true" />;
+  if (!editor) return <CommentLoading edit={edit} placeholder={placeholder} />;
   return (
     <>
       <div className="well flex items-end gap-1.5 rounded-[24px] p-[5px] transition-shadow duration-150 focus-within:shadow-[inset_0_0_0_1.5px_var(--color-strom),0_0_0_4px_rgb(from_var(--color-strom)_r_g_b/0.22)]">

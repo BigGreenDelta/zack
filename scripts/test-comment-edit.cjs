@@ -24,9 +24,18 @@ async function main() {
     });
     await post("/api/auth/sign-in/email-otp", { email, otp });
     const op = (name, data) => post(`/api/v1/op/${name}`, data);
-    const { num: id } = await op("task.create", { title: "Meeting" });
+    const { num: id, status } = await op("task.create", {
+      title: `Meeting ${Date.now()}`,
+    });
     const comment = await op("comment.add", { id, text: "Monday" });
-    await page.goto(`${origin}/inbox?t=${id}`);
+    const download = Promise.withResolvers();
+    await page.route("**/CommentEditor*.{js,tsx}*", async (route) => {
+      await download.promise;
+      await route.continue();
+    });
+    await page.goto(`${origin}/inbox?t=${id}`, {
+      waitUntil: "domcontentloaded",
+    });
     const thread = page.locator("section[aria-labelledby=comments-heading]");
     const button = (name) => page.getByRole("button", { name, exact: true });
     const edit = thread.locator(".tiptap");
@@ -37,7 +46,19 @@ async function main() {
       await page.keyboard.type(" and bring notes");
       assert.equal(await box.textContent(), `${text} and bring notes`);
     };
-    await thread.getByRole("button", { name: "Edit", exact: true }).click();
+    const start = thread.getByRole("button", { name: "Edit", exact: true });
+    await start.click();
+    await page.keyboard.type("see");
+    assert.ok(await thread.locator("textarea:focus").count());
+    const title = page.locator("textarea[data-own-size]").last();
+    await title.click();
+    download.resolve();
+    await edit.waitFor();
+    assert.equal((await op("task.get", { id })).status, status);
+    assert.ok(await title.evaluate((el) => el === document.activeElement));
+    await button("Cancel").click();
+
+    await start.click();
     await edit.waitFor();
     assert.ok(await edit.evaluate((el) => el === document.activeElement));
     await page.keyboard.type(" at noon");

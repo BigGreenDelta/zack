@@ -27,12 +27,28 @@ export type CommentProps = {
   send: (body: string) => Promise<unknown>;
 };
 
+/** After Edit, letters belong to a text field even while the code loads. */
+export function CommentLoading({
+  edit,
+  placeholder,
+}: Pick<CommentProps, "edit" | "placeholder">) {
+  if (!edit)
+    return <div className="well h-12 rounded-[24px]" aria-busy="true" />;
+  return (
+    <textarea
+      readOnly
+      ref={focusIfIdle}
+      aria-busy="true"
+      aria-label={placeholder}
+      className="well block h-12 w-full resize-none rounded-[24px]"
+    />
+  );
+}
+
 /** Keep the page editor out of the task list and inbox bundles. */
 export function CommentBox(props: CommentProps) {
   return (
-    <Suspense
-      fallback={<div className="well h-12 rounded-[24px]" aria-busy="true" />}
-    >
+    <Suspense fallback={<CommentLoading {...props} />}>
       <Editor {...props} />
     </Suspense>
   );
