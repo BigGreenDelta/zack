@@ -233,9 +233,10 @@ export function connect(
         source = undefined;
         listen();
       },
-      delay + Math.random() * 250,
+      // Spread tabs sharing one rate limit across the whole backoff window.
+      delay * (1 + Math.random()),
     );
-    delay = Math.min(delay * 2, 30_000);
+    delay = Math.min(delay * 2, 15_000);
   }
   function disconnect() {
     clearTimeout(retry);

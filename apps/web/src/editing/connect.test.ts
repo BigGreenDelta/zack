@@ -20,6 +20,7 @@ class Stream {
 }
 
 afterEach(() => {
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
   vi.useRealTimers();
   Stream.all = [];
@@ -270,6 +271,7 @@ it("closes the editing stream while hidden and reopens once when visible", () =>
 
 it("backs off through a gateway outage and rate limit until the stream can reopen", async () => {
   page();
+  vi.spyOn(Math, "random").mockReturnValue(0.5);
   const probe = vi
     .fn()
     .mockResolvedValueOnce({ status: 502 })
@@ -281,12 +283,12 @@ it("backs off through a gateway outage and rate limit until the stream can reope
   stream.onerror?.();
   await vi.advanceTimersByTimeAsync(1500);
   expect(probe).toHaveBeenCalledOnce();
-  await vi.advanceTimersByTimeAsync(1400);
+  await vi.advanceTimersByTimeAsync(2999);
   expect(probe).toHaveBeenCalledOnce();
-  await vi.advanceTimersByTimeAsync(1300);
+  await vi.advanceTimersByTimeAsync(1);
   expect(probe).toHaveBeenCalledTimes(2);
   expect(Stream.all).toHaveLength(1);
-  await vi.advanceTimersByTimeAsync(5000);
+  await vi.advanceTimersByTimeAsync(6000);
   expect(Stream.all).toHaveLength(2);
 });
 
