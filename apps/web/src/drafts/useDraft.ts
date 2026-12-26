@@ -76,9 +76,9 @@ export function useDraft<Row extends Text>({
   const shared = useSharedMarkdown<WithDraft<Row>>({
     ...options,
     value: live,
-    recover: (old, mine, next) =>
+    recover: (old, source, next) =>
       old.snapshot?.draft && next.snapshot?.draft === null
-        ? afterDiscard(text(old), mine, text(next))
+        ? (mine) => afterDiscard(source, mine, text(next))
         : null,
     paused: () => !!snapshot?.draft?.clash || !!options.paused?.(),
     text,

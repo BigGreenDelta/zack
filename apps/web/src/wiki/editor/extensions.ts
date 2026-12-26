@@ -14,7 +14,7 @@ import { Markdown, MarkdownManager } from "@tiptap/markdown";
 import type { Schema } from "@tiptap/pm/model";
 import { Plugin, TextSelection } from "@tiptap/pm/state";
 import StarterKit from "@tiptap/starter-kit";
-import { restoreListSpace } from "@zack/core/merge-markdown";
+import { mergeMarkdown, restoreListSpace } from "@zack/core/merge-markdown";
 import { type Language, translator } from "@zack/i18n";
 import { tidyMarkdown } from "../model";
 import { escapeText } from "./escape";
@@ -341,6 +341,10 @@ const lists = new Set(["bulletList", "orderedList", "taskList"]);
  * as Markdown; merge them right away so reading is stable.
  */
 function mergeLists(node: JSONContent): JSONContent {
+  // An empty numbered item can parse without its required paragraph.
+  // It must remain a valid typing target and serialize during a live merge.
+  if (node.type === "listItem" && !node.content?.length)
+    return { ...node, content: [{ type: "paragraph" }] };
   if (!node.content) return node;
   const content: JSONContent[] = [];
   for (const child of node.content.map(mergeLists)) {
@@ -405,23 +409,46 @@ export function serializeMarkdown(json: JSONContent) {
  * changed run of blocks is written fresh. When the stored text does not
  * line up block by block, the whole document is written fresh.
  */
-export function writeBack(original: string, json: JSONContent): string {
+export function writeBack(
+  original: string,
+  json: JSONContent,
+  normalized?: string | null,
+): string {
   const fresh = serializeMarkdown(json);
+  // Reuse unchanged raw list items and explicit blank lines even inside
+  // an edited block. Only accept a result that reads exactly as displayed.
+  if (normalized != null && normalized !== original) {
+    const preserved = mergeMarkdown(normalized, fresh, original);
+    if (preserved !== null && sameDocument(parseMarkdown(preserved), json))
+      return fresh.endsWith("\n\n&nbsp;")
+        ? preserved
+        : preserved.replace(/\n\n&nbsp;$/, "");
+  }
   // What the fresh text reads as (no trailing empty line, …): the result
   // has to read the same.
   const target = parseMarkdown(fresh);
   const schema = documentSchema();
   const tokens = markdown().instance.lexer(original);
-  const listSpace = restoreListSpace(tokens, original);
+  restoreListSpace(tokens, original);
   if (tokens.map((token) => token.raw).join("") !== original) return fresh;
-  const pieces: { start: number; end: number; blocks: number }[] = [];
+  const pieces: {
+    start: number;
+    end: number;
+    blocks: number;
+    list: boolean;
+  }[] = [];
   let at = 0;
   for (const token of tokens) {
     const start = at;
     at += token.raw.length;
     // Definitions show nothing; every other block is one node.
     if (token.type !== "space")
-      pieces.push({ start, end: at, blocks: token.type === "def" ? 0 : 1 });
+      pieces.push({
+        start,
+        end: at,
+        blocks: token.type === "def" ? 0 : 1,
+        list: token.type === "list",
+      });
   }
   /** The stored text of pieces `from` to `to`, with its own spacing. */
   const written = (from: number, to: number) =>
@@ -429,7 +456,7 @@ export function writeBack(original: string, json: JSONContent): string {
       ? original
           .slice(pieces[from].start, pieces[to - 1].end)
           .replace(/^\n+/, "")
-          .trimEnd() + (to === pieces.length ? listSpace : "")
+          .replace(pieces[to - 1].list ? /\n+$/ : /\s+$/, "")
       : "";
   const before = schema.nodeFromJSON(parseMarkdown(original));
   const after = schema.nodeFromJSON(target);

@@ -6,8 +6,9 @@ import {
   documentExtensions,
   parseMarkdown,
   serializeMarkdown,
+  writeBack,
 } from "./extensions";
-import { applyBlocks, keepTypingLine } from "./remote";
+import { applyBlocks, remoteTransaction } from "./remote";
 
 const schema = getSchema(documentExtensions());
 const doc = (text: string) => schema.nodeFromJSON(parseMarkdown(text));
@@ -45,7 +46,7 @@ it.each([
   },
 );
 
-it("keeps an empty paragraph open while an earlier paragraph changes", () => {
+it("waits when the empty paragraph at the end has lost its neighbour", () => {
   const before = doc("first\n\nsecond\n\nlast");
   let state = EditorState.create({ doc: before });
   const end = before.content.size;
@@ -53,16 +54,9 @@ it("keeps an empty paragraph open while an earlier paragraph changes", () => {
   state = state.apply(
     state.tr.setSelection(TextSelection.create(state.doc, end + 1)),
   );
-  const tr = state.tr;
-  const next = keepTypingLine(state, doc("changed\n\nsecond\n\nend"));
-  expect(next.childCount).toBe(4);
-  expect(applyBlocks(tr, next)).toBe(true);
-  state = state.apply(tr);
   expect(
-    state.tr
-      .insertText("continued")
-      .doc.eq(doc("changed\n\nsecond\n\nend\n\ncontinued")),
-  ).toBe(true);
+    remoteTransaction(state, doc("changed\n\nsecond\n\nend"), true),
+  ).toBeNull();
 });
 
 it.each([
@@ -103,8 +97,147 @@ it.each([
   )
     .replace("Top", "Top!")
     .replace("End", "End!");
-  const next = keepTypingLine(state, doc(incoming));
-  const tr = state.tr;
-  expect(applyBlocks(tr, next)).toBe(true);
-  expect(state.apply(tr).tr.insertText("typed").doc.eq(expected)).toBe(true);
+  const tr = remoteTransaction(state, doc(incoming), true);
+  if (tr) state = state.apply(tr);
+  state = state.apply(state.tr.insertText("typed"));
+  if (!tr) {
+    const updated = writeBack(
+      original,
+      state.doc.toJSON(),
+      serializeMarkdown(doc(original).toJSON()),
+    )
+      .replace("Top", "Top!")
+      .replace("End", "End!");
+    const retry = remoteTransaction(state, doc(updated), true);
+    expect(retry).not.toBeNull();
+    if (retry) state = state.apply(retry);
+  }
+  expect(state.doc.eq(expected)).toBe(true);
+});
+
+it("follows both ends of a backwards selection across a list edit", () => {
+  const before = doc("- first\n- middle\n- last");
+  let state = EditorState.create({ doc: before });
+  const positions: number[] = [];
+  before.descendants((node, pos) => {
+    if (node.isText) positions.push(pos);
+  });
+  state = state.apply(
+    state.tr
+      .insertText(" ", positions[2] + 4)
+      .insertText(" ", positions[1] + 6),
+  );
+  state = state.apply(
+    state.tr.setSelection(
+      TextSelection.create(state.doc, positions[2] + 6, positions[1] + 7),
+    ),
+  );
+  const tr = remoteTransaction(
+    state,
+    doc("- first edited\n- middle\n- last"),
+    true,
+  );
+  expect(tr?.selection.anchor).toBeGreaterThan(tr?.selection.head ?? 0);
+  expect(tr?.selection.$anchor.parent.textContent).toBe("last ");
+  expect(tr?.selection.$anchor.parentOffset).toBe(5);
+  expect(tr?.selection.$head.parent.textContent).toBe("middle ");
+  expect(tr?.selection.$head.parentOffset).toBe(7);
+  expect(
+    remoteTransaction(state, doc("- first\n- middle\n- changed"), true),
+  ).toBeNull();
+});
+
+it("requires the same occurrence and kind of line", () => {
+  const before = doc("same\n\nother\n\nsame");
+  const state = EditorState.create({
+    doc: before,
+    selection: TextSelection.create(before, before.content.size - 1),
+  });
+  const tr = remoteTransaction(
+    state,
+    doc("same\n\nnew\n\nother\n\nsame"),
+    true,
+  );
+  expect(tr?.selection.$head.index(0)).toBe(3);
+  for (const next of [
+    "same\n\nother",
+    "same\n\nother\n\n- same",
+    "same\n\nother\n\nsame\n\nsame",
+    "same\n\nother\n\n**same**",
+  ])
+    expect(remoteTransaction(state, doc(next), true)).toBeNull();
+});
+
+it.each([
+  ["One\n\nLonger text\n\nThree", "Longer text", 3],
+  ["One\n\nX\n\nThree", "X", 1],
+  ["One\n\nThree", "Three", 0],
+  ["One", "One", 3],
+  ["One\n\n**Two**\n\nThree", "Two", 3],
+] as const)(
+  "lets a reader follow a replacement or deletion in %s",
+  (incoming, text, offset) => {
+    const original = "One\n\nTwo\n\nThree";
+    const before = doc(original);
+    const state = EditorState.create({
+      doc: before,
+      selection: TextSelection.create(before, 9),
+    });
+    const tr = remoteTransaction(state, doc(incoming), true, original);
+    expect(tr?.doc.eq(doc(incoming))).toBe(true);
+    expect(tr?.selection.$head.parent.textContent).toBe(text);
+    expect(tr?.selection.$head.parentOffset).toBe(offset);
+  },
+);
+
+it("follows a reader's line with a local edit elsewhere, but protects a newly opened line", () => {
+  const original = "One\n\nTwo\n\nThree";
+  const before = doc(original);
+  let state = EditorState.create({
+    doc: before,
+    selection: TextSelection.create(before, 9),
+  });
+  state = state.apply(state.tr.insertText("!", 2));
+  const incoming = doc("O!ne\n\nTwo changed\n\nThree");
+  expect(
+    remoteTransaction(state, incoming, true, original)?.selection.$head.parent
+      .textContent,
+  ).toBe("Two changed");
+  state = state.apply(state.tr.split(state.selection.head));
+  expect(remoteTransaction(state, incoming, true, original)).toBeNull();
+});
+
+it("follows a reader's paragraph when unrelated empty lines collapse", () => {
+  const original = "First\n\n&nbsp;\n\nSecond\n\nThird\n\n&nbsp;";
+  const before = doc(original);
+  const state = EditorState.create({
+    doc: before,
+    selection: TextSelection.create(before, 16),
+  });
+  expect(state.selection.$head.parent.textContent).toBe("Second");
+  const next = doc("First\n\nSecond edited\n\nThird\n\n&nbsp;");
+  const tr = remoteTransaction(state, next, true, original);
+  expect(tr?.selection.$head.parent.textContent).toBe("Second edited");
+  expect(tr?.selection.$head.parentOffset).toBe(
+    state.selection.$head.parentOffset,
+  );
+});
+
+it("lets a reader follow a space and the next word", () => {
+  const before = doc("Mid");
+  const reader = EditorState.create({
+    doc: before,
+    selection: TextSelection.atEnd(before),
+  });
+  const space = remoteTransaction(reader, doc("Mid "), true, "Mid");
+  expect(space?.doc.eq(doc("Mid "))).toBe(true);
+  if (!space) return;
+  const word = remoteTransaction(
+    reader.apply(space),
+    doc("Mid word"),
+    true,
+    "Mid ",
+  );
+  expect(word?.doc.eq(doc("Mid word"))).toBe(true);
+  expect(word?.selection.$head.parentOffset).toBe(3);
 });
