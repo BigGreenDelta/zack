@@ -4,7 +4,10 @@ import {
   InputRule,
   type JSONContent,
 } from "@tiptap/core";
-import { serializeMarkdown } from "../wiki/editor/extensions";
+import {
+  documentExtensions,
+  serializeMarkdown,
+} from "../wiki/editor/extensions";
 import { storedDocument } from "./document";
 
 export function commentEditDocument(body: string) {
@@ -40,6 +43,27 @@ export function pastedComment(text: string, html: string) {
 export const commentAutoLink = (url: string) =>
   /^(https?:\/\/|www\.)/i.test(url);
 
+export function commentExtensions(
+  ...args: Parameters<typeof documentExtensions>
+) {
+  return documentExtensions(...args).map((extension) =>
+    extension.name === "link"
+      ? extension.configure({ shouldAutoLink: commentAutoLink })
+      : extension,
+  );
+}
+
+function bareLink(mark: JSONContent, text = "") {
+  if (mark.type !== "link" || mark.attrs?.title) return false;
+  const href = mark.attrs?.href;
+  return (
+    href === `mailto:${text}` ||
+    (/^https?:\/\//i.test(text) && href === text) ||
+    (/^www\./i.test(text) &&
+      (href === `https://${text}` || href === `http://${text}`))
+  );
+}
+
 function plainText(blocks: JSONContent[]) {
   const lines: string[] = [];
   for (const block of blocks) {
@@ -50,12 +74,7 @@ function plainText(blocks: JSONContent[]) {
       else if (
         child.type === "text" &&
         !child.marks?.some(
-          (mark) =>
-            mark.type !== "rawInline" &&
-            !(
-              mark.type === "link" &&
-              mark.attrs?.href === `mailto:${child.text}`
-            ),
+          (mark) => mark.type !== "rawInline" && !bareLink(mark, child.text),
         )
       )
         line += child.text;
@@ -64,6 +83,20 @@ function plainText(blocks: JSONContent[]) {
     lines.push(line);
   }
   return lines.join("\n");
+}
+
+// Mixed formatting still needs the page serializer. Its raw inline mark
+// keeps punctuation inside a bare URL out of the Markdown escaper.
+function preserveAddresses(node: JSONContent): JSONContent[] {
+  if (!node.text || node.marks?.some((mark) => !bareLink(mark, node.text)))
+    return [node];
+  const parts = node.text.split(/(\b(?:www\.|https?:\/\/)[^\s<>`]+)/i);
+  if (parts.length === 1) return [node];
+  return parts.flatMap((text, i) =>
+    text
+      ? [{ type: "text", text, marks: i % 2 ? [{ type: "rawInline" }] : [] }]
+      : [],
+  );
 }
 
 function paragraphBody(blocks: JSONContent[]) {
@@ -76,10 +109,12 @@ function paragraphBody(blocks: JSONContent[]) {
     return text;
   return blocks
     .map((block) =>
-      serializeMarkdown({ type: "doc", content: [block] }).replace(
-        /\\\n/g,
-        "\n",
-      ),
+      serializeMarkdown({
+        type: "doc",
+        content: [
+          { ...block, content: block.content?.flatMap(preserveAddresses) },
+        ],
+      }).replace(/\\\n/g, "\n"),
     )
     .join("\n");
 }
