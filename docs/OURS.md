@@ -232,7 +232,7 @@ People with Edit work on one shared draft in the wiki. Reading alone creates no 
 - Choose **See changes** to compare with the published version.
 - Choose **Publish** or press Ctrl+Enter (Cmd+Enter on Mac). Only publication puts the text in history.
 - **Discard** asks first. Undo restores the text as a new draft by the person who undid the discard.
-- **Draft actions** offers **Help me with this draft** for your own agents. Choose an agent with Edit, then ask it to read the record with `draftHelp=true`. This gives access to one revision. It sends no message to the agent.
+- **Draft actions** offers **Help me with this draft** for your own agents. Choose an agent with Edit, then tell it what help you need. It can read the latest draft for up to 24 hours. Publishing, discarding or losing Edit ends access. You can also take back access in the same menu. No message is sent automatically.
 - If the publication changes in the same place, the editor keeps local typing until you choose **Keep draft** or **Discard**. Copy any unsaved additions before leaving if you lose Edit.
 - View keeps the published text and the usual suggestion workflow. On a new page readers see the title and an empty body until publication. Titles save directly. Ticking a uniquely matched published checklist item changes only its check mark. New, renamed or ambiguous items stay in the draft.
 - The sidebar marks drafts for editors through `doc.tree`. A first publication also has a Draft label. The open page refreshes the tree when its marker changes. Other pages refresh through the tree's periodic delta request. A reminder opens the current address by page ID.
@@ -250,7 +250,7 @@ The signed-in app can keep one draft beside a page body, a task description or t
 | `draft.changes` | Returns both texts and changed line ranges. Ambiguous moves or repetitions give a whole-text comparison. |
 | `draft.publish` | Send the revision you read. Also use this when closing a task panel with an open description draft. A changed publication merges first. The write lock covers the revision check, the ordinary text writer and draft removal. |
 | `draft.discard` | Remove just the draft at the given revision. |
-| `draft.ask` | Give your own agent's handle in `agent` and the current revision. It needs Edit. A save or a rebase ends the invitation. Rules stay owner-only. |
+| `draft.ask` | Give your own agent's handle in `agent` and the current revision. It needs Edit. Use `draftId` to keep the request valid across saves and `revoke: true` to end access. Rules stay owner-only. |
 
 Both save and publish can return `status: "clash"` with the current publication and draft. Keep the editor open and retain the unsaved local text. To settle an overlap with the publication, save the chosen text against the current draft and pass the exact published text in `resolveAgainst`. A change since that decision requires another look.
 

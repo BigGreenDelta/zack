@@ -1,4 +1,4 @@
-import { and, arrayContains, eq, inArray } from "drizzle-orm";
+import { and, arrayContains, eq, inArray, sql } from "drizzle-orm";
 import { permits } from "../access.ts";
 import { asServer } from "../acl/identity.ts";
 import { mayEdit } from "../acl/recipients.ts";
@@ -26,6 +26,9 @@ export const mayReadDrafts = (ctx: OpContext) =>
       permits(ctx.scopes, { kind: "write" })
     : inPerson(ctx) && (ctx.via === "ui" || !!ctx.app);
 
+const instructions = (kind: Kind) =>
+  `Ask your person to open the ${kind === "doc" ? "page" : "task"}, choose Draft actions > Help me with this draft and pick you. You need Edit.`;
+
 /** Only ids already returned under this reader's rights. Even a View agent
  * gets the line. Never lift the role to read either text or a revision. */
 export async function draftNotices(ctx: Reader, kind: Kind, visible: string[]) {
@@ -47,7 +50,7 @@ export async function draftNotices(ctx: Reader, kind: Kind, visible: string[]) {
   for (const { id, who, since, first } of rows)
     if (id)
       result.set(id, {
-        draftNotice: `${first ? "Draft only" : "Newer draft"} by ${who ? `@${who}` : "a former member"} since ${new Date(since).toISOString()}. Only if your person asks via draft.ask and you have Edit, repeat ${kind}.get with draftHelp=true (CLI --draft-help).`,
+        draftNotice: `${first ? "Draft only" : "Newer draft"} by ${who ? `@${who}` : "a former member"} since ${new Date(since).toISOString()}. ${first ? "No text has been published yet." : "This is the published text."} Only if your person asks for help with the draft, repeat ${kind}.get with draftHelp=true (CLI --draft-help). If refused, ask your person to open the ${kind === "doc" ? "page" : "task"} and choose Draft actions > Help me with this draft.`,
       });
   return result;
 }
@@ -59,11 +62,12 @@ export async function draftHelp(
   requested?: boolean,
 ): Promise<{ draftText?: string }> {
   if (!requested) return {};
-  const denied =
-    "Draft help requires a request from your person and Edit on this record.";
+  const denied = `This draft is not open to you. ${instructions(kind)}`;
   if (
     ctx.actor.kind !== "agent" ||
     !mayReadDrafts(ctx) ||
+    !ctx.actor.ownerId ||
+    !(await mayEdit(ctx.db, ctx.actor.ownerId, kind, id)) ||
     !(await mayEdit(ctx.db, ctx.actor.id, kind, id))
   )
     forbidden(denied);
@@ -74,6 +78,7 @@ export async function draftHelp(
       and(
         eq(kind === "doc" ? d.docId : d.taskId, id),
         arrayContains(d.helpFor, [ctx.actor.id]),
+        sql`(${d.helpUntil} ->> ${ctx.actor.id}::text)::timestamptz > statement_timestamp()`,
       ),
     );
   if (!row) forbidden(denied);

@@ -1,0 +1,1 @@
+ALTER TABLE "ours_text_draft" ADD COLUMN "help_until" jsonb DEFAULT '{}'::jsonb NOT NULL;

@@ -1,6 +1,7 @@
 import { eq } from "drizzle-orm";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import { readAs } from "../src/acl/identity.ts";
+import { textDraft } from "../src/db/schema-ours.ts";
 import { getFile, storeFile } from "../src/files.ts";
 import {
   type Actor,
@@ -149,8 +150,15 @@ it.each(["none", "view"] as const)(
       await access("view");
       expect(await readers(file.id)).toEqual(["lee", "bee"]);
       await access("edit");
-      // The next save ends the invitations.
+      // The downgrade ended only the invitation from the affected person.
       const last = await save(target, `Hello all\n\n${file.text}`);
+      expect(await readers(file.id)).toEqual(["lee", "pia", "bee"]);
+      await database.db
+        .update(textDraft)
+        .set({
+          helpUntil: { [bee.id]: new Date(Date.now() - 1).toISOString() },
+        })
+        .where(eq(textDraft.id, last.id));
       expect(await readers(file.id)).toEqual(["lee", "pia"]);
       await callOp(as(owner), "draft.publish", {
         ...target,

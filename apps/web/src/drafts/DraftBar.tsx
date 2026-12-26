@@ -28,7 +28,7 @@ export function DraftBar({
   const { byId, agents } = useActors();
   const me = useMe();
   const own = agents.filter((agent) => agent.ownerId === me.id);
-  const [inviting, setInviting] = useState<string | null>(null);
+  const [inviting, setInviting] = useState<Snapshot | null>(null);
   const { target, snapshot, refresh, remember, settle, current, editor } =
     state;
   const draft = snapshot?.draft;
@@ -47,8 +47,8 @@ export function DraftBar({
     refresh();
     toast.error(errorText(error));
   };
-  const run = async (action: () => Promise<void>) => {
-    if (disabled || running.current) return;
+  const run = async (action: () => Promise<void>, editing = true) => {
+    if ((editing && disabled) || running.current) return;
     running.current = true;
     setBusy(true);
     try {
@@ -150,13 +150,33 @@ export function DraftBar({
       remember(resolved);
       if (next.status !== "clash") state.reconcile(resolved, submitted);
     });
-  const invite = (agent: string) =>
+  const helpers = () =>
     run(async () => {
-      if (!inviting) return;
+      const next = await op("draft.get", { ...target, helpers: true });
+      if (!next.draft || next.draft.id !== draft?.id) {
+        refresh();
+        toast.error(t("publish.changed"));
+        return;
+      }
+      setInviting(next);
+    }, false);
+  const invite = (agent: string, revoke: boolean) =>
+    run(async () => {
+      if (!inviting?.draft) return;
       setInviting(null);
-      await op("draft.ask", { ...target, revision: inviting, agent });
-      toast(t("publish.invited", { agent }));
-    });
+      await op("draft.ask", {
+        ...target,
+        revision: inviting.draft.revision,
+        draftId: inviting.draft.id,
+        agent,
+        revoke,
+      });
+      toast(
+        revoke
+          ? t("publish.removed", { agent })
+          : t("publish.invited", { agent }),
+      );
+    }, false);
   const status =
     draft &&
     t("publish.status", {
@@ -197,12 +217,8 @@ export function DraftBar({
                     {
                       label: t("publish.help"),
                       icon: <IconAgent size={14} />,
-                      disabled: off || draft.clash,
-                      onSelect: () =>
-                        void run(async () => {
-                          if (await settle())
-                            setInviting(current()?.draft?.revision ?? null);
-                        }),
+                      disabled: busy,
+                      onSelect: helpers,
                     },
                   ]}
                 />
@@ -275,13 +291,14 @@ export function DraftBar({
         description={t("publish.access")}
       >
         <div className="grid gap-2 overflow-y-auto px-6 pt-4 pb-6">
-          {own.map((agent) => (
+          {!inviting?.helpers?.length && <p>{t("publish.noHelpers")}</p>}
+          {inviting?.helpers?.map(({ handle, invited }) => (
             <Button
-              key={agent.id}
-              disabled={off}
-              onClick={() => invite(agent.handle)}
+              key={handle}
+              disabled={busy}
+              onClick={() => invite(handle, invited)}
             >
-              @{agent.handle}
+              {invited ? t("publish.remove", { agent: handle }) : `@${handle}`}
             </Button>
           ))}
         </div>

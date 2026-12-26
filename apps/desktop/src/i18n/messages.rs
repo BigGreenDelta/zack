@@ -10612,7 +10612,7 @@ pub fn project_task_side_sales_in(l: Lang) -> &'static str { match l { Lang::En 
 pub fn project_task_side_sales() -> &'static str { project_task_side_sales_in(lang()) }
 pub fn project_task_side_sides_in(l: Lang) -> &'static str { match l { Lang::En => "Project sides", Lang::De => "Projektseiten" } }
 pub fn project_task_side_sides() -> &'static str { project_task_side_sides_in(lang()) }
-pub fn publish_access_in(l: Lang) -> &'static str { match l { Lang::En => "Choose your agent, then ask it to read this revision with draftHelp=true. It needs Edit. Access ends at the next change.", Lang::De => "Wähle deinen Agent aus und bitte ihn, diese Fassung mit draftHelp=true zu lesen. Er braucht Bearbeitungsrechte. Der Zugriff endet mit der nächsten Änderung." } }
+pub fn publish_access_in(l: Lang) -> &'static str { match l { Lang::En => "Which agent should help? It can read this draft until you publish it. Then tell it what you need, for example: Help me with the draft of this page. Access lasts at most 24 hours.", Lang::De => "Welcher Agent soll helfen? Er kann diesen Entwurf lesen, bis du ihn veröffentlichst. Sag ihm dann, was du brauchst, zum Beispiel: Hilf mir mit dem Entwurf dieser Seite. Der Zugriff gilt höchstens 24 Stunden." } }
 pub fn publish_access() -> &'static str { publish_access_in(lang()) }
 pub fn publish_changed_in(l: Lang) -> &'static str { match l { Lang::En => "The draft changed. Check it again.", Lang::De => "Der Entwurf hat sich geändert. Prüfe ihn erneut." } }
 pub fn publish_changed() -> &'static str { publish_changed_in(lang()) }
@@ -10640,7 +10640,7 @@ pub fn publish_history_page<T0: std::fmt::Display>(v_title: T0) -> String { publ
 pub fn publish_history_task_in<T0: std::fmt::Display>(l: Lang, v_ref: T0) -> String { match l { Lang::En => ["published the description of ".to_string(), v_ref.to_string()].concat(), Lang::De => ["hat die Beschreibung von ".to_string(), v_ref.to_string(), " veröffentlicht".to_string()].concat() } }
 pub fn publish_history_task<T0: std::fmt::Display>(v_ref: T0) -> String { publish_history_task_in(lang(), v_ref) }
 #[allow(unused_variables)]
-pub fn publish_invited_in<T0: std::fmt::Display>(l: Lang, v_agent: T0) -> String { match l { Lang::En => ["Ask @".to_string(), v_agent.to_string(), " to read this draft with draftHelp=true.".to_string()].concat(), Lang::De => ["Bitte @".to_string(), v_agent.to_string(), ", diesen Entwurf mit draftHelp=true zu lesen.".to_string()].concat() } }
+pub fn publish_invited_in<T0: std::fmt::Display>(l: Lang, v_agent: T0) -> String { match l { Lang::En => ["@".to_string(), v_agent.to_string(), " can read this draft now. Tell it what you need.".to_string()].concat(), Lang::De => ["@".to_string(), v_agent.to_string(), " kann diesen Entwurf jetzt lesen. Sag ihm, was du brauchst.".to_string()].concat() } }
 pub fn publish_invited<T0: std::fmt::Display>(v_agent: T0) -> String { publish_invited_in(lang(), v_agent) }
 pub fn publish_keep_in(l: Lang) -> &'static str { match l { Lang::En => "Keep draft", Lang::De => "Entwurf behalten" } }
 pub fn publish_keep() -> &'static str { publish_keep_in(lang()) }
@@ -10648,6 +10648,8 @@ pub fn publish_missing_in(l: Lang) -> &'static str { match l { Lang::En => "This
 pub fn publish_missing() -> &'static str { publish_missing_in(lang()) }
 pub fn publish_more_in(l: Lang) -> &'static str { match l { Lang::En => "Draft actions", Lang::De => "Entwurfsaktionen" } }
 pub fn publish_more() -> &'static str { publish_more_in(lang()) }
+pub fn publish_no_helpers_in(l: Lang) -> &'static str { match l { Lang::En => "None of your agents has Edit access here.", Lang::De => "Keiner deiner Agenten hat hier Bearbeitungsrechte." } }
+pub fn publish_no_helpers() -> &'static str { publish_no_helpers_in(lang()) }
 pub fn publish_no_rules_in(l: Lang) -> &'static str { match l { Lang::En => "Agents have no published rules yet.", Lang::De => "Für Agents sind noch keine Regeln veröffentlicht." } }
 pub fn publish_no_rules() -> &'static str { publish_no_rules_in(lang()) }
 pub fn publish_publish_in(l: Lang) -> &'static str { match l { Lang::En => "Publish", Lang::De => "Veröffentlichen" } }
@@ -10656,6 +10658,12 @@ pub fn publish_published_in(l: Lang) -> &'static str { match l { Lang::En => "Pu
 pub fn publish_published() -> &'static str { publish_published_in(lang()) }
 pub fn publish_recover_in(l: Lang) -> &'static str { match l { Lang::En => "Could not restore the draft. Copy the discarded text here.", Lang::De => "Der Entwurf konnte nicht wiederhergestellt werden. Kopiere hier den verworfenen Text." } }
 pub fn publish_recover() -> &'static str { publish_recover_in(lang()) }
+#[allow(unused_variables)]
+pub fn publish_remove_in<T0: std::fmt::Display>(l: Lang, v_agent: T0) -> String { match l { Lang::En => ["Remove access for @".to_string(), v_agent.to_string()].concat(), Lang::De => ["Zugriff für @".to_string(), v_agent.to_string(), " entziehen".to_string()].concat() } }
+pub fn publish_remove<T0: std::fmt::Display>(v_agent: T0) -> String { publish_remove_in(lang(), v_agent) }
+#[allow(unused_variables)]
+pub fn publish_removed_in<T0: std::fmt::Display>(l: Lang, v_agent: T0) -> String { match l { Lang::En => ["@".to_string(), v_agent.to_string(), " can no longer read this draft.".to_string()].concat(), Lang::De => ["@".to_string(), v_agent.to_string(), " kann diesen Entwurf nicht mehr lesen.".to_string()].concat() } }
+pub fn publish_removed<T0: std::fmt::Display>(v_agent: T0) -> String { publish_removed_in(lang(), v_agent) }
 pub fn publish_revoked_in(l: Lang) -> &'static str { match l { Lang::En => "Edit access ended. Copy your unsaved text before leaving.", Lang::De => "Du kannst nicht mehr bearbeiten. Kopiere deinen ungespeicherten Text, bevor du die Seite verlässt." } }
 pub fn publish_revoked() -> &'static str { publish_revoked_in(lang()) }
 #[allow(unused_variables)]

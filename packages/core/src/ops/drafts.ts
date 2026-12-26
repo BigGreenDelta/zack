@@ -1,4 +1,4 @@
-import { eq, inArray, or } from "drizzle-orm";
+import { eq, inArray, or, sql } from "drizzle-orm";
 import { z } from "zod";
 import { mayEdit } from "../acl/recipients.ts";
 import { areaDisabled, isAreaOn } from "../areas.ts";
@@ -11,6 +11,7 @@ import { changes, mergeMarkdown } from "../merge-markdown.ts";
 import { fieldLimits } from "../text-limits.ts";
 import { ownerInApp, readAgentRules, rules } from "./agent-rules.ts";
 import { defineOp, type RunContext } from "./define.ts";
+import { draftHelpers, revokeLostHelp } from "./draft-help.ts";
 import { mayReadDrafts } from "./draft-read.ts";
 import { cardChanged } from "./draft-reminders.ts";
 import { actorRef, checkText, getActor } from "./fields.ts";
@@ -121,7 +122,10 @@ export async function refreshDrafts(db: Db, events: readonly LiveEvent[]) {
     .filter((e) => e.entity === "task" && e.id)
     .map((e) => e.id);
   const settings = events.some((e) => e.id === agentRulesId);
-  if (!pages.length && !tasks.length && !settings) return;
+  const rights = events.some(
+    (e) => e.entity === "access" || e.entity === "actor",
+  );
+  if (!pages.length && !tasks.length && !settings && !rights) return;
   const rows = await db
     .select({
       row: d,
@@ -135,12 +139,14 @@ export async function refreshDrafts(db: Db, events: readonly LiveEvent[]) {
     .leftJoin(agentRules, eq(d.rulesId, agentRules.id))
     .where(
       or(
+        rights ? sql`cardinality(${d.helpFor}) > 0` : undefined,
         inArray(d.docId, pages),
         inArray(d.taskId, tasks),
         settings ? eq(d.rulesId, agentRulesId) : undefined,
       ),
     );
   for (const { row, page, rules, task } of rows) {
+    if (row.helpFor.length) await revokeLostHelp(db, row);
     const published = row.kind === "task" ? (task ?? "") : (page ?? rules);
     if (published === null || (published === row.base && !row.clash)) continue;
     const next = rebase(row, published);
@@ -150,7 +156,7 @@ export async function refreshDrafts(db: Db, events: readonly LiveEvent[]) {
     }
     await db
       .update(d)
-      .set({ ...next, firstPublication: false, helpFor: [] })
+      .set({ ...next, firstPublication: false })
       .where(eq(d.id, row.id));
   }
 }
@@ -167,10 +173,12 @@ const get = defineOp({
   kind: "read",
   mcp: "code-only",
   summary: "Read both texts in the signed-in app.",
-  input: target,
+  input: target.extend({ helpers: z.boolean().optional() }),
   async handler(ctx, input) {
     const { published, draft } = await state(ctx, input);
-    return { published, draft };
+    const helpers =
+      input.helpers && draft ? await draftHelpers(ctx, draft) : undefined;
+    return { published, draft, ...(helpers && { helpers }) };
   },
 });
 
@@ -259,7 +267,6 @@ const save = defineOp({
       changedBy: actor.id,
       remindedAt: null,
       contributors: [...new Set([...(draft?.contributors ?? []), actor.id])],
-      helpFor: [],
       clash: !!restore,
     };
     if (!draft && kind === "rules")
@@ -322,17 +329,26 @@ const discard = defineOp({
   },
 });
 
-/** Only the agent's person can ask for help, for this revision alone. */
+/** Only the agent's person can ask for help, until this draft ends or the invitation expires. */
 const ask = defineOp({
   name: "draft.ask",
   kind: "write",
   mcp: "code-only",
-  summary: "Let my agent read this revision on request.",
-  input: expected.extend({ agent: actorRef }),
+  summary: "Let my agent read this draft on request or take back access.",
+  input: expected.extend({
+    agent: actorRef,
+    draftId: z.uuid().optional(),
+    revoke: z.boolean().optional(),
+  }),
   async handler(ctx, input) {
     const { draft } = await state(ctx, input);
     if (input.kind === "rules") forbidden("Agents only read published rules.");
-    if (!draft || draft.revision !== input.revision)
+    if (
+      !draft ||
+      (input.draftId
+        ? draft.id !== input.draftId
+        : draft.revision !== input.revision)
+    )
       conflict("The draft changed. Read it again.");
     const agent = await getActor(ctx, input.agent);
     if (agent.kind !== "agent" || agent.ownerId !== ctx.actor.id)
@@ -346,8 +362,13 @@ const ask = defineOp({
       ))
     )
       forbidden("This agent needs Edit on the record.");
-    const helpFor = [...new Set([...draft.helpFor, agent.id])];
-    await ctx.db.update(d).set({ helpFor }).where(eq(d.id, draft.id));
+    const helpUntil = { ...draft.helpUntil };
+    if (input.revoke) delete helpUntil[agent.id];
+    else helpUntil[agent.id] = new Date(Date.now() + 86_400_000).toISOString();
+    await ctx.db
+      .update(d)
+      .set({ helpFor: Object.keys(helpUntil), helpUntil })
+      .where(eq(d.id, draft.id));
     return { agent: agent.handle, revision: draft.revision };
   },
 });

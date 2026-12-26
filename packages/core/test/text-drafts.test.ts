@@ -462,6 +462,10 @@ it("gives an agent the line, and the text only on both a personal request and Ed
     });
   await limit("view");
   const ordinary = await read();
+  expect(
+    (await callOp(as(owner), "draft.get", { ...target, helpers: true }))
+      .helpers,
+  ).toEqual([]);
   expect(ordinary.draftNotice).toMatch(/Draft only by @lee since .*draftHelp/);
   expect(ordinary.bodyMd).toBe("");
   expect(
@@ -717,3 +721,70 @@ it("undo retains a discarded clash and cannot overwrite a newer edit", async () 
     draft: { text: "Replacement" },
   });
 });
+
+it.each(["publish", "discard"])(
+  "shares the newest text until revocation, expiry or %s, never the next draft",
+  async (end) => {
+    const slug = `help-${end}`;
+    const target = await page(slug, "First\n\nLast");
+    const draft = await start(target, "Mine\n\nLast");
+    const ask = (revoke = false) =>
+      callOp(as(owner), "draft.ask", {
+        ...target,
+        agent: agent.handle,
+        draftId: draft.id,
+        revision: draft.revision,
+        revoke,
+      });
+    const read = () => callOp(as(agent), "doc.get", { slug, draftHelp: true });
+    const helpers = async () =>
+      (await callOp(as(owner), "draft.get", { ...target, helpers: true }))
+        .helpers;
+    const instructions = "Draft actions > Help me with this draft";
+    expect(
+      (await callOp(as(agent), "doc.get", { slug })).draftNotice,
+    ).toContain(instructions);
+    await expect(read()).rejects.toThrow(instructions);
+    expect(await helpers()).toEqual([{ handle: agent.handle, invited: false }]);
+    const before = Date.now();
+    await ask();
+    expect(await helpers()).toEqual([{ handle: agent.handle, invited: true }]);
+    const saved = await callOp(as(owner), "draft.save", {
+      ...target,
+      draftId: draft.id,
+      revision: draft.revision,
+      text: "More\n\nLast",
+      replaces: draft.text,
+    });
+    if (!saved.draft) throw new Error("Missing draft");
+    const until = Date.parse(saved.draft.helpUntil[agent.id]);
+    expect(until).toBeGreaterThanOrEqual(before + 86_400_000);
+    expect(until).toBeLessThanOrEqual(Date.now() + 86_400_000);
+    expect((await read()).draftText).toBe("More\n\nLast");
+    await callOp(as(owner), "doc.update", { slug, bodyMd: "First\n\nChanged" });
+    expect((await read()).draftText).toBe("More\n\nChanged");
+    await ask(true);
+    await expect(read()).rejects.toThrow(instructions);
+    await ask();
+    await database.db
+      .update(textDraft)
+      .set({
+        helpUntil: { [agent.id]: new Date(Date.now() - 1).toISOString() },
+      })
+      .where(eq(textDraft.id, draft.id));
+    await expect(read()).rejects.toThrow(instructions);
+    expect(await helpers()).toEqual([{ handle: agent.handle, invited: false }]);
+    await ask();
+    const { published } = await callOp(
+      as(owner),
+      end === "publish" ? "draft.publish" : "draft.discard",
+      {
+        ...target,
+        revision: saved.draft.revision,
+      },
+    );
+    await start(target, "Next draft", published);
+    await expect(read()).rejects.toThrow(instructions);
+    await expect(ask()).rejects.toMatchObject({ code: "conflict" });
+  },
+);
