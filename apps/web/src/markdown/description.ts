@@ -88,7 +88,7 @@ function inlineEdit(before: Node, after: Node, pieces: SourcePiece[]) {
   const { raw } = piece;
   // Skip previous occurrences in the same token, e.g. repeated list items.
   const prefix = before.textBetween(
-    before.resolve(start).posAtIndex(piece.from, 0),
+    old.posAtIndex(piece.from, 0),
     start - left.length,
     "\n",
     "\n",
@@ -102,12 +102,24 @@ function inlineEdit(before: Node, after: Node, pieces: SourcePiece[]) {
     pos = raw.indexOf(target, pos + target.length);
   if (pos < 0) return;
   const at = pos + left.length;
-  const candidate = raw.slice(0, at) + insert + raw.slice(at + a - from);
-  const edited = pieces
-    .map((p) => (p === piece ? candidate : p.raw) + p.eol)
-    .join("");
-  if (after.type.schema.nodeFromJSON(storedDocument(edited)).eq(after))
-    return edited;
+  function replace(from: number, to: number, replacement: string) {
+    const candidate = raw.slice(0, from) + replacement + raw.slice(to);
+    const edited = pieces
+      .map((p) => (p === piece ? candidate : p.raw) + p.eol)
+      .join("");
+    if (after.type.schema.nodeFromJSON(storedDocument(edited)).eq(after))
+      return edited;
+  }
+  const plain = replace(at, at + a - from, insert);
+  if (plain !== undefined) return plain;
+  // A changed link label or mark may require new delimiters. Limit the
+  // serializer to the affected word, keeping list markers and cells intact.
+  const word = next.parent.content.cut(
+    next.parentOffset - left.length,
+    b + right.length,
+  );
+  const formatted = after.type.schema.nodes.paragraph.create(null, word);
+  return replace(pos, pos + target.length, encode(formatted));
 }
 
 function encode(node: Node, literal = true) {
@@ -187,11 +199,12 @@ export function descriptionBody(source: string, doc: Node) {
     const nodes = [slots[i++].node];
     if (piece) {
       // Invisible definitions and their original spacing stay in place.
-      while (cursor < pieces.length && pieces[cursor] !== piece) {
+      const index = original.get(piece) ?? cursor;
+      while (cursor < index) {
         if (!pieces[cursor].nodes.length) result.push(pieces[cursor]);
         cursor++;
       }
-      cursor++;
+      cursor = index + 1;
       while (slots[i]?.piece === piece) nodes.push(slots[i++].node);
       if (
         piece.nodes.length === nodes.length &&

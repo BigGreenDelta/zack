@@ -133,3 +133,29 @@ it("keeps a toggle and its body editable after reopening", () => {
     source.replace("Inside", "Changed"),
   );
 });
+
+it("preserves other items when editing the displayed text of a bare link", () => {
+  const source = "3) See https://example.org/file\n4) A &amp; B";
+  const doc = read(source);
+  let end = 0;
+  doc.descendants((n, pos) => {
+    if (n.text === "https://example.org/file") end = pos + n.nodeSize;
+  });
+  const next = EditorState.create({ doc }).tr.insertText("more", end).doc;
+  const saved = descriptionBody(source, next);
+  expect(saved.split("\n")[1]).toBe("4) A &amp; B");
+  expect(read(saved).eq(next)).toBe(true);
+});
+
+it("keeps both source spellings when inserting a paragraph between mixed lists", () => {
+  const source = "- A &amp; B\n\n- [ ] Also &amp; later";
+  const doc = read(source);
+  const next = EditorState.create({ doc }).tr.insert(
+    doc.child(0).nodeSize + doc.child(1).nodeSize,
+    read("note").child(0),
+  ).doc;
+  const saved = descriptionBody(source, next);
+  expect(read(saved).eq(next)).toBe(true);
+  expect(descriptionBody(saved, next)).toBe(saved);
+  expect(saved).toBe("- A &amp; B\n\nnote\n- [ ] Also &amp; later");
+});

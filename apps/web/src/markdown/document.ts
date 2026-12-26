@@ -103,12 +103,28 @@ export function readStored(source: string) {
       definitions && raw.includes("[") ? `${raw}\n\n${definitions}` : raw;
     const blocks = parseMarkdown(context, reader).content ?? [];
     if (token.type === "list") {
-      const items = blocks.flatMap((block) => block.content ?? []);
-      if (items.length === token.items.length) {
-        token.items.forEach((item: { raw: string }, index: number) => {
-          if (index < items.length - 1)
-            items[index].content?.push(...blanks(item.raw));
-        });
+      // Retain loose item spacing inside a list. At a switch between
+      // bullets and checkboxes the gap belongs between the editor blocks.
+      const items = token.items.map((item: { raw: string }) => item.raw);
+      if (
+        blocks.every((b) => b.type?.endsWith("List")) &&
+        blocks.reduce((n, b) => n + (b.content?.length ?? 0), 0) ===
+          items.length &&
+        items.join("") === raw
+      ) {
+        let i = 0;
+        for (const block of blocks) {
+          const first = i;
+          for (const child of block.content ?? []) {
+            if (child !== block.content?.at(-1))
+              child.content?.push(...blanks(items[i]));
+            i++;
+          }
+          const text = items.slice(first, i).join("");
+          add([block], text.trimEnd().split("\n").length);
+          for (const empty of blanks(text)) add([empty], 1);
+        }
+        continue;
       }
     }
     add(
