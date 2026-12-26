@@ -10,6 +10,7 @@ import { useT } from "../i18n";
 import { useActors } from "../shell/data";
 import { Avatar, type AvatarActor } from "../ui/Avatar";
 import { cx } from "../ui/cx";
+import { IconBlock } from "../ui/icons";
 import { connect, type Location, type Text } from "./connect";
 
 type Props = {
@@ -117,14 +118,19 @@ export function EditingPeers({ editor, kind, id, base }: Props) {
           data-block={pos ?? -1}
           aria-hidden="true"
           title={group.map((p) => labels.get(p.id)).join("\n")}
-          className="absolute z-[1] flex items-center -space-x-1.5 select-none max-sm:flex-col max-sm:-space-y-1 max-sm:space-x-0"
+          className={cx(
+            "absolute z-[1] flex items-center select-none",
+            pos !== null && "max-sm:flex-col",
+          )}
         >
-          {group.slice(0, 2).map((person) => (
+          {group.slice(0, 2).map((person, i) => (
             <span
               key={person.id}
               data-typing={person.typing}
               className={cx(
                 "inline-flex rounded-full bg-bg ring-bg ring-2 max-sm:zoom-80",
+                i > 0 && "-ml-1",
+                i > 0 && pos !== null && "max-sm:ml-0 max-sm:-mt-1",
                 person.typing && "ring-strom",
               )}
             >
@@ -138,6 +144,15 @@ export function EditingPeers({ editor, kind, id, base }: Props) {
           {group.length > 2 && (
             <span className="relative rounded-full bg-bg px-1 text-[10px] text-text-2">
               +{group.length - 2}
+            </span>
+          )}
+          {group.some((person) => person.locked) && (
+            <span
+              data-locked
+              title={t("editing.locked")}
+              className="absolute -right-1 -bottom-1 rounded-full bg-bg text-text-2 ring-1 ring-bg max-sm:right-0 max-sm:-bottom-1.5"
+            >
+              <IconBlock size={11} />
             </span>
           )}
         </span>

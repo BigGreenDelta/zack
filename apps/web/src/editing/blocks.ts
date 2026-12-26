@@ -61,3 +61,20 @@ export function locate(doc: Node, saved: Saved, anchor: Anchor | null) {
 export const remote = (tr: Transaction) =>
   tr.getMeta("remoteText") ||
   (tr.getMeta("preventUpdate") && tr.getMeta("addToHistory") === false);
+
+/** Check the transaction itself, including commands, paste and drag/drop.
+ * An insertion just outside either edge may shift the block intact. A join,
+ * deletion or move takes an edge with it. Mark steps can have empty maps. */
+export function preserves(tr: Transaction, pos: number) {
+  if (!tr.docChanged || remote(tr)) return true;
+  const block = tr.before.nodeAt(pos);
+  if (!block) return true;
+  const start = tr.mapping.mapResult(pos, 1);
+  const end = tr.mapping.mapResult(pos + block.nodeSize, -1);
+  return (
+    !start.deleted &&
+    !end.deleted &&
+    tr.doc.resolve(start.pos).depth === 0 &&
+    tr.doc.nodeAt(start.pos)?.eq(block) === true
+  );
+}

@@ -1,10 +1,15 @@
 import type { Editor } from "@tiptap/core";
-import type { Transaction } from "@tiptap/pm/state";
+import { Plugin, PluginKey, type Transaction } from "@tiptap/pm/state";
 import { parseMarkdown } from "../wiki/editor/extensions";
-import { atCursor, locate, remote, type Saved } from "./blocks";
+import { atCursor, locate, preserves, remote, type Saved } from "./blocks";
 import { type Anchor, type Peer, typingMs } from "./presence";
 
-export type Location = { id: string; pos: number | null; typing: boolean };
+export type Location = {
+  id: string;
+  pos: number | null;
+  typing: boolean;
+  locked: boolean;
+};
 export type Text = { bodyMd: string; updatedAt: string };
 
 export function connect(
@@ -16,12 +21,13 @@ export function connect(
 ) {
   const tab = crypto.randomUUID();
   const url = `/api/v1/editing?${new URLSearchParams({ kind, id, tab })}`;
-  const source = new EventSource(url);
+  let source = new EventSource(url);
   let saved: Saved;
   let peers: Peer[] = [];
   let index: number | null = null;
   let anchor: Anchor | null = null;
   let until = 0;
+  let grace = 0;
   let sequence = 0;
   let last = 0;
   let trailing: ReturnType<typeof setTimeout>;
@@ -47,17 +53,28 @@ export function connect(
     }).catch(() => {});
   }
 
+  function locations(doc: Saved["doc"], now: number) {
+    return peers.map((peer) => {
+      const pos = locate(doc, saved, peer.anchor);
+      const typing = peer.typing > now;
+      const mine = peer.anchor?.index === index && Math.max(grace, until) > now;
+      return {
+        id: peer.id,
+        pos,
+        typing,
+        locked: pos !== null && typing && !mine,
+      };
+    });
+  }
+
   function render() {
     clearTimeout(expiry);
     const now = Date.now();
-    const locations = peers.map((peer) => ({
-      id: peer.id,
-      pos: locate(editor.state.doc, saved, peer.anchor),
-      typing: peer.typing > now,
-    }));
-    show(locations);
+    show(locations(editor.state.doc, now));
     // The last packet might have been a typing packet. Release locally too.
-    const next = Math.min(...peers.map((p) => p.typing).filter((t) => t > now));
+    const next = Math.min(
+      ...[grace, until, ...peers.map((p) => p.typing)].filter((t) => t > now),
+    );
     if (Number.isFinite(next)) expiry = setTimeout(render, next - now);
   }
 
@@ -76,7 +93,7 @@ export function connect(
         : null;
     const moved = here !== index;
     const wasTyping = until > Date.now();
-    if (moved) until = 0;
+    if (moved) grace = until = 0;
     index = here;
     if (typed && here !== null) until = Date.now() + typingMs;
     const next = here === null ? null : atCursor(doc, saved, here);
@@ -96,8 +113,9 @@ export function connect(
   const leave = () => {
     if (index === null) return;
     index = anchor = null;
-    until = 0;
+    grace = until = 0;
     send();
+    if (peers.length) render();
   };
   const focus = () => sync();
   const transaction = ({ transaction: tr }: { transaction: Transaction }) => {
@@ -107,19 +125,36 @@ export function connect(
     peers = [];
     render();
   };
-  source.onopen = () => {
-    if (index !== null) send();
-  };
-  source.onmessage = (event) => {
+  function receive(event: MessageEvent) {
     clearTimeout(stale);
     stale = setTimeout(clear, 30_000);
-    peers = (JSON.parse(event.data) as Peer[]).map((peer) => ({
+    const now = Date.now();
+    const incoming = (JSON.parse(event.data) as Peer[]).map((peer) => ({
       ...peer,
-      typing: Date.now() + peer.typing,
+      typing: now + peer.typing,
     }));
+    // Both cursors were already here when the first keystroke arrived.
+    // Give the other typist a second to start, once per typing interval.
+    const besideMe = (p: Peer) => p.typing > now && p.anchor?.index === index;
+    if (incoming.some(besideMe) && !peers.some(besideMe)) grace = now + 1000;
+    peers = incoming;
     render();
-  };
-  source.onerror = clear;
+  }
+  function offline() {
+    source.close();
+    clear();
+  }
+  function listen() {
+    if (source.readyState === EventSource.CLOSED) source = new EventSource(url);
+    source.onopen = () => {
+      if (index !== null) send();
+    };
+    source.onmessage = receive;
+    source.onerror = clear;
+  }
+  listen();
+  window.addEventListener("offline", offline);
+  window.addEventListener("online", listen);
   const heartbeat = setInterval(() => {
     if (index !== null) send();
   }, 10_000);
@@ -129,12 +164,26 @@ export function connect(
   window.addEventListener("focus", focus);
   document.addEventListener("visibilitychange", focus);
   sync();
+  const key = new PluginKey("editingPeers");
+  editor.registerPlugin(
+    new Plugin({
+      key,
+      filterTransaction(tr) {
+        if (!tr.docChanged || remote(tr) || saved.version !== base().updatedAt)
+          return true;
+        return locations(tr.before, Date.now()).every(
+          ({ locked, pos }) => !locked || pos === null || preserves(tr, pos),
+        );
+      },
+    }),
+  );
   return {
     // A save changes the version even when no editor transaction runs.
     saved() {
       if (saved.version !== base().updatedAt) sync();
     },
     close() {
+      editor.unregisterPlugin(key);
       editor
         .off("focus", focus)
         .off("blur", leave)
@@ -142,6 +191,8 @@ export function connect(
       window.removeEventListener("blur", leave);
       window.removeEventListener("pagehide", leave);
       window.removeEventListener("focus", focus);
+      window.removeEventListener("offline", offline);
+      window.removeEventListener("online", listen);
       document.removeEventListener("visibilitychange", focus);
       leave();
       source.close();
