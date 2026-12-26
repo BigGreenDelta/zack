@@ -97,6 +97,10 @@ const trim = (line: Node) =>
     line.content.size - (line.lastChild?.text?.match(/ +$/)?.[0].length ?? 0),
   );
 
+// A saved list item can read back without its trailing space.
+export const sameLine = (a: Node, b: Node) =>
+  a.sameMarkup(b) && trim(a).eq(trim(b));
+
 function follow(state: EditorState, next: Node, original?: string) {
   const before = lines(state.doc);
   const after = lines(next);
@@ -112,15 +116,10 @@ function follow(state: EditorState, next: Node, original?: string) {
     if (original !== undefined && !target?.node.eq(pos.parent)) {
       agreed ??= lines(state.schema.nodeFromJSON(parseMarkdown(original)));
       const old = locate(before, agreed, i);
-      if (old !== null && agreed[old].node.eq(pos.parent))
+      if (old !== null && sameLine(agreed[old].node, pos.parent))
         return replacement(before, after, i, pos.parentOffset) + shift;
     }
-    if (
-      target &&
-      target.pos > previous &&
-      target.node.sameMarkup(pos.parent) &&
-      trim(target.node).eq(trim(pos.parent))
-    ) {
+    if (target && target.pos > previous && sameLine(target.node, pos.parent)) {
       const start = target.pos + shift;
       previous = target.pos;
       if (!target.node.eq(pos.parent)) {
@@ -236,8 +235,32 @@ export function applyBlocks(tr: Transaction, next: Node) {
       positions.push(offset + pos);
     });
     positions.push(offset + before.content.size);
+    // A discard can trim adjacent paragraphs. A save can trim a list's
+    // last space while extending the next paragraph. Keep each block's
+    // edges mapped if only the endings changed in the same slots.
+    const edits = ranges.flatMap((range) => {
+      const { from, to, start, end } = range;
+      if (offset || to - from < 2 || to - from !== end - start) return [range];
+      const blocks = after.children.slice(start, end);
+      const aligned = blocks.every((node, i) => {
+        const old = before.child(from + i);
+        const a = old.textContent;
+        const b = node.textContent;
+        return (
+          old.sameMarkup(node) && a && b && (a.startsWith(b) || b.startsWith(a))
+        );
+      });
+      return aligned
+        ? blocks.map((_, i) => ({
+            from: from + i,
+            to: from + i + 1,
+            start: start + i,
+            end: start + i + 1,
+          }))
+        : [range];
+    });
     // Work backwards so all positions are still in the old document.
-    for (const { from, to, start, end } of ranges.reverse()) {
+    for (const { from, to, start, end } of edits.reverse()) {
       if (to === from + 1 && end === start + 1) {
         const list = before.child(from);
         const updated = after.child(start);
@@ -248,10 +271,11 @@ export function applyBlocks(tr: Transaction, next: Node) {
         )
           continue;
         // For a single changed paragraph keep the finer inline diff.
-        if (!offset && ranges.length === 1) return false;
+        if (!offset && edits.length === 1) return false;
         // Another edit (even just a disappearing blank line) must not
-        // replace the paragraph edges used to map a reader's lock.
-        if (list.isTextblock && list.sameMarkup(updated)) {
+        // replace the block edges used to map a reader's lock, including
+        // when the block is a table and the writer is inside a cell.
+        if (!list.isLeaf && list.sameMarkup(updated)) {
           tr.replaceWith(
             positions[from] + 1,
             positions[to] - 1,

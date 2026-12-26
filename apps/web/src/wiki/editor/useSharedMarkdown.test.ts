@@ -270,6 +270,18 @@ it("only asks once typing actually conflicts with the waiting change", async () 
   expect(write).not.toHaveBeenCalled();
 });
 
+it("warns before closing with unsaved words during a conflict", async () => {
+  const write = vi.fn(async () => null);
+  const { page, editor, edit } = useWaitingPage(write);
+  const close = () =>
+    window.dispatchEvent(new Event("beforeunload", { cancelable: true }));
+  expect(close()).toBe(true);
+  await edit(editor.state.tr.insertText(" mine"));
+  page.ask(`${initial} theirs`);
+  expect(close()).toBe(false);
+  expect(write).not.toHaveBeenCalled();
+});
+
 it("stops repeated races without turning reader updates into a clash", async () => {
   let n = 0;
   const { page, editor, edit } = useWaitingPage(async () => ({
@@ -329,6 +341,47 @@ it("finishes a guarded save after the page has destroyed its editor", async () =
   expect(write).toHaveBeenCalledTimes(2);
   expect(write.mock.calls[1]).toEqual([stale, "Top!\n\nOther\n\nEnd"]);
   expect(page.base.current).toBe(initial);
+});
+
+it.each([
+  ["paragraph", initial],
+  ["last paragraph", "Top\n\nMid"],
+  ["quote", "Top\n\n> Mid\n\nEnd"],
+  ["last list item", "Top\n\n- First\n- Mid\n\nEnd"],
+])("follows the writer after a saved space in a %s", async (_, original) => {
+  vi.stubGlobal("document", new EventTarget());
+  vi.stubGlobal("window", new EventTarget());
+  const { editor, dispatch } = editing(original);
+  const page = useSharedMarkdown<string>({
+    editor,
+    initial: original,
+    value: original,
+    text: String,
+    version: String,
+    write: async (base, body) => ({ saved: body ?? base }),
+  });
+  const { doc, tr } = editor.state;
+  doc.descendants((node, pos) => {
+    if (node.text === "Mid")
+      tr.setSelection(TextSelection.create(doc, pos + node.nodeSize));
+  });
+  dispatch(tr.insertText(" word "));
+  page.schedule(editor);
+  expect(await page.settle()).toBe(true);
+  expect(page.base.current).toContain("Mid word");
+  const incoming = original.replace("Mid", "Mid word continues");
+  page.reconcile(incoming, true);
+  expect(page.base.current).toBe(incoming);
+  expect(editor.state.selection.$head.parent.textContent).toBe(
+    "Mid word continues",
+  );
+  const later = incoming.replace("continues", "continues again");
+  page.reconcile(later, true);
+  expect(page.base.current).toBe(later);
+  expect(editor.state.selection.$head.parent.textContent).toBe(
+    "Mid word continues again",
+  );
+  expect(page.pending()).toBeUndefined();
 });
 
 it("does not let a saved empty task turn into a bullet when the list is extended", async () => {
