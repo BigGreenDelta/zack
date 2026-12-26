@@ -9078,6 +9078,8 @@ pub fn errors_already_uses_zack_in<T0: std::fmt::Display>(l: Lang, v_handle: T0)
 pub fn errors_already_uses_zack<T0: std::fmt::Display>(v_handle: T0) -> String { errors_already_uses_zack_in(lang(), v_handle) }
 pub fn errors_area_disabled_in(l: Lang) -> &'static str { match l { Lang::En => "This area is turned off in this workspace.", Lang::De => "Dieser Bereich ist in diesem Workspace ausgeschaltet." } }
 pub fn errors_area_disabled() -> &'static str { errors_area_disabled_in(lang()) }
+pub fn errors_asset_draft_conflict_in(l: Lang) -> &'static str { match l { Lang::En => "The draft conflicts with the published notes. Resolve the conflict in Notes before archiving.", Lang::De => "Der Entwurf steht im Konflikt mit den veröffentlichten Notizen. Löse den Konflikt in den Notizen vor dem Archivieren." } }
+pub fn errors_asset_draft_conflict() -> &'static str { errors_asset_draft_conflict_in(lang()) }
 pub fn errors_assignee_answers_in(l: Lang) -> &'static str { match l { Lang::En => "Only whoever has the task can answer.", Lang::De => "Antworten kann nur, wer die Aufgabe hat." } }
 pub fn errors_assignee_answers() -> &'static str { errors_assignee_answers_in(lang()) }
 pub fn errors_assignee_declines_in(l: Lang) -> &'static str { match l { Lang::En => "Only whoever has the task can hand it back.", Lang::De => "Zurückgeben kann nur, wer die Aufgabe hat." } }
@@ -9159,6 +9161,9 @@ pub fn errors_hard_needs_human_in(l: Lang) -> &'static str { match l { Lang::En 
 pub fn errors_hard_needs_human() -> &'static str { errors_hard_needs_human_in(lang()) }
 pub fn errors_humans_only_in(l: Lang) -> &'static str { match l { Lang::En => "Only a person can do that.", Lang::De => "Das kann nur ein Mensch." } }
 pub fn errors_humans_only() -> &'static str { errors_humans_only_in(lang()) }
+#[allow(unused_variables)]
+pub fn errors_idea_draft_conflict_in<T0: std::fmt::Display>(l: Lang, v_idea: T0) -> String { match l { Lang::En => ["The draft conflicts with the published notes in ".to_string(), v_idea.to_string(), ". Open Notes in that idea and resolve the conflict first.".to_string()].concat(), Lang::De => ["Der Entwurf steht im Konflikt mit den veröffentlichten Notizen in ".to_string(), v_idea.to_string(), ". Öffne die Notizen der Idee und löse zuerst den Konflikt.".to_string()].concat() } }
+pub fn errors_idea_draft_conflict<T0: std::fmt::Display>(v_idea: T0) -> String { errors_idea_draft_conflict_in(lang(), v_idea) }
 pub fn errors_identifier_taken_in(l: Lang) -> &'static str { match l { Lang::En => "That exists already. Use another name or handle.", Lang::De => "Das gibt es schon. Nimm einen anderen Namen oder ein anderes Kürzel." } }
 pub fn errors_identifier_taken() -> &'static str { errors_identifier_taken_in(lang()) }
 pub fn errors_invite_failed_in(l: Lang) -> &'static str { match l { Lang::En => "Couldn’t send the invitation. Try again.", Lang::De => "Die Einladung ließ sich nicht senden. Es wurde nichts gespeichert, versuch es noch mal." } }

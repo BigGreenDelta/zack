@@ -266,7 +266,7 @@ The web editor handles idea, project contact and asset notes, plus the descripti
 
 - Editors share one draft. The same avatars and paragraph locks as in task descriptions appear after creation. Lists mark it as a text draft. After a day without changes the last editor gets an inbox reminder if they still have Edit.
 - Readers see the published Markdown. Agents get the published text and one line naming the last editor and when the draft began. They cannot open or publish these drafts.
-- When a person records a decision, archives an idea or promotes it to a task or project in the signed-in app, the same transaction publishes its notes. An overlap stops the action until resolved. Promotion keeps the existing task and project templates. Notes stay with the idea.
+- When a person archives an asset, records an idea decision, archives an idea or promotes it to a task or project in the signed-in app, the same transaction publishes its notes. An overlap stops the action until resolved. Promotion keeps the existing task and project templates. Notes stay with the idea.
 - Rejecting a proposed idea leaves the notes unpublished. Approving a proposal opens an active idea and also leaves its notes alone.
 - A tick on a uniquely matched published checklist item takes effect immediately. The server checks that only tick marks changed.
 - A scheduled or manual run always creates a task from the published routine. Changes to the draft never affect that run.

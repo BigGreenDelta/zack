@@ -23,6 +23,7 @@ import {
   stamp,
   today,
 } from "./fields.ts";
+import { finishAssetNotes } from "./idea-draft.ts";
 import { listLinks, listWins } from "./portfolio-evidence.ts";
 import {
   agentWritten,
@@ -180,7 +181,10 @@ const archive = defineOp({
   async handler(ctx, { id }) {
     const row = await getAsset(ctx, id);
     requireProtectedRemoval(ctx, row);
-    return ctx.audit.update("asset", row, { archivedAt: stamp(ctx) });
+    return ctx.audit.update("asset", row, {
+      ...(await finishAssetNotes(ctx, row)),
+      archivedAt: stamp(ctx),
+    });
   },
 });
 const rate = defineOp({

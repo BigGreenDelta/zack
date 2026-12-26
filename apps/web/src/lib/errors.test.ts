@@ -4,6 +4,23 @@ import { describe, expect, it } from "vitest";
 import { loginErrorText, translateError } from "./errors";
 
 describe("translateError", () => {
+  it("points to the notes blocking a decision or archive in both languages", () => {
+    const idea = "Resolve the notes conflict in I-22 first.";
+    const asset = "Resolve the asset notes conflict before archiving.";
+    expect(translateError("conflict", idea, undefined, "en")).toMatch(
+      /conflicts.*I-22.*Open Notes/,
+    );
+    expect(translateError("conflict", idea, undefined, "de")).toMatch(
+      /Konflikt.*I-22.*Notizen/,
+    );
+    expect(translateError("conflict", asset, undefined, "en")).toContain(
+      "Notes before archiving",
+    );
+    expect(translateError("conflict", asset, undefined, "de")).toContain(
+      "Notizen vor dem Archivieren",
+    );
+  });
+
   it("identifies the task whose draft blocks completion in either language", () => {
     const message =
       "Unpublished text conflicts with the published description of Z-42. Resolve the conflict in the task first.";

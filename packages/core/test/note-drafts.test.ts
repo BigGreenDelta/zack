@@ -256,6 +256,37 @@ it.each(["task", "project", "decide", "archive"] as const)(
   },
 );
 
+it("publishes merged asset notes as part of archiving", async () => {
+  const { id } = await make("asset");
+  await start({ kind: "asset", id });
+  await callOp(as(), "asset.update", { id, notes: edited });
+  const row = await callOp(as(), "asset.archive", { id });
+  expect(row).toMatchObject({
+    notes: combined,
+    textBy: owner.id,
+    agentWritten: false,
+  });
+  expect(row.archivedAt).toBeTruthy();
+  expect(
+    await database.db.select().from(textDraft).where(eq(textDraft.assetId, id)),
+  ).toHaveLength(0);
+});
+
+it("keeps both asset versions when a clash blocks archiving", async () => {
+  const { id } = await make("asset");
+  const target = { kind: "asset" as const, id };
+  await start(target);
+  await callOp(as(), "asset.update", { id, notes: "Changed" });
+  await expect(callOp(as(), "asset.archive", { id })).rejects.toMatchObject({
+    code: "conflict",
+    message: "Resolve the asset notes conflict before archiving.",
+  });
+  expect(await callOp(as(), "draft.get", target)).toMatchObject({
+    published: "Changed",
+    draft: { text: mine, clash: true },
+  });
+});
+
 it("keeps a clash on the idea and refuses to close or publish it", async () => {
   const idea = await callOp(as(), "idea.create", {
     title: "Clash",
@@ -267,7 +298,10 @@ it("keeps a clash on the idea and refuses to close or publish it", async () => {
   await callOp(as(), "idea.update", { id: idea.num, notesMd: "Changed" });
   await expect(
     callOp(as(), "idea.decide", { id: idea.num, decision: "bauen" }),
-  ).rejects.toMatchObject({ code: "conflict" });
+  ).rejects.toMatchObject({
+    code: "conflict",
+    message: `Resolve the notes conflict in I-${idea.num} first.`,
+  });
   expect(
     await callOp(as(), "draft.publish", {
       ...target,

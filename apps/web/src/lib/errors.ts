@@ -255,6 +255,14 @@ const known: Known[] = [
     /^Unpublished text conflicts with the published description of (Z-\d+)\./,
     (m, t) => t("errors.taskDraftConflict", { task: m[1] }),
   ],
+  [
+    /^Resolve the notes conflict in (I-\d+) first\./,
+    (m, t) => t("errors.ideaDraftConflict", { idea: m[1] }),
+  ],
+  [
+    /^Resolve the asset notes conflict before archiving\./,
+    "errors.assetDraftConflict",
+  ],
   [/^Use task\.approve/, "errors.useApproval"],
   [/^Reopen the task before changing its weight/, "errors.reopenBeforeBig"],
   [/^Only the workspace owner can lower the weight/, "errors.ownerLowersBig"],
