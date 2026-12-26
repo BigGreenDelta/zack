@@ -1,20 +1,58 @@
 import type { JSONContent } from "@tiptap/core";
 import { MarkdownManager } from "@tiptap/markdown";
-import { commentMarked, markdownBlocks } from "@zack/core/markdown-text";
-import { documentExtensions, parseMarkdown } from "../wiki/editor/extensions";
+import { markdownBlocks } from "@zack/core/markdown-text";
+import {
+  documentExtensions,
+  parseMarkdown,
+  serializeMarkdown,
+  withEscaping,
+} from "../wiki/editor/extensions";
 
-// Tiptap types the injectable Marked instance as the callable singleton.
-export const commentParser = () =>
-  commentMarked() as unknown as MarkdownManager["instance"];
-const reader = new MarkdownManager({
-  extensions: documentExtensions(),
-  marked: commentParser(),
-});
+import { commentInput, commentParser } from "./input";
+
+const reader = withEscaping(
+  new MarkdownManager({
+    extensions: documentExtensions().map(commentInput),
+    marked: commentParser(),
+  }),
+);
+
+export function writeBlock(block: JSONContent) {
+  return serializeMarkdown(
+    { type: "doc", content: [block] },
+    reader,
+    storedDocument,
+  );
+}
 
 const paragraph = (text: string): JSONContent => ({
   type: "paragraph",
   content: text ? [{ type: "text", text }] : [],
 });
+
+// Images are blocks in the editor schema. Tiptap only unwraps an image
+// when it is the sole child of its paragraph. Keep adjacent text as well.
+function imageBlocks(node: JSONContent): JSONContent[] {
+  if (!node.content) return [node];
+  if (node.type !== "paragraph" && node.type !== "heading")
+    return [{ ...node, content: node.content.flatMap(imageBlocks) }];
+  const blocks: JSONContent[] = [];
+  for (const child of node.content) {
+    if (child.type === "image") blocks.push(child);
+    else {
+      if (blocks.at(-1)?.type !== node.type)
+        blocks.push({ ...node, content: [] });
+      blocks.at(-1)?.content?.push(child);
+    }
+  }
+  return blocks.length ? blocks : [node];
+}
+
+function parseComment(source: string) {
+  const doc = parseMarkdown(source, reader);
+  if (source.includes("![")) doc.content = doc.content?.flatMap(imageBlocks);
+  return doc;
+}
 
 function blanks(raw: string) {
   const space = raw.slice(raw.trimEnd().length);
@@ -30,7 +68,7 @@ function blanks(raw: string) {
  */
 export function storedDocument(source: string): JSONContent {
   const tokens = markdownBlocks(source);
-  if (Object.keys(tokens.links).length) return parseMarkdown(source, reader);
+  if (Object.keys(tokens.links).length) return parseComment(source);
   const content: JSONContent[] = [];
   let gap = "\n";
   for (const token of tokens) {
@@ -49,7 +87,7 @@ export function storedDocument(source: string): JSONContent {
       content.push(paragraph(raw));
       continue;
     }
-    const blocks = parseMarkdown(raw, reader).content ?? [];
+    const blocks = parseComment(raw).content ?? [];
     if (token.type === "list") {
       const items = blocks.flatMap((block) => block.content ?? []);
       if (items.length === token.items.length) {
@@ -59,7 +97,12 @@ export function storedDocument(source: string): JSONContent {
         });
       }
     }
-    content.push(...blocks);
+    if (token.type === "paragraph" && blocks.length > 1)
+      blocks.forEach((block, i) => {
+        if (i) content.push(paragraph(""));
+        content.push(block);
+      });
+    else content.push(...blocks);
   }
   content.push(...blanks(gap));
   return { type: "doc", content: content.length ? content : [paragraph("")] };

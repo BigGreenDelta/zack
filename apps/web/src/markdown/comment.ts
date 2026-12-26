@@ -4,12 +4,9 @@ import {
   InputRule,
   type JSONContent,
 } from "@tiptap/core";
-import {
-  documentExtensions,
-  serializeMarkdown,
-} from "../wiki/editor/extensions";
-import { commentParser, storedDocument } from "./document";
-import { commentInput } from "./input";
+import { documentExtensions } from "../wiki/editor/extensions";
+import { storedDocument, writeBlock } from "./document";
+import { bareLink, commentInput } from "./input";
 
 /** Plain text from the clipboard can be Markdown. Let the page schema
  * handle formatted HTML, bare URLs over a selection, and files itself. */
@@ -40,21 +37,8 @@ export function commentExtensions(
 ) {
   return documentExtensions(...args).map((extension) =>
     extension.name === "link"
-      ? extension.configure({ shouldAutoLink: commentAutoLink })
-      : extension.name === "markdown"
-        ? extension.configure({ marked: commentParser() })
-        : commentInput(extension),
-  );
-}
-
-function bareLink(mark: JSONContent, text = "") {
-  if (mark.type !== "link" || mark.attrs?.title) return false;
-  const href = mark.attrs?.href;
-  return (
-    href === `mailto:${text}` ||
-    (/^https?:\/\//i.test(text) && href === text) ||
-    (/^www\./i.test(text) &&
-      (href === `https://${text}` || href === `http://${text}`))
+      ? commentInput(extension).configure({ shouldAutoLink: commentAutoLink })
+      : commentInput(extension),
   );
 }
 
@@ -82,10 +66,11 @@ function plainText(blocks: JSONContent[]) {
 // Mixed formatting still needs the page serializer. Keep URLs and pending
 // __two words__ (sent before typing a space) out of its punctuation escaper.
 function preserveInline(node: JSONContent): JSONContent[] {
-  if (!node.text || node.marks?.some((mark) => !bareLink(mark, node.text)))
-    return [node];
+  if (node.content && node.type !== "codeBlock" && node.type !== "rawBlock")
+    return [{ ...node, content: node.content.flatMap(preserveInline) }];
+  if (!node.text || node.marks?.length) return [node];
   const parts = node.text.split(
-    /(\b(?:www\.|https?:\/\/)[^\s<>`]+|(?<!\S)__(?!\s)[^_\n]+(?<!\s)__)/i,
+    /(\b(?:www\.|https?:\/\/)[^\s<>`]+|(?<!\S)__(?!\s)[^_\n]+[ \t][^_\n]+(?<!\s)__)/i,
   );
   if (parts.length === 1) return [node];
   return parts.flatMap((text, i) =>
@@ -104,14 +89,7 @@ function paragraphBody(blocks: JSONContent[]) {
   )
     return text;
   return blocks
-    .map((block) =>
-      serializeMarkdown({
-        type: "doc",
-        content: [
-          { ...block, content: block.content?.flatMap(preserveInline) },
-        ],
-      }).replace(/\\\n/g, "\n"),
-    )
+    .map((block) => writeBlock(block).replace(/\\\n/g, "\n"))
     .join("\n");
 }
 
@@ -125,11 +103,11 @@ export function commentBody(doc: JSONContent) {
       parts.push(paragraphBody(paragraphs).replace(/^\n+|\n+$/g, ""));
     paragraphs = [];
   };
-  for (const block of doc.content ?? []) {
+  for (const block of doc.content?.flatMap(preserveInline) ?? []) {
     if (block.type === "paragraph") paragraphs.push(block);
     else {
       flush();
-      parts.push(serializeMarkdown({ type: "doc", content: [block] }));
+      parts.push(writeBlock(block));
     }
   }
   flush();
