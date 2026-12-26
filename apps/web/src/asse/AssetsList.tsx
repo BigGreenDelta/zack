@@ -2,6 +2,7 @@ import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { fieldLimits } from "@zack/core/text-limits";
 import { useDeferredValue, useEffect, useRef, useState } from "react";
+import { TextMark, useNewNotes } from "../drafts/NoteText";
 import { useLanguage, useT } from "../i18n";
 import { opQuery } from "../lib/api";
 import { Button } from "../ui/Button";
@@ -194,20 +195,21 @@ function InlineAsset({
 }) {
   const t = useT();
   const { write, busy } = usePortfolioWrite();
+  const notes = useNewNotes();
   const field = useRef<HTMLInputElement>(null);
   useEffect(() => {
     field.current?.focus();
   }, []);
   return (
     <form
-      className="asse-inline glass-tile"
+      className="asse-inline glass-tile flex-wrap"
       onSubmit={async (event) => {
         event.preventDefault();
         const title = formString(new FormData(event.currentTarget), "title");
-        if (!title) return;
+        if (!title || notes.uploading) return;
         const row = await write(
           "asset.create",
-          { kind, title },
+          { kind, title, notes: notes.value },
           t("webAsse.assetCreated", { kind: t(category[kind]) }),
         );
         if (row) {
@@ -229,9 +231,14 @@ function InlineAsset({
       <Button variant="ghost" onClick={close}>
         {t("webAsse.abbrechen")}
       </Button>
-      <Button variant="primary" type="submit" disabled={busy}>
+      <Button
+        variant="primary"
+        type="submit"
+        disabled={busy || notes.uploading}
+      >
         {t("webAsse.anlegen")}
       </Button>
+      {notes.field}
     </form>
   );
 }
@@ -273,7 +280,10 @@ function AssetRows({
               </span>
             )}
             <span className="min-w-0">
-              <strong>{asset.title}</strong>
+              <strong>
+                {asset.title}
+                <TextMark show={asset.sharedDraft} />
+              </strong>
               {(asset.useFor || asset.summary || asset.expectedEffect) && (
                 <small>
                   {asset.useFor || asset.summary || asset.expectedEffect}
@@ -425,7 +435,10 @@ function LeverMatrix({
                     aria-label={t("webAsse.automatisiert")}
                   />
                 )}
-                <span className="truncate">{asset.title}</span>
+                <span className="truncate">
+                  {asset.title}
+                  <TextMark show={asset.sharedDraft} />
+                </span>
               </Button>
             ))}
         </div>
@@ -439,7 +452,10 @@ function LeverMatrix({
                 <span className="asse-matrix-mark" aria-hidden="true">
                   {matrixMark(asset.title)}
                 </span>
-                <span>{asset.title}</span>
+                <span>
+                  {asset.title}
+                  <TextMark show={asset.sharedDraft} />
+                </span>
                 {asset.status === "automatisiert" && (
                   <span
                     className="asse-agent-dot"

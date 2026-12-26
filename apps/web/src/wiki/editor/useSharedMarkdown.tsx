@@ -40,6 +40,7 @@ export type Options<Row> = {
   ) => Promise<{ saved: Row } | { stale: Row } | "retry" | null>;
   manual?: boolean;
   paused?: () => boolean;
+  onUnsavedClose?: (before: string, after: string) => void;
   onApplied?: (editor: Editor) => void;
   /** Optional fields saved atomically with this editor, e.g. a title. */
   dirty?: () => boolean;
@@ -96,6 +97,7 @@ export function useSharedMarkdown<Row>(options: Options<Row>) {
   const [status, setStatus] = useState<SaveStatus>("idle");
   const [conflict, setConflict] = useState<Row | null>(null);
   const blocked = useRef(false);
+  const failure = useRef<unknown>(null);
   const inFlight = useRef<Promise<void> | null>(null);
   const again = useRef(false);
 
@@ -358,8 +360,12 @@ export function useSharedMarkdown<Row>(options: Options<Row>) {
         }
       } while (again.current);
     };
+    failure.current = null;
     inFlight.current = run()
-      .catch(() => setStatus("error"))
+      .catch((error) => {
+        failure.current = error;
+        setStatus("error");
+      })
       .finally(() => {
         inFlight.current = null;
         if (waiting.current !== null && !blocked.current)
@@ -409,9 +415,17 @@ export function useSharedMarkdown<Row>(options: Options<Row>) {
     return () => {
       document.removeEventListener("visibilitychange", flush);
       window.removeEventListener("beforeunload", warn);
-      void save();
+      // Access can disappear while a save is in flight. The captured
+      // document survives unmount. Wait for the last queued write before
+      // offering any remaining local changes to the person who typed them.
+      const { onUnsavedClose } = current.current;
+      void save().then(() => {
+        if (!onUnsavedClose) return;
+        const after = pending();
+        if (after !== undefined) onUnsavedClose(saved.current ?? "", after);
+      });
     };
-  }, [save, dirty]);
+  }, [save, dirty, pending]);
 
   const choose = (keep: boolean) => {
     if (!conflict) return;
@@ -447,6 +461,7 @@ export function useSharedMarkdown<Row>(options: Options<Row>) {
     },
     latestDoc,
     currentMarkdown,
+    failure,
     pending,
     schedule,
     save,

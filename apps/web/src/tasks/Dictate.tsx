@@ -1,8 +1,10 @@
+import type { Editor } from "@tiptap/core";
 import { maxVoiceSize } from "@zack/core/file-limit";
 import { useEffect, useRef, useState } from "react";
 import { useLanguage, useT } from "../i18n";
 import { errorText, op } from "../lib/api";
 import { uploadFile } from "../lib/upload";
+import { focusIfIdle } from "../markdown/CommentBox";
 import { cx } from "../ui/cx";
 import { IconMic } from "../ui/icons";
 import { toast } from "../ui/Toast";
@@ -29,6 +31,19 @@ export function insertDictation(
     value: `${before}${inserted}${after}`,
     caret: before.length + left.length + words.length,
   };
+}
+
+export function dictateInto(editor: Editor, text: string) {
+  if (editor.isDestroyed) return;
+  const { $from, $to } = editor.state.selection;
+  const left = $from.nodeBefore?.text?.slice(-1) ?? "";
+  const right = $to.nodeAfter?.text?.slice(0, 1) ?? "";
+  const { value } = insertDictation(left + right, text, left.length);
+  focusIfIdle(editor.view);
+  editor.commands.insertContent({
+    type: "text",
+    text: value.slice(left.length, value.length - right.length),
+  });
 }
 
 /**

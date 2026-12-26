@@ -37,6 +37,7 @@ export type CrmContact = {
   nextStepTask: number | null;
   ownerId: string | null;
   notes: string | null;
+  sharedDraft?: boolean;
   createdAt: string;
   updatedAt: string;
   archivedAt: string | null;

@@ -1,8 +1,9 @@
-import { useEffect, useRef, useState } from "react";
+import { type MouseEvent, useEffect, useRef, useState } from "react";
 import { useFormat, useT } from "../i18n";
 import { errorText, op } from "../lib/api";
 import { useActors, useMe } from "../shell/data";
 import { Button } from "../ui/Button";
+import { cx } from "../ui/cx";
 import { Dialog } from "../ui/Dialog";
 import { Textarea } from "../ui/Input";
 import { IconAgent, IconMore, IconTrash } from "../ui/icons";
@@ -181,9 +182,15 @@ export function DraftBar({
           : t("publish.invited", { agent }),
       );
     }, false);
+  const compact = target.kind !== "rules" && target.kind !== "page";
+  // Blurring the editor can apply a deferred change and move the bar
+  // between mouse down and click. Keep the selection until the action runs.
+  const keepSelection = (event: MouseEvent) => {
+    if (compact && editor?.isFocused) event.preventDefault();
+  };
   const status =
     draft &&
-    t(target.kind === "task" ? "publish.textStatus" : "publish.status", {
+    t(compact ? "publish.textStatus" : "publish.status", {
       names: names(draft),
       time:
         format.dayMonthYear(draft.since) === format.dayMonthYear(Date.now())
@@ -198,14 +205,14 @@ export function DraftBar({
     <div
       ref={slot}
       className={
-        target.kind === "task"
+        compact
           ? "@container pointer-events-none"
           : "@container sticky top-0 z-10 pointer-events-none"
       }
     >
       <div
         className={
-          target.kind === "task"
+          compact
             ? draft
               ? "pt-2"
               : "hidden"
@@ -223,35 +230,42 @@ export function DraftBar({
               >
                 {status}
               </span>
-              {target.kind !== "rules" && own.length > 0 && (
-                <Menu
-                  label={t("publish.more")}
-                  trigger={
-                    <Button
-                      className="ml-auto"
-                      variant="ghost"
-                      size="sm"
-                      square
-                      icon={<IconMore size={15} />}
-                    />
-                  }
-                  items={[
-                    {
-                      label: t("publish.help"),
-                      icon: <IconAgent size={14} />,
-                      disabled: busy,
-                      onSelect: helpers,
-                    },
-                  ]}
-                />
-              )}
+              {(target.kind === "page" || target.kind === "task") &&
+                own.length > 0 && (
+                  <Menu
+                    label={t("publish.more")}
+                    trigger={
+                      <Button
+                        className="ml-auto"
+                        variant="ghost"
+                        size="sm"
+                        square
+                        icon={<IconMore size={15} />}
+                      />
+                    }
+                    items={[
+                      {
+                        label: t("publish.help"),
+                        icon: <IconAgent size={14} />,
+                        disabled: busy,
+                        onSelect: helpers,
+                      },
+                    ]}
+                  />
+                )}
             </div>
-            <div className="flex items-center justify-end gap-1 @max-[420px]:[&_button]:px-1.5! @max-[360px]:[&_button]:text-[12px]!">
+            <div
+              className={cx(
+                "flex items-center justify-end gap-1 @max-[420px]:[&_button]:px-1.5! @max-[360px]:[&_button]:text-[12px]!",
+                compact && target.kind !== "task" && "flex-wrap gap-y-4",
+              )}
+            >
               <Button
                 size="sm"
                 variant="ghost"
                 disabled={off}
                 aria-label={t("publish.discard")}
+                onMouseDown={keepSelection}
                 onClick={confirm}
               >
                 <IconTrash className="@[430px]:hidden" size={15} />
@@ -263,12 +277,18 @@ export function DraftBar({
                 size="sm"
                 variant="ghost"
                 disabled={off}
+                onMouseDown={keepSelection}
                 onClick={changes}
               >
                 {t("publish.changes")}
               </Button>
               {draft.clash ? (
-                <Button size="sm" disabled={off} onClick={keep}>
+                <Button
+                  size="sm"
+                  disabled={off}
+                  onMouseDown={keepSelection}
+                  onClick={keep}
+                >
                   {t("publish.keep")}
                 </Button>
               ) : (
@@ -276,6 +296,7 @@ export function DraftBar({
                   size="sm"
                   variant="primary"
                   disabled={off}
+                  onMouseDown={keepSelection}
                   onClick={publish}
                 >
                   {t("publish.publish")}

@@ -731,6 +731,26 @@ it.each(["done", "approve"] as const)(
     expect(
       await callOp(as(agent), "task.get", { id: task.num }),
     ).not.toHaveProperty("draftNotice");
+    const id = history[0].id;
+    await start(target, "Next edit", draft.text, person);
+    await access("view");
+    await expect(
+      callOp(as(person), "history.revert", { id }),
+    ).rejects.toThrow();
+    const undo = await callOp(as(owner), "history.revert", { id });
+    expect(await callOp(as(owner), "task.get", { id: task.num })).toMatchObject(
+      {
+        status: task.status,
+        body: draft.text,
+      },
+    );
+    const kept = {
+      published: draft.text,
+      draft: { text: "Next edit", clash: false },
+    };
+    expect(await callOp(as(owner), "draft.get", target)).toMatchObject(kept);
+    await callOp(as(owner), "history.revert", { id: undo.id });
+    expect(await callOp(as(owner), "draft.get", target)).toMatchObject(kept);
   },
 );
 

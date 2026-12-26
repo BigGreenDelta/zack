@@ -12,7 +12,7 @@ import {
   remote,
   type Saved,
 } from "./blocks";
-import { type Anchor, type Peer, typingMs } from "./presence";
+import { type Anchor, type EditingKind, type Peer, typingMs } from "./presence";
 
 export type Location = {
   id: string;
@@ -26,7 +26,7 @@ type Position = { pos: number; index: number; expires: number };
 
 export function connect(
   editor: Editor,
-  kind: "doc" | "task",
+  kind: EditingKind,
   id: string,
   base: () => Text,
   show: (people: Location[]) => void,
@@ -150,7 +150,7 @@ export function connect(
         kind,
         version: text.updatedAt,
         doc: editor.schema.nodeFromJSON(
-          (kind === "task" ? storedDocument : parseMarkdown)(text.bodyMd),
+          (kind !== "doc" ? storedDocument : parseMarkdown)(text.bodyMd),
         ),
       };
     const here =

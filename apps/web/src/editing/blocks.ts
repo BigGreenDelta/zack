@@ -1,9 +1,8 @@
 import type { Node } from "@tiptap/pm/model";
 import type { Transaction } from "@tiptap/pm/state";
 import { sameLine } from "../wiki/editor/remote";
-import type { Anchor } from "./presence";
+import type { Anchor, EditingKind as Kind } from "./presence";
 
-type Kind = "doc" | "task";
 export type Saved = { version: string; doc: Node; kind?: Kind };
 
 type Block = { node: Node; pos: number; editorIndex: number };
@@ -14,7 +13,7 @@ const cache = new WeakMap<Node, Block[]>();
 export function blocks(doc: Node, kind?: Kind) {
   // An empty description has one unambiguous target for the first key.
   // Blanks among other blocks still have no stable Markdown position.
-  if (kind === "task" && doc.childCount === 1)
+  if (kind && kind !== "doc" && doc.childCount === 1)
     return [{ node: doc.child(0), pos: 0, editorIndex: 0 }];
   const cached = cache.get(doc);
   if (cached) return cached;
