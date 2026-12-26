@@ -1,6 +1,7 @@
 import { FileHandler } from "@tiptap/extension-file-handler";
 import { Placeholder } from "@tiptap/extensions";
 import { EditorContent, useEditor } from "@tiptap/react";
+import type { ErrorDetails } from "@zack/core";
 import { useState } from "react";
 import { useLanguage, useT } from "../i18n";
 import { ApiError, errorText } from "../lib/api";
@@ -47,7 +48,7 @@ export default function CommentEditor({
   const [initial] = useState(() =>
     edit ? commentEditDocument(edit.body) : undefined,
   );
-  const [conflict, setConflict] = useState<string | null>(null);
+  const [conflict, setConflict] = useState<ErrorDetails["commentConflict"]>();
   const busy = (delta: number) => setUploads((n) => n + delta);
   const openLink = () => setLink(true);
   const editor = useEditor({
@@ -148,14 +149,15 @@ export default function CommentEditor({
   function cancel() {
     if (
       !saving &&
-      (unchanged() || window.confirm(t("webTasks.discardComment")))
+      ((!edit?.drafts.length && unchanged()) ||
+        window.confirm(t("webTasks.discardComment")))
     )
       edit?.cancel();
   }
 
   async function submit() {
     if (!editor || uploads || saving || editor.isEmpty) return;
-    if (edit && unchanged()) return edit.cancel();
+    if (edit && unchanged()) return cancel();
     const draft = editor.getJSON();
     const body = commentBody(draft);
     if (!body) return;
@@ -168,7 +170,7 @@ export default function CommentEditor({
         if (editor.isDestroyed) return;
         const changed =
           failure instanceof ApiError && failure.details?.commentConflict;
-        if (changed) setConflict(changed.current);
+        if (changed) setConflict(changed);
         else setError(errorText(failure, language));
         editor.setEditable(true);
         setSaving(false);
@@ -312,14 +314,36 @@ export default function CommentEditor({
           </Button>
         </div>
       )}
-      {conflict !== null && (
+      {edit && conflict && (
         <div role="alert" className="mt-2 text-meta">
           {t("webTasks.commentConflict")}
           <div className="mt-1 whitespace-pre-wrap wrap-anywhere">
-            {conflict}
+            {conflict.current}
           </div>
+          <Button
+            type="button"
+            size="sm"
+            disabled={saving || !!uploads}
+            onClick={() =>
+              edit.resume(
+                conflict.current,
+                conflict.editedAt,
+                commentBody(editor.getJSON()) || conflict.draft,
+              )
+            }
+          >
+            {t("webTasks.editSavedComment")}
+          </Button>
         </div>
       )}
+      {edit?.drafts.map((draft) => (
+        <div key={draft} className="mt-2 text-meta">
+          {t("webTasks.previousCommentDraft")}
+          <div className="mt-1 whitespace-pre-wrap wrap-anywhere select-text">
+            {draft}
+          </div>
+        </div>
+      ))}
       <FieldMessage>{error}</FieldMessage>
     </>
   );

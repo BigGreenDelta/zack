@@ -4,6 +4,7 @@ import {
   callOp,
   getFile,
   invokeOpWithEvents,
+  OpError,
   readAs,
   schema as s,
 } from "../src/index.ts";
@@ -55,7 +56,13 @@ it("edits in place, conflicts across tabs, mentions only new humans once and und
     callOp(asTom(), "comment.edit", { ...input, text: "my draft" }),
   ).rejects.toMatchObject({
     code: "conflict",
-    details: { commentConflict: { current: input.text, draft: "my draft" } },
+    details: {
+      commentConflict: {
+        current: input.text,
+        editedAt: (edit.data as typeof row).editedAt,
+        draft: "my draft",
+      },
+    },
   });
   expect(
     (await callOp(asTom(), "search", { query: "newnectarine" })).tasks,
@@ -124,6 +131,33 @@ it("edits an idea, including its search result and mention, and undoes", async (
   expect((await callOp(asTom(), "idea.get", { id })).comments[0].body).toBe(
     row.body,
   );
+});
+
+it("can resume from the saved version even if another tab restored the original text", async () => {
+  const row = await callOp(asTom(), "comment.add", {
+    id: task(),
+    text: "Monday",
+  });
+  const newer = await callOp(asTom(), "comment.edit", change(row, "Tuesday"));
+  const restored = await callOp(
+    asTom(),
+    "comment.edit",
+    change(newer, row.body),
+  );
+  const input = change(row, "Monday morning");
+  const conflict = await callOp(asTom(), "comment.edit", input).then(
+    () => undefined,
+    (error) => error instanceof OpError && error.details?.commentConflict,
+  );
+  if (!conflict) throw new Error("Expected a stale edit to be refused");
+  expect(conflict.editedAt).toBe(restored.editedAt);
+  const saved = await callOp(asTom(), "comment.edit", {
+    id: row.id,
+    replaces: conflict.current,
+    editedAt: conflict.editedAt,
+    text: conflict.draft,
+  });
+  expect(saved.body).toBe(input.text);
 });
 
 it("rejects receipts and deleted comments", async () => {

@@ -16,7 +16,9 @@ export function useCommentEdit(kind: "task" | "idea") {
   const language = useLanguage();
   const t = useT();
   // Keep the original even when a live update replaces the query result.
-  const [base, setBase] = useState<Comment | null>(null);
+  const [base, setBase] = useState<(Comment & { drafts: string[] }) | null>(
+    null,
+  );
   const cancel = () => setBase(null);
   function actions(comment: Comment, writable = true) {
     const time =
@@ -40,7 +42,7 @@ export function useCommentEdit(kind: "task" | "idea") {
           <button
             type="button"
             className="press text-[12px] font-medium text-strom hover-fine:underline pointer-coarse:min-h-11"
-            onClick={() => setBase(comment)}
+            onClick={() => setBase({ ...comment, drafts: [] })}
           >
             {t("webTasks.editComment")}
           </button>
@@ -52,9 +54,20 @@ export function useCommentEdit(kind: "task" | "idea") {
     if (base?.id !== comment.id) return null;
     return (
       <CommentBox
-        key={base.id}
+        key={`${base.id}:${base.editedAt}`}
         placeholder={t("webTasks.writeComment")}
-        edit={{ body: base.body, cancel }}
+        edit={{
+          body: base.body,
+          drafts: base.drafts,
+          resume: (body, editedAt, draft) =>
+            setBase({
+              ...base,
+              body,
+              editedAt,
+              drafts: [...new Set([draft, ...base.drafts])],
+            }),
+          cancel,
+        }}
         send={async (text) => {
           const input = {
             id: base.id,

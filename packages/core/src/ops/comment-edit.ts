@@ -157,7 +157,13 @@ function edit<N extends "comment.edit" | "idea.comment.edit">(name: N) {
           "conflict",
           "This comment changed while you were editing it.",
           undefined,
-          { commentConflict: { current: comment.body, draft: text } },
+          {
+            commentConflict: {
+              current: comment.body,
+              editedAt: comment.editedAt,
+              draft: text,
+            },
+          },
         );
       if (comment.body === text) return comment;
       const values = {

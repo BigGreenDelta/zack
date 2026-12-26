@@ -17860,6 +17860,8 @@ pub fn web_tasks_edit_blocker_ellipsis_in(l: Lang) -> &'static str { match l { L
 pub fn web_tasks_edit_blocker_ellipsis() -> &'static str { web_tasks_edit_blocker_ellipsis_in(lang()) }
 pub fn web_tasks_edit_comment_in(l: Lang) -> &'static str { match l { Lang::En => "Edit", Lang::De => "Bearbeiten" } }
 pub fn web_tasks_edit_comment() -> &'static str { web_tasks_edit_comment_in(lang()) }
+pub fn web_tasks_edit_saved_comment_in(l: Lang) -> &'static str { match l { Lang::En => "Edit saved version", Lang::De => "Gespeicherte Version bearbeiten" } }
+pub fn web_tasks_edit_saved_comment() -> &'static str { web_tasks_edit_saved_comment_in(lang()) }
 pub fn web_tasks_edit_title_body_hint_in(l: Lang) -> &'static str { match l { Lang::En => "You can edit the title and description directly.", Lang::De => "Titel und Beschreibung kannst du direkt bearbeiten." } }
 pub fn web_tasks_edit_title_body_hint() -> &'static str { web_tasks_edit_title_body_hint_in(lang()) }
 pub fn web_tasks_edited_in(l: Lang) -> &'static str { match l { Lang::En => "edited", Lang::De => "bearbeitet" } }
@@ -18072,6 +18074,8 @@ pub fn web_tasks_play_voice_memo_in(l: Lang) -> &'static str { match l { Lang::E
 pub fn web_tasks_play_voice_memo() -> &'static str { web_tasks_play_voice_memo_in(lang()) }
 pub fn web_tasks_position_in(l: Lang) -> &'static str { match l { Lang::En => "Position", Lang::De => "Position" } }
 pub fn web_tasks_position() -> &'static str { web_tasks_position_in(lang()) }
+pub fn web_tasks_previous_comment_draft_in(l: Lang) -> &'static str { match l { Lang::En => "Your unsaved draft", Lang::De => "Dein ungespeicherter Entwurf" } }
+pub fn web_tasks_previous_comment_draft() -> &'static str { web_tasks_previous_comment_draft_in(lang()) }
 pub fn web_tasks_priority_ellipsis_in(l: Lang) -> &'static str { match l { Lang::En => "Priority …", Lang::De => "Priorität …" } }
 pub fn web_tasks_priority_ellipsis() -> &'static str { web_tasks_priority_ellipsis_in(lang()) }
 pub fn web_tasks_project_ellipsis_in(l: Lang) -> &'static str { match l { Lang::En => "Project …", Lang::De => "Projekt …" } }
