@@ -1,5 +1,6 @@
 import { getSchema } from "@tiptap/core";
 import { EditorState, TextSelection } from "@tiptap/pm/state";
+import { mergeMarkdown } from "@zack/core/merge-markdown";
 import { expect, it } from "vitest";
 import { documentExtensions } from "../wiki/editor/extensions";
 import { descriptionBody } from "./description";
@@ -242,3 +243,42 @@ it.each(["- Last\n- two", "1. Last\n2. two"])(
     expect(read(saved).eq(next), saved).toBe(true);
   },
 );
+
+it.each([
+  ["* Set _limits_\n* Mail Carol\n* Final", "* added"],
+  ["+ Set _limits_\n+ Mail Carol\n+ Final", "+ added"],
+  ["1. Set _limits_\n1. Mail Carol\n1. Final", "1. added"],
+  ["3) Set _limits_\n4) Mail Carol\n5) Final", "6) added"],
+  ["* [X] Set _limits_\n* [ ] Mail Carol\n* [ ] Final", "* [ ] added"],
+  ["* Set _limits_\n    * A &amp; B\n* Mail Carol\n* Final", "* added"],
+])("merges a new item in %j with a published edit", (list, added) => {
+  const source = `Checks:\n\n${list}\n\nEnd`;
+  const expected = source.replace("Final", `Final\n${added}`);
+  const next = read(expected);
+  const saved = descriptionBody(source, next);
+  expect(saved).toBe(expected);
+  const peer = (text: string) =>
+    text.replace("Mail Carol", "Mail Carol and Dave");
+  expect(mergeMarkdown(source, saved, peer(source))).toBe(peer(expected));
+});
+
+it.each([
+  ["* One _a_", "*  Two &amp; three", "* Last"],
+  ["1. One _a_", "4.  Two &amp; three", "7. Last"],
+  ["+ [ ] One _a_", "+ [X] Two &amp; three", "+ [ ] Last"],
+])("moves the last item after %s and removes the middle one", (a, b, c) => {
+  const source = [a, b, c].join("\r\n");
+  for (const items of [
+    [a, c, b],
+    [a, c],
+  ]) {
+    const expected = items.join("\r\n");
+    expect(descriptionBody(source, read(expected))).toBe(expected);
+  }
+});
+
+it("keeps the list start when moving a numbered item to the front", () => {
+  const source = "3) _One_\n4)  A &amp; B\n5) Last";
+  const expected = "3)  A &amp; B\n3) _One_\n5) Last";
+  expect(descriptionBody(source, read(expected))).toBe(expected);
+});
