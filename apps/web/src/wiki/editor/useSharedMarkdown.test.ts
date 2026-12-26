@@ -110,6 +110,39 @@ function editing(initial: string) {
 }
 
 const initial = "Top\n\nMid\n\nEnd";
+
+it("distinguishes saved blanks from local typing lines and notices a deletion alone", async () => {
+  vi.stubGlobal("document", new EventTarget());
+  vi.stubGlobal("window", new EventTarget());
+  const original = "Top \n\n&nbsp;\n\nMid\n\n- last \n\nEnd\n\n&nbsp;";
+  const { editor, dispatch } = editing(original);
+  const page = useSharedMarkdown<string>({
+    editor,
+    initial: original,
+    value: original,
+    text: String,
+    version: String,
+    write: async (base, body) => ({ saved: body ?? base }),
+  });
+  const edit = (tr: Transaction) => {
+    dispatch(tr);
+    page.schedule(editor);
+  };
+  expect(page.pending()).toBeUndefined();
+  const end = editor.state.doc.content.size;
+  edit(editor.state.tr.delete(end - 2, end));
+  const shorter = original.slice(0, -8);
+  expect(page.pending()).toBe(shorter);
+  await page.save();
+  edit(editor.state.tr.split(12).split(14));
+  expect(page.pending()).toBe(shorter.replace("Mid", "Mid\n\n&nbsp;"));
+  edit(editor.state.tr.insertText("fern", 15));
+  expect(page.pending()).toBe(shorter.replace("Mid", "Mid\n\nfern"));
+  await page.save();
+  edit(editor.state.tr.delete(6, 8));
+  expect(page.pending()).toBe("Top \n\nMid\n\nfern\n\n- last \n\nEnd");
+  await page.save();
+});
 function useWaitingPage(
   write: Parameters<typeof useSharedMarkdown<string>>[0]["write"],
   value = initial,

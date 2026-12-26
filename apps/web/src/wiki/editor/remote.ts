@@ -163,10 +163,16 @@ export function remoteTransaction(
   focused: boolean,
   original?: string,
 ) {
-  const tr = state.tr;
+  let tr = state.tr;
   if (state.doc.eq(parsed)) return tr;
   const selection = focused ? follow(state, parsed, original) : null;
-  if (focused && !selection) return null;
+  // Let ProseMirror map a reader's node or whole-document selection.
+  if (
+    focused &&
+    !selection &&
+    (state.selection instanceof TextSelection || original === undefined)
+  )
+    return null;
   const next = selection?.next ?? parsed;
   const current = state.doc;
   const start = current.content.findDiffStart(next.content);
@@ -180,7 +186,28 @@ export function remoteTransaction(
     endB += overlap;
   }
   if (!applyBlocks(tr, next)) tr.replace(start, endA, next.slice(start, endB));
-  if (!tr.doc.eq(next)) return null;
+  if (!tr.doc.eq(next)) {
+    // An open slice crossing a details boundary may not fit. Replace
+    // complete top-level blocks, leaving the matching edges mapped.
+    tr = state.tr;
+    let from = 0;
+    let to = current.content.size;
+    let first = 0;
+    let a = current.childCount;
+    let b = next.childCount;
+    while (first < a && first < b && current.child(first).eq(next.child(first)))
+      from += current.child(first++).nodeSize;
+    while (
+      a > first &&
+      b > first &&
+      current.child(a - 1).eq(next.child(b - 1))
+    ) {
+      to -= current.child(--a).nodeSize;
+      b--;
+    }
+    tr.replaceWith(from, to, next.children.slice(first, b));
+    if (!tr.doc.eq(next)) return null;
+  }
   if (selection) {
     tr.setSelection(
       TextSelection.between(
