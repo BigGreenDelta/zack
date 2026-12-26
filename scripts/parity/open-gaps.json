@@ -7,6 +7,19 @@
   },
   {
     "side": "web",
+    "branch": "AJIADb9/publish-screen2",
+    "reason": "The native editor still works on published text. Shared drafts, publication and requests for draft help are available in the browser.",
+    "items": [
+      "operation draft.ask",
+      "operation draft.changes",
+      "operation draft.discard",
+      "operation draft.get",
+      "operation draft.publish",
+      "operation draft.save"
+    ]
+  },
+  {
+    "side": "web",
     "branch": "AJIADb9/zack-fields",
     "reason": "Custom task fields: the desktop app does not manage a project's fields yet, nor show, edit or filter their values.",
     "items": [

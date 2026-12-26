@@ -137,6 +137,18 @@ export function DocTree({
   const archived = useArchived();
   const treeRef = useRef<HTMLDivElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
+  const mark = (page: (typeof docs)[number]) =>
+    page.sharedDraft && mayEdit(page.project) ? (
+      <span
+        className="ml-1.5 inline-flex shrink-0 items-center gap-1 text-[12px] text-bernstein"
+        title={t("publish.draft")}
+      >
+        <span className="size-1.5 rounded-full bg-bernstein" />
+        <span className={page.sharedDraft === "first" ? undefined : "sr-only"}>
+          {t("publish.draft")}
+        </span>
+      </span>
+    ) : null;
   const ownSearch = useRef<HTMLInputElement>(null);
   const searchField = searchRef ?? ownSearch;
 
@@ -459,6 +471,7 @@ export function DocTree({
             className="mr-2 shrink-0 text-text-3"
           />
           <span className="truncate">{shortTitle(node)}</span>
+          {mark(node)}
         </Link>
         <div
           className={cx(
@@ -670,6 +683,7 @@ export function DocTree({
                       className="mr-2 shrink-0 text-text-3"
                     />
                     <span className="truncate">{doc.title}</span>
+                    {mark(doc)}
                   </Link>
                 ))}
               </section>

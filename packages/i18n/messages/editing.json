@@ -1,0 +1,14 @@
+{
+  "editing.here": {
+    "en": "{name} is here",
+    "de": "{name} ist hier"
+  },
+  "editing.typing": {
+    "en": "{name} is typing",
+    "de": "{name} tippt gerade"
+  },
+  "editing.locked": {
+    "en": "This block is locked while someone else is typing.",
+    "de": "Dieser Block ist gesperrt, solange jemand anderes tippt."
+  }
+}

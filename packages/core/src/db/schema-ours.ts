@@ -5,6 +5,7 @@ import {
   doublePrecision,
   index,
   integer,
+  jsonb,
   pgTable,
   primaryKey,
   text,
@@ -332,6 +333,10 @@ export const textDraft = pgTable(
     }),
     contributors: uuid("contributors").array().notNull(),
     helpFor: uuid("help_for").array().notNull().default(sql`'{}'::uuid[]`),
+    helpUntil: jsonb("help_until")
+      .$type<Record<string, string>>()
+      .notNull()
+      .default({}),
     clash: boolean("clash").notNull().default(false),
     firstPublication: boolean("first_publication").notNull().default(false),
     remindedAt: time("reminded_at"),

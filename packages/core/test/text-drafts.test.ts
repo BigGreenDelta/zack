@@ -141,6 +141,43 @@ const start = async (
   return result.draft;
 };
 
+it("marks drafts only in editors' trees and sends marker changes in deltas", async () => {
+  const target = await page("tree-marker", "");
+  await access("edit");
+  const tree = (actor: Actor, known?: string) =>
+    callOp(as(actor), "doc.tree", { known });
+  const initial = await tree(person);
+  const saved = await callOp(as(owner), "draft.save", {
+    ...target,
+    firstPublication: true,
+    text: "Hidden",
+    replaces: "",
+    revision: null,
+  });
+  const marker = await tree(person, initial.stamp);
+  expect(
+    (marker.changed ?? marker.pages)?.find((row) => row.id === target.id)
+      ?.sharedDraft,
+  ).toBe("first");
+  expect(JSON.stringify(marker)).not.toContain("Hidden");
+  await access("view");
+  const lost = await tree(person, marker.stamp);
+  expect(
+    (lost.changed ?? lost.pages)?.find((row) => row.id === target.id),
+  ).not.toHaveProperty("sharedDraft");
+  expect(
+    (await tree(agent)).pages?.find((row) => row.id === target.id),
+  ).not.toHaveProperty("sharedDraft");
+  if (!saved.draft) throw new Error("Expected draft");
+  await callOp(as(owner), "draft.publish", {
+    ...target,
+    revision: saved.draft.revision,
+  });
+  expect(
+    (await tree(owner)).pages?.find((row) => row.id === target.id),
+  ).not.toHaveProperty("sharedDraft");
+});
+
 it("never sends a draft to viewers, ordinary agent reads, history, links or search", async () => {
   const slug = "private-edit";
   const target = await page(slug);
@@ -301,7 +338,12 @@ it("merges incoming changes and requires a current resolution on overlapping tex
 it("keeps agent rules owner-only and out of the manual until publication", async () => {
   const target = { kind: "rules" as const };
   await callOp(as(owner), "agent.rules", { text: "Existing" });
+  const date = async () =>
+    (await callOp(as(owner), "agent.rules", {})).publishedAt;
+  const before = await date();
+  expect(before).toBeTruthy();
   const draft = await start(target, "Unseen", "Existing");
+  expect(await date()).toBe(before);
   expect(
     await readAs(as(person), (db) =>
       db.select().from(textDraft).where(eq(textDraft.id, draft.id)),
@@ -326,6 +368,7 @@ it("keeps agent rules owner-only and out of the manual until publication", async
   expect((await callOp(as(agent), "prime", {})).workspaceRules).toContain(
     "Unseen",
   );
+  expect(await date()).not.toBe(before);
   const [entry] = await callOp(as(owner), "history.list", {
     entity: "workspace_settings",
   });
@@ -419,6 +462,10 @@ it("gives an agent the line, and the text only on both a personal request and Ed
     });
   await limit("view");
   const ordinary = await read();
+  expect(
+    (await callOp(as(owner), "draft.get", { ...target, helpers: true }))
+      .helpers,
+  ).toEqual([]);
   expect(ordinary.draftNotice).toMatch(/Draft only by @lee since .*draftHelp/);
   expect(ordinary.bodyMd).toBe("");
   expect(
@@ -626,3 +673,118 @@ it("refuses an overlapping save and late writes from an ended draft", async () =
     next.id,
   );
 });
+
+it("clears a draft on typing back or when publication catches up", async () => {
+  const target = await page("back-to-original");
+  const first = await start(target, "Draft");
+  expect(
+    await callOp(as(owner), "draft.save", {
+      ...target,
+      revision: first.revision,
+      draftId: first.id,
+      replaces: first.text,
+      text: "First\n\nLast",
+    }),
+  ).toMatchObject({ status: "cleared", draft: null });
+  await start(target, "New");
+  await callOp(as(owner), "doc.update", {
+    slug: "back-to-original",
+    bodyMd: "New",
+  });
+  expect((await callOp(as(owner), "draft.get", target)).draft).toBeNull();
+});
+
+it("undo retains a discarded clash and cannot overwrite a newer edit", async () => {
+  const target = await page("undo-clash", "Published");
+  const undo = () =>
+    callOp(as(owner), "draft.save", {
+      ...target,
+      text: "Discarded",
+      replaces: "Previous",
+      revision: null,
+      restoreClash: true,
+    });
+  const first = await undo();
+  expect(first).toMatchObject({
+    status: "saved",
+    draft: { clash: true, text: "Discarded" },
+  });
+  if (!first.draft) throw new Error("Missing draft");
+  const input = { ...target, revision: first.draft.revision };
+  expect(await callOp(as(owner), "draft.publish", input)).toMatchObject({
+    status: "clash",
+  });
+  await callOp(as(owner), "draft.discard", input);
+  await start(target, "Replacement", "Published");
+  expect(await undo()).toMatchObject({
+    status: "clash",
+    draft: { text: "Replacement" },
+  });
+});
+
+it.each(["publish", "discard"])(
+  "shares the newest text until revocation, expiry or %s, never the next draft",
+  async (end) => {
+    const slug = `help-${end}`;
+    const target = await page(slug, "First\n\nLast");
+    const draft = await start(target, "Mine\n\nLast");
+    const ask = (revoke = false) =>
+      callOp(as(owner), "draft.ask", {
+        ...target,
+        agent: agent.handle,
+        draftId: draft.id,
+        revision: draft.revision,
+        revoke,
+      });
+    const read = () => callOp(as(agent), "doc.get", { slug, draftHelp: true });
+    const helpers = async () =>
+      (await callOp(as(owner), "draft.get", { ...target, helpers: true }))
+        .helpers;
+    const instructions = "Draft actions > Help me with this draft";
+    expect(
+      (await callOp(as(agent), "doc.get", { slug })).draftNotice,
+    ).toContain(instructions);
+    await expect(read()).rejects.toThrow(instructions);
+    expect(await helpers()).toEqual([{ handle: agent.handle, invited: false }]);
+    const before = Date.now();
+    await ask();
+    expect(await helpers()).toEqual([{ handle: agent.handle, invited: true }]);
+    const saved = await callOp(as(owner), "draft.save", {
+      ...target,
+      draftId: draft.id,
+      revision: draft.revision,
+      text: "More\n\nLast",
+      replaces: draft.text,
+    });
+    if (!saved.draft) throw new Error("Missing draft");
+    const until = Date.parse(saved.draft.helpUntil[agent.id]);
+    expect(until).toBeGreaterThanOrEqual(before + 86_400_000);
+    expect(until).toBeLessThanOrEqual(Date.now() + 86_400_000);
+    expect((await read()).draftText).toBe("More\n\nLast");
+    await callOp(as(owner), "doc.update", { slug, bodyMd: "First\n\nChanged" });
+    expect((await read()).draftText).toBe("More\n\nChanged");
+    await ask(true);
+    await expect(read()).rejects.toThrow(instructions);
+    await ask();
+    await database.db
+      .update(textDraft)
+      .set({
+        helpUntil: { [agent.id]: new Date(Date.now() - 1).toISOString() },
+      })
+      .where(eq(textDraft.id, draft.id));
+    await expect(read()).rejects.toThrow(instructions);
+    expect(await helpers()).toEqual([{ handle: agent.handle, invited: false }]);
+    await ask();
+    const { published } = await callOp(
+      as(owner),
+      end === "publish" ? "draft.publish" : "draft.discard",
+      {
+        ...target,
+        revision: saved.draft.revision,
+      },
+    );
+    await start(target, "Next draft", published);
+    await expect(read()).rejects.toThrow(instructions);
+    await expect(ask()).rejects.toMatchObject({ code: "conflict" });
+  },
+);
