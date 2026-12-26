@@ -322,10 +322,11 @@ export function Palette({ close }: { close: () => void }) {
         });
 
       if (task.status === "draft") {
+        const aliases = ["draft", "proposed", "entwurf", "vorgeschlagen"];
         pushVerb({
           id: "verb:approve",
           label: t("webKeyboard.approveDraft"),
-          keywords: ["freigeben", "annehmen", "approve", "draft"],
+          keywords: ["freigeben", "annehmen", "approve", ...aliases],
           icon: <IconCheck size={14} />,
           shortcut: "task.assign",
           onSelect: run(() => actions.approve(task)),
@@ -333,7 +334,7 @@ export function Palette({ close }: { close: () => void }) {
         pushVerb({
           id: "verb:reject",
           label: t("webKeyboard.rejectDraft"),
-          keywords: ["verwerfen", "ablehnen", "reject", "discard", "draft"],
+          keywords: ["verwerfen", "ablehnen", "reject", "discard", ...aliases],
           icon: <IconTrash size={14} />,
           shortcut: "task.done",
           onSelect: run(() => actions.reject(task)),

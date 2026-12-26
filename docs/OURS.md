@@ -9,6 +9,12 @@ This is a fork of [Zack](https://github.com/duozokker/zack). The author releases
 - Do not edit the author's workflows. Ours start with `ours-` in `.github/workflows`.
 - The fork is public. Use invented names and data in code, tests and commits.
 
+## Proposed tasks, ideas and wiki pages
+
+People see `Proposed` for work awaiting approval. Use `labels.statusDraft` for that state and `webTasks.draftBy` for its author. Unpublished text and unstarted experiments still use `Draft`.
+
+Keep `draft` in storage, operations and agent instructions. The task filter and CLI status flags accept both names and send `draft`. The web and desktop command palettes also match both names.
+
 ## Database changes
 
 Never add files to `packages/core/src/db/migrations`: that numbering is the author's.

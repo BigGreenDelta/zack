@@ -396,8 +396,8 @@
     "en": "Paused"
   },
   "webAsse.erstelltEntwuerfeZurFreigabe": {
-    "de": "Erstellt Entwürfe zur Freigabe.",
-    "en": "Creates drafts for approval."
+    "de": "Erstellt Vorschläge zur Freigabe.",
+    "en": "Creates proposals for approval."
   },
   "webAsse.vonErledigt": {
     "de": "{completed} von {total} erledigt",

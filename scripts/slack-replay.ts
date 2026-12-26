@@ -415,7 +415,7 @@ try {
     await waitFor(
       () =>
         slack.called("chat.update").some((call) => call.args.ts === answer.ts),
-      "Entwurf übernommen",
+      "Vorschlag übernommen",
     );
     const after = (await db.select().from(schema.task)).find(
       (task) => task.id === drafts[0].id,

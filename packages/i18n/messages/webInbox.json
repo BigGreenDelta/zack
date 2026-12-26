@@ -76,8 +76,8 @@
     "de": "Alles erledigt."
   },
   "webInbox.emptyHint": {
-    "en": "Questions and approvals from agents, new tasks for you and drafts land here. One card at a time.",
-    "de": "Hier landen Fragen und Freigaben von Agents, neue Aufgaben für dich und Entwürfe. Eine Karte nach der anderen."
+    "en": "Questions and approvals from agents, new tasks for you and proposals land here. One card at a time.",
+    "de": "Hier landen Fragen und Freigaben von Agents, neue Aufgaben für dich und Vorschläge. Eine Karte nach der anderen."
   },
   "webInbox.setUpPush": {
     "en": "Set up notifications",
@@ -156,8 +156,8 @@
     "de": "Vorschlag"
   },
   "webInbox.digestDraft": {
-    "en": "Draft",
-    "de": "Entwurf"
+    "en": "Proposed",
+    "de": "Vorgeschlagen"
   },
   "webInbox.digestStale": {
     "en": "Still true?",
@@ -896,8 +896,8 @@
     "de": "Nicht ausgewertet, Text gelöscht."
   },
   "webInbox.draftsEyebrow": {
-    "en": "Drafts",
-    "de": "Entwürfe"
+    "en": "Proposed",
+    "de": "Vorschläge"
   },
   "webInbox.proposedAt": {
     "en": "Proposed on {day} at {time}.",
@@ -932,8 +932,8 @@
     "de": "Rest verwerfen"
   },
   "webInbox.drafts": {
-    "en": "{count, plural, one {# draft} other {# drafts}}",
-    "de": "{count, plural, one {# Entwurf} other {# Entwürfe}}"
+    "en": "{count, plural, one {# proposal} other {# proposals}}",
+    "de": "{count, plural, one {# Vorschlag} other {# Vorschläge}}"
   },
   "webInbox.clearSelection": {
     "en": "Clear selection",
@@ -952,12 +952,12 @@
     "de": "Hake an, was auf deinen Plan soll. Mit Space wählst du, mit 1 bis 3 entscheidest du."
   },
   "webInbox.draftsAccepted": {
-    "en": "{count, plural, one {Draft accepted} other {# drafts accepted}}",
-    "de": "{count, plural, one {Entwurf übernommen} other {# Entwürfe übernommen}}"
+    "en": "{count, plural, one {Proposal accepted} other {# proposals accepted}}",
+    "de": "{count, plural, one {Vorschlag übernommen} other {# Vorschläge übernommen}}"
   },
   "webInbox.draftsDiscarded": {
-    "en": "{count, plural, one {Draft discarded} other {# drafts discarded}}",
-    "de": "{count, plural, one {Entwurf verworfen} other {# Entwürfe verworfen}}"
+    "en": "{count, plural, one {Proposal discarded} other {# proposals discarded}}",
+    "de": "{count, plural, one {Vorschlag verworfen} other {# Vorschläge verworfen}}"
   },
   "webInbox.due": {
     "en": "Due: {due}",
@@ -972,8 +972,8 @@
     "de": "Frage an dich"
   },
   "webInbox.eyebrowDraft": {
-    "en": "Draft",
-    "de": "Entwurf"
+    "en": "Proposed",
+    "de": "Vorgeschlagen"
   },
   "webInbox.eyebrowApproval": {
     "en": "Approval",

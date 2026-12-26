@@ -1139,11 +1139,11 @@ def main():
         if scene == "alle":
             # Grouped by status, and what an agent made says so.
             if CLASSIC:
-                assert {"In Arbeit", "Offen", "Entwurf", "Backlog"} <= texts(tree)
+                assert {"In Arbeit", "Offen", "Vorgeschlagen", "Backlog"} <= texts(tree)
                 assert any(node.get("label") == "Agent" for node in tree)
                 assert {"rail", "rail-projects", "project-firma"} <= keys(tree).keys() and not {"shelf", "beside"} & keys(tree).keys()
             else:
-                assert {"Braucht dich", "In Arbeit", "Offen", "Wartet", "Backlog", "Entwürfe", "Heute erledigt"} <= texts(tree)
+                assert {"Braucht dich", "In Arbeit", "Offen", "Wartet", "Backlog", "Vorschläge", "Heute erledigt"} <= texts(tree)
                 assert {"fold-5", "fold-6", "fold-7", "inbox-stack", "desk-me", "agent-scout-toni", "parcel", "open-team"} <= keys(tree).keys()
                 assert "hält 2 auf" in texts(tree) and "task-53" not in keys(tree)
             assert {"alle-view", "alle-mine", "alle-order", "alle-filter"} <= keys(tree).keys()
@@ -1548,7 +1548,7 @@ def main():
         assert {waiting(4, lang), noted} <= texts(pile), lang
         assert "card-a-key-0" in keys(pile) and not any((k or "").startswith("card-a-d-") for k in keys(pile))
         bundle = texts(capture(f"inbox-annahme-notiert-{lang}", scene="inbox-annahme-notiert", extra_env={"ZACK_LANG": lang}))
-        assert ("30 Entwürfe von @notes-toni" if lang == "de" else "30 drafts from @notes-toni") in bundle, lang
+        assert ("30 Vorschläge von @notes-toni" if lang == "de" else "30 proposals from @notes-toni") in bundle, lang
     inbox_link_scenes(capture, keys, texts)
     live = lambda tree: keys(n for n in tree if not n.get("exiting"))
     view_scenes(capture, live, texts)
@@ -1559,16 +1559,16 @@ def main():
     # A burst, opened: every draft with a box; three ticked change the options.
     burst = capture("inbox-burst", scene="inbox-burst")
     assert {"burst-drafts", "burst-tick-all", "inbox-option-1", "inbox-option-2", "inbox-option-3"} <= keys(burst).keys()
-    assert {"25 Entwürfe von @codex-mara", "3 übernehmen", "Rest verwerfen", "Auswahl aufheben",
+    assert {"25 Vorschläge von @codex-mara", "3 übernehmen", "Rest verwerfen", "Auswahl aufheben",
             "3 ausgewählt, 22 weitere offen."} <= texts(burst)
     # 1 takes the three in one step: the card stays, with the rest; Z brings all three back.
     taken = capture("inbox-burst-genommen", scene="inbox-burst", events=[key(0.1, "1")])
-    assert "22 Entwürfe von @codex-mara" in texts(taken) and waiting(8) in texts(taken)
+    assert "22 Vorschläge von @codex-mara" in texts(taken) and waiting(8) in texts(taken)
     undone = capture("inbox-burst-zurueck", scene="inbox-burst", events=[key(0.1, "1"), key(0.5, "z")])
-    assert "25 Entwürfe von @codex-mara" in texts(undone)
+    assert "25 Vorschläge von @codex-mara" in texts(undone)
     # ← arms "Rest verwerfen", a second ← discards the 22 others; the three stay as the card.
     dropped = capture("inbox-burst-rest", scene="inbox-burst", events=[key(0.1, "Left"), key(0.4, "Left")])
-    assert "3 Entwürfe von @codex-mara" in texts(dropped)
+    assert "3 Vorschläge von @codex-mara" in texts(dropped)
     # The key request: the keys grouped by collection, each group with when it applies; a box
     # carries what the server offered (collection/NAME); approving some.
     keyed = capture("inbox-schluessel", scene="inbox-schluessel", size="1440x1100")

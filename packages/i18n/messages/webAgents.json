@@ -308,8 +308,8 @@
     "de": "Sieht Aufgaben, Wiki und Zeiten. Ändert nichts."
   },
   "webAgents.accessWorkDetail": {
-    "en": "Writes drafts, comments, status, wiki and time. Deletes nothing.",
-    "de": "Schreibt Entwürfe, Kommentare, Status, Wiki und Zeiten. Löscht nichts."
+    "en": "Writes proposals, comments, status, wiki and time. Deletes nothing.",
+    "de": "Schreibt Vorschläge, Kommentare, Status, Wiki und Zeiten. Löscht nichts."
   },
   "webAgents.accessAdminDetail": {
     "en": "Also trash, archive, remove and undo changes.",
