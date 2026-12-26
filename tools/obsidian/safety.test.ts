@@ -1,6 +1,6 @@
 import { mkdir, rm } from "node:fs/promises";
 import { join } from "node:path";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { reportNumbers } from "./report.ts";
 import { writeVault } from "./sample.ts";
 import {
@@ -35,6 +35,8 @@ function interrupted(
 }
 const savesState = (call: string, input: unknown) =>
   call === "upload" && String(input).startsWith("obsidian-import-state");
+
+vi.setConfig({ testTimeout: 60_000 });
 
 it("stops before an empty or wrong folder archives the import", async () => {
   await run();

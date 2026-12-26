@@ -10,7 +10,7 @@ Use Asse to record a product, contact or lever, capture dated proof, connect por
 | List active routines | `zack routine list --active` | Code Mode: `zack.routine.list({ active: true })` | POST `/api/v1/op/routine.list` with `{"active":true}` |
 | Schedule a Monday task | `zack routine create "Prepare the review" --project flockentakt --assignee jonas --time 09:00 --weekdays 1` | Code Mode: `apply` `routine.create` | POST `/api/v1/op/routine.create` with `{"title":"Prepare the review","project":"flockentakt","assignee":"jonas","time":"09:00","weekdays":[1]}` |
 
-Use factual proof you can attribute to a date or source. Agent edits to protected portfolio text become suggestions. A routine uses Berlin time and ISO weekday numbers. It skips while an earlier task from the same routine remains open. Agent-written templates create draft tasks even after approval. Keep agent-assigned work easy.
+Use factual proof you can attribute to a date or source. Agent edits to protected portfolio text become suggestions. A routine uses workspace time (`ZACK_TZ`, default `Europe/Berlin`) and ISO weekday numbers. It skips while an earlier task from the same routine remains open. Agent-written templates create draft tasks even after approval. Keep agent-assigned work easy.
 
 Read `zack docs get asse` or call `zack_docs` with `{"action":"get","name":"asse"}`.
 

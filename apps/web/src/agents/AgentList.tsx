@@ -26,6 +26,7 @@ import { FieldMessage, Input } from "../ui/Input";
 import { IconMore, IconPlus } from "../ui/icons";
 import { Menu } from "../ui/Menu";
 import { toast } from "../ui/Toast";
+import { AgentDraftLimit } from "./AgentDraftLimit";
 import { AgentProfile } from "./AgentProfile";
 import { allAgentsQuery } from "./queries";
 import { Tokens } from "./Tokens";
@@ -180,6 +181,13 @@ export function AgentList({ requested }: { requested: boolean }) {
               />
             </header>
             <AgentProjects agent={agent.handle} />
+            {!agent.disabledAt && me.kind === "human" && (
+              <AgentDraftLimit
+                key={agent.capabilityProfile?.draftLimit ?? "none"}
+                agent={agent.handle}
+                limit={agent.capabilityProfile?.draftLimit}
+              />
+            )}
             {owner?.id === me.id && (
               <AgentProfile
                 handle={agent.handle}

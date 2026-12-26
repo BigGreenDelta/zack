@@ -685,7 +685,7 @@ export class Audit {
           .returning();
         this.remember(entity, actual, row);
       } else if (entity === "routine_run" && actual?.scheduledOn) {
-        // Keep the Berlin slot consumed while undoing the task and its assignment.
+        // Keep the scheduled slot consumed while undoing the task and its assignment.
         await this.update("routine_run", current as Row<"routine_run">, {
           taskId: null,
           skipped: "reverted",

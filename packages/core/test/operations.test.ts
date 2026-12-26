@@ -18,7 +18,7 @@ import {
   schema,
   storeFile,
 } from "../src/index.ts";
-import { DraftCeiling, draftLimit } from "../src/ops/tasks.ts";
+import { DraftCeiling } from "../src/ops/tasks.ts";
 import { comesBy } from "./live-agent.ts";
 
 const start = new Date("2026-12-06T23:30:00Z");
@@ -3860,6 +3860,11 @@ describe("agent run leases", () => {
       project: "run-test",
       executor: "claude",
       runner: "laptop",
+    });
+    const draftLimit = 10;
+    await callOp({ ...context(owner), via: "ui" }, "agent.profile", {
+      agent: agent.handle,
+      draftLimit,
     });
     // Fill the agent's drafts for its person up to the ceiling.
     for (let n = 1; n <= draftLimit + 1; n++)

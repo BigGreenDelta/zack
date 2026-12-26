@@ -444,6 +444,7 @@ export const actor = pgTable(
        * without the owner's release each time: agents of the workspace
        * (default), only the owner's own agents, or nobody.
        */
+      draftLimit?: number;
       questions?: "workspace" | "own" | "approval";
     }>(),
     hourlyRateCents: integer("hourly_rate_cents"),
