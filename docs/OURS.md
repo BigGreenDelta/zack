@@ -156,12 +156,13 @@ PostgreSQL itself hides projects from people and agents who may not see them. A 
 
 ## Concurrent edits in the browser
 
-Wiki pages and open task descriptions merge changes to different Markdown blocks. The wiki still saves after a pause and task descriptions still save on blur. If two people change the same paragraph, the editor offers `Load new version` and `Keep mine`.
+Wiki pages save after a 700 ms pause or about every two seconds during continuous typing. Two people can change different paragraphs at once. If both change the same paragraph, the editor offers `Load new version` and `Keep mine`.
 
-- `apps/web/src/wiki/editor/merge.ts` uses the lexer from `writeBack`. Simple list items can merge separately. Nested lists, callouts, tables and fenced code stay whole. Insertions at the same position put the server text first. Ambiguous moves or repeated blocks can also prompt a choice.
-- `DocPage.tsx` treats the title separately and checks `expectedUpdatedAt`. Live updates and stale saves use the same merge. `editor/remote.ts` applies remote blocks outside undo history. Viewers still send suggestions.
-- `tasks/panel/Editors.tsx` sends the original description as `expectedBody` through `TaskPanel.tsx`. The server checks it under the existing write lock in `task.update`. Omitting it keeps the previous behavior. Keep it in `appFields` in `packages/core/src/tools.ts` so the agent tool list stays unchanged.
-- Both editors retry a stale write up to four times before asking. Task comments have no edit operation.
+- Import `mergeMarkdown(base, mine, theirs)` from `@zack/core/merge-markdown` on the server or in the browser. It uses the existing Marked lexer. Flat list items can merge separately. Nested lists, callouts, tables and fenced code stay whole. Insertions at the same position put the server text first. Overlaps and ambiguous moves or repetitions return `null`.
+- `apps/web/src/wiki/editor/useSharedMarkdown.tsx` takes an editor, text and version accessors and a write callback. It serializes saves and merges live updates and stale replies, retrying up to four times. `DocPage.tsx` supplies the page operation and handles the title separately. Viewers still send suggestions.
+- `editor/remote.ts` maps selections across remote changes. `applyMarkdown` marks the transaction with `remoteText` and keeps it out of undo history.
+- `task.update` optionally checks the original description (`expectedBody`, including `null`) under the write lock. The task panel still saves on blur without this check. `appFields` in `packages/core/src/tools.ts` keeps the field out of the agent tool list. Task comments have no edit operation.
+- `packages/core/src/typing.ts` groups consecutive guarded browser text saves by one person within ten seconds into one reversible history entry. Another editor or a different change to that record starts a new entry. Each save still reaches live editors.
 
 ## Settings window
 
