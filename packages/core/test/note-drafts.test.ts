@@ -256,6 +256,29 @@ it.each(["task", "project", "decide", "archive"] as const)(
   },
 );
 
+it.each(["contact", "asset"] as const)(
+  "explains an oversized %s draft and leaves it unchanged",
+  async (kind) => {
+    const { id } = await make(kind);
+    const target = { kind, id };
+    await expect(
+      callOp(as(), "draft.save", {
+        ...target,
+        replaces: source,
+        revision: null,
+        text: "x".repeat(8001),
+      }),
+    ).rejects.toMatchObject({
+      code: "validation",
+      message: "Use at most 8000 characters (received 8001)",
+    });
+    expect(await callOp(as(), "draft.get", target)).toEqual({
+      published: source,
+      draft: null,
+    });
+  },
+);
+
 it("publishes merged asset notes as part of archiving", async () => {
   const { id } = await make("asset");
   await start({ kind: "asset", id });

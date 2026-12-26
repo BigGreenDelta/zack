@@ -1,7 +1,7 @@
 import { eq } from "drizzle-orm";
 import { mayEdit } from "../acl/recipients.ts";
 import { textDraft } from "../db/schema-ours.ts";
-import { conflict, validation } from "../errors.ts";
+import { conflict, maxLengthMessage, validation } from "../errors.ts";
 import { mergeMarkdown } from "../merge-markdown.ts";
 import { fieldLimits } from "../text-limits.ts";
 import type { RunContext } from "./define.ts";
@@ -26,7 +26,7 @@ async function finishNotes(
   const text = mergeMarkdown(draft.base, draft.text, published);
   if (text === null) conflict(message);
   if (kind === "asset" && text.length > fieldLimits.assetNotes)
-    validation("The draft exceeds the asset notes length limit.");
+    validation(maxLengthMessage(fieldLimits.assetNotes, text.length));
   await ctx.db.delete(textDraft).where(eq(textDraft.id, draft.id));
   if (draft.remindedAt) cardChanged(ctx, draft.changedBy);
   return text;

@@ -46,7 +46,7 @@ const known: Known[] = [
     "errors.mailNotSent",
   ],
   [
-    /Too big: expected string to have <=(\d+) characters/,
+    /(?:Too big: expected string to have <=|^Use at most )(\d+) characters/,
     (m, t) => t("errors.tooLongLimit", { limit: m[1] }),
   ],
   [

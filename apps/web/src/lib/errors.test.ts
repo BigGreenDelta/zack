@@ -21,6 +21,16 @@ describe("translateError", () => {
     );
   });
 
+  it("explains the note length limit in either language", () => {
+    const message = "Use at most 8000 characters (received 8001)";
+    expect(translateError("validation", message, undefined, "en")).toContain(
+      "8000 characters",
+    );
+    expect(translateError("validation", message, undefined, "de")).toContain(
+      "8000 Zeichen",
+    );
+  });
+
   it("identifies the task whose draft blocks completion in either language", () => {
     const message =
       "Unpublished text conflicts with the published description of Z-42. Resolve the conflict in the task first.";

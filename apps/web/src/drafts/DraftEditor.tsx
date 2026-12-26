@@ -11,7 +11,7 @@ import {
 } from "react";
 import { EditingPeers } from "../editing/EditingPeers";
 import { useT } from "../i18n";
-import { op } from "../lib/api";
+import { errorText, op } from "../lib/api";
 import { descriptionFormat } from "../markdown/description";
 import StaticText from "../markdown/StaticText";
 import { useActors } from "../shell/data";
@@ -220,6 +220,7 @@ export default function DraftEditor({
     settle,
     save,
     status,
+    failure,
     conflict,
     choose,
   } = useDraft({
@@ -273,9 +274,15 @@ export default function DraftEditor({
         </span>
       )}
       {status === "error" && (
-        <Button size="sm" onClick={() => void save()}>
-          {t("webWiki.nichtGespeichert")} · {t("webWiki.nochmal")}
-        </Button>
+        <div
+          role="alert"
+          className="flex flex-wrap items-center gap-2 text-meta"
+        >
+          <Button size="sm" onClick={() => void save()}>
+            {t("webWiki.nichtGespeichert")} · {t("webWiki.nochmal")}
+          </Button>
+          {failure.current != null && <span>{errorText(failure.current)}</span>}
+        </div>
       )}
       {conflict && (
         <TextConflict choose={choose}>

@@ -3,7 +3,7 @@ import { mayEdit } from "../acl/recipients.ts";
 import { areaDisabled, isAreaOn } from "../areas.ts";
 import * as s from "../db/schema.ts";
 import { textDraft as d } from "../db/schema-ours.ts";
-import { forbidden, found, validation } from "../errors.ts";
+import { forbidden, found, maxLengthMessage, validation } from "../errors.ts";
 import { scrubSecrets } from "../relay.ts";
 import { fieldLimits } from "../text-limits.ts";
 import { assetUpdate } from "./assets.ts";
@@ -16,13 +16,16 @@ export const noteKinds = ["idea", "contact", "asset", "routine"] as const;
 export type NoteKind = (typeof noteKinds)[number];
 
 export function checkNote(kind: string, text: string) {
-  if (
-    kind === "contact" &&
-    (text.length > fieldLimits.crmText || text.includes("\0"))
-  )
+  const limit =
+    kind === "contact"
+      ? fieldLimits.crmText
+      : kind === "asset"
+        ? fieldLimits.assetNotes
+        : undefined;
+  if (limit && text.length > limit)
+    validation(maxLengthMessage(limit, text.length));
+  if (kind === "contact" && text.includes("\0"))
     validation("Invalid contact notes.");
-  if (kind === "asset" && text.length > fieldLimits.assetNotes)
-    validation("The draft exceeds the asset notes length limit.");
   return kind === "contact" ? scrubSecrets(text) : text;
 }
 

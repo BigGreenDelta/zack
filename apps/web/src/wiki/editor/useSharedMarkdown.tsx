@@ -97,6 +97,7 @@ export function useSharedMarkdown<Row>(options: Options<Row>) {
   const [status, setStatus] = useState<SaveStatus>("idle");
   const [conflict, setConflict] = useState<Row | null>(null);
   const blocked = useRef(false);
+  const failure = useRef<unknown>(null);
   const inFlight = useRef<Promise<void> | null>(null);
   const again = useRef(false);
 
@@ -359,8 +360,12 @@ export function useSharedMarkdown<Row>(options: Options<Row>) {
         }
       } while (again.current);
     };
+    failure.current = null;
     inFlight.current = run()
-      .catch(() => setStatus("error"))
+      .catch((error) => {
+        failure.current = error;
+        setStatus("error");
+      })
       .finally(() => {
         inFlight.current = null;
         if (waiting.current !== null && !blocked.current)
@@ -456,6 +461,7 @@ export function useSharedMarkdown<Row>(options: Options<Row>) {
     },
     latestDoc,
     currentMarkdown,
+    failure,
     pending,
     schedule,
     save,
