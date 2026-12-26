@@ -38,9 +38,28 @@ export function changes(before: string[], after: string[]): Range[] | null {
   return result;
 }
 
+/** Marked turns a single space at the end of a list into a newline,
+ * including the space after a newly typed bullet. Restore the source. */
+export function restoreListSpace(
+  tokens: { type: string; raw: string }[],
+  source: string,
+) {
+  const last = tokens.at(-1);
+  if (
+    last?.type === "list" &&
+    source.endsWith(" ") &&
+    last.raw.endsWith("\n")
+  ) {
+    last.raw = `${last.raw.slice(0, -1)} `;
+    return " ";
+  }
+  return "";
+}
+
 type Block = { text: string; gap: string; item: boolean };
 function blocks(source: string) {
   const tokens = reader.lexer(source);
+  restoreListSpace(tokens, source);
   if (tokens.map((token) => token.raw).join("") !== source) return null;
   const result: Block[] = [];
   let gap = "";
@@ -95,6 +114,7 @@ export function mergeMarkdown(
   base: string,
   mine: string,
   theirs: string,
+  preferMine = false,
 ): string | null {
   if (mine === base || mine === theirs) return theirs;
   if (theirs === base) return mine;
@@ -106,9 +126,19 @@ export function mergeMarkdown(
   const right = edits(original.list, remote.list);
   if (!left || !right) return null;
 
+  // After "Keep mine", skip only server edits that overlap a local edit.
+  // Both sides are in source order. Insertions on a boundary still fit.
+  let i = 0;
+  const incoming = preferMine
+    ? right.filter(({ from, to }) => {
+        while (i < left.length && left[i].to <= from) i++;
+        return i === left.length || left[i].from >= to;
+      })
+    : right;
+
   // Stable sort puts both insertions before a replacement at their boundary,
   // with the server's insertion first. Never guess at partial overlaps.
-  const sorted = [...right, ...left].sort(
+  const sorted = [...incoming, ...left].sort(
     (a, b) => a.from - b.from || a.to - b.to,
   );
   const output: Block[] = [];
@@ -139,7 +169,9 @@ export function mergeMarkdown(
       ? local[key]
       : local[key] === original[key]
         ? remote[key]
-        : null;
+        : preferMine
+          ? local[key]
+          : null;
   const leading = margin("leading");
   const trailing = margin("trailing");
   if (leading === null || trailing === null) return null;

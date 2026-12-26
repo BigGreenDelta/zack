@@ -31,6 +31,8 @@ describe("mergeMarkdown", () => {
     ["Title\n=====|body", "Title\n=====|new", "# New|body", "# New|new"],
     ["a\nb|c", "A\nb|c", "a\nB|c", null],
     ["- a\n- b", "- A\n- b", "- a\n- B", "- A\n- B"],
+    ["a|b", "a|b|- one\n- ", "A|b", "A|b|- one\n- "],
+    ["a|- b", "A|- b", "a|- b ", "A|- b "],
     ["1. a\n2. b", "1. A\n2. b", "1. a\n2. B", "1. A\n2. B"],
     ["- a\n  - b", "- A\n  - b", "- a\n  - B", null],
   ])("%s with %s and %s", (base, mine, theirs, want) => {
@@ -39,6 +41,23 @@ describe("mergeMarkdown", () => {
       want === null ? null : read(want),
     );
   });
+
+  it.each([
+    ["a|b|c", "a|mine|c", "A|theirs|C", "A|mine|C"],
+    ["a|b|c", "a|c", "A|theirs|C", "A|C"],
+    ["a|b|c", "a|mine|c", "A|b|c|extra", "A|mine|c|extra"],
+    ["a|b|c", "a|mine|c", "a|extra|b|C", "a|extra|mine|C"],
+    ["a|b|c", "a|mine|c", "a|c|extra", "a|mine|c|extra"],
+    ["- a\n- b", "- a\n- mine", "- A\n- theirs", "- A\n- mine"],
+  ])(
+    "keeps mine only for overlapping edits in %s with %s and %s",
+    (base, mine, theirs, want) => {
+      const read = (s: string) => join(s.split("|"));
+      expect(mergeMarkdown(read(base), read(mine), read(theirs), true)).toBe(
+        read(want),
+      );
+    },
+  );
 
   it.each([
     "~~~\none\n\ntwo\n~~~",
