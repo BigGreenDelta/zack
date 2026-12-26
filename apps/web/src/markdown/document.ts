@@ -1,6 +1,15 @@
 import type { JSONContent } from "@tiptap/core";
-import { literalMath, markdownBlocks } from "@zack/core/markdown-text";
-import { parseMarkdown } from "../wiki/editor/extensions";
+import { MarkdownManager } from "@tiptap/markdown";
+import { commentMarked, markdownBlocks } from "@zack/core/markdown-text";
+import { documentExtensions, parseMarkdown } from "../wiki/editor/extensions";
+
+// Tiptap types the injectable Marked instance as the callable singleton.
+export const commentParser = () =>
+  commentMarked() as unknown as MarkdownManager["instance"];
+const reader = new MarkdownManager({
+  extensions: documentExtensions(),
+  marked: commentParser(),
+});
 
 const paragraph = (text: string): JSONContent => ({
   type: "paragraph",
@@ -21,8 +30,7 @@ function blanks(raw: string) {
  */
 export function storedDocument(source: string): JSONContent {
   const tokens = markdownBlocks(source);
-  if (Object.keys(tokens.links).length)
-    return parseMarkdown(tokens.map((token) => token.raw).join(""));
+  if (Object.keys(tokens.links).length) return parseMarkdown(source, reader);
   const content: JSONContent[] = [];
   let gap = "\n";
   for (const token of tokens) {
@@ -41,12 +49,7 @@ export function storedDocument(source: string): JSONContent {
       content.push(paragraph(raw));
       continue;
     }
-    const blocks =
-      parseMarkdown(
-        token.type === "paragraph" && !raw.includes("`")
-          ? literalMath(raw)
-          : raw,
-      ).content ?? [];
+    const blocks = parseMarkdown(raw, reader).content ?? [];
     if (token.type === "list") {
       const items = blocks.flatMap((block) => block.content ?? []);
       if (items.length === token.items.length) {

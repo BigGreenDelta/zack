@@ -361,8 +361,11 @@ function mergeLists(node: JSONContent): JSONContent {
 }
 
 /** Markdown to editor JSON, without an editor (static render, tests). */
-export function parseMarkdown(source: string): JSONContent {
-  const doc = mergeLists(splitLineBreaks(markdown().parse(source)));
+export function parseMarkdown(
+  source: string,
+  reader = markdown(),
+): JSONContent {
+  const doc = mergeLists(splitLineBreaks(reader.parse(source)));
   if (!doc.content?.length) doc.content = [{ type: "paragraph" }];
   return doc;
 }

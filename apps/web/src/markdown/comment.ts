@@ -8,7 +8,7 @@ import {
   documentExtensions,
   serializeMarkdown,
 } from "../wiki/editor/extensions";
-import { storedDocument } from "./document";
+import { commentParser, storedDocument } from "./document";
 import { commentInput } from "./input";
 
 /** Plain text from the clipboard can be Markdown. Let the page schema
@@ -41,7 +41,9 @@ export function commentExtensions(
   return documentExtensions(...args).map((extension) =>
     extension.name === "link"
       ? extension.configure({ shouldAutoLink: commentAutoLink })
-      : commentInput(extension),
+      : extension.name === "markdown"
+        ? extension.configure({ marked: commentParser() })
+        : commentInput(extension),
   );
 }
 

@@ -1,98 +1,63 @@
-import { Marked, type Token, type Tokens } from "marked";
+import { Marked, type Token, type TokenizerObject, type Tokens } from "marked";
 
-const reader = new Marked({ gfm: true });
-
-// Protect only complete inline tokens. A filename inside a link target
-// or a backtick inside a longer code fence must stay untouched.
-function literalMarkers(raw: string, children: Token[]) {
-  let at = 0;
-  function visit(tokens: Token[]) {
-    for (const token of tokens) {
-      if (token.type === "list") {
-        visit((token as Tokens.List).items);
-        continue;
-      }
-      if (token.type === "table") {
-        const { header, rows } = token as Tokens.Table;
-        for (const cell of [header, ...rows].flat()) visit(cell.tokens);
-        continue;
-      }
-      let next = token.raw;
-      if (token.type === "link" && /^<[^\s<>:@]+@[^\s<>]+>$/.test(next))
-        next = `\\${next}`;
-      else if (token.type === "strong" && /^__[\p{L}\p{N}_]+__$/u.test(next))
-        next = next.replaceAll("_", "\\_");
-      else if (
-        token.type === "codespan" &&
-        /^`[^`]*`$/.test(next) &&
-        /^`\s|\s`$/.test(next)
-      )
-        next = next.replaceAll("`", "\\`");
-      else if (token.type === "link")
-        next = literalMarkers(next, token.tokens ?? []);
-      else if ("tokens" in token && token.tokens?.length) {
-        visit(token.tokens);
-        continue;
-      }
-      const start = raw.indexOf(token.raw, at);
-      if (start < 0) {
-        // Nested code loses its indentation, so step over it line by line.
-        for (const line of token.raw.split("\n")) {
-          const found = raw.indexOf(line, at);
-          if (found >= 0) at = found + line.length;
-        }
-        continue;
-      }
-      if (next !== token.raw)
-        raw = raw.slice(0, start) + next + raw.slice(start + token.raw.length);
-      at = start + next.length;
-    }
-  }
-  visit(children);
-  return raw;
+function literal(raw: string): Tokens.Text {
+  return { type: "text", raw, text: raw };
 }
 
-/** Keep the raw lines for spacing. Never run the HTML renderer. */
+// Each Tiptap manager registers its own extensions on the instance it gets.
+// Never install comment rules on the shared Markdown parser for pages.
+export function commentMarked() {
+  return new Marked({ gfm: true }).use({
+    // Marked types each override as returning only the original token kind.
+    // The lexer also accepts text and paragraph tokens in these positions.
+    tokenizer: {
+      emStrong(src, _masked, prev) {
+        const name = /^__[\p{L}\p{N}_]+__(?![\p{L}\p{N}_])/u.exec(src);
+        if (name) return literal(name[0]);
+        if (prev && /\d/.test(prev) && /^\*\d/.test(src)) return literal("*");
+        return false;
+      },
+      autolink(src) {
+        const match = this.rules.inline.autolink.exec(src);
+        return match?.[2] === "@" ? literal(match[0]) : false;
+      },
+      codespan(src) {
+        const match = this.rules.inline.code.exec(src);
+        return match && /^\s|\s$/.test(match[2]) ? literal(match[0]) : false;
+      },
+      lheading(src) {
+        const match = this.rules.block.lheading.exec(src);
+        if (!match) return false;
+        // Start the paragraph rule at the underline so even "---" stays
+        // on its own line in the text, along with any following signature.
+        const start = match[1].length + 1;
+        const tail = this.rules.block.paragraph.exec(src.slice(start));
+        const raw = src.slice(0, start + (tail?.[0].length ?? match[2].length));
+        return {
+          type: "paragraph",
+          raw,
+          text: raw,
+          tokens: this.lexer.inline(raw),
+        };
+      },
+    } as TokenizerObject,
+  });
+}
+
+const reader = commentMarked();
+
 export function markdownBlocks(source: string) {
-  let tokens = reader.lexer(source);
-  if (/__|\s`|`\s|<[^\s<>:@]+@/.test(source)) {
-    const protectedSource = tokens
-      .map((block) => literalMarkers(block.raw, [block]))
-      .join("");
-    if (protectedSource !== source) {
-      source = protectedSource;
-      tokens = reader.lexer(source);
-    }
+  const text = source.replace(/\r\n?/g, "\n");
+  const tokens = reader.lexer(text);
+  // Marked can duplicate a list marker in a quote with a lazy continuation.
+  // Its consumed length is correct even when its reconstructed text is not.
+  let at = 0;
+  for (const token of tokens) {
+    const end = at + token.raw.length;
+    token.raw = text.slice(at, end);
+    at = end;
   }
-  if (!/^[ \t>]*[-=]+[ \t]*$/m.test(source)) return tokens;
-  // Escape only setext underlines. A quoted signature has a prefix the
-  // lexer removes, so find its original line by counting block breaks.
-  const lines = source.split(/\r\n?|\n/);
-  let changed = false;
-  function visit(blocks: Token[], line: number) {
-    for (const block of blocks) {
-      if (block.type === "heading" && !/^ {0,3}#/.test(block.raw)) {
-        const at = line + block.text.split("\n").length;
-        if (lines[at]) {
-          lines[at] = lines[at].replace(
-            /^([ \t>]*)([-=])(?=[-=]*[ \t]*$)/,
-            "$1\\$2",
-          );
-          changed = true;
-        }
-      } else if (block.type === "list") visit(block.items, line);
-      else if (block.type === "blockquote" || block.type === "list_item")
-        visit(block.tokens ?? [], line);
-      line += block.raw.split("\n").length - 1;
-    }
-  }
-  visit(tokens, 0);
-  return changed ? reader.lexer(lines.join("\n")) : tokens;
-}
-
-// A pasted calculation is much more likely than italics between digits.
-export function literalMath(text: string) {
-  return text.replace(/(?<=\d)\*(?=\d)/g, "\\*");
+  return tokens;
 }
 
 function words(tokens: Token[]): string {
@@ -151,10 +116,7 @@ export function markdownText(source: string) {
         if (token.type === "heading" && !token.text) return token.raw;
         if (token.type === "code" && token.codeBlockStyle === "indented")
           return token.raw;
-        const text =
-          token.type === "paragraph" && /\d\*\d/.test(token.raw)
-            ? words(reader.Lexer.lexInline(literalMath(token.text)))
-            : words([token]);
+        const text = words([token]);
         return text + (/\n+$/.exec(token.raw)?.[0] ?? "");
       })
       .join("");
