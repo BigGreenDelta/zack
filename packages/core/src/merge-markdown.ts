@@ -38,14 +38,28 @@ export function changes(before: string[], after: string[]): Range[] | null {
   return result;
 }
 
+/** Marked turns a single space at the end of a list into a newline,
+ * including the space after a newly typed bullet. Restore the source. */
+export function restoreListSpace(
+  tokens: { type: string; raw: string }[],
+  source: string,
+) {
+  const last = tokens.at(-1);
+  if (
+    last?.type === "list" &&
+    source.endsWith(" ") &&
+    last.raw.endsWith("\n")
+  ) {
+    last.raw = `${last.raw.slice(0, -1)} `;
+    return " ";
+  }
+  return "";
+}
+
 type Block = { text: string; gap: string; item: boolean };
 function blocks(source: string) {
   const tokens = reader.lexer(source);
-  // Marked turns a single space at the end of a list into a newline,
-  // including the space after a newly typed bullet. Keep the actual key.
-  const last = tokens.at(-1);
-  if (last?.type === "list" && source.endsWith(" ") && last.raw.endsWith("\n"))
-    last.raw = `${last.raw.slice(0, -1)} `;
+  restoreListSpace(tokens, source);
   if (tokens.map((token) => token.raw).join("") !== source) return null;
   const result: Block[] = [];
   let gap = "";
