@@ -49,6 +49,7 @@ const canonical = {
   ].join("\n\n"),
   details:
     "<details>\n<summary>Mehr *dazu*</summary>\n\nInhalt mit **fett**\n\n- Punkt\n\n</details>",
+  detailsBreak: "<details>\n<summary>More</summary>\n\nEnd<br>\n\n</details>",
   nestedDetails:
     "<details>\n<summary>Außen</summary>\n\n<details>\n<summary>Innen</summary>\n\nTief\n\n</details>\n\n</details>",
   code: "```ts\nconst answer = 2 * 21; // a_b <tag> & `tick`\n```",
