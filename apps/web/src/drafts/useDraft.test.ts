@@ -154,7 +154,7 @@ it("saves an addition on the same line after a remote discard", async () => {
     revision: "first",
     clash: true,
   };
-  query.data = { published, draft };
+  query.data = { published: "First\n\nPrevious", draft };
   const second = render();
   editor.state.doc = {
     toJSON: () => parseMarkdown("First earlier later\n\nDraft"),

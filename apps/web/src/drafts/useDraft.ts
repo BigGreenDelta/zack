@@ -77,9 +77,7 @@ export function useDraft<Row extends Text>({
     ...options,
     value: live,
     recover: (old, mine, next) =>
-      old.snapshot?.draft &&
-      next.snapshot?.draft === null &&
-      old.snapshot.published === next.snapshot.published
+      old.snapshot?.draft && next.snapshot?.draft === null
         ? afterDiscard(text(old), mine, text(next))
         : null,
     paused: () => !!snapshot?.draft?.clash || !!options.paused?.(),
