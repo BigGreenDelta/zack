@@ -41,6 +41,11 @@ export function changes(before: string[], after: string[]): Range[] | null {
 type Block = { text: string; gap: string; item: boolean };
 function blocks(source: string) {
   const tokens = reader.lexer(source);
+  // Marked turns a single space at the end of a list into a newline,
+  // including the space after a newly typed bullet. Keep the actual key.
+  const last = tokens.at(-1);
+  if (last?.type === "list" && source.endsWith(" ") && last.raw.endsWith("\n"))
+    last.raw = `${last.raw.slice(0, -1)} `;
   if (tokens.map((token) => token.raw).join("") !== source) return null;
   const result: Block[] = [];
   let gap = "";
