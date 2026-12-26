@@ -133,6 +133,15 @@ PostgreSQL itself hides projects from people and agents who may not see them. A 
 - A start with nothing to migrate replaces the rules in one step, so another server on the same database keeps working. A start that migrates takes them off first: stop the other server before it.
 - Before you restore a dump on a new server, run `create role zack_member nologin;`.
 
+## Who is editing a wiki page
+
+The avatar beside a block means that person has the cursor there. A ring means typing. A small stop sign protects the block from local edits until the writer moves, leaves or pauses for four seconds. A list counts as one block. Two people who start together can keep typing. Saves and incoming changes always go through.
+
+- `apps/web/src/editing/EditingPeers.tsx` takes the editor, text kind, record id and a reference to the saved Markdown and its version. Only the wiki uses it today.
+- `editing/blocks.ts` matches a top-level position in that version. On a different version or an ambiguous match the avatar goes to the header and nothing locks. A reader's own changed block stays editable.
+- `GET /api/v1/editing` streams the other people on this text. `POST` announces focus, typing or departure. The server holds tabs in memory and expires a silent cursor after 30 seconds. Draft text never travels this way.
+- `server/editing.server.ts` accepts browser sessions only and checks row access again before sending. A page reader may suggest changes. A task reader needs Edit to announce a cursor in its description.
+
 ## All pages in the wiki
 
 `doc.list` ends at 500 pages, so the tree, the move dialog and the archive read `doc.tree` instead: every page, without text.
