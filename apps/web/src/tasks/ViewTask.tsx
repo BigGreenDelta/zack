@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import { fieldText, isSet, useTaskFields } from "../fields/data";
 import { useLanguage, useT } from "../i18n";
+import { StoredText } from "../markdown/StoredText";
 import { useActors, useMe, useProjects } from "../shell/data";
 import { useOpenTask } from "../shell/shell-state";
 import { ActorName, Avatar } from "../ui/Avatar";
@@ -59,9 +60,9 @@ export function ViewTask({
             {task.title}
           </h2>
           {task.body && (
-            <p className="text-body whitespace-pre-wrap text-text-2 wrap-anywhere">
+            <StoredText className="text-body text-text-2">
               {task.body}
-            </p>
+            </StoredText>
           )}
         </div>
         {!!task.options?.length && (

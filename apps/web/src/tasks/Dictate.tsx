@@ -46,7 +46,7 @@ export function DictateButton({
   disabled,
   className,
 }: {
-  field: { current: HTMLInputElement | HTMLTextAreaElement | null };
+  field?: { current: HTMLInputElement | HTMLTextAreaElement | null };
   onText: (value: string) => void;
   disabled?: boolean;
   className?: string;
@@ -66,11 +66,13 @@ export function DictateButton({
         try {
           const { id } = await uploadFile(file, maxVoiceSize);
           const { text } = await op("source.transcribe", { fileId: id });
-          const element = field.current;
+          const element = field?.current;
           if (!text.trim()) {
             toast(t("webTasks.dictateNothingHeard"));
             return;
           }
+          // Rich editors own their selection and insert the words themselves.
+          if (!field) return onText(text);
           if (!element) return;
           const [start, end] = selection.current ?? [
             element.value.length,
@@ -120,7 +122,7 @@ export function DictateButton({
         aria-pressed={live}
         disabled={disabled || writing || voice.stage === "requesting"}
         onPointerDown={() => {
-          const element = field.current;
+          const element = field?.current;
           if (element && document.activeElement === element)
             selection.current = [
               element.selectionStart ?? element.value.length,

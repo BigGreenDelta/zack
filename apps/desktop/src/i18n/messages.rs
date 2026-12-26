@@ -18195,7 +18195,7 @@ pub fn web_tasks_schedule_for_day_in(l: Lang) -> &'static str { match l { Lang::
 pub fn web_tasks_schedule_for_day() -> &'static str { web_tasks_schedule_for_day_in(lang()) }
 pub fn web_tasks_send_in(l: Lang) -> &'static str { match l { Lang::En => "Send", Lang::De => "Senden" } }
 pub fn web_tasks_send() -> &'static str { web_tasks_send_in(lang()) }
-pub fn web_tasks_send_hint_in(l: Lang) -> &'static str { match l { Lang::En => "Send (Enter) · new line with Shift+Enter", Lang::De => "Senden (Enter) · neue Zeile mit Shift+Enter" } }
+pub fn web_tasks_send_hint_in(l: Lang) -> &'static str { match l { Lang::En => "Enter sends except in lists, tables and code blocks. Shift+Enter adds a line. Ctrl+Enter or Cmd+Enter always sends.", Lang::De => "Enter sendet außer in Listen, Tabellen und Codeblöcken. Shift+Enter fügt eine Zeile ein. Strg+Enter oder Cmd+Enter sendet immer." } }
 pub fn web_tasks_send_hint() -> &'static str { web_tasks_send_hint_in(lang()) }
 pub fn web_tasks_session_answer_label_in(l: Lang) -> &'static str { match l { Lang::En => "Answer for this session", Lang::De => "Antwort für diese Sitzung" } }
 pub fn web_tasks_session_answer_label() -> &'static str { web_tasks_session_answer_label_in(lang()) }

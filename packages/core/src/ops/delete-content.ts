@@ -971,7 +971,7 @@ const fileDelete = defineOp({
     if (file.createdBy !== ctx.actor.id || file.ownerOnly) owner(ctx);
     const path = `/api/v1/files/${file.id}`;
     const pattern = `%${path}%`;
-    const [memos, docs, tasks, comments, timeline, evidence] =
+    const [memos, docs, tasks, comments, notes, timeline, evidence] =
       await Promise.all([
         ctx.db.query.source.findMany({
           where: eq(s.source.voiceFileId, file.id),
@@ -984,6 +984,9 @@ const fileDelete = defineOp({
         }),
         ctx.db.query.comment.findMany({
           where: sql`lower(${s.comment.body}) like ${pattern}`,
+        }),
+        ctx.db.query.ideaComment.findMany({
+          where: sql`lower(${s.ideaComment.body}) like ${pattern}`,
         }),
         ctx.db.query.timelineEntry.findMany({
           where: mentionsFile(s.timelineEntry.body, path),
@@ -1000,6 +1003,7 @@ const fileDelete = defineOp({
       counted("documents", docs.map(slugLabel)),
       counted("tasks", tasks.map(taskLabel)),
       counted("comments", ids(comments)),
+      counted("idea comments", ids(notes)),
       counted("timeline entries", ids(timeline)),
     ].filter(({ count }) => count);
     if (blockers.length)
@@ -1020,6 +1024,10 @@ const fileDelete = defineOp({
           .map((task) => ({ op: "task.get", input: { id: taskLabel(task) } })),
         ...comments.slice(0, 3).map(({ id }) => ({
           op: "comment.delete",
+          input: { id, dryRun: true },
+        })),
+        ...notes.slice(0, 3).map(({ id }) => ({
+          op: "idea.comment.delete",
           input: { id, dryRun: true },
         })),
         ...timeline.slice(0, 3).map(({ id }) => ({

@@ -431,6 +431,7 @@ export function LinkEditor({
                 submit();
               } else if (event.key === "Escape") {
                 event.preventDefault();
+                event.stopPropagation();
                 editor.commands.focus();
                 onClose();
               } else if (event.key === "ArrowDown" && pages.length) {
