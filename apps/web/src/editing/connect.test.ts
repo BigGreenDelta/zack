@@ -135,6 +135,27 @@ it("keeps the other writer locked when discard trims adjacent paragraphs", async
   session.close();
 });
 
+it("keeps the lock while a neighbouring list loses a trailing space", async () => {
+  const { editor, writer, base, badge, session } = page("- Last\n\nNext");
+  const list = editor.state.doc.firstChild;
+  if (!list) throw new Error("Missing list");
+  const tr = editor.state.tr.insertText(" ", list.nodeSize - 3);
+  editor.view.dispatch(tr.setSelection(TextSelection.atEnd(tr.doc)));
+  writer("1");
+  expect(badge()).toMatchObject({ pos: list.nodeSize + 1, locked: true });
+  const bodyMd = "- Last \n\nNext word";
+  const next = editor.schema.nodeFromJSON(parseMarkdown(bodyMd));
+  const change = remoteTransaction(editor.state, next, true, base.bodyMd);
+  if (!change) throw new Error("Reader update deferred");
+  editor.view.dispatch(change);
+  Object.assign(base, { bodyMd, updatedAt: "draft:one" });
+  await Promise.resolve();
+  expect(badge()).toMatchObject({ pos: list.nodeSize, locked: true });
+  editor.view.dispatch(editor.state.tr.insertText("x"));
+  expect(editor.state.doc.eq(next)).toBe(true);
+  session.close();
+});
+
 it("keeps the lock across both orders of autosave and maps edits above it", () => {
   const { editor, writer, base, session, badge } = page();
   const type = (pos: number) =>

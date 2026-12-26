@@ -235,32 +235,32 @@ export function applyBlocks(tr: Transaction, next: Node) {
       positions.push(offset + pos);
     });
     positions.push(offset + before.content.size);
+    // A discard can trim adjacent paragraphs. A save can trim a list's
+    // last space while extending the next paragraph. Keep each block's
+    // edges mapped if only the endings changed in the same slots.
+    const edits = ranges.flatMap((range) => {
+      const { from, to, start, end } = range;
+      if (offset || to - from < 2 || to - from !== end - start) return [range];
+      const blocks = after.children.slice(start, end);
+      const aligned = blocks.every((node, i) => {
+        const old = before.child(from + i);
+        const a = old.textContent;
+        const b = node.textContent;
+        return (
+          old.sameMarkup(node) && a && b && (a.startsWith(b) || b.startsWith(a))
+        );
+      });
+      return aligned
+        ? blocks.map((_, i) => ({
+            from: from + i,
+            to: from + i + 1,
+            start: start + i,
+            end: start + i + 1,
+          }))
+        : [range];
+    });
     // Work backwards so all positions are still in the old document.
-    for (const { from, to, start, end } of ranges.reverse()) {
-      // Discard can remove additions from several adjacent paragraphs.
-      // Keep their edges mapped until the writers announce the new version.
-      if (!offset && to - from > 1 && to - from === end - start) {
-        const kept = after.children.slice(start, end);
-        if (
-          kept.every((node, i) => {
-            const old = before.child(from + i);
-            return (
-              node.isTextblock &&
-              old.sameMarkup(node) &&
-              node.content.size > 0 &&
-              node.content.size < old.content.size &&
-              old.cut(0, node.content.size).eq(node)
-            );
-          })
-        ) {
-          for (let i = to - 1; i >= from; i--)
-            tr.delete(
-              positions[i] + 1 + kept[i - from].content.size,
-              positions[i + 1] - 1,
-            );
-          continue;
-        }
-      }
+    for (const { from, to, start, end } of edits.reverse()) {
       if (to === from + 1 && end === start + 1) {
         const list = before.child(from);
         const updated = after.child(start);
@@ -271,7 +271,7 @@ export function applyBlocks(tr: Transaction, next: Node) {
         )
           continue;
         // For a single changed paragraph keep the finer inline diff.
-        if (!offset && ranges.length === 1) return false;
+        if (!offset && edits.length === 1) return false;
         // Another edit (even just a disappearing blank line) must not
         // replace the block edges used to map a reader's lock, including
         // when the block is a table and the writer is inside a cell.
