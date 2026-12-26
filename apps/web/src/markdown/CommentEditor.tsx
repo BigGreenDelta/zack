@@ -161,8 +161,10 @@ export default function CommentEditor({
   }, [editor, initial]);
 
   function cancel() {
-    if (!saving && (!dirty() || window.confirm(t("webTasks.discardComment"))))
+    if (saving) return;
+    if (!dirty() || window.confirm(t("webTasks.discardComment")))
       edit?.cancel();
+    else editor?.view.focus();
   }
 
   async function submit() {
@@ -212,7 +214,7 @@ export default function CommentEditor({
   if (!editor) return <CommentLoading edit={edit} placeholder={placeholder} />;
   return (
     <>
-      <div className="well flex items-end gap-1.5 rounded-[24px] p-[5px] transition-shadow duration-150 focus-within:shadow-[inset_0_0_0_1.5px_var(--color-strom),0_0_0_4px_rgb(from_var(--color-strom)_r_g_b/0.22)]">
+      <div className="well relative z-10 flex items-end gap-1.5 rounded-[24px] p-[5px] transition-shadow duration-150 focus-within:shadow-[inset_0_0_0_1.5px_var(--color-strom),0_0_0_4px_rgb(from_var(--color-strom)_r_g_b/0.22)]">
         <Menu
           label={t("webWiki.blockEinfuegen")}
           onOpenChange={(open, { reason }) => {
