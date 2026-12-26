@@ -49,7 +49,8 @@ const canonical = {
   ].join("\n\n"),
   details:
     "<details>\n<summary>Mehr *dazu*</summary>\n\nInhalt mit **fett**\n\n- Punkt\n\n</details>",
-  detailsBreak: "<details>\n<summary>More</summary>\n\nEnd<br>\n\n</details>",
+  detailsBreak:
+    "<details>\n<summary>More</summary>\n\nEnd\\\nMore\n\n</details>",
   nestedDetails:
     "<details>\n<summary>Außen</summary>\n\n<details>\n<summary>Innen</summary>\n\nTief\n\n</details>\n\n</details>",
   code: "```ts\nconst answer = 2 * 21; // a_b <tag> & `tick`\n```",
@@ -462,10 +463,32 @@ it("replays separate changes without rewriting the raw blocks between them", () 
   );
 });
 
+it("omits an unfinished break at the end of details without a backslash", () => {
+  const source = "<details>\n<summary>More</summary>\n\nEnd<br>\n\n</details>";
+  expect(roundTrip(source)).toBe(source.replace("<br>", ""));
+});
+
 it("keeps the other writer's list intact when starting a new one", () => {
   const base = "&nbsp;\n\n- First \n\nNotes";
   const edited = parseMarkdown(`${base}\n\n&nbsp;\n\n- Second`);
-  const mine = writeBack(base, edited, roundTrip(base));
   const theirs = "- First continued\n\nNotes";
+  const stored = writeBack(base, edited, roundTrip(base));
+  expect(mergeMarkdown(base, stored, theirs)).toBe(
+    `${theirs}\n\n&nbsp;\n\n- Second`,
+  );
+  // A fresh typing line has no stored content.
+  edited.content?.splice(-2, 1, { type: "paragraph" });
+  const mine = writeBack(base, edited, roundTrip(base));
   expect(mergeMarkdown(base, mine, theirs)).toBe(`${theirs}\n\n- Second`);
+});
+
+it("moves a blank without rewriting a task another writer is continuing", () => {
+  const base = "Top\n\n&nbsp;\n\nPlan\n\n- [ ] First\n- [ ]  Next \n\nEnd";
+  const moved = `${base.replace("&nbsp;\n\n", "")}\n\n&nbsp;`;
+  const mine = writeBack(base, parseMarkdown(moved), roundTrip(base));
+  expect(mine).toBe(moved);
+  const theirs = base.replace("Next ", "Next step ");
+  expect(mergeMarkdown(base, mine, theirs)).toBe(
+    moved.replace("Next ", "Next step "),
+  );
 });

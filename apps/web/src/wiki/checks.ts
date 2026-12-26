@@ -3,12 +3,16 @@ import { parseMarkdown } from "./editor/extensions";
 
 const marker = /^([ \t]*[-+*][ \t]+\[)[ xX](?=\][ \t])/gm;
 
-/** Identify a whole list, including nested items, by its preceding block
- * and its contents. Ticks in either block may already differ. */
+const withoutTicks = (name: string, value: unknown) =>
+  name === "checked" ? undefined : value;
+
+/** Require a unique list and preceding block, then check the whole
+ * section up to that list. Ticks may already differ. */
 function lists(markdown: string) {
   const doc = parseMarkdown(markdown);
   const blocks = doc.content ?? [];
   const headings: JSONContent[] = [];
+  let section = "";
   const tasks: JSONContent[] = [];
   const pairs = new Map<
     string,
@@ -23,18 +27,15 @@ function lists(markdown: string) {
     if (block.type === "heading") {
       headings.length = block.attrs?.level - 1;
       headings.push(block);
-    }
+      section = JSON.stringify(headings);
+    } else section += JSON.stringify(block, withoutTicks);
     const start = tasks.length;
     visit(block);
     if (start === tasks.length) continue;
-    const key = JSON.stringify([blocks[i - 1], block], (name, value) =>
-      name === "checked" ? undefined : value,
-    );
+    const key = JSON.stringify([blocks[i - 1], block], withoutTicks);
     pairs.set(
       key,
-      pairs.has(key)
-        ? null
-        : { section: JSON.stringify(headings), tasks: tasks.slice(start) },
+      pairs.has(key) ? null : { section, tasks: tasks.slice(start) },
     );
   }
   return { doc, tasks, pairs };

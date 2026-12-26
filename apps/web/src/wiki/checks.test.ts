@@ -87,14 +87,32 @@ it("uses position within one unchanged list when labels repeat", () => {
   expect(publishChecks(live, live, next)).toBe(next);
 });
 
-it("locates a unique list after other edits without leaking them", () => {
-  const live = "Intro\n\nPlan\n\n* [ ] Water\n* [x] Feed";
-  const draft = "Other\n\n- [ ] Extra\n\nPlan\n\n- [ ] Water\n- [x] Feed";
+it.each([
+  ["", "Do these in order."],
+  ["# Schedule\n\n", "---"],
+])(
+  "keeps resets private after a distant label change (%s, %s)",
+  (heading, gap) => {
+    const live = `${heading}Week 1:\n\n${gap}\n\n- [x] Backup`;
+    const draft = live.replace("Week 1", "Week 2");
+    const after = draft.replace("[x]", "[ ]");
+    expect(publishChecks(live, draft, after)).toBeUndefined();
+    expect(publishChecks(live, live, after)).toBeUndefined();
+    expect(
+      publishChecks(live, draft, live.replace("[x]", "[ ]")),
+    ).toBeUndefined();
+  },
+);
+
+it("locates a unique list after edits in another section without leaking them", () => {
+  const live = "Intro\n\n# Garden\n\nPlan\n\n* [ ] Water\n* [x] Feed";
+  const draft =
+    "Other\n\n- [ ] Extra\n\n# Garden\n\nPlan\n\n- [ ] Water\n- [x] Feed";
   const after = draft
     .replace("[ ] Water", "[x] Water")
     .replace("[x] Feed", "[ ] Feed");
   expect(publishChecks(live, draft, after)).toBe(
-    "Intro\n\nPlan\n\n* [x] Water\n* [ ] Feed",
+    "Intro\n\n# Garden\n\nPlan\n\n* [x] Water\n* [ ] Feed",
   );
 });
 
