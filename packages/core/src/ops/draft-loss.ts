@@ -4,7 +4,6 @@ import type { Db } from "../db/index.ts";
 import * as s from "../db/schema.ts";
 import { textDraft as d } from "../db/schema-ours.ts";
 import { conflict } from "../errors.ts";
-import { matchesCreatedTask } from "../events.ts";
 import { readAgentRules } from "./agent-rules.ts";
 import type { RunContext } from "./define.ts";
 import type { Deletion } from "./deletion.ts";
@@ -79,9 +78,9 @@ export async function keepDraftsOnUndo(db: Db, changes: s.Change[]) {
     ({ entity, before }) => entity === "task" && !before,
   );
   if (!created.length) return;
-  const tasks = await asServer(db, () =>
+  const [task] = await asServer(db, () =>
     db
-      .select({ task: s.task })
+      .select({ num: s.task.num })
       .from(d)
       .innerJoin(s.task, sql`${s.task.id} = ${d.taskId}`)
       .where(
@@ -89,19 +88,12 @@ export async function keepDraftsOnUndo(db: Db, changes: s.Change[]) {
           d.taskId,
           created.map(({ id }) => id),
         ),
-      ),
+      )
+      .limit(1),
   );
-  for (const { task } of tasks) {
-    const change = created.find(({ id }) => id === task.id);
-    if (change && !matchesCreatedTask(task, change.after))
-      conflict(
-        `Z-${task.num} changed after it was created. Its creation can no longer be undone.`,
-        "Move the task to the trash. Its unpublished draft will stay with it.",
-      );
-  }
-  if (tasks.length)
+  if (task)
     conflict(
-      `Z-${tasks[0].task.num} has an unpublished draft, which undo would delete.`,
-      "Discard the draft first, or move the task to the trash to keep the draft.",
+      `Z-${task.num} has an unpublished draft, which undo would delete.`,
+      "Move the task to the trash. Its unpublished draft will stay with it.",
     );
 }

@@ -735,19 +735,6 @@ function keepCurrentColumns(
   );
 }
 
-/** Use the same comparison as reverse before suggesting a task creation can be undone. */
-export function matchesCreatedTask(
-  task: typeof s.task.$inferSelect,
-  after: s.Snapshot | null,
-) {
-  const columns = getTableColumns(s.task);
-  return matchesRecordedRow(
-    snapshot("task", task),
-    keepCurrentColumns(after, columns),
-    columns,
-  );
-}
-
 function matchesRecordedRow(
   actual: s.Snapshot | null,
   recorded: s.Snapshot | null,

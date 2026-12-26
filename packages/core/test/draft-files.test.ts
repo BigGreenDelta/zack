@@ -499,7 +499,7 @@ it("names the draft before a deletion, and undo brings back the published text o
 });
 
 it.each([false, true])(
-  "offers a way past a draft when undoing creation (published: %s)",
+  "keeps a draft when a comment also blocks undoing creation (published: %s)",
   async (published) => {
     const task = await callOp(as(owner), "task.create", {
       title: "Check notes",
@@ -514,29 +514,16 @@ it.each([false, true])(
       const { revision } = await save(target, "First description");
       await callOp(as(owner), "draft.publish", { ...target, revision });
     }
-    const { revision } = await save(target, "Unfinished");
-    if (published) {
-      await expect(undo()).rejects.toMatchObject({
-        code: "conflict",
-        hint: "Move the task to the trash. Its unpublished draft will stay with it.",
-      });
-      await callOp(as(owner), "task.status", { id: task.num, status: "trash" });
-      expect((await callOp(as(owner), "draft.get", target)).draft?.text).toBe(
-        "Unfinished",
-      );
-    } else {
-      await expect(undo()).rejects.toMatchObject({
-        code: "conflict",
-        hint: expect.stringContaining("Discard the draft first"),
-      });
-      await callOp(as(owner), "draft.discard", { ...target, revision });
-      await undo();
-      expect(
-        await database.db.query.task.findFirst({
-          where: eq(s.task.id, task.id),
-        }),
-      ).toBeUndefined();
-    }
+    await save(target, "Unfinished");
+    await callOp(as(owner), "comment.add", { id: task.num, text: "Keep this" });
+    await expect(undo()).rejects.toMatchObject({
+      code: "conflict",
+      hint: "Move the task to the trash. Its unpublished draft will stay with it.",
+    });
+    await callOp(as(owner), "task.status", { id: task.num, status: "trash" });
+    expect((await callOp(as(owner), "draft.get", target)).draft?.text).toBe(
+      "Unfinished",
+    );
   },
 );
 
@@ -567,7 +554,7 @@ it("keeps the draft when a task's creation is undone or its agent drops it", asy
   ).rejects.toMatchObject({
     code: "conflict",
     message: `Z-${task.num} has an unpublished draft, which undo would delete.`,
-    hint: expect.stringContaining("move the task to the trash"),
+    hint: expect.stringContaining("Move the task to the trash"),
   });
   await callOp(as(owner), "draft.discard", {
     ...description,
