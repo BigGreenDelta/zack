@@ -11,6 +11,7 @@ import { useActors } from "../shell/data";
 import { Avatar, type AvatarActor } from "../ui/Avatar";
 import { cx } from "../ui/cx";
 import { IconBlock } from "../ui/icons";
+import { toast } from "../ui/Toast";
 import { connect, type Location, type Text } from "./connect";
 
 type Props = {
@@ -29,13 +30,20 @@ export function EditingPeers({ editor, kind, id, base }: Props) {
   const session = useRef<ReturnType<typeof connect> | null>(null);
   const [people, show] = useState<Location[]>([]);
   useEffect(() => {
-    const stream = connect(editor, kind, id, () => base.current, show);
+    const stream = connect(
+      editor,
+      kind,
+      id,
+      () => base.current,
+      show,
+      () => toast(t("editing.locked")),
+    );
     session.current = stream;
     return () => {
       session.current = null;
       stream.close();
     };
-  }, [editor, kind, id, base]);
+  }, [editor, kind, id, base, t]);
   useEffect(() => {
     const frame = requestAnimationFrame(() => session.current?.saved());
     return () => cancelAnimationFrame(frame);

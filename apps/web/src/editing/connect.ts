@@ -1,5 +1,6 @@
 import type { Editor, EditorEvents } from "@tiptap/core";
 import { Plugin, PluginKey } from "@tiptap/pm/state";
+import { AddMarkStep, ReplaceStep } from "@tiptap/pm/transform";
 import { parseMarkdown } from "../wiki/editor/extensions";
 import {
   atCursor,
@@ -26,6 +27,7 @@ export function connect(
   id: string,
   base: () => Text,
   show: (people: Location[]) => void,
+  refused: () => void,
 ) {
   const tab = crypto.randomUUID();
   const url = `/api/v1/editing?${new URLSearchParams({ kind, id, tab })}`;
@@ -291,9 +293,32 @@ export function connect(
       },
       filterTransaction(tr) {
         if (!tr.docChanged || remote(tr)) return true;
-        return locations(Date.now()).every(
+        const allowed = locations(Date.now()).every(
           ({ locked, pos }) => !locked || pos === null || preserves(tr, pos),
         );
+        if (allowed) return true;
+        // An upload or subpage may finish after the lock arrived. Explain
+        // why its link is missing, but keep ordinary keystrokes quiet.
+        const inserted = tr.steps.some((step, i) => {
+          if (step instanceof AddMarkStep)
+            return step.mark.type.name === "link";
+          if (!(step instanceof ReplaceStep)) return false;
+          const inherited = tr.docs[i].resolve(step.from).marks();
+          let found = false;
+          step.slice.content.descendants((node) => {
+            if (
+              node.type.name === "image" ||
+              node.marks.some(
+                (m) => m.type.name === "link" && !m.isInSet(inherited),
+              )
+            )
+              found = true;
+            return !found;
+          });
+          return found;
+        });
+        if (inserted) refused();
+        return false;
       },
     }),
   );

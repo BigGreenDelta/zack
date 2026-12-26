@@ -57,7 +57,15 @@ function page(bodyMd = "Top\n\nMiddle\n\nEnd") {
     ]);
     Stream.all.at(-1)?.onmessage?.(new MessageEvent("message", { data }));
   }
-  return { editor, base, writer, session, tab, refused, badge: () => people[0] };
+  return {
+    editor,
+    base,
+    writer,
+    session,
+    tab,
+    refused,
+    badge: () => people[0],
+  };
 }
 
 it("keeps the lock across both orders of autosave and maps edits above it", () => {
@@ -206,6 +214,14 @@ it.each([401, 403, 404])("stops reconnecting on %i", async (status) => {
   expect(Stream.all).toHaveLength(1);
 });
 
+it("stays quiet for typing within an existing link", () => {
+  const { editor, writer, refused } = page("Top\n\n[Middle](/wiki/example)");
+  writer("1");
+  editor.view.dispatch(editor.state.tr.insertText("x", 7));
+  expect(editor.state.doc.child(1).textContent).toBe("Middle");
+  expect(refused).not.toHaveBeenCalled();
+});
+
 it("explains blocked images, file links and page links without toasting keystrokes", () => {
   const { editor, writer, refused } = page();
   writer("1");
@@ -215,7 +231,12 @@ it("explains blocked images, file links and page links without toasting keystrok
   editor.view.dispatch(state.tr.insertText("x", 7));
   expect(refused).not.toHaveBeenCalled();
   editor.view.dispatch(state.tr.insert(7, image));
-  editor.view.dispatch(state.tr.insert(7, schema.node("paragraph", null, schema.text("file", [link]))));
+  editor.view.dispatch(
+    state.tr.insert(
+      7,
+      schema.node("paragraph", null, schema.text("file", [link])),
+    ),
+  );
   editor.view.dispatch(state.tr.insert(7, schema.text("Page", [link])));
   editor.view.dispatch(state.tr.addMark(7, 8, link));
   expect(refused).toHaveBeenCalledTimes(4);

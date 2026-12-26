@@ -540,6 +540,7 @@ function DocView({
       // From the text: link the new page where the cursor is, then open it.
       const created = await actions.create({ parent, open: false });
       if (!created) return;
+      const before = editor.state.doc;
       editor
         .chain()
         .focus()
@@ -552,6 +553,8 @@ function DocView({
           { type: "text", text: " " },
         ])
         .run();
+      // Stay on the parent so navigation doesn't dismiss the lock notice.
+      if (editor.state.doc === before) return;
       await save();
       await navigate({ to: "/wiki/$slug", params: { slug: created.slug } });
     },
