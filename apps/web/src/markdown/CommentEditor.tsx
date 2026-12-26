@@ -261,7 +261,7 @@ export default function CommentEditor({
           editor={editor}
           open={link}
           onClose={() => {
-            focusIfIdle(editor.view);
+            editor.view.focus();
             setLink(false);
           }}
         />
