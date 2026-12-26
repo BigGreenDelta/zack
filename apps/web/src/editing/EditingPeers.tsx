@@ -16,9 +16,11 @@ import { toast } from "../ui/Toast";
 import { blockAt } from "./blocks";
 import { connect, type Location, type Text } from "./connect";
 
+import type { EditingKind } from "./presence";
+
 type Props = {
   editor: Editor;
-  kind: "doc" | "task";
+  kind: EditingKind;
   id: string;
   base: RefObject<Text>;
   onDraft?: () => void;
@@ -111,7 +113,7 @@ export function EditingPeers({ editor, kind, id, base, onDraft }: Props) {
           : left >= 60 + badge.offsetWidth
             ? "right: calc(100% + 56px)"
             : "left: calc(100% + 3px)";
-        badge.style.cssText = `top: ${top}px; transform: translateY(-50%); ${kind === "task" ? "" : side}`;
+        badge.style.cssText = `top: ${top}px; transform: translateY(-50%); ${kind === "doc" ? side : ""}`;
       }
     };
     measure();

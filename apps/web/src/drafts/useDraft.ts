@@ -26,6 +26,16 @@ const text = (row: WithDraft<Text>) =>
   row.snapshot ? draftText(row.snapshot) : row.bodyMd;
 const version = (row: WithDraft<Text>) => {
   const draft = row.snapshot?.draft;
+  // Notes have no timestamp in draft.get. Distinguish both fresh drafts
+  // and published replacements without putting their text on the stream.
+  if (!row.updatedAt) {
+    if (draft) return `draft:${draft.revision}`;
+    const source = text(row);
+    let hash = 0;
+    for (let i = 0; i < source.length; i++)
+      hash = (Math.imul(31, hash) + source.charCodeAt(i)) | 0;
+    return `published:${source.length}:${hash}`;
+  }
   return draft
     ? `draft:${draft.revision}:${Number(new Date(row.updatedAt))}`
     : row.updatedAt;

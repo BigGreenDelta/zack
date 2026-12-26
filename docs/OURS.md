@@ -264,14 +264,14 @@ Open an existing task with Edit and type in the formatted description. This incl
 
 The web editor handles idea, project contact and asset notes, plus the description of a recurring task. A new record saves its first text with the form. After that the text has its own **Publish** button and shortcut. Saving a schedule or other fields leaves the text alone.
 
-- Editors share one draft. Lists mark it as a text draft. After a day without changes the last editor gets an inbox reminder if they still have Edit.
+- Editors share one draft. The same avatars and paragraph locks as in task descriptions appear after creation. Lists mark it as a text draft. After a day without changes the last editor gets an inbox reminder if they still have Edit.
 - Readers see the published Markdown. Agents get the published text and one line naming the last editor and when the draft began. They cannot open or publish these drafts.
 - When a person records a decision, archives an idea or promotes it to a task or project in the signed-in app, the same transaction publishes its notes. An overlap stops the action until resolved. Promotion keeps the existing task and project templates. Notes stay with the idea.
 - Rejecting a proposed idea leaves the notes unpublished. Approving a proposal opens an active idea and also leaves its notes alone.
 - A tick on a uniquely matched published checklist item takes effect immediately. The server checks that only tick marks changed.
 - A scheduled or manual run always creates a task from the published routine. Changes to the draft never affect that run.
 - Project contacts keep the CRM write rules and redaction. CRM has no event history. Its note publication updates the contact and timestamp under the draft write lock.
-- Migration `0012` adds four cascading keys. `ops/note-drafts.ts` checks Edit and area availability. The editor polls these drafts like workspace rules. `draft.ask` remains for pages and tasks.
+- Migration `0012` adds four cascading keys. `ops/note-drafts.ts` checks Edit and area availability. The editor listens for draft changes and also polls for changes such as direct CRM writes. `draft.ask` remains for pages and tasks.
 
 ## Shared drafts on the server
 

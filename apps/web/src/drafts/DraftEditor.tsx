@@ -168,7 +168,7 @@ export default function DraftEditor({
   writeFields,
   ...labels
 }: Labels & {
-  target: Target & { id: string };
+  target: { kind: Exclude<Target["kind"], "page" | "rules">; id: string };
   value: TextRow;
   ref?: Ref<Flush>;
   writeFields?: Parameters<typeof useDraft<TextRow>>[0]["writeFields"];
@@ -226,15 +226,13 @@ export default function DraftEditor({
       )}
       {editor && (
         <div className="task-editor">
-          {target.kind === "task" && (
-            <EditingPeers
-              editor={editor}
-              kind={target.kind}
-              id={target.id}
-              base={anchors}
-              onDraft={refresh}
-            />
-          )}
+          <EditingPeers
+            editor={editor}
+            kind={target.kind}
+            id={target.id}
+            base={anchors}
+            onDraft={refresh}
+          />
           <WikiEditor editor={editor} callbacks={callbacks} />
         </div>
       )}

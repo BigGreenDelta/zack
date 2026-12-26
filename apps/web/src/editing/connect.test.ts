@@ -7,6 +7,8 @@ import { documentExtensions, parseMarkdown } from "../wiki/editor/extensions";
 import { remoteTransaction } from "../wiki/editor/remote";
 import { connect, type Location } from "./connect";
 
+import type { EditingKind } from "./presence";
+
 class Stream extends EventTarget {
   static OPEN = 1;
   static CLOSED = 2;
@@ -31,13 +33,13 @@ afterEach(() => {
   Stream.all = [];
 });
 
-function page(bodyMd = "Top\n\nMiddle\n\nEnd", kind: "doc" | "task" = "doc") {
+function page(bodyMd = "Top\n\nMiddle\n\nEnd", kind: EditingKind = "doc") {
   vi.useFakeTimers();
   const base = { updatedAt: "1", bodyMd };
-  const parse = kind === "task" ? descriptionFormat.parse : parseMarkdown;
+  const parse = kind !== "doc" ? descriptionFormat.parse : parseMarkdown;
   const editor = new Editor({
     element: null,
-    extensions: kind === "task" ? commentExtensions() : documentExtensions(),
+    extensions: kind !== "doc" ? commentExtensions() : documentExtensions(),
     content: parse(base.bodyMd),
   });
   const tab = Object.assign(new EventTarget(), {
@@ -85,6 +87,10 @@ it.each([
   ["doc", "discard"],
   ["task", "done"],
   ["task", "discard"],
+  ["idea", "publish"],
+  ["contact", "discard"],
+  ["asset", "publish"],
+  ["routine", "discard"],
 ] as const)(
   "%s keeps the first key locked through draft creation and %s",
   async (kind, action) => {
@@ -94,7 +100,7 @@ it.each([
     );
     const published = base.bodyMd;
     const draft = published.replace("Middle", "Middle!");
-    const pos = kind === "task" ? 7 : 5;
+    const pos = kind !== "doc" ? 7 : 5;
     const blocked = () => {
       expect(badge()).toMatchObject({ id: "a", pos, locked: true });
       const { doc, tr } = editor.state;
@@ -126,23 +132,26 @@ it.each([
   },
 );
 
-it("protects the only line of an empty description before its first save", async () => {
-  const { editor, writer, badge, base, session, parse } = page("", "task");
-  writer("1", 0);
-  expect(badge()).toMatchObject({ pos: 0, locked: true });
-  editor.view.dispatch(editor.state.tr.insertText("x", 1));
-  expect(editor.state.doc.textContent).toBe("");
-  const next = editor.schema.nodeFromJSON(parse("W"));
-  const tr = remoteTransaction(editor.state, next, false);
-  if (!tr) throw new Error("First save deferred");
-  editor.view.dispatch(tr);
-  Object.assign(base, { bodyMd: "W", updatedAt: "draft:one" });
-  await Promise.resolve();
-  expect(badge()).toMatchObject({ pos: 0, locked: true });
-  writer("draft:one", 0);
-  expect(badge()).toMatchObject({ pos: 0, locked: true });
-  session.close();
-});
+it.each(["task", "idea", "contact", "asset", "routine"] as const)(
+  "protects the only line of an empty %s before its first save",
+  async (kind) => {
+    const { editor, writer, badge, base, session, parse } = page("", kind);
+    writer("1", 0);
+    expect(badge()).toMatchObject({ pos: 0, locked: true });
+    editor.view.dispatch(editor.state.tr.insertText("x", 1));
+    expect(editor.state.doc.textContent).toBe("");
+    const next = editor.schema.nodeFromJSON(parse("W"));
+    const tr = remoteTransaction(editor.state, next, false);
+    if (!tr) throw new Error("First save deferred");
+    editor.view.dispatch(tr);
+    Object.assign(base, { bodyMd: "W", updatedAt: "draft:one" });
+    await Promise.resolve();
+    expect(badge()).toMatchObject({ pos: 0, locked: true });
+    writer("draft:one", 0);
+    expect(badge()).toMatchObject({ pos: 0, locked: true });
+    session.close();
+  },
+);
 
 it("locks a whole task list and tracks the next paragraph through a removal", async () => {
   const source = "* First\n* Remove\n* _Last_\n\nNotes";

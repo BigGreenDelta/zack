@@ -1,3 +1,13 @@
+export const editingKinds = [
+  "doc",
+  "task",
+  "idea",
+  "contact",
+  "asset",
+  "routine",
+] as const;
+export type EditingKind = (typeof editingKinds)[number];
+
 export const typingMs = 4000;
 export const hereMs = 30_000;
 
