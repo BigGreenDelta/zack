@@ -16,7 +16,6 @@ import {
 import { alias } from "drizzle-orm/pg-core";
 import { z } from "zod";
 import { whoSees } from "../acl/levels.ts";
-import { editableComment } from "./comment-edit.ts";
 import { isAreaOn } from "../areas.ts";
 import type { Db } from "../db/index.ts";
 import * as s from "../db/schema.ts";
@@ -25,6 +24,7 @@ import { resolvedWorkspaceLanguage } from "../language.ts";
 import { configuredPush, sendPush } from "../push.ts";
 import { agentCommentRule } from "../rules.ts";
 import { textLimits } from "../text-limits.ts";
+import { editableComment } from "./comment-edit.ts";
 import {
   defineOp,
   idempotencyKey,

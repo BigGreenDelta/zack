@@ -38,7 +38,10 @@ const lists: Record<Need, [namespace: string, names: string][]> = {
     ["tag", "delete"],
     ["run", "delete start heartbeat finish cancel resume continue acknowledge"],
     ["idea", "create update stage decide reopen archive approve reject delete"],
-    ["idea", "vote unvote rate unrate promote comment.add comment.edit comment.delete"],
+    [
+      "idea",
+      "vote unvote rate unrate promote comment.add comment.edit comment.delete",
+    ],
     ["idea", "suggestion.apply suggestion.dismiss round.vote"],
     ["experiment", "create update start conclude delete"],
     ["asset", "create update archive delete metric metric_delete rate"],

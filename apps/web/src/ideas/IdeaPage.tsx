@@ -4,6 +4,7 @@ import { useLanguage, useT } from "../i18n";
 import { inputLimit } from "../lib/limits";
 import { CommentBox } from "../markdown/CommentBox";
 import { StoredText } from "../markdown/StoredText";
+import { useCommentEdit } from "../markdown/useCommentEdit";
 import { useActors, useMe } from "../shell/data";
 import { PageColumn } from "../shell/PageHeader";
 import { useOpenTask } from "../shell/shell-state";
@@ -90,6 +91,7 @@ export function IdeaPage({ idea }: { idea: IdeaDetail }) {
     idea.suggestedNextStep,
     language,
   );
+  const editComment = useCommentEdit("idea");
   const me = useMe();
   const actors = useActors();
   const openTask = useOpenTask();
@@ -1366,7 +1368,7 @@ export function IdeaPage({ idea }: { idea: IdeaDetail }) {
                           : "bg-fill-1",
                       )}
                     >
-                      <div className="mb-1 flex items-center gap-2">
+                      <div className="mb-1 flex flex-wrap items-center gap-2">
                         {author && (
                           <Avatar
                             actor={author}
@@ -1391,10 +1393,13 @@ export function IdeaPage({ idea }: { idea: IdeaDetail }) {
                         <span className="ml-auto text-[11.5px] text-text-3">
                           {formatShortDate(c.createdAt, language)}
                         </span>
+                        {editComment.actions(c)}
                       </div>
-                      <StoredText compact className="text-text-2">
-                        {c.body}
-                      </StoredText>
+                      {editComment.editor(c) ?? (
+                        <StoredText compact className="text-text-2">
+                          {c.body}
+                        </StoredText>
+                      )}
                       {isSuggestion && (
                         <div className="mt-2.5 flex items-center gap-2">
                           <Button

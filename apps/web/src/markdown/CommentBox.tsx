@@ -5,6 +5,7 @@ const Editor = lazy(() => import("./CommentEditor"));
 export type CommentProps = {
   id?: string;
   placeholder: string;
+  edit?: { body: string; cancel: () => void };
   send: (body: string) => Promise<unknown>;
 };
 

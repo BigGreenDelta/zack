@@ -451,6 +451,10 @@
     "en": "linked {a} with {b}",
     "de": "hat {a} mit {b} verknüpft"
   },
+  "webHistory.commentEdited": {
+    "en": "edited a comment on {ref}",
+    "de": "hat einen Kommentar zu {ref} bearbeitet"
+  },
   "webHistory.commentAdd": {
     "en": "commented on {ref}",
     "de": "hat {ref} kommentiert"

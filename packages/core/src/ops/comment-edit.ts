@@ -27,7 +27,8 @@ export function editableComment(ctx: OpContext, idea = false) {
   if (ctx.actor.kind !== "human" || (ctx.via !== "ui" && !ctx.app))
     return sql<boolean>`false`;
   return sql<boolean>`${table.authorId} = ${ctx.actor.id}
-    and ${writable} and ${table.kind} = 'comment' and ${table.resolvedAt} is null
+    and case when coalesce(current_setting('zack.locked', true), '') = '' then true else ${writable} end
+    and ${table.kind} = 'comment' and ${table.resolvedAt} is null
     and exists (select 1 from event e where e.entity = ${entity}
       and e.entity_id = ${sql.identifier(entity)}.id and e.op = ${op})`;
 }

@@ -3,9 +3,9 @@ import { Placeholder } from "@tiptap/extensions";
 import { EditorContent, useEditor } from "@tiptap/react";
 import { useState } from "react";
 import { useLanguage, useT } from "../i18n";
-import { errorText } from "../lib/api";
+import { ApiError, errorText } from "../lib/api";
 import { DictateButton, insertDictation } from "../tasks/Dictate";
-import { Orb } from "../ui/Button";
+import { Button, Orb } from "../ui/Button";
 import { FieldMessage } from "../ui/Input";
 import { IconArrowUp, IconPlus } from "../ui/icons";
 import { Menu } from "../ui/Menu";
@@ -27,19 +27,32 @@ import {
   pastedComment,
   shouldSend,
 } from "./comment";
+import { storedDocument } from "./document";
 import "./text.css";
 
-export default function CommentEditor({ id, placeholder, send }: CommentProps) {
+export default function CommentEditor({
+  id,
+  placeholder,
+  send,
+  edit,
+}: CommentProps) {
   const t = useT();
   const language = useLanguage();
   const [link, setLink] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [uploads, setUploads] = useState(0);
-  const [empty, setEmpty] = useState(true);
+  const [empty, setEmpty] = useState(!edit);
+  const [saving, setSaving] = useState(false);
+  const [initial] = useState(() =>
+    edit ? storedDocument(edit.body) : undefined,
+  );
+  const [conflict, setConflict] = useState<string | null>(null);
   const busy = (delta: number) => setUploads((n) => n + delta);
   const openLink = () => setLink(true);
   const editor = useEditor({
     immediatelyRender: false,
+    content: initial,
+    autofocus: edit ? "end" : false,
     shouldRerenderOnTransaction: false,
     extensions: [
       ...documentExtensions(viewExtensions, language),
@@ -102,7 +115,15 @@ export default function CommentEditor({ id, placeholder, send }: CommentProps) {
           editor.isActive("paragraph")
         )
           return editor.commands.splitBlock();
-        if (shouldSend(event, editor)) {
+        if (edit && event.key === "Escape" && !link) {
+          event.stopPropagation();
+          cancel();
+          return true;
+        }
+        if (
+          (!edit || event.ctrlKey || event.metaKey) &&
+          shouldSend(event, editor)
+        ) {
           void submit();
           return true;
         }
@@ -115,11 +136,40 @@ export default function CommentEditor({ id, placeholder, send }: CommentProps) {
     },
   });
 
+  function unchanged() {
+    return initial && editor?.state.doc.eq(editor.schema.nodeFromJSON(initial));
+  }
+
+  function cancel() {
+    if (
+      !saving &&
+      (unchanged() || window.confirm(t("webTasks.discardComment")))
+    )
+      edit?.cancel();
+  }
+
   async function submit() {
-    if (!editor || uploads || editor.isEmpty) return;
+    if (!editor || uploads || saving || editor.isEmpty) return;
+    if (edit && unchanged()) return edit.cancel();
     const draft = editor.getJSON();
     const body = commentBody(draft);
     if (!body) return;
+    if (edit) {
+      setSaving(true);
+      editor.setEditable(false);
+      try {
+        await send(body);
+      } catch (failure) {
+        if (editor.isDestroyed) return;
+        const changed =
+          failure instanceof ApiError && failure.details?.commentConflict;
+        if (changed) setConflict(changed.current);
+        else setError(errorText(failure, language));
+        editor.setEditable(true);
+        setSaving(false);
+      }
+      return;
+    }
     editor.commands.clearContent();
     try {
       await send(body);
@@ -220,7 +270,7 @@ export default function CommentEditor({ id, placeholder, send }: CommentProps) {
               .run();
           }}
         />
-        {(!empty || uploads > 0) && (
+        {!edit && (!empty || uploads > 0) && (
           <Orb
             type="button"
             size="sm"
@@ -235,6 +285,36 @@ export default function CommentEditor({ id, placeholder, send }: CommentProps) {
           </Orb>
         )}
       </div>
+      {edit && (
+        <div className="mt-2 flex justify-end gap-3">
+          <Button
+            type="button"
+            size="sm"
+            variant="ghost"
+            disabled={saving}
+            onClick={cancel}
+          >
+            {t("webTasks.cancel")}
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            variant="primary"
+            disabled={empty || saving || !!uploads}
+            onClick={() => void submit()}
+          >
+            {t("webTasks.save")}
+          </Button>
+        </div>
+      )}
+      {conflict !== null && (
+        <div role="alert" className="mt-2 text-meta">
+          {t("webTasks.commentConflict")}
+          <div className="mt-1 whitespace-pre-wrap wrap-anywhere">
+            {conflict}
+          </div>
+        </div>
+      )}
       <FieldMessage>{error}</FieldMessage>
     </>
   );

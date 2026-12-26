@@ -1,6 +1,12 @@
 [
   {
     "side": "web",
+    "branch": "AJIADb9/edit-comments",
+    "reason": "The native client has no Markdown editor for existing task comments yet.",
+    "items": ["operation comment.edit"]
+  },
+  {
+    "side": "web",
     "branch": "AJIADb9/zack-fields",
     "reason": "Custom task fields: the desktop app does not manage a project's fields yet, nor show, edit or filter their values.",
     "items": [

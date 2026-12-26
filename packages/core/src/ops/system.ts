@@ -71,9 +71,9 @@ import { protectTime } from "../time/deletion.ts";
 import { assertCurrencyChangeSafe } from "../time/master.ts";
 import { sweepTimeGuardrails } from "../time/preferences.ts";
 import { readAgentRules, undoAgentRules } from "./agent-rules.ts";
-import { guardCommentUndo } from "./comment-edit.ts";
 import { searchPortfolio } from "./assets.ts";
 import { countWaitingInbox, inboxPage, waitingInbox } from "./collaboration.ts";
+import { guardCommentUndo } from "./comment-edit.ts";
 import { defineOp, type OpContext, type RunContext } from "./define.ts";
 import { portfolioDependencies } from "./delete-portfolio.ts";
 import { splitSubpages, undoSubpages } from "./doc-tree.ts";
@@ -1402,6 +1402,11 @@ const historyList = defineOp({
         ...(facts[i] ? { keys: facts[i], undoable: false } : {}),
         ...((forOwnerId && ctx.actor.kind === "agent") ||
         meetingRecord({ ...row, before, after }) ||
+        ((row.entity === "comment" || row.entity === "idea_comment") &&
+          before &&
+          after &&
+          before.body !== after.body &&
+          after.authorId !== ctx.actor.id) ||
         aboutRights.test(row.op) ||
         (row.entity === "workspace_settings" && ctx.actor.role !== "owner") ||
         (row.entity === "actor" &&
