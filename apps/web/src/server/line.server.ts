@@ -1,13 +1,16 @@
 import {
   type Actor,
+  type Db,
   type LiveEvent,
   normalizeOpError,
   OpError,
   requireAccess,
+  writeTransaction,
 } from "@zack/core";
 import { z } from "zod";
 import {
   aboutMessage,
+  agentChoices,
   answerInput,
   type Chat,
   changeSettings,
@@ -30,7 +33,6 @@ import {
   linkInput,
   linkOfChat,
   linkOfMember,
-  listAgents,
   listenerOf,
   listeningChanged,
   noCredential,
@@ -62,7 +64,16 @@ import {
   instanceId,
 } from "../../../../packages/core/src/line-events";
 import { LineFileError } from "../../../../packages/core/src/line-files";
-import { botWork } from "../../../../packages/core/src/line-work";
+import {
+  answerWork,
+  botWork,
+  expireWork,
+  groupList,
+  workEnabled,
+  workEvent,
+  workListener,
+  workQueue,
+} from "../../../../packages/core/src/line-work";
 import { relayBodyLimit } from "../../../../packages/core/src/relay";
 import { boundedBody } from "./http.server";
 import {
@@ -167,6 +178,8 @@ const fileResult = (result: unknown) =>
   result instanceof Response ? result : ok(result);
 const wantsEvents = (request: Request) =>
   eventsEnabled() && new URL(request.url).searchParams.get("events") === "1";
+const wantsWork = (request: Request) =>
+  workEnabled() && new URL(request.url).searchParams.get("work") === "1";
 const wantsFiles = (request: Request) =>
   new URL(request.url).searchParams.get("files") === "1";
 const botSettings = async (ctx: LineContext, one: Linked) => ({
@@ -237,6 +250,7 @@ async function botRoute(ctx: LineContext, request: Request, route: string) {
         username,
         ...(filesEnabled() && { files: 1 }),
         ...(eventsEnabled() && { events: 1 }),
+        ...(workEnabled() && { work: 1 }),
         textLimit: relayBodyLimit,
         heartbeatMs: lineHeartbeat.ms,
         awayMs: lineTiming.awayMs,
@@ -273,7 +287,15 @@ async function botRoute(ctx: LineContext, request: Request, route: string) {
     case "POST agents": {
       const { chat } = await read(request, withChat);
       const { link, member } = await linked(chat);
-      return ok({ agents: await listAgents(db, member.id, link.agentId) });
+      const choices = await agentChoices(db, member.id, link.agentId);
+      const agents = await Promise.all(
+        choices.map(async ({ id, info }) =>
+          workEnabled() && (await workListener(db, id))
+            ? { ...info, groups: true }
+            : info,
+        ),
+      );
+      return ok({ agents });
     }
     case "POST settings": {
       const { chat, set } = await read(
@@ -335,14 +357,14 @@ async function listenerRoute(
   const listener = await listenerOf(ctx.db, who.actor as Actor);
   requireAccess(who, "zack line", "write");
   // The agent may have changed hands while an upload or a stream waited.
-  const current = async () => {
-    const fresh = await identify(request, ctx.db, false);
+  const current = async (db = ctx.db) => {
+    const fresh = await identify(request, db, false);
     requireAccess(fresh, "zack line", "write");
-    const { agent, person } = await listenerOf(ctx.db, fresh.actor as Actor);
+    const { agent, person } = await listenerOf(db, fresh.actor as Actor);
     return agent.id === listener.agent.id && person.id === listener.person.id;
   };
-  const verify = async () => {
-    if (!(await current()))
+  const verify = async (db = ctx.db) => {
+    if (!(await current(db)))
       // i18n-ignore: stable agent or HTTP protocol text
       throw new LineError("unknown", "Message not found.");
   };
@@ -351,6 +373,15 @@ async function listenerRoute(
   switch (route) {
     case "GET agent/stream":
       return agentStream(ctx, request, listener, current);
+    case "POST agent/work/answer":
+      return ok(
+        await answerWork(
+          ctx,
+          listener,
+          verify,
+          await body(request, z.unknown(), 256 * 1024),
+        ),
+      );
     case "POST agent/event": {
       const feed = lineOpen.agents.get(listener.agent.id)?.feed;
       const input = await body(request, agentEventInput, maxBody, true);
@@ -466,10 +497,41 @@ function sse(
   });
 }
 
+/** Subscribe under the snapshot lock so a new row gets exactly one turn. */
+async function startWork(
+  ctx: LineContext,
+  stream: Stream,
+  valid: (db: Db) => Promise<boolean>,
+  attach: (notify: (run: string) => void) => void,
+  agentId?: string,
+) {
+  const send = (run: string) =>
+    writeTransaction(ctx.db, async (db) => {
+      if (!(await valid(db))) return stream.close();
+      const event = await workEvent(db, run, agentId);
+      if (event) stream.event(event.name, event.data);
+    });
+  const pending = await writeTransaction(ctx.db, async (db) => {
+    if (!(await valid(db))) {
+      stream.close();
+      return [];
+    }
+    if (!agentId) stream.event("groups", await groupList(db));
+    const rows = await workQueue(db, agentId);
+    attach((run) => void stream.next(() => send(run)));
+    return rows;
+  });
+  for (const { run } of pending) {
+    if (stream.closed) return;
+    await send(run);
+  }
+}
+
 function botStream(ctx: LineContext, request: Request, credential: string) {
-  const stillValid = () => isLineCredential(ctx.db, credential);
+  const stillValid = (db = ctx.db) => isLineCredential(db, credential);
   const files = wantsFiles(request);
   const enabled = filesEnabled();
+  const work = wantsEvents(request) && wantsWork(request);
   return sse(request, stillValid, (stream) => {
     /** What this bot knows: each member's chat, and how far it was sent. */
     const known = new Map<string, { chat: Chat; link: string; place: Place }>();
@@ -534,6 +596,8 @@ function botStream(ctx: LineContext, request: Request, credential: string) {
 
     const heard = (event: LiveEvent) => {
       const { entity, op, id, actorId, audience } = event;
+      if (op === "line.link" || entity === "actor" || event.accessChanged)
+        mine.groups?.();
       if (op === "relay.message") {
         for (const member of audience ?? [])
           if (member !== actorId && known.has(member))
@@ -588,13 +652,26 @@ function botStream(ctx: LineContext, request: Request, credential: string) {
     stream.next(async () => {
       // Replaced since the sign-in: this ends the stream.
       await lineSeen(ctx, credential);
+      await expireWork(ctx.db);
       for (const one of await linkedChats(now())) learn(one);
       stream.event("ready", {
         heartbeatMs: lineHeartbeat.ms,
         ...(mine.files && { files: 1 }),
         ...(mine.events && { events: 1 }),
+        ...(work && { work: 1 }),
         chats: [...known.values()].map(({ chat }) => chat),
       });
+      if (work)
+        await startWork(ctx, stream, stillValid, (notify) => {
+          mine.answer = notify;
+          mine.groups = () =>
+            void stream.next(() =>
+              writeTransaction(ctx.db, async (db) => {
+                if (!(await stillValid(db))) return stream.close();
+                stream.event("groups", await groupList(db));
+              }),
+            );
+        });
       if (mine.events) {
         mine.forward = forward;
         for (const { feed } of lineOpen.agents.values())
@@ -618,13 +695,14 @@ async function agentStream(
   ctx: LineContext,
   request: Request,
   listener: Awaited<ReturnType<typeof listenerOf>>,
-  stillValid: () => Promise<boolean>,
+  stillValid: (db?: Db) => Promise<boolean>,
 ) {
   const query = new URL(request.url).searchParams;
   const files = wantsFiles(request);
   const enabled = filesEnabled();
   const events = files && wantsEvents(request);
   const threads = events && query.get("threads") === "1";
+  const work = events && wantsWork(request);
   const instance = query.get("instance") ?? "";
   if (!instanceId.test(instance))
     // i18n-ignore: stable agent or HTTP protocol text
@@ -672,6 +750,7 @@ async function agentStream(
           sessions: 1,
           sets: 1,
         }),
+        ...(work && { work: 1 }),
         ...(files && { linkId }),
         agent: {
           handle: shown.handle,
@@ -751,7 +830,7 @@ async function agentStream(
           }
         });
     });
-    const mine = {
+    const mine: NonNullable<ReturnType<typeof lineOpen.agents.get>> = {
       instance,
       events,
       threads,
@@ -767,6 +846,19 @@ async function agentStream(
     stream.next(async () => {
       if (!(await stillValid())) return stream.close();
       await refresh();
+      if (work)
+        await startWork(
+          ctx,
+          stream,
+          stillValid,
+          (notify) => {
+            mine.work = {
+              valid: (db) => stillValid(db).catch(() => false),
+              notify,
+            };
+          },
+          agent.id,
+        );
       await send();
     });
     return () => {

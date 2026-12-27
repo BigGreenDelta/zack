@@ -194,7 +194,11 @@ type Open = {
 };
 /** Open streams on this server: one per agent, one bot. */
 export const lineOpen: {
-  bot?: Open & { forward?: Forward; groups?: () => void };
+  bot?: Open & {
+    forward?: Forward;
+    groups?: () => void;
+    answer?: (run: string) => void;
+  };
   agents: Map<
     string,
     Open & {
@@ -294,7 +298,7 @@ export async function isOnline(db: Db, agentId: string, memberId: string) {
   );
 }
 
-export const listAgents = async (
+export const agentChoices = async (
   db: Db,
   memberId: string,
   chosen: string | null,
@@ -303,13 +307,22 @@ export const listAgents = async (
   const current = answering(agents, chosen);
   return Promise.all(
     agents.map(async (agent) => ({
-      ...brief(agent),
-      online: await isOnline(db, agent.id, memberId),
-      chosen: agent.id === current?.id,
-      listened: !!agent.firstAt,
+      id: agent.id,
+      info: {
+        ...brief(agent),
+        online: await isOnline(db, agent.id, memberId),
+        chosen: agent.id === current?.id,
+        listened: !!agent.firstAt,
+      },
     })),
   );
 };
+
+export const listAgents = async (
+  db: Db,
+  memberId: string,
+  chosen: string | null,
+) => (await agentChoices(db, memberId, chosen)).map(({ info }) => info);
 
 // ----------------------------------------------------------------- messages
 

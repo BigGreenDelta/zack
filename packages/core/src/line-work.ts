@@ -1,4 +1,4 @@
-import { and, eq, gt, isNull, sql } from "drizzle-orm";
+import { and, eq, gt, isNotNull, isNull, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { z } from "zod";
 import { actorHandle } from "./agent-handles.ts";
@@ -10,6 +10,7 @@ import {
   isLineCredential,
   type LineContext,
   LineError,
+  type Listener,
   lineOpen,
   noCredential,
 } from "./line.ts";
@@ -269,4 +270,145 @@ export async function botWork(
   });
   if ("notify" in result) result.notify?.();
   return result.data;
+}
+
+export async function groupList(db: Db) {
+  const rows = await groups(db).orderBy(link.id).limit(100);
+  return {
+    groups: rows.map(({ link, group, owner, handle, name }) => ({
+      link,
+      group,
+      owner,
+      agent: { handle, name },
+    })),
+  };
+}
+
+const alive = and(
+  eq(work.kind, "group"),
+  gt(work.expiresAt, sql`clock_timestamp()`),
+);
+
+/** Snapshot IDs only. Each delivery checks the links again. */
+export function workQueue(db: Db, agentId?: string) {
+  return db
+    .select({ run: work.id })
+    .from(work)
+    .where(
+      and(
+        alive,
+        isNull(work.doneAt),
+        agentId
+          ? and(eq(work.agentId, agentId), isNull(work.answer))
+          : isNotNull(work.answer),
+      ),
+    )
+    .orderBy(work.createdAt, work.id);
+}
+
+async function currentWork(db: Db, run: string, agentId?: string) {
+  const target = groups(db).as("target");
+  const [row] = await db
+    .select({
+      link: work.linkId,
+      thread: work.thread,
+      ref: work.ref,
+      at: work.createdAt,
+      input: work.input,
+      answer: work.answer,
+      done: work.doneAt,
+      group: target.group,
+      chat: link.chatId,
+      from: actor.name,
+    })
+    .from(work)
+    .innerJoin(
+      target,
+      and(eq(target.link, work.linkId), eq(target.agentId, work.agentId)),
+    )
+    .innerJoin(
+      link,
+      and(eq(link.id, work.fromLinkId), eq(link.kind, "private")),
+    )
+    .innerJoin(actor, eq(actor.id, link.actorId))
+    .where(
+      and(
+        alive,
+        eq(work.id, run),
+        agentId ? eq(work.agentId, agentId) : undefined,
+        eq(actor.kind, "human"),
+        active,
+      ),
+    );
+  return row;
+}
+
+export async function workEvent(db: Db, run: string, agentId?: string) {
+  const row = await currentWork(db, run, agentId);
+  if (!row || row.done) return;
+  const { link, thread, from, input, answer, at, group, chat, ref } = row;
+  if (agentId) {
+    if (!answer && input)
+      return {
+        name: "work",
+        data: {
+          run,
+          link,
+          thread,
+          from,
+          text: input.text,
+          at: new Date(at).toISOString(),
+        },
+      };
+  } else if (answer) {
+    return {
+      name: "workAnswer",
+      data: {
+        run,
+        link,
+        group,
+        thread,
+        chat: { kind: "private", id: chat },
+        ref,
+        parts: answer,
+      },
+    };
+  }
+}
+
+const answer = done.extend({
+  parts: z
+    .array(
+      z.strictObject({ text: text(4000), format: z.literal("md").optional() }),
+    )
+    .min(1)
+    .max(12),
+});
+
+export async function answerWork(
+  ctx: LineContext,
+  listener: Listener,
+  verify: (db: Db) => Promise<void>,
+  body: unknown,
+) {
+  const { run, parts } = parse(answer, body);
+  const notify = await writeTransaction(ctx.db, async (db) => {
+    await verify(db);
+    if (!workEnabled()) throw unknown();
+    const row = await currentWork(db, run, listener.agent.id);
+    if (!row) throw unknown();
+    if (row.answer || row.done) return;
+    await db
+      .update(work)
+      .set({
+        answer: parts.map((part) => ({
+          ...part,
+          text: scrubSecrets(part.text),
+        })),
+      })
+      .where(eq(work.id, run));
+    return lineOpen.bot?.answer;
+  });
+  notify?.(run);
+  return { accepted: true };
 }

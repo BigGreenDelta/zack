@@ -158,4 +158,100 @@ describe.skipIf(!admin)("the Telegram line on many connections", () => {
     expect(desk.texts()).toEqual([]);
     await desk.close();
   });
+
+  it("serializes group retries and checks the credential after the write lock", async () => {
+    const { db } = connection;
+    const [user] = await db
+      .insert(schema.user)
+      .values({
+        id: "account",
+        name: "Account",
+        email: "account@example.test",
+      })
+      .returning();
+    const person = await provisionActor(db, user);
+    await enableTestAreas(db);
+    await op(person, "agent.create", { handle: "helper" });
+    const { token } = await op(person, "token.create", {
+      name: "Test",
+      actor: "helper",
+    });
+    const { credential } = await writeTransaction(db, (tx) =>
+      makeLineCredential(tx, new Date()),
+    );
+    const bot = (path: string, body: unknown) => post(credential, path, body);
+    await bot("bot", { username: "example_bot" });
+    const home = chat("303");
+    const code = new URL(
+      (await op(person, "line.connect", {})).link,
+    ).searchParams.get("start");
+    await bot("link", { chat: home, code, name: "Account" });
+    const listener = await listen(
+      token,
+      "agent/stream?instance=group-test&files=1&events=1&work=1",
+    );
+    try {
+      const setup = await bot("work/link", {
+        chat: home,
+        group: "-10",
+        title: "Group",
+        agent: "helper",
+      });
+      const input = {
+        chat: home,
+        link: setup.data.link,
+        ref: "1",
+        text: "request",
+      };
+      const replies = await Promise.all(
+        Array.from({ length: 4 }, () => bot("work/send", input)),
+      );
+      const { run } = replies[0].data;
+      expect(replies.map((r) => r.data)).toEqual(
+        Array(4).fill({ run, online: true }),
+      );
+      await listener.until(() => listener.of("work").length === 1);
+      const answers = await Promise.all(
+        ["first", "second"].map((text) =>
+          post(token, "agent/work/answer", { run, parts: [{ text }] }),
+        ),
+      );
+      expect(answers.map((r) => r.data)).toEqual([
+        { accepted: true },
+        { accepted: true },
+      ]);
+      const stream = await listen(credential, "stream?events=1&work=1");
+      await stream.until(() => stream.of("workAnswer").length === 1);
+      expect(stream.of("workAnswer")[0].parts).toEqual([
+        { text: expect.stringMatching(/^(first|second)$/) },
+      ]);
+      await stream.close();
+      let stale: ReturnType<typeof post> | undefined;
+      await writeTransaction(db, async (tx) => {
+        await makeLineCredential(tx, new Date());
+        stale = bot("work/send", { ...input, ref: "2" });
+        await vi.waitFor(
+          async () => {
+            const rows = resultRows(
+              await db.execute(
+                sql`select 1 from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock'`,
+              ),
+            );
+            expect(rows).toHaveLength(1);
+          },
+          { timeout: 10_000 },
+        );
+      });
+      expect(await stale).toMatchObject({
+        status: 401,
+        error: { reason: "credential" },
+      });
+      expect(listener.of("work")).toHaveLength(1);
+      expect(
+        resultRows(await db.execute(sql`select id from ours_line_work`)),
+      ).toEqual([]);
+    } finally {
+      await listener.close();
+    }
+  });
 });
