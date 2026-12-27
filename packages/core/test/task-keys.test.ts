@@ -72,7 +72,7 @@ it("resolves old and new references only through visible tasks, including bulk r
   expect(await callOp(c, "search", { query: "st1-1" })).toMatchObject({
     tasks: [{ num: task.num }],
   });
-  expect(await resolveRelayTarget(c, { to: "ST1-1" })).toMatchObject({
+  expect(await resolveRelayTarget(c, { channel: "ST1-1" })).toMatchObject({
     channel: `task:${task.num}`,
   });
   expect(await callOp(c, "time.phrase", { text: "1h st1-1" })).toMatchObject({
@@ -442,4 +442,25 @@ it("keeps numbered handles private and unresolved channels in rooms", async () =
   ]) {
     expect((await resolveRelayTarget(c, { channel })).channel).toBe(expected);
   }
+  for (const change of [
+    { disabledAt: c.now },
+    { disabledAt: null, removedAt: c.now },
+    { removedAt: null, handle: "maxim" },
+  ]) {
+    await c.db.update(s.actor).set(change).where(eq(s.actor.id, max.id));
+    for (const to of ["max-2", "@max-2"]) {
+      await expect(
+        sendRelayMessage(c, { to, body: "Private words" }),
+      ).rejects.toMatchObject({
+        code: "not_found",
+        hint: expect.stringMatching(/channel.*Z-12/),
+      });
+    }
+  }
+  expect(
+    await c.db
+      .select()
+      .from(s.relayMessage)
+      .where(eq(s.relayMessage.body, "Private words")),
+  ).toHaveLength(0);
 });

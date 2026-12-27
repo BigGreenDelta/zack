@@ -216,8 +216,7 @@ export async function resolveRelayTarget(
       taskId: linked?.id ?? null,
     };
   const bare = input.to && handlePattern.test(raw) && !taskRef.test(raw);
-  const partner = bare ? await actorByHandle(ctx, raw) : undefined;
-  if (!partner && projectKey.test(raw)) {
+  if (!input.to && projectKey.test(raw)) {
     const num = await taskNum(ctx.db, raw);
     if (num) {
       const row = await taskByNum(ctx, num);
@@ -228,12 +227,16 @@ export async function resolveRelayTarget(
   switch (ref.kind) {
     case "dm": {
       let other: Actor;
-      if ("handle" in ref)
-        other = found(
-          bare ? partner : await actorByHandle(ctx, ref.handle),
-          `@${ref.handle}`,
-        );
-      else {
+      if ("handle" in ref) {
+        const partner = await actorByHandle(ctx, ref.handle);
+        if (!partner && projectKey.test(ref.handle))
+          throw new OpError(
+            "not_found",
+            `@${ref.handle} not found.`,
+            "For a task, use channel with the project key or a number like Z-12.",
+          );
+        other = found(partner, `@${ref.handle}`);
+      } else {
         if (!ref.ids.includes(ctx.actor.id))
           forbidden("This conversation is private to its two participants.");
         const otherId = ref.ids[0] === ctx.actor.id ? ref.ids[1] : ref.ids[0];

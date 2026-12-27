@@ -28,7 +28,7 @@ import { Usage } from "./commands.ts";
  */
 
 export const chatUsage = `Usage:
-  zack chat send <@handle|Z-12|#project|room:name> <message…> [--task Z-12] [--json]
+  zack chat send <@handle|HOME-12|Z-12|#project|room:name> <message…> [--task Z-12] [--json]
   zack chat send --channel room:agents <message…>       (message "-" reads stdin)
   zack chat list [--json]
   zack chat read <@handle|channel> [--limit 50] [--since <id|time>] [--json]
@@ -239,6 +239,11 @@ export async function runChatCommand(
   if (action === "send") {
     let target: string | undefined;
     if (!flags.channel) target = positional.shift();
+    // Only the printed uppercase key is shorthand. @ always names a person.
+    if (target && /^[A-Z][A-Z0-9]{1,9}-\d{1,10}$/.test(target)) {
+      flags.channel = target;
+      target = undefined;
+    }
     let body = positional.join(" ");
     if (body === "-") body = await (deps.stdin ?? readStdin)();
     if (!body.trim() || (!target && !flags.channel && !flags.task))
