@@ -255,6 +255,10 @@ export async function isOnline(db: Db, agentId: string, memberId: string) {
     to: agentId,
     from: [memberId],
     after: placeOf(place),
+    // A revoked turn is never sent again, so it cannot hold up the listener.
+    filter: sql`(${s.relayMessage.metadata}->>'via' is distinct from ${fromTelegram}
+      or exists (select from ${ours.telegramLink} where ${ours.telegramLink.actorId} = ${memberId}
+        and ${ours.telegramLink.id}::text = ${s.relayMessage.metadata}->>'link'))`,
     limit: 1,
   });
   return (
@@ -330,8 +334,16 @@ async function direct(
     from,
     after,
     upTo,
+    filter,
     limit = pageSize,
-  }: { to: string; from: string[]; after: Place; upTo?: Place; limit?: number },
+  }: {
+    to: string;
+    from: string[];
+    after: Place;
+    upTo?: Place;
+    filter?: SQL;
+    limit?: number;
+  },
 ): Promise<Message[]> {
   if (!from.length) return [];
   const at = sql`(${s.relayMessage.createdAt}, ${s.relayMessage.id})`;
@@ -342,6 +354,7 @@ async function direct(
       and(
         eq(s.relayMessage.recipientId, to),
         inArray(s.relayMessage.senderId, from),
+        filter,
         sql`${at} > (${after.at}::timestamptz, ${after.id}::uuid)`,
         upTo && sql`${at} <= (${upTo.at}::timestamptz, ${upTo.id}::uuid)`,
       ),
@@ -482,15 +495,18 @@ function onLink({ metadata }: Message, linkId?: string | null) {
   );
 }
 
-export async function lineReceipt(
+export async function reachable(db: Db, agentId: string, memberId: string) {
+  return (await isOnline(db, agentId, memberId)) || returning(agentId) > 0;
+}
+
+export function lineReceipt(
   ctx: LineContext,
   memberId: string,
   agent: LineAgent,
   id: string,
   redacted: boolean,
+  online: boolean,
 ) {
-  const online =
-    (await isOnline(ctx.db, agent.id, memberId)) || returning(agent.id) > 0;
   if (online) watchTaken(ctx, memberId, agent.id, id);
   return { id, agent: brief(agent), online, redacted };
 }
@@ -513,7 +529,14 @@ export function sendToAgent(
     if (before) {
       if (!same || before.metadata.files)
         throw new LineError("unknown", "Message not found.");
-      return lineReceipt(ctx, member.id, same, before.id, redacted);
+      return lineReceipt(
+        ctx,
+        member.id,
+        same,
+        before.id,
+        redacted,
+        await reachable(ctx.db, same.id, member.id),
+      );
     }
 
     let agent: LineAgent | undefined;
@@ -538,6 +561,8 @@ export function sendToAgent(
         "Run zack line on the machine where your agent lives.",
       );
     const { id: agentId } = agent;
+    // A slow write must not count against the listener's time to take it.
+    const online = await reachable(ctx.db, agentId, member.id);
     const { id } = await whileLinked(ctx, link, (ctx) =>
       store(ctx, member, agentId, fromTelegram, {
         text: input.text,
@@ -546,7 +571,7 @@ export function sendToAgent(
         replyTo: input.replyTo,
       }),
     );
-    return lineReceipt(ctx, member.id, agent, id, redacted);
+    return lineReceipt(ctx, member.id, agent, id, redacted, online);
   });
 }
 

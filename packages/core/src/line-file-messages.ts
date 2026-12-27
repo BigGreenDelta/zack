@@ -18,6 +18,7 @@ import {
   lineReceipt,
   messageById,
   ownAgents,
+  reachable,
   repeated,
   replyAgent,
   silent,
@@ -39,6 +40,7 @@ type Upload = Pick<LineUpload, "name" | "mime" | "kind" | "data">;
 type Put = Turn & Upload & { agentId: string; part: string };
 type Send = Turn & { agentId: string; replyTo?: string; items: LineFileItem[] };
 type Answer = Turn & { replyTo: string };
+type Route = { agentId: string; replyTo?: string };
 type Receipt = Awaited<ReturnType<typeof lineReceipt>> & { parts: string[] };
 
 const unavailable = () =>
@@ -51,10 +53,11 @@ async function notice(db: Db, personId: string) {
 
 // The relay keeps at most 200 characters per mark.
 function ordered(parts: string[]) {
-  if (!parts.length || parts.length > 10) throw new LineFileError("file_size");
+  if (!parts.length || parts.length > 10 || parts.join(",").length > 200)
+    throw new LineFileError("file_size");
   if (
     new Set(parts).size !== parts.length ||
-    parts.some((part) => !/^[1-9]\d{0,18}$/.test(part))
+    parts.some((part) => !/^[1-9]\d{0,19}$/.test(part))
   )
     throw unknown();
   return [...parts].sort((a, b) => a.length - b.length || a.localeCompare(b));
@@ -146,7 +149,7 @@ export async function prepareLineFiles(
   ctx: LineContext,
   linked: Linked,
   input: Prepare,
-): Promise<{ agentId: string; replyTo?: string } | Receipt> {
+): Promise<Route | Receipt> {
   return incoming(ctx, linked, input);
 }
 
@@ -164,7 +167,7 @@ async function incoming(
   ctx: LineContext,
   { link, member }: Linked,
   input: Prepare | Send,
-) {
+): Promise<Route | Receipt> {
   const { linkId, ref } = input;
   if (link.id !== linkId || link.actorId !== member.id) throw unknown();
   const send = "items" in input;
@@ -200,6 +203,7 @@ async function incoming(
             );
           return {
             id: before.id,
+            online: await reachable(db, agent.id, member.id),
             agent,
             redacted,
             parts: before.metadata.parts.split(","),
@@ -242,17 +246,18 @@ async function incoming(
           },
           input.items,
         );
-        return { id, agent, redacted, parts };
+        return { id, agent, redacted, parts, online: true };
       },
       unknown,
     );
     if ("agentId" in result) return result;
-    const receipt = await lineReceipt(
+    const receipt = lineReceipt(
       ctx,
       member.id,
       result.agent,
       result.id,
       result.redacted,
+      result.online,
     );
     return { ...receipt, parts: result.parts };
   });
