@@ -81,6 +81,34 @@ describe.skipIf(!admin)("our own migrations on Postgres", () => {
     }
   }
 
+  it.each(["Zack KI", "Zack AI"])(
+    "keeps the older author (%s) and preserves the other record",
+    (older) =>
+      withDatabase(async (url) => {
+        const client = postgres(url, { max: 1, onnotice: () => {} });
+        await migrate(drizzle(client), { migrationsFolder });
+        const [old] =
+          await client`insert into actor (kind,name,handle,created_at)
+          values ('agent',${older},'zack-ki','2025-01-01') returning id`;
+        const [later] = await client`insert into actor (kind,name,handle)
+          values ('agent',${older === "Zack KI" ? "Zack AI" : "Zack KI"},'later') returning id`;
+        await client.end();
+        const connection = createDb(url);
+        try {
+          await connection.migrate();
+          const { db } = connection;
+          expect(await db.select().from(actor).where(aiIdentity)).toMatchObject(
+            [{ id: old.id, name: "Zack AI" }],
+          );
+          expect(await agentIdFor(db, "later")).toBe(later.id);
+          expect(await agentIdFor(db, "zack-ki")).toBe(old.id);
+        } finally {
+          await connection.close();
+        }
+      }),
+    60_000,
+  );
+
   it.each([false, true])(
     "renames the AI author in place across restarts (handle taken: %s)",
     (taken) =>
