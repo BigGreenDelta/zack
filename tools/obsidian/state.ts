@@ -25,6 +25,8 @@ export type Entry = {
   title: string;
   aliases: string[];
   kept: Kept;
+  /** Its page is archived because the import was told to leave it out. */
+  leftOut?: boolean;
 };
 export type FolderEntry = {
   slug: string;
@@ -51,6 +53,8 @@ export type State = {
   files: Record<string, FileEntry>;
   /** Notes deleted in Obsidian; their pages are archived. */
   gone: Record<string, Entry>;
+  /** Pages the last refresh archives: the next one does it if it stopped. */
+  leaving?: Record<string, FolderEntry>;
   /** The packed files up to the last finished refresh, for a restored page. */
   previous?: string[];
   /** The pages are ordinary ones now: no refresh touches them again. */
