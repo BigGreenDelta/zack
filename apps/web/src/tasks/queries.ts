@@ -1,5 +1,5 @@
 import { type QueryClient, useQuery } from "@tanstack/react-query";
-import { opKey, opQuery } from "../lib/api";
+import { ApiError, opKey, opQuery } from "../lib/api";
 import {
   openStatuses,
   type Project,
@@ -24,6 +24,13 @@ export const doneTodayQuery = opQuery("task.list", {
 export const trashFilter: TaskFilter = { statuses: ["trash"], limit: 200 };
 
 export const taskQuery = (num: number) => opQuery("task.get", { id: num });
+
+export function taskGone(error: unknown) {
+  return (
+    error instanceof ApiError &&
+    (error.code === "not_found" || error.code === "forbidden")
+  );
+}
 
 export function useTask(num: number | undefined) {
   return useQuery({
