@@ -6,7 +6,7 @@
 #   scripts/desktop/package.sh linux   <zack-app> <zack>       Zack-linux-x64.tar.gz, .tar.zst, .AppImage
 #
 # Files land in dist/. Needs `rune` (rune-cli of the pinned revision) on PATH, on macOS also
-# dmgbuild, on Linux appimagetool for the AppImage.
+# dmgbuild, on Linux appimagetool and desktop-file-utils for the AppImage.
 #
 # macOS signs with APPLE_SIGN_IDENTITY, or ad hoc without it. With APPLE_NOTARY_KEY (a file),
 # APPLE_NOTARY_KEY_ID and APPLE_NOTARY_ISSUER_ID it also notarizes and staples.
@@ -84,7 +84,9 @@ linux)
     cp "$assets/icon/hicolor/256x256/apps/zack-app.png" "$tree/"
     ln -s zack-app.png "$tree/.DirIcon"
     ln -s usr/bin/zack-app "$tree/AppRun"
-    ARCH=x86_64 appimagetool --no-appstream "$tree" "$dist/Zack-linux-x64.AppImage"
+    # Without a runtime of its own, appimagetool downloads whatever is newest.
+    ARCH=x86_64 appimagetool --no-appstream ${APPIMAGE_RUNTIME:+--runtime-file "$APPIMAGE_RUNTIME"} \
+      "$tree" "$dist/Zack-linux-x64.AppImage"
   else
     echo "appimagetool is not installed, no AppImage" >&2
   fi
