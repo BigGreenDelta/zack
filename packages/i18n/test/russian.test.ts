@@ -1,3 +1,4 @@
+import { readdirSync, readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
 import { compile, emitRust } from "../src/compile.ts";
 import {
@@ -183,4 +184,25 @@ it("writes a length of work with Russian units", () => {
   expect(formatDuration("ru", 90)).toBe("1 ч 30 мин");
   expect(formatDuration("ru", 45)).toBe("45 мин");
   expect(formatDuration("ru", 120)).toBe("2 ч");
+});
+
+it("keeps to the glossary where a mistake is easy to spot", () => {
+  const folder = new URL("../messages-ru/", import.meta.url);
+  const wrong = readdirSync(folder).flatMap((file) =>
+    Object.entries(
+      JSON.parse(readFileSync(new URL(file, folder), "utf8")) as Record<
+        string,
+        string
+      >,
+    ).filter(([, text]) =>
+      // A space before the dots, a long dash, "вы", a name that needs a case.
+      /\s…|[\u2013\u2014]|(?<!\p{L})(?:вы|вас|вам|вами|ваш\p{L}*)(?!\p{L})|от имени \{/iu.test(
+        text,
+      ),
+    ),
+  );
+  expect(wrong).toEqual([]);
+  expect(t("ru", "taskHandover.forOwner", { owner: "Мира" })).toBe(
+    "поручение: Мира",
+  );
 });

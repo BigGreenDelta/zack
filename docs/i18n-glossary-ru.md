@@ -26,15 +26,16 @@ Leave a key out rather than guess: the reader sees English there.
 | | Russian | Not |
 | --- | --- | --- |
 | Address | «ты», always, small letter: *Проверь соединение.* | «вы», «Вы», «Пожалуйста, проверьте» |
-| Buttons and menu items | infinitive: *Сохранить*, *Вернуть*, *Открыть снова* | *Сохрани*, *Сохранение* |
+| Text to the whole team ("What do you need?") | name the team: *Что нужно команде?*, *Что уже есть у команды* | *Что вам нужно?*, *у вас*, *вы знаете* |
+| Buttons and menu items | infinitive: *Сохранить*, *Восстановить*, *Открыть снова* | *Сохрани*, *Сохранение* |
 | Hints and errors to the reader | imperative with «ты»: *Выбери другое название.* | *Необходимо выбрать* |
 | Something failed | «Не получилось» and what: *Не получилось отправить письмо.* | *Ошибка отправки*, *Не удалось осуществить* |
-| Something happened (toast) | short, no person: *Одобрено*, *Возвращено*, *Ответ дан* | *Вы одобрили*, *Задача была одобрена* |
-| Something goes on | noun: *Загрузка …*, *Сохранение …* | *Загружается, подождите* |
+| Something happened (toast) | short, no person: *Одобрено*, *Восстановлено*, *Ответ дан* | *Вы одобрили*, *Задача была одобрена* |
+| Something goes on | noun: *Загрузка…*, *Сохранение…* | *Загружается, подождите* |
 | ё | wherever it belongs: *ещё*, *счёт*, *Лёгкая*, *её* | *еще*, *счет* |
 | Dash | plain hyphen with spaces: *Причина - в журнале* | long dashes |
 | Quotes | «так», inside them "so" | “so”, „so“ |
-| Ellipsis | `…` with a space before it, as in the source | `...` |
+| Ellipsis | `…` right after the word: *Загрузка…*, *Передать…* | `...`, and the space before it that the source has |
 | Capitals | first word only: *Рабочее пространство* | *Рабочее Пространство* |
 | Numbers | 1 200 and 3,5, made by the code | numbers typed into a text |
 | Dates | 31.12 and 27 декабря, 24-hour clock, made by the code | |
@@ -64,12 +65,13 @@ adjectives about the reader and «он/она» are out.
 | Я не смог(ла) ответить | Не получилось ответить | no person |
 | Я занят(а) | Сейчас я работаю в других темах | a verb in the present |
 | Приглашён(а) Мирой | Приглашает {name} | turn it round, the name is the subject |
+| от имени {owner} (on behalf of {owner}) | поручение: {owner} | the name after a colon. Without a name: *по поручению своего человека* |
 
 A name is put in the nominative only. We cannot decline it. So a name is the
 subject (*{name} ждёт твоего решения*), or stands after a colon or a dot
-(*Исполнитель: {name}*, *Таймер идёт · {name}*). Never *от {name}*, *для
-{name}*, *с {name}*. A handle is an exception, it is read as a sign: *Обратись
-к @{handle}* is fine. The same goes for project and client names, unless a
+(*Исполнитель: {name}*, *Таймер идёт · {name}*). Never *от {name}*, *от
+имени {name}*, *для {name}*, *с {name}*. A handle is an exception, it is read as
+a sign: *Обратись к @{handle}* is fine. The same goes for project and client names, unless a
 noun stands before them: *проект {name}*, *в проекте {name}*.
 
 ## Plurals
@@ -115,7 +117,7 @@ into a count: *Выбрано: {count}*, *Готово у агентов: {count
 | Chat | Чат | |
 | Settings | Настройки | |
 | Trash | Корзина | *в корзине*, *в корзину* |
-| Archive | Архив | *убрать в архив*, *вернуть из архива* |
+| Archive | Архив | *убрать в архив*, *восстановить из архива* |
 | Area (part of Zack) | Раздел | |
 | Sidebar | Боковая панель | |
 
@@ -132,7 +134,7 @@ into a count: *Выбрано: {count}*, *Готово у агентов: {count
 | Approval, Awaiting approval | Одобрение, Ждёт одобрения | *Согласование* is office language, *Проверка* sounds like a code review. |
 | Approve / Reject | Одобрить / Отклонить | |
 | Done | Готово | Also the button. *Выполнено* is longer and says no more. |
-| Hand back, handed back | Вернуть, возвращено | The task goes back to who gave it. Not *Отказаться*: that sounds like a refusal of the person. |
+| Hand back, handed back | Вернуть, возвращено | The task goes back to who gave it. Not *Отказаться*: that sounds like a refusal of the person. These two words are only for this and for *вернуть в свободные*, never for Restore. |
 | Handover (the act) | Передача, передать | Work goes from one to another. |
 | Handover (the text), Summary | Сводка | How things stand, in a few lines. |
 | Status (of a project) | Статус | |
@@ -153,9 +155,13 @@ into a count: *Выбрано: {count}*, *Готово у агентов: {count
 | Comment | Комментарий | |
 | Suggestion (a change) | Предложение; *предлагает правку* | |
 | Subtask | Подзадача | |
+| Epic | Эпик | |
+| Custom field | Своё поле | |
+| Choice (of a field) | Вариант | |
+| Tick box | Флажок | |
 | Routine | Регулярная задача | *Рутина* is boredom in Russian. |
 | Reopen | Открыть снова | |
-| Restore | Вернуть | |
+| Restore, restored | Восстановить, восстановлено | From the trash, the archive, an old version. Not *Вернуть*, that is Hand back. |
 | Undo | Отменить | |
 | Cancel (a dialog) | Отмена | |
 | Cancel, Stop (a run) | Остановить | So it is never mixed up with *Отменить*. |
@@ -179,7 +185,17 @@ into a count: *Выбрано: {count}*, *Готово у агентов: {count
 | Focus | Фокус | |
 | Next step | Следующий шаг | |
 | Spark / Shortlist / Validation / Build | Искра / Отбор / Проверка / Разработка | The stages of an idea. |
+| Parked (idea) | На паузе: *Идея на паузе* | *Отложить* is snooze. |
 | Experiment | Эксперимент | |
+| Pilot | Пробный запуск | |
+| Assumption | Предположение | |
+| Confidence | Уверенность | |
+| Effort / Value | Усилия / Польза | *Ценность* is a big word for a score. A value of a field or a key is *значение*. |
+| Metric | Показатель | |
+| Threshold | Порог | |
+| Evidence (for an idea) | Данные | It can speak against the idea, so not *Подтверждение*. Elsewhere it is *Доказательство*. |
+| Feedback | Отзыв | |
+| Dormant / Wake | Без движения / Возобновить | A project or an idea nobody touches. |
 | Playbook | Сценарий | |
 | Commitment / Opinion | Вклад / Мнение | Time, money or data against words. |
 | Vote | Голос | |
@@ -214,11 +230,13 @@ into a count: *Выбрано: {count}*, *Готово у агентов: {count
 | Accept (a draft, an idea) | Принять | |
 | Apply (a change) | Применить | |
 | Sign off (finished work) | Принять работу | *Одобрить* stays for approval. |
-| Withdraw / Withdrawal | Отозвать / Отзыв | |
-| Evidence | Подтверждение | |
+| Withdraw / Withdrawal | Отозвать / Отзыв запроса | *Отзыв* alone is feedback. |
+| Evidence | Доказательство | For an idea it is *Данные*. |
+| Noted | Записано | What agents did on their own, only to be seen. |
 | Allow once / Decline | Разрешить один раз / Отклонить | |
 | Morning digest | Утренняя сводка | |
 | Notification (push) | Уведомление | |
+| Quiet hours | Тихие часы | |
 
 ### Agents and machines
 
@@ -236,13 +254,21 @@ into a count: *Выбрано: {count}*, *Готово у агентов: {count
 | Credentials | Данные для входа | |
 | Access, Permission | Доступ, разрешение | |
 | Memory | Память | |
-| Keep (what an agent noted) | Закрепить | |
-| Analysis (of a source) | Разбор | |
+| Keep (what an agent noted), Pin / Unpin | Закрепить / Открепить | |
+| Analyse / Analysis (of a source) | Разобрать / Разбор | |
 | Source | Источник | |
 | Transcript, Dictate | Расшифровка, диктовать | |
 | Voice memo | Голосовая заметка | |
 | Prompt | Промпт | |
 | Model | Модель | |
+| AI | ИИ | |
+| Provider / AI provider | Провайдер / ИИ-провайдер | Not *Поставщик ИИ*. |
+| Request | Запрос | |
+| Chores (checks in the background) | Фоновые задачи | |
+| Capability | Навык | |
+| Harness | The product's name (Claude Code, Codex), else *программа агента* | |
+| Client (a program that connects, OAuth) | Программа | *Клиент* is a customer. |
+| Collaborate | Совместная работа | |
 
 ### People and access
 
@@ -286,15 +312,18 @@ The catalogue has all of these or something close to them.
 | Upload failed. Check your connection and try again. | Не получилось загрузить. Проверь соединение и попробуй ещё раз. | what is wrong, then what to do |
 | Only whoever has the task can hand it back. | Вернуть задачу может только её исполнитель. | meaning, not «тот, кто имеет» |
 | That has just changed. Reload and try again. | Здесь только что были изменения. Обнови страницу и попробуй ещё раз. | |
-| Hard tasks are done by a person. Assign it to someone. | Сложные задачи делает человек. Назначь её кому-нибудь. | |
-| You are not allowed to do that here. | Здесь тебе это нельзя. | short, no blame |
+| Hard tasks are done by a person. Assign it to someone. | Сложную задачу делает человек. Назначь её кому-нибудь. | one task, so singular in both sentences |
+| You are not allowed to do that here. | У тебя нет на это прав. | short, no blame |
 | I'll take it | Возьму | one word |
-| Saving … | Сохранение … | noun |
+| Saving … | Сохранение… | noun, no space before the dots |
 | Task claimed | Задача теперь твоя | not «Задача взята» |
 | {name} is waiting for your decision | {name} ждёт твоего решения | the name is the subject |
 | Assigned to @{handle} | Назначено: @{handle} | nothing to decline |
 | *Mira* created the task | *Мира* создаёт задачу | present tense |
 | *Mira* handed back | *Мира* возвращает задачу | add the object, or the line is unclear |
+| on behalf of {owner} | поручение: {owner} | the genitive is not possible, so a colon |
+| Restored | Восстановлено | |
+| What do you need? | Что нужно команде? | the text is for the whole team |
 | {inviter} invites you to Zack | {inviter} приглашает тебя в Zack | |
 | Time for {client} has changed. | Клиент {client}: время изменилось. | a noun before the name, so nothing is declined |
 | {count, plural, one {# task} other {# tasks}} | {count, plural, one {# задача} few {# задачи} many {# задач} other {# задачи}} | all four forms |
