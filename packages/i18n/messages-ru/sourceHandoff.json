@@ -1,0 +1,10 @@
+{
+  "sourceHandoff.voice": "Разобрать голосовую заметку без ИИ",
+  "sourceHandoff.source": "Разобрать источник без ИИ",
+  "sourceHandoff.voiceInstruction": "{cause} Прочитай текст через {fetch} и дополни задачу Z-{task}.",
+  "sourceHandoff.sourceInstruction": "{cause} Прочитай текст через {fetch} и создай предложения, которые подтверждает источник.",
+  "sourceHandoff.personConnect": "Текст сохранён, но ещё не разобран. {cause} Подключи агента на странице «Агенты» и дай ему эту задачу. Он прочитает текст через {fetch}.",
+  "sourceHandoff.personRetry": "Текст сохранён, но ещё не разобран. {cause} Открой в «Сегодня» «Расшифровка / аудио» и нажми рядом «Повторить».",
+  "sourceHandoff.forPerson": "Подключи агента на странице «Агенты» и дай ему эту задачу. Он сделает вот что:",
+  "sourceHandoff.personTitle": "Разобрать «{title}»"
+}

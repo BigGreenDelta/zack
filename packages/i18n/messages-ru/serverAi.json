@@ -1,0 +1,22 @@
+{
+  "serverAi.tierFast": "Быстрые задания",
+  "serverAi.tierBalanced": "Средние задания",
+  "serverAi.tierDeep": "Сложные задания",
+  "serverAi.jobSourceExtract": "Расшифровки и обсуждения - в предложения",
+  "serverAi.jobSourceVoice": "Голосовые заметки - в текст задач",
+  "serverAi.jobAgentChat": "Агент в Slack",
+  "serverAi.jobAgentAuthorize": "Slack: что сообщение разрешает дословно",
+  "serverAi.jobMemoryStand": "Вики: обновление статуса страницы",
+  "serverAi.jobMemoryMerge": "Вики: предложения объединить",
+  "serverAi.jobMemoryCheck": "Вики: сверка фактов с источниками",
+  "serverAi.jobMemoryPlaybook": "Вики: перенос сценария",
+  "serverAi.jobMemoryIntake": "Вики: разбор прежних знаний",
+  "serverAi.jobMeetingSummary": "Встречи: сводка",
+  "serverAi.jobMeetingExtract": "Встречи: поиск задач",
+  "serverAi.jobMeetingMatch": "Встречи: сверка с открытыми задачами",
+  "serverAi.jobMeetingBriefing": "Встречи: подготовка",
+  "serverAi.auditTierResolved": "Модель ИИ · {tier}: {model}.",
+  "serverAi.noticeTierChanged": "{tier}: теперь Zack использует {model}, раньше - {previous}.",
+  "serverAi.auditSettingsChanged": "Настройки ИИ изменены.",
+  "serverAi.jobSourceFile": "Вики: разнести сохранённые разговоры"
+}

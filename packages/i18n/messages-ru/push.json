@@ -1,0 +1,20 @@
+{
+  "push.assigned": "Новая задача для тебя",
+  "push.draft": "Предложение ждёт одобрения",
+  "push.approval": "Задача ждёт одобрения",
+  "push.suggestion": "Правка ждёт одобрения",
+  "push.mention": "Тебя упоминают",
+  "push.declined": "Задача возвращена",
+  "push.unblocked": "Препятствие снято",
+  "push.answered": "На твой вопрос есть ответ",
+  "push.experimentDue": "Пора разобрать эксперимент",
+  "push.ideaRevisit": "Пора вернуться к идее на паузе",
+  "push.ideaDraft": "Идея из расшифровки",
+  "push.ideaSuggestion": "Предложена правка к идее",
+  "push.ideaRevisitShort": "Посмотреть ещё раз?",
+  "push.ideaDraftShort": "Новая идея на проверку",
+  "push.ideaSuggestionShort": "Правка к идее",
+  "push.testTitle": "Тестовое уведомление от Zack",
+  "push.testBody": "Уведомления на этом устройстве работают.",
+  "push.blocker": "Задача застряла"
+}

@@ -1,6 +1,11 @@
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { fieldLimits } from "@zack/core/text-limits";
-import { formatDayMonth, type Language, t as translate } from "@zack/i18n";
+import {
+  formatDayMonth,
+  type Language,
+  rangeDash,
+  t as translate,
+} from "@zack/i18n";
 import { useCallback, useEffect } from "react";
 import { TeamTabs } from "../../classic/TeamTabs";
 import { HistoryFeed } from "../../history/HistoryFeed";
@@ -43,7 +48,7 @@ function formatRangeLabel(
   const fmt = (day: string) =>
     formatDayMonth(language, new Date(`${day}T12:00:00`));
   if (ab && bis && ab === bis) return fmt(ab);
-  if (ab && bis) return `${fmt(ab)} – ${fmt(bis)}`;
+  if (ab && bis) return `${fmt(ab)} ${rangeDash(language)} ${fmt(bis)}`;
   if (ab)
     return translate(language, "webRoutes.historyRangeFrom", { date: fmt(ab) });
   return translate(language, "webRoutes.historyRangeUntil", {

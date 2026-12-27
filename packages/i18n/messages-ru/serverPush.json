@@ -1,0 +1,22 @@
+{
+  "serverPush.meetingTitle": "Встреча: {title}",
+  "serverPush.meetingProposals": "{count, plural, one {# предложение} few {# предложения} many {# предложений} other {# предложения}}",
+  "serverPush.keyRotateTitle": "Смени ключи",
+  "serverPush.agentConnectedTitle": "Новый агент подключён",
+  "serverPush.agentDisconnectedTitle": "Агент отключён",
+  "serverPush.agentLostTitle": "Подключи агента снова",
+  "serverPush.requestApprovalTitle": "Нужно одобрение",
+  "serverPush.requestActionTitle": "Нужна твоя помощь",
+  "serverPush.requestClarifyTitle": "Уточни задачу",
+  "serverPush.requestHandoffTitle": "Проверь передачу",
+  "serverPush.requestPromptTitle": "Сессия ждёт тебя",
+  "serverPush.requestQuestionTitle": "Вопрос тебе",
+  "serverPush.requestExpiringTitle": "Срок вопроса скоро выйдет",
+  "serverPush.timeBudgetBody": "{used} из {limit} ({period})",
+  "serverPush.timerFallbackLabel": "Таймер",
+  "serverPush.timeRunawayCutoffBody": "{label} - идёт с {since}. Оставить, обрезать или убрать?",
+  "serverPush.timeRunawayLongBody": "{label} - идёт уже {hours} ч. Оставить, обрезать или убрать?",
+  "serverPush.timeReminderTitle": "Таймер не запущен",
+  "serverPush.timeReminderBody": "Уже {minutes} мин без таймера · {hint}",
+  "serverPush.timeReminderStartHint": "Запусти таймер в Zack"
+}

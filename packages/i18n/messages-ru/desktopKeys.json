@@ -1,0 +1,4 @@
+{
+  "desktopKeys.activeCount": "{count, plural, one {# разрешение} few {# разрешения} many {# разрешений} other {# разрешения}}",
+  "desktopKeys.private": "Только для тебя"
+}

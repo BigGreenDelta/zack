@@ -1,4 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
+import { rangeDash } from "@zack/i18n";
 import { type FormEvent, useId, useState } from "react";
 import { useLanguage, useT } from "../i18n";
 import { errorText, opQuery } from "../lib/api";
@@ -127,7 +128,7 @@ export function Away({ day, close }: { day: string; close: () => void }) {
                 {item.halfDay && " ½"} ·{" "}
                 {dayLabel(item.fromDate, undefined, language)}
                 {item.toDate !== item.fromDate &&
-                  ` – ${dayLabel(item.toDate, undefined, language)}`}
+                  ` ${rangeDash(language)} ${dayLabel(item.toDate, undefined, language)}`}
               </span>
               <Button
                 size="sm"
