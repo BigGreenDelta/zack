@@ -115,6 +115,13 @@ import {
   visiblePinEvent,
 } from "./history-audience.ts";
 import { sweepIdeas } from "./ideas.ts";
+import {
+  importAgain,
+  nextToUndo,
+  pageAgain,
+  reopenPages,
+  undoneChanges,
+} from "./import-undo.ts";
 import { keyFacts, touchesKeys } from "./key-history.ts";
 import { expireKeyLeases } from "./keys.ts";
 import { revertImportBatch, runMemoryUpkeep } from "./memory.ts";
@@ -1614,15 +1621,20 @@ const revert = defineOp({
       validation(
         "Key changes cannot be undone from history. Use the key operations instead: grant, revoke, set or restore.",
       );
-    if (event.op === "doc.import" && event.entity === "memory_import") {
+    const batch =
+      event.op === "doc.import" && event.entity === "memory_import"
+        ? event.entityId
+        : importAgain(event);
+    if (batch) {
       // A batch is undone as a whole, without deleting anything.
-      const outcome = await revertImportBatch(ctx, event.entityId);
-      const result = await ctx.audit.flush(`Reverted ${event.op}.`, id, {
+      const outcome = await revertImportBatch(ctx, batch);
+      const revertsId = await nextToUndo(ctx, id);
+      const result = await ctx.audit.flush(`Reverted ${event.op}.`, revertsId, {
         entity: "memory_import",
-        id: event.entityId,
+        id: batch,
       });
       if (!result) throw new Error("Missing revert audit record.");
-      return { id: result.id, revertsId: id, ...outcome };
+      return { id: result.id, revertsId, ...outcome };
     }
     if (event.entityId === agentRulesId)
       return { id: await undoAgentRules(ctx, event), revertsId: id };
@@ -2023,7 +2035,7 @@ const revert = defineOp({
     if (!event.changes.length)
       conflict("This event changed nothing, so there is nothing to undo.");
     // A page an agent published goes back whole, whatever was written since.
-    const page = author === "agent" ? publishedPage(event) : undefined;
+    const page = author === "agent" ? publishedPage(event) : pageAgain(event);
     if (page) return takeBackPage(ctx, page, event);
     // Undo moves a draft back under the same rule as assignment: only a
     // person takes it across the record line, and it takes that role's expiry.
@@ -2050,7 +2062,7 @@ const revert = defineOp({
       drafts.push(id);
     }
     await keepDraftsOnUndo(ctx.db, event.changes);
-    for (const change of [...event.changes].reverse())
+    for (const change of [...(await undoneChanges(ctx, event))].reverse())
       await ctx.audit.reverse(
         keepPublishedText(event.op, change),
         ctx.actor.kind,
@@ -2059,7 +2071,7 @@ const revert = defineOp({
     await checkChoicesAfterUndo(ctx, event.changes);
     // A page's links come from its text and its accepted Verlauf entries.
     const linkedDocs = new Set<string>();
-    const unarchivedDocs = new Set<string>();
+    const unarchivedDocs = new Set(await reopenPages(ctx, event));
     for (const { entity, id, before, after } of event.changes) {
       if (entity === "doc") {
         linkedDocs.add(id);

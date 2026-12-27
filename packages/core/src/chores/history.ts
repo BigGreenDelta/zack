@@ -1,12 +1,15 @@
 import { and, eq, inArray, isNull, sql } from "drizzle-orm";
+import { alias } from "drizzle-orm/pg-core";
 import { asServer } from "../acl/identity.ts";
 import { inPerson } from "../acl/rights.ts";
-import { resultRows } from "../db/index.ts";
+import { type Db, resultRows, writeTransaction } from "../db/index.ts";
 import * as s from "../db/schema.ts";
+import { chore } from "../db/schema-ours.ts";
 import { conflict, forbidden } from "../errors.ts";
 import type { OpContext, RunContext } from "../ops/define.ts";
+import { nextToUndo } from "../ops/import-undo.ts";
 import { revertImportBatch } from "../ops/memory.ts";
-import type { ChoreRecord } from "./log.ts";
+import { type ChoreRecord, logChore } from "./log.ts";
 import { retryable } from "./retry.ts";
 
 type Event = Pick<
@@ -18,6 +21,24 @@ export const isChore = (event: Pick<Event, "op">) =>
   event.op.startsWith("chore.");
 const recordOf = (event: Pick<Event, "after">) =>
   event.after as unknown as ChoreRecord;
+
+/** A chore that failed before the history told about chores gets its entry
+ * late, under its own time, so that somebody finds it and can try again. */
+export const logEarlier = (db: Db) =>
+  writeTransaction(db, async (tx) => {
+    const c = alias(chore, "c");
+    const rows = await tx
+      .select()
+      .from(c)
+      .where(sql`c.state = 'failed'
+      and (${retryable} or (c.subject->>'kind' = 'file' and
+        exists (select 1 from source x where x.id::text = c.subject->>'source')))
+      and not exists (select 1 from event e where e.at = c.finished_at
+        and e.op = 'chore.failed' and e.after->>'chore' = c.id::text)`);
+    for (const row of rows)
+      if (row.finishedAt)
+        await logChore(tx, row, "failed", new Date(row.finishedAt), row.reason);
+  });
 
 /** The name of the chat an entry is about, for the search in the history. */
 export const choreTitle = sql<string>`(select x.title from source x
@@ -143,7 +164,7 @@ export async function undoChore(
     await revertImportBatch(ctx, batch.id);
     const entry = await ctx.audit.flush(
       "Reverted doc.import.",
-      batch.eventId ?? undefined,
+      batch.eventId ? await nextToUndo(ctx, batch.eventId) : undefined,
       { entity: "memory_import", id: batch.id },
     );
     if (entry) id = entry.id;

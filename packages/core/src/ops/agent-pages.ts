@@ -3,7 +3,8 @@ import { mayEdit } from "../acl/recipients.ts";
 import * as s from "../db/schema.ts";
 import type { OpContext, RunContext } from "./define.ts";
 import { stamp } from "./fields.ts";
-import { recordAppliedChange } from "./memory-core.ts";
+import { hasMore, revertFacts } from "./import-undo.ts";
+import { recordAppliedChange, syncDocLinks } from "./memory-core.ts";
 
 /**
  * New wiki pages by a person's own agents: published at once when the person
@@ -85,15 +86,22 @@ export const publishedPage = (event: Pick<Event, "changes">) =>
 
 /**
  * Takes a page back that an agent published: it goes to the archive whole, with
- * its facts and whatever was written since, so restoring it loses nothing.
+ * its facts and whatever was written since, so restoring it loses nothing. A
+ * page an import made stays if anything else is on it: only its facts go.
  */
 export async function takeBackPage(ctx: RunContext, id: string, event: Event) {
   const [page] = await ctx.db.select().from(s.doc).where(eq(s.doc.id, id));
-  const summary = `Took back ${event.after?.slug ?? "a page"}.`;
+  const summary = `Took back ${page?.slug ?? event.after?.slug ?? "a page"}.`;
+  const { importId } = page ?? {};
+  let primary = { entity: "doc" as "doc" | "doc_entry", id };
   if (page && !page.archivedAt)
-    await ctx.audit.update("doc", page, { archivedAt: stamp(ctx) });
+    if (importId && (await hasMore(ctx, page, importId))) {
+      const [fact] = await revertFacts(ctx, importId, id);
+      if (fact) primary = { entity: "doc_entry", id: fact.id };
+      await syncDocLinks(ctx, id);
+    } else await ctx.audit.update("doc", page, { archivedAt: stamp(ctx) });
   const undone =
-    (await ctx.audit.flush(summary, event.id, { entity: "doc", id })) ??
+    (await ctx.audit.flush(summary, event.id, primary)) ??
     // Someone archived it before: the record is settled all the same.
     (await ctx.audit.flushKept(summary, event));
   return { id: undone.id, revertsId: event.id };
