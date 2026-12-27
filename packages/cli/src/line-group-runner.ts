@@ -75,6 +75,7 @@ type Active = {
   startedAt: string;
   reset?: true;
   answering?: boolean;
+  stoppedQuestion?: string | null;
   removed?: boolean;
 };
 
@@ -464,7 +465,9 @@ export async function groupRunner(
             if (
               open.run === job.run ||
               open.run === job.replyTo ||
-              current.cancel.signal.aborted
+              (current.cancel.signal.aborted &&
+                (current.stoppedQuestion === undefined ||
+                  open.run === current.stoppedQuestion))
             )
               await save(() => {
                 if (
@@ -507,9 +510,15 @@ export async function groupRunner(
         .filter((entry) => !entry.answering && !entry.job.notification)
         .map(({ job, startedAt }) => ({ id: job.run, startedAt }));
     },
-    stop(run: string) {
+    stop(run: string, question?: string | null) {
       for (const current of active.values()) {
-        if (current.job.run !== run || current.answering) continue;
+        if (
+          current.job.run !== run ||
+          current.answering ||
+          current.cancel.signal.aborted
+        )
+          continue;
+        current.stoppedQuestion = question;
         current.cancel.abort();
       }
       const index = waiting.findIndex((job) => job.run === run);
@@ -526,7 +535,10 @@ export async function groupRunner(
           .then(() => undefined),
       );
       const session = data.groups[topic(job)];
-      if (session?.questions)
+      if (
+        session?.questions &&
+        (question === undefined || session.questions.run === question)
+      )
         return save(() => {
           delete session.questions;
         });

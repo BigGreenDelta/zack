@@ -615,6 +615,7 @@ export async function runLine(options: LineOptions) {
     parent: Queued;
     taken: string[];
     scoped: boolean;
+    privateReply: boolean;
     id: string;
     startedAt: string;
     messages: Queued[];
@@ -679,10 +680,12 @@ export async function runLine(options: LineOptions) {
     answer: string,
     scoped = false,
     markdown = "",
+    privateReply = false,
   ): Part[] {
     const { id, linkId } = parent;
     const formatted = splitMarkdown(markdown);
-    const personal = scoped && agent.ownSetup && parent.chat === "private";
+    const personal =
+      scoped && (privateReply || agent.ownSetup) && parent.chat === "private";
     return [...formatted, ...splitAnswer(answer)].map((text, index) => ({
       ...(index < formatted.length && { format: "md" as const }),
       ref: `${id}.${index + 1}`,
@@ -706,6 +709,7 @@ export async function runLine(options: LineOptions) {
     {
       parent = messages[messages.length - 1],
       snapshots,
+      privateReply,
       unsafe,
       resume,
       markdown,
@@ -714,6 +718,7 @@ export async function runLine(options: LineOptions) {
     }: {
       parent?: Queued;
       snapshots?: Snapshots;
+      privateReply?: boolean;
       unsafe?: boolean;
       resume?: boolean;
       markdown?: string;
@@ -731,6 +736,7 @@ export async function runLine(options: LineOptions) {
       answer,
       hasFiles(parent) || !!snapshots || unsafe,
       markdown,
+      privateReply,
     );
     if (resume && outgoing.length) outgoing[outgoing.length - 1].resume = true;
     if (snapshots) {
@@ -773,7 +779,7 @@ export async function runLine(options: LineOptions) {
           questions,
           outgoing.length + 1,
           !!unsafe || !!snapshots,
-          !!agent.ownSetup && parent.chat === "private",
+          (!!privateReply || !!agent.ownSetup) && parent.chat === "private",
         );
       const last = state.outbox.at(-1);
       if (usage && last?.replyTo === parent.id) last.used = usage.read();
@@ -914,10 +920,14 @@ export async function runLine(options: LineOptions) {
       !command(head);
     const backlogged = accepting && inThread(head).length > messages.length;
     const abort = new AbortController();
+    // Replies can repeat any file content or selected caption the program saw.
+    const quoted = (m: LineMessage) => !!(m.fileText || m.excerpt);
     const current: Run = {
       id: parent.id,
       parent,
       taken: [],
+      privateReply:
+        messages.some(quoted) || !!head.context?.replies.flat().some(quoted),
       scoped:
         personal ||
         (privateSession && here) ||
@@ -996,6 +1006,7 @@ export async function runLine(options: LineOptions) {
           ? [next]
           : await withPieces(next, reading, (m) => !!m.pick || command(m));
         if (reading.aborted || count + pieces.length > maxTaken) return;
+        if (quoted(next)) current.privateReply = true;
         if (next.excerpt) current.scoped = true;
         const start = turn?.files.inputs.length ?? 0;
         if (hasFiles(next)) {
@@ -1372,6 +1383,7 @@ export async function runLine(options: LineOptions) {
         parent,
         snapshots,
         unsafe: unsafe || current.scoped,
+        privateReply: current.privateReply,
         resume,
         markdown,
         questions,
@@ -1870,6 +1882,7 @@ export async function runLine(options: LineOptions) {
     workEvents?: number;
     workFiles?: number;
     workQuestions?: number;
+    workStopCard?: number;
     workJobs?: number;
     linkId?: string | null;
   }) {
@@ -1981,6 +1994,7 @@ export async function runLine(options: LineOptions) {
       row.workQuestions === 1,
       row.workJobs === 1,
       promptsEnabled,
+      row.workStopCard === 1,
     );
     ring("confirm");
     ring("work");
@@ -2001,6 +2015,7 @@ export async function runLine(options: LineOptions) {
         parent: run.parent,
         usage: run.usage,
         unsafe: run.scoped,
+        privateReply: run.privateReply,
         markdown: run.said.join("\n\n"),
       });
       ended(run);
@@ -2060,6 +2075,7 @@ export async function runLine(options: LineOptions) {
               "",
               current.scoped,
               current.said.join("\n\n"),
+              current.privateReply,
             ),
           );
         }
@@ -2164,6 +2180,7 @@ export async function runLine(options: LineOptions) {
             query.set("workEvents", "1");
             query.set("workFiles", "1");
             query.set("workQuestions", "1");
+            query.set("workStopCard", "1");
             query.set("workJobs", "1");
           }
         }

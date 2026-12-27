@@ -207,6 +207,7 @@ export async function lineGroups(
   let enabled = false;
   let files = false;
   let questions = false;
+  let stopCard = false;
   let jobs = false;
   let prompts = false;
 
@@ -267,7 +268,9 @@ export async function lineGroups(
       cards = false,
       scheduled = false,
       excerpts = false,
+      scopedStop = false,
     ) {
+      stopCard = allowed && cards && scopedStop;
       prompts = allowed && excerpts;
       jobs = allowed && scheduled;
       if (allowed) runner.links();
@@ -315,7 +318,14 @@ export async function lineGroups(
         typeof row?.run === "string" &&
         sessionId.test(row.run)
       )
-        await runner.stop(row.run);
+        await runner.stop(
+          row.run,
+          !stopCard || row.question === undefined
+            ? undefined
+            : typeof row.question === "string" && sessionId.test(row.question)
+              ? row.question
+              : null,
+        );
       if (
         name === "workNew" &&
         typeof row?.link === "string" &&

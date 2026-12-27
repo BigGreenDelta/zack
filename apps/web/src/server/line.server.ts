@@ -589,6 +589,7 @@ function botStream(ctx: LineContext, request: Request, credential: string) {
   const work = wantsEvents(request) && wantsWork(request);
   const query = new URL(request.url).searchParams;
   const workQuestions = work && query.get("workQuestions") === "1";
+  const workStopCard = workQuestions && query.get("workStopCard") === "1";
   const workJobs = work && query.get("workJobs") === "1";
   const workFiles = work && enabled && query.get("workFiles") === "1";
   return sse(request, stillValid, (stream) => {
@@ -725,6 +726,7 @@ function botStream(ctx: LineContext, request: Request, credential: string) {
       instance: "",
       workFiles,
       workQuestions,
+      workStopCard,
       workJobs,
       events: wantsEvents(request),
       prompts: wantsEvents(request) && query.get("prompts") === "1",
@@ -749,6 +751,7 @@ function botStream(ctx: LineContext, request: Request, credential: string) {
         ...(work && { work: 1, workEvents: 1 }),
         ...(workFiles && { workFiles: 1 }),
         ...(workQuestions && { workQuestions: 1 }),
+        ...(workStopCard && { workStopCard: 1 }),
         ...(workJobs && { workJobs: 1 }),
         chats: [...known.values()].map(({ chat }) => chat),
       });
@@ -810,6 +813,7 @@ async function agentStream(
   const work = events && wantsWork(request);
   const workEvents = work && query.get("workEvents") === "1";
   const workQuestions = work && query.get("workQuestions") === "1";
+  const workStopCard = workQuestions && query.get("workStopCard") === "1";
   const workJobs = work && query.get("workJobs") === "1";
   const workFiles = work && enabled && query.get("workFiles") === "1";
   const instance = query.get("instance") ?? "";
@@ -861,6 +865,7 @@ async function agentStream(
     const progress: WorkFeed | undefined = workEvents
       ? {
           agentId: agent.id,
+          workStopCard,
           get agent() {
             return { handle: shown.handle, name: shown.name };
           },
@@ -905,6 +910,7 @@ async function agentStream(
         ...(workEvents && { workEvents: 1 }),
         ...(workFiles && { workFiles: 1 }),
         ...(workQuestions && { workQuestions: 1 }),
+        ...(workStopCard && { workStopCard: 1 }),
         ...(workJobs && { workJobs: 1 }),
         ...(files && { linkId }),
         agent: {

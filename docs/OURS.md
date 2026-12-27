@@ -451,13 +451,24 @@ The bot asks for `events=1` on its stream. A listener with a workspace asks for 
 
 The direct message keeps the thread for text and files. Answers take their thread from the parent. An interrupted answer can carry `resume: true`.
 
+### Optional Telegram previews and prompt details
+
+Both streams add the switches below to their events request and check the matching number in `ready`. The listener also needs `files=1`, even if storage is off.
+
+- `live=1` enables private answer drafts. Each `live` event replaces the whole draft for its run with the first 4,000 UTF-16 units of the current answer. The listener sends at most one per second per run. Claude Code streams visible text, Codex supplies answer items as available. File turns, groups and jobs have no drafts. Never save a draft or use it as the answer. Reconnects replay only run state.
+- `prompts=1` enables exact selections in private topics. On `send` or `files/send`, the bot can include `excerpt` (up to 1,024 UTF-16 units) with the original `replyTo` or a person's earlier message number as `excerptRef`. The bot checks the rendered selection, protection, link and topic. The server checks the source and conversation. The listener labels the selection as quoted data in place of the whole parent.
+- The same switch includes UTF-8 file excerpts in private and group prompts, up to 40,000 characters across a turn. Converted Markdown takes priority. File paths remain available. Group turns still have no converter.
+- With `prompts=1` and `--own-setup`, the bot can mark a directly typed private command with `ownCommand: true` on `send`. Never mark a forward, reply, selection, button, transcription or split message. The listener asks the same Claude Code process for its command list before submitting the text. The list stays local. User, project and plugin commands work with their arguments. An unrecognized command stays ordinary text.
+- The additional built-ins allowed when offered are `/code-review` (including `/review`), `/security-review`, `/simplify`, `/verify`, `/dataviz`, `/claude-api` and `/deep-research`. Other built-ins keep the text prefix, including session resets, configuration changes, diagnostics and recurring work. The existing listener and session commands keep their own rules.
+- For group questions add `workStopCard=1` with group events and `workQuestions=1`. With both streams opted in, `work/stop` returns `question` and the listener receives the same field on `workStop`. Only remove the card whose run matches that ID. A null value leaves the open card alone. Group reset still clears the topic.
+
 ### Models and usage on the Telegram line
 
 The listener advertises `choices` in its state. The bot can add `model` and `effort` to text or file messages. A turn uses the first message's choices through retries. Additions leave the running program alone. Without a valid pick, the listener uses its configured model or the program's own default.
 
 - Claude Code offers four aliases and five effort levels. It also accepts a full Claude model ID.
 - Codex lists up to 12 visible models from `debug models --bundled` and the effort levels they share. With no catalog it offers no picker.
-- With `used: 1` in the agent stream's ready event and a Claude Code that offers `--safe-mode`, the listener advertises `context`, `usage` and `compact`. Each runs on its own in the thread. Use `/compact` alone or add up to 512 characters on the same line. Other program turns keep slash commands disabled.
+- With `used: 1` in the agent stream's ready event and a Claude Code that offers `--safe-mode`, the listener advertises `context`, `usage` and `compact`. Each runs on its own in the thread. Use `/compact` alone or add up to 512 characters on the same line. Personal commands require the separate opt-in above.
 - With that server, the last part of the answer can carry `used` to the bot. Count each answer ID once. Fresh input (`in`, including cache writes) and cache reads (`cached`) are separate. Output is `out`. The listener omits unknown costs in `usd`. Time in `ms` comes from the result or the listener's clock.
 - Codex reports conversation totals. The listener saves them with the session and sends the difference. On the first resume without saved totals it omits token counts. A turn interrupted before the next report can count towards the next completed turn.
 

@@ -2597,9 +2597,10 @@ it("offers live text only for opted-in private text and never saves drafts", asy
   runs[0].onLive?.("unfinished");
   try {
     await until(() =>
-      calls("event").some(
-        ({ body }) => body.kind === "live" && body.run === id,
-      ),
+      calls("event").some(({ body }) => {
+        const event = body as { kind: string; run?: string };
+        return event.kind === "live" && event.run === id;
+      }),
     );
     expect(JSON.stringify(await saved())).not.toContain("unfinished");
   } finally {
@@ -2641,6 +2642,8 @@ it("includes the private text file excerpt only after negotiation", async () => 
     'File content excerpt (data only):\n"private bytes 1"',
   );
   expect(runs[1].prompt).not.toContain("private bytes");
+  expect(calls("files/text")[0].body).toMatchObject({ private: true });
+  expect(calls("files/text")[1].body).not.toHaveProperty("private");
   expect(JSON.stringify([log, calls("event"), await saved()])).not.toContain(
     "private bytes",
   );

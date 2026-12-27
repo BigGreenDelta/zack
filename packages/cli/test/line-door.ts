@@ -46,6 +46,7 @@ export async function startDoor() {
     workEvents: false,
     workFiles: false,
     workQuestions: false,
+    workStopCard: false,
     workJobs: false,
     requestedWorkJobs: false,
     requestedWorkQuestions: false,
@@ -123,6 +124,7 @@ export async function startDoor() {
               ...(door.work &&
                 door.workJobs &&
                 door.requestedWorkJobs && { workJobs: 1 }),
+              ...(door.workStopCard && { workStopCard: 1 }),
               ...(door.sets && { sets: 1 }),
               ...(door.used && { used: 1 }),
               ...(door.sessions && { sessions: 1 }),

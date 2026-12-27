@@ -192,6 +192,7 @@ type Open = {
   live?: boolean;
   workFiles?: boolean;
   workQuestions?: boolean;
+  workStopCard?: boolean;
   workJobs?: boolean;
   events?: boolean;
   files?: boolean;
