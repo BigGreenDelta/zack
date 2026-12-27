@@ -1,0 +1,5 @@
+{
+  "handoffThread.title": "Переписка · {count, plural, one {# ответ} few {# ответа} many {# ответов} other {# ответа}}",
+  "handoffThread.side": "{side, select, asker {спрашивает} receiver {отвечает} other {вмешивается}}",
+  "handoffThread.final": "на этом всё"
+}
