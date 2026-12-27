@@ -1683,8 +1683,7 @@ async function splitDocSuggestions<T extends { recipientId: string }>(
 }
 const docCreate = defineOp({
   name: "doc.create",
-  summary:
-    "Create a page (an agent's is a draft unless its person publishes them).",
+  summary: "Create a page; an agent's may be a draft.",
   kind: "write",
   positional: ["slug", "title"],
   input: z.strictObject({
