@@ -92,8 +92,8 @@ export const codeMinutes = 10;
 /** A repeated call with the same `ref` gets the first result for this long. */
 const repeatDays = 2;
 /** What a message is stored with as `via`; no other caller can set it. */
-const fromTelegram = "telegram";
-const fromListener = "line";
+export const fromTelegram = "telegram";
+export const fromListener = "line";
 
 const hashOf = (text: string) => createHash("sha256").update(text).digest();
 const hex = (text: string) => hashOf(text).toString("hex");
@@ -296,6 +296,7 @@ const here = {
 const pageSize = 200;
 
 const messageFields = {
+  channel: s.relayMessage.channel,
   id: s.relayMessage.id,
   body: s.relayMessage.body,
   // With its microseconds: the place in the conversation depends on them.
@@ -306,6 +307,7 @@ const messageFields = {
   metadata: s.relayMessage.metadata,
 };
 type Message = {
+  channel: string;
   id: string;
   body: string;
   createdAt: string;
@@ -344,7 +346,7 @@ async function direct(
 }
 
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-async function messageById(db: Db, id: string) {
+export async function messageById(db: Db, id: string) {
   if (!uuid.test(id)) return undefined;
   const [row] = await db
     .select(messageFields)
@@ -355,7 +357,10 @@ async function messageById(db: Db, id: string) {
 
 /** One after the other per key, so a repeated call finds the first one's row. */
 const turns = new Map<string, Promise<unknown>>();
-async function inTurn<T>(key: string, run: () => Promise<T>): Promise<T> {
+export async function inTurn<T>(
+  key: string,
+  run: () => Promise<T>,
+): Promise<T> {
   const turn = (turns.get(key) ?? Promise.resolve())
     .catch(() => undefined)
     .then(run);
@@ -368,7 +373,7 @@ async function inTurn<T>(key: string, run: () => Promise<T>): Promise<T> {
 }
 
 /** What this sender stored for the same `ref` before. */
-async function repeated(
+export async function repeated(
   ctx: LineContext,
   senderId: string,
   marks: Record<string, string>,
@@ -391,12 +396,18 @@ async function repeated(
 }
 
 /** Stores a message in the author's relay, in the words of this door. */
-async function store(
+export async function store(
   ctx: LineContext,
   from: Actor,
   to: string,
   via: string,
-  input: { text: string; ref: string; link?: string; replyTo?: string },
+  input: {
+    text: string;
+    ref: string;
+    link?: string;
+    replyTo?: string;
+    parts?: string;
+  },
 ) {
   try {
     return await sendRelayMessage(
@@ -406,7 +417,11 @@ async function store(
         // "[redacted]" can be longer than what it replaces.
         body: scrubSecrets(input.text).slice(0, relayBodyLimit),
         replyToId: input.replyTo,
-        metadata: { ref: input.ref, ...(input.link && { link: input.link }) },
+        metadata: {
+          ref: input.ref,
+          ...(input.link && { link: input.link }),
+          ...(input.parts && { files: "1", parts: input.parts }),
+        },
       },
     );
   } catch (error) {
@@ -429,6 +444,52 @@ export const sendInput = z.object({
   replyTo: messageId.optional(),
   agent: z.string().max(80).optional(),
 });
+/** Resolve the original pair by id, even after a rename or a settings change. */
+export async function replyAgent(
+  db: Db,
+  link: Link,
+  agents: LineAgent[],
+  id: string,
+) {
+  const parent = await messageById(db, id);
+  if (!parent) return;
+  const member = link.actorId;
+  const other =
+    parent.recipientId === member
+      ? parent.senderId
+      : parent.senderId === member
+        ? parent.recipientId
+        : undefined;
+  if (
+    !other ||
+    parent.channel !== dmChannel(member, other) ||
+    !onLink(parent, link.id)
+  )
+    return;
+  return agents.find((agent) => agent.id === other);
+}
+
+function onLink({ metadata }: Message, linkId?: string | null) {
+  if (metadata.via === fromTelegram)
+    return !!linkId && metadata.link === linkId;
+  return (
+    metadata.via !== fromListener || !metadata.link || metadata.link === linkId
+  );
+}
+
+export async function lineReceipt(
+  ctx: LineContext,
+  memberId: string,
+  agent: LineAgent,
+  id: string,
+  redacted: boolean,
+) {
+  const online =
+    (await isOnline(ctx.db, agent.id, memberId)) || returning(agent.id) > 0;
+  if (online) watchTaken(ctx, memberId, agent.id, id);
+  return { id, agent: brief(agent), online, redacted };
+}
+
 /** From the member's chat to one of their own agents. */
 export function sendToAgent(
   ctx: LineContext,
@@ -437,36 +498,22 @@ export function sendToAgent(
 ) {
   return inTurn(member.id, async () => {
     const agents = await ownAgents(ctx.db, member.id);
-    const result = async (id: string, agent: LineAgent) => ({
-      id,
-      agent: brief(agent),
-      online:
-        (await isOnline(ctx.db, agent.id, member.id)) ||
-        returning(agent.id) > 0,
-      redacted: scrubSecrets(input.text) !== input.text,
-    });
+    const redacted = scrubSecrets(input.text) !== input.text;
     const before = await repeated(ctx, member.id, {
       via: fromTelegram,
       link: link.id,
       ref: input.ref,
     });
     const same = agents.find(({ id }) => id === before?.recipientId);
-    if (before && same) {
-      const answer = await result(before.id, same);
-      if (answer.online) watchTaken(ctx, member.id, same.id, before.id);
-      return answer;
+    if (before) {
+      if (!same || before.metadata.files)
+        throw new LineError("unknown", "Message not found.");
+      return lineReceipt(ctx, member.id, same, before.id, redacted);
     }
 
     let agent: LineAgent | undefined;
     if (input.replyTo) {
-      const parent = await messageById(ctx.db, input.replyTo);
-      const other =
-        parent?.recipientId === member.id
-          ? parent.senderId
-          : parent?.senderId === member.id
-            ? parent.recipientId
-            : undefined;
-      agent = agents.find(({ id }) => id === other);
+      agent = await replyAgent(ctx.db, link, agents, input.replyTo);
       if (!agent)
         throw new LineError(
           "not_yours",
@@ -486,7 +533,6 @@ export function sendToAgent(
         "Run zack line on the machine where your agent lives.",
       );
     const { id: agentId } = agent;
-    const answer = await result("", agent);
     const { id } = await whileLinked(ctx, link, (ctx) =>
       store(ctx, member, agentId, fromTelegram, {
         text: input.text,
@@ -495,8 +541,7 @@ export function sendToAgent(
         replyTo: input.replyTo,
       }),
     );
-    if (answer.online) watchTaken(ctx, member.id, agentId, id);
-    return { ...answer, id };
+    return lineReceipt(ctx, member.id, agent, id, redacted);
   });
 }
 
@@ -570,7 +615,7 @@ export function sendToPerson(
     return { id, linked: !!link };
   });
 }
-const silent: NonNullable<OpContext["push"]> = {
+export const silent: NonNullable<OpContext["push"]> = {
   publicKey: "",
   origin: "https://localhost",
   send: async () => 201,
@@ -863,22 +908,32 @@ const notLinked = () =>
  * Writes for a chat in one transaction with its link, which cannot end
  * meanwhile; if it is gone, nothing is written. Events follow the commit.
  */
-async function whileLinked<T>(
+export async function whileLinked<T>(
   ctx: LineContext,
-  link: Link,
-  write: (ctx: LineContext) => Promise<T>,
+  link: Pick<Link, "id" | "actorId">,
+  write: (ctx: LineContext, current: Link) => Promise<T>,
+  missing = notLinked,
 ) {
   const events: LiveEvent[] = [];
   const bus = new EventBus();
   bus.subscribe((event) => events.push(event));
   const result = await ctx.db.transaction(async (db) => {
     const [row] = await db
-      .select({ id: ours.telegramLink.id })
+      .select({ link: ours.telegramLink })
       .from(ours.telegramLink)
-      .where(eq(ours.telegramLink.id, link.id))
+      .innerJoin(s.actor, eq(s.actor.id, ours.telegramLink.actorId))
+      .where(
+        and(
+          eq(ours.telegramLink.id, link.id),
+          eq(ours.telegramLink.actorId, link.actorId),
+          eq(ours.telegramLink.kind, "private"),
+          eq(s.actor.kind, "human"),
+          active,
+        ),
+      )
       .for("update");
-    if (!row) throw notLinked();
-    return write({ ...ctx, db, bus });
+    if (!row) throw missing();
+    return write({ ...ctx, db, bus }, row.link);
   });
   ctx.bus?.publish(events);
   return result;

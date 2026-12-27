@@ -806,6 +806,7 @@ On Windows or without a shell, read ${p.origin}/setup.md. Never ask me for a pas
   "line.errorBot": "The Telegram bot is not running yet. Ask a workspace owner.",
   "line.errorGone": "Telegram is not connected any more.",
   "line.errorListened": "This agent has never listened. Run zack line where it works first.",
+  "line.fileNotice": "File attachment. If it is missing, please ask for it again.",
   "line.from": "New cards from",
   "line.hint": "Write to your agent from Telegram and answer your inbox there.",
   "line.history": "created a new credential for the Telegram bot",
