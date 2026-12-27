@@ -224,11 +224,8 @@ export async function runChores(
       const next = await post("next", { programs: [program.name], wait: 25 });
       if (next.status === 204) continue;
       if (next.status === 404) {
-        const body = await next.json();
-        if (body?.ok === false && body.error?.code) {
-          await pause(3_600_000);
-          continue;
-        }
+        await pause(3_600_000);
+        continue;
       }
       if (!next.ok) throw new Error("Chores unavailable");
       const job = await next.json();
