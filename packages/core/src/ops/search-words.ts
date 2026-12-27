@@ -111,12 +111,17 @@ export async function queryWords(db: Db, query: string): Promise<Words> {
   };
 }
 
-/** `ours_hits` for these words: the records of a kind that have any of them. */
+/**
+ * `ours_hits` for these words: the records of a kind that have any of them.
+ * Sources and timeline entries need the reader, because the meetings of others
+ * must not count.
+ */
 export function hitsOf(
-  what: "page" | "entry" | "task" | "timeline" | "source",
-  words: string[],
+  ...[what, words, reader = null]:
+    | [what: "page" | "entry" | "task", words: string[]]
+    | [what: "timeline" | "source", words: string[], reader: string]
 ) {
-  return sql`ours_hits(${what}, array(select jsonb_array_elements_text(${JSON.stringify(words)}::text::jsonb)))`;
+  return sql`ours_hits(${what}, array(select jsonb_array_elements_text(${JSON.stringify(words)}::text::jsonb)), ${reader}::uuid)`;
 }
 
 /** Whether a text has every one of these words. */

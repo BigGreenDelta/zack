@@ -367,3 +367,107 @@ it("finds a command with its flag and a number below zero", async () => {
       everywhere(`minus-${index}`),
     ]);
 });
+
+it("does not let the private meetings of others change a result", async () => {
+  const { db } = database;
+  const [pia, dot, bob] = await db
+    .insert(s.actor)
+    .values([
+      { kind: "human", name: "Pia", handle: "pia" },
+      { kind: "agent", name: "Dot", handle: "dot" },
+      { kind: "agent", name: "Bob", handle: "bob", ownerId: ada.id },
+    ])
+    .returning();
+  await db
+    .update(s.actor)
+    .set({ ownerId: pia.id })
+    .where(eq(s.actor.id, dot.id));
+  const chat = (title: string, text: string, day: number) => ({
+    kind: "transcript" as const,
+    title,
+    text,
+    status: "ready" as const,
+    occurredAt: `2026-08-0${day}T08:00:00Z`,
+    createdBy: ada.id,
+    meta: { origin: "fast-save" },
+  });
+  const note = (title: string, body: string, day: number) => ({
+    at: `2026-07-0${day}T08:00:00Z`,
+    kind: "note" as const,
+    title,
+    body,
+    actorId: ada.id,
+  });
+  await db
+    .insert(s.source)
+    .values([
+      chat("Open lemur chat", "The lemur sat there.", 1),
+      chat("Open gnu chat", "A gnu came by.", 2),
+    ]);
+  await db
+    .insert(s.timelineEntry)
+    .values([
+      note("Lemur note", "The lemur was fed.", 1),
+      note("Gnu note", "The gnu was fed.", 2),
+    ]);
+  const seen = async (actor: Actor) => {
+    const { saved, passages } = await callOp({ ...ctx(), actor }, "search", {
+      query: "lemur gnu",
+    });
+    return {
+      saved: saved.map(({ title }) => title),
+      passages: passages.map(({ title }) => title),
+    };
+  };
+  const others = [pia, { ...dot, ownerId: pia.id }];
+  const before = {
+    saved: [],
+    passages: ["Gnu note", "Lemur note", "Open gnu chat", "Open lemur chat"],
+  };
+  for (const actor of others) expect(await seen(actor)).toEqual(before);
+
+  const sources = await db
+    .insert(s.source)
+    .values(
+      Array.from({ length: 8 }, (_, n) =>
+        chat(`Private ${n}`, "A gnu behind closed doors.", 3),
+      ),
+    )
+    .returning();
+  const meetings = sources.map(({ id, title }) => ({
+    provider: "upload" as const,
+    externalId: title,
+    title,
+    startedAt: "2026-08-03T08:00:00Z",
+    ownerId: ada.id,
+    sourceId: id,
+  }));
+  await db.insert(s.meeting).values(meetings);
+  for (const actor of others) expect(await seen(actor)).toEqual(before);
+  for (const actor of [ada, bob])
+    expect((await seen(actor)).passages.join()).toContain("Private");
+
+  // The same for timeline entries that point at such a meeting.
+  await db.delete(s.source).where(eq(s.source.title, "Open lemur chat"));
+  await db.delete(s.source).where(eq(s.source.title, "Open gnu chat"));
+  const notes = { saved: [], passages: ["Gnu note", "Lemur note"] };
+  for (const actor of others) expect(await seen(actor)).toEqual(notes);
+  await db.insert(s.timelineEntry).values(
+    sources.map(({ id }, n) => ({
+      ...note(`Private note ${n}`, "The gnu again.", 3),
+      sourceId: id,
+    })),
+  );
+  for (const actor of others) expect(await seen(actor)).toEqual(notes);
+  for (const actor of [ada, bob]) {
+    const { passages } = await callOp({ ...ctx(), actor }, "search", {
+      query: "gnu again",
+    });
+    expect(passages[0].title).toMatch(/^Private note/);
+  }
+
+  // Once shared they are everybody's.
+  await db.update(s.meeting).set({ sharedAt: "2026-08-04T08:00:00Z" });
+  for (const actor of others)
+    expect((await seen(actor)).passages.join()).toContain("Private");
+});

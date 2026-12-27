@@ -222,7 +222,7 @@ export async function findTexts(
       })
       .from(s.source)
       .innerJoin(
-        sql`${hitsOf("source", words)} found`,
+        sql`${hitsOf("source", words, reader)} found`,
         sql`found.id = ${s.source.id}`,
       )
       .leftJoin(s.project, eq(s.project.id, s.source.projectId))
@@ -350,7 +350,7 @@ export async function findTexts(
       })
       .from(s.timelineEntry)
       .innerJoin(
-        sql`${hitsOf("timeline", words)} found`,
+        sql`${hitsOf("timeline", words, reader)} found`,
         sql`found.id = ${s.timelineEntry.id}`,
       )
       .leftJoin(s.project, eq(s.project.id, s.timelineEntry.projectId))

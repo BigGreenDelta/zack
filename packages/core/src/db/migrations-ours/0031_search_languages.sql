@@ -123,9 +123,12 @@ CREATE INDEX "ours_source_text" ON "source" USING gin (ours_words("text"));--> s
 -- word in the title counts three times and one in the summary twice. rarity: what each
 -- word counts for, the same in every row. A word that no record has is as rare as one
 -- that a single record has.
--- It reads the tables as its caller sees them. Next to a word that most records have,
+-- It reads the tables as its caller sees them. Only the meetings that others keep to
+-- themselves are hidden by the app, not by a policy, so those need the reader: neither
+-- they nor their timeline entries count or come back. Without a reader nothing is left out,
+-- and the caller has to hide them. Next to a word that most records have,
 -- Postgres would rather read every row than the index, so that is switched off here.
-CREATE FUNCTION ours_hits(what text, words text[])
+CREATE FUNCTION ours_hits(what text, words text[], reader uuid)
 RETURNS TABLE (id uuid, hits int, share real, score real, rarity real[])
 LANGUAGE plpgsql STABLE ROWS 100 SET enable_seqscan = off SET jit = off AS $$
 DECLARE
@@ -134,6 +137,7 @@ DECLARE
   hit_words int[] := '{}';
   hit_parts real[] := '{}';
   total bigint;
+  hidden uuid[] := '{}';
   path text := current_setting('search_path');
 BEGIN
   -- Under a policy Postgres would leave these indexes aside: see acl_read in install.ts.
@@ -166,6 +170,8 @@ BEGIN
         JOIN task t ON ours_words(t.body) @@ q) f;
   ELSIF what = 'timeline' THEN
     SELECT count(*) INTO total FROM timeline_entry;
+    hidden := ARRAY(SELECT t.id FROM timeline_entry t WHERE t.source_id IN (
+      SELECT m.source_id FROM meeting m WHERE m.owner_id <> reader AND m.shared_at IS NULL));
     SELECT array_agg(f.a), array_agg(f.b), array_agg(f.c) INTO hit_ids, hit_words, hit_parts FROM (
       SELECT t.id a, n::int b, 3::real c FROM unnest(finds) WITH ORDINALITY u(q, n)
         JOIN timeline_entry t ON ours_words(t.title) @@ q
@@ -173,6 +179,8 @@ BEGIN
         JOIN timeline_entry t ON ours_words(t.body) @@ q) f;
   ELSIF what = 'source' THEN
     SELECT count(*) INTO total FROM source;
+    hidden := ARRAY(SELECT s.id FROM source s WHERE s.id IN (
+      SELECT m.source_id FROM meeting m WHERE m.owner_id <> reader AND m.shared_at IS NULL));
     SELECT array_agg(f.a), array_agg(f.b), array_agg(f.c) INTO hit_ids, hit_words, hit_parts FROM (
       SELECT s.id a, n::int b, 3::real c FROM unnest(finds) WITH ORDINALITY u(q, n)
         JOIN source s ON ours_words(s.title) @@ q
@@ -184,10 +192,12 @@ BEGIN
   ELSE
     RAISE EXCEPTION 'ours_hits: no such kind: %', what;
   END IF;
+  total := total - cardinality(hidden);
   PERFORM set_config('search_path', path, true);
   RETURN QUERY
   WITH found AS (
-    SELECT f.i, f.w, max(f.p) p FROM unnest(hit_ids, hit_words, hit_parts) f(i, w, p) GROUP BY f.i, f.w
+    SELECT f.i, f.w, max(f.p) p FROM unnest(hit_ids, hit_words, hit_parts) f(i, w, p)
+    WHERE f.i <> ALL (hidden) GROUP BY f.i, f.w
   ), rare AS (
     SELECT n::int w, ln(1 + (total + 0.5) / (greatest(count(f.i), 1) + 0.5))::real r
     FROM generate_subscripts(words, 1) n LEFT JOIN found f ON f.w = n GROUP BY n
@@ -196,9 +206,10 @@ BEGIN
   FROM found f JOIN rare USING (w) CROSS JOIN whole GROUP BY f.i, whole.r, whole.each;
 END $$;
 --> statement-breakpoint
--- For the image before this migration, which asks for sources this way.
+-- For the image before this migration, which asks for sources this way and hides the
+-- meetings of others itself.
 CREATE OR REPLACE FUNCTION ours_source_hits(words text[]) RETURNS TABLE (source_id uuid, hits bigint)
-LANGUAGE sql STABLE AS $$ SELECT id, hits::bigint FROM ours_hits('source', words) $$;
+LANGUAGE sql STABLE AS $$ SELECT id, hits::bigint FROM ours_hits('source', words, NULL) $$;
 --> statement-breakpoint
 DROP INDEX IF EXISTS "ours_source_words", "source_search_de", "source_search_simple", "doc_search_de", "doc_search_simple",
   "doc_entry_search_de", "doc_entry_search_simple", "task_search_de", "task_search_simple",
