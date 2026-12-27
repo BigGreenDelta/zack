@@ -55,6 +55,7 @@ export type Part = {
   linkId?: string;
   scopedText?: string;
   file?: SpoolFile;
+  noticeNumber?: number;
 };
 export type LineData = {
   /** Names this listener to Zack across restarts. */
@@ -141,6 +142,10 @@ export class LineStore {
       .catch(() => undefined)
       .then(() => writeDurably(this.path, text));
     await this.saving;
+  }
+
+  saved() {
+    return this.saving;
   }
 
   knows(id: string) {
