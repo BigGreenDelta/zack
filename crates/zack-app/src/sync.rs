@@ -24,7 +24,7 @@ pub enum News {
         queued: usize,
     },
     Rejected {
-        key: String,
+        write: Pending,
         text: String,
     },
     Say(String),
@@ -859,8 +859,9 @@ impl Worker {
                         ),
                     };
                     self.store.conflict(&p, &e).map_err(sql)?;
+                    self.publish();
                     self.tell(News::Rejected {
-                        key: p.key.clone(),
+                        write: p,
                         text: why,
                     });
                 }

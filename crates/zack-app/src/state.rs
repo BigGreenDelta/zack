@@ -309,6 +309,7 @@ pub struct State {
     pub block_edit: TextEdit,
     pub question: TextEdit,
     pub draft: Draft,
+    refused_drafts: Vec<Draft>,
     pub key_name: TextEdit,
     pub key_value: SecretInput,
     /// Server typed into the connect sheet.
@@ -406,6 +407,7 @@ impl State {
             block_edit: TextEdit::default(),
             question: TextEdit::default(),
             draft: draft(),
+            refused_drafts: vec![],
             key_name: TextEdit::default(),
             key_value: SecretInput::default(),
             server: TextEdit::default(),
@@ -1141,7 +1143,52 @@ impl State {
                 sync::News::Link { offline, queued } => {
                     (self.offline, self.queued) = (offline, queued)
                 }
-                sync::News::Rejected { key, text } => self.say(text, ToastAct::Retry(key)),
+                sync::News::Rejected { write, text } => {
+                    self.undo.retain_mut(|step| {
+                        if !step.2.contains(&write.key) {
+                            return true;
+                        }
+                        step.2.retain(|k| k != &write.key);
+                        !step.2.is_empty()
+                    });
+                    if write.op == "issue.create" {
+                        let f = &write.input["fields"];
+                        let mut d = draft();
+                        d.title = TextEdit::new(f["title"].as_str().unwrap_or_default());
+                        d.desc = TextEdit::new(f["body"].as_str().unwrap_or_default());
+                        d.prio = PRIORITY_WIRE
+                            .iter()
+                            .position(|v| f["priority"] == *v)
+                            .unwrap_or(0) as u8;
+                        d.who = self
+                            .db
+                            .who
+                            .iter()
+                            .find(|w| w.remote.as_ref().is_some_and(|r| f["assignee"] == r.id))
+                            .map(|w| w.id.clone())
+                            .unwrap_or_default();
+                        d.project = self
+                            .db
+                            .projects
+                            .iter()
+                            .find(|p| p.remote.as_ref().is_some_and(|r| f["project"] == r.id))
+                            .map(|p| p.id.clone())
+                            .unwrap_or_default();
+                        if self.ov.is_none() {
+                            self.draft = d;
+                            self.ov = Some(Overlay::NewIssue);
+                            self.say(text, ToastAct::None);
+                        } else {
+                            self.refused_drafts.push(d);
+                            self.say(
+                                "Not saved. Open New issue to edit your draft.",
+                                ToastAct::None,
+                            );
+                        }
+                    } else {
+                        self.say(text, ToastAct::Retry(write.key));
+                    }
+                }
                 sync::News::Say(text) => self.say(text, ToastAct::None),
             }
         }
@@ -2004,6 +2051,13 @@ impl State {
             Act::Mini => self.mini = !self.mini,
             Act::Undo { sure } => self.undo(sure),
             Act::New(title) => {
+                if title.is_empty()
+                    && let Some(draft) = self.refused_drafts.pop()
+                {
+                    self.draft = draft;
+                    self.ov = Some(Overlay::NewIssue);
+                    return;
+                }
                 self.draft = draft();
                 self.draft.title = TextEdit::new(title);
                 self.draft.project = self
@@ -2041,7 +2095,11 @@ impl State {
                 }
                 self.ov = None;
                 self.seq += 1;
-                let id = format!("Z-{}", self.seq);
+                let id = if self.live.is_some() {
+                    format!("New {}", self.seq)
+                } else {
+                    format!("Z-{}", self.seq)
+                };
                 let desc = d.desc.text.trim().to_string();
                 let issue = Issue {
                     project: d.project.clone(),
@@ -2056,7 +2114,12 @@ impl State {
                     side: self.side,
                     ..Issue::new(&id, &title, Stored::Todo)
                 };
-                self.change(format!("{id} created"), |db| db.issues.insert(0, issue));
+                let msg = if self.live.is_some() {
+                    "Issue added locally".into()
+                } else {
+                    format!("{id} created")
+                };
+                self.change(msg, |db| db.issues.insert(0, issue));
                 self.cur = id;
                 let mut fields = json!({
                     "title": title, "body": desc, "project": self.project_id(&d.project),
@@ -2172,7 +2235,12 @@ impl State {
         self.seq += 1;
         let new = format!("Z-{}", self.seq);
         let me = self.db.me.clone();
-        self.change(format!("Approved as {new}"), |db| {
+        let msg = if self.live.is_some() {
+            "Approval requested".into()
+        } else {
+            format!("Approved as {new}")
+        };
+        self.change(msg, |db| {
             if let Some(i) = db.issue_mut(id) {
                 i.id = new.clone();
                 i.draft = false;

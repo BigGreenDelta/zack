@@ -58,6 +58,23 @@ async fn desktop_writes() {
             write(&stack, &mut ui, &file, action).await
         }};
     }
+    let title = ui.state.draft.title.text.clone();
+    ui.state.draft.title.text = "x".repeat(181);
+    ui.state.draft.desc.text = "Keep my notes".into();
+    ui.state.apply(Act::Create);
+    until(&mut ui, "edit refused issue", |s| {
+        matches!(s.ov, Some(zack_app::state::Overlay::NewIssue))
+    })
+    .await;
+    assert_eq!(ui.state.draft.desc.text, "Keep my notes");
+    assert_eq!(ui.state.draft.title.text.len(), 181);
+    assert_eq!(
+        stack
+            .count("SELECT count(*) FROM issues WHERE workspace_id=$1")
+            .await,
+        0
+    );
+    ui.state.draft.title.text = title;
     act!(Act::Create);
     ui.frame(0.);
     assert!(
