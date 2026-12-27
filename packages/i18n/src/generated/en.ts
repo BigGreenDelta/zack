@@ -1872,7 +1872,6 @@ On Windows or without a shell, read ${p.origin}/setup.md. Never ask me for a pas
   "taskPrefix.inherited": (p: { prefix: string | number }) => `Inherits ${p.prefix} from the parent project.`,
   "taskPrefix.invalid": "Use 2 to 10 letters or digits, starting with a letter.",
   "taskPrefix.label": "Task prefix",
-  "taskPrefix.range": (p: { count: number; first: string | number; last: string | number }) => `${h.plural(p.count, { "one": `One task becomes ${p.first}.`, "other": `${h.num(p.count)} tasks become ${p.first} to ${p.last}.` })}`,
   "taskPrefix.remove": "Remove",
   "taskPrefix.short": "Use at least 2 characters.",
   "taskPrefix.taken": "This prefix is taken.",

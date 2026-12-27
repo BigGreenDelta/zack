@@ -28,14 +28,14 @@ function Field({
   } as Project).control;
 }
 
-function render(prefix: string | null, inherited?: string) {
+function render(prefix: string | null, inherited?: string, changes = 0) {
   const client = new QueryClient();
   client.setQueryData(
     opKey("project.prefix", { name: "Home", slug: "home", prefix }),
     {
       suggested: "HOME2",
       prefix,
-      changes: 0,
+      changes,
       available: prefix !== "TAKEN",
     },
   );
@@ -56,4 +56,10 @@ it("offers the suggestion without overriding inheritance", () => {
   expect(render(null)).toContain("Z numbers");
   expect(render("HOME")).toContain("Remove");
   expect(render("TAKEN")).toContain("This prefix is taken.");
+});
+
+it("does not invent a range when a project has reserved numbers", () => {
+  const result = render("HOME", undefined, 3);
+  expect(result).toContain("3 tasks will use HOME.");
+  expect(result).not.toContain("HOME-1");
 });

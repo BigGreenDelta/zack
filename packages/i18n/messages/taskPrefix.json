@@ -35,10 +35,6 @@
     "en": "This prefix is taken.",
     "de": "Dieses Kürzel ist bereits vergeben."
   },
-  "taskPrefix.range": {
-    "en": "{count, plural, one {One task becomes {first}.} other {# tasks become {first} to {last}.}}",
-    "de": "{count, plural, one {Eine Aufgabe wird zu {first}.} other {# Aufgaben werden zu {first} bis {last}.}}"
-  },
   "taskPrefix.change": {
     "en": "{count, plural, one {One task will use {prefix}.} other {# tasks will use {prefix}.}}",
     "de": "{count, plural, one {Eine Aufgabe erhält {prefix}.} other {# Aufgaben erhalten {prefix}.}}"

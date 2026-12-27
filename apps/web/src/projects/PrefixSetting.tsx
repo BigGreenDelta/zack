@@ -62,15 +62,9 @@ export function usePrefixSetting(
     ? inherited
       ? t("taskPrefix.inherited", { prefix: inherited })
       : t("taskPrefix.default")
-    : count && !project?.prefix
-      ? t("taskPrefix.range", {
-          count,
-          first: `${value}-1`,
-          last: `${value}-${count}`,
-        })
-      : count
-        ? t("taskPrefix.change", { count, prefix: value })
-        : t("taskPrefix.example", { key: `${value}-1` });
+    : count
+      ? t("taskPrefix.change", { count, prefix: value })
+      : t("taskPrefix.example", { key: `${value}-1` });
   return {
     patch: changed ? { prefix: value || null } : {},
     blocked: changed && !!value && (!!error || !preview || query.isFetching),

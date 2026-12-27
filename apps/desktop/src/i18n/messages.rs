@@ -12866,9 +12866,6 @@ pub fn task_prefix_invalid_in(l: Lang) -> &'static str { match l { Lang::En => "
 pub fn task_prefix_invalid() -> &'static str { task_prefix_invalid_in(lang()) }
 pub fn task_prefix_label_in(l: Lang) -> &'static str { match l { Lang::En => "Task prefix", Lang::De => "Aufgabenkürzel" } }
 pub fn task_prefix_label() -> &'static str { task_prefix_label_in(lang()) }
-#[allow(unused_variables)]
-pub fn task_prefix_range_in<T0: std::fmt::Display, T1: std::fmt::Display>(l: Lang, v_count: i64, v_first: T0, v_last: T1) -> String { match l { Lang::En => [{ if v_count.abs() == 1 { ["One task becomes ".to_string(), v_first.to_string(), ".".to_string()].concat() } else { [int(l, v_count), " tasks become ".to_string(), v_first.to_string(), " to ".to_string(), v_last.to_string(), ".".to_string()].concat() } }].concat(), Lang::De => [{ if v_count.abs() == 1 { ["Eine Aufgabe wird zu ".to_string(), v_first.to_string(), ".".to_string()].concat() } else { [int(l, v_count), " Aufgaben werden zu ".to_string(), v_first.to_string(), " bis ".to_string(), v_last.to_string(), ".".to_string()].concat() } }].concat() } }
-pub fn task_prefix_range<T0: std::fmt::Display, T1: std::fmt::Display>(v_count: i64, v_first: T0, v_last: T1) -> String { task_prefix_range_in(lang(), v_count, v_first, v_last) }
 pub fn task_prefix_remove_in(l: Lang) -> &'static str { match l { Lang::En => "Remove", Lang::De => "Entfernen" } }
 pub fn task_prefix_remove() -> &'static str { task_prefix_remove_in(lang()) }
 pub fn task_prefix_short_in(l: Lang) -> &'static str { match l { Lang::En => "Use at least 2 characters.", Lang::De => "Mindestens 2 Zeichen eingeben." } }

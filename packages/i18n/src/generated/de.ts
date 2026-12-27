@@ -1872,7 +1872,6 @@ Unter Windows oder ohne Shell lies ${p.origin}/setup.md. Frag nie nach einem Pas
   "taskPrefix.inherited": (p: { prefix: string | number }) => `Übernimmt ${p.prefix} vom übergeordneten Projekt.`,
   "taskPrefix.invalid": "2 bis 10 Buchstaben oder Ziffern, mit einem Buchstaben beginnen.",
   "taskPrefix.label": "Aufgabenkürzel",
-  "taskPrefix.range": (p: { count: number; first: string | number; last: string | number }) => `${h.plural(p.count, { "one": `Eine Aufgabe wird zu ${p.first}.`, "other": `${h.num(p.count)} Aufgaben werden zu ${p.first} bis ${p.last}.` })}`,
   "taskPrefix.remove": "Entfernen",
   "taskPrefix.short": "Mindestens 2 Zeichen eingeben.",
   "taskPrefix.taken": "Dieses Kürzel ist bereits vergeben.",
