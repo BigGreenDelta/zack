@@ -38,6 +38,7 @@ import { resolvedWorkspaceLanguage } from "../language.ts";
 import { startMeeting } from "../meetings/arrive.ts";
 import { extractMeeting, loadMeeting } from "../meetings/process.ts";
 import { sourceVisible } from "../meetings/visibility.ts";
+import { duplicateNumbers } from "../task-text.ts";
 import { fieldLimits } from "../text-limits.ts";
 import { voiceFailureFor, voiceFailureText } from "../voice-failure.ts";
 import { aiIdentity, ensureAiActor } from "./ai-actor.ts";
@@ -57,7 +58,6 @@ import {
   projectRef,
   recordId,
   stamp,
-  taskNo,
   title,
   today,
 } from "./fields.ts";
@@ -354,6 +354,7 @@ async function extractSource(ctx: OpContext, source: Source, attempt?: string) {
           );
         }
         const alreadyThere: string[] = [];
+        const duplicateNumber = await duplicateNumbers(db, drafts.slice(0, 7));
         for (const draft of drafts.slice(0, 7)) {
           const project =
             draft.project === undefined
@@ -396,9 +397,8 @@ async function extractSource(ctx: OpContext, source: Source, attempt?: string) {
             });
           made.push({ num: task.num, title: task.title });
           if (project) linkedProjects.add(project.slug);
-          const duplicate =
-            draft.duplicateOf == null ? null : taskNo(draft.duplicateOf);
-          if (duplicate !== null && openNumbers.has(duplicate))
+          const duplicate = duplicateNumber(draft.duplicateOf);
+          if (duplicate !== undefined && openNumbers.has(duplicate))
             duplicates[task.num] = duplicate;
           const wsLanguage = await resolvedWorkspaceLanguage(db);
           await audit.flush(

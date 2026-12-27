@@ -134,9 +134,9 @@
     }
   },
   "Operations": {
-    "limit": 200,
+    "limit": 201,
     "target": 80,
-    "why": "A recipient can return a handoff with its reason in one additional operation. Ours: the five of the Telegram line, what one person sees, and the whole page tree.",
+    "why": "A recipient can return a handoff with its reason in one additional operation. Ours: the five of the Telegram line, what one person sees, the whole page tree, project grouping and a code-only task prefix preview.",
     "baseline": {
       "language.get": 1,
       "language.set": 1,
@@ -455,9 +455,9 @@
     }
   },
   "Operations / project": {
-    "limit": 17,
+    "limit": 18,
     "target": 11,
-    "why": "Eight project operations, three for the timeline, five for fields and one app-only setting for grouping.",
+    "why": "Eight project operations, three for the timeline, five for fields and one app-only setting for grouping. The code-only prefix preview counts affected tasks.",
     "baseline": {
       "project.list": 1,
       "project.get": 1,

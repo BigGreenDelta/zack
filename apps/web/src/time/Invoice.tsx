@@ -3,6 +3,7 @@ import { type FormEvent, useId, useState } from "react";
 import { useLanguage, useT } from "../i18n";
 import { errorText, opQuery } from "../lib/api";
 import { useActors, useProjects } from "../shell/data";
+import { taskId } from "../tasks/model";
 import { Bead } from "../ui/Bead";
 import { Button } from "../ui/Button";
 import { FieldMessage, Input } from "../ui/Input";
@@ -154,7 +155,7 @@ export function Invoice({ client }: { client: string }) {
       {held && (
         <p className="text-meta text-text-2">
           {held.task
-            ? t("webTime.beiZInArbeit", { num: held.task.num })
+            ? t("webTime.beiZInArbeit", { num: taskId(held.task) })
             : t("webTime.fuerEineRechnungReserviert")}
         </p>
       )}
@@ -196,7 +197,7 @@ export function Invoice({ client }: { client: string }) {
             onClick={() =>
               void write(
                 "time.uninvoice",
-                { claim: held.task ? `Z-${held.task.num}` : held.id },
+                { claim: held.task ? taskId(held.task) : held.id },
                 t("webTime.entriesRetrieved"),
               ).catch((error) => setMessage(errorText(error)))
             }

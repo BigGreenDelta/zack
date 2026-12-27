@@ -21,6 +21,11 @@ import { levelsOf, whoSees } from "../acl/levels.ts";
 import { openToEveryone } from "../acl/rights.ts";
 import { guardAgentPage } from "../agent-page.ts";
 import { isAreaOn, readAreas, requireEnabled } from "../areas.ts";
+import {
+  correctionLabel,
+  correctionReason,
+  correctionTask,
+} from "../correction-label.ts";
 import type { Db } from "../db/index.ts";
 import * as s from "../db/schema.ts";
 import { conflict, found, validation } from "../errors.ts";
@@ -35,6 +40,8 @@ import {
   nearDuplicateSql,
   workThresholds,
 } from "../similar.ts";
+import { projectKey, taskLabels } from "../task-keys.ts";
+import { candidates, visibleReferences } from "../task-text.ts";
 import { isTimeOwner, timeOwner } from "../time/access.ts";
 import { dayAt, range, timezone } from "../time/calendar.ts";
 import { cents, clientRef, getClient } from "../time/master.ts";
@@ -92,6 +99,12 @@ import {
 } from "./memory-core.ts";
 import { memoryVisibility } from "./memory-visibility.ts";
 import { projectLayouts } from "./project-layouts.ts";
+import {
+  prefixColumns,
+  prefixInput,
+  previewPrefix,
+  setPrefix,
+} from "./project-prefix.ts";
 import { taskDecision } from "./task-decisions.ts";
 import { openBlockers, taskBlocked } from "./tasks.ts";
 
@@ -177,10 +190,11 @@ async function projectView(ctx: RunContext, project: Project) {
   const client =
     time && project.clientId ? await getClient(ctx, project.clientId) : null;
   const [counts] = await ctx.db
-    .select(healthCounts(ctx))
+    .select({ ...healthCounts(ctx), ...prefixColumns })
     .from(s.project)
     .leftJoin(s.task, openProjectTasks(ctx))
-    .where(eq(s.project.id, project.id));
+    .where(eq(s.project.id, project.id))
+    .groupBy(s.project.id);
   return withHealth({
     ...counts,
     ...publicProject(
@@ -196,6 +210,7 @@ import { fieldLimits } from "../text-limits.ts";
 import { renamePortfolioProject } from "./portfolio-evidence.ts";
 
 const fields = {
+  prefix: prefixInput,
   client: clientRef.nullable().optional(),
   billable: z
     .boolean()
@@ -252,6 +267,7 @@ const list = defineOp({
     const rows = await ctx.db
       .select({
         ...getTableColumns(s.project),
+        ...prefixColumns,
         ...healthCounts(ctx),
         client: { id: s.client.id, name: s.client.name },
         open: {
@@ -396,9 +412,7 @@ const get = defineOp({
     brief: z
       .boolean()
       .optional()
-      .describe(
-        "Show the next eight milestones or active tasks and your visible project knowledge.",
-      ),
+      .describe("Next 8 milestones or tasks and project knowledge."),
   }),
   async handler(ctx, { slug, brief }) {
     const project = await projectView(ctx, await getProject(ctx, slug));
@@ -537,7 +551,10 @@ const create = defineOp({
       .describe("Tier (default: parent's, else produkt)."),
     color: fields.color.describe("Defaults to an unused bead color for roots."),
   }),
-  async handler(ctx, { parent, client, slug: given, color, tier, ...rest }) {
+  async handler(
+    ctx,
+    { parent, client, slug: given, color, tier, prefix, ...rest },
+  ) {
     if (
       [
         client,
@@ -568,17 +585,16 @@ const create = defineOp({
               and(isNull(s.project.archivedAt), isNull(s.project.parentId)),
             )
         : null;
-    const created = await projectView(
-      ctx,
-      await ctx.audit.insert("project", {
-        ...values,
-        slug,
-        color: used ? pickProjectColor(used.map((row) => row.color)) : color,
-        parentId,
-        clientId,
-        lastActivityAt: stamp(ctx),
-      }),
-    );
+    const row = await ctx.audit.insert("project", {
+      ...values,
+      slug,
+      color: used ? pickProjectColor(used.map((row) => row.color)) : color,
+      parentId,
+      clientId,
+      lastActivityAt: stamp(ctx),
+    });
+    await setPrefix(ctx, row.id, prefix);
+    const created = await projectView(ctx, row);
     return { ...created, visibility: await whoSees(ctx.db, created.id) };
   },
 });
@@ -602,6 +618,7 @@ const update = defineOp({
     {
       slug,
       newSlug,
+      prefix,
       parent,
       before,
       after,
@@ -737,6 +754,9 @@ const update = defineOp({
         }
       }
     }
+    // When moving too, never number tasks under an intermediate parent.
+    // Take an own prefix before moving, drop it after. Undo runs in reverse.
+    if (prefix) await setPrefix(ctx, project.id, prefix);
     const updated = await ctx.audit.update("project", project, {
       ...values,
       tier,
@@ -748,6 +768,7 @@ const update = defineOp({
     if (newSlug && newSlug !== project.slug) {
       await renamePortfolioProject(ctx, project.slug, newSlug);
     }
+    if (prefix === null) await setPrefix(ctx, updated.id, null);
     return projectView(ctx, updated);
   },
 });
@@ -1453,6 +1474,7 @@ const docGet = defineOp({
           id: s.docLink.id,
           targetKind: s.docLink.targetKind,
           rawTarget: s.docLink.rawTarget,
+          pageId: s.docLink.targetDocId,
           label: s.docLink.label,
           docSlug: s.doc.slug,
           docTitle: s.doc.title,
@@ -1517,6 +1539,9 @@ const docGet = defineOp({
           kind: s.docSuggestion.kind,
           playbook: s.docSuggestion.playbook,
           reason: s.docSuggestion.reason,
+          correctionSource: sql<
+            string | null
+          >`${s.docSuggestion.correction}->>'label'`,
           author: s.actor.handle,
           authorKind: s.actor.kind,
           createdAt: s.docSuggestion.createdAt,
@@ -1532,11 +1557,58 @@ const docGet = defineOp({
         )
         .orderBy(desc(s.docSuggestion.createdAt)),
     ]);
+
+    // A task may have acquired its key after the page was written. Check
+    // again for this reader without changing the page or any stored link.
+    const pending = outgoingRows.filter(
+      (l) =>
+        l.targetKind !== "project" &&
+        !l.pageId &&
+        !l.taskNum &&
+        projectKey.test(l.rawTarget),
+    );
+    const tasksByRef = await visibleReferences(ctx.db, [
+      ...pending.map((l) => l.rawTarget),
+      ...candidates(doc.bodyMd),
+    ]);
+    const taskRefs = Array.from(tasksByRef, ([ref, { num, key }]) => ({
+      ref,
+      num,
+      key,
+    }));
+    for (const row of pending) {
+      const task = tasksByRef.get(row.rawTarget.toUpperCase());
+      if (!task) continue;
+      row.targetKind = "task";
+      row.taskNum = task.num;
+      row.taskTitle = task.title;
+    }
+    const key = await taskLabels(ctx.db, [
+      ...outgoingRows.map((row) => row.taskNum),
+      ...openSuggestions.map((row) => correctionTask(row.correctionSource)),
+      ...verlaufRows.map((row) =>
+        row.kind === "correction" ? correctionTask(row.source) : undefined,
+      ),
+      ...verlaufRows.map((row) => Number(/^Z-(\d+)$/.exec(row.source)?.[1])),
+    ]);
     const { suggestions, suggestionsWaiting } = await splitDocSuggestions(
       ctx,
-      openSuggestions,
+      openSuggestions.map(({ correctionSource, ...row }) => {
+        row.reason = correctionReason(row.reason, correctionSource, key);
+        return row;
+      }),
     );
-
+    for (const entry of verlaufRows) {
+      if (entry.kind === "correction")
+        entry.source = correctionLabel(entry.source, key);
+      if (entry.kind === "learning" && /^Z-\d+$/.test(entry.source))
+        entry.source = key(Number(entry.source.slice(2)));
+      if (entry.kind === "note" && entry.source.startsWith("project:"))
+        entry.text = entry.text.replace(
+          /\[\[Z-(\d+)\]\]/g,
+          (_, n) => `[[${key(Number(n))}]]`,
+        );
+    }
     const totalVerlaufCount = verlaufTotalAgg[0]?.total ?? verlaufRows.length;
     const olderVerlaufCount = Math.max(
       0,
@@ -1545,6 +1617,7 @@ const docGet = defineOp({
 
     return {
       ...baseView,
+      ...(taskRefs.length && { taskRefs }),
       ...(await draftHelp(ctx, "doc", doc.id, requested)),
       owner: ownerRow[0]?.handle ?? null,
       stale: isDocStale(doc, settings, ctx.now),
@@ -1561,6 +1634,9 @@ const docGet = defineOp({
         slug: l.docSlug ?? l.projectSlug ?? null,
         title: l.docTitle ?? l.projectName ?? l.taskTitle ?? null,
         taskNum: l.taskNum ?? null,
+        ...(l.taskNum && key(l.taskNum) !== `Z-${l.taskNum}`
+          ? { taskKey: key(l.taskNum) }
+          : {}),
       })),
       backlinks: backlinkDocs,
       playbookTasks: linkedTasks,
@@ -2031,6 +2107,7 @@ const docRestore = defineOp({
 });
 
 export const projectOps = [
+  previewPrefix,
   list,
   get,
   create,

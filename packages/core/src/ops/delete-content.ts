@@ -10,6 +10,7 @@ import * as s from "../db/schema.ts";
 import { conflict, forbidden, found, validation } from "../errors.ts";
 import { getFile } from "../files.ts";
 import { sourceVisible } from "../meetings/visibility.ts";
+import { taskName, taskNames } from "../task-keys.ts";
 import { protectTime } from "../time/deletion.ts";
 import { clientRef, getClient } from "../time/master.ts";
 import { defineOp, type RunContext } from "./define.ts";
@@ -40,6 +41,7 @@ import {
   type Task,
   taskRef,
 } from "./fields.ts";
+import { removePrefixes } from "./project-prefix.ts";
 import { planTaskFieldRemoval } from "./task-fields.ts";
 
 type Doc = typeof s.doc.$inferSelect;
@@ -436,7 +438,7 @@ const projectDelete = defineOp({
     );
     const blockers = [
       counted("subprojects", children.map(slugLabel)),
-      counted("tasks", tasks.map(taskLabel)),
+      counted("tasks", await taskNames(ctx.db, tasks)),
       counted("documents", docs.map(slugLabel)),
       counted("sources", ids(sources)),
       counted("timeline entries", ids(timeline)),
@@ -555,8 +557,10 @@ const projectDelete = defineOp({
         "source attachments",
         sources.flatMap(({ voiceFileId }) => voiceFileId ?? []),
       );
+      await removePrefixes(ctx, plan, ids(children));
       plan.remove("project", children, slugLabel);
     }
+    await removePrefixes(ctx, plan, [root.id]);
     plan.remove("project", [root], slugLabel);
     return plan.finish(`Deleted project ${root.slug}.`, {
       entity: "project",
@@ -654,6 +658,7 @@ const taskDelete = defineOp({
   async handler(ctx, input) {
     const task = await getTask(ctx, input.id);
     const deps = await taskDependencies(ctx, [task]);
+    const ref = await taskName(ctx.db, task);
     if (ctx.actor.kind === "agent") {
       if (
         task.creatorId !== ctx.actor.id ||
@@ -672,18 +677,18 @@ const taskDelete = defineOp({
         );
       if ((await openDrafts(ctx.db, [task.id])).length)
         forbidden(
-          `${taskLabel(task)} has an unpublished draft of its description, which a person is writing.`,
+          `${ref} has an unpublished draft of its description, which a person is writing.`,
           "Ask your person to publish or discard the draft in Zack first, then delete the task.",
         );
     } else if (task.status !== "trash") {
       blocked(
         "Move the task to the trash first.",
-        [counted("tasks", [taskLabel(task)])],
+        [counted("tasks", [ref])],
         [
           {
             op: task.status === "draft" ? "task.reject" : "task.status",
             input: {
-              id: taskLabel(task),
+              id: ref,
               ...(task.status === "draft" ? {} : { status: "trash" }),
             },
           },
@@ -703,11 +708,11 @@ const taskDelete = defineOp({
         [
           {
             op: "task.delete",
-            input: { id: taskLabel(task), time: "detach", dryRun: true },
+            input: { id: ref, time: "detach", dryRun: true },
           },
           {
             op: "task.delete",
-            input: { id: taskLabel(task), time: "delete", dryRun: true },
+            input: { id: ref, time: "delete", dryRun: true },
           },
         ],
       );
@@ -716,7 +721,7 @@ const taskDelete = defineOp({
       {
         op: "task.restore",
         input: {
-          id: taskLabel(task),
+          id: ref,
           reason: "Keep the task linked to protected time.",
         },
       },
@@ -923,7 +928,7 @@ const sourceDelete = defineOp({
     if (tasks.length && !input.detachTasks)
       blocked(
         "Tasks still reference this source.",
-        [counted("tasks", tasks.map(taskLabel))],
+        [counted("tasks", await taskNames(ctx.db, tasks))],
         [
           {
             op: "source.delete",
@@ -1002,7 +1007,7 @@ const fileDelete = defineOp({
       counted("sources", ids(memos)),
       counted("evidence", ids(evidence)),
       counted("documents", docs.map(slugLabel)),
-      counted("tasks", tasks.map(taskLabel)),
+      counted("tasks", await taskNames(ctx.db, tasks)),
       counted("comments", ids(comments)),
       counted("idea comments", ids(notes)),
       counted("timeline entries", ids(timeline)),

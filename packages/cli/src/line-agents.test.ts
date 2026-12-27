@@ -127,7 +127,10 @@ it("tells the agent a lookup that Zack still has", () => {
 it("says in the lookup when it is cut, and what a limited agent sees", async () => {
   const lookup = async (count: number, own: object) => {
     const list = vi.fn(async ({ limit }: { limit: number }) =>
-      Array.from({ length: Math.min(count, limit) }, (_, num) => ({ num })),
+      Array.from({ length: Math.min(count, limit) }, (_, num) => ({
+        num,
+        key: "HOME-12",
+      })),
     );
     const zack = {
       me: async () => ({ ownerId: "p", ...own }),
@@ -137,6 +140,7 @@ it("says in the lookup when it is cut, and what a limited agent sees", async () 
     const run = new Function("zack", `return (async () => {${personTasks}})()`);
     const result = JSON.parse(JSON.stringify(await run(zack)));
     expect(list.mock.calls[0]?.[0]).toMatchObject({ assignee: "toni" });
+    if (count) expect(result.tasks[0]).toMatch(/^HOME-12 \|/);
     return { ...result, tasks: result.tasks.length };
   };
   const all = { person: "toni", moreThan100: false };

@@ -58,6 +58,7 @@ import { type ManualItem, manualItems, renderManual } from "../manual.ts";
 import { eventVisible, liveMeeting } from "../meetings/visibility.ts";
 import { writingRules } from "../rules.ts";
 import { runOutputReaders, snapshotRunIdentity } from "../run-fields.ts";
+import { taskLabels } from "../task-keys.ts";
 import { fieldLimits } from "../text-limits.ts";
 import {
   checkTimeChange,
@@ -304,6 +305,12 @@ async function taskPulse(ctx: OpContext, areas: AreaState, from?: string) {
       .orderBy(desc(readyAt), desc(s.task.num))
       .limit(10),
   ]);
+  const pulseRows = [...byAgents, ...byPeople, ...ready, ...resolved];
+  const key = await taskLabels(
+    ctx.db,
+    pulseRows.map((row) => row.num),
+  );
+  for (const row of pulseRows) row.ref = key(row.num);
   const done = (rows: typeof byAgents) =>
     rows.map((row) => ({ ...row, doneAt: iso(row.doneAt) }));
   // One line per task, the latest release of it.
@@ -585,6 +592,15 @@ const prime = (getManifest: () => readonly ManifestEntry[]) =>
               .orderBy(desc(s.event.at), desc(s.event.createdAt))
               .limit(21)
           : [];
+        const taskChanges = changes.filter(
+          (change) => change.entity === "task" && /^Z-\d+$/.test(change.ref),
+        );
+        const changeKey = await taskLabels(
+          db,
+          taskChanges.map((change) => Number(change.ref.slice(2))),
+        );
+        for (const change of taskChanges)
+          change.ref = changeKey(Number(change.ref.slice(2)));
         // A checkpoint is private reading metadata. It has no audit changes or SSE notification.
         if (persists) {
           const boundary = and(
@@ -881,6 +897,11 @@ async function agentManual(
       leftUndone(ctx, live.areas),
     ]);
   const requests = live.requests.filter(({ id }) => !elsewhere.has(id));
+  const tasks = live.tasks.slice(0, 20);
+  const key = await taskLabels(
+    ctx.db,
+    tasks.map((t) => t.num),
+  );
   return renderManual({
     maintenance,
     draftLimit: ctx.actor.capabilityProfile?.draftLimit,
@@ -902,7 +923,7 @@ async function agentManual(
       ],
     areas: new Set(areaIds.filter((area) => live.areas[area])),
     team,
-    tasks: live.tasks.slice(0, 20),
+    tasks: tasks.map((t) => ({ ...t, key: key(t.num) })),
     moreTasks: live.tasks.length > 20,
     waiting: live.waiting,
     answers: requests.length,
@@ -1394,6 +1415,12 @@ const historyList = defineOp({
       ),
     ]);
     const ends = await tokenEnds(ctx.db, rows);
+    // Only generated summaries name a task. A title or a quote may contain
+    // the same spelling without referring to that task.
+    const numbered =
+      /^(?:Moved stale |Scheduled |Notified about expired |Trashed expired |Trashed stale draft |Stopped a chain of \d+ agent-caused signals on |Proposal |Vorschlag |Deleted task )Z-(\d+)\b/;
+    const numbers = rows.map((row) => Number(numbered.exec(row.summary)?.[1]));
+    const key = await taskLabels(ctx.db, numbers);
     return rows.map(({ before, after, changes, ...row }, i) => {
       const run = runIdentities[i];
       const outputReadable =
@@ -1401,6 +1428,9 @@ const historyList = defineOp({
       const forOwnerId = delegatedTaskOwner({ ...row, before, after });
       return {
         ...row,
+        summary: numbers[i]
+          ? row.summary.replace(`Z-${numbers[i]}`, key(numbers[i]))
+          : row.summary,
         ...(forOwnerId ? { forOwnerId } : {}),
         ...throughToken(changes),
         ...ends(row),

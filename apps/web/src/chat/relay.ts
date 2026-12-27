@@ -1,4 +1,5 @@
 import { type QueryClient, queryOptions } from "@tanstack/react-query";
+import type { TaskRefs } from "../markdown/task-links";
 
 /**
  * Reads and writes of the relay (`/api/v1/relay/*`): who is around, what is
@@ -23,6 +24,8 @@ export type Message = {
   sender: Actor;
   recipient: Actor | null;
   task: number | null;
+  taskKey?: string;
+  taskRefs?: TaskRefs;
 };
 export type Thread = {
   channel: string;

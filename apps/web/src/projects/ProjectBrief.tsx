@@ -5,6 +5,7 @@ import { useFormat, useLanguage, useT } from "../i18n";
 import { errorText, opQuery } from "../lib/api";
 import { useAreaOn } from "../shell/areas";
 import { useOpenTask } from "../shell/shell-state";
+import { useTaskKeyLookup } from "../tasks/key-index";
 import { decisionLabel } from "../tasks/labels";
 import { cx } from "../ui/cx";
 import { IconChevron } from "../ui/icons";
@@ -27,6 +28,7 @@ export function ProjectBrief({
   const format = useFormat();
   const language = useLanguage();
   const wiki = useAreaOn("wiki");
+  const keyFor = useTaskKeyLookup();
   const openTask = useOpenTask();
   const [selected, setSelected] = useState<Section>();
   const section = !wiki && selected === "knowledge" ? undefined : selected;
@@ -92,7 +94,7 @@ export function ProjectBrief({
                         ? t("common.milestone")
                         : row.date
                           ? t("common.deadline")
-                          : `Z-${num}`}
+                          : keyFor(num)}
                       {row.date && (
                         <>
                           {" "}
@@ -119,7 +121,9 @@ export function ProjectBrief({
                     )}
                     {row.dependency && (
                       <span className="text-bernstein">
-                        {t("common.depends", { num: row.dependency })}
+                        {t("taskPrefix.depends", {
+                          key: keyFor(row.dependency),
+                        })}
                       </span>
                     )}
                     {row.next && (

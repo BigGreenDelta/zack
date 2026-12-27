@@ -39,6 +39,17 @@ Never add files to `packages/core/src/db/migrations`: that numbering is the auth
 
 At startup the author's migrations run first and ours right after, under the same lock. A new database gets all of the author's migrations before our first one; an existing one gets them interleaved over time. Write ours so that both orders work: add our own tables, and avoid altering the author's. The production build copies both folders. If you set `ZACK_MIGRATIONS_DIR`, our folder must sit beside it, with `-ours` added to its name.
 
+## Project task keys
+
+A task has one permanent number (`num`) and a display key (`key`). Keep the number for links such as `?t=294`, integrations and stored references. Show the key when available. A task without a visible prefix uses `Z-294`. The number, `Z-294`, the current key and previous keys all work in task reference fields, in either case.
+
+- Call `project.prefix` with `name` for a free suggestion. For example, "Home and life" gives `HOME` if it is free. With an existing project's `slug` and a proposed `prefix`, it reports `available` and `changes`, the count of visible tasks that would change keys. A preview reserves nothing.
+- Set `prefix` on `project.create` or `project.update` with the usual settings rights. Use 2 to 10 ASCII letters and digits starting with a letter. Storage is uppercase. Omit it to leave a setting alone. Pass `null` to remove one. The project returns its own `prefix` and the nearest visible `effectivePrefix`.
+- Each prefix owner has a separate counter. A subproject without a setting follows its nearest ancestor with one. First assignment numbers existing tasks by creation time, breaking ties by `num`. Renaming a prefix keeps the numbers. Moving back to a project recovers its original number. All spellings claimed by a project stay reserved to it, including after a deletion or undo.
+- Migration `0020_task_prefix.sql` puts settings in `ours_project_prefix`. Its triggers allocate numbers under the same transaction lock as other writes. The permanent reservations in `ours_prefix_claim` and `ours_task_number` survive deletes so that history can restore the original keys. Never recycle them.
+- Before moving tasks or projects with manual SQL, run `SELECT pg_advisory_xact_lock(60217002)` in the same transaction to take locks in the same order as Zack.
+- Use `keyOf(db, task)` or `keyOf(db, tasks)` in `packages/core/src/task-keys.ts` under the reader's rights. Hidden or missing tasks return `undefined`. For operations use `taskRef` and `getTask` from `ops/fields.ts`. Register new nested task results in `ops/task-replies.ts`. The operation wrapper adds keys in one query and keeps them out of the stored task snapshots.
+
 ## Hidden projects
 
 PostgreSQL itself hides projects from people and agents who may not see them. A new project is hidden: only the workspace owner sees it until a group gets a level in it, or Everyone does. The answer to creating a project says who sees it. The workspace owner sets up groups in the browser: Settings, Groups, or the button "Groups" on the Projects page.

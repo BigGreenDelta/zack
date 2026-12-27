@@ -281,6 +281,7 @@ export function Comments({
                 )}
                 {edit.editor(comment) ?? (
                   <StoredText
+                    taskRefs={comment.taskRefs}
                     compact
                     className={cx(
                       "text-body text-text",

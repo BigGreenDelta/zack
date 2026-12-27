@@ -1583,7 +1583,7 @@ export function IdeaPage({ idea }: { idea: IdeaDetail }) {
                       {task.title}
                     </span>
                     <span className="shrink-0 font-mono text-[11.5px] text-text-3">
-                      {taskId(task.num)} · {t(statusKey[task.status])}
+                      {taskId(task)} · {t(statusKey[task.status])}
                     </span>
                   </button>
                 </li>

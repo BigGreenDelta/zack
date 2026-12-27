@@ -13,6 +13,7 @@ import {
   dueWord,
   type Status,
   type TaskCard,
+  taskId,
   timeAgo,
 } from "../tasks/model";
 import { usePanelStep } from "../tasks/panel-step";
@@ -340,7 +341,7 @@ export function TableView({ filter, empty, emptyHint }: ViewProps) {
                   </span>
                   <span className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[12.5px] text-text-3">
                     <span className="font-mono whitespace-nowrap">
-                      Z-{task.num}
+                      {taskId(task)}
                     </span>
                     {compare !== "project" && project && (
                       <span className="flex min-w-0 items-center gap-1.5 text-text-2">
@@ -565,7 +566,7 @@ export function TableView({ filter, empty, emptyHint }: ViewProps) {
                         {task.title}
                       </span>
                       <span className="shrink-0 font-mono text-[12px] whitespace-nowrap text-text-3">
-                        Z-{task.num}
+                        {taskId(task)}
                       </span>
                     </button>
                   </td>

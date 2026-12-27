@@ -180,8 +180,8 @@
     "en": "Start"
   },
   "serverSlack.startedLabel": {
-    "de": "Z-{num} gestartet",
-    "en": "Z-{num} started"
+    "de": "{num} gestartet",
+    "en": "{num} started"
   },
   "serverSlack.requestHeader": {
     "de": "{kind, select, handoff {{to, select, none {*Übergabe von @{author}*} other {*Übergabe von @{author} an @{target}*}}} other {{to, select, none {*Frage von @{author}*} other {*Frage von @{author} an @{target}*}}}}",
@@ -240,16 +240,16 @@
     "en": "Send back"
   },
   "serverSlack.completedLabel": {
-    "de": "Z-{num} abgeschlossen",
-    "en": "Z-{num} completed"
+    "de": "{num} abgeschlossen",
+    "en": "{num} completed"
   },
   "serverSlack.draftFrom": {
     "de": "{who, select, none {*Vorgeschlagen*: {task}} other {*Vorgeschlagen* von @{by}: {task}}}",
     "en": "{who, select, none {*Proposed*: {task}} other {*Proposed* by @{by}: {task}}}"
   },
   "serverSlack.acceptedLabel": {
-    "de": "Z-{num} übernommen",
-    "en": "Z-{num} accepted"
+    "de": "{num} übernommen",
+    "en": "{num} accepted"
   },
   "serverSlack.suggested": {
     "de": "{who, select, none {*Änderungsvorschlag* für {task}} other {*Änderungsvorschlag* von @{by} für {task}}}",
@@ -264,8 +264,8 @@
     "en": "Text → {text}"
   },
   "serverSlack.suggestionLabel": {
-    "de": "Vorschlag für Z-{num}",
-    "en": "Suggestion for Z-{num}"
+    "de": "Vorschlag für {num}",
+    "en": "Suggestion for {num}"
   },
   "serverSlack.questionForYou": {
     "de": "{who, select, none {*Frage an dich*: {task}} other {*Frage an dich* von @{by}: {task}}}",
@@ -284,8 +284,8 @@
     "en": "Discard"
   },
   "serverSlack.extendedLabel": {
-    "de": "Z-{num} verlängert",
-    "en": "Z-{num} extended"
+    "de": "{num} verlängert",
+    "en": "{num} extended"
   },
   "serverSlack.mentioned": {
     "de": "{who, select, none {*Erwähnt* in {task}} other {*Erwähnt* von @{by} in {task}}}",
@@ -547,9 +547,13 @@
     "de": "Unbekannt",
     "en": "Unknown"
   },
+  "serverSlack.continueInDm": {
+    "de": "Fahre in einer Direktnachricht fort.",
+    "en": "Continue in a direct message."
+  },
   "serverSlack.workerTask": {
-    "de": "<@{user}> <{link}|Aufgabe Z-{task}>",
-    "en": "<@{user}> <{link}|Task Z-{task}>"
+    "de": "<@{user}> <{link}|Aufgabe {task}>",
+    "en": "<@{user}> <{link}|Task {task}>"
   },
   "serverSlack.decideOwnOnly": {
     "de": "Das kann nur die Person entscheiden, die gefragt hat.",
@@ -560,8 +564,8 @@
     "en": "Choose from the answers shown."
   },
   "serverSlack.changedMeanwhile": {
-    "de": "Z-{num} hat sich inzwischen geändert. Bitte in Zack ansehen.",
-    "en": "Z-{num} has changed in the meantime. Check it in Zack."
+    "de": "{num} hat sich inzwischen geändert. Bitte in Zack ansehen.",
+    "en": "{num} has changed in the meantime. Check it in Zack."
   },
   "serverSlack.continueOwnOnly": {
     "de": "Das kann nur die Person fortsetzen, die gefragt hat.",

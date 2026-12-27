@@ -5,6 +5,7 @@ import { errorText, opQuery } from "../lib/api";
 import { useActors, useWorkspaceLanguage } from "../shell/data";
 import { useOpenTask } from "../shell/shell-state";
 import { weightKey } from "../tasks/labels";
+import { taskId } from "../tasks/model";
 import { Avatar } from "../ui/Avatar";
 import { Button } from "../ui/Button";
 import { Dialog } from "../ui/Dialog";
@@ -398,6 +399,8 @@ function WeekReview({
 
 function FindingDetail({ finding }: { finding: Finding }) {
   const language = useLanguage();
+  const keyFor = (num: number) =>
+    finding.taskKeys?.[finding.tasks.indexOf(num)] ?? taskId(num);
   const t = useT();
   const { config, zone } = useTimeSettings();
   const person = finding.people[0];
@@ -449,8 +452,7 @@ function FindingDetail({ finding }: { finding: Finding }) {
           }}
         >
           <label htmlFor={id} className="time-field">
-            {t("webTime.kommentarZuZ")}
-            {finding.tasks[0]}
+            {t("webTime.kommentarZuZ", { key: keyFor(finding.tasks[0]) })}
             <Textarea
               id={id}
               value={comment}
@@ -475,7 +477,7 @@ function FindingDetail({ finding }: { finding: Finding }) {
             void write(
               "task.create",
               {
-                ...reviewTaskText(finding, workspaceLanguage),
+                ...reviewTaskText(finding, workspaceLanguage, keyFor),
                 assignee: person,
                 project: rows[0]?.project?.slug,
               },

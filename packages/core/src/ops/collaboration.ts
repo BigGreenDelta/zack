@@ -15,6 +15,7 @@ import { z } from "zod";
 import { readableLines, readableSummary } from "../acl/loss.ts";
 import { areaReviewAction } from "../area-definitions.ts";
 import { readAreas } from "../areas.ts";
+import { correctionTask } from "../correction-label.ts";
 import { visibleInboxAreas, visibleInboxItems } from "../db/inbox.ts";
 import { requireRecordChange } from "../db/record-areas.ts";
 import * as s from "../db/schema.ts";
@@ -39,6 +40,8 @@ import {
   sourceVisible,
 } from "../meetings/visibility.ts";
 import { agentCommentRule } from "../rules.ts";
+import { taskLabels } from "../task-keys.ts";
+import { commentReferences } from "../task-text.ts";
 import { assetUpdate } from "./assets.ts";
 import { editableComment } from "./comment-edit.ts";
 import { defineOp, idempotencyKey, type OpContext } from "./define.ts";
@@ -158,9 +161,12 @@ const commentList = defineOp({
       .orderBy(desc(s.comment.createdAt))
       .limit(limit ?? 100);
     // A note accepted from a meeting is what people said: reference data.
-    return rows.map(
-      ({ fromMeeting, ...row }): typeof row & { reference?: string } =>
-        fromMeeting ? { ...row, reference: meetingReference } : row,
+    return commentReferences(
+      ctx.db,
+      rows.map(
+        ({ fromMeeting, ...row }): typeof row & { reference?: string } =>
+          fromMeeting ? { ...row, reference: meetingReference } : row,
+      ),
     );
   },
 });
@@ -659,8 +665,24 @@ async function inboxReader(
     return limit === undefined ? rows : rows.limit(limit);
   };
   type RawRow = Awaited<ReturnType<typeof queryRows>>[number];
-  const stampRows = (rawRows: RawRow[]) =>
-    groupBursts(
+  const stampRows = async (rawRows: RawRow[]) => {
+    const key = await taskLabels(
+      ctx.db,
+      rawRows.flatMap(({ task, meta, digestLines }) => [
+        task,
+        ...(meta?.kind === "off" && Array.isArray(meta.tasks)
+          ? meta.tasks.map((t) => t.num)
+          : []),
+        ...(digestLines ?? []).flatMap((line) =>
+          line.data?.kind === "doc_correction"
+            ? [correctionTask(line.data.source)]
+            : line.data?.kind === "task_duplicates"
+              ? line.data.pairs.flatMap((pair) => [pair.a, pair.b])
+              : [],
+        ),
+      ]),
+    );
+    return groupBursts(
       rawRows.map((raw) => {
         const {
           portfolioInput,
@@ -709,12 +731,18 @@ async function inboxReader(
             : undefined;
         return {
           ...explainUnreadMeeting(
-            localizeInboxRow(row, viewerLanguage, {
-              week: row.week,
-              name: weekActorName,
-            }),
+            localizeInboxRow(
+              row,
+              viewerLanguage,
+              {
+                week: row.week,
+                name: weekActorName,
+              },
+              key,
+            ),
             viewerLanguage,
           ),
+          ...(row.task && { taskKey: key(row.task) }),
           portfolioPreview:
             portfolioInput && portfolioBase && row.portfolioOp
               ? portfolioChangePreview(
@@ -750,6 +778,7 @@ async function inboxReader(
       ctx.now,
       bundles,
     );
+  };
 
   /**
    * The waiting cards, read from the waiting rows alone (the SQL above), in
@@ -769,7 +798,7 @@ async function inboxReader(
   const waitingCards = async () => {
     // A burst can span arbitrarily many drafts. Split before sorting and
     // pagination so every displayed group fits one atomic snooze or wake.
-    const rows = splitOversized(stampRows(await queryRows(waitingSql)));
+    const rows = splitOversized(await stampRows(await queryRows(waitingSql)));
     return inboxCards(rows).toSorted((a, b) =>
       compareCards(cardOrder(a), cardOrder(b)),
     );
@@ -782,7 +811,9 @@ async function inboxReader(
   const recordCards = async () =>
     inboxCards(
       splitOversized(
-        stampRows(await queryRows(sql`not (${waitingSql})`, inboxRecordRows)),
+        await stampRows(
+          await queryRows(sql`not (${waitingSql})`, inboxRecordRows),
+        ),
       ),
     );
   /**
@@ -805,7 +836,7 @@ async function inboxReader(
       return ids.length ? [inArray(s.inboxItem[field], ids)] : [];
     });
     if (!shared.length) return;
-    for (const row of stampRows(
+    for (const row of await stampRows(
       await queryRows(sql`not (${waitingSql}) and ${or(...shared)}`),
     )) {
       const target = byKey.get(row.card);

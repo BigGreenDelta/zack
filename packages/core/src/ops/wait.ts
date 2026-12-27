@@ -5,6 +5,7 @@ import type { LiveEvent } from "../contract.ts";
 import { agentSignal, event, request, task } from "../db/schema.ts";
 import { remainingTime } from "../deadline.ts";
 import { forbidden } from "../errors.ts";
+import { taskLabels } from "../task-keys.ts";
 import type { RunContext } from "./define.ts";
 import { keyRequesterStatus } from "./key-reviews.ts";
 import { readableSignals } from "./recipients.ts";
@@ -189,9 +190,33 @@ export async function waitForAgentEvents(
   const last = rows.at(-1)?.cursor ?? since;
   // Each signal passes its subject's check now (rule E); the cursor still
   // moves past what was dropped.
-  const events = (
-    await readableSignals({ ...ctx, now: ctx.clock?.() ?? ctx.now }, rows)
-  ).map(({ taskId: _t, key: _k, connectionId: _c, ...event }) => event);
+  const visible = await readableSignals(
+    { ...ctx, now: ctx.clock?.() ?? ctx.now },
+    rows,
+  );
+  const key = await taskLabels(
+    ctx.db,
+    visible.map((event) => event.task),
+  );
+  const events = visible.map(
+    ({ taskId: _t, key: _k, connectionId: _c, ...event }) => {
+      if (!event.task) return event;
+      const taskKey = key(event.task);
+      // Only the generated header and command. The mention excerpt is user text.
+      if (event.kind === "mention" || event.kind === "blocker")
+        event.message = event.message.replace(
+          /(^A task blocking |^(?:@\S+|Zack) (?:wrote |mentioned you on )|^| · read (?:task\.get|comment\.list) )Z-(\d+)(?=:| is no longer blocked| was closed|$)/g,
+          (ref, lead, num) =>
+            Number(num) === event.task ? lead + taskKey : ref,
+        );
+      if (event.kind === "takeover")
+        event.message = event.message.replace(
+          `Task ${event.task} taken over`,
+          `Task ${taskKey} taken over`,
+        );
+      return { ...event, taskKey };
+    },
+  );
   const batchId = events.length
     ? createHash("sha256")
         .update(

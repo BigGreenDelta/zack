@@ -78,6 +78,46 @@ describe.skipIf(!admin)("our own migrations on Postgres", () => {
   }
 
   it(
+    "upgrades 300 old tasks and numbers concurrent imports on different connections",
+    () =>
+      withDatabase(async (url) => {
+        const client = postgres(url, { onnotice: () => {} });
+        const connection = createDb(url);
+        try {
+          await migrate(drizzle(client), { migrationsFolder });
+          await client`insert into actor (name, handle, role, kind) values ('Sam', 'sam', 'owner', 'human')`;
+          await client`insert into project (name, slug, tier) values ('Home', 'home', 'produkt')`;
+          await client`insert into task (project_id, creator_id, title, status, created_at)
+            select p.id, a.id, 'Item ' || i, 'todo', now() - i * interval '1 second'
+            from project p, actor a, generate_series(1,300) i`;
+          await connection.migrate();
+          expect(await client`select * from ours_task_number`).toHaveLength(0);
+          await client`insert into ours_project_prefix (project_id, prefix) select id, 'HOME' from project`;
+          const imported = (title: string) =>
+            client.begin(async (tx) => {
+              await tx`insert into task (project_id, creator_id, title, status)
+              select p.id, a.id, ${title}, 'todo' from project p, actor a where a.handle = 'sam'`;
+              const [row] =
+                await tx`select pg_backend_pid() as pid, pg_sleep(0.05)`;
+              return row.pid;
+            });
+          const [one, two] = await Promise.all([imported("A"), imported("B")]);
+          expect(one).not.toBe(two);
+          const rows =
+            await client`select t.num, n.number from task t join ours_task_number n on n.task_id = t.id order by n.number`;
+          expect(rows).toHaveLength(302);
+          expect(rows[0]).toEqual({ num: 300, number: 1 });
+          expect(rows[299]).toEqual({ num: 1, number: 300 });
+          expect(rows.slice(300).map((r) => r.number)).toEqual([301, 302]);
+        } finally {
+          await client.end();
+          await connection.close();
+        }
+      }),
+    60_000,
+  );
+
+  it(
     "fills an empty database, and a second start changes nothing",
     () =>
       withDatabase(async (url) => {
