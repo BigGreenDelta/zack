@@ -907,6 +907,11 @@ export async function openLineFiles(folder: string, home: string) {
       }
       return {
         files,
+        name,
+        runHere: <T>(run: (cwd: string) => Promise<T>) =>
+          inDirectory(turn, async (path, dir) =>
+            run(dir ? `/proc/${process.pid}/fd/${dir.fd}` : path),
+          ),
         addGroup: (input: IncomingFile, data: Uint8Array) =>
           add(input, data, { telegram: "group", save: async () => {} }).catch(
             refused,

@@ -44,6 +44,8 @@ export async function startDoor() {
     workEvents: false,
     workFiles: false,
     workQuestions: false,
+    workJobs: false,
+    requestedWorkJobs: false,
     requestedWorkQuestions: false,
     requestedWorkFiles: false,
     workUploads: new Map<string, { id: string; bytes: Buffer }>(),
@@ -114,6 +116,9 @@ export async function startDoor() {
               ...(door.work &&
                 door.workQuestions &&
                 door.requestedWorkQuestions && { workQuestions: 1 }),
+              ...(door.work &&
+                door.workJobs &&
+                door.requestedWorkJobs && { workJobs: 1 }),
               ...(door.sets && { sets: 1 }),
               ...(door.used && { used: 1 }),
               ...(door.sessions && { sessions: 1 }),
@@ -251,6 +256,7 @@ export async function startDoor() {
       door.requestedEvents = url.searchParams.get("events") === "1";
       door.requestedThreads = url.searchParams.get("threads") === "1";
       door.requestedWork = url.searchParams.get("work") === "1";
+      door.requestedWorkJobs = url.searchParams.get("workJobs") === "1";
       door.requestedWorkQuestions =
         url.searchParams.get("workQuestions") === "1";
       door.requestedWorkFiles = url.searchParams.get("workFiles") === "1";

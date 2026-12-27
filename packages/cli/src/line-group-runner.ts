@@ -15,6 +15,7 @@ import { groupTopic, openLineFiles, removeGroup } from "./line-files.ts";
 import type { GroupProgram } from "./line-group-claude.ts";
 import type { FileResult, groupFiles } from "./line-group-files.ts";
 import { sessionId } from "./line-history.ts";
+import { jobTurns } from "./line-jobs.ts";
 import { askInstruction } from "./line-questions.ts";
 import {
   childOwner,
@@ -53,6 +54,7 @@ type Job = {
   run: string;
   link: string;
   thread: string | null;
+  notification?: { private: boolean; expires: number };
   questions?: boolean;
   replyTo?: string;
   transfer?: ReturnType<typeof groupFiles>;
@@ -111,6 +113,12 @@ export async function groupRunner(
     return;
   }
   const program = make(config);
+  const jobs = await jobTurns(root, home, store, program, signal, log).catch(
+    () => {
+      log("groups off: the groups folder is unavailable");
+    },
+  );
+  if (!jobs) return;
   const save = (edit: () => void) =>
     store.change(edit).catch((error) => {
       fail(error);
@@ -120,9 +128,24 @@ export async function groupRunner(
   async function turn(current: Active, key: string): Promise<GroupResult> {
     const { job, cancel } = current;
     let said = "";
-    const limit = AbortSignal.timeout(options.minutes * 60_000);
+    const limit = AbortSignal.timeout(
+      Math.max(
+        0,
+        Math.min(
+          options.minutes * 60_000,
+          job.notification ? job.notification.expires - Date.now() : Infinity,
+        ),
+      ),
+    );
     const stop = AbortSignal.any([signal, limit, cancel.signal]);
     try {
+      if (job.notification) {
+        await directory(config);
+        await directory(root);
+        const text = await jobs.run(job.prompt, job.instruction, stop);
+        stop.throwIfAborted();
+        return { text, restarted: false };
+      }
       let session: GroupSession = data.groups[key] ?? newSession();
       const fresh = session.reset;
       while (ownerAlive(data.children[session.id]))
@@ -302,8 +325,14 @@ export async function groupRunner(
   let linked: Set<string> | undefined;
   const seen = new Set<string>();
   const finished: string[] = [];
-  const topic = (job: Pick<Job, "link" | "thread">) =>
-    `${job.link}:${job.thread ?? "main"}`;
+  const topic = (job: Pick<Job, "link" | "thread" | "notification">) =>
+    job.notification ? "job" : `${job.link}:${job.thread ?? "main"}`;
+  const live = (item: Job) =>
+    item.notification?.private
+      ? store.data.scope?.linkId === item.link
+      : !linked || linked.has(item.link);
+  const expired = (item: Job) =>
+    item.notification && item.notification.expires <= Date.now();
   function track(job: Job, task: Promise<void>) {
     const done = task.catch(fail).finally(() => {
       tasks.delete(done);
@@ -361,11 +390,21 @@ export async function groupRunner(
   }
   function start() {
     while (!signal.aborted && active.size < 2) {
-      const index = waiting.findIndex(
-        (job) => !active.has(topic(job)) && !cleaning.has(job.link),
+      // Leave one of the two slots available for interactive groups.
+      let index = waiting.findIndex(
+        (job) =>
+          !job.notification &&
+          !active.has(topic(job)) &&
+          !cleaning.has(job.link),
       );
+      if (index < 0 && !active.has("job"))
+        index = waiting.findIndex((item) => item.notification);
       if (index < 0) return;
       const [job] = waiting.splice(index, 1);
+      if (expired(job) || !live(job)) {
+        seen.delete(job.run);
+        continue;
+      }
       const key = topic(job);
       const current: Active = {
         job,
@@ -373,15 +412,16 @@ export async function groupRunner(
         startedAt: new Date().toISOString(),
       };
       active.set(key, current);
-      options.changed?.();
+      if (!job.notification) options.changed?.();
       track(
         job,
         turn(current, key)
           .then(async (result) => {
             current.answering = true;
-            options.changed?.();
-            if (signal.aborted || current.removed) return;
+            if (!job.notification) options.changed?.();
+            if (signal.aborted || current.removed || expired(job)) return;
             const receipt = await job.reply(result);
+            if (job.notification) return;
             const session = data.groups[key];
             const open = session?.questions;
             if (signal.aborted || !open) return;
@@ -403,18 +443,15 @@ export async function groupRunner(
           })
           .finally(() => {
             active.delete(key);
-            if (current.removed) cleanup(job.link);
+            if (current.removed && !job.notification?.private)
+              cleanup(job.link);
           }),
       );
     }
   }
   return {
     enqueue(job: Job) {
-      if (
-        signal.aborted ||
-        seen.has(job.run) ||
-        (linked && !linked.has(job.link))
-      )
+      if (signal.aborted || seen.has(job.run) || !live(job) || expired(job))
         return;
       if (
         !sessionId.test(job.link) ||
@@ -427,15 +464,21 @@ export async function groupRunner(
     },
     runs() {
       return [...active.values()]
-        .filter((entry) => !entry.answering)
+        .filter((entry) => !entry.answering && !entry.job.notification)
         .map(({ job, startedAt }) => ({ id: job.run, startedAt }));
     },
     stop(run: string) {
       for (const current of active.values()) {
-        if (current.job.run === run && !current.answering)
+        if (
+          !current.job.notification &&
+          current.job.run === run &&
+          !current.answering
+        )
           current.cancel.abort();
       }
-      const index = waiting.findIndex((job) => job.run === run);
+      const index = waiting.findIndex(
+        (job) => !job.notification && job.run === run,
+      );
       if (index < 0) return;
       const [job] = waiting.splice(index, 1);
       track(
@@ -465,18 +508,19 @@ export async function groupRunner(
         else delete data.groups[key];
       });
     },
-    links(ids: string[]) {
-      linked = new Set(ids);
+    links(ids?: string[]) {
+      if (ids) linked = new Set(ids);
       for (let i = waiting.length - 1; i >= 0; i--) {
-        if (linked.has(waiting[i].link)) continue;
+        if (live(waiting[i])) continue;
         seen.delete(waiting[i].run);
         waiting.splice(i, 1);
       }
       for (const current of active.values()) {
-        if (linked.has(current.job.link)) continue;
+        if (live(current.job)) continue;
         current.removed = true;
         current.cancel.abort();
       }
+      if (!linked) return;
       const known = new Set([
         ...Object.keys(data.groupFolders),
         ...Object.keys(data.groups).map((key) => key.split(":")[0]),
@@ -490,6 +534,7 @@ export async function groupRunner(
       waiting.length = 0;
     },
     async settled() {
+      await jobs.pending;
       while (tasks.size || cleaning.size)
         await Promise.all([...tasks, ...cleaning.values()]);
     },

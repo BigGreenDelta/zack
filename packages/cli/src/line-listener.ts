@@ -1757,6 +1757,7 @@ export async function runLine(options: LineOptions) {
     workEvents?: number;
     workFiles?: number;
     workQuestions?: number;
+    workJobs?: number;
     linkId?: string | null;
   }) {
     const old = data.scope;
@@ -1862,6 +1863,7 @@ export async function runLine(options: LineOptions) {
       row.workEvents === 1,
       row.files === 1 && row.workFiles === 1,
       row.workQuestions === 1,
+      row.workJobs === 1,
     );
     ring("confirm");
     ring("work");
@@ -2043,6 +2045,7 @@ export async function runLine(options: LineOptions) {
             query.set("workEvents", "1");
             query.set("workFiles", "1");
             query.set("workQuestions", "1");
+            query.set("workJobs", "1");
           }
         }
         if (options.take && first) query.set("take", "1");

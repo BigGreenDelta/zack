@@ -23,7 +23,7 @@ type Turn = Pick<
   | "onSaid"
   | "onSession"
   | "prompt"
-> & { cwd: string; instruction: string };
+> & { cwd: string; instruction: string; job?: true };
 
 export type GroupProgram = (turn: Turn) => Promise<string>;
 
@@ -83,6 +83,7 @@ function groupEnv(config: string, token: Record<string, string>) {
 export function groupClaude(program: string, config: string): GroupProgram {
   return async ({
     cwd,
+    job,
     prompt,
     instruction,
     session,
@@ -112,12 +113,13 @@ export function groupClaude(program: string, config: string): GroupProgram {
       "--permission-prompts",
       "none",
       "--tools",
-      tools.join(","),
-      "--allowedTools",
-      "Read(./**),Edit(./**),WebSearch",
+      job ? "" : tools.join(","),
+      ...(job
+        ? ["--no-session-persistence"]
+        : ["--allowedTools", "Read(./**),Edit(./**),WebSearch"]),
       "--system-prompt",
       instruction,
-      session.started ? "--resume" : "--session-id",
+      !job && session.started ? "--resume" : "--session-id",
       session.id,
     ];
     const token = await signIn(program, config, signal);
@@ -144,7 +146,9 @@ export function groupClaude(program: string, config: string): GroupProgram {
             if (
               row.permissionMode !== "dontAsk" ||
               !Array.isArray(row.tools) ||
-              !row.tools.every((name) => tools.includes(name)) ||
+              (job
+                ? row.tools.length !== 0
+                : !row.tools.every((name) => tools.includes(name))) ||
               !Array.isArray(row.mcp_servers) ||
               row.mcp_servers.length
             ) {
@@ -165,6 +169,7 @@ export function groupClaude(program: string, config: string): GroupProgram {
             )
               answer = row.result;
           } else if (
+            !job &&
             saved &&
             !unsafe &&
             !signal.aborted &&
