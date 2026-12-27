@@ -31,6 +31,7 @@ export type KeyEndedData = {
 export type AgentConnectedData =
   | {
       kind: "connected";
+      signInName?: string | null;
       actorName: string;
       harness: string;
       agentHandle: string;
@@ -40,6 +41,7 @@ export type AgentConnectedData =
   | {
       /** The agent asked for new access and its sign-in is gone. */
       kind: "lost";
+      signInName?: string | null;
       connectionId: string;
       /** The connection's own label: "Codex auf werkbank-7". */
       client: string;
@@ -186,7 +188,7 @@ export function formatAgentConnected(
   }
   if (data.kind === "lost")
     return t(language, "serverInbox.agentLost", {
-      client: connectionName(data.client, language),
+      client: data.signInName ?? connectionName(data.client, language),
       handle: data.agentHandle,
       since: formatDayMonthYear(language, data.since),
     });
@@ -223,7 +225,7 @@ export function formatAgentConnected(
   }
   return t(language, "serverInbox.agentConnected", {
     actor: data.actorName,
-    harness: connectionName(data.harness, language),
+    harness: data.signInName ?? connectionName(data.harness, language),
     handle: data.agentHandle,
     level: t(language, accessTitleKeys[data.level]),
   });
@@ -318,22 +320,27 @@ export function formatDigestLineData(
   data: MemoryDigestLineData,
   language: Language,
   key = stable,
+  listener?: string | null,
 ) {
+  const credit =
+    listener && t(language, "webAgents.aiWith", { agent: listener });
   switch (data.kind) {
     case "doc_correction":
-      return t(language, "serverInbox.digestCorrection", {
-        title: data.title,
-        source: data.source,
-      });
+      return (
+        t(language, "serverInbox.digestCorrection", {
+          title: data.title,
+          source: data.source,
+        }) + (credit ? ` · ${credit}` : "")
+      );
     case "doc_merge":
       return t(language, "serverInbox.digestMerge", {
         title: data.title,
-        author: data.author,
+        author: credit || `@${data.author}`,
       });
     case "doc_stand":
       return t(language, "serverInbox.digestStand", {
         title: data.title,
-        author: data.author,
+        author: credit || `@${data.author}`,
       });
     case "doc_draft":
       return t(language, "serverInbox.digestDraft", {
@@ -446,6 +453,7 @@ export function localizeInboxRow<
   /** A week card's week and the person whose week it is. */
   week?: { week: string | null; name: string | null },
   key = stable,
+  signInName?: string | null,
 ): Row & { meetingLate: boolean } {
   const meta = asObject(row.meta);
   const meetingLate =
@@ -526,6 +534,7 @@ export function localizeInboxRow<
         title: formatAgentConnected(
           {
             kind: "connected",
+            signInName,
             actorName: meta.actorName,
             harness: meta.harness,
             agentHandle: meta.agentHandle,
@@ -549,6 +558,7 @@ export function localizeInboxRow<
           {
             kind: "lost",
             connectionId: meta.connectionId,
+            signInName,
             client: meta.client,
             agentHandle: meta.agentHandle,
             since: meta.since,

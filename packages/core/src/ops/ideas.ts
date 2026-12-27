@@ -9,7 +9,7 @@ import {
   inArray,
   isNull,
   lte,
-  ne,
+  not,
   or,
   sql,
 } from "drizzle-orm";
@@ -24,6 +24,7 @@ import { resolvedWorkspaceLanguage } from "../language.ts";
 import { configuredPush, sendPush } from "../push.ts";
 import { agentCommentRule } from "../rules.ts";
 import { textLimits } from "../text-limits.ts";
+import { aiIdentity } from "./ai-actor.ts";
 import { editableComment } from "./comment-edit.ts";
 import {
   defineOp,
@@ -395,7 +396,7 @@ async function resolveDefaultAgentHandle(
       and(
         eq(s.actor.kind, "agent"),
         isNull(s.actor.disabledAt),
-        ne(s.actor.name, "Zack KI"),
+        not(aiIdentity),
       ),
     )
     .orderBy(asc(s.actor.createdAt))

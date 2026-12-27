@@ -435,7 +435,7 @@ it("does one chore at a time without Telegram and corrects an answer once", asyn
     done,
     chore("balanced", "empty"),
     { status: 409 },
-    chore("deep"),
+    chore("deep", "string"),
     done,
     { status: 200, body: { idle: true, again: 600 } },
   );
@@ -561,6 +561,25 @@ it("starts a queued chat before asking for chores on restart", async () => {
   line.child.kill("SIGTERM");
   expect(await line.ended).toBe(0);
 });
+
+it.each<NodeJS.Signals>(
+  process.platform === "win32" ? ["SIGTERM"] : ["SIGTERM", "SIGHUP"],
+)(
+  "returns a hanging chore on %s before exiting, even to an older server",
+  async (signal) => {
+    door.chores.push(chore("fast", "hang"), { status: 422 });
+    const line = zack("line", "--agent", "claude");
+    await vi.waitFor(() => readFile(join(home, "running"), "utf8"), {
+      timeout: 15000,
+    });
+    line.child.kill(signal);
+    expect(await line.ended).toBe(0);
+    expect(choreCalls()[1]).toEqual({
+      path: "/api/v1/chores/job/failed",
+      body: { reason: "stopped" },
+    });
+  },
+);
 
 const launchThreads = (...extra: string[]) => {
   door.events = true;

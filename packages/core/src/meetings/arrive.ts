@@ -116,7 +116,7 @@ function same(a: unknown, b: unknown): boolean {
   return false;
 }
 
-/** Runs a write as the Zack KI agent, then publishes and starts its jobs. */
+/** Runs a write as the Zack AI agent, then publishes and starts its jobs. */
 export async function systemWrite<T>(
   env: MeetingEnv,
   op: string,

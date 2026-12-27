@@ -59,6 +59,7 @@ export function CardFrame({
   const projects = useProjects();
   const me = useMe();
   const sender = card.from ? actors.byHandle.get(card.from.handle) : undefined;
+  const listener = card.items[0]?.listener;
   const kind = sender?.kind ?? card.from?.kind ?? null;
   const agent = kind === "agent";
   const project = card.project ? projects.bySlug.get(card.project) : undefined;
@@ -293,6 +294,11 @@ export function CardFrame({
           {card.title}
         </h2>
 
+        {listener && (
+          <p className="relative -mt-1 text-meta text-text-2 wrap-anywhere">
+            {t("webAgents.aiWith", { agent: listener })}
+          </p>
+        )}
         {card.why && (!detailOpen || keyChoices) && (
           <p
             className={cx(

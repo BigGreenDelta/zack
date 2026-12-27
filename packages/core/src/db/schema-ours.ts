@@ -494,7 +494,15 @@ export const chore = pgTable(
     projects: uuid("projects").array().notNull(),
     request: jsonb("request").$type<import("../chores/types.ts").RequestData>(),
     state: text("state", {
-      enum: ["waiting", "leased", "provider", "answered", "done", "failed"],
+      enum: [
+        "waiting",
+        "leased",
+        "provider",
+        "answered",
+        "done",
+        "failed",
+        "obsolete",
+      ],
     })
       .notNull()
       .default("waiting"),
@@ -505,6 +513,10 @@ export const chore = pgTable(
     leaseEnd: time("lease_end"),
     attempts: integer("attempts").notNull().default(0),
     retried: boolean("retried").notNull().default(false),
+    reason: text("reason", {
+      enum: ["format", "program", "timeout", "changed", "access"],
+    }),
+    retryOf: uuid("retry_of"),
     finishedAt: time("finished_at"),
     answer: jsonb("answer"),
   },
@@ -600,4 +612,12 @@ export const connectionCli = pgTable("ours_connection_cli", {
     .primaryKey()
     .references(() => agentConnection.id, { onDelete: "cascade" }),
   version: text("version").notNull(),
+});
+
+/** A person's label never changes the OAuth client or its machine address. */
+export const signInName = pgTable("ours_sign_in_name", {
+  connectionId: uuid("connection_id")
+    .primaryKey()
+    .references(() => agentConnection.id, { onDelete: "cascade" }),
+  name: text("name").notNull(),
 });

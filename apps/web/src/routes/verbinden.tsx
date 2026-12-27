@@ -276,9 +276,10 @@ function Consent({ request, name }: { request: RequestRef; name: string }) {
       </h1>
       <p className="mt-2 text-body text-text">
         <span className="font-semibold [overflow-wrap:anywhere]">
-          {data.clientName
-            ? connectionName(data.clientName, language)
-            : t("webAccess.connectUnnamedAgent")}
+          {data.signInName ??
+            (data.clientName
+              ? connectionName(data.clientName, language)
+              : t("webAccess.connectUnnamedAgent"))}
         </span>{" "}
         {t("webAccess.connectWantsAccess")}
       </p>

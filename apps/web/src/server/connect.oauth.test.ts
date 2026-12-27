@@ -641,6 +641,13 @@ it("tells the agent's person once that it lost its connection, until it is back"
   expect(theirs.length).toBeGreaterThan(0);
   expect(JSON.stringify(theirs)).not.toContain(lostAt);
 
+  await callOp(human, "connection.update", {
+    id: String(cards[0].meta?.connectionId),
+    signInName: "Field desk",
+  });
+  expect((await lostNotices(client)).cards[0].title).toContain(
+    "Field desk (@verloren-toni)",
+  );
   // Read once, it does not come back while the old client keeps asking.
   await callOp(await humanContext(), "inbox.clear", { id: cards[0].id });
   expect((await refresh(client, issued.refresh_token)).status).toBe(400);
@@ -1423,6 +1430,13 @@ it("cannot select a non-CLI connection with the REST via header", async () => {
       }),
       name,
     );
+  const target = (await callOp(human, "connection.list", {})).find(
+    (row) => row.client === label,
+  );
+  await callOp(human, "connection.update", {
+    id: target?.id ?? "",
+    signInName: "Cedar desk",
+  });
   const response = await post(
     "key.request",
     caller.access_token,
@@ -1438,8 +1452,17 @@ it("cannot select a non-CLI connection with the REST via header", async () => {
   const { reviewId } = (await response.json()).data.items[0];
   const { requests } = await callOp(human, "request.list", { id: reviewId });
   expect(requests[0]?.approval?.review?.card).toMatchObject({
-    machine: label,
+    machine: "Cedar desk",
     installation: true,
+  });
+  await callOp(human, "connection.update", {
+    id: target?.id ?? "",
+    signInName: "Codex on maple",
+  });
+  const refreshed = await callOp(human, "request.list", { id: reviewId });
+  expect(refreshed.requests[0]?.approval?.review?.card).toMatchObject({
+    machine: "Codex on maple",
+    named: true,
   });
   await callOp(human, "request.answer", { id: reviewId, verdict: "yes" });
   const pickup = { names: [bundle], machine: "cedar-box" };
@@ -1455,6 +1478,11 @@ it("keeps the renamed agent and one connection after a CLI language change", asy
     await exchange((await copied()).code, "Codex auf BÜROPC1")
   ).json();
   await callOp(human, "actor.update", { handle: first.agent, name: "Scout" });
+  const [old] = await callOp(human, "connection.list", { agent: first.agent });
+  await callOp(human, "connection.update", {
+    id: old.id,
+    signInName: "Studio",
+  });
   const actors = () => database.db.select().from(schema.actor);
   const count = (await actors()).length;
   const again = await (
@@ -1467,7 +1495,11 @@ it("keeps the renamed agent and one connection after a CLI language change", asy
     agent: string;
   }[];
   expect(rows.filter((row) => row.client?.endsWith(" BÜROPC1"))).toEqual([
-    expect.objectContaining({ agent: first.agent, agentName: "Scout" }),
+    expect.objectContaining({
+      agent: first.agent,
+      agentName: "Scout",
+      signInName: "Studio",
+    }),
   ]);
 });
 
@@ -1557,4 +1589,41 @@ it("saves each agent switch alone across sign-ins without changing machine setti
       access: second.access,
     },
   ]);
+});
+
+it("denies admin agents a rename over HTTP, CLI and Code Mode apply", async () => {
+  const { postOp } = await import("./http.server");
+  const { oauthActor } = await import("./oauth.server");
+  const { prepareApply } = await import("./code.server");
+  const issued = await approve(await register("Codex on willow", "zack-cli"), {
+    name: "Willow",
+    access: "admin",
+  });
+  const url = `${origin}/api/v1/op/connection.update`;
+  const authorization = `Bearer ${issued.access_token}`;
+  const connected = await oauthActor(
+    new Request(url, { headers: { authorization } }),
+  );
+  if (!connected) throw new Error("Missing sign-in");
+  const input = { id: connected.connectionId, signInName: "New name" };
+  for (const via of ["api", "cli"]) {
+    const request = new Request(url, {
+      method: "POST",
+      headers: {
+        authorization,
+        "content-type": "application/json",
+        "x-zack-via": via,
+      },
+      body: JSON.stringify(input),
+    });
+    expect((await postOp(request, "connection.update")).status).toBe(403);
+  }
+  const apply = prepareApply(connected.actor.id, async () => ({
+    ...connected,
+    db: database.db,
+    now: new Date(),
+    via: "mcp",
+  }));
+  const result = await apply({ writes: [{ op: "connection.update", input }] });
+  expect(result.failed?.error.code).toBe("forbidden");
 });

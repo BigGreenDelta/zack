@@ -46,6 +46,8 @@ it.each([200, 409])(
       .mockResolvedValueOnce(Response.json({ id: "job", leaseSeconds: 30 }))
       .mockRejectedValueOnce(new Error("offline"))
       .mockResolvedValueOnce(new Response(null, { status: 503 }))
+      .mockRejectedValueOnce(new Error("restarting"))
+      .mockRejectedValueOnce(new Error("still restarting"))
       .mockResolvedValueOnce(Response.json({ state: "done" }, { status }))
       .mockImplementation(async () => {
         controller.abort();
@@ -58,15 +60,15 @@ it.each([200, 409])(
       controller.signal,
     );
     expect(run).toHaveBeenCalledTimes(1);
-    expect(delays).toEqual([500, 1500]);
+    expect(delays).toEqual([500, 1500, 2500, 3000]);
     expect(
-      send.mock.calls.slice(1, 4).map(([, path, init]) => [path, init?.body]),
+      send.mock.calls.slice(1, 6).map(([, path, init]) => [path, init?.body]),
     ).toEqual(
-      Array(3).fill([
+      Array(5).fill([
         "/api/v1/chores/job/answer",
         JSON.stringify({ text: "answer" }),
       ]),
     );
-    expect(send.mock.calls[4][1]).toMatch(/next$/);
+    expect(send.mock.calls[6][1]).toMatch(/next$/);
   },
 );

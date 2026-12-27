@@ -318,7 +318,13 @@ function Grants({
                       grant.connectionId
                         ? "keyExtensions.verifiedInstallation"
                         : "keyExtensions.reportedMachine",
-                      { machine: connectionName(grant.machine, language) },
+                      {
+                        machine: connectionName(
+                          grant.machine,
+                          language,
+                          grant.named,
+                        ),
+                      },
                     )
                   : t("keyExtensions.anyMachine")}
                 <span
@@ -349,11 +355,11 @@ function Grants({
                       .filter(({ id }) =>
                         grant.extensionTargetIds?.includes(id),
                       )
-                      .map(({ id: connection, handle, machine }) => ({
+                      .map(({ id: connection, handle, machine, named }) => ({
                         id: connection,
                         label: t("keyExtensions.agentOnMachine", {
                           agent: handle,
-                          machine: connectionName(machine, language),
+                          machine: connectionName(machine, language, named),
                         }),
                         onSelect: async () => {
                           setBusy(grant.id);

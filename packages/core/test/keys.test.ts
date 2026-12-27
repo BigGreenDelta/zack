@@ -19,6 +19,7 @@ import {
   schema,
 } from "../src/index.ts";
 import { personalName } from "../src/ops/key-bundles.ts";
+import { formatResult } from "../src/output.ts";
 
 /** Every way a fetch without a usable grant explains itself. */
 const noGrant =
@@ -1542,7 +1543,17 @@ it("keeps the original terms and requires its reviewer for every extension", asy
   await expect(
     reviewer("key.extend", { ...input, connection: randomUUID() }),
   ).rejects.toThrow("active installation");
+  const machine = "Codex auf maple";
+  await reviewer("connection.update", { id: violet.id, signInName: machine });
   const release = await reviewer("key.extend", input);
+  expect(formatResult("key.extend", release)).toContain(machine);
+  const overview = await reviewer("key.overview", {});
+  expect(overview.extensionTargets).toContainEqual(
+    expect.objectContaining({ id: violet.id, machine, named: true }),
+  );
+  expect(overview.bundles.flatMap((b) => b.grants)).toContainEqual(
+    expect.objectContaining({ id: release.id, machine, named: true }),
+  );
   expect(release).toMatchObject({
     originId: id,
     expiresAt,
@@ -1571,7 +1582,8 @@ it("keeps the original terms and requires its reviewer for every extension", asy
     keys: {
       action: "extend",
       handle: proofAgent.handle,
-      machine: "violet-box",
+      machine,
+      named: true,
     },
   });
 
