@@ -10949,6 +10949,8 @@ pub fn saved_empty_in(l: Lang) -> &'static str { match l { Lang::En => "No saved
 pub fn saved_empty() -> &'static str { saved_empty_in(lang()) }
 pub fn saved_failed_in(l: Lang) -> &'static str { match l { Lang::En => "Could not finish", Lang::De => "Nicht fertig geworden" } }
 pub fn saved_failed() -> &'static str { saved_failed_in(lang()) }
+pub fn saved_held_in(l: Lang) -> &'static str { match l { Lang::En => "Waiting for an earlier part of this chat", Lang::De => "Wartet auf einen früheren Teil dieses Chats" } }
+pub fn saved_held() -> &'static str { saved_held_in(lang()) }
 pub fn saved_missing_in(l: Lang) -> &'static str { match l { Lang::En => "This saved chat does not exist, or you may not see it.", Lang::De => "Diesen gespeicherten Chat gibt es nicht, oder du darfst ihn nicht sehen." } }
 pub fn saved_missing() -> &'static str { saved_missing_in(lang()) }
 pub fn saved_no_pages_in(l: Lang) -> &'static str { match l { Lang::En => "Nothing from it went into a page.", Lang::De => "Daraus ging nichts in eine Seite." } }

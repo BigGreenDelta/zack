@@ -7,6 +7,7 @@ import { sourceVisible } from "../meetings/visibility.ts";
 import type { OpContext } from "../ops/define.ts";
 import { workspaceUrl } from "../ops/fields.ts";
 import { memoryVisibility } from "../ops/memory-visibility.ts";
+import { held } from "./parts.ts";
 
 // The section "Saved" of the wiki shows stored sources, not copies of them. How
 // far the filing of one has come is worked out from its chore each time.
@@ -16,6 +17,8 @@ export type Saved = {
   urgent: boolean;
   note: string | null;
   finishedAt: string | null;
+  /** Waits until an earlier part of the same chat is filed. */
+  held: boolean;
 };
 
 /** The lasting address of a source: whoever may see the source can open it. */
@@ -36,8 +39,9 @@ export async function savedChats(
   const rows = await asServer(db, async () =>
     resultRows<Saved & { id: string }>(
       await db.execute(sql`
-      select id, state, urgent, note, "finishedAt" from (
+      select id, state, urgent, note, "finishedAt", held from (
         select s.id, s.created_at, s.meta->>'note' note, c.finished_at "finishedAt",
+          case when c.state = 'waiting' then ${held(sql`c.id`)} else false end held,
           coalesce(c.urgent, s.meta @> '{"urgent":true}', false) urgent,
           case
             when c.id is null and s.meta @> '{"awaitingIntake":true}' then 'waiting'

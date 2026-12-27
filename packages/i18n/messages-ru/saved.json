@@ -1,6 +1,7 @@
 {
   "saved.title": "Сохранённое",
   "saved.waiting": "Ждёт",
+  "saved.held": "Ждёт более раннюю часть этого чата",
   "saved.sorting": "Разбирается",
   "saved.sorted": "Разобрано",
   "saved.failed": "Не закончено",

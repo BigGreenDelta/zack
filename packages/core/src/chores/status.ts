@@ -3,6 +3,7 @@ import type { Db } from "../db/index.ts";
 import { resultRows } from "../db/index.ts";
 import type { RunContext } from "../ops/define.ts";
 import { active, online } from "./access.ts";
+import { held } from "./parts.ts";
 import type { Chore } from "./types.ts";
 
 export async function candidates(ctx: RunContext) {
@@ -152,11 +153,14 @@ export async function dashboard(ctx: RunContext) {
     urgent: boolean;
     source: { id: string; title: string } | null;
     createdAt: string;
+    /** Waits until an earlier part of the same chat is filed. */
+    held: boolean;
   }>(
     await db.execute(sql`
     select c.job,c.state,c.reason,a.handle agent,c.urgent,
       case when f.id is not null then json_build_object('id',f.id,'title',f.title) end source,
-      c.created_at "createdAt"
+      c.created_at "createdAt",
+      case when c.state='waiting' then ${held(sql`c.id`)} else false end held
       from ours_chore c left join actor a on a.id=c.agent_id
       left join source f on c.subject->>'kind'='file' and f.id::text=c.subject->>'source'
       where ((${owner} and c.subject->>'kind'='wiki') or c.subject->>'person'=${ctx.actor.id})

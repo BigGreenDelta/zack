@@ -89,6 +89,7 @@ const work = {
   state: "leased",
   agent: "sun",
   createdAt: "2026-11-01",
+  held: false,
 };
 
 function render(
@@ -233,6 +234,11 @@ it("separates waiting from running work and explains who can take it", () => {
   const own = render(<PersonalChores />, { work: chats });
   expect(own).toContain('<a href="/wiki/saved/two">Chat two</a>');
   expect(own.match(/Urgent/g)).toHaveLength(1);
+  expect(own).not.toContain("earlier part");
+  const held = [{ ...chats[1], held: true }];
+  expect(render(<PersonalChores />, { work: held })).toContain(
+    "Waiting for an earlier part of this chat",
+  );
 });
 
 it("shows the current handle, project and exact permission, and arms both swipes", async () => {
