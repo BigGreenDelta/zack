@@ -224,6 +224,12 @@ function read(input: string, today: string, language: PhraseLanguage) {
   const minuteWord = any(w.minute);
   const oclock = `(?:\\s*${any(w.oclock)})?`;
   const state = { text: ` ${input.replace(/\s+/g, " ").trim()} ` };
+  // "25.12 3ч": a day without its last dot, before a time or a length.
+  if (language === "ru")
+    state.text = state.text.replace(
+      /^( \d{1,2}\.(?:0[1-9]|1[0-2]))(?= (?:со? |в )?\d)/iu,
+      "$1.",
+    );
   const result: TimePhrase = {
     day: today,
     dayNamed: false,

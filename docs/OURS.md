@@ -777,7 +777,7 @@ After a merge from the author:
 1. Run `bun run i18n:generate` and `bun run i18n check`. Remove or rename the Russian keys it names.
 2. Run `bun run i18n missing ru --since <last merged commit>` and translate what is new or changed. Until then people read English there.
 3. Search the diff for code that knows only two languages: `git diff <last merged commit> | grep -nE '^\+.*("de"|en\|de|\["en", "de"\])'`.
-4. Look for a new migration that sets the language check of a table again. It needs a migration of ours after it that adds `ru`.
+4. Look for a new migration of the author that sets the language check of `workspace_settings` again. Add `'ru'` to the check in his file during the merge. His migrations run before ours, so with a workspace on Russian his check would fail and the server would not start. A later migration of ours cannot repair that.
 5. Run `packages/i18n/test/russian.test.ts`, `packages/core/test/russian.test.ts` and `packages/core/test/russian-account.test.ts`.
 
 ## Merge a release from the author

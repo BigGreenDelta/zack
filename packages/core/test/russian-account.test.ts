@@ -1,3 +1,4 @@
+import { eq } from "drizzle-orm";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { aiProblemText, translateAiProblem } from "../src/ai/problem.ts";
 import { createTestDb } from "../src/db/testing.ts";
@@ -67,6 +68,46 @@ it("keeps Russian as the workspace default, for people who chose nothing", async
     resolved: "ru",
     available: ["en", "de", "ru"],
   });
+});
+
+it("tells the speech provider the language of whoever recorded it", async () => {
+  const heard: unknown[] = [];
+  const transcriber = {
+    async transcribe(_audio: unknown, language?: string) {
+      heard.push(language);
+      return "Проверить смету.";
+    },
+  };
+  await database.db
+    .update(schema.actor)
+    .set({ language: "de" })
+    .where(eq(schema.actor.id, owner.id));
+  const people = await database.db.select().from(schema.actor);
+  for (const id of [member.id, owner.id]) {
+    const actor = people.find((each) => each.id === id) as Actor;
+    for (const op of ["source.transcribe", "source.voice"] as const) {
+      const data = Buffer.from([1, 2, 3]);
+      const [file] = await database.db
+        .insert(schema.file)
+        .values({
+          name: "memo.webm",
+          mime: "audio/webm",
+          size: data.length,
+          data,
+          createdBy: id,
+        })
+        .returning();
+      await callOp({ ...context(actor), transcriber }, op, {
+        fileId: file.id,
+      });
+      await Promise.all(jobs.splice(0));
+    }
+  }
+  expect(heard).toEqual(["ru", "ru", "de", "de"]);
+  await database.db
+    .update(schema.actor)
+    .set({ language: null })
+    .where(eq(schema.actor.id, owner.id));
 });
 
 it("invites in Russian, by the workspace or by choice", async () => {
