@@ -283,9 +283,9 @@ const shortDate =
 /** Days the parser reads by itself: "28.12.", "tomorrow", "Montag". */
 const otherDay =
   "\\d{1,2}\\.\\d{1,2}\\.(?:\\d{4}|\\d{2})?|today|tomorrow|heute|(?:über)?morgen|(?:mon|tues|wednes|thurs|fri|satur|sun)day|(?:mon|diens|donners|frei|sams|sonn)tag|mittwoch";
-/** "28.12" right beside "в 3 дня"; "до 18.02" and "версия 2.10" are none. */
+/** "28.12" right beside a time; "до 18.02" and "версия 2.10" are none. */
 const bareDate =
-  "(?<!(?:до|верси\\p{L}|version)\\s+)(?:(?:в|на|к)\\s+)?([0-3]?\\d)\\.(0[1-9]|1[0-2])";
+  "(?<!(?:до|(?:верси|релиз|сборк|цен)\\p{L}*|version|release)\\s+)(?:(?:в|на|к)\\s+)?([0-3]?\\d)\\.(0[1-9]|1[0-2])";
 const beside = (pattern: string) =>
   [
     new RegExp(`(?<![\\p{L}\\d.])(?:${pattern})(?=[\\s,]*$)`, "iu"),
@@ -293,6 +293,10 @@ const beside = (pattern: string) =>
   ] as const;
 const besideOther = beside(otherDay);
 const besideBare = beside(bareDate);
+const clock = /(?<![\d.:])(?:[01]?\d|2[0-3]):[0-5]\d(?![\d:])/gu;
+// A leap year, so that 29.02 is a day.
+const isDay = (d: string, m: string) =>
+  new Date(Date.UTC(2028, Number(m) - 1, Number(d))).getUTCDate() === Number(d);
 
 export type RussianDate = {
   text: string;
@@ -321,7 +325,9 @@ export function readRussianDate(
       sides.some((side, i) => besideOther[i].test(side)) ||
       pieces.some(
         (p) =>
-          !/(?:next|last|this|of) (?:week|month)$/.test(p.english) &&
+          !/(?:next|last|this|of) (?:week|month)$|^\d\d:\d\d$/.test(
+            p.english,
+          ) &&
           /^[\s,]*$/u.test(
             p.end <= start
               ? text.slice(p.end, start)
@@ -333,7 +339,7 @@ export function readRussianDate(
     if (locale !== "ru") return false;
     for (const [i, side] of sides.entries()) {
       const bare = besideBare[i].exec(side);
-      if (!bare) continue;
+      if (!bare || !isDay(bare[1], bare[2])) continue;
       const from = bare.index + (i ? end : 0);
       add(from, from + bare[0].length, `bis ${bare[1]}.${bare[2]}.`);
       return true;
@@ -360,6 +366,12 @@ export function readRussianDate(
           english(match.slice(1), () => besideDay(start, end)),
         );
       }
+    // A date without its last dot beside any other time: "28.12 в 15:00".
+    for (const p of pieces.filter((p) => /^\d\d:\d\d$/.test(p.english)))
+      besideDay(p.start, p.end);
+    for (const { index, 0: typed } of text.matchAll(clock))
+      if (!pieces.some((p) => index >= p.start && index < p.end))
+        besideDay(index, index + typed.length);
   }
   const short = locale === "ru" ? shortDate.exec(text) : null;
   if (short) {
