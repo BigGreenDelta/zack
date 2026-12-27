@@ -56,6 +56,7 @@ export const lineReasons = {
   code: ["not_found", 404],
   unknown: ["not_found", 404],
   no_agent: ["conflict", 409],
+  drafts_off: ["conflict", 409],
   listening: ["conflict", 409],
   files_unavailable: ["conflict", 409],
   files_off: ["conflict", 409],

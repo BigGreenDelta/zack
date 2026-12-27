@@ -53,6 +53,10 @@ import {
   pressInput,
 } from "../../../../packages/core/src/line-cards";
 import {
+  checkDrafts,
+  closeDrafts,
+} from "../../../../packages/core/src/line-drafts";
+import {
   type AgentFeed,
   agentEvent,
   agentEventInput,
@@ -154,9 +158,12 @@ async function body<T extends z.ZodType>(
   let value: unknown;
   try {
     // PostgreSQL stores no NUL character; without this it would be a 5xx.
-    value = JSON.parse(text, (_, part) =>
-      typeof part === "string" ? part.replaceAll("\0", "") : part,
-    );
+    const work = /\/work\/(send|answer)$/.test(new URL(request.url).pathname);
+    value = JSON.parse(text, (_, part) => {
+      if (typeof part !== "string" || !part.includes("\0")) return part;
+      if (work) throw new Error();
+      return part.replaceAll("\0", "");
+    });
   } catch {
     // i18n-ignore: stable agent or HTTP protocol text
     throw new OpError("validation", "Invalid JSON.");
@@ -322,7 +329,7 @@ async function botRoute(ctx: LineContext, request: Request, route: string) {
       );
       let one = await linked(chat);
       if (set) {
-        one = await changeSettings(db, one, set);
+        one = await writeTransaction(db, (tx) => changeSettings(tx, one, set));
         changedLink(ctx, one);
       }
       return ok(await botSettings(ctx, one));
@@ -657,8 +664,13 @@ function botStream(ctx: LineContext, request: Request, credential: string) {
 
     const heard = (event: LiveEvent) => {
       const { entity, op, id, actorId, audience } = event;
-      if (op === "line.link" || entity === "actor" || event.accessChanged)
+      if (op === "line.link" || entity === "actor" || event.accessChanged) {
+        checkDrafts(
+          ctx.db,
+          op === "line.link" ? (actorId ?? undefined) : undefined,
+        );
         mine.groups?.();
+      }
       if (op === "relay.message") {
         for (const member of audience ?? [])
           if (member !== actorId && known.has(member))
@@ -794,6 +806,7 @@ function botStream(ctx: LineContext, request: Request, credential: string) {
     });
     return () => {
       unsubscribe?.();
+      closeDrafts(mine.drafts);
       if (lineOpen.bot !== mine) return;
       for (const { feed } of lineOpen.agents.values())
         for (const pending of feed?.asks?.values() ?? [])
@@ -1054,6 +1067,7 @@ async function agentStream(
     });
     return () => {
       unsubscribe?.();
+      closeDrafts(mine.drafts);
       if (lineOpen.agents.get(agent.id) !== mine) return;
       clearTimeout(progress?.timer);
       feed?.asks?.clear();

@@ -2105,3 +2105,119 @@ it("negotiates drafts separately on each work stream", async () => {
   for (const side of [await draftBot(), await draftAgent()])
     expect(side.of("ready")[0].workDrafts).toBeUndefined();
 });
+
+const draft = (link: string) => ({
+  kind: "draft",
+  chat: home,
+  link,
+  agent: "desk",
+  key: crypto.randomUUID(),
+  prompt: "fixedMarker",
+  text: "privateMarker Bearer abcdefghijkl",
+  instruction: "ownerMarker",
+});
+const replyDraft = (
+  run: string,
+  key: string,
+  more: object = { text: "resultMarker" },
+  who = token,
+) => post(who, "agent/work/answer", { kind: "draft", run, key, ...more });
+
+it("delivers a draft once to its own stream, without a row or an ordinary message", async () => {
+  const { linkId } = await connect(owner, home);
+  const agent = await draftAgent();
+  const stream = await draftBot();
+  const request = draft(linkId);
+  const events: unknown[] = [];
+  bus.subscribe((event) => events.push(event));
+  const { data } = await bot("work/send", request);
+  expect(data).toEqual({ run: expect.any(String), online: true });
+  const { run } = data;
+  const { key } = request;
+  await agent.until(() => agent.of("work").length === 1);
+  expect(agent.of("work")).toEqual([
+    {
+      kind: "draft",
+      link: linkId,
+      run,
+      key,
+      prompt: request.prompt,
+      text: "privateMarker [redacted]",
+      instruction: request.instruction,
+      expiresAt: expect.any(String),
+    },
+  ]);
+  expect(await runs()).toEqual([]);
+  expect((await answer(run)).error.reason).toBe("unknown");
+  expect((await replyDraft(crypto.randomUUID(), key)).error.reason).toBe(
+    "unknown",
+  );
+  expect((await replyDraft(run, crypto.randomUUID())).error.reason).toBe(
+    "unknown",
+  );
+  const replies = await Promise.all([
+    replyDraft(run, key),
+    replyDraft(run, key),
+  ]);
+  expect(replies.map((r) => r.status).sort()).toEqual([200, 404]);
+  await stream.until(() => stream.of("workAnswer").length === 1);
+  expect(stream.of("workAnswer")).toEqual([
+    {
+      kind: "draft",
+      run,
+      key,
+      link: linkId,
+      agent: "desk",
+      chat: home,
+      text: "resultMarker",
+    },
+  ]);
+  expect((await replyDraft(run, key)).error.reason).toBe("unknown");
+  expect((await bot("work/done", { run })).data).toEqual({ done: true });
+  expect(await runs()).toEqual([]);
+  expect(await database.db.select().from(schema.relayMessage)).toEqual([]);
+  expect(JSON.stringify(events)).not.toContain("Marker");
+  expect(agent.of("message")).toEqual([]);
+  expect(stream.of("message")).toEqual([]);
+  expect(stream.of("workAnswer")).toHaveLength(1);
+});
+
+it("cancels a draft on replacement, withdrawal, agent change and unlink", async () => {
+  const { linkId } = await connect(owner, home);
+  const agent = await draftAgent();
+  const stream = await draftBot();
+  const send = async () => {
+    const request = draft(linkId);
+    const { data } = await bot("work/send", request);
+    return { run: data.run, key: request.key };
+  };
+  const first = await send();
+  const second = await send();
+  await bot("work/done", { run: second.run });
+  const third = await send();
+  await callOp(ctx(owner), "agent.create", { handle: "other" });
+  const other = (
+    await callOp(ctx(owner), "token.create", { name: "Other", actor: "other" })
+  ).token;
+  await draftAgent(other);
+  expect(
+    (await replyDraft(third.run, third.key, undefined, other)).error.reason,
+  ).toBe("unknown");
+  await callOp(ctx(owner), "line.update", { agent: "other" });
+  await agent.until(() => agent.of("workStop").length === 3);
+  await refuse("work/send", draft(linkId), "not_yours");
+  await bot("settings", { chat: home, set: { agent: "desk" } });
+  const last = await send();
+  await bot("unlink", { chat: home });
+  await agent.until(() => agent.of("workStop").length === 4);
+  const turns = [first, second, third, last];
+  expect(agent.of("workStop")).toEqual(turns.map(({ run }) => ({ run })));
+  for (const { run, key } of turns)
+    expect((await replyDraft(run, key)).error.reason).toBe("unknown");
+  expect(stream.of("workAnswer").map((r) => r.reason)).toEqual([
+    "replaced",
+    "changed",
+    "changed",
+  ]);
+  expect(await runs()).toEqual([]);
+});

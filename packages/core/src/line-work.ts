@@ -18,6 +18,8 @@ import {
   lineOpen,
   noCredential,
 } from "./line.ts";
+import { draftAnswer, draftFields } from "./line-draft.ts";
+import { answerDraft, cancelDraft, sendDraft } from "./line-drafts.ts";
 import { eventsEnabled } from "./line-events.ts";
 import { lineQuestion } from "./line-question.ts";
 import { bindWorkFiles, workAttachments } from "./line-work-files.ts";
@@ -107,6 +109,13 @@ const job = send.pick({ chat: true, link: true, thread: true }).extend({
   prompt,
   text: payload.optional(),
 });
+const draft = z.strictObject({
+  ...draftFields,
+  chat,
+  agent: setup.shape.agent,
+});
+const isDraft = (body: unknown) =>
+  (body as { kind?: unknown } | null)?.kind === "draft";
 const done = z.strictObject({ run: z.guid() });
 const stop = done.extend({ chat });
 const fresh = send.pick({ chat: true, link: true, thread: true });
@@ -590,6 +599,11 @@ export async function botWork(
   const stopped: { question?: string | null } = {};
   const result = await writeTransaction(ctx.db, async (db) => {
     if (!(await isLineCredential(db, credential))) throw noCredential();
+    if (route === "POST work/send" && isDraft(body)) {
+      if (!workEnabled())
+        throw new LineError("drafts_off", "Drafts are disabled.");
+      return sendDraft(db, parse(draft, body));
+    }
     if (!workEnabled()) throw unknown();
     switch (route) {
       case "POST work/stop":
@@ -657,6 +671,7 @@ export async function botWork(
         return sendWork(db, parse(send, body));
       case "POST work/done": {
         const { run } = parse(done, body);
+        if (cancelDraft(run)) return { data: { done: true } };
         // A source switched off before delivery can withdraw a queued job.
         const [pending] = await db
           .select({ agent: work.agentId })
@@ -999,6 +1014,14 @@ export async function answerWork(
   verify: (db: Db) => Promise<void>,
   body: unknown,
 ) {
+  if (isDraft(body)) {
+    const reply = parse(draftAnswer, body);
+    return writeTransaction(ctx.db, async (db) => {
+      await verify(db);
+      if (!workEnabled()) throw unknown();
+      return answerDraft(db, listener, reply);
+    });
+  }
   const { run, parts } = parse(answer, body);
   const notify = await writeTransaction(ctx.db, async (db) => {
     await verify(db);
