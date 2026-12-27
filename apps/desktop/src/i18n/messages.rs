@@ -12059,7 +12059,7 @@ pub fn server_push_timer_fallback_label() -> &'static str { server_push_timer_fa
 pub fn server_slack_accept_in(l: Lang) -> &'static str { match l { Lang::En => "Accept", Lang::De => "Übernehmen" } }
 pub fn server_slack_accept() -> &'static str { server_slack_accept_in(lang()) }
 #[allow(unused_variables)]
-pub fn server_slack_accepted_label_in<T0: std::fmt::Display>(l: Lang, v_num: T0) -> String { match l { Lang::En => ["Z-".to_string(), v_num.to_string(), " accepted".to_string()].concat(), Lang::De => ["Z-".to_string(), v_num.to_string(), " übernommen".to_string()].concat() } }
+pub fn server_slack_accepted_label_in<T0: std::fmt::Display>(l: Lang, v_num: T0) -> String { match l { Lang::En => [v_num.to_string(), " accepted".to_string()].concat(), Lang::De => [v_num.to_string(), " übernommen".to_string()].concat() } }
 pub fn server_slack_accepted_label<T0: std::fmt::Display>(v_num: T0) -> String { server_slack_accepted_label_in(lang(), v_num) }
 pub fn server_slack_action_done_in(l: Lang) -> &'static str { match l { Lang::En => "Done", Lang::De => "Erledigt" } }
 pub fn server_slack_action_done() -> &'static str { server_slack_action_done_in(lang()) }
@@ -12111,7 +12111,7 @@ pub fn server_slack_canvas_unreadable() -> &'static str { server_slack_canvas_un
 pub fn server_slack_canvases_off_in(l: Lang) -> &'static str { match l { Lang::En => "Canvases are turned off in this Slack workspace, and without them there are no huddle notes.", Lang::De => "Canvases sind in diesem Slack ausgeschaltet; ohne sie gibt es keine Huddle-Notizen." } }
 pub fn server_slack_canvases_off() -> &'static str { server_slack_canvases_off_in(lang()) }
 #[allow(unused_variables)]
-pub fn server_slack_changed_meanwhile_in<T0: std::fmt::Display>(l: Lang, v_num: T0) -> String { match l { Lang::En => ["Z-".to_string(), v_num.to_string(), " has changed in the meantime. Check it in Zack.".to_string()].concat(), Lang::De => ["Z-".to_string(), v_num.to_string(), " hat sich inzwischen geändert. Bitte in Zack ansehen.".to_string()].concat() } }
+pub fn server_slack_changed_meanwhile_in<T0: std::fmt::Display>(l: Lang, v_num: T0) -> String { match l { Lang::En => [v_num.to_string(), " has changed in the meantime. Check it in Zack.".to_string()].concat(), Lang::De => [v_num.to_string(), " hat sich inzwischen geändert. Bitte in Zack ansehen.".to_string()].concat() } }
 pub fn server_slack_changed_meanwhile<T0: std::fmt::Display>(v_num: T0) -> String { server_slack_changed_meanwhile_in(lang(), v_num) }
 #[allow(unused_variables)]
 pub fn server_slack_channel_huddle_in<T0: std::fmt::Display>(l: Lang, v_name: T0) -> String { match l { Lang::En => ["Huddle in #".to_string(), v_name.to_string()].concat(), Lang::De => ["Huddle in #".to_string(), v_name.to_string()].concat() } }
@@ -12133,7 +12133,7 @@ pub fn server_slack_command_hint() -> &'static str { server_slack_command_hint_i
 pub fn server_slack_complete_in(l: Lang) -> &'static str { match l { Lang::En => "Complete", Lang::De => "Abschließen" } }
 pub fn server_slack_complete() -> &'static str { server_slack_complete_in(lang()) }
 #[allow(unused_variables)]
-pub fn server_slack_completed_label_in<T0: std::fmt::Display>(l: Lang, v_num: T0) -> String { match l { Lang::En => ["Z-".to_string(), v_num.to_string(), " completed".to_string()].concat(), Lang::De => ["Z-".to_string(), v_num.to_string(), " abgeschlossen".to_string()].concat() } }
+pub fn server_slack_completed_label_in<T0: std::fmt::Display>(l: Lang, v_num: T0) -> String { match l { Lang::En => [v_num.to_string(), " completed".to_string()].concat(), Lang::De => [v_num.to_string(), " abgeschlossen".to_string()].concat() } }
 pub fn server_slack_completed_label<T0: std::fmt::Display>(v_num: T0) -> String { server_slack_completed_label_in(lang(), v_num) }
 pub fn server_slack_confirm_in(l: Lang) -> &'static str { match l { Lang::En => "Confirm", Lang::De => "Bestätigen" } }
 pub fn server_slack_confirm() -> &'static str { server_slack_confirm_in(lang()) }
@@ -12180,7 +12180,7 @@ pub fn server_slack_expiring<T0: std::fmt::Display>(v_task: T0) -> String { serv
 pub fn server_slack_extend_in(l: Lang) -> &'static str { match l { Lang::En => "Extend", Lang::De => "Verlängern" } }
 pub fn server_slack_extend() -> &'static str { server_slack_extend_in(lang()) }
 #[allow(unused_variables)]
-pub fn server_slack_extended_label_in<T0: std::fmt::Display>(l: Lang, v_num: T0) -> String { match l { Lang::En => ["Z-".to_string(), v_num.to_string(), " extended".to_string()].concat(), Lang::De => ["Z-".to_string(), v_num.to_string(), " verlängert".to_string()].concat() } }
+pub fn server_slack_extended_label_in<T0: std::fmt::Display>(l: Lang, v_num: T0) -> String { match l { Lang::En => [v_num.to_string(), " extended".to_string()].concat(), Lang::De => [v_num.to_string(), " verlängert".to_string()].concat() } }
 pub fn server_slack_extended_label<T0: std::fmt::Display>(v_num: T0) -> String { server_slack_extended_label_in(lang(), v_num) }
 pub fn server_slack_failed_in(l: Lang) -> &'static str { match l { Lang::En => "That didn’t work.", Lang::De => "Das hat nicht geklappt." } }
 pub fn server_slack_failed() -> &'static str { server_slack_failed_in(lang()) }
@@ -12311,7 +12311,7 @@ pub fn server_slack_session<T0: std::fmt::Display>(v_session: T0) -> String { se
 pub fn server_slack_start_in(l: Lang) -> &'static str { match l { Lang::En => "Start", Lang::De => "Starten" } }
 pub fn server_slack_start() -> &'static str { server_slack_start_in(lang()) }
 #[allow(unused_variables)]
-pub fn server_slack_started_label_in<T0: std::fmt::Display>(l: Lang, v_num: T0) -> String { match l { Lang::En => ["Z-".to_string(), v_num.to_string(), " started".to_string()].concat(), Lang::De => ["Z-".to_string(), v_num.to_string(), " gestartet".to_string()].concat() } }
+pub fn server_slack_started_label_in<T0: std::fmt::Display>(l: Lang, v_num: T0) -> String { match l { Lang::En => [v_num.to_string(), " started".to_string()].concat(), Lang::De => [v_num.to_string(), " gestartet".to_string()].concat() } }
 pub fn server_slack_started_label<T0: std::fmt::Display>(v_num: T0) -> String { server_slack_started_label_in(lang(), v_num) }
 pub fn server_slack_status_backlog_in(l: Lang) -> &'static str { match l { Lang::En => "Backlog", Lang::De => "Backlog" } }
 pub fn server_slack_status_backlog() -> &'static str { server_slack_status_backlog_in(lang()) }
@@ -12334,7 +12334,7 @@ pub fn server_slack_stuck<T0: std::fmt::Display, T1: std::fmt::Display>(v_by: T0
 pub fn server_slack_suggested_in<T0: std::fmt::Display, T1: std::fmt::Display>(l: Lang, v_by: T0, v_task: T1, v_who: &str) -> String { match l { Lang::En => [match v_who { "none" => ["*Suggested change* for ".to_string(), v_task.to_string()].concat(), _ => ["*Suggested change* from @".to_string(), v_by.to_string(), " for ".to_string(), v_task.to_string()].concat() }].concat(), Lang::De => [match v_who { "none" => ["*Änderungsvorschlag* für ".to_string(), v_task.to_string()].concat(), _ => ["*Änderungsvorschlag* von @".to_string(), v_by.to_string(), " für ".to_string(), v_task.to_string()].concat() }].concat() } }
 pub fn server_slack_suggested<T0: std::fmt::Display, T1: std::fmt::Display>(v_by: T0, v_task: T1, v_who: &str) -> String { server_slack_suggested_in(lang(), v_by, v_task, v_who) }
 #[allow(unused_variables)]
-pub fn server_slack_suggestion_label_in<T0: std::fmt::Display>(l: Lang, v_num: T0) -> String { match l { Lang::En => ["Suggestion for Z-".to_string(), v_num.to_string()].concat(), Lang::De => ["Vorschlag für Z-".to_string(), v_num.to_string()].concat() } }
+pub fn server_slack_suggestion_label_in<T0: std::fmt::Display>(l: Lang, v_num: T0) -> String { match l { Lang::En => ["Suggestion for ".to_string(), v_num.to_string()].concat(), Lang::De => ["Vorschlag für ".to_string(), v_num.to_string()].concat() } }
 pub fn server_slack_suggestion_label<T0: std::fmt::Display>(v_num: T0) -> String { server_slack_suggestion_label_in(lang(), v_num) }
 pub fn server_slack_suggestion_prefix_in(l: Lang) -> &'static str { match l { Lang::En => "Suggestion:", Lang::De => "Vorschlag:" } }
 pub fn server_slack_suggestion_prefix() -> &'static str { server_slack_suggestion_prefix_in(lang()) }
@@ -12377,7 +12377,7 @@ pub fn server_slack_view_full() -> &'static str { server_slack_view_full_in(lang
 pub fn server_slack_waiting_heading_in<T0: std::fmt::Display>(l: Lang, v_count: T0) -> String { match l { Lang::En => ["*Waiting for you (".to_string(), v_count.to_string(), ")*".to_string()].concat(), Lang::De => ["*Wartet auf dich (".to_string(), v_count.to_string(), ")*".to_string()].concat() } }
 pub fn server_slack_waiting_heading<T0: std::fmt::Display>(v_count: T0) -> String { server_slack_waiting_heading_in(lang(), v_count) }
 #[allow(unused_variables)]
-pub fn server_slack_worker_task_in<T0: std::fmt::Display, T1: std::fmt::Display, T2: std::fmt::Display>(l: Lang, v_link: T0, v_task: T1, v_user: T2) -> String { match l { Lang::En => ["<@".to_string(), v_user.to_string(), "> <".to_string(), v_link.to_string(), "|Task Z-".to_string(), v_task.to_string(), ">".to_string()].concat(), Lang::De => ["<@".to_string(), v_user.to_string(), "> <".to_string(), v_link.to_string(), "|Aufgabe Z-".to_string(), v_task.to_string(), ">".to_string()].concat() } }
+pub fn server_slack_worker_task_in<T0: std::fmt::Display, T1: std::fmt::Display, T2: std::fmt::Display>(l: Lang, v_link: T0, v_task: T1, v_user: T2) -> String { match l { Lang::En => ["<@".to_string(), v_user.to_string(), "> <".to_string(), v_link.to_string(), "|Task ".to_string(), v_task.to_string(), ">".to_string()].concat(), Lang::De => ["<@".to_string(), v_user.to_string(), "> <".to_string(), v_link.to_string(), "|Aufgabe ".to_string(), v_task.to_string(), ">".to_string()].concat() } }
 pub fn server_slack_worker_task<T0: std::fmt::Display, T1: std::fmt::Display, T2: std::fmt::Display>(v_link: T0, v_task: T1, v_user: T2) -> String { server_slack_worker_task_in(lang(), v_link, v_task, v_user) }
 pub fn settings_area_in_rail_in(l: Lang) -> &'static str { match l { Lang::En => "It’s now in the sidebar.", Lang::De => "Steht jetzt in der Seitenleiste." } }
 pub fn settings_area_in_rail() -> &'static str { settings_area_in_rail_in(lang()) }

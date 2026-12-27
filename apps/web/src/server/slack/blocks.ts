@@ -19,11 +19,21 @@ export function docUrl(config: SlackConfig, slug: string) {
 }
 
 /** Turns bare task references into Markdown links, leaving existing links alone. */
-export function linkTasks(text: string, config: SlackConfig) {
+export function linkTasks(
+  text: string,
+  config: SlackConfig,
+  refs?: ReadonlyMap<string, { num: number; key: string }>,
+) {
   return text.replace(
-    /(\[[^\]]*\]\([^)]*\))|(?<![\w/[-])Z-(\d{1,9})\b(?!\]|\()/g,
-    (_match, link: string | undefined, num: string | undefined) =>
-      link ? link : `[Z-${num}](${taskUrl(config, Number(num))})`,
+    /(\[[^\]]*\]\([^)]*\)|https?:\/\/[^\s<>]+)|(?<![\p{L}\p{N}_@/#[-])(?:Z|[a-z][a-z0-9]{1,9})-\d{1,10}(?![\p{L}\p{N}_\](-])/giu,
+    (raw, link) => {
+      if (link) return raw;
+      const task = refs?.get(raw.toUpperCase());
+      if (task) return `[${task.key}](${taskUrl(config, task.num)})`;
+      return !refs && /^Z-\d+$/.test(raw)
+        ? `[${raw}](${taskUrl(config, Number(raw.slice(2)))})`
+        : raw;
+    },
   );
 }
 
@@ -39,9 +49,9 @@ export function plainText(markdown: string) {
 
 export function mrkdwnTask(
   config: SlackConfig,
-  task: { num: number; title: string },
+  task: { num: number; title: string; key?: string },
 ) {
-  return `<${taskUrl(config, task.num)}|Z-${task.num}> ${escapeSlack(task.title.replace(/\s+/g, " "))}`;
+  return `<${taskUrl(config, task.num)}|${task.key ?? `Z-${task.num}`}> ${escapeSlack(task.title.replace(/\s+/g, " "))}`;
 }
 
 const button = (
@@ -238,7 +248,7 @@ export function cardBlocks(
           {
             type: "link",
             url: taskUrl(config, card.num),
-            text: `Z-${card.num}`,
+            text: card.key ?? `Z-${card.num}`,
           },
           { type: "text", text: ` ${card.title.replace(/\s+/g, " ")}` },
         ]),
@@ -303,9 +313,13 @@ export function answerBlocks(
   cards: AgentCard[],
   config: SlackConfig,
   language: Language,
+  refs?: ReadonlyMap<string, { num: number; key: string }>,
 ): Block[] {
   return [
-    { type: "markdown", text: linkTasks(answer, config).slice(0, 11_000) },
+    {
+      type: "markdown",
+      text: linkTasks(answer, config, refs).slice(0, 11_000),
+    },
     ...cardBlocks(cards, config, language),
   ];
 }

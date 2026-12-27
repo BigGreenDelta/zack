@@ -7,6 +7,8 @@ import {
   type Language,
   languageOfActor,
   OpError,
+  readFor,
+  referencesIn,
   schema,
 } from "@zack/core";
 import {
@@ -543,11 +545,14 @@ export async function runTurn(
         )
         .onConflictDoNothing();
     await requireSlackDelivery(db);
-    const answer = linkTasks(result.answer, config);
+    const refs = await readFor(db, requester.id, (db) =>
+      referencesIn(db, result.answer),
+    );
+    const answer = linkTasks(result.answer, config, refs);
     const final = {
       channel: payload.channel,
       text: plainText(answer),
-      blocks: answerBlocks(result.answer, result.cards, config, language),
+      blocks: answerBlocks(result.answer, result.cards, config, language, refs),
     };
     const finishReply = async (ts: string) => {
       await requireSlackDelivery(db);
@@ -694,7 +699,7 @@ async function requestText(lookup: Lookup, payload: TurnPayload) {
       .replace(/<@[A-Z0-9]+(?:\|[^>]*)?>/g, apart)
       // A link names a task by where it leads, never by its label.
       .replace(
-        /<(https?:[^>|]+)\|[^>]*z-\d[^>]*>/gi,
+        /<(https?:[^>|]+)\|[^>]*(?:z|[a-z][a-z0-9]{1,9})-\d[^>]*>/gi,
         (token, url: string, at: number, whole: string) =>
           apart(token, at, whole).replace(token, () => `<${url}>`),
       ),
@@ -1027,7 +1032,9 @@ export async function runExtracted(
     await failExtracted(runtime, config, payload, "failed");
     return true;
   }
-  const cards = await sourceCards(db, payload, language);
+  const cards = await readFor(db, payload.requesterId, (db) =>
+    sourceCards(db, payload, language),
+  );
   const text = t(
     language,
     cards.length ? "serverSlack.analysisDone" : "serverSlack.analysisNone",
