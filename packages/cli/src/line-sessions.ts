@@ -7,12 +7,13 @@ import {
   replyData,
 } from "@zack/core/line-ask";
 import type { LinePick } from "@zack/core/line-model";
+import { t } from "@zack/i18n";
 import { AgentFailed, checkAgentFolder } from "./line-agents.ts";
 import {
+  checkTranscript,
   claudeIds,
   sessionId,
   transcript,
-  transcriptMissing,
 } from "./line-history.ts";
 import {
   cancelQuestions,
@@ -22,6 +23,7 @@ import {
   type Place,
   type Session,
 } from "./line-state.ts";
+import { mentionsInbox } from "./line-steps.ts";
 
 type Options = {
   store: LineStore;
@@ -78,7 +80,13 @@ export function lineSessions(options: Options) {
   const offered = new Map<string, Place | undefined>();
 
   async function place(path: string): Promise<Place | undefined> {
-    if (!projects || dirname(path) !== projects || path === base) return;
+    if (
+      !projects ||
+      dirname(path) !== projects ||
+      path === base ||
+      basename(path).startsWith(".")
+    )
+      return;
     try {
       const info = await lstat(path, { bigint: true });
       if (!info.isDirectory() || (await realpath(path)) !== path) return;
@@ -93,7 +101,11 @@ export function lineSessions(options: Options) {
     const list: Place[] = [];
     if (!projects || (await realpath(projects).catch(() => null)) !== projects)
       return list;
-    for (const entry of await readdir(projects, { withFileTypes: true })) {
+    // The way home is still available if the root can no longer be read.
+    const entries = await readdir(projects, { withFileTypes: true }).catch(
+      () => [],
+    );
+    for (const entry of entries) {
       if (
         !entry.isDirectory() ||
         !replyData.folder.safeParse({ name: entry.name }).success
@@ -111,7 +123,7 @@ export function lineSessions(options: Options) {
   function remember(
     session: Session,
     id: string,
-    pick: LinePick = {},
+    pick?: LinePick,
     external = false,
   ) {
     const at = new Date().toISOString();
@@ -122,8 +134,8 @@ export function lineSessions(options: Options) {
       created: old?.created ?? at,
       at,
       ...(external && { terminal: true }),
-      ...(pick.model && { model: pick.model }),
-      ...(pick.effort && { effort: pick.effort }),
+      // A turn without a choice ran with the default.
+      ...(pick && { model: pick.model, effort: pick.effort }),
     };
   }
 
@@ -145,16 +157,10 @@ export function lineSessions(options: Options) {
       codexCreated: codex ? record?.created : undefined,
       count,
       rename: codex ? undefined : rename,
+      named: record?.title,
     });
     if (!item) return;
-    return {
-      ...item,
-      id,
-      ...(codex && {
-        title: (record.title ?? item.title).slice(0, 60),
-        at: record.at,
-      }),
-    };
+    return { ...item, id, ...(codex && { at: record.at }) };
   }
 
   async function list(path: string, ownOnly = false) {
@@ -188,7 +194,19 @@ export function lineSessions(options: Options) {
   }
 
   function assign(thread: string, session: Session) {
-    store.keepTotal(store.session(thread));
+    const previous = store.session(thread);
+    store.keepTotal(previous);
+    if (session.place) {
+      session.homeId = previous.place
+        ? previous.homeId
+        : previous.started
+          ? previous.id
+          : undefined;
+    } else if (session.started) {
+      // An explicit open can move a conversation while its topic is away.
+      for (const [, other] of active())
+        if (other.homeId === session.id) delete other.homeId;
+    }
     cancelQuestions(data, thread || undefined);
     if (thread) data.sessions[prefix + thread] = session;
     else data.session = session;
@@ -214,7 +232,7 @@ export function lineSessions(options: Options) {
       const next = id
         ? { id, started: true, place: selected, total: owns(id)?.total }
         : newSession(selected);
-      if (id && !owns(id)) remember(next, id, {}, true);
+      if (id && !owns(id)) remember(next, id, undefined, true);
       assign(thread, next);
     });
   }
@@ -228,22 +246,46 @@ export function lineSessions(options: Options) {
     if (request.what === "folder" || request.what === "folders") {
       if (!projects) return gone;
       const all = await folders();
-      if (request.what === "folders")
-        return success(
-          pageOf(
-            all.map(({ path: dir }) => ({
-              name: basename(dir),
-              ...(dir === path && { current: true }),
-            })),
-            request.page,
-            20,
-          ),
-        );
+      const label = t(data.language, "listener.ownFolder");
+      let homeName = label;
+      for (let n = 2; all.some((item) => basename(item.path) === homeName); n++)
+        homeName = `${label} (${n})`;
+      if (request.what === "folders") {
+        const items = all.map(({ path: dir }) => ({
+          name: basename(dir),
+          ...(dir === path && { current: true }),
+        }));
+        if (session.place) items.unshift({ name: homeName });
+        return success(pageOf(items, request.page, 20));
+      }
       if (occupied(thread)) return busy;
+      if (session.place && request.name === homeName) {
+        const id = session.homeId;
+        const record = id && owns(id);
+        const back =
+          id &&
+          record &&
+          record.folder === base &&
+          (!record.terminal || terminal) &&
+          owner(id) === undefined
+            ? id
+            : undefined;
+        return (
+          (await change(thread, undefined, back)) ?? success({ name: homeName })
+        );
+      }
       const selected = all.find((item) => basename(item.path) === request.name);
       if (!selected) return gone;
-      const [latest] = await list(selected.path, true);
+      const choices = await list(selected.path, true);
       if (!(await valid(selected))) return gone;
+      // Check ownership after the last await. Two topics can pick together.
+      const latest = choices.find(({ id }) => {
+        const other = owner(id);
+        return (
+          (other === undefined || other === thread) &&
+          !ownerAlive(data.children[id])
+        );
+      });
       return (
         (await change(thread, selected, latest?.id)) ??
         success({ name: request.name })
@@ -260,7 +302,10 @@ export function lineSessions(options: Options) {
       return success({
         folder,
         session: item?.id,
-        title: session.draft ?? item?.title,
+        title:
+          session.draft && mentionsInbox(session.draft)
+            ? session.id
+            : (session.draft ?? item?.title),
         model: record?.model ?? options.defaults?.model,
         effort: record?.effort ?? options.defaults?.effort,
         running: running > 0,
@@ -318,7 +363,7 @@ export function lineSessions(options: Options) {
     if (request.what === "rename") {
       await store.change(() => {
         if (!owns(id))
-          remember({ id, started: true, place: selected }, id, {}, true);
+          remember({ id, started: true, place: selected }, id, undefined, true);
         owns(id).title = request.title;
         if (other !== undefined) delete store.session(other).draft;
       });
@@ -336,27 +381,22 @@ export function lineSessions(options: Options) {
       active().some(([, other]) => other !== session && other.id === session.id)
     )
       throw new AgentFailed("listener.notStarted");
-    if (
-      !(await valid(session.place)) ||
-      (record && record.folder !== folderOf(session)) ||
-      (record?.terminal && !terminal)
-    )
-      throw new AgentFailed("listener.codexLost");
-    if (
-      session.started &&
-      (verify || record?.terminal || session.place) &&
-      !(await lookup(folderOf(session), session.id))
-    ) {
-      if (
+    if (!(await valid(session.place)))
+      throw new AgentFailed("listener.folderGone");
+    if (record && record.folder !== folderOf(session))
+      throw new AgentFailed("listener.folderGone");
+    if (record?.terminal && !terminal)
+      throw new AgentFailed("listener.terminalUnavailable");
+    if (session.started && (verify || record?.terminal || session.place)) {
+      const state =
         record &&
-        (await transcriptMissing(
+        (await checkTranscript(
           folderOf(session),
           session.id,
           codex ? record.created : undefined,
-        ))
-      )
-        return "missing";
-      throw new AgentFailed("listener.codexLost");
+        ));
+      if (state === "missing") return "missing";
+      if (!state) throw new AgentFailed("listener.readFailed");
     }
     // The child may have made the file just before its init was lost.
     if (
@@ -382,6 +422,7 @@ export function lineSessions(options: Options) {
   return {
     ask,
     check,
+    valid,
     remember,
     migrate,
     applyTitle,

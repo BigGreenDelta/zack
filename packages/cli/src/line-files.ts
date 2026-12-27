@@ -70,8 +70,17 @@ export type SpoolFile = {
   expiresAt: string;
 };
 
+export class FileProblem extends Error {
+  constructor(
+    readonly sentence: "line.fileCount" | "line.fileLink" | "line.fileIgnore",
+  ) {
+    super("Cannot use this file.");
+  }
+}
+
 // A filesystem or JSON error may include the path or part of the message.
-function refused(): never {
+function refused(error?: unknown): never {
+  if (error instanceof FileProblem) throw error;
   throw new Error("Cannot use this file.");
 }
 
@@ -153,6 +162,7 @@ function inboxName(raw: string) {
       .split(/[\\/]/)
       .at(-1)
       ?.replace(/[^\p{L}\p{N}_. -]/gu, "_")
+      .replace(/[. ]+$/, "")
       .trim() || "file";
   const bytes = Buffer.from(safe);
   if (bytes.length <= 120) return safe;
@@ -348,6 +358,49 @@ async function checked(
   });
 }
 
+async function linkNew(source: string, target: string) {
+  try {
+    await link(source, target);
+    return true;
+  } catch (error) {
+    const { code = "" } = error as NodeJS.ErrnoException;
+    if (code === "EEXIST") return false;
+    // FAT answers EPERM. A full or read-only disk is a different problem.
+    if (/^(EPERM|ENOTSUP|EOPNOTSUPP|ENOSYS|EXDEV|EMLINK)$/.test(code))
+      throw new FileProblem("line.fileLink");
+    throw error;
+  }
+}
+
+// Git ignores a symlink here. Never follow or replace an existing entry.
+async function ignoreInbox(root: Root, stage: Root) {
+  const name = ".gitignore";
+  let bytes = await checked(root, name, 4096, true);
+  if (!bytes) {
+    // A kill during creation must not leave an empty ignore file.
+    const temp = randomUUID();
+    await writePrivate(stage, temp, "*\n");
+    await inDirectory(stage, async (base) => {
+      const source = join(base, temp);
+      await inDirectory(root, async (dir, handle) => {
+        try {
+          await linkNew(source, join(dir, name));
+        } finally {
+          await unlink(source);
+        }
+        await handle?.sync();
+      });
+    });
+    bytes = await checked(root, name, 4096);
+  }
+  // "!.gitignore" after the "*" only shows the rule file itself.
+  const rule = bytes
+    ?.toString()
+    .split(/\r?\n/)
+    .findLast((line) => line && !/^(#|!\/?\.gitignore$)/.test(line));
+  if (rule !== "*") refused();
+}
+
 async function writePrivate(
   root: Root,
   name: string,
@@ -423,7 +476,8 @@ function selected(bytes: Buffer) {
   const data = JSON.parse(text);
   const tree = parseTree(text);
   const list = Array.isArray(data) ? data : [data];
-  if (list.length < 1 || list.length > 10) refused();
+  if (list.length < 1 || list.length > 10)
+    throw new FileProblem("line.fileCount");
   return list.map((entry, i) => {
     const node = tree?.type === "array" ? tree.children?.[i] : tree;
     if (typeof entry?.path !== "string" || node?.children?.length !== 1)
@@ -531,12 +585,16 @@ export async function openLineFiles(folder: string, home: string) {
         inputs: [],
         images: [],
       };
+      let keptRoot: Root | undefined;
       async function destination(keep: Keep) {
         if (!/^[1-9]\d{0,19}$/.test(keep.telegram)) refused();
-        return childDirectory(
-          await childDirectory(work, ".telegram-inbox"),
-          keep.telegram,
-        );
+        const root = await childDirectory(work, ".telegram-inbox");
+        await ignoreInbox(root, inbox).catch((error) => {
+          if (error instanceof FileProblem) throw error;
+          throw new FileProblem("line.fileIgnore");
+        });
+        keptRoot = root;
+        return childDirectory(root, keep.telegram);
       }
 
       // Stage and sync in the marked turn. Record the inode before publishing
@@ -586,15 +644,9 @@ export async function openLineFiles(folder: string, home: string) {
                     : file,
                 );
                 await checkRoot(root);
-                try {
-                  await link(source, target);
-                } catch (error) {
-                  if (
-                    !original &&
-                    (error as NodeJS.ErrnoException).code === "EEXIST"
-                  )
-                    continue;
-                  throw error;
+                if (!(await linkNew(source, target))) {
+                  if (original) refused();
+                  continue;
                 }
                 await handle?.sync();
                 await checkRoot(root);
@@ -613,12 +665,18 @@ export async function openLineFiles(folder: string, home: string) {
         const saved = keep.saved;
         if (!saved) return false;
         const root = await destination(keep);
-        if (!matches(saved.folder, root.info)) refused();
-        const bytes = await checked(root, saved.name, 20 * mb, true);
-        if (!bytes) return false;
-        const info = await inspect(join(root.path, saved.name));
-        if (!matches(saved.stamp, info) || hash(bytes) !== saved.hash)
-          refused();
+        // The agent may have edited or replaced it, or a kill came before a
+        // free name was found. Leave that file alone and take a new copy.
+        if (!matches(saved.folder, root.info)) return false;
+        let bytes: Buffer | undefined;
+        try {
+          bytes = await checked(root, saved.name, 20 * mb, true);
+          if (!bytes || hash(bytes) !== saved.hash) return false;
+          const info = await inspect(join(root.path, saved.name));
+          if (!matches(saved.stamp, info)) return false;
+        } catch {
+          return false;
+        }
         await add(input, bytes, keep, saved);
         return true;
       }
@@ -766,7 +824,13 @@ export async function openLineFiles(folder: string, home: string) {
         questionPath: `${name}/questions.json`,
         questions: () => readQuestions(turn).catch(refused),
         snapshot: (many = true) => snapshot(many).catch(refused),
-        close: () => clean(name).catch(refused),
+        close: async () => {
+          try {
+            if (keptRoot) await ignoreInbox(keptRoot, inbox).catch(refused);
+          } finally {
+            await clean(name).catch(refused);
+          }
+        },
       };
     } catch {
       await clean(name);

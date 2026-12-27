@@ -1,5 +1,6 @@
 import {
   appendFile,
+  chmod,
   link,
   mkdir,
   mkdtemp,
@@ -15,9 +16,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { listenerAsk, replyData } from "@zack/core/line-ask";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import type { TurnFiles } from "./line-files.ts";
 import { transcript } from "./line-history.ts";
+import { askInstruction, questionPrompts } from "./line-questions.ts";
 import { lineSessions } from "./line-sessions.ts";
-import { LineStore } from "./line-state.ts";
+import { childOwner, type LineMessage, LineStore } from "./line-state.ts";
+import { cutOffNote, plainPrompt } from "./line-text.ts";
 
 let root: string,
   home: string,
@@ -342,4 +346,552 @@ it("only reads Codex rollouts for recorded threads and keeps their names locally
     messages: [{ from: "agent", text: "Done" }],
   });
   expect(await readFile(file, "utf8")).not.toContain("Local");
+});
+
+it("lists a terminal session that went into a subfolder", async () => {
+  const { id } = await conversation(folder, "Look into it", [
+    {
+      type: "assistant",
+      cwd: join(folder, "src"),
+      message: { content: [{ type: "text", text: "Done" }] },
+    },
+  ]);
+  expect(await data("sessions", { page: 0 })).toMatchObject({
+    items: [{ id, title: "Look into it" }],
+  });
+  expect(await data("open", { session: id })).toMatchObject({ id });
+});
+
+it("leaves the conversation of another thread there when a folder is chosen", async () => {
+  await data("folder", { name: "sample", thread: "1" });
+  const { id } = await conversation(project);
+  const session = store.session("1");
+  Object.assign(session, { id, started: true });
+  menu.remember(session, id);
+  await data("folder", { name: "sample", thread: "2" });
+  expect(store.session("1").id).toBe(id);
+  expect(store.session("2").started).toBe(false);
+  await store.freshSession("1");
+  await data("folder", { name: "sample", thread: "2" });
+  expect(store.session("2").id).toBe(id);
+});
+
+it("keeps a name behind much chat and leaves out what the terminal wrote", async () => {
+  const { id, file } = await conversation(
+    folder,
+    "<command-name>/model</command-name>",
+    [{ type: "user", cwd: folder, message: { content: "Real question" } }],
+  );
+  const chat = `\n${JSON.stringify({ type: "assistant", cwd: folder, message: { content: [{ type: "text", text: "x".repeat(90_000) }] } })}\n`;
+  expect(await data("open", { session: id })).toMatchObject({
+    title: "Real question",
+  });
+  expect(await data("history", { session: id, count: 30 })).toEqual({
+    messages: [{ from: "person", text: "Real question" }],
+  });
+  await data("rename", { session: id, title: "First name" });
+  await appendFile(file, chat);
+  await data("rename", { session: id, title: "Named here" });
+  await appendFile(file, chat + chat);
+  expect(await data("status")).toMatchObject({ title: "Named here" });
+  await appendFile(
+    file,
+    '{"type":"custom-title","customTitle":"From the terminal"}\n',
+  );
+  expect(await data("status")).toMatchObject({ title: "From the terminal" });
+});
+
+it("shows the default again and does not call a moved Claude folder a lost conversation", async () => {
+  const { id } = await conversation();
+  const session = store.session();
+  Object.assign(session, { id, started: true });
+  menu.remember(session, id, { model: "large", effort: "high" });
+  menu.remember(session, id, {});
+  expect(JSON.stringify(await data("status"))).not.toContain("large");
+  vi.stubEnv("CLAUDE_CONFIG_DIR", join(root, "elsewhere"));
+  await expect(menu.check(session, true)).rejects.toThrow();
+  expect(session.id).toBe(id);
+});
+
+it("finds a Codex thread from another time zone", async () => {
+  await store.useProgram("Codex");
+  menu = lineSessions(options());
+  vi.stubEnv("CODEX_HOME", root);
+  const when = new Date(Date.now() - 24 * 60 * 60_000);
+  const dir = join(
+    root,
+    "sessions",
+    String(when.getFullYear()),
+    String(when.getMonth() + 1).padStart(2, "0"),
+    String(when.getDate()).padStart(2, "0"),
+  );
+  await mkdir(dir, { recursive: true });
+  const session = store.session();
+  await writeFile(
+    join(dir, `rollout-example-${session.id}.jsonl`),
+    [
+      { type: "session_meta", payload: { id: session.id, cwd: folder } },
+      { type: "event_msg", payload: { type: "user_message", message: "Hi" } },
+    ]
+      .map((row) => JSON.stringify(row))
+      .join("\n"),
+  );
+  menu.remember(session, session.id);
+  session.started = true;
+  expect(await menu.check(session, true)).toBeUndefined();
+});
+
+it("reserves different conversations when two topics choose the same folder together", async () => {
+  await data("folder", { name: "sample" });
+  const ids = [];
+  for (let i = 0; i < 2; i++) {
+    const { id } = await conversation(project);
+    menu.remember(store.session(), id);
+    ids.push(id);
+  }
+  await Promise.all(
+    ["1", "2"].map((thread) => data("folder", { name: "sample", thread })),
+  );
+  expect([store.session("1").id, store.session("2").id].sort()).toEqual(
+    ids.sort(),
+  );
+});
+
+it("refuses an open while either thread is running", async () => {
+  const { id } = await conversation();
+  await data("open", { session: id, thread: "1" });
+  for (const active of ["1", "2"]) {
+    menu = lineSessions({ ...options(), busy: (thread) => thread === active });
+    expect(await ask("open", { session: id, thread: "2" })).toMatchObject({
+      reason: "busy",
+    });
+    expect(store.session("1").id).toBe(id);
+  }
+});
+
+it("keeps an unreadable conversation and tries the same id after access returns", async () => {
+  const { id, file } = await conversation();
+  await data("open", { session: id });
+  const session = store.session();
+  await chmod(file, 0);
+  try {
+    await expect(menu.check(session, true)).rejects.toMatchObject({
+      sentence: "listener.readFailed",
+    });
+    expect(store.session()).toMatchObject({ id, started: true });
+  } finally {
+    await chmod(file, 0o600);
+  }
+  expect(await menu.check(session, true)).toBeUndefined();
+  expect(await data("status")).toMatchObject({ session: id });
+});
+
+it("hides dot folders and rejects a direct choice of one", async () => {
+  await mkdir(join(projects, ".hidden"));
+  expect(await data("folders", { page: 0 })).toMatchObject({
+    items: [{ name: "sample" }],
+  });
+  expect(await ask("folder", { name: ".hidden" })).toMatchObject({
+    reason: "gone",
+  });
+});
+
+it("checks the exact file and original folder under shortened Claude names", async () => {
+  const name = "x".repeat(218);
+  const cwd = join(projects, name);
+  await mkdir(cwd);
+  await data("folder", { name });
+  const prefix = cwd.replace(/[^a-z0-9]/gi, "-").slice(0, 200);
+  const root = join(config, "projects");
+  const dir = join(root, `${prefix}-a1b2c3`);
+  const other = join(root, `${prefix}-d4e5f6`);
+  await mkdir(dir, { recursive: true });
+  await mkdir(other);
+  const id = crypto.randomUUID();
+  const wrong = crypto.randomUUID();
+  const file = join(dir, `${id}.jsonl`);
+  const row = (cwd: string) =>
+    JSON.stringify({ type: "user", cwd, message: { content: "First" } });
+  await writeFile(file, row(cwd));
+  await writeFile(join(other, `${wrong}.jsonl`), row(`${cwd}b`));
+  await writeFile(join(other, `copy-${id}.jsonl`), row(cwd));
+  expect(await data("sessions", { page: 0 })).toMatchObject({
+    total: 1,
+    items: [{ id }],
+  });
+  expect(await ask("open", { session: wrong })).toMatchObject({
+    reason: "gone",
+  });
+  await data("open", { session: id });
+  await data("rename", { title: "Chosen" });
+  expect(await readFile(file, "utf8")).toContain("Chosen");
+  expect(await menu.check(store.session(), true)).toBeUndefined();
+  await unlink(file);
+  expect(await menu.check(store.session(), true)).toBe("missing");
+});
+
+it("does not give up a packed Codex rollout", async () => {
+  await store.useProgram("Codex");
+  menu = lineSessions(options());
+  vi.stubEnv("CODEX_HOME", root);
+  const session = store.session();
+  const date = new Date();
+  const dir = join(
+    root,
+    "sessions",
+    String(date.getFullYear()),
+    String(date.getMonth() + 1).padStart(2, "0"),
+    String(date.getDate()).padStart(2, "0"),
+  );
+  await mkdir(dir, { recursive: true });
+  await writeFile(join(dir, `rollout-example-${session.id}.jsonl.zst`), "");
+  menu.remember(session, session.id);
+  session.started = true;
+  await expect(menu.check(session, true)).rejects.toMatchObject({
+    sentence: "listener.readFailed",
+  });
+});
+
+it("returns each topic and the main chat to their own conversation after a restart", async () => {
+  const name = "Agent's own folder";
+  const main = await conversation();
+  const topic = await conversation();
+  for (const [thread, { id }] of [
+    [undefined, main],
+    ["7", topic],
+  ] as const) {
+    const session = store.session(thread);
+    Object.assign(session, { id, started: true });
+    menu.remember(session, id);
+    await data("folder", { thread, name: "sample" });
+    await store.freshSession(thread);
+  }
+  store = await LineStore.open(home);
+  menu = lineSessions(options());
+  for (const [thread, { id }] of [
+    [undefined, main],
+    ["7", topic],
+  ] as const) {
+    expect(await data("folders", { thread, page: 0 })).toMatchObject({
+      items: [{ name }, { name: "sample", current: true }],
+    });
+    expect(await data("folder", { thread, name })).toEqual({ name });
+    expect(await data("status", { thread })).toMatchObject({
+      session: id,
+      folder: "agent",
+    });
+    expect(await data("folders", { thread, page: 0 })).toMatchObject({
+      items: [{ name: "sample" }],
+    });
+    expect(await ask("folder", { thread, name })).toMatchObject({
+      reason: "gone",
+    });
+  }
+});
+
+it("returns home without taking a conversation explicitly moved to another topic", async () => {
+  const { id } = await conversation();
+  await data("open", { session: id });
+  await data("folder", { name: "sample" });
+  await data("open", { thread: "3", session: id });
+  expect(store.session().homeId).toBeUndefined();
+  // A stale return reference can still be present in older state.
+  store.session().homeId = id;
+  await data("folder", { name: "Agent's own folder" });
+  expect(store.session("3").id).toBe(id);
+  expect(store.session().started).toBe(false);
+  expect(store.session().place).toBeUndefined();
+});
+
+it("keeps the localized home row distinct from real folders and inside the page limit", async () => {
+  store.data.language = "de";
+  const label = "Eigener Ordner des Agenten";
+  await mkdir(join(projects, label));
+  for (let n = 0; n < 18; n++) await mkdir(join(projects, `test${n}`));
+  await data("folder", { name: "sample" });
+  const page = await data("folders", { page: 0 });
+  expect(page).toMatchObject({ pages: 2, page: 0 });
+  expect("items" in page && page.items).toHaveLength(20);
+  expect("items" in page && page.items[0]).toEqual({ name: `${label} (2)` });
+  await data("folder", { name: label });
+  expect(store.session().place?.path).toBe(join(projects, label));
+  await data("folder", { name: `${label} (2)` });
+  expect(store.session().place).toBeUndefined();
+});
+
+it("keeps a conversation that began with a command or a very long message", async () => {
+  const rows = [
+    {
+      type: "assistant",
+      cwd: folder,
+      message: { content: "x".repeat(90_000) },
+    },
+  ];
+  for (const text of [
+    "<command-name>/context</command-name>",
+    "word ".repeat(15_000),
+    "word ".repeat(60_000),
+  ]) {
+    const { id } = await conversation(folder, text, [...rows, ...rows]);
+    const session = store.session();
+    Object.assign(session, { id, started: true });
+    menu.remember(session, id);
+    expect(await menu.check(session, true)).toBeUndefined();
+    expect(await data("status")).toMatchObject({ session: id });
+  }
+});
+
+it("reads the messages Codex stores as completed items, also behind a long start", async () => {
+  await store.useProgram("Codex");
+  menu = lineSessions(options());
+  const session = store.session();
+  const date = new Date();
+  const dir = join(
+    projects,
+    ".codex",
+    "sessions",
+    String(date.getFullYear()),
+    String(date.getMonth() + 1).padStart(2, "0"),
+    String(date.getDate()).padStart(2, "0"),
+  );
+  await mkdir(dir, { recursive: true });
+  const said = (type: string, text: string) => ({
+    type: "event_msg",
+    payload: {
+      type: "item_completed",
+      item: {
+        type,
+        content: [{ type: type === "UserMessage" ? "text" : "Text", text }],
+      },
+    },
+  });
+  const other = (size: number) => ({
+    type: "response_item",
+    payload: { type: "message", content: "x".repeat(size) },
+  });
+  await writeFile(
+    join(dir, `rollout-example-${session.id}.jsonl`),
+    [
+      { type: "session_meta", payload: { id: session.id, cwd: folder } },
+      other(80_000),
+      said("UserMessage", "Question"),
+      said("AgentMessage", "Answer"),
+      other(150_000),
+    ]
+      .map((row) => JSON.stringify(row))
+      .join("\n"),
+  );
+  menu.remember(session, session.id);
+  session.started = true;
+  expect(await menu.check(session, true)).toBeUndefined();
+  expect(await data("status")).toMatchObject({ title: "Question" });
+  expect(await data("history", { session: session.id, count: 5 })).toEqual({
+    messages: [
+      { from: "person", text: "Question" },
+      { from: "agent", text: "Answer" },
+    ],
+  });
+});
+
+it("shows a message without what the listener added to it", async () => {
+  const files: TurnFiles = {
+    inputs: [],
+    images: [],
+    manifest: "turn-1/file.json",
+  };
+  const prompt = `${cutOffNote}\n\n${plainPrompt({ text: "My words" } as LineMessage, files)}\n\n${askInstruction("turn-1/ask.json")}`;
+  const { id } = await conversation(folder, prompt);
+  expect(await data("open", { session: id })).toMatchObject({
+    title: "My words",
+  });
+  expect(await data("history", { session: id, count: 5 })).toEqual({
+    messages: [{ from: "person", text: "My words" }],
+  });
+});
+
+it("leaves only the answers in a prompt with questions, kept files and a converted copy", async () => {
+  const files: TurnFiles = {
+    manifest: "turn-1/send.json",
+    images: [],
+    inputs: [false, true].map((forwarded) => ({
+      forwarded,
+      caption: "private\ncaption",
+      name: "private.pdf",
+      path: ".telegram-inbox/1/private.pdf",
+      markdown: ".telegram-inbox/1/private.md",
+      size: 10,
+      mime: "application/pdf",
+    })),
+  };
+  const file = plainPrompt({ text: "" } as LineMessage, files, false);
+  const answer = plainPrompt({ text: "Tomorrow" } as LineMessage, {
+    ...files,
+    inputs: [],
+  });
+  const { id } = await conversation(folder, file, [
+    {
+      type: "user",
+      message: {
+        content: [
+          "> Which?",
+          file,
+          "> Where?\n> A or B",
+          "B",
+          "> When?",
+          answer,
+        ].join("\n\n"),
+      },
+    },
+  ]);
+  expect(await data("open", { session: id })).toMatchObject({
+    title: "B\n\nTomorrow",
+  });
+  expect(await data("history", { session: id, count: 5 })).toEqual({
+    messages: [{ from: "person", text: "B\n\nTomorrow" }],
+  });
+});
+
+it("reads earlier single-file prompts and keeps later messages in the same turn", async () => {
+  const old = `To attach one file to this answer, write only {"path":"report.pdf"} with the file's relative path to turn-1/send.json. Otherwise leave that manifest absent. Never reuse a previous manifest.`;
+  const end =
+    "This turn folder is deleted after your answer. Keep anything you need elsewhere in your work folder.";
+  const { id } = await conversation(
+    folder,
+    ["First", old, end, "Second", old, end].join("\n\n"),
+  );
+  expect(await data("history", { session: id, count: 5 })).toEqual({
+    messages: [{ from: "person", text: "First\n\nSecond" }],
+  });
+});
+
+it.each(["Claude Code", "Codex"])(
+  "resumes %s with unknown rows but refuses another id or folder",
+  async (program) => {
+    await store.useProgram(program);
+    menu = lineSessions(options());
+    const session = store.session();
+    const { id } = session;
+    const codex = program === "Codex";
+    const date = new Date();
+    const dir = codex
+      ? join(
+          projects,
+          ".codex",
+          "sessions",
+          String(date.getFullYear()),
+          String(date.getMonth() + 1).padStart(2, "0"),
+          String(date.getDate()).padStart(2, "0"),
+        )
+      : directory(folder);
+    await mkdir(dir, { recursive: true });
+    const file = join(dir, codex ? `rollout-test-${id}.jsonl` : `${id}.jsonl`);
+    menu.remember(session, id);
+    session.started = true;
+    const unknown = JSON.stringify({ type: "future", data: ["unknown"] });
+    for (const text of ["", "unfinished", `${unknown}\n${unknown}\n`]) {
+      await writeFile(file, text);
+      expect(await menu.check(session, true)).toBeUndefined();
+      expect(await data("sessions", { page: 0 })).toMatchObject({ total: 0 });
+      expect(await ask("history", { session: id, count: 1 })).toMatchObject({
+        reason: "gone",
+      });
+    }
+    for (const [sessionId, cwd] of [
+      [crypto.randomUUID(), folder],
+      [id, project],
+    ]) {
+      const row = codex
+        ? { type: "session_meta", payload: { id: sessionId, cwd } }
+        : { type: "user", sessionId, cwd };
+      await writeFile(file, JSON.stringify(row));
+      await expect(menu.check(session, true)).rejects.toMatchObject({
+        sentence: "listener.readFailed",
+      });
+    }
+    await unlink(file);
+    expect(await menu.check(session, true)).toBe("missing");
+  },
+);
+
+it("skips a project conversation still in use by a surviving child", async () => {
+  await data("folder", { name: "sample" });
+  const { id } = await conversation(project);
+  menu.remember(store.session(), id);
+  store.data.children[id] = childOwner(process.ppid);
+  await data("folder", { name: "sample", thread: "2" });
+  expect(store.session("2").started).toBe(false);
+  delete store.data.children[id];
+  await data("folder", { name: "sample", thread: "2" });
+  expect(store.session("2").id).toBe(id);
+});
+
+it("never infers the original folder from a message after a gap", async () => {
+  const { id, file } = await conversation();
+  await writeFile(
+    file,
+    JSON.stringify({ type: "user", message: { content: "First" } }),
+  );
+  await truncate(file, 10 * 1024 * 1024);
+  await appendFile(
+    file,
+    `\n${JSON.stringify({ type: "user", cwd: folder, message: { content: "Last" } })}\n`,
+  );
+  expect(await data("sessions", { page: 0 })).toMatchObject({ total: 0 });
+  expect(await ask("history", { session: id, count: 5 })).toMatchObject({
+    reason: "gone",
+  });
+});
+
+it("keeps the conversation when the Codex sessions directory is missing", async () => {
+  await store.useProgram("Codex");
+  menu = lineSessions(options());
+  const session = store.session();
+  session.started = true;
+  menu.remember(session, session.id);
+  await expect(menu.check(session, true)).rejects.toMatchObject({
+    sentence: "listener.readFailed",
+  });
+});
+
+it("offers the way home when the project root cannot be read", async () => {
+  await data("folder", { name: "sample" });
+  await chmod(projects, 0o100);
+  try {
+    expect(await data("folders", { page: 0 })).toMatchObject({
+      items: [{ name: "Agent's own folder" }],
+    });
+    await data("folder", { name: "Agent's own folder" });
+    expect(store.session().place).toBeUndefined();
+  } finally {
+    await chmod(projects, 0o700);
+  }
+});
+
+it("shows the answer without quoted choices even when files are disabled", async () => {
+  const question = {
+    prompt: "When?",
+    options: [{ label: "Now" }, { label: "Later" }],
+  };
+  const prior = { id: "one", text: "", at: "now", replyTo: null, files: [] };
+  const prompts = await questionPrompts(
+    {
+      ref: "one.1",
+      before: [],
+      list: [question, question],
+      replies: [[prior]],
+    },
+    undefined,
+    async () => "Files unavailable.",
+  );
+  const { id } = await conversation(
+    folder,
+    [prompts.at(-1), "Later"].join("\n\n"),
+    [{ type: "user", message: { content: [...prompts, "Now"].join("\n\n") } }],
+  );
+  expect(await data("history", { session: id, count: 5 })).toEqual({
+    messages: [
+      { from: "person", text: "Later" },
+      { from: "person", text: "Now" },
+    ],
+  });
 });

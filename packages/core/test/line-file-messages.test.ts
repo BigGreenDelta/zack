@@ -206,6 +206,8 @@ it("commits an ordered album and publishes one notice after binding, even on con
     events: true,
   });
   expect(page.messages[0].data.chat).toBe("private");
+  const legacy = await forAgent(db, listener, place, options);
+  expect(legacy.messages[0].data).not.toHaveProperty("chat");
   expect(page.messages.map((m) => m.data)).toMatchObject([
     {
       id: dm.id,
@@ -722,6 +724,8 @@ it("binds set sizes to the parent under the link lock and keeps missing names pr
     { set: third.set },
     { text: "Missing private.pdf" },
   ]);
+  for (const { data } of page.messages)
+    expect(data.chat).toEqual({ kind: "private", id: link.chatId });
   const old = await forMember(db, linked, placeOf(link), options);
   expect(old.messages[0].data).not.toHaveProperty("set");
   expect(old.messages[1].data.files).toHaveLength(1);
@@ -738,6 +742,15 @@ it("binds set sizes to the parent under the link lock and keeps missing names pr
   expect(quoted.messages.at(-1)?.data.replyTo?.text).not.toContain(
     "private.pdf",
   );
+  // The person's own chat gets the words it quotes, not the notice.
+  const own = await forAgent(db, listener, place, {
+    ...options,
+    events: true,
+  });
+  expect(own.messages.at(-1)?.data).toMatchObject({
+    chat: "private",
+    replyTo: { id: missing.id, text: "Missing private.pdf" },
+  });
   // Simulate the byte budget already being spent, even after file expiry.
   const [row] = await db
     .select()

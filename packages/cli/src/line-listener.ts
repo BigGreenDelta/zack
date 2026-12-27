@@ -23,6 +23,7 @@ import { type ChoreProgram, runChores } from "./line-chores.ts";
 import { lineEvents } from "./line-events.ts";
 import {
   clearLineSpool,
+  FileProblem,
   type FileTurn,
   type KeptFile,
   openLineFiles,
@@ -678,6 +679,7 @@ export async function runLine(options: LineOptions) {
           questions,
           outgoing.length + 1,
           !!unsafe || !!snapshots,
+          !!agent.ownSetup && parent.chat === "private",
         );
       const last = state.outbox.at(-1);
       if (usage && last?.replyTo === parent.id) last.used = usage.read();
@@ -789,6 +791,7 @@ export async function runLine(options: LineOptions) {
     const privateSession =
       !!session.place ||
       !!data.library[`${data.program}:${session.id}`]?.terminal;
+    const here = canUseProject(head);
     const pending = openQuestion(data, head.thread);
     const accepting =
       followUps &&
@@ -804,7 +807,7 @@ export async function runLine(options: LineOptions) {
       taken: [],
       scoped:
         personal ||
-        privateSession ||
+        (privateSession && here) ||
         native ||
         messages.some(hasFiles) ||
         !!head.context ||
@@ -931,6 +934,12 @@ export async function runLine(options: LineOptions) {
     };
 
     async function run() {
+      if (privateSession && !here)
+        throw new AgentFailed(
+          session.place
+            ? "listener.folderGone"
+            : "listener.terminalUnavailable",
+        );
       while (ownerAlive(data.children[session.id]))
         await sleep(200, undefined, { signal: stop });
       for (const message of messages) {
@@ -940,11 +949,6 @@ export async function runLine(options: LineOptions) {
         if (expired()) return own("line.fileExpired");
         if (!enabled) return own("line.filesOff");
       }
-      if (
-        privateSession &&
-        (!sessionsEnabled || !head.linkId || head.from !== "telegram")
-      )
-        throw new AgentFailed("listener.codexLost");
       const directory = await workFolder(head.thread);
       if (directory && head.questionTurn) {
         const name = head.questionTurn;
@@ -967,10 +971,14 @@ export async function runLine(options: LineOptions) {
               return own("line.fileExpired");
             try {
               await fetchInputs(turn, prior, stop);
-            } catch {
+            } catch (error) {
               // A missing file must not cost the other answers.
               stop.throwIfAborted();
-              return own("line.fileInvalid");
+              return own(
+                error instanceof FileProblem
+                  ? error.sentence
+                  : "line.fileInvalid",
+              );
             }
           })
         : [];
@@ -1008,11 +1016,13 @@ export async function runLine(options: LineOptions) {
       );
       stop.throwIfAborted();
       function restart() {
+        const lost = session.started;
         delete data.children[session.id];
         store.keepTotal(session);
         delete session.total;
         Object.assign(session, newSession(session.place));
-        head.restarted = true;
+        // Nothing was said yet if only the file of a stopped start is there.
+        if (lost) head.restarted = true;
       }
       await store
         .change(() => {
@@ -1113,7 +1123,6 @@ export async function runLine(options: LineOptions) {
         // The file can disappear after the check, or the server may be older.
         if (
           !sessions ||
-          !session.started ||
           !(error instanceof AgentFailed) ||
           error.sentence !== "listener.codexLost"
         )
@@ -1137,10 +1146,13 @@ export async function runLine(options: LineOptions) {
       if (turn && files) {
         try {
           snapshots = await turn.snapshot(sets);
-        } catch {
+        } catch (error) {
           unsafe = true;
-          if (formatted) return own("line.fileUnsafe");
-          return `${result.trim()}\n\n${own("line.fileUnsafe")}`;
+          const notice = own(
+            error instanceof FileProblem ? error.sentence : "line.fileUnsafe",
+          );
+          if (formatted) return notice;
+          return `${result.trim()}\n\n${notice}`;
         }
       }
       log(
@@ -1171,7 +1183,7 @@ export async function runLine(options: LineOptions) {
         text = stale(error.reason) ? "" : own(fileNotice(error.reason));
       } else {
         const sentence =
-          error instanceof AgentFailed
+          error instanceof AgentFailed || error instanceof FileProblem
             ? error.sentence
             : hasFiles(head) && !head.runs
               ? "line.fileInvalid"
@@ -1239,6 +1251,10 @@ export async function runLine(options: LineOptions) {
     }
   }
 
+  /** Words of a project or terminal session only go to the linked chat. */
+  const canUseProject = (head: Queued) =>
+    sessionsEnabled && !!head.linkId && head.from === "telegram";
+
   const inThread = (head: Queued) =>
     data.queue.filter((message) => message.thread === head.thread);
 
@@ -1284,7 +1300,12 @@ export async function runLine(options: LineOptions) {
     finish(messages, own("listener.cutOff"), { resume: true });
 
   async function reset(head: Queued) {
-    await store.freshSession(head.thread);
+    // A folder that cannot be used here must not hold the next conversation.
+    const { place } = store.session(head.thread);
+    await store.freshSession(
+      head.thread,
+      !place || (canUseProject(head) && !!(await sessions?.valid(place))),
+    );
     if (data.queue.includes(head))
       await finish([head], own("listener.newConversation"));
   }
@@ -1322,7 +1343,7 @@ export async function runLine(options: LineOptions) {
         await store.change((state) => {
           state.queue = state.queue.filter((m) => !pieces.includes(m));
           state.done.push(...pieces.map((m) => m.id));
-          enqueueQuestion(state, parent, open.list, 1, true, [
+          enqueueQuestion(state, parent, open.list, 1, true, !!open.private, [
             ...open.replies,
             pieces,
           ]);
@@ -1569,13 +1590,21 @@ export async function runLine(options: LineOptions) {
       : Infinity;
     let failures = 0;
     while (!signal.aborted && data.outbox.includes(part)) {
-      if (!ready) {
+      // An older server refuses the mark and publishes unmarked text in the DM.
+      // Wait for a compatible connection without holding up other threads.
+      if (!ready || (part.private && !sets)) {
         await bells.send.promise;
         continue;
       }
       // Another answer may have joined the outbox while we sent the last one.
       await store.saved();
-      if (!ready || signal.aborted || !data.outbox.includes(part)) continue;
+      if (
+        !ready ||
+        (part.private && !sets) ||
+        signal.aborted ||
+        !data.outbox.includes(part)
+      )
+        continue;
       let notice: Part | undefined;
       let sent: Awaited<ReturnType<typeof deliver>>;
       try {
@@ -1597,7 +1626,12 @@ export async function runLine(options: LineOptions) {
                     uploadUntil - connectedTime(),
                   );
             if (left > 0) {
-              await pause(Math.min(left, timings.slowDown));
+              // A fractional last wait can wake early and send an extra retry.
+              const retryAt =
+                connectedTime() + Math.min(left, timings.slowDown);
+              do {
+                await pause(Math.ceil(retryAt - connectedTime()));
+              } while (ready && !signal.aborted && connectedTime() < retryAt);
               continue;
             }
             reason = "files_unavailable";

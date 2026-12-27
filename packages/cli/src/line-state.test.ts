@@ -2,7 +2,22 @@ import { mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it } from "vitest";
-import { LineStore } from "./line-state.ts";
+import { childOwner, LineStore, ownerAlive } from "./line-state.ts";
+
+it.runIf(process.platform === "linux")(
+  "distinguishes a reused process id from a surviving child",
+  async () => {
+    const owner = childOwner(process.ppid);
+    const stat = await readFile(`/proc/${owner.pid}/stat`, "utf8");
+    expect(owner.startTicks).toMatch(/^\d+$/);
+    expect(owner.startTicks).toBe(
+      stat.replace(/^[\s\S]*\) /, "").split(" ")[19],
+    );
+    expect(ownerAlive(owner)).toBe(true);
+    expect(ownerAlive({ ...owner, startTicks: "-1" })).toBe(false);
+    expect(ownerAlive({ pid: owner.pid, booted: owner.booted })).toBe(true);
+  },
+);
 
 it("keeps the main conversation readable through an upgrade and downgrade", async () => {
   const home = await mkdtemp(join(tmpdir(), "line-"));

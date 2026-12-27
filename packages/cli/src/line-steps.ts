@@ -37,8 +37,11 @@ const assignment =
 const passwordFlag =
   /(\bcurl\b.*?[ \t]-[a-zA-Z]*?[ub]|\b(?:sshpass|mysql(?:dump|admin)?|7z|(?:docker|podman)[ \t]+login)\b.*?[ \t]-p|\bredis-cli\b.*?[ \t]-a|\bopenssl\b.*?[ \t]-k).*/g;
 
+export const mentionsInbox = (text: string) =>
+  text.includes(".telegram-inbox") || /\d{8}-\d{6}-/.test(text);
+
 function preview(text: string, limit = 120, spoken = false) {
-  if (text.includes(".telegram-inbox") || /\d{8}-\d{6}-/.test(text)) return "";
+  if (mentionsInbox(text)) return "";
   const line = text
     .slice(0, 512)
     .trim()

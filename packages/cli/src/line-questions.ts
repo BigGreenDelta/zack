@@ -29,6 +29,7 @@ export function enqueueQuestion(
   list: LineQuestion[],
   number: number,
   scoped: boolean,
+  personal: boolean,
   replies: LineMessage[][] = [],
 ) {
   if (!state.scope || !parent.linkId || state.scope.linkId !== parent.linkId)
@@ -45,7 +46,7 @@ export function enqueueQuestion(
     text: questionText(question),
   };
   if (scoped || hasFiles(parent)) {
-    if (parent.chat === "private") part.private = true;
+    if (personal) part.private = true;
     part.scopedText = part.text;
     part.text = "?";
   }
@@ -53,6 +54,7 @@ export function enqueueQuestion(
   state.scope.questions ??= {};
   state.scope.questions[thread ?? ""] = {
     list,
+    ...(part.private && { private: true }),
     replies,
     ref,
     before: state.queue.filter((m) => m.thread === thread).map((m) => m.id),
@@ -73,16 +75,17 @@ export async function questionPrompts(
     const start = files?.inputs.length ?? 0;
     const error = hasFiles(prior) && (await fetch(prior));
     prompts.push(
-      error ||
-        plainPrompt(
-          {
-            ...prior,
-            replyTo: null,
-            text: pieces.map((p) => p.text).join("\n"),
-          },
-          files && { ...files, inputs: files.inputs.slice(start) },
-          false,
-        ),
+      error
+        ? `[Note from zack line: ${error}]`
+        : plainPrompt(
+            {
+              ...prior,
+              replyTo: null,
+              text: pieces.map((p) => p.text).join("\n"),
+            },
+            files && { ...files, inputs: files.inputs.slice(start) },
+            false,
+          ),
     );
   }
   return prompts;

@@ -21,6 +21,7 @@ import {
   requireSavedSignIn,
 } from "./line-agents.ts";
 import { claudeChores } from "./line-chores.ts";
+import { converterCommand } from "./line-convert.ts";
 import { runLine } from "./line-listener.ts";
 import {
   installLine,
@@ -56,9 +57,14 @@ In each thread, /new starts a new conversation and /stop ends its running answer
   --agent codex    Codex keeps a shell. By default, Codex itself confines the
                    shell to the folder with a beta feature. The listener cannot
                    verify this. Codex needs --allow-broader-permissions.
+                   Even with your settings off, Codex reads global AGENTS.md.
   --own-setup      Use your settings, skills, MCP servers and shell for your
                    linked private Telegram chat only. Off by default. Whoever
-                   controls that account can run commands on this computer.
+                   controls that account or runs the Zack server or its bot
+                   can run commands on this computer. In an untrusted folder,
+                   read-only Codex cannot send files or ask button questions.
+                   A detached Claude shell command such as nohup can keep
+                   running after the answer. Stopping the service ends it.
   --permission-mode <mode>  Override your Claude Code mode with --own-setup.
                    Modes: manual (alias default), acceptEdits, plan, dontAsk, auto,
                    bypassPermissions. Otherwise your settings decide.
@@ -80,6 +86,8 @@ In each thread, /new starts a new conversation and /stop ends its running answer
   --program <path> Where claude or codex is, if it is not found
   --convert <command>  Convert kept documents to Markdown without a shell.
   --no-inbox       Remove received files after the turn instead of keeping them.
+                   Keeping files requires a disk that supports hard links in
+                   the work folder.
   --no-follow-ups  Answer later messages in separate turns with Claude Code.
   --no-chores      Skip background work with Claude Code on this computer.
                    With --agent claude it runs even without Telegram.
@@ -213,6 +221,7 @@ async function prepare(parsed: Parsed) {
     web,
     folder: wanted,
   } = checked(parsed);
+  if (flags.convert) flags.convert = await converterCommand(flags.convert);
   if (flags.exec) {
     await mkdir(wanted, { recursive: true, mode: 0o700 });
     const folder = await realpath(wanted);

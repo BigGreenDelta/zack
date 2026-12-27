@@ -404,6 +404,13 @@ function show(input: RunInput, steps: Step[]) {
 type Row = Record<string, any>;
 
 const claudeFiles = ["Read", "Glob", "Grep", "Edit", "Write"];
+// A closed turn must not leave instructions for a later personal turn.
+const instructionFiles = [
+  "CLAUDE.md",
+  "CLAUDE.local.md",
+  "AGENTS.md",
+  "AGENTS.override.md",
+];
 export function claudeTools(web?: WebServer) {
   // A server for reading pages takes the place of WebFetch; search stays.
   return [...claudeFiles, "WebSearch", ...(web ? [] : ["WebFetch"])];
@@ -424,6 +431,7 @@ export function claudeArgs(
   bridge: { command: string; args: string[] },
   session: { id: string; started: boolean },
   markdown = false,
+  protectInstructions = false,
 ) {
   const { web, model } = options;
   const mcpServers = {
@@ -440,7 +448,14 @@ export function claudeArgs(
           : []),
         "--allowedTools",
         ["mcp__zack", ...(web ? [`mcp__${web.name}`] : [])].join(","),
-        ...(web ? ["--disallowedTools", "WebFetch"] : []),
+        // These wait for something after the answer and hold the turn open.
+        "--disallowedTools",
+        [
+          "Monitor",
+          "ScheduleWakeup",
+          "CronCreate",
+          ...(web ? ["WebFetch"] : []),
+        ].join(","),
       ]
     : [
         "--restricted",
@@ -454,6 +469,12 @@ export function claudeArgs(
         "dontAsk",
         "--tools",
         claudeTools(web).join(","),
+        ...(protectInstructions
+          ? [
+              "--disallowedTools",
+              instructionFiles.map((name) => `Edit(./**/${name})`).join(","),
+            ]
+          : []),
         "--allowedTools",
         [
           "Read(./**)",
@@ -492,7 +513,8 @@ export const claudeEnv = (ownSetup = false) =>
       "ANTHROPIC_BASE_URL",
     ],
     ownSetup
-      ? {}
+      ? // Print mode does not end before its background shells do.
+        { CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: "1" }
       : {
           // Notes and rules it could write for itself are not read again.
           CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1",
@@ -577,6 +599,7 @@ export async function claudeAgent(options: AgentOptions): Promise<LineAgent> {
       bridge,
       input.session,
       input.markdown,
+      options.ownSetup,
     );
     // Disabling slash commands would also remove personal skills.
     const literal = (text: string) =>
@@ -704,14 +727,33 @@ export async function claudeAgent(options: AgentOptions): Promise<LineAgent> {
     });
     await saved;
     if (wrongMode) throw new AgentFailed("listener.permissionMode");
-    if (denied && (ended.code !== 0 || result?.is_error || !input.onDenied))
-      throw new AgentFailed("listener.permissionDenied");
     if (extra.length)
       throw new AgentFailed(
         "listener.moreTools",
         extra.length === 1 && extra[0] === "Bash"
           ? "not allowed: Bash"
           : `not allowed: ${extra.length} unexpected`,
+      );
+    // Auto and plan can return a successful answer with is_error and exit 1
+    // after a denial. Other error results can contain program diagnostics.
+    if (denied && (ended.code !== 0 || result?.is_error || !input.onDenied)) {
+      if (
+        began &&
+        input.onDenied &&
+        (result?.subtype === "success" || result?.is_error === false) &&
+        typeof result.result === "string"
+      )
+        return [...answers, result.result].filter(Boolean).join("\n\n");
+      throw new AgentFailed("listener.permissionDenied");
+    }
+    if (
+      began &&
+      ended.code !== 0 &&
+      result?.is_error === false &&
+      result.result
+    )
+      input.onAnswered?.(
+        [...answers, result.result].filter(Boolean).join("\n\n"),
       );
     // A replay after the result need not have a result of its own.
     if (
@@ -731,7 +773,13 @@ export async function claudeAgent(options: AgentOptions): Promise<LineAgent> {
         .filter(Boolean)
         .join("\n\n");
     const detail = `${ended.stderr}\n${result?.is_error ? (result.result ?? result.errors ?? result.subtype) : ""}`;
-    return { lost: !began && noSession.test(detail), code: ended.code, detail };
+    // An interrupted first start can leave a file before its init event.
+    const lost =
+      !began &&
+      (input.session.started
+        ? noSession.test(detail)
+        : detail.includes(`Session ID ${input.session.id} is already in use`));
+    return { lost, code: ended.code, detail };
   };
   const agent = builtin("Claude Code", async (input) => {
     const answer = await once(input);
@@ -794,6 +842,7 @@ export function codexArgs(
   images: readonly string[] = [],
   markdown = false,
   settings: string[] = [],
+  protectInstructions = false,
 ) {
   const set = (key: string, value: unknown) => [
     "-c",
@@ -803,6 +852,12 @@ export function codexArgs(
     "apps browser_use browser_use_external computer_use in_app_browser hooks " +
     "image_generation multi_agent plugins remote_plugin memories view_image"
   ).split(" ");
+  // Codex accepts read-only exceptions for exact paths, including absent files.
+  const protectedPaths = protectInstructions
+    ? instructionFiles
+        .map((name) => `,${JSON.stringify(join(options.folder, name))}="read"`)
+        .join("")
+    : "";
   return [
     "exec",
     ...(options.ownSetup ? [] : ["--web-search", "live"]),
@@ -827,7 +882,7 @@ export function codexArgs(
           ...set("default_permissions", "line"),
           ...set("permissions.line.extends", ":workspace"),
           "-c",
-          'permissions.line.filesystem={":root"="deny",":minimal"="read",":tmpdir"="deny",":slash_tmp"="deny"}',
+          `permissions.line.filesystem={":root"="deny",":minimal"="read",":tmpdir"="deny",":slash_tmp"="deny"${protectedPaths}}`,
           ...set("permissions.line.network.enabled", false),
           // Its shell gets no API key: by itself Codex would pass them on.
           ...set("shell_environment_policy.inherit", "core"),
@@ -876,6 +931,7 @@ export async function codexAgent(options: AgentOptions): Promise<LineAgent> {
     );
     let answer = "";
     let failed = "";
+    let completed = false;
     let began = false;
     const shown = new Set<string>();
     let saved = Promise.resolve();
@@ -888,6 +944,7 @@ export async function codexAgent(options: AgentOptions): Promise<LineAgent> {
         input.files?.images,
         input.markdown,
         settings,
+        options.ownSetup,
       ),
       {
         cwd: input.cwd ?? options.folder,
@@ -924,7 +981,10 @@ export async function codexAgent(options: AgentOptions): Promise<LineAgent> {
           ) {
             failed = row.error.message || "failed";
             return true;
-          } else if (row.type === "turn.completed") return true;
+          } else if (row.type === "turn.completed") {
+            completed = true;
+            return true;
+          }
           if (!input.onStep) return;
           // Some tools first give their arguments on completion. Show each once.
           const id = row.item?.id;
@@ -943,6 +1003,7 @@ export async function codexAgent(options: AgentOptions): Promise<LineAgent> {
     );
     await saved;
     if (ended.code === 0 && !failed) return answer;
+    if (completed && answer) input.onAnswered?.(answer);
     if (!began && /no rollout found/i.test(ended.stderr))
       throw new AgentFailed(
         "listener.codexLost",
