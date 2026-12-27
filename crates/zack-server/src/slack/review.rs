@@ -1,0 +1,638 @@
+use super::*;
+
+async fn setup() -> Lab {
+    let mut l =
+        Lab::new(&std::env::var("DATABASE_URL").expect("Slack tests require PostgreSQL")).await;
+    Arc::get_mut(&mut l.app).unwrap().config.slack_bot_token = Some(CANARY.into());
+    l.enable().await;
+    l
+}
+fn soon() -> chrono::DateTime<Utc> {
+    Utc::now() + chrono::Duration::minutes(30)
+}
+impl Lab {
+    async fn last(&self) -> Value {
+        self.drain().await;
+        self.fake.lock().unwrap().posts.last().unwrap().1.clone()
+    }
+    async fn pending(&self) {
+        self.sql("UPDATE notification_outbox SET available_at=now(),claim_until=now() WHERE workspace_id=$1 AND status IN ('claimed','pending')").await;
+    }
+    async fn page(&self, path: &str) -> String {
+        let res = self.get(path, &self.cookie).await;
+        String::from_utf8(to_bytes(res.into_body(), 50000).await.unwrap().to_vec()).unwrap()
+    }
+}
+#[tokio::test]
+async fn second_cause_posts() {
+    let l = setup().await;
+    let id = Id::new_v4();
+    l.op(
+        l.b,
+        "issue.create",
+        json!({"id":id,"mode":"commit","fields":{"title":"Deploy","assignee":l.a.actor}}),
+    )
+    .await;
+    l.drain().await;
+    l.op(
+        l.a,
+        "issue.update",
+        json!({"id":id,"expected":"1","patch":{"assignee":l.b.actor}}),
+    )
+    .await;
+    l.drain().await;
+    l.op(
+        l.b,
+        "issue.transition",
+        json!({"id":id,"status":"done","expected":"2"}),
+    )
+    .await;
+    l.drain().await;
+    let f = l.fake.lock().unwrap();
+    assert_eq!(
+        f.posts.iter().filter(|(_, m)| m["channel"] == "DA").count(),
+        2
+    );
+}
+#[tokio::test]
+async fn undo_after_edit() {
+    for status in ["sent", "claimed", "parked"] {
+        let l = setup().await;
+        let id = l.issue(l.b.actor).await;
+        l.drain().await;
+        l.op(
+            l.b,
+            "issue.transition",
+            json!({"id":id,"status":"in_progress","expected":"1"}),
+        )
+        .await;
+        l.drain().await;
+        let event:Id=sqlx::query_scalar("SELECT event_id FROM notification_outbox WHERE workspace_id=$1 AND template_args->>'event'='edit' AND status='sent'").bind(l.ws).fetch_one(&l.db).await.unwrap();
+        if status != "sent" {
+            sqlx::query(
+                "UPDATE notification_outbox SET status=$2,provider_receipt=NULL,
+           claim_until=CASE WHEN $2='claimed' THEN now()+interval '60 seconds' END
+           WHERE workspace_id=$1 AND event_id=$3",
+            )
+            .bind(l.ws)
+            .bind(status)
+            .bind(event)
+            .execute(&l.db)
+            .await
+            .unwrap();
+        }
+        l.op(l.b, "event.undo", json!({"event_id":event})).await;
+        if status == "claimed" {
+            assert!(!tick(&l.app, l.ws).await.unwrap());
+            l.pending().await;
+        }
+        l.drain().await;
+        let fake = l.fake.lock().unwrap();
+        assert!(fake.edits.len() >= 2);
+        assert_eq!(fake.edits.last().unwrap()["ts"], fake.posts[0].1["ts"]);
+    }
+}
+fn open_only(msg: &Value, id: Id) {
+    let buttons = msg["blocks"][1]["elements"].as_array().unwrap();
+    assert_eq!(buttons.len(), 1);
+    assert!(
+        buttons[0]["url"]
+            .as_str()
+            .unwrap()
+            .ends_with(&format!("/approve/{id}"))
+    );
+    assert_eq!(msg["channel"], "DA");
+}
+#[tokio::test]
+async fn release_and_takeover() {
+    let l = setup().await;
+    let id = Id::new_v4();
+    l.op(l.b,"request.handoff",json!({"id":id,"domain":"code","need":"Review","reason":"Imports","success":"A verdict","form":"text","target":l.agent.actor,"deadline":soon()})).await;
+    l.op(l.agent, "request.claim", json!({"id":id,"expected":"1"}))
+        .await;
+    l.drain().await;
+    l.op(
+        l.a,
+        "request.answer",
+        json!({"id":id,"expected":"2","reply":{"type":"approve"}}),
+    )
+    .await;
+    let child = Id::new_v4();
+    l.op(
+        l.agent,
+        "request.takeover",
+        json!({"id":child,"parent":id,"instruction":"Sign in","where":"Console"}),
+    )
+    .await;
+    l.drain().await;
+    let f = l.fake.lock().unwrap();
+    assert_eq!(f.posts.len(), 2);
+    open_only(&f.posts[0].1, id);
+    open_only(&f.posts[1].1, child);
+    assert_eq!(f.edits.len(), 1);
+}
+#[tokio::test]
+async fn key_decision() {
+    let l = setup().await;
+    l.op(l.a,"key.collection",json!({"id":Id::new_v4(),"expected":"0","slug":"deploy","purpose":"Deploys","visible_to":[l.agent.actor],"writers":[],"approvers":[l.a.actor]})).await;
+    l.op(
+        l.a,
+        "key.set",
+        json!({"ref":"deploy/TOKEN","expected":"0","value":"synthetic"}),
+    )
+    .await;
+    let batch=l.op(l.agent,"key.request",json!({"refs":[{"ref":"deploy/TOKEN","version":"1"}],"target":{"actor":l.agent.actor,"connection":l.agent.connection},"minutes":15,"reason":"To deploy"})).await;
+    open_only(
+        &l.last().await,
+        serde_json::from_value(batch["id"].clone()).unwrap(),
+    );
+}
+#[tokio::test]
+async fn crash_paged_history_and_fenced_lease() {
+    let l = setup().await;
+    l.ask().await;
+    let old = claim(&l.app, l.ws).await.unwrap().unwrap();
+    deliver(&l.app, &old).await.unwrap();
+    l.pending().await;
+    l.fake.lock().unwrap().paged = true;
+    l.drain().await;
+    assert_eq!(l.count("status='sent'").await, 1);
+    assert!(deliver(&l.app, &old).await.is_err());
+    assert_eq!(l.fake.lock().unwrap().posts.len(), 1);
+}
+#[tokio::test]
+async fn lookup_error_preserves_post_failure() {
+    let l = setup().await;
+    l.ask().await;
+    l.fake.lock().unwrap().error = 503;
+    l.drain().await;
+    l.pending().await;
+    l.fake.lock().unwrap().fail_lookup = true;
+    l.drain().await;
+    l.pending().await;
+    l.drain().await;
+    assert_eq!(l.fake.lock().unwrap().posts.len(), 1);
+}
+#[tokio::test]
+async fn rotated_connector_retries() {
+    let l = setup().await;
+    l.ask().await;
+    let job = claim(&l.app, l.ws).await.unwrap().unwrap();
+    let row = sqlx::query("SELECT * FROM connectors WHERE workspace_id=$1")
+        .bind(l.ws)
+        .fetch_one(&l.db)
+        .await
+        .unwrap();
+    let bot = token(l.app.core.root.as_ref().unwrap(), &row).unwrap();
+    l.sql("UPDATE connectors SET rev=rev+1 WHERE workspace_id=$1")
+        .await;
+    assert!(matches!(
+        send(&l.app, &job, &row, &bot).await,
+        Err(Retry(..))
+    ));
+}
+#[tokio::test]
+async fn expanded_list_cuts_off_backlog() {
+    let mut l = setup().await;
+    Arc::get_mut(&mut l.app).unwrap().config.slack_delivery = Some(l.a.actor.to_string());
+    start(&l.app).await.unwrap();
+    l.issue(l.b.actor).await;
+    l.ask().await;
+    l.enable().await;
+    l.issue(l.b.actor).await;
+    l.drain().await;
+    assert_eq!(l.fake.lock().unwrap().posts.len(), 2);
+    assert_eq!(l.count("status='skipped'").await, 1);
+}
+#[tokio::test]
+async fn snooze_refreshes_buttons() {
+    let l = setup().await;
+    let id = l.ask().await;
+    let msg = l.last().await;
+    l.op(l.a,"request.answer",json!({"id":id,"expected":"1","reply":{"type":"snooze","until":Utc::now()+chrono::Duration::minutes(10)}})).await;
+    l.drain().await;
+    let edit = l.fake.lock().unwrap().edits[0].clone();
+    assert_eq!(msg["ts"], edit["ts"]);
+    assert_eq!(l.press(&edit, "UA", "2").await.1["status"], "answered");
+}
+#[tokio::test]
+async fn private_redacts_existing_and_queued() {
+    let l = setup().await;
+    l.sql("UPDATE connections SET scopes=ARRAY['private'] WHERE workspace_id=$1")
+        .await;
+    let id = l.issue(l.a.actor).await;
+    for n in 0..3 {
+        l.op(l.agent,"request.ask",json!({"id":Id::new_v4(),"issue":id,"to":l.a.actor,"question":format!("Hidden {n}?"),"options":["Hidden option"],"deadline":soon()})).await;
+        if n < 2 {
+            l.drain().await;
+        }
+    }
+    l.op(
+        l.a,
+        "issue.update",
+        json!({"id":id,"expected":"1","patch":{"scope":"private"}}),
+    )
+    .await;
+    l.drain().await;
+    let f = l.fake.lock().unwrap();
+    assert!(!f.posts[2].1.to_string().contains("Hidden"));
+    for original in &f.posts[..2] {
+        assert!(f.edits.iter().any(|e| e["ts"] == original.1["ts"]
+            && !e.to_string().contains("Hidden")
+            && !e.to_string().contains("zack.answer")));
+    }
+}
+#[tokio::test]
+async fn match_late_member() {
+    let l = setup().await;
+    l.sql("UPDATE actors SET slack_user_id=NULL WHERE workspace_id=$1")
+        .await;
+    l.ask().await;
+    assert_eq!(l.last().await["channel"], "DA");
+}
+#[tokio::test]
+async fn duplicate_and_removed() {
+    let l = setup().await;
+    l.fake.lock().unwrap().duplicate = true;
+    l.sql("UPDATE actors SET slack_user_id=NULL WHERE workspace_id=$1")
+        .await;
+    l.issue(l.b.actor).await;
+    l.drain().await;
+    l.sql("INSERT INTO removed_logins(workspace_id,email) VALUES($1,'a@example.test')")
+        .await;
+    l.ask().await;
+    l.drain().await;
+    assert_eq!(l.count("status='parked'").await, 2);
+    assert!(l.fake.lock().unwrap().posts.is_empty());
+}
+#[tokio::test]
+async fn paused_worker_is_visible() {
+    let l = setup().await;
+    l.ask().await;
+    l.sql("UPDATE notification_outbox SET available_at=now()-interval '2 minutes' WHERE workspace_id=$1").await;
+    let page = l.page("/slack").await;
+    assert!(!page.contains("Direct messages are enabled") && page.contains("Oldest due"));
+    let health: Value = serde_json::from_str(&l.page("/api/health").await).unwrap();
+    let status = &health["meta"]["slack"];
+    assert_eq!(status["running"], false);
+    assert!(status["oldest_due_seconds"].as_i64().unwrap() >= 120);
+}
+#[tokio::test]
+async fn rate_limit_pauses_team() {
+    let l = setup().await;
+    l.ask().await;
+    l.fake.lock().unwrap().error = 429;
+    l.drain().await;
+    l.issue(l.b.actor).await;
+    l.drain().await;
+    assert!(l.fake.lock().unwrap().posts.is_empty());
+}
+#[tokio::test]
+async fn fallback_text() {
+    let l = setup().await;
+    l.ask().await;
+    let msg = l.last().await;
+    assert!(msg["text"].as_str().unwrap().contains("question"));
+    assert!(!msg["text"].as_str().unwrap().contains("Proceed"));
+}
+#[tokio::test]
+async fn reuse_identity() {
+    let l = setup().await;
+    for nonce in ["1", "2"] {
+        l.ask().await;
+        assert_eq!(
+            l.press(&l.last().await, "UA", nonce).await.1["status"],
+            "answered"
+        );
+    }
+    let n:i64=sqlx::query_scalar("SELECT count(*) FROM connections WHERE workspace_id=$1 AND client_id='slack-action' AND revoked_at IS NOT NULL").bind(l.ws).fetch_one(&l.db).await.unwrap();
+    assert_eq!(n, 1);
+}
+#[tokio::test]
+async fn fast_ack() {
+    let l = setup().await;
+    l.ask().await;
+    let msg = l.last().await;
+    l.fake.lock().unwrap().slow = true;
+    let t = Instant::now();
+    assert_eq!(l.press(&msg, "UA", "1").await.0, 200);
+    assert!(t.elapsed() < Duration::from_secs(3));
+    tokio::time::timeout(Duration::from_secs(6), async {
+        while l.count("template_args->>'event'='edit'").await == 0 {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .unwrap();
+}
+#[tokio::test]
+async fn expired_answer() {
+    let l = setup().await;
+    l.ask().await;
+    let msg = l.last().await;
+    l.sql("UPDATE requests SET deadline=now()-interval '1 minute' WHERE workspace_id=$1")
+        .await;
+    let (code, body) = l.press(&msg, "UA", "1").await;
+    assert!(code.is_client_error() || body["status"] == "stale");
+    assert_eq!(l.count("template_args->>'event'='edit'").await, 0);
+}
+#[tokio::test]
+async fn saving_quiet_hours_releases_queue() {
+    let l = setup().await;
+    l.sql("UPDATE actors SET slack_start=(now() AT TIME ZONE 'UTC'-interval '1 hour')::time,slack_end=(now() AT TIME ZONE 'UTC'+interval '1 hour')::time WHERE workspace_id=$1").await;
+    l.ask().await;
+    l.drain().await;
+    assert_eq!(l.count("reason='quiet_hours'").await, 1);
+    let csrf = crate::html::csrf(&l.app, &l.a.connection.to_string(), "/slack");
+    let body = format!("action=save&csrf={csrf}&zone=UTC&start=00%3A00&end=00%3A00");
+    let res = l
+        .router()
+        .oneshot(
+            Request::post("/slack")
+                .header("cookie", &l.cookie)
+                .header("content-type", "application/x-www-form-urlencoded")
+                .body(Body::from(body))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), 303);
+    l.drain().await;
+    assert_eq!(l.fake.lock().unwrap().posts.len(), 1);
+}
+#[tokio::test]
+async fn retention_keeps_live_cards() {
+    let l = setup().await;
+    let id = l.ask().await;
+    l.drain().await;
+    l.op(
+        l.agent,
+        "request.stop",
+        json!({"id":id,"expected":"1","reason":"resolved"}),
+    )
+    .await;
+    l.drain().await;
+    l.ask().await;
+    l.drain().await;
+    l.sql("UPDATE actors SET slack_muted=true WHERE workspace_id=$1")
+        .await;
+    l.ask().await;
+    l.drain().await;
+    l.sql("UPDATE notification_outbox SET available_at=now()-interval '40 days',created_at=now()-interval '40 days' WHERE workspace_id=$1").await;
+    start(&l.app).await.unwrap();
+    assert_eq!(l.count("true").await, 1);
+    assert_eq!(l.count("status='sent'").await, 1);
+}
+#[tokio::test]
+async fn concurrent_activation() {
+    let l = setup().await;
+    activate(&l.app, l.ws, false).await.unwrap();
+    l.ask().await;
+    // Keep an older domain commit open across activation, as a legacy writer
+    // would when it commits a pending row while delivery is being enabled.
+    let mut tx = l.db.begin().await.unwrap();
+    lock(&mut tx, l.ws).await.unwrap();
+    sqlx::query("UPDATE notification_outbox SET status='pending' WHERE workspace_id=$1")
+        .bind(l.ws)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    let activating = start(&l.app);
+    tokio::pin!(activating);
+    assert!(
+        tokio::time::timeout(Duration::from_millis(100), &mut activating)
+            .await
+            .is_err()
+    );
+    tx.commit().await.unwrap();
+    activating.await.unwrap();
+    l.ask().await;
+    l.drain().await;
+    assert_eq!(l.count("status='skipped'").await, 1);
+    assert_eq!(l.count("status='sent'").await, 1);
+    assert_eq!(l.fake.lock().unwrap().posts.len(), 1);
+}
+#[tokio::test]
+async fn worker_survives_panic() {
+    let l = setup().await;
+    l.ask().await;
+    l.app.slack.panic_after_claim.store(true, Ordering::Relaxed);
+    l.issue(l.b.actor).await;
+    let (stop, rx) = watch::channel(false);
+    let worker = tokio::spawn(run(l.app.clone(), rx));
+    tokio::time::timeout(Duration::from_secs(8), async {
+        while l.count("status='sent'").await == 0 {
+            assert!(!worker.is_finished());
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(l.count("status='claimed'").await, 1);
+    l.pending().await;
+    tokio::time::timeout(Duration::from_secs(4), async {
+        while l.count("status='sent'").await < 2 {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .unwrap();
+    stop.send(true).unwrap();
+    worker.await.unwrap();
+    assert_eq!(l.fake.lock().unwrap().posts.len(), 2);
+}
+
+#[tokio::test]
+async fn duplicate_local_email_blocks_delivery() {
+    let l = setup().await;
+    l.sql("UPDATE actors SET verified_email='A@example.test' WHERE workspace_id=$1 AND verified_email='b@example.test'").await;
+    l.ask().await;
+    l.drain().await;
+    assert_eq!(l.count("status='parked'").await, 1);
+    assert!(l.fake.lock().unwrap().posts.is_empty());
+}
+#[tokio::test]
+async fn stale_worker_cannot_commit() {
+    let l = setup().await;
+    l.ask().await;
+    l.fake.lock().unwrap().slow = true;
+    let first = tick(&l.app, l.ws);
+    let takeover = async {
+        while l.count("status='claimed'").await == 0 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        l.pending().await;
+        l.fake.lock().unwrap().slow = false;
+        l.drain().await;
+    };
+    let (result, ()) = tokio::time::timeout(Duration::from_secs(10), async {
+        tokio::join!(first, takeover)
+    })
+    .await
+    .unwrap();
+    result.unwrap();
+    assert_eq!(l.count("status='sent' AND attempts=2").await, 1);
+    assert_eq!(l.fake.lock().unwrap().posts.len(), 1);
+}
+#[tokio::test]
+async fn crash_lookup_failure_never_authorizes_a_second_post() {
+    let l = setup().await;
+    l.ask().await;
+    let job = claim(&l.app, l.ws).await.unwrap().unwrap();
+    deliver(&l.app, &job).await.unwrap();
+    l.pending().await;
+    l.fake.lock().unwrap().fail_lookup = true;
+    l.drain().await;
+    l.pending().await;
+    l.drain().await;
+    assert_eq!(l.count("status='sent'").await, 1);
+    assert_eq!(l.fake.lock().unwrap().posts.len(), 1);
+}
+
+#[tokio::test]
+async fn measure_completion_at_200k() {
+    use sqlx::Acquire;
+    let l = setup().await;
+    activate(&l.app, l.ws, false).await.unwrap();
+    let id = l.issue(l.b.actor).await;
+    let mut tx = l.db.begin().await.unwrap();
+    sqlx::query("INSERT INTO audit_events(workspace_id,actor_id,sync_seq,op,subjects,safe_changes)
+  SELECT $1,$2,n+1000,'issue.update',array[$3::text],'[{\"field\":\"title\",\"after\":\"synthetic\"}]'
+  FROM generate_series(1,200000) n").bind(l.ws).bind(l.a.actor).bind(format!("issue:{id}")).execute(&mut *tx).await.unwrap();
+    sqlx::query("ANALYZE audit_events")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    sqlx::query("SET LOCAL ROLE zack_runtime")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    crate::set_scope(&mut tx, l.ws, l.b.actor).await.unwrap();
+    assert!(
+        sqlx::query_scalar::<_, bool>("SELECT row_security_active('audit_events')")
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap()
+    );
+    let mut times = vec![];
+    for _ in 0..25 {
+        let mut sub = tx.begin().await.unwrap();
+        let t = Instant::now();
+        lock(&mut sub, l.ws).await.unwrap();
+        let input = zack_proto::IssueTransitionInput {
+            id,
+            expected: zack_proto::Rev::from(1),
+            status: zack_proto::Status::Done,
+            evidence: None,
+        };
+        zack_core::issues::issue_transition(
+            &mut sub,
+            zack_core::Call {
+                core: &l.app.core,
+                auth: l.b,
+                idempotency_key: None,
+            },
+            input,
+        )
+        .await
+        .unwrap();
+        times.push(t.elapsed());
+        sub.rollback().await.unwrap();
+    }
+    tx.rollback().await.unwrap();
+    times.sort();
+    println!(
+        "runtime RLS, Slack disabled, 200k synthetic events, workspace lock through issue_transition: {times:?} p95 {:?}",
+        times[23]
+    );
+}
+
+#[tokio::test]
+async fn failed_start_retries_and_reports_recovery() {
+    let mut l = Lab::new(&std::env::var("DATABASE_URL").unwrap()).await;
+    let config = &mut Arc::get_mut(&mut l.app).unwrap().config;
+    config.slack_bot_token = Some(CANARY.into());
+    config.slack_delivery = Some("all".into());
+    l.fake.lock().unwrap().fail_start = true;
+    let (stop, rx) = watch::channel(false);
+    let worker = tokio::spawn(run(l.app.clone(), rx));
+    let start = Instant::now();
+    tokio::time::timeout(Duration::from_secs(45), async {
+        loop {
+            let installed: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT FROM connectors WHERE workspace_id=$1 AND enabled)",
+            )
+            .bind(l.ws)
+            .fetch_one(&l.db)
+            .await
+            .unwrap();
+            if installed {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .unwrap();
+    println!(
+        "recovered after first auth failure in {:?}",
+        start.elapsed()
+    );
+    l.ask().await;
+    tokio::time::timeout(Duration::from_secs(4), async {
+        while l.count("status='sent'").await == 0 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let health: Value = serde_json::from_str(&l.page("/api/health").await).unwrap();
+    assert_eq!(health["meta"]["slack"]["running"], true);
+    stop.send(true).unwrap();
+    worker.await.unwrap();
+    let health: Value = serde_json::from_str(&l.page("/api/health").await).unwrap();
+    assert_eq!(health["meta"]["slack"]["running"], false);
+}
+
+#[tokio::test]
+async fn berlin_quiet_nights_follow_both_clock_changes() {
+    let l = setup().await;
+    l.sql("UPDATE actors SET slack_zone='Europe/Berlin',slack_start='22:00',slack_end='07:00' WHERE workspace_id=$1").await;
+    for (at, hours) in [("2026-03-28T21:00:00Z", 8), ("2026-10-24T20:00:00Z", 10)] {
+        let at = at.parse::<chrono::DateTime<Utc>>().unwrap();
+        let row = sqlx::query(PERSON)
+            .bind(l.ws)
+            .bind(l.a.actor)
+            .bind(at)
+            .fetch_one(&l.db)
+            .await
+            .unwrap();
+        assert_eq!(quiet_delay(&row), Some(hours * 3600));
+        let end = sqlx::query(PERSON)
+            .bind(l.ws)
+            .bind(l.a.actor)
+            .bind(at + chrono::Duration::hours(hours))
+            .fetch_one(&l.db)
+            .await
+            .unwrap();
+        assert_eq!(quiet_delay(&end), None);
+    }
+}
+#[tokio::test]
+async fn durable_tap_recovery() {
+    let l = setup().await;
+    l.ask().await;
+    let msg = l.last().await;
+    l.fake.lock().unwrap().fail_member = true;
+    assert_eq!(l.press(&msg, "UA", "1").await.0, 503);
+    l.sql("UPDATE connector_deliveries SET received_at=now()-interval '1 minute' WHERE workspace_id=$1").await;
+    let (a, b) = tokio::join!(
+        crate::webhooks::recover_answer(&l.app, l.ws),
+        crate::webhooks::recover_answer(&l.app, l.ws)
+    );
+    a.unwrap();
+    b.unwrap();
+    assert_eq!(l.count("template_args->>'event'='edit'").await, 1);
+    assert_eq!(l.press(&msg, "UA", "1").await.1["status"], "duplicate");
+}

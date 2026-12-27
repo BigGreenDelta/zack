@@ -23,6 +23,12 @@ struct Fake {
     error: u16,
     revoked: bool,
     deleted: bool,
+    paged: bool,
+    fail_lookup: bool,
+    duplicate: bool,
+    slow: bool,
+    fail_member: bool,
+    fail_start: bool,
 }
 fn user(uid: &str, deleted: bool) -> Value {
     json!({"id":uid,"team_id":"T1","is_bot":false,"deleted":deleted,"profile":{"email":if uid=="UA"{"a@example.test"}else{"b@example.test"}}})
@@ -33,22 +39,40 @@ async fn fake(
     Query(q): Query<Value>,
     body: Bytes,
 ) -> Response {
+    if method == "users.info" && fake.lock().unwrap().slow {
+        tokio::time::sleep(Duration::from_millis(3200)).await;
+    }
     let mut f = fake.lock().unwrap();
     let mut args: Value = serde_json::from_slice(&body).unwrap_or_default();
     let data = match method.as_str() {
         "oauth.v2.access" => {
             json!({"ok":true,"access_token":CANARY,"scope":SCOPES,"team":{"id":"T1"}})
         }
+        "auth.test" if std::mem::take(&mut f.fail_start) => {
+            return StatusCode::SERVICE_UNAVAILABLE.into_response();
+        }
         "auth.test" => json!({"ok":true,"team_id":"T1","bot_id":"B1"}),
         "auth.revoke" => {
             f.revoked = true;
             json!({"ok":true,"revoked":true})
         }
+        "users.list" if f.duplicate => {
+            json!({"ok":true,"members":[user("UB",false),user("UC",false)]})
+        }
         "users.list" => json!({"ok":true,"members":[user("UA",false),user("UB",false)]}),
+        "users.info" if std::mem::take(&mut f.fail_member) => {
+            return StatusCode::SERVICE_UNAVAILABLE.into_response();
+        }
         "users.info" if f.revoked => json!({"ok":false,"error":"token_revoked"}),
         "users.info" => json!({"ok":true,"user":user(q["user"].as_str().unwrap(),f.deleted)}),
         "conversations.open" => {
             json!({"ok":true,"channel":{"id":if args["users"]=="UA"{"DA"}else{"DB"}}})
+        }
+        "conversations.history" if std::mem::take(&mut f.fail_lookup) => {
+            return StatusCode::SERVICE_UNAVAILABLE.into_response();
+        }
+        "conversations.history" if f.paged && (q["oldest"].is_null() || q["cursor"] != "next") => {
+            json!({"ok":true,"has_more":true,"messages":vec![json!({"bot_id":"other"});100],"response_metadata":{"next_cursor":"next"}})
         }
         "conversations.history" => {
             json!({"ok":true,"has_more":false,"messages":f.posts.iter().filter(|(_,m)|m["channel"]==q["channel"]).map(|(_,m)|m).collect::<Vec<_>>()})
@@ -177,7 +201,9 @@ impl Lab {
         }
     }
     fn router(&self) -> Router {
-        webhooks::routes().with_state(self.app.clone())
+        webhooks::routes()
+            .merge(crate::health::routes())
+            .with_state(self.app.clone())
     }
     async fn get(&self, url: &str, cookie: &str) -> Response {
         self.router()
@@ -322,9 +348,7 @@ impl Lab {
 
 #[tokio::test]
 async fn oauth_cutover_blocker_and_one_tap_answer() {
-    let Ok(url) = std::env::var("DATABASE_URL") else {
-        return;
-    };
+    let url = std::env::var("DATABASE_URL").expect("Slack tests require PostgreSQL");
     let mut l = Lab::new(&url).await;
     l.install().await;
     assert_eq!(start(&l.app).await.unwrap(), None);
@@ -452,9 +476,7 @@ async fn oauth_cutover_blocker_and_one_tap_answer() {
 
 #[tokio::test]
 async fn environment_restart_retry_and_revocation() {
-    let Ok(url) = std::env::var("DATABASE_URL") else {
-        return;
-    };
+    let url = std::env::var("DATABASE_URL").expect("Slack tests require PostgreSQL");
     let mut l = Lab::new(&url).await;
     Arc::get_mut(&mut l.app).unwrap().config.slack_bot_token = Some(CANARY.into());
     l.enable().await;
@@ -479,6 +501,8 @@ async fn environment_restart_retry_and_revocation() {
         assert_eq!(l.count("status='pending' AND available_at>now()").await, 1);
         if failure == 429 {
             assert_eq!(l.count("available_at>now()+interval '60 seconds'").await, 1);
+            l.sql("UPDATE connectors SET slack_retry_at=now() WHERE workspace_id=$1")
+                .await;
         }
         l.sql("UPDATE notification_outbox SET available_at=now() WHERE workspace_id=$1")
             .await;
@@ -512,9 +536,7 @@ async fn environment_restart_retry_and_revocation() {
 
 #[tokio::test]
 async fn restricted_rollout_quiet_hours_and_private_cards() {
-    let Ok(url) = std::env::var("DATABASE_URL") else {
-        return;
-    };
+    let url = std::env::var("DATABASE_URL").expect("Slack tests require PostgreSQL");
     let mut l = Lab::new(&url).await;
     l.install().await;
     Arc::get_mut(&mut l.app).unwrap().config.slack_delivery = Some(l.a.actor.to_string());
@@ -600,9 +622,7 @@ async fn restricted_rollout_quiet_hours_and_private_cards() {
 
 #[tokio::test]
 async fn incomplete_history_root_rotation_and_signed_uninstall() {
-    let Ok(url) = std::env::var("DATABASE_URL") else {
-        return;
-    };
+    let url = std::env::var("DATABASE_URL").expect("Slack tests require PostgreSQL");
     let mut l = Lab::new(&url).await;
     l.install().await;
     l.enable().await;
@@ -677,3 +697,6 @@ async fn incomplete_history_root_rotation_and_signed_uninstall() {
         assert!(!leaked, "credential in {table}");
     }
 }
+
+#[path = "review.rs"]
+mod review;
