@@ -754,13 +754,18 @@ export async function runLine(options: LineOptions) {
   const cutOff = (messages: Queued[]) =>
     finish(messages, own("listener.cutOff"), { resume: true });
 
+  async function reset(head: Queued) {
+    await store.freshSession(head.thread);
+    if (data.queue.includes(head))
+      await finish([head], own("listener.newConversation"));
+  }
+
   async function work(head: Queued) {
     if (hasFiles(head)) {
       if (head.runs >= 3) await cutOff([head]);
       else await answer([head]);
       return;
     }
-    const command = lineCommandIn(head.text);
     if (isOld(head)) {
       await pause(timings.gather);
       const queue = inThread(head);
@@ -782,10 +787,6 @@ export async function runLine(options: LineOptions) {
           state.queue = state.queue.filter((m) => !old.includes(m));
           state.done.push(...old.map((m) => m.id));
         });
-    } else if (command === "new") {
-      await store.freshSession(head.thread);
-      if (!data.queue.includes(head)) return;
-      await finish([head], own("listener.newConversation"));
     } else {
       const pieces = await withPieces(head);
       // Stopped, by the person or the computer, while this waited.
@@ -799,6 +800,7 @@ export async function runLine(options: LineOptions) {
     // Keep the slot through gathering and child cleanup, even after Stop.
     const busy = new Map<string, Promise<void>>();
     const parallel = workspace ? (options.parallel ?? 3) : 1;
+    let occupied = 0;
     try {
       while (!signal.aborted) {
         if (ready) {
@@ -809,10 +811,16 @@ export async function runLine(options: LineOptions) {
             if (seen.has(key)) continue;
             seen.add(key);
             if (!head.confirmed) continue;
-            if (busy.size < parallel) {
-              const task = work(head)
+            const fresh =
+              !hasFiles(head) &&
+              !isOld(head) &&
+              lineCommandIn(head.text) === "new";
+            if (fresh || occupied < parallel) {
+              if (!fresh) occupied++;
+              const task = (fresh ? reset(head) : work(head))
                 .catch(fail)
                 .finally(() => {
+                  if (!fresh) occupied--;
                   busy.delete(key);
                   ring("work");
                 });

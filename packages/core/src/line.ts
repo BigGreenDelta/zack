@@ -184,7 +184,7 @@ type Open = {
 /** Open streams on this server: one per agent, one bot. */
 export const lineOpen: {
   bot?: Open & { forward?: Forward };
-  agents: Map<string, Open & { feed?: AgentFeed }>;
+  agents: Map<string, Open & { feed?: AgentFeed; threads?: boolean }>;
   /** Agents that were connected since the start of this server. */
   returned: Set<string>;
   /** Last disconnect by agent id or "bot". Zero for a text-only peer. */
@@ -1031,6 +1031,7 @@ export function taken(
   { agent, person }: Listener,
   id: string,
 ) {
+  const threads = lineOpen.agents.get(agent.id)?.threads;
   return inTurn(`taken:${agent.id}`, async () => {
     const message = await messageById(ctx.db, id);
     const [row] = await ctx.db
@@ -1052,7 +1053,11 @@ export function taken(
     await ctx.db.execute(
       sql`update ${ours.lineAgent} set place_at = m.created_at, place_id = m.id from relay_message m where ${ours.lineAgent.agentId} = ${agent.id} and m.id = ${id} and ${beyond(ours.lineAgent)}`,
     );
-    for (const one of covered) tell(ctx.bus, "line.taken", person.id, one.id);
+    for (const one of covered) {
+      // A confirmation from an older listener can pass a skipped topic.
+      if (!threads && one.id !== id && telegramThread(one)) continue;
+      tell(ctx.bus, "line.taken", person.id, one.id);
+    }
   });
 }
 

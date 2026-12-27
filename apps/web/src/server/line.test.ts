@@ -1432,6 +1432,23 @@ it("takes the thread from the original DM even with storage off", async () => {
   });
 });
 
+it("does not announce skipped topics as taken by an older listener", async () => {
+  await connect("mia", miasChat);
+  const desk = await liveDesk();
+  const stream = await liveBot();
+  await ask();
+  await desk.until(() => desk.texts().length === 1);
+  const main = await ask("43", null);
+  const older = await agentStream(
+    "desk",
+    `instance=${instance}&files=1&events=1`,
+  );
+  await older.until(() => older.of("message").some((m) => m.id === main));
+  await post(tokens.desk, "agent/taken", { id: main });
+  await stream.until(() => stream.of("taken").some((m) => m.id === main));
+  expect(stream.of("taken").map((m) => m.id)).toEqual([main]);
+});
+
 it("keeps an unconfirmed topic out of an older listener on replay", async () => {
   await connect("mia", miasChat);
   const desk = await liveDesk();

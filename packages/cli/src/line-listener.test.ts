@@ -1683,6 +1683,21 @@ it("fills free places in arrival order and announces each wait once across resta
   expect(refs().filter((ref) => ref.endsWith(".waiting"))).toHaveLength(2);
 });
 
+it("resets a free thread even when all program slots are taken", async () => {
+  door.events = true;
+  door.files = "off";
+  reply = forever;
+  telegram("Busy", { thread: "1" });
+  const line = await start({ folder, parallel: 1 });
+  await until(() => runs.length === 1);
+  const previous = line.store.data.session.id;
+  const reset = telegram("/new");
+  await until(() => door.answers.some((part) => part.replyTo === reset));
+  expect(line.store.data.session.id).not.toBe(previous);
+  expect(runs).toHaveLength(1);
+  expect(runs[0].signal.aborted).toBe(false);
+});
+
 it("limits typed /stop and a waiting /new to their own thread", async () => {
   door.events = true;
   door.files = "off";

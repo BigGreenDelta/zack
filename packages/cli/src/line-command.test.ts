@@ -199,6 +199,7 @@ it.runIf(process.platform === "linux")(
     expect(unit).toContain(`"--program=${join(home, "bin", "claude")}"`);
     expect(unit).toContain('"--no-chores"');
     expect(unit).toContain('"--parallel=8"');
+    expect(unit).toContain("KillMode=control-group");
     expect(unit).toContain(`"PATH=${join(home, "bin")}:`);
     expect(unit).not.toContain(door.token);
     expect(await readFile(calls, "utf8")).toBe(

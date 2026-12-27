@@ -313,6 +313,8 @@ it("asks both programs for Markdown only on a formatted line", () => {
       expect(args.join(" ")).toContain(
         markdown ? "normal Markdown" : "plain text without Markdown",
       );
+      expect(args.join(" ")).toContain("leave other turn folders alone");
+      expect(args.join(" ")).toContain("read files again before editing");
     }
   }
 });
