@@ -196,6 +196,10 @@ export function AgentList({ requested }: { requested: boolean }) {
               <Connections
                 rows={connections.filter((row) => row.agent === agent.handle)}
                 own={agent.ownerId === me.id}
+                hasSettings={
+                  owner?.id === me.id ||
+                  (!agent.disabledAt && me.kind === "human")
+                }
               />
             )}
             <AgentProjects agent={agent.handle} />
