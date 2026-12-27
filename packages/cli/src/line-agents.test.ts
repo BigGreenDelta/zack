@@ -491,7 +491,7 @@ it.each(["Claude", "Codex"])(
       expect(images).toEqual([inputs[0].path, inputs[3].path]);
       const result = chat.say(prompt, undefined, turn.files);
       if (run === "diagnostic") {
-        await expect(result).rejects.toMatchObject({ detail: "" });
+        await expect(result).rejects.toMatchObject({ detail: "exit 1" });
         await turn.close();
         continue;
       }
@@ -617,6 +617,27 @@ it("keeps safe failure details with progress enabled", async () => {
       [{ type: "turn.failed", error: { message: "limit reached" } }],
       options,
     ),
+  ).rejects.toMatchObject({ detail: "exit 0: limit reached" });
+});
+
+it("recognizes sign-in and usage diagnostics without copying their text", async () => {
+  await expect(
+    replay(claudeAgent, [
+      init,
+      {
+        type: "result",
+        is_error: true,
+        result: "Not logged in. Please run /login for private input",
+      },
+    ]),
+  ).rejects.toMatchObject({ detail: "exit 0: Not signed in" });
+  await expect(
+    replay(codexAgent, [
+      {
+        type: "turn.failed",
+        error: { message: "429: usage limit for private input" },
+      },
+    ]),
   ).rejects.toMatchObject({ detail: "exit 0: limit reached" });
 });
 

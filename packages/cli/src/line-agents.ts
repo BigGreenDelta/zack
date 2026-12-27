@@ -44,6 +44,14 @@ export class AgentFailed extends Error {
   ) {
     super(t("en", sentence));
   }
+
+  get logDetail() {
+    return /^(?:exit (?:\d+|null)(?:: (?:Not signed in|limit reached))?|not allowed: (?:Bash|\d+ unexpected)|more than \d+ characters|Codex does not know the conversation)$/.test(
+      this.detail,
+    )
+      ? `: ${this.detail}`
+      : "";
+  }
 }
 
 export type WebServer = { name: string; url: string };
@@ -392,12 +400,16 @@ export function unexpectedTools(row: Row, web?: WebServer): string[] {
 
 const noSession = /no conversation found|already in use/i;
 
+export const limitReached =
+  /rate[_ -]?limit|usage limit|limit reached|hit your .*limit|out of .*usage|\b429\b/i;
+export const signedOut =
+  /authentication[_ -](failed|error)|not (signed|logged) in|signed out|invalid api key|\/login\b|\b401\b/i;
+
 // Other program output can quote the conversation.
 function failureDetail(code: number | null, output: string) {
-  const reason = output.trim();
-  return /^(?:not signed in|limit reached)$/i.test(reason)
-    ? `exit ${code}: ${reason}`
-    : `exit ${code}`;
+  if (limitReached.test(output)) return `exit ${code}: limit reached`;
+  if (signedOut.test(output)) return `exit ${code}: Not signed in`;
+  return `exit ${code}`;
 }
 
 // Program diagnostics can quote the attachment, its name or the prompt.
@@ -408,10 +420,8 @@ function builtin(name: string, run: LineAgent["run"]): LineAgent {
       try {
         return await run(input);
       } catch (error) {
-        if (!input.files) throw error;
-        throw new AgentFailed(
-          error instanceof AgentFailed ? error.sentence : "listener.notStarted",
-        );
+        if (!input.files || error instanceof AgentFailed) throw error;
+        throw new AgentFailed("listener.notStarted");
       }
     },
   };

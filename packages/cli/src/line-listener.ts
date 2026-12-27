@@ -697,7 +697,10 @@ export async function runLine(options: LineOptions) {
         text = own(sentence);
         resume = sentence === "listener.cutOff";
         // Program diagnostics can quote a prompt or a step.
-        if (!stop.aborted) log(`failed (${sentence})`);
+        if (!stop.aborted) {
+          const detail = error instanceof AgentFailed ? error.logDetail : "";
+          log(`failed (${sentence})${detail}`);
+        }
       }
     } finally {
       // A refusal during cleanup must not lose the answer or run it again.
@@ -962,12 +965,12 @@ export async function runLine(options: LineOptions) {
           reason = error.reason;
           if (reason === "slow_down") {
             // A server restart can renew its window. Bound our own wait too.
-            if (part.file) waitUntil ??= Date.now() + timings.fileWait;
+            if (part.file) waitUntil ??= connectedTime() + timings.fileWait;
             const left =
               waitUntil === undefined
                 ? Infinity
                 : Math.min(
-                    waitUntil - Date.now(),
+                    waitUntil - connectedTime(),
                     uploadUntil - connectedTime(),
                   );
             if (left > 0) {

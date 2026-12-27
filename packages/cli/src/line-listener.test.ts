@@ -1147,6 +1147,31 @@ it("retries a file after the server was away longer than the upload limit", asyn
   expect(await spool()).toEqual([]);
 });
 
+it("does not charge offline time to a slow_down wait", async () => {
+  door.files = "on";
+  door.broken.push(
+    { path: "files/answer", how: "slow_down" },
+    { path: "files/answer", how: "slow_down" },
+  );
+  telegram("Attach");
+  reply = attach;
+  const line = await start({
+    folder,
+    timings: { fileWait: 10_000, slowDown: 200 },
+  });
+  await until(() => calls("files/answer").length === 1);
+  door.away = 503;
+  door.drop();
+  await until(() => calls("stream").length >= 2);
+  const now = Date.now;
+  const clock = vi.spyOn(Date, "now").mockImplementation(() => now() + 11_000);
+  onTestFinished(() => clock.mockRestore());
+  door.away = undefined;
+  await until(() => door.answers.length && !line.store.data.outbox.length);
+  expect(door.uploads).toEqual([fileContents]);
+  expect(calls("files/answer")).toHaveLength(3);
+});
+
 it("keeps time spent on the file before a reconnect", async () => {
   door.files = "on";
   door.broken.push(
@@ -1224,6 +1249,21 @@ it.each([
   await until(() => door.answers.length === 2);
   expect(line.log.filter((entry) => entry === failure)).toHaveLength(2);
   expect(line.log.join()).not.toContain("private");
+});
+
+it("logs a fixed program failure reason without putting it in the answer", async () => {
+  door.files = "on";
+  reply = () => {
+    throw new AgentFailed("listener.claudeFailed", "exit 1: Not signed in");
+  };
+  album();
+  const line = await start({ folder });
+  await until(() => door.answers.length === 1);
+  expect(line.log).toContain(
+    "failed (listener.claudeFailed): exit 1: Not signed in",
+  );
+  expect(line.log.join()).not.toContain("private");
+  expect(texts().join()).not.toContain("exit 1");
 });
 
 it("logs only known connection refusal reasons", async () => {

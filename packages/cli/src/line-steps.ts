@@ -11,9 +11,9 @@ function object(value: unknown): value is Record<string, unknown> {
 const token =
   /(?<![a-z0-9])(?:sk[-_]|rk_live_|z[kl]_|gh[pousr]_|github_pat_|glpat-|hf_|npm_|xapp-|xox[baprs]-|AIza|AKIA)[\w-]{5,}|\beyJ[\w-]+\.[\w-]+\.[\w-]+|\b\d{6,}:[\w-]{20,}/gi;
 const assignment =
-  /((?:token|secret|password|passwd|passphrase|pass|cookie|api[ _-]?key|(?:private|access|session)[_-]?key|auth(?:orization)?)\\?["']?[ \t]*[:=][ \t]*|--[\w-]*(?:token|secret|password|passphrase|key|auth|user)[ \t=]+|(?:bearer|basic)[ \t]+).*/gi;
+  /((?:token|secret|password|passwd|passphrase|pass|cookie|(?:\b|_)(?:key|sig)|api[ _-]?key|(?:private|access|session)[_-]?key|auth(?:orization)?)\\?["']?[ \t]*[:=][ \t]*|--[\w-]*(?:token|secret|password|passphrase|key|auth|session|user)[ \t=]+|(?:bearer|basic)[ \t]+).*/gi;
 const passwordFlag =
-  /(\bcurl\b.*?[ \t]-u[ \t]*|\b(?:sshpass|mysql|docker[ \t]+login)\b.*?[ \t]-p[ \t]*).*/g;
+  /(\bcurl\b.*?[ \t]-[a-zA-Z]*?[ub]|\b(?:sshpass|mysql(?:dump|admin)?|7z|(?:docker|podman)[ \t]+login)\b.*?[ \t]-p|\bredis-cli\b.*?[ \t]-a|\bopenssl\b.*?[ \t]-k).*/g;
 
 function preview(text: string, limit = 120, spoken = false) {
   const line = text
@@ -64,7 +64,7 @@ function summary(name: string, input: Record<string, unknown>) {
       );
       // Inline patches and redirected data are file contents.
       if (
-        /\bapply_patch\b|<<|\b(?:echo|printf)\b.*(?:>|\|\s*tee\b)/.test(
+        /\bapply_patch\b|--password-stdin\b|<<|\b(?:echo|printf)\b.*(?:>|\|\s*tee\b)/.test(
           command.slice(0, 512),
         )
       )
