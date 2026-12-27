@@ -409,7 +409,7 @@ it("returns a JSON refusal while a large upload is still arriving", async () => 
     const incoming = new Request("http://127.0.0.1/api/v1/line/files/put", {
       method: "POST",
       headers: req.headers,
-      body: Readable.toWeb(req),
+      body: Readable.toWeb(req) as unknown as ReadableStream,
       duplex: "half",
     } as RequestInit);
     const result = await line(incoming, "files/put");
@@ -483,6 +483,13 @@ async function sendAlbum() {
 it("sends an album and one answer, with downloads restricted to the exact pair and direction", async () => {
   const desk = await agent();
   const stream = await bot();
+  const part = "12345678901234567890";
+  const route = await post(credential, "files/prepare", {
+    ...turn(),
+    ref: part,
+    parts: [part],
+  });
+  expect(route.data).toEqual({ agentId });
   const match = await sendAlbum();
   await desk.until(() => desk.texts().length === 1);
   const [message] = desk.of("message");

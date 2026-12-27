@@ -33,15 +33,12 @@ import { fileTurn, uploadPlace } from "./turns";
 export const filesEnabled = () => process.env.ZACK_LINE_FILES !== "off";
 const binary = "application/octet-stream";
 const uuid = z.guid();
-const part = z.string().regex(/^[1-9]\d{0,18}$/);
-const chat = z.strictObject({
-  kind: z.literal("private"),
-  id: z.string().regex(/^[1-9]\d{0,19}$/),
-});
+const part = z.string().regex(/^[1-9]\d{0,19}$/);
+const chat = z.strictObject({ kind: z.literal("private"), id: part });
 const turn = {
   chat,
   linkId: uuid,
-  ref: z.string().regex(/^(?:[1-9]\d{0,18}|a\.[\w.-]{1,62})$/),
+  ref: z.string().regex(/^(?:[1-9]\d{0,19}|a\.[\w.-]{1,62})$/),
 };
 const prepare = z.strictObject({
   ...turn,
