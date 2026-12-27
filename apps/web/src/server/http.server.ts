@@ -282,23 +282,29 @@ export async function boundedBody(
   max: number,
   // i18n-ignore: stable agent or HTTP protocol text
   refusal = "Request body exceeds the allowed size.",
+  signal?: AbortSignal,
 ) {
+  signal?.throwIfAborted();
   const reader = request.body?.getReader();
   if (!reader) return Buffer.alloc(0);
+  const cancel = () => void reader.cancel().catch(() => {});
+  signal?.addEventListener("abort", cancel, { once: true });
   const chunks: Uint8Array[] = [];
   let size = 0;
   try {
     for (;;) {
       const { done, value } = await reader.read();
+      signal?.throwIfAborted();
       if (done) return Buffer.concat(chunks, size);
       size += value.byteLength;
       if (size > max) {
-        void reader.cancel();
+        cancel();
         throw new OpError("validation", refusal);
       }
       chunks.push(value);
     }
   } finally {
+    signal?.removeEventListener("abort", cancel);
     reader.releaseLock();
   }
 }
