@@ -305,26 +305,27 @@ async function listenerRoute(
     const { agent, person } = await listenerOf(ctx.db, fresh.actor as Actor);
     return agent.id === listener.agent.id && person.id === listener.person.id;
   };
-  if (fileRoute) {
-    const verify = async () => {
-      if (!(await current()))
-        // i18n-ignore: stable agent or HTTP protocol text
-        throw new LineError("unknown", "File not found.");
-    };
+  const verify = async () => {
+    if (!(await current()))
+      // i18n-ignore: stable agent or HTTP protocol text
+      throw new LineError("unknown", "Message not found.");
+  };
+  if (fileRoute)
     return fileResult(await agentFile(ctx, request, route, listener, verify));
-  }
   switch (route) {
     case "GET agent/stream":
       return agentStream(ctx, request, listener, current);
     case "POST agent/taken": {
       const { id } = await body(request, byId);
+      await verify();
       await taken(ctx, listener, id);
       return ok({ taken: true });
     }
-    case "POST agent/answer":
-      return ok(
-        await sendToPerson(ctx, listener, await body(request, answerInput)),
-      );
+    case "POST agent/answer": {
+      const input = await body(request, answerInput);
+      await verify();
+      return ok(await sendToPerson(ctx, listener, input));
+    }
     default:
       throw noRoute();
   }
