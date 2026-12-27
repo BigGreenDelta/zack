@@ -140,7 +140,7 @@ it("keeps Claude's conversation across a restart", async () => {
     await readFile(join(home, "last-run.json"), "utf8"),
   );
   expect(cwd).toBe(join(home, "zack-line", "default"));
-  expect(first.output()).toContain(`the agent's folder is ${cwd}`);
+  expect(first.output()).not.toContain(cwd);
   expect(JSON.stringify({ env, args })).not.toContain(door.token);
 }, 60_000);
 
@@ -189,6 +189,9 @@ it.runIf(process.platform === "linux")(
       "--agent",
       "claude",
       "--parallel=8",
+      "--projects",
+      home,
+      "--no-own-sessions",
       "--no-follow-ups",
       "--no-chores",
     );
@@ -198,6 +201,8 @@ it.runIf(process.platform === "linux")(
       "utf8",
     );
     expect(unit).toContain(`"--program=${join(home, "bin", "claude")}"`);
+    expect(unit).toContain(`"--projects=${home}"`);
+    expect(unit).toContain('"--no-own-sessions"');
     expect(unit).toContain('"--no-chores"');
     expect(unit).toContain('"--no-follow-ups"');
     expect(unit).toContain('"--parallel=8"');

@@ -1,6 +1,7 @@
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileTransferMs, lineFileWaitMs } from "@zack/core/file-limit";
+import { type ListenerAsk, listenerAsk } from "@zack/core/line-ask";
 import { effortName, modelName } from "@zack/core/line-model";
 import type { LineQuestion } from "@zack/core/line-question";
 import { isLanguage, type PlainKey, t } from "@zack/i18n";
@@ -37,6 +38,7 @@ import {
   questionPrompts,
   repliesTo,
 } from "./line-questions.ts";
+import { lineSessions } from "./line-sessions.ts";
 import {
   cancelQuestions,
   type LineMessage,
@@ -93,6 +95,8 @@ export type LineOptions = {
   home: string;
   /** Only the built-in programs have a private, validated work folder. */
   folder?: string;
+  projects?: string;
+  ownSessions?: boolean;
   agent: LineAgent;
   chores?: ChoreProgram;
   minutes: number;
@@ -230,28 +234,60 @@ export async function runLine(options: LineOptions) {
     ? await openLineFiles(options.folder, options.home)
     : undefined;
   if (!workspace) await clearLineSpool(options.home);
+  const busy = new Map<string, Promise<void>>();
+  const sessions = options.folder
+    ? lineSessions({
+        ...options,
+        folder: options.folder,
+        defaults: agent.choices,
+        running: (key) => running.get(key)?.messages.length ?? 0,
+        busy: (key) => busy.has(key),
+      })
+    : undefined;
+  sessions?.migrate();
+  async function workFolder(thread?: string) {
+    if (!sessions) return;
+    const session = store.session(thread);
+    if (!session.place) return workspace;
+    await sessions.check(session);
+    return openLineFiles(session.place.path, options.home);
+  }
   const alive = (file: SpoolFile) => Date.parse(file.expiresAt) > Date.now();
   // A kill after the manifest but before the answer leaves a marked folder.
   // Keep the choices even if the interrupted program does not write them again.
   if (workspace) {
     for (const head of data.queue) {
       if (!head.questionTurn) continue;
-      const list = await workspace.recover(head.questionTurn).catch(() => {
-        log("ignored an invalid question list");
-      });
+      const name = head.questionTurn;
+      const list = await workFolder(head.thread)
+        .then((files) => files?.recover(name))
+        .catch(() => {
+          log("ignored an invalid question list");
+        });
       await store.change(() => {
         if (list) head.recovered = list;
         delete head.questionTurn;
       });
     }
   }
-  await workspace?.sweep(
-    new Set(
-      data.outbox.flatMap(({ file }) =>
-        file && alive(file) ? [file.key] : [],
-      ),
-    ),
+  const keepFiles = new Set(
+    data.outbox.flatMap(({ file }) => (file && alive(file) ? [file.key] : [])),
   );
+  await workspace?.sweep(keepFiles);
+  if (sessions) {
+    const swept = new Set<string>();
+    for (const session of [data.session, ...Object.values(data.sessions)]) {
+      if (!session.place || swept.has(session.place.path)) continue;
+      try {
+        await sessions.check(session);
+        const project = await openLineFiles(session.place.path, options.home);
+        await project.sweep(keepFiles);
+        swept.add(session.place.path);
+      } catch {
+        /* No longer an allowed project. */
+      }
+    }
+  }
   let ready = false;
   // The stream can go away during an upload or its retry delay.
   let readyAt = 0;
@@ -261,6 +297,7 @@ export async function runLine(options: LineOptions) {
   let enabled = false;
   let questionsEnabled = false;
   let usageEnabled = false;
+  let sessionsEnabled = false;
   let linkId: string | undefined;
   let link = new AbortController();
   const wrongProfile = () =>
@@ -473,6 +510,8 @@ export async function runLine(options: LineOptions) {
       followUps,
       choices: agent.choices,
       commands: usageEnabled ? agent.commands : undefined,
+      sessions: sessionsEnabled,
+      folders: sessionsEnabled && !!options.projects,
       program: agent.name === "Codex" ? "codex" : "claude",
       runs: () =>
         Array.from(running.values(), ({ id, startedAt, taken }) => ({
@@ -666,6 +705,10 @@ export async function runLine(options: LineOptions) {
     const groups = [first, ...retry];
     const messages = groups.flat();
     // Existing work already waits for its own turn. Only later arrivals can join.
+    const session = store.session(head.thread);
+    const privateSession =
+      !!session.place ||
+      !!data.library[`${data.program}:${session.id}`]?.terminal;
     const pending = openQuestion(data, head.thread);
     const accepting =
       followUps &&
@@ -680,7 +723,11 @@ export async function runLine(options: LineOptions) {
       parent,
       taken: [],
       scoped:
-        native || messages.some(hasFiles) || !!head.context || !!head.pick,
+        privateSession ||
+        native ||
+        messages.some(hasFiles) ||
+        !!head.context ||
+        !!head.pick,
       startedAt: new Date().toISOString(),
       messages,
       abort,
@@ -808,7 +855,13 @@ export async function runLine(options: LineOptions) {
         if (expired()) return own("line.fileExpired");
         if (!enabled) return own("line.filesOff");
       }
-      if (workspace && !native) turn = await workspace.start();
+      if (
+        privateSession &&
+        (!sessionsEnabled || !head.linkId || head.from !== "telegram")
+      )
+        throw new AgentFailed("listener.codexLost");
+      const directory = await workFolder(head.thread);
+      if (directory && !native) turn = await directory.start();
       const files =
         enabled && head.linkId && !summary ? turn?.files : undefined;
       const context = head.context;
@@ -854,7 +907,7 @@ export async function runLine(options: LineOptions) {
       if (ask) prompts.push(askInstruction(ask.questionPath));
       const prompt = summary ?? prompts.join("\n\n");
       const interrupted = head.runs > 0;
-      const session = store.session(head.thread);
+      await sessions?.check(session);
       await store
         .change(() => {
           if (ask) head.questionTurn = ask.questionPath.split("/")[0];
@@ -870,6 +923,7 @@ export async function runLine(options: LineOptions) {
       if (usageEnabled && head.from === "telegram" && head.linkId)
         current.usage = turnUsage();
       const result = await agent.run({
+        cwd: session.place?.path,
         usage: current.usage,
         command: native,
         model: head.model,
@@ -903,6 +957,7 @@ export async function runLine(options: LineOptions) {
         onSession: async (id) => {
           if (!stop.aborted && store.session(head.thread) === session)
             await store.change(() => {
+              sessions?.remember(session, id, head);
               session.id = id;
               session.started = true;
             });
@@ -973,6 +1028,8 @@ export async function runLine(options: LineOptions) {
         }
       }
     } finally {
+      if (session.draft && sessions && store.session(head.thread) === session)
+        await sessions.applyTitle(session);
       if (!questions) await closeTurn();
       clearTimeout(timer);
     }
@@ -1157,7 +1214,6 @@ export async function runLine(options: LineOptions) {
 
   async function workLoop() {
     // Keep the slot through gathering and child cleanup, even after Stop.
-    const busy = new Map<string, Promise<void>>();
     const parallel = workspace ? (options.parallel ?? 3) : 1;
     let occupied = 0;
     try {
@@ -1420,6 +1476,7 @@ export async function runLine(options: LineOptions) {
     events?: number;
     question?: number;
     used?: number;
+    sessions?: number;
     linkId?: string | null;
   }) {
     const old = data.scope;
@@ -1470,6 +1527,7 @@ export async function runLine(options: LineOptions) {
       }
     }
     enabled = !!workspace && row.files === 1;
+    sessionsEnabled = !!sessions && row.events === 1 && row.sessions === 1;
     usageEnabled = !!workspace && row.events === 1 && row.used === 1;
     questionsEnabled = !!workspace && row.events === 1 && row.question === 1;
     linkId = next;
@@ -1485,6 +1543,8 @@ export async function runLine(options: LineOptions) {
         if (changed) {
           state.session = newSession();
           state.sessions = {};
+          state.library = {};
+          sessions?.clear();
         }
         if (isLanguage(language)) state.language = language;
         if (!changed && scope && old?.questions)
@@ -1610,6 +1670,43 @@ export async function runLine(options: LineOptions) {
       ...more,
     }).catch(() => undefined);
 
+  const recentAsks = new Map<string, number>();
+  async function answerAsk(request: ListenerAsk, connection: AbortSignal) {
+    if (
+      !sessionsEnabled ||
+      !sessions ||
+      !linkId ||
+      !events ||
+      connection.aborted
+    )
+      return;
+    const now = Date.now();
+    for (const [id, until] of recentAsks)
+      if (until <= now) recentAsks.delete(id);
+    if (recentAsks.has(request.ask) || recentAsks.size >= 512) return;
+    recentAsks.set(request.ask, now + 30_000);
+    const reply = await sessions.ask(request).catch(async () => {
+      // A failed durable save still ends the listener.
+      await store.saved();
+      return { ok: false, reason: "failed" };
+    });
+    const body = {
+      kind: "reply",
+      instance: data.instance,
+      ask: request.ask,
+      ...reply,
+    };
+    const stop = AbortSignal.any([
+      signal,
+      link.signal,
+      connection,
+      AbortSignal.timeout(10_000),
+    ]);
+    void post("event", body, stop)
+      .then(lineJson)
+      .catch(() => undefined);
+  }
+
   async function streamLoop() {
     let failures = 0;
     let first = true;
@@ -1650,6 +1747,14 @@ export async function runLine(options: LineOptions) {
             if (row?.kind === "stop" && typeof row.run === "string") {
               taking = taking.then(() => stopRun(row.run));
               taking.catch(fail);
+            } else if (row?.kind === "ask") {
+              const ask = listenerAsk.safeParse(row);
+              if (ask.success) {
+                taking = taking.then(() =>
+                  answerAsk(ask.data, connection.signal),
+                );
+                taking.catch(fail);
+              }
             }
             return;
           }
@@ -1723,6 +1828,7 @@ export async function runLine(options: LineOptions) {
           log(`Zack refused the connection${reasonForLog(error.reason)}`);
         if (error instanceof NetworkError) why = ` ${error.message}`;
       } finally {
+        connection.abort();
         clearInterval(watchdog);
         await taking.catch(() => undefined);
         connectedMs = connectedTime();

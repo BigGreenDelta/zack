@@ -1,4 +1,4 @@
-import { realpath } from "node:fs/promises";
+import { realpath, stat } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import {
   getConfig,
@@ -63,6 +63,9 @@ In each thread, /new starts a new conversation and /stop ends its running answer
                    does not wait for what the program leaves running.
   --folder <path>  The agent's own folder. Default: ~/zack-line/<profile>
                    For --agent: a new or an empty one, or the one it had.
+  --projects <folder>  Allow choosing its immediate subfolders, including
+                   existing files and Claude Code conversations there.
+  --no-own-sessions  Hide Claude Code conversations started outside this line.
   --minutes <n>    Longest time for one answer. Default: 15
   --parallel <n>   Threads to run at once with --agent. Default: 3, maximum: 8
   --web <name>=<url>  An MCP server for reading web pages, instead of the
@@ -78,6 +81,7 @@ const valued = [
   "agent",
   "exec",
   "folder",
+  "projects",
   "minutes",
   "parallel",
   "model",
@@ -103,6 +107,7 @@ export function parseLineArgs(args: string[]) {
         "take",
         "json",
         "no-chores",
+        "no-own-sessions",
         "no-follow-ups",
         "allow-broader-permissions",
       ].includes(name) &&
@@ -123,6 +128,8 @@ function checked({ flags, switches }: Parsed) {
     throw new Usage(`Give either --agent or --exec.\n${lineUsage}`);
   if (flags.agent && !["claude", "codex"].includes(flags.agent))
     throw new Usage("--agent is claude or codex. Use --exec for others.");
+  if (flags.exec && (flags.projects || switches.has("no-own-sessions")))
+    throw new Usage("--projects and --no-own-sessions belong to --agent.");
   if (flags.exec && (flags.web || flags.model || flags.program))
     throw new Usage("--web, --model and --program belong to --agent.");
   if (flags.agent === "codex" && !switches.has("allow-broader-permissions"))
@@ -182,20 +189,35 @@ async function prepare(parsed: Parsed) {
     web,
     commands,
   });
-  return { agent, minutes, parallel, folder, program };
+  let projects: string | undefined;
+  if (flags.projects) {
+    projects = await realpath(flags.projects).catch(() => undefined);
+    if (
+      !projects ||
+      !(await stat(projects).catch(() => undefined))?.isDirectory()
+    )
+      throw new Usage("--projects needs an existing folder.");
+  }
+  return { agent, minutes, parallel, folder, program, projects };
 }
 
 /** The flags again, with the paths as they were found. */
 function serviceFlags(
   { flags, switches }: Parsed,
-  found: { folder: string; program?: string },
+  found: { folder: string; program?: string; projects?: string },
 ) {
-  const all = { ...flags, folder: found.folder, program: found.program };
+  const all = {
+    ...flags,
+    projects: found.projects,
+    folder: found.folder,
+    program: found.program,
+  };
   return [
     ...valued.flatMap((name) => {
       const value = all[name];
       return value ? [`--${name}=${value}`] : [];
     }),
+    ...(switches.has("no-own-sessions") ? ["--no-own-sessions"] : []),
     ...(switches.has("no-chores") ? ["--no-chores"] : []),
     ...(switches.has("no-follow-ups") ? ["--no-follow-ups"] : []),
     ...(switches.has("allow-broader-permissions")
@@ -278,15 +300,18 @@ export async function runLineCommand(
     );
   const log = (line: string) => console.error(`zack line: ${line}`);
   try {
-    const { agent, minutes, parallel, folder, program } = await prepare(parsed);
+    const { agent, minutes, parallel, folder, program, projects } =
+      await prepare(parsed);
     const store = await LineStore.open(home);
-    log(`the agent's folder is ${folder}`);
+    log("the agent folder is ready");
     await untilStopped((signal) =>
       runLine({
         store,
         home,
         folder: parsed.flags.exec ? undefined : folder,
         agent,
+        projects,
+        ownSessions: !parsed.switches.has("no-own-sessions"),
         minutes,
         parallel,
         chores:

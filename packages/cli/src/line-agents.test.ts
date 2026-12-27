@@ -177,21 +177,22 @@ it("adds one web server in place of the page reader", async () => {
   });
 });
 
-it("keeps one conversation, and begins a new one when it is lost", async () => {
+it("keeps one conversation and reports it missing without starting another", async () => {
   const chat = talk(await claudeAgent({ folder, program }));
   expect(await chat.say("One")).toBe("Message 1");
   expect(await chat.say("Two")).toBe("Message 2");
   chat.lose();
-  expect(await chat.say("Three")).toBe("Message 1");
-  expect(await chat.say("Four")).toBe("Message 2");
+  await expect(chat.say("Three")).rejects.toMatchObject({
+    sentence: "listener.codexLost",
+  });
 });
 
-it("retries a lost conversation with streaming input still open", async () => {
+it("reports a lost conversation with streaming input still open", async () => {
   const agent = await claudeAgent({ folder, program });
   const id = crypto.randomUUID();
   const onSession = vi.fn(async (_id: string) => {});
   const followUps = vi.fn(async () => {});
-  const result = await agent.run({
+  const result = agent.run({
     prompt: "Continue",
     session: { id, started: true },
     signal: AbortSignal.timeout(10_000),
@@ -199,10 +200,11 @@ it("retries a lost conversation with streaming input still open", async () => {
     onSession,
     followUps,
   });
-  expect(result).toBe("Message 1");
-  expect(onSession).toHaveBeenCalledTimes(1);
-  expect(onSession.mock.calls[0][0]).not.toBe(id);
-  expect(followUps).toHaveBeenCalledTimes(1);
+  await expect(result).rejects.toMatchObject({
+    sentence: "listener.codexLost",
+  });
+  expect(onSession).not.toHaveBeenCalled();
+  expect(followUps).not.toHaveBeenCalled();
 });
 
 it("ends Claude Code when it offers a tool that is not allowed", async () => {

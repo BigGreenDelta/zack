@@ -86,7 +86,22 @@ export type Part = {
   file?: SpoolFile;
   noticeNumber?: number;
 };
-type Session = { id: string; started: boolean };
+export type Place = { path: string; stamp: string };
+export type Session = {
+  id: string;
+  started: boolean;
+  place?: Place;
+  draft?: string;
+};
+export type Remembered = LinePick & {
+  folder: string;
+  created: string;
+  at: string;
+  title?: string;
+  terminal?: true;
+  lock?: string;
+};
+
 export type LineData = {
   /** Names this listener to Zack across restarts. */
   instance: string;
@@ -95,6 +110,7 @@ export type LineData = {
   session: Session;
   program?: string;
   sessions: Record<string, Session>;
+  library: Record<string, Remembered>;
   queue: Queued[];
   outbox: Part[];
   /** Ids only: an answered message that comes again is not run again. */
@@ -106,18 +122,38 @@ export type LineData = {
 // Older listeners rewrite only the fields they know. Never put a topic in
 // their queue, even between receiving it and confirming it to the server.
 export type SavedLine = Partial<LineData> & {
+  projectSessions?: Record<string, Session>;
+  projectQueue?: [number, Queued][];
   threadQueue?: [number, Queued][];
   threadOutbox?: Part[];
 };
 
 function serialize(data: LineData) {
   const threadQueue: [number, Queued][] = [];
+  // An older listener only knows the default working directory. It must
+  // never resume a project there or run its waiting messages there.
+  const projectQueue: [number, Queued][] = [];
+  const projectSessions: Record<string, Session> = {};
+  const sessions = { ...data.sessions };
+  for (const [key, session] of Object.entries(sessions)) {
+    if (!session.place) continue;
+    projectSessions[key] = session;
+    delete sessions[key];
+  }
+  if (data.session.place) projectSessions[""] = data.session;
   const queue = data.queue.filter((message, index) => {
-    if (message.thread) threadQueue.push([index, message]);
-    return !message.thread;
+    const key = message.thread ? `${data.program}:${message.thread}` : "";
+    if (projectSessions[key]) projectQueue.push([index, message]);
+    else if (message.thread) threadQueue.push([index, message]);
+    else return true;
+    return false;
   });
   return JSON.stringify({
     ...data,
+    session: data.session.place ? undefined : data.session,
+    sessions,
+    projectSessions,
+    projectQueue,
     queue,
     threadQueue,
     outbox: data.outbox.filter((part) => !part.thread),
@@ -125,7 +161,11 @@ function serialize(data: LineData) {
   });
 }
 
-export const newSession = () => ({ id: randomUUID(), started: false });
+export const newSession = (place?: Place): Session => ({
+  id: randomUUID(),
+  started: false,
+  ...(place && { place }),
+});
 const keptIds = 500;
 
 /** Written to the disk itself before it counts: also after a power cut. */
@@ -181,15 +221,20 @@ export class LineStore {
       );
     }
     const queue = saved.queue ?? [];
-    for (const [index, message] of saved.threadQueue ?? [])
+    const extra = [...(saved.threadQueue ?? []), ...(saved.projectQueue ?? [])];
+    for (const [index, message] of extra.sort(([a], [b]) => a - b))
       queue.splice(index, 0, message);
+    const projects = saved.projectSessions ?? {};
+    const main = projects[""];
+    delete projects[""];
     const store = new LineStore(path, {
       instance: saved.instance ?? randomUUID(),
       scope: saved.scope,
-      session: saved.session ?? newSession(),
+      session: main ?? saved.session ?? newSession(),
       program:
         saved.program ?? (await readJson(join(home, "status.json")))?.program,
-      sessions: saved.sessions ?? {},
+      sessions: { ...saved.sessions, ...projects },
+      library: saved.library ?? {},
       queue,
       outbox: [...(saved.outbox ?? []), ...(saved.threadOutbox ?? [])],
       done: saved.done ?? [],
@@ -244,9 +289,13 @@ export class LineStore {
   freshSession(thread?: string) {
     return this.change((data) => {
       cancelQuestions(data, thread);
-      if (!thread) data.session = newSession();
+      if (!thread) data.session = newSession(data.session.place);
       for (const key of Object.keys(data.sessions))
-        if (key.endsWith(`:${thread ?? ""}`)) delete data.sessions[key];
+        if (key.endsWith(`:${thread ?? ""}`)) {
+          const { place } = data.sessions[key];
+          if (place) data.sessions[key] = newSession(place);
+          else delete data.sessions[key];
+        }
     });
   }
 }

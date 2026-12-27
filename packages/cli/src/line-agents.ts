@@ -1,7 +1,15 @@
 import { type ChildProcess, spawn } from "node:child_process";
 import { access, constants, readdir, realpath } from "node:fs/promises";
 import { homedir } from "node:os";
-import { delimiter, isAbsolute, join, relative, sep } from "node:path";
+import {
+  basename,
+  delimiter,
+  dirname,
+  isAbsolute,
+  join,
+  relative,
+  sep,
+} from "node:path";
 import { createInterface } from "node:readline";
 import type { LineChoices, LinePick } from "@zack/core/line-model";
 import { type PlainKey, t } from "@zack/i18n";
@@ -35,6 +43,7 @@ export type FollowUps = (
 ) => Promise<void>;
 
 export type RunInput = LinePick & {
+  cwd?: string;
   command?: boolean;
   usage?: ReturnType<typeof turnUsage>;
   followUps?: FollowUps;
@@ -129,8 +138,23 @@ const within = (parent: string, child: string) => {
 export async function agentFolder(folder: string, state: string) {
   await mkdir(folder, { recursive: true, mode: 0o700 });
   const real = await realpath(folder);
+  await checkAgentFolder(real, state);
+  const marker = join(state, "folders.json");
+  const ours: string[] = (await readJson(marker)) ?? [];
+  if (!ours.includes(real)) {
+    if ((await readdir(real)).length)
+      throw new Usage(
+        `The agent's folder cannot be ${real}: it holds files that are not from zack line. Choose a new or an empty folder with --folder.`,
+      );
+    await saveJson(marker, [...ours, real]);
+  }
+  if (folder.startsWith(join(homedir(), "zack-line"))) await chmod(real, 0o700);
+  return real;
+}
+
+export async function checkAgentFolder(real: string, state: string) {
   const guarded = [
-    state,
+    basename(dirname(state)) === "line" ? dirname(dirname(state)) : state,
     directory,
     claudeHome(),
     codexHome(),
@@ -147,17 +171,6 @@ export async function agentFolder(folder: string, state: string) {
     throw new Usage(
       `The agent's folder cannot be ${real}: it holds your home folder. Choose a folder of its own with --folder.`,
     );
-  const marker = join(state, "folders.json");
-  const ours: string[] = (await readJson(marker)) ?? [];
-  if (!ours.includes(real)) {
-    if ((await readdir(real)).length)
-      throw new Usage(
-        `The agent's folder cannot be ${real}: it holds files that are not from zack line. Choose a new or an empty folder with --folder.`,
-      );
-    await saveJson(marker, [...ours, real]);
-  }
-  if (folder.startsWith(join(homedir(), "zack-line"))) await chmod(real, 0o700);
-  return real;
 }
 
 /** The full path of a program, so a service finds it without a shell. */
@@ -497,7 +510,7 @@ export async function claudeAgent(options: AgentOptions): Promise<LineAgent> {
       options.program,
       args,
       {
-        cwd: options.folder,
+        cwd: input.cwd ?? options.folder,
         env: { ...claudeEnv(), ...input.env },
         input: input.followUps
           ? message(input.prompt, input.onReplay)
@@ -595,13 +608,9 @@ export async function claudeAgent(options: AgentOptions): Promise<LineAgent> {
     return { lost: !began && noSession.test(detail), code: ended.code, detail };
   };
   const agent = builtin("Claude Code", async (input) => {
-    let answer = await once(input);
-    if (typeof answer !== "string" && answer.lost) {
-      // Its conversation is gone from this computer: begin a new one.
-      const session = { id: crypto.randomUUID(), started: false };
-      answer = await once({ ...input, session });
-    }
+    const answer = await once(input);
     if (typeof answer === "string") return answer;
+    if (answer.lost) throw new AgentFailed("listener.codexLost");
     throw new AgentFailed(
       "listener.claudeFailed",
       failureDetail(answer.code, answer.detail),
@@ -694,6 +703,10 @@ export function codexArgs(
     ...set("shell_environment_policy.ignore_default_excludes", false),
     ...set("project_doc_max_bytes", 0),
     ...set(
+      `projects.${JSON.stringify(options.folder)}.trust_level`,
+      "untrusted",
+    ),
+    ...set(
       "developer_instructions",
       markdown ? markdownInstruction : lineInstruction,
     ),
@@ -733,14 +746,14 @@ export async function codexAgent(options: AgentOptions): Promise<LineAgent> {
     const ended = await runProgram(
       options.program,
       codexArgs(
-        { ...options, ...pick },
+        { ...options, folder: input.cwd ?? options.folder, ...pick },
         bridge,
         input.session,
         input.files?.images,
         input.markdown,
       ),
       {
-        cwd: options.folder,
+        cwd: input.cwd ?? options.folder,
         env: {
           ...agentEnv(["CODEX_HOME", "CODEX_API_KEY", "OPENAI_API_KEY"], {}),
           ...input.env,
