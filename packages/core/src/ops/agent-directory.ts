@@ -11,7 +11,7 @@ import {
 } from "drizzle-orm";
 import { readAreas } from "../areas.ts";
 import { actor, apiToken, event, keyVersion, task } from "../db/schema.ts";
-import { taskNum } from "../task-keys.ts";
+import { taskLabels, taskName, taskNum } from "../task-keys.ts";
 import { agentMachines } from "./agent-machines.ts";
 import type { RunContext } from "./define.ts";
 import { searchLike } from "./fields.ts";
@@ -76,6 +76,10 @@ export async function agentDetails(ctx: RunContext, agents: Agent[]) {
       ),
     )
     .orderBy(desc(task.updatedAt));
+  const label = await taskLabels(
+    ctx.db,
+    tasks.map((row) => row.num),
+  );
   return new Map(
     agents.map((item) => {
       const owner = owners.find((row) => row.id === item.ownerId);
@@ -108,7 +112,7 @@ export async function agentDetails(ctx: RunContext, agents: Agent[]) {
             .filter((row) => row.assignee === item.id)
             .slice(0, 5)
             .map((row) => ({
-              task: `Z-${row.num}`,
+              task: label(row.num),
               title: row.title,
               status: row.status,
             })),
@@ -142,7 +146,8 @@ export async function whoHas(ctx: RunContext, query: string) {
         and(eq(task.num, Number(num)), requestTaskVisibility(ctx, task.id)),
       );
     if (row) {
-      add(row.assigneeId, `assigned Z-${row.num}`);
+      const ref = await taskName(ctx.db, row);
+      add(row.assigneeId, `assigned ${ref}`);
       const writers = await ctx.db
         .selectDistinct({ id: event.actorId })
         .from(event)
@@ -157,7 +162,7 @@ export async function whoHas(ctx: RunContext, query: string) {
           ),
         );
       for (const writer of writers)
-        add(writer.id, `worked on Z-${row.num} (history)`);
+        add(writer.id, `worked on ${ref} (history)`);
     }
   }
   const key = /^(?:([\w.-]+)\/)?([A-Z][A-Z0-9_]{1,127})$/.exec(query);
@@ -226,7 +231,11 @@ export async function whoHas(ctx: RunContext, query: string) {
         ),
       )
       .limit(20);
-    for (const row of tasks) add(row.id, `works on Z-${row.num}`);
+    const label = await taskLabels(
+      ctx.db,
+      tasks.map((row) => row.num),
+    );
+    for (const row of tasks) add(row.id, `works on ${label(row.num)}`);
   }
   return reasons;
 }

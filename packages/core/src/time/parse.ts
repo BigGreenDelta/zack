@@ -11,7 +11,7 @@ import { z } from "zod";
 import * as s from "../db/schema.ts";
 import { defineOp, type OpContext } from "../ops/define.ts";
 import { actorRef, date, getProject, getTask } from "../ops/fields.ts";
-import { projectKey, taskNum } from "../task-keys.ts";
+import { projectKey, taskLabels, taskNum } from "../task-keys.ts";
 import { fieldLimits } from "../text-limits.ts";
 import { subject } from "./access.ts";
 import { dayAt, plusDays, timezone } from "./calendar.ts";
@@ -397,6 +397,7 @@ type Detail = {
 };
 /** "Töpferei Flockentakt · Brennplan · Z-4 Angebot · Beratung · abrechenbar" */
 function describe(
+  key: (num: number) => string,
   project: Detail | undefined,
   task: { num: number; title: string } | null,
   description: string,
@@ -410,7 +411,7 @@ function describe(
   return [
     client,
     project?.name ?? t("webTime.ohneProjekt"),
-    task ? `Z-${task.num} ${task.title}` : null,
+    task ? `${key(task.num)} ${task.title}` : null,
     description && description !== task?.title ? description : null,
     project && fold(project.area) !== fold(project.name) ? project.area : null,
     (billable ?? project?.billable)
@@ -587,7 +588,12 @@ const parse = defineOp({
       t,
     );
     const primary = place.project ? info.get(place.project.slug) : undefined;
+    const key = await taskLabels(ctx.db, [
+      place.task?.num,
+      ...place.choices.map((choice) => choice.task?.num),
+    ]);
     const label = describe(
+      key,
       primary,
       place.task,
       place.description,
@@ -668,9 +674,10 @@ const parse = defineOp({
               ? (project?.name ?? choice.project ?? "")
               : choice.description ||
                 (choice.task
-                  ? `Z-${choice.task.num} ${choice.task.title}`
+                  ? `${key(choice.task.num)} ${choice.task.title}`
                   : (project?.name ?? t("webTime.ohneProjekt"))),
           detail: describe(
+            key,
             project,
             choice.kind === "project" || !choice.description
               ? null

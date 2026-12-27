@@ -4,7 +4,7 @@ import { areaDisabled, isAreaOn } from "../areas.ts";
 import * as s from "../db/schema.ts";
 import { validation } from "../errors.ts";
 import { defineOp, type RunContext } from "../ops/define.ts";
-import { taskMatch } from "../task-keys.ts";
+import { taskLabels, taskMatch } from "../task-keys.ts";
 import { isTimeOwner, type Settings, settings } from "./access.ts";
 import {
   dayAt,
@@ -140,7 +140,12 @@ function calendarLabel(dimension: "day" | "week" | "month", day: string) {
   return { key, label: key };
 }
 const missing = { key: null, label: "—" };
-function labels(row: EntryRow, dim: Dimension, day: string): Label[] {
+function labels(
+  row: EntryRow,
+  dim: Dimension,
+  day: string,
+  taskKey: (num: number) => string,
+): Label[] {
   switch (dim) {
     case "day":
     case "week":
@@ -161,7 +166,7 @@ function labels(row: EntryRow, dim: Dimension, day: string): Label[] {
     case "task":
       return [
         row.task
-          ? { key: `Z-${row.task.num}`, label: row.task.title }
+          ? { key: taskKey(row.task.num), label: row.task.title }
           : missing,
       ];
     case "tag":
@@ -205,6 +210,10 @@ export async function buildReport(
     (dimension) =>
       dimension === "day" || dimension === "week" || dimension === "month",
   );
+  const taskKey = await taskLabels(
+    ctx.db,
+    groups.includes("task") ? entries.map((row) => row.task?.num) : [],
+  );
   for (const row of entries) {
     const start = Math.max(bounds.start, Date.parse(row.entry.startedAt));
     const end = Math.min(bounds.end, spanEnd(row.entry, ctx.now));
@@ -227,7 +236,7 @@ export async function buildReport(
         row.entry.id,
         0,
         groups,
-        (dim) => labels(row, dim, part.day),
+        (dim) => labels(row, dim, part.day, taskKey),
       );
     }
   }
@@ -295,6 +304,10 @@ async function addAgentRuns(
           : undefined,
       ),
     );
+  const taskKey = await taskLabels(
+    ctx.db,
+    groups.includes("task") ? runs.map((row) => row.task.num) : [],
+  );
   const summaries = new Map<
     number,
     {
@@ -340,7 +353,7 @@ async function addAgentRuns(
                   : missing,
               ];
             case "task":
-              return [{ key: `Z-${run.task.num}`, label: run.task.title }];
+              return [{ key: taskKey(run.task.num), label: run.task.title }];
             default:
               return [missing];
           }

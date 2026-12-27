@@ -8,6 +8,7 @@ import { formatAgentConnected, type SwitchedOffData } from "../inbox-copy.ts";
 import { languageOfActor } from "../language.ts";
 import { unlink } from "../line.ts";
 import { getConfiguredPush, sendPush } from "../push.ts";
+import { taskLabels } from "../task-keys.ts";
 import type { Actor, RunContext } from "./define.ts";
 import {
   blockerFor,
@@ -161,20 +162,28 @@ export async function tellSwitchedOff(
   );
   const push = ctx.push ?? getConfiguredPush();
   if (push && (person.id !== ctx.actor.id || routine))
-    ctx.afterCommit.push((db) =>
-      sendPush(db, push, person.id, (language) => {
+    ctx.afterCommit.push(async (db) => {
+      const key = await readFor(db, person.id, (db) =>
+        taskLabels(
+          db,
+          data.tasks.map((task) => task.num),
+        ),
+      );
+      await sendPush(db, push, person.id, (language) => {
         const title = formatAgentConnected(
           { ...data, tasks: [], routines: [] },
           language,
         );
         return {
           title,
-          body: formatAgentConnected(data, language).slice(title.length).trim(),
+          body: formatAgentConnected(data, language, key)
+            .slice(title.length)
+            .trim(),
           path: "/inbox",
           tag: `zack-off-${who.id}`,
         };
-      }),
-    );
+      });
+    });
 }
 type SwitchedOffRoutine = { id: string; title: string };
 

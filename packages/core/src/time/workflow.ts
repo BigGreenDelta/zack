@@ -13,6 +13,7 @@ import {
   stamp,
   taskRef,
 } from "../ops/fields.ts";
+import { taskName } from "../task-keys.ts";
 import { fieldLimits } from "../text-limits.ts";
 import {
   entryActor,
@@ -309,7 +310,9 @@ const invoice = defineOp({
       if (absent) await getEntry(ctx, absent);
     }
     if (holder && !rows.length)
-      conflict(`Z-${holder.num} holds no entries that wait for an invoice.`);
+      conflict(
+        `${await taskName(ctx.db, holder)} holds no entries that wait for an invoice.`,
+      );
     // The figures frozen below are the ones the draft showed for these rows.
     const figures = invoiceFigures(ctx, config, rows);
     if (invoiceRevision(rows, figures, config.currency) !== seen)
@@ -417,7 +420,7 @@ const uninvoice = defineOp({
     }
     return {
       ref: ref ?? null,
-      claim: holder ? `Z-${holder.num}` : null,
+      claim: holder ? await taskName(ctx.db, holder) : null,
       ids: changed,
       count: changed.length,
     };

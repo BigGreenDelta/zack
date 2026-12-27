@@ -10,6 +10,7 @@ import {
 } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { z } from "zod";
+import { readFor } from "../acl/recipients.ts";
 import {
   actorHandle,
   mentionFallbacks,
@@ -21,7 +22,7 @@ import { markdownText } from "../markdown-text.ts";
 import { pageAddress } from "../page-addresses.ts";
 import { getConfiguredPush, sendPush } from "../push.ts";
 import { agentBodyRule } from "../rules.ts";
-import { findTask, taskReference } from "../task-keys.ts";
+import { findTask, keyOf, taskName, taskReference } from "../task-keys.ts";
 import { fieldLimits, type TextField, textLimit } from "../text-limits.ts";
 import type { Actor, OpContext, RunContext } from "./define.ts";
 import { ownAgentDraftFor, sourceDrafts, taskIsRecord } from "./records.ts";
@@ -351,10 +352,12 @@ export async function notify(
             tag: `zack-task-${task.num}`,
           }));
       }
+      const ref = await readFor(db, actorId, (db) => keyOf(db, task));
+      if (!ref) return;
       await sendPush(db, push, actorId, (language) => ({
         title: t(language, pushTitles[kind]),
         body: [
-          `Z-${task.num} · ${task.title.slice(0, 200)}`,
+          `${ref} · ${task.title.slice(0, 200)}`,
           ...(kind === "answered" && task.answer
             ? [markdownText(task.answer).slice(0, 300)]
             : []),
@@ -430,18 +433,24 @@ export function pushTaskUpdate(
       });
       if (!reply) return;
     }
+    const [ref, blockerKey] = await readFor(db, actorId, (db) =>
+      keyOf(
+        db,
+        update.kind === "unblocked" ? [task, { num: update.blocker }] : [task],
+      ),
+    );
+    if (!ref) return;
     await sendPush(db, push, actorId, (language) => {
-      const ref = `Z-${task.num}`;
       const label = `${ref} · ${task.title.slice(0, 200)}`;
       const by = `@${ctx.actor.handle}`;
       const path = `/inbox?t=${task.num}`;
       const tag = `zack-task-${task.num}`;
       if (update.kind === "unblocked") {
-        const blocker = `${t(language, "webTasks.commentBlocker")} Z-${update.blocker}`;
+        const blocker = `${t(language, "webTasks.commentBlocker")} ${blockerKey}`;
         return {
           title: t(language, "push.unblocked"),
           body:
-            update.reason === "done"
+            update.reason === "done" && blockerKey
               ? `${label} — ${by} ${t(language, "webHistory.taskStatusDone", { ref: blocker })}`
               : label,
           path,
@@ -677,7 +686,7 @@ export async function addComment(
         !(await canSeeRequestTask({ ...ctx, actor: recipient }, task.id))
       )
         validation(
-          `@${handle} cannot see Z-${task.num}, so a mention would not reach it. Ask it without the task: request.handoff with form question and target ${handle}.`,
+          `@${handle} cannot see ${await taskName(ctx.db, task)}, so a mention would not reach it. Ask it without the task: request.handoff with form question and target ${handle}.`,
         );
       readers.delete(recipient.id);
       reachedPerson ||= recipient.kind === "human";

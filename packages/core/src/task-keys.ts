@@ -63,3 +63,36 @@ export async function keyOf(db: Db, input: Numbered | readonly Numbered[]) {
     ? keys.get(input.num)
     : rows.map(({ num }) => keys.get(num));
 }
+
+/** Format only known task fields. Never rewrite a person's free text. */
+export async function taskLabels(
+  db: Db,
+  numbers: readonly (number | null | undefined)[],
+) {
+  const nums = [
+    ...new Set(
+      numbers.filter(
+        (num): num is number =>
+          typeof num === "number" &&
+          Number.isInteger(num) &&
+          num > 0 &&
+          num <= 2147483647,
+      ),
+    ),
+  ];
+  const keys = await keyOf(
+    db,
+    nums.map((num) => ({ num })),
+  );
+  const labels = new Map(nums.map((num, i) => [num, keys[i]]));
+  return (num: number) => labels.get(num) ?? `Z-${num}`;
+}
+
+export async function taskName(db: Db, row: Numbered) {
+  return (await keyOf(db, row)) ?? `Z-${row.num}`;
+}
+
+export async function taskNames(db: Db, rows: readonly Numbered[]) {
+  const keys = await keyOf(db, rows);
+  return rows.map((row, i) => keys[i] ?? `Z-${row.num}`);
+}

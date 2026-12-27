@@ -5,6 +5,7 @@ import type { LiveEvent } from "../contract.ts";
 import { agentSignal, event, request, task } from "../db/schema.ts";
 import { remainingTime } from "../deadline.ts";
 import { forbidden } from "../errors.ts";
+import { taskLabels } from "../task-keys.ts";
 import type { RunContext } from "./define.ts";
 import { keyRequesterStatus } from "./key-reviews.ts";
 import { readableSignals } from "./recipients.ts";
@@ -192,6 +193,19 @@ export async function waitForAgentEvents(
   const events = (
     await readableSignals({ ...ctx, now: ctx.clock?.() ?? ctx.now }, rows)
   ).map(({ taskId: _t, key: _k, connectionId: _c, ...event }) => event);
+  const key = await taskLabels(
+    ctx.db,
+    events.map((event) => event.task),
+  );
+  for (const event of events) {
+    if (!event.task) continue;
+    // Only the generated header and command. The mention excerpt is user text.
+    event.message = event.message.replace(
+      /(blocking |wrote |mentioned you on |^|read (?:task.get|comment.list) )Z-(\d+)\b/g,
+      (ref, lead, num) =>
+        Number(num) === event.task ? lead + key(Number(num)) : ref,
+    );
+  }
   const batchId = events.length
     ? createHash("sha256")
         .update(

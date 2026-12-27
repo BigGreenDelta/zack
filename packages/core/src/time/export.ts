@@ -5,6 +5,7 @@ import { saveAuditedFile } from "../files.ts";
 import { languageOfActor } from "../language.ts";
 import { defineOp } from "../ops/define.ts";
 import { recordId } from "../ops/fields.ts";
+import { taskLabels } from "../task-keys.ts";
 import { isTimeOwner, settings } from "./access.ts";
 import { dayAt, spanEnd, timezone } from "./calendar.ts";
 import { calculations, invoiceFigures, queryEntries } from "./entries.ts";
@@ -205,6 +206,10 @@ export const timeExport = defineOp({
     const shares = exact
       ? invoiceFigures(ctx, config, dataset).byEntry
       : undefined;
+    const taskKey = await taskLabels(
+      ctx.db,
+      dataset.map((row) => row.task?.num),
+    );
     const data = dataset
       .map((row) => {
         const start = Math.max(bounds.start, Date.parse(row.entry.startedAt));
@@ -290,7 +295,7 @@ export const timeExport = defineOp({
                         number(amountCents / 100),
                       ]
                     : []),
-                  row.task ? `Z-${row.task.num}` : "",
+                  row.task ? taskKey(row.task.num) : "",
                   row.entry.invoiceRef ?? "",
                   row.week?.state ?? "open",
                   ...(differs

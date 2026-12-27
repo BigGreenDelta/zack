@@ -25,6 +25,7 @@ import { resolvedWorkspaceLanguage } from "../language.ts";
 import { fromMeeting, meetingReference } from "../meetings/visibility.ts";
 import { agentCommentRule } from "../rules.ts";
 import { nearDuplicateSql, trigramFloor, workThresholds } from "../similar.ts";
+import { taskLabels, taskName } from "../task-keys.ts";
 import { fieldLimits } from "../text-limits.ts";
 import { elapsed, iso, spanEnd } from "../time/calendar.ts";
 import { queryEntries } from "../time/entries.ts";
@@ -337,7 +338,7 @@ export async function createTask(
     const twin = await (source?.draft
       ? readFor(ctx.db, ctx.actor.id, find)
       : find(ctx.db));
-    if (twin) throw new AlreadyThere(twin);
+    if (twin) throw new AlreadyThere(twin, await taskName(ctx.db, twin));
   }
   if (look && !source?.draft)
     look.similar = await similarOpenTasks(
@@ -448,7 +449,7 @@ export function notFiledNote(
 
 /** What an import or extraction says for an item whose work is already open. */
 export const alreadyThereNote = (title: string, error: AlreadyThere) =>
-  `${title.replace(/\s+/gu, " ")}: already there: Z-${error.twin.num}`;
+  `${title.replace(/\s+/gu, " ")}: already there: ${error.ref}`;
 
 /**
  * One agent may keep at most `draftLimit` drafts waiting in one person's
@@ -499,11 +500,14 @@ async function draftCeiling(ctx: RunContext, recipientId: string | null) {
 export type SimilarTask = Awaited<ReturnType<typeof similarOpenTasks>>[number];
 
 export class AlreadyThere extends OpError {
-  constructor(public twin: Task) {
+  constructor(
+    public twin: Task,
+    public ref: string,
+  ) {
     super(
       "conflict",
-      `Nothing created: Z-${twin.num} is open with the same title.`,
-      `Comment on Z-${twin.num} or update its Stand instead.`,
+      `Nothing created: ${ref} is open with the same title.`,
+      `Comment on ${ref} or update its Stand instead.`,
     );
   }
 }
@@ -2307,11 +2311,13 @@ const link = defineOp({
     if (existing) return existing;
     if (values.kind === "blocks") {
       const chain = await circle(ctx, first, second);
-      if (chain)
+      if (chain) {
+        const key = await taskLabels(ctx.db, chain);
         conflict(
-          `This link would close a circle: ${chain.map((num) => `Z-${num}`).join(" → ")}. None of these tasks could start.`,
-          `Remove one of the links first, e.g. task.unlink with id Z-${chain.at(-2)}, to Z-${first.num} and kind blocks.`,
+          `This link would close a circle: ${chain.map(key).join(" → ")}. None of these tasks could start.`,
+          `Remove one of the links first, e.g. task.unlink with id ${key(chain[chain.length - 2])}, to ${key(first.num)} and kind blocks.`,
         );
+      }
     }
     return ctx.audit.insert("task_link", {
       ...values,

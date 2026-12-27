@@ -26,7 +26,7 @@ import {
 } from "../language.ts";
 import { fromMeeting, meetingReference } from "../meetings/visibility.ts";
 import { nearDuplicateSql, pageThresholds } from "../similar.ts";
-import { taskNum as numberForTask } from "../task-keys.ts";
+import { taskNum as numberForTask, taskLabels } from "../task-keys.ts";
 import { dayAt, localDateTime, midnight, timezone } from "../time/calendar.ts";
 import type { OpContext, RunContext } from "./define.ts";
 import { openDrafts } from "./draft-loss.ts";
@@ -1494,6 +1494,10 @@ export async function searchMemory(
         )
         .orderBy(s.docEntry.docId, desc(s.docEntry.at))
     : [];
+  const key = await taskLabels(
+    ctx.db,
+    taskRows.map((t) => t.num),
+  );
   const entryByDoc = new Map(entryHits.map((e) => [e.docId, e.text]));
 
   return {
@@ -1520,7 +1524,7 @@ export async function searchMemory(
       status: t.status,
       project: t.project,
       snippet: buildSnippet([t.body], q, 120),
-      open: `task.get Z-${t.num}`,
+      open: `task.get ${key(t.num)}`,
     })),
     projects: projectRows.map((p) => ({
       slug: p.slug,
@@ -1791,6 +1795,10 @@ export async function buildPrimeBrief(
         : [],
     ]);
 
+  const key = await taskLabels(ctx.db, [
+    taskRow?.num,
+    ...decisions.map((t) => t.num),
+  ]);
   const brief = {
     scope: {
       ...(project
@@ -1807,12 +1815,12 @@ export async function buildPrimeBrief(
           }
         : {}),
       ...(input.topic ? { topic: clip(input.topic, 80) } : {}),
-      ...(taskRow ? { task: `Z-${taskRow.num}` } : {}),
+      ...(taskRow ? { task: `${key(taskRow.num)}` } : {}),
     },
     ...(taskRow
       ? {
           taskStand: {
-            ref: `Z-${taskRow.num}`,
+            ref: `${key(taskRow.num)}`,
             title: clip(taskRow.title, 120) ?? "",
             status: taskRow.status,
             body: clip(taskRow.body, 400),
@@ -1906,7 +1914,7 @@ export async function buildPrimeBrief(
     tryAdd(
       brief.openDecisions,
       {
-        ref: `Z-${t.num}`,
+        ref: key(t.num),
         title: t.title,
         status: t.status,
         ...(t.options && !t.answer
@@ -1915,7 +1923,7 @@ export async function buildPrimeBrief(
         ...(t.decision ? { decision: t.decision } : {}),
         ...(t.blocker ? { blocker: clip(t.blocker, 160) ?? "" } : {}),
       },
-      `task.get Z-${t.num}`,
+      `task.get ${key(t.num)}`,
     );
   for (const e of entries)
     tryAdd(

@@ -15,7 +15,7 @@ import {
   sql,
 } from "drizzle-orm";
 import { z } from "zod";
-import { mayRead } from "./acl/recipients.ts";
+import { mayRead, readFor } from "./acl/recipients.ts";
 import { actorHandle, mentionFallbacks, mentionName } from "./agent-handles.ts";
 import { queueSignal } from "./agent-signals.ts";
 import type { LiveEvent } from "./contract.ts";
@@ -25,7 +25,7 @@ import { forbidden, found, OpError, validation } from "./errors.ts";
 import type { Actor, OpContext } from "./ops/define.ts";
 import { wakeText } from "./ops/request-text.ts";
 import { configuredPush, sendPush } from "./push.ts";
-import { projectKey, taskNum } from "./task-keys.ts";
+import { keyOf, projectKey, taskLabels, taskNum } from "./task-keys.ts";
 
 /**
  * The relay: people and agents write to each other through the server.
@@ -73,6 +73,7 @@ export type RelayMessage = {
   recipient: RelayActor | null;
   /** The linked task's number (Z-12), if any. */
   task: number | null;
+  taskKey?: string;
 };
 
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -325,6 +326,10 @@ async function loadMessages(
     .where(where)
     .orderBy(...(order === "asc" ? oldestFirst : newestFirst))
     .limit(limit);
+  const key = await taskLabels(
+    ctx.db,
+    rows.map((row) => row.task),
+  );
   return rows.map(
     ({ message, createdAt, sender, recipient, task }): RelayMessage => ({
       id: message.id,
@@ -336,6 +341,8 @@ async function loadMessages(
       sender,
       recipient,
       task: task ?? null,
+      ...(task &&
+        message.channel.startsWith("task:") && { taskKey: key(task) }),
     }),
   );
 }
@@ -508,8 +515,15 @@ export async function sendRelayMessage(
     else {
       const push = ctx.push ?? configuredPush;
       if (!push) continue;
+      const label =
+        message.task && message.channel.startsWith("task:")
+          ? await readFor(ctx.db, actor.id, (db) =>
+              keyOf(db, { num: Number(message.task) }),
+            )
+          : where;
+      if (!label) continue;
       const job = sendPush(ctx.db, push, actor.id, {
-        title: dm ? `@${ctx.actor.handle}` : `@${ctx.actor.handle} · ${where}`,
+        title: dm ? `@${ctx.actor.handle}` : `@${ctx.actor.handle} · ${label}`,
         body: shortText(body, 180),
         path: relayPath(message.channel),
         tag: `zack-relay-${message.channel}`,

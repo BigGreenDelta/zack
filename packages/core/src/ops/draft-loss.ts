@@ -4,19 +4,23 @@ import type { Db } from "../db/index.ts";
 import * as s from "../db/schema.ts";
 import { textDraft as d } from "../db/schema-ours.ts";
 import { conflict } from "../errors.ts";
+import { taskLabels, taskName } from "../task-keys.ts";
 import { readAgentRules } from "./agent-rules.ts";
 import type { RunContext } from "./define.ts";
 import type { Deletion } from "./deletion.ts";
 
 const place = { page: s.doc.slug, num: s.task.num, kind: d.kind };
-const named = (row: {
-  page: string | null;
-  num: number | null;
-  kind: string;
-}) =>
+const named = (
+  key: (num: number) => string,
+  row: {
+    page: string | null;
+    num: number | null;
+    kind: string;
+  },
+) =>
   row.page ??
   (row.num
-    ? `Z-${row.num}`
+    ? key(row.num)
     : row.kind === "rules"
       ? "rules for agents"
       : row.kind);
@@ -49,7 +53,11 @@ export async function openDrafts(db: Db, ids: string[]) {
         ),
       ),
   );
-  return rows.map(named);
+  const key = await taskLabels(
+    db,
+    rows.map((row) => row.num),
+  );
+  return rows.map((row) => named(key, row));
 }
 
 /** Without a trigram index, skip texts without the fixed route before folding the UUID. */
@@ -64,7 +72,11 @@ export async function draftsWithFile(db: Db, path: string) {
     .leftJoin(s.doc, sql`${s.doc.id} = ${d.docId}`)
     .leftJoin(s.task, sql`${s.task.id} = ${d.taskId}`)
     .where(mentionsFile(d.text, path));
-  return rows.map(named);
+  const key = await taskLabels(
+    db,
+    rows.map((row) => row.num),
+  );
+  return rows.map((row) => named(key, row));
 }
 
 /** The published rules for agents, if they use a file: everyone reads them. */
@@ -146,7 +158,7 @@ export async function keepDraftsOnUndo(db: Db, changes: s.Change[]) {
   );
   if (task)
     conflict(
-      `Z-${task.num} has an unpublished draft, which undo would delete.`,
+      `${await taskName(db, task)} has an unpublished draft, which undo would delete.`,
       "Move the task to the trash. Its unpublished draft will stay with it.",
     );
 }

@@ -167,9 +167,12 @@ export function formatKeyEnded(data: KeyEndedData, language: Language) {
   return { title, detail };
 }
 
+const stable = (num: number) => `Z-${num}`;
+
 export function formatAgentConnected(
   data: AgentConnectedData,
   language: Language,
+  key = stable,
 ) {
   if (data.kind === "reused_pairing") {
     return data.agentHandle
@@ -201,7 +204,7 @@ export function formatAgentConnected(
         ? [
             t(language, "serverInbox.offTasks", {
               list: list(
-                data.tasks.map(({ num, title }) => `Z-${num} ${title}`),
+                data.tasks.map(({ num, title }) => `${key(num)} ${title}`),
               ),
             }),
           ]
@@ -311,6 +314,7 @@ export function formatDigestTitle(count: number, language: Language) {
 export function formatDigestLineData(
   data: MemoryDigestLineData,
   language: Language,
+  key = stable,
 ) {
   switch (data.kind) {
     case "doc_correction":
@@ -355,7 +359,13 @@ export function formatDigestLineData(
       });
     case "task_duplicates": {
       const pairs = data.pairs
-        .map((pair) => t(language, "serverInbox.digestDuplicatePair", pair))
+        .map((pair) =>
+          t(language, "serverInbox.digestDuplicatePair", {
+            ...pair,
+            a: key(pair.a),
+            b: key(pair.b),
+          }),
+        )
         .join(", ");
       return data.more > 0
         ? t(language, "serverInbox.digestDuplicatesMore", {
@@ -421,18 +431,26 @@ export function localizeInboxRow<
     meta: Record<string, unknown> | null;
     digestLines: MemoryDigestLine[] | null;
     digestSummary: string | null;
+    task?: number | null;
   },
 >(
   row: Row,
   language: Language,
   /** A week card's week and the person whose week it is. */
   week?: { week: string | null; name: string | null },
+  key = stable,
 ): Row & { meetingLate: boolean } {
   const meta = asObject(row.meta);
   const meetingLate =
     row.kind === "meeting" &&
     Boolean(meta?.late === true || row.title?.startsWith("Nachtrag"));
 
+  if (meta?.kind === "text_draft" && row.task)
+    return {
+      ...row,
+      meetingLate,
+      title: t(language, "serverInbox.draftReminder", { title: key(row.task) }),
+    };
   if (row.kind === "meeting" && meetingLate) {
     const baseTitle =
       typeof meta?.meetingTitle === "string"
@@ -539,7 +557,7 @@ export function localizeInboxRow<
       return {
         ...row,
         meetingLate,
-        title: formatAgentConnected(meta as SwitchedOffData, language),
+        title: formatAgentConnected(meta as SwitchedOffData, language, key),
       };
     if (meta.kind === "reused_pairing") {
       return {
@@ -689,7 +707,7 @@ export function localizeInboxRow<
   ) {
     const digestLines = row.digestLines.map((line) =>
       line.data
-        ? { ...line, label: formatDigestLineData(line.data, language) }
+        ? { ...line, label: formatDigestLineData(line.data, language, key) }
         : line,
     );
     const shownCount = digestLines.filter(

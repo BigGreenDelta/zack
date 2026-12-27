@@ -148,8 +148,8 @@
     "de": "{count, plural, other {# Links zeigen ins Leere, z. B. in „{doc}“.}}"
   },
   "serverInbox.digestDuplicatePair": {
-    "en": "Z-{a} and Z-{b} (“{title}”)",
-    "de": "Z-{a} und Z-{b} („{title}“)"
+    "en": "{a} and {b} (“{title}”)",
+    "de": "{a} und {b} („{title}“)"
   },
   "serverInbox.digestDuplicates": {
     "en": "Look similar: {pairs}.",

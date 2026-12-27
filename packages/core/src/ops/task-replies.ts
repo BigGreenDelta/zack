@@ -1,9 +1,14 @@
-import { keyOf } from "../task-keys.ts";
+import { taskLabels } from "../task-keys.ts";
 import type { RunContext } from "./define.ts";
 
 // Only follow paths to task rows in the operation contract. In particular,
 // never interpret a custom field, history snapshot or idea number as a task.
 const paths = {
+  "request.list": ["requests"],
+  "request.wait": [""],
+  "run.list": [""],
+  "worker.assign": [""],
+  "time.audit": ["findings"],
   "task.create": ["similar", ""],
   "run.acknowledge": [""],
   "source.voice": [""],
@@ -13,12 +18,14 @@ const paths = {
   "doc.import_list": ["tasks"],
   prime: [
     "tasks",
+    "requests",
+    "handoffs",
     "pulse.unblocked",
     "pulse.completedByPeople",
     "pulse.completedByAgents",
   ],
   search: ["tasks", "actors.openTasks"],
-  "worker.queue": ["tasks"],
+  "worker.queue": ["tasks", "waiting"],
   "meeting.get": ["tasks", "mentioned", "followUps.tasks"],
   "asset.get": ["openTasks"],
   "idea.get": ["tasks", "experiments.tasks"],
@@ -58,15 +65,20 @@ type Child<P, K> = K extends string
       ? R
       : never
   : never;
+type References<T> = (T extends { num: number } ? { key?: string } : unknown) &
+  (T extends { task: number | null } ? { taskKey?: string } : unknown) &
+  (T extends { from: number; to: number }
+    ? { fromKey?: string; toKey?: string }
+    : unknown) &
+  ("blockedBy" extends keyof T ? { blockedByKeys?: string[] } : unknown) &
+  (T extends { tasks: number[] } ? { taskKeys?: string[] } : unknown);
 type Reply<T, P> = [P] extends [never]
   ? T
   : T extends readonly (infer U)[]
     ? Reply<U, P>[]
     : T extends object
       ? { [K in keyof T]: Reply<T[K], Child<P, K>> } & ("" extends P
-          ? T extends { num: number }
-            ? { key?: string }
-            : unknown
+          ? References<T>
           : unknown)
       : T;
 
@@ -82,7 +94,8 @@ export function taskReplies<N extends string, I, O>(
   return async (ctx: RunContext, input: I): Promise<Reply<O, Paths<N>>> => {
     const result = await handler(ctx, input);
     if (!fields) return result as Reply<O, Paths<N>>;
-    const tasks: { num: number; key?: string }[] = [];
+    const numbers: number[] = [];
+    const updates: ((key: (num: number) => string) => void)[] = [];
     function visit(value: unknown, path: string[]): unknown {
       if (!value || typeof value !== "object") return value;
       if (Array.isArray(value)) return value.map((item) => visit(item, path));
@@ -93,18 +106,38 @@ export function taskReplies<N extends string, I, O>(
           ? row
           : { ...row, [field]: visit(row[field], rest) };
       }
-      if (typeof row.num !== "number") return row;
-      const copy = { ...row, num: row.num };
-      tasks.push(copy);
+      const copy = { ...row };
+      const add = (field: string, target: string) => {
+        const num = row[field];
+        if (typeof num !== "number") return;
+        numbers.push(num);
+        updates.push((key) => {
+          const ref = key(num);
+          if (field === "num" || ref !== `Z-${num}`) copy[target] = ref;
+        });
+      };
+      add("num", "key");
+      add("task", "taskKey");
+      if (name === "task.links") {
+        add("from", "fromKey");
+        add("to", "toKey");
+      }
+      const audit = name === "time.audit";
+      const refs = audit ? row.tasks : row.blockedBy;
+      if (Array.isArray(refs) && refs.every((num) => typeof num === "number")) {
+        numbers.push(...refs);
+        updates.push((key) => {
+          if (refs.some((num) => key(num) !== `Z-${num}`))
+            copy[audit ? "taskKeys" : "blockedByKeys"] = refs.map(key);
+        });
+      }
       return copy;
     }
     let output: unknown = result;
     for (const path of fields)
       output = visit(output, path ? path.split(".") : []);
-    const keys = await keyOf(ctx.db, tasks);
-    tasks.forEach((task, i) => {
-      if (keys[i]) task.key = keys[i];
-    });
+    const key = await taskLabels(ctx.db, numbers);
+    for (const update of updates) update(key);
     return output as Reply<O, Paths<N>>;
   };
 }

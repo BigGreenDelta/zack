@@ -13,6 +13,7 @@ import {
   type OpContext,
   schema as s,
 } from "../src/index.ts";
+import { formatResult } from "../src/output.ts";
 import {
   dmChannel,
   resolveRelayTarget,
@@ -501,4 +502,80 @@ it("keeps keys after deletion only for readers of the moved task", async () => {
     openToEveryone: true,
   });
   await expect(lookup(member)).resolves.toMatchObject({ id: moved.id });
+});
+
+it("renders current keys in work lists, blockers, search, time and relay while retaining stable inputs", async () => {
+  await project("harbour", "PORT");
+  const a = await task("harbour", "Load cargo");
+  const b = await task("harbour", "Depart");
+  await callOp(ctx(), "task.link", { id: a.num, to: b.num, kind: "blocks" });
+  const row = await callOp(ctx(), "task.get", { id: `Z-${b.num}` });
+  expect(row.blockedBy).toEqual([a.num]);
+  const text = formatResult("task.get", row);
+  expect(text).toContain("PORT-2");
+  expect(text).toContain("PORT-1");
+  expect(text).not.toContain(`Z-${b.num}`);
+  const result = await callOp(ctx(), "search", { query: "PORT-1" });
+  expect(result.tasks[0].open).toBe("task.get PORT-1");
+  expect(formatResult("search", result)).toContain("PORT-1");
+  expect(
+    await sendRelayMessage(ctx(), { channel: "PORT-1", body: "Check" }),
+  ).toMatchObject({
+    channel: `task:${a.num}`,
+    taskKey: "PORT-1",
+  });
+  await callOp(ctx(), "time.add", {
+    task: "PORT-1",
+    start: "2026-09-29T07:00:00Z",
+    end: "2026-09-29T08:00:00Z",
+  });
+  await set("harbour", "DOCK");
+  const range = { from: "2026-09-29", to: "2026-09-29", tasks: ["PORT-1"] };
+  const report = await callOp(ctx(), "time.report", {
+    ...range,
+    groupBy: ["task"],
+  });
+  expect(report.rows[0].key).toBe("DOCK-1");
+  const csv = await callOp(ctx(), "time.export", {
+    ...range,
+    kind: "detailed",
+    format: "csv",
+  });
+  expect(csv.text).toContain("DOCK-1");
+  expect(
+    JSON.stringify(
+      await callOp(ctx(member), "search", { query: "Load cargo" }),
+    ),
+  ).not.toContain("DOCK-1");
+});
+
+it("formats only visible references on read and leaves history snapshots stable", async () => {
+  await project("camp", "CAMP");
+  const item = await task("camp", "Tent");
+  const summary = `Scheduled Z-${item.num}.`;
+  await ctx()
+    .db.insert(s.event)
+    .values({
+      entity: "task",
+      entityId: item.id,
+      op: "sweep",
+      at: ctx().now.toISOString(),
+      summary,
+      after: { num: item.num },
+      changes: [],
+      via: "system",
+    });
+  const history = await callOp(ctx(), "history.list", {});
+  expect(history.find((row) => row.op === "sweep")).toMatchObject({
+    summary: "Scheduled CAMP-1.",
+    after: { num: item.num },
+  });
+  expect(
+    JSON.stringify(await callOp(ctx(member), "history.list", {})),
+  ).not.toContain("CAMP-1");
+  expect(
+    await ctx().db.query.event.findFirst({
+      where: eq(s.event.summary, summary),
+    }),
+  ).toBeDefined();
 });
