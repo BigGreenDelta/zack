@@ -806,6 +806,7 @@ Unter Windows oder ohne Shell lies ${p.origin}/setup.md. Frag nie nach einem Pas
   "line.errorBot": "Der Telegram-Bot läuft noch nicht. Frag einen Inhaber des Workspaces.",
   "line.errorGone": "Telegram ist nicht mehr verbunden.",
   "line.errorListened": "Dieser Agent hat noch nie zugehört. Starte zuerst zack line, wo er arbeitet.",
+  "line.fileNotice": "Dateianhang. Falls er fehlt, frag bitte noch einmal danach.",
   "line.from": "Neue Karten ab",
   "line.hint": "Schreib deinem Agent aus Telegram und beantworte dort deinen Posteingang.",
   "line.history": "hat einen neuen Schlüssel für den Telegram-Bot erstellt",

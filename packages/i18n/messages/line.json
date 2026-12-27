@@ -1,4 +1,8 @@
 {
+  "line.fileNotice": {
+    "en": "File attachment. If it is missing, please ask for it again.",
+    "de": "Dateianhang. Falls er fehlt, frag bitte noch einmal danach."
+  },
   "line.notice": {
     "en": "Telegram is connected: {account}. If this was not you, disconnect it in the settings.",
     "de": "Telegram ist verbunden: {account}. Wenn du das nicht warst, trenn es in den Einstellungen."

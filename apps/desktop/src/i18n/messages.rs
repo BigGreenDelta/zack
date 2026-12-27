@@ -10216,6 +10216,8 @@ pub fn line_error_gone_in(l: Lang) -> &'static str { match l { Lang::En => "Tele
 pub fn line_error_gone() -> &'static str { line_error_gone_in(lang()) }
 pub fn line_error_listened_in(l: Lang) -> &'static str { match l { Lang::En => "This agent has never listened. Run zack line where it works first.", Lang::De => "Dieser Agent hat noch nie zugehört. Starte zuerst zack line, wo er arbeitet." } }
 pub fn line_error_listened() -> &'static str { line_error_listened_in(lang()) }
+pub fn line_file_notice_in(l: Lang) -> &'static str { match l { Lang::En => "File attachment. If it is missing, please ask for it again.", Lang::De => "Dateianhang. Falls er fehlt, frag bitte noch einmal danach." } }
+pub fn line_file_notice() -> &'static str { line_file_notice_in(lang()) }
 pub fn line_from_in(l: Lang) -> &'static str { match l { Lang::En => "New cards from", Lang::De => "Neue Karten ab" } }
 pub fn line_from() -> &'static str { line_from_in(lang()) }
 pub fn line_hint_in(l: Lang) -> &'static str { match l { Lang::En => "Write to your agent from Telegram and answer your inbox there.", Lang::De => "Schreib deinem Agent aus Telegram und beantworte dort deinen Posteingang." } }
