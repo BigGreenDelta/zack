@@ -1,0 +1,32 @@
+import { translator } from "@zack/i18n";
+import { expect, it } from "vitest";
+import { findSettings, signInSettings } from "../settings/find-settings";
+import { agentLink } from "./sign-in-links";
+
+it("links new, lost and chore inbox cards to the same sign-in and old cards to their agent", () => {
+  const link = { to: "/agents", hash: "connection-two" };
+  expect(agentLink({ connectionId: "two", agentHandle: "fern" })).toEqual(link);
+  expect(agentLink({ connection: "two" })).toEqual(link);
+  expect(agentLink({ agentHandle: "fern" }).hash).toBe("agent-card-fern");
+});
+
+it.each(["en", "de"] as const)(
+  "finds a machine or agent by keyboard and in settings in %s",
+  (language) => {
+    const row = { agent: "fern-may", agentName: "Fern", verifiedHost: null };
+    const settings = signInSettings(
+      [
+        { ...row, id: "one", client: "Codex on maple" },
+        { ...row, id: "two", client: "Codex on birch" },
+      ],
+      language,
+      translator(language),
+    );
+    expect(findSettings(settings, "fern-may")).toHaveLength(2);
+    expect(findSettings(settings, "birch")[0]).toMatchObject({
+      section: "agents",
+      id: agentLink({ connectionId: "two" }).hash,
+      title: language === "en" ? "Codex on birch" : "Codex auf birch",
+    });
+  },
+);

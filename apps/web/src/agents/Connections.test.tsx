@@ -2,7 +2,6 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it, vi } from "vitest";
 import { LanguageProvider } from "../i18n";
-import { opKey } from "../lib/api";
 import { Connections } from "./Connections";
 
 vi.mock("../shell/data", () => ({
@@ -10,27 +9,17 @@ vi.mock("../shell/data", () => ({
   useActors: () => ({ agents: [{ handle: "demo-agent", ownerId: "toni" }] }),
 }));
 
-it.each([
-  { tokens: [{ lastUsedAt: "2026-12-10T09:00:00Z" }], empty: false },
-  { tokens: [], empty: true },
-  { tokens: undefined, empty: false },
-])(
-  "shows the empty state only when the agent has no tokens ($tokens)",
-  ({ tokens, empty }) => {
-    const client = new QueryClient();
-    client.setQueryData(opKey("connection.list", {}), []);
-    client.setQueryData(opKey("token.list", { actor: "demo-agent" }), tokens);
-    const html = renderToStaticMarkup(
-      <LanguageProvider language="de">
-        <QueryClientProvider client={client}>
-          <Connections />
-        </QueryClientProvider>
-      </LanguageProvider>,
-    );
-
-    expect(html.includes("Noch nichts verbunden")).toBe(empty);
-  },
-);
+it("points an agent without sign-ins to the connect prompt", () => {
+  const html = renderToStaticMarkup(
+    <LanguageProvider language="de">
+      <QueryClientProvider client={new QueryClient()}>
+        <Connections rows={[]} own />
+      </QueryClientProvider>
+    </LanguageProvider>,
+  );
+  expect(html).toContain("Noch keine Anmeldung");
+  expect(html).toContain('href="#connect"');
+});
 
 it.each([
   ["en", "Use the browser with your sign-ins", "Use the computer"],
@@ -39,7 +28,7 @@ it.each([
   "draws a stored suggestion for a %s viewer and leaves typed ones as they are",
   (language, browser, computer) => {
     const client = new QueryClient();
-    client.setQueryData(opKey("connection.list", {}), [
+    const rows = [
       {
         id: "c1",
         agent: "demo-agent",
@@ -47,7 +36,9 @@ it.each([
         owner: "toni",
         client: "Claude Code",
         verifiedHost: null,
-        access: "work",
+        access: "work" as const,
+        workFrom: "owner" as const,
+        hooks: {},
         createdAt: "2026-12-09T09:00:00Z",
         lastUsedAt: null,
         expiresAt: null,
@@ -58,12 +49,11 @@ it.each([
           "Eigene Notiz",
         ],
       },
-    ]);
-    client.setQueryData(opKey("token.list", { actor: "demo-agent" }), []);
+    ];
     const html = renderToStaticMarkup(
       <LanguageProvider language={language}>
         <QueryClientProvider client={client}>
-          <Connections />
+          <Connections rows={rows} own />
         </QueryClientProvider>
       </LanguageProvider>,
     );
@@ -87,7 +77,9 @@ it.each([
       owner: "toni",
       client: "Codex auf Mac",
       verifiedHost: null,
-      access: "work",
+      access: "work" as const,
+      workFrom: "owner" as const,
+      hooks: {},
       createdAt: "2026-12-09T12:00:00Z",
       lastUsedAt: "2026-12-20T12:00:00Z",
       expiresAt: null,
@@ -95,14 +87,10 @@ it.each([
       wakeStatus: "runner_stopped",
     };
     const draw = (lostAt: string | null) => {
-      client.setQueryData(opKey("connection.list", {}), [
-        { id: "c1", ...row, lostAt },
-      ]);
-      client.setQueryData(opKey("token.list", { actor: "demo-agent" }), []);
       return renderToStaticMarkup(
         <LanguageProvider language={language}>
           <QueryClientProvider client={client}>
-            <Connections />
+            <Connections rows={[{ id: "c1", ...row, lostAt }]} own />
           </QueryClientProvider>
         </LanguageProvider>,
       );
@@ -111,7 +99,9 @@ it.each([
     expect(lost).toContain(
       language === "en" ? "Codex on Mac" : "Codex auf Mac",
     );
-    expect(lost).toMatch(/Codex<span[^>]*>@codex-toni<\/span>/);
+    expect(lost.split("</summary>")[0]).toContain(
+      language === "en" ? "Lost" : "Getrennt",
+    );
     expect(lost).toContain(since);
     expect(lost).toContain(step);
     expect(draw(null)).not.toContain(since);

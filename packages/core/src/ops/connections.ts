@@ -374,6 +374,7 @@ async function announce(
   info: DeviceRequest,
   level: Access,
   paired: boolean,
+  connectionId: string,
 ) {
   const owners = await ctx.db
     .select()
@@ -402,7 +403,7 @@ async function announce(
       actorId: person.id,
       kind: "agent_connected",
       title: formatAgentConnected(data, personLanguage),
-      meta: data,
+      meta: { ...data, connection: connectionId },
     });
     const push = ctx.push ?? configuredPush;
     if (push && person.id !== ctx.actor.id)
@@ -410,7 +411,7 @@ async function announce(
         sendPush(db, push, person.id, (language) => ({
           title: t(language, "serverPush.agentConnectedTitle"),
           body: formatAgentConnected(data, language),
-          path: "/agents",
+          path: `/agents#connection-${connectionId}`,
           tag: `zack-agent-${agent.id}`,
         })),
       );
@@ -537,7 +538,7 @@ async function connect<T>(
     .update(s.agentConnection)
     .set({ grantHash: grantDigest(value) })
     .where(eq(s.agentConnection.id, connection.id));
-  if (!pending) await announce(ctx, agent, info, level, false);
+  if (!pending) await announce(ctx, agent, info, level, false, connection.id);
   return { agent, connection, result, level };
 }
 
@@ -865,7 +866,7 @@ const update = defineOp({
           wakeEnabled: agentWakeEnabled,
         });
     }
-    const updated = await ctx.audit.update("agent_connection", connection, {
+    const changes = {
       scopes: level === undefined ? undefined : scopesFor(level),
       expiresAt: span === undefined ? undefined : expiry(ctx, span),
       capabilities: capabilities && [...new Set(capabilities)],
@@ -883,7 +884,11 @@ const update = defineOp({
               ...(wakeCheck && { wakeCheck }),
             }
           : undefined,
-    });
+    };
+    // An agent-only change has no columns to set on this connection.
+    const updated = Object.values(changes).some((value) => value !== undefined)
+      ? await ctx.audit.update("agent_connection", connection, changes)
+      : connection;
     return {
       id,
       access: levelOf(updated.scopes),
@@ -1275,7 +1280,14 @@ export async function redeemPairing(
             .update(s.agentConnection)
             .set({ issuedAt: now.toISOString() })
             .where(eq(s.agentConnection.id, current.id));
-          await announce(ctx, result.agent, info, result.level, true);
+          await announce(
+            ctx,
+            result.agent,
+            info,
+            result.level,
+            true,
+            result.connection.id,
+          );
           await audit.flush(
             "Announced an agent connected with a copied prompt",
           );
@@ -1366,7 +1378,7 @@ async function reusedPairing(ctx: RunContext, connectionId: string | null) {
       sendPush(db, push, ctx.actor.id, (language) => ({
         title: t(language, "serverPush.agentDisconnectedTitle"),
         body: formatAgentConnected(data, language),
-        path: "/agents",
+        path: row ? `/agents#agent-card-${row.agent.handle}` : "/agents",
         tag: `zack-pairing-${connectionId ?? "reused"}`,
       })),
     );
@@ -1470,7 +1482,7 @@ export async function noticeLostConnections(
         sendPush(db, push, person.id, (language) => ({
           title: t(language, "serverPush.agentLostTitle"),
           body: formatAgentConnected(data, language),
-          path: "/agents",
+          path: `/agents#connection-${connection.id}`,
           tag: `zack-agent-${agent.id}`,
         })),
       );

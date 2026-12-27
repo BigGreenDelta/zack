@@ -108,7 +108,11 @@ export function SettingsWindow({
           sections={sections}
           settings={settings}
           current={shown}
-          open={(id, setting) => showSettings(router, id, setting)}
+          open={(id, setting) =>
+            id === "agents"
+              ? void router.navigate({ to: "/agents", hash: setting })
+              : showSettings(router, id, setting)
+          }
         />
       </div>
       <div
@@ -258,7 +262,7 @@ function SettingsList({
   sections: SettingsSection[];
   settings: ReturnType<typeof useSettings>["settings"];
   current: SettingsSection;
-  open: (section: SettingsSection, setting?: string) => void;
+  open: (section: SettingsSection | "agents", setting?: string) => void;
 }) {
   const t = useT();
   const [query, setQuery] = useState("");
