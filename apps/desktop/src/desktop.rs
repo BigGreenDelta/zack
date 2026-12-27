@@ -224,7 +224,11 @@ pub fn parse_link(url: &str) -> Option<Target> {
         "inbox" if is_uuid(tail) => Some(Target::InboxRequest(tail.to_ascii_lowercase())),
         "settings" | "einstellungen" if tail.is_empty() => Some(Target::Settings),
         "alle" if tail == "graph" => Some(Target::Graph),
-        "wiki" if tail.starts_with("saved/") => tail.strip_prefix("saved/").filter(|id| is_uuid(id)).map(|id| Target::Saved(id.to_ascii_lowercase())),
+        "wiki" if tail.starts_with("saved/") => tail
+            .strip_prefix("saved/")
+            .filter(|id| is_uuid(id))
+            .map(str::to_ascii_lowercase)
+            .map(Target::Saved),
         "wiki" if !tail.is_empty() => slug(tail).map(Target::Doc),
         "meetings" if !tail.is_empty() => slug(tail).map(Target::Meeting),
         "ideen" | "idea" if !tail.is_empty() => parse_idea_num(tail).map(Target::Idea),

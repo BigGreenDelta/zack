@@ -1933,7 +1933,7 @@ impl State {
                 self.close_overlays(tx);
                 self.open_doc(&slug, tx);
             }
-            desktop::Target::Saved(id) => {
+            desktop::Target::Saved(id) if self.area_on("wiki") => {
                 self.close_overlays(tx);
                 self.open_saved(&id, tx);
             }
@@ -1951,7 +1951,7 @@ impl State {
                     self.time_open_settings(tx);
                 }
             }
-            desktop::Target::Doc(_) => {}
+            desktop::Target::Doc(_) | desktop::Target::Saved(_) => {}
             desktop::Target::Meeting(id) if self.area_on("meetings") => self.open_meeting(&id, tx),
             desktop::Target::Meeting(_) => {}
         }

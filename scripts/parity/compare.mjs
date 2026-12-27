@@ -107,6 +107,8 @@ for (const [target, screen, param = "$slug"] of [
   ["Project", "Projects"],
   ["Doc", "Wiki"],
   ["Meeting", "Meetings", "$id"],
+  // Ours: the page of a saved chat.
+  ["Saved", "Wiki", "saved/$id"],
 ]) {
   if (
     read(links).includes(`.map(Target::${target})`) &&
