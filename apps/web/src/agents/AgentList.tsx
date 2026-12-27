@@ -28,6 +28,8 @@ import { Menu } from "../ui/Menu";
 import { toast } from "../ui/Toast";
 import { AgentDraftLimit } from "./AgentDraftLimit";
 import { AgentProfile } from "./AgentProfile";
+import { PersonalChores } from "./ChoreActivity";
+import { ChoreSwitch } from "./ChoreSwitch";
 import { allAgentsQuery } from "./queries";
 import { Tokens } from "./Tokens";
 import { WorkerDelivery } from "./Workers";
@@ -51,6 +53,7 @@ export function AgentList({ requested }: { requested: boolean }) {
     try {
       await op("actor.update", { handle, ...change });
       await client.invalidateQueries({ queryKey: opKey("actor.list") });
+      await client.invalidateQueries({ queryKey: opKey("ai.chores") });
       if (done) toast(done);
     } catch (error) {
       toast.error(errorText(error));
@@ -181,6 +184,7 @@ export function AgentList({ requested }: { requested: boolean }) {
               />
             </header>
             <AgentProjects agent={agent.handle} />
+            {agent.ownerId === me.id && <ChoreSwitch id={agent.id} />}
             {!agent.disabledAt && me.kind === "human" && (
               <AgentDraftLimit
                 key={agent.capabilityProfile?.draftLimit ?? "none"}
@@ -201,6 +205,7 @@ export function AgentList({ requested }: { requested: boolean }) {
           </article>
         );
       })}
+      <PersonalChores />
       {adding ? (
         <AgentForm onDone={doneAdding} />
       ) : (
@@ -270,6 +275,7 @@ function AgentForm({ agent, onDone }: { agent?: Actor; onDone: () => void }) {
           ...(name.trim() ? { name: name.trim() } : {}),
         });
       await client.invalidateQueries({ queryKey: opKey("actor.list") });
+      await client.invalidateQueries({ queryKey: opKey("ai.chores") });
       onDone();
     } catch (failure) {
       setError(errorText(failure));
