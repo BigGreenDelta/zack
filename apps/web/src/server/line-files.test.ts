@@ -733,7 +733,7 @@ it("scans past a full page of revoked turns on both streams without acknowledgin
   }
 });
 
-it.each(["agent/taken", "agent/answer"])(
+it.each(["agent/taken", "agent/answer", "agent/event"])(
   "rechecks a revoked listener after reading %s",
   async (path) => {
     const body = new ReadableStream(
@@ -741,9 +741,18 @@ it.each(["agent/taken", "agent/answer"])(
         async pull(controller) {
           await database.db.execute(sql`delete from api_token`);
           const input =
-            path === "agent/taken"
-              ? { id: randomUUID() }
-              : { ref: "1", text: "reply" };
+            path === "agent/event"
+              ? {
+                  kind: "state",
+                  instance: "file-test",
+                  seq: 1,
+                  program: "codex",
+                  caps: [],
+                  runs: [],
+                }
+              : path === "agent/taken"
+                ? { id: randomUUID() }
+                : { ref: "1", text: "reply" };
           controller.enqueue(Buffer.from(JSON.stringify(input)));
           controller.close();
         },
@@ -912,3 +921,66 @@ it.each(["files/get", "agent/files/get"])(
     expect(logged).not.toHaveBeenCalled();
   },
 );
+
+it("keeps a file turn in its first thread for progress and both answer routes", async () => {
+  const desk = await listen(token, `${instance}&files=1&events=1`);
+  const stream = await listen(credential, "stream?files=1&events=1");
+  const fields = { chat: to, linkId, ref: "9", thread: "12" };
+  const route = await post(credential, "files/prepare", {
+    ...fields,
+    parts: ["9"],
+  });
+  expect(route.data).toEqual({ agentId });
+  const uploaded = await upload(
+    credential,
+    "files/put",
+    { ...meta(), ...fields },
+    "private bytes",
+  );
+  const { id } = (await uploaded.json()).data;
+  const album = {
+    ...fields,
+    agentId,
+    items: [{ id, part: "9", caption: "private caption", forwarded: false }],
+  };
+  const replyTo = (await post(credential, "files/send", album)).data.id;
+  expect(
+    (await post(credential, "files/send", { ...album, thread: "13" })).data.id,
+  ).toBe(replyTo);
+  await desk.until(() => desk.texts().length === 1);
+  expect(desk.of("message")[0].thread).toBe("12");
+  const startedAt = new Date().toISOString();
+  await post(token, "agent/event", {
+    kind: "state",
+    seq: 1,
+    instance: "file-test",
+    program: "codex",
+    caps: [],
+    runs: [{ id: replyTo, startedAt, thread: "13" }],
+  });
+  await stream.until(() => stream.of("state").length === 1);
+  expect(stream.of("state")[0].runs).toEqual([
+    { id: replyTo, startedAt, thread: "12", ref: "9" },
+  ]);
+  expect(stream.state.raw).not.toMatch(
+    /private caption|private bytes|private\.pdf/,
+  );
+  expect(
+    (await upload(token, "agent/files/answer", answer(replyTo), "result"))
+      .status,
+  ).toBe(200);
+  expect(
+    (
+      await post(token, "agent/files/text", {
+        linkId,
+        replyTo,
+        ref: `${replyTo}.1`,
+        text: "Interrupted",
+        resume: true,
+      })
+    ).status,
+  ).toBe(200);
+  await stream.until(() => stream.texts().length === 2);
+  expect(stream.of("message").map((part) => part.thread)).toEqual(["12", "12"]);
+  expect(stream.of("message")[1].resume).toBe(true);
+});
