@@ -28,6 +28,8 @@ export type FollowUps = (
 export type RunInput = {
   followUps?: FollowUps;
   onReplay?: () => void;
+  /** Finished answers to keep if a later round fails. */
+  onAnswered?: (text: string) => void;
   prompt: string;
   markdown?: boolean;
   files?: TurnFiles;
@@ -501,6 +503,7 @@ export async function claudeAgent(options: AgentOptions): Promise<LineAgent> {
             if (result?.is_error === false) {
               answers.push(String(result.result ?? ""));
               result = undefined;
+              input.onAnswered?.(answers.filter(Boolean).join("\n\n"));
             }
             return;
           }
@@ -538,8 +541,13 @@ export async function claudeAgent(options: AgentOptions): Promise<LineAgent> {
           ? "not allowed: Bash"
           : `not allowed: ${extra.length} unexpected`,
       );
-    if (began && ended.code === 0 && result?.is_error === false)
-      return [...answers, String(result.result ?? "")]
+    // A replay after the result need not have a result of its own.
+    if (
+      began &&
+      ended.code === 0 &&
+      (result ? result.is_error === false : answers.length > 0)
+    )
+      return [...answers, String(result?.result ?? "")]
         .filter(Boolean)
         .join("\n\n");
     const detail = `${ended.stderr}\n${result?.is_error ? (result.result ?? result.errors ?? result.subtype) : ""}`;

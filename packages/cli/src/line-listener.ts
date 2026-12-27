@@ -676,7 +676,7 @@ export async function runLine(options: LineOptions) {
           return;
         const pieces = hasFiles(next)
           ? [next]
-          : await withPieces(next, reading);
+          : await withPieces(next, reading, command);
         if (reading.aborted || count + pieces.length > maxTaken) return;
         const start = turn?.files.inputs.length ?? 0;
         if (hasFiles(next)) {
@@ -697,13 +697,6 @@ export async function runLine(options: LineOptions) {
             return;
           }
         }
-        if (
-          reading.aborted ||
-          !ready ||
-          !events ||
-          !(expiresAt(next) > Date.now())
-        )
-          return;
         const prompt = promptFor(
           pieces,
           hasFiles(next) ? turn?.files : undefined,
@@ -775,6 +768,9 @@ export async function runLine(options: LineOptions) {
             ? (write, closed) => feed(write, closed).catch(fail)
             : undefined,
         onReplay: retry.length ? () => taken(retry.flat()) : undefined,
+        onAnswered: (text) => {
+          if (formatted) markdown = text;
+        },
         prompt: interrupted && !summary ? `${cutOffNote}\n\n${prompt}` : prompt,
         files,
         session: { ...session },
@@ -877,7 +873,11 @@ export async function runLine(options: LineOptions) {
     data.queue.filter((message) => message.thread === head.thread);
 
   /** The rest of a long text that was cut on its way here, waited for. */
-  async function withPieces(head: Queued, reading = signal) {
+  async function withPieces(
+    head: Queued,
+    reading = signal,
+    isCommand = (message: Queued) => !!lineCommandIn(message.text),
+  ) {
     const pieces = [head];
     if (head.text.length <= pieceLength) return pieces;
     for (let seen = 0; seen !== inThread(head).length && !reading.aborted; ) {
@@ -894,7 +894,7 @@ export async function runLine(options: LineOptions) {
         !next.confirmed ||
         hasFiles(next) ||
         !sameConversation(head, next) ||
-        command(next) ||
+        isCommand(next) ||
         next.from !== head.from ||
         gap > timings.apart ||
         (next.replyTo && next.replyTo.id !== head.replyTo?.id)
@@ -918,11 +918,8 @@ export async function runLine(options: LineOptions) {
     const retry = head.offered && interruptedGroups(inThread(head));
     if (retry?.length && !retry.flat().some(isOld)) {
       const [first, ...rest] = retry;
-      if (head.runs >= 3)
-        await finish(retry.flat(), own("listener.cutOff"), {
-          parent: first[first.length - 1],
-          resume: true,
-        });
+      // Later additions have had fewer tries. Leave them in the queue.
+      if (head.runs >= 3) await cutOff(first);
       else await answer(first, undefined, rest);
       return;
     }

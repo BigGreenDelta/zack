@@ -1,6 +1,6 @@
 import type { TurnFiles } from "./line-files.ts";
 import type { Queued } from "./line-state.ts";
-import { plainPrompt, sameConversation } from "./line-text.ts";
+import { lineCommandIn, plainPrompt, sameConversation } from "./line-text.ts";
 import { hasFiles } from "./line-transfer.ts";
 
 export const maxTaken = 32;
@@ -28,9 +28,14 @@ export function interruptedGroups(queue: Queued[]) {
   for (const ids of head.offered) {
     const group = queue.slice(at, at + ids.length);
     if (!ids.length || ids.some((id, i) => group[i]?.id !== id)) return;
+    // A missing file may end its own turn, never the question before it.
+    if (groups.length && group.some(hasFiles)) break;
     if (
       group.some(
-        (m) => !m.confirmed || !sameConversation(head, m) || command(m),
+        (m, i) =>
+          !m.confirmed ||
+          !sameConversation(head, m) ||
+          (groups.length || i === 0 ? command(m) : lineCommandIn(m.text)),
       )
     )
       return;
