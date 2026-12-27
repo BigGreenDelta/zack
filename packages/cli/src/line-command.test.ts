@@ -2713,3 +2713,37 @@ it("accepts group work only with a willing Claude listener and server", async ()
   line.child.kill("SIGTERM");
   expect(await line.ended).toBe(0);
 }, 60000);
+
+it("runs the first private topic message in its bound nested project", async () => {
+  door.sessions = door.projects = true;
+  door.chat = "private";
+  const root = join(home, "work");
+  const folder = join(root, "sample", "nested");
+  await mkdir(folder, { recursive: true });
+  await writeFile(join(home, "record"), "");
+  const line = launchThreads("--projects", root);
+  await until(() => snapshots().length);
+  expect(snapshots()[0].caps).toContain("projects");
+  const rows = async (parent?: string) =>
+    (await liveAsk("projects", { page: 0, parent })).data?.items as {
+      ref: string;
+    }[];
+  const [, first] = await rows();
+  const [child] = await rows(first.ref);
+  const thread = "19";
+  const bind = () => liveAsk("bind", { thread, ref: child.ref });
+  expect(await bind()).toMatchObject({
+    ok: true,
+    data: { name: "nested", ref: child.ref },
+  });
+  const id = topic(thread);
+  const start = await attempt(id);
+  expect(start).toMatchObject({ cwd: folder, resumed: false });
+  expect(await bind()).toMatchObject({ ok: true });
+  await release(id);
+  await until(() => answered(id));
+  expect(await liveAsk("status", { thread })).toMatchObject({
+    data: { session: start.session },
+  });
+  expect(line.output()).not.toContain(folder);
+}, 60_000);

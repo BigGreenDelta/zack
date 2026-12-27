@@ -1000,3 +1000,40 @@ it("bounds private folder scans, pages and depth", async () => {
     else parent = items[0].ref;
   }
 });
+
+it("binds only an empty topic, once, without picking a previous conversation", async () => {
+  await data("folder", { name: "sample" });
+  const { id } = await conversation(project);
+  menu.remember(store.session(), id);
+  const thread = "17";
+  const [own, row] = (await browse()).items;
+  expect(() => query("bind", { ref: row.ref })).toThrow();
+  expect(await ask("bind", { thread, ref: crypto.randomUUID() })).toMatchObject(
+    { reason: "gone" },
+  );
+  menu = lineSessions({ ...options(), busy: () => true });
+  expect(await ask("bind", { thread, ref: row.ref })).toMatchObject({
+    reason: "busy",
+  });
+  expect(store.data.sessions).toEqual({});
+  menu = lineSessions(options());
+  const bind = () => data("bind", { thread, ref: row.ref });
+  expect(await Promise.all([bind(), bind()])).toEqual(
+    [row, row].map(({ name, ref }) => ({ name, ref })),
+  );
+  expect(store.session(thread).id).not.toBe(id);
+  const fresh = store.session(thread);
+  expect(fresh.started).toBe(false);
+  expect(fresh.place?.path).toBe(project);
+  Object.assign(fresh, { id, started: true });
+  await store.change(() => undefined);
+  store = await LineStore.open(home);
+  menu = lineSessions(options());
+  const before = structuredClone(store.data);
+  await bind();
+  expect(await ask("bind", { thread, ref: own.ref })).toMatchObject({
+    reason: "busy",
+  });
+  expect(store.data).toEqual(before);
+  expect((await browse(undefined, thread)).selected?.ref).toBe(row.ref);
+});

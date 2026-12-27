@@ -226,6 +226,27 @@ export function lineSessions(options: Options) {
     const session = current(thread) ?? newSession();
     const path = folderOf(session);
     const folder = basename(path);
+    if (request.what === "bind") {
+      const selected = await tree.resolve(request.ref);
+      if (selected === null) return gone;
+      const previous = current(thread);
+      if (previous) {
+        if (
+          previous.place?.path !== selected?.path ||
+          previous.place?.stamp !== selected?.stamp
+        )
+          return busy;
+        await store.saved();
+      } else {
+        if (occupied(thread)) return busy;
+        // No await between checking the topic and claiming it. Never adopt
+        // another conversation just because it used the same folder.
+        await store.change(() => {
+          data.sessions[prefix + thread] = newSession(selected);
+        });
+      }
+      return success((await tree.describe([selected]))[0]);
+    }
     if (request.what === "projects") {
       const result = await tree.browse(
         session.place,

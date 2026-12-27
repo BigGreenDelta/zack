@@ -343,7 +343,8 @@ export async function botEvent(
     forward !== lineOpen.bot?.forward ||
     feed.state?.linkId !== input.linkId ||
     !feed.state.caps.includes("sessions") ||
-    (input.what === "projects" && !feed.state.caps.includes("projects")) ||
+    (["projects", "bind"].includes(input.what) &&
+      !feed.state.caps.includes("projects")) ||
     (["folders", "folder"].includes(input.what) &&
       !feed.state.caps.includes("folders"))
   )

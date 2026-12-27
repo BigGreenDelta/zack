@@ -37,6 +37,7 @@ export const listenerAsk = z.discriminatedUnion("what", [
     page,
     parent: z.guid().optional(),
   }),
+  base.extend({ what: z.literal("bind"), thread, ref: z.guid() }),
   base.extend({ what: z.literal("folders"), page }),
   base.extend({ what: z.literal("folder"), name }),
   base.extend({ what: z.literal("status") }),
@@ -62,6 +63,7 @@ const project = z.object({
   own: z.literal(true).optional(),
 });
 export const replyData = {
+  bind: project,
   projects: z.object({
     items: z.array(project.extend({ current })).max(20),
     ...pagination,
