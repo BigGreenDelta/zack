@@ -75,7 +75,7 @@ pub async fn run_migrations(pool: &PgPool, path: &Path) -> Result<(), MigrationF
                 .execute(&mut *conn)
                 .await
                 .map_err(MigrateError::from)?;
-            migrator.run(&mut *conn).await
+            migrator.run_direct(&mut *conn).await
         };
         match result {
             Ok(()) => return Ok(()),
