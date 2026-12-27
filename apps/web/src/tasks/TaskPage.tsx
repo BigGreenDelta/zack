@@ -1,8 +1,9 @@
 import type { QueryClient } from "@tanstack/react-query";
 import { useSearch } from "@tanstack/react-router";
+import { useEffect } from "react";
 import { useT } from "../i18n";
 import { useScope } from "../keyboard/registry";
-import { taskQuery } from "./queries";
+import { taskQuery, useTask } from "./queries";
 import { FullPage } from "./TaskDisplay";
 import { PanelBody } from "./TaskPanel";
 import { taskNumber } from "./task-link";
@@ -13,6 +14,12 @@ export function TaskPage({ taskRef }: { taskRef: string }) {
   const t = useT();
   const { t: panel } = useSearch({ strict: false });
   useScope("panel", !!num && !panel);
+  const { data, error, isFetching } = useTask(num);
+  useScope("modal", isFetching && !panel);
+  const title = data && !error ? `Z-${data.num} ${data.title}` : "Zack";
+  useEffect(() => {
+    document.title = title;
+  }, [title]);
   if (!num)
     return (
       <p className="p-10 text-center text-body text-text-2">
@@ -30,6 +37,11 @@ export function TaskPage({ taskRef }: { taskRef: string }) {
 
 export async function taskPageTitle(client: QueryClient, ref: string) {
   const num = taskNumber(ref);
-  const task = num && (await client.query(taskQuery(num)).catch(() => null));
+  // Open from a panel immediately. The page refreshes stale data in place.
+  const task =
+    num &&
+    (await client
+      .query({ ...taskQuery(num), staleTime: "static" })
+      .catch(() => null));
   return task ? `Z-${task.num} ${task.title}` : "Zack";
 }
