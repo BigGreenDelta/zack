@@ -866,11 +866,14 @@ export async function runLine(options: LineOptions) {
         });
       stop.throwIfAborted();
       if (expired()) return own("line.fileExpired");
-      const formatted = !!events && !native;
+      const formatted = !!events && (!native || head.text === "/context");
+      // App turns advance the same Codex totals even without a bot receipt.
+      const usage = turnUsage(session);
       if (usageEnabled && head.from === "telegram" && head.linkId)
-        current.usage = turnUsage();
+        current.usage = usage;
       const result = await agent.run({
-        usage: current.usage,
+        usage,
+        language: data.language,
         command: native,
         model: head.model,
         effort: head.effort,

@@ -86,7 +86,12 @@ export type Part = {
   file?: SpoolFile;
   noticeNumber?: number;
 };
-type Session = { id: string; started: boolean };
+export type Session = {
+  id: string;
+  started: boolean;
+  /** Last token totals reported for this Codex conversation. */
+  total?: Pick<LineUsed, "in" | "cached" | "out">;
+};
 export type LineData = {
   /** Names this listener to Zack across restarts. */
   instance: string;

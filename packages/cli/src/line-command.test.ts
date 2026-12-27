@@ -1424,7 +1424,7 @@ const measured = {
   model: "claude-sample",
 };
 const twice = { in: 10, cached: 6, out: 4, usd: 0.25, ms: expect.any(Number) };
-const partial = { in: 5, cached: 2, out: 3, ms: expect.any(Number) };
+const partial = { in: 5, cached: 2, ms: expect.any(Number) };
 
 it("keeps a picked model on retry, ignores additions and isolates session commands", async () => {
   door.used = door.question = true;
@@ -1485,6 +1485,9 @@ it("keeps a picked model on retry, ignores additions and isolates session comman
     text: "Compacted",
     used: measured,
   });
+  expect(answered(context)).toMatchObject({ format: "md" });
+  expect(answered(compact)).not.toHaveProperty("format");
+  expect(answered(usage)).not.toHaveProperty("format");
   expect(await attempt(compact)).toMatchObject({
     model: "claude-sample[1m]",
     effort: "xhigh",
@@ -1537,14 +1540,16 @@ it("uses only the bundled Codex models and shared efforts, including on resume",
       effort,
     });
   const first = send("large", "high");
-  zack(
-    "line",
-    "--agent=codex",
-    "--allow-broader-permissions",
-    "--model=large",
-    "--program",
-    fileURLToPath(new URL("../test/thread-standin.mjs", import.meta.url)),
-  );
+  const start = () =>
+    zack(
+      "line",
+      "--agent=codex",
+      "--allow-broader-permissions",
+      "--model=large",
+      "--program",
+      fileURLToPath(new URL("../test/thread-standin.mjs", import.meta.url)),
+    );
+  const listener = start();
   await until(() => answered(first));
   expect(snapshots()[0]).toMatchObject({
     caps: ["threads"],
@@ -1562,7 +1567,17 @@ it("uses only the bundled Codex models and shared efforts, including on resume",
     model: "large",
     effort: "high",
   });
+  expect(answered(first)).toMatchObject({
+    used: { in: 3, cached: 50, out: 7 },
+  });
+  // A turn from the app also advances this session's totals.
+  const app = door.say("From the app", { from: "zack" });
+  await until(() => answered(app));
+  expect(answered(app)).not.toHaveProperty("used");
+  listener.child.kill("SIGTERM");
+  await listener.ended;
   const next = send("tiny", "high");
+  start();
   await until(() => answered(next));
   expect(await attempt(next)).toMatchObject({
     resumed: true,
@@ -1596,6 +1611,8 @@ it("uses the last reported assistant counts once on Stop and omits usage on an o
   await until(() => answered(first));
   expect(answered(first)).toMatchObject({ used: partial });
   expect(answered(first)).not.toHaveProperty("used.usd");
+  // Only a start value is known, never the real count.
+  expect(answered(first)).not.toHaveProperty("used.out");
   listener.child.kill("SIGTERM");
   await listener.ended;
   door.used = false;
@@ -1651,4 +1668,13 @@ it("keeps the questions of a finished answer even if a late round fails", async 
     replyTo: first,
     question: { prompt: "When?" },
   });
+}, 60_000);
+
+it("confirms compaction in the language of the person", async () => {
+  door.used = true;
+  door.language = "de";
+  const id = topic("1", "/compact");
+  launchThreads();
+  await until(() => answered(id));
+  expect(answered(id)?.text).toBe("Kontext gekürzt.");
 }, 60_000);

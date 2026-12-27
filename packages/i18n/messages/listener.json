@@ -23,6 +23,10 @@
     "en": "New conversation. I no longer know the old one.",
     "de": "Neues Gespräch. Das alte kenne ich nicht mehr."
   },
+  "listener.compacted": {
+    "en": "Compacted",
+    "de": "Kontext gekürzt."
+  },
   "listener.noWords": {
     "en": "I finished, but without an answer in words.",
     "de": "Ich bin fertig, aber ohne eine Antwort in Worten."

@@ -142,9 +142,17 @@ if (codex) {
     type: "item.completed",
     item: { type: "agent_message", text: "Done" },
   });
+  // Codex reports the whole conversation, including earlier invocations.
+  const totals = join(process.env.HOME, `${session}.turns`);
+  appendFileSync(totals, "x");
+  const n = readFileSync(totals).length;
   say({
     type: "turn.completed",
-    usage: { input_tokens: 53, cached_input_tokens: 50, output_tokens: 7 },
+    usage: {
+      input_tokens: 53 * n,
+      cached_input_tokens: 50 * n,
+      output_tokens: 7 * n,
+    },
   });
   process.exit(0);
 }
