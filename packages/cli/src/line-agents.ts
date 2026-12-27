@@ -624,7 +624,13 @@ export async function claudeAgent(options: AgentOptions): Promise<LineAgent> {
         .filter(Boolean)
         .join("\n\n");
     const detail = `${ended.stderr}\n${result?.is_error ? (result.result ?? result.errors ?? result.subtype) : ""}`;
-    return { lost: !began && noSession.test(detail), code: ended.code, detail };
+    // An interrupted first start can leave a file before its init event.
+    const lost =
+      !began &&
+      (input.session.started
+        ? noSession.test(detail)
+        : detail.includes(`Session ID ${input.session.id} is already in use`));
+    return { lost, code: ended.code, detail };
   };
   const agent = builtin("Claude Code", async (input) => {
     const answer = await once(input);

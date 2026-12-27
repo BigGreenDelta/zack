@@ -771,6 +771,7 @@ export async function runLine(options: LineOptions) {
     const privateSession =
       !!session.place ||
       !!data.library[`${data.program}:${session.id}`]?.terminal;
+    const here = canUseProject(head);
     const pending = openQuestion(data, head.thread);
     const accepting =
       followUps &&
@@ -785,7 +786,7 @@ export async function runLine(options: LineOptions) {
       parent,
       taken: [],
       scoped:
-        privateSession ||
+        (privateSession && here) ||
         native ||
         messages.some(hasFiles) ||
         !!head.context ||
@@ -910,6 +911,7 @@ export async function runLine(options: LineOptions) {
     };
 
     async function run() {
+      if (privateSession && !here) throw new AgentFailed("listener.folderGone");
       while (ownerAlive(data.children[session.id]))
         await sleep(200, undefined, { signal: stop });
       for (const message of messages) {
@@ -919,11 +921,6 @@ export async function runLine(options: LineOptions) {
         if (expired()) return own("line.fileExpired");
         if (!enabled) return own("line.filesOff");
       }
-      if (
-        privateSession &&
-        (!sessionsEnabled || !head.linkId || head.from !== "telegram")
-      )
-        throw new AgentFailed("listener.codexLost");
       const directory = await workFolder(head.thread);
       if (directory && head.questionTurn) {
         const name = head.questionTurn;
@@ -987,11 +984,13 @@ export async function runLine(options: LineOptions) {
       );
       stop.throwIfAborted();
       function restart() {
+        const lost = session.started;
         delete data.children[session.id];
         store.keepTotal(session);
         delete session.total;
         Object.assign(session, newSession(session.place));
-        head.restarted = true;
+        // Nothing was said yet if only the file of a stopped start is there.
+        if (lost) head.restarted = true;
       }
       await store
         .change(() => {
@@ -1083,7 +1082,6 @@ export async function runLine(options: LineOptions) {
         // The file can disappear after the check, or the server may be older.
         if (
           !sessions ||
-          !session.started ||
           !(error instanceof AgentFailed) ||
           error.sentence !== "listener.codexLost"
         )
@@ -1205,6 +1203,10 @@ export async function runLine(options: LineOptions) {
     }
   }
 
+  /** Words of a project or terminal session only go to the linked chat. */
+  const canUseProject = (head: Queued) =>
+    sessionsEnabled && !!head.linkId && head.from === "telegram";
+
   const inThread = (head: Queued) =>
     data.queue.filter((message) => message.thread === head.thread);
 
@@ -1250,7 +1252,12 @@ export async function runLine(options: LineOptions) {
     finish(messages, own("listener.cutOff"), { resume: true });
 
   async function reset(head: Queued) {
-    await store.freshSession(head.thread);
+    // A folder that cannot be used here must not hold the next conversation.
+    const { place } = store.session(head.thread);
+    await store.freshSession(
+      head.thread,
+      !place || (canUseProject(head) && !!(await sessions?.valid(place))),
+    );
     if (data.queue.includes(head))
       await finish([head], own("listener.newConversation"));
   }

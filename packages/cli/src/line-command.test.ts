@@ -5,6 +5,7 @@ import {
   mkdtemp,
   readdir,
   readFile,
+  rename,
   stat,
   symlink,
   unlink,
@@ -14,7 +15,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { type Door, startDoor } from "../test/line-door.ts";
+import { type Answer, type Door, startDoor } from "../test/line-door.ts";
 import { LineStore } from "./line-state.ts";
 
 const main = fileURLToPath(new URL("./main.ts", import.meta.url));
@@ -2047,7 +2048,74 @@ it("delivers queued command text after a restart on a server without usage", asy
   expect(door.answers).toHaveLength(1);
 }, 60_000);
 
+it("keeps files in each folder and hides inbox paths in session titles after a restart", async () => {
+  door.sessions = true;
+  door.telegram = "12345";
+  const thread = "3";
+  const root = join(home, "work");
+  const project = join(root, "Sample");
+  const base = join(home, "zack-line", "default");
+  await mkdir(project, { recursive: true });
+  await writeFile(join(home, "record"), "");
+  const launch = () => launchThreads("--projects", root);
+  const choose = async (name: string) => {
+    expect(await liveAsk("folder", { thread, name })).toMatchObject({
+      ok: true,
+    });
+  };
+  const send = async (folder: string) => {
+    const id = sendFile(thread, false);
+    await until(() => answered(id));
+    const run = await attempt(id);
+    expect(run.cwd).toBe(folder);
+    const path = JSON.parse(
+      run.prompt
+        .split("\n")
+        .find((line: string) => line.startsWith('{"path":')),
+    ).path;
+    expect(path).toMatch(/^\.telegram-inbox\/12345\//);
+    expect(await readFile(join(folder, path), "utf8")).toBe("private bytes");
+    return { path, session: run.session };
+  };
+  const first = launch();
+  const own = await send(base);
+  await choose("Sample");
+  const away = await send(project);
+  expect(away.session).not.toBe(own.session);
+  first.child.kill("SIGTERM");
+  await first.ended;
+  const file = join(
+    home,
+    ".claude",
+    "projects",
+    project.replace(/[^a-z0-9]/gi, "-"),
+    `${away.session}.jsonl`,
+  );
+  await writeFile(
+    file,
+    (await readFile(file, "utf8")).replace("Saved words", away.path),
+  );
+  const before = snapshots().length;
+  const second = launch();
+  await until(() => snapshots().length > before);
+  expect(await liveAsk("sessions", { thread, page: 0 })).toMatchObject({
+    data: { items: [{ id: away.session, title: away.session, current: true }] },
+  });
+  expect(await liveAsk("status", { thread })).toMatchObject({
+    data: { title: away.session },
+  });
+  await choose("Agent's own folder");
+  const back = await send(base);
+  expect(back.session).toBe(own.session);
+  expect(await readdir(join(base, ".telegram-inbox", "12345"))).toHaveLength(2);
+  expect(await readdir(join(project, ".telegram-inbox", "12345"))).toHaveLength(
+    1,
+  );
+  expect(first.output() + second.output()).not.toMatch(/12345|private/);
+}, 60_000);
+
 it("reuses an inbox file after a kill before the program starts in its chosen folder", async () => {
+  await writeFile(join(home, "record"), "");
   door.sessions = true;
   door.telegram = "12345";
   const root = join(home, "projects");
@@ -2137,3 +2205,125 @@ it("replays the pending part of a file set after a kill and ignores Stop after t
       .map((call) => call.body),
   ).toMatchObject([1, 1, 2, 3].map((n) => ({ set: { n, of: 3 } })));
 }, 60000);
+
+it("answers in the app and leaves a project folder that can no longer be used", async () => {
+  door.sessions = true;
+  const root = join(home, "work");
+  const cwd = join(root, "Sample");
+  await mkdir(cwd, { recursive: true });
+  await writeFile(join(home, "record"), "");
+  const line = launchThreads("--projects", root);
+  await until(() => snapshots().length);
+  const main = async (text: string, from: "telegram" | "zack" = "telegram") => {
+    const id = door.say(text, {
+      from,
+      ...(from === "telegram" && { linkId: door.linkId ?? undefined }),
+    });
+    await until(() => answered(id));
+    const { text: said, scopedText } = answered(id) as Answer & {
+      scopedText?: string;
+    };
+    return { id, said: scopedText ?? said };
+  };
+  const refused = expect.stringContaining("cannot use the chosen project");
+  const choose = () => liveAsk("folder", { name: "Sample" });
+  expect(await choose()).toMatchObject({ ok: true });
+  expect((await main("From the app", "zack")).said).toEqual(refused);
+  const kept = await main("/new");
+  expect(kept.said).toContain("New conversation");
+  expect((await attempt((await main("Still there")).id)).cwd).toBe(cwd);
+  await main("/new", "zack");
+  expect((await main("From the app", "zack")).said).toBe("Done");
+  expect(await choose()).toMatchObject({ ok: true });
+  line.child.kill("SIGTERM");
+  await line.ended;
+  const other = join(home, "other");
+  await mkdir(join(other, "Sample"), { recursive: true });
+  let before = snapshots().length;
+  const moved = launchThreads("--projects", other);
+  await until(() => snapshots().length > before);
+  expect((await main("Continue")).said).toEqual(refused);
+  await main("/new");
+  const reset = await main("Back home");
+  expect((await attempt(reset.id)).cwd).toBe(
+    join(home, "zack-line", "default"),
+  );
+  expect(await choose()).toMatchObject({ ok: true });
+  moved.child.kill("SIGTERM");
+  await moved.ended;
+  before = snapshots().length;
+  launchThreads();
+  await until(() => snapshots().length > before);
+  expect((await main("Continue")).said).toEqual(refused);
+  await main("/new");
+  const next = await main("Continue");
+  expect(next.said).toBe("Done");
+  expect((await attempt(next.id)).cwd).not.toBe(cwd);
+}, 60_000);
+
+it("retries an occupied first id once without announcing a lost conversation", async () => {
+  const store = await LineStore.open(
+    join(home, ".local/state/zack/line/default"),
+  );
+  const { id } = store.session();
+  await writeFile(
+    join(home, "conversations.json"),
+    JSON.stringify({ [id]: [] }),
+  );
+  const first = door.say("First");
+  zack("line", "--agent=claude", "--no-chores");
+  await until(() => answered(first));
+  expect(answered(first)?.text).toBe("Message 1");
+  expect((await localState()).session.id).not.toBe(id);
+  expect(door.answers).toHaveLength(1);
+}, 60_000);
+
+it("returns to the main conversation even if the project disappeared and retries a read failure", async () => {
+  door.sessions = true;
+  const root = join(home, "work");
+  const cwd = join(root, "Sample");
+  await mkdir(cwd, { recursive: true });
+  await writeFile(join(home, "record"), "");
+  launchThreads("--projects", root);
+  await until(() => snapshots().length);
+  const send = async () => {
+    const id = door.say("Continue", {
+      from: "telegram",
+      linkId: door.linkId ?? undefined,
+    });
+    await until(() => answered(id));
+    return id;
+  };
+  const first = await attempt(await send());
+  expect(await liveAsk("folder", { name: "Sample" })).toMatchObject({
+    ok: true,
+  });
+  expect((await attempt(await send())).cwd).toBe(cwd);
+  await rename(root, join(home, "moved"));
+  const name = "Agent's own folder";
+  expect(await liveAsk("folders", { page: 0 })).toMatchObject({
+    data: { items: [{ name }] },
+  });
+  expect(await liveAsk("folder", { name })).toMatchObject({
+    ok: true,
+    data: { name },
+  });
+  const file = join(
+    home,
+    ".claude",
+    "projects",
+    first.cwd.replace(/[^a-z0-9]/gi, "-"),
+    `${first.session}.jsonl`,
+  );
+  const saved = await readFile(file);
+  await writeFile(file, "{");
+  expect(answered(await send())?.text).toBe(
+    "I could not read the conversation. Please try again.",
+  );
+  await writeFile(file, saved);
+  expect(await attempt(await send())).toMatchObject({
+    session: first.session,
+    cwd: first.cwd,
+    resumed: true,
+  });
+}, 60_000);

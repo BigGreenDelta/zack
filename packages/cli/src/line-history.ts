@@ -8,29 +8,60 @@ import {
 import { dirname, join, resolve } from "node:path";
 import { open } from "./home-fs.ts";
 import { claudeHome, codexHome } from "./hook-events.ts";
+import { mentionsInbox } from "./line-steps.ts";
 
 export const sessionId = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 type Message = { from: "person" | "agent"; at?: string; text: string };
 type Transcript = { title: string; at: string; messages: Message[] };
 const chunk = 64 * 1024;
-
-const project = (folder: string) =>
-  resolve(claudeHome(), "projects", folder.replace(/[^a-z0-9]/gi, "-"));
+const plumbing =
+  /^\s*(<(command-|bash-|local-command-|task-notification>|system-reminder>)|\[Request interrupted)/;
 
 async function plainDirectory(path: string) {
   return (await realpath(path).catch(() => undefined)) === path;
 }
 
+async function claudeDirectories(folder: string) {
+  const root = resolve(claudeHome(), "projects");
+  const name = folder.replace(/[^a-z0-9]/gi, "-");
+  if (name.length <= 200) return [join(root, name)];
+  // Claude shortens long names and appends a hash. A prefix is only
+  // a hint. The exact file name and the original cwd must both match.
+  if (!(await plainDirectory(root))) return [];
+  const prefix = `${name.slice(0, 200)}-`;
+  return (await readdir(root))
+    .filter((entry) => entry === name || entry.startsWith(prefix))
+    .map((entry) => join(root, entry));
+}
+
+async function claudePath(folder: string, id: string) {
+  const dirs = await claudeDirectories(folder);
+  if (!dirs.length) return null;
+  let found: string | undefined;
+  for (const dir of dirs) {
+    if (!(await plainDirectory(dir))) return null;
+    const path = join(dir, `${id}.jsonl`);
+    const exists = await lstat(path).catch((error) => {
+      if (error.code !== "ENOENT") throw error;
+    });
+    if (!exists) continue;
+    if (found) return null;
+    found = path;
+  }
+  return found;
+}
+
 export async function claudeIds(folder: string) {
-  const dir = project(folder);
-  if (!(await plainDirectory(dir))) return [];
-  return (await readdir(dir, { withFileTypes: true })).flatMap((entry) =>
-    entry.isFile() &&
-    entry.name.endsWith(".jsonl") &&
-    sessionId.test(entry.name.slice(0, -6))
-      ? [entry.name.slice(0, -6)]
-      : [],
-  );
+  const ids: string[] = [];
+  for (const dir of await claudeDirectories(folder)) {
+    if (!(await plainDirectory(dir))) continue;
+    for (const entry of await readdir(dir, { withFileTypes: true })) {
+      const id = entry.name.slice(0, -6);
+      if (entry.isFile() && entry.name.endsWith(".jsonl") && sessionId.test(id))
+        ids.push(id);
+    }
+  }
+  return ids;
 }
 
 // Only look for a known thread on its creation date. Never open another rollout.
@@ -40,18 +71,36 @@ async function rollout(id: string, created: string) {
       ? Number.parseInt(id.slice(0, 13).replace("-", ""), 16)
       : Date.parse(created),
   );
-  const dir = resolve(
-    codexHome(),
-    "sessions",
-    String(when.getFullYear()),
-    String(when.getMonth() + 1).padStart(2, "0"),
-    String(when.getDate()).padStart(2, "0"),
-  );
-  if ((await realpath(dir)) !== dir) return null;
-  const name = (await readdir(dir)).find(
-    (name) => name.startsWith("rollout-") && name.endsWith(`-${id}.jsonl`),
-  );
-  if (name) return join(dir, name);
+  // The folder is a local date. The time zone can be another one by now.
+  for (const day of [0, -1, 1]) {
+    const date = new Date(when);
+    date.setDate(date.getDate() + day);
+    const dir = resolve(
+      codexHome(),
+      "sessions",
+      String(date.getFullYear()),
+      String(date.getMonth() + 1).padStart(2, "0"),
+      String(date.getDate()).padStart(2, "0"),
+    );
+    const real = await realpath(dir).catch((error) => {
+      if (error.code !== "ENOENT") throw error;
+    });
+    if (!real) continue;
+    if (real !== dir) return null;
+    const files = await readdir(dir);
+    const name = files.find(
+      (name) => name.startsWith("rollout-") && name.endsWith(`-${id}.jsonl`),
+    );
+    if (name) return join(dir, name);
+    // A packed conversation is still there, but we cannot read it.
+    if (
+      files.some(
+        (name) =>
+          name.startsWith("rollout-") && name.endsWith(`-${id}.jsonl.zst`),
+      )
+    )
+      return null;
+  }
 }
 
 // An unreadable or unsafe transcript is not evidence that it was deleted.
@@ -62,11 +111,11 @@ export async function transcriptMissing(
 ) {
   if (!sessionId.test(id)) return false;
   try {
-    if (codexCreated) return (await rollout(id, codexCreated)) === undefined;
-    await lstat(join(project(folder), `${id}.jsonl`));
+    if (!codexCreated) return (await claudePath(folder, id)) === undefined;
+    if (!(await plainDirectory(resolve(codexHome(), "sessions")))) return false;
+    return (await rollout(id, codexCreated)) === undefined;
+  } catch {
     return false;
-  } catch (error) {
-    return (error as NodeJS.ErrnoException).code === "ENOENT";
   }
 }
 
@@ -159,19 +208,22 @@ export async function transcript(
     codexCreated?: string;
     count?: number;
     rename?: string;
+    /** The last name given here. Its row can be outside of what is read. */
+    named?: string;
   } = {},
 ): Promise<Transcript | undefined> {
   if (!sessionId.test(id)) return;
-  const { codexCreated, count = 0, rename } = options;
+  const { codexCreated, count = 0, rename, named } = options;
   try {
     const path = codexCreated
       ? await rollout(id, codexCreated)
-      : join(project(folder), `${id}.jsonl`);
+      : await claudePath(folder, id);
     if (!path || (codexCreated && rename)) return;
     return await readFileAt(path, !!rename, async (file, size, at) => {
       const tail = count ? 4 * 1024 * 1024 : chunk;
       const split = size > chunk + tail;
       let lines = await section(file, 0, split ? chunk : size);
+      const tailIndex = split ? lines.length - 1 : -1;
       if (split) {
         lines.pop();
         lines = lines.concat((await section(file, size - tail, tail)).slice(1));
@@ -182,7 +234,12 @@ export async function transcript(
       let known = false;
       let hasText = false;
       const messages: Message[] = [];
-      for (const line of lines) {
+      for (const [index, line] of lines.entries()) {
+        // Never infer the original folder from a later row after a gap.
+        if (index === tailIndex) {
+          if (!known) return;
+          if (named) custom = "";
+        }
         if (!line || line.length > 1024 * 1024) continue;
         let row: {
           type?: string;
@@ -236,8 +293,9 @@ export async function transcript(
           if (row.type === "summary" && typeof row.summary === "string")
             summary = row.summary.trim();
           if (row.type !== "user" && row.type !== "assistant") continue;
-          // Two different folder names can encode to the same directory.
-          if (row.cwd !== undefined) {
+          // Two different folder names can encode to the same directory. Only
+          // the first row counts: a later one can be in a subfolder after `cd`.
+          if (row.cwd !== undefined && !known) {
             if (row.cwd !== folder) return;
             known = true;
           }
@@ -252,7 +310,8 @@ export async function transcript(
           from = row.type === "user" ? "person" : "agent";
           text = visible(row.message?.content);
         }
-        if (!text.trim()) continue;
+        // What the terminal writes around a command is not said by anybody.
+        if (!text.trim() || (!codexCreated && plumbing.test(text))) continue;
         hasText = true;
         if (from === "person" && !first) first = text.trim();
         if (count)
@@ -275,9 +334,10 @@ export async function transcript(
         await file.write(`${lines.at(-1) ? "\n" : ""}${entry}\n`);
         await file.sync();
       }
-      const title = (rename || custom || summary || first || id)
-        .slice(0, 60)
-        .replace(/\p{Cs}/gu, "");
+      const candidate = rename || custom || named || summary || first || id;
+      const title = mentionsInbox(candidate)
+        ? id
+        : candidate.slice(0, 60).replace(/\p{Cs}/gu, "");
       return { title, at, messages: trimHistory(messages, count) };
     });
   } catch {

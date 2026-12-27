@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { readdir, readFile } from "node:fs/promises";
 import { homedir, uptime } from "node:os";
 import { dirname, join } from "node:path";
@@ -100,6 +101,8 @@ export type Session = {
   id: string;
   started: boolean;
   place?: Place;
+  /** This thread's conversation in the agent's folder while away. */
+  homeId?: string;
   draft?: string;
   /** Last token totals reported for this Codex conversation. */
   total?: Pick<LineUsed, "in" | "cached" | "out">;
@@ -335,12 +338,12 @@ export class LineStore {
     if (record && session.total) record.total = session.total;
   }
 
-  freshSession(thread?: string) {
+  freshSession(thread?: string, keepPlace = true) {
     return this.change((data) => {
       cancelQuestions(data, thread);
       if (!thread) {
         this.keepTotal(data.session);
-        data.session = newSession(data.session.place);
+        data.session = keepPlace ? resetSession(data.session) : newSession();
       }
       for (const key of Object.keys(data.sessions))
         if (key.endsWith(`:${thread ?? ""}`)) {
@@ -349,11 +352,16 @@ export class LineStore {
             key.slice(0, key.lastIndexOf(":")),
           );
           const { place } = data.sessions[key];
-          if (place) data.sessions[key] = newSession(place);
+          if (place && keepPlace)
+            data.sessions[key] = resetSession(data.sessions[key]);
           else delete data.sessions[key];
         }
     });
   }
+}
+
+function resetSession(session: Session) {
+  return { ...newSession(session.place), homeId: session.homeId };
 }
 
 export function cancelQuestions(data: LineData, thread?: string) {
@@ -364,8 +372,23 @@ export function cancelQuestions(data: LineData, thread?: string) {
 }
 
 const bootedAt = () => Date.now() - uptime() * 1000;
-type Owner = { pid: number; booted: number };
-export const childOwner = (pid: number): Owner => ({ pid, booted: bootedAt() });
+type Owner = { pid: number; booted: number; startTicks?: string };
+
+function startTicks(pid: number) {
+  if (process.platform !== "linux") return;
+  try {
+    const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
+    // Field 22. The name in field 2 can contain spaces and parentheses.
+    return stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19];
+  } catch {
+    return;
+  }
+}
+export const childOwner = (pid: number): Owner => ({
+  pid,
+  booted: bootedAt(),
+  startTicks: startTicks(pid),
+});
 
 /** Is the listener that wrote this lock still there? */
 export function ownerAlive(owner: Owner | null | undefined) {
@@ -380,10 +403,11 @@ export function ownerAlive(owner: Owner | null | undefined) {
     return false;
   try {
     process.kill(owner.pid, 0);
-    return true;
   } catch (error) {
-    return (error as NodeJS.ErrnoException).code === "EPERM";
+    if ((error as NodeJS.ErrnoException).code !== "EPERM") return false;
   }
+  const actual = owner.startTicks && startTicks(owner.pid);
+  return !actual || actual === owner.startTicks;
 }
 export const listenerAlive = async (home: string) =>
   ownerAlive(await readJson(join(home, "lock")));
@@ -395,9 +419,7 @@ export async function lockLine(home: string) {
   for (let tries = 0; tries < 2; tries += 1) {
     try {
       const file = await open(path, "wx", 0o600);
-      await file.writeFile(
-        JSON.stringify({ pid: process.pid, booted: bootedAt() }),
-      );
+      await file.writeFile(JSON.stringify(childOwner(process.pid)));
       await file.close();
       return () => rm(path, { force: true });
     } catch (error) {

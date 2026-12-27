@@ -28,6 +28,10 @@ const sessions = existsSync(known)
   : {};
 const resumed = args.includes("--resume");
 const id = resumed ? flag("--resume") : flag("--session-id");
+if (!resumed && sessions[id]) {
+  console.error(`Error: Session ID ${id} is already in use.`);
+  process.exit(1);
+}
 if (resumed && !sessions[id]) {
   const error = `No conversation found with session ID: ${id}`;
   console.error(error);
