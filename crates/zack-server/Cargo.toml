@@ -29,3 +29,4 @@ tracing-subscriber.workspace = true
 [dev-dependencies]
 ed25519-dalek.workspace = true
 zack-app = { path = "../zack-app" }
+rune         = { git = "https://github.com/anomalyco/rune", rev = "fe9b5cfd5409a32d66958d3ecad4645197ae2c75" }

@@ -1,6 +1,5 @@
 //! App state and every action. Views only send [`Act`]s, keys do the same, so pointer and keyboard
 //! can never drift apart.
-use crate::document::Doc;
 use crate::model::*;
 use crate::store::Legacy;
 use crate::theme::{Accent, Bead, Theme, Tokens};
@@ -9,6 +8,8 @@ use rune::{Icon, SecretInput, TextEdit, Tx};
 use serde_json::{Value, json};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use zack_proto::{KeyName, Secret};
+
+pub mod wiki;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Screen {
@@ -140,11 +141,7 @@ pub enum Act {
     Health(Health),
     Facts,
     Jump(&'static str),
-    Source(bool),
-    NewPage,
-    Edit(usize),
-    EndEdit,
-    LinkPage(String),
+    Wiki(wiki::Do),
     VaultTab(bool),
     Collection(String),
     CopyPrompt,
@@ -195,6 +192,8 @@ pub enum ToastAct {
     Undo,
     Vault,
     Retry(String),
+    /// Open this wiki page.
+    Page(String),
 }
 #[derive(Clone, Debug, PartialEq)]
 pub struct Toast {
@@ -209,6 +208,7 @@ enum Timer {
     LiveEvents,
     AgentConnects,
     Lease,
+    SavePage,
 }
 
 /// Fields of the New issue and New project dialogs.
@@ -276,11 +276,7 @@ pub struct State {
     pub side: Side,
     pub page: String,
     pub facts: bool,
-    pub source: bool,
-    /// Block of the current page being edited. `usize::MAX` is the title.
-    pub editing: Option<usize>,
-    /// The page as it was when that edit began. An index means nothing on a newer one.
-    pub doc: Option<(Doc, Option<Remote>)>,
+    pub wiki: wiki::Wiki,
     pub vault_tab: bool,
     pub cols: HashSet<String>,
     pub ov: Option<Overlay>,
@@ -309,7 +305,6 @@ pub struct State {
     pub query: TextEdit,
     pub title_edit: TextEdit,
     pub desc_edit: TextEdit,
-    pub block_edit: TextEdit,
     pub question: TextEdit,
     pub draft: Draft,
     pub key_name: TextEdit,
@@ -324,7 +319,8 @@ pub struct State {
     /// Older caches on this device with edits that never reached a server.
     pub legacy: Vec<Legacy>,
     pub live: Option<sync::Handle>,
-    undo: Vec<(Db, Option<String>)>,
+    /// The last part is what to do to whole wiki pages instead.
+    undo: Vec<(Db, Option<String>, Vec<wiki::Before>)>,
     /// The newest change was a key change, which has no undo.
     guard: bool,
     seq: u32,
@@ -385,9 +381,7 @@ impl State {
             ptab: PTab::Overview,
             side: Side::Product,
             facts: true,
-            source: false,
-            editing: None,
-            doc: None,
+            wiki: wiki::Wiki::default(),
             vault_tab: false,
             ov: None,
             team: false,
@@ -407,7 +401,6 @@ impl State {
             query: TextEdit::default(),
             title_edit: TextEdit::default(),
             desc_edit: TextEdit::default(),
-            block_edit: TextEdit::default(),
             question: TextEdit::default(),
             draft: draft(),
             key_name: TextEdit::default(),
@@ -427,12 +420,14 @@ impl State {
             prefs: None,
         };
         s.cur = s.first();
+        s.wiki_sync();
         s
     }
     /// The deterministic demo workspace.
     pub fn mock() -> Self {
         let mut s = Self::new(demo::db(), Theme::Dark, Accent::Steel);
         s.page = "payments".into();
+        s.wiki_sync();
         s.pending.push((60.0, Timer::Lease));
         s
     }
@@ -552,7 +547,7 @@ impl State {
     }
     /// An ordinary change: one undo step.
     fn change(&mut self, msg: impl Into<String>, f: impl FnOnce(&mut Db)) {
-        self.undo.push((self.db.clone(), self.item.clone()));
+        self.undo.push((self.db.clone(), self.item.clone(), vec![]));
         if self.undo.len() > 100 {
             self.undo.remove(0);
         }
@@ -877,53 +872,6 @@ impl State {
         self.desc_edit = TextEdit::new(d);
     }
 
-    fn commit_block(&mut self) {
-        let Some(n) = self.editing.take() else { return };
-        let text = self.block_edit.text.clone();
-        let page = self.page.clone();
-        let Some(p) = self.db.page(&page) else { return };
-        let Some((mut doc, remote)) = self.doc.take() else {
-            return;
-        };
-        let old = match doc.blocks.get(n) {
-            _ if n == usize::MAX => p.name.clone(),
-            Some(b) => b.plain(),
-            None => return,
-        };
-        if old == text {
-            return;
-        }
-        if let Some(b) = doc.blocks.get_mut(n) {
-            b.set_plain(&text);
-        }
-        self.change("", |db| {
-            let links: Vec<String> = wiki_links(&text);
-            if let Some(p) = db.page_mut(&page) {
-                if n == usize::MAX {
-                    p.name = if text.trim().is_empty() {
-                        "Untitled".into()
-                    } else {
-                        text.trim().into()
-                    };
-                } else {
-                    p.md = doc.markdown();
-                }
-                p.editor = "you, now".into();
-            }
-            for l in links {
-                if let Some(q) = db.page_mut(&l)
-                    && l != page
-                    && !q.back.contains(&page)
-                {
-                    q.back.push(page.clone());
-                }
-            }
-        });
-        let Some(p) = self.db.page(&page) else { return };
-        let input = json!({"title": p.name, "markdown": p.md});
-        self.send("page.save", remote, input);
-    }
-
     fn close_key_sheet(&mut self) {
         self.key_value.clear();
         self.key_name.clear();
@@ -938,13 +886,18 @@ impl State {
             );
         }
         self.guard = false;
-        let Some((db, item)) = self.undo.pop() else {
+        let Some((db, item, pages)) = self.undo.pop() else {
             return;
         };
+        if !pages.is_empty() {
+            self.undo_pages(pages);
+            return self.say("Undone", ToastAct::None);
+        }
         if let Some(live) = &mut self.live {
             live.undo();
         }
-        self.db = db;
+        let pages = std::mem::replace(&mut self.db, db).pages;
+        self.keep_pages(pages);
         self.item = item;
         let known = |id: &String| {
             self.db.inbox.iter().any(|a| a.id == *id) || self.db.quiet.iter().any(|q| q.id == *id)
@@ -972,7 +925,6 @@ impl State {
         }
         if db.page(&self.page).is_none() {
             self.page = db.pages.first().map(|p| p.id.clone()).unwrap_or_default();
-            self.editing = None;
         }
         if db.issue(&self.cur).is_none() {
             self.cur = self.first();
@@ -987,6 +939,7 @@ impl State {
             .and_then(|id| self.db.issue(id))
             .is_some_and(|i| self.title_edit.text != i.title || self.desc_edit.text != i.desc);
         let edits = (self.title_edit.clone(), self.desc_edit.clone());
+        self.follow_page(&db);
         self.db = db;
         let known = |id: &String| {
             self.db.inbox.iter().any(|a| a.id == *id) || self.db.quiet.iter().any(|q| q.id == *id)
@@ -1002,6 +955,7 @@ impl State {
         if typing && self.open.is_some() {
             (self.title_edit, self.desc_edit) = edits;
         }
+        self.wiki_sync();
     }
 
     /// Close the workspace. Content, undo steps, open dialogs and typed text all belong to it.
@@ -1062,7 +1016,6 @@ impl State {
             self.page.clone(),
             self.field(),
         );
-        let edit = matches!(act, Act::Edit(_));
         let confirm = matches!(act, Act::Sure(Some(_))) && !self.pointer;
         let jump = match &act {
             Act::Jump(k) => Some(*k),
@@ -1072,8 +1025,6 @@ impl State {
         let field = self.field();
         if confirm {
             tx.focus_when_shown("keep", true);
-        } else if edit {
-            tx.focus_when_shown("block-edit", false);
         } else if field.is_some() && field != before.3 {
             tx.focus_when_shown(field.unwrap_or_default(), false);
         } else if (before.0, &before.1, &before.2) != (self.screen, &self.open, &self.page)
@@ -1084,7 +1035,7 @@ impl State {
         if let Some(k) = jump {
             tx.scroll_key_to(k, 20.0);
         }
-        self.arm(tx);
+        self.wiki_done(tx);
     }
     /// The text field the open dialog starts in.
     fn field(&self) -> Option<&'static str> {
@@ -1138,6 +1089,8 @@ impl State {
                 }
                 sync::News::Rejected { key, text } => self.say(text, ToastAct::Retry(key)),
                 sync::News::Say(text) => self.say(text, ToastAct::None),
+                sync::News::Kept(k) => self.wiki_kept(k),
+                sync::News::History { page, found } => self.wiki_history(&page, found),
             }
         }
         self.arm(tx);
@@ -1157,6 +1110,10 @@ impl State {
                     self.toast = None;
                 }
                 mine
+            }
+            Timer::SavePage => {
+                self.wiki_save();
+                true
             }
             Timer::LiveEvents => {
                 self.secure(|db| {
@@ -1264,18 +1221,12 @@ impl State {
         {
             self.sure = None;
         }
-        if self.editing.is_some()
-            && !matches!(
-                act,
-                Act::Edit(_)
-                    | Act::EndEdit
-                    | Act::LinkPage(_)
-                    | Act::MenuRun(_)
-                    | Act::CloseOverlay
-            )
-        {
-            self.commit_block();
-        }
+        // Letters of the open page never wait for longer than the next action.
+        self.wiki_save();
+        self.act(act);
+        self.wiki_sync();
+    }
+    fn act(&mut self, act: Act) {
         match act {
             Act::Go(v) => {
                 self.commit_inspector();
@@ -1741,46 +1692,7 @@ impl State {
                     self.facts = true;
                 }
             }
-            Act::Source(v) => self.source = v,
-            Act::NewPage => {
-                let id = self.id("page-");
-                let page = Page {
-                    id: id.clone(),
-                    name: "Untitled".into(),
-                    parent: None,
-                    editor: "you, now".into(),
-                    md: String::new(),
-                    facts: vec![],
-                    back: vec![],
-                    remote: None,
-                };
-                self.change("Page created", |db| db.pages.push(page));
-                self.apply(Act::OpenPage(id));
-            }
-            Act::Edit(n) => {
-                self.commit_block();
-                let Some(p) = self.db.page(&self.page) else {
-                    return;
-                };
-                let doc = Doc::parse(&p.md);
-                let text = if n == usize::MAX {
-                    Some(p.name.clone())
-                } else {
-                    doc.blocks.get(n).map(|b| b.plain())
-                };
-                if let Some(t) = text {
-                    self.doc = Some((doc, p.remote.clone()));
-                    self.block_edit = TextEdit::new(t);
-                    self.editing = Some(n);
-                }
-            }
-            Act::EndEdit => self.commit_block(),
-            Act::LinkPage(id) => {
-                if self.block_edit.text.ends_with("[[") {
-                    let t = format!("{}{id}]]", self.block_edit.text);
-                    self.block_edit = TextEdit::new(t);
-                }
-            }
+            Act::Wiki(a) => self.wiki_do(a),
             Act::VaultTab(v) => self.vault_tab = v,
             Act::Collection(c) => {
                 if !self.cols.remove(&c) {
