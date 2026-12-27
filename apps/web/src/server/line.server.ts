@@ -633,7 +633,7 @@ async function agentStream(
       stream.event("ready", {
         heartbeatMs: lineHeartbeat.ms,
         ...(files && enabled && { files: 1 }),
-        ...(events && { events: 1 }),
+        ...(events && { events: 1, question: 1 }),
         ...(files && { linkId }),
         agent: {
           handle: shown.handle,

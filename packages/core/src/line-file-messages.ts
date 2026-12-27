@@ -34,6 +34,7 @@ import {
   type LineUpload,
   stageLineFile,
 } from "./line-files.ts";
+import type { LineQuestion } from "./line-question.ts";
 import { dmChannel, scrubSecrets } from "./relay.ts";
 
 type Turn = { linkId: string; ref: string; thread?: string | null };
@@ -41,6 +42,12 @@ type Prepare = Turn & { parts: string[]; replyTo?: string; replyPart?: string };
 type Upload = Pick<LineUpload, "name" | "mime" | "kind" | "data">;
 type Put = Turn & Upload & { agentId: string; part: string };
 type Send = Turn & { agentId: string; replyTo?: string; items: LineFileItem[] };
+type TextAnswer = {
+  text: string;
+  resume?: boolean;
+  format?: "md";
+  question?: LineQuestion;
+};
 type Answer = { linkId: string; ref: string; replyTo: string };
 type Route = { agentId: string; replyTo?: string };
 type Receipt = Awaited<ReturnType<typeof lineReceipt>> & { parts: string[] };
@@ -284,8 +291,8 @@ export async function answerLineFile(
 export async function answerLineText(
   ctx: LineContext,
   listener: Listener,
-  input: Answer & { text: string; resume?: boolean; format?: "md" },
-): Promise<{ id: string; linked: true }> {
+  input: Answer & TextAnswer,
+): Promise<{ id: string; linked: true; at?: string }> {
   const prefix = `${input.replyTo}.`;
   if (
     !input.ref.startsWith(prefix) ||
@@ -300,7 +307,7 @@ export async function answerLineText(
 async function answer(
   ctx: LineContext,
   { agent, person }: Listener,
-  input: Answer & (Upload | { text: string; resume?: boolean; format?: "md" }),
+  input: Answer & (Upload | TextAnswer),
 ) {
   const { ref, linkId, replyTo } = input;
   const link = { id: linkId, actorId: person.id };
@@ -347,6 +354,7 @@ async function answer(
           agent.id,
           { via: fromListener, link: linkId, ref },
           person.id,
+          !file && !!input.question,
         );
         if (before) {
           if (
@@ -355,7 +363,11 @@ async function answer(
             file !== (before.metadata.files === "1")
           )
             throw unknown();
-          return { id: before.id, linked: true as const };
+          return {
+            id: before.id,
+            linked: true as const,
+            ...(!file && input.question && { at: before.createdAt }),
+          };
         }
         const scope = {
           memberId: person.id,
@@ -377,7 +389,7 @@ async function answer(
             data,
           });
         }
-        const { id } = await store(
+        const { id, createdAt } = await store(
           { ...ctx, push: silent },
           sender,
           person.id,
@@ -388,6 +400,7 @@ async function answer(
             ref,
             replyTo,
             parts: file ? "1" : undefined,
+            question: file ? undefined : input.question,
             format: file ? undefined : input.format,
             resume: file ? undefined : input.resume,
           },
@@ -396,7 +409,11 @@ async function answer(
           await bindLineFiles(ctx, { ...scope, messageId: id }, [
             { id: staged.id, part: "1", caption: "", forwarded: false },
           ]);
-        return { id, linked: true as const };
+        return {
+          id,
+          linked: true as const,
+          ...(!file && input.question && { at: createdAt }),
+        };
       },
       unknown,
     ),

@@ -59,7 +59,11 @@ const quote = (text: string) =>
     .join("\n");
 
 /** The message as any program gets it on standard input. */
-export function plainPrompt(message: LineMessage, files?: TurnFiles) {
+export function plainPrompt(
+  message: LineMessage,
+  files?: TurnFiles,
+  instructions = true,
+) {
   const reply = message.replyTo ? `${quote(message.replyTo.text)}\n\n` : "";
   if (!files) return reply + message.text;
   const blocks = files.inputs.map(
@@ -81,8 +85,12 @@ export function plainPrompt(message: LineMessage, files?: TurnFiles) {
             ...blocks,
           ]
         : [message.text]),
-      `To attach one file to this answer, write only {"path":"report.pdf"} with the file's relative path to ${files.manifest}. Otherwise leave that manifest absent. Never reuse a previous manifest.`,
-      "This turn folder is deleted after your answer. Keep anything you need elsewhere in your work folder.",
+      ...(instructions
+        ? [
+            `To attach one file to this answer, write only {"path":"report.pdf"} with the file's relative path to ${files.manifest}. Otherwise leave that manifest absent. Never reuse a previous manifest.`,
+            "This turn folder is deleted after your answer. Keep anything you need elsewhere in your work folder.",
+          ]
+        : []),
     ].join("\n\n")
   );
 }

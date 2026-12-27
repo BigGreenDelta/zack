@@ -106,10 +106,16 @@ export async function lineJson(response: Response) {
   }
 }
 
-export async function receipt(response: Response) {
+export async function receipt(
+  response: Response,
+): Promise<{ id: string; at?: string }> {
   const result = await lineJson(response);
   if (result?.ok !== true || typeof result.data?.id !== "string")
     throw new NetworkError("Zack did not confirm the answer.");
+  return {
+    id: result.data.id,
+    ...(typeof result.data.at === "string" && { at: result.data.at }),
+  };
 }
 
 export function uploadHeaders({ linkId, replyTo, ref, file }: Part) {

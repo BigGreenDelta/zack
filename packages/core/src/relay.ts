@@ -313,6 +313,13 @@ const oldestFirst = [
   sql`${s.relayMessage.id} asc nulls first`,
 ];
 
+function publicMetadata({
+  _line: _private,
+  ...metadata
+}: Record<string, string>) {
+  return metadata;
+}
+
 async function loadMessages(
   ctx: Pick<RelayContext, "db">,
   where: SQL | undefined,
@@ -350,7 +357,7 @@ async function loadMessages(
       body: message.body,
       createdAt,
       replyToId: message.replyToId,
-      metadata: message.metadata,
+      metadata: publicMetadata(message.metadata),
       sender,
       recipient,
       task: task ?? null,
@@ -403,6 +410,8 @@ export async function sendRelayMessage(
     replyToId?: string | null;
     metadata?: unknown;
   },
+  // Only the line can set this. Generic metadata keys must begin with a letter.
+  privateLine?: string,
 ): Promise<RelayMessage> {
   const body = cleanBody(input.body);
   const target = await resolveRelayTarget(ctx, input);
@@ -495,7 +504,10 @@ export async function sendRelayMessage(
         taskId: target.taskId,
         body,
         replyToId: input.replyToId ?? null,
-        metadata: cleanMetadata(input.metadata, ctx.via),
+        metadata: {
+          ...cleanMetadata(input.metadata, ctx.via),
+          ...(privateLine && { _line: privateLine }),
+        },
       })
       .returning({
         id: s.relayMessage.id,

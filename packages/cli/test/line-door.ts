@@ -29,6 +29,7 @@ export async function startDoor() {
     files: "old" as "on" | "off" | "old",
     requestedFiles: false,
     events: false,
+    question: false,
     requestedEvents: false,
     requestedThreads: false,
     linkId: "00000000-0000-4000-8000-000000000100" as string | null,
@@ -72,7 +73,11 @@ export async function startDoor() {
           linked: !!door.linkId,
           ...(ids && { linkId: door.linkId }),
           ...(ids && door.files === "on" && { files: 1 }),
-          ...(door.events && door.requestedEvents && { events: 1 }),
+          ...(door.events &&
+            door.requestedEvents && {
+              events: 1,
+              ...(door.question && { question: 1 }),
+            }),
         });
     },
     event(run: string, kind = "stop") {

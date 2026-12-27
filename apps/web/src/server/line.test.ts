@@ -1703,3 +1703,89 @@ it("shows only additions of the same person, link, agent and thread", async () =
   });
   expect(stream.state.raw).not.toContain("Only in the app");
 });
+
+it.each(["answer", "files/text"])(
+  "replays a private question over %s with text for old bots",
+  async (route) => {
+    vi.stubEnv("ZACK_LINE_FILES", "off");
+    const { linkId } = (await connect("mia", miasChat)).settings;
+    const desk = await liveDesk();
+    expect(desk.of("ready")[0]).toMatchObject({ question: 1 });
+    const id = await ask();
+    const prompt = "private-choice".repeat(50);
+    const question = {
+      header: "Day",
+      prompt,
+      options: [{ label: "Early", description: "At dawn" }, { label: "Late" }],
+      multiple: true,
+    };
+    const text = `${prompt}\n1. Early\n2. Late`;
+    const input = { linkId, replyTo: id, ref: `${id}.1`, text, question };
+    const send = (value: unknown) => post(tokens.desk, `agent/${route}`, value);
+    for (const bad of [
+      null,
+      [],
+      { ...question, [prompt]: true },
+      { ...question, options: [{ label: "x" }, { label: "x" }] },
+    ]) {
+      const refused = await send({ ...input, question: bad });
+      expect(refused).toMatchObject(refusedWith(422, "input"));
+      expect(JSON.stringify(refused)).not.toContain("private-choice");
+    }
+    const events: LiveEvent[] = [];
+    bus.subscribe((e) => events.push(e));
+    const sent = await send(input);
+    expect(sent.status).toBe(200);
+    expect(sent.data.at).toEqual(expect.any(String));
+    expect(await send({ ...input, text: "changed" })).toEqual(sent);
+    const old = await listen(credential, "stream");
+    await old.until(() => old.texts().length === 1);
+    expect(old.texts()).toEqual([text]);
+    expect(old.of("message")[0]).not.toHaveProperty("question");
+    await old.close();
+    const stream = await liveBot();
+    await stream.until(() => stream.texts().length === 1);
+    expect(stream.of("message")[0]).toMatchObject({
+      question,
+      text,
+      thread: "37",
+      replyTo: { id },
+      id: sent.data.id,
+      at: sent.data.at,
+    });
+    const pick = {
+      chat: chat(miasChat),
+      replyTo: sent.data.id,
+      thread: "37",
+      ref: "pick.41",
+      text: "Early, Late",
+    };
+    const chosen = await bot("send", pick);
+    expect((await bot("send", { ...pick, text: "Late" })).data.id).toBe(
+      chosen.data.id,
+    );
+    await desk.until(() => desk.texts().length === 2);
+    expect(desk.of("message")[1]).toMatchObject({
+      text: pick.text,
+      pick: true,
+      thread: "37",
+      replyTo: { id: sent.data.id, text },
+    });
+    const { readRelayMessage } = await import(
+      "../../../../packages/core/src/relay"
+    );
+    for (const key of [sent.data.id, chosen.data.id]) {
+      const row = await readRelayMessage(ctx("mia"), actors.mia.id, key);
+      expect(row?.body).toBe("?");
+      expect(row?.metadata).not.toHaveProperty("_line");
+    }
+    await database.db.execute(
+      sql`update relay_message set created_at = created_at - interval '3 days'`,
+    );
+    expect((await send(input)).data.id).toBe(sent.data.id);
+    expect((await bot("send", pick)).data.id).toBe(chosen.data.id);
+    expect(JSON.stringify([logged, events])).not.toMatch(
+      /private-choice|Early, Late/,
+    );
+  },
+);

@@ -1894,3 +1894,266 @@ it("gives each simultaneous upload its own ten attempts", async () => {
   }
   expect(await spool()).toEqual([]);
 });
+
+const choices = ["When?", "Where?", "How?", "Why?"].map((prompt) => ({
+  header: "Trip",
+  prompt,
+  options: [{ label: "/stop", description: "Stay here" }, { label: "/new" }],
+}));
+async function manifest({ prompt }: RunInput, list: unknown = choices) {
+  const path = prompt.match(/turn-[\w-]+\/questions\.json/)?.[0];
+  if (!path) throw new Error("Missing question path");
+  await writeFile(join(folder, path), JSON.stringify(list));
+}
+function enableQuestions() {
+  door.files = "on";
+  door.events = door.question = true;
+}
+function pick(index: number, text: string, thread?: string) {
+  const { id, text: question } = door.answers[index];
+  return telegram(text, {
+    pick: true,
+    replyTo: { id, text: question },
+    thread,
+  });
+}
+
+it("asks one question at a time without a program, then joins taps and free text", async () => {
+  enableQuestions();
+  door.files = "off";
+  const first = telegram("Decide", { thread: "7" });
+  reply = async (input) => {
+    if (runs.length === 1) {
+      await manifest(input);
+      return "A plan";
+    }
+    return "Done";
+  };
+  const line = await start({ folder, parallel: 1 });
+  await until(() => door.answers.length === 2);
+  expect(texts()).toEqual([
+    "A plan",
+    "Trip\nWhen?\n1. /stop - Stay here\n2. /new",
+  ]);
+  expect(door.answers[1]).toMatchObject({
+    question: choices[0],
+    replyTo: first,
+  });
+  expect(door.answers[1]).not.toHaveProperty("format");
+  door.event(first);
+  // Cleanup can still own the one slot. A waiting notice is not the reply.
+  const answerTo = (id: string) =>
+    door.answers.find((a) => a.ref === `${id}.1`);
+  const other = telegram("Other", { thread: "5" });
+  await until(() => answerTo(other));
+  expect(answerTo(other)).toMatchObject({ text: "Done", replyTo: other });
+  const answer = pick(1, "/stop", "7");
+  await until(() => answerTo(answer));
+  expect(answerTo(answer)).toMatchObject({
+    question: choices[1],
+    replyTo: answer,
+  });
+  await until(
+    () =>
+      line.store.data.scope?.questions?.["7"].sent?.id === answerTo(answer)?.id,
+  );
+  await line.stop();
+  door.forget();
+  const second = await start({ folder });
+  const voice = telegram("Voice transcript", { thread: "7" });
+  await until(() => answerTo(voice));
+  expect(answerTo(voice)).toMatchObject({ question: choices[2] });
+  const third = telegram("My own answer", { thread: "7" });
+  await until(() => answerTo(third));
+  expect(answerTo(third)).toMatchObject({
+    question: choices[3],
+    replyTo: third,
+  });
+  expect(runs).toHaveLength(2);
+  const last = pick(
+    door.answers.findIndex((a) => a.replyTo === third),
+    "/new",
+    "7",
+  );
+  await until(() => answerTo(last));
+  expect(answerTo(last)).toMatchObject({ replyTo: last, text: "Done" });
+  expect(door.answers.filter((a) => !a.ref.endsWith(".waiting"))).toHaveLength(
+    7,
+  );
+  expect(runs).toHaveLength(3);
+  expect(runs[2].session.id).toBe(runs[0].session.id);
+  expect(runs[2].prompt).toMatch(
+    /When\?[\s\S]*\n\/stop\n[\s\S]*Where\?[\s\S]*Voice transcript[\s\S]*How\?[\s\S]*My own answer[\s\S]*Why\?[\s\S]*\n\/new\n/,
+  );
+  expect(JSON.stringify(second.store.data)).not.toContain("Voice transcript");
+});
+
+it("sends a file before the question and gives the last turn every album and caption", async () => {
+  enableQuestions();
+  reply = async (instruction) => {
+    if (runs.length === 1) {
+      await manifest(instruction, choices.slice(0, 2));
+      await attach(instruction);
+      return "See attachment";
+    }
+    instruction.onStep?.({ name: "Read", text: "private caption" });
+    instruction.onStep?.({ name: "", text: "private bytes", said: true });
+    return "Done";
+  };
+  const first = album();
+  const line = await start({ folder });
+  await until(() => door.answers.length === 3);
+  expect(door.answers[0]).toMatchObject({
+    replyTo: first,
+    text: "See attachment",
+    format: "md",
+  });
+  expect(door.uploads).toEqual([fileContents]);
+  expect(door.answers[2]).toMatchObject({
+    replyTo: first,
+    question: choices[0],
+  });
+  const second = album([
+    input("2", "First"),
+    { ...input("3", "/stop"), forwarded: true },
+  ]);
+  await until(() => door.answers.length === 4);
+  expect(door.answers[3]).toMatchObject({
+    replyTo: second,
+    question: choices[1],
+  });
+  const third = album([input("4", "Last")]);
+  await until(() => door.answers.length === 5);
+  expect(door.answers[4]).toMatchObject({ text: "Done", replyTo: third });
+  expect(runs).toHaveLength(2);
+  expect(runs[1].files?.inputs.map((f) => f.caption)).toEqual([
+    "First",
+    "/stop",
+    "Last",
+  ]);
+  expect(runs[1].prompt).toMatch(
+    /When\?[\s\S]*First[\s\S]*Forwarded caption[\s\S]*Where\?[\s\S]*Last/,
+  );
+  expect(JSON.stringify([line.log, calls("event")])).not.toContain("private");
+});
+
+it("keeps older messages and late picks separate from the current question", async () => {
+  enableQuestions();
+  const first = telegram("Decide");
+  const before = telegram("Already waiting");
+  door.confirmOnly = before;
+  reply = async (instruction) => {
+    if (runs.length === 1) {
+      await manifest(instruction, choices.slice(0, 2));
+      return "";
+    }
+    return "Done";
+  };
+  const line = await start({ folder });
+  await until(() => door.answers.length === 2);
+  door.confirmOnly = undefined;
+  expect(door.answers[0]).toMatchObject({
+    question: choices[0],
+    replyTo: first,
+  });
+  expect(door.answers[1].replyTo).toBe(before);
+  expect(runs[1].prompt).not.toContain("questions.json");
+  telegram("Typed answer");
+  await until(() => door.answers.length === 3);
+  const late = pick(0, "/stop");
+  await until(() => door.answers.length === 4);
+  expect(door.answers[3]).toMatchObject({ replyTo: late, text: "Done" });
+  expect(runs[2].prompt).toContain("> When?");
+  expect(runs[2].prompt).not.toContain("Where?");
+  const correct = pick(2, "/new");
+  await until(() => door.answers.length === 5);
+  expect(door.answers[4].replyTo).toBe(correct);
+  expect(runs[3].prompt).toContain("Typed answer");
+  expect(runs[3].prompt).toContain("Where?");
+  expect(line.store.data.scope?.questions).toEqual({});
+});
+
+it.each(["/stop", "/new"])(
+  "cancels the rest only in the thread of typed %s",
+  async (word) => {
+    enableQuestions();
+    reply = async (instruction) => {
+      if (runs.length < 3) await manifest(instruction);
+      return runs.length < 3 ? "" : "Done";
+    };
+    telegram("First");
+    const line = await start({ folder });
+    await until(() => door.answers.length === 1);
+    telegram("Second", { thread: "3" });
+    await until(() => door.answers.length === 2);
+    telegram(word);
+    await until(() => door.answers.length === 3);
+    telegram("Separate");
+    await until(() => door.answers.length === 4);
+    expect(runs[2].prompt).not.toContain("When?");
+    expect(Object.keys(line.store.data.scope?.questions ?? {})).toEqual(["3"]);
+    telegram("Answer", { thread: "3" });
+    await until(() => door.answers.length === 5);
+    expect(door.answers[4]).toMatchObject({ question: choices[1] });
+    door.linkId = "new-link";
+    door.rename("new");
+    await until(() => line.store.data.scope?.linkId === "new-link");
+    expect(line.store.data.scope?.questions).toBeUndefined();
+  },
+);
+
+it("keeps the text and logs one fixed line for a broken question manifest", async () => {
+  enableQuestions();
+  reply = async (instruction) => {
+    await manifest(instruction, [{ prompt: "private text" }]);
+    return "Plain answer";
+  };
+  telegram("Decide");
+  const line = await start({ folder });
+  await until(() => door.answers.length === 1);
+  expect(texts()).toEqual(["Plain answer"]);
+  expect(line.log.filter((l) => l.includes("invalid question"))).toHaveLength(
+    1,
+  );
+  expect(line.log.join()).not.toContain("private");
+});
+
+it("omits question metadata after a server downgrade and keeps readable answers", async () => {
+  enableQuestions();
+  reply = async (instruction) => {
+    if (runs.length === 1) await manifest(instruction, choices.slice(0, 2));
+    return runs.length === 1 ? "" : "Text";
+  };
+  telegram("Decide");
+  const first = await start({ folder });
+  await until(() => door.answers.length === 1);
+  await first.stop();
+  door.question = false;
+  telegram("Early");
+  await start({ folder });
+  await until(() => door.answers.length === 2);
+  expect(door.answers[1]).not.toHaveProperty("question");
+  expect(door.answers[1].text).toContain("Where?");
+  telegram("Home");
+  await until(() => door.answers.length === 3);
+  expect(runs[1].prompt).toMatch(/When\?[\s\S]*Early[\s\S]*Where\?[\s\S]*Home/);
+  expect(runs[1].prompt).not.toContain("questions.json");
+});
+
+it("drops an open list on a server without a link id instead of the replies", async () => {
+  enableQuestions();
+  reply = async (instruction) => {
+    if (runs.length === 1) await manifest(instruction);
+    return runs.length === 1 ? "" : "Done";
+  };
+  telegram("Decide");
+  const line = await start({ folder });
+  await until(() => line.store.data.scope?.questions?.[""]?.sent);
+  await line.stop();
+  door.files = "old";
+  door.events = door.question = false;
+  await start({ folder });
+  const id = door.say("Today", { from: "telegram" });
+  await until(() => door.answers.length === 2);
+  expect(door.answers[1]).toMatchObject({ replyTo: id, text: "Done" });
+});

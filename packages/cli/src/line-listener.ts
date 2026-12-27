@@ -1,6 +1,7 @@
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileTransferMs, lineFileWaitMs } from "@zack/core/file-limit";
+import type { LineQuestion } from "@zack/core/line-question";
 import { isLanguage, type PlainKey, t } from "@zack/i18n";
 import {
   type Credentials,
@@ -28,6 +29,14 @@ import {
 } from "./line-follow-ups.ts";
 import { splitMarkdown } from "./line-markdown.ts";
 import {
+  askInstruction,
+  enqueueQuestion,
+  openQuestion,
+  questionPrompts,
+  repliesTo,
+} from "./line-questions.ts";
+import {
+  cancelQuestions,
   type LineMessage,
   type LineScope,
   type LineStore,
@@ -219,6 +228,20 @@ export async function runLine(options: LineOptions) {
     : undefined;
   if (!workspace) await clearLineSpool(options.home);
   const alive = (file: SpoolFile) => Date.parse(file.expiresAt) > Date.now();
+  // A kill after the manifest but before the answer leaves a marked folder.
+  // Keep the choices even if the interrupted program does not write them again.
+  if (workspace) {
+    for (const head of data.queue) {
+      if (!head.questionTurn) continue;
+      const list = await workspace.recover(head.questionTurn).catch(() => {
+        log("ignored an invalid question list");
+      });
+      await store.change(() => {
+        if (list) head.recovered = list;
+        delete head.questionTurn;
+      });
+    }
+  }
   await workspace?.sweep(
     new Set(
       data.outbox.flatMap(({ file }) =>
@@ -233,6 +256,7 @@ export async function runLine(options: LineOptions) {
   const connectedTime = () =>
     connectedMs + (ready ? performance.now() - readyAt : 0);
   let enabled = false;
+  let questionsEnabled = false;
   let linkId: string | undefined;
   let link = new AbortController();
   const wrongProfile = () =>
@@ -497,12 +521,14 @@ export async function runLine(options: LineOptions) {
       unsafe,
       resume,
       markdown,
+      questions,
     }: {
       parent?: Queued;
       file?: SpoolFile;
       unsafe?: boolean;
       resume?: boolean;
       markdown?: string;
+      questions?: LineQuestion[];
     } = {},
   ) {
     const outgoing = parts(
@@ -528,6 +554,15 @@ export async function runLine(options: LineOptions) {
       state.queue = state.queue.filter((m) => !messages.includes(m));
       state.done.push(...messages.map((m) => m.id));
       state.outbox.push(...outgoing);
+      // Leave room for the failure notice if an upload cannot be delivered.
+      if (questions)
+        enqueueQuestion(
+          state,
+          parent,
+          questions,
+          outgoing.length + 1,
+          !!unsafe || !!file,
+        );
     });
     ring("send");
   }
@@ -537,7 +572,7 @@ export async function runLine(options: LineOptions) {
 
   async function fetchInputs(
     turn: FileTurn,
-    message: Queued,
+    message: LineMessage,
     stop: AbortSignal,
   ) {
     for (const file of message.files ?? []) {
@@ -584,7 +619,7 @@ export async function runLine(options: LineOptions) {
     }
   }
 
-  const expiresAt = (message: Queued) =>
+  const expiresAt = (message: LineMessage) =>
     hasFiles(message)
       ? Math.min(
           Date.parse(message.at) + day,
@@ -602,15 +637,20 @@ export async function runLine(options: LineOptions) {
     const groups = [first, ...retry];
     const messages = groups.flat();
     // Existing work already waits for its own turn. Only later arrivals can join.
+    const pending = openQuestion(data, head.thread);
     const accepting =
-      followUps && head.from === "telegram" && !summary && !command(head);
+      followUps &&
+      !pending &&
+      head.from === "telegram" &&
+      !summary &&
+      !command(head);
     const backlogged = accepting && inThread(head).length > messages.length;
     const abort = new AbortController();
     const current: Run = {
       id: parent.id,
       parent,
       taken: [],
-      scoped: messages.some(hasFiles),
+      scoped: messages.some(hasFiles) || !!head.context || !!head.pick,
       startedAt: new Date().toISOString(),
       messages,
       abort,
@@ -646,6 +686,7 @@ export async function runLine(options: LineOptions) {
     let file: SpoolFile | undefined;
     let unsafe = false;
     let markdown = "";
+    let questions: LineQuestion[] | undefined;
 
     function taken(pieces: Queued[]) {
       if (stop.aborted) return;
@@ -671,12 +712,13 @@ export async function runLine(options: LineOptions) {
           !sameConversation(head, next) ||
           isOld(next) ||
           next.runs ||
+          next.pick ||
           command(next)
         )
           return;
         const pieces = hasFiles(next)
           ? [next]
-          : await withPieces(next, reading, command);
+          : await withPieces(next, reading, (m) => !!m.pick || command(m));
         if (reading.aborted || count + pieces.length > maxTaken) return;
         const start = turn?.files.inputs.length ?? 0;
         if (hasFiles(next)) {
@@ -739,19 +781,53 @@ export async function runLine(options: LineOptions) {
       if (workspace) turn = await workspace.start();
       const files =
         enabled && head.linkId && !summary ? turn?.files : undefined;
-      const prompts: string[] = [];
+      const context = head.context;
+      const prompts = context
+        ? await questionPrompts(context, files, async (prior) => {
+            // File expiry never closes later questions.
+            if (!files || !turn) return own("line.filesOff");
+            if (!(expiresAt(prior) > Date.now()))
+              return own("line.fileExpired");
+            try {
+              await fetchInputs(turn, prior, stop);
+            } catch {
+              // A missing file must not cost the other answers.
+              stop.throwIfAborted();
+              return own("line.fileInvalid");
+            }
+          })
+        : [];
       for (const pieces of groups) {
         const start = files?.inputs.length ?? 0;
         if (turn) await fetchInputs(turn, pieces[0], stop);
-        prompts.push(promptFor(pieces, files, start));
+        prompts.push(
+          promptFor(
+            context && pieces === first
+              ? [{ ...head, replyTo: null }, ...pieces.slice(1)]
+              : pieces,
+            files,
+            start,
+          ),
+        );
       }
       stop.throwIfAborted();
       if (expired()) return own("line.fileExpired");
+      const ask =
+        questionsEnabled &&
+        !head.recovered &&
+        !pending &&
+        !summary &&
+        head.from === "telegram" &&
+        head.linkId
+          ? turn
+          : undefined;
+      if (ask) prompts.push(askInstruction(ask.questionPath));
       const prompt = summary ?? prompts.join("\n\n");
       const interrupted = head.runs > 0;
       const session = store.session(head.thread);
       await store
         .change(() => {
+          if (ask) head.questionTurn = ask.questionPath.split("/")[0];
           for (const message of messages) message.runs += 1;
         })
         .catch((error) => {
@@ -800,6 +876,14 @@ export async function runLine(options: LineOptions) {
       stop.throwIfAborted();
       if (expired()) return own("line.fileExpired");
       if (formatted) markdown = result;
+      questions = head.recovered;
+      if (ask) {
+        try {
+          questions = await ask.questions();
+        } catch {
+          log("ignored an invalid question list");
+        }
+      }
       if (turn && files) {
         try {
           file = await turn.snapshot();
@@ -812,8 +896,15 @@ export async function runLine(options: LineOptions) {
       log(
         `answered after ${Math.round((Date.now() - started) / 1000)} s, ${result.length} characters`,
       );
-      if (!file && !result.trim()) return own("listener.noWords");
+      if (!questions && !file && !result.trim()) return own("listener.noWords");
       return formatted ? "" : result;
+    }
+
+    async function closeTurn() {
+      if (signal.aborted && head.questionTurn && data.queue.includes(head))
+        return;
+      await turn?.close().catch(() => log("could not clear a turn folder"));
+      turn = undefined;
     }
 
     let text: string;
@@ -832,9 +923,13 @@ export async function runLine(options: LineOptions) {
               : "listener.notStarted";
         text = own(sentence);
         resume = sentence === "listener.cutOff";
-        // A finished answer keeps its file too.
-        if (markdown && !stop.aborted)
+        // A finished answer keeps its file and its questions too.
+        if (markdown && !stop.aborted) {
           file = await turn?.snapshot().catch(() => undefined);
+          questions = head.questionTurn
+            ? await turn?.questions().catch(() => undefined)
+            : head.recovered;
+        }
         // Program diagnostics can quote a prompt or a step.
         if (!stop.aborted) {
           const detail = error instanceof AgentFailed ? error.logDetail : "";
@@ -842,34 +937,40 @@ export async function runLine(options: LineOptions) {
         }
       }
     } finally {
-      // A refusal during cleanup must not lose the answer or run it again.
-      await turn?.close().catch(() => log("could not clear a turn folder"));
+      if (!questions) await closeTurn();
       clearTimeout(timer);
     }
-    // A stop has its own answer. A shutdown leaves the turn on disk.
-    if (stop.aborted || (current.scoped && !head.fileError && expired())) {
-      if (file) await workspace?.remove(file.key);
-      if (signal.aborted || abort.signal.aborted) {
-        await store.saved();
-        ended(current);
-        return;
+    try {
+      // A stop has its own answer. A shutdown leaves the turn on disk.
+      if (stop.aborted || (current.scoped && !head.fileError && expired())) {
+        if (file) await workspace?.remove(file.key);
+        if (signal.aborted || abort.signal.aborted) {
+          await store.saved();
+          ended(current);
+          return;
+        }
+        file = undefined;
+        questions = undefined;
+        markdown = "";
+        resume = !expired() && !deadline.signal.aborted;
+        text = resume
+          ? t(data.language, "listener.tooLong", { minutes: options.minutes })
+          : own("line.fileExpired");
       }
-      file = undefined;
-      markdown = "";
-      resume = !expired() && !deadline.signal.aborted;
-      text = resume
-        ? t(data.language, "listener.tooLong", { minutes: options.minutes })
-        : own("line.fileExpired");
+      if (resume && events) markdown = current.said.join("\n\n");
+      await finish(messages, text, {
+        parent,
+        file,
+        unsafe: unsafe || current.scoped,
+        resume,
+        markdown,
+        questions,
+      });
+      ended(current);
+    } finally {
+      // Commit the question and its parent before removing the manifest.
+      if (turn) await closeTurn();
     }
-    if (resume && events) markdown = current.said.join("\n\n");
-    await finish(messages, text, {
-      parent,
-      file,
-      unsafe: unsafe || current.scoped,
-      resume,
-      markdown,
-    });
-    ended(current);
   }
 
   const inThread = (head: Queued) =>
@@ -879,9 +980,11 @@ export async function runLine(options: LineOptions) {
   async function withPieces(
     head: Queued,
     reading = signal,
-    isCommand = (message: Queued) => !!lineCommandIn(message.text),
+    isCommand = (message: Queued) =>
+      !!message.pick || !!lineCommandIn(message.text),
   ) {
     const pieces = [head];
+    const open = openQuestion(data, head.thread);
     if (head.text.length <= pieceLength) return pieces;
     for (let seen = 0; seen !== inThread(head).length && !reading.aborted; ) {
       seen = inThread(head).length;
@@ -898,6 +1001,7 @@ export async function runLine(options: LineOptions) {
         hasFiles(next) ||
         !sameConversation(head, next) ||
         isCommand(next) ||
+        (open && repliesTo(head, open) !== repliesTo(next, open)) ||
         next.from !== head.from ||
         gap > timings.apart ||
         (next.replyTo && next.replyTo.id !== head.replyTo?.id)
@@ -918,8 +1022,51 @@ export async function runLine(options: LineOptions) {
   }
 
   async function work(head: Queued) {
+    const open = openQuestion(data, head.thread);
+    if (open && repliesTo(head, open)) {
+      if (hasFiles(head)) {
+        const count = open.replies
+          .flat()
+          .reduce(
+            (sum, m) => sum + (m.files?.length ?? 0),
+            head.files?.length ?? 0,
+          );
+        const error =
+          checkAlbum(head) ??
+          (count > 10
+            ? "file_size"
+            : !enabled
+              ? "files_off"
+              : !(expiresAt(head) > Date.now())
+                ? "file_expired"
+                : undefined);
+        if (error) return finish([head], own(fileNotice(error)));
+      }
+      const pieces = hasFiles(head) ? [head] : await withPieces(head);
+      if (!ready || signal.aborted || !data.queue.includes(head)) return;
+      if (open.replies.length + 1 < open.list.length) {
+        const parent = pieces[pieces.length - 1];
+        await store.change((state) => {
+          state.queue = state.queue.filter((m) => !pieces.includes(m));
+          state.done.push(...pieces.map((m) => m.id));
+          enqueueQuestion(state, parent, open.list, 1, true, [
+            ...open.replies,
+            pieces,
+          ]);
+        });
+        ring("send");
+        return;
+      }
+      await store.change((state) => {
+        head.context = open;
+        cancelQuestions(state, head.thread);
+      });
+      if (!ready || signal.aborted || !data.queue.includes(head)) return;
+      await answer(pieces);
+      return;
+    }
     const retry = head.offered && interruptedGroups(inThread(head));
-    if (retry?.length && !retry.flat().some(isOld)) {
+    if (retry?.length && (head.context || !retry.flat().some(isOld))) {
       const [first, ...rest] = retry;
       // Later additions have had fewer tries. Leave them in the queue.
       if (head.runs >= 3) await cutOff(first);
@@ -931,7 +1078,7 @@ export async function runLine(options: LineOptions) {
       else await answer([head]);
       return;
     }
-    if (isOld(head)) {
+    if (isOld(head) && !head.context) {
       await pause(timings.gather);
       const queue = inThread(head);
       if (signal.aborted || !ready || queue[0] !== head) return;
@@ -940,10 +1087,11 @@ export async function runLine(options: LineOptions) {
           !m.confirmed ||
           hasFiles(m) ||
           !sameConversation(head, m) ||
+          (open && repliesTo(m, open)) ||
           !isOld(m),
       );
       const old = queue.slice(0, next < 0 ? undefined : next);
-      const asked = old.filter((m) => !lineCommandIn(m.text));
+      const asked = old.filter((m) => m.pick || !lineCommandIn(m.text));
       const spent = asked.filter((m) => m.runs >= 3);
       if (spent.length) await cutOff(spent);
       else if (asked.length) await answer(old, oldPrompt(asked));
@@ -976,16 +1124,30 @@ export async function runLine(options: LineOptions) {
             if (seen.has(key)) continue;
             seen.add(key);
             if (!head.confirmed) continue;
+            const open = openQuestion(data, head.thread);
             const fresh =
               !hasFiles(head) &&
-              !isOld(head) &&
+              !head.pick &&
+              (!isOld(head) || !!open) &&
               lineCommandIn(head.text) === "new";
-            if (fresh || occupied < parallel) {
-              if (!fresh) occupied++;
+            if (
+              !fresh &&
+              open &&
+              !open.sent &&
+              data.outbox.some((p) => p.ref === open.ref)
+            )
+              continue;
+            const collecting =
+              open &&
+              repliesTo(head, open) &&
+              open.replies.length + 1 < open.list.length;
+            const needsSlot = !fresh && !collecting;
+            if (!needsSlot || occupied < parallel) {
+              if (needsSlot) occupied++;
               const task = (fresh ? reset(head) : work(head))
                 .catch(fail)
                 .finally(() => {
-                  if (!fresh) occupied--;
+                  if (needsSlot) occupied--;
                   busy.delete(key);
                   ring("work");
                 });
@@ -993,7 +1155,7 @@ export async function runLine(options: LineOptions) {
             } else if (
               !head.notified &&
               !isOld(head) &&
-              (hasFiles(head) || !lineCommandIn(head.text))
+              (hasFiles(head) || head.pick || !lineCommandIn(head.text))
             ) {
               waiting.push(head);
             }
@@ -1028,28 +1190,32 @@ export async function runLine(options: LineOptions) {
 
   async function deliver(part: Part, uploadUntil: number) {
     const { linkId, replyTo, ref, file, scopedText, text } = part;
-    const metadata = events ? { resume: part.resume, format: part.format } : {};
+    const metadata = events
+      ? {
+          resume: part.resume,
+          format: part.format,
+          ...(questionsEnabled && { question: part.question }),
+        }
+      : {};
     if (!file && scopedText === undefined) {
-      await receipt(
+      return receipt(
         await post(
           "answer",
           { replyTo, ref, text, ...metadata },
           linkId ? link.signal : signal,
         ),
       );
-      return;
     }
     if (!replyTo || !linkId || !workspace) throw new Refused("unknown");
     const stop = link.signal;
     if (!file) {
-      await receipt(
+      return receipt(
         await post(
           "files/text",
           { linkId, replyTo, ref, text: scopedText, ...metadata },
           stop,
         ),
       );
-      return;
     }
     if (!enabled) throw new Refused("files_off");
     const remaining = Date.parse(file.expiresAt) - Date.now();
@@ -1117,8 +1283,9 @@ export async function runLine(options: LineOptions) {
       await store.saved();
       if (!ready || signal.aborted || !data.outbox.includes(part)) continue;
       let notice: Part | undefined;
+      let sent: Awaited<ReturnType<typeof deliver>>;
       try {
-        await deliver(part, uploadUntil);
+        sent = await deliver(part, uploadUntil);
       } catch (error) {
         if (signal.aborted) return;
         if (!data.outbox.includes(part)) continue;
@@ -1175,7 +1342,13 @@ export async function runLine(options: LineOptions) {
       if (index < 0) continue;
       await store.change((state) => {
         state.outbox.splice(index, 1, ...(notice ? [notice] : []));
+        const open = openQuestion(state, part.thread);
+        if (part.question && open?.ref === part.ref) {
+          if (sent) open.sent = sent;
+          else cancelQuestions(state, part.thread);
+        }
       });
+      if (part.question) ring("work");
       if (part.file) await remove(part.file);
     }
   }
@@ -1188,6 +1361,7 @@ export async function runLine(options: LineOptions) {
     person?: { id?: string; language?: string };
     files?: number;
     events?: number;
+    question?: number;
     linkId?: string | null;
   }) {
     const old = data.scope;
@@ -1214,7 +1388,7 @@ export async function runLine(options: LineOptions) {
     const scope: LineScope | undefined =
       capable && personId && agentId && streamProfile
         ? { server: streamProfile.url, personId, agentId, linkId: next ?? null }
-        : old && { ...old, linkId: null };
+        : old && { ...old, linkId: null, questions: undefined };
     const changed = old && old.linkId !== (next ?? null);
     const keep = (id?: string) => !!old && !!next && id === next;
     const dropped = data.queue.filter(
@@ -1238,6 +1412,7 @@ export async function runLine(options: LineOptions) {
       }
     }
     enabled = !!workspace && row.files === 1;
+    questionsEnabled = !!workspace && row.events === 1 && row.question === 1;
     linkId = next;
     const language = row.person?.language;
     if (
@@ -1253,6 +1428,8 @@ export async function runLine(options: LineOptions) {
           state.sessions = {};
         }
         if (isLanguage(language)) state.language = language;
+        if (!changed && scope && old?.questions)
+          scope.questions = old.questions;
         state.scope = scope;
         state.queue = state.queue.filter((m) => !dropped.includes(m));
         state.done.push(...dropped.map((m) => m.id));
@@ -1311,8 +1488,9 @@ export async function runLine(options: LineOptions) {
       });
     } else if (
       !hasFiles(message) &&
+      !message.pick &&
       lineCommandIn(message.text) === "stop" &&
-      !isOld(message)
+      (!isOld(message) || openQuestion(data, message.thread))
     ) {
       const current = active(running.get(message.thread ?? ""));
       current?.abort.abort();
@@ -1321,16 +1499,18 @@ export async function runLine(options: LineOptions) {
         (m) =>
           m.thread === message.thread &&
           !current?.messages.includes(m) &&
-          (hasFiles(m) || lineCommandIn(m.text) !== "new"),
+          (hasFiles(m) || m.pick || lineCommandIn(m.text) !== "new"),
       );
-      const said = waiting.length
-        ? current || waiting.some((m) => m.runs)
-          ? "listener.stoppedAll"
-          : "listener.stoppedWaiting"
-        : current
-          ? "listener.stopped"
-          : "listener.nothingRuns";
+      const said =
+        waiting.length || openQuestion(data, message.thread)
+          ? current || waiting.some((m) => m.runs)
+            ? "listener.stoppedAll"
+            : "listener.stoppedWaiting"
+          : current
+            ? "listener.stopped"
+            : "listener.nothingRuns";
       await store.change((state) => {
+        cancelQuestions(state, message.thread);
         const ids = [
           ...(current?.messages.map((m) => m.id) ?? []),
           ...waiting.map((m) => m.id),
@@ -1443,6 +1623,7 @@ export async function runLine(options: LineOptions) {
             text: row.text,
             at: String(row.at),
             from: row.from,
+            ...(row.pick === true && { pick: true }),
             thread: row.thread ?? undefined,
             linkId: row.linkId ?? undefined,
             files: row.files,
