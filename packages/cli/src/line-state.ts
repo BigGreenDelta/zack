@@ -105,7 +105,7 @@ export type Part = {
   missing?: MissingFile[];
   noticeNumber?: number;
 };
-export type Place = { path: string; stamp: string; ref?: string };
+export type Place = { path: string; stamp: string };
 export type Session = {
   id: string;
   started: boolean;
@@ -118,6 +118,8 @@ export type Session = {
 };
 export type Remembered = LinePick & {
   folder: string;
+  /** After a move the transcript still belongs to the original folder. */
+  origin?: string;
   created: string;
   at: string;
   title?: string;
@@ -183,13 +185,14 @@ function serialize(data: LineData) {
   const sessions = { ...data.sessions };
   for (const [key, session] of Object.entries(sessions)) {
     const program = key.slice(0, key.lastIndexOf(":"));
-    if (!session.place && !data.library[`${program}:${session.id}`]?.terminal)
-      continue;
+    const record = data.library[`${program}:${session.id}`];
+    if (!session.place && !record?.terminal && !record?.origin) continue;
     projectSessions[key] = session;
     delete sessions[key];
   }
   if (
     data.session.place ||
+    data.library[`${data.program}:${data.session.id}`]?.origin ||
     data.library[`${data.program}:${data.session.id}`]?.terminal
   )
     projectSessions[""] = data.session;

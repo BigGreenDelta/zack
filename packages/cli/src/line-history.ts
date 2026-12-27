@@ -83,7 +83,7 @@ async function claudeDirectories(folder: string) {
     .map((entry) => join(root, entry));
 }
 
-async function claudePath(folder: string, id: string) {
+export async function claudePath(folder: string, id: string) {
   const dirs = await claudeDirectories(folder);
   if (!dirs.length) return null;
   let found: string | undefined;

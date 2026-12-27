@@ -2747,3 +2747,53 @@ it("runs the first private topic message in its bound nested project", async () 
   });
   expect(line.output()).not.toContain(folder);
 }, 60_000);
+
+it("goes on in another folder with the same conversation and says when /new leaves a lost one", async () => {
+  door.sessions = door.projects = true;
+  door.chat = "private";
+  const root = join(home, "work");
+  const folder = join(root, "sample");
+  await mkdir(folder, { recursive: true });
+  await writeFile(join(home, "record"), "");
+  const line = launchThreads("--projects", root);
+  await until(() => snapshots().length);
+  const thread = "23";
+  const say = async (text: string) => {
+    const id = topic(thread, text);
+    await until(() => answered(id));
+    return { id, said: answered(id)?.scopedText ?? answered(id)?.text };
+  };
+  const first = await attempt((await say("One")).id);
+  const { items } = (await liveAsk("projects", { page: 0, thread })).data as {
+    items: { ref: string }[];
+  };
+  const go = (ref: string) => liveAsk("project", { thread, ref });
+  expect(await go(items[1].ref)).toMatchObject({ data: { kept: true } });
+  const second = await attempt((await say("Two")).id);
+  expect(second).toMatchObject({
+    session: first.session,
+    resumed: true,
+    cwd: folder,
+  });
+  // Both turns are in the one file that the conversation began with.
+  const file = join(
+    home,
+    ".claude/projects",
+    first.cwd.replace(/[^a-z0-9]/gi, "-"),
+    `${first.session}.jsonl`,
+  );
+  expect((await readFile(file, "utf8")).split("\n").length).toBeGreaterThan(2);
+  await rename(folder, join(home, "away"));
+  expect((await say("Three")).said).toContain("cannot use the chosen project");
+  expect(await go(items[0].ref)).toMatchObject({ data: { kept: true } });
+  const back = await attempt((await say("Four")).id);
+  expect(back).toMatchObject({ session: first.session, cwd: first.cwd });
+  await rename(join(home, "away"), folder);
+  expect(await go(items[1].ref)).toMatchObject({ ok: true });
+  await rename(folder, join(home, "away"));
+  expect((await say("/new")).said).toContain("goes on in my own folder");
+  const fresh = await attempt((await say("Five")).id);
+  expect(fresh).toMatchObject({ resumed: false, cwd: first.cwd });
+  expect((await say("/new")).said).toContain("no longer know the old one");
+  expect(line.output()).not.toContain(root);
+}, 60_000);

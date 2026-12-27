@@ -6,7 +6,7 @@ import {
   readFileSync,
   writeFileSync,
 } from "node:fs";
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { readPrompt } from "./line-input.mjs";
 
@@ -38,11 +38,14 @@ if (args.join(" ") === "debug models --bundled") {
 }
 const codex = args[0] === "exec";
 const resumed = args.includes(codex ? "resume" : "--resume");
+const resume = flag("--resume");
 const session = codex
   ? resumed
     ? args.at(-2)
     : crypto.randomUUID()
-  : flag(resumed ? "--resume" : "--session-id");
+  : resumed
+    ? basename(resume, ".jsonl")
+    : flag("--session-id");
 
 const message = join(process.env.HOME, process.env.ZACK_LINE_MESSAGE);
 const own = codex
@@ -139,12 +142,15 @@ if (codex && !resumed) {
 }
 if (!codex && existsSync(join(process.env.HOME, "record"))) {
   const cwd = process.cwd();
-  const root = join(
-    process.env.HOME,
-    ".claude",
-    "projects",
-    cwd.replace(/[^a-z0-9]/gi, "-"),
-  );
+  const root =
+    resumed && resume.endsWith(".jsonl")
+      ? dirname(resume)
+      : join(
+          process.env.HOME,
+          ".claude",
+          "projects",
+          cwd.replace(/[^a-z0-9]/gi, "-"),
+        );
   mkdirSync(root, { recursive: true });
   const row = {
     type: "user",

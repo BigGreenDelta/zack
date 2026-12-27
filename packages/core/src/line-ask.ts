@@ -18,10 +18,17 @@ const base = z.object({
   kind: z.literal("ask"),
   ask: z.guid(),
   thread: thread.optional(),
+  /** Sessions of every folder. A lost folder gets a reason of its own. */
+  all: z.literal(true).optional(),
 });
 export const listenerAsk = z.discriminatedUnion("what", [
   base.extend({ what: z.literal("sessions"), page }),
-  base.extend({ what: z.literal("open"), session }),
+  base.extend({
+    what: z.literal("open"),
+    session,
+    /** The person chose the agent's own folder for it. */
+    own: z.literal(true).optional(),
+  }),
   base.extend({
     what: z.literal("history"),
     session,
@@ -37,6 +44,7 @@ export const listenerAsk = z.discriminatedUnion("what", [
     page,
     parent: z.guid().optional(),
   }),
+  base.extend({ what: z.literal("project"), ref: z.guid() }),
   base.extend({ what: z.literal("bind"), thread, ref: z.guid() }),
   base.extend({ what: z.literal("folders"), page }),
   base.extend({ what: z.literal("folder"), name }),
@@ -47,7 +55,7 @@ export type ListenerAsk = z.output<typeof listenerAsk>;
 export const listenerReply = z.discriminatedUnion("ok", [
   z.object({
     ok: z.literal(false),
-    reason: z.enum(["gone", "busy", "input", "failed"]),
+    reason: z.enum(["gone", "busy", "input", "failed", "folder"]),
   }),
   z.object({ ok: z.literal(true), data: z.record(z.string(), z.unknown()) }),
 ]);
@@ -62,8 +70,10 @@ const project = z.object({
   ref: z.guid(),
   own: z.literal(true).optional(),
 });
+const moved = project.extend({ kept: z.literal(true).optional() });
 export const replyData = {
-  bind: project,
+  bind: moved,
+  project: moved,
   projects: z.object({
     items: z.array(project.extend({ current })).max(20),
     ...pagination,
@@ -78,6 +88,10 @@ export const replyData = {
           at: z.string().max(64),
           current,
           thread: thread.optional(),
+          folder: folder.optional(),
+          ref: z.guid().optional(),
+          own: z.literal(true).optional(),
+          missing: z.literal(true).optional(),
         }),
       )
       .max(6),

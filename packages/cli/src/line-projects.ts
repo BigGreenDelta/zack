@@ -52,9 +52,11 @@ export function lineProjects(
     }
   }
 
+  // A saved folder came from either picker.
+  const find = async (path: string) =>
+    (await place(path)) ?? (await place(path, true));
   const valid = async (selected?: Place) =>
-    !selected ||
-    (await place(selected.path, !selected.ref))?.stamp === selected.stamp;
+    !selected || (await find(selected.path))?.stamp === selected.stamp;
 
   // Keep only the places actually shown. Replacing a directory retires its ref.
   async function describe(places: (Place | undefined)[]) {
@@ -89,7 +91,7 @@ export function lineProjects(
     if (!found) return null;
     const [path, item] = found;
     if (path === base && item.stamp === "own") return;
-    const selected = { path, ...item };
+    const selected = { path, stamp: item.stamp };
     return (await valid(selected)) ? selected : null;
   }
 
@@ -143,5 +145,5 @@ export function lineProjects(
     };
   }
 
-  return { place, valid, describe, resolve, browse };
+  return { place, find, valid, describe, resolve, browse };
 }

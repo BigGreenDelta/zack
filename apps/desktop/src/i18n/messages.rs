@@ -10337,6 +10337,8 @@ pub fn listener_more_tools_in(l: Lang) -> &'static str { match l { Lang::En => "
 pub fn listener_more_tools() -> &'static str { listener_more_tools_in(lang()) }
 pub fn listener_new_conversation_in(l: Lang) -> &'static str { match l { Lang::En => "New conversation. I no longer know the old one.", Lang::De => "Neues Gespräch. Das alte kenne ich nicht mehr." } }
 pub fn listener_new_conversation() -> &'static str { listener_new_conversation_in(lang()) }
+pub fn listener_new_in_own_folder_in(l: Lang) -> &'static str { match l { Lang::En => "New conversation. I cannot use the project folder from here, so this goes on in my own folder.", Lang::De => "Neues Gespräch. Den Projektordner kann ich von hier aus nicht benutzen, darum geht es in meinem eigenen Ordner weiter." } }
+pub fn listener_new_in_own_folder() -> &'static str { listener_new_in_own_folder_in(lang()) }
 pub fn listener_no_words_in(l: Lang) -> &'static str { match l { Lang::En => "I finished, but without an answer in words.", Lang::De => "Ich bin fertig, aber ohne eine Antwort in Worten." } }
 pub fn listener_no_words() -> &'static str { listener_no_words_in(lang()) }
 pub fn listener_not_started_in(l: Lang) -> &'static str { match l { Lang::En => "I could not answer: my program could not be started on the computer. The reason is in the log of zack line.", Lang::De => "Ich konnte nicht antworten: Mein Programm ließ sich auf dem Computer nicht starten. Der Grund steht im Log von zack line." } }

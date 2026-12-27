@@ -909,9 +909,9 @@ export async function runLine(options: LineOptions) {
       messages.length === 1
         ? head.text
         : undefined;
+    const record = data.library[`${data.program}:${session.id}`];
     const privateSession =
-      !!session.place ||
-      !!data.library[`${data.program}:${session.id}`]?.terminal;
+      !!session.place || !!record?.terminal || !!record?.origin;
     const here = canUseProject(head);
     const pending = openQuestion(data, head.thread);
     const accepting =
@@ -1164,6 +1164,7 @@ export async function runLine(options: LineOptions) {
         });
       stop.throwIfAborted();
       if (expired()) return own("line.fileExpired");
+      const resumePath = await sessions?.resumePath(session);
       const formatted = !!events && (!native || head.text === "/context");
       // App turns advance the same Codex totals even without a bot receipt.
       const invoke = (cwd?: string) => {
@@ -1209,7 +1210,7 @@ export async function runLine(options: LineOptions) {
               ? `${cutOffNote}\n\n${prompt}`
               : prompt,
           files,
-          session: { ...session },
+          session: { ...session, resumePath },
           onLive:
             live &&
             !native &&
@@ -1452,12 +1453,14 @@ export async function runLine(options: LineOptions) {
   async function reset(head: Queued) {
     // A folder that cannot be used here must not hold the next conversation.
     const { place } = store.session(head.thread);
-    await store.freshSession(
-      head.thread,
-      !place || (canUseProject(head) && !!(await sessions?.valid(place))),
-    );
+    const keep =
+      !place || (canUseProject(head) && !!(await sessions?.valid(place)));
+    await store.freshSession(head.thread, keep);
     if (data.queue.includes(head))
-      await finish([head], own("listener.newConversation"));
+      await finish(
+        [head],
+        own(keep ? "listener.newConversation" : "listener.newInOwnFolder"),
+      );
   }
 
   async function work(head: Queued) {
