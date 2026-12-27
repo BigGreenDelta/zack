@@ -42,6 +42,8 @@ export const lineTimings = {
 export type LineOptions = {
   store: LineStore;
   home: string;
+  /** Only the built-in programs have a private, validated work folder. */
+  folder?: string;
   agent: LineAgent;
   minutes: number;
   take?: boolean;
