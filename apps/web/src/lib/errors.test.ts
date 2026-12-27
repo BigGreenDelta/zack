@@ -4,6 +4,15 @@ import { describe, expect, it } from "vitest";
 import { loginErrorText, translateError } from "./errors";
 
 describe("translateError", () => {
+  it("explains a reserved agent handle in both languages", () => {
+    const message = t("en", "serverErrors.reservedHandle");
+    for (const language of ["en", "de"] as const) {
+      expect(translateError("conflict", message, undefined, language)).toBe(
+        t(language, "serverErrors.reservedHandle"),
+      );
+    }
+  });
+
   it("points to the notes blocking a decision or archive in both languages", () => {
     const idea = "Resolve the notes conflict in I-22 first.";
     const asset = "Resolve the asset notes conflict before archiving.";

@@ -27,6 +27,7 @@ import {
   levelOf,
   scopesFor,
 } from "../access.ts";
+import { actorHandle, handleTaken } from "../agent-handles.ts";
 import { connectionAliases } from "../connection-name.ts";
 import { type Db, writeTransaction } from "../db/index.ts";
 import * as s from "../db/schema.ts";
@@ -344,10 +345,7 @@ const request = defineOp({
       suggestedName: harness,
       suggestedHandle: await availableHandle(
         `${harness}-${ctx.actor.handle}`,
-        async (handle) =>
-          !!(await ctx.db.query.actor.findFirst({
-            where: eq(s.actor.handle, handle),
-          })),
+        (handle) => handleTaken(ctx.db, handle),
       ),
       agents,
       currentAgent: replacementAgent ?? suggested,
@@ -455,12 +453,8 @@ async function connect<T>(
       ownerId: ctx.actor.id,
       workFrom: "owner",
       name,
-      handle: await availableHandle(
-        `${name}-${ctx.actor.handle}`,
-        async (handle) =>
-          !!(await ctx.db.query.actor.findFirst({
-            where: eq(s.actor.handle, handle),
-          })),
+      handle: await availableHandle(`${name}-${ctx.actor.handle}`, (handle) =>
+        handleTaken(ctx.db, handle),
       ),
     });
   }
@@ -703,7 +697,7 @@ const list = defineOp({
       .where(
         and(
           connectionAudience(ctx),
-          input.agent ? eq(agentActor.handle, input.agent) : undefined,
+          input.agent ? actorHandle(input.agent) : undefined,
           // A pending connection is nobody's yet: its tokens are not out.
           isNotNull(s.agentConnection.issuedAt),
           input.ended

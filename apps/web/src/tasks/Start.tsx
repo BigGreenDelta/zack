@@ -112,7 +112,7 @@ function useAsked() {
  * up. `who` narrows the list to one desk.
  */
 export function Start({
-  who,
+  who: requested,
   keyboard = true,
 }: {
   who?: string;
@@ -131,7 +131,8 @@ export function Start({
   const [by, setBy] = useKept(GROUPING, "state");
   const [folds, setFolds] = useKept(FOLDS, "");
   const today = useToday();
-  const person = who ? byHandle.get(who) : undefined;
+  const person = requested ? byHandle.get(requested) : undefined;
+  const who = person?.handle ?? requested;
   const sections = useMemo(() => {
     const mine = (task: TaskCard) => !who || task.assignee === who;
     const tasks = all.filter(mine);

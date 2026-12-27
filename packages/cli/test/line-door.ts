@@ -38,6 +38,14 @@ export async function startDoor() {
     confirmOnly: undefined as string | undefined,
     silent: false,
     language: "en",
+    rename(handle: string) {
+      if (open)
+        send(open.response, "ready", {
+          agent: { handle },
+          person: { handle: "mia", language: door.language },
+          linked: true,
+        });
+    },
     /** Answers like a proxy whose server is away. */
     away: undefined as number | undefined,
     say(text: string, more: Partial<Message> = {}) {

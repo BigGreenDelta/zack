@@ -651,3 +651,36 @@ it.each([true, false])(
   },
   10000,
 );
+
+it("learns the new handle from the session brief without a new sign-in", async () => {
+  const { saveConnectLedger } = await import("./connect-ledger.ts");
+  await saveConnectLedger({
+    schema: 1,
+    profile: "default",
+    entries: [],
+    skills: [],
+    harnesses: [],
+    identity: { url: "http://127.0.0.1:4396", handle: "takt" },
+  });
+  fetcher.mockResolvedValueOnce(
+    Response.json({
+      ok: true,
+      data: {
+        manual,
+        actor: { handle: "robin" },
+      },
+    }),
+  );
+  await run("session-start", "codex", session);
+  expect(
+    await run("subagent-start", "claude-code", {
+      ...session,
+      agent_id: "child",
+      agent_type: "Explore",
+    }),
+  ).toMatchObject({
+    hookSpecificOutput: {
+      additionalContext: expect.stringContaining("@robin"),
+    },
+  });
+});

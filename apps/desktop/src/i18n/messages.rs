@@ -1176,7 +1176,7 @@ pub fn desktop_asse_automated_in(l: Lang) -> &'static str { match l { Lang::En =
 pub fn desktop_asse_automated() -> &'static str { desktop_asse_automated_in(lang()) }
 pub fn desktop_asse_belongs_to_in(l: Lang) -> &'static str { match l { Lang::En => "Belongs to", Lang::De => "Gehört zu" } }
 pub fn desktop_asse_belongs_to() -> &'static str { desktop_asse_belongs_to_in(lang()) }
-pub fn desktop_asse_berlin_time_in(l: Lang) -> &'static str { match l { Lang::En => "Time (Berlin)", Lang::De => "Uhrzeit (Berlin)" } }
+pub fn desktop_asse_berlin_time_in(l: Lang) -> &'static str { match l { Lang::En => "Time (workspace time)", Lang::De => "Uhrzeit (Arbeitsbereich)" } }
 pub fn desktop_asse_berlin_time() -> &'static str { desktop_asse_berlin_time_in(lang()) }
 pub fn desktop_asse_by_in(l: Lang) -> &'static str { match l { Lang::En => "From whom?", Lang::De => "Von wem?" } }
 pub fn desktop_asse_by() -> &'static str { desktop_asse_by_in(lang()) }
@@ -11251,6 +11251,8 @@ pub fn server_errors_meeting_participants_in<T0: std::fmt::Display>(l: Lang, v_n
 pub fn server_errors_meeting_participants<T0: std::fmt::Display>(v_names: T0) -> String { server_errors_meeting_participants_in(lang(), v_names) }
 pub fn server_errors_meeting_slack_not_configured_short_in(l: Lang) -> &'static str { match l { Lang::En => "Slack is not set up on this server.", Lang::De => "Slack ist auf diesem Server nicht eingerichtet." } }
 pub fn server_errors_meeting_slack_not_configured_short() -> &'static str { server_errors_meeting_slack_not_configured_short_in(lang()) }
+pub fn server_errors_reserved_handle_in(l: Lang) -> &'static str { match l { Lang::En => "This handle belonged to an agent and remains reserved for its owner.", Lang::De => "Dieser Benutzername gehörte einem Agenten und bleibt für dessen Besitzer reserviert." } }
+pub fn server_errors_reserved_handle() -> &'static str { server_errors_reserved_handle_in(lang()) }
 pub fn server_errors_run_cancelled_check_state_in(l: Lang) -> &'static str { match l { Lang::En => "Run cancelled. Check the current state.", Lang::De => "Lauf abgebrochen. Prüfe den letzten Stand." } }
 pub fn server_errors_run_cancelled_check_state() -> &'static str { server_errors_run_cancelled_check_state_in(lang()) }
 pub fn server_errors_run_cancelled_offline_in(l: Lang) -> &'static str { match l { Lang::En => "Run cancelled: the runner stopped responding.", Lang::De => "Lauf abgebrochen: Der Runner hat sich nicht mehr gemeldet." } }
@@ -12400,6 +12402,9 @@ pub fn settings_push_safari_in(l: Lang) -> &'static str { match l { Lang::En => 
 pub fn settings_push_safari() -> &'static str { settings_push_safari_in(lang()) }
 pub fn settings_push_unsupported_in(l: Lang) -> &'static str { match l { Lang::En => "This browser does not support push notifications.", Lang::De => "Dieser Browser unterstützt keine Push-Benachrichtigungen." } }
 pub fn settings_push_unsupported() -> &'static str { settings_push_unsupported_in(lang()) }
+#[allow(unused_variables)]
+pub fn settings_reclaim_handle_in<T0: std::fmt::Display>(l: Lang, v_handle: T0) -> String { match l { Lang::En => ["Messages to @".to_string(), v_handle.to_string(), " will now reach you instead of your agent.".to_string()].concat(), Lang::De => ["Nachrichten an @".to_string(), v_handle.to_string(), " gehen dann an dich statt an deinen Agenten.".to_string()].concat() } }
+pub fn settings_reclaim_handle<T0: std::fmt::Display>(v_handle: T0) -> String { settings_reclaim_handle_in(lang(), v_handle) }
 pub fn settings_save_in(l: Lang) -> &'static str { match l { Lang::En => "Save", Lang::De => "Speichern" } }
 pub fn settings_save() -> &'static str { settings_save_in(lang()) }
 pub fn settings_saved_in(l: Lang) -> &'static str { match l { Lang::En => "Saved.", Lang::De => "Gespeichert." } }
@@ -13286,6 +13291,8 @@ pub fn web_agents_disconnected_all_in(l: Lang) -> &'static str { match l { Lang:
 pub fn web_agents_disconnected_all() -> &'static str { web_agents_disconnected_all_in(lang()) }
 pub fn web_agents_done_in(l: Lang) -> &'static str { match l { Lang::En => "Done", Lang::De => "Fertig" } }
 pub fn web_agents_done() -> &'static str { web_agents_done_in(lang()) }
+pub fn web_agents_draft_limit_help_in(l: Lang) -> &'static str { match l { Lang::En => "How many drafts this agent may leave waiting for one person. Leave blank for no limit.", Lang::De => "Wie viele Entwürfe dieser Agent pro Person offen lassen darf. Leer lassen für kein Limit." } }
+pub fn web_agents_draft_limit_help() -> &'static str { web_agents_draft_limit_help_in(lang()) }
 pub fn web_agents_edit_in(l: Lang) -> &'static str { match l { Lang::En => "Edit", Lang::De => "Bearbeiten" } }
 pub fn web_agents_edit() -> &'static str { web_agents_edit_in(lang()) }
 #[allow(unused_variables)]
@@ -13357,9 +13364,6 @@ pub fn web_agents_name_in(l: Lang) -> &'static str { match l { Lang::En => "Name
 pub fn web_agents_name() -> &'static str { web_agents_name_in(lang()) }
 pub fn web_agents_name_example_in(l: Lang) -> &'static str { match l { Lang::En => "Claude Code on the laptop", Lang::De => "Claude Code auf dem Laptop" } }
 pub fn web_agents_name_example() -> &'static str { web_agents_name_example_in(lang()) }
-#[allow(unused_variables)]
-pub fn web_agents_name_of_in<T0: std::fmt::Display>(l: Lang, v_handle: T0) -> String { match l { Lang::En => ["Name of ".to_string(), v_handle.to_string()].concat(), Lang::De => ["Name von ".to_string(), v_handle.to_string()].concat() } }
-pub fn web_agents_name_of<T0: std::fmt::Display>(v_handle: T0) -> String { web_agents_name_of_in(lang(), v_handle) }
 pub fn web_agents_never_used_in(l: Lang) -> &'static str { match l { Lang::En => "never used", Lang::De => "noch nie benutzt" } }
 pub fn web_agents_never_used() -> &'static str { web_agents_never_used_in(lang()) }
 pub fn web_agents_no_activity_in(l: Lang) -> &'static str { match l { Lang::En => "Agent activity appears here when an agent starts working.", Lang::De => "Noch nichts. Sobald ein Agent arbeitet, steht es hier." } }
@@ -13372,6 +13376,8 @@ pub fn web_agents_no_default_in(l: Lang) -> &'static str { match l { Lang::En =>
 pub fn web_agents_no_default() -> &'static str { web_agents_no_default_in(lang()) }
 pub fn web_agents_no_harness_in(l: Lang) -> &'static str { match l { Lang::En => "No harness found", Lang::De => "Kein Harness gefunden" } }
 pub fn web_agents_no_harness() -> &'static str { web_agents_no_harness_in(lang()) }
+pub fn web_agents_no_limit_in(l: Lang) -> &'static str { match l { Lang::En => "No limit", Lang::De => "Kein Limit" } }
+pub fn web_agents_no_limit() -> &'static str { web_agents_no_limit_in(lang()) }
 #[allow(unused_variables)]
 pub fn web_agents_no_machine_in<T0: std::fmt::Display>(l: Lang, v_link: T0) -> String { match l { Lang::En => ["No background worker connected. It runs only in its container, never directly on a computer. Guide: ".to_string(), v_link.to_string()].concat(), Lang::De => ["Kein Hintergrund-Worker verbunden. Er läuft nur in seinem Container, nie direkt auf einem Rechner. Anleitung: ".to_string(), v_link.to_string()].concat() } }
 pub fn web_agents_no_machine<T0: std::fmt::Display>(v_link: T0) -> String { web_agents_no_machine_in(lang(), v_link) }
@@ -13396,6 +13402,8 @@ pub fn web_agents_online() -> &'static str { web_agents_online_in(lang()) }
 #[allow(unused_variables)]
 pub fn web_agents_online_since_in<T0: std::fmt::Display>(l: Lang, v_time: T0) -> String { match l { Lang::En => ["Connected ".to_string(), v_time.to_string()].concat(), Lang::De => ["Verbindungsbeginn · ".to_string(), v_time.to_string()].concat() } }
 pub fn web_agents_online_since<T0: std::fmt::Display>(v_time: T0) -> String { web_agents_online_since_in(lang(), v_time) }
+pub fn web_agents_open_drafts_in(l: Lang) -> &'static str { match l { Lang::En => "Open drafts", Lang::De => "Offene Entwürfe" } }
+pub fn web_agents_open_drafts() -> &'static str { web_agents_open_drafts_in(lang()) }
 pub fn web_agents_optional_effort_in(l: Lang) -> &'static str { match l { Lang::En => "Effort (optional, e.g. high)", Lang::De => "Aufwand (optional, z. B. high)" } }
 pub fn web_agents_optional_effort() -> &'static str { web_agents_optional_effort_in(lang()) }
 pub fn web_agents_optional_model_in(l: Lang) -> &'static str { match l { Lang::En => "Model (optional)", Lang::De => "Modell (optional)" } }
@@ -13424,6 +13432,11 @@ pub fn web_agents_recent_agents() -> &'static str { web_agents_recent_agents_in(
 #[allow(unused_variables)]
 pub fn web_agents_remove_item_in<T0: std::fmt::Display>(l: Lang, v_item: T0) -> String { match l { Lang::En => ["Remove ".to_string(), v_item.to_string()].concat(), Lang::De => [v_item.to_string(), " entfernen".to_string()].concat() } }
 pub fn web_agents_remove_item<T0: std::fmt::Display>(v_item: T0) -> String { web_agents_remove_item_in(lang(), v_item) }
+pub fn web_agents_rename_in(l: Lang) -> &'static str { match l { Lang::En => "Rename", Lang::De => "Umbenennen" } }
+pub fn web_agents_rename() -> &'static str { web_agents_rename_in(lang()) }
+#[allow(unused_variables)]
+pub fn web_agents_rename_title_in<T0: std::fmt::Display>(l: Lang, v_handle: T0) -> String { match l { Lang::En => ["Rename @".to_string(), v_handle.to_string()].concat(), Lang::De => ["@".to_string(), v_handle.to_string(), " umbenennen".to_string()].concat() } }
+pub fn web_agents_rename_title<T0: std::fmt::Display>(v_handle: T0) -> String { web_agents_rename_title_in(lang(), v_handle) }
 pub fn web_agents_resume_in(l: Lang) -> &'static str { match l { Lang::En => "Resume", Lang::De => "Fortsetzen" } }
 pub fn web_agents_resume() -> &'static str { web_agents_resume_in(lang()) }
 pub fn web_agents_revoke_in(l: Lang) -> &'static str { match l { Lang::En => "Revoke", Lang::De => "Widerrufen" } }
@@ -13828,7 +13841,7 @@ pub fn web_asse_uebersprungen_aufgabe_noch_offen_in(l: Lang) -> &'static str { m
 pub fn web_asse_uebersprungen_aufgabe_noch_offen() -> &'static str { web_asse_uebersprungen_aufgabe_noch_offen_in(lang()) }
 pub fn web_asse_uebersprungen_ziel_nicht_verfuegbar_in(l: Lang) -> &'static str { match l { Lang::En => "Skipped · target unavailable", Lang::De => "Übersprungen · Ziel nicht verfügbar" } }
 pub fn web_asse_uebersprungen_ziel_nicht_verfuegbar() -> &'static str { web_asse_uebersprungen_ziel_nicht_verfuegbar_in(lang()) }
-pub fn web_asse_uhrzeit_berlin_in(l: Lang) -> &'static str { match l { Lang::En => "Time (Berlin)", Lang::De => "Uhrzeit (Berlin)" } }
+pub fn web_asse_uhrzeit_berlin_in(l: Lang) -> &'static str { match l { Lang::En => "Time (workspace time)", Lang::De => "Uhrzeit (Arbeitsbereich)" } }
 pub fn web_asse_uhrzeit_berlin() -> &'static str { web_asse_uhrzeit_berlin_in(lang()) }
 pub fn web_asse_veraenderung_zum_vorherigen_wert_in(l: Lang) -> &'static str { match l { Lang::En => "Change from the previous value", Lang::De => "Veränderung zum vorherigen Wert" } }
 pub fn web_asse_veraenderung_zum_vorherigen_wert() -> &'static str { web_asse_veraenderung_zum_vorherigen_wert_in(lang()) }

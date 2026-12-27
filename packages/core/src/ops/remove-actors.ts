@@ -1,5 +1,6 @@
 import { and, eq, inArray, isNull, notInArray, or } from "drizzle-orm";
 import { z } from "zod";
+import { actorHandle } from "../agent-handles.ts";
 import { isAreaOn, readAreas } from "../areas.ts";
 import { visibleInboxAreas } from "../db/inbox.ts";
 import { recordIsVisible } from "../db/record-areas.ts";
@@ -843,7 +844,7 @@ const agentDelete = defineOp({
     const agent = found(
       await ctx.db.query.actor.findFirst({
         where: and(
-          eq(s.actor.handle, input.handle),
+          actorHandle(input.handle),
           eq(s.actor.kind, "agent"),
           isNull(s.actor.removedAt),
         ),

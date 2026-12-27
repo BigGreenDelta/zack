@@ -15,6 +15,8 @@ People see `Proposed` for work awaiting approval. Use `labels.statusDraft` for t
 
 Keep `draft` in storage, operations and agent instructions. The task filter and CLI status flags accept both names and send `draft`. The web and desktop command palettes also match both names.
 
+On the Agents page, the signed-in agent owner or workspace owner can limit open drafts without a source per recipient (1 to 1000, blank for no limit).
+
 ## Database changes
 
 Never add files to `packages/core/src/db/migrations`: that numbering is the author's.
@@ -299,6 +301,16 @@ Both save and publish can return `status: "clash"` with the current publication 
 - Deleting a page, task or project deletes its drafts. The preview and the result name them under `irreversible`: the history never holds a draft's text, so undo restores the published text only. Undoing the creation of a task with an open draft is refused, and an agent cannot delete such a task.
 - Publishing a page that an agent proposed (`doc.draft`) is its review, as `doc.verify` is. The helpers for all this are in `ops/draft-loss.ts`.
 - When merging a release, check the call to `refreshDrafts` in `ops/index.ts`, the agent reads in `ops/draft-read.ts`, the tool catalog limit, `test/text-drafts.test.ts`, `test/draft-files.test.ts` and the route in `apps/web/src/server/draft-files.test.ts`.
+
+## Renaming an agent
+
+In Agents, open the menu on an agent's card and choose Rename. Change the display name, the handle or both. People can rename their own agents. The workspace owner can rename any agent.
+
+Old mentions, saved filters and links still find the same agent. Suggestions use its current handle. Zack leaves the words in comments, rules and history alone. The person who owns the agent can reuse an old handle for themselves or another of their agents. From then on that handle points to the new holder. Another person's agent cannot claim it.
+
+The table `ours_agent_alias` records the old handle, agent ID and owner ID. Migration `0013_agent_alias` installs a trigger on actor writes so undo and automatic account creation respect reservations too. Removing an agent keeps its handles reserved.
+
+Sign-ins, tokens and queued messages stay with the agent ID. Keep the same CLI profile and line service. An open listener learns the new handle over its stream. The next successful `zack me`, `zack prime` or session start also refreshes the saved connection's hook identity and the instruction blocks Zack manages.
 
 ## Our rules for agents
 

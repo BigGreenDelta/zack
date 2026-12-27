@@ -3,6 +3,7 @@ import { t } from "@zack/i18n";
 import { and, asc, eq, inArray, isNull, or, type SQL, sql } from "drizzle-orm";
 import { z } from "zod";
 import { readFor } from "./acl/recipients.ts";
+import { agentIdFor } from "./agent-handles.ts";
 import type { LiveEvent } from "./contract.ts";
 import { type Db, writeTransaction } from "./db/index.ts";
 import * as s from "./db/schema.ts";
@@ -41,6 +42,7 @@ export const lineReasons = {
   unknown: ["not_found", 404],
   no_agent: ["conflict", 409],
   listening: ["conflict", 409],
+  files_unavailable: ["conflict", 409],
   slow_down: ["conflict", 409],
   settled: ["conflict", 409],
   input: ["validation", 422],
@@ -164,7 +166,11 @@ export async function lineSeen(
 
 // ----------------------------------------------------- who is connected now
 
-type Open = { instance: string; close: (replaced?: boolean) => void };
+type Open = {
+  files?: boolean;
+  instance: string;
+  close: (replaced?: boolean) => void;
+};
 /** Open streams on this server: one per agent, one bot. */
 export const lineOpen: {
   bot?: Open;
@@ -272,6 +278,12 @@ export const listAgents = async (
 
 /** A place in a conversation: everything up to it is confirmed. */
 export type Place = { at: string; id: string };
+export type LineProjection = {
+  files: boolean;
+  enabled: boolean;
+  linkId?: string | null;
+  now?: Date;
+};
 export const placeOf = (row: { placeAt: string; placeId: string }): Place => ({
   at: row.placeAt,
   id: row.placeId,
@@ -462,7 +474,8 @@ export function sendToAgent(
         );
     } else if (input.agent) {
       const handle = input.agent.replace(/^@/, "").toLowerCase();
-      agent = agents.find((one) => one.handle === handle);
+      const id = await agentIdFor(ctx.db, handle);
+      agent = agents.find((one) => one.id === id);
       if (!agent)
         throw new LineError("not_yours", "This is not an agent of yours.");
     } else agent = answering(agents, link.agentId);
@@ -570,6 +583,7 @@ export async function forMember(
   db: Db,
   { link, member }: Linked,
   after: Place,
+  options?: LineProjection,
 ) {
   const agents = await ownAgents(db, member.id);
   const listened = agents.filter(({ firstAt }) => firstAt);
@@ -585,6 +599,7 @@ export async function forMember(
   });
   return {
     full: rows.length === pageSize,
+    scan: scanned(rows, after),
     messages: rows.map((row) => {
       const agent = byId.get(row.senderId) as LineAgent;
       const parent = parents.get(row.replyToId ?? "");
@@ -604,6 +619,11 @@ export async function forMember(
       };
     }),
   };
+}
+
+function scanned(rows: Message[], after: Place) {
+  const last = rows.at(-1);
+  return last ? { at: last.createdAt, id: last.id } : after;
 }
 
 async function repliedTo(db: Db, rows: Message[]) {
@@ -733,6 +753,7 @@ export async function forAgent(
   db: Db,
   { agent, person }: Listener,
   after: Place,
+  options?: LineProjection,
 ) {
   const { rows, parents } = await readFor(db, agent.id, async (db) => {
     const rows = await direct(db, { to: agent.id, from: [person.id], after });
@@ -740,6 +761,7 @@ export async function forAgent(
   });
   return {
     full: rows.length === pageSize,
+    scan: scanned(rows, after),
     messages: rows.map((row) => {
       const parent = parents.get(row.replyToId ?? "");
       return {
@@ -1044,9 +1066,8 @@ export async function changeSettings(
   let agentId: string | null | undefined;
   if (typeof input.agent === "string") {
     const handle = input.agent.replace(/^@/, "").toLowerCase();
-    const agent = (await ownAgents(db, member.id)).find(
-      (one) => one.handle === handle,
-    );
+    const id = await agentIdFor(db, handle);
+    const agent = (await ownAgents(db, member.id)).find((one) => one.id === id);
     if (!agent)
       throw new LineError("not_yours", "This is not an agent of yours.");
     if (!agent.firstAt)
