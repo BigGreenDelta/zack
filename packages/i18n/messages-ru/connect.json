@@ -1,0 +1,19 @@
+{
+  "connect.already": "Подключение к Zack уже есть (@{handle}).",
+  "connect.read": "только чтение",
+  "connect.work": "участие",
+  "connect.admin": "полный доступ, включая удаление",
+  "connect.connected": "Подключение к Zack готово: @{handle}{access}.{added, select, yes { Инструменты Zack появятся в новых сессиях, а пока я пользуюсь командой zack.} other {}} Отключить или изменить права можно в Zack на странице «Агенты».",
+  "connect.trustHooks": "Codex запустит хуки Zack только с твоего разрешения. Когда Codex спросит о хуках, выбери «Trust all and continue» или введи /hooks и нажми t.",
+  "connect.pairingExpired": "Этот промпт для подключения больше не действует: его срок истёк или он уже использован. Скопируй в Zack на странице «Агенты» новый и передай его мне.",
+  "connect.relayFallback": "Не получилось подключиться к Zack. Попробуй ещё раз с новым промптом для подключения.",
+  "connect.signInFailed": "Сейчас не получилось подключить агента. Попробуй ещё раз чуть позже.",
+  "connect.browserTitle": "Подключение к Zack",
+  "connect.browserHeading": "Эта ссылка - для твоего агента",
+  "connect.browserExplanation": "Передай эту ссылку своему агенту. Он подключится, а ты один раз одобришь это в Zack.",
+  "connect.browserAgents": "К твоим агентам",
+  "connect.chatSetup": "Добавь в настройках свой коннектор: название Zack, URL {url}. Потом войди и одобри подключение.",
+  "connect.macNotification": "Задача Z-{task} использует Mac в фоне.",
+  "connect.rateLimited": "Слишком много попыток. Подожди минуту.",
+  "connect.shellCapability": "Командная строка на {host}"
+}
