@@ -1,51 +1,17 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { type PlainKey, useT } from "../i18n";
-import { errorText, op } from "../lib/api";
-import { Button } from "../ui/Button";
-import { FieldMessage } from "../ui/Input";
+import { useMe } from "../shell/data";
 import { activity, type Dashboard, liveChores, personal } from "./chores";
 
 export function PersonalChores() {
   const { data } = useQuery(liveChores);
+  const me = useMe();
   const work = data?.work.filter((row) => personal(row.job));
-  if (!work?.length) return null;
+  const works = data?.agents.some((a) => a.enabled && a.personId === me.id);
+  if (!work || (!work.length && !works)) return null;
   return <ChoreActivity work={work} own />;
 }
-
-function Retry({ id }: { id: string }) {
-  const t = useT();
-  const client = useQueryClient();
-  const again = useMutation({
-    mutationFn: () => op("ai.chore_retry", { id }),
-    onSuccess: () =>
-      client.invalidateQueries({ queryKey: liveChores.queryKey }),
-  });
-  if (again.data?.queued === false)
-    return <span className="text-text-2">{t("webAgents.choreChanged")}</span>;
-  return (
-    <>
-      <Button
-        variant="secondary"
-        size="sm"
-        disabled={again.isPending}
-        onClick={() => again.mutate()}
-      >
-        {t("webInbox.tryAgain")}
-      </Button>
-      {again.isError && <FieldMessage>{errorText(again.error)}</FieldMessage>}
-    </>
-  );
-}
-
-const outcomes = {
-  format: "webAgents.choreFormat",
-  program: "webAgents.choreProgram",
-  timeout: "webAgents.choreTimeout",
-  access: "webAgents.choreAccessLost",
-  changed: "webAgents.choreChanged",
-  cap: "webAgents.choreCap",
-} as const;
 
 export function ChoreActivity({
   work,
@@ -60,7 +26,7 @@ export function ChoreActivity({
   return (
     <section className="glass-tile flex flex-col gap-2 rounded-[18px] px-4 py-3">
       <h3 className="text-body font-semibold text-text">
-        {t(own ? "webAgents.chorePersonal" : "webAgents.choreWeek")}
+        {t(own ? "webAgents.chorePersonal" : "webAgents.choreOpen")}
       </h3>
       {own && (
         <p className="text-meta text-text-2">{t("webAgents.choreSelf")}</p>
@@ -76,24 +42,14 @@ export function ChoreActivity({
             : picked
               ? "webAgents.choreWaiting"
               : "webAgents.choreNoPicks"
-          : row.state === "obsolete"
-            ? outcomes.changed
-            : row.state === "failed"
-              ? row.reason
-                ? outcomes[row.reason]
-                : "webAgents.choreFailed"
-              : row.state === "answered" && row.reason
-                ? outcomes[row.reason]
-                : row.state === "done"
-                  ? row.retried
-                    ? "webAgents.choreRetried"
-                    : "webAgents.choreDone"
-                  : "webAgents.choreWorking";
+          : row.state === "answered" && row.reason
+            ? choreReason[row.reason]
+            : "webAgents.choreWorking";
         const by = waiting
           ? null
           : row.agent
             ? `@${row.agent}`
-            : row.state === "provider" || row.state === "done"
+            : row.state === "provider"
               ? t("webAgents.choreProvider")
               : null;
         return (
@@ -126,25 +82,30 @@ export function ChoreActivity({
             <span className={waiting ? "text-bernstein" : "text-text-2"}>
               {by && <>{by} · </>}
               {t(state)}
-              {row.state === "failed" &&
-                row.reason !== "changed" &&
-                row.attempts > 0 && (
-                  <>
-                    {" "}
-                    ·{" "}
-                    {row.attempts === 1
-                      ? t("webAgents.choreOneTry")
-                      : t("webAgents.choreTries", { count: row.attempts })}
-                  </>
-                )}
             </span>
-            {row.retryId && <Retry id={row.retryId} />}
           </div>
         );
       })}
+      {/* The word is in every such entry, also before History can filter by type. */}
+      <Link
+        to="/verlauf"
+        search={{ suche: "chore" }}
+        className="touch-hit self-start text-meta text-text-2 underline decoration-line-strong underline-offset-4 hover-fine:text-text"
+      >
+        {t("webAgents.choreEnded")}
+      </Link>
     </section>
   );
 }
+
+export const choreReason = {
+  format: "webAgents.choreFormat",
+  program: "webAgents.choreProgram",
+  timeout: "webAgents.choreTimeout",
+  access: "webAgents.choreAccessLost",
+  changed: "webAgents.choreChanged",
+  cap: "webAgents.choreCap",
+} as const;
 export const jobLabelKey: Record<string, PlainKey> = {
   "source.extract": "serverAi.jobSourceExtract",
   "source.voice": "serverAi.jobSourceVoice",

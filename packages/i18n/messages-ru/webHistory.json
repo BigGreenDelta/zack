@@ -1,5 +1,7 @@
 {
   "webHistory.signInRenamed": "меняет название подключения на «{name}»",
+  "webHistory.choreDone": "завершает фоновую задачу",
+  "webHistory.choreTried": "пробует выполнить фоновую задачу",
   "webHistory.beforePrefix": "Было:",
   "webHistory.afterPrefix": "Стало:",
   "webHistory.revertedToast": "Отменено.",

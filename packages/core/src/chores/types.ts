@@ -15,6 +15,8 @@ export type Subject =
       job: MemoryJob;
       day: string;
       notified?: boolean;
+      /** Tries of the failed check this one repeats. */
+      lost?: number;
       pages: { id: string; updatedAt: string }[];
     }
   | {
@@ -31,6 +33,10 @@ export type Subject =
       /** How many parts are read, and where in the text the next one begins. */
       part: number;
       at: number;
+      /** Tries that came to nothing, in earlier parts and before a retry. */
+      lost?: number;
+      /** What was filed so far: more than one after a day's page limit. */
+      imports?: string[];
     };
 export type Delegate = (
   job: AiJob,

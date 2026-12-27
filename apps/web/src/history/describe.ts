@@ -9,6 +9,7 @@ import {
   type PlainKey,
   translator,
 } from "@zack/i18n";
+import { jobLabelKey } from "../agents/ChoreActivity";
 import { describeField, describeValues } from "../fields/history";
 import { describeGroups } from "../groups/history";
 import { readerZone } from "../i18n/zone";
@@ -278,6 +279,14 @@ export function describe(
   };
 
   if (event.keys) return describeKey(event, event.keys, lookup, language);
+  if (event.chore) {
+    const { failed, job, title } = event.chore;
+    return {
+      text: t(failed ? "webHistory.choreTried" : "webHistory.choreDone"),
+      detail: joinDetail(jobLabelKey[job] ? t(jobLabelKey[job]) : job, title),
+      target: title ? savedTarget : undefined,
+    };
+  }
   if (event.entity === "workspace_settings" && "agentRules" in row)
     return {
       text: t(

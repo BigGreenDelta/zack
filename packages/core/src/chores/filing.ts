@@ -32,7 +32,8 @@ import {
 import { cited } from "../ops/person-agent.ts";
 import { textLimit } from "../text-limits.ts";
 import { active, chosen, selectAgent } from "./access.ts";
-import { closed, release } from "./personal.ts";
+import { triesOf } from "./log.ts";
+import { closed, finish, release } from "./personal.ts";
 import {
   hide,
   maskSource,
@@ -280,7 +281,12 @@ export async function keepFacts(
     .update(chore)
     .set({
       state: next < text.length ? "waiting" : "answered",
-      subject: { ...row.subject, part: part + 1, at: next },
+      subject: {
+        ...row.subject,
+        part: part + 1,
+        at: next,
+        lost: triesOf(row) - 1,
+      },
       answer: [...facts.values()],
       request: null,
       attempts: 0,
@@ -290,12 +296,6 @@ export async function keepFacts(
     })
     .where(eq(chore.id, row.id));
 }
-
-const failed = (row: Chore, now: Date, reason: Chore["reason"]) => ({
-  ...closed("failed", now, reason),
-  // What was read stays, so trying again goes on from here.
-  answer: row.answer,
-});
 
 /** Files what a fully read source gave, as far as today's page limit goes. */
 async function fileRow(
@@ -320,7 +320,7 @@ async function fileRow(
     .leftJoin(s.project, eq(s.project.id, s.source.projectId))
     .where(eq(s.source.id, row.subject.source));
   if (reason || !actor || !found) {
-    await set(failed(row, now, "access"));
+    await finish(db, row, "failed", now, "access");
     return;
   }
   const { source, project } = found;
@@ -381,7 +381,7 @@ async function fileRow(
     try {
       // This module is part of the registry's own import graph.
       const { callOp } = await import("../ops/index.ts");
-      await callOp(ctx, "doc.import", {
+      const filed = await callOp(ctx, "doc.import", {
         label: Array.from(source.title).slice(0, 120).join(""),
         sourceId: source.id,
         items: today.map(({ page, title, kind, text, quote }) => ({
@@ -395,14 +395,19 @@ async function fileRow(
           at: new Date(source.occurredAt).toISOString(),
         })),
       });
+      if (filed.importId)
+        row.subject = {
+          ...row.subject,
+          imports: [...(row.subject.imports ?? []), filed.importId],
+        };
     } catch (error) {
       if (!(error instanceof OpError)) throw error;
-      await set(failed(row, now, "program"));
+      await finish(db, row, "failed", now, "program");
       return;
     }
-  await set(
-    later.length ? { answer: later, reason: "cap" } : closed("done", now),
-  );
+  if (later.length)
+    await set({ answer: later, reason: "cap", subject: row.subject });
+  else await finish(db, row, "done", now);
 }
 
 /** After the last part's answer has committed, and on the minute tick. */
@@ -421,7 +426,15 @@ export async function fileAnswered(db: Db, bus?: EventBus): Promise<void> {
 }
 
 /** A source half read by an agent that is gone starts again with another. */
-const restart = { answer: null, agentId: null, attempts: 0 };
+const restart = ({ subject }: Chore, tries: number) => ({
+  answer: null,
+  agentId: null,
+  attempts: 0,
+  subject:
+    subject.kind === "file"
+      ? { ...subject, part: 0, at: 0, lost: (subject.lost ?? 0) + tries }
+      : subject,
+});
 
 /** Chats a save script stored for someone to file: each gets its chore once. */
 async function queueSaved(db: Db) {
@@ -486,7 +499,7 @@ export async function resumeFiling(db: Db, bus?: EventBus): Promise<void> {
         row.subject.part > 0 &&
         !stays
       )
-        await set({ ...restart, subject: { ...row.subject, part: 0, at: 0 } });
+        await set(restart(row, row.attempts));
     }
   });
   await fileAnswered(db, bus);
@@ -551,8 +564,9 @@ export async function retryFiling(
       state: read ? "answered" : "waiting",
       reason: null,
       finishedAt: null,
-      attempts: 0,
-      ...(left ? {} : { ...restart, subject: { ...subject, part: 0, at: 0 } }),
+      ...(left
+        ? { attempts: 0, subject: { ...subject, lost: triesOf(row) } }
+        : restart(row, triesOf(row))),
     })
     .where(eq(chore.id, row.id));
   if (read) ctx.afterCommit.push((db) => fileAnswered(db, ctx.bus));

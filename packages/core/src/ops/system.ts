@@ -38,6 +38,12 @@ import {
   requireEnabled,
   visibleManifest,
 } from "../areas.ts";
+import {
+  choreFacts,
+  choreTitle,
+  isChore,
+  undoChore,
+} from "../chores/history.ts";
 import { sourceById } from "../chores/saved.ts";
 import type { ManifestEntry } from "../contract.ts";
 import { writeTransaction } from "../db/index.ts";
@@ -73,7 +79,7 @@ import { iso, range, timeBound, timezone } from "../time/calendar.ts";
 import { protectTime } from "../time/deletion.ts";
 import { assertCurrencyChangeSafe } from "../time/master.ts";
 import { sweepTimeGuardrails } from "../time/preferences.ts";
-import { newPagesOf, publishedPage, takeBackPage } from "./agent-pages.ts";
+import { newPagesOf, pageToTakeBack, takeBackPage } from "./agent-pages.ts";
 import { readAgentRules, undoAgentRules } from "./agent-rules.ts";
 import { searchPortfolio } from "./assets.ts";
 import { countWaitingInbox, inboxPage, waitingInbox } from "./collaboration.ts";
@@ -109,6 +115,12 @@ import {
   visiblePinEvent,
 } from "./history-audience.ts";
 import { sweepIdeas } from "./ideas.ts";
+import {
+  importAgain,
+  nextToUndo,
+  reopenPages,
+  undoneChanges,
+} from "./import-undo.ts";
 import { keyFacts, touchesKeys } from "./key-history.ts";
 import { expireKeyLeases } from "./keys.ts";
 import { revertImportBatch, runMemoryUpkeep } from "./memory.ts";
@@ -1357,6 +1369,7 @@ const historyList = defineOp({
                   s.event.op,
                   s.actor.name,
                   s.actor.handle,
+                  choreTitle,
                   // What the feed shows besides the summary: the names, titles
                   // and texts inside both snapshots.
                   ...[s.event.before, s.event.after].flatMap((snapshot) =>
@@ -1421,6 +1434,7 @@ const historyList = defineOp({
       ),
     ]);
     const ends = await tokenEnds(ctx.db, rows);
+    const chores = await choreFacts(ctx, rows);
     // Only generated summaries name a task. A title or a quote may contain
     // the same spelling without referring to that task.
     const numbered =
@@ -1442,6 +1456,7 @@ const historyList = defineOp({
         ...ends(row),
         // Key events name what happened; none of them can be undone here.
         ...(facts[i] ? { keys: facts[i], undoable: false } : {}),
+        ...chores({ ...row, after }),
         ...((row.entity === "agent_connection" &&
           (changes.length !== 1 ||
             !canUndoRename(changes[0]) ||
@@ -1589,6 +1604,7 @@ const revert = defineOp({
       );
     if (aboutRights.test(event.op))
       validation("Change groups with the group operations instead.");
+    if (isChore(event)) return undoChore(ctx, event);
     // The reversal is read by whoever could read what it reverses.
     ctx.audit.restrictTo(event.audience);
     if (event.changes.length === 1 && canUndoRename(event.changes[0]))
@@ -1604,15 +1620,20 @@ const revert = defineOp({
       validation(
         "Key changes cannot be undone from history. Use the key operations instead: grant, revoke, set or restore.",
       );
-    if (event.op === "doc.import" && event.entity === "memory_import") {
+    const batch =
+      event.op === "doc.import" && event.entity === "memory_import"
+        ? event.entityId
+        : importAgain(event);
+    if (batch) {
       // A batch is undone as a whole, without deleting anything.
-      const outcome = await revertImportBatch(ctx, event.entityId);
-      const result = await ctx.audit.flush(`Reverted ${event.op}.`, id, {
+      const outcome = await revertImportBatch(ctx, batch);
+      const revertsId = await nextToUndo(ctx, id);
+      const result = await ctx.audit.flush(`Reverted ${event.op}.`, revertsId, {
         entity: "memory_import",
-        id: event.entityId,
+        id: batch,
       });
       if (!result) throw new Error("Missing revert audit record.");
-      return { id: result.id, revertsId: id, ...outcome };
+      return { id: result.id, revertsId, ...outcome };
     }
     if (event.entityId === agentRulesId)
       return { id: await undoAgentRules(ctx, event), revertsId: id };
@@ -2013,7 +2034,7 @@ const revert = defineOp({
     if (!event.changes.length)
       conflict("This event changed nothing, so there is nothing to undo.");
     // A page an agent published goes back whole, whatever was written since.
-    const page = author === "agent" ? publishedPage(event) : undefined;
+    const page = await pageToTakeBack(ctx, event, author);
     if (page) return takeBackPage(ctx, page, event);
     // Undo moves a draft back under the same rule as assignment: only a
     // person takes it across the record line, and it takes that role's expiry.
@@ -2040,7 +2061,7 @@ const revert = defineOp({
       drafts.push(id);
     }
     await keepDraftsOnUndo(ctx.db, event.changes);
-    for (const change of [...event.changes].reverse())
+    for (const change of [...(await undoneChanges(ctx, event))].reverse())
       await ctx.audit.reverse(
         keepPublishedText(event.op, change),
         ctx.actor.kind,
@@ -2049,7 +2070,7 @@ const revert = defineOp({
     await checkChoicesAfterUndo(ctx, event.changes);
     // A page's links come from its text and its accepted Verlauf entries.
     const linkedDocs = new Set<string>();
-    const unarchivedDocs = new Set<string>();
+    const unarchivedDocs = new Set(await reopenPages(ctx, event));
     for (const { entity, id, before, after } of event.changes) {
       if (entity === "doc") {
         linkedDocs.add(id);

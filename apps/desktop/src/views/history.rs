@@ -129,6 +129,9 @@ fn describe(
             return Described { text, detail: None, num: None };
         }
     }
+    if let Some(chore) = &event.chore {
+        return describe_chore(chore);
+    }
     let row = match (&event.after, &event.before) {
         (Value::Object(_), _) => &event.after,
         (_, before) => before,
@@ -442,6 +445,31 @@ fn describe(
     description
 }
 
+/// How a background chore ended, as the web's `ChoreResult` shows it.
+fn describe_chore(chore: &Value) -> Described {
+    let field = |key: &str| chore[key].as_str().map(str::to_owned);
+    let failed = chore["failed"].as_bool() == Some(true);
+    let job = field("job").map(|job| super::agents_runner::ai_job_label(&job).map_or(job, str::to_owned));
+    let reason = failed.then(|| match chore["reason"].as_str() {
+        Some("format") => messages::web_agents_chore_format(),
+        Some("program") => messages::web_agents_chore_program(),
+        Some("timeout") => messages::web_agents_chore_timeout(),
+        Some("access") => messages::web_agents_chore_access_lost(),
+        _ => messages::web_agents_chore_failed(),
+    }.to_owned());
+    let tries = match chore["tries"].as_i64() {
+        None | Some(1) => messages::web_agents_chore_one_try().to_owned(),
+        Some(count) => messages::web_agents_chore_tries(count),
+    };
+    let pages = chore["pages"].as_array().into_iter().flatten()
+        .filter_map(|page| page["title"].as_str()).map(str::to_owned);
+    Described {
+        text: if failed { messages::web_history_chore_tried() } else { messages::web_history_chore_done() }.into(),
+        detail: Some([job, field("title"), reason, Some(tries)].into_iter().flatten().chain(pages).collect::<Vec<_>>().join(" · ")),
+        num: None,
+    }
+}
+
 pub(super) fn event_text(
     event: &HistoryEvent,
     data: Option<&crate::api::Snapshot>,
@@ -684,6 +712,12 @@ fn target(
     if let Some(num) = description.num {
         return Some(desktop::Target::Task(num));
     }
+    if let Some(chore) = &event.chore {
+        let page = chore["pages"][0]["slug"].as_str().map(|slug| desktop::Target::Doc(slug.into()));
+        // Without a page it leads to the chat itself.
+        let chat = || event.entity_id.clone().filter(|_| event.entity == "source" && chore["title"].is_string());
+        return page.or_else(|| chat().map(desktop::Target::Saved));
+    }
     let row = if event.after.is_object() {
         &event.after
     } else {
@@ -886,7 +920,7 @@ pub fn verlauf(state: &State, look: Look) -> El {
         } else {
             description.text.clone()
         };
-        let undone = reverted.contains(event.id.as_str());
+        let undone = event.reverted || reverted.contains(event.id.as_str());
         let mut details = vec![];
         if undone {
             details.push(messages::desktop_history_undone());
@@ -1013,7 +1047,9 @@ pub fn verlauf(state: &State, look: Look) -> El {
                 .size(28.0, 28.0),
             );
         }
-        let may_revert = !undone && event.op != "actor.provision" && event.entity != "push_subscription";
+        let may_revert = !undone && event.op != "actor.provision" && event.entity != "push_subscription"
+            // A chore that filed nothing leaves nothing to undo.
+            && (event.chore.is_none() || event.undoable == Some(true));
         let event_text = text.clone();
         if may_revert {
             let id = event.id.clone();
@@ -1305,6 +1341,27 @@ mod tests {
             describe(&event("file.upload", "file", json!({})), None, &[]).text,
             "hat eine Datei angelegt"
         );
+    }
+
+    #[test]
+    fn a_chore_says_how_it_ended_and_opens_its_page() {
+        let mut entry = event("chore.failed", "source", json!({}));
+        entry.chore = Some(json!({
+            "job": "source.file", "failed": true, "reason": "program", "tries": 3, "title": "Kiln talk",
+            "pages": [{ "slug": "kiln", "title": "Kiln" }], "retryId": null
+        }));
+        let said = describe(&entry, None, &[]);
+        assert_eq!(said.text, messages::web_history_chore_tried());
+        let detail = said.detail.clone().unwrap_or_default();
+        for part in ["Kiln talk", messages::web_agents_chore_program(), &messages::web_agents_chore_tries(3), "Kiln"] {
+            assert!(detail.contains(part), "{detail}");
+        }
+        assert!(matches!(target(&entry, &said, &Snapshot::default()), Some(desktop::Target::Doc(slug)) if slug == "kiln"));
+        entry.entity_id = Some("s-1".into());
+        if let Some(chore) = &mut entry.chore {
+            chore["pages"] = json!([]);
+        }
+        assert!(matches!(target(&entry, &said, &Snapshot::default()), Some(desktop::Target::Saved(id)) if id == "s-1"));
     }
 
     #[test]

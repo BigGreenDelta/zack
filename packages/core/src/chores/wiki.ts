@@ -18,7 +18,7 @@ import { chore } from "../db/schema-ours.ts";
 import type { Actor, RunContext } from "../ops/define.ts";
 import { factSources, finishModelWork } from "../ops/memory.ts";
 import { active, choose, wikiProjects } from "./access.ts";
-import { closed, release } from "./personal.ts";
+import { closed, finish, release } from "./personal.ts";
 import type { Chore, Subject } from "./types.ts";
 
 type WikiInput = MemoryJobInput[MemoryJob];
@@ -62,7 +62,7 @@ export async function scheduleWiki(
   ctx: RunContext,
   work: Work,
   day: string,
-  retryOf?: string,
+  retryOf?: { id: string; lost: number },
 ) {
   return asServer(ctx.db, async () => {
     const { db } = ctx;
@@ -73,6 +73,7 @@ export async function scheduleWiki(
       pages: [work.doc, ...(work.duplicate ? [work.duplicate] : [])].map(
         ({ id, updatedAt }) => ({ id, updatedAt }),
       ),
+      ...(retryOf && { lost: retryOf.lost }),
     };
     const { job, request } = wikiRequest(work.job, work.input);
     const projects = await wikiProjects(db, subject, request.data);
@@ -90,7 +91,7 @@ export async function scheduleWiki(
     if (existing) return false;
     const [row] = await db
       .insert(chore)
-      .values({ job, subject, request, projects, retryOf })
+      .values({ job, subject, request, projects, retryOf: retryOf?.id })
       .returning();
     ctx.afterCommit.push((db) => runWiki(db, row.id));
     return true;
@@ -163,17 +164,15 @@ export async function finishWiki(
     undefined,
     author,
   );
-  await db
-    .update(chore)
-    .set({
-      ...(outcome === "discarded"
-        ? closed("obsolete", now, "changed")
-        : outcome === "failed" || !value
-          ? closed("failed", now, failure)
-          : closed("done", now)),
-      agentId: author?.id ?? row.agentId,
-    })
-    .where(eq(chore.id, row.id));
+  const ended = { ...row, agentId: author?.id ?? row.agentId };
+  if (outcome === "discarded")
+    await db
+      .update(chore)
+      .set({ ...closed("obsolete", now, "changed"), agentId: ended.agentId })
+      .where(eq(chore.id, row.id));
+  else if (outcome === "failed" || !value)
+    await finish(db, ended, "failed", now, failure);
+  else await finish(db, ended, "done", now);
 }
 
 /** Run after commit and on the server's existing minute recovery tick. */
