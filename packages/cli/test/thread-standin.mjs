@@ -7,6 +7,7 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
+import { readPrompt } from "./line-input.mjs";
 
 const args = process.argv.slice(2);
 if (args.includes("--help")) {
@@ -19,7 +20,7 @@ const flag = (name) => args[args.indexOf(name) + 1];
 const say = (row) => console.log(JSON.stringify(row));
 const resumed = args.includes("--resume");
 const session = flag(resumed ? "--resume" : "--session-id");
-const prompt = readFileSync(0, "utf8");
+const prompt = await readPrompt(args);
 const message = join(process.env.HOME, process.env.ZACK_LINE_MESSAGE);
 const turn = prompt.match(/(turn-[0-9a-f-]+)\/send\.json/)?.[1];
 const parent = process.ppid;

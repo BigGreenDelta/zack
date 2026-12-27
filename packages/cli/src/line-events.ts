@@ -1,10 +1,11 @@
 import type { Step } from "./line-steps.ts";
 
-type Run = { id: string; startedAt: string };
+type Run = { id: string; startedAt: string; taken?: string[] };
 
 type Options = {
   instance: string;
   program: "claude" | "codex";
+  followUps?: boolean;
   runs: () => Run[];
   post: (body: object, signal: AbortSignal) => Promise<void>;
   backoff: (failures: number) => number;
@@ -14,6 +15,7 @@ type Options = {
 export function lineEvents({
   instance,
   program,
+  followUps,
   runs,
   post,
   backoff,
@@ -75,7 +77,7 @@ export function lineEvents({
           instance,
           seq: ++seq,
           program,
-          caps: ["threads"],
+          caps: followUps ? ["threads", "follow_ups"] : ["threads"],
           runs: snapshot,
         },
         signal,

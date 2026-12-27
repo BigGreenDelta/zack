@@ -20,7 +20,14 @@ import {
 } from "./line-steps.ts";
 import { lineInstruction, markdownInstruction } from "./line-text.ts";
 
+export type FollowUps = (
+  write: (prompt: string, taken: () => void) => boolean,
+  closed: AbortSignal,
+) => Promise<void>;
+
 export type RunInput = {
+  followUps?: FollowUps;
+  onReplay?: () => void;
   prompt: string;
   markdown?: boolean;
   files?: TurnFiles;
@@ -33,6 +40,7 @@ export type RunInput = {
   env: Record<string, string>;
 };
 export type LineAgent = {
+  followUps?: boolean;
   name: string;
   run: (input: RunInput) => Promise<string>;
 };
@@ -183,6 +191,7 @@ export async function runProgram(
     cwd: string;
     env: NodeJS.ProcessEnv;
     input: string;
+    keepOpen?: boolean;
     signal: AbortSignal;
     shell?: boolean;
     /** What it reports on standard error shows in our log. */
@@ -213,7 +222,8 @@ export async function runProgram(
     stderr = (stderr + chunk).slice(-2_000);
   });
   child.stdin?.on("error", () => undefined);
-  child.stdin?.end(options.input);
+  if (options.keepOpen) child.stdin?.write(options.input);
+  else child.stdin?.end(options.input);
   try {
     onStart(child, stop);
     const code = await new Promise<number | null>((resolve, reject) => {
@@ -430,27 +440,70 @@ function builtin(name: string, run: LineAgent["run"]): LineAgent {
 export async function claudeAgent(options: AgentOptions): Promise<LineAgent> {
   const bridge = await bridgeCommand();
   const once = async (input: RunInput) => {
+    const args = claudeArgs(options, bridge, input.session, input.markdown);
+    const closed = new AbortController();
+    const pending = new Map<string, () => void>();
+    const answers: string[] = [];
+    let feeding: Promise<void> | undefined;
+    function message(content: string, taken?: () => void) {
+      const uuid = crypto.randomUUID();
+      if (taken) pending.set(uuid, taken);
+      return `${JSON.stringify({
+        type: "user",
+        uuid,
+        message: { role: "user", content },
+      })}\n`;
+    }
+    if (input.followUps)
+      args.push("--input-format", "stream-json", "--replay-user-messages");
     let result: Row | undefined;
     let extra: string[] = [];
     let began = false;
     let saved = Promise.resolve();
     const ended = await runProgram(
       options.program,
-      claudeArgs(options, bridge, input.session, input.markdown),
+      args,
       {
         cwd: options.folder,
         env: { ...claudeEnv(), ...input.env },
-        input: input.prompt,
+        input: input.followUps
+          ? message(input.prompt, input.onReplay)
+          : input.prompt,
+        keepOpen: !!input.followUps,
         signal: input.signal,
       },
-      (child, stop) =>
+      (child, stop) => {
+        const pipe = child.stdin;
+        const write = (prompt: string, taken: () => void) => {
+          if (!pipe?.writable || closed.signal.aborted || input.signal.aborted)
+            return false;
+          pipe.write(message(prompt, taken));
+          return true;
+        };
+        pipe?.once("error", () => closed.abort());
+        child.once("exit", () => closed.abort());
         jsonLines(child, input, (row) => {
           if (row.type === "result") {
+            // EOF drains messages that arrived just before the result.
+            if (input.followUps && !closed.signal.aborted) {
+              closed.abort();
+              pipe?.end();
+            }
             result = row;
             return;
           }
-          // Later results can replace the answer, but progress has ended.
-          if (result) return;
+          if (began && row.type === "user" && row.isReplay === true) {
+            const taken = pending.get(row.uuid);
+            if (!taken) return;
+            pending.delete(row.uuid);
+            taken();
+            // A late addition can get another answer in the same process.
+            if (result?.is_error === false) {
+              answers.push(String(result.result ?? ""));
+              result = undefined;
+            }
+            return;
+          }
           if (row.type === "system" && row.subtype === "init") {
             // It says so before it thinks: a version that gives more ends here.
             extra = unexpectedTools(row, options.web);
@@ -458,9 +511,12 @@ export async function claudeAgent(options: AgentOptions): Promise<LineAgent> {
               stop();
               return true;
             }
+            if (began) return;
             began = true;
             saved = input.onSession(input.session.id);
-          } else if (began) {
+            if (!closed.signal.aborted)
+              feeding = input.followUps?.(write, closed.signal);
+          } else if (began && !result) {
             if (input.onSaid)
               for (const text of claudeText(row)) {
                 if (input.signal.aborted) return;
@@ -468,8 +524,12 @@ export async function claudeAgent(options: AgentOptions): Promise<LineAgent> {
               }
             if (input.onStep) show(input, claudeSteps(row));
           }
-        }),
-    );
+        });
+      },
+    ).finally(async () => {
+      closed.abort();
+      await feeding;
+    });
     await saved;
     if (extra.length)
       throw new AgentFailed(
@@ -479,11 +539,13 @@ export async function claudeAgent(options: AgentOptions): Promise<LineAgent> {
           : `not allowed: ${extra.length} unexpected`,
       );
     if (began && ended.code === 0 && result?.is_error === false)
-      return String(result.result ?? "");
+      return [...answers, String(result.result ?? "")]
+        .filter(Boolean)
+        .join("\n\n");
     const detail = `${ended.stderr}\n${result?.is_error ? (result.result ?? result.errors ?? result.subtype) : ""}`;
     return { lost: !began && noSession.test(detail), code: ended.code, detail };
   };
-  return builtin("Claude Code", async (input) => {
+  const agent = builtin("Claude Code", async (input) => {
     let answer = await once(input);
     if (typeof answer !== "string" && answer.lost) {
       // Its conversation is gone from this computer: begin a new one.
@@ -496,6 +558,7 @@ export async function claudeAgent(options: AgentOptions): Promise<LineAgent> {
       failureDetail(answer.code, answer.detail),
     );
   });
+  return { ...agent, followUps: true };
 }
 
 /** The flags these limits need; an older Claude Code lacks some. */

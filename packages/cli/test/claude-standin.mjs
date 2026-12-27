@@ -3,6 +3,7 @@
 // keeps its conversations in a file, and does what the message says.
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { readPrompt } from "./line-input.mjs";
 
 const args = process.argv.slice(2);
 if (args.includes("--help")) {
@@ -14,7 +15,7 @@ if (args.includes("--help")) {
   process.exit(0);
 }
 const flag = (name) => args[args.indexOf(name) + 1];
-const text = readFileSync(0, "utf8");
+const text = await readPrompt(args);
 const home = process.env.HOME;
 if (args.includes("--no-session-persistence")) {
   const { chore } = await import("./chore-standin.mjs");

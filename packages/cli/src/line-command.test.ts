@@ -630,7 +630,7 @@ it("recovers two running children, starts waiting topics in order and resets jus
       .filter((event) => event.kind === "state")
       .at(-1);
   await until(() => running()?.runs.length === 2 && door.answers.length === 2);
-  expect(running()?.caps).toEqual(["threads"]);
+  expect(running()?.caps).toEqual(["threads", "follow_ups"]);
   expect(
     running()
       ?.runs.map((r) => r.id)

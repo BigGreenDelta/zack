@@ -11,7 +11,7 @@ import {
   saveJson,
 } from "./client.ts";
 import { KeychainUnavailable, reconnectAdvice } from "./keychain.ts";
-import { AgentFailed, type LineAgent } from "./line-agents.ts";
+import { AgentFailed, type FollowUps, type LineAgent } from "./line-agents.ts";
 import { type ChoreProgram, runChores } from "./line-chores.ts";
 import { lineEvents } from "./line-events.ts";
 import {
@@ -20,6 +20,12 @@ import {
   openLineFiles,
   type SpoolFile,
 } from "./line-files.ts";
+import {
+  command,
+  interruptedGroups,
+  maxTaken,
+  promptFor,
+} from "./line-follow-ups.ts";
 import { splitMarkdown } from "./line-markdown.ts";
 import {
   type LineMessage,
@@ -34,7 +40,6 @@ import {
   lineCommandIn,
   oldPrompt,
   pieceLength,
-  plainPrompt,
   sameConversation,
   splitAnswer,
 } from "./line-text.ts";
@@ -80,6 +85,7 @@ export type LineOptions = {
   chores?: ChoreProgram;
   minutes: number;
   parallel?: number;
+  followUps?: boolean;
   take?: boolean;
   credentials: () => Promise<Credentials | null>;
   /** After a refused sign-in: is it still worth using? */
@@ -419,7 +425,11 @@ export async function runLine(options: LineOptions) {
 
   // work ---------------------------------------------------------------------
 
+  const followUps = !!agent.followUps && options.followUps !== false;
   type Run = {
+    parent: Queued;
+    taken: string[];
+    scoped: boolean;
     id: string;
     startedAt: string;
     messages: Queued[];
@@ -431,10 +441,12 @@ export async function runLine(options: LineOptions) {
   function openEvents() {
     return lineEvents({
       instance: data.instance,
+      followUps,
       program: agent.name === "Codex" ? "codex" : "claude",
       runs: () =>
-        Array.from(running.values(), ({ id, startedAt }) => ({
+        Array.from(running.values(), ({ id, startedAt, taken }) => ({
           id,
+          ...(taken.length && { taken: [...taken] }),
           startedAt,
         })),
       backoff,
@@ -480,18 +492,19 @@ export async function runLine(options: LineOptions) {
     messages: Queued[],
     answer: string,
     {
+      parent = messages[messages.length - 1],
       file,
       unsafe,
       resume,
       markdown,
     }: {
+      parent?: Queued;
       file?: SpoolFile;
       unsafe?: boolean;
       resume?: boolean;
       markdown?: string;
     } = {},
   ) {
-    const parent = messages[messages.length - 1];
     const outgoing = parts(
       parent,
       answer,
@@ -571,11 +584,29 @@ export async function runLine(options: LineOptions) {
     }
   }
 
-  async function answer(messages: Queued[], summary?: string) {
-    const [head] = messages;
+  const expiresAt = (message: Queued) =>
+    hasFiles(message)
+      ? Math.min(
+          Date.parse(message.at) + day,
+          Date.parse(message.expiresAt ?? ""),
+        )
+      : Infinity;
+
+  async function answer(
+    first: Queued[],
+    summary?: string,
+    retry: Queued[][] = [],
+  ) {
+    const [head] = first;
+    const parent = first[first.length - 1];
+    const groups = [first, ...retry];
+    const messages = groups.flat();
     const abort = new AbortController();
     const current: Run = {
-      id: messages[messages.length - 1].id,
+      id: parent.id,
+      parent,
+      taken: [],
+      scoped: messages.some(hasFiles),
       startedAt: new Date().toISOString(),
       messages,
       abort,
@@ -584,18 +615,27 @@ export async function runLine(options: LineOptions) {
     running.set(head.thread ?? "", current);
     events?.changed();
     const limit = AbortSignal.timeout(options.minutes * 60_000);
-    const expires = hasFiles(head)
-      ? Math.min(Date.parse(head.at) + day, Date.parse(head.expiresAt ?? ""))
-      : Infinity;
+    const deadline = new AbortController();
+    let expires = Infinity;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    function includeExpiry(message: Queued) {
+      const at = expiresAt(message);
+      if (at >= expires) return;
+      expires = at;
+      clearTimeout(timer);
+      if (Number.isFinite(at))
+        timer = setTimeout(
+          () => deadline.abort(),
+          Math.max(0, Math.min(day, at - Date.now())),
+        );
+    }
+    for (const message of messages) includeExpiry(message);
     const expired = () => !(expires > Date.now());
-    const deadline = Number.isFinite(expires)
-      ? AbortSignal.timeout(Math.max(0, Math.min(day, expires - Date.now())))
-      : undefined;
     const stop = AbortSignal.any([
       signal,
       abort.signal,
       limit,
-      ...(deadline ? [deadline] : []),
+      deadline.signal,
     ]);
     const started = Date.now();
     let turn: FileTurn | undefined;
@@ -603,23 +643,113 @@ export async function runLine(options: LineOptions) {
     let unsafe = false;
     let markdown = "";
 
+    function taken(pieces: Queued[]) {
+      if (stop.aborted) return;
+      current.taken.push(...pieces.map((piece) => piece.id));
+      events?.now();
+    }
+
+    const feed: FollowUps = async (write, closed) => {
+      const reading = AbortSignal.any([stop, closed]);
+      let count = messages.length - first.length;
+      while (!reading.aborted && count < maxTaken) {
+        const next = inThread(head)[first.length + count];
+        if (!ready || !next?.confirmed) {
+          await untilAborted(bells.work.promise, reading).catch(
+            () => undefined,
+          );
+          continue;
+        }
+        if (
+          !events ||
+          next.from !== "telegram" ||
+          !sameConversation(head, next) ||
+          isOld(next) ||
+          next.runs ||
+          command(next)
+        )
+          return;
+        const pieces = hasFiles(next)
+          ? [next]
+          : await withPieces(next, reading);
+        if (reading.aborted || count + pieces.length > maxTaken) return;
+        const start = turn?.files.inputs.length ?? 0;
+        if (hasFiles(next)) {
+          if (
+            !turn ||
+            !enabled ||
+            checkAlbum(next) ||
+            start + (next.files?.length ?? 0) > 10 ||
+            !(expiresAt(next) > Date.now())
+          )
+            return;
+          // The program can read a file as soon as it lands in the folder.
+          current.scoped = true;
+          try {
+            await fetchInputs(turn, next, reading);
+          } catch {
+            // Leave the message queued. Its own turn can retry or explain.
+            return;
+          }
+        }
+        if (
+          reading.aborted ||
+          !ready ||
+          !events ||
+          !(expiresAt(next) > Date.now())
+        )
+          return;
+        const prompt = promptFor(
+          pieces,
+          hasFiles(next) ? turn?.files : undefined,
+          start,
+        );
+        // A kill can fall between a write to stdin and its replay. Save the
+        // group first, but do not consume any message until its UUID returns.
+        groups.push(pieces);
+        await store.change(() => {
+          head.offered = groups.map((group) => group.map((m) => m.id));
+        });
+        if (
+          reading.aborted ||
+          !ready ||
+          !events ||
+          !(expiresAt(next) > Date.now())
+        )
+          return;
+        if (
+          !write(prompt, () => {
+            if (stop.aborted) return;
+            messages.push(...pieces);
+            taken(pieces);
+          })
+        )
+          return;
+        includeExpiry(next);
+        count += pieces.length;
+      }
+    };
+
     async function run() {
-      if (hasFiles(head)) {
-        const error = checkAlbum(head);
+      for (const message of messages) {
+        if (!hasFiles(message)) continue;
+        const error = checkAlbum(message);
         if (error) return own(fileNotice(error));
         if (expired()) return own("line.fileExpired");
+        if (!enabled) return own("line.filesOff");
       }
-      if (hasFiles(head) && !enabled) return own("line.filesOff");
-      if (workspace) {
-        turn = await workspace.start();
-        await fetchInputs(turn, head, stop);
+      if (workspace) turn = await workspace.start();
+      const files =
+        enabled && head.linkId && !summary ? turn?.files : undefined;
+      const prompts: string[] = [];
+      for (const pieces of groups) {
+        const start = files?.inputs.length ?? 0;
+        if (turn) await fetchInputs(turn, pieces[0], stop);
+        prompts.push(promptFor(pieces, files, start));
       }
       stop.throwIfAborted();
       if (expired()) return own("line.fileExpired");
-      const text = messages.map((m) => m.text).join("\n");
-      const files =
-        enabled && head.linkId && !summary ? turn?.files : undefined;
-      const prompt = summary ?? plainPrompt({ ...head, text }, files);
+      const prompt = summary ?? prompts.join("\n\n");
       const interrupted = head.runs > 0;
       const session = store.session(head.thread);
       await store
@@ -635,6 +765,15 @@ export async function runLine(options: LineOptions) {
       const formatted = !!events;
       const result = await agent.run({
         markdown: formatted,
+        followUps:
+          followUps &&
+          formatted &&
+          head.from === "telegram" &&
+          !summary &&
+          !command(head)
+            ? (write, closed) => feed(write, closed).catch(fail)
+            : undefined,
+        onReplay: retry.length ? () => taken(retry.flat()) : undefined,
         prompt: interrupted && !summary ? `${cutOffNote}\n\n${prompt}` : prompt,
         files,
         session: { ...session },
@@ -644,7 +783,7 @@ export async function runLine(options: LineOptions) {
         onStep: (step) => {
           if (stop.aborted || !events) return;
           // A summary can quote the name or caption of an attachment.
-          if (!hasFiles(head)) events.step(current.id, step);
+          if (!current.scoped) events.step(current.id, step);
           else if (!step.said)
             events.step(current.id, { name: step.name, text: "" });
         },
@@ -705,9 +844,10 @@ export async function runLine(options: LineOptions) {
     } finally {
       // A refusal during cleanup must not lose the answer or run it again.
       await turn?.close().catch(() => log("could not clear a turn folder"));
+      clearTimeout(timer);
     }
     // A stop has its own answer. A shutdown leaves the turn on disk.
-    if (stop.aborted || (hasFiles(head) && !head.fileError && expired())) {
+    if (stop.aborted || (current.scoped && !head.fileError && expired())) {
       if (file) await workspace?.remove(file.key);
       if (signal.aborted || abort.signal.aborted) {
         await store.saved();
@@ -716,13 +856,19 @@ export async function runLine(options: LineOptions) {
       }
       file = undefined;
       markdown = "";
-      resume = !expired() && !deadline?.aborted;
+      resume = !expired() && !deadline.signal.aborted;
       text = resume
         ? t(data.language, "listener.tooLong", { minutes: options.minutes })
         : own("line.fileExpired");
     }
     if (resume && events) markdown = current.said.join("\n\n");
-    await finish(messages, text, { file, unsafe, resume, markdown });
+    await finish(messages, text, {
+      parent,
+      file,
+      unsafe: unsafe || current.scoped,
+      resume,
+      markdown,
+    });
     ended(current);
   }
 
@@ -730,21 +876,25 @@ export async function runLine(options: LineOptions) {
     data.queue.filter((message) => message.thread === head.thread);
 
   /** The rest of a long text that was cut on its way here, waited for. */
-  async function withPieces(head: Queued) {
+  async function withPieces(head: Queued, reading = signal) {
     const pieces = [head];
     if (head.text.length <= pieceLength) return pieces;
-    for (let seen = 0; seen !== inThread(head).length && !signal.aborted; ) {
+    for (let seen = 0; seen !== inThread(head).length && !reading.aborted; ) {
       seen = inThread(head).length;
-      await pause(timings.gather);
+      await sleep(timings.gather, undefined, { signal: reading }).catch(
+        () => undefined,
+      );
     }
-    for (const next of inThread(head).slice(1)) {
+    const queue = inThread(head);
+    for (const next of queue.slice(queue.indexOf(head) + 1)) {
       const gap =
         Date.parse(next.at) - Date.parse(pieces[pieces.length - 1].at);
       if (
         !next.confirmed ||
         hasFiles(next) ||
         !sameConversation(head, next) ||
-        lineCommandIn(next.text) ||
+        command(next) ||
+        next.from !== head.from ||
         gap > timings.apart ||
         (next.replyTo && next.replyTo.id !== head.replyTo?.id)
       )
@@ -764,6 +914,17 @@ export async function runLine(options: LineOptions) {
   }
 
   async function work(head: Queued) {
+    const retry = head.offered && interruptedGroups(inThread(head));
+    if (retry?.length && !retry.flat().some(isOld)) {
+      const [first, ...rest] = retry;
+      if (head.runs >= 3)
+        await finish(retry.flat(), own("listener.cutOff"), {
+          parent: first[first.length - 1],
+          resume: true,
+        });
+      else await answer(first, undefined, rest);
+      return;
+    }
     if (hasFiles(head)) {
       if (head.runs >= 3) await cutOff([head]);
       else await answer([head]);
@@ -1125,6 +1286,8 @@ export async function runLine(options: LineOptions) {
     if (run) {
       run.abort.abort();
       await finish(run.messages, own("listener.stopped"), {
+        parent: run.parent,
+        unsafe: run.scoped,
         markdown: run.said.join("\n\n"),
       });
       ended(run);
@@ -1175,9 +1338,13 @@ export async function runLine(options: LineOptions) {
         state.queue = state.queue.filter((m) => !ids.includes(m.id));
         state.done.push(...ids);
         if (events && current?.said.length) {
-          const parent = current.messages[current.messages.length - 1];
           state.outbox.push(
-            ...parts(parent, "", hasFiles(parent), current.said.join("\n\n")),
+            ...parts(
+              current.parent,
+              "",
+              current.scoped,
+              current.said.join("\n\n"),
+            ),
           );
         }
         state.outbox.push(...parts(message, own(said)));
