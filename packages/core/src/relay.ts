@@ -26,9 +26,6 @@ import { isAiAuthor } from "./agent-name.ts";
 import { queueSignal } from "./agent-signals.ts";
 import type { LiveEvent } from "./contract.ts";
 import { scrubSecrets } from "./credential.ts";
-
-export { scrubSecrets } from "./credential.ts";
-
 import { resultRows } from "./db/index.ts";
 import * as s from "./db/schema.ts";
 import { forbidden, found, OpError, validation } from "./errors.ts";
@@ -37,6 +34,8 @@ import { wakeText } from "./ops/request-text.ts";
 import { configuredPush, sendPush } from "./push.ts";
 import { keyOf, projectKey, taskLabels, taskNum } from "./task-keys.ts";
 import { commentReferences } from "./task-text.ts";
+
+export { scrubSecrets };
 
 /**
  * The relay: people and agents write to each other through the server.

@@ -277,6 +277,13 @@ it("gives one plain sentence on a program error, empty answer or timeout", async
   );
 });
 
+it("redacts a credential before it can span two group parts", () => {
+  const prefix = "x".repeat(3888);
+  const text = `${prefix}token=abcdefghijklmnopqrstuv`;
+  const parts = groupParts({ text, restarted: false }, "en", 1);
+  expect(parts.map((part) => part.text).join("")).toBe(`${prefix}[redacted]`);
+});
+
 it("cuts after eleven readable parts with a plain notice and never exceeds the body limit", () => {
   for (const text of [
     "🚲".repeat(25000),

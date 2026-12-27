@@ -100,11 +100,9 @@ export function groupParts(
     ];
   // Control characters can use six bytes each in JSON. Keep even 12 full
   // parts within the request limit, and never send a database NUL.
-  const text = scrubSecrets(result.text).replace(
-    /(?![\t\n\r])\p{Cc}|[\ud800-\udfff]/gu,
-    " ",
-  );
-  const pieces = splitMarkdown(text);
+  const text = result.text.replace(/(?![\t\n\r])\p{Cc}|[\ud800-\udfff]/gu, " ");
+  // The server checks each part separately. A cut could hide a credential.
+  const pieces = splitMarkdown(scrubSecrets(text));
   if (!pieces.length && !result.stopped)
     return [{ text: t(language, "listener.noWords") }];
   const parts: Part[] = result.restarted
