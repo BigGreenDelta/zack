@@ -502,6 +502,13 @@ it("keeps numbered handles private and unresolved channels in rooms", async () =
     { removedAt: null, handle: "maxim" },
   ]) {
     await c.db.update(s.actor).set(change).where(eq(s.actor.id, max.id));
+    if (change.handle) {
+      // A renamed person still owns the old handle until they release it.
+      await check("max-2");
+      await callOp(ctx({ ...max, handle: change.handle }), "actor.mentions", {
+        replace: { id: max.id, handle: change.handle },
+      });
+    }
     for (const to of ["max-2", "@max-2"]) {
       await expect(
         sendRelayMessage(c, { to, body: "Private words" }),
