@@ -16,7 +16,7 @@ import { fieldLimits } from "../text-limits.ts";
 import { subject } from "./access.ts";
 import { dayAt, plusDays, timezone } from "./calendar.ts";
 import { queryEntries } from "./entries.ts";
-import { fold, parseTimePhrase, tokens } from "./phrase.ts";
+import { fold, parseTimePhrase, phraseTask, tokens } from "./phrase.ts";
 
 const wall = new Map<string, Intl.DateTimeFormat>();
 /** A local wall-clock time as "YYYY-MM-DD HH:MM". */
@@ -456,9 +456,10 @@ const parse = defineOp({
     const zone = timezone(ctx);
     const today = dayAt(ctx.now, zone);
     // A word like COVID-19 is prose unless it names a visible task.
-    for (const { 0: word, index } of text.matchAll(
-      /(?<![#\p{L}\d_-])[a-zA-Z][a-zA-Z0-9]*-\d+(?![\p{L}\d_-])/gu,
-    )) {
+    const words = text.matchAll(
+      /(?<![/#\p{L}\d_-])[a-zA-Z][a-zA-Z0-9]*-\d+(?![\p{L}\d_-])/gu,
+    );
+    for (const { 0: word, index } of phraseTask.test(text) ? [] : words) {
       if (!projectKey.test(word)) continue;
       const num = await taskNum(ctx.db, word);
       if (!num) continue;

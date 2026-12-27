@@ -98,6 +98,7 @@ it("keeps unresolved words in time descriptions and skips them to find a visible
     ["1h sprint-12 planning", "sprint-12 planning"],
     ["2h gestern Q4-2026 Planung", "Q4-2026 Planung"],
     ["1h Z99999-12 planning", "Z99999-12 planning"],
+    ["2h Z-1-2 plan", "Z-1-2 plan"],
     ["1h issue-9999999999", "issue-9999999999"],
   ]) {
     expect(await callOp(ctx(), "time.phrase", { text })).toMatchObject({
@@ -107,6 +108,21 @@ it("keeps unresolved words in time descriptions and skips them to find a visible
   }
   await project("training", "TRAIN");
   const lesson = await task("training", "Lesson");
+  for (const description of ["feature/TRAIN-1", "https://x.test/TRAIN-1"]) {
+    expect(
+      await callOp(ctx(), "time.phrase", { text: `2h ${description}` }),
+    ).toMatchObject({
+      description,
+      task: null,
+    });
+  }
+  const other = await task("training", "Practice");
+  expect(
+    await callOp(ctx(), "time.phrase", { text: `2h z-${other.num} TRAIN-1` }),
+  ).toMatchObject({
+    description: "TRAIN-1",
+    task: { num: other.num },
+  });
   const text = "1h COVID-19 train-1";
   expect(await callOp(ctx(member), "time.phrase", { text })).toMatchObject({
     description: "COVID-19 train-1",
