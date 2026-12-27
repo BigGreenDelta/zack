@@ -1066,16 +1066,12 @@ export async function runLine(options: LineOptions) {
 
   // finish takes the messages out of the queue synchronously, before its
   // first await. A Stop during that write cannot claim the same run again.
-  const active = (id?: string) =>
-    Array.from(running.values()).find(
-      (run) =>
-        (id === undefined || run.id === id) &&
-        data.queue.includes(run.messages[0]),
-    );
+  const active = (run?: Run) =>
+    run && data.queue.includes(run.messages[0]) ? run : undefined;
 
   async function stopRun(id: string) {
     if (!events) return;
-    const run = active(id);
+    const run = active(Array.from(running.values()).find((r) => r.id === id));
     if (run) {
       run.abort.abort();
       await finish(
@@ -1105,11 +1101,12 @@ export async function runLine(options: LineOptions) {
       lineCommandIn(message.text) === "stop" &&
       !isOld(message)
     ) {
-      const current = active();
+      const current = active(running.get(message.thread ?? ""));
       current?.abort.abort();
       // All that waits came before this. A /new among it still counts.
       const waiting = data.queue.filter(
         (m) =>
+          m.thread === message.thread &&
           !current?.messages.includes(m) &&
           (hasFiles(m) || lineCommandIn(m.text) !== "new"),
       );

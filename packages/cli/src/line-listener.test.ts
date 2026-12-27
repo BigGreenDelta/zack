@@ -1639,3 +1639,63 @@ it("fills free places in arrival order and announces each wait once across resta
   expect(ids()[5]).toBe(fourth);
   expect(refs().filter((ref) => ref.endsWith(".waiting"))).toHaveLength(2);
 });
+
+it("limits typed /stop and a waiting /new to their own thread", async () => {
+  door.events = true;
+  door.files = "off";
+  const release = Promise.withResolvers<string>();
+  const main = telegram("Main");
+  const topic = telegram("Topic", { thread: "1" });
+  const follow = telegram("Follow up");
+  telegram("Drop", { thread: "1" });
+  telegram("/new", { thread: "1" });
+  reply = async (input) => {
+    const id = input.env.ZACK_LINE_MESSAGE;
+    await input.onSession(input.session.id);
+    if (id === main) return Promise.race([release.promise, forever(input)]);
+    if (id === topic) return forever(input);
+    return "Ready";
+  };
+  await start({ folder });
+  await until(() => runs.length === 2);
+  const stop = telegram("/stop", { thread: "1" });
+  const next = telegram("Next", { thread: "1" });
+  await until(() => door.answers.length === 3);
+  expect(door.answers[0]).toMatchObject({
+    replyTo: stop,
+    text: expect.stringContaining("what was waiting"),
+  });
+  const run = (id: string) => runs.find((r) => r.env.ZACK_LINE_MESSAGE === id);
+  expect(run(main)?.signal.aborted).toBe(false);
+  expect(run(topic)?.signal.aborted).toBe(true);
+  expect(run(next)?.session.id).not.toBe(run(topic)?.session.id);
+  expect(run(next)?.session.id).not.toBe(run(main)?.session.id);
+  release.resolve("Done");
+  await until(() => door.answers.length === 5);
+  expect(run(follow)?.session).toEqual({
+    id: run(main)?.session.id,
+    started: true,
+  });
+  expect(runs).toHaveLength(4);
+});
+
+it("offers resume only to the thread that timed out", async () => {
+  door.events = true;
+  door.files = "off";
+  const slow = telegram("Slow", { thread: "1" });
+  const quick = telegram("Quick", { thread: "2" });
+  reply = (input) =>
+    input.env.ZACK_LINE_MESSAGE === slow ? forever(input) : "Ready";
+  await start({ folder, minutes: 0.02 });
+  await until(() => door.answers.length === 2);
+  expect(door.answers.find((a) => a.replyTo === slow)).toHaveProperty(
+    "resume",
+    true,
+  );
+  expect(door.answers.find((a) => a.replyTo === quick)).toMatchObject({
+    text: "Ready",
+  });
+  expect(door.answers.find((a) => a.replyTo === quick)).not.toHaveProperty(
+    "resume",
+  );
+});
