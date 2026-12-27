@@ -10,23 +10,28 @@ type Index = { byId: Record<string, Row>; byNum: Record<number, Row> };
 // "op" for the same live invalidation as task moves and permission changes.
 export const taskIndexQuery = {
   queryKey: ["op", "task.index"],
-  queryFn: async () => {
+  queryFn: async ({ signal }: { signal: AbortSignal }) => {
     const index: Index = { byId: {}, byNum: {} };
     const limit = 500;
     for (let offset = 0; ; offset += limit) {
-      const rows = await op("task.list", {
-        statuses: [
-          "draft",
-          "backlog",
-          "todo",
-          "doing",
-          "review",
-          "done",
-          "trash",
-        ],
-        limit,
-        offset,
-      });
+      signal.throwIfAborted();
+      const rows = await op(
+        "task.list",
+        {
+          statuses: [
+            "draft",
+            "backlog",
+            "todo",
+            "doing",
+            "review",
+            "done",
+            "trash",
+          ],
+          limit,
+          offset,
+        },
+        signal,
+      );
       for (const { id, num, title, key } of rows) {
         index.byId[id] = { num, title, key };
         index.byNum[num] = index.byId[id];

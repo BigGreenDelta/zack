@@ -11,7 +11,6 @@ import { NewTaskButton } from "../../shell/NewTaskButton";
 import { PageColumn, PageHeader } from "../../shell/PageHeader";
 import { useOpenTask } from "../../shell/shell-state";
 import { useTaskActions } from "../../tasks/actions";
-import { useTaskKeyLookup } from "../../tasks/key-index";
 import { blockerText, weightKey } from "../../tasks/labels";
 import {
   dueWord,
@@ -129,13 +128,12 @@ function Card({
   select: (num: number) => void;
 }) {
   const language = useLanguage();
-  const keyFor = useTaskKeyLookup(!!task.blockedBy?.length);
   const t = useT();
   const multi = useListSelection();
   const edits = useRights().mayEdit(task.project);
   const human = useMe().kind === "human" && edits;
   const [menu, setMenu] = useState<"menu" | "sheet" | null>(null);
-  const blocker = blockerText(t, task, keyFor);
+  const blocker = blockerText(t, task);
   const projects = useProjects();
   const actors = useActors();
   const openTask = useOpenTask();

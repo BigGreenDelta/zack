@@ -11,7 +11,6 @@ import { type PlainKey, useLanguage, useT } from "../i18n";
 import { useShortcut } from "../keyboard/registry";
 import { useActors, useMe, useProjects } from "../shell/data";
 import { useOpenTask } from "../shell/shell-state";
-import { useTaskKeyLookup } from "../tasks/key-index";
 import { blockerText, statusShortKey } from "../tasks/labels";
 import {
   dueLabel,
@@ -505,7 +504,6 @@ const BoardCard = memo(function BoardCard({
   onSelect: (num: number) => void;
 }) {
   const multi = useListSelection();
-  const keyFor = useTaskKeyLookup(!!task.blockedBy?.length);
   const t = useT();
   const language = useLanguage();
   const ref = useRef<HTMLButtonElement>(null);
@@ -517,7 +515,7 @@ const BoardCard = memo(function BoardCard({
   const project = task.project ? projects.bySlug.get(task.project) : null;
   const draft = task.status === "draft";
   const done = task.status === "done";
-  const blocker = done ? null : blockerText(t, task, keyFor);
+  const blocker = done ? null : blockerText(t, task);
   const today = isoDate(new Date());
   const dateText = task.dueOn
     ? dueLabel(task.dueOn, undefined, language)

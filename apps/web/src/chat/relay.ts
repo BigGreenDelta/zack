@@ -1,5 +1,4 @@
 import { type QueryClient, queryOptions } from "@tanstack/react-query";
-
 import type { TaskRefs } from "../markdown/task-links";
 
 /**
@@ -25,6 +24,7 @@ export type Message = {
   sender: Actor;
   recipient: Actor | null;
   task: number | null;
+  taskKey?: string;
   taskRefs?: TaskRefs;
 };
 export type Thread = {

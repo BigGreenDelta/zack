@@ -4,7 +4,6 @@ import { useT } from "../i18n";
 import { openTasksQuery } from "../projects/data";
 import { useActors, useMe } from "../shell/data";
 import { useOpenTask } from "../shell/shell-state";
-import { useTaskKeyLookup } from "../tasks/key-index";
 import { blockerText } from "../tasks/labels";
 import { type TaskCard, taskId } from "../tasks/model";
 import { Avatar } from "../ui/Avatar";
@@ -13,13 +12,20 @@ import { ringState, StateRing } from "../ui/StateRing";
 
 type Link = OpOutput<"task.links">[number];
 
-function LinkedTask({ num, task }: { num: number; task?: TaskCard }) {
-  const keyFor = useTaskKeyLookup(!task || !!task.blockedBy?.length);
+function LinkedTask({
+  num,
+  task,
+  taskKey,
+}: {
+  num: number;
+  task?: TaskCard;
+  taskKey?: string;
+}) {
   const t = useT();
   const open = useOpenTask();
   const actors = useActors();
   const me = useMe();
-  const blocker = task ? blockerText(t, task, keyFor) : null;
+  const blocker = task ? blockerText(t, task) : null;
   const assignee = task?.assignee
     ? actors.byHandle.get(task.assignee)
     : undefined;
@@ -40,7 +46,7 @@ function LinkedTask({ num, task }: { num: number; task?: TaskCard }) {
         </span>
         <span className="mt-0.5 flex items-center gap-2 text-meta text-text-2">
           <span className="shrink-0 font-mono text-[12.5px] whitespace-nowrap">
-            {task ? taskId(task) : keyFor(num)}
+            {taskKey ?? taskId(task ?? num)}
           </span>
           {blocker && (
             <span className="min-w-0 truncate text-bernstein">{blocker}</span>
@@ -78,7 +84,11 @@ export function LinkList({ links }: { links: Link[] }) {
           const blocks = link.kind === "blocks";
           return (
             <li key={link.id} className="glass-tile rounded-[20px] p-1.5">
-              <LinkedTask num={link.from} task={byNum.get(link.from)} />
+              <LinkedTask
+                num={link.from}
+                taskKey={link.fromKey}
+                task={byNum.get(link.from)}
+              />
               <div className="flex h-6 items-center gap-3 pl-3">
                 <span
                   aria-hidden="true"
@@ -96,7 +106,11 @@ export function LinkList({ links }: { links: Link[] }) {
                   {blocks ? t("webGraph.blocks") : t("webGraph.verbundenMit")}
                 </span>
               </div>
-              <LinkedTask num={link.to} task={byNum.get(link.to)} />
+              <LinkedTask
+                num={link.to}
+                taskKey={link.toKey}
+                task={byNum.get(link.to)}
+              />
             </li>
           );
         })}

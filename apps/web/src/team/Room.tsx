@@ -19,7 +19,6 @@ import { useMe } from "../shell/data";
 import { lastPlace } from "../shell/last-place";
 import { useOpenTask } from "../shell/shell-state";
 import { TeamRuns } from "../tasks/AgentRuns";
-import { useTaskKeyLookup } from "../tasks/key-index";
 import { blockerText } from "../tasks/labels";
 import { pinboardFilter } from "../tasks/model";
 import { useTasks } from "../tasks/queries";
@@ -247,9 +246,8 @@ function SeatPlace({
   const openTask = useOpenTask();
   const drop = useTaskDrop<HTMLElement>(seatDrop(seat));
   const { actor, state, about } = seat;
-  const keyFor = useTaskKeyLookup(!!about?.blockedBy?.length);
   const busy = !away && (state === "works" || state === "hands");
-  const blocker = about ? blockerText(t, about, keyFor) : null;
+  const blocker = about ? blockerText(t, about) : null;
   const line = returning
     ? t("desks.walksBack")
     : state === "hands"

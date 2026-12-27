@@ -129,3 +129,42 @@ it.each([
   expect(html.includes("This task was not found.")).toBe(gone);
   expect(html.includes(task.title)).toBe(!gone);
 });
+
+it("renders both link directions and blockers without subscribing to the task index", () => {
+  const client = new QueryClient();
+  const linked: TaskDetail = {
+    ...task,
+    blockedBy: [23],
+    blockedByKeys: ["HOME-1"],
+    links: [
+      {
+        id: "incoming",
+        kind: "blocks",
+        from: 23,
+        fromKey: "HOME-1",
+        to: task.num,
+        fromStatus: "todo",
+        toStatus: "todo",
+      },
+      {
+        id: "outgoing",
+        kind: "blocks",
+        from: task.num,
+        to: 24,
+        toKey: "HOME-2",
+        fromStatus: "todo",
+        toStatus: "todo",
+      },
+    ],
+  };
+  const html = renderToStaticMarkup(
+    <QueryClientProvider client={client}>
+      <LanguageProvider language="en">
+        <ViewTask task={linked} header={null} />
+      </LanguageProvider>
+    </QueryClientProvider>,
+  );
+  expect(html.match(/HOME-1/g)).toHaveLength(2);
+  expect(html).toContain(">HOME-2<");
+  expect(client.getQueryState(["op", "task.index"])).toBeUndefined();
+});

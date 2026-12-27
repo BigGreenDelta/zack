@@ -4,8 +4,8 @@ import { useLanguage, useT } from "../i18n";
 import { errorText, opQuery } from "../lib/api";
 import { useActors, useWorkspaceLanguage } from "../shell/data";
 import { useOpenTask } from "../shell/shell-state";
-import { useTaskKeyLookup } from "../tasks/key-index";
 import { weightKey } from "../tasks/labels";
+import { taskId } from "../tasks/model";
 import { Avatar } from "../ui/Avatar";
 import { Button } from "../ui/Button";
 import { Dialog } from "../ui/Dialog";
@@ -399,7 +399,8 @@ function WeekReview({
 
 function FindingDetail({ finding }: { finding: Finding }) {
   const language = useLanguage();
-  const keyFor = useTaskKeyLookup(!!finding.tasks.length);
+  const keyFor = (num: number) =>
+    finding.taskKeys?.[finding.tasks.indexOf(num)] ?? taskId(num);
   const t = useT();
   const { config, zone } = useTimeSettings();
   const person = finding.people[0];

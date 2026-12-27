@@ -8,9 +8,8 @@ import { Button } from "../../ui/Button";
 import { cx } from "../../ui/cx";
 import { IconClose, IconLink, IconPlus } from "../../ui/icons";
 import { toast } from "../../ui/Toast";
-import { taskIndexQuery } from "../key-index";
 import { taskSearchText } from "../key-search";
-import { type TaskDetail, taskId } from "../model";
+import { linkedTask, type TaskDetail, taskId } from "../model";
 
 /** A link as this task sees it; `task.link` always goes from the blocker. */
 const kinds = {
@@ -42,12 +41,11 @@ export function Links({
   const setAdding = onAddingChange ?? setLocalAdding;
   const others = task.links.map((link) => ({
     ...link,
-    other: link.from === task.num ? link.to : link.from,
+    other: linkedTask(link, task.num),
     as: (link.kind === "blocks" && link.to === task.num
       ? "blockedBy"
       : link.kind) as Kind,
   }));
-  const linked = useQuery({ ...taskIndexQuery, enabled: others.length > 0 });
   const change = useMutation({
     mutationFn: async ({
       other,
@@ -110,9 +108,6 @@ export function Links({
       </div>
       <ul className="flex flex-col">
         {others.map((link) => {
-          const other = linked.error
-            ? undefined
-            : linked.data?.byNum[link.other];
           return (
             <li
               key={link.id}
@@ -129,13 +124,13 @@ export function Links({
               </span>
               <button
                 type="button"
-                onClick={() => openTask(link.other)}
+                onClick={() => openTask(link.other.num)}
                 className="min-w-0 flex-1 truncate rounded-[4px] py-1 text-left text-text outline-none hover-fine:underline focus-visible:outline-solid"
               >
                 <span className="mr-1.5 shrink-0 font-mono whitespace-nowrap text-[12px] text-text-3">
-                  {taskId(other ?? link.other)}
+                  {taskId(link.other)}
                 </span>
-                {other?.title ?? ""}
+                {link.otherTitle ?? ""}
               </button>
               <Button
                 variant="ghost"
@@ -146,7 +141,7 @@ export function Links({
                 icon={<IconClose size={12} />}
                 onClick={() =>
                   change.mutate({
-                    other: link.other,
+                    other: link.other.num,
                     as: link.as,
                     remove: true,
                   })
@@ -158,7 +153,7 @@ export function Links({
       </ul>
       {adding && (
         <LinkSearch
-          exclude={[task.num, ...others.map((l) => l.other)]}
+          exclude={[task.num, ...others.map((l) => l.other.num)]}
           onCancel={() => setAdding(false)}
           onPick={(other, as) => {
             setAdding(false);

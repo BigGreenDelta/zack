@@ -44,6 +44,12 @@ export type NumberedTask = { num: number; key?: string };
 export const taskId = (task: NumberedTask | number) =>
   typeof task === "number" ? `Z-${task}` : (task.key ?? `Z-${task.num}`);
 
+export function linkedTask(link: TaskDetail["links"][number], current: number) {
+  return link.from === current
+    ? { num: link.to, key: link.toKey }
+    : { num: link.from, key: link.fromKey };
+}
+
 /** Local calendar date as YYYY-MM-DD. */
 export function isoDate(date: Date) {
   const pad = (n: number) => String(n).padStart(2, "0");

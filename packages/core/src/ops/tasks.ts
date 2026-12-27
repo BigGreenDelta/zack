@@ -1438,6 +1438,9 @@ const get = defineOp({
         from: from.num,
         to: to.num,
         kind: s.taskLink.kind,
+        ...(ctx.via === "ui" && {
+          otherTitle: sql<string>`case when ${from.id} = ${task.id} then ${to.title} else ${from.title} end`,
+        }),
         // Whether what blocks this task is done yet, without another read.
         fromStatus: from.status,
         toStatus: to.status,

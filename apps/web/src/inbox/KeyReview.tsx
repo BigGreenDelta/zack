@@ -8,7 +8,6 @@ import { listNames, until } from "../keys/model";
 import { op } from "../lib/api";
 import { useMe } from "../shell/data";
 import { useTaskActions } from "../tasks/actions";
-import { useTaskKeyLookup } from "../tasks/key-index";
 import { taskId } from "../tasks/model";
 import { toast } from "../ui/Toast";
 import type { CardOption, Card as InboxCard } from "./contract";
@@ -494,9 +493,8 @@ export const waitingKeyReview = (row: Request, me: string) =>
  * shown (the Inbox, the Keys page): the boxes start ticked, and the decision
  * is `request.answer`. Returns `undefined` for any other request.
  */
-export function useKeyReviewCard(enabled = true) {
+export function useKeyReviewCard() {
   const me = useMe();
-  const keyFor = useTaskKeyLookup(enabled);
   const t = useT();
   const language = useLanguage();
   const actions = useTaskActions();
@@ -510,7 +508,8 @@ export function useKeyReviewCard(enabled = true) {
     if (!review?.card) return undefined;
     const off = unticked[row.id] ?? [];
     return keyReviewCard({
-      keyFor,
+      keyFor: (num) =>
+        (num === row.task ? row.taskKey : undefined) ?? taskId(num),
       base,
       review,
       t,

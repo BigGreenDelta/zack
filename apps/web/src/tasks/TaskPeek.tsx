@@ -23,7 +23,6 @@ import {
 import { Kbd } from "../ui/Kbd";
 import { takeModal } from "../ui/Toast";
 import { useTaskActions } from "./actions";
-import { useTaskKeyLookup } from "./key-index";
 import { blockerText, statusShortKey } from "./labels";
 import {
   dueLabel,
@@ -62,7 +61,6 @@ export function TaskPeek({
   const projects = useProjects();
   const actions = useTaskActions();
   const detail = useTask(task.num).data;
-  const keyFor = useTaskKeyLookup(!!(detail ?? task).blockedBy?.length);
   const { data: thread } = useQuery(commentsQuery(task.num));
   const popup = useRef<HTMLDivElement>(null);
   useScope("modal", true);
@@ -116,7 +114,7 @@ export function TaskPeek({
     ? actors.byHandle.get(task.assignee)
     : undefined;
   const project = task.project ? projects.bySlug.get(task.project) : undefined;
-  const blocker = blockerText(t, detail ?? task, keyFor);
+  const blocker = blockerText(t, detail ?? task);
   const body = detail?.body;
   const stand = detail?.stand;
   const standLines = stand ? peekStand.filter((key) => stand[key]) : [];

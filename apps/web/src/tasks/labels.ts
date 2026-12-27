@@ -30,12 +30,13 @@ export function decisionLabel(
 /** Why a task cannot move: its blocker, else the open tasks it waits for. */
 export function blockerText(
   t: Translate,
-  task: Pick<TaskCard, "blocker" | "blockedBy">,
-  keyFor: (num: number) => string = taskId,
+  task: Pick<TaskCard, "blocker" | "blockedBy" | "blockedByKeys">,
 ) {
   if (task.blocker) return task.blocker;
   return task.blockedBy?.length
-    ? t("webTasks.waitsFor", { tasks: task.blockedBy.map(keyFor).join(", ") })
+    ? t("webTasks.waitsFor", {
+        tasks: (task.blockedByKeys ?? task.blockedBy.map(taskId)).join(", "),
+      })
     : null;
 }
 

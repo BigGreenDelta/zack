@@ -7,7 +7,6 @@ import { useShortcut } from "../keyboard/registry";
 import { useActors, useMe, useProjects } from "../shell/data";
 import { pageScroller } from "../shell/scroller";
 import { useOpenTask } from "../shell/shell-state";
-import { useTaskKeyLookup } from "../tasks/key-index";
 import { blockerText, priorityKey, statusShortKey } from "../tasks/labels";
 import {
   dueLabel,
@@ -105,7 +104,6 @@ export function TableView({ filter, empty, emptyHint }: ViewProps) {
   const t = useT();
   const language = useLanguage();
   const { tasks } = useTasks(filter);
-  const keyFor = useTaskKeyLookup(tasks.some((row) => !!row.blockedBy?.length));
   const actors = useActors();
   const projects = useProjects();
   const me = useMe();
@@ -291,7 +289,7 @@ export function TableView({ filter, empty, emptyHint }: ViewProps) {
         </div>
         <div className="flex flex-col gap-1.5">
           {rows.map((task) => {
-            const blocker = blockerText(t, task, keyFor);
+            const blocker = blockerText(t, task);
             const assignee = task.assignee
               ? actors.byHandle.get(task.assignee)
               : undefined;
@@ -499,7 +497,7 @@ export function TableView({ filter, empty, emptyHint }: ViewProps) {
             )}
             {items.map((item) => {
               const task = rows[item.index];
-              const blocker = blockerText(t, task, keyFor);
+              const blocker = blockerText(t, task);
               const assignee = task.assignee
                 ? actors.byHandle.get(task.assignee)
                 : undefined;

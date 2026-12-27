@@ -530,6 +530,16 @@ it("renders current keys in work lists, blockers, search, time and relay while r
   await callOp(ctx(), "task.link", { id: a.num, to: b.num, kind: "blocks" });
   const row = await callOp(ctx(), "task.get", { id: `Z-${b.num}` });
   expect(row.blockedBy).toEqual([a.num]);
+  expect(row.blockedByKeys).toEqual(["PORT-1"]);
+  expect(row.links[0]).toMatchObject({
+    fromKey: "PORT-1",
+    toKey: "PORT-2",
+    otherTitle: a.title,
+  });
+  const other = await callOp(ctx(), "task.get", { id: a.num });
+  expect(other.links[0].otherTitle).toBe(b.title);
+  const api = await callOp({ ...ctx(), via: "api" }, "task.get", { id: a.num });
+  expect(api.links[0]).not.toHaveProperty("otherTitle");
   const text = formatResult("task.get", row);
   expect(text).toContain("PORT-2");
   expect(text).toContain("PORT-1");

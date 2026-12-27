@@ -13,8 +13,7 @@ import { Button } from "../ui/Button";
 import { cx } from "../ui/cx";
 import { Input } from "../ui/Input";
 import { toast } from "../ui/Toast";
-import { useTaskKeyLookup } from "./key-index";
-import { timeAgo } from "./model";
+import { taskId, timeAgo } from "./model";
 
 type AgentRun = OpOutput<"run.list">[number];
 
@@ -288,7 +287,6 @@ export function TeamRuns() {
 }
 
 function TeamRunsContent() {
-  const keyFor = useTaskKeyLookup();
   const t = useT();
   const { data } = useQuery(activeRuns);
   const open = useOpenTask();
@@ -316,7 +314,7 @@ function TeamRunsContent() {
               onClick={() => open(run.task)}
             >
               <span className="mr-2 font-mono text-[12px] font-normal text-text-3">
-                {keyFor(run.task)}
+                {run.taskKey ?? taskId(run.task)}
               </span>
               {run.title}
             </button>

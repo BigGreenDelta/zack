@@ -194,7 +194,6 @@ export function Drawer({
   const t = copy[language];
   const queries = useQueryClient();
   // Closing gives the keyboard back to where it was, e.g. the rail's icon.
-  const keyFor = useTaskKeyLookup(channel.startsWith("task:"));
   const [before] = useState(() => document.activeElement);
   useEffect(
     () => () => {
@@ -263,6 +262,11 @@ export function Drawer({
   // Words on their way, per conversation, until the relay confirms them.
   const [pending, setPending] = useState<Pending[]>([]);
   const messages = thread.data?.messages ?? [];
+  const taskKey = messages.at(-1)?.taskKey;
+  const lookup = useTaskKeyLookup(
+    current.startsWith("task:") && !!thread.data && !taskKey,
+  );
+  const keyFor = (num: number) => taskKey ?? lookup(num);
   const waiting = pending.filter(
     (p) =>
       (p.channel === channel || p.channel === current) &&

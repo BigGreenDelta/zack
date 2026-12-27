@@ -60,7 +60,6 @@ import { RunAcknowledgement, TaskRunHistory } from "./AgentRuns";
 import { useTaskActions } from "./actions";
 import { onBlockerRequest, takeBlockerRequest } from "./blocker-request";
 import { DictateButton } from "./Dictate";
-import { useTaskKeyLookup } from "./key-index";
 import {
   blockerText,
   decisionLabel,
@@ -206,7 +205,6 @@ function Banner({
 }
 
 function PanelContent({ task }: { task: TaskDetail }) {
-  const keyFor = useTaskKeyLookup(!!task.blockedBy?.length);
   const t = useT();
   const language = useLanguage();
   const me = useMe();
@@ -543,7 +541,7 @@ function PanelContent({ task }: { task: TaskDetail }) {
   ];
 
   const startable = ["todo", "backlog", "doing"].includes(task.status);
-  const blocker = blockerText(t, task, keyFor);
+  const blocker = blockerText(t, task);
   const statusText =
     (blocker || task.decision?.stage === "waiting") && !closed
       ? t("webViews.blocked")
