@@ -47,7 +47,7 @@ async function privateWrite<T>(run: () => Promise<T>) {
   }
 }
 
-function displayName(raw: string) {
+export function displayName(raw: string) {
   const name = (raw.split(/[\\/]/).pop() ?? "")
     .replace(/^([a-z]:)/i, "")
     .replace(/[\p{Cc}\p{Bidi_Control}]/gu, "")

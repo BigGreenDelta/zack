@@ -237,7 +237,9 @@ export async function lineGroups(
                 "files_off",
                 "files_unavailable",
                 "file_expired",
+                "file_size",
                 "input",
+                "unknown",
               ].includes(error.reason)
             ) {
               body.parts = body.parts.map(({ files: _, ...part }) => part);
