@@ -7,7 +7,7 @@ on:
     paths:
       - "crates/zack-app/**"
       - "scripts/desktop/**"
-      - ".github/workflows/desktop.yml"
+      - ".github/workflows/desktop*.yml"
       - "Cargo.lock"
   workflow_dispatch:
 
@@ -83,6 +83,9 @@ jobs:
             sudo apt-get update
             sudo apt-get install -y --no-install-recommends libxkbcommon-dev libwayland-dev libxkbcommon-x11-0 xvfb mesa-vulkan-drivers
           fi
+      - name: Publishing reaches installed apps
+        if: runner.os == 'Linux'
+        run: scripts/desktop/publish-feed.test.sh
       - name: Two versions, signed with a throwaway key
         run: |
           export ZACK_UPDATE_PUBLIC_KEY=$(scripts/desktop/prove-update.py keys "$RUNNER_TEMP/keys")

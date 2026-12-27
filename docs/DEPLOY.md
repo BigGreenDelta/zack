@@ -246,7 +246,8 @@ base64 -i certificate.p12 | tr -d '\n'         # APPLE_CERTIFICATE_P12
 ```
 
 - **Keep the update key.** An installed app trusts only the key it was built with. Lose it, and every person has to install Zack again by hand.
-- **Updates come from the release GitHub calls "Latest"**, at `releases/latest/download/latest.json`. A prerelease never is. After trying a release, clear "Set as a pre-release" and choose "Set as the latest release". Until then installed apps stay as they are.
+- **Publishing is the whole release.** [desktop-publish.yml](../.github/workflows/desktop-publish.yml) then copies `latest.json` to the release `app-updates`, reads it back from the address the app is built with, and fails if that does not name Zack and the new version. It makes no difference whether the release is marked as a prerelease or as the latest one. Installed apps look every four hours. If the workflow is red, they have not heard of the version: run it again with the tag.
+- **Never delete, rename or publish anything else in the release `app-updates`.** Installed apps look there and cannot be told another address. The first publication creates it. If you turn on [immutable releases](https://docs.github.com/en/code-security/supply-chain-security/understanding-your-software-supply-chain/immutable-releases), do it after that: only releases published later are frozen, and a frozen channel can never carry an update. The workflow says so if it happens.
 - Without the Apple secrets the app is signed ad hoc. macOS then blocks the first start of a copy that a browser downloaded, and offers System Settings › Privacy & Security › Open Anyway.
 
 - **Windows has no CLI yet**, because `zack-cli` refuses to compile outside Unix. `/download` offers exactly what the workflow builds: the app for four targets, and the command for Linux x86-64 and both kinds of Mac. There is no Linux ARM64 build. A test compares the page with the workflow.

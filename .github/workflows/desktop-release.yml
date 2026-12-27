@@ -272,6 +272,11 @@ jobs:
             echo "::warning::ZACK_UPDATE_PRIVATE_KEY or ZACK_UPDATE_PUBLIC_KEY is not set. This release has no latest.json, so apps do not update themselves."
             exit 0
           fi
+          # An app only trusts the public key it was built with, for good. The two have to be a pair.
+          test "$(python3 -I scripts/desktop/update-key.py)" = "$PUBLIC" || {
+            echo "::error::ZACK_UPDATE_PUBLIC_KEY does not belong to ZACK_UPDATE_PRIVATE_KEY."
+            exit 1
+          }
           cargo install $RUNE rune-update --bin rune-update-sign --features manifest-sign
           at=https://github.com/$GITHUB_REPOSITORY/releases/download/$GITHUB_REF_NAME
           target() { printf -- '--target\n%s=dist/%s@%s/%s\n' "$1" "$2" "$at" "$2"; }

@@ -22,10 +22,14 @@ use std::time::Duration;
 
 /// The Ed25519 key that signs releases, base64. Its other half is a secret of the release workflow.
 const KEY: Option<&str> = option_env!("ZACK_UPDATE_PUBLIC_KEY");
-const FEED: &str = match option_env!("ZACK_UPDATE_FEED") {
-    Some(url) => url,
-    None => "https://github.com/duozokker/zack/releases/latest/download/latest.json",
-};
+/// One release of its own that is no version. Its only file is replaced by every published one, see
+/// `scripts/desktop/publish-feed.sh`. An installed app keeps this address for good, so it must not
+/// depend on which release GitHub calls "Latest": other things in this repository are released too.
+const FEED: &str = "https://github.com/duozokker/zack/releases/download/app-updates/latest.json";
+/// Where this build looks. Only `scripts/desktop/prove-update.py` builds with another address.
+fn feed() -> &'static str {
+    option_env!("ZACK_UPDATE_FEED").unwrap_or(FEED)
+}
 /// Names in the signed file. Another app's release never fits.
 pub const APP: &str = "zack";
 pub const ARTIFACT: &str = "desktop";
@@ -121,7 +125,7 @@ fn platform(exe: &Path, config: &UpdaterConfig) -> Option<Arc<dyn Platform>> {
     let store: Arc<dyn UpdateStore> = Arc::new(FileUpdateStore::new(
         config.updates_dir.as_ref()?.join("store.json"),
     ));
-    let feed = StaticJsonFeed::new(FEED).with_expected_identity(APP, ARTIFACT, CHANNEL);
+    let feed = StaticJsonFeed::new(feed()).with_expected_identity(APP, ARTIFACT, CHANNEL);
     let engine = Arc::new(UpdateEngine::new(
         config.clone(),
         Arc::new(feed),
@@ -324,6 +328,14 @@ mod tests {
         assert_eq!(
             key(Some(" BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc=\n")),
             Some([7; 32])
+        );
+    }
+    /// An installed app can never be told another address.
+    #[test]
+    fn the_feed_belongs_to_no_version() {
+        assert_eq!(
+            FEED,
+            "https://github.com/duozokker/zack/releases/download/app-updates/latest.json"
         );
     }
     #[test]
