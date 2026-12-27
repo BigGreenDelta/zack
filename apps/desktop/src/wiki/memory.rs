@@ -204,6 +204,8 @@ pub struct Periods {
     pub project_dormant_days: i64,
     pub page_verify_days: i64,
     pub playbook_verify_days: i64,
+    pub agent_max_pages_per_day: i64,
+    pub agent_max_suggestions_per_day: i64,
 }
 
 /// One import batch (`doc.import_list`), page by page.
@@ -310,7 +312,7 @@ pub struct Views {
     /// The imported fact being edited before it is taken: `(entry id, page slug, text)`.
     pub editing: Option<(String, String, TextEdit)>,
     pub periods: Option<Periods>,
-    pub period_fields: [TextEdit; 3],
+    pub period_fields: Box<[TextEdit; 5]>,
     pub busy: Option<String>,
     /// The low-confidence list of the batch is unfolded.
     pub sidecar_open: bool,
@@ -638,7 +640,7 @@ impl State {
                     Err(error) => self.error = Some(error.one_line()),
                 }
                 if let Some(Ok(periods)) = periods {
-                    let fields = [periods.project_dormant_days, periods.page_verify_days, periods.playbook_verify_days];
+                    let fields = [periods.project_dormant_days, periods.page_verify_days, periods.playbook_verify_days, periods.agent_max_pages_per_day, periods.agent_max_suggestions_per_day];
                     for (field, value) in self.wiki.views.period_fields.iter_mut().zip(fields) {
                         if !field.focused {
                             *field = TextEdit::new(value.to_string());
@@ -769,13 +771,15 @@ impl State {
 
     /// "Fristen speichern" (owner only): the web's floors and defaults.
     pub fn memory_save_periods(&mut self, tx: &mut Tx) {
-        let [dormant, pages, playbooks] = &self.wiki.views.period_fields;
+        let [dormant, pages, playbooks, agent_pages, agent_changes] = &*self.wiki.views.period_fields;
         let body = json!({
             "projectDormantDays": days(&dormant.text, 14, 1),
             "pageVerifyDays": days(&pages.text, 180, 7),
             "playbookVerifyDays": days(&playbooks.text, 90, 7),
+            "agentMaxPagesPerDay": days(&agent_pages.text, 5, 1),
+            "agentMaxSuggestionsPerDay": days(&agent_changes.text, 10, 1),
         });
-        for field in &mut self.wiki.views.period_fields {
+        for field in self.wiki.views.period_fields.iter_mut() {
             field.focused = false;
         }
         self.memory_views_write("periods".into(), Box::new(move |api: &mut dyn Backend| api::call(api, "doc.settings", body)), messages::desktop_wiki_core_memory_settings_saved().into(), tx);
@@ -1127,11 +1131,12 @@ mod tests {
         assert!(!state.wiki.views.fading().iter().any(|d| d.slug == "release-prozess"));
         state.wiki.views.period_fields[0].replace_text("21".to_string());
         state.wiki.views.period_fields[2].replace_text("3".to_string());
+        state.wiki.views.period_fields[3].replace_text("40".to_string());
         state.memory_save_periods(&mut tx());
         settle(&mut state);
         assert_eq!(
             calls(&mut state, "doc.settings").into_iter().find(|b| b != &json!({})).as_ref(),
-            Some(&json!({ "projectDormantDays": 21, "pageVerifyDays": 180, "playbookVerifyDays": 7 }))
+            Some(&json!({ "projectDormantDays": 21, "pageVerifyDays": 180, "playbookVerifyDays": 7, "agentMaxPagesPerDay": 40, "agentMaxSuggestionsPerDay": 10 }))
         );
         assert_eq!(notice(&state).as_deref(), Some("Gedächtnis-Einstellungen gespeichert."));
 

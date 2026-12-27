@@ -85,7 +85,7 @@ pub(super) struct Store {
     suggestions: Vec<Suggestion>,
     batches: Vec<Batch>,
     projects: Vec<Project>,
-    periods: (i64, i64, i64),
+    periods: (i64, i64, i64, i64, i64),
     runs: Vec<(String, String)>,
     next: usize,
 }
@@ -134,7 +134,7 @@ impl Mock {
     /// project.
     pub(super) fn seed_memory(&mut self) {
         let id = |mock: &Mock, slug: &str| mock.docs.iter().find(|d| d.slug == slug).map(|d| d.id.clone());
-        let mut store = Store { periods: (14, 180, 90), ..Store::default() };
+        let mut store = Store { periods: (14, 180, 90, 5, 10), ..Store::default() };
         if let Some(doc) = id(self, "farnquadrat-handbuch") {
             *store.fields(&doc) = Fields {
                 kind: Some("entity"),
@@ -429,7 +429,13 @@ impl Mock {
                 if let Some(n) = body.get("playbookVerifyDays").and_then(Value::as_i64) {
                     p.2 = n;
                 }
-                Ok((json!({ "projectDormantDays": p.0, "pageVerifyDays": p.1, "playbookVerifyDays": p.2 }), vec![]))
+                if let Some(n) = body.get("agentMaxPagesPerDay").and_then(Value::as_i64) {
+                    p.3 = n;
+                }
+                if let Some(n) = body.get("agentMaxSuggestionsPerDay").and_then(Value::as_i64) {
+                    p.4 = n;
+                }
+                Ok((json!({ "projectDormantDays": p.0, "pageVerifyDays": p.1, "playbookVerifyDays": p.2, "agentMaxPagesPerDay": p.3, "agentMaxSuggestionsPerDay": p.4 }), vec![]))
             }
             "project.list" => {
                 let list: Vec<Value> = self

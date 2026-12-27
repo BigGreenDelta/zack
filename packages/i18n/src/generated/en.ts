@@ -2,6 +2,8 @@
 import type { Helpers } from "../runtime.ts";
 
 export const en = (h: Helpers) => ({
+  "agentLimits.changes": "Changes per agent and day",
+  "agentLimits.pages": "New pages per agent and day",
   "agentRules.budgetHint": "Monthly budget and models of Zack’s own analyses.",
   "agentRules.changedEmpty": "The rules were removed.",
   "agentRules.changedHint": "This text was saved after you started writing. If you save yours, it replaces this one.",

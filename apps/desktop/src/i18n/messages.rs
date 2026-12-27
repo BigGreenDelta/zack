@@ -2,6 +2,10 @@
 // `name()` answers in the current language, `name_in(lang)` in a given one.
 use super::{Lang, int, lang};
 
+pub fn agent_limits_changes_in(l: Lang) -> &'static str { match l { Lang::En => "Changes per agent and day", Lang::De => "Änderungen je Agent und Tag" } }
+pub fn agent_limits_changes() -> &'static str { agent_limits_changes_in(lang()) }
+pub fn agent_limits_pages_in(l: Lang) -> &'static str { match l { Lang::En => "New pages per agent and day", Lang::De => "Neue Seiten je Agent und Tag" } }
+pub fn agent_limits_pages() -> &'static str { agent_limits_pages_in(lang()) }
 pub fn agent_rules_budget_hint_in(l: Lang) -> &'static str { match l { Lang::En => "Monthly budget and models of Zack’s own analyses.", Lang::De => "Monatsbudget und Modelle für Zacks eigene Auswertungen." } }
 pub fn agent_rules_budget_hint() -> &'static str { agent_rules_budget_hint_in(lang()) }
 pub fn agent_rules_changed_empty_in(l: Lang) -> &'static str { match l { Lang::En => "The rules were removed.", Lang::De => "Die Regeln wurden entfernt." } }

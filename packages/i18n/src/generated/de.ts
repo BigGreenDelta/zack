@@ -2,6 +2,8 @@
 import type { Helpers } from "../runtime.ts";
 
 export const de = (h: Helpers) => ({
+  "agentLimits.changes": "Änderungen je Agent und Tag",
+  "agentLimits.pages": "Neue Seiten je Agent und Tag",
   "agentRules.budgetHint": "Monatsbudget und Modelle für Zacks eigene Auswertungen.",
   "agentRules.changedEmpty": "Die Regeln wurden entfernt.",
   "agentRules.changedHint": "Dieser Text wurde gespeichert, nachdem du angefangen hast zu schreiben. Wenn du deinen speicherst, ersetzt er diesen.",
