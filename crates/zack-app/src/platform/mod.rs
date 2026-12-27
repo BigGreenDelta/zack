@@ -127,3 +127,19 @@ pub fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     notify::poll(s);
     linked | updated | asked
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_desktop_side_outlives_the_workspace_on_screen() {
+        let mut s = State::mock();
+        s.shell.focused = true;
+        s.shell.update.pretend_ready("9.9.9");
+        s.lock("Somebody else signed in".into());
+        assert!(s.shell.focused && s.shell.update.ready() == Some("9.9.9"));
+        s.apply(crate::state::Act::ResetDemo);
+        assert!(s.shell.focused && s.shell.update.ready() == Some("9.9.9"));
+    }
+}

@@ -31,13 +31,17 @@ case "tree":
         return false
     }
 case "press":
-    // press <pid> <words>: the first element with that text, or an action of that name
+    // press <pid> <words>: the first element with that text, or an action of that name.
+    // *<words>: the first element with those words in its text.
     let words = args[2]
+    func fits(_ text: String) -> Bool {
+        words.hasPrefix("*") ? text.contains(words.dropFirst()) : text.components(separatedBy: " | ").contains(words)
+    }
     let done = walk(AXUIElementCreateApplication(pid_t(args[1])!)) { e, _, text, actions in
         if let own = actions.first(where: { $0.contains("Name:\(words)\n") }) {
             return AXUIElementPerformAction(e, own as CFString) == .success
         }
-        guard actions.contains("AXPress"), text.components(separatedBy: " | ").contains(words) else { return false }
+        guard actions.contains("AXPress"), fits(text) else { return false }
         return AXUIElementPerformAction(e, "AXPress" as CFString) == .success
     }
     print(done ? "pressed \(words)" : "no \(words)")

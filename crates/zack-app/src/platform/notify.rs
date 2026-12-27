@@ -24,6 +24,8 @@ pub struct Notes {
     /// Notifications still on screen or in the system's list.
     shown: BTreeSet<String>,
     count: Option<usize>,
+    /// Whether the questions come from a server.
+    live: bool,
 }
 
 /// What changed since the last look.
@@ -40,6 +42,13 @@ pub struct Next {
 }
 
 impl Notes {
+    /// After a sign-in, or on the way into the sample, another workspace is on screen. What it
+    /// already asks is no news.
+    fn workspace(&mut self, live: bool) {
+        if std::mem::replace(&mut self.live, live) != live {
+            self.known = None;
+        }
+    }
     /// `looking`: the person has the window in front. The inbox and its count tell them there.
     pub fn next(&mut self, open: &[Ask], looking: bool) -> Next {
         let ids: BTreeSet<_> = open.iter().map(|a| a.id.clone()).collect();
@@ -144,6 +153,7 @@ pub(super) fn poll(s: &mut State) {
         return;
     }
     let looking = s.shell.focused;
+    s.shell.notes.workspace(s.live.is_some());
     let first = s.shell.notes.known.is_none();
     let next = s.shell.notes.next(&s.db.inbox, looking);
     if first && (s.live.is_some() || s.shell.rehearsal.due.is_some()) {
@@ -278,6 +288,18 @@ mod tests {
         assert_eq!((seen.post.len(), seen.count), (0, Some(1)));
         // Leaving the window does not bring it up later.
         assert_eq!(n.next(&open, false), Next::default());
+    }
+    #[test]
+    fn a_sign_in_does_not_announce_what_was_already_open() {
+        let mut n = Notes::default();
+        n.workspace(false);
+        n.next(&[], false);
+        n.workspace(true);
+        let open = asks(3);
+        let first = n.next(&open[..2], false);
+        assert_eq!((first.post.len(), first.count), (0, Some(2)));
+        n.workspace(true);
+        assert_eq!(n.next(&open, false).post, ["q2"]);
     }
     #[test]
     fn a_pile_is_one_notification() {

@@ -999,13 +999,14 @@ impl State {
     }
 
     /// Close the workspace. Content, undo steps, open dialogs and typed text all belong to it.
-    fn lock(&mut self, text: String) {
+    pub(crate) fn lock(&mut self, text: String) {
         let mut s = Self::new(Db::empty(), Theme::Dark, Accent::Steel);
         (s.t, s.mini, s.bound) = (self.t, self.mini, self.bound);
         (s.offline, s.queued, s.ids) = (self.offline, self.queued, self.ids);
         s.legacy = std::mem::take(&mut self.legacy);
         s.prefs = self.prefs.take();
         s.live = self.live.take();
+        s.shell = std::mem::take(&mut self.shell);
         s.locked = Some(text);
         *self = s;
     }

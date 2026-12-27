@@ -132,44 +132,38 @@ check "the window comes back where it was ($place, now $X $Y $WW $H)" test "$pla
 quit
 
 # Needs you ---------------------------------------------------------------------------------------
-home dark steel 120 90 1280 800; start --env ZACK_DEMO_ASK=14 -- --mock
-sleep 1; desktop notification-question
-allow() { osascript 2>> "$work/osa.err" <<'OSA'
-tell application "System Events" to tell process "NotificationCenter"
-  set all to entire contents of window 1
-  repeat with e in all
-    try
-      if name of e is "Allow" then
-        click e
-        return "allowed"
-      end if
-    end try
-  end repeat
-  repeat with e in all
-    try
-      if role of e is "AXGroup" and subrole of e is "AXNotificationCenterAlert" then
-        repeat with a in actions of e
-          if description of a is "Allow" then
-            perform a
-            return "allowed"
-          end if
-        end repeat
-      end if
-    end try
-  end repeat
-  return "nothing to allow"
-end tell
-OSA
-}
-note "permission: $(allow)"
+# A Mac in a data centre runs without Notification Center. A person's Mac always has it.
+center=com.apple.notificationcenterui
+if ! pgrep -x NotificationCenter > /dev/null; then
+  launchctl enable "gui/$UID/$center.agent"
+  launchctl bootstrap "gui/$UID" "/System/Library/LaunchAgents/$center.plist" 2> /dev/null
+  launchctl kickstart "gui/$UID/$center.agent"
+  sleep 15
+fi
+nc=$(pgrep -x NotificationCenter | head -1)
+soon() { local n=$1; shift; for _ in $(seq "$n"); do ! "$@" > /dev/null 2>&1 || return 0; sleep 0.5; done; return 1; }
+badge() { osascript -e 'tell application "System Events" to tell process "Dock" to get value of attribute "AXStatusLabel" of (first UI element of list 1 whose name is "Zack")' 2>> "$work/osa.err"; }
+banner() { desk tree "$nc" | grep -q "Ship the importer today"; }
+front() { [ "$(osascript -e 'tell application "System Events" to get unix id of first process whose frontmost is true')" = "$(pid)" ]; }
+for _ in 1 2 3 4; do desk press "$nc" Close > /dev/null || break; sleep 0.7; done
+
+home dark steel 120 90 1280 800; start --env ZACK_DEMO_ASK=25 -- --mock
+soon 20 eval "desk tree $nc | grep -q Notifications"; desktop notification-question
+check "macOS asks whether Zack may notify, and takes a yes" soon 12 desk press "$nc" Allow
+sleep 1; note "Dock badge: $(badge)"
+check "the Dock counts what needs you" test "$(badge)" = 4
+# The hard case: the window is closed and somebody works in another app.
+win; desk click $((X + 23)) $((Y + 23)); sleep 1; win
 osascript -e 'tell application "Finder" to activate' > /dev/null 2>&1
-sleep 14; desktop notification
-sleep 5; desktop notification-later
-note "app says: $(tr '\n' ' ' < "$work/app.out")"
-check "the system delivered the notification" grep -q '^delivered:' "$work/app.out"
-badge=$(osascript -e 'tell application "System Events" to tell process "Dock" to get value of attribute "AXStatusLabel" of (first UI element of list 1 whose name is "Zack")' 2>> "$work/osa.err")
-note "Dock badge: $badge"
-check "the Dock counts what needs you" test -n "${badge#missing value}"
+check "the window is closed" test -z "$W"
+check "a new question shows a notification" soon 70 banner
+desktop notification
+check "and counts in the Dock" test "$(badge)" = 5
+check "a click on it is taken" desk press "$nc" "*Ship the importer today"
+sleep 2; win; desktop notification-clicked
+check "and brings the window back, in front" test -n "$W"
+check "Zack is the app in front" front
+sleep 4; note "app says: $(tr '\n' ' ' < "$work/app.out")"
 quit
 
 # A short film --------------------------------------------------------------------------------------

@@ -43,8 +43,8 @@ jobs:
       - run: scripts/desktop/package.sh macos target/release/zack-app target/release/zack
       - name: Look at it and use it
         run: |
-          ditto -x -k dist/Zack-macos.zip "$RUNNER_TEMP/Applications"
-          scripts/desktop/capture-macos.sh "$RUNNER_TEMP/Applications/Zack.app" dist/Zack.dmg shots
+          ditto -x -k dist/Zack-macos.zip /Applications
+          scripts/desktop/capture-macos.sh /Applications/Zack.app dist/Zack.dmg shots
         timeout-minutes: 12
       - uses: actions/upload-artifact@v7
         if: always()
