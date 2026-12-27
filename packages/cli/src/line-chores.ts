@@ -177,10 +177,26 @@ export async function runChores(
     );
   }
 
+  async function sendAnswer(path: string, result: Result, stop: AbortSignal) {
+    for (const delay of [0, 500, 1500, 3000]) {
+      if (delay) await pause(delay, stop);
+      stop.throwIfAborted();
+      try {
+        const reply = await post(path, result, stop);
+        if (reply.ok) return await reply.json();
+        if (reply.status < 500) return null;
+      } catch {
+        // A restart can interrupt either the request or its response.
+      }
+    }
+    throw new Error("Answer unavailable");
+  }
+
   async function work(job: Chore) {
     const path = encodeURIComponent(job.id);
     const lease = job.leaseSeconds * 1000;
     // Leave time to send the answer. A correction shares the original lease.
+    const delivery = AbortSignal.any([signal, AbortSignal.timeout(lease)]);
     const deadline = AbortSignal.timeout(
       Math.floor(lease - Math.min(5000, lease / 4)),
     );
@@ -205,11 +221,8 @@ export async function runChores(
         await post(`${path}/failed`, result);
         return;
       }
-      const reply = await post(`${path}/answer`, result, stop);
-      if (reply.status === 409) return;
-      if (!reply.ok) throw new Error("Answer refused");
-      const answer = await reply.json();
-      if (answer.state !== "again") return;
+      const answer = await sendAnswer(`${path}/answer`, result, delivery);
+      if (answer?.state !== "again") return;
       job.prompt += `\n\n${answer.note}`;
     }
     await post(`${path}/failed`, { reason: "program" });
