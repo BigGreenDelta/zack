@@ -19,9 +19,9 @@
     "en": "Never",
     "de": "Nie"
   },
-  "webAgents.customAccess": {
-    "en": "Custom",
-    "de": "Eigene"
+  "webAgents.noAccess": {
+    "en": "No access",
+    "de": "Kein Zugriff"
   },
   "webAgents.openDrafts": {
     "en": "Open drafts",

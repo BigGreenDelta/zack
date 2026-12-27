@@ -175,6 +175,7 @@ describe("connection ops", () => {
     );
     const inbox = await records();
     expect(inbox.map((row) => row.actorId)).toEqual([toni.id]);
+    expect(inbox[0].meta).toMatchObject({ connection: connection?.id });
     expect(JSON.stringify(inbox)).not.toMatch(/JNSX|token/i);
     await callOp(context(jonas), "connection.revoke", { id: connection?.id });
   });

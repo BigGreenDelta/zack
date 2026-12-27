@@ -5,6 +5,7 @@ import {
   reconnectAction,
   unreadMeeting,
 } from "@zack/core/inbox-cards";
+import { agentLink } from "../../agents/sign-in-links";
 import { useT } from "../../i18n";
 import { errorText } from "../../lib/api";
 import { openSettingsAt } from "../../settings/settings-place";
@@ -50,7 +51,10 @@ function useCards(items: InboxItem[]): Card[] {
       (id, allow) =>
         actions.run({ name: "ai.chore_decide", input: { id, allow } }),
     );
-    if (request) return request;
+    if (request)
+      return typeof item.meta?.connection === "string"
+        ? { ...request, open: () => void navigate(agentLink(item.meta)) }
+        : request;
     const google = item.action === reconnectAction;
     const openDraft = async () => {
       if (item.task != null) return openTask(item.task);

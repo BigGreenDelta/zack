@@ -15,7 +15,10 @@ vi.mock("../shell/data", () => ({
   useMe: () => viewer,
   useActors: () => ({ byId: new Map() }),
 }));
-vi.mock("@tanstack/react-router", () => ({ useNavigate: () => () => {} }));
+vi.mock("@tanstack/react-router", () => ({
+  useNavigate: () => () => {},
+  useLocation: () => "",
+}));
 vi.mock("../keyboard/registry", () => ({
   useShortcut: () => {},
   useMac: () => false,
@@ -94,13 +97,13 @@ it.each(["member", "owner"])("groups sign-ins by agent for a %s", (role) => {
   );
   const cards = html.match(/<article.*?<\/article>/gs) ?? [];
   expect(cards).toHaveLength(role === "owner" ? 3 : 2);
-  const [sun, sky, moon] = cards;
+  const [sun = "", sky, moon] = cards;
   expect(sun.match(/<details id="connection-/g)).toHaveLength(3);
   expect(sun.match(/Wake this agent/g)).toHaveLength(1);
   expect(sun.match(/Also starts tasks assigned by others/g)).toHaveLength(1);
   expect(sun.match(/Wake sessions on this machine/g)).toHaveLength(3);
   expect(sun).toContain("Waker active");
-  const [fern, pine] = sun.match(/<details.*?<\/details>/gs) ?? [];
+  const [fern = "", pine] = sun.match(/<details.*?<\/details>/gs) ?? [];
   expect(fern).toContain("Sample");
   expect(pine).not.toContain("Sample");
   const summary = fern.split("</summary>")[0];

@@ -13425,8 +13425,6 @@ pub fn web_agents_create_agent_in(l: Lang) -> &'static str { match l { Lang::En 
 pub fn web_agents_create_agent() -> &'static str { web_agents_create_agent_in(lang()) }
 pub fn web_agents_create_token_in(l: Lang) -> &'static str { match l { Lang::En => "Create token", Lang::De => "Token anlegen" } }
 pub fn web_agents_create_token() -> &'static str { web_agents_create_token_in(lang()) }
-pub fn web_agents_custom_access_in(l: Lang) -> &'static str { match l { Lang::En => "Custom", Lang::De => "Eigene" } }
-pub fn web_agents_custom_access() -> &'static str { web_agents_custom_access_in(lang()) }
 pub fn web_agents_default_agent_in(l: Lang) -> &'static str { match l { Lang::En => "Default agent", Lang::De => "Standard-Agent" } }
 pub fn web_agents_default_agent() -> &'static str { web_agents_default_agent_in(lang()) }
 pub fn web_agents_default_for_agent_tasks_in(l: Lang) -> &'static str { match l { Lang::En => "Default for agent tasks", Lang::De => "Standard für Agent-Aufgaben" } }
@@ -13529,6 +13527,8 @@ pub fn web_agents_never_in(l: Lang) -> &'static str { match l { Lang::En => "Nev
 pub fn web_agents_never() -> &'static str { web_agents_never_in(lang()) }
 pub fn web_agents_never_used_in(l: Lang) -> &'static str { match l { Lang::En => "never used", Lang::De => "noch nie benutzt" } }
 pub fn web_agents_never_used() -> &'static str { web_agents_never_used_in(lang()) }
+pub fn web_agents_no_access_in(l: Lang) -> &'static str { match l { Lang::En => "No access", Lang::De => "Kein Zugriff" } }
+pub fn web_agents_no_access() -> &'static str { web_agents_no_access_in(lang()) }
 pub fn web_agents_no_activity_in(l: Lang) -> &'static str { match l { Lang::En => "Agent activity appears here when an agent starts working.", Lang::De => "Noch nichts. Sobald ein Agent arbeitet, steht es hier." } }
 pub fn web_agents_no_activity() -> &'static str { web_agents_no_activity_in(lang()) }
 pub fn web_agents_no_agents_in(l: Lang) -> &'static str { match l { Lang::En => "No agents yet.", Lang::De => "Noch keine Agents." } }

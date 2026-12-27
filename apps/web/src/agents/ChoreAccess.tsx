@@ -1,4 +1,5 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { Link } from "@tanstack/react-router";
 import { useT } from "../i18n";
 import { errorText, op } from "../lib/api";
 import { openSettingsAt } from "../settings/settings-place";
@@ -12,6 +13,7 @@ import {
   type PickRow,
   requestState,
 } from "./chores";
+import { signInHash } from "./sign-in-links";
 
 type Requests = Dashboard["requests"];
 
@@ -129,7 +131,13 @@ export function ChoreAccess({
           {!groups &&
             readOnlyConnections.map((connection) => (
               <div key={connection} className={line}>
-                <span className="font-mono">{connection.slice(0, 8)}</span>
+                <Link
+                  to="/agents"
+                  hash={signInHash(connection)}
+                  className="font-mono underline underline-offset-2"
+                >
+                  {connection.slice(0, 8)}
+                </Link>
                 {request({ agent, connection })}
               </div>
             ))}

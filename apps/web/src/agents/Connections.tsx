@@ -19,6 +19,7 @@ import { Button } from "../ui/Button";
 import { Chip } from "../ui/Chip";
 import { IconChevron } from "../ui/icons";
 import { toast } from "../ui/Toast";
+import { signInHash } from "./sign-in-links";
 
 type Connection = {
   id: string;
@@ -156,7 +157,7 @@ export function Connections({
       {rows.map((row) => (
         <details
           key={row.id}
-          id={`connection-${row.id}`}
+          id={signInHash(row.id)}
           className="group scroll-mt-24"
         >
           <SignInSummary row={row} />
@@ -380,12 +381,27 @@ function SignInSummary({ row }: { row: Connection }) {
   const name = row.client
     ? connectionName(row.client, language)
     : (row.verifiedHost ?? row.agentName);
+  const program = row.client ? connectionProgram(row.client) : name;
   const when = row.lastUsedAt
     ? timeAgo(row.lastUsedAt, undefined, language)
     : null;
   const last = when
     ? t("webAgents.lastUsed", { when })
     : t("webAgents.notUsedYet");
+  const compact = () => {
+    if (!row.lastUsedAt) return t("webAgents.never");
+    const minutes = (Date.now() - Date.parse(row.lastUsedAt)) / 60_000;
+    if (minutes < 1) return t("dates.justNow");
+    const short = (value: number, unit: string) =>
+      format.number(Math.floor(value), {
+        style: "unit",
+        unit,
+        unitDisplay: "narrow",
+      });
+    if (minutes < 60) return short(minutes, "minute");
+    if (minutes < 1440) return short(minutes / 60, "hour");
+    return short(minutes / 1440, "day");
+  };
   return (
     <summary className="flex min-h-10 cursor-pointer list-none items-center gap-2 whitespace-nowrap max-sm:gap-1.5 max-sm:text-[12px] pointer-coarse:min-h-11 [&::-webkit-details-marker]:hidden">
       <IconChevron
@@ -393,8 +409,13 @@ function SignInSummary({ row }: { row: Connection }) {
         aria-hidden="true"
         className="shrink-0 transition-transform duration-150 ease-[var(--ease-out)] group-open:rotate-90"
       />
-      <span className="min-w-0 flex-1 truncate text-text" title={name}>
-        {name}
+      <span className="flex min-w-0 flex-1 text-text" title={name}>
+        <span className="truncate">{program}</span>
+        {program !== name && (
+          <span className="max-w-[60%] shrink-0 truncate whitespace-pre">
+            {name.slice(program.length)}
+          </span>
+        )}
       </span>
       {row.lostAt ? (
         <span className="font-medium text-glut-ink">{t("webAgents.lost")}</span>
@@ -407,10 +428,10 @@ function SignInSummary({ row }: { row: Connection }) {
         {last}
       </span>
       <span className="sm:hidden" title={last} suppressHydrationWarning>
-        {when ?? t("webAgents.never")}
+        {compact()}
       </span>
       <span className="rounded-full bg-fill-1 px-2 py-0.5 text-text">
-        {row.access ? t(shortAccess[row.access]) : t("webAgents.customAccess")}
+        {row.access ? t(shortAccess[row.access]) : t("webAgents.noAccess")}
       </span>
     </summary>
   );

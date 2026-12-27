@@ -32,6 +32,7 @@ import { PersonalChores } from "./ChoreActivity";
 import { ChoreSwitch } from "./ChoreSwitch";
 import { Connections, DisconnectAll } from "./Connections";
 import { allAgentsQuery } from "./queries";
+import { agentHash, useSignInJump } from "./sign-in-links";
 import { Tokens } from "./Tokens";
 import { WorkerDelivery } from "./Workers";
 
@@ -45,6 +46,7 @@ export function AgentList({ requested }: { requested: boolean }) {
   const { byId } = useActors();
   const agents = useQuery(allAgentsQuery).data ?? [];
   const { data: connections } = useQuery(opQuery("connection.list", {}));
+  useSignInJump(connections);
   const client = useQueryClient();
   const [editing, setEditing] = useState<Actor | null>(null);
   const update = async (
@@ -118,7 +120,8 @@ export function AgentList({ requested }: { requested: boolean }) {
         return (
           <article
             key={agent.id}
-            className="glass-tile rounded-[18px] px-3 pt-3.5 pb-2"
+            id={agentHash(agent.handle)}
+            className="glass-tile scroll-mt-24 rounded-[18px] px-3 pt-3.5 pb-2"
           >
             <header
               className={cx(
