@@ -1,4 +1,5 @@
 //! Named still states for `--scene`. Each one is reached through the same actions a person would use.
+use crate::signin::{Agent, Step};
 use crate::state::*;
 use crate::theme::{Accent, Theme};
 use rune::TextEdit;
@@ -31,6 +32,36 @@ fn accent(s: &mut State, a: Accent) {
 }
 fn projects(s: &mut State, t: PTab) {
     at(s, [Act::Go(Screen::Projects), Act::ProjectTab(t)]);
+}
+
+/// The first screen, without a workspace behind it.
+fn welcome(s: &mut State, step: Step) {
+    let t = s.t;
+    *s = State::welcome(None, None);
+    s.t = t;
+    if let Some(w) = &mut s.welcome {
+        w.step = step;
+    }
+    s.freeze();
+}
+fn approve() -> Step {
+    Step::Approve {
+        link: "https://zack.example/connect/K7Q4-M2XD".into(),
+        code: "K7Q4-M2XD".into(),
+    }
+}
+fn agents() -> Step {
+    let agent = |name: &str, text: &str| Agent {
+        name: name.into(),
+        text: text.into(),
+        ok: true,
+    };
+    Step::Agents(vec![
+        agent("Claude Code", "connected, 13 old entries removed"),
+        agent("Codex", "connected, 7 old entries removed"),
+        agent("Cursor", "already connected"),
+        agent("OpenCode", "connected"),
+    ])
 }
 
 type Scene = (&'static str, fn(&mut State));
@@ -79,4 +110,19 @@ pub static SCENES: &[Scene] = &[
     ("projects-overview", |s| projects(s, PTab::Overview)),
     ("projects-roadmap", |s| projects(s, PTab::Roadmap)),
     ("vault-dark", |s| at(s, [Act::OpenVault])),
+    ("welcome-dark", |s| welcome(s, Step::Ready)),
+    ("welcome-light", |s| {
+        theme(s, Theme::Light);
+        welcome(s, Step::Ready);
+    }),
+    ("welcome-approve", |s| welcome(s, approve())),
+    ("welcome-agents", |s| welcome(s, agents())),
+    ("welcome-failed", |s| {
+        let why = "The code expired before it was approved.";
+        welcome(s, Step::Failed(why.into()));
+    }),
+    ("welcome-sample", |s| {
+        *s = State::demo();
+        at(s, [Act::Go(Screen::Inbox)]);
+    }),
 ];

@@ -5,6 +5,7 @@ pub mod inspector;
 pub mod issues;
 pub mod overlays;
 pub mod projects;
+pub mod welcome;
 pub mod widgets;
 pub mod wiki;
 
@@ -65,12 +66,25 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         Some([top, bottom]) => root.gradient(top, bottom),
         None => root.fill(t.canvas),
     };
+    if s.welcome.is_some() {
+        return root
+            .child(welcome::view(s, size))
+            .children(overlays::view(s, size))
+            .children(overlays::toast(s));
+    }
     let content = match s.screen {
         _ if s.locked.is_some() => empty(
             t,
             "Workspace closed",
             s.locked.as_deref().unwrap_or_default(),
-            None,
+            Some(button(
+                t,
+                Kind::Primary,
+                None,
+                "Sign in again",
+                "",
+                Act::SignIn,
+            )),
         )
         .role("status"),
         // Every workspace has at least you in it. Until then nothing can be said about it.
@@ -372,13 +386,13 @@ fn sidebar(s: &State) -> El {
         o = if s.mini {
             o.px(0.0).justify_center()
         } else {
-            o.child(cut("Demo data · Connect", META, t.ink2))
+            o.child(cut("Sample data · Sign in", META, t.ink2))
         };
         let o = o
             .role("button")
-            .label("Demo data. Connect a workspace")
-            .help("Connect a workspace")
-            .on_press(on(Act::Connect));
+            .label("Sample data. Sign in")
+            .help("Everything here is invented. Sign in to see your own workspace")
+            .on_press(on(Act::SignIn));
         e = e.child(focusable(o, t));
     }
     if s.offline {

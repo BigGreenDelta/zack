@@ -1,6 +1,7 @@
 //! The app driven like a person drives it: real key events through a headless Rune runtime.
 use rune::{Env, Key, KeyEvent, Mods, Runtime};
 use zack_app::model::*;
+use zack_app::signin::Step;
 use zack_app::state::{Act, Overlay, Screen, State, ToastAct};
 use zack_app::theme::{Accent, Theme};
 use zack_app::{keys, scenes, views};
@@ -276,7 +277,7 @@ fn revoking_asks_once_and_the_secret_never_stays() {
 
 #[test]
 fn every_scene_renders_named_and_without_warnings() {
-    assert_eq!(scenes::SCENES.len(), 26);
+    assert_eq!(scenes::SCENES.len(), 32);
     for (name, scene) in scenes::SCENES {
         let mut ui = Ui::new();
         ui.0.update(|s, _| scene(s));
@@ -440,28 +441,61 @@ fn views_hold_no_raw_colors() {
 }
 
 #[test]
-fn sample_data_says_so_and_leads_to_a_real_workspace() {
-    assert!(!Ui::new().has("demo"), "--mock looks as before");
-
-    let mut ui = Ui::of(State::demo(None), 1440.0, 900.0);
-    ui.words("Demo data · Connect");
-    ui.click("demo");
-    ui.0.frame(0.0);
-    assert!(matches!(ui.s().ov, Some(Overlay::Connect)));
-    ui.words("zack connect --url https://zack.artesiana.de");
-    ui.keys("zack.example/");
-    ui.0.frame(0.0);
-    ui.words("zack connect --url https://zack.example");
-    ui.key(Key::Enter);
-    assert_eq!(ui.label("toast"), "Command copied");
-    ui.key(Key::Escape);
+fn the_first_screen_has_one_button_and_no_invented_data() {
+    let mut ui = Ui::of(State::welcome(None, None), 1440.0, 900.0);
+    ui.words("Welcome to Zack");
+    assert!(ui.has("sign-in") && !ui.has("sidebar") && !ui.has("demo"));
+    // Shortcuts of the workspace do nothing yet.
+    ui.keys("c");
     assert!(ui.s().ov.is_none());
+    ui.0.update(|s, tx| s.run(Act::Connect, tx));
+    ui.0.frame(0.0);
+    ui.words("Use another server");
+    ui.key(Key::Escape);
+    assert!(ui.s().ov.is_none() && ui.s().welcome.is_some());
+
+    // Looking around is a choice, and every sample screen says what it is.
+    ui.0.update(|s, tx| s.run(Act::Sample, tx));
+    ui.0.frame(0.0);
+    ui.words("Sample data · Sign in");
     ui.0.update(|s, tx| s.run(Act::ResetDemo, tx));
     ui.0.frame(0.0);
     assert!(ui.has("demo"), "fresh sample data is still sample data");
+    assert!(!Ui::new().has("demo"), "--mock looks as before");
+}
 
-    let ui = Ui::of(State::demo(Some("work.json: broken".into())), 1440.0, 900.0);
-    assert_eq!(ui.label("toast"), "work.json: broken");
+#[test]
+fn every_step_of_the_sign_in_names_the_way_on() {
+    let show = |step: Step, problem: Option<&str>| {
+        let mut s = State::welcome(None, problem.map(String::from));
+        s.welcome.as_mut().unwrap().step = step;
+        Ui::of(s, 960.0, 600.0)
+    };
+    let link = "https://zack.example/connect/BCDF-1234".to_string();
+    let code = "BCDF-1234".to_string();
+    let mut ui = show(Step::Approve { link, code }, None);
+    ui.words("Approve in your browser");
+    ui.words("BCDF-1234");
+    ui.words("Open the page again");
+    ui.key(Key::Escape);
+    assert_eq!(ui.s().welcome.as_ref().unwrap().step, Step::Ready);
+    ui.words("Sign in");
+
+    let ui = show(
+        Step::Failed("The code expired before it was approved.".into()),
+        None,
+    );
+    ui.words("The code expired before it was approved.");
+    ui.words("Try again");
+    ui.words("Use another server");
+
+    // Somebody who had a workspace here gets no sample.
+    let ui = show(Step::Ready, Some("profile.json: broken"));
+    ui.words("Sign in again");
+    ui.words("profile.json: broken");
+    let all = ui.0.elements();
+    let sample = |t: &str| t.contains("sample");
+    assert!(!all.iter().any(|e| e.text.as_deref().is_some_and(sample)));
 }
 
 #[test]

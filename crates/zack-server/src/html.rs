@@ -1871,11 +1871,23 @@ async fn setup(State(app): AppRef) -> Response {
         ),
     )
 }
+/// The release key in the form `ssh-keygen` reads. A Mac has that, but no OpenSSL that knows Ed25519.
+fn ssh_key(pem: &str) -> Option<String> {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let body: String = pem.lines().filter(|l| !l.starts_with("-----")).collect();
+    let der = STANDARD.decode(body.trim()).ok()?;
+    // SubjectPublicKeyInfo of Ed25519: a fixed head, then the key.
+    let key = der.strip_prefix(b"\x30\x2a\x30\x05\x06\x03\x2b\x65\x70\x03\x21\x00")?;
+    let mut blob = b"\0\0\0\x0bssh-ed25519\0\0\0\x20".to_vec();
+    blob.extend(key);
+    (key.len() == 32).then(|| format!("ssh-ed25519 {}", STANDARD.encode(blob)))
+}
 async fn install(State(app): AppRef) -> Response {
     let (base, key) = release(&app).unwrap_or_default();
     let script = include_str!("install.sh")
         .replace("@BASE@", &base)
         .replace("@KEY@", &key)
+        .replace("@SSH_KEY@", &ssh_key(&key).unwrap_or_default())
         .replace("@ORIGIN@", &app.core.public_origin);
     plain("text/x-shellscript; charset=utf-8", script)
 }

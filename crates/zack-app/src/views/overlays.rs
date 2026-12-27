@@ -682,7 +682,7 @@ fn command(t: &Tokens, line: String, copy: Act) -> El {
         .child(button(t, Kind::Quiet, Some(&icons::COPY), "Copy", "", copy))
 }
 
-/// From the sample data to a real workspace. The CLI signs in, the next start finds its profile.
+/// For people whose workspace is not on the usual server.
 fn connect(s: &State, size: (f32, f32)) -> El {
     let t = &s.t;
     let server = text_input(&s.server, BODY.lh(20.0))
@@ -692,31 +692,37 @@ fn connect(s: &State, size: (f32, f32)) -> El {
         .color(t.ink)
         .autofocus()
         .on_edit(|s: &mut State| &mut s.server)
-        .on_submit(on(Act::CopyConnect));
+        .on_submit(on(Act::SignIn));
     let body = col()
         .px(20.0)
         .pt(18.0)
         .pb(16.0)
         .gap(8.0)
-        .child(txt("Connect a workspace", SECTION, t.ink).role("heading"))
-        .child(para(
-            "This is sample data. To see your own workspace, run this in a terminal and approve it in the browser.",
-            BODY,
-            t.ink2,
+        .child(txt("Use another server", SECTION, t.ink).role("heading"))
+        .child(para("Your team can tell you its address.", BODY, t.ink2))
+        .child(field(t, server, s.server.focused));
+    let bar = foot(s)
+        .child(button(
+            t,
+            Kind::Quiet,
+            None,
+            "Cancel",
+            "",
+            Act::CloseOverlay,
         ))
-        .child(field(t, server, s.server.focused))
-        .child(command(t, s.connect_command(), Act::CopyConnect).key("connect-command"))
-        .child(para(
-            "Then open Zack again. It finds your workspace by itself.",
-            META,
-            t.ink3,
+        .child(button(
+            t,
+            Kind::Primary,
+            None,
+            "Sign in",
+            "ret",
+            Act::SignIn,
         ));
-    let bar = foot(s).child(button(t, Kind::Quiet, None, "Close", "", Act::CloseOverlay));
     dialog(
         s,
         size,
-        "Connect a workspace",
-        520.0,
+        "Use another server",
+        420.0,
         col().child(body).child(bar),
     )
 }

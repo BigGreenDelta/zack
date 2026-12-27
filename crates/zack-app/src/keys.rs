@@ -1,5 +1,6 @@
 //! Keyboard. Every shortcut ends in the same [`Act`] a click would send, and lands in the next frame.
 use crate::model::*;
+use crate::signin::Step;
 use crate::state::*;
 use crate::theme::{Accent, Theme};
 use rune::{Key, KeyEvent, Tx};
@@ -46,6 +47,20 @@ fn digit(k: &K) -> Option<usize> {
 /// `on_key_capture`: true means the key is used up.
 pub fn capture(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
     let k = key(e);
+    if s.ov.is_none()
+        && let Some(w) = &s.welcome
+    {
+        let idle = matches!(w.step, Step::Ready | Step::Failed(_));
+        let act = match k {
+            K::Enter if idle && tx.focused().is_none() => Act::SignIn,
+            K::Esc if !idle => Act::SignInCancel,
+            _ => return false,
+        };
+        s.pointer = false;
+        tx.instant();
+        s.run(act, tx);
+        return true;
+    }
     let mut go = |s: &mut State, a: Act| {
         s.pointer = false;
         tx.instant();

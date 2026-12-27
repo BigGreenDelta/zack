@@ -1,6 +1,7 @@
 //! App state and every action. Views only send [`Act`]s, keys do the same, so pointer and keyboard
 //! can never drift apart.
 use crate::model::*;
+use crate::signin::{self, Step};
 use crate::store::Legacy;
 use crate::theme::{Accent, Bead, Theme, Tokens};
 use crate::{demo, icons, sync};
@@ -182,8 +183,13 @@ pub enum Act {
     /// Hide the notice about an older cache until the next start. The file stays.
     HideLegacy(usize),
     ResetDemo,
+    /// Ask for another server.
     Connect,
-    CopyConnect,
+    /// Start the sign-in in the browser, or start it again.
+    SignIn,
+    SignInCancel,
+    /// Look around in the sample workspace.
+    Sample,
     Retry(String),
     OpenUrl(String),
 }
@@ -194,6 +200,16 @@ pub enum ToastAct {
     Undo,
     Vault,
     Retry(String),
+}
+/// The first screen and the sign-in behind it.
+pub struct Welcome {
+    pub step: Step,
+    /// Why a saved sign-in did not open.
+    pub problem: Option<String>,
+    /// This person had a workspace here, so nobody offers them a sample.
+    pub returning: bool,
+    pub origin: String,
+    running: Option<signin::Handle>,
 }
 #[derive(Clone, Debug, PartialEq)]
 pub struct Toast {
@@ -316,6 +332,8 @@ pub struct State {
 
     /// Sample data because nothing is connected yet, which the sidebar says.
     pub demo: bool,
+    /// The first screen, until a workspace is open.
+    pub welcome: Option<Welcome>,
     /// Why the workspace was closed: the credentials are somebody else's.
     pub locked: Option<String>,
     /// Older caches on this device with edits that never reached a server.
@@ -410,6 +428,7 @@ impl State {
             key_value: SecretInput::default(),
             server: TextEdit::default(),
             demo: false,
+            welcome: None,
             locked: None,
             legacy: vec![],
             live: None,
@@ -432,13 +451,23 @@ impl State {
         s.pending.push((60.0, Timer::Lease));
         s
     }
-    /// The same workspace when nothing is connected yet. `problem` says why a saved one did not open.
-    pub fn demo(problem: Option<String>) -> Self {
+    /// The same workspace for looking around before the first sign-in. It says that it is a sample.
+    pub fn demo() -> Self {
         let mut s = Self::mock();
         s.demo = true;
-        if let Some(p) = problem {
-            s.say(p, ToastAct::None);
-        }
+        s
+    }
+    /// Nobody is signed in. `origin` is the server the agents here already use. `problem` says why
+    /// a saved sign-in did not open.
+    pub fn welcome(origin: Option<String>, problem: Option<String>) -> Self {
+        let mut s = Self::new(Db::empty(), Theme::Dark, Accent::Steel);
+        s.welcome = Some(Welcome {
+            step: Step::Ready,
+            returning: problem.is_some(),
+            problem,
+            origin: origin.unwrap_or_else(|| SERVER.into()),
+            running: None,
+        });
         s
     }
     /// A workspace on a server. Empty until the replica or the server answers.
@@ -1036,9 +1065,6 @@ impl State {
         if let Act::CopyCommand = act {
             tx.copy(self.key_command());
         }
-        if let Act::CopyConnect = act {
-            tx.copy(self.connect_command());
-        }
         if let Act::CopyPrompt = act {
             tx.copy(self.connect_prompt());
         }
@@ -1115,6 +1141,23 @@ impl State {
         let mut news = vec![];
         if let Some(live) = &mut self.live {
             news = live.drain();
+        }
+        let steps = self.welcome.as_ref().and_then(|w| w.running.as_ref());
+        for n in steps.map(signin::Handle::drain).unwrap_or_default() {
+            changed = true;
+            match n {
+                signin::News::Step(step) => {
+                    if let Step::Approve { link, .. } = &step
+                        && let Err(e) = tx.open_url(link)
+                    {
+                        tracing::warn!("sign-in page not opened: {e:?}");
+                    }
+                    if let Some(w) = &mut self.welcome {
+                        w.step = step;
+                    }
+                }
+                signin::News::Done(login, agents) => self.signed_in(*login, &agents),
+            }
         }
         for n in news {
             changed = true;
@@ -1226,15 +1269,72 @@ impl State {
             if name.is_empty() { "NAME" } else { &name }
         )
     }
-    /// For the person's own terminal. Starts with the server the CLI suggests as well.
-    pub fn connect_command(&self) -> String {
-        let typed = self.server.text.trim().trim_end_matches('/');
-        let url = match typed {
-            "" => SERVER.to_string(),
-            u if u.contains("://") => u.into(),
-            u => format!("https://{u}"),
+    /// The server to sign in to: the one just typed, else the one this window belongs to.
+    fn origin(&self) -> String {
+        let typed = self.server.text.trim();
+        let typed = (matches!(self.ov, Some(Overlay::Connect)) && !typed.is_empty())
+            .then(|| typed.to_owned());
+        typed
+            .or_else(|| self.welcome.as_ref().map(|w| w.origin.clone()))
+            .or_else(|| self.live.as_ref().map(|l| l.origin.clone()))
+            .unwrap_or_else(|| SERVER.into())
+    }
+    fn sign_in(&mut self) {
+        let origin = self.origin();
+        let returning = self.locked.is_some() || self.welcome.as_ref().is_some_and(|w| w.returning);
+        let running = signin::root(|k| std::env::var_os(k))
+            .ok_or_else(|| "This device has no home folder for Zack.".to_string())
+            .and_then(|root| {
+                let options = signin::Options {
+                    origin: origin.clone(),
+                    root,
+                    cli: signin::cli(),
+                    second: std::time::Duration::from_secs(1),
+                };
+                signin::start(options, crate::app::wake)
+            });
+        let (step, running) = match running {
+            Ok(h) => (Step::Asking, Some(h)),
+            Err(why) => (Step::Failed(why), None),
         };
-        format!("zack connect --url {url}")
+        self.ov = None;
+        self.welcome = Some(Welcome {
+            step,
+            problem: None,
+            returning,
+            origin,
+            running,
+        });
+    }
+    /// The browser approved. The workspace takes the place of whatever was on screen.
+    fn signed_in(&mut self, login: sync::Login, agents: &[signin::Agent]) {
+        let handle = match crate::app::open(login) {
+            Ok(handle) => handle,
+            Err(why) => {
+                if let Some(w) = &mut self.welcome {
+                    w.step = Step::Failed(why);
+                }
+                return;
+            }
+        };
+        let mut s = Self::live(handle);
+        (s.t, s.mini, s.ids) = (self.t, self.mini, self.ids);
+        s.prefs = self.prefs.take();
+        *self = s;
+        let names = |ok: bool| -> Vec<&str> {
+            let of = agents.iter().filter(|a| a.ok == ok);
+            of.map(|a| a.name.as_str()).collect()
+        };
+        let (good, bad) = (names(true), names(false));
+        if !bad.is_empty() {
+            let text = format!(
+                "{} needs a look. Run zack doctor in a terminal.",
+                bad.join(", ")
+            );
+            self.say(text, ToastAct::None);
+        } else if !good.is_empty() {
+            self.say(format!("Connected {}", good.join(", ")), ToastAct::None);
+        }
     }
     /// For an agent, which may not have the `zack` command yet.
     pub fn connect_prompt(&self) -> String {
@@ -2053,7 +2153,19 @@ impl State {
                 self.server.clear();
                 self.ov = Some(Overlay::Connect);
             }
-            Act::CopyConnect => self.say("Command copied", ToastAct::None),
+            Act::SignIn => self.sign_in(),
+            Act::SignInCancel => {
+                let closed = self.locked.is_some();
+                match &mut self.welcome {
+                    Some(w) if !closed => (w.step, w.running) = (Step::Ready, None),
+                    _ => self.welcome = None,
+                }
+            }
+            Act::Sample => {
+                let (t, prefs) = (self.t, self.prefs.take());
+                *self = Self::demo();
+                (self.t, self.prefs) = (t, prefs);
+            }
             Act::Retry(key) => {
                 if let Some(live) = &mut self.live {
                     live.retry(key);
@@ -2364,7 +2476,7 @@ impl State {
             )
         }));
         if self.demo {
-            v.push(c("Connect a workspace", &icons::PLUG, Act::Connect, ""));
+            v.push(c("Sign in", &icons::PLUG, Act::SignIn, ""));
         }
         v.push(c("Keyboard shortcuts", &icons::CMD, Act::Shortcuts, "?"));
         if self.live.is_none() {

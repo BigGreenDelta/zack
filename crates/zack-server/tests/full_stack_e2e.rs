@@ -294,7 +294,10 @@ impl Stack {
         })
         .await;
         assert!(status.success(), "{text}");
-        assert!(text.contains("MCP server answers"), "{text}");
+        assert!(
+            text.contains("Claude Code  connected") && !text.contains("does not start"),
+            "{text}"
+        );
         cli.profile = serde_json::from_slice(&fs::read(cli.profile_path()).unwrap()).unwrap();
         cli
     }
@@ -881,6 +884,133 @@ async fn the_desktop_replica_hydrates_and_follows() {
         .collect();
     let canary = CANARY.as_bytes();
     assert!(!bytes.windows(canary.len()).any(|w| w == canary));
+}
+
+/// The button on the first screen of the app: one approval in the browser, then the person is
+/// signed in and the agents on this computer are connected, each with a sign-in of their own.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn one_approval_opens_the_app_and_connects_the_agents() {
+    use zack_app::{signin, sync};
+    let stack = Stack::new().await;
+    let home = Temp::new();
+    fs::create_dir_all(home.0.join(".claude")).unwrap();
+    fs::create_dir_all(home.0.join(".codex")).unwrap();
+    let root = home.0.join("zack");
+    // The app starts the command with its own environment. This one replaces it, so that the
+    // command never sees the files of whoever runs the tests.
+    let cli = home.0.join("sealed-zack");
+    let script = format!(
+        "#!/bin/sh\nexec env -i PATH=/usr/bin:/bin HOME='{0}' ZACK_HOME='{1}' ZACK_TEST_HOME='{0}' '{2}' \"$@\"\n",
+        home.0.display(),
+        root.display(),
+        zack_binary().await.display()
+    );
+    fs::write(&cli, script).unwrap();
+    fs::set_permissions(&cli, fs::Permissions::from_mode(0o700)).unwrap();
+
+    let options = signin::Options {
+        origin: stack.origin.clone(),
+        root: root.clone(),
+        cli: Some(cli),
+        second: Duration::from_secs(1),
+    };
+    let handle = signin::start(options, || {}).unwrap();
+    let until = Instant::now() + Duration::from_secs(60);
+    let mut approved = 0;
+    let (login, agents) = 'done: loop {
+        for news in handle.drain() {
+            match news {
+                signin::News::Step(signin::Step::Approve { link, code }) => {
+                    let path = link.strip_prefix(&stack.origin).unwrap();
+                    assert!(path.ends_with(&code), "{link} {code}");
+                    stack.approve_connection(path).await;
+                    approved += 1;
+                }
+                signin::News::Step(signin::Step::Failed(why)) => panic!("{why}"),
+                signin::News::Step(_) => {}
+                signin::News::Done(login, agents) => break 'done (*login, agents),
+            }
+        }
+        assert!(Instant::now() < until, "the sign-in did not finish");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
+    assert_eq!(approved, 1);
+    let named: Vec<_> = agents.iter().map(|a| (&*a.name, &*a.text, a.ok)).collect();
+    assert_eq!(
+        named,
+        [
+            ("Claude Code", "connected", true),
+            ("Codex", "connected", true)
+        ]
+    );
+    let file = signin::file(&root);
+    let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
+    assert_eq!((mode(&file), mode(file.parent().unwrap())), (0o600, 0o700));
+    let agent = Cli {
+        home,
+        profile: Value::Null,
+    };
+    let profile: Value = serde_json::from_slice(&fs::read(agent.profile_path()).unwrap()).unwrap();
+    let person = login.profile.clone().unwrap();
+    assert_ne!(profile["actor_id"], person.actor_id.to_string());
+    assert_ne!(profile["connection_id"], person.connection_id.to_string());
+
+    // The agent suggests. Only the person decides.
+    let draft = json!({ "id": Id::new_v4(), "mode": "draft", "fields": { "title": "Rotate keys" },
+        "evidence": { "note": "Audit", "source_ref": format!("actor:{}", text(&profile["actor_id"])) } });
+    let draft = agent.run(&["op", "issue.create"], &draft.to_string()).await;
+    let draft: Value = serde_json::from_slice(&draft.stdout).unwrap();
+    let decision = json!({ "id": draft["data"]["id"], "expected": draft["data"]["rev"], "decision": "approve" });
+    let refused = agent
+        .run(&["op", "proposal.resolve"], &decision.to_string())
+        .await;
+    assert!(!refused.status.success(), "an agent decided");
+    let decide = async |token: &str| {
+        let key = login.key.clone().unwrap();
+        let path = "/api/v1/op/proposal.resolve";
+        let request = signed(
+            &stack.http,
+            &stack.origin,
+            &key,
+            path,
+            decision.to_string(),
+            token,
+        );
+        let request = request
+            .header(CONTENT_TYPE, JSON)
+            .header("idempotency-key", format!("person-{}", Id::new_v4()))
+            .bearer_auth(token);
+        stack.send(request).await
+    };
+
+    // The app renews its own token, and only when it is due.
+    let http = sync::http_client(&stack.origin).unwrap();
+    let read = || -> Value { serde_json::from_slice(&fs::read(&file).unwrap()).unwrap() };
+    // An access token names its second, so only the refresh token always differs.
+    let first = read()["refresh_token"].clone();
+    signin::renew(&http, &file, None).await;
+    signin::renew(&http, &file, Some("another token")).await;
+    assert_eq!(read()["refresh_token"], first);
+    signin::renew(&http, &file, Some(&login.token)).await;
+    let renewed = read();
+    assert!(renewed["refresh_token"] != first && renewed["refresh_token"] != "");
+    decide(text(&renewed["access_token"])).await.is(200);
+
+    // A sign-in that ended stays ended, and says so by having no token left to renew.
+    let revoke = form(&[("token", text(&renewed["refresh_token"]))]);
+    let key = login.key.clone().unwrap();
+    let token = text(&renewed["refresh_token"]);
+    let request = signed(
+        &stack.http,
+        &stack.origin,
+        &key,
+        "/oauth/revoke",
+        revoke,
+        token,
+    );
+    stack.send(request).await.is(200);
+    signin::renew(&http, &file, Some(text(&renewed["access_token"]))).await;
+    assert_eq!(read()["refresh_token"], "");
 }
 
 #[tokio::test]
