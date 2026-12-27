@@ -7,7 +7,7 @@ import { Button } from "../ui/Button";
 import { Input } from "../ui/Input";
 import { toast } from "../ui/Toast";
 
-/** The fade and sleep periods: a workspace setting only the owner sees, next to what they control. */
+/** The fade and sleep periods and what an agent may do a day: a workspace setting only the owner sees, next to what they control. */
 export function MemoryPeriods() {
   const me = useMe();
   return me.role === "owner" ? <PeriodsForm /> : null;
@@ -21,6 +21,8 @@ function PeriodsForm() {
   const [dormantDays, setDormantDays] = useState("14");
   const [pageDays, setPageDays] = useState("180");
   const [playbookDays, setPlaybookDays] = useState("90");
+  const [agentPages, setAgentPages] = useState("5");
+  const [agentChanges, setAgentChanges] = useState("10");
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
@@ -28,6 +30,8 @@ function PeriodsForm() {
     setDormantDays(String(data.projectDormantDays));
     setPageDays(String(data.pageVerifyDays));
     setPlaybookDays(String(data.playbookVerifyDays));
+    setAgentPages(String(data.agentMaxPagesPerDay));
+    setAgentChanges(String(data.agentMaxSuggestionsPerDay));
   }, [data]);
 
   if (!data) return null;
@@ -41,6 +45,8 @@ function PeriodsForm() {
         projectDormantDays: Math.max(1, Number(dormantDays) || 14),
         pageVerifyDays: Math.max(7, Number(pageDays) || 180),
         playbookVerifyDays: Math.max(7, Number(playbookDays) || 90),
+        agentMaxPagesPerDay: Math.max(1, Number(agentPages) || 5),
+        agentMaxSuggestionsPerDay: Math.max(1, Number(agentChanges) || 10),
       });
       void client.invalidateQueries({ queryKey: opKey("doc.settings") });
       toast(t("webWiki.gedaechtnisEinstellungenGespeichert"));
@@ -98,6 +104,28 @@ function PeriodsForm() {
             max={365}
             value={playbookDays}
             onChange={(e) => setPlaybookDays(e.target.value)}
+          />
+        </div>
+        <div className="flex flex-col gap-1 text-[12.5px] text-text-2">
+          <label htmlFor="mem-agent-pages">{t("agentLimits.pages")}</label>
+          <Input
+            id="mem-agent-pages"
+            type="number"
+            min={1}
+            max={100}
+            value={agentPages}
+            onChange={(e) => setAgentPages(e.target.value)}
+          />
+        </div>
+        <div className="flex flex-col gap-1 text-[12.5px] text-text-2">
+          <label htmlFor="mem-agent-changes">{t("agentLimits.changes")}</label>
+          <Input
+            id="mem-agent-changes"
+            type="number"
+            min={1}
+            max={200}
+            value={agentChanges}
+            onChange={(e) => setAgentChanges(e.target.value)}
           />
         </div>
         <div className="col-span-2 flex justify-end">

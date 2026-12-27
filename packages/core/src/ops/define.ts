@@ -28,6 +28,8 @@ export type OpContext = {
   distributionVersion?: string;
   cliVersion?: string;
   now: Date;
+  /** Ours: the server files a saved text; its new pages follow the person's choice. */
+  filing?: true;
   clock?: () => Date;
   /** Set for reads: waits without holding the read's transaction open. */
   pause?: <T>(wait: () => Promise<T>) => Promise<T>;

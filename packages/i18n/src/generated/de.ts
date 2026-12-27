@@ -2,6 +2,8 @@
 import type { Helpers } from "../runtime.ts";
 
 export const de = (h: Helpers) => ({
+  "agentLimits.changes": "Änderungen je Agent und Tag",
+  "agentLimits.pages": "Neue Seiten je Agent und Tag",
   "agentRules.budgetHint": "Monatsbudget und Modelle für Zacks eigene Auswertungen.",
   "agentRules.changedEmpty": "Die Regeln wurden entfernt.",
   "agentRules.changedHint": "Dieser Text wurde gespeichert, nachdem du angefangen hast zu schreiben. Wenn du deinen speicherst, ersetzt er diesen.",
@@ -1140,6 +1142,15 @@ Unter Windows oder ohne Shell lies ${p.origin}/setup.md. Frag nie nach einem Pas
   "runner.takeover": "Sichere die offenen Änderungen auf dem verlorenen Branch und stelle ihn im Repository des neuen Runners bereit.",
   "runner.unreadable": "Die Sitzungsdatei ist nicht lesbar.",
   "runner.waitingEnded": "T3 bestätigt, dass der wartende Lauf beendet ist.",
+  "saved.empty": "Noch keine gespeicherten Chats.",
+  "saved.failed": "Nicht fertig geworden",
+  "saved.missing": "Diesen gespeicherten Chat gibt es nicht, oder du darfst ihn nicht sehen.",
+  "saved.noPages": "Daraus ging nichts in eine Seite.",
+  "saved.pages": "Eingeflossen in",
+  "saved.sorted": "Einsortiert",
+  "saved.sorting": "Wird einsortiert",
+  "saved.title": "Gespeichert",
+  "saved.waiting": "Wartet",
   "serverAgentLabels.analysing": "Werte aus",
   "serverAgentLabels.asDraft": (p: { title: string | number }) => `${p.title} · als Vorschlag`,
   "serverAgentLabels.awaitingClick": (p: { title: string | number }) => `${p.title} · wartet auf Klick`,

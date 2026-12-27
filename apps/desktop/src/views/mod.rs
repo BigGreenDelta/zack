@@ -45,6 +45,7 @@ mod time_grid;
 mod time_admin;
 mod wiki_editor;
 mod wiki_memory;
+mod wiki_saved;
 mod update;
 mod frame;
 mod desks;
@@ -658,6 +659,8 @@ pub const SCENES: &[(&str, fn(&mut State))] = &[
     ("wiki-archive-view", wiki::scenes::archive),
     ("wiki-archived", wiki::scenes::archived),
     ("wiki-import-view", wiki::scenes::import),
+    ("wiki-saved", wiki::scenes::saved),
+    ("wiki-saved-chat", wiki::scenes::saved_chat),
     ("zeit-day", time::scene_day),
     ("zeit-week", time::scene_week),
     ("zeit-calendar", time::scene_calendar),

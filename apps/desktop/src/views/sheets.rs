@@ -244,6 +244,8 @@ pub enum Entry {
     Task(u32, String, Status),
     Project(String, String),
     Doc(String, String),
+    /// Ours: a saved chat by its id.
+    Saved(String, String),
     /// A person by handle and name, with the open-task count `search` gave.
     Person(String, String, Option<u32>),
     Context(u32, &'static str, crate::shell::TaskCommand),
@@ -502,6 +504,9 @@ pub fn palette_entries(state: &State) -> Vec<Entry> {
     entries.extend(tasks.into_iter().take(10).map(|(n, t, s)| Entry::Task(n, t, s)));
     entries.extend(projects.into_iter().take(5).map(|(s, n)| Entry::Project(s, n)));
     entries.extend(docs.into_iter().take(5).map(|(s, t)| Entry::Doc(s, t)));
+    if let Some(hits) = found.filter(|_| state.area_on("wiki")) {
+        entries.extend(hits.saved.iter().take(5).map(|chat| Entry::Saved(chat.id.clone(), chat.title.clone())));
+    }
     entries.extend(ideas.into_iter().take(5).filter(|_| state.ideas_on()).map(|(n, t, s)| Entry::Idea(n, t, s)));
     if let Some((_, hits)) = palette.hits.as_ref().filter(|(q, _)| q.to_lowercase() == query && state.area_on("asse")) {
         entries.extend(hits.assets.iter().take(5).map(|a| Entry::Asset(a.id.clone(), a.title.clone())));
@@ -568,6 +573,10 @@ pub fn run_palette(state: &mut State, index: usize, tx: &mut Tx) {
             state.close_overlays(tx);
             state.open_doc(&slug, tx);
         }
+        Entry::Saved(id, _) => {
+            state.close_overlays(tx);
+            state.open_saved(&id, tx);
+        }
         Entry::Context(num, _, action) => state.run_task_command(num, action, tx),
         Entry::Layout(key, _) => state.alle_view(key, tx),
         Entry::Idea(num, ..) => state.open_idea(num, tx),
@@ -597,6 +606,7 @@ pub fn palette(state: &State, palette: &Palette, look: Look, width: f32) -> El {
             Entry::Task(..) => messages::desktop_palette_tasks(),
             Entry::Project(..) => messages::nav_projects(),
             Entry::Doc(..) => messages::nav_wiki(),
+            Entry::Saved(..) => messages::saved_title(),
             Entry::Idea(..) => messages::nav_ideas(),
             Entry::Asset(..) | Entry::Win(..) => messages::nav_aces(),
         };
@@ -640,6 +650,7 @@ pub fn palette(state: &State, palette: &Palette, look: Look, width: f32) -> El {
                 (el().size(15.0, 15.0).center().child(bead(hue, 7.0)), name.clone(), None)
             }
             Entry::Doc(_, title) => (icon(&icons::WIKI, 15.0, text_2()), title.clone(), None),
+            Entry::Saved(_, title) => (icon(&icons::TRANSCRIPT, 15.0, text_2()), title.clone(), None),
             Entry::Context(_, title, _) => (icon(&icons::CHECK, 15.0, text_2()), (*title).into(), None),
             Entry::Layout(_, title) => (icon(&icons::ALL, 15.0, text_2()), (*title).into(), None),
             Entry::Asset(_, title) => (icon(&icons::ASSE, 15.0, text_2()), title.clone(), None),

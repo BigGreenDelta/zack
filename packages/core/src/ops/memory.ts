@@ -2366,6 +2366,8 @@ async function applyMemoryImport(ctx: RunContext, input: ImportInput) {
     }
   >();
   const seenFacts = new Set<string>();
+  // Ours: pages published at once, each noted with its first fact.
+  const published = new Set<string>();
 
   const target = async (spec: {
     doc?: string;
@@ -2403,9 +2405,10 @@ async function applyMemoryImport(ctx: RunContext, input: ImportInput) {
           importId: batch.id,
         },
         settings,
-        { draft: true },
+        { draft: !ctx.filing },
       );
-      stats.draftPages++;
+      if (doc.draft) stats.draftPages++;
+      else published.add(doc.id);
       if (candidates.length)
         pages.set(doc.slug, {
           slug: doc.slug,
@@ -2461,7 +2464,8 @@ async function applyMemoryImport(ctx: RunContext, input: ImportInput) {
       confidence: item.confidence,
       // On a page that exists it counts at once, as with doc.remember. A page
       // this batch made is a draft: its facts wait with it.
-      reviewState: doc.importId === batch.id ? "pending" : "accepted",
+      reviewState:
+        doc.draft && doc.importId === batch.id ? "pending" : "accepted",
       importId: batch.id,
       actorId: ctx.actor.id,
     });
@@ -2474,6 +2478,8 @@ async function applyMemoryImport(ctx: RunContext, input: ImportInput) {
     };
     page.entries++;
     pages.set(doc.slug, page);
+    if (published.delete(doc.id))
+      await recordNewPage(ctx, doc, item.source, item.quote);
   }
 
   for (const proposal of input.standSuggestions) {
@@ -2639,6 +2645,8 @@ const docImport = defineOp({
     const result = await applyMemoryImport(ctx, batch);
     const event = await ctx.audit.flush(
       `Imported knowledge batch "${input.label}".`,
+      undefined,
+      { entity: "memory_import", id: result.importId },
     );
     if (event)
       await ctx.db

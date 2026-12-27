@@ -324,7 +324,15 @@ async function fileRow(
     return;
   }
   const { source, project } = found;
-  const ctx: OpContext = { db, actor, via: "cli", now, bus, deferred };
+  const ctx: OpContext = {
+    db,
+    actor,
+    via: "cli",
+    now,
+    bus,
+    deferred,
+    filing: true,
+  };
   const home = await homeOf(db, holder, source.projectId);
   // Pages may have moved since the text was read.
   const facts = await readFor(db, holder, async (tx) => {

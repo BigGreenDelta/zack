@@ -600,6 +600,8 @@ fn rows(state: &State) -> El {
         return list.child(label(messages::desktop_wiki_loading(), META, text_3()).pl(10.0));
     }
 
+    list = list.children(super::wiki_saved::entry(state));
+
     // Angeheftet section at top of Seitenbaum (when any pages are pinned).
     let pinned = state.wiki.pinned_docs();
     if !pinned.is_empty() {
@@ -2161,6 +2163,18 @@ pub mod scenes {
         let mut tx = Tx::default();
         state.show(Screen::Wiki, &mut tx);
         state.memory_show(crate::wiki::memory::View::Import, &mut tx);
+    }
+
+    pub fn saved(state: &mut State) {
+        let mut tx = Tx::default();
+        state.show(Screen::Wiki, &mut tx);
+        state.memory_show(crate::wiki::memory::View::Saved, &mut tx);
+    }
+
+    pub fn saved_chat(state: &mut State) {
+        saved(state);
+        let id = state.wiki.views.saved.rows.as_ref().and_then(|rows| rows.last()).map(|row| row.id.clone());
+        state.open_saved(&id.unwrap_or_default(), &mut Tx::default());
     }
 }
 

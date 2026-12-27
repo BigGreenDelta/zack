@@ -1,4 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Link } from "@tanstack/react-router";
 import { type PlainKey, useT } from "../i18n";
 import { errorText, op } from "../lib/api";
 import { Button } from "../ui/Button";
@@ -103,7 +104,18 @@ export function ChoreActivity({
             <span className="text-text">
               {row.count > 1 && <span className="tabular">{row.count} × </span>}
               {jobLabelKey[row.job] ? t(jobLabelKey[row.job]) : row.job}
-              {row.source && <>: {row.source.title}</>}
+              {row.source && (
+                <>
+                  :{" "}
+                  <Link
+                    to="/wiki/saved/$id"
+                    params={{ id: row.source.id }}
+                    className="underline decoration-line-strong underline-offset-[3px] outline-none hover-fine:decoration-current focus-visible:outline-solid"
+                  >
+                    {row.source.title}
+                  </Link>
+                </>
+              )}
               {row.urgent && (
                 <span className="text-bernstein">
                   {" "}

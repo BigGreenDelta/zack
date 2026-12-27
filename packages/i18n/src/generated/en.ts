@@ -2,6 +2,8 @@
 import type { Helpers } from "../runtime.ts";
 
 export const en = (h: Helpers) => ({
+  "agentLimits.changes": "Changes per agent and day",
+  "agentLimits.pages": "New pages per agent and day",
   "agentRules.budgetHint": "Monthly budget and models of Zack’s own analyses.",
   "agentRules.changedEmpty": "The rules were removed.",
   "agentRules.changedHint": "This text was saved after you started writing. If you save yours, it replaces this one.",
@@ -1140,6 +1142,15 @@ On Windows or without a shell, read ${p.origin}/setup.md. Never ask me for a pas
   "runner.takeover": "Save the pending changes on the lost branch and make the branch available in the new runner’s repository.",
   "runner.unreadable": "The session file cannot be read.",
   "runner.waitingEnded": "T3 confirmed that the waiting run ended.",
+  "saved.empty": "No saved chats yet.",
+  "saved.failed": "Could not finish",
+  "saved.missing": "This saved chat does not exist, or you may not see it.",
+  "saved.noPages": "Nothing from it went into a page.",
+  "saved.pages": "Went into",
+  "saved.sorted": "Sorted",
+  "saved.sorting": "Being sorted",
+  "saved.title": "Saved",
+  "saved.waiting": "Waiting",
   "serverAgentLabels.analysing": "Analysing",
   "serverAgentLabels.asDraft": (p: { title: string | number }) => `${p.title} · as a proposal`,
   "serverAgentLabels.awaitingClick": (p: { title: string | number }) => `${p.title} · waiting for a click`,

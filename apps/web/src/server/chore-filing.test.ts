@@ -212,6 +212,51 @@ it("files an urgent chat before an older one, each fact with its source", async 
   expect(await database.db.select().from(s.task)).toEqual([]);
 });
 
+it("publishes new pages when the person chose that, each with one undo", async () => {
+  const profile = { description: "", tags: [], allowed: [] };
+  await database.db
+    .update(s.actor)
+    .set({ capabilityProfile: { ...profile, newPages: "publish" } })
+    .where(eq(s.actor.id, ada.id));
+  const { id } = await save("Glazes", "Clay is grey. Wax is white. Hot.");
+  const facts = [
+    fact("Clay is grey.", { page: null, newPage: "Clay" }),
+    fact("Wax is white.", { page: null, newPage: "Wax" }),
+    fact("Hot."),
+    fact("Clay is grey. Wax", { page: null, newPage: "Clay" }),
+  ];
+  await answer(bob, await next(bob), facts);
+  expect(
+    (await entries(id)).map(({ page, draft, state }) => [page, draft, state]),
+  ).toEqual([
+    ["Clay", false, "accepted"],
+    ["Clay", false, "accepted"],
+    ["Kiln", false, "accepted"],
+    ["Wax", false, "accepted"],
+  ]);
+  const cards = (await callOp(ctx(ada), "inbox.list", {})).filter(
+    (card) => card.kind === "doc_change",
+  );
+  expect(cards.map((card) => card.meta?.doc).sort()).toEqual(["clay", "wax"]);
+  const undo = (event: unknown) =>
+    callOp(ctx(ada), "history.revert", { id: String(event) });
+  await undo(cards.find((card) => card.meta?.doc === "clay")?.meta?.eventId);
+  const open = async () =>
+    (await callOp(ctx(ada), "doc.list", {})).map((doc) => doc.slug).sort();
+  expect(await open()).toEqual(["kiln", "wax"]);
+  // The whole batch still goes back at once.
+  const [batch] = await callOp(ctx(ada), "doc.import_list", {});
+  await undo(batch.eventId);
+  expect(await open()).toEqual(["kiln"]);
+
+  // An agent's own import stays a draft.
+  const own = await callOp(ctx(bob), "doc.import", {
+    label: "Own",
+    items: [{ title: "Ash", text: "Ash is old.", source: "Phone call" }],
+  });
+  expect(own.pages).toMatchObject([{ slug: "ash", draft: true }]);
+});
+
 it("reads a long chat in parts, once each, and lets nothing cut in", async () => {
   const line = (n: number) => `Batch ${n} came out well.\n`;
   const text = Array.from({ length: 6000 }, (_, n) => line(n)).join("");

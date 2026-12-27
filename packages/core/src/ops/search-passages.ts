@@ -1,5 +1,6 @@
 import { and, desc, eq, isNull, ne, type SQL, sql } from "drizzle-orm";
 import type { AnyPgColumn, PgTable } from "drizzle-orm/pg-core";
+import { savedChats } from "../chores/saved.ts";
 import { resultRows } from "../db/index.ts";
 import * as s from "../db/schema.ts";
 import { sourceVisible } from "../meetings/visibility.ts";
@@ -43,6 +44,9 @@ export type Passage = {
   ref?: string;
   open: string;
 };
+
+/** A saved chat that says every word of the query. */
+type Chat = { id: string; title: string; at: string };
 
 type Text = Omit<Passage, "passage" | "date"> & {
   text: string | null;
@@ -120,9 +124,9 @@ export async function searchPassages(
     includeArchived?: boolean;
     wiki: boolean;
   },
-): Promise<Passage[]> {
+): Promise<{ passages: Passage[]; chats: Chat[] }> {
   const terms = await passageTerms(ctx, input.query);
-  if (!terms.length) return [];
+  if (!terms.length) return { passages: [], chats: [] };
   const vis = memoryVisibility(ctx.actor);
   // A meeting's content stays with its owner (and the owner's agents) until
   // it is shared: its source, and anything that points at that source.
@@ -373,10 +377,18 @@ export async function searchPassages(
         : [];
     },
   );
+  // Ours: a page comes before the chat it was filed from when both say as much.
+  const saved = await savedChats(
+    ctx.db,
+    sources.map(({ id }) => id),
+  );
+  const chat = new Set([...saved.keys()].map((id) => `source:${id}`));
+  const isChat = ({ ref = "" }) => Number(chat.has(ref));
   // For equal coverage prefer accepted decisions and corrections, then recency.
   found.sort(
     (a, b) =>
       b.score - a.score ||
+      isChat(a) - isChat(b) ||
       b.decision - a.decision ||
       b.time - a.time ||
       a.order - b.order,
@@ -396,5 +408,14 @@ export async function searchPassages(
     result.push(hit);
     if (result.length === passageLimit) break;
   }
-  return result;
+  const chats = sources.flatMap(({ id, title, text, occurredAt }) => {
+    if (!saved.has(id)) return [];
+    const said = fold(`${title} ${text}`);
+    const all = terms.every(
+      ({ word, lexeme }) =>
+        said.includes(fold(word)) || said.includes(fold(lexeme)),
+    );
+    return all ? [{ id, title, at: occurredAt }] : [];
+  });
+  return { passages: result, chats: chats.slice(0, passageLimit) };
 }

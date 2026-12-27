@@ -77,6 +77,7 @@ import { Route as ApiV1StreamRouteImport } from './routes/api/v1/stream'
 import { Route as ApiV1TypesDotdDottsRouteImport } from './routes/api/v1/types[.]d[.]ts'
 import { Route as SkillsTeamSplatRouteImport } from './routes/skills.team.$'
 import { Route as SkillsZackSplatRouteImport } from './routes/skills.zack.$'
+import { Route as AppWikiSavedIdRouteImport } from './routes/_app/wiki.saved.$id'
 import { Route as ApiV1ChoresSplatRouteImport } from './routes/api/v1/chores.$'
 import { Route as ApiV1CrmSplatRouteImport } from './routes/api/v1/crm.$'
 import { Route as ApiV1FilesIdRouteImport } from './routes/api/v1/files/$id'
@@ -428,6 +429,11 @@ const SkillsZackSplatRoute = SkillsZackSplatRouteImport.update({
   path: '/skills/zack/$',
   getParentRoute: () => rootRouteImport,
 } as any)
+const AppWikiSavedIdRoute = AppWikiSavedIdRouteImport.update({
+  id: '/wiki/saved/$id',
+  path: '/wiki/saved/$id',
+  getParentRoute: () => AppRoute,
+} as any)
 const ApiV1ChoresSplatRoute = ApiV1ChoresSplatRouteImport.update({
   id: '/api/v1/chores/$',
   path: '/api/v1/chores/$',
@@ -527,6 +533,7 @@ export interface FileRoutesByFullPath {
   '/meetings/': typeof AppMeetingsIndexRoute
   '/projekte/': typeof AppProjekteIndexRoute
   '/wiki/': typeof AppWikiIndexRoute
+  '/wiki/saved/$id': typeof AppWikiSavedIdRoute
   '/api/v1/chores/$': typeof ApiV1ChoresSplatRoute
   '/api/v1/crm/$': typeof ApiV1CrmSplatRoute
   '/api/v1/files/$id': typeof ApiV1FilesIdRoute
@@ -602,6 +609,7 @@ export interface FileRoutesByTo {
   '/meetings': typeof AppMeetingsIndexRoute
   '/projekte': typeof AppProjekteIndexRoute
   '/wiki': typeof AppWikiIndexRoute
+  '/wiki/saved/$id': typeof AppWikiSavedIdRoute
   '/api/v1/chores/$': typeof ApiV1ChoresSplatRoute
   '/api/v1/crm/$': typeof ApiV1CrmSplatRoute
   '/api/v1/files/$id': typeof ApiV1FilesIdRoute
@@ -679,6 +687,7 @@ export interface FileRoutesById {
   '/_app/meetings/': typeof AppMeetingsIndexRoute
   '/_app/projekte/': typeof AppProjekteIndexRoute
   '/_app/wiki/': typeof AppWikiIndexRoute
+  '/_app/wiki/saved/$id': typeof AppWikiSavedIdRoute
   '/api/v1/chores/$': typeof ApiV1ChoresSplatRoute
   '/api/v1/crm/$': typeof ApiV1CrmSplatRoute
   '/api/v1/files/$id': typeof ApiV1FilesIdRoute
@@ -756,6 +765,7 @@ export interface FileRouteTypes {
     | '/meetings/'
     | '/projekte/'
     | '/wiki/'
+    | '/wiki/saved/$id'
     | '/api/v1/chores/$'
     | '/api/v1/crm/$'
     | '/api/v1/files/$id'
@@ -831,6 +841,7 @@ export interface FileRouteTypes {
     | '/meetings'
     | '/projekte'
     | '/wiki'
+    | '/wiki/saved/$id'
     | '/api/v1/chores/$'
     | '/api/v1/crm/$'
     | '/api/v1/files/$id'
@@ -907,6 +918,7 @@ export interface FileRouteTypes {
     | '/_app/meetings/'
     | '/_app/projekte/'
     | '/_app/wiki/'
+    | '/_app/wiki/saved/$id'
     | '/api/v1/chores/$'
     | '/api/v1/crm/$'
     | '/api/v1/files/$id'
@@ -1440,6 +1452,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof SkillsZackSplatRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/_app/wiki/saved/$id': {
+      id: '/_app/wiki/saved/$id'
+      path: '/wiki/saved/$id'
+      fullPath: '/wiki/saved/$id'
+      preLoaderRoute: typeof AppWikiSavedIdRouteImport
+      parentRoute: typeof AppRoute
+    }
     '/api/v1/chores/$': {
       id: '/api/v1/chores/$'
       path: '/api/v1/chores/$'
@@ -1510,6 +1529,7 @@ interface AppRouteChildren {
   AppMeetingsIndexRoute: typeof AppMeetingsIndexRoute
   AppProjekteIndexRoute: typeof AppProjekteIndexRoute
   AppWikiIndexRoute: typeof AppWikiIndexRoute
+  AppWikiSavedIdRoute: typeof AppWikiSavedIdRoute
 }
 
 const AppRouteChildren: AppRouteChildren = {
@@ -1537,6 +1557,7 @@ const AppRouteChildren: AppRouteChildren = {
   AppMeetingsIndexRoute: AppMeetingsIndexRoute,
   AppProjekteIndexRoute: AppProjekteIndexRoute,
   AppWikiIndexRoute: AppWikiIndexRoute,
+  AppWikiSavedIdRoute: AppWikiSavedIdRoute,
 }
 
 const AppRouteWithChildren = AppRoute._addFileChildren(AppRouteChildren)
