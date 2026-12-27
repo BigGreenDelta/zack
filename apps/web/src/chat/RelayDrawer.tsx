@@ -1,4 +1,5 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useNavigate } from "@tanstack/react-router";
 import { fieldLimits } from "@zack/core/text-limits";
 import {
   type FormEvent,
@@ -14,6 +15,7 @@ import {
 import { useLanguage } from "../i18n";
 import { useOpenTask } from "../shell/shell-state";
 import { useTaskKeyLookup } from "../tasks/key-index";
+import { taskAddress } from "../tasks/task-link";
 import { Avatar } from "../ui/Avatar";
 import { Button } from "../ui/Button";
 import { cx } from "../ui/cx";
@@ -140,20 +142,33 @@ function dayLabel(iso: string, language: string) {
 /** Z-12 in a message is a small pill that opens the task. */
 function Body({ text }: { text: string }) {
   const openTask = useOpenTask();
+  const navigate = useNavigate();
+  const keyFor = useTaskKeyLookup(/\bZ-\d/i.test(text));
   const parts: ReactNode[] = [];
   let last = 0;
-  for (const match of text.matchAll(/\bZ-(\d{1,9})\b/g)) {
+  for (const match of text.matchAll(
+    /\b(?:Z|[A-Z][A-Z0-9]{1,9})-\d{1,10}\b/gi,
+  )) {
     const at = match.index ?? 0;
     if (at > last) parts.push(text.slice(last, at));
-    const num = Number(match[1]);
+    const num = taskAddress(match[0]);
+    if (!num) {
+      parts.push(match[0]);
+      last = at + match[0].length;
+      continue;
+    }
     parts.push(
       <button
         key={`${at}-${num}`}
         type="button"
-        onClick={() => openTask(num)}
+        onClick={() =>
+          typeof num === "number"
+            ? openTask(num)
+            : void navigate({ to: "/alle/$ref", params: { ref: num } })
+        }
         className="press mx-px inline-flex h-[1.45em] items-center rounded-full bg-strom/14 px-1.5 align-[0.06em] font-mono text-[0.86em] font-medium text-strom-ink shadow-[inset_0_0_0_1px_color-mix(in_oklab,var(--color-strom)_32%,transparent)] outline-none transition-[background-color,transform] duration-150 ease-out hover-fine:bg-strom/24 focus-visible:outline-solid"
       >
-        {match[0]}
+        {typeof num === "number" ? keyFor(num) : match[0]}
       </button>,
     );
     last = at + match[0].length;

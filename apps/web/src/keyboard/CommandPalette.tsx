@@ -193,8 +193,8 @@ export function Palette({ close }: { close: () => void }) {
   const openTask = useOpenTask();
   const actions = useTaskActions();
   const { t: openTaskNum } = useSearch({ strict: false });
-  const panelNum = openTaskNum ?? taskPageNumber(pathname);
-  const panelTask = useTask(panelNum).data;
+  const panelTask = useTask(openTaskNum ?? taskPageNumber(pathname)).data;
+  const panelNum = openTaskNum ?? panelTask?.num;
   const recents = useRecents(me.handle);
 
   const keyFor = useTaskKeyLookup(recents.some((item) => item.kind === "task"));

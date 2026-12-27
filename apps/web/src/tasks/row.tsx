@@ -1,4 +1,3 @@
-import { useLocation } from "@tanstack/react-router";
 import { type ReactNode, useState } from "react";
 import { useLanguage, useT } from "../i18n";
 import { useAreaOn } from "../shell/areas";
@@ -16,6 +15,7 @@ import {
   isoDate,
   type Project,
   type TaskCard,
+  taskId,
 } from "./model";
 import { RowMenuContext } from "./TaskRowMenu";
 import { useListSelection } from "./useTaskSelection";
@@ -135,9 +135,6 @@ export function useRow({
     !!task.dueOn &&
     expiring === null &&
     (overdue || dueIsToday || task.status === "backlog");
-  const search = useLocation({ select: (location) => location.searchStr });
-  const params = new URLSearchParams(search);
-  params.set("t", String(task.num));
   const [menu, setMenu] = useState<"menu" | "sheet" | null>(null);
   const canSwipe = !draft && !done && task.status !== "trash";
   const swipe = useSwipe(
@@ -179,7 +176,7 @@ export function useRow({
       task.status !== "trash"
         ? dueWord(task.plannedOn, undefined, language)
         : null,
-    href: `?${params}`,
+    href: `/tasks/${taskId(task)}`,
     menu,
     setMenu,
     multi,

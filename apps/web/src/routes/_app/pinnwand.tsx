@@ -196,7 +196,7 @@ function Card({
         </span>
       </p>
       <a
-        href={`?t=${task.num}`}
+        href={`/tasks/${taskId(task)}`}
         draggable={false}
         data-row-open
         onClick={(e) => {

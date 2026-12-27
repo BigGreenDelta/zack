@@ -1,10 +1,11 @@
 import { useQueryClient } from "@tanstack/react-query";
-import { Link } from "@tanstack/react-router";
+import { Link, useNavigate } from "@tanstack/react-router";
 import { useState } from "react";
 import { type PlainKey, type Translate, useFormat, useT } from "../i18n";
 import { errorText, op, opKey } from "../lib/api";
 import { shellQueries } from "../shell/data";
 import { useOpenTask } from "../shell/shell-state";
+import { taskAddress } from "../tasks/task-link";
 import { Button } from "../ui/Button";
 import { Chip } from "../ui/Chip";
 import { IconCheck, IconWiki } from "../ui/icons";
@@ -97,6 +98,12 @@ export function DigestBody({ item }: { item: InboxItem }) {
   const format = useFormat();
   const client = useQueryClient();
   const openTask = useOpenTask();
+  const navigate = useNavigate();
+  const openRef = (ref: string) => {
+    const id = taskAddress(ref);
+    if (typeof id === "number") openTask(id);
+    else if (id) void navigate({ to: "/alle/$ref", params: { ref: id } });
+  };
   const [busyId, setBusyId] = useState<string | null>(null);
   const [doneIds, setDoneIds] = useState<Record<string, string>>({});
 
@@ -188,9 +195,7 @@ export function DigestBody({ item }: { item: InboxItem }) {
                     ) : line.kind === "task_duplicates" ? (
                       <button
                         type="button"
-                        onClick={() =>
-                          openTask(Number(line.ref.replace(/^Z-/, "")))
-                        }
+                        onClick={() => openRef(line.ref)}
                         className="text-left hover-fine:underline pointer-coarse:min-h-10"
                       >
                         {line.label}

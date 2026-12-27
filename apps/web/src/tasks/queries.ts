@@ -23,12 +23,13 @@ export const doneTodayQuery = opQuery("task.list", {
 
 export const trashFilter: TaskFilter = { statuses: ["trash"], limit: 200 };
 
-export const taskQuery = (num: number) => opQuery("task.get", { id: num });
+export const taskQuery = (num: number | string) =>
+  opQuery("task.get", { id: num });
 
-export function useTask(num: number | undefined) {
+export function useTask(num: number | string | undefined) {
   return useQuery({
     ...taskQuery(num ?? 0),
-    enabled: num !== undefined && num > 0,
+    enabled: typeof num === "string" || (num !== undefined && num > 0),
   });
 }
 

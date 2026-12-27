@@ -115,7 +115,7 @@ function usePanelEditor(
           link(
             t("webWiki.tasksGroup"),
             `${taskId(d)} ${d.title}`,
-            `/?t=${d.num}`,
+            `/tasks/${taskId(d)}`,
           ),
         ),
         ...(hits?.projects ?? []).map((d) =>

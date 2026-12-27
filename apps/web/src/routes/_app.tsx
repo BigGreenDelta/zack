@@ -16,6 +16,7 @@ import { AppShell } from "../shell/AppShell";
 import { areasQuery, placeArea, usePlaceVisible } from "../shell/areas";
 import { shellQueries, useMe } from "../shell/data";
 import { taskQuery } from "../tasks/queries";
+import { taskAddress } from "../tasks/task-link";
 import { openRequestsQuery, openWorkQuery } from "../team/use-desks";
 
 type AppSearch = { t?: number; settings?: true | SettingsSection };
@@ -39,6 +40,15 @@ export const Route = createFileRoute("/_app")({
         ...shellQueries.me,
         staleTime: Infinity,
       });
+      const address = taskAddress(
+        new URLSearchParams(location.searchStr).get("t") ?? "",
+      );
+      if (typeof address === "string")
+        throw redirect({
+          to: "/alle/$ref",
+          params: { ref: address },
+          replace: true,
+        });
       const area = placeArea(location.pathname);
       const areas = await context.queryClient.query(areasQuery);
       if (area && areas.some((item) => item.id === area && !item.enabled))

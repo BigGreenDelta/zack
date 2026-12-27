@@ -373,7 +373,7 @@ function DocView({
             `task-${task.num}`,
             t("webWiki.tasksGroup"),
             `${taskId(task)} ${task.title}`,
-            `/?t=${task.num}`,
+            `/tasks/${taskId(task)}`,
             "☐",
           ),
         );
