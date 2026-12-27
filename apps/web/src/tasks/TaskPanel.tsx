@@ -15,7 +15,7 @@ import { useRights } from "../groups/rights";
 import { slot, useLanguage, useT } from "../i18n";
 import { RequestLog } from "../inbox/RequestCards";
 import { useShortcut } from "../keyboard/registry";
-import { ApiError, errorText } from "../lib/api";
+import { errorText } from "../lib/api";
 import StaticText from "../markdown/StaticText";
 import { useAreaOn } from "../shell/areas";
 import { useActors, useMe, useProjects } from "../shell/data";
@@ -83,7 +83,7 @@ import { Links } from "./panel/Links";
 import { hasStand, TaskStand } from "./panel/Stand";
 import { TaskTags } from "./panel/Tags";
 import { type FieldKind, PickerCommand, useApplyField } from "./pickers";
-import { useTask } from "./queries";
+import { taskGone, useTask } from "./queries";
 import {
   DisplayControl,
   FullPage,
@@ -103,7 +103,8 @@ export function PanelBody({ num }: { num: number }) {
   const language = useLanguage();
   const { data: task, error } = useTask(num);
   const { mayEdit } = useRights();
-  if (!task)
+  const gone = taskGone(error);
+  if (!task || gone)
     return (
       <>
         <PanelHeader num={num} />
@@ -123,10 +124,7 @@ export function PanelBody({ num }: { num: number }) {
         )}
         {error && (
           <p className="px-5 py-10 text-center text-body text-text-2">
-            {error instanceof ApiError &&
-            (error.code === "not_found" || error.code === "forbidden")
-              ? t("webTasks.taskNotFound")
-              : errorText(error, language)}
+            {gone ? t("webTasks.taskNotFound") : errorText(error, language)}
           </p>
         )}
       </>
