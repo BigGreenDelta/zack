@@ -16,6 +16,7 @@ import {
 } from "@zack/core";
 import { and, eq, isNull } from "drizzle-orm";
 
+import { deleteExpiredLineFiles } from "../../../../packages/core/src/line-files";
 import { webMailer } from "./mail.server";
 import { workNotifier } from "./runner-delivery.server";
 import { slackConfig } from "./slack/config";
@@ -115,6 +116,9 @@ function createRuntime() {
         );
     };
     const tick = () => {
+      void deleteExpiredLineFiles(db, new Date()).catch(() =>
+        console.error("Could not delete expired line files."),
+      );
       void sweep().catch(() => console.error("Zack sweep failed."));
       void meetingTick({ db, bus, now: new Date() }).catch(() =>
         console.error("Zack meeting sync failed."),

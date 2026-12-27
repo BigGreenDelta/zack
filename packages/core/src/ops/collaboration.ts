@@ -1059,6 +1059,8 @@ const inboxClear = defineOp({
         ? item
         : ctx.audit.update("inbox_item", item, { snoozedUntil });
     }
+    if (item.action === "chore-access" && !item.clearedAt)
+      conflict("Allow or decline this request in the inbox.");
     if (item.kind === "expiry" && !item.clearedAt)
       conflict(
         "Use task.extend or task.status trash to answer an expiry notice.",

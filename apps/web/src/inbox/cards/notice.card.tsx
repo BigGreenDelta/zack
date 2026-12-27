@@ -8,12 +8,14 @@ import {
 import { useT } from "../../i18n";
 import { errorText } from "../../lib/api";
 import { openSettingsAt } from "../../settings/settings-place";
+import { useActors, useProjects } from "../../shell/data";
 import { useOpenTask } from "../../shell/shell-state";
 import { useTaskActions } from "../../tasks/actions";
 import { toast } from "../../ui/Toast";
 import { draftPage } from "../../wiki/all-pages";
 import type { Card, CardType } from "../contract";
 import type { InboxItem } from "../model";
+import { choreCard } from "./chore-access";
 
 /**
  * A notice from the background AI to the owner: up to three sentences, to be
@@ -37,7 +39,18 @@ function useCards(items: InboxItem[]): Card[] {
   const navigate = useNavigate();
   const client = useQueryClient();
   const openTask = useOpenTask();
+  const actors = useActors();
+  const projects = useProjects();
   return items.filter(own).map((item) => {
+    const request = choreCard(
+      item,
+      t,
+      actors.byId,
+      projects.byId,
+      (id, allow) =>
+        actions.run({ name: "ai.chore_decide", input: { id, allow } }),
+    );
+    if (request) return request;
     const google = item.action === reconnectAction;
     const openDraft = async () => {
       if (item.task != null) return openTask(item.task);

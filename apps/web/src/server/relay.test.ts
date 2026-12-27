@@ -667,3 +667,21 @@ it("refreshes the listening agent's room mentions on rename and reuse", async ()
     await stream.close();
   }
 });
+
+it("refreshes a listening agent without aliases when its owner changes handle", async () => {
+  const owner = { ...ctx(actors.leo), bus };
+  const agent = await callOp(owner, "agent.create", { handle: "finch-leo" });
+  tokens.finch = (
+    await callOp(owner, "token.create", { name: "finch", actor: agent.handle })
+  ).token;
+  const stream = listen("finch");
+  try {
+    const ready = () => stream.frames.filter((f) => f.event === "ready");
+    await stream.until(() => ready().length === 1);
+    await callOp(owner, "actor.update", { handle: "leo", newHandle: "liam" });
+    await stream.until(() => ready().length === 2);
+    expect(ready()[1].data).toMatchObject({ me: { handle: "finch-liam" } });
+  } finally {
+    await stream.close();
+  }
+});

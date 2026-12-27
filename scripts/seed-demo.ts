@@ -183,23 +183,35 @@ for (const area of await op(toni, "area.list"))
     await op(toni, "area.set", { area: area.id, enabled: true });
 
 // Agents and their tokens.
-await exists(
-  op(toni, "agent.create", { handle: "claude-toni", name: "Claude (Toni)" }),
+const agents: { handle: string; ownerId: string; name: string }[] = await op(
+  toni,
+  "actor.list",
+  { kind: "agent", disabled: true },
 );
-await exists(
-  op(jonas, "agent.create", { handle: "codex-jonas", name: "Codex (Jonas)" }),
-);
-await exists(
-  op(mara, "agent.create", { handle: "ops-mara", name: "Ops (Mara)" }),
-);
+async function demoAgent(client: Client, front: string, name: string) {
+  const owner = await op(client, "me");
+  const handle = `${front}-${owner.handle}`;
+  const existing = agents.find(
+    (a) => a.ownerId === owner.id && (a.handle === handle || a.name === name),
+  );
+  return (
+    existing?.handle ??
+    (await op(client, "agent.create", { handle, name })).handle
+  );
+}
+const agentsByRole = {
+  claude: await demoAgent(toni, "claude", "Claude (Toni)"),
+  codex: await demoAgent(jonas, "codex", "Codex (Jonas)"),
+  ops: await demoAgent(mara, "ops", "Ops (Mara)"),
+};
 const claudeToken = (
-  await op(toni, "token.create", { name: "demo", actor: "claude-toni" })
+  await op(toni, "token.create", { name: "demo", actor: agentsByRole.claude })
 ).token;
 const codexToken = (
-  await op(jonas, "token.create", { name: "demo", actor: "codex-jonas" })
+  await op(jonas, "token.create", { name: "demo", actor: agentsByRole.codex })
 ).token;
 const opsToken = (
-  await op(mara, "token.create", { name: "demo", actor: "ops-mara" })
+  await op(mara, "token.create", { name: "demo", actor: agentsByRole.ops })
 ).token;
 const claude = bearer(claudeToken);
 const codex = bearer(codexToken);
@@ -219,13 +231,13 @@ if (seedLang === "en") {
       claude,
       codex,
       ops,
-      H,
+      H: { ...H, ...agentsByRole },
     });
   } else {
     console.log("English demo tasks already present.");
   }
   console.log(
-    `claude-toni token: ${claudeToken}\ncodex-jonas token:  ${codexToken}`,
+    `${agentsByRole.claude} token: ${claudeToken}\n${agentsByRole.codex} token:  ${codexToken}`,
   );
   process.exit(0);
 }
@@ -459,7 +471,7 @@ async function seedPortfolio() {
     [
       "Pilotnotiz vorbereiten",
       "Such einen hilfreichen Ablauf und schreib drei Stichpunkte für die nächste Ausgabe.",
-      "claude-toni",
+      agentsByRole.claude,
       "09:15",
       [1, 2, 3, 4, 5],
       id("Pilotnotiz"),
@@ -508,7 +520,7 @@ if (seeded.length) {
   await seedPortfolio();
   console.log("Demo tasks already present.");
   console.log(
-    `claude-toni token: ${claudeToken}\ncodex-jonas token:   ${codexToken}`,
+    `${agentsByRole.claude} token: ${claudeToken}\n${agentsByRole.codex} token:   ${codexToken}`,
   );
   process.exit(0);
 }
@@ -644,7 +656,7 @@ const handoverTask = await create({
   by: claude,
   title: "Lichttest für Flimmerhut live schalten",
   body: "Probepult im Probenraum absichern, Prüfbericht fertigstellen und an Toni übergeben.",
-  assignee: "claude-toni",
+  assignee: agentsByRole.claude,
   project: "farnquadrat",
   side: "produkt",
   weight: "easy",
@@ -742,7 +754,7 @@ await create({
 await create({
   by: claude,
   title: "Changelog aus den Commits der letzten zwei Wochen erzeugen",
-  assignee: "claude-toni",
+  assignee: agentsByRole.claude,
   project: "tonregal",
   side: "produkt",
 });
@@ -783,7 +795,7 @@ await status(jonas, rechte, "doing");
 const parser = await create({
   by: jonas,
   title: "Parser für Lichtlisten auf das neue Format umstellen",
-  assignee: "codex-jonas",
+  assignee: agentsByRole.codex,
   project: "farnquadrat",
   side: "produkt",
 });
@@ -791,7 +803,7 @@ await status(codex, parser, "doing");
 await create({
   by: jonas,
   title: "Flaky Test im Import-Modul stabilisieren",
-  assignee: "codex-jonas",
+  assignee: agentsByRole.codex,
   project: "tonregal",
   side: "produkt",
 });
@@ -893,7 +905,7 @@ for (const seed of [
     title: "Glutbogen: Temperatursprünge im Protokoll markieren",
     project: "glutbogen",
     side: "produkt",
-    assignee: "codex-jonas",
+    assignee: agentsByRole.codex,
   },
   {
     by: lea,
@@ -1587,7 +1599,7 @@ await op(claude, "evidence.add", {
   value: "31 Stellen auf der Karte",
   verdict: "stuetzt",
   strength: "meinung",
-  sourceLabel: "Wettbewerbsrecherche claude-toni",
+  sourceLabel: `Wettbewerbsrecherche ${agentsByRole.claude}`,
 });
 
 // Bauen ideas: mark decided + finished experiments
@@ -1781,7 +1793,7 @@ try {
             "Bitte stellt sicher, dass Lichtwechsel bis zur Freigabe nur am Probepult ankommen.",
         },
         {
-          title: "Staging-Importlogs für ops-mara bereitstellen",
+          title: `Staging-Importlogs für ${agentsByRole.ops} bereitstellen`,
           body: "Fehlerzeile im Staging-Import für Maras Ops-Agent exportieren.",
           assignee: H.jonas,
           project: "farnquadrat",
@@ -1801,5 +1813,5 @@ console.log(
   `Seeded ${projects.length} projects and ${created} tasks for ${Object.keys(names).length} people.`,
 );
 console.log(
-  `claude-toni token: ${claudeToken}\ncodex-jonas token:   ${codexToken}`,
+  `${agentsByRole.claude} token: ${claudeToken}\n${agentsByRole.codex} token:   ${codexToken}`,
 );

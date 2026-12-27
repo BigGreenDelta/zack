@@ -110,8 +110,29 @@
     {
       "idx": 15,
       "version": "7",
-      "when": 1798334258891,
-      "tag": "0015_personal_handles",
+      "when": 1798332747720,
+      "tag": "0015_chores",
+      "breakpoints": true
+    },
+    {
+      "idx": 16,
+      "version": "7",
+      "when": 1798335499822,
+      "tag": "0016_line_files",
+      "breakpoints": true
+    },
+    {
+      "idx": 17,
+      "version": "7",
+      "when": 1798336925056,
+      "tag": "0017_chore_scope",
+      "breakpoints": true
+    },
+    {
+      "idx": 18,
+      "version": "7",
+      "when": 1798336925057,
+      "tag": "0018_personal_handles",
       "breakpoints": true
     }
   ]

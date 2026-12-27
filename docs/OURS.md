@@ -242,6 +242,40 @@ The jobs in [ai.md](ai.md) can run on a model server of your own that offers the
 - In a container, `127.0.0.1` is the container itself. Use an address of the model server that the container can reach.
 - The texts of wiki pages, meetings and messages go to this address. Use `https` when it is not on the same computer or in a private network.
 
+## Background work by agents
+
+### Set up nightly wiki checks
+
+1. On the agent's computer, sign in to Claude Code and connect the agent to Zack with Collaborate access. Start `zack line --agent claude`. Telegram is optional.
+2. As workspace owner, open `Settings` > `Background AI` > `Add agent`. Choose an agent and select `Everything` or specific projects. Each project includes its subprojects. Offline agents can join the list before their listener starts.
+3. Save to add your own agent and turn on `Can do workspace chores`. For another person's agent with the switch off, choose `Request`. The row shows `Requested` until the person answers in the Inbox or you cancel. Allow adds the agent at the end with the projects still available. Each person can also change their own switch on the Agents page.
+4. Drag the numbers or use `Move up` and `Move down` in the menu. Zack tries the closest project first, then the wider choices.
+5. Check the warnings. Use `Request` for an agent whose switch is off or `Request access` for a missing permission. The person can allow or decline in the Inbox. If the person lacks project access, open `Groups`.
+
+The weekly summary shows who worked and what is waiting. A listener counts as present while it holds a live lease and for two minutes after its last poll or reply.
+
+### Routing and access
+
+The server can send the model part of a nightly wiki check to a member's listener. Each member opts in their own agents. A workspace owner chooses the order within a project, its parents or the whole workspace. A job spanning projects requires a workspace choice. Each choice still needs access to every record in the prompt.
+
+Personal extraction goes only to one of the meeting owner's or uploader's agents, even without opt-in. The existing source worker waits outside the write transaction. The wiki check stores its work and finishes when the answer arrives. Both recover on the source worker's minute tick.
+
+If all eligible online listeners are busy, work waits. If none are online, the configured model and budget still apply. Without a model, personal work keeps its existing fallback. Zack queues nightly checks only when a selected agent has workspace chores enabled or a model is configured. Queued checks without a model wait with one inbox notice for the owners. Slack chat and authorization still use the provider.
+
+The app uses these operations. They are absent from the agent tool list.
+
+| Operation | Use |
+| --- | --- |
+| `ai.chores` | List candidates, access requests, pending work and this week's outcomes. Owners also see ordered choices, last contact, coverage counts and who can fix missing access. Personal work is visible only to its person. |
+| `ai.chore_switch` | Set `enabled` for one of my agents by handle. |
+| `ai.chore_picks` | Replace `picks` in order. Each pair contains an agent handle and a project slug or `null` for everything. |
+| `ai.chore_request` | Ask for opt-in with `projects` (slugs, `null` for everything, omitted for the switch alone), view access to one project tree or Collaborate on a specific read-only connection. One open card per agent. |
+| `ai.chore_decide` | Allow or decline the request by ID. An owner can cancel an opt-in request with `allow: false`. Collaborate allows writes beyond chores. The card identifies the connection being changed. Group access stays unchanged. |
+
+The listener posts to `/api/v1/chores/next` and returns text to `/api/v1/chores/<id>/answer` or reports a failure to `/api/v1/chores/<id>/failed`. Each agent can hold one five-minute lease. Every attempt gets a fresh ID. After three attempts the server gives up. A usage limit pauses the listener without spending an attempt. The server checks access again before accepting an answer. It validates the schema and wiki citations. For personal work, the existing writers check evidence item by item. Finished queue rows drop the prompt and answer.
+
+The implementation lives in `packages/core/src/chores`, `ops/chores.ts` and `apps/web/src/server/chores.server.ts`. The fork migrations are `0015_chores.sql` and `0017_chore_scope.sql`.
+
 ## Nightly wiki check
 
 What we changed in the author's check. The code is in `packages/core/src/ops/upkeep-checks.ts` and `packages/core/src/ai/upkeep-slots.ts`, the tests are in `packages/core/test/wiki-check.test.ts`.
@@ -334,7 +368,7 @@ Choose `Replace and drop` on your agent's card or in Settings under your own pro
 - The signed-in apps use `actor.mentions`. Its list of current texts is in `ops/mention-places.ts`. A task and its shared draft count separately. The editor's typing lock protects the whole text and its publication together.
 - Code, addresses, delivered messages, history and old page versions stay as written. A page gets a new version. Comment edits keep their original delivery.
 - Undo in History restores the spellings and released handles together. It checks access again and refuses if a text changed or somebody took a released handle. The undo data holds offsets and spellings, never the surrounding draft.
-- Migration `0015_personal_handles` extends the same trigger to personal renames. Only the same person can reclaim their personal reservation.
+- Migration `0018_personal_handles` extends the same trigger to personal renames. Only the same person can reclaim their personal reservation.
 
 The table `ours_agent_alias` records the old handle, actor ID and owner ID. Migration `0013_agent_alias` installs a trigger on actor writes so undo and automatic account creation respect reservations too. Removing an agent keeps its handles reserved.
 
@@ -373,7 +407,7 @@ A member chats with their own agent from Telegram and answers their inbox there.
 | Cards, buttons and the morning list | `packages/core/src/line-cards.ts` |
 | The routes and the two streams | `apps/web/src/server/line.server.ts` |
 | The settings page | `apps/web/src/line/TelegramLine.tsx`, `packages/core/src/ops/line.ts` |
-| Tables | `ours_line`, `ours_telegram_link`, `ours_telegram_code`, `ours_line_agent` |
+| Tables | `ours_line`, `ours_telegram_link`, `ours_telegram_code`, `ours_line_agent`, `ours_line_file` |
 | Tests | `line.test.ts`, `line-hidden.test.ts` and `bot-token.test.ts` in `apps/web/src/server` |
 
 - The bot signs in with a credential of its own, `zl_...`. The workspace owner makes it under Settings, "Telegram bot". It is shown once, only its hash is stored. It is refused everywhere outside `/api/v1/line/`; `bot-token.test.ts` calls every route of the app with it, also one the author adds later.
@@ -388,6 +422,18 @@ A member chats with their own agent from Telegram and answers their inbox there.
 - Open streams are kept in memory. The line needs one Zack server, not several behind a balancer.
 - Whoever has access to the server can read the messages in the database and its backups. A workspace owner can get to them without that: they may make a token for any agent, also for one of another member, and a new credential for the bot. Other members cannot. The settings page says so.
 - The log gets the name of an error, never a text, a code or the credential.
+
+### Photos and files on the Telegram line
+
+A member can send up to 10 photos or documents of 20 MiB each. An album reaches the program in one turn with each caption beside its file. An agent can return one file of up to 50 MiB and a separate text answer. A reply to the file goes to the agent that sent it.
+
+- Transfers are on by default. Set `ZACK_LINE_FILES=off` on the server or `FEATURES=-files` on the bot to disable both directions. Text still works. The bot, server and built-in listener must support files. A custom program (`--exec`) gets text only.
+- A new transfer needs the receiving stream. For two minutes after a server start or a file-capable peer disconnects, Zack asks the sender to retry with `slow_down`. A text-only peer or a longer absence gives `files_unavailable`. The listener limits its reconnect wait to two minutes per file. After ten failed uploads it sends a notice and continues with later answers. Reconnect waits do not count.
+- The direct message keeps a generic notice. Only the addressed agent can fetch the incoming bytes and only the bot for that link can fetch the answer file. The ordinary file API cannot read `ours_line_file`. File contents are unredacted.
+- Staged files expire after one hour. Committed files expire 24 hours after the message. Zack checks expiry on read and deletes expired rows on startup and every minute, even with transfers off. Removing a link deletes its files. Telegram, backups and program transcripts have their own retention periods.
+- The listener writes inputs in a private turn folder. To attach a file the program writes `{"path":"report.pdf"}` to the manifest path in the prompt. The path must name a regular file inside the work folder. The listener retries from a private copy outside that folder. The bot holds bytes in memory. A crash after Telegram accepts a file but before the bot saves its message ID can duplicate it.
+
+When merging, check `line-files.ts` and `line-file-messages.ts` in core, `line-files.server.ts` on the server and `line-files.ts` and `line-transfer.ts` in the CLI. Keep the private table excluded in `acl/install.ts` and the expiry sweep in `runtime.server.ts`.
 
 ## Team skills on connect
 
@@ -416,11 +462,16 @@ zack line install --agent claude    # the same as a user service (systemd)
 | --- | --- |
 | Command, flags, help | `line-command.ts`, `line-text.ts` |
 | Stream, confirming, running, sending | `line-listener.ts` |
+| Background work, separate from chat | `line-chores.ts` |
 | Claude Code, Codex, any program, and their limits | `line-agents.ts` |
 | What is kept on disk | `line-state.ts`, in `~/.local/state/zack/line/<profile>` |
 | The service | `line-service.ts` |
 | Tests, with a stand-in for the server and for `claude` | `line-*.test.ts`, `packages/cli/test` |
 
+- With `--agent claude`, the listener also asks `/api/v1/chores/next` for background work, even if the person has no Telegram connected. Use `--no-chores` to turn it off here. For a service, include the flag at install time. An older Zack that answers 404 is asked again in an hour.
+- Chat goes first. One chore at a time runs in a separate Claude Code process, so a message can be answered while a chore is running. The server chooses the tier (fast uses Haiku, balanced uses Sonnet, deep uses Opus). The chat model and web server do not apply.
+- Each attempt gets an empty temporary folder, up to two turns and no saved conversation. Claude Code uses `StructuredOutput` to return the answer. The listener stops if startup lists any other tool, an MCP server, a skill or a plugin whose source does not end in `@builtin`. Only the answer schema goes in an argument. Instructions, data and any correction arrive on standard input. The listener keeps none of them in its state or log. Managed settings still apply.
+- Zack checks the answer and can ask for one correction within the same lease. Losing the lease drops the answer. If the listener stops, Zack can give the chore out again when the lease ends.
 - A message is written to disk, then confirmed to Zack, then run. The answer is written to disk before it is sent. After a crash each step can be repeated: Zack knows a message by its id and an answer by its `ref`. A run that was cut off starts again with a note to check what is already done.
 - `/stop` ends the running answer and drops every message that waited before it, except `/new`.
 - Telegram and the bot cut a long text. After a message of more than 2,000 characters the listener waits until nothing has come for a second, and makes one question of all that reached Zack within 2 seconds of each other.

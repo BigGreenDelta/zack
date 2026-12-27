@@ -11,6 +11,7 @@ import {
 import type { ExtractionResult } from "../ai/index.ts";
 import { detectAiProblem, persistentProblem } from "../ai/problem.ts";
 import { AiUnavailable } from "../ai/run.ts";
+import { settlePersonal } from "../chores/personal.ts";
 import { type Db, writeTransaction } from "../db/index.ts";
 import * as s from "../db/schema.ts";
 import { conflict, OpError } from "../errors.ts";
@@ -117,7 +118,7 @@ export async function extractMeeting(
 ) {
   const meeting = await loadMeeting(ctx.db, source);
   const model = meeting
-    ? meetingModel(ctx.db, ctx.extractor)
+    ? meetingModel(ctx.db, ctx.extractor, true)
     : { reason: "Meeting nicht gefunden." };
   let reason = "reason" in model ? model.reason : undefined;
   let result: ExtractionResult | undefined;
@@ -201,7 +202,7 @@ export async function finishMeeting(
     const meeting = await loadMeeting(db, source);
     const now = ctx.clock?.() ?? new Date();
     const audit = new Audit(db, {
-      actorId: ctx.actor.id,
+      actorId: (await settlePersonal(db, source, !!result)) ?? ctx.actor.id,
       via: ctx.via,
       op: "meeting.process",
       at: now.toISOString(),

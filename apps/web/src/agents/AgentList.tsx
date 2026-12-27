@@ -29,6 +29,8 @@ import { toast } from "../ui/Toast";
 import { AgentDraftLimit } from "./AgentDraftLimit";
 import { AgentProfile } from "./AgentProfile";
 import { OldHandles } from "./OldHandles";
+import { PersonalChores } from "./ChoreActivity";
+import { ChoreSwitch } from "./ChoreSwitch";
 import { allAgentsQuery } from "./queries";
 import { Tokens } from "./Tokens";
 import { WorkerDelivery } from "./Workers";
@@ -52,6 +54,7 @@ export function AgentList({ requested }: { requested: boolean }) {
     try {
       await op("actor.update", { handle, ...change });
       await client.invalidateQueries({ queryKey: opKey("actor.list") });
+      await client.invalidateQueries({ queryKey: opKey("ai.chores") });
       if (done) toast(done);
     } catch (error) {
       toast.error(errorText(error));
@@ -145,10 +148,14 @@ export function AgentList({ requested }: { requested: boolean }) {
                 label={t("webAgents.moreFor", { handle: agent.handle })}
                 trigger={<Button variant="ghost" square icon={<IconMore />} />}
                 items={[
-                  {
-                    label: t("webAgents.rename"),
-                    onSelect: () => setEditing(agent),
-                  },
+                  ...(agent.ownerId
+                    ? [
+                        {
+                          label: t("webAgents.rename"),
+                          onSelect: () => setEditing(agent),
+                        },
+                      ]
+                    : []),
                   {
                     label: t("webAgents.agentHistory"),
                     onSelect: () =>
@@ -183,6 +190,7 @@ export function AgentList({ requested }: { requested: boolean }) {
             </header>
             <OldHandles id={agent.id} />
             <AgentProjects agent={agent.handle} />
+            {agent.ownerId === me.id && <ChoreSwitch id={agent.id} />}
             {!agent.disabledAt && me.kind === "human" && (
               <AgentDraftLimit
                 key={agent.capabilityProfile?.draftLimit ?? "none"}
@@ -203,6 +211,7 @@ export function AgentList({ requested }: { requested: boolean }) {
           </article>
         );
       })}
+      <PersonalChores />
       {adding ? (
         <AgentForm onDone={doneAdding} />
       ) : (
@@ -279,6 +288,7 @@ function AgentForm({ agent, onDone }: { agent?: Actor; onDone: () => void }) {
           ...(name.trim() ? { name: name.trim() } : {}),
         });
       await client.invalidateQueries({ queryKey: opKey("actor.list") });
+      await client.invalidateQueries({ queryKey: opKey("ai.chores") });
       onDone();
     } catch (failure) {
       setError(errorText(failure));

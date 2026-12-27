@@ -69,7 +69,7 @@ export function serviceEnv(programs: string[], env = process.env) {
 export function unitText(program: string[], env: Record<string, string>) {
   return [
     "[Unit]",
-    "Description=Zack line: answers this agent's person",
+    "Description=Zack line: messages and optional background chores",
     "StartLimitIntervalSec=0",
     "[Service]",
     "Type=simple",

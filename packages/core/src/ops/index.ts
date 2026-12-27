@@ -40,6 +40,7 @@ import { aiOps } from "./ai.ts";
 import { allPagesOps } from "./all-pages.ts";
 import { areaOps } from "./areas.ts";
 import { assetOps } from "./assets.ts";
+import { choreOps } from "./chores.ts";
 import { collaborationOps } from "./collaboration.ts";
 import { identifierCollision } from "./collision.ts";
 import { commentEditOps } from "./comment-edit.ts";
@@ -134,6 +135,7 @@ export const operations = [
   ...memoryOps,
   ...planOps,
   ...aiOps,
+  ...choreOps,
   ...requestOps,
   ...keyOps,
   getSecret,

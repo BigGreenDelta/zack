@@ -2,6 +2,7 @@ import { sql } from "drizzle-orm";
 import {
   boolean,
   check,
+  customType,
   doublePrecision,
   index,
   integer,
@@ -22,6 +23,7 @@ import {
   file,
   idea,
   project,
+  relayMessage,
   routine,
   task,
 } from "./schema.ts";
@@ -315,6 +317,54 @@ export const telegramLink = pgTable(
   ],
 );
 
+const lineBytes = customType<{ data: Buffer; driverData: Uint8Array }>({
+  dataType: () => "bytea",
+  fromDriver: (value) =>
+    Buffer.isBuffer(value)
+      ? value
+      : Buffer.from(value.buffer, value.byteOffset, value.byteLength),
+});
+
+/** Private to a link and one agent. A staged part has no message yet. */
+export const lineFile = pgTable(
+  "ours_line_file",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    linkId: uuid("link_id")
+      .notNull()
+      .references(() => telegramLink.id, { onDelete: "cascade" }),
+    agentId: uuid("agent_id")
+      .notNull()
+      .references(() => actor.id, { onDelete: "cascade" }),
+    direction: text("direction", { enum: ["in", "out"] }).notNull(),
+    ref: text("ref").notNull(),
+    part: text("part").notNull(),
+    messageId: uuid("message_id").references(() => relayMessage.id, {
+      onDelete: "cascade",
+    }),
+    name: text("name").notNull(),
+    mime: text("mime").notNull(),
+    kind: text("kind", { enum: ["photo", "document"] }).notNull(),
+    size: integer("size").notNull(),
+    data: lineBytes("data").notNull(),
+    caption: text("caption").notNull().default(""),
+    forwarded: boolean("forwarded").notNull().default(false),
+    expiresAt: time("expires_at").notNull(),
+  },
+  (t) => [
+    uniqueIndex("ours_line_file_part").on(t.linkId, t.direction, t.ref, t.part),
+    index("ours_line_file_message").on(t.messageId),
+    index("ours_line_file_expiry").on(t.expiresAt),
+    check("ours_line_file_kind", sql`${t.kind} in ('photo', 'document')`),
+    check(
+      "ours_line_file_size",
+      sql`${t.size} = octet_length(${t.data}) and
+        ((${t.direction} = 'in' and ${t.size} between 1 and 20971520) or
+         (${t.direction} = 'out' and ${t.size} between 1 and 52428800))`,
+    ),
+  ],
+);
+
 /** The open link code of a member, one at most; gone once used. */
 export const telegramCode = pgTable("ours_telegram_code", {
   actorId: uuid("actor_id")
@@ -395,6 +445,103 @@ export const textDraft = pgTable(
        (${t.kind} = 'asset' and ${t.assetId} is not null) or
        (${t.kind} = 'routine' and ${t.routineId} is not null))`,
     ),
+  ],
+);
+
+/** Only an agent's own person can opt it into shared work. */
+export const choreAgent = pgTable("ours_chore_agent", {
+  agentId: uuid("agent_id")
+    .primaryKey()
+    .references(() => actor.id, { onDelete: "cascade" }),
+  enabled: boolean("enabled").notNull().default(false),
+  seenAt: time("seen_at"),
+  connectionId: uuid("connection_id"),
+  pauseUntil: time("pause_until"),
+});
+
+/** A null project covers the workspace. A deleted scope never becomes wider. */
+export const chorePick = pgTable(
+  "ours_chore_pick",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    agentId: uuid("agent_id")
+      .notNull()
+      .references(() => actor.id, { onDelete: "cascade" }),
+    projectId: uuid("project_id").references(() => project.id, {
+      onDelete: "cascade",
+    }),
+    position: integer("position").notNull(),
+  },
+  (t) => [
+    uniqueIndex("ours_chore_scope").on(
+      t.agentId,
+      sql`coalesce(${t.projectId}, '00000000-0000-0000-0000-000000000000'::uuid)`,
+    ),
+  ],
+);
+
+export const chore = pgTable(
+  "ours_chore",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    createdAt: time("created_at").notNull().defaultNow(),
+    job: text("job").$type<import("../ai/jobs.ts").AiJob>().notNull(),
+    subject: jsonb("subject")
+      .$type<import("../chores/types.ts").Subject>()
+      .notNull(),
+    projects: uuid("projects").array().notNull(),
+    request: jsonb("request").$type<import("../chores/types.ts").RequestData>(),
+    state: text("state", {
+      enum: ["waiting", "leased", "provider", "answered", "done", "failed"],
+    })
+      .notNull()
+      .default("waiting"),
+    agentId: uuid("agent_id").references(() => actor.id, {
+      onDelete: "set null",
+    }),
+    leaseId: uuid("lease_id").unique(),
+    leaseEnd: time("lease_end"),
+    attempts: integer("attempts").notNull().default(0),
+    retried: boolean("retried").notNull().default(false),
+    finishedAt: time("finished_at"),
+    answer: jsonb("answer"),
+  },
+  (t) => [
+    uniqueIndex("ours_chore_one_lease")
+      .on(t.agentId)
+      .where(sql`${t.state} = 'leased'`),
+    index("ours_chore_state").on(t.state, t.createdAt),
+  ],
+);
+
+export const choreAccess = pgTable(
+  "ours_chore_access",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    agentId: uuid("agent_id")
+      .notNull()
+      .references(() => actor.id, { onDelete: "cascade" }),
+    personId: uuid("person_id")
+      .notNull()
+      .references(() => actor.id, { onDelete: "cascade" }),
+    projectId: uuid("project_id").references(() => project.id, {
+      onDelete: "cascade",
+    }),
+    kind: text("kind", { enum: ["enable", "view", "work"] }).notNull(),
+    // No scope asks only for the switch. An empty list means Everything.
+    scope: uuid("scope").array(),
+    state: text("state", {
+      enum: ["requested", "allowed", "declined", "cancelled"],
+    })
+      .notNull()
+      .default("requested"),
+    cardId: uuid("card_id").notNull(),
+    createdAt: time("created_at").notNull().defaultNow(),
+  },
+  (t) => [
+    uniqueIndex("ours_chore_one_request")
+      .on(t.agentId)
+      .where(sql`${t.state} = 'requested'`),
   ],
 );
 

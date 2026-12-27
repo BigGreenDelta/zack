@@ -1,10 +1,11 @@
 import { randomUUID } from "node:crypto";
-import { readFile } from "node:fs/promises";
+import { readdir, readFile } from "node:fs/promises";
 import { homedir, uptime } from "node:os";
 import { dirname, join } from "node:path";
 import { defaultLanguage, type Language } from "@zack/i18n";
 import { profile, readJson } from "./client.ts";
 import { chmod, mkdir, open, rename, rm } from "./home-fs.ts";
+import type { IncomingFile, SpoolFile } from "./line-files.ts";
 
 /** What `zack line` keeps on disk: 0600 files in a 0700 folder. */
 export const lineHome = () =>
@@ -17,11 +18,27 @@ export const lineHome = () =>
 /** The agent's own folder: the only one it reads and writes. */
 export const defaultFolder = () => join(homedir(), "zack-line", profile());
 
+export type LineScope = {
+  server: string;
+  personId: string;
+  agentId: string;
+  linkId: string | null;
+};
+export type LineAttachment = IncomingFile & {
+  id: string;
+  part: string;
+  kind: "photo" | "document";
+};
 export type LineMessage = {
   id: string;
   text: string;
   at: string;
   replyTo: { id: string; text: string } | null;
+  from?: "telegram" | "zack";
+  linkId?: string;
+  files?: LineAttachment[];
+  expiresAt?: string;
+  fileError?: string;
 };
 export type Queued = LineMessage & {
   /** Zack knows that we have it, so it does not come again. */
@@ -30,10 +47,20 @@ export type Queued = LineMessage & {
   runs: number;
 };
 /** One part of an answer, on its way to Zack. */
-export type Part = { ref: string; text: string; replyTo?: string };
+export type Part = {
+  ref: string;
+  /** Older listeners only know this field. Keep scoped answers out of it. */
+  text: string;
+  replyTo?: string;
+  linkId?: string;
+  scopedText?: string;
+  file?: SpoolFile;
+  noticeNumber?: number;
+};
 export type LineData = {
   /** Names this listener to Zack across restarts. */
   instance: string;
+  scope?: LineScope;
   session: { id: string; started: boolean };
   queue: Queued[];
   outbox: Part[];
@@ -43,7 +70,7 @@ export type LineData = {
   language: Language;
 };
 
-const newSession = () => ({ id: randomUUID(), started: false });
+export const newSession = () => ({ id: randomUUID(), started: false });
 const keptIds = 500;
 
 /** Written to the disk itself before it counts: also after a power cut. */
@@ -77,6 +104,11 @@ export class LineStore {
   static async open(home: string) {
     await mkdir(home, { recursive: true, mode: 0o700 });
     await chmod(home, 0o700);
+    // The profile lock is held. A previous write may have died before rename.
+    for (const name of await readdir(home)) {
+      if (/^state\.json\.[0-9a-f-]{36}\.tmp$/.test(name))
+        await rm(join(home, name), { force: true });
+    }
     const path = join(home, "state.json");
     const raw = await readFile(path, "utf8").catch(
       (error: NodeJS.ErrnoException) => {
@@ -95,6 +127,7 @@ export class LineStore {
     }
     const store = new LineStore(path, {
       instance: saved.instance ?? randomUUID(),
+      scope: saved.scope,
       session: saved.session ?? newSession(),
       queue: saved.queue ?? [],
       outbox: saved.outbox ?? [],
@@ -114,6 +147,10 @@ export class LineStore {
       .catch(() => undefined)
       .then(() => writeDurably(this.path, text));
     await this.saving;
+  }
+
+  saved() {
+    return this.saving;
   }
 
   knows(id: string) {
