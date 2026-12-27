@@ -138,9 +138,7 @@ it("answers an id without a word search, and in parts for the search window", as
     const sent = await database.statements(async () => {
       expect((await search(query)).saved.map((x) => x.id)).toEqual([id]);
     });
-    expect(
-      sent.filter((text) => /tsquery|ours_source_hits/.test(text)),
-    ).toEqual([]);
+    expect(sent.filter((text) => /tsquery|ours_hits/.test(text))).toEqual([]);
   }
 
   const sent = await database.statements(async () => {
@@ -148,9 +146,11 @@ it("answers an id without a word search, and in parts for the search window", as
     expect(records.docs.map(({ slug }) => slug)).toEqual(["kiln"]);
     expect([records.saved, records.passages]).toEqual([[], []]);
   });
-  expect(sent.filter((text) => /from "source"|ours_source/.test(text))).toEqual(
-    [],
-  );
+  expect(
+    sent.filter((text) =>
+      /from "source"|ours_hits\(\$\d+, .*source/.test(text),
+    ),
+  ).toEqual([]);
   const chats = await database.statements(async () => {
     const saved = await half("saved");
     expect(saved.saved.map((x) => x.id)).toEqual([id]);

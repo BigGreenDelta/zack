@@ -1,35 +1,17 @@
-import { and, desc, eq, inArray, isNull, ne, type SQL, sql } from "drizzle-orm";
-import type { AnyPgColumn, PgTable } from "drizzle-orm/pg-core";
+import { and, desc, eq, inArray, isNull, ne, or, sql } from "drizzle-orm";
 import type { Saved } from "../chores/saved.ts";
-import { resultRows } from "../db/index.ts";
 import * as s from "../db/schema.ts";
 import { sourceVisible } from "../meetings/visibility.ts";
 import type { OpContext } from "./define.ts";
 import { discoverableDoc, memoryVisibility } from "./memory-visibility.ts";
+import { hitsOf, queryWords, type Term } from "./search-words.ts";
 
 /** How many passages a search returns, and how long each may be. */
 export const passageLimit = 5;
 const passageChars = 420;
 const candidates = 12;
-
-/** Keep the original words for compound prefixes and PostgreSQL's lexemes for snippets. */
-async function passageTerms(ctx: OpContext, query: string) {
-  const words = query
-    .toLowerCase()
-    .split(/[^\p{L}\p{N}]+/u)
-    .filter((word) => word.length >= 3);
-  if (!words.length) return [];
-  return resultRows<{ word: string; lexeme: string }>(
-    await ctx.db.execute(sql`
-      select word, lexeme
-      from unnest(string_to_array(${words.join(" ")}, ' ')) with ordinality as terms(word, pos)
-      cross join lateral unnest(tsvector_to_array(to_tsvector('german', word))) as stems(lexeme)
-      group by word, lexeme
-      order by min(pos)
-      limit 8
-    `),
-  );
-}
+/** Ours: the share of a query's telling words that makes a saved chat an answer. */
+const nearlyAll = 0.6;
 
 export type Passage = {
   type: "page" | "entry" | "timeline" | "source";
@@ -69,32 +51,74 @@ function plain(text: string) {
     .trim();
 }
 
-// Locate PostgreSQL's lexemes in the original spelling, including accents.
 const fold = (value: string) =>
   value.toUpperCase().normalize("NFD").replace(/\p{M}/gu, "");
+const letter = /[\p{L}\p{N}]/u;
+
+/** Ours: one word of the query as a paragraph may have it. */
+type Needle = { word: string; stems: string[]; weight: number };
+const needleOf = (term: Term, weight: number): Needle => {
+  const word = fold(term.word);
+  // "happi" is the stem of "happy".
+  const stems = term.stems.map((stem) =>
+    fold(stem).replace(/(?<=[A-Z]{2})I$/, ""),
+  );
+  return {
+    word,
+    stems: [...new Set(stems)].filter((stem) => stem !== word),
+    weight,
+  };
+};
+
+/**
+ * Where a folded text has the word: one that begins with it, or its stem with
+ * a short ending. "cat" is in "cats" and "Katzen" in "Katze", but "eat" is not
+ * in "weather".
+ */
+function locate(text: string, { word, stems }: Needle) {
+  let first = -1;
+  const look = (part: string, ending: number) => {
+    for (
+      let at = text.indexOf(part);
+      at >= 0 && (first < 0 || at < first);
+      at = text.indexOf(part, at + 1)
+    ) {
+      if (at && letter.test(text[at - 1])) continue;
+      let end = at + part.length;
+      while (end - at - part.length <= ending && letter.test(text[end] ?? ""))
+        end++;
+      if (end - at - part.length <= ending) first = at;
+    }
+  };
+  // One letter or digit stands for itself only.
+  look(word, word.length > 1 ? Number.POSITIVE_INFINITY : 0);
+  for (const stem of stems) if (stem.length > 1) look(stem, 3);
+  return first;
+}
 
 /** Prefer the paragraph covering most terms, then the first for title-only hits. */
-function bestParagraph(text: string, lexemes: Set<string>, title = "") {
-  const named = fold(title);
+function bestParagraph(text: string, needles: Needle[], title = "") {
+  const names = fold(title);
+  const named = new Set(needles.filter((needle) => locate(names, needle) >= 0));
   let best = { passage: "", score: 0, at: -1 };
   for (const block of text.split(/\n\s*\n|\n(?=\s*[-*] )/)) {
     const paragraph = plain(block);
     if (!paragraph) continue;
     const folded = fold(paragraph);
     let score = 0;
-    let titleHit = false;
+    let titled = 0;
     let at = -1;
-    for (const part of lexemes) {
-      const found = folded.indexOf(part);
+    for (const needle of needles) {
+      const found = locate(folded, needle);
       if (found < 0) {
-        if (named.includes(part)) titleHit = true;
+        if (named.has(needle)) titled += needle.weight;
         continue;
       }
-      score++;
+      score += needle.weight;
       if (at < 0 || found < at) at = found;
     }
     // The title can locate a page, but cannot outweigh a newer fact in its body.
-    if (!score && titleHit) score = 0.5;
+    if (!score) score = titled / 1000;
     if (score > best.score) best = { passage: paragraph, score, at };
   }
   if (!best.score) return best;
@@ -116,7 +140,7 @@ function bestParagraph(text: string, lexemes: Set<string>, title = "") {
  */
 export type Found = {
   texts: Text[];
-  lexemes: Set<string>;
+  needles: Needle[];
   /** Every source that has all words, best first. */
   complete: Source[];
   /** The ids to ask `savedChats` about. */
@@ -124,7 +148,7 @@ export type Found = {
 };
 export const nothingFound: Found = {
   texts: [],
-  lexemes: new Set(),
+  needles: [],
   complete: [],
   sources: [],
 };
@@ -133,7 +157,7 @@ export const nothingFound: Found = {
  * The texts that answer a query: from pages (Stand, agent notes, text),
  * accepted Verlauf entries, timeline entries and ingested sources, each with
  * its source and date. Every subquery keeps to what the caller may read and to
- * the enabled areas; no vectors, German stemming plus a prefix track.
+ * the enabled areas; no vectors, only words (ours: search-words.ts).
  */
 export async function findTexts(
   ctx: OpContext,
@@ -146,26 +170,19 @@ export async function findTexts(
     onlySources?: boolean;
   },
 ): Promise<Found> {
-  const terms = await passageTerms(ctx, input.query);
+  const { terms } = await queryWords(ctx.db, input.query);
   if (!terms.length) return nothingFound;
   const vis = memoryVisibility(ctx.actor);
   // A meeting's content stays with its owner (and the owner's agents) until
   // it is shared: its source, and anything that points at that source.
   const reader = ctx.actor.ownerId ?? ctx.actor.id;
   const meetingOpen = sql`not exists (select 1 from meeting m where m.source_id = ${s.timelineEntry.sourceId} and not (m.owner_id = ${reader} or m.shared_at is not null))`;
-  const lexemes = new Set(terms.map((term) => fold(term.lexeme)));
-  const de = sql`to_tsquery('german', ${terms.map((t) => t.word).join(" | ")})`;
-  const simple = sql`to_tsquery('simple', ${terms.map((t) => `${t.word}:*`).join(" | ")})`;
-  const matches = (text: unknown) =>
-    sql`(to_tsvector('german', ${text}) @@ ${de} or to_tsvector('simple', ${text}) @@ ${simple})`;
-  // Matching rows by id. Next to a condition no index serves, Postgres would
-  // parse every row's text: it does not know what a to_tsvector costs. Texts
-  // too long for the index are read one by one.
-  const hits = (table: PgTable, id: AnyPgColumn, text: SQL, indexed: SQL) =>
-    sql`select ${id} from ${table} where ${indexed} and ${matches(text)}
-      union select ${id} from ${table} where not (${indexed}) and ${matches(text)}`;
-  const rank = (text: unknown) =>
-    sql`ts_rank(to_tsvector('german', ${text}), ${de}) + ts_rank(to_tsvector('simple', ${text}), ${simple})`;
+  const words = terms.map(({ word }) => word);
+  // Ours: what a word counts for, by how few of the pages, facts, timeline
+  // entries and sources have it.
+  const rarities: number[][] = [];
+  const rarity = sql<number[]>`found.rarity`;
+  const score = sql`found.score desc nulls last`;
   const inProject = input.project
     ? eq(s.project.slug, input.project)
     : undefined;
@@ -175,26 +192,24 @@ export async function findTexts(
   const pageScope = input.includeArchived
     ? and(vis.canSeeDoc(), eq(s.doc.draft, false))
     : discoverableDoc(vis);
-  const docText = s.docSearchText(s.doc);
   const aliasMatch = sql`${s.doc.aliases} @> array[${input.query.trim().toLowerCase()}]::text[]`;
-  const entryText = s.docEntry.text;
-  const timelineText = s.taskSearchText(s.timelineEntry);
 
-  // Ours: an index of the words says which sources match and how many of the
+  // Ours: indexes of the words say which sources match and how many of the
   // words each has. No text is read here, however many sources match.
-  const words = [...new Set(terms.map(({ word }) => word))];
   const findSources = async () => {
     const matching = await ctx.db
       .select({
         id: s.source.id,
         title: s.source.title,
         at: s.source.occurredAt,
-        hits: sql<number>`found.hits::int`,
+        hits: sql<number>`found.hits`,
+        share: sql<number>`found.share`,
+        rarity,
       })
       .from(s.source)
       .innerJoin(
-        sql`ours_source_hits(${`{${words.join(",")}}`}::text[]) found`,
-        sql`found.source_id = ${s.source.id}`,
+        sql`${hitsOf("source", words)} found`,
+        sql`found.id = ${s.source.id}`,
       )
       .leftJoin(s.project, eq(s.project.id, s.source.projectId))
       .where(
@@ -206,15 +221,15 @@ export async function findTexts(
           liveProject,
         ),
       )
-      .orderBy(
-        sql`found.hits desc`,
-        desc(rank(s.source.title)),
-        desc(s.source.occurredAt),
-      );
+      .orderBy(sql`found.share desc`, score, desc(s.source.occurredAt));
+    if (matching.length) rarities.push(matching[0].rarity);
+    // A chat with every word, or with nearly all that tells them apart.
     return {
-      best: matching.slice(0, candidates).map(({ id }) => id),
+      top: matching.slice(0, candidates).map(({ id }) => id),
       complete: matching
-        .filter(({ hits }) => hits === words.length)
+        .filter(
+          ({ hits, share }) => hits === words.length || share >= nearlyAll,
+        )
         .map(({ id, title, at }) => ({ id, title, at })),
     };
   };
@@ -224,8 +239,8 @@ export async function findTexts(
   }
   // Only the best few are read, to find the paragraph that answers.
   const readSources = async () => {
-    const { best, complete } = await findSources();
-    const rows = best.length
+    const { top, complete } = await findSources();
+    const rows = top.length
       ? await ctx.db
           .select({
             id: s.source.id,
@@ -237,9 +252,9 @@ export async function findTexts(
           })
           .from(s.source)
           .leftJoin(s.project, eq(s.project.id, s.source.projectId))
-          .where(inArray(s.source.id, best))
+          .where(inArray(s.source.id, top))
       : [];
-    rows.sort((a, b) => best.indexOf(a.id) - best.indexOf(b.id));
+    rows.sort((a, b) => top.indexOf(a.id) - top.indexOf(b.id));
     return { rows, complete };
   };
 
@@ -258,20 +273,22 @@ export async function findTexts(
             agentNotesUpdatedAt: s.doc.agentNotesUpdatedAt,
             bodyMd: s.doc.bodyMd,
             updatedAt: s.doc.updatedAt,
+            rarity,
           })
           .from(s.doc)
+          .leftJoin(
+            sql`${hitsOf("page", words)} found`,
+            sql`found.id = ${s.doc.id}`,
+          )
           .leftJoin(s.project, eq(s.project.id, s.doc.projectId))
           .where(
             and(
               pageScope,
               inProject,
-              sql`${s.doc.id} in (
-                select ${s.doc.id} from ${s.doc} where ${matches(docText)}
-                union select ${s.doc.id} from ${s.doc} where ${aliasMatch}
-              )`,
+              or(sql`found.id is not null`, aliasMatch),
             ),
           )
-          .orderBy(desc(aliasMatch), desc(rank(docText)), desc(s.doc.updatedAt))
+          .orderBy(desc(aliasMatch), score, desc(s.doc.updatedAt))
           .limit(candidates)
       : [],
     input.wiki
@@ -287,8 +304,13 @@ export async function findTexts(
             slug: s.doc.slug,
             title: s.doc.title,
             project: s.project.slug,
+            rarity,
           })
           .from(s.docEntry)
+          .innerJoin(
+            sql`${hitsOf("entry", words)} found`,
+            sql`found.id = ${s.docEntry.id}`,
+          )
           .innerJoin(s.doc, eq(s.doc.id, s.docEntry.docId))
           .leftJoin(s.project, eq(s.project.id, s.doc.projectId))
           .where(
@@ -297,10 +319,9 @@ export async function findTexts(
               inProject,
               eq(s.docEntry.reviewState, "accepted"),
               isNull(s.docEntry.supersededById),
-              matches(entryText),
             ),
           )
-          .orderBy(desc(rank(entryText)), desc(s.docEntry.at))
+          .orderBy(score, desc(s.docEntry.at))
           .limit(candidates)
       : [],
     ctx.db
@@ -311,8 +332,13 @@ export async function findTexts(
         title: s.timelineEntry.title,
         body: s.timelineEntry.body,
         project: s.project.slug,
+        rarity,
       })
       .from(s.timelineEntry)
+      .innerJoin(
+        sql`${hitsOf("timeline", words)} found`,
+        sql`found.id = ${s.timelineEntry.id}`,
+      )
       .leftJoin(s.project, eq(s.project.id, s.timelineEntry.projectId))
       .where(
         and(
@@ -321,18 +347,24 @@ export async function findTexts(
           meetingOpen,
           inProject,
           liveProject,
-          sql`${s.timelineEntry.id} in (${hits(
-            s.timelineEntry,
-            s.timelineEntry.id,
-            timelineText,
-            s.indexableText(s.timelineEntry.title, s.timelineEntry.body),
-          )})`,
         ),
       )
-      .orderBy(desc(rank(timelineText)), desc(s.timelineEntry.at))
+      .orderBy(score, desc(s.timelineEntry.at))
       .limit(candidates),
     readSources(),
   ]);
+
+  for (const rows of [pages, entries, timeline]) {
+    const row = rows.find(({ rarity }) => rarity);
+    if (row) rarities.push(row.rarity);
+  }
+  const needles = terms.map((term, n) =>
+    needleOf(
+      term,
+      rarities.reduce((sum, each) => sum + each[n], 0) /
+        Math.max(1, rarities.length),
+    ),
+  );
 
   const texts: Text[] = [
     ...pages.flatMap((page): Text[] => {
@@ -412,7 +444,7 @@ export async function findTexts(
   const { rows, complete } = sources;
   return {
     texts,
-    lexemes,
+    needles,
     complete,
     sources: [...new Set([...rows, ...complete].map(({ id }) => id))],
   };
@@ -420,7 +452,7 @@ export async function findTexts(
 
 /** The best paragraphs of these texts, and the saved chats with every word. */
 export function ranked(
-  { texts, lexemes, complete }: Found,
+  { texts, needles, complete }: Found,
   saved: Map<string, Saved>,
 ): { passages: Passage[]; chats: Source[] } {
   const found = texts.flatMap(
@@ -428,7 +460,7 @@ export function ranked(
       if (!text?.trim()) return [];
       const best = bestParagraph(
         text,
-        lexemes,
+        needles,
         [rest.title, ...(aliases ?? [])].join(" "),
       );
       const time = new Date(at).getTime();
