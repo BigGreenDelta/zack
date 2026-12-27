@@ -112,6 +112,36 @@ it("takes every typed word as a word, also null and the signs of a list", async 
     expect([query, await found(query)]).toEqual([query, []]);
 });
 
+it("finds the words inside file names, links and mail addresses", async () => {
+  await save(
+    [
+      `We changed docker-compose.yml, then packages/core/src/ops/search-passages.ts
+      and read https://github.com/example/potter/pull/12?tab=glaze for the logs.
+      Mail went to invoices@glazeshop.example.test. The setting is ZACK_FILE_ROOT,
+      the page has <div class="celadon">, the note is in Заметки/новый-обжиг.txt.`,
+    ],
+    "Deploy",
+  );
+  await save(["Wombat."], "notes/slip-casting.md");
+  await save([often], "Plain");
+  for (const query of [
+    "docker compose logs",
+    "compose",
+    "docker-compose.yml",
+    "search passages logs",
+    "github potter",
+    "https://github.com/example/potter",
+    "glaze logs",
+    "glazeshop mail",
+    "invoices@glazeshop.example.test",
+    "file root setting",
+    "celadon",
+    "обжиг заметки",
+  ])
+    expect([query, await found(query)]).toEqual([query, ["Deploy 0"]]);
+  expect(await found("casting wombat")).toEqual(["notes/slip-casting.md 0"]);
+});
+
 it("asks the index which chats match and reads the text of twelve", async () => {
   await save(Array.from({ length: 60 }, () => often));
   await database.db.execute(sql`analyze source`);

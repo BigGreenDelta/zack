@@ -1,7 +1,10 @@
 -- The words of a source, for search: German stems and the words as written, without
--- positions. Read in pieces, because one tsvector of a long text can pass its 1 MB limit.
--- The pieces overlap, so no word is cut. Where even the words alone are too many, the
--- result is only '!', and ours_source_hits reads that text itself.
+-- positions. Every sign becomes a space first, as in what is typed: Postgres would keep a
+-- file name, a link or a mail address as one word. The collation knows the letters of all
+-- languages, whatever the database is set to.
+-- Read in pieces, because one tsvector of a long text can pass its 1 MB limit. The pieces
+-- overlap, so no word is cut. Where even the words alone are too many, the result is only
+-- '!', and ours_source_hits reads that text itself.
 -- The cost tells Postgres to use the index and never to work this out for each row.
 CREATE FUNCTION ours_source_words(title text, body text) RETURNS tsvector
 LANGUAGE plpgsql IMMUTABLE STRICT COST 1000000 AS $$
@@ -11,7 +14,8 @@ DECLARE
   words tsvector := '';
 BEGIN
   FOR n IN 0..length(whole) / 100000 LOOP
-    piece := substr(whole, n * 100000 + 1, 102100);
+    piece := regexp_replace(substr(whole, n * 100000 + 1, 102100) COLLATE pg_c_utf8,
+      '[^[:alnum:]]+', ' ', 'g');
     words := words || strip(to_tsvector('pg_catalog.german', piece))
       || strip(to_tsvector('pg_catalog.simple', piece));
   END LOOP;
