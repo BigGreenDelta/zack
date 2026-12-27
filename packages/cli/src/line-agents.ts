@@ -557,7 +557,7 @@ export const signedOut =
   /authentication[_ -](failed|error)|not (signed|logged) in|signed out|invalid api key|\/login\b|\b401\b/i;
 
 // Other program output can quote the conversation.
-function failureDetail(code: number | null, output: string) {
+export function failureDetail(code: number | null, output: string) {
   if (limitReached.test(output)) return `exit ${code}: limit reached`;
   if (signedOut.test(output)) return `exit ${code}: Not signed in`;
   return `exit ${code}`;

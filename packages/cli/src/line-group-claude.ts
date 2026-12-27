@@ -1,8 +1,10 @@
-import { resolve } from "node:path";
+import { readFile } from "node:fs/promises";
+import { join, resolve } from "node:path";
 import { claudeHome } from "./hook-events.ts";
 import {
   AgentFailed,
   claudeEnv,
+  failureDetail,
   jsonLines,
   type RunInput,
   runProgram,
@@ -17,16 +19,55 @@ type Turn = Pick<
 
 export type GroupProgram = (turn: Turn) => Promise<string>;
 
-// The sign-in lives in secure storage. Reading the rest of the user's
-// configuration would put the account email in the first message.
-function groupEnv(config: string) {
+// With a stored sign-in Claude Code fetches the account's profile and puts
+// its email in the first message, whatever configuration it has. A token from
+// the environment has no profile. This command renews an old one, without a
+// model.
+async function signIn(
+  program: string,
+  config: string,
+  signal: AbortSignal,
+): Promise<Record<string, string>> {
+  const known = await readFile(join(config, ".claude.json"), "utf8").catch(
+    () => "{}",
+  );
+  if (JSON.parse(known).oauthAccount)
+    throw new AgentFailed("listener.claudeFailed", "exit 1: Not signed in");
+  const env = claudeEnv();
+  if (
+    env.CLAUDE_CODE_OAUTH_TOKEN ||
+    env.ANTHROPIC_API_KEY ||
+    env.ANTHROPIC_AUTH_TOKEN
+  )
+    return {};
+  await runProgram(
+    program,
+    ["auth", "status"],
+    { cwd: config, env, signal, input: "", killImmediately: true },
+    (child) => child.stdout?.resume(),
+  );
+  try {
+    const path = join(resolve(claudeHome()), ".credentials.json");
+    const token = JSON.parse(await readFile(path, "utf8")).claudeAiOauth
+      .accessToken;
+    if (typeof token === "string" && token)
+      return { CLAUDE_CODE_OAUTH_TOKEN: token };
+  } catch {
+    // Do not quote the file.
+  }
+  throw new AgentFailed("listener.claudeFailed", "exit 1: Not signed in");
+}
+
+// The stored sign-in stays out of reach, so nothing can fall back to it.
+function groupEnv(config: string, token: Record<string, string>) {
   const env = claudeEnv();
   for (const name of Object.keys(env))
     if (name.startsWith("ZACK_")) delete env[name];
   return {
     ...env,
+    ...token,
     CLAUDE_CONFIG_DIR: config,
-    CLAUDE_SECURESTORAGE_CONFIG_DIR: resolve(claudeHome()),
+    CLAUDE_SECURESTORAGE_CONFIG_DIR: config,
     CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS: "1",
   };
 }
@@ -69,6 +110,7 @@ export function groupClaude(program: string, config: string): GroupProgram {
       session.started ? "--resume" : "--session-id",
       session.id,
     ];
+    const token = await signIn(program, config, signal);
     let saved: Promise<void> | undefined;
     let unsafe = false;
     let answer: string | undefined;
@@ -79,7 +121,7 @@ export function groupClaude(program: string, config: string): GroupProgram {
       {
         cwd,
         beforeInput,
-        env: groupEnv(config),
+        env: groupEnv(config, token),
         signal,
         input: prompt,
         killImmediately: true,
@@ -125,6 +167,9 @@ export function groupClaude(program: string, config: string): GroupProgram {
         : detail.includes(`Session ID ${session.id} is already in use`))
     )
       throw new AgentFailed("listener.codexLost");
-    throw new AgentFailed("listener.claudeFailed");
+    throw new AgentFailed(
+      "listener.claudeFailed",
+      failureDetail(ended.code, detail),
+    );
   };
 }

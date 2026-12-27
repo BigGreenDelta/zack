@@ -2685,6 +2685,11 @@ it("accepts group work only with a willing Claude listener and server", async ()
   expect(await older.ended).toBe(0);
 
   door.work = true;
+  await mkdir(join(home, ".claude"), { recursive: true });
+  await writeFile(
+    join(home, ".claude", ".credentials.json"),
+    JSON.stringify({ claudeAiOauth: { accessToken: "invented" } }),
+  );
   const line = start("--own-setup", "--web", "reader=http://127.0.0.1:1");
   await until(() => door.replies.has(row.run));
   expect(door.replies.get(row.run)).toEqual([
