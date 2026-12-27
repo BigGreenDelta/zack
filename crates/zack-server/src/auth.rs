@@ -24,6 +24,7 @@ use ring::signature::{ED25519, UnparsedPublicKey};
 use serde::{Deserialize, Serialize};
 use sqlx::Row;
 use std::{
+    collections::HashMap,
     net::{IpAddr, SocketAddr},
     sync::Arc,
     time::Duration,
@@ -855,6 +856,65 @@ async fn login_target(
     .await
     .map_err(db)?;
     Ok(empty.then_some((home, None)))
+}
+
+type Tap = Arc<tokio::sync::Mutex<Option<HeaderValue>>>;
+/// Sign-ins of the last seconds, by browser, challenge and code. A browser drops the answer to the first of
+/// two presses, so the second one gets the same answer again. Nothing here opens a session.
+#[derive(Default)]
+pub(crate) struct Taps(std::sync::Mutex<HashMap<[u8; 32], Tap>>);
+impl Taps {
+    /// The place of one press. It is gone again after `SAME_TAP`, with the cookie in it.
+    fn of(app: &Arc<App>, key: [u8; 32]) -> Tap {
+        let mut open = app.taps.0.lock().expect("taps");
+        if let Some(tap) = open.get(&key) {
+            return tap.clone();
+        }
+        let tap = Tap::default();
+        // More than people can press. Whoever floods this only loses the second press.
+        if open.len() < 10_000 {
+            open.insert(key, tap.clone());
+            let app = Arc::downgrade(app);
+            tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_secs(SAME_TAP)).await;
+                if let Some(app) = app.upgrade() {
+                    app.taps.0.lock().expect("taps").remove(&key);
+                }
+            });
+        }
+        tap
+    }
+}
+/// `finish_login` for a code that a page sent. `browser` is its cookie from before the sign-in. The
+/// same code from the same browser within `SAME_TAP` is one press and leads to its one session.
+pub(crate) async fn finish_code(
+    app: &Arc<App>,
+    parts: &Parts,
+    browser: &str,
+    challenge: Id,
+    code: &str,
+) -> Result<HeaderValue, ErrorCode> {
+    let code = code.trim().to_owned();
+    let key = [browser.as_bytes(), challenge.as_bytes(), code.as_bytes()];
+    let tap = Taps::of(app, app.keys.mac("tap", &key));
+    // Two presses at once: the second waits for the first.
+    let mut done = tap.lock_owned().await;
+    if let Some(cookie) = &*done {
+        return Ok(cookie.clone());
+    }
+    let (app, parts) = (app.clone(), parts.clone());
+    // A task of its own. The browser hangs up on the first of two presses, and that must not stop
+    // the sign-in between using the code and keeping the answer.
+    let sign_in = tokio::spawn(async move {
+        let secret = Secret::Code {
+            challenge,
+            code: &code,
+        };
+        let (_, cookie) = finish_login(&app, &parts, secret).await?;
+        *done = Some(cookie.clone());
+        Ok(cookie)
+    });
+    sign_in.await.map_err(|_| ErrorCode::Unavailable)?
 }
 
 pub(crate) enum Secret<'a> {

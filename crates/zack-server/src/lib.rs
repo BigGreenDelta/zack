@@ -87,6 +87,7 @@ pub struct App {
     pub config: ServerConfig,
     pub(crate) keys: keys::KeyRing,
     pub(crate) limiter: private::Limiter,
+    pub(crate) taps: auth::Taps,
     pub(crate) mcp: mcp::Hub,
     home: OnceLock<Id>,
 }
@@ -329,6 +330,7 @@ pub fn build_router_with(core: Arc<Core>, config: ServerConfig) -> Router {
     let app = Arc::new(App {
         keys: keys::KeyRing::new(core.root.as_ref()),
         limiter: private::Limiter::default(),
+        taps: auth::Taps::default(),
         mcp: mcp::Hub::default(),
         home: OnceLock::new(),
         core,

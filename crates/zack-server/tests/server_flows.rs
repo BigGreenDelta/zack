@@ -1753,6 +1753,98 @@ async fn a_double_tap_mails_one_code() {
     assert_eq!(lab.count(codes).await, sent);
 }
 
+/// A browser drops the answer to the first of two presses. The second one must bring the person in.
+#[tokio::test]
+async fn a_double_tap_on_the_code_signs_in_once() {
+    let lab = Lab::new().await;
+    let (_, email) = lab.human("mara", "owner").await;
+    let sessions = "SELECT count(*) FROM connections WHERE workspace_id=$1";
+    let ring = keys::KeyRing::new(Some(&root()));
+    // A page with a code that this test knows.
+    let ready = async || {
+        let page = lab.get("/", "").await.is(200);
+        let (pre, csrf) = (page.cookie(), page.hidden("csrf"));
+        let mail = [
+            ("csrf", csrf.as_str()),
+            ("action", "email"),
+            ("email", &email),
+        ];
+        let page = lab.submit("/", &pre, &mail).await.is(200);
+        let id: Id = page.hidden("challenge").parse().unwrap();
+        sqlx::query("UPDATE auth_challenges SET verifier_digest=$2 WHERE id=$1")
+            .bind(id)
+            .bind(ring.mac("otp", &[id.as_bytes(), b"123456"]).as_slice())
+            .execute(&lab.pool)
+            .await
+            .unwrap();
+        (pre, page.hidden("csrf"), id.to_string())
+    };
+    let send = async |pre: &str, csrf: &str, challenge: &str, otp: &str| {
+        let fields = [
+            ("csrf", csrf),
+            ("action", "verify"),
+            ("challenge", challenge),
+            ("email", &email),
+            ("otp", otp),
+        ];
+        lab.submit("/", pre, &fields).await
+    };
+
+    // At the same time, and one after the other.
+    let (pre, csrf, id) = ready().await;
+    let (a, b) = tokio::join!(
+        send(&pre, &csrf, &id, "123456"),
+        send(&pre, &csrf, &id, "123456")
+    );
+    let (a, b) = (a.is(303), b.is(303));
+    let c = send(&pre, &csrf, &id, "123456").await.is(303);
+    let session = a.header("set-cookie").to_owned();
+    assert!(session.starts_with("zack_session="));
+    for tap in [&b, &c] {
+        assert_eq!(tap.header("location"), "/");
+        assert_eq!(tap.header("set-cookie"), session, "the same session");
+    }
+    assert_eq!(lab.count(sessions).await, 1);
+    assert!(
+        lab.get("/", &c.cookie())
+            .await
+            .is(200)
+            .body
+            .contains("mara")
+    );
+
+    // Another browser with the same code gets nothing, and neither does another code here.
+    let other = lab.get("/", "").await.is(200);
+    let (theirs, form) = (other.cookie(), other.hidden("csrf"));
+    assert_ne!(theirs, pre);
+    let refused = send(&theirs, &form, &id, "123456").await.is(401);
+    assert!(!refused.header("set-cookie").contains("zack_session="));
+    send(&pre, &csrf, &id, "654321").await.is(401);
+    // Nor does the JSON interface, which knows no browser.
+    let again = json!({ "challenge_id": id, "code": "123456" });
+    lab.post_json("/api/auth/verify", again).await.is(401);
+    assert_eq!(lab.count(sessions).await, 1);
+
+    // A press that nobody waits for any more still counts, and the next one finds its answer.
+    let (pre, csrf, id) = ready().await;
+    let mut hold = lab.pool.begin().await.unwrap();
+    sqlx::query("SELECT id FROM auth_challenges WHERE id=$1 FOR UPDATE")
+        .bind(id.parse::<Id>().unwrap())
+        .execute(&mut *hold)
+        .await
+        .unwrap();
+    let first = send(&pre, &csrf, &id, "123456");
+    let gone = tokio::time::timeout(Duration::from_millis(200), first).await;
+    assert!(gone.is_err(), "the first press waits for the row");
+    hold.rollback().await.unwrap();
+    send(&pre, &csrf, &id, "123456").await.is(303);
+    assert_eq!(lab.count(sessions).await, 2);
+    // The answer is kept for ten seconds. Then the code is spent for this browser too.
+    tokio::time::sleep(Duration::from_secs(11)).await;
+    send(&pre, &csrf, &id, "123456").await.is(401);
+    assert_eq!(lab.count(sessions).await, 2);
+}
+
 #[tokio::test]
 async fn refresh_is_single_flight_and_reuse_ends_the_family() {
     let lab = Arc::new(Lab::new().await);

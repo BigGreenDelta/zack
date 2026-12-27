@@ -399,15 +399,18 @@ impl SignIn<'_> {
                 }
             }
             "verify" => {
-                let secret = match form.challenge {
-                    Some(challenge) => Secret::Code {
-                        challenge,
-                        code: &form.otp,
-                    },
-                    None => Secret::Link(&form.magic),
+                let done = match form.challenge {
+                    Some(challenge) => {
+                        auth::finish_code(app, parts, pre, challenge, &form.otp).await
+                    }
+                    // A mailed link is not typed and not repeated. It works once.
+                    None => {
+                        let done = auth::finish_login(app, parts, Secret::Link(&form.magic));
+                        done.await.map(|(_, cookie)| cookie)
+                    }
                 };
-                match auth::finish_login(app, parts, secret).await {
-                    Ok((_, cookie)) => {
+                match done {
+                    Ok(cookie) => {
                         let mut reply = redirect(self.path);
                         reply.headers_mut().insert(header::SET_COOKIE, cookie);
                         reply
