@@ -246,7 +246,11 @@ export async function choose(
   db: Db,
   row: Chore,
   now: Date,
-  { holder, free }: { holder?: string; free?: boolean } = {},
+  {
+    holder,
+    free,
+    paused,
+  }: { holder?: string; free?: boolean; paused?: boolean } = {},
 ) {
   const personal = row.subject.kind === "personal";
   const scope = row.projects.length === 1 ? row.projects[0] : null;
@@ -261,7 +265,7 @@ export async function choose(
     }
     where ${active}
       and ${row.subject.kind === "personal" ? sql`p.id=${row.subject.person}` : sql`c.enabled and (pick.project_id is null or path.at is not null)`}
-      and ${holder ? sql`a.id=${holder}` : online(now)}
+      and ${holder ? sql`a.id=${holder}` : paused ? sql`c.pause_until > ${now.toISOString()}` : online(now)}
       ${free ? sql`and not ${busy(now)}` : sql``}
     order by ${holder ? sql`` : sql`(a.id is not distinct from ${row.agentId}::uuid),`}
     ${personal ? sql`c.seen_at desc` : sql`path.depth nulls last,pick.position`},a.id

@@ -11436,6 +11436,8 @@ pub fn server_inbox_budget_unit_money() -> &'static str { server_inbox_budget_un
 #[allow(unused_variables)]
 pub fn server_inbox_chores_enable_in<T0: std::fmt::Display>(l: Lang, v_agent: T0) -> String { match l { Lang::En => ["Allow @".to_string(), v_agent.to_string(), " to do workspace chores?".to_string()].concat(), Lang::De => ["Darf @".to_string(), v_agent.to_string(), " Hintergrundaufgaben im Arbeitsbereich übernehmen?".to_string()].concat() } }
 pub fn server_inbox_chores_enable<T0: std::fmt::Display>(v_agent: T0) -> String { server_inbox_chores_enable_in(lang(), v_agent) }
+pub fn server_inbox_chores_paused_in(l: Lang) -> &'static str { match l { Lang::En => "Wiki checks are waiting. The selected agent is paused because it reached its usage limit.", Lang::De => "Wiki-Prüfungen warten. Der ausgewählte Agent pausiert, weil er sein Nutzungslimit erreicht hat." } }
+pub fn server_inbox_chores_paused() -> &'static str { server_inbox_chores_paused_in(lang()) }
 #[allow(unused_variables)]
 pub fn server_inbox_chores_view_in<T0: std::fmt::Display, T1: std::fmt::Display>(l: Lang, v_agent: T0, v_project: T1) -> String { match l { Lang::En => ["Allow @".to_string(), v_agent.to_string(), " to view ".to_string(), v_project.to_string(), " and its subprojects for workspace chores?".to_string()].concat(), Lang::De => ["Darf @".to_string(), v_agent.to_string(), " für Hintergrundaufgaben das Projekt ".to_string(), v_project.to_string(), " und seine Unterprojekte sehen?".to_string()].concat() } }
 pub fn server_inbox_chores_view<T0: std::fmt::Display, T1: std::fmt::Display>(v_agent: T0, v_project: T1) -> String { server_inbox_chores_view_in(lang(), v_agent, v_project) }

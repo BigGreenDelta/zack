@@ -810,6 +810,12 @@ it("pauses for an hour when the reported usage reset is stale", async () => {
   const reset = Date.parse(agent.pauseUntil ?? "");
   expect(reset).toBeGreaterThanOrEqual(start + 3600_000);
   expect(reset).toBeLessThanOrEqual(Date.now() + 3600_000);
+  await resumeSources({ db: database.db });
+  const [notice] = await database.db
+    .select()
+    .from(s.inboxItem)
+    .where(eq(s.inboxItem.kind, "notice"));
+  expect(notice.meta?.notices).toContainEqual({ kind: "chores_paused" });
   expect((await next(first)).status).toBe(204);
 });
 

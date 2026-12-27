@@ -182,7 +182,14 @@ export async function runWiki(db: Db, id: string) {
         .update(chore)
         .set({ subject: { ...row.subject, notified: true } })
         .where(eq(chore.id, row.id));
-      if (!waiting) await noticeOwners(tx, { kind: "chores_waiting" }, now);
+      if (!waiting) {
+        const paused = await choose(tx, row, now, { paused: true });
+        await noticeOwners(
+          tx,
+          { kind: paused ? "chores_paused" : "chores_waiting" },
+          now,
+        );
+      }
       return;
     }
     const leaseEnd = new Date(+now + 600_000).toISOString();

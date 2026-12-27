@@ -1,4 +1,8 @@
 {
+  "serverInbox.choresPaused": {
+    "en": "Wiki checks are waiting. The selected agent is paused because it reached its usage limit.",
+    "de": "Wiki-Prüfungen warten. Der ausgewählte Agent pausiert, weil er sein Nutzungslimit erreicht hat."
+  },
   "serverInbox.choresWaiting": {
     "en": "Wiki checks are waiting. Connect a workspace agent or configure a model.",
     "de": "Wiki-Prüfungen warten. Verbinde einen Agenten für den Arbeitsbereich oder richte ein Modell ein."
