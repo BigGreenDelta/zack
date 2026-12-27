@@ -1,6 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { scrubSecrets } from "@zack/core/credential";
+import { withoutSilentWord } from "@zack/core/line-work-step";
 import { claudeHome } from "./hook-events.ts";
 import {
   AgentFailed,
@@ -227,7 +228,10 @@ export function groupClaude(program: string, config: string): GroupProgram {
             answer === undefined
           ) {
             for (const text of claudeText(row)) onSaid?.(text);
-            for (const step of claudeSteps(row, scrubSecrets)) {
+            // Before a step is shortened: a cut could leave half of the word.
+            const clean = (text: string) =>
+              withoutSilentWord(scrubSecrets(text));
+            for (const step of claudeSteps(row, clean)) {
               if (step.said) {
                 pending.push(step);
                 if (pending.length > 7) pending.shift();
