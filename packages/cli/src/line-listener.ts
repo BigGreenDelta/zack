@@ -23,6 +23,7 @@ import { type ChoreProgram, runChores } from "./line-chores.ts";
 import { lineEvents } from "./line-events.ts";
 import {
   clearLineSpool,
+  FileProblem,
   type FileTurn,
   type KeptFile,
   openLineFiles,
@@ -943,10 +944,14 @@ export async function runLine(options: LineOptions) {
               return own("line.fileExpired");
             try {
               await fetchInputs(turn, prior, stop);
-            } catch {
+            } catch (error) {
               // A missing file must not cost the other answers.
               stop.throwIfAborted();
-              return own("line.fileInvalid");
+              return own(
+                error instanceof FileProblem
+                  ? error.sentence
+                  : "line.fileInvalid",
+              );
             }
           })
         : [];
@@ -1105,10 +1110,13 @@ export async function runLine(options: LineOptions) {
       if (turn && files) {
         try {
           snapshots = await turn.snapshot(sets);
-        } catch {
+        } catch (error) {
           unsafe = true;
-          if (formatted) return own("line.fileUnsafe");
-          return `${result.trim()}\n\n${own("line.fileUnsafe")}`;
+          const notice = own(
+            error instanceof FileProblem ? error.sentence : "line.fileUnsafe",
+          );
+          if (formatted) return notice;
+          return `${result.trim()}\n\n${notice}`;
         }
       }
       log(
@@ -1135,7 +1143,7 @@ export async function runLine(options: LineOptions) {
         text = stale(error.reason) ? "" : own(fileNotice(error.reason));
       } else {
         const sentence =
-          error instanceof AgentFailed
+          error instanceof AgentFailed || error instanceof FileProblem
             ? error.sentence
             : hasFiles(head) && !head.runs
               ? "line.fileInvalid"

@@ -170,6 +170,12 @@ it("goes on after a program that left something running, and after /stop", async
   expect(await line.ended).toBe(0);
 }, 60_000);
 
+it("documents the disk requirement for keeping attachments", async () => {
+  const line = zack("line", "--help");
+  expect(await line.ended).toBe(0);
+  expect(line.output()).toMatch(/--no-inbox[\s\S]*disk.*hard links/);
+});
+
 it("stops with a clear sentence when the sign-in is refused", async () => {
   door.refuse = { status: 401, reason: "sign_in" };
   const line = zack("line", "--exec", "cat");

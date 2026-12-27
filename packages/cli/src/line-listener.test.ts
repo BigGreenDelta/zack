@@ -13,6 +13,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { type Door, startDoor } from "../test/line-door.ts";
+import * as homeFs from "./home-fs.ts";
 import { AgentFailed, type RunInput } from "./line-agents.ts";
 import { type lineTimings, runLine } from "./line-listener.ts";
 import {
@@ -2249,7 +2250,29 @@ it("keeps the inbox out of git and never replaces a file there", async () => {
   album();
   await until(() => door.answers.length === 2);
   expect(await readFile(ignore, "utf8")).toBe("mine");
+  expect(texts()[1]).toContain(".gitignore");
   expect(runs).toHaveLength(1);
+});
+
+it("explains a hard link failure without disclosing the file", async () => {
+  door.events = true;
+  door.files = "on";
+  door.telegram = "42";
+  album();
+  const fail = vi
+    .spyOn(homeFs, "link")
+    .mockRejectedValueOnce(
+      Object.assign(new Error("private name"), { code: "ENOTSUP" }),
+    );
+  onTestFinished(() => {
+    fail.mockRestore();
+  });
+  const line = await start({ folder });
+  await until(() => door.answers.length);
+  expect(texts()[0]).toMatch(/hard link.*--no-inbox/);
+  expect(texts().join() + line.log.join()).not.toContain("private");
+  expect(runs).toHaveLength(0);
+  expect(calls("answer")).toEqual([]);
 });
 
 it("restores a removed ignore file after a turn and before reusing a copy", async () => {
@@ -2303,6 +2326,27 @@ async function attachList({ files }: RunInput, count = 3, missing = 0) {
   }
   await writeFile(join(folder, files?.manifest ?? ""), JSON.stringify(paths));
 }
+
+it.each([0, 11])(
+  "explains an invalid file list length of %i and keeps the text",
+  async (count) => {
+    door.files = "on";
+    door.events = door.sets = true;
+    telegram("List");
+    reply = async (instruction) => {
+      await attachList(instruction, count);
+      return "Answer";
+    };
+    await start({ folder });
+    await until(() => door.answers.length === 2);
+    expect(texts()).toEqual([
+      "Answer",
+      expect.stringContaining("1 to 10 files"),
+    ]);
+    expect(door.uploads).toEqual([]);
+    expect(calls("answer")).toEqual([]);
+  },
+);
 
 it("retries a file set with stable refs and one usage report, followed by a question", async () => {
   enableQuestions();

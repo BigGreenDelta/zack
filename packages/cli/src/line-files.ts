@@ -70,8 +70,17 @@ export type SpoolFile = {
   expiresAt: string;
 };
 
+export class FileProblem extends Error {
+  constructor(
+    readonly sentence: "line.fileCount" | "line.fileLink" | "line.fileIgnore",
+  ) {
+    super("Cannot use this file.");
+  }
+}
+
 // A filesystem or JSON error may include the path or part of the message.
-function refused(): never {
+function refused(error?: unknown): never {
+  if (error instanceof FileProblem) throw error;
   throw new Error("Cannot use this file.");
 }
 
@@ -349,6 +358,16 @@ async function checked(
   });
 }
 
+async function linkNew(source: string, target: string) {
+  try {
+    await link(source, target);
+    return true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "EEXIST") return false;
+    throw new FileProblem("line.fileLink");
+  }
+}
+
 // Git ignores a symlink here. Never follow or replace an existing entry.
 async function ignoreInbox(root: Root, stage: Root) {
   const name = ".gitignore";
@@ -361,9 +380,7 @@ async function ignoreInbox(root: Root, stage: Root) {
       const source = join(base, temp);
       await inDirectory(root, async (dir, handle) => {
         try {
-          await link(source, join(dir, name));
-        } catch (error) {
-          if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+          await linkNew(source, join(dir, name));
         } finally {
           await unlink(source);
         }
@@ -452,7 +469,8 @@ function selected(bytes: Buffer) {
   const data = JSON.parse(text);
   const tree = parseTree(text);
   const list = Array.isArray(data) ? data : [data];
-  if (list.length < 1 || list.length > 10) refused();
+  if (list.length < 1 || list.length > 10)
+    throw new FileProblem("line.fileCount");
   return list.map((entry, i) => {
     const node = tree?.type === "array" ? tree.children?.[i] : tree;
     if (typeof entry?.path !== "string" || node?.children?.length !== 1)
@@ -564,7 +582,10 @@ export async function openLineFiles(folder: string, home: string) {
       async function destination(keep: Keep) {
         if (!/^[1-9]\d{0,19}$/.test(keep.telegram)) refused();
         const root = await childDirectory(work, ".telegram-inbox");
-        await ignoreInbox(root, inbox);
+        await ignoreInbox(root, inbox).catch((error) => {
+          if (error instanceof FileProblem) throw error;
+          throw new FileProblem("line.fileIgnore");
+        });
         keptRoot = root;
         return childDirectory(root, keep.telegram);
       }
@@ -616,15 +637,9 @@ export async function openLineFiles(folder: string, home: string) {
                     : file,
                 );
                 await checkRoot(root);
-                try {
-                  await link(source, target);
-                } catch (error) {
-                  if (
-                    !original &&
-                    (error as NodeJS.ErrnoException).code === "EEXIST"
-                  )
-                    continue;
-                  throw error;
+                if (!(await linkNew(source, target))) {
+                  if (original) refused();
+                  continue;
                 }
                 await handle?.sync();
                 await checkRoot(root);

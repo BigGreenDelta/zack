@@ -21,7 +21,12 @@ import { maxFileSize } from "@zack/core/file-limit";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import * as homeFs from "./home-fs.ts";
 import { convertFile } from "./line-convert.ts";
-import { type FileTurn, type LineFiles, openLineFiles } from "./line-files.ts";
+import {
+  FileProblem,
+  type FileTurn,
+  type LineFiles,
+  openLineFiles,
+} from "./line-files.ts";
 
 let base: string;
 let folder: string;
@@ -129,7 +134,9 @@ it("only an explicit single path can request a snapshot", async () => {
     '{"path":"private-name.txt","p\\u0061th":"private-name.txt"}',
   ]) {
     await writeFile(manifest, text);
-    await expect(turn.snapshot()).rejects.toThrow(new Error(refused));
+    await expect(turn.snapshot()).rejects.toThrow(
+      text === "[]" ? new FileProblem("line.fileCount") : new Error(refused),
+    );
   }
   expect(await readdir(home)).toHaveLength(1);
 });

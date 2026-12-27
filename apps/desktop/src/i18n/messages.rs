@@ -10258,10 +10258,16 @@ pub fn line_error_gone_in(l: Lang) -> &'static str { match l { Lang::En => "Tele
 pub fn line_error_gone() -> &'static str { line_error_gone_in(lang()) }
 pub fn line_error_listened_in(l: Lang) -> &'static str { match l { Lang::En => "This agent has never listened. Run zack line where it works first.", Lang::De => "Dieser Agent hat noch nie zugehört. Starte zuerst zack line, wo er arbeitet." } }
 pub fn line_error_listened() -> &'static str { line_error_listened_in(lang()) }
+pub fn line_file_count_in(l: Lang) -> &'static str { match l { Lang::En => "I couldn't send the attachments. The list must contain 1 to 10 files.", Lang::De => "Ich konnte die Anhänge nicht senden. Die Liste muss 1 bis 10 Dateien enthalten." } }
+pub fn line_file_count() -> &'static str { line_file_count_in(lang()) }
 pub fn line_file_expired_in(l: Lang) -> &'static str { match l { Lang::En => "The file expired. Please send it again.", Lang::De => "Die Datei ist abgelaufen. Schick sie bitte noch einmal." } }
 pub fn line_file_expired() -> &'static str { line_file_expired_in(lang()) }
+pub fn line_file_ignore_in(l: Lang) -> &'static str { match l { Lang::En => "I couldn't protect the inbox from Git. Check its .gitignore or restart the listener with --no-inbox.", Lang::De => "Ich konnte den Posteingang nicht vor Git schützen. Prüfe seine .gitignore oder starte den Listener mit --no-inbox neu." } }
+pub fn line_file_ignore() -> &'static str { line_file_ignore_in(lang()) }
 pub fn line_file_invalid_in(l: Lang) -> &'static str { match l { Lang::En => "I couldn't send these files. Please send them again.", Lang::De => "Ich konnte diese Dateien nicht senden. Schick sie bitte noch einmal." } }
 pub fn line_file_invalid() -> &'static str { line_file_invalid_in(lang()) }
+pub fn line_file_link_in(l: Lang) -> &'static str { match l { Lang::En => "I couldn't create a hard link in my work folder. Use a disk that supports hard links or restart the listener with --no-inbox.", Lang::De => "Ich konnte in meinem Arbeitsordner keinen Hardlink erstellen. Verwende ein Laufwerk mit Hardlink-Unterstützung oder starte den Listener mit --no-inbox neu." } }
+pub fn line_file_link() -> &'static str { line_file_link_in(lang()) }
 #[allow(unused_variables)]
 pub fn line_file_missing_in<T0: std::fmt::Display>(l: Lang, v_files: T0) -> String { match l { Lang::En => ["I couldn't send ".to_string(), v_files.to_string(), ".".to_string()].concat(), Lang::De => ["Ich konnte ".to_string(), v_files.to_string(), " nicht senden.".to_string()].concat() } }
 pub fn line_file_missing<T0: std::fmt::Display>(v_files: T0) -> String { line_file_missing_in(lang(), v_files) }

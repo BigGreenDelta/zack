@@ -74,6 +74,8 @@ In each thread, /new starts a new conversation and /stop ends its running answer
   --program <path> Where claude or codex is, if it is not found
   --convert <command>  Convert kept documents to Markdown without a shell.
   --no-inbox       Remove received files after the turn instead of keeping them.
+                   Keeping files requires a disk that supports hard links in
+                   the work folder.
   --no-follow-ups  Answer later messages in separate turns with Claude Code.
   --no-chores      Skip background work with Claude Code on this computer.
                    With --agent claude it runs even without Telegram.
