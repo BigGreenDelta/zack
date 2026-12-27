@@ -72,6 +72,9 @@ it("keeps a person's agent even with the preferred handle and name", async () =>
         callOp(ctx, "actor.update", { handle, name: "Other" }),
       ).rejects.toMatchObject({ code: "forbidden" });
       await expect(
+        callOp(ctx, "access.limit", { agent: handle, projects: [] }),
+      ).rejects.toMatchObject({ code: "forbidden" });
+      await expect(
         callOp(ctx, "agent.delete", { handle, dryRun: true }),
       ).rejects.toMatchObject({ code: "not_found" });
       await expect(

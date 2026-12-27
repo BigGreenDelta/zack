@@ -2,6 +2,7 @@ import { asc, eq, sql } from "drizzle-orm";
 import { z } from "zod";
 import { asServer } from "../acl/identity.ts";
 import { inPerson } from "../acl/rights.ts";
+import { isAiAuthor } from "../agent-name.ts";
 import { resultRows } from "../db/index.ts";
 import * as s from "../db/schema.ts";
 import * as ours from "../db/schema-ours.ts";
@@ -270,6 +271,7 @@ const limit = defineOp({
   async handler(ctx, input) {
     person(ctx);
     const agent = await agentOf(ctx, input.agent);
+    if (isAiAuthor(agent)) forbidden("This actor cannot be edited.");
     await limitAgent(ctx, agent, input.projects);
     return { agent: agent.handle, projects: input.projects };
   },
