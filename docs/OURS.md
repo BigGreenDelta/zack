@@ -537,6 +537,15 @@ With `--agent claude`, the listener can answer mentions in groups linked to this
 - Waiting messages stay on the server for up to 24 hours. A restart can repeat unfinished work, including file changes. The server takes only the first answer per run. Older listeners ignore waiting group work and can discard group session IDs when they save state.
 - Before downgrading the server to a version without group support, remove group links with `DELETE FROM ours_telegram_link WHERE kind = 'group'`. An older server can otherwise mistake a group for a private chat.
 
+### Scheduled notifications and webhooks
+
+A bot can send a job to an agent for the owner's private chat or one of their groups. The bot fixes the destination, topic and agent when the owner sets up a source. The server checks ownership and any pinned agent again at delivery. Removing a link deletes its jobs.
+
+- Both streams request `events=1&work=1&workJobs=1` and check for `workJobs: 1` in `ready`. A bot with that capability can queue work for an offline listener. An older peer gets no job frames. The group switches also turn off jobs.
+- The listener uses the restricted group profile with no tools and no session persistence. It treats all job text as untrusted data. Each run gets a temporary directory and a fresh conversation, even for private delivery. Jobs have no progress, file transfers or questions.
+- One job at a time can occupy one of the two group slots. Interactive group turns have priority. Private chats keep their own slots.
+- The server accepts up to 20 undelivered jobs per owner. Content expires after 24 hours or is cleared on delivery. A repeat of the same key on the same link returns the original run for 48 hours from acceptance. If the listener dies before the answer reaches the server, it can compute it again. Only the first answer is kept.
+
 ### Using your own setup
 
 **Whoever controls your linked Telegram account can run commands on this computer.** Only enable this for an account and projects you trust. A shell can reach your files and sign-ins. The listener takes the server's word that a message came from your chat, so whoever runs that Zack server or its bot could do the same. Local hooks, plugins and servers can run code too.

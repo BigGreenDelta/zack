@@ -217,8 +217,33 @@ async function linkGroup(db: Db, input: z.output<typeof setup>) {
   return { ...row, agent: { handle: agent.handle, name: agent.name } };
 }
 
-export const expireWork = (db: Db) =>
-  db.delete(work).where(sql`${work.expiresAt} <= clock_timestamp()`);
+const receiptEnd = sql`${work.createdAt} + interval '48 hours'`;
+const expired = sql`${work.expiresAt} <= clock_timestamp()`;
+
+export async function expireWork(db: Db) {
+  // A job that timed out still owns its key for the second day.
+  await db
+    .delete(work)
+    .where(
+      and(
+        expired,
+        or(
+          eq(work.kind, "group"),
+          isNotNull(work.doneAt),
+          sql`${receiptEnd} <= clock_timestamp()`,
+        ),
+      ),
+    );
+  await db
+    .update(work)
+    .set({
+      input: null,
+      answer: null,
+      doneAt: work.expiresAt,
+      expiresAt: receiptEnd,
+    })
+    .where(and(eq(work.kind, "job"), isNull(work.doneAt), expired));
+}
 
 function authors(db: Db, ids: string[], by: "chat" | "link") {
   return db
@@ -361,6 +386,20 @@ async function sendJob(db: Db, input: z.output<typeof job>) {
       throw foreign();
     return { data: { run: old.run, online, duplicate: true } };
   }
+  // One allowance across all of the owner's agents and destinations.
+  // Include undelivered answers. Retries above never cost another slot.
+  const waiting = await db.$count(
+    work,
+    and(
+      eq(work.kind, "job"),
+      isNull(work.doneAt),
+      inArray(
+        work.linkId,
+        db.select({ id: link.id }).from(link).where(eq(link.actorId, member)),
+      ),
+    ),
+  );
+  if (waiting >= 20) throw busy();
   const [row] = await db
     .insert(work)
     .values({
@@ -575,23 +614,38 @@ export async function botWork(
         return sendWork(db, parse(send, body));
       case "POST work/done": {
         const { run } = parse(done, body);
+        // A source switched off before delivery can withdraw a queued job.
+        const [pending] = await db
+          .select({ agent: work.agentId })
+          .from(work)
+          .where(
+            and(
+              eq(work.id, run),
+              eq(work.kind, "job"),
+              isNull(work.doneAt),
+              isNull(work.answer),
+            ),
+          );
         await db
           .update(work)
           .set({
             input: null,
             answer: null,
             doneAt: sql`clock_timestamp()`,
-            expiresAt: sql`case when ${work.questionOpen} then 'infinity'::timestamptz else clock_timestamp() + interval '48 hours' end`,
+            expiresAt: sql`case when ${work.kind} = 'job' then ${receiptEnd} when ${work.questionOpen} then 'infinity'::timestamptz else clock_timestamp() + interval '48 hours' end`,
           })
-          .where(
-            and(
-              eq(work.id, run),
-              liveWork(!!lineOpen.bot?.workJobs),
-              isNull(work.doneAt),
-            ),
-          );
+          .where(and(eq(work.id, run), liveWork(true), isNull(work.doneAt)));
         await db.delete(lineFile).where(eq(lineFile.workId, run));
-        return { data: { done: true } };
+        const listener = pending && lineOpen.agents.get(pending.agent)?.work;
+        return {
+          data: { done: true },
+          notify: () => {
+            if (listener?.jobs)
+              void listener.events?.control(async (_, emit) =>
+                emit("workStop", { run: run.toLowerCase() }),
+              );
+          },
+        };
       }
       default:
         throw unknown();

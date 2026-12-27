@@ -119,6 +119,7 @@ export async function groupRunner(
     },
   );
   if (!jobs) return;
+  const { run: runJob } = jobs;
   const save = (edit: () => void) =>
     store.change(edit).catch((error) => {
       fail(error);
@@ -142,7 +143,7 @@ export async function groupRunner(
       if (job.notification) {
         await directory(config);
         await directory(root);
-        const text = await jobs.run(job.prompt, job.instruction, stop);
+        const text = await runJob(job.prompt, job.instruction, stop);
         stop.throwIfAborted();
         return { text, restarted: false };
       }
@@ -419,7 +420,13 @@ export async function groupRunner(
           .then(async (result) => {
             current.answering = true;
             if (!job.notification) options.changed?.();
-            if (signal.aborted || current.removed || expired(job)) return;
+            if (
+              signal.aborted ||
+              current.removed ||
+              expired(job) ||
+              (job.notification && current.cancel.signal.aborted)
+            )
+              return;
             const receipt = await job.reply(result);
             if (job.notification) return;
             const session = data.groups[key];
@@ -469,18 +476,16 @@ export async function groupRunner(
     },
     stop(run: string) {
       for (const current of active.values()) {
-        if (
-          !current.job.notification &&
-          current.job.run === run &&
-          !current.answering
-        )
-          current.cancel.abort();
+        if (current.job.run !== run || current.answering) continue;
+        current.cancel.abort();
       }
-      const index = waiting.findIndex(
-        (job) => !job.notification && job.run === run,
-      );
+      const index = waiting.findIndex((job) => job.run === run);
       if (index < 0) return;
       const [job] = waiting.splice(index, 1);
+      if (job.notification) {
+        seen.delete(job.run);
+        return;
+      }
       track(
         job,
         job

@@ -964,3 +964,32 @@ it("restarts an interrupted job in a clean session and retries a lost receipt wi
   expect(store.data.queue).toEqual([]);
   expect(store.data.outbox).toEqual([]);
 });
+
+it("discards withdrawn jobs without sending a stop message or resetting the topic", async () => {
+  Object.assign(door, { workJobs: true, workEvents: true });
+  const ready = Promise.withResolvers<void>();
+  reply = async (input) => {
+    if (!input.job) return "interactive";
+    ready.resolve();
+    await new Promise((resolve) =>
+      input.signal.addEventListener("abort", resolve, { once: true }),
+    );
+    return "ignored";
+  };
+  await start();
+  door.control("workLinks", { links: [link] });
+  const group = send();
+  await until(() => door.replies.has(group));
+  const session = store.data.groups[`${link}:5`].id;
+  const active = schedule(notification("group"));
+  const waiting = schedule(notification("group"));
+  await ready.promise;
+  door.control("workStop", { run: waiting });
+  door.control("workStop", { run: active });
+  await until(
+    () => runs[1].signal.aborted && !Object.keys(store.data.children).length,
+  );
+  expect(runs).toHaveLength(2);
+  expect([...door.replies.keys()]).toEqual([group]);
+  expect(store.data.groups[`${link}:5`].id).toBe(session);
+});
