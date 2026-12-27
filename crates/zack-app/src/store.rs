@@ -4,7 +4,7 @@ use rusqlite::{Connection, OpenFlags, OptionalExtension, Result, TransactionBeha
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
-use zack_proto::{ReplicaRow, Rev};
+use zack_proto::{REPLICA_KINDS, ReplicaRow, Rev};
 
 pub const SCHEMA: &str = r#"
  CREATE TABLE IF NOT EXISTS replica(
@@ -69,6 +69,18 @@ pub fn init(db: &mut Connection) -> Result<()> {
         .exists([])?
     {
         tx.execute_batch("ALTER TABLE pending ADD COLUMN undo_after INTEGER NOT NULL DEFAULT 0")?;
+    }
+    if !tx
+        .prepare("SELECT 1 FROM pragma_table_info('checkpoint') WHERE name='kinds'")?
+        .exists([])?
+    {
+        tx.execute_batch("ALTER TABLE checkpoint ADD COLUMN kinds TEXT")?;
+    }
+    if !tx
+        .prepare("SELECT 1 FROM pragma_table_info('pending') WHERE name='attempt'")?
+        .exists([])?
+    {
+        tx.execute_batch("ALTER TABLE pending ADD COLUMN attempt TEXT")?;
     }
     tx.commit()
 }
@@ -363,8 +375,8 @@ impl Store {
     pub fn checkpoint(&self, ws: &str) -> Result<Option<(String, String)>> {
         self.db
             .query_row(
-                "SELECT seq,epoch FROM checkpoint WHERE workspace=?1",
-                [ws],
+                "SELECT seq,epoch FROM checkpoint WHERE workspace=?1 AND kinds=?2",
+                [ws, REPLICA_KINDS],
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .optional()
@@ -507,15 +519,18 @@ fn json(s: String) -> Value {
     serde_json::from_str(&s).unwrap_or(Value::Null)
 }
 fn put(tx: &Connection, r: &Row) -> Result<()> {
+    if !REPLICA_KINDS.split_ascii_whitespace().any(|k| k == r.kind) {
+        return Ok(());
+    }
     tx.prepare_cached("INSERT OR REPLACE INTO replica(kind,id,rev,json) VALUES(?1,?2,?3,?4)")?
         .execute(params![r.kind, r.id, r.rev, r.data.to_string()])?;
     Ok(())
 }
 fn checkpoint(tx: &Connection, ws: &str, seq: &str, epoch: &str) -> Result<()> {
     tx.execute(
-        "INSERT INTO checkpoint(workspace,seq,epoch) VALUES(?1,?2,?3)
-         ON CONFLICT(workspace) DO UPDATE SET seq=excluded.seq,epoch=excluded.epoch",
-        params![ws, seq, epoch],
+        "INSERT INTO checkpoint(workspace,seq,epoch,kinds) VALUES(?1,?2,?3,?4)
+         ON CONFLICT(workspace) DO UPDATE SET seq=excluded.seq,epoch=excluded.epoch,kinds=excluded.kinds",
+        params![ws, seq, epoch, REPLICA_KINDS],
     )?;
     Ok(())
 }
@@ -595,6 +610,21 @@ mod tests {
         assert_eq!(queue[0], write("first"));
         assert_eq!(queue[1].op, "event.undo");
         assert_eq!(queue[1].input, json!({"event_id":"new"}));
+    }
+
+    #[test]
+    fn unknown_rows_advance_the_cursor_until_the_app_knows_the_kind() {
+        let mut s = Store::open(None).unwrap();
+        let mut future = row(A, "1");
+        future.kind = "future_object".into();
+        s.replace(MAIN, &[future.clone(), row(B, "1")], "1", "1")
+            .unwrap();
+        s.apply(MAIN, &[Delta::Upsert(future)], "2", "1").unwrap();
+        assert_eq!(s.rows().unwrap(), [row(B, "1")]);
+        assert_eq!(s.checkpoint(MAIN).unwrap(), Some(("2".into(), "1".into())));
+        s.db.execute("UPDATE checkpoint SET kinds='older app'", [])
+            .unwrap();
+        assert_eq!(s.checkpoint(MAIN).unwrap(), None);
     }
 
     #[test]

@@ -2329,13 +2329,19 @@ fn a_sync_page_is_taken_whole_or_not_at_all() {
     for page in [json!(null), json!([]), json!({}), json!({"data": snapshot})] {
         refused(&page);
     }
-    // Valid JSON with an invalid kind or data must not advance the checkpoint.
+    // Our own server has a closed contract, even though installed clients tolerate additions.
     let mut wrong = snapshot.clone();
     wrong["objects"][0]["kind"] = json!("issue");
-    refused(&wrong);
+    assert!(serde_json::from_value::<zack_proto::SyncPage>(wrong).is_err());
     let mut wrong = delta.clone();
     wrong["frames"][0]["changes"][0]["row"]["data"]["name"] = json!(false);
-    refused(&wrong);
+    assert!(serde_json::from_value::<zack_proto::SyncPage>(wrong).is_err());
+    let mut newer = snapshot.clone();
+    newer["objects"][0]["data"]["estimate"] = json!(3);
+    assert!(SyncPage::parse(&newer, Seq::ZERO).is_some());
+    let mut newer = delta.clone();
+    newer["frames"][0]["changes"][0]["row"]["data"]["estimate"] = json!(3);
+    assert!(SyncPage::parse(&newer, Seq::from(4)).is_some());
     // No field may be missing or of another type.
     for page in [&snapshot, &delta] {
         for field in page.as_object().unwrap().keys() {

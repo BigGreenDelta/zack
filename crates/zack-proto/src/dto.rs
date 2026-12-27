@@ -1876,32 +1876,42 @@ impl<'de> Deserialize<'de> for ReplicaRow {
     }
 }
 
-/// The record of a kind. `PublicDto` alone cannot tell two kinds with the same fields apart.
-pub fn decode_replica_data(kind: &str, data: serde_json::Value) -> Result<PublicDto, ErrorCode> {
-    fn unjson<T: serde::de::DeserializeOwned>(data: serde_json::Value) -> Result<T, ErrorCode> {
-        serde_json::from_value(data).map_err(|_| ErrorCode::Unavailable)
-    }
-    Ok(match kind {
-        "actor" => PublicDto::ActorDetail(unjson(data)?),
-        "agent_session" => PublicDto::AgentSession(unjson(data)?),
-        "label" => PublicDto::Label(unjson(data)?),
-        "project" => PublicDto::Project(unjson(data)?),
-        "milestone" => PublicDto::Milestone(unjson(data)?),
-        "cycle" => PublicDto::Cycle(unjson(data)?),
-        "saved_view" => PublicDto::View(unjson(data)?),
-        "issue" => PublicDto::Issue(unjson(data)?),
-        "issue_relation" => PublicDto::Edge(unjson(data)?),
-        "comment" => PublicDto::Comment(unjson(data)?),
-        "pr_link" => PublicDto::PrLink(unjson(data)?),
-        "proposal" => PublicDto::Proposal(unjson(data)?),
-        "request" => PublicDto::Request(unjson(data)?),
-        "page" => PublicDto::Page(unjson(data)?),
-        "fact" => PublicDto::Fact(unjson(data)?),
-        "memory_edge" => PublicDto::GraphEdge(unjson(data)?),
-        "key_collection" => PublicDto::Collection(unjson(data)?),
-        "connector" => PublicDto::Connector(unjson(data)?),
-        _ => return Err(ErrorCode::Unavailable),
-    })
+// A client that now knows a previously skipped kind needs a fresh snapshot.
+// Derive its checkpoint marker and the server's strict decoder together.
+macro_rules! replica_kinds {
+    ($($kind:literal => $variant:ident),+ $(,)?) => {
+        pub const REPLICA_KINDS: &str = concat!($($kind, " ",)+);
+
+        pub fn decode_replica_data(kind: &str, data: serde_json::Value) -> Result<PublicDto, ErrorCode> {
+            match kind {
+                $($kind => serde_json::from_value(data)
+                    .map(PublicDto::$variant)
+                    .map_err(|_| ErrorCode::Unavailable),)+
+                _ => Err(ErrorCode::Unavailable),
+            }
+        }
+    };
+}
+
+replica_kinds! {
+    "actor" => ActorDetail,
+    "agent_session" => AgentSession,
+    "label" => Label,
+    "project" => Project,
+    "milestone" => Milestone,
+    "cycle" => Cycle,
+    "saved_view" => View,
+    "issue" => Issue,
+    "issue_relation" => Edge,
+    "comment" => Comment,
+    "pr_link" => PrLink,
+    "proposal" => Proposal,
+    "request" => Request,
+    "page" => Page,
+    "fact" => Fact,
+    "memory_edge" => GraphEdge,
+    "key_collection" => Collection,
+    "connector" => Connector,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]

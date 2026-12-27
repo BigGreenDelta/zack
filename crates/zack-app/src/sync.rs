@@ -1109,7 +1109,7 @@ impl Worker {
     }
 }
 
-/// One typed sync page, with its pagination and commit boundaries checked.
+/// Check commit boundaries and envelope fields, leaving the row payload extensible.
 struct SyncPage {
     epoch: Seq,
     through: Seq,
@@ -1125,61 +1125,36 @@ enum Body {
 impl SyncPage {
     /// `since` is what was asked for. A delta has to continue from exactly there.
     fn parse(v: &Value, since: Seq) -> Option<Self> {
-        use zack_proto::{ReplicaRow, SyncMode};
-        // Older servers used an explicit null on the last page.
-        let mut wire = v.clone();
-        if wire.get("cursor") == Some(&Value::Null) {
-            wire.as_object_mut()?.remove("cursor");
-        }
-        let zack_proto::SyncPage {
-            mode,
-            epoch,
-            through,
-            high_water,
-            objects,
-            frames,
-            more,
-            cursor,
-        } = serde_json::from_value(wire).ok()?;
-        let row = |r: ReplicaRow| {
-            Some(Row {
-                kind: r.kind,
-                id: r.id.to_string(),
-                rev: r.rev.to_string(),
-                data: serde_json::to_value(r.data).ok()?,
-            })
-        };
-        let body = match (mode, objects, frames) {
-            (SyncMode::Snapshot, Some(rows), None) => {
-                Body::Snapshot(rows.into_iter().map(row).collect::<Option<_>>()?)
+        let seq = |v: &Value, k: &str| v.get(k)?.as_str()?.parse::<Seq>().ok();
+        let list = |v: &Value, k: &str| v.get(k)?.as_array().cloned();
+        let given = |k: &str| v.get(k).filter(|x| !x.is_null());
+        let (through, high_water) = (seq(v, "through")?, seq(v, "high_water")?);
+        let body = match v.get("mode")?.as_str()? {
+            // A page with the content of both modes would lose one of them.
+            "snapshot" if given("frames").is_none() => {
+                let rows = list(v, "objects")?;
+                Body::Snapshot(rows.iter().map(Row::parse).collect::<Option<_>>()?)
             }
-            (SyncMode::Delta, None, Some(frames)) => {
+            "delta" if given("objects").is_none() => {
                 let mut deltas = vec![];
+                // Whole commits in order. Gaps are commits this login may not see.
                 let mut last = since;
-                for frame in frames {
-                    if frame.seq <= last || frame.seq > through {
+                for frame in list(v, "frames")? {
+                    let at = seq(&frame, "seq")?;
+                    if at <= last || at > through {
                         return None;
                     }
-                    last = frame.seq;
-                    for change in frame.changes {
-                        deltas.push(match change {
-                            zack_proto::Delta::Upsert { row: r } => Delta::Upsert(row(r)?),
-                            zack_proto::Delta::Remove { kind, id, .. } if !kind.is_empty() => {
-                                Delta::Remove {
-                                    kind,
-                                    id: id.to_string(),
-                                }
-                            }
-                            _ => return None,
-                        });
+                    last = at;
+                    for change in list(&frame, "changes")? {
+                        deltas.push(Delta::parse(&change)?);
                     }
                 }
                 Body::Delta(deltas)
             }
             _ => return None,
         };
-        let next = match (more, cursor) {
-            (true, Some(c)) if !c.is_empty() => Some(c),
+        let next = match (v.get("more")?.as_bool()?, given("cursor")) {
+            (true, Some(c)) => Some(c.as_str().filter(|c| !c.is_empty())?.into()),
             (false, None) => None,
             _ => return None,
         };
@@ -1192,7 +1167,7 @@ impl SyncPage {
             (Body::Delta(_), Some(_)) => since < through && through < high_water,
         };
         let page = Self {
-            epoch,
+            epoch: seq(v, "epoch")?,
             through,
             high_water,
             next,
@@ -1229,18 +1204,35 @@ async fn response(r: reqwest::RequestBuilder, op: Option<&str>) -> Res<Value> {
             }
         })?;
         return match v.get("error") {
-            None if status.is_success() => {
+            _ if status.is_success() && (v.get("error").is_none() || v.get("data").is_some()) => {
                 if let Some(name) = op {
-                    let valid = if status == reqwest::StatusCode::ACCEPTED {
-                        matches!(
-                            zack_proto::ApiReply::<zack_proto::Card>::deserialize(&v),
-                            Ok(zack_proto::ApiReply::Success { .. })
-                        )
-                    } else {
-                        zack_proto::operation(name).is_some_and(|op| (op.accepts_reply)(&v))
-                    };
-                    if !valid {
+                    // Receipt first. New fields or variants do not undo a commit.
+                    if v.get("data").is_none()
+                        || v["seq"]
+                            .as_str()
+                            .and_then(|s| s.parse::<Seq>().ok())
+                            .is_none()
+                    {
+                        tracing::warn!(operation = name, "missing write receipt");
                         return Err(Fail::Uncertain);
+                    }
+                    // Full DTO checks are diagnostic only. Do not decode a newer
+                    // server's result into the installed client's closed schema.
+                    if cfg!(debug_assertions) || tracing::enabled!(tracing::Level::DEBUG) {
+                        let valid = if status == reqwest::StatusCode::ACCEPTED {
+                            matches!(
+                                zack_proto::ApiReply::<zack_proto::Card>::deserialize(&v),
+                                Ok(zack_proto::ApiReply::Success { .. })
+                            )
+                        } else {
+                            zack_proto::operation(name).is_some_and(|op| (op.accepts_reply)(&v))
+                        };
+                        if !valid {
+                            tracing::warn!(
+                                operation = name,
+                                "reply differs from the installed contract"
+                            );
+                        }
                     }
                 }
                 Ok(v)
@@ -1254,10 +1246,7 @@ async fn response(r: reqwest::RequestBuilder, op: Option<&str>) -> Res<Value> {
 /// The error of a refusal, with or without a readable one in its body. For 401 and 403 the status
 /// has the last word on the code.
 fn refused(status: reqwest::StatusCode, body: Option<Value>) -> Value {
-    let told = body.and_then(|mut v| {
-        zack_proto::ApiError::deserialize(v.get("error")?).ok()?;
-        v.get_mut("error").map(Value::take)
-    });
+    let told = body.and_then(|mut v| v.get_mut("error").map(Value::take));
     let mut e = told
         .filter(Value::is_object)
         .unwrap_or_else(|| json!({ "message": format!("server answered {status}") }));
