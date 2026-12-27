@@ -143,7 +143,7 @@ fn sse_hints_survive_any_chunking() {
 
 #[test]
 fn rows_become_the_six_states() {
-    let db = project(rows(), today());
+    let db = project(rows(), today(), Some(U1.parse().unwrap()));
     let st = |id: &str| db.issue(id).unwrap().st;
     // An open question wins over in_progress, an open blocker over todo.
     assert_eq!((st("Z-42"), st("Z-44")), (St::Needs, St::Blocked));
@@ -191,7 +191,7 @@ fn queued_writes_lie_over_the_replica() {
             json!({"id": I9, "mode": zack_proto::Mode::Commit, "fields": {"title": "Fresh"}}),
         ),
     ];
-    let db = project(overlay(rows(), &queue), today());
+    let db = project(overlay(rows(), &queue), today(), Some(U1.parse().unwrap()));
     assert_eq!(db.issue("Z-42").unwrap().title, "New title");
     assert_eq!(db.issue("Z-42").unwrap().st, St::Working);
     assert!(db.inbox.is_empty());
@@ -578,7 +578,7 @@ fn the_live_connect_prompt_works_on_a_fresh_machine() {
             "Read {origin}/setup.md and run zack connect --url {origin} to connect yourself to this workspace."
         )
     );
-    s.replace_db(project(rows(), today()));
+    s.replace_db(project(rows(), today(), Some(U1.parse().unwrap())));
     s.apply(Act::Go(crate::state::Screen::Agents));
     s.apply(Act::CopyPrompt);
     let env = rune::Env::new(true, 1.0);

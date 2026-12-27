@@ -191,6 +191,21 @@ async fn desktop_writes() {
     // Review two drafts. Only the accepted one gets a number.
     let (a, b) = tokio::join!(stack.cli("Writer"), stack.cli("Runner"));
     let owner = &tokens["actor_id"];
+    let mut agent = window(
+        &sync::Login::from_profile(&a.profile_path()).unwrap(),
+        &home.0.join("agent"),
+    );
+    until(&mut agent, "agent identity", |s| !s.db.me.is_empty()).await;
+    let me = agent
+        .state
+        .db
+        .who
+        .iter()
+        .find(|w| w.id == agent.state.db.me)
+        .unwrap();
+    assert_eq!(me.remote.as_ref().unwrap().id, a.field("actor_id"));
+    agent.state.apply(Act::New(String::new()));
+    assert_eq!(agent.state.draft.who, agent.state.db.me);
     for approve in [false, true] {
         let draft = json!({"id":Id::new_v4(),"mode":"draft","fields":{"title":"Follow up"},
             "evidence":{"note":"Review","source_ref":format!("actor:{}",text(owner))}});
@@ -301,7 +316,12 @@ async fn check(stack: &Stack, ui: &mut Window, what: &str) {
             r.data["leases"] = item["leases"].clone();
         }
     }
-    let expected = sync::project(rows, chrono::Local::now().date_naive());
+    let actor = stack.op("prime", json!({})).await;
+    let expected = sync::project(
+        rows,
+        chrono::Local::now().date_naive(),
+        Some(text(&actor["actor"]).parse().unwrap()),
+    );
     until(ui, what, |s| s.db == expected).await;
 }
 

@@ -475,7 +475,9 @@ impl State {
         d.issues
             .iter()
             .filter(|i| match (self.screen, &self.proj) {
-                (Screen::My, _) => i.who == d.me || d.inbox.iter().any(|a| a.issue == i.id),
+                (Screen::My, _) => {
+                    !d.me.is_empty() && (i.who == d.me || d.inbox.iter().any(|a| a.issue == i.id))
+                }
                 (Screen::Projects, Some(p)) => {
                     i.project == *p
                         && (!d.project(p).is_some_and(|p| p.product) || i.side == self.side)

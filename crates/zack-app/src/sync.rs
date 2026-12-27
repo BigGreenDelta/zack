@@ -269,12 +269,12 @@ impl Login {
         };
         format!("{PROOF}{hash}")
     }
-    /// Ask the server whose credentials these are. True when it names exactly the workspace, actor and
+    /// Ask the server whose credentials these are. Return the actor when it names exactly the workspace, actor and
     /// connection of the profile. The actor alone is not enough: one person can have several live
     /// installations, and what is queued here belongs to one of them.
-    async fn confirm(&self, http: &reqwest::Client) -> Res<bool> {
+    async fn confirm(&self, http: &reqwest::Client) -> Res<Option<Id>> {
         if !self.token_fits() {
-            return Ok(false);
+            return Ok(None);
         }
         let target = "/api/v1/whoami";
         let r = http.get(self.url(target).map_err(Fail::Later)?);
@@ -284,12 +284,16 @@ impl Login {
         let (Some(workspace), Some(actor), Some(connection)) =
             (id("workspace"), id("actor"), id("connection"))
         else {
-            return Ok(false);
+            return Ok(None);
         };
         // A bare token claims to be nobody, and its replica is bound to the token itself.
-        Ok(self.profile.as_ref().is_none_or(|p| {
-            (workspace, actor, connection) == (p.workspace_id, p.actor_id, p.connection_id)
-        }))
+        Ok(self
+            .profile
+            .as_ref()
+            .is_none_or(|p| {
+                (workspace, actor, connection) == (p.workspace_id, p.actor_id, p.connection_id)
+            })
+            .then_some(actor))
     }
     async fn post(
         &self,
@@ -417,6 +421,7 @@ struct Worker {
     offline: bool,
     /// The server confirmed that `login` is the identity the store is bound to.
     proven: bool,
+    actor: Option<Id>,
     /// The rows may be on screen.
     shown: bool,
     /// The credentials were refused or are somebody else's. Until a pull works again, no row is
@@ -448,7 +453,7 @@ fn signed_out(e: &Value) -> bool {
     matches!(e["code"].as_str(), Some("unauthenticated" | "forbidden"))
 }
 /// Why a sign-in was not admitted, for the person.
-fn refusal(admitted: &Res<bool>) -> &'static str {
+fn refusal<T>(admitted: &Res<T>) -> &'static str {
     match admitted {
         Ok(_) => MISMATCH,
         Err(Fail::No(e)) if signed_out(e) => SIGNED_OUT,
@@ -467,6 +472,7 @@ impl Worker {
         out: mpsc::Sender<(u64, News)>,
         wake: Box<dyn Fn() + Send>,
     ) -> Self {
+        let actor = login.profile.as_ref().map(|p| p.actor_id);
         Self {
             login,
             http,
@@ -479,6 +485,7 @@ impl Worker {
             leases: HashMap::new(),
             offline: false,
             proven: false,
+            actor,
             shown: false,
             locked: false,
             unanswered: false,
@@ -519,12 +526,14 @@ impl Worker {
         };
         if !self.proven || !new.same_credentials(&self.login) {
             let confirmed = new.confirm(&self.http).await;
-            if matches!(confirmed, Ok(false) | Err(Fail::No(_))) {
+            if matches!(confirmed, Ok(None) | Err(Fail::No(_))) {
                 self.disprove(&new);
             }
-            if !confirmed? {
+            let Some(actor) = confirmed? else {
                 return Ok(false);
-            }
+            };
+            self.stale |= self.actor != Some(actor);
+            self.actor = Some(actor);
             self.login = new;
             self.proven = true;
         }
@@ -581,7 +590,7 @@ impl Worker {
     /// this identity was the refusal about the request alone.
     async fn recheck(&self) -> Res<()> {
         match self.login.confirm(&self.http).await {
-            Ok(true) => Ok(()),
+            Ok(Some(actor)) if self.actor == Some(actor) => Ok(()),
             Err(e @ (Fail::Later(_) | Fail::Reset)) => Err(e),
             refused => Err(Fail::Lost(refusal(&refused))),
         }
@@ -605,6 +614,7 @@ impl Worker {
         self.tell(News::Db(Box::new(project(
             overlay(rows, &pending),
             Local::now().date_naive(),
+            self.actor,
         ))));
     }
 
@@ -1510,7 +1520,7 @@ fn ago(at: &str) -> String {
 }
 
 /// Build the workspace the views read from replica rows.
-pub fn project(rows: Vec<Row>, today: NaiveDate) -> Db {
+pub fn project(rows: Vec<Row>, today: NaiveDate, actor: Option<Id>) -> Db {
     let mut db = Db::empty();
     let mut by: BTreeMap<&str, Vec<&Row>> = BTreeMap::new();
     for r in &rows {
@@ -1801,7 +1811,7 @@ pub fn project(rows: Vec<Row>, today: NaiveDate) -> Db {
         });
     }
 
-    // The recipient of an open card is the person this replica belongs to.
+    // A card can be addressed to somebody other than the authenticated actor.
     let open: Vec<&Row> = all("request")
         .filter(|r| {
             let d = &r.data;
@@ -1814,12 +1824,8 @@ pub fn project(rows: Vec<Row>, today: NaiveDate) -> Db {
             ) && d["card"].is_object()
         })
         .collect();
-    let mine = open
-        .iter()
-        .map(|r| person(&r.data["card"]["recipient"]))
-        .find(|w| !w.is_empty());
-    db.me = mine
-        .or_else(|| db.who.iter().find(|w| w.human).map(|w| w.id.clone()))
+    db.me = actor
+        .and_then(|id| who.get(&id.to_string()).cloned())
         .unwrap_or_default();
     let mut asks: Vec<(String, Ask, bool)> = vec![];
     for r in open {
