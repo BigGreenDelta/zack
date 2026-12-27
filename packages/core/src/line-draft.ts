@@ -19,7 +19,6 @@ export const draftFields = {
 export const draftTurn = z.strictObject({
   ...draftFields,
   run: z.uuid(),
-  expiresAt: z.iso.datetime(),
 });
 export type DraftTurn = z.output<typeof draftTurn>;
 

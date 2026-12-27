@@ -297,6 +297,10 @@ export async function startDoor() {
         return no(404, "unknown");
       return done({ ok: true, data: { prompt: row.prompt } });
     }
+    if (path === "work/answer" && body.kind === "draft") {
+      door.replies.set(body.run, body);
+      return done({ ok: true, data: { accepted: true } });
+    }
     if (path === "work/answer") {
       if (!door.jobs.delete(body.run) && !door.replies.has(body.run))
         return no(404, "unknown");

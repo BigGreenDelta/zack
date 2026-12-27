@@ -11,7 +11,22 @@ import {
   linkOfChat,
   ownAgents,
 } from "./line.ts";
-import type { DraftAnswer, DraftTurn } from "./line-draft.ts";
+import { type DraftAnswer, type DraftTurn, draftTurn } from "./line-draft.ts";
+
+const lifetime = 120_000;
+/** Why there is no draft, as a word for the bot and a sentence for the person. */
+const sentences = {
+  replaced: "A newer draft replaced this one.",
+  changed: "The connection or the chosen agent changed.",
+  offline: "Your listener went offline.",
+  timeout: "Claude took too long.",
+  unsafe:
+    "Claude Code on your computer does not start as expected, so it was not trusted with this chat.",
+  failed: "Claude gave no usable draft.",
+  sign_in: "Claude Code on your computer has no sign-in for drafts.",
+  missing: "Claude Code was not found on your computer.",
+};
+type Reason = keyof typeof sentences;
 
 // Only addresses live through the turn. There is no queue, transcript or replay.
 type Pending = {
@@ -27,14 +42,20 @@ type Pending = {
   timer?: ReturnType<typeof setTimeout>;
 };
 const pending = new Map<string, Pending>();
+const refuse = (turn: Pending, reason: Reason) =>
+  turn.bot.send("workAnswer", {
+    ...turn.route,
+    reason,
+    message: sentences[reason],
+  });
 const gone = () => new LineError("unknown", "This draft is no longer open.");
 
-function end(turn: Pending, reason?: string) {
+function end(turn: Pending, reason?: Reason) {
   if (pending.get(turn.member) !== turn) return;
   pending.delete(turn.member);
   clearTimeout(turn.timer);
   turn.listener.send("workStop", { run: turn.route.run });
-  if (reason) turn.bot.send("workAnswer", { ...turn.route, reason });
+  if (reason) refuse(turn, reason);
 }
 
 export function closeDrafts(stream?: DraftStream) {
@@ -96,7 +117,7 @@ export function checkDrafts(db: Db, member?: string) {
 
 export async function sendDraft(
   db: Db,
-  input: Omit<DraftTurn, "run" | "expiresAt"> & Target,
+  input: Omit<DraftTurn, "run"> & Target,
 ) {
   const bot = lineOpen.bot?.drafts;
   if (!bot)
@@ -123,9 +144,20 @@ export async function sendDraft(
   const old = pending.get(member);
   if (old?.route.key === key)
     throw new LineError("input", "Use a new draft key.");
-  if (old) end(old, "replaced");
   const run = randomUUID();
-  const expires = Date.now() + 120_000;
+  // A hidden secret can make a text longer than the listener takes.
+  const work = draftTurn.safeParse({
+    kind,
+    run,
+    key,
+    link,
+    prompt: scrubSecrets(input.prompt),
+    text: scrubSecrets(input.text),
+    ...(input.instruction && { instruction: scrubSecrets(input.instruction) }),
+  });
+  if (!work.success) throw new LineError("input", "Invalid work request.");
+  if (old) end(old, "replaced");
+  const expires = Date.now() + lifetime;
   const turn: Pending = {
     member,
     agentId,
@@ -135,18 +167,9 @@ export async function sendDraft(
     route: { kind, run, key, chat, link, agent },
   };
   pending.set(member, turn);
-  turn.timer = setTimeout(() => end(turn, "timeout"), 120_000);
+  turn.timer = setTimeout(() => end(turn, "timeout"), lifetime);
   turn.timer.unref?.();
-  listener.send("work", {
-    kind,
-    run,
-    key,
-    link,
-    expiresAt: new Date(expires).toISOString(),
-    prompt: scrubSecrets(input.prompt),
-    text: scrubSecrets(input.text),
-    ...(input.instruction && { instruction: scrubSecrets(input.instruction) }),
-  } satisfies DraftTurn);
+  listener.send("work", work.data);
   return { data: { run, online: true } };
 }
 
@@ -165,11 +188,11 @@ export async function answerDraft(db: Db, who: Listener, answer: DraftAnswer) {
   }
   pending.delete(turn.member);
   clearTimeout(turn.timer);
-  turn.bot.send("workAnswer", {
-    ...turn.route,
-    ...("text" in answer
-      ? { text: scrubSecrets(answer.text) }
-      : { reason: answer.reason }),
-  });
+  if ("reason" in answer) refuse(turn, answer.reason);
+  else
+    turn.bot.send("workAnswer", {
+      ...turn.route,
+      text: scrubSecrets(answer.text),
+    });
   return { accepted: true };
 }

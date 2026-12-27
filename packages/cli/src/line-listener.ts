@@ -20,6 +20,7 @@ import {
 import { KeychainUnavailable, reconnectAdvice } from "./keychain.ts";
 import { AgentFailed, type FollowUps, type LineAgent } from "./line-agents.ts";
 import { type ChoreProgram, runChores } from "./line-chores.ts";
+import { lineDrafts } from "./line-drafts.ts";
 import { lineEvents } from "./line-events.ts";
 import {
   clearLineSpool,
@@ -567,6 +568,11 @@ export async function runLine(options: LineOptions) {
           post,
           backoff,
         })
+      : undefined;
+
+  const drafts =
+    groups && options.draftProgram
+      ? lineDrafts(options.draftProgram, post, signal)
       : undefined;
 
   // confirm ------------------------------------------------------------------
@@ -1952,6 +1958,11 @@ export async function runLine(options: LineOptions) {
     usageEnabled = !!workspace && row.events === 1 && row.used === 1;
     questionsEnabled = !!workspace && row.events === 1 && row.question === 1;
     linkId = next;
+    drafts?.ready(
+      row.events === 1 && row.work === 1 && row.workDrafts === 1
+        ? next
+        : undefined,
+    );
     const language = row.person?.language;
     if (
       changed ||
@@ -2184,7 +2195,7 @@ export async function runLine(options: LineOptions) {
             query.set("workQuestions", "1");
             query.set("workStopCard", "1");
             query.set("workJobs", "1");
-            if (options.draftProgram) query.set("workDrafts", "1");
+            if (drafts) query.set("workDrafts", "1");
           }
         }
         if (options.take && first) query.set("take", "1");
@@ -2206,16 +2217,21 @@ export async function runLine(options: LineOptions) {
             frame.event === "workLinks"
           ) {
             if (since && groups) {
-              taking = taking.then(() =>
-                groups.control(frame.event, frame.data),
-              );
+              taking = taking.then(() => {
+                if (frame.event === "workStop" && drafts?.stop(frame.data))
+                  return;
+                return groups.control(frame.event, frame.data);
+              });
               taking.catch(fail);
             }
             return;
           }
           if (frame.event === "work") {
             if (since && groups) {
-              taking = taking.then(() => groups.take(frame.data));
+              taking = taking.then(() => {
+                if (!drafts?.take(frame.data, connection.signal))
+                  return groups.take(frame.data);
+              });
               taking.catch(fail);
             }
             return;
@@ -2334,6 +2350,7 @@ export async function runLine(options: LineOptions) {
         await taking.catch(() => undefined);
         connectedMs = connectedTime();
         ready = false;
+        drafts?.ready();
         groups?.ready(false);
         events?.close();
         events = undefined;
@@ -2365,6 +2382,7 @@ export async function runLine(options: LineOptions) {
       ).catch(fail),
     );
   await Promise.all(loops);
+  await drafts?.settled();
   await groups?.settled();
   for (const timer of timers.values()) clearTimeout(timer);
   await status({ connected: false });

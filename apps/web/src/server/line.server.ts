@@ -158,12 +158,9 @@ async function body<T extends z.ZodType>(
   let value: unknown;
   try {
     // PostgreSQL stores no NUL character; without this it would be a 5xx.
-    const work = /\/work\/(send|answer)$/.test(new URL(request.url).pathname);
-    value = JSON.parse(text, (_, part) => {
-      if (typeof part !== "string" || !part.includes("\0")) return part;
-      if (work) throw new Error();
-      return part.replaceAll("\0", "");
-    });
+    value = JSON.parse(text, (_, part) =>
+      typeof part === "string" ? part.replaceAll("\0", "") : part,
+    );
   } catch {
     // i18n-ignore: stable agent or HTTP protocol text
     throw new OpError("validation", "Invalid JSON.");

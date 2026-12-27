@@ -363,6 +363,7 @@ export function jsonLines(
   child: ChildProcess,
   input: Pick<RunInput, "signal">,
   onRow: (row: Row) => true | undefined,
+  invalid?: () => void,
 ) {
   if (!child.stdout) return;
   let done = false;
@@ -371,8 +372,9 @@ export function jsonLines(
     try {
       const row = JSON.parse(line);
       if (row && typeof row === "object") done = onRow(row) === true;
+      else invalid?.();
     } catch {
-      // Not one of its events.
+      invalid?.();
     }
   }
   // A tool result can be huge. Discard it up to the next newline, while
@@ -390,6 +392,7 @@ export function jsonLines(
             pending.length + lines[i].length <= limit
               ? pending + lines[i]
               : undefined;
+        if (pending === undefined) invalid?.();
         if (i === lines.length - 1) break;
         if (pending) read(pending);
         if (done) return;

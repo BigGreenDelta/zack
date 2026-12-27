@@ -31,7 +31,7 @@ export type GroupProgram = (turn: Turn) => Promise<string>;
 // its email in the first message, whatever configuration it has. A token from
 // the environment has no profile. This command renews an old one, without a
 // model.
-async function signIn(
+export async function signIn(
   program: string,
   config: string,
   signal: AbortSignal,
