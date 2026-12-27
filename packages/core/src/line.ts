@@ -184,7 +184,7 @@ type Open = {
 /** Open streams on this server: one per agent, one bot. */
 export const lineOpen: {
   bot?: Open & { forward?: Forward };
-  agents: Map<string, Open & { feed?: AgentFeed }>;
+  agents: Map<string, Open & { feed?: AgentFeed; threads?: boolean }>;
   /** Agents that were connected since the start of this server. */
   returned: Set<string>;
   /** Last disconnect by agent id or "bot". Zero for a text-only peer. */
@@ -296,6 +296,7 @@ export const listAgents = async (
 export type Place = { at: string; id: string };
 export type LineProjection = {
   events?: boolean;
+  threads?: boolean;
   files: boolean;
   enabled: boolean;
   linkId?: string | null;
@@ -435,6 +436,7 @@ export async function store(
     parts?: string;
     thread?: string | null;
     resume?: boolean;
+    format?: "md";
   },
 ) {
   try {
@@ -450,6 +452,7 @@ export async function store(
           ...(input.link && { link: input.link }),
           ...(input.parts && { files: "1", parts: input.parts }),
           ...(input.thread && { thread: input.thread }),
+          ...(input.format && { format: input.format }),
           ...(input.resume && { resume: "1" }),
         },
       },
@@ -629,6 +632,7 @@ async function isTaken(db: Db, agentId: string, id: string) {
 
 export const answerInput = z.object({
   ref,
+  format: z.literal("md").optional(),
   resume: z.boolean().optional(),
   text: messageText,
   replyTo: messageId.optional(),
@@ -669,6 +673,7 @@ export function sendToPerson(
           text: input.text,
           ref: input.ref,
           resume: input.resume,
+          format: input.format,
           replyTo: input.replyTo,
           link: parent?.metadata.via === fromTelegram ? link?.id : undefined,
         },
@@ -717,6 +722,11 @@ export async function forMember(
           ...extra,
           ...(options?.events && {
             thread: telegramThread(parent),
+            ...(parent &&
+              row.metadata.via === fromListener &&
+              row.metadata.ref === `${parent.id}.waiting` && { waiting: true }),
+            ...(row.metadata.via === fromListener &&
+              row.metadata.format === "md" && { format: "md" }),
             ...(row.metadata.via === fromListener &&
               row.metadata.resume === "1" && { resume: true }),
           }),
@@ -770,6 +780,8 @@ async function project(
   const agents = await ownAgents(db, memberId);
   const now = options?.now ?? new Date();
   for (const row of rows) {
+    // Unconfirmed topics can be replayed after a listener downgrade.
+    if (incoming && !options?.threads && telegramThread(row)) continue;
     const agentId = incoming ? row.recipientId : row.senderId;
     if (
       !agentId ||
@@ -1019,6 +1031,7 @@ export function taken(
   { agent, person }: Listener,
   id: string,
 ) {
+  const threads = lineOpen.agents.get(agent.id)?.threads;
   return inTurn(`taken:${agent.id}`, async () => {
     const message = await messageById(ctx.db, id);
     const [row] = await ctx.db
@@ -1040,7 +1053,11 @@ export function taken(
     await ctx.db.execute(
       sql`update ${ours.lineAgent} set place_at = m.created_at, place_id = m.id from relay_message m where ${ours.lineAgent.agentId} = ${agent.id} and m.id = ${id} and ${beyond(ours.lineAgent)}`,
     );
-    for (const one of covered) tell(ctx.bus, "line.taken", person.id, one.id);
+    for (const one of covered) {
+      // A confirmation from an older listener can pass a skipped topic.
+      if (!threads && one.id !== id && telegramThread(one)) continue;
+      tell(ctx.bus, "line.taken", person.id, one.id);
+    }
   });
 }
 

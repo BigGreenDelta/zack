@@ -46,24 +46,32 @@ export type Queued = LineMessage & {
   confirmed: boolean;
   /** How often a run began. More than none after a start: it was cut off. */
   runs: number;
+  /** A notice has already been queued for this wait, even after a restart. */
+  notified?: boolean;
 };
 /** One part of an answer, on its way to Zack. */
 export type Part = {
   ref: string;
+  thread?: string;
   /** Older listeners only know this field. Keep scoped answers out of it. */
   text: string;
   replyTo?: string;
   resume?: boolean;
+  format?: "md";
   linkId?: string;
   scopedText?: string;
   file?: SpoolFile;
   noticeNumber?: number;
 };
+type Session = { id: string; started: boolean };
 export type LineData = {
   /** Names this listener to Zack across restarts. */
   instance: string;
   scope?: LineScope;
-  session: { id: string; started: boolean };
+  /** The current program's main conversation, also read by older versions. */
+  session: Session;
+  program?: string;
+  sessions: Record<string, Session>;
   queue: Queued[];
   outbox: Part[];
   /** Ids only: an answered message that comes again is not run again. */
@@ -71,6 +79,28 @@ export type LineData = {
   /** Of the person, for the listener's own sentences. */
   language: Language;
 };
+
+// Older listeners rewrite only the fields they know. Never put a topic in
+// their queue, even between receiving it and confirming it to the server.
+export type SavedLine = Partial<LineData> & {
+  threadQueue?: [number, Queued][];
+  threadOutbox?: Part[];
+};
+
+function serialize(data: LineData) {
+  const threadQueue: [number, Queued][] = [];
+  const queue = data.queue.filter((message, index) => {
+    if (message.thread) threadQueue.push([index, message]);
+    return !message.thread;
+  });
+  return JSON.stringify({
+    ...data,
+    queue,
+    threadQueue,
+    outbox: data.outbox.filter((part) => !part.thread),
+    threadOutbox: data.outbox.filter((part) => part.thread),
+  });
+}
 
 export const newSession = () => ({ id: randomUUID(), started: false });
 const keptIds = 500;
@@ -118,7 +148,7 @@ export class LineStore {
         throw error;
       },
     );
-    let saved: Partial<LineData> = {};
+    let saved: SavedLine = {};
     try {
       saved = raw === null ? {} : JSON.parse(raw);
     } catch {
@@ -127,12 +157,18 @@ export class LineStore {
         `${path} cannot be read. Delete it to start without the messages in it.`,
       );
     }
+    const queue = saved.queue ?? [];
+    for (const [index, message] of saved.threadQueue ?? [])
+      queue.splice(index, 0, message);
     const store = new LineStore(path, {
       instance: saved.instance ?? randomUUID(),
       scope: saved.scope,
       session: saved.session ?? newSession(),
-      queue: saved.queue ?? [],
-      outbox: saved.outbox ?? [],
+      program:
+        saved.program ?? (await readJson(join(home, "status.json")))?.program,
+      sessions: saved.sessions ?? {},
+      queue,
+      outbox: [...(saved.outbox ?? []), ...(saved.threadOutbox ?? [])],
       done: saved.done ?? [],
       language: saved.language ?? defaultLanguage,
     });
@@ -144,7 +180,7 @@ export class LineStore {
   async change(edit: (data: LineData) => void) {
     edit(this.data);
     this.data.done = this.data.done.slice(-keptIds);
-    const text = JSON.stringify(this.data);
+    const text = serialize(this.data);
     this.saving = this.saving
       .catch(() => undefined)
       .then(() => writeDurably(this.path, text));
@@ -161,9 +197,32 @@ export class LineStore {
     );
   }
 
-  freshSession() {
+  async useProgram(program: string) {
+    if (this.data.program === program) return;
     return this.change((data) => {
-      data.session = newSession();
+      if (data.program) {
+        data.sessions[`${data.program}:`] = data.session;
+        data.session = data.sessions[`${program}:`] ?? newSession();
+        delete data.sessions[`${program}:`];
+      }
+      data.program = program;
+    });
+  }
+
+  /** Save a new id with the attempt count before starting the program. */
+  session(thread?: string) {
+    const data = this.data;
+    if (!thread) return data.session;
+    const key = `${data.program}:${thread}`;
+    data.sessions[key] ??= newSession();
+    return data.sessions[key];
+  }
+
+  freshSession(thread?: string) {
+    return this.change((data) => {
+      if (!thread) data.session = newSession();
+      for (const key of Object.keys(data.sessions))
+        if (key.endsWith(`:${thread ?? ""}`)) delete data.sessions[key];
     });
   }
 }

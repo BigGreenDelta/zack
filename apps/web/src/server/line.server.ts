@@ -594,6 +594,7 @@ async function agentStream(
   const files = wantsFiles(request);
   const enabled = filesEnabled();
   const events = files && wantsEvents(request);
+  const threads = events && query.get("threads") === "1";
   const instance = query.get("instance") ?? "";
   if (!instanceId.test(instance))
     // i18n-ignore: stable agent or HTTP protocol text
@@ -666,6 +667,7 @@ async function agentStream(
           place,
           {
             events,
+            threads,
             files,
             enabled,
             linkId,
@@ -713,6 +715,7 @@ async function agentStream(
     const mine = {
       instance,
       events,
+      threads,
       feed,
       files: files && enabled,
       close(replaced?: boolean) {

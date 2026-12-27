@@ -1124,7 +1124,7 @@ it("refreshes an open agent stream when its owner changes handle", async () => {
 
 const startedAt = "2026-01-01T09:30:00Z";
 const liveDesk = (id = instance) =>
-  agentStream("desk", `instance=${id}&take=1&files=1&events=1`);
+  agentStream("desk", `instance=${id}&take=1&files=1&events=1&threads=1`);
 const liveBot = () => listen(credential, "stream?events=1");
 const emit = (data: unknown) => post(tokens.desk, "agent/event", data);
 const snapshot = (seq: number, ...ids: string[]) => ({
@@ -1401,6 +1401,7 @@ it("takes the thread from the original DM even with storage off", async () => {
     replyTo: id,
     thread: "501",
     text: "Interrupted",
+    format: "md",
     resume: true,
   });
   await post(tokens.desk, "agent/answer", {
@@ -1410,16 +1411,72 @@ it("takes the thread from the original DM even with storage off", async () => {
     resume: false,
   });
   await stream.until(() => stream.texts().length === 2);
-  expect(stream.of("message")[0]).toMatchObject({ thread: "37", resume: true });
+  expect(stream.of("message")[0]).toMatchObject({
+    thread: "37",
+    resume: true,
+    format: "md",
+  });
+  expect(stream.of("message")[1]).not.toHaveProperty("format");
+  expect(
+    await post(tokens.desk, "agent/answer", {
+      ref: "3",
+      text: "x",
+      format: "html",
+    }),
+  ).toMatchObject(refusedWith(422, "input"));
   expect(stream.of("message")[1].thread).toBeNull();
+  await post(tokens.desk, "agent/answer", {
+    ref: `${id}.waiting`,
+    replyTo: id,
+    text: "Waiting",
+  });
+  await stream.until(() => stream.texts().length === 3);
+  expect(stream.of("message")[2]).toMatchObject({
+    thread: "37",
+    waiting: true,
+  });
   expect(stream.of("message")[1]).not.toHaveProperty("resume");
   const rows = await database.db.select().from(schema.relayMessage);
   expect(rows.find((r) => r.body === "Interrupted")?.metadata).toMatchObject({
     resume: "1",
+    format: "md",
   });
   expect(rows.find((r) => r.body === "Question")?.metadata).toMatchObject({
     thread: "37",
   });
+});
+
+it("does not announce skipped topics as taken by an older listener", async () => {
+  await connect("mia", miasChat);
+  const desk = await liveDesk();
+  const stream = await liveBot();
+  await ask();
+  await desk.until(() => desk.texts().length === 1);
+  const main = await ask("43", null);
+  const older = await agentStream(
+    "desk",
+    `instance=${instance}&files=1&events=1`,
+  );
+  await older.until(() => older.of("message").some((m) => m.id === main));
+  await post(tokens.desk, "agent/taken", { id: main });
+  await stream.until(() => stream.of("taken").some((m) => m.id === main));
+  expect(stream.of("taken").map((m) => m.id)).toEqual([main]);
+});
+
+it("keeps an unconfirmed topic out of an older listener on replay", async () => {
+  await connect("mia", miasChat);
+  const desk = await liveDesk();
+  const topic = await ask();
+  await desk.until(() => desk.texts().length === 1);
+  const main = await ask("43", null);
+  for (const flags of ["", "&files=1&events=1"]) {
+    const older = await agentStream("desk", `instance=${instance}${flags}`);
+    await older.until(() => older.of("message").some((m) => m.id === main));
+    expect(older.of("message").map((m) => m.id)).toEqual([main]);
+  }
+  const again = await liveDesk();
+  await again.until(() => again.texts().length === 2);
+  expect(again.of("message").map((m) => m.id)).toEqual([topic, main]);
 });
 
 it.each(["old", "off"])(
@@ -1437,7 +1494,7 @@ it.each(["old", "off"])(
     const stream = off ? await liveBot() : await listen(credential, "stream");
     const agent = { handle: "desk", name: actors.desk.name };
     const target = chat(miasChat);
-    const id = await ask();
+    const id = await ask("42.2", null);
     await desk.until(() => desk.texts().length === 1);
     expect((await emit(snapshot(1, id))).data).toEqual({ sent: false });
     expect((await bot("event", stop(linkId, id))).data).toEqual({
@@ -1449,6 +1506,7 @@ it.each(["old", "off"])(
       replyTo: id,
       text: "Answer",
       resume: true,
+      format: "md",
     });
     await stream.until(() => stream.texts().length === 1);
     const [answer] = stream.of("message");

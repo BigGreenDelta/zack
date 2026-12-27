@@ -284,7 +284,7 @@ export async function answerLineFile(
 export async function answerLineText(
   ctx: LineContext,
   listener: Listener,
-  input: Answer & { text: string; resume?: boolean },
+  input: Answer & { text: string; resume?: boolean; format?: "md" },
 ): Promise<{ id: string; linked: true }> {
   const prefix = `${input.replyTo}.`;
   if (
@@ -300,7 +300,7 @@ export async function answerLineText(
 async function answer(
   ctx: LineContext,
   { agent, person }: Listener,
-  input: Answer & (Upload | { text: string; resume?: boolean }),
+  input: Answer & (Upload | { text: string; resume?: boolean; format?: "md" }),
 ) {
   const { ref, linkId, replyTo } = input;
   const link = { id: linkId, actorId: person.id };
@@ -388,6 +388,7 @@ async function answer(
             ref,
             replyTo,
             parts: file ? "1" : undefined,
+            format: file ? undefined : input.format,
             resume: file ? undefined : input.resume,
           },
         );

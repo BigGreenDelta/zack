@@ -861,6 +861,7 @@ Unter Windows oder ohne Shell lies ${p.origin}/setup.md. Frag nie nach einem Pas
   "listener.stoppedWaiting": "Gestoppt. Was noch gewartet hat, wird nicht mehr gemacht.",
   "listener.tooLong": (p: { minutes: number }) => `Ich habe nach ${h.plural(p.minutes, { "one": `${h.num(p.minutes)} Minute`, "other": `${h.num(p.minutes)} Minuten` })} ohne Antwort aufgehört. Teile können schon erledigt sein.`,
   "listener.tooMuchText": "Ich konnte nicht antworten: Das Programm schrieb mehr Text, als in einen Chat passt.",
+  "listener.waiting": "Ich bin in anderen Themen beschäftigt. Sobald ein Platz frei ist, fange ich hier an.",
   "login.busy": "Einen Moment …",
   "login.codeLabel": "Anmeldecode",
   "login.codePlaceholder": "Sechsstelliger Code",
