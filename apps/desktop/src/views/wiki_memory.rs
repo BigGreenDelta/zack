@@ -960,7 +960,13 @@ fn periods(state: &State) -> El {
                 .flex_wrap()
                 .child(field(dormant, "wiki-period-dormant", messages::desktop_wiki_memory_project_dormant_days(), |s| &mut s.wiki.views.period_fields[0]))
                 .child(field(pages, "wiki-period-pages", messages::desktop_wiki_memory_page_review_days(), |s| &mut s.wiki.views.period_fields[1]))
-                .child(field(playbooks, "wiki-period-playbooks", messages::desktop_wiki_memory_playbook_review_days(), |s| &mut s.wiki.views.period_fields[2]))
+                .child(field(playbooks, "wiki-period-playbooks", messages::desktop_wiki_memory_playbook_review_days(), |s| &mut s.wiki.views.period_fields[2])),
+        )
+        .child(
+            row()
+                .w_full()
+                .gap(12.0)
+                .flex_wrap()
                 .child(field(agent_pages, "wiki-agent-pages", messages::agent_limits_pages(), |s| &mut s.wiki.views.period_fields[3]))
                 .child(field(agent_changes, "wiki-agent-changes", messages::agent_limits_changes(), |s| &mut s.wiki.views.period_fields[4])),
         )
