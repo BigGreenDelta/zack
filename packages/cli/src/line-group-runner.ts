@@ -176,11 +176,15 @@ export async function groupRunner(
             delete data.children[session.id];
           });
       }
-    } catch {
+    } catch (error) {
       if (cancel.signal.aborted)
         return { text: said, stopped: true, restarted: false };
       if (!signal.aborted)
-        log(limit.aborted ? "group turn timed out" : "group turn failed");
+        log(
+          limit.aborted
+            ? "group turn timed out"
+            : `group turn failed${error instanceof AgentFailed ? `: ${error.sentence}${error.logDetail}` : ""}`,
+        );
       return { failure: limit.aborted ? "timeout" : "program" };
     }
   }
