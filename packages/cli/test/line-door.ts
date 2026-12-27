@@ -39,6 +39,13 @@ export async function startDoor() {
     used: false,
     requestedEvents: false,
     requestedThreads: false,
+    requestedWork: false,
+    work: false,
+    jobs: new Map<string, object>(),
+    replies: new Map<string, unknown>(),
+    offer(row: object) {
+      if (open) send(open.response, "work", row);
+    },
     linkId: "00000000-0000-4000-8000-000000000100" as string | null,
     personId: "00000000-0000-4000-8000-000000000101",
     agentId: "00000000-0000-4000-8000-000000000102",
@@ -54,6 +61,9 @@ export async function startDoor() {
         | "before"
         | "after"
         | "slow_down"
+        | "server_error"
+        | "invalid_receipt"
+        | "input"
         | "hang"
         | "holdReceipt"
         | "files_unavailable"
@@ -84,6 +94,7 @@ export async function startDoor() {
           ...(door.events &&
             door.requestedEvents && {
               events: 1,
+              ...(door.work && door.requestedWork && { work: 1 }),
               ...(door.sets && { sets: 1 }),
               ...(door.used && { used: 1 }),
               ...(door.sessions && { sessions: 1 }),
@@ -181,6 +192,10 @@ export async function startDoor() {
     const at = door.broken.findIndex((b) => b.path === path);
     const broken = at < 0 ? undefined : door.broken.splice(at, 1)[0].how;
     if (broken === "before") return response.destroy();
+    if (broken === "server_error") return no(503, "unknown");
+    if (broken === "invalid_receipt")
+      return reply(200, { ok: true, data: { accepted: false } });
+    if (broken === "input") return no(400, "input");
     if (broken === "slow_down") return no(409, "slow_down");
     if (broken === "unknown") return no(404, "unknown");
     if (broken === "files_unavailable") return no(409, "files_unavailable");
@@ -216,13 +231,22 @@ export async function startDoor() {
       door.requestedFiles = url.searchParams.get("files") === "1";
       door.requestedEvents = url.searchParams.get("events") === "1";
       door.requestedThreads = url.searchParams.get("threads") === "1";
+      door.requestedWork = url.searchParams.get("work") === "1";
       door.rename("desk");
+      if (door.requestedWork && door.events && door.work)
+        for (const job of door.jobs.values()) door.offer(job);
       for (const message of messages.slice(place + 1))
         send(response, "message", message);
       return;
     }
     if (path === "event" && door.events && door.requestedEvents)
       return done({ ok: true, data: { sent: true } });
+    if (path === "work/answer") {
+      if (!door.jobs.delete(body.run) && !door.replies.has(body.run))
+        return no(404, "unknown");
+      if (!door.replies.has(body.run)) door.replies.set(body.run, body.parts);
+      return done({ ok: true, data: { accepted: true } });
+    }
     if (path === "taken") {
       if (door.confirmOnly && body.id !== door.confirmOnly)
         return response.destroy();

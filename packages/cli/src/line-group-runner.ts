@@ -1,0 +1,209 @@
+import { lstat, realpath } from "node:fs/promises";
+import { join, resolve } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
+import { chmod, mkdir } from "./home-fs.ts";
+import { claudeHome } from "./hook-events.ts";
+import {
+  AgentFailed,
+  agentFolder,
+  checkAgentFolder,
+  within,
+} from "./line-agents.ts";
+import { openLineFiles } from "./line-files.ts";
+import type { GroupProgram } from "./line-group-claude.ts";
+import { sessionId } from "./line-history.ts";
+import {
+  childOwner,
+  type LineStore,
+  newSession,
+  ownerAlive,
+} from "./line-state.ts";
+
+type Options = {
+  folder: string;
+  home: string;
+  projects?: string;
+  store: LineStore;
+  minutes: number;
+  signal: AbortSignal;
+  log: (line: string) => void;
+  fail: (error: Error) => void;
+};
+
+export type GroupResult =
+  | { text: string; restarted: boolean }
+  | { failure: "timeout" | "program" };
+
+type Job = {
+  run: string;
+  link: string;
+  thread: string | null;
+  prompt: string;
+  instruction: string;
+  reply: (result: GroupResult) => Promise<void>;
+};
+
+async function directory(path: string) {
+  await mkdir(path, { mode: 0o700 }).catch((error: NodeJS.ErrnoException) => {
+    if (error.code !== "EEXIST") throw error;
+  });
+  const info = await lstat(path, { bigint: true });
+  if (!info.isDirectory() || (await realpath(path)) !== path)
+    throw new Error("Unsafe group directory.");
+  await chmod(path, 0o700);
+  return `${info.ino}:${info.birthtimeNs}`;
+}
+
+export async function groupRunner(
+  options: Options,
+  make: (config: string) => GroupProgram,
+) {
+  const { folder, home, projects, store, signal, log, fail } = options;
+  const { data } = store;
+  const root = `${folder}-groups`;
+  if (projects && (within(projects, root) || within(root, projects))) {
+    log("groups off: the groups folder overlaps --projects");
+    return;
+  }
+  let config: string;
+  try {
+    config = join(await realpath(home), "claude-groups");
+    const personal = await realpath(claudeHome()).catch(() =>
+      resolve(claudeHome()),
+    );
+    if (within(config, personal) || within(personal, config))
+      throw new Error("Shared configuration.");
+    if ((await realpath(root).catch(() => root)) !== root)
+      throw new Error("Unsafe group directory.");
+    if ((await agentFolder(root, home, "group-folders.json")) !== root)
+      throw new Error("Unsafe group directory.");
+    await directory(root);
+    await directory(config);
+  } catch {
+    log("groups off: the groups folder or configuration is unavailable");
+    return;
+  }
+  const program = make(config);
+  const save = (edit: () => void) =>
+    store.change(edit).catch((error) => {
+      fail(error);
+      throw error;
+    });
+
+  async function turn(job: Job, key: string): Promise<GroupResult> {
+    const limit = AbortSignal.timeout(options.minutes * 60_000);
+    const stop = AbortSignal.any([signal, limit]);
+    try {
+      let session = data.groups[key] ?? newSession();
+      while (ownerAlive(data.children[session.id]))
+        await sleep(200, undefined, { signal: stop });
+      stop.throwIfAborted();
+      await directory(config);
+      await directory(root);
+      const link = join(root, job.link);
+      const topic = join(link, job.thread ?? "main");
+      await directory(link);
+      const stamp = await directory(topic);
+      await checkAgentFolder(topic, home);
+      const files = await openLineFiles(topic, home);
+      const launch = () =>
+        files.runHere(stamp, (cwd) =>
+          program({
+            cwd,
+            prompt: job.prompt,
+            instruction: job.instruction,
+            signal: stop,
+            session: { ...session },
+            beforeInput: (pid) =>
+              save(() => {
+                data.groups[key] = session;
+                data.children[session.id] = childOwner(pid);
+              }),
+            onSession: () =>
+              save(() => {
+                session.started = true;
+                data.groups[key] = session;
+              }),
+          }),
+        );
+      let restarted = false;
+      try {
+        const text = await launch().catch(async (error) => {
+          stop.throwIfAborted();
+          if (
+            !(error instanceof AgentFailed) ||
+            error.sentence !== "listener.codexLost"
+          )
+            throw error;
+          restarted = session.started;
+          delete data.children[session.id];
+          session = newSession();
+          return launch();
+        });
+        stop.throwIfAborted();
+        return { text, restarted };
+      } finally {
+        if (!ownerAlive(data.children[session.id]))
+          await save(() => {
+            delete data.children[session.id];
+          });
+      }
+    } catch {
+      if (!signal.aborted)
+        log(limit.aborted ? "group turn timed out" : "group turn failed");
+      return { failure: limit.aborted ? "timeout" : "program" };
+    }
+  }
+
+  // Only the server queues work durably. A private listener, even an old
+  // one, must never find a group message or answer in its queues.
+  const waiting: Job[] = [];
+  const active = new Map<string, Promise<void>>();
+  const seen = new Set<string>();
+  const finished: string[] = [];
+  const topic = (job: Job) => `${job.link}:${job.thread ?? "main"}`;
+  function start() {
+    while (!signal.aborted && active.size < 2) {
+      const index = waiting.findIndex((job) => !active.has(topic(job)));
+      if (index < 0) return;
+      const [job] = waiting.splice(index, 1);
+      const key = topic(job);
+      const task = turn(job, key)
+        .then((result) => {
+          if (!signal.aborted) return job.reply(result);
+        })
+        .catch(fail)
+        .finally(() => {
+          active.delete(key);
+          finished.push(job.run);
+          if (finished.length > 500) {
+            seen.delete(finished[0]);
+            finished.shift();
+          }
+          start();
+        });
+      active.set(key, task);
+    }
+  }
+  return {
+    enqueue(job: Job) {
+      if (signal.aborted || seen.has(job.run)) return;
+      if (
+        !sessionId.test(job.link) ||
+        (job.thread !== null && !/^[1-9]\d{0,18}$/.test(job.thread))
+      )
+        return;
+      seen.add(job.run);
+      waiting.push(job);
+      start();
+    },
+    disconnect() {
+      // The next stream replays only work that still has a live link.
+      for (const job of waiting) seen.delete(job.run);
+      waiting.length = 0;
+    },
+    async settled() {
+      while (active.size) await Promise.all(active.values());
+    },
+  };
+}

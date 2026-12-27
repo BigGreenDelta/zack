@@ -517,6 +517,19 @@ zack line --exec './answer.sh'     # any program: message in, answer out
 zack line install --agent claude    # the same as a user service (systemd)
 ```
 
+### Answers in Telegram groups
+
+With `--agent claude`, the listener can answer mentions in groups linked to this agent. Each topic has its own conversation and folder. Everyone in the group can see the answer and can ask the agent about files in that topic. Group turns use your Claude Code sign-in and count towards your usage limit.
+
+- To turn this off, run `zack line --agent claude --no-groups`. For a service, install it again with `zack line install --agent claude --no-groups`. Codex and `--exec` never take group work.
+- Claude Code can read and write files in this topic and search the web. It gets no shell, page reader, MCP servers, personal instructions or private chat settings. This also applies with `--own-setup`, `--web` and `--projects`. File access relies on Claude Code's `--restricted` mode. The listener stops the turn if startup reports any other tool or any MCP server.
+- A topic works in `<agent folder>-groups/<link>/<topic>`, with `main` for General. Keep this tree separate from `--projects`. If either contains the other, the listener turns groups off. Claude Code can include the working path, system name and version in requests. Choose a neutral `--folder` if the path would reveal a name.
+- The listener keeps group session IDs in `groups` in `state.json`. Claude Code keeps its group configuration and transcripts in `claude-groups` beside that file. The listener sets `CLAUDE_SECURESTORAGE_CONFIG_DIR` to your usual Claude Code folder for sign-in and disables git instructions. Private session lists, `/new` and private relinking leave group conversations alone. A new group link starts fresh. Old files stay on disk.
+- Up to two group turns can run alongside the private threads, one per topic. The same `--minutes` limit applies. An answer has at most 12 parts. A final notice says when the answer was shortened.
+- With files and events requested, `work=1` on the listener stream and `work: 1` in `ready` enable group work. An older server or `ZACK_LINE_WORK=off` leaves it off. Only `work` events and `agent/work/answer` carry these turns. A refusal ends delivery. A lost receipt repeats the same answer.
+- Waiting messages stay on the server for up to 24 hours. A restart can repeat unfinished work, including file changes. The server takes only the first answer per run. Older listeners ignore waiting group work and can discard group session IDs when they save state.
+- Before downgrading the server to a version without group support, remove group links with `DELETE FROM ours_telegram_link WHERE kind = 'group'`. An older server can otherwise mistake a group for a private chat.
+
 ### Using your own setup
 
 **Whoever controls your linked Telegram account can run commands on this computer.** Only enable this for an account and projects you trust. A shell can reach your files and sign-ins. The listener takes the server's word that a message came from your chat, so whoever runs that Zack server or its bot could do the same. Local hooks, plugins and servers can run code too.
@@ -542,6 +555,7 @@ zack line --agent codex --allow-broader-permissions --own-setup
 | --- | --- |
 | Command, flags, help | `line-command.ts`, `line-text.ts` |
 | Stream, confirming, running, sending | `line-listener.ts` |
+| Group stream, topic runner and restricted program | `line-groups.ts`, `line-group-runner.ts`, `line-group-claude.ts` |
 | Background work, separate from chat | `line-chores.ts` |
 | Claude Code, Codex, any program, and their limits | `line-agents.ts` |
 | What is kept on disk | `line-state.ts`, in `~/.local/state/zack/line/<profile>` |

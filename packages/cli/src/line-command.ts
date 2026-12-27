@@ -22,6 +22,7 @@ import {
 } from "./line-agents.ts";
 import { claudeChores } from "./line-chores.ts";
 import { converterCommand } from "./line-convert.ts";
+import { groupClaude } from "./line-group-claude.ts";
 import { runLine } from "./line-listener.ts";
 import {
   installLine,
@@ -77,6 +78,10 @@ In each thread, /new starts a new conversation and /stop ends its running answer
                    For --agent: a new or an empty one, or the one it had.
   --projects <folder>  Allow choosing its immediate subfolders, including
                    existing files and Claude Code conversations there.
+  --no-groups      Turn off group answers. With Claude Code, groups use a
+                   separate folder and session per topic, with file tools
+                   and web search only, even with --own-setup. Two group
+                   turns can run alongside your private threads.
   --no-own-sessions  Hide Claude Code conversations started outside this line.
   --minutes <n>    Longest time for one answer. Default: 15
   --parallel <n>   Threads to run at once with --agent. Default: 3, maximum: 8
@@ -127,6 +132,7 @@ export function parseLineArgs(args: string[]) {
         "json",
         "no-chores",
         "no-own-sessions",
+        "no-groups",
         "no-follow-ups",
         "no-inbox",
         "allow-broader-permissions",
@@ -273,6 +279,7 @@ function serviceFlags(
     }),
     ...(switches.has("own-setup") ? ["--own-setup"] : []),
     ...(switches.has("no-own-sessions") ? ["--no-own-sessions"] : []),
+    ...(switches.has("no-groups") ? ["--no-groups"] : []),
     ...(switches.has("no-chores") ? ["--no-chores"] : []),
     ...(switches.has("no-inbox") ? ["--no-inbox"] : []),
     ...(switches.has("no-follow-ups") ? ["--no-follow-ups"] : []),
@@ -372,6 +379,12 @@ export async function runLineCommand(
         agent,
         projects,
         ownSessions: !parsed.switches.has("no-own-sessions"),
+        groups:
+          parsed.flags.agent === "claude" &&
+          program &&
+          !parsed.switches.has("no-groups")
+            ? (config) => groupClaude(program, config)
+            : undefined,
         minutes,
         parallel,
         chores:
