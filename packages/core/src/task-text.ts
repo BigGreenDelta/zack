@@ -1,10 +1,9 @@
 import { sql } from "drizzle-orm";
 import { type Db, resultRows } from "./db/index.ts";
+import { textReference } from "./markdown-text.ts";
 import { keyOf, taskReference } from "./task-keys.ts";
 
-// A key in prose is only a candidate. Skip handles, URLs and compound words.
-export const textReference =
-  /(?<![\p{L}\p{N}_@/#-])(?:Z|[a-z][a-z0-9]{1,9})-\d{1,10}(?![\p{L}\p{N}_-])/giu;
+export { textReference };
 
 /** Resolve a batch of candidate spellings, including aliases. Join the live
  * task and the numbering project with the reader's rights, as in taskMatch. */
@@ -41,7 +40,7 @@ export async function visibleReferences(db: Db, refs: Iterable<string>) {
   );
 }
 
-function candidates(text: string) {
+export function candidates(text: string) {
   return text.replace(/https?:\/\/[^\s<>]+/giu, " ").match(textReference) ?? [];
 }
 

@@ -611,11 +611,16 @@ it("keeps page slugs and resolves explicit, bare and pending wiki task keys for 
   });
   const slug = "index-of-chapters";
   const bodyMd =
-    "[[chapter-1]] [[task:CHAPTER-1]] [[Chapter-2|See here]] [[CHAPTER-3]] [[COVID-19]]";
+    "[[chapter-1]] [[task:CHAPTER-1]] [[Chapter-2|See here]] [[CHAPTER-3]] [[COVID-19]] See chapter-2.";
   await callOp(ctx(), "doc.create", { slug, title: "Contents", bodyMd });
   const three = await task("volume", "Third chapter");
   const page = await callOp(ctx(), "doc.get", { slug });
   expect(page.bodyMd).toBe(bodyMd);
+  expect(page.taskRefs).toContainEqual({
+    ref: "CHAPTER-2",
+    key: "CHAPTER-2",
+    num: two.num,
+  });
   expect(page.links).toEqual(
     expect.arrayContaining([
       expect.objectContaining({
@@ -648,6 +653,7 @@ it("keeps page slugs and resolves explicit, bare and pending wiki task keys for 
   );
   const hidden = await callOp(ctx(member), "doc.get", { slug });
   expect(hidden.links.some((l) => l.taskNum || l.taskKey)).toBe(false);
+  expect(hidden.taskRefs).toBeUndefined();
 });
 
 it("only links readable comment references and preserves the author's text", async () => {

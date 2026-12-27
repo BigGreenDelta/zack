@@ -10,6 +10,7 @@ import {
   useState,
 } from "react";
 import { cx } from "../ui/cx";
+import type { TaskRefs } from "./task-links";
 
 const StaticText = lazy(() => import("./StaticText"));
 
@@ -26,12 +27,14 @@ class PlainOnError extends Component<{ source: string; children: ReactNode }> {
 /** Only parse comments as they approach the visible part of a long thread. */
 export const StoredText = memo(function StoredText({
   children: source,
+  taskRefs,
   compact = false,
   preview = false,
   flattenTables = false,
   className,
 }: {
   children: string;
+  taskRefs?: TaskRefs;
   compact?: boolean;
   preview?: boolean;
   flattenTables?: boolean;
@@ -66,6 +69,7 @@ export const StoredText = memo(function StoredText({
           <Suspense fallback={source}>
             <StaticText
               source={source}
+              taskRefs={taskRefs}
               compact={compact}
               flattenTables={flattenTables}
             />

@@ -12,9 +12,16 @@ import {
   useEditorState,
 } from "@tiptap/react";
 import { renderToReactElement } from "@tiptap/static-renderer/pm/react";
-import { useMemo, useRef, useState, useSyncExternalStore } from "react";
+import {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import { useLanguage, useT } from "../../i18n";
 import { commentExtensions } from "../../markdown/comment";
+import type { taskLinks } from "../../markdown/task-links";
 import { useWorkspaceLanguage } from "../../shell/data";
 import { usePhone } from "../../ui/media";
 import { BlockHandle } from "./BlockHandle";
@@ -131,14 +138,26 @@ function moveBlock(editor: Editor, direction: -1 | 1) {
 
 const person = /(^|[\s(])@([a-z0-9][a-z0-9_-]{1,40})/gi;
 /** `@handle` of a known person or agent reads as a name (title shows it). */
-function PersonMarks(names: () => Map<string, string>) {
+function PersonMarks(get: () => Callbacks) {
   const key = new PluginKey<DecorationSet>("wikiPeople");
   const decorate = (doc: PMNode) => {
-    const known = names();
+    const { people, taskLinks } = get();
+    const known = people();
     const found: Decoration[] = [];
     doc.descendants((node, pos, parent) => {
       if (!node.isText || !node.text || parent?.type.spec.code) return;
       if (node.marks.some((mark) => mark.type.name === "code")) return;
+      if (taskLinks && !node.marks.some((m) => m.type.name === "link")) {
+        for (const { from, to, key, href } of taskLinks(node.text)) {
+          found.push(
+            Decoration.inline(pos + from, pos + to, {
+              nodeName: "a",
+              href,
+              title: key,
+            }),
+          );
+        }
+      }
       for (const match of node.text.matchAll(person)) {
         const name = known.get(match[2].toLowerCase());
         if (!name) continue;
@@ -161,7 +180,8 @@ function PersonMarks(names: () => Map<string, string>) {
           key,
           state: {
             init: (_, state) => decorate(state.doc),
-            apply: (tr, set) => (tr.docChanged ? decorate(tr.doc) : set),
+            apply: (tr, set) =>
+              tr.docChanged || tr.getMeta("taskLinks") ? decorate(tr.doc) : set,
           },
           props: { decorations: (state) => key.getState(state) },
         }),
@@ -181,6 +201,7 @@ type Callbacks = {
   onNewSubpage?: (editor: Editor) => void;
   lookup: (query: string) => Promise<PickItem[]>;
   people: () => Map<string, string>;
+  taskLinks?: ReturnType<typeof taskLinks>;
   openLink: () => void;
   navigate: (href: string) => void;
 };
@@ -278,7 +299,7 @@ export function useWikiEditor(
           () => workspaceLanguageRef.current,
         ),
         LinkPicker((query) => callbacks.current.lookup(query), t),
-        PersonMarks(() => callbacks.current.people()),
+        PersonMarks(() => callbacks.current),
         Extension.create({
           name: "wikiKeys",
           addKeyboardShortcuts() {
@@ -355,6 +376,11 @@ export function useWikiEditor(
     },
     [],
   );
+  const links = options.taskLinks;
+  useEffect(() => {
+    if (editor && !editor.isDestroyed && links)
+      editor.view.dispatch(editor.state.tr.setMeta("taskLinks", true));
+  }, [editor, links]);
   editorRef.current = editor;
   return { editor, callbacks };
 }

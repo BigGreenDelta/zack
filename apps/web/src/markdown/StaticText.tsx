@@ -4,6 +4,7 @@ import { useLanguage } from "../i18n";
 import { documentExtensions } from "../wiki/editor/extensions";
 import { allowedHref } from "../wiki/editor/nodes";
 import { storedDocument } from "./document";
+import { linkComment, type TaskRefs } from "./task-links";
 import "./text.css";
 
 /** StaticDoc's schema, with inert checkboxes and independently scrolling tables. */
@@ -11,10 +12,11 @@ export function renderStored(
   source: string,
   language: Language,
   flattenTables = false,
+  taskRefs?: TaskRefs,
 ) {
   return renderToReactElement({
     extensions: documentExtensions({}, language),
-    content: storedDocument(source),
+    content: linkComment(storedDocument(source), taskRefs),
     options: {
       markMapping: {
         rawInline: ({ children }) => children,
@@ -58,17 +60,19 @@ export function renderStored(
 
 export default function StaticText({
   source,
+  taskRefs,
   compact,
   flattenTables,
 }: {
   source: string;
+  taskRefs?: TaskRefs;
   compact: boolean;
   flattenTables: boolean;
 }) {
   const language = useLanguage();
   return (
     <div className="wiki-prose stored-text" data-compact={compact}>
-      {renderStored(source, language, flattenTables)}
+      {renderStored(source, language, flattenTables, taskRefs)}
     </div>
   );
 }

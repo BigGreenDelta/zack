@@ -41,7 +41,7 @@ import {
   workThresholds,
 } from "../similar.ts";
 import { projectKey, taskLabels } from "../task-keys.ts";
-import { visibleReferences } from "../task-text.ts";
+import { candidates, visibleReferences } from "../task-text.ts";
 import { isTimeOwner, timeOwner } from "../time/access.ts";
 import { dayAt, range, timezone } from "../time/calendar.ts";
 import { cents, clientRef, getClient } from "../time/master.ts";
@@ -1564,10 +1564,15 @@ const docGet = defineOp({
         !l.taskNum &&
         projectKey.test(l.rawTarget),
     );
-    const tasksByRef = await visibleReferences(
-      ctx.db,
-      pending.map((l) => l.rawTarget),
-    );
+    const tasksByRef = await visibleReferences(ctx.db, [
+      ...pending.map((l) => l.rawTarget),
+      ...candidates(doc.bodyMd),
+    ]);
+    const taskRefs = Array.from(tasksByRef, ([ref, { num, key }]) => ({
+      ref,
+      num,
+      key,
+    }));
     for (const row of pending) {
       const task = tasksByRef.get(row.rawTarget.toUpperCase());
       if (!task) continue;
@@ -1609,6 +1614,7 @@ const docGet = defineOp({
 
     return {
       ...baseView,
+      ...(taskRefs.length && { taskRefs }),
       ...(await draftHelp(ctx, "doc", doc.id, requested)),
       owner: ownerRow[0]?.handle ?? null,
       stale: isDocStale(doc, settings, ctx.now),

@@ -1,5 +1,9 @@
 import { Marked, type Token, type TokenizerObject, type Tokens } from "marked";
 
+// A key in prose is only a candidate. Skip handles, URLs and compound words.
+export const textReference =
+  /(?<![\p{L}\p{N}_@/#-])(?:Z|[a-z][a-z0-9]{1,9})-\d{1,10}(?![\p{L}\p{N}_-])/giu;
+
 function literal(raw: string): Tokens.Text {
   return { type: "text", raw, text: raw };
 }
