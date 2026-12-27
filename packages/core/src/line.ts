@@ -294,6 +294,7 @@ export const listAgents = async (
 /** A place in a conversation: everything up to it is confirmed. */
 export type Place = { at: string; id: string };
 export type LineProjection = {
+  events?: boolean;
   files: boolean;
   enabled: boolean;
   linkId?: string | null;
@@ -431,6 +432,8 @@ export async function store(
     link?: string;
     replyTo?: string;
     parts?: string;
+    thread?: string | null;
+    resume?: boolean;
   },
 ) {
   try {
@@ -445,6 +448,8 @@ export async function store(
           ref: input.ref,
           ...(input.link && { link: input.link }),
           ...(input.parts && { files: "1", parts: input.parts }),
+          ...(input.thread && { thread: input.thread }),
+          ...(input.resume && { resume: "1" }),
         },
       },
     );
@@ -464,6 +469,10 @@ const messageText = z
 
 export const sendInput = z.object({
   ref,
+  thread: z
+    .string()
+    .regex(/^[1-9][0-9]{0,18}$/)
+    .nullish(),
   text: messageText,
   replyTo: messageId.optional(),
   agent: z.string().max(80).optional(),
@@ -573,6 +582,7 @@ export function sendToAgent(
       store(ctx, member, agentId, fromTelegram, {
         text: input.text,
         ref: input.ref,
+        thread: input.thread,
         link: link.id,
         replyTo: input.replyTo,
       }),
@@ -618,6 +628,7 @@ async function isTaken(db: Db, agentId: string, id: string) {
 
 export const answerInput = z.object({
   ref,
+  resume: z.boolean().optional(),
   text: messageText,
   replyTo: messageId.optional(),
 });
@@ -656,6 +667,7 @@ export function sendToPerson(
         {
           text: input.text,
           ref: input.ref,
+          resume: input.resume,
           replyTo: input.replyTo,
           link: parent?.metadata.via === fromTelegram ? link?.id : undefined,
         },
@@ -702,6 +714,11 @@ export async function forMember(
         data: {
           chat: chatOf(link),
           ...extra,
+          ...(options?.events && {
+            thread: telegramThread(parent),
+            ...(row.metadata.via === fromListener &&
+              row.metadata.resume === "1" && { resume: true }),
+          }),
           id: row.id,
           agent: brief(agent),
           several: listened.length > 1 || agent.id !== current?.id,
@@ -825,6 +842,9 @@ async function repliedTo(db: Db, rows: Message[]) {
     : [];
   return new Map((parents as Message[]).map((row) => [row.id, row]));
 }
+const telegramThread = (row?: Message) =>
+  row?.metadata.via === fromTelegram ? (row.metadata.thread ?? null) : null;
+
 /** Telegram's number of a message that came from this very chat. */
 const telegramRef = ({ metadata }: Message, link: Link) =>
   metadata.via === fromTelegram && metadata.link === link.id
@@ -838,15 +858,30 @@ export async function aboutMessage(
   db: Db,
   { link, member }: Linked,
   id: string,
+  events = false,
+  agentId?: string,
 ) {
   const row = await messageById(db, id);
+  if (
+    !row?.recipientId ||
+    (agentId && row.recipientId !== agentId) ||
+    row.senderId !== member.id ||
+    row.channel !== dmChannel(member.id, row.recipientId) ||
+    row.metadata.via !== fromTelegram ||
+    row.metadata.link !== link.id
+  )
+    return;
   const agent = (await ownAgents(db, member.id)).find(
-    (one) => one.id === row?.recipientId,
+    (one) => one.id === row.recipientId,
   );
-  const number = row && row.senderId === member.id && telegramRef(row, link);
-  return number && agent
-    ? { chat: chatOf(link), id, ref: number, agent: brief(agent) }
-    : undefined;
+  if (!agent) return;
+  return {
+    chat: chatOf(link),
+    id: row.id,
+    ref: telegramRef(row, link) ?? null,
+    agent: brief(agent),
+    ...(events && { thread: telegramThread(row) }),
+  };
 }
 
 const beyond = (at: typeof ours.lineAgent | typeof ours.telegramLink) =>
@@ -967,6 +1002,8 @@ export async function forAgent(
             at: row.createdAt,
             from: row.metadata.via === fromTelegram ? "telegram" : "zack",
             ...extra,
+            ...(options?.events &&
+              telegramThread(row) && { thread: row.metadata.thread }),
             replyTo: parent ? { id: parent.id, text: parent.body } : null,
           },
         };

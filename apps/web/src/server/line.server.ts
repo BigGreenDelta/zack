@@ -446,6 +446,7 @@ function botStream(ctx: LineContext, request: Request, credential: string) {
           one,
           at.place,
           {
+            events: mine.events,
             files,
             enabled,
             linkId: at.link,
@@ -482,7 +483,7 @@ function botStream(ctx: LineContext, request: Request, credential: string) {
     };
     const say = async (name: string, memberId: string, id: string) => {
       const one = known.has(memberId) && (await linkOfMember(now(), memberId));
-      const about = one && (await aboutMessage(ctx.db, one, id));
+      const about = one && (await aboutMessage(ctx.db, one, id, mine.events));
       if (about) stream.event(name, about);
     };
 
@@ -601,6 +602,7 @@ async function agentStream(
           listener,
           place,
           {
+            events,
             files,
             enabled,
             linkId,

@@ -14,6 +14,7 @@ import {
   linkOfChat,
   linkOfMember,
   noCredential,
+  sendInput,
 } from "../../../../packages/core/src/line";
 import {
   answerLineFile,
@@ -37,6 +38,7 @@ const part = z.string().regex(/^[1-9]\d{0,19}$/);
 const chat = z.strictObject({ kind: z.literal("private"), id: part });
 const turn = {
   chat,
+  thread: sendInput.shape.thread,
   linkId: uuid,
   ref: z.string().regex(/^(?:[1-9]\d{0,19}|a\.[\w.-]{1,62})$/),
 };
@@ -77,6 +79,7 @@ const attachment = z
 const text = z
   .strictObject({
     ...answer,
+    resume: answerInput.shape.resume,
     text: z
       .string()
       .transform((s) => s.replaceAll("\0", ""))
