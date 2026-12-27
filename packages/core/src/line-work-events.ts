@@ -7,7 +7,7 @@ import {
   lineOpen,
 } from "./line.ts";
 import { countEvent, step } from "./line-events.ts";
-import { currentWork, workEnabled } from "./line-work.ts";
+import { currentWork, workEnabled, workLinks } from "./line-work.ts";
 import { groupStep } from "./line-work-step.ts";
 
 const input = z.discriminatedUnion("kind", [
@@ -143,6 +143,8 @@ export async function showWork(
   )
     return false;
   const runs = await running(db, feed.agentId, state.runs);
+  // Even an empty snapshot names the agent. Keep unrelated agents private.
+  if (!runs.length && !(await workLinks(db, feed.agentId)).length) return false;
   if (!current(feed) || feed.state !== state) return false;
   if (state.until <= Date.now()) runs.length = 0;
   if (steps) {

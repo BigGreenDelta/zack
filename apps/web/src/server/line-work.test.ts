@@ -793,6 +793,7 @@ it("routes progress only for current runs, scrubs steps, and replays only state"
   await next.until(() => next.of("workState").length > 0);
   expect(next.of("workState")).toEqual([expected]);
   expect(next.of("workSteps")).toEqual([]);
+  await setupGroup("-22");
   await bot("work/unlink", { link });
   expect((await progress(steps)).data).toEqual({ sent: false });
   expect((await progress(working(run, 2))).data).toEqual({ sent: true });
@@ -978,4 +979,32 @@ it("sends complete link snapshots only to the pinned listener, also on private u
   await agent.until(() => agent.of("workLinks").length === 5);
   expect(agent.of("workLinks")[4]).toEqual({ links: [] });
   expect(foreign.of("workLinks")).toEqual([{ links: [] }]);
+});
+
+it("expires progress on silence and omits agents without groups", async () => {
+  const { run, link } = await liveGroup();
+  expect((await progress(working(run))).data).toEqual({ sent: true });
+  const now = Date.now;
+  const clock = vi.spyOn(Date, "now").mockImplementation(() => now() + 45001);
+  try {
+    const again = await botStream();
+    await again.until(() => again.of("workState").length === 1);
+    expect(again.of("workState")[0].runs).toEqual([]);
+    expect(
+      (
+        await progress({
+          kind: "steps",
+          run,
+          steps: [{ name: "Read", text: "" }],
+        })
+      ).data,
+    ).toEqual({ sent: false });
+    await bot("work/unlink", { link });
+    expect((await progress({ kind: "state", seq: 2, runs: [] })).data).toEqual({
+      sent: false,
+    });
+    expect(again.of("workState")).toHaveLength(1);
+  } finally {
+    clock.mockRestore();
+  }
 });

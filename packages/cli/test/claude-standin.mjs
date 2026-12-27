@@ -74,6 +74,24 @@ if (!text.includes("skip init"))
     permissionMode: "dontAsk",
     mcp_servers: text.includes("extra server") ? [{ name: "other" }] : [],
   });
+if (text === "group steps") {
+  const assistant = (content) =>
+    say({ type: "assistant", message: { role: "assistant", content } });
+  assistant([
+    { type: "thinking", thinking: "private thought" },
+    { type: "text", text: `${"a".repeat(107)} Bearer abcdefghijkl` },
+    {
+      type: "tool_use",
+      name: "Read",
+      input: { file_path: "/privateMarker/file" },
+    },
+  ]);
+  say({
+    type: "user",
+    message: { content: [{ type: "tool_result", content: "private result" }] },
+  });
+  assistant([{ type: "text", text: "final words" }]);
+}
 if (text.includes("hang") || text.includes("offer more")) {
   setTimeout(() => {}, 60_000);
 } else if (text.includes("break")) {

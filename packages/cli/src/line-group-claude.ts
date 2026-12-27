@@ -1,5 +1,6 @@
 import { readFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
+import { scrubSecrets } from "@zack/core/credential";
 import { claudeHome } from "./hook-events.ts";
 import {
   AgentFailed,
@@ -9,7 +10,6 @@ import {
   type RunInput,
   runProgram,
 } from "./line-agents.ts";
-
 import { claudeSteps, claudeText, type Step } from "./line-steps.ts";
 
 const tools = ["Read", "Glob", "Grep", "Edit", "Write", "WebSearch"];
@@ -171,7 +171,7 @@ export function groupClaude(program: string, config: string): GroupProgram {
             answer === undefined
           ) {
             for (const text of claudeText(row)) onSaid?.(text);
-            for (const step of claudeSteps(row)) {
+            for (const step of claudeSteps(row, scrubSecrets)) {
               if (step.said) {
                 pending.push(step);
                 if (pending.length > 7) pending.shift();

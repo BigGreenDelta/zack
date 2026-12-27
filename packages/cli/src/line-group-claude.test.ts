@@ -113,3 +113,26 @@ it.each(["offer more", "extra server", "skip init"])(
     expect(input.onSession).not.toHaveBeenCalled();
   },
 );
+
+it("masks before shortening visible updates and keeps final words out of progress", async () => {
+  const onStep = vi.fn(),
+    onSaid = vi.fn();
+  await groupClaude(
+    program,
+    join(home, "config"),
+  )({ ...turn("group steps"), onStep, onSaid });
+  expect(onStep.mock.calls).toHaveLength(2);
+  expect(onStep.mock.calls[0][0]).toEqual({
+    name: "",
+    said: true,
+    text: `${"a".repeat(107)} [redacted]`,
+  });
+  expect(onStep.mock.calls[1][0].name).toBe("Read");
+  expect(JSON.stringify(onStep.mock.calls)).not.toMatch(
+    /private|final words|abcde/,
+  );
+  expect(onSaid.mock.calls.map((c) => c[0])).toEqual([
+    `${"a".repeat(107)} Bearer abcdefghijkl`,
+    "final words",
+  ]);
+});
