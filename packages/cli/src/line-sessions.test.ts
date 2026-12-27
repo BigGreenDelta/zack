@@ -20,7 +20,7 @@ import type { TurnFiles } from "./line-files.ts";
 import { transcript } from "./line-history.ts";
 import { askInstruction } from "./line-questions.ts";
 import { lineSessions } from "./line-sessions.ts";
-import { type LineMessage, LineStore } from "./line-state.ts";
+import { childOwner, type LineMessage, LineStore } from "./line-state.ts";
 import { cutOffNote, plainPrompt } from "./line-text.ts";
 
 let root: string,
@@ -594,6 +594,9 @@ it("returns home without taking a conversation explicitly moved to another topic
   await data("open", { session: id });
   await data("folder", { name: "sample" });
   await data("open", { thread: "3", session: id });
+  expect(store.session().homeId).toBeUndefined();
+  // A stale return reference can still be present in older state.
+  store.session().homeId = id;
   await data("folder", { name: "Agent's own folder" });
   expect(store.session("3").id).toBe(id);
   expect(store.session().started).toBe(false);
@@ -809,3 +812,57 @@ it.each(["Claude Code", "Codex"])(
     expect(await menu.check(session, true)).toBe("missing");
   },
 );
+
+it("skips a project conversation still in use by a surviving child", async () => {
+  await data("folder", { name: "sample" });
+  const { id } = await conversation(project);
+  menu.remember(store.session(), id);
+  store.data.children[id] = childOwner(process.ppid);
+  await data("folder", { name: "sample", thread: "2" });
+  expect(store.session("2").started).toBe(false);
+  delete store.data.children[id];
+  await data("folder", { name: "sample", thread: "2" });
+  expect(store.session("2").id).toBe(id);
+});
+
+it("never infers the original folder from a message after a gap", async () => {
+  const { id, file } = await conversation();
+  await writeFile(
+    file,
+    JSON.stringify({ type: "user", message: { content: "First" } }),
+  );
+  await truncate(file, 10 * 1024 * 1024);
+  await appendFile(
+    file,
+    `\n${JSON.stringify({ type: "user", cwd: folder, message: { content: "Last" } })}\n`,
+  );
+  expect(await data("sessions", { page: 0 })).toMatchObject({ total: 0 });
+  expect(await ask("history", { session: id, count: 5 })).toMatchObject({
+    reason: "gone",
+  });
+});
+
+it("keeps the conversation when the Codex sessions directory is missing", async () => {
+  await store.useProgram("Codex");
+  menu = lineSessions(options());
+  const session = store.session();
+  session.started = true;
+  menu.remember(session, session.id);
+  await expect(menu.check(session, true)).rejects.toMatchObject({
+    sentence: "listener.readFailed",
+  });
+});
+
+it("offers the way home when the project root cannot be read", async () => {
+  await data("folder", { name: "sample" });
+  await chmod(projects, 0o100);
+  try {
+    expect(await data("folders", { page: 0 })).toMatchObject({
+      items: [{ name: "Agent's own folder" }],
+    });
+    await data("folder", { name: "Agent's own folder" });
+    expect(store.session().place).toBeUndefined();
+  } finally {
+    await chmod(projects, 0o700);
+  }
+});

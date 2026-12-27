@@ -383,11 +383,10 @@ export function lineSessions(options: Options) {
       throw new AgentFailed("listener.notStarted");
     if (!(await valid(session.place)))
       throw new AgentFailed("listener.folderGone");
-    if (
-      (record && record.folder !== folderOf(session)) ||
-      (record?.terminal && !terminal)
-    )
+    if (record && record.folder !== folderOf(session))
       throw new AgentFailed("listener.folderGone");
+    if (record?.terminal && !terminal)
+      throw new AgentFailed("listener.terminalUnavailable");
     if (session.started && (verify || record?.terminal || session.place)) {
       const state =
         record &&

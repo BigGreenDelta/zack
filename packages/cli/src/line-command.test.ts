@@ -2257,6 +2257,29 @@ it("answers in the app and leaves a project folder that can no longer be used", 
     };
     return { id, said: scopedText ?? said };
   };
+  const base = join(home, "zack-line", "default");
+  const dir = join(
+    home,
+    ".claude",
+    "projects",
+    base.replace(/[^a-z0-9]/gi, "-"),
+  );
+  const session = crypto.randomUUID();
+  await mkdir(dir, { recursive: true });
+  await writeFile(
+    join(dir, `${session}.jsonl`),
+    JSON.stringify({
+      type: "user",
+      sessionId: session,
+      cwd: base,
+      message: { content: "Private" },
+    }),
+  );
+  expect(await liveAsk("open", { session })).toMatchObject({ ok: true });
+  expect((await main("From the app", "zack")).said).toContain(
+    "cannot use this terminal conversation",
+  );
+  await main("/new", "zack");
   const refused = expect.stringContaining("cannot use the chosen project");
   const choose = () => liveAsk("folder", { name: "Sample" });
   expect(await choose()).toMatchObject({ ok: true });
@@ -2347,12 +2370,15 @@ it("returns to the main conversation even if the project disappeared and retries
     first.cwd.replace(/[^a-z0-9]/gi, "-"),
     `${first.session}.jsonl`,
   );
-  const saved = await readFile(file);
-  await writeFile(file, "{");
-  expect(answered(await send())?.text).toBe(
-    "I could not read the conversation. Please try again.",
-  );
-  await writeFile(file, saved);
+  await chmod(file, 0);
+  try {
+    expect(answered(await send())?.text).toBe(
+      "I could not read the conversation. Please try again.",
+    );
+  } finally {
+    await chmod(file, 0o600);
+  }
+  await writeFile(file, '{"type":"future","data":"other format"}\n');
   expect(await attempt(await send())).toMatchObject({
     session: first.session,
     cwd: first.cwd,
