@@ -435,6 +435,7 @@ export async function store(
     parts?: string;
     thread?: string | null;
     resume?: boolean;
+    format?: "md";
   },
 ) {
   try {
@@ -450,6 +451,7 @@ export async function store(
           ...(input.link && { link: input.link }),
           ...(input.parts && { files: "1", parts: input.parts }),
           ...(input.thread && { thread: input.thread }),
+          ...(input.format && { format: input.format }),
           ...(input.resume && { resume: "1" }),
         },
       },
@@ -629,6 +631,7 @@ async function isTaken(db: Db, agentId: string, id: string) {
 
 export const answerInput = z.object({
   ref,
+  format: z.literal("md").optional(),
   resume: z.boolean().optional(),
   text: messageText,
   replyTo: messageId.optional(),
@@ -669,6 +672,7 @@ export function sendToPerson(
           text: input.text,
           ref: input.ref,
           resume: input.resume,
+          format: input.format,
           replyTo: input.replyTo,
           link: parent?.metadata.via === fromTelegram ? link?.id : undefined,
         },
@@ -717,6 +721,8 @@ export async function forMember(
           ...extra,
           ...(options?.events && {
             thread: telegramThread(parent),
+            ...(row.metadata.via === fromListener &&
+              row.metadata.format === "md" && { format: "md" }),
             ...(row.metadata.via === fromListener &&
               row.metadata.resume === "1" && { resume: true }),
           }),

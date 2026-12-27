@@ -1000,11 +1000,24 @@ it("keeps a file turn in its first thread for progress and both answer routes", 
         replyTo,
         ref: `${replyTo}.1`,
         text: "Interrupted",
+        format: "md",
         resume: true,
       })
     ).status,
   ).toBe(200);
   await stream.until(() => stream.texts().length === 2);
   expect(stream.of("message").map((part) => part.thread)).toEqual(["12", "12"]);
-  expect(stream.of("message")[1].resume).toBe(true);
+  expect(stream.of("message")[0]).not.toHaveProperty("format");
+  expect(stream.of("message")[1]).toMatchObject({ resume: true, format: "md" });
+  expect(
+    (
+      await post(token, "agent/files/text", {
+        linkId,
+        replyTo,
+        ref: `${replyTo}.2`,
+        text: "x",
+        format: "html",
+      })
+    ).status,
+  ).toBe(422);
 });
