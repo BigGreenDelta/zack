@@ -29,6 +29,7 @@ import { isAreaOn, readAreas } from "../areas.ts";
 import { audioFormat } from "../audio.ts";
 import { queueFiling, resumeFiling } from "../chores/filing.ts";
 import { settlePersonal } from "../chores/personal.ts";
+import { pagesFrom, savedChats, sourceUrl } from "../chores/saved.ts";
 import { resumeWiki } from "../chores/wiki.ts";
 import { type Db, writeTransaction } from "../db/index.ts";
 import * as s from "../db/schema.ts";
@@ -56,6 +57,7 @@ import {
   daysAfter,
   getProject,
   limit,
+  offset,
   projectRef,
   recordId,
   stamp,
@@ -735,7 +737,7 @@ const ingest = defineOp({
           ),
         )
         .limit(1);
-      if (existing) return existing;
+      if (existing) return { ...existing, url: sourceUrl(ctx, existing.id) };
     }
     const projectId = project ? (await getProject(ctx, project)).id : null;
     const metadata = { ...meta };
@@ -779,12 +781,16 @@ const ingest = defineOp({
       occurredAt: occurredAt ?? stamp(ctx),
       createdBy: ctx.actor.id,
     });
+    const stored = {
+      id: source.id,
+      title: source.title,
+      status: source.status,
+      url: sourceUrl(ctx, source.id),
+    };
     if (filing && person) {
       await queueFiling(ctx, source, person, urgent);
       return {
-        id: source.id,
-        title: source.title,
-        status: source.status,
+        ...stored,
         queued: urgent ? ("urgent" as const) : ("normal" as const),
         next: "Queued for the person's chores agent, which files it into the wiki. Nothing more to do.",
       };
@@ -793,9 +799,7 @@ const ingest = defineOp({
     // only be claimed and closed again.
     if (agentMode && ctx.actor.kind === "agent")
       return {
-        id: source.id,
-        title: source.title,
-        status: source.status,
+        ...stored,
         next: (await isAreaOn(ctx.db, "wiki"))
           ? `File what it says now, citing source ${source.id}: doc.import with sourceId, or doc.remember. No task for this.`
           : "File what it says now: the meeting with timeline.add, commitments as tasks. No task for this.",
@@ -820,15 +824,10 @@ const ingest = defineOp({
         tags: ["meeting-intake"],
         confirmed: true,
       });
-      return {
-        id: source.id,
-        title: source.title,
-        status: source.status,
-        intakeTask: task.num,
-      };
+      return { ...stored, intakeTask: task.num };
     }
     enqueue(ctx, source);
-    return { id: source.id, title: source.title, status: source.status };
+    return stored;
   },
 });
 const voice = defineOp({
@@ -1043,10 +1042,36 @@ const list = defineOp({
     project: projectRef.optional(),
     // "processing" also finds a meeting's source held for a later document.
     status: z.enum(listedStatuses).optional().describe("Processing status."),
+    saved: z
+      .boolean()
+      .optional()
+      .describe("Saved chats only: waiting ones first, urgent on top."),
+    offset,
     limit,
   }),
-  async handler(ctx, { project, status, limit }) {
+  async handler(ctx, { project, status, saved, offset = 0, limit = 100 }) {
     const parent = project ? await getProject(ctx, project) : undefined;
+    const visible = and(
+      parent ? eq(s.source.projectId, parent.id) : undefined,
+      sourceVisible(ctx.actor.ownerId ?? ctx.actor.id),
+    );
+    const chats = saved ? await savedChats(ctx.db) : undefined;
+    let page: string[] | undefined;
+    if (chats) {
+      const open = await ctx.db
+        .select({ id: s.source.id })
+        .from(s.source)
+        .where(
+          and(
+            visible,
+            sql`${s.source.id} = any(${`{${[...chats.keys()].join(",")}}`}::uuid[])`,
+          ),
+        );
+      const ids = new Set(open.map(({ id }) => id));
+      page = [...chats.keys()]
+        .filter((id) => ids.has(id))
+        .slice(offset, offset + limit);
+    }
     const rows = await ctx.db
       .select({
         id: s.source.id,
@@ -1064,21 +1089,26 @@ const list = defineOp({
       .leftJoin(s.task, sourceTasks)
       .where(
         and(
-          parent ? eq(s.source.projectId, parent.id) : undefined,
+          page && inArray(s.source.id, page),
           status === "processing"
             ? inArray(s.source.status, ["processing", "held"])
             : status
               ? eq(s.source.status, status)
               : undefined,
-          sourceVisible(ctx.actor.ownerId ?? ctx.actor.id),
+          visible,
         ),
       )
       .groupBy(s.source.id, s.project.slug)
       .orderBy(desc(s.source.occurredAt))
-      .limit(limit ?? 100);
+      .offset(page ? 0 : offset)
+      .limit(limit);
+    if (page) {
+      const place = new Map(page.map((id, i) => [id, i]));
+      rows.sort((a, b) => (place.get(a.id) ?? 0) - (place.get(b.id) ?? 0));
+    }
     return rows.map((row) => {
       const { meta: _meta, ...item } = withVoiceDiagnostic(row);
-      return item;
+      return { ...item, saved: chats?.get(row.id) ?? null };
     });
   },
 });
@@ -1108,7 +1138,13 @@ const get = defineOp({
         ),
       )
       .groupBy(s.source.id);
-    return withVoiceDiagnostic(found(row, "Source"));
+    const source = withVoiceDiagnostic(found(row, "Source"));
+    return {
+      ...source,
+      url: sourceUrl(ctx, id),
+      saved: (await savedChats(ctx.db, [id])).get(id) ?? null,
+      pages: await pagesFrom(ctx, id),
+    };
   },
 });
 /**
