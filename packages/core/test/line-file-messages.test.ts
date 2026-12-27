@@ -678,6 +678,7 @@ it("binds set sizes to the parent under the link lock and keeps missing names pr
     ctx,
     db,
     agent,
+    place,
     linked,
     listener,
     link,
@@ -723,6 +724,16 @@ it("binds set sizes to the parent under the link lock and keeps missing names pr
   expect(
     JSON.stringify(await forMember(db, linked, placeOf(link))),
   ).not.toContain("private.pdf");
+  await sendToAgent(ctx, linked, {
+    ref: "25",
+    text: "Try again",
+    replyTo: missing.id,
+  });
+  const quoted = await forAgent(db, listener, place);
+  expect(quoted.messages.at(-1)?.data.replyTo?.id).toBe(missing.id);
+  expect(quoted.messages.at(-1)?.data.replyTo?.text).not.toContain(
+    "private.pdf",
+  );
   // Simulate the byte budget already being spent, even after file expiry.
   const [row] = await db
     .select()

@@ -435,16 +435,19 @@ export async function repeated(
 }
 
 // Private line data shares the DM's transaction, visibility and replay cursor.
-function content(row: Message): {
+function content(
+  row: Message,
+  showNames = false,
+): {
   text: string;
   question?: LineQuestion;
   used?: LineUsed;
   set?: LineFileSet;
-  private?: boolean;
 } {
-  return row.metadata._line
-    ? JSON.parse(row.metadata._line)
-    : { text: row.body };
+  const data = row.metadata._line && JSON.parse(row.metadata._line);
+  // A reply can quote this notice on a later, text-only connection.
+  if (!data || (data.private && !showNames)) return { text: row.body };
+  return data;
 }
 
 /** Stores a message in the author's relay, in the words of this door. */
@@ -777,7 +780,7 @@ export async function forMember(
       await project(db, rows, parents, member.id, "out", options, link.id)
     ).map(({ row, parent, extra }) => {
       const agent = byId.get(row.senderId) as LineAgent;
-      const { text, question, used, set, private: hidden } = content(row);
+      const { text, question, used, set } = content(row, !!extra.linkId);
       return {
         place: { at: row.createdAt, id: row.id },
         data: {
@@ -799,7 +802,7 @@ export async function forMember(
           id: row.id,
           agent: brief(agent),
           several: listened.length > 1 || agent.id !== current?.id,
-          text: hidden && !extra.linkId ? row.body : text,
+          text,
           at: row.createdAt,
           replyTo: parent
             ? { id: parent.id, ref: telegramRef(parent, link) }
