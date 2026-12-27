@@ -4,7 +4,7 @@ import { expect, it, vi } from "vitest";
 import { LanguageProvider } from "../i18n";
 import { opKey } from "../lib/api";
 import type { TaskDetail } from "./model";
-import { TaskCheck } from "./row";
+import { RowTitle, TaskCheck } from "./row";
 import { ViewTask } from "./ViewTask";
 
 vi.mock("@tanstack/react-router", async (original) => ({
@@ -87,4 +87,15 @@ it("makes the ring a button only where the task may be completed", () => {
     );
   expect(ring(() => {})).toContain("<button");
   expect(ring()).not.toContain("<button");
+});
+
+it("shows one current key in list rows and their links", () => {
+  const row = {
+    task: { num: 299, key: "HOME-12", title: "Garden" },
+    href: "/tasks/HOME-12",
+  } as Parameters<typeof RowTitle>[0]["row"];
+  const html = renderToStaticMarkup(<RowTitle row={row} className="" />);
+  expect(html).toContain('href="/tasks/HOME-12"');
+  expect(html).toContain(">HOME-12<");
+  expect(html).not.toContain("299");
 });

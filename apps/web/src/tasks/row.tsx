@@ -323,6 +323,9 @@ export function RowTitle({ row, className }: { row: Row; className: string }) {
             : "w-full font-medium text-text",
       )}
     >
+      <span className="mr-2 font-mono text-[12px] font-normal whitespace-nowrap text-text-3">
+        {taskId(task)}
+      </span>
       {task.voiceFileId && (
         <span
           className="mr-1.5 inline-flex align-[-1px] text-text-2"
