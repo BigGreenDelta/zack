@@ -55,7 +55,7 @@ const PIECES: &[&str] = &[
 ];
 const GAPS: &[&str] = &["", "\n", "\n", "\n", "\n\n\n", "   \n", "\t\n\n", "\r\n"];
 
-fn page() -> Gen<String> {
+pub(super) fn page() -> Gen<String> {
     let part = gens::tuple((
         gens::usize_range(0..=PIECES.len() - 1),
         gens::usize_range(0..=GAPS.len() - 1),
@@ -83,7 +83,7 @@ fn page() -> Gen<String> {
         }
     })
 }
-fn soup() -> Gen<String> {
+pub(super) fn soup() -> Gen<String> {
     const MARKS: &[&str] = &[
         "\n", "\n", " ", "  ", "    ", "\t", "-", "*", "+", "1.", "#", ">", "`", "```", "~~~", "|",
         "[", "]", "(", ")", "[[", "]]", "{Z-1}", "!", "<", ">", "=", "---", "\\", ":", "\r\n", "ä",
@@ -111,9 +111,12 @@ fn only_the_edit(src: &str, pick: usize, text: &str) {
     // Marker, white space and closing marks of the edited block survive as well.
     let (old, now) = (&doc.blocks[n], &new.blocks[n]);
     if !matches!(old.kind, Kind::Code(_)) {
-        assert_eq!((&old.lead, &old.tail), (&now.lead, &now.tail));
+        // `-` alone needs a space before its first word.
+        assert_eq!(now.lead.strip_prefix(&*old.lead).map(str::trim), Some(""));
+        assert_eq!(now.tail, old.tail);
     }
-    assert_eq!(now.plain(), text);
+    let line = matches!(now.kind, Kind::Heading(_)).then(|| text.replace('\n', " "));
+    assert_eq!(now.plain(), line.as_deref().unwrap_or(text));
     // Putting the old text back gives the old page back: an edit that ends where it began is none.
     let mut same = doc.clone();
     let plain = same.blocks[n].plain();
@@ -145,6 +148,7 @@ fn an_edit_changes_its_own_block_and_no_other_byte() {
             only_the_edit(&src, pick, text);
         },
     )
+    .runs(runs(1000))
     .check();
 }
 
@@ -153,6 +157,7 @@ fn any_text_at_all_survives() {
     property((soup(), gens::usize_range(0..=99)), |_, (src, pick)| {
         only_the_edit(&src, pick, "x")
     })
+    .runs(runs(1000))
     .check();
 }
 
@@ -174,6 +179,7 @@ fn a_plain_word_never_changes_the_other_blocks() {
             doc.markdown()
         );
     })
+    .runs(runs(1000))
     .check();
 }
 
@@ -266,4 +272,182 @@ fn issue_lists_are_paragraphs_of_references() {
     let d = Doc::parse("{Z-1}\n{Z-22}\n\nSee {Z-1}\n\n{x}");
     assert_eq!(d.blocks[0].issues(), Some(vec!["Z-1", "Z-22"]));
     assert_eq!((d.blocks[1].issues(), d.blocks[2].issues()), (None, None));
+}
+
+/// Every piece of text two people added has to be somewhere afterwards.
+fn all_of(md: &str, clashes: &[Clash]) -> String {
+    let theirs: String = clashes.iter().map(|c| c.theirs.as_str()).collect();
+    format!("{md}\n{theirs}")
+}
+
+#[tear_pbt::test]
+fn edits_of_different_blocks_both_survive() {
+    let pick = || gens::usize_range(0..=30);
+    property(gens::tuple((page(), pick(), pick())), |_, (src, a, b)| {
+        let doc = Doc::parse(&src);
+        let (a, b) = (a % doc.blocks.len(), b % doc.blocks.len());
+        assume!(a != b);
+        // Two blocks in one line, as in `- # Title`, are one place. Those two edits are shown.
+        assume!(doc.blocks.windows(2).all(|w| w[0].source().ends_with('\n')));
+        assume!(![a, b].iter().any(|n| doc.blocks[*n].kind == Kind::Rule));
+        let edit = |list: &[(usize, &str)]| {
+            let mut d = doc.clone();
+            for (n, x) in list {
+                d.blocks[*n].set_plain(x);
+            }
+            d.markdown()
+        };
+        let (mine, theirs) = (edit(&[(a, "Mein")]), edit(&[(b, "Dein")]));
+        let shape = |s: &str| Doc::parse(s).blocks.len();
+        // An edit that turns its block into something else is not an edit of one block.
+        assume!(shape(&mine) == doc.blocks.len() && shape(&theirs) == doc.blocks.len());
+        let (md, clashes) = merge(&src, &mine, &theirs);
+        let both = edit(&[(a, "Mein"), (b, "Dein")]);
+        // Behind a fence nobody closed, the merge leaves a blank line.
+        let open = |n: usize| {
+            let x = &doc.blocks[n];
+            matches!(x.kind, Kind::Code(_)) && !x.tail.contains(['`', '~'])
+        };
+        let open = open(a) || open(b);
+        let lines = |s: &str| -> Vec<String> {
+            let all = s.split_inclusive('\n');
+            all.filter(|l| !open || !l.trim().is_empty())
+                .map(|l| l.trim_end().into())
+                .collect()
+        };
+        assert_eq!((clashes, lines(&md)), (vec![], lines(&both)));
+        assert!(open || md == both, "{md:?} is not {both:?}");
+    })
+    .runs(runs(1000))
+    .check();
+}
+
+#[tear_pbt::test]
+fn a_merge_never_loses_a_word() {
+    let pick = || gens::usize_range(0..=30);
+    let how = || gens::usize_range(0..=3);
+    let side = move || gens::vec(gens::tuple((pick(), how())), 1..=4);
+    property(
+        gens::tuple((page(), side(), side())),
+        |_, (src, mine, theirs)| {
+            let change = |edits: Vec<(usize, usize)>, name: &str| {
+                let mut doc = Doc::parse(&src);
+                let mut words: Vec<String> = vec![];
+                for (i, (at, how)) in edits.into_iter().enumerate() {
+                    let at = at % doc.blocks.len();
+                    let word = format!("{name}{i}wort");
+                    match how {
+                        0 if doc.blocks.len() > 1 => {
+                            words.retain(|w| !doc.blocks[at].text.contains(&**w));
+                            doc.blocks.remove(at);
+                            continue;
+                        }
+                        1 => {
+                            words.retain(|w| !doc.blocks[at].text.contains(&**w));
+                            doc.blocks[at].set_plain(&word);
+                        }
+                        _ => {
+                            let x = Doc::parse(&format!("\n\n{word}\n\n")).blocks.remove(0);
+                            doc.blocks.insert(at + 1, x);
+                        }
+                    }
+                    words.push(word);
+                }
+                (doc.markdown(), words)
+            };
+            let ((mine, a), (theirs, b)) = (change(mine, "mein"), change(theirs, "dein"));
+            let (md, clashes) = merge(&src, &mine, &theirs);
+            for c in &clashes {
+                assert!(md.get(c.at.clone()).is_some());
+            }
+            let all = all_of(&md, &clashes);
+            for w in a.iter().chain(&b) {
+                assert!(all.contains(&**w), "{w} is gone: {md:?} {clashes:?}");
+            }
+            for w in &a {
+                assert!(md.contains(&**w), "{w} has to be in the text itself");
+            }
+        },
+    )
+    .runs(runs(1000))
+    .check();
+}
+
+#[test]
+fn merging_by_block() {
+    let base = "# T\n\nOne\n\nTwo\n\n- a\n- b\n";
+    let case = |mine: &str, theirs: &str| {
+        let (md, c) = merge(base, mine, theirs);
+        (md, c.into_iter().map(|c| c.theirs).collect::<Vec<_>>())
+    };
+    let clean = |md: &str| (md.to_string(), vec![]);
+    // Neighbours.
+    assert_eq!(
+        case(
+            "# T\n\nOne!\n\nTwo\n\n- a\n- b\n",
+            "# T\n\nOne\n\nTwo!\n\n- a\n- b\n"
+        ),
+        clean("# T\n\nOne!\n\nTwo!\n\n- a\n- b\n")
+    );
+    // One writes below a paragraph that the other rewrites.
+    assert_eq!(
+        case(
+            "# T\n\nOne\n\nNew\n\nTwo\n\n- a\n- b\n",
+            "# T\n\nOne!\n\nTwo\n\n- a\n- b\n"
+        ),
+        clean("# T\n\nOne!\n\nNew\n\nTwo\n\n- a\n- b\n")
+    );
+    // Both add to the end of a list, one of them without a line end.
+    assert_eq!(
+        case(&format!("{base}- mine"), &format!("{base}- theirs")),
+        clean(&format!("{base}- theirs\n\n- mine"))
+    );
+    // Both rewrite the same paragraph.
+    let (md, theirs) = case(
+        "# T\n\nMine\n\nTwo\n\n- a\n- b\n",
+        "# T\n\nTheirs\n\nTwo\n\n- a\n- b\n",
+    );
+    assert_eq!(md, "# T\n\nMine\n\nTwo\n\n- a\n- b\n");
+    assert_eq!(theirs, ["Theirs\n\n"]);
+    // One deletes what the other rewrites.
+    let (md, theirs) = case(
+        "# T\n\nTwo\n\n- a\n- b\n",
+        "# T\n\nOne!\n\nTwo\n\n- a\n- b\n",
+    );
+    assert_eq!(md, "# T\n\nTwo\n\n- a\n- b\n");
+    assert_eq!(theirs, ["One!\n\n"]);
+}
+
+#[test]
+fn a_fence_in_a_list_grows_too_and_code_keeps_its_indentation() {
+    let src = "- a\n\n  ```sh\n  if x\n        y\n  ```\n";
+    let mut d = Doc::parse(src);
+    assert_eq!(d.blocks[1].plain(), "if x\n      y");
+    d.blocks[1].set_plain("if x\n      y\n```\nz");
+    assert_eq!(
+        d.markdown(),
+        "- a\n\n  ````sh\n  if x\n        y\n  ```\n  z\n  ````\n"
+    );
+    assert_eq!(
+        Doc::parse(&d.markdown()).blocks[1].plain(),
+        d.blocks[1].plain()
+    );
+}
+
+#[test]
+fn a_text_does_not_run_into_the_next_one() {
+    let mut d = Doc::parse("> a\n>\n> - \nTitel\n=====\n");
+    d.blocks[0].set_plain("Wort");
+    let kinds: Vec<Kind> = Doc::parse(&d.markdown())
+        .blocks
+        .into_iter()
+        .map(|b| b.kind)
+        .collect();
+    assert_eq!(kinds, [Kind::Quote, Kind::Heading(1)]);
+}
+
+/// `WIKI_RUNS=50000` looks longer.
+pub fn runs(n: usize) -> usize {
+    let more = std::env::var("WIKI_RUNS").ok();
+    more.and_then(|r| r.parse().ok()).unwrap_or(n)
 }

@@ -377,6 +377,15 @@ impl Store {
         queue(&self.db)
     }
 
+    /// Put another version of a queued write in its place.
+    pub fn swap(&mut self, key: &str, p: &Pending) -> Result<()> {
+        self.db.execute(
+            "UPDATE pending SET key=?2,input=?3,base_rev=?4 WHERE key=?1",
+            params![key, p.key, p.input.to_string(), p.base_rev],
+        )?;
+        Ok(())
+    }
+
     pub fn settle(&mut self, key: &str) -> Result<()> {
         self.db.execute("DELETE FROM pending WHERE key=?1", [key])?;
         Ok(())

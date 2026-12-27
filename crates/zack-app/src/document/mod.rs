@@ -6,6 +6,14 @@
 use rune_markdown::{CodeBlockKind, Event, Options, Parser, Tag};
 use std::ops::Range;
 
+pub mod edit;
+pub mod inline;
+mod merge;
+pub mod paste;
+pub use merge::{Clash, field, merge};
+
+#[cfg(test)]
+mod edit_tests;
 #[cfg(test)]
 mod tests;
 
@@ -50,6 +58,8 @@ pub struct Block {
     pub text: String,
     /// Everything after it: closing marks, line ends, blank lines.
     pub tail: String,
+    /// Written here, not read from a page.
+    pub made: bool,
 }
 impl Block {
     pub fn source(&self) -> String {
@@ -73,8 +83,8 @@ impl Block {
             .collect()
     }
     fn fence(&self) -> Option<&str> {
-        let l = self.lead.trim_end_matches(['\n', '\r']);
-        let l = l.rsplit('\n').next()?;
+        // The margin of the first line of code may stand behind the fence.
+        let l = self.lead.trim_end().rsplit('\n').next()?;
         let at = l.find("```").or_else(|| l.find("~~~"))?;
         let run = l[at..].bytes().take_while(|b| *b == l.as_bytes()[at]);
         Some(&l[at..at + run.count()])
@@ -141,6 +151,9 @@ impl Block {
         if text == self.plain() {
             return;
         }
+        // A heading is one line.
+        let line = matches!(self.kind, Kind::Heading(_)).then(|| text.replace('\n', " "));
+        let text = line.as_deref().unwrap_or(text);
         let new: Vec<&str> = text.split('\n').collect();
         let (old, joints) = self.lines();
         let same =
@@ -167,11 +180,20 @@ impl Block {
             }
             out += new[n];
         }
+        // `-` and `#` alone are a list item and a heading. With a word behind them they need a space.
+        let bare = self.lead.ends_with(['-', '+', '*', '.', ')', '#', ']']);
+        if bare
+            && !text.is_empty()
+            && (self.kind.is_item() || matches!(self.kind, Kind::Heading(_)))
+        {
+            self.lead.push(' ');
+        }
         let margin = matches!(self.kind, Kind::Code(_)) && self.lead.ends_with('\n');
         if margin && !new[0].is_empty() {
             self.lead += &self.new_margin(new[0]);
         }
         self.text = out;
+        self.made = true;
         self.keep_fence();
     }
     fn keep_fence(&mut self) {
@@ -267,7 +289,11 @@ fn marker(s: &str, at: usize) -> Option<(Kind, usize)> {
 
 fn heading(s: &str, r: Range<usize>, level: u8) -> Leaf {
     let all = trimmed(s, r.clone());
-    let (text, close) = if s[all.clone()].starts_with('#') {
+    // An underlined heading may start with `#` as well, but then no space follows.
+    let marks = s[all.clone()].trim_start_matches('#');
+    let marked = marks.len() + usize::from(level) == all.len()
+        && (marks.is_empty() || marks.starts_with([' ', '\t', '\r', '\n']));
+    let (text, close) = if marked {
         let end = line_end(s, all.start).min(all.end);
         let from = all.start + usize::from(level);
         let body = trimmed(s, from.min(end)..end);
@@ -425,7 +451,9 @@ fn leaves(s: &str) -> Vec<Leaf> {
                 };
                 let column = |at: usize| s[line_start(s, at)..at].chars().count();
                 let mark = marker(s, r.start).map_or(2, |(k, at)| {
-                    at - r.start - if matches!(k, Kind::Check(_)) { 4 } else { 0 }
+                    let empty = !s[..at].ends_with([' ', '\t']);
+                    at - r.start + usize::from(empty)
+                        - if matches!(k, Kind::Check(_)) { 4 } else { 0 }
                 });
                 let depth = items.len();
                 items.push(column(r.start) + mark);
@@ -580,6 +608,7 @@ impl Doc {
             lead: lead.into(),
             text: text.into(),
             tail: tail.into(),
+            made: false,
         });
         self.next += 1;
     }
@@ -605,10 +634,63 @@ impl Doc {
     /// The page as Markdown. Blocks nobody touched come back byte for byte.
     pub fn markdown(&self) -> String {
         let mut out = String::new();
-        for b in &self.blocks {
+        let mut above: Option<&Block> = None;
+        for (n, b) in self.blocks.iter().enumerate() {
+            // An empty item right below the text it is nested in would underline or continue that
+            // text.
+            let runs_on = b.made
+                && b.kind.is_item()
+                && b.text.is_empty()
+                && above.is_some_and(|a| {
+                    a.depth < b.depth && !a.text.is_empty() && a.tail.matches('\n').count() == 1
+                });
+            // Nor may a block become part of the one above it, which only now ends in words.
+            let joins = above.is_some_and(|a| {
+                let open = matches!(a.kind, Kind::Text | Kind::Quote) || a.kind.is_item();
+                let mark = b.lead.trim_start();
+                let first = mark.starts_with("1.") || mark.starts_with("1)");
+                let apart = match b.kind {
+                    Kind::Heading(_) => mark.starts_with('#'),
+                    Kind::Code(_) => b.fence().is_some(),
+                    Kind::Quote => a.kind != Kind::Quote,
+                    Kind::Rule => a.kind != Kind::Text,
+                    Kind::Bullet | Kind::Check(_) | Kind::Number if a.kind.is_item() => true,
+                    Kind::Number => first && !b.text.is_empty(),
+                    Kind::Bullet | Kind::Check(_) => !b.text.is_empty(),
+                    Kind::Text | Kind::Table | Kind::Raw => false,
+                };
+                let next = a.tail.matches('\n').count() == 1;
+                open && !apart && a.made && !a.text.is_empty() && next
+            });
+            // What stood behind an empty block in the same line goes below it once that has words.
+            if let Some(a) = above
+                && a.made
+                && !a.text.is_empty()
+                && !out.ends_with('\n')
+            {
+                out.push('\n');
+                if b.depth > a.depth {
+                    out.push('\n');
+                    out.push_str(&" ".repeat(a.indent));
+                }
+            }
+            if runs_on || joins {
+                out.push('\n');
+            }
             out.push_str(&b.lead);
             out.push_str(&b.text);
-            out.push_str(&b.tail);
+            // An empty item has nothing nested in it behind a blank line.
+            let below = self.blocks.get(n + 1).filter(|x| x.depth > b.depth);
+            if b.made && b.kind.is_item() && b.text.is_empty() && below.is_some() {
+                out.push('\n');
+                // A line right below `[ ]` would underline it.
+                if matches!(b.kind, Kind::Check(_)) && below.is_some_and(|x| !x.kind.is_item()) {
+                    out.push('\n');
+                }
+            } else {
+                out.push_str(&b.tail);
+            }
+            above = Some(b);
         }
         out
     }
