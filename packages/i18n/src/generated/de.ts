@@ -1548,6 +1548,7 @@ Unter Windows oder ohne Shell lies ${p.origin}/setup.md. Frag nie nach einem Pas
   "serverSlack.completedLabel": (p: { num: string | number }) => `${p.num} abgeschlossen`,
   "serverSlack.confirm": "Bestätigen",
   "serverSlack.confirmPrefix": "Bestätigen:",
+  "serverSlack.continueInDm": "Fahre in einer Direktnachricht fort.",
   "serverSlack.continueOwnOnly": "Das kann nur die Person fortsetzen, die gefragt hat.",
   "serverSlack.create": "Anlegen",
   "serverSlack.decideOwnOnly": "Das kann nur die Person entscheiden, die gefragt hat.",

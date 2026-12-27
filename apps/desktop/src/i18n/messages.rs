@@ -12174,6 +12174,8 @@ pub fn server_slack_confirm_in(l: Lang) -> &'static str { match l { Lang::En => 
 pub fn server_slack_confirm() -> &'static str { server_slack_confirm_in(lang()) }
 pub fn server_slack_confirm_prefix_in(l: Lang) -> &'static str { match l { Lang::En => "Confirm:", Lang::De => "Bestätigen:" } }
 pub fn server_slack_confirm_prefix() -> &'static str { server_slack_confirm_prefix_in(lang()) }
+pub fn server_slack_continue_in_dm_in(l: Lang) -> &'static str { match l { Lang::En => "Continue in a direct message.", Lang::De => "Fahre in einer Direktnachricht fort." } }
+pub fn server_slack_continue_in_dm() -> &'static str { server_slack_continue_in_dm_in(lang()) }
 pub fn server_slack_continue_own_only_in(l: Lang) -> &'static str { match l { Lang::En => "Only the person who asked can continue this.", Lang::De => "Das kann nur die Person fortsetzen, die gefragt hat." } }
 pub fn server_slack_continue_own_only() -> &'static str { server_slack_continue_own_only_in(lang()) }
 pub fn server_slack_create_in(l: Lang) -> &'static str { match l { Lang::En => "Create", Lang::De => "Anlegen" } }

@@ -1548,6 +1548,7 @@ On Windows or without a shell, read ${p.origin}/setup.md. Never ask me for a pas
   "serverSlack.completedLabel": (p: { num: string | number }) => `${p.num} completed`,
   "serverSlack.confirm": "Confirm",
   "serverSlack.confirmPrefix": "Confirm:",
+  "serverSlack.continueInDm": "Continue in a direct message.",
   "serverSlack.continueOwnOnly": "Only the person who asked can continue this.",
   "serverSlack.create": "Create",
   "serverSlack.decideOwnOnly": "Only the person who asked can decide this.",

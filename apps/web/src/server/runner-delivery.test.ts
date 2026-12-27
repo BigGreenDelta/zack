@@ -117,10 +117,27 @@ it("finds the original Slack mention after an ambiguous reply", async () => {
     expect(slack.messages("C001")[0].text).toContain(`?t=${task.num}`);
     await hideProjects(database.db);
     const answer = `SHOP-1 Z-${task.num} COVID-19`;
-    const shared = await forAudience(database.db, actor.id, false, answer);
+    const card = {
+      kind: "action",
+      mode: "confirm",
+      action: "approve",
+      label: "Approve SHOP-1",
+    } as const;
+    const shared = await forAudience(database.db, actor.id, false, answer, [
+      card,
+    ]);
     expect(shared.redact(answer)).toBe("… … COVID-19");
     expect(shared.refs.size).toBe(0);
-    const dm = await forAudience(database.db, actor.id, true, answer);
+    expect(shared.cards).toEqual([]);
+    expect(shared.reply("en")).toBe(
+      "… … COVID-19\nContinue in a direct message.",
+    );
+    expect(shared.reply("de")).toBe(
+      "… … COVID-19\nFahre in einer Direktnachricht fort.",
+    );
+    const dm = await forAudience(database.db, actor.id, true, answer, [card]);
+    expect(dm.cards).toEqual([card]);
+    expect(dm.reply("en")).toBe(answer);
     expect(dm.refs.get(`Z-${task.num}`)?.key).toBe("SHOP-1");
     await send({ ...notice, id: "hidden-notice" });
     const messages = slack.messages("C001");

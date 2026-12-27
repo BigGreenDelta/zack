@@ -560,14 +560,14 @@ export async function runTurn(
         )
         .onConflictDoNothing();
     await requireSlackDelivery(db);
-    const { refs, redact, cards } = await forAudience(
+    const { refs, reply: answerFor, cards } = await forAudience(
       db,
       requester.id,
       direct,
       result.answer,
       result.cards,
     );
-    const reply = redact(result.answer);
+    const reply = answerFor(language);
     const answer = linkTasks(reply, config, refs);
     const final = {
       channel: payload.channel,

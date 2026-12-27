@@ -547,6 +547,10 @@
     "de": "Unbekannt",
     "en": "Unknown"
   },
+  "serverSlack.continueInDm": {
+    "de": "Fahre in einer Direktnachricht fort.",
+    "en": "Continue in a direct message."
+  },
   "serverSlack.workerTask": {
     "de": "<@{user}> <{link}|Aufgabe {task}>",
     "en": "<@{user}> <{link}|Task {task}>"

@@ -1,11 +1,13 @@
 import {
   type Db,
+  type Language,
   nobody,
   readFor,
   referencesIn,
   textReference,
 } from "@zack/core";
 import type { AgentCard } from "@zack/core/agent";
+import { t } from "@zack/i18n";
 
 /** A channel can include people outside the requester's projects. Check
  * generated keys again at delivery, including on a retry of a saved turn.
@@ -49,5 +51,9 @@ export async function forAudience(
       return [];
     return [card];
   });
-  return { refs, redact, cards: visible };
+  const reply = (language: Language) =>
+    !direct && visible.length < cards.length
+      ? `${redact(text)}\n${t(language, "serverSlack.continueInDm")}`
+      : redact(text);
+  return { refs, redact, cards: visible, reply };
 }
