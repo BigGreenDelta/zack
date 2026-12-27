@@ -14,6 +14,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
   agentFolder,
   claudeAgent,
+  claudeArgs,
   codexAgent,
   codexArgs,
   execAgent,
@@ -298,6 +299,22 @@ it.each([
   const run = talk(execAgent(`${command}; sleep 30`, folder)).say("x", stop);
   await expect(run).rejects.toThrow();
   expect(Date.now() - begin).toBeLessThan(6_000);
+});
+
+it("asks both programs for Markdown only on a formatted line", () => {
+  const options = { folder, program: "test" };
+  const bridge = { command: "node", args: [] };
+  const session = { id: "abc", started: false };
+  for (const markdown of [false, true]) {
+    for (const args of [
+      claudeArgs(options, bridge, session, markdown),
+      codexArgs(options, bridge, session, [], markdown),
+    ]) {
+      expect(args.join(" ")).toContain(
+        markdown ? "normal Markdown" : "plain text without Markdown",
+      );
+    }
+  }
 });
 
 it("starts Codex without the member's configuration", () => {

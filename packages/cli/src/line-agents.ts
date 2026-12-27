@@ -18,10 +18,11 @@ import {
   codexText,
   type Step,
 } from "./line-steps.ts";
-import { lineInstruction } from "./line-text.ts";
+import { lineInstruction, markdownInstruction } from "./line-text.ts";
 
 export type RunInput = {
   prompt: string;
+  markdown?: boolean;
   files?: TurnFiles;
   session: { id: string; started: boolean };
   /** The session exists now; another id if the program chose its own. */
@@ -306,6 +307,7 @@ export function claudeArgs(
   options: AgentOptions,
   bridge: { command: string; args: string[] },
   session: { id: string; started: boolean },
+  markdown = false,
 ) {
   const { web, model } = options;
   const mcpServers = {
@@ -343,7 +345,7 @@ export function claudeArgs(
       "mcp__zack",
     ].join(","),
     "--append-system-prompt",
-    lineInstruction,
+    markdown ? markdownInstruction : lineInstruction,
     ...(model ? ["--model", model] : []),
     session.started ? "--resume" : "--session-id",
     session.id,
@@ -424,7 +426,7 @@ export async function claudeAgent(options: AgentOptions): Promise<LineAgent> {
     let saved = Promise.resolve();
     const ended = await runProgram(
       options.program,
-      claudeArgs(options, bridge, input.session),
+      claudeArgs(options, bridge, input.session, input.markdown),
       {
         cwd: options.folder,
         env: { ...claudeEnv(), ...input.env },
@@ -526,6 +528,7 @@ export function codexArgs(
   bridge: { command: string; args: string[] },
   session: { id: string; started: boolean },
   images: readonly string[] = [],
+  markdown = false,
 ) {
   const set = (key: string, value: unknown) => [
     "-c",
@@ -562,7 +565,10 @@ export function codexArgs(
     ...set("shell_environment_policy.inherit", "core"),
     ...set("shell_environment_policy.ignore_default_excludes", false),
     ...set("project_doc_max_bytes", 0),
-    ...set("developer_instructions", lineInstruction),
+    ...set(
+      "developer_instructions",
+      markdown ? markdownInstruction : lineInstruction,
+    ),
     ...set("mcp_servers.zack.command", bridge.command),
     ...set("mcp_servers.zack.args", bridge.args),
     ...set("mcp_servers.zack.default_tools_approval_mode", "approve"),
@@ -590,7 +596,13 @@ export async function codexAgent(options: AgentOptions): Promise<LineAgent> {
     let saved = Promise.resolve();
     const ended = await runProgram(
       options.program,
-      codexArgs(options, bridge, input.session, input.files?.images),
+      codexArgs(
+        options,
+        bridge,
+        input.session,
+        input.files?.images,
+        input.markdown,
+      ),
       {
         cwd: options.folder,
         env: {

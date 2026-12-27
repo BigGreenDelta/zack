@@ -452,9 +452,16 @@ export async function runLine(options: LineOptions) {
   const isOld = (message: LineMessage) =>
     Date.now() - Date.parse(message.at) > day;
 
-  function parts(parent: LineMessage, answer: string, scoped = false): Part[] {
+  function parts(
+    parent: LineMessage,
+    answer: string,
+    scoped = false,
+    markdown = "",
+  ): Part[] {
     const { id, linkId } = parent;
-    return splitAnswer(answer).map((text, index) => ({
+    const formatted = splitAnswer(markdown);
+    return [...formatted, ...splitAnswer(answer)].map((text, index) => ({
+      ...(index < formatted.length && { format: "md" as const }),
       ref: `${id}.${index + 1}`,
       replyTo: id,
       linkId,
@@ -472,10 +479,12 @@ export async function runLine(options: LineOptions) {
       file,
       unsafe,
       resume,
+      markdown,
     }: {
       file?: SpoolFile;
       unsafe?: boolean;
       resume?: boolean;
+      markdown?: string;
     } = {},
   ) {
     const parent = messages[messages.length - 1];
@@ -483,6 +492,7 @@ export async function runLine(options: LineOptions) {
       parent,
       answer,
       hasFiles(parent) || !!file || unsafe,
+      markdown,
     );
     if (resume && outgoing.length) outgoing[outgoing.length - 1].resume = true;
     if (file) {
@@ -586,6 +596,7 @@ export async function runLine(options: LineOptions) {
     let turn: FileTurn | undefined;
     let file: SpoolFile | undefined;
     let unsafe = false;
+    let markdown = "";
 
     async function run() {
       if (hasFiles(head)) {
@@ -614,7 +625,9 @@ export async function runLine(options: LineOptions) {
       stop.throwIfAborted();
       if (expired()) return own("line.fileExpired");
       const session = data.session;
+      const formatted = !!events;
       const result = await agent.run({
+        markdown: formatted,
         prompt: interrupted && !summary ? `${cutOffNote}\n\n${prompt}` : prompt,
         files: turn?.files,
         session: { ...session },
@@ -642,18 +655,21 @@ export async function runLine(options: LineOptions) {
       });
       stop.throwIfAborted();
       if (expired()) return own("line.fileExpired");
+      if (formatted) markdown = result;
       if (turn) {
         try {
           file = await turn.snapshot();
         } catch {
           unsafe = true;
+          if (formatted) return own("line.fileUnsafe");
           return `${result.trim()}\n\n${own("line.fileUnsafe")}`;
         }
       }
       log(
         `answered after ${Math.round((Date.now() - started) / 1000)} s, ${result.length} characters`,
       );
-      return file || result.trim() ? result : own("listener.noWords");
+      if (!file && !result.trim()) return own("listener.noWords");
+      return formatted ? "" : result;
     }
 
     let text: string;
@@ -688,12 +704,14 @@ export async function runLine(options: LineOptions) {
         return;
       }
       file = undefined;
+      markdown = "";
       resume = !expired() && !deadline?.aborted;
       text = resume
         ? t(data.language, "listener.tooLong", { minutes: options.minutes })
         : own("line.fileExpired");
     }
-    await finish(messages, text, { file, unsafe, resume });
+    if (resume && events) markdown = current.said.join("\n\n");
+    await finish(messages, text, { file, unsafe, resume, markdown });
     ended(current);
   }
 
@@ -780,12 +798,12 @@ export async function runLine(options: LineOptions) {
 
   async function deliver(part: Part, uploadUntil: number) {
     const { linkId, replyTo, ref, file, scopedText, text } = part;
-    const resume = events && part.resume ? { resume: true } : {};
+    const metadata = events ? { resume: part.resume, format: part.format } : {};
     if (!file && scopedText === undefined) {
       await receipt(
         await post(
           "answer",
-          { replyTo, ref, text, ...resume },
+          { replyTo, ref, text, ...metadata },
           linkId ? link.signal : signal,
         ),
       );
@@ -797,7 +815,7 @@ export async function runLine(options: LineOptions) {
       await receipt(
         await post(
           "files/text",
-          { linkId, replyTo, ref, text: scopedText, ...resume },
+          { linkId, replyTo, ref, text: scopedText, ...metadata },
           stop,
         ),
       );
@@ -1018,10 +1036,9 @@ export async function runLine(options: LineOptions) {
     const run = active(id);
     if (run) {
       run.abort.abort();
-      await finish(
-        run.messages,
-        [...run.said, own("listener.stopped")].join("\n\n"),
-      );
+      await finish(run.messages, own("listener.stopped"), {
+        markdown: run.said.join("\n\n"),
+      });
       ended(run);
     }
     events.now();
@@ -1068,6 +1085,12 @@ export async function runLine(options: LineOptions) {
         ];
         state.queue = state.queue.filter((m) => !ids.includes(m.id));
         state.done.push(...ids);
+        if (events && current?.said.length) {
+          const parent = current.messages[current.messages.length - 1];
+          state.outbox.push(
+            ...parts(parent, "", hasFiles(parent), current.said.join("\n\n")),
+          );
+        }
         state.outbox.push(...parts(message, own(said)));
       });
       if (current) ended(current);

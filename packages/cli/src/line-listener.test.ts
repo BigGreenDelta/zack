@@ -1319,23 +1319,27 @@ it("stops just the named run once and answers what waited next", async () => {
   expect(runs[0].signal.aborted).toBe(false);
   door.event(id);
   door.event(id);
-  await until(() => door.answers.length >= 3);
+  await until(() => door.answers.length >= 4);
   expect(runs[0].signal.aborted).toBe(true);
   expect(runs).toHaveLength(2);
   expect(texts()).toEqual([
     speech,
-    "So far.\n\nStopped. Parts may be done already.",
+    "So far.",
+    "Stopped. Parts may be done already.",
     "Second answer",
   ]);
   expect(door.answers.map(({ replyTo, ref }) => [replyTo, ref])).toEqual([
     [id, `${id}.1`],
     [id, `${id}.2`],
+    [id, `${id}.3`],
     [waiting, `${waiting}.1`],
   ]);
   expect(store.data.done).toEqual([id, waiting]);
   for (const answer of door.answers)
     expect(answer).not.toHaveProperty("resume");
-  expect(calls("answer")).toHaveLength(3);
+  expect(
+    calls("answer").map(({ body }) => (body as { format?: string }).format),
+  ).toEqual(["md", "md", undefined, "md"]);
   expect(JSON.stringify(calls("event"))).not.toContain("So far.");
 });
 
@@ -1386,6 +1390,7 @@ it.each([true, false])(
       expect(body).toMatchObject({
         text: expect.stringContaining("I stopped after"),
       });
+      expect(body).not.toHaveProperty("format");
       if (events) expect(body).toHaveProperty("resume", true);
       else expect(body).not.toHaveProperty("resume");
     }
@@ -1403,6 +1408,42 @@ const states = () =>
         },
     )
     .filter(({ kind }) => kind === "state");
+
+it("replies to the original turn with Markdown before a plain /stop notice", async () => {
+  door.events = true;
+  door.files = "off";
+  const id = telegram("Wait");
+  reply = forever;
+  await start({ folder });
+  await until(() => runs.length);
+  runs[0].onSaid?.("**Partial**");
+  const command = telegram("/stop");
+  await until(() => door.answers.length >= 2);
+  expect(door.answers[0]).toMatchObject({
+    replyTo: id,
+    format: "md",
+    text: "**Partial**",
+  });
+  expect(door.answers[1].replyTo).toBe(command);
+  expect(door.answers[1]).not.toHaveProperty("format");
+});
+
+it("keeps partial file answers separate from plain timeout notices", async () => {
+  door.events = true;
+  door.files = "on";
+  album();
+  reply = (input) => {
+    input.onSaid?.("**Partial**");
+    return forever(input);
+  };
+  await start({ folder, minutes: 0.005 });
+  await until(() => door.answers.length >= 2);
+  expect(runs[0].markdown).toBe(true);
+  const [speech, notice] = calls("files/text");
+  expect(speech.body).toMatchObject({ text: "**Partial**", format: "md" });
+  expect(notice.body).toMatchObject({ resume: true });
+  expect(notice.body).not.toHaveProperty("format");
+});
 
 it("can stop during the write that precedes the program start", async () => {
   door.events = true;
@@ -1568,6 +1609,8 @@ it("ignores controls and sends no events to an older server", async () => {
   await until(() => door.answers.length);
   expect(calls("event")).toEqual([]);
   expect(texts()).toEqual(["Ready"]);
+  expect(calls("answer")[0].body).not.toHaveProperty("format");
+  expect(runs[0].markdown).toBe(false);
   expect(runs[0].signal.aborted).toBe(false);
 });
 

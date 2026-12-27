@@ -54,6 +54,7 @@ export type Part = {
   text: string;
   replyTo?: string;
   resume?: boolean;
+  format?: "md";
   linkId?: string;
   scopedText?: string;
   file?: SpoolFile;
