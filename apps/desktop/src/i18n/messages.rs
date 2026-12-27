@@ -10341,6 +10341,8 @@ pub fn listener_new_in_own_folder_in(l: Lang) -> &'static str { match l { Lang::
 pub fn listener_new_in_own_folder() -> &'static str { listener_new_in_own_folder_in(lang()) }
 pub fn listener_no_words_in(l: Lang) -> &'static str { match l { Lang::En => "I finished, but without an answer in words.", Lang::De => "Ich bin fertig, aber ohne eine Antwort in Worten." } }
 pub fn listener_no_words() -> &'static str { listener_no_words_in(lang()) }
+pub fn listener_not_allowed_in(l: Lang) -> &'static str { match l { Lang::En => "A tool did not get permission, so it did not run.", Lang::De => "Ein Werkzeug wurde nicht erlaubt und lief deshalb nicht." } }
+pub fn listener_not_allowed() -> &'static str { listener_not_allowed_in(lang()) }
 pub fn listener_not_started_in(l: Lang) -> &'static str { match l { Lang::En => "I could not answer: my program could not be started on the computer. The reason is in the log of zack line.", Lang::De => "Ich konnte nicht antworten: Mein Programm ließ sich auf dem Computer nicht starten. Der Grund steht im Log von zack line." } }
 pub fn listener_not_started() -> &'static str { listener_not_started_in(lang()) }
 pub fn listener_nothing_runs_in(l: Lang) -> &'static str { match l { Lang::En => "Nothing is running.", Lang::De => "Es läuft gerade nichts." } }

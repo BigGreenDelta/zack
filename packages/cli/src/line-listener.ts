@@ -1,4 +1,4 @@
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import {
   fileAnswerRef,
@@ -19,6 +19,7 @@ import {
 } from "./client.ts";
 import { KeychainUnavailable, reconnectAdvice } from "./keychain.ts";
 import { AgentFailed, type FollowUps, type LineAgent } from "./line-agents.ts";
+import { lineApprovals } from "./line-approvals.ts";
 import { type ChoreProgram, runChores } from "./line-chores.ts";
 import { lineDrafts } from "./line-drafts.ts";
 import { lineEvents } from "./line-events.ts";
@@ -95,6 +96,8 @@ export const lineTimings = {
   /** A connection that lasted this long is made anew without a pause. */
   steady: 5_000,
   slowDown: 60_000,
+  /** For the person's Allow or Deny. */
+  approval: 5 * 60_000,
   fileWait: lineFileWaitMs,
   /** Connected time for one outgoing file, including waits between tries. */
   uploadLimit: 15 * 60_000,
@@ -120,6 +123,7 @@ export type LineOptions = {
   inbox?: boolean;
   convert?: string;
   followUps?: boolean;
+  approvals?: boolean;
   take?: boolean;
   credentials: () => Promise<Credentials | null>;
   /** After a refused sign-in: is it still worth using? */
@@ -633,6 +637,7 @@ export async function runLine(options: LineOptions) {
   };
   const running = new Map<string, Run>();
   let events: ReturnType<typeof lineEvents> | undefined;
+  const approvals = lineApprovals(timings.approval, () => events?.changed());
   function openEvents() {
     return lineEvents({
       instance: data.instance,
@@ -649,11 +654,14 @@ export async function runLine(options: LineOptions) {
           ...(taken.length && { taken: [...taken] }),
           startedAt,
         })),
+      approvals: approvals.list,
       backoff,
       async post(body, stop) {
         const response = await lineJson(await post("event", body, stop));
         if (response?.ok !== true || typeof response.data?.sent !== "boolean")
           throw new NetworkError("Zack did not confirm the event.");
+        // The bot is too old to show them.
+        if (response.data.approvals === false) approvals.refuse();
       },
     });
   }
@@ -978,6 +986,7 @@ export async function runLine(options: LineOptions) {
     let turn: FileTurn | undefined;
     let snapshots: Snapshots | undefined;
     let denied = false;
+    const approving = personal && !native && approvals.ready;
     let unsafe = false;
     let markdown = "";
     let questions: LineQuestion[] | undefined;
@@ -1183,6 +1192,22 @@ export async function runLine(options: LineOptions) {
           onDenied: () => {
             denied = true;
           },
+          onPermission: approving
+            ? (call) =>
+                approvals.ask(
+                  current.id,
+                  session.place
+                    ? {
+                        name: basename(session.place.path),
+                        path: session.place.path,
+                      }
+                    : {
+                        name: own("listener.ownFolder"),
+                        path: options.folder ?? "",
+                      },
+                  call,
+                )
+            : undefined,
           cwd,
           project: session.place?.path,
           beforeInput: async (pid) => {
@@ -1313,7 +1338,9 @@ export async function runLine(options: LineOptions) {
         `answered after ${Math.round((Date.now() - started) / 1000)} s, ${result.length} characters`,
       );
       if (denied) {
-        const notice = own("listener.permissionDenied");
+        const notice = own(
+          approving ? "listener.notAllowed" : "listener.permissionDenied",
+        );
         return formatted ? notice : [result, notice].filter(Boolean).join("\n");
       }
       if (!questions && !snapshots && !result.trim())
@@ -1886,6 +1913,7 @@ export async function runLine(options: LineOptions) {
     sets?: number;
     events?: number;
     live?: number;
+    approvals?: number;
     prompts?: number;
     question?: number;
     used?: number;
@@ -1959,6 +1987,7 @@ export async function runLine(options: LineOptions) {
         : undefined;
     promptsEnabled = row.events === 1 && row.prompts === 1;
     live = row.events === 1 && row.live === 1;
+    approvals.connected(row.events === 1 && row.approvals === 1);
     sets = !!workspace && row.events === 1 && row.sets === 1;
     projectsEnabled = row.projects === 1;
     sessionsEnabled = !!sessions && row.events === 1 && row.sessions === 1;
@@ -2196,6 +2225,7 @@ export async function runLine(options: LineOptions) {
           query.set("threads", "1");
           query.set("live", "1");
           query.set("prompts", "1");
+          if (options.approvals) query.set("approvals", "1");
           if (groups) {
             query.set("work", "1");
             query.set("workEvents", "1");
@@ -2248,6 +2278,9 @@ export async function runLine(options: LineOptions) {
             const row = JSON.parse(frame.data);
             if (row?.kind === "stop" && typeof row.run === "string") {
               taking = taking.then(() => stopRun(row.run));
+              taking.catch(fail);
+            } else if (row?.kind === "approve") {
+              taking = taking.then(() => approvals.answer(row));
               taking.catch(fail);
             } else if (row?.kind === "ask") {
               const ask = listenerAsk.safeParse(row);

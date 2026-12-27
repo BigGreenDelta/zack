@@ -71,7 +71,11 @@ In each thread, /new starts a new conversation and /stop ends its running answer
   --permission-mode <mode>  Override your Claude Code mode with --own-setup.
                    Modes: manual (alias default), acceptEdits, plan, dontAsk, auto,
                    bypassPermissions. Otherwise your settings decide.
-                   Requests for human approval are refused.
+                   Requests for human approval are refused without --approvals.
+  --approvals      With Claude Code and --own-setup: ask in your private chat
+                   before a tool that your settings neither allow nor refuse.
+                   Allow is for that one call. After 5 minutes without an
+                   answer it is refused. Off by default.
   --exec <program> Any program, run in a shell with your own rights. Message on
                    standard input, answer on standard output. ZACK_LINE_SESSION
                    names the conversation and changes with /new. The answer
@@ -131,6 +135,7 @@ export function parseLineArgs(args: string[]) {
       [
         "take",
         "own-setup",
+        "approvals",
         "json",
         "no-chores",
         "no-own-sessions",
@@ -163,6 +168,8 @@ function checked({ flags, switches }: Parsed) {
   const ownSetup = switches.has("own-setup");
   if (ownSetup && flags.exec)
     throw new Usage("--own-setup belongs to --agent.");
+  if (switches.has("approvals") && (!ownSetup || flags.agent !== "claude"))
+    throw new Usage("--approvals needs --agent claude --own-setup.");
   const permissionMode = flags["permission-mode"];
   if (permissionMode) {
     if (!ownSetup || flags.agent !== "claude")
@@ -280,6 +287,7 @@ function serviceFlags(
       return value ? [`--${name}=${value}`] : [];
     }),
     ...(switches.has("own-setup") ? ["--own-setup"] : []),
+    ...(switches.has("approvals") ? ["--approvals"] : []),
     ...(switches.has("no-own-sessions") ? ["--no-own-sessions"] : []),
     ...(switches.has("no-groups") ? ["--no-groups"] : []),
     ...(switches.has("no-chores") ? ["--no-chores"] : []),
@@ -400,6 +408,7 @@ export async function runLineCommand(
         convert: parsed.flags.convert,
         inbox: !parsed.switches.has("no-inbox"),
         followUps: !parsed.switches.has("no-follow-ups"),
+        approvals: parsed.switches.has("approvals"),
         credentials: () => getCredentials(),
         recheck: recheckSignIn,
         signal,

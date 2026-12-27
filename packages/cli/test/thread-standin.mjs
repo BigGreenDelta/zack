@@ -63,7 +63,12 @@ const init = {
     : "plan",
 };
 const pending = [];
+const permissions = new Map();
 const prompt = await readPrompt(args, (row) => {
+  if (row.type === "control_response") {
+    permissions.get(row.response.request_id)?.(row.response.response);
+    return;
+  }
   const text = row.message.content;
   appendFileSync(`${message}.added`, `${JSON.stringify(text)}\n`);
   say({ type: "command_lifecycle", state: "queued", command_uuid: row.uuid });
@@ -106,6 +111,7 @@ appendFileSync(
     safe: args.includes("--safe-mode"),
     disabled: args.includes("--disable-slash-commands"),
     streaming: args.includes("--input-format"),
+    host: args.includes("--permission-prompt-tool"),
     prompt,
     resumed,
     turn,
@@ -219,6 +225,31 @@ if (prompt.includes("Measure") && !codex) {
     });
   writeFileSync(`${message}.measured`, "");
 }
+const denials = [];
+// "Run: <command>" needs permission. Claude Code asks its host, or refuses.
+await Promise.all(
+  Array.from(prompt.matchAll(/^Run: (.*)$/gm), async ([, command]) => {
+    const input = { command };
+    let answer = { behavior: "deny", message: "nobody" };
+    if (args.includes("--permission-prompt-tool")) {
+      const request_id = crypto.randomUUID();
+      say({
+        type: "control_request",
+        request_id,
+        request: { subtype: "can_use_tool", tool_name: "Bash", input },
+      });
+      answer = await new Promise((resolve) => {
+        permissions.set(request_id, resolve);
+        // A closed input refuses, as in Claude Code.
+        process.stdin.once("end", () => resolve({ behavior: "deny" }));
+      });
+    }
+    appendFileSync(`${message}.permission`, `${JSON.stringify(answer)}\n`);
+    if (answer.behavior === "allow")
+      appendFileSync(`${message}.ran`, `${answer.updatedInput.command}\n`);
+    else denials.push({ tool_name: "Bash", tool_input: input });
+  }),
+);
 if (prompt.includes("Hold here")) {
   while (!existsSync(`${message}.go`)) {
     if (parent !== process.ppid) {
@@ -271,6 +302,7 @@ const result = (text, failed = false) =>
     type: "result",
     subtype: failed ? "error" : "success",
     is_error: failed,
+    ...(denials.length && { permission_denials: denials }),
     ...(prompt.includes("Denied") && {
       permission_denials: [{ tool_name: "Bash", tool_input: "hidden input" }],
     }),
