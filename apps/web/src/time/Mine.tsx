@@ -15,6 +15,7 @@ import { useShortcut } from "../keyboard/registry";
 import { errorText, opQuery } from "../lib/api";
 import { useMe, useProjects } from "../shell/data";
 import { useOpenTask } from "../shell/shell-state";
+import { taskId } from "../tasks/model";
 import { Bead } from "../ui/Bead";
 import { Button } from "../ui/Button";
 import { cx } from "../ui/cx";
@@ -413,7 +414,7 @@ function Now({
                     className="font-mono text-[12px] text-strom"
                     onClick={() => openTask(entry.task?.num ?? 0)}
                   >
-                    Z-{entry.task.num}
+                    {taskId(entry.task)}
                   </button>
                 )}
                 <span>

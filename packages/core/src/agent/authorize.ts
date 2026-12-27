@@ -28,10 +28,16 @@ export const directOps = [
 export type DirectOp = (typeof directOps)[number];
 
 const text = z.string().nullable();
+const reference = z
+  .union([
+    z.number().int().positive(),
+    z.string().regex(/^[a-z][a-z0-9]{1,9}-\d{1,10}$/i),
+  ])
+  .nullable();
 // Strict: an unknown field makes the whole answer invalid.
 const authorizedWrite = z.strictObject({
   op: z.enum(directOps),
-  task: z.number().int().positive().nullable(),
+  task: reference,
   title: text,
   body: text,
   text: text,
@@ -45,7 +51,7 @@ const authorizedWrite = z.strictObject({
   weight: z.enum(["big", "hard", "easy"]).nullable(),
   dueOn: z.iso.date().nullable(),
   project: text,
-  to: z.number().int().positive().nullable(),
+  to: reference,
   kind: z.enum(["blocks", "relates"]).nullable(),
 });
 export type AuthorizedWrite = z.infer<typeof authorizedWrite>;
@@ -83,7 +89,7 @@ const nullable = (schema: Record<string, unknown>) => ({
 const str = nullable({ type: "string" });
 const fields: Record<string, unknown> = {
   op: { type: "string", enum: directOps },
-  task: nullable({ type: "integer" }),
+  task: { anyOf: [{ type: "integer" }, { type: "string" }, { type: "null" }] },
   title: str,
   body: str,
   text: str,
@@ -98,7 +104,7 @@ const fields: Record<string, unknown> = {
   weight: nullable({ type: "string", enum: ["big", "hard", "easy"] }),
   dueOn: nullable({ type: "string", format: "date" }),
   project: str,
-  to: nullable({ type: "integer" }),
+  to: { anyOf: [{ type: "integer" }, { type: "string" }, { type: "null" }] },
   kind: nullable({ type: "string", enum: ["blocks", "relates"] }),
 };
 export const authorizationJsonSchema = {
@@ -127,7 +133,7 @@ One entry per change, with op:
 - task.assign (assignee), task.status (status; note only when closing), task.update (only priority, weight, dueOn or project), task.claim (the person takes it), task.decline (gives it back; reason), task.block (text: what blocks), task.unblock, task.link (to, kind), comment.add (text).
 Anything else (renaming, rewording, approving, answering, extending, wiki, projects): no entry.
 
-task and to: the number from "Z-12" or a Zack task link "…/?t=12", else null.
+task and to: the full project key string exactly as written (never its suffix), the number from "Z-12" or a Zack task link "…/?t=12", else null.
 title, body, text, reason, note: copied from the message character for character. Never rephrase, correct, translate or complete.
 assignee: a person named in the message, exactly as written there (an @handle like @jonas, or a name). null when nobody is named or the person means themselves. Never "me".
 project: the project name or slug exactly as written.

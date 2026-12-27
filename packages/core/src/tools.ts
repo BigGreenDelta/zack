@@ -88,7 +88,7 @@ export function resultText(data: unknown, summary: string, name = "") {
   if (data && typeof data === "object") {
     const item = data as Record<string, unknown>;
     if (typeof item.num === "number")
-      return `${"stage" in item ? "I" : "Z"}-${item.num} · ${item.stage ?? item.status ?? ""} · ${item.title ?? ""}`;
+      return `${"stage" in item ? `I-${item.num}` : (item.key ?? `Z-${item.num}`)} · ${item.stage ?? item.status ?? ""} · ${item.title ?? ""}`;
     if (typeof item.slug === "string")
       return `${item.slug} · ${item.title ?? item.name ?? ""}`;
     if (

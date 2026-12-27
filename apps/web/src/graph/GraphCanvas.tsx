@@ -41,7 +41,13 @@ import { graphFrame } from "./TaskGraph";
 
 type Link = OpOutput<"task.links">[number];
 type Kind = Link["kind"];
-type TaskData = { num: number; task?: TaskCard; assignee?: Actor; me: boolean };
+type TaskData = {
+  num: number;
+  taskKey: string;
+  task?: TaskCard;
+  assignee?: Actor;
+  me: boolean;
+};
 type TaskNode = Node<TaskData, "task">;
 type LinkEdge = Edge<{ kind: Kind; onRemove: (id: string) => void }, "link">;
 
@@ -55,7 +61,7 @@ const TaskNodeView = memo(function TaskNodeView({
   selected,
 }: NodeProps<TaskNode>) {
   const t = useT();
-  const { task, num, assignee, me } = data;
+  const { task, assignee, me } = data;
   const draft = task?.status === "draft";
   const blocker = task ? blockerText(t, task) : null;
   return (
@@ -88,7 +94,7 @@ const TaskNodeView = memo(function TaskNodeView({
         </div>
         <div className="flex items-center gap-2">
           <span className="shrink-0 font-mono whitespace-nowrap text-[11px] text-text-3">
-            {taskId(num)}
+            {data.taskKey}
           </span>
           {blocker && (
             <span className="min-w-0 truncate text-[11px] text-warn">
@@ -286,6 +292,15 @@ export default function GraphCanvas({
 }) {
   const t = useT();
   const { data: open = noTasks } = useQuery(openTasksQuery);
+  const byNum = useMemo(() => new Map(open.map((t) => [t.num, t])), [open]);
+  const keyFor = useMemo(() => {
+    const keys = new Map<number, string>();
+    for (const link of links) {
+      if (link.fromKey) keys.set(link.from, link.fromKey);
+      if (link.toKey) keys.set(link.to, link.toKey);
+    }
+    return (num: number) => keys.get(num) ?? taskId(byNum.get(num) ?? num);
+  }, [byNum, links]);
   const actors = useActors();
   const me = useMe();
   const client = useQueryClient();
@@ -370,13 +385,13 @@ export default function GraphCanvas({
       if (!target || !(await unlink(target))) return;
       offerUndo(
         t("webGraph.verknuepfungEntfernt", {
-          taskId: taskId(target.from),
-          taskId2: taskId(target.to),
+          taskId: keyFor(target.from),
+          taskId2: keyFor(target.to),
         }),
         () => link(target.from, target.to, target.kind),
       );
     },
-    [links, unlink, link, offerUndo, t],
+    [links, unlink, link, offerUndo, t, keyFor],
   );
   const onConnect = useCallback(
     async ({ source, target }: Connection) => {
@@ -387,15 +402,14 @@ export default function GraphCanvas({
       // The server normalizes the direction of "relates", for unlink too.
       const label =
         newKind === "blocks"
-          ? t("webGraph.blockedTask", { from: taskId(from), to: taskId(to) })
-          : t("webGraph.linkedTasks", { from: taskId(from), to: taskId(to) });
+          ? t("webGraph.blockedTask", { from: keyFor(from), to: keyFor(to) })
+          : t("webGraph.linkedTasks", { from: keyFor(from), to: keyFor(to) });
       offerUndo(label, () => unlink({ id: "", from, to, kind: newKind }));
     },
-    [link, unlink, newKind, offerUndo, t],
+    [link, unlink, newKind, offerUndo, t, keyFor],
   );
 
   const computed = useMemo(() => {
-    const byNum = new Map(open.map((t) => [t.num, t]));
     const linked = [...new Set(links.flatMap((l) => [l.from, l.to]))];
     const loose = project
       ? open
@@ -416,7 +430,13 @@ export default function GraphCanvas({
         id: String(num),
         type: "task",
         position: positions.get(String(num)) ?? { x: 0, y: 0 },
-        data: { num, task, assignee, me: assignee?.id === me.id },
+        data: {
+          num,
+          taskKey: keyFor(num),
+          task,
+          assignee,
+          me: assignee?.id === me.id,
+        },
       };
     });
     const edges: LinkEdge[] = links.map((l) => ({
@@ -436,7 +456,7 @@ export default function GraphCanvas({
           : undefined,
     }));
     return { nodes, edges };
-  }, [open, links, project, actors, me.id, onRemove]);
+  }, [open, byNum, links, project, actors, me.id, onRemove, keyFor]);
 
   const [nodes, setNodes, onNodesChange] = useNodesState<TaskNode>(
     computed.nodes,

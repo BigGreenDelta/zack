@@ -16,6 +16,7 @@ import { descriptionFormat } from "../markdown/description";
 import StaticText from "../markdown/StaticText";
 import { useActors } from "../shell/data";
 import { DictateButton, dictateInto } from "../tasks/Dictate";
+import { taskId } from "../tasks/model";
 import { Button } from "../ui/Button";
 import { Dialog } from "../ui/Dialog";
 import type { PickItem } from "../wiki/editor/SlashMenu";
@@ -113,8 +114,8 @@ function usePanelEditor(
         ...(hits?.tasks ?? []).map((d) =>
           link(
             t("webWiki.tasksGroup"),
-            `Z-${d.num} ${d.title}`,
-            `/?t=${d.num}`,
+            `${taskId(d)} ${d.title}`,
+            `/tasks/${taskId(d)}`,
           ),
         ),
         ...(hits?.projects ?? []).map((d) =>

@@ -4,6 +4,8 @@ import { actor } from "./db/schema.ts";
 import { agentAlias } from "./db/schema-ours.ts";
 import { found } from "./errors.ts";
 
+export const mentionPattern = /(?<![\w@.+-])@([a-z0-9][a-z0-9-]*)(?![\w-])/gi;
+
 /** Aliases point directly to IDs, even after multiple renames. */
 export function actorHandle(handle: string | string[]) {
   const handles = Array.isArray(handle) ? handle : [handle];

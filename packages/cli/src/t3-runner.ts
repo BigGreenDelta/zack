@@ -161,6 +161,7 @@ export async function runT3Turn(
     ownerLanguage: Language;
     projectId: string;
     task: number;
+    taskKey?: string;
     lease: string;
     prompt: string;
     worktree?: string;
@@ -179,7 +180,7 @@ export async function runT3Turn(
       const created = await call(
         "t3_thread_launch",
         {
-          title: `Zack Z-${input.task}`,
+          title: `Zack ${input.taskKey ?? `Z-${input.task}`}`,
           projectId: input.projectId,
           clientRequestId: `${input.lease}:thread`,
           runtimeMode: "approval-required",

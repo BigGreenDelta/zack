@@ -12,7 +12,13 @@ import { useShortcut } from "../keyboard/registry";
 import { useActors, useMe, useProjects } from "../shell/data";
 import { useOpenTask } from "../shell/shell-state";
 import { blockerText, statusShortKey } from "../tasks/labels";
-import { dueLabel, dueWord, isoDate, type TaskCard } from "../tasks/model";
+import {
+  dueLabel,
+  dueWord,
+  isoDate,
+  type TaskCard,
+  taskId,
+} from "../tasks/model";
 import { usePanelStep } from "../tasks/panel-step";
 import { useTasks } from "../tasks/queries";
 import {
@@ -592,7 +598,7 @@ const BoardCard = memo(function BoardCard({
           </span>
         )}
         <span className="shrink-0 font-mono text-[11.5px] whitespace-nowrap text-text-3">
-          Z-{task.num}
+          {taskId(task)}
         </span>
         <span className="ml-auto flex shrink-0 items-center gap-1.5">
           {assignee ? (

@@ -26,6 +26,8 @@ import { activeRecipient } from "../ops/recipients.ts";
 import { catalog, startJobs } from "../ops/sources.ts";
 import { createTask } from "../ops/tasks.ts";
 import { configuredPush, sendPush } from "../push.ts";
+import { taskName } from "../task-keys.ts";
+import { duplicateNumbers } from "../task-text.ts";
 import { meetingModel } from "./model.ts";
 import {
   inMeetingHistory,
@@ -454,21 +456,14 @@ export async function applyResult(
         checkText(ctx, "body", draft.body, true);
       }),
     );
+  const duplicateNumber = await duplicateNumbers(ctx.db, drafts);
   for (const draft of drafts) {
     const titleKey = normalizeEvidence(draft.title);
     const evidence = Array.from(draft.evidence).slice(0, 500).join("");
-    const duplicateNum =
-      typeof draft.duplicateOf === "number"
-        ? draft.duplicateOf
-        : Number.parseInt(
-            String(draft.duplicateOf ?? "").replace(/^Z-/iu, ""),
-            10,
-          );
+    const duplicateNum = duplicateNumber(draft.duplicateOf);
     const existing =
       openByTitle.get(titleKey) ??
-      (Number.isInteger(duplicateNum)
-        ? openByNum.get(duplicateNum)
-        : undefined);
+      (duplicateNum !== undefined ? openByNum.get(duplicateNum) : undefined);
     if (existing) {
       // Already tracked: propose a note on that task instead of a twin.
       if (own.has(existing.id)) continue;
@@ -723,7 +718,7 @@ export async function decideProposals(
       // leave the proposal open to discard (or accept after reopening).
       if (!task || !openStates.some((state) => state === task.status))
         conflict(
-          `Z-${row.payload.taskNum} ist inzwischen ${
+          `${task ? await taskName(ctx.db, task) : `Z-${row.payload.taskNum}`} ist inzwischen ${
             !task
               ? "gelöscht"
               : task.status === "trash"

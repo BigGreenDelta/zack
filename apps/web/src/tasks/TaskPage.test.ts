@@ -13,6 +13,15 @@ it("opens a stale panel task without waiting for another request", async () => {
   expect(await taskPageTitle(client, "Z-7")).toBe("Z-7 Orchard");
 });
 
+it("uses the current key for old prefix and permanent Z links", async () => {
+  const client = new QueryClient();
+  const task = { num: 299, key: "HOME-12", title: "Garden" };
+  client.setQueryData(opKey("task.get", { id: "OLD-12" }), task);
+  expect(await taskPageTitle(client, "old-12")).toBe("HOME-12 Garden");
+  expect(await taskPageTitle(client, "Z-299")).toBe("HOME-12 Garden");
+  expect(await taskPageTitle(client, "HOME-0")).toBe("Zack");
+});
+
 it.each([
   [new ApiError("not_found", "Missing"), "Zack"],
   [new ApiError("forbidden", "Hidden"), "Zack"],

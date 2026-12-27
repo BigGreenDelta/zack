@@ -148,7 +148,7 @@ export function TaskPeek({
         >
           <header className="flex shrink-0 flex-wrap items-center gap-x-2 gap-y-1.5 px-5 pt-4 pr-14 text-meta text-text-2">
             <span className="font-mono text-[12.5px] text-text-3 tabular">
-              {taskId(task.num)}
+              {taskId(task)}
             </span>
             <Chip
               tone={

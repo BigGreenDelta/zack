@@ -228,6 +228,7 @@ type Prime = {
   state?: string;
   tasks?: {
     num?: number;
+    key?: string;
     status?: string;
     stand?: { current?: boolean; where?: string };
   }[];
@@ -310,7 +311,8 @@ async function sessionStart(
       manual: text,
       rules,
       recipientLanguage: data.recipientLanguage,
-      task: task?.length === 1 ? `Z-${task[0].num}` : undefined,
+      task:
+        task?.length === 1 ? (task[0].key ?? `Z-${task[0].num}`) : undefined,
     } satisfies Cache);
     notice = await teamSkillsNotice(signal).catch(() => undefined);
   } catch (error) {

@@ -3,11 +3,13 @@ import { type Language, t } from "@zack/i18n";
 import { and, asc, count, eq, gte, inArray, isNull, sql } from "drizzle-orm";
 import { z } from "zod";
 import { areaDisabled, isAreaOn } from "../areas.ts";
+import { correctionReason, correctionTask } from "../correction-label.ts";
 import * as s from "../db/schema.ts";
 import { inboxSetting } from "../db/schema-ours.ts";
 import { conflict } from "../errors.ts";
 import { languageOfActor } from "../language.ts";
 import type { ReportCard } from "../page-cards.ts";
+import { taskLabels } from "../task-keys.ts";
 import { fieldLimits } from "../text-limits.ts";
 import { defineOp, idempotencyKey, type OpContext } from "./define.ts";
 import { human, slug } from "./fields.ts";
@@ -125,6 +127,12 @@ const preview = defineOp({
           ).map(({ id, ...page }) => [id, page])
         : [],
     );
+    const key = await taskLabels(
+      ctx.db,
+      rows.map(({ suggestion }) =>
+        correctionTask(suggestion.correction?.label),
+      ),
+    );
     const words = (
       value: ReturnType<typeof suggestedChanges>[number]["after"],
     ) =>
@@ -140,7 +148,11 @@ const preview = defineOp({
         id: suggestion.id,
         author,
         authorKind,
-        reason: suggestion.reason,
+        reason: correctionReason(
+          suggestion.reason,
+          suggestion.correction?.label,
+          key,
+        ),
         createdAt: suggestion.createdAt,
         /** Send it with suggestion.apply: only this difference is applied. */
         shown: shownChange(doc, suggestion),

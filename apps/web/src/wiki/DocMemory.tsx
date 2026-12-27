@@ -7,6 +7,7 @@ import { type Language, type PlainKey, useLanguage, useT } from "../i18n";
 import { errorText, op, opKey } from "../lib/api";
 import { inputLimit } from "../lib/limits";
 import { useActors, useMe, useProjects } from "../shell/data";
+import { taskId } from "../tasks/model";
 import { ActorName } from "../ui/Avatar";
 import { Button } from "../ui/Button";
 import { Chip } from "../ui/Chip";
@@ -813,6 +814,14 @@ export function DocMemoryBottom({ doc }: { doc: DocDetail }) {
                             {t("webWiki.verblasst")}
                           </span>
                         )}
+                      </Link>
+                    ) : link.taskNum ? (
+                      <Link
+                        to="/alle/$ref"
+                        params={{ ref: link.taskKey ?? taskId(link.taskNum) }}
+                        className="inline-flex h-8 items-center rounded-full border border-line bg-fill-1 px-3 text-meta text-text hover-fine:bg-fill-2"
+                      >
+                        {link.label || link.taskKey || taskId(link.taskNum)}
                       </Link>
                     ) : link.targetKind === "project" && link.slug ? (
                       <Link

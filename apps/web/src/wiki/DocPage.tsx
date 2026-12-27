@@ -12,8 +12,9 @@ import { useMayEditIn, useRights } from "../groups/rights";
 import { useLanguage, useT } from "../i18n";
 import { useShortcut } from "../keyboard/registry";
 import { ApiError, errorText, op, opKey } from "../lib/api";
+import { taskLinks } from "../markdown/task-links";
 import { useActors, useProjects, useWorkspaceLanguage } from "../shell/data";
-import { timeAgo } from "../tasks/model";
+import { taskId, timeAgo } from "../tasks/model";
 import { ActorName } from "../ui/Avatar";
 import { Button } from "../ui/Button";
 import { cx } from "../ui/cx";
@@ -372,8 +373,8 @@ function DocView({
           linkItem(
             `task-${task.num}`,
             t("webWiki.tasksGroup"),
-            `Z-${task.num} ${task.title}`,
-            `/?t=${task.num}`,
+            `${taskId(task)} ${task.title}`,
+            `/tasks/${taskId(task)}`,
             "☐",
           ),
         );
@@ -410,6 +411,16 @@ function DocView({
 
   const { editor, callbacks } = useWikiEditor({
     markdown: initial.bodyMd,
+    taskLinks: useMemo(
+      () =>
+        taskLinks(
+          doc.taskRefs ?? [],
+          doc.links
+            .filter((link) => link.targetKind === "doc")
+            .map((link) => link.rawTarget),
+        ),
+      [doc.taskRefs, doc.links],
+    ),
     onChange: (current) => {
       schedule(current);
       clearTimeout(outlineTimer.current);

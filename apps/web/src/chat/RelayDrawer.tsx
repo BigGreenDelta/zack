@@ -12,7 +12,9 @@ import {
   useState,
 } from "react";
 import { useLanguage } from "../i18n";
+import { taskLinks } from "../markdown/task-links";
 import { useOpenTask } from "../shell/shell-state";
+import { useTaskKeyLookup } from "../tasks/key-index";
 import { Avatar } from "../ui/Avatar";
 import { Button } from "../ui/Button";
 import { cx } from "../ui/cx";
@@ -96,10 +98,14 @@ const atEnd = (list: HTMLElement) =>
   list.scrollHeight - list.scrollTop - list.clientHeight < 48;
 
 /** `dm:…` reads as the other person; task and project channels as Z-12 and #slug. */
-function label(channel: string, partner: Actor | null | undefined) {
+function label(
+  channel: string,
+  partner: Actor | null | undefined,
+  keyFor: (num: number) => string,
+) {
   if (channel.startsWith("dm:")) return partner ? `@${partner.handle}` : "@";
   return channel
-    .replace(/^task:/, "Z-")
+    .replace(/^task:(\d+)$/, (_, num) => keyFor(Number(num)))
     .replace(/^project:/, "#")
     .replace(/^room:/, "# ");
 }
@@ -132,28 +138,26 @@ function dayLabel(iso: string, language: string) {
   });
 }
 
-/** Z-12 in a message is a small pill that opens the task. */
-function Body({ text }: { text: string }) {
+/** Only references resolved for this reader can open a task. */
+export function Body({ body, taskRefs }: Pick<Message, "body" | "taskRefs">) {
   const openTask = useOpenTask();
   const parts: ReactNode[] = [];
   let last = 0;
-  for (const match of text.matchAll(/\bZ-(\d{1,9})\b/g)) {
-    const at = match.index ?? 0;
-    if (at > last) parts.push(text.slice(last, at));
-    const num = Number(match[1]);
+  for (const { from, to, key, num } of taskLinks(taskRefs ?? [])(body)) {
+    if (from > last) parts.push(body.slice(last, from));
     parts.push(
       <button
-        key={`${at}-${num}`}
+        key={from}
         type="button"
         onClick={() => openTask(num)}
         className="press mx-px inline-flex h-[1.45em] items-center rounded-full bg-strom/14 px-1.5 align-[0.06em] font-mono text-[0.86em] font-medium text-strom-ink shadow-[inset_0_0_0_1px_color-mix(in_oklab,var(--color-strom)_32%,transparent)] outline-none transition-[background-color,transform] duration-150 ease-out hover-fine:bg-strom/24 focus-visible:outline-solid"
       >
-        {match[0]}
+        {key}
       </button>,
     );
-    last = at + match[0].length;
+    last = to;
   }
-  if (last < text.length) parts.push(text.slice(last));
+  if (last < body.length) parts.push(body.slice(last));
   return (
     <p className="text-body whitespace-pre-wrap text-text wrap-anywhere">
       {parts}
@@ -258,6 +262,11 @@ export function Drawer({
   // Words on their way, per conversation, until the relay confirms them.
   const [pending, setPending] = useState<Pending[]>([]);
   const messages = thread.data?.messages ?? [];
+  const taskKey = messages.at(-1)?.taskKey;
+  const lookup = useTaskKeyLookup(
+    current.startsWith("task:") && !!thread.data && !taskKey,
+  );
+  const keyFor = (num: number) => taskKey ?? lookup(num);
   const waiting = pending.filter(
     (p) =>
       (p.channel === channel || p.channel === current) &&
@@ -395,7 +404,7 @@ export function Drawer({
                   ? partner.kind === "agent"
                     ? `@${partner.handle}`
                     : partner.name
-                  : label(current, null)}
+                  : label(current, null, keyFor)}
               </h2>
               {partner && (
                 <p className="flex items-center gap-1.5 text-meta text-text-3">
@@ -490,7 +499,7 @@ export function Drawer({
             requestedChannel={channel}
             channel={current}
             placeholder={t.placeholder(
-              partner ? `@${partner.handle}` : label(current, null),
+              partner ? `@${partner.handle}` : label(current, null, keyFor),
             )}
             sendLabel={t.send}
             failed={t.failed}
@@ -620,7 +629,7 @@ function MessageRow({
             </time>
           </span>
         )}
-        <Body text={message.body} />
+        <Body body={message.body} taskRefs={message.taskRefs} />
       </div>
       {joinTop && (
         <time

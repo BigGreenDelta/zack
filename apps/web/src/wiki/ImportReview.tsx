@@ -3,7 +3,7 @@ import { Link } from "@tanstack/react-router";
 import { useState } from "react";
 import { useLanguage, useT } from "../i18n";
 import { errorText, op, opKey, opQuery } from "../lib/api";
-import { timeAgo } from "../tasks/model";
+import { taskId, timeAgo } from "../tasks/model";
 import { Button } from "../ui/Button";
 import { Chip } from "../ui/Chip";
 import { EmptyState } from "../ui/EmptyState";
@@ -436,7 +436,7 @@ export function ImportReview() {
                 className="flex flex-wrap items-center justify-between gap-2 py-2 text-meta"
               >
                 <span className="text-text">
-                  <span className="font-mono text-text-3">Z-{task.num}</span>{" "}
+                  <span className="font-mono text-text-3">{taskId(task)}</span>{" "}
                   {task.title}
                 </span>
                 <Chip tone={task.status === "draft" ? "draft" : "ok"}>

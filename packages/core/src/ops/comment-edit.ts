@@ -14,10 +14,17 @@ const input = z.strictObject({
 });
 
 // Several status receipts and reopening reasons also have kind "comment".
-export function editableComment(ctx: OpContext, idea = false) {
+export function ordinaryComment(idea = false) {
   const table = idea ? s.ideaComment : s.comment;
   const entity = idea ? "idea_comment" : "comment";
   const op = idea ? "idea.comment.add" : "comment.add";
+  return sql<boolean>`${table.kind} = 'comment'
+    and exists (select 1 from event e where e.entity = ${entity}
+      and e.entity_id = ${sql.identifier(entity)}.id and e.op = ${op})`;
+}
+
+export function editableComment(ctx: OpContext, idea = false) {
+  const table = idea ? s.ideaComment : s.comment;
   const writable =
     process.env.ZACK_ACL === "off"
       ? sql`true`
@@ -28,9 +35,7 @@ export function editableComment(ctx: OpContext, idea = false) {
     return sql<boolean>`false`;
   return sql<boolean>`${table.authorId} = ${ctx.actor.id}
     and case when coalesce(current_setting('zack.locked', true), '') = '' then true else ${writable} end
-    and ${table.kind} = 'comment' and ${table.resolvedAt} is null
-    and exists (select 1 from event e where e.entity = ${entity}
-      and e.entity_id = ${sql.identifier(entity)}.id and e.op = ${op})`;
+    and ${table.resolvedAt} is null and ${ordinaryComment(idea)}`;
 }
 
 async function target(ctx: RunContext, id: string, idea: boolean) {

@@ -58,7 +58,7 @@ import { requestLanguage } from "../i18n/request";
 import { buildCommit } from "../lib/build-info";
 import { getAuth, handleAuth, sessionIdentity } from "./auth.server";
 import { distributionVersion, installer } from "./cli.server";
-import { draftChanged } from "./editing.server";
+import { draftChanged, typingAt } from "./editing.server";
 import { createGrants } from "./grants.server";
 import {
   bearerChallenge,
@@ -266,6 +266,8 @@ async function context(
     harnessSession: request.headers.get("x-zack-session") ?? undefined,
     grants: await createGrants(request.headers, app ? actor.userId : null),
     externalAgentCreation: true,
+    typingAt,
+    refreshDraft: (kind, id) => draftChanged({ kind, id }),
     via: bearerOnly
       ? "mcp"
       : !header

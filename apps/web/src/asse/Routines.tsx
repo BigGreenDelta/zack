@@ -6,8 +6,8 @@ import { opQuery } from "../lib/api";
 import { inputLimit } from "../lib/limits";
 import { useAreaOn } from "../shell/areas";
 import { useActors, useMe, useProjects } from "../shell/data";
+import { useTaskKeyLookup } from "../tasks/key-index";
 import { statusKey } from "../tasks/labels";
-import { taskId } from "../tasks/model";
 import { weekdayLabel } from "../time/model";
 import { Button } from "../ui/Button";
 import { FieldMessage, Input } from "../ui/Input";
@@ -134,6 +134,7 @@ function RunList({
   openTask: (num: number) => void;
 }) {
   const language = useLanguage();
+  const keyFor = useTaskKeyLookup();
   const t = useT();
   return (
     <ul className="asse-runs">
@@ -156,7 +157,7 @@ function RunList({
                 type="button"
                 onClick={() => run.task && openTask(run.task)}
               >
-                {taskId(run.task)} · {t(statusKey[run.taskStatus])}
+                {keyFor(run.task)} · {t(statusKey[run.taskStatus])}
               </button>
             ) : (
               run.skipped && <span>{t(skipLabel[run.skipped])}</span>
