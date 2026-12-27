@@ -4,7 +4,7 @@ pub mod export;
 pub mod facts;
 pub mod graph;
 pub mod index;
-mod links;
+pub mod links;
 pub mod pages;
 mod scope;
 pub mod search;

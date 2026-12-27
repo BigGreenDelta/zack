@@ -435,7 +435,7 @@ pub(crate) async fn sync(tx: &mut Tx<'_>, workspace: Id, text: Text<'_>) -> Resu
 /// Re-derives the links of every page, issue and comment that mentions one of `keys`, whose
 /// meaning changed. With a project, also of those that already lead to it or its pages by a
 /// qualified link, because its previous name is not known here.
-pub(crate) async fn revisit(
+pub async fn revisit(
     tx: &mut Tx<'_>,
     workspace: Id,
     keys: &[String],

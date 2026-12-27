@@ -1,0 +1,941 @@
+//! `legacy_records`: what v1 held and v2 has no place for, as it was, for the people who could read
+//! it. Sessions, tokens and everything about stored keys stay in v1.
+
+use super::history::Shown;
+use super::rest::{Archived, RestReport};
+use super::{Mapper, Source, derived, digest, fail, time, uuid};
+use serde_json::{Map, Value, json};
+use sqlx::{Connection, PgConnection, Row};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use zack_proto::{Id, Time};
+
+/// Who reads the rows of one v1 table.
+#[derive(Clone, Copy)]
+enum Rule {
+    /// The owners of the workspace.
+    Owners,
+    /// Whoever may read the page this column names.
+    Page(&'static str),
+    /// The accountable human behind this column.
+    Person(&'static str),
+    /// The owner of the meeting, until they shared it.
+    Meeting,
+}
+use Rule::*;
+
+/// Tables whose rows the archive keeps whole. `event` has its own rules, see [`events`].
+const KEPT: &[(&str, Rule)] = &[
+    ("asset", Owners),
+    ("asset_metric", Owners),
+    ("assumption", Owners),
+    ("client", Owners),
+    ("crm_contact", Owners),
+    ("crm_interaction", Owners),
+    ("doc_link", Page("from_doc_id")),
+    ("doc_pin", Person("actor_id")),
+    ("doc_suggestion", Page("doc_id")),
+    ("evidence", Owners),
+    ("experiment", Owners),
+    ("idea", Owners),
+    ("idea_comment", Owners),
+    ("idea_rating", Owners),
+    ("idea_round", Owners),
+    ("idea_round_vote", Owners),
+    ("idea_vote", Owners),
+    ("meeting", Meeting),
+    ("meeting_proposal", Meeting),
+    ("meeting_series", Person("owner_id")),
+    ("memory_digest", Person("actor_id")),
+    ("memory_import", Person("actor_id")),
+    ("playbook", Owners),
+    ("portfolio_link", Owners),
+    ("portfolio_suggestion", Person("recipient_id")),
+    ("relay_message", Person("sender_id")),
+    ("request", Person("owner_id")),
+    ("routine", Owners),
+    ("routine_run", Owners),
+    ("source", Meeting),
+    ("time_absence", Owners),
+    ("time_budget_alert", Owners),
+    ("time_entry", Owners),
+    ("time_settings", Owners),
+    ("time_week", Owners),
+    ("timeline_entry", Owners),
+    ("win", Owners),
+];
+
+const SIGN_IN: &str = "sessions, tokens and sign-in stay in v1";
+const KEYS: &str = "stored keys and who used them stay in v1";
+const DELIVERY: &str = "notifications and deliveries are over";
+const MACHINE: &str = "state of machines and agent sessions is over";
+const SETTINGS: &str = "settings of v1 have no meaning in v2";
+
+/// Tables that stay behind, and why. A table on no list stops the import.
+const LEFT_OUT: &[(&str, &str)] = &[
+    ("__drizzle_migrations", SETTINGS),
+    ("account", SIGN_IN),
+    ("agent_action", MACHINE),
+    ("agent_connection", SIGN_IN),
+    ("agent_receipt", MACHINE),
+    ("agent_run", MACHINE),
+    ("agent_session", MACHINE),
+    ("agent_signal", DELIVERY),
+    ("ai_tier", SETTINGS),
+    ("ai_usage", MACHINE),
+    ("device_code", SIGN_IN),
+    ("harness_session", MACHINE),
+    ("idempotency_key", MACHINE),
+    ("inbox_item", DELIVERY),
+    ("invitation", SIGN_IN),
+    ("jwks", SIGN_IN),
+    ("key_access", KEYS),
+    ("key_lease", KEYS),
+    ("meet_space", SETTINGS),
+    ("meeting_connection", SIGN_IN),
+    ("meeting_setting", SETTINGS),
+    ("memory_settings", SETTINGS),
+    ("memory_upkeep_run", MACHINE),
+    ("oauth_access_token", SIGN_IN),
+    ("oauth_client", SIGN_IN),
+    ("oauth_client_assertion", SIGN_IN),
+    ("oauth_client_resource", SIGN_IN),
+    ("oauth_consent", SIGN_IN),
+    ("oauth_refresh_token", SIGN_IN),
+    ("oauth_resource", SIGN_IN),
+    ("pairing_code", SIGN_IN),
+    ("push_subscription", SIGN_IN),
+    ("relay_unread", DELIVERY),
+    ("request_secret", KEYS),
+    ("run_signal_receipt", DELIVERY),
+    ("session", SIGN_IN),
+    ("session_signal", DELIVERY),
+    ("session_subject", MACHINE),
+    ("session_wake", MACHINE),
+    ("slack_job", DELIVERY),
+    ("slack_member", SETTINGS),
+    ("slack_post", DELIVERY),
+    ("ssh_registration", KEYS),
+    ("time_favourite", SETTINGS),
+    ("time_preference", SETTINGS),
+    ("time_reminder_log", DELIVERY),
+    ("time_runaway_alert", DELIVERY),
+    ("time_suggestion_dismissal", SETTINGS),
+    ("verification", SIGN_IN),
+    ("worker", MACHINE),
+    ("worker_delivery", DELIVERY),
+    ("workspace_area", SETTINGS),
+    ("workspace_setting", SETTINGS),
+    ("workspace_settings", SETTINGS),
+];
+
+/// What the history of v1 may say. An entry on neither list of tables is not one of these.
+const TOLD: &[&str] = &[
+    "actor",
+    "asset",
+    "asset_metric",
+    "assumption",
+    "client",
+    "comment",
+    "doc",
+    "doc_entry",
+    "doc_link",
+    "doc_suggestion",
+    "doc_version",
+    "evidence",
+    "experiment",
+    "file",
+    "idea",
+    "idea_comment",
+    "idea_rating",
+    "idea_round",
+    "idea_round_vote",
+    "idea_vote",
+    "meeting",
+    "meeting_proposal",
+    "meeting_series",
+    "playbook",
+    "portfolio_link",
+    "portfolio_suggestion",
+    "project",
+    "request",
+    "routine",
+    "routine_run",
+    "source",
+    "task",
+    "task_link",
+    "time_absence",
+    "time_entry",
+    "time_settings",
+    "time_week",
+    "timeline",
+    "win",
+];
+
+/// Columns of imported tables that v2 has no field for. The archive keeps them, with one record for
+/// each row that says something in them. The last entry of a table only names its page.
+const FIELDS: &[(&str, &[&str])] = &[
+    (
+        "actor",
+        &[
+            "color",
+            "hourly_rate_cents",
+            "cost_rate_cents",
+            "daily_capacity_minutes",
+            "language",
+        ],
+    ),
+    (
+        "project",
+        &[
+            "parent_id",
+            "status_text",
+            "status_at",
+            "status_by",
+            "color",
+            "client_id",
+            "billable",
+            "hourly_rate_cents",
+            "budget_minutes",
+            "budget_cents",
+            "budget_monthly",
+            "external_ref",
+            "dormant_at",
+        ],
+    ),
+    (
+        "task",
+        &[
+            "weight",
+            "source_id",
+            "approved_by",
+            "approved_at",
+            "done_at",
+            "asked_by",
+            "assigned_by",
+            "idea_id",
+            "experiment_id",
+            "playbook_doc_id",
+            "multiple",
+            "unconfirmed",
+            "from_meeting",
+        ],
+    ),
+    ("task_link", &["created_by"]),
+    ("comment", &["resolved_at", "resolved_by", "from_meeting"]),
+    (
+        "doc",
+        &[
+            "parent_id",
+            "entity_type",
+            "stand_updated_at",
+            "stand_updated_by",
+            "stand_sources",
+            "agent_notes_updated_at",
+            "agent_notes_updated_by",
+            "verified_at",
+            "verified_by",
+            "verify_every_days",
+            "stale_flagged_at",
+            "faded_at",
+            "playbook",
+            "fixed",
+            "fact_checked_at",
+            "fact_flag",
+        ],
+    ),
+    (
+        "doc_entry",
+        &["status", "confidence", "reviewed_by", "reviewed_at"],
+    ),
+];
+
+pub(super) fn left_out(table: &str) -> Option<&'static str> {
+    LEFT_OUT.iter().find(|(t, _)| *t == table).map(|(_, r)| *r)
+}
+pub(super) fn keeps(table: &str) -> bool {
+    table == "event" || KEPT.iter().any(|(t, _)| *t == table)
+}
+
+/// Null, false, zero, empty and the default weight say nothing.
+fn says(value: &Value) -> bool {
+    match value {
+        Value::Null | Value::Bool(false) => false,
+        Value::Number(n) => n.as_f64() != Some(0.0),
+        Value::String(s) => !s.trim().is_empty() && s != "easy",
+        Value::Array(a) => !a.is_empty(),
+        Value::Object(o) => !o.is_empty(),
+        Value::Bool(true) => true,
+    }
+}
+
+/// `None` is everybody who owns the workspace.
+type Reader = Option<Id>;
+struct Record {
+    table: &'static str,
+    id: String,
+    reader: Reader,
+    at: Option<Time>,
+    actor: Option<Id>,
+    subject: Option<String>,
+    data: Value,
+}
+
+struct Page {
+    draft: bool,
+    owner: Id,
+}
+pub(super) struct Plan<'a> {
+    source: &'a Source,
+    owners: HashMap<Id, Id>,
+    /// Who decides about each task that is still a draft.
+    drafts: HashMap<Id, Id>,
+    pages: HashMap<Id, Page>,
+    lead: Id,
+    fields: Vec<Record>,
+}
+pub(super) fn plan<'a>(mapper: &Mapper<'_>, source: &'a Source) -> Plan<'a> {
+    let pages = source.rows("doc").iter().filter_map(|d| {
+        let owner = mapper
+            .human(uuid(d, "owner_id").or(uuid(d, "created_by")))
+            .unwrap_or(mapper.lead);
+        let draft = d["draft"] == true;
+        Some((uuid(d, "id")?, Page { draft, owner }))
+    });
+    let mut plan = Plan {
+        source,
+        owners: mapper.owners.clone(),
+        drafts: mapper.drafts.clone(),
+        pages: pages.collect(),
+        lead: mapper.lead,
+        fields: vec![],
+    };
+    plan.fields = plan.leftovers();
+    plan
+}
+
+impl Plan<'_> {
+    fn person(&self, id: Option<Id>) -> Reader {
+        Some(
+            id.and_then(|a| self.owners.get(&a))
+                .copied()
+                .unwrap_or(self.lead),
+        )
+    }
+    /// A page that was a draft at that time, or still is one, belongs to its owner.
+    fn page(&self, id: Option<Id>, at: Option<Time>) -> Reader {
+        let id = id?;
+        let page = self.pages.get(&id);
+        let was = at.map(|at| self.source.history.at(id, at)) == Some(Shown::Draft);
+        match page {
+            Some(p) if p.draft || was => Some(p.owner),
+            // The page is gone, and with it the name of its owner.
+            None if was => Some(self.lead),
+            _ => None,
+        }
+    }
+    fn task(&self, id: Option<Id>) -> Reader {
+        id.and_then(|t| self.drafts.get(&t)).copied()
+    }
+
+    fn leftovers(&self) -> Vec<Record> {
+        let mut out = vec![];
+        for (table, fields) in FIELDS {
+            for row in self.source.rows(table) {
+                let Some(id) = row["id"].as_str() else {
+                    continue;
+                };
+                let own = uuid(row, "id");
+                let whole = *table == "doc_entry" && row["review_state"] != "accepted";
+                let data: Map<String, Value> = match row.as_object() {
+                    Some(all) if whole => all.clone(),
+                    _ => fields
+                        .iter()
+                        .filter(|f| says(&row[**f]))
+                        .map(|f| ((*f).to_owned(), row[*f].clone()))
+                        .collect(),
+                };
+                if data.is_empty() {
+                    continue;
+                }
+                let at = time(row, "at").or(time(row, "created_at"));
+                let reader = match *table {
+                    "doc" => self.page(own, None),
+                    "doc_entry" => self.page(uuid(row, "doc_id"), time(row, "created_at")),
+                    "task" => self.task(own),
+                    "task_link" => self
+                        .task(uuid(row, "from_id"))
+                        .or(self.task(uuid(row, "to_id"))),
+                    "comment" => self.task(uuid(row, "task_id")),
+                    _ => None,
+                };
+                out.push(Record {
+                    table,
+                    id: id.to_owned(),
+                    reader,
+                    at,
+                    actor: ["actor_id", "author_id", "created_by", "creator_id"]
+                        .iter()
+                        .find_map(|f| uuid(row, f)),
+                    subject: Some(subject(table, id)),
+                    data: data.into(),
+                });
+            }
+        }
+        out
+    }
+    /// How many rows say something in each column that only the archive keeps.
+    pub fn columns(&self) -> BTreeMap<String, u64> {
+        let mut out = BTreeMap::new();
+        for r in &self.fields {
+            for (table, fields) in FIELDS.iter().filter(|(t, _)| *t == r.table) {
+                for f in fields.iter().filter(|f| says(&r.data[**f])) {
+                    *out.entry(format!(
+                        "{table}.{f} has no field in v2, the archive keeps it"
+                    ))
+                    .or_default() += 1;
+                }
+            }
+        }
+        out
+    }
+}
+
+/// The name the record has in v2, where it has one.
+fn subject(table: &str, id: &str) -> String {
+    let kind = match table {
+        "task" => "issue",
+        "doc" => "page",
+        "doc_entry" => "fact",
+        "timeline" => "timeline_entry",
+        other => other,
+    };
+    format!("{kind}:{id}")
+}
+
+/// Write everything that is not in the archive yet. The rows of v1 pass through one block at a time.
+pub(super) async fn write(
+    tx: &mut crate::Tx<'_>,
+    snapshot: &mut PgConnection,
+    workspace: Id,
+    mut plan: Plan<'_>,
+    known: &HashSet<(String, String)>,
+    report: &mut RestReport,
+) -> Result<(), String> {
+    let mut out = Writer {
+        workspace,
+        known,
+        report,
+        waiting: vec![],
+    };
+    for (table, reason) in LEFT_OUT {
+        if plan.source.tables.contains(*table) {
+            let rows: i64 = sqlx::query_scalar(&format!("SELECT count(*) FROM \"{table}\""))
+                .fetch_one(&mut *snapshot)
+                .await
+                .map_err(|e| fail(table, &e))?;
+            if rows > 0 {
+                out.report.impossible(reason, table, rows.unsigned_abs());
+            }
+        }
+    }
+    for record in std::mem::take(&mut plan.fields) {
+        out.push(tx, record).await?;
+    }
+    for (table, rule) in KEPT {
+        if plan.source.tables.contains(*table) {
+            whole(tx, snapshot, &plan, table, *rule, &mut out).await?;
+        }
+    }
+    if plan.source.tables.contains("event") {
+        events(tx, snapshot, &plan, &mut out).await?;
+    }
+    out.flush(tx).await
+}
+
+/// Reads a query in blocks through a cursor, so a long history never sits in memory at once.
+struct Blocks<'c> {
+    connection: sqlx::Transaction<'c, sqlx::Postgres>,
+    what: &'static str,
+}
+impl<'c> Blocks<'c> {
+    async fn open(
+        snapshot: &'c mut PgConnection,
+        what: &'static str,
+        sql: &str,
+        names: &[&str],
+    ) -> Result<Self, String> {
+        let mut connection = snapshot.begin().await.map_err(|e| fail(what, &e))?;
+        sqlx::query(&format!("DECLARE legacy NO SCROLL CURSOR FOR {sql}"))
+            .bind(names)
+            .execute(&mut *connection)
+            .await
+            .map_err(|e| fail(what, &e))?;
+        Ok(Self { connection, what })
+    }
+    async fn next(&mut self) -> Result<Vec<Value>, String> {
+        let rows = sqlx::query("FETCH 200 FROM legacy")
+            .fetch_all(&mut *self.connection)
+            .await
+            .map_err(|e| fail(self.what, &e))?;
+        Ok(rows.iter().map(|r| r.get(0)).collect())
+    }
+    async fn close(self) -> Result<(), String> {
+        let what = self.what;
+        self.connection.rollback().await.map_err(|e| fail(what, &e))
+    }
+}
+
+async fn whole(
+    tx: &mut crate::Tx<'_>,
+    snapshot: &mut PgConnection,
+    plan: &Plan<'_>,
+    table: &'static str,
+    rule: Rule,
+    out: &mut Writer<'_>,
+) -> Result<(), String> {
+    // `$1` is always bound, so that one cursor fits every query.
+    let private = match (rule, plan.source.tables.contains("meeting")) {
+        (Meeting, true) => {
+            let on = match table {
+                "source" => "m.source_id=t.id",
+                "meeting" => "m.id=t.id",
+                _ => "m.id=t.meeting_id",
+            };
+            format!("(SELECT m.owner_id FROM meeting m WHERE {on} AND m.shared_at IS NULL LIMIT 1)")
+        }
+        _ => "NULL::uuid".to_owned(),
+    };
+    let sql = format!(
+        "SELECT jsonb_build_object('row',to_jsonb(t),'meeting',{private}) FROM \"{table}\" t
+         WHERE cardinality($1::text[])>=0 ORDER BY t.id"
+    );
+    let mut blocks = Blocks::open(snapshot, table, &sql, &[]).await?;
+    loop {
+        let rows = blocks.next().await?;
+        if rows.is_empty() {
+            break;
+        }
+        for mut found in rows {
+            let row = found["row"].take();
+            let Some(id) = row["id"].as_str().map(str::to_owned) else {
+                continue;
+            };
+            let at = ["at", "occurred_at", "started_at", "created_at"]
+                .iter()
+                .find_map(|f| time(&row, f));
+            let reader = match rule {
+                Owners => None,
+                Page(column) => plan.page(uuid(&row, column), time(&row, "created_at")),
+                Person(column) => plan.person(uuid(&row, column)),
+                Meeting => uuid(&found, "meeting").and_then(|m| plan.person(Some(m))),
+            };
+            let actor = [
+                "actor_id",
+                "author_id",
+                "requester_id",
+                "created_by",
+                "creator_id",
+                "sender_id",
+                "owner_id",
+            ]
+            .iter()
+            .find_map(|f| uuid(&row, f));
+            let about = [
+                ("task_id", "task"),
+                ("doc_id", "doc"),
+                ("project_id", "project"),
+            ]
+            .iter()
+            .find_map(|(f, table)| Some(subject(table, row[*f].as_str()?)));
+            let record = Record {
+                table,
+                subject: about.or_else(|| Some(subject(table, &id))),
+                id,
+                reader,
+                at,
+                actor,
+                data: row,
+            };
+            out.push(tx, record).await?;
+        }
+    }
+    blocks.close().await
+}
+
+/// The history, one record per event. Changes that only one person may read go into a record of
+/// their own for that person, together with the summary, which may quote them.
+async fn events(
+    tx: &mut crate::Tx<'_>,
+    snapshot: &mut PgConnection,
+    plan: &Plan<'_>,
+    out: &mut Writer<'_>,
+) -> Result<(), String> {
+    let left: Vec<(String, i64)> = sqlx::query_as(
+        "SELECT entity::text,count(*) FROM event WHERE entity::text<>ALL($1) GROUP BY 1",
+    )
+    .bind(TOLD)
+    .fetch_all(&mut *snapshot)
+    .await
+    .map_err(|e| fail("event", &e))?;
+    for (entity, rows) in left {
+        let reason = left_out(&entity).unwrap_or(match entity.as_str() {
+            "api_token" | "removed_login" => SIGN_IN,
+            e if e.starts_with("key_") => KEYS,
+            e if keeps(e) => "the archive holds the rows themselves",
+            _ => SETTINGS,
+        });
+        let name = format!("event about {entity}");
+        out.report.impossible(reason, &name, rows.unsigned_abs());
+    }
+    let sql = "SELECT jsonb_build_object('id',e.id,'at',e.at,'actor_id',e.actor_id,'via',e.via,'op',e.op,'entity',e.entity,
+            'entity_id',e.entity_id,'summary',e.summary,'audience',e.audience,'reverts_id',e.reverts_id,'proposed',e.proposed,
+            'changes',(SELECT coalesce(jsonb_agg(c.value),'[]') FROM jsonb_array_elements(e.changes) c WHERE c.value->>'entity'=ANY($1)))
+        FROM event e WHERE e.entity::text=ANY($1) ORDER BY e.at,e.id";
+    let mut blocks = Blocks::open(snapshot, "event", sql, TOLD).await?;
+    loop {
+        let rows = blocks.next().await?;
+        if rows.is_empty() {
+            break;
+        }
+        for event in rows {
+            for record in told(plan, event) {
+                out.push(tx, record).await?;
+            }
+        }
+    }
+    blocks.close().await
+}
+
+fn told(plan: &Plan<'_>, mut event: Value) -> Vec<Record> {
+    let (at, actor) = (time(&event, "at"), uuid(&event, "actor_id"));
+    let Some(id) = event["id"].as_str().map(str::to_owned) else {
+        return vec![];
+    };
+    let about = event["entity"]
+        .as_str()
+        .zip(event["entity_id"].as_str())
+        .map(|(entity, id)| subject(entity, id));
+    let changes = match event["changes"].take() {
+        Value::Array(changes) => changes,
+        _ => vec![],
+    };
+    let audience: BTreeSet<Id> = event["audience"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|a| plan.person(a.as_str()?.parse().ok()))
+        .collect();
+    let mut parts: BTreeMap<Reader, Vec<Value>> = BTreeMap::new();
+    if audience.is_empty() {
+        for change in changes {
+            parts
+                .entry(reader(plan, &change, at))
+                .or_default()
+                .push(change);
+        }
+        // Who did what and when is no secret, even where the content is.
+        parts.entry(None).or_default();
+    } else {
+        for person in audience {
+            parts.insert(Some(person), changes.clone());
+        }
+    }
+    let whole = parts.len() == 1;
+    parts
+        .into_iter()
+        .map(|(reader, changes)| {
+            let mut data = event.clone();
+            if reader.is_none() && !whole {
+                data["summary"] = Value::Null;
+            }
+            data["changes"] = changes.into();
+            Record {
+                table: "event",
+                id: id.clone(),
+                reader,
+                at,
+                actor,
+                subject: about.clone(),
+                data,
+            }
+        })
+        .collect()
+}
+/// Snapshots in the history use the names of the v1 code, `docId` instead of `doc_id`.
+fn reader(plan: &Plan<'_>, change: &Value, at: Option<Time>) -> Reader {
+    let sides = [&change["after"], &change["before"]];
+    let named = |field: &str| sides.iter().find_map(|s| uuid(s, field));
+    match change["entity"].as_str().unwrap_or_default() {
+        "doc" => {
+            let id = uuid(change, "id");
+            // A log that starts late may not know the page as a draft, the snapshot does.
+            let draft = sides[0]["draft"] == true;
+            plan.page(id, at).or_else(|| {
+                let owner = named("ownerId").or(named("createdBy"));
+                draft.then(|| plan.person(owner)).flatten()
+            })
+        }
+        "doc_version" | "doc_entry" | "doc_suggestion" => plan.page(named("docId"), at),
+        "doc_link" => plan.page(named("fromDocId"), at),
+        "request" => plan.person(named("ownerId")),
+        "portfolio_suggestion" => plan.person(named("recipientId")),
+        // Without an audience the meeting was shared when this was written.
+        "task" => plan.task(uuid(change, "id")),
+        "comment" => plan.task(named("taskId")),
+        "task_link" => plan.task(named("fromId")).or(plan.task(named("toId"))),
+        _ => None,
+    }
+}
+
+struct Writer<'a> {
+    workspace: Id,
+    known: &'a HashSet<(String, String)>,
+    report: &'a mut RestReport,
+    waiting: Vec<(Value, String, String, Vec<u8>)>,
+}
+impl Writer<'_> {
+    async fn push(&mut self, tx: &mut crate::Tx<'_>, mut r: Record) -> Result<(), String> {
+        let source = format!("legacy:{}", r.table);
+        let name = match r.reader {
+            Some(person) => format!("{}#{person}", r.id),
+            None => r.id.clone(),
+        };
+        let entry: &mut Archived = self.report.archive.entry(r.table.into()).or_default();
+        entry.found += 1;
+        if self.known.contains(&(source.clone(), name.clone())) {
+            entry.already_there += 1;
+            return Ok(());
+        }
+        entry.written += 1;
+        self.report.removed_secrets += scrub(&mut r.data);
+        let id = derived(self.workspace, &source, &name);
+        let digest = digest(&r.data).to_vec();
+        let row = json!({"workspace_id":self.workspace,"id":id,"source_table":r.table,"source_id":r.id,"at":r.at,
+            "actor_id":r.actor,"private_to":r.reader,"subject":r.subject,"data":r.data});
+        self.waiting.push((row, source, name, digest));
+        if self.waiting.len() >= 200 {
+            self.flush(tx).await?;
+        }
+        Ok(())
+    }
+    async fn flush(&mut self, tx: &mut crate::Tx<'_>) -> Result<(), String> {
+        let waiting = std::mem::take(&mut self.waiting);
+        if waiting.is_empty() {
+            return Ok(());
+        }
+        let mut rows = Vec::with_capacity(waiting.len());
+        let (mut sources, mut ids, mut targets, mut digests) = (vec![], vec![], vec![], vec![]);
+        for (row, source, id, digest) in waiting {
+            targets.push(format!(
+                "legacy_record:{}",
+                row["id"].as_str().unwrap_or_default()
+            ));
+            rows.push(row);
+            sources.push(source);
+            ids.push(id);
+            digests.push(digest);
+        }
+        let what = "writing the archive";
+        sqlx::query(
+            "INSERT INTO legacy_records(workspace_id,id,source_table,source_id,at,actor_id,private_to,subject,data)
+             SELECT workspace_id,id,source_table,source_id,at,actor_id,private_to,subject,data
+             FROM jsonb_populate_recordset(NULL::legacy_records,$1)",
+        )
+        .bind(Value::Array(rows))
+        .execute(&mut **tx)
+        .await
+        .map_err(|e| fail(what, &e))?;
+        sqlx::query(
+            "INSERT INTO migration_map(workspace_id,source_instance,source_table,source_id,target_ref,digest)
+             SELECT $1,$2,* FROM unnest($3::text[],$4::text[],$5::text[],$6::bytea[])",
+        )
+        .bind(self.workspace)
+        .bind(self.workspace.to_string())
+        .bind(sources)
+        .bind(ids)
+        .bind(targets)
+        .bind(digests)
+        .execute(&mut **tx)
+        .await
+        .map_err(|e| fail(what, &e))?;
+        Ok(())
+    }
+}
+
+const REMOVED: &str = "[removed by the import]";
+/// Take out what is a secret by its name or by its form. People paste tokens into comments.
+fn scrub(value: &mut Value) -> u64 {
+    match value {
+        Value::Object(fields) => fields
+            .iter_mut()
+            .map(|(name, value)| {
+                let name = name.to_lowercase().replace('_', "");
+                let secret = [
+                    "token",
+                    "secret",
+                    "password",
+                    "ciphertext",
+                    "wrapped",
+                    "privatekey",
+                    "credential",
+                    "hash",
+                ]
+                .iter()
+                .any(|s| name.contains(s));
+                match value {
+                    Value::String(text) if secret && !text.is_empty() => {
+                        *value = REMOVED.into();
+                        1
+                    }
+                    _ => scrub(value),
+                }
+            })
+            .sum(),
+        Value::Array(items) => items.iter_mut().map(scrub).sum(),
+        Value::String(text) => {
+            let (clean, found) = censor(text);
+            if found > 0 {
+                *text = clean;
+            }
+            found
+        }
+        _ => 0,
+    }
+}
+fn censor(text: &str) -> (String, u64) {
+    const PREFIXES: &[&str] = &[
+        "zk_",
+        "sk-",
+        "sk_",
+        "rk_",
+        "xoxa-",
+        "xoxb-",
+        "xoxp-",
+        "xoxe",
+        "xapp-",
+        "ghp_",
+        "gho_",
+        "ghs_",
+        "ghu_",
+        "github_pat_",
+        "glpat-",
+        "npm_",
+        "re_",
+        "AKIA",
+        "eyJ",
+        "whsec_",
+    ];
+    let part =
+        |c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | '+' | '/' | '=');
+    let (mut out, mut found) = (String::with_capacity(text.len()), 0);
+    let mut rest = text;
+    while !rest.is_empty() {
+        if let Some(tail) = rest.strip_prefix("-----BEGIN ")
+            && tail
+                .lines()
+                .next()
+                .is_some_and(|l| l.contains("PRIVATE KEY"))
+        {
+            let end = tail.find("-----END ").map_or(tail.len(), |n| {
+                n + tail[n..].find('\n').unwrap_or(tail.len() - n)
+            });
+            out.push_str(REMOVED);
+            found += 1;
+            rest = &tail[end..];
+            continue;
+        }
+        // The password in an address: scheme://name:password@host.
+        if let Some(tail) = rest.strip_prefix("://") {
+            let end = tail
+                .find(|c: char| c.is_whitespace() || matches!(c, '/' | '"' | '\'' | '`'))
+                .unwrap_or(tail.len());
+            if let Some((name, _)) = tail[..end]
+                .rsplit_once('@')
+                .and_then(|(login, _)| login.split_once(':'))
+                .filter(|(_, password)| !password.is_empty())
+            {
+                let at = tail[..end].rfind('@').unwrap_or(end);
+                out.push_str(&format!("://{name}:{REMOVED}"));
+                found += 1;
+                rest = &tail[at..];
+                continue;
+            }
+        }
+        let word = out.chars().next_back().is_some_and(char::is_alphanumeric);
+        if !word && let Some(prefix) = PREFIXES.iter().find(|p| rest.starts_with(**p)) {
+            let end = rest.find(|c| !part(c)).unwrap_or(rest.len());
+            if end >= prefix.len() + 16 {
+                out.push_str(REMOVED);
+                found += 1;
+                rest = &rest[end..];
+                continue;
+            }
+        }
+        let next = rest.chars().next().map_or(0, char::len_utf8);
+        out.push_str(&rest[..next]);
+        rest = &rest[next..];
+    }
+    (out, found)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::READ;
+    use super::*;
+
+    #[test]
+    fn every_table_is_on_one_list() {
+        let all: Vec<&str> = READ
+            .iter()
+            .copied()
+            .chain(KEPT.iter().map(|(t, _)| *t))
+            .chain(LEFT_OUT.iter().map(|(t, _)| *t))
+            .collect();
+        let once: BTreeSet<&str> = all.iter().copied().collect();
+        assert_eq!(all.len(), once.len());
+        // The history tells nothing about what has to stay behind.
+        for entity in TOLD {
+            assert!(left_out(entity).is_none(), "{entity}");
+            assert!(!entity.starts_with("key_"), "{entity}");
+        }
+    }
+
+    #[test]
+    fn secrets_leave_the_text_and_the_text_stays() {
+        let key = "A1b2C3d4E5f6G7h8I9j0";
+        for (text, clean) in [
+            (
+                format!("use zk_{key}, then go"),
+                format!("use {REMOVED}, then go"),
+            ),
+            (format!("(sk-ant-{key})"), format!("({REMOVED})")),
+            (
+                format!("postgres://zack:{key}@db/x and more"),
+                format!("postgres://zack:{REMOVED}@db/x and more"),
+            ),
+            (
+                format!(
+                    "a\n-----BEGIN OPENSSH PRIVATE KEY-----\n{key}\n-----END OPENSSH PRIVATE KEY-----\nb"
+                ),
+                format!("a\n{REMOVED}\nb"),
+            ),
+        ] {
+            assert_eq!(censor(&text), (clean, 1), "{text}");
+        }
+        for text in [
+            "a task-force-of-many-people-is-here",
+            "see https://example.org/a:b@c and re_do",
+            "zk_short, größer ✓",
+            "-----BEGIN CERTIFICATE-----",
+        ] {
+            assert_eq!(censor(text), (text.to_owned(), 0));
+        }
+        let mut row =
+            json!({"token_hash":"abc","note":["fine",{"accessToken":"x"}],"input_tokens":5});
+        assert_eq!(scrub(&mut row), 2);
+        assert_eq!(
+            row,
+            json!({"token_hash":REMOVED,"note":["fine",{"accessToken":REMOVED}],"input_tokens":5})
+        );
+    }
+}

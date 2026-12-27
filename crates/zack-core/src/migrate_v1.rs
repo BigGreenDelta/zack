@@ -4,10 +4,18 @@
 //! run finds the same problems as the real one. Applying writes everything in one transaction and
 //! remembers each source row in `migration_map`, which makes a second run a no-op.
 //! Reports name ids, tables and counts. They never carry a title, an address or a value.
+//!
+//! What v2 keeps in another shape than v1, and the archive of what it has no place for, is in
+//! [`rest`]. It also completes a workspace that an earlier importer brought over.
+
+mod archive;
+mod history;
+pub mod rest;
 
 use crate::access::{object, scope_tx, wire};
-use crate::sync::{Audience, Frame, Origin, bump_epoch, next_seq};
 use chrono::Duration;
+use history::{History, Shown};
+use rest::{Extra, RestReport, Verdict};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use sqlx::{ConnectOptions, Connection, PgConnection, PgPool, postgres::PgConnectOptions};
@@ -38,13 +46,15 @@ pub struct MigrationReport {
     /// True only after a commit. Blockers leave the target untouched.
     pub applied: bool,
     pub tables: BTreeMap<String, TableReport>,
-    /// Tables v2 has no place for, with the rows they hold.
+    /// Tables that stay behind in v1, with the rows they hold.
     pub excluded: BTreeMap<String, u64>,
     pub next_issue_number: u32,
     pub verified_key_versions: u64,
     pub unreadable_key_versions: u64,
     /// What was left out or changed on the way, by reason.
     pub notes: BTreeMap<String, u64>,
+    /// What came over in another shape, and what only the archive keeps.
+    pub rest: RestReport,
     pub blockers: Vec<String>,
 }
 impl MigrationReport {
@@ -78,101 +88,8 @@ const READ: &[&str] = &[
     "key_version",
     "user",
 ];
-/// Sessions, grants and everything v2 dropped. A table on neither list stops the import.
-const EXCLUDED: &[&str] = &[
-    "account",
-    "agent_action",
-    "agent_connection",
-    "agent_receipt",
-    "agent_run",
-    "agent_session",
-    "agent_signal",
-    "ai_tier",
-    "ai_usage",
-    "asset",
-    "asset_metric",
-    "assumption",
-    "client",
-    "crm_contact",
-    "crm_interaction",
-    "device_code",
-    "doc_link",
-    "doc_pin",
-    "doc_suggestion",
-    "event",
-    "evidence",
-    "experiment",
-    "harness_session",
-    "idea",
-    "idea_comment",
-    "idea_rating",
-    "idea_round",
-    "idea_round_vote",
-    "idea_vote",
-    "idempotency_key",
-    "inbox_item",
-    "invitation",
-    "jwks",
-    "key_access",
-    "key_lease",
-    "meet_space",
-    "meeting",
-    "meeting_connection",
-    "meeting_proposal",
-    "meeting_series",
-    "meeting_setting",
-    "memory_digest",
-    "memory_import",
-    "memory_settings",
-    "memory_upkeep_run",
-    "oauth_access_token",
-    "oauth_client",
-    "oauth_client_assertion",
-    "oauth_client_resource",
-    "oauth_consent",
-    "oauth_refresh_token",
-    "oauth_resource",
-    "pairing_code",
-    "playbook",
-    "portfolio_link",
-    "portfolio_suggestion",
-    "push_subscription",
-    "relay_message",
-    "relay_unread",
-    "request",
-    "request_secret",
-    "routine",
-    "routine_run",
-    "run_signal_receipt",
-    "session",
-    "session_signal",
-    "session_subject",
-    "session_wake",
-    "slack_job",
-    "slack_member",
-    "slack_post",
-    "source",
-    "ssh_registration",
-    "time_absence",
-    "time_budget_alert",
-    "time_entry",
-    "time_favourite",
-    "time_preference",
-    "time_reminder_log",
-    "time_runaway_alert",
-    "time_settings",
-    "time_suggestion_dismissal",
-    "time_week",
-    "timeline_entry",
-    "verification",
-    "win",
-    "worker",
-    "worker_delivery",
-    "workspace_area",
-    "workspace_setting",
-    "workspace_settings",
-    "__drizzle_migrations",
-];
+/// Read for what [`rest`] carries over. The archive keeps every row of them too.
+const REST: &[&str] = &["request", "doc_suggestion"];
 
 /// One target row and the v1 row it came from.
 struct Item {
@@ -186,6 +103,9 @@ struct Item {
 
 struct Source {
     values: HashMap<&'static str, Vec<Value>>,
+    /// Every table the v1 database has.
+    tables: HashSet<String>,
+    history: History,
     now: Time,
 }
 impl Source {
@@ -311,14 +231,14 @@ async fn read(
         if rows == 0 {
             continue;
         }
-        if EXCLUDED.contains(&table.as_str()) {
+        if archive::left_out(table).is_some() {
             report.excluded.insert(table.clone(), rows.unsigned_abs());
-        } else {
+        } else if !archive::keeps(table) {
             report.block(table, "", "this table is unknown and holds data");
         }
     }
     let mut values = HashMap::new();
-    for table in READ {
+    for table in READ.iter().chain(REST) {
         if !tables.iter().any(|t| t == table) {
             continue;
         }
@@ -335,16 +255,27 @@ async fn read(
             .fetch_all(&mut *connection)
             .await
             .map_err(|e| fail(table, &e))?;
-        if *table != "user" && *table != "key_workspace" {
+        if READ.contains(table) && *table != "user" && *table != "key_workspace" {
             report.tables.entry((*table).into()).or_default().read = rows.len() as u64;
         }
         values.insert(*table, rows);
     }
+    let tables: HashSet<String> = tables.into_iter().collect();
+    let history = if tables.contains("event") {
+        History::read(connection).await?
+    } else {
+        History::default()
+    };
     let now = sqlx::query_scalar("SELECT clock_timestamp()")
         .fetch_one(connection)
         .await
         .map_err(schema)?;
-    Ok(Source { values, now })
+    Ok(Source {
+        values,
+        tables,
+        history,
+        now,
+    })
 }
 
 struct Mapper<'a> {
@@ -361,6 +292,11 @@ struct Mapper<'a> {
     products: HashSet<Id>,
     labels: HashMap<String, Id>,
     pages: HashSet<String>,
+    /// Pages and issues that exist in v2, and the reviewer of each task that became a proposal.
+    imported: HashSet<Id>,
+    drafts: HashMap<Id, Id>,
+    extras: Vec<Extra>,
+    verdicts: Vec<Verdict>,
 }
 impl Mapper<'_> {
     fn push(
@@ -551,15 +487,6 @@ impl Mapper<'_> {
             if product {
                 self.products.insert(id);
             }
-            for (field, reason) in [
-                ("parent_id", "project parents are not carried over"),
-                ("status_text", "project status texts are not carried over"),
-                ("client_id", "project clients are not carried over"),
-            ] {
-                if !p[field].is_null() {
-                    self.report.note(reason);
-                }
-            }
             let row = json!({
                 "id":id,"created_at":p["created_at"],"updated_at":p["last_activity_at"].as_str().or(p["created_at"].as_str()),
                 "archived_at":p["archived_at"],"rev":1,"slug":p["slug"],"name":p["name"],"tier":p["tier"],
@@ -677,9 +604,6 @@ impl Mapper<'_> {
             }
             let mut parts = self.leftovers(t);
             let stand = self.stand(t, &mut parts);
-            if t["weight"].as_str().is_some_and(|w| w != "easy") {
-                self.report.note("task weights are not carried over");
-            }
             let side = t["side"]
                 .as_str()
                 .filter(|_| project.is_some_and(|p| self.products.contains(&p)));
@@ -725,6 +649,7 @@ impl Mapper<'_> {
                     .chain(self.human(Some(creator)))
                     .find(|h| self.enabled.contains(h))
                     .unwrap_or(self.lead);
+                self.drafts.insert(id, reviewer);
                 let body = body.trim();
                 let body = if body.chars().count() > 4000 {
                     // A proposal carries 4000 characters. The rest waits on the reviewer's own page.
@@ -797,6 +722,7 @@ impl Mapper<'_> {
             };
             let trash = t["status"] == "trash";
             issues.insert(id);
+            self.done(t, id, assignee.unwrap_or(creator));
             let row = json!({
                 "id":id,"created_at":t["created_at"],"updated_at":t["updated_at"],
                 "archived_at":if trash { t["trashed_at"].as_str().or(t["updated_at"].as_str()) } else { None },
@@ -857,8 +783,10 @@ impl Mapper<'_> {
                 let row = json!({"id":id,"created_at":c["created_at"],"updated_at":c["created_at"],"rev":1,"issue_id":issue,
                     "author_id":c["author_id"],"body":comment(c)});
                 self.push("comment", c, id, "comments", object("comment", id), row);
+                self.resolved(c, id, issue);
             }
         }
+        self.imported.extend(&issues);
         self.links(&issues)
     }
 
@@ -969,12 +897,18 @@ impl Mapper<'_> {
                 continue;
             }
             pages.insert(id);
+            self.imported.insert(id);
             let name = slugs[&id].clone();
             let title = title(d, &name);
             let owner = self
                 .human(uuid(d, "owner_id").or(uuid(d, "created_by")))
                 .unwrap_or(self.lead);
-            let rev = history.len() as i64 + 1;
+            // v1 stored the current text as its last version too. It is one version, by whoever wrote it.
+            let same = history
+                .last()
+                .filter(|v| self::title(v, &name) == title && compile(v) == markdown)
+                .copied();
+            let rev = (history.len() - usize::from(same.is_some())) as i64 + 1;
             let row = json!({
                 "id":id,"created_at":d["created_at"],"updated_at":d["updated_at"],"archived_at":d["archived_at"],"rev":rev,
                 "slug":name,"project_id":d["project_id"],"owner_id":owner,"author_id":d["updated_by"],
@@ -988,8 +922,30 @@ impl Mapper<'_> {
                 if !self.known("doc_version", v, &["actor_id"]) {
                     continue;
                 }
-                let row = json!({"id":version,"created_at":v["at"],"page_id":id,"rev":n + 1,"title":self::title(v,&name),
+                let last = n + 1 == history.len();
+                let shown = match (
+                    time(v, "at"),
+                    history.get(n + 1).and_then(|n| time(n, "at")),
+                ) {
+                    _ if last && same.is_some() => Shown::Shared,
+                    (Some(from), Some(until)) => self.source.history.during(id, from, until),
+                    (Some(from), None) => {
+                        let until = time(d, "updated_at").unwrap_or(from);
+                        self.source.history.during(id, from, until)
+                    }
+                    _ => Shown::Unknown,
+                };
+                let shown = self.judge(d, "page_versions", version, shown);
+                if last && same.is_some() {
+                    self.report.skip(
+                        "doc_version",
+                        "last versions that are the current text of their page",
+                    );
+                    continue;
+                }
+                let mut row = json!({"id":version,"created_at":v["at"],"page_id":id,"rev":n + 1,"title":self::title(v,&name),
                     "slug":name,"markdown":compile(v),"author_id":v["actor_id"]});
+                audience(&mut row, shown);
                 self.push(
                     "doc_version",
                     v,
@@ -1000,8 +956,13 @@ impl Mapper<'_> {
                 );
             }
             let current = derived(self.workspace, "page-version", &id.to_string());
-            let row = json!({"id":current,"created_at":d["updated_at"],"page_id":id,"rev":rev,"title":title,"slug":name,
-                "markdown":markdown,"author_id":d["updated_by"]});
+            let (since, author) = same
+                .filter(|v| uuid(v, "actor_id").is_some_and(|a| self.owners.contains_key(&a)))
+                .map_or((&d["updated_at"], &d["updated_by"]), |v| {
+                    (&v["at"], &v["actor_id"])
+                });
+            let row = json!({"id":current,"created_at":since,"page_id":id,"rev":rev,"title":title,"slug":name,
+                "markdown":markdown,"author_id":author});
             self.push(
                 "doc#current",
                 d,
@@ -1014,7 +975,10 @@ impl Mapper<'_> {
                 let alias = slug(alias, true, 120);
                 if self.pages.insert(alias.clone()) {
                     let entry = derived(self.workspace, "page-alias", &alias);
-                    let row = json!({"id":entry,"slug":alias,"page_id":id});
+                    let shown = self.source.history.name(id, &alias);
+                    let shown = self.judge(d, "page_aliases", entry, shown);
+                    let mut row = json!({"id":entry,"slug":alias,"page_id":id});
+                    audience(&mut row, shown);
                     self.push(
                         "doc#aliases",
                         d,
@@ -1025,15 +989,37 @@ impl Mapper<'_> {
                     );
                 }
             }
+            self.placed(d, id);
         }
         for _ in versions.values().flatten() {
             self.report
                 .skip("doc_version", "versions of pages that were not imported");
         }
+        self.suggestions(&pages)?;
         self.facts(&pages)
     }
 
+    /// Who may read one old row of a page that is shared today. `None` when its page decides.
+    fn judge(&mut self, doc: &Value, table: &'static str, id: Id, shown: Shown) -> Option<Shown> {
+        if doc["draft"] == true {
+            return None;
+        }
+        self.verdicts.push(Verdict { table, id, shown });
+        // Without a log, the rule of migration 0009: only pages of agents began as drafts.
+        let agent = uuid(doc, "created_by").is_some_and(|a| self.owners.get(&a) != Some(&a));
+        Some(match shown {
+            Shown::Unknown if !agent => Shown::Shared,
+            shown => shown,
+        })
+    }
+
     fn facts(&mut self, pages: &HashSet<Id>) -> Result<(), String> {
+        let docs: HashMap<Id, &Value> = self
+            .source
+            .rows("doc")
+            .iter()
+            .filter_map(|d| Some((uuid(d, "id")?, d)))
+            .collect();
         let rows = self.source.rows("doc_entry");
         let accepted: HashMap<Id, &Value> = rows
             .iter()
@@ -1096,9 +1082,20 @@ impl Mapper<'_> {
             if !origin.is_empty() {
                 body = format!("{body}\n\n{}", origin.join("\n"));
             }
-            let row = json!({"id":id,"created_at":e["created_at"],"updated_at":e["created_at"],"rev":1,"page_id":page,
+            let mut row = json!({"id":id,"created_at":e["created_at"],"updated_at":e["created_at"],"rev":1,"page_id":page,
                 "author_id":e["actor_id"],"text":body,"kind":e["kind"],"source_ref":object("page",page),"valid_from":from,
                 "valid_until":until,"superseded_by":linked});
+            if let (Some(doc), Some(at)) = (docs.get(&page), time(e, "created_at")) {
+                let shown = match self.source.history.at(page, at) {
+                    // Since the last text, the page was what it is now.
+                    Shown::Unknown if time(doc, "updated_at").is_some_and(|t| at >= t) => {
+                        Shown::Shared
+                    }
+                    shown => shown,
+                };
+                let shown = self.judge(doc, "memory_facts", id, shown);
+                audience(&mut row, shown);
+            }
             self.push("doc_entry", e, id, "memory_facts", object("fact", id), row);
         }
         Ok(())
@@ -1247,6 +1244,14 @@ impl Mapper<'_> {
         Ok(())
     }
 }
+/// The database gives a row the audience of its page. Only what was recorded in the time of a draft
+/// says otherwise.
+fn audience(row: &mut Value, shown: Option<Shown>) {
+    if matches!(shown, Some(Shown::Draft | Shown::Unknown)) {
+        row["scope"] = "private".into();
+        row["audience_verified"] = (shown == Some(Shown::Draft)).into();
+    }
+}
 struct PageRow {
     id: Id,
     slug: String,
@@ -1310,66 +1315,27 @@ pub async fn migrate_v1(
     if !dry_run && target_pool.is_none() {
         return Err("applying the import needs a target database".into());
     }
-    let options = PgConnectOptions::from_str(source_dsn)
-        .map_err(|_| "the v1 connection string is not valid".to_owned())?
-        .application_name("zack-migrate-v1")
-        .disable_statement_logging();
-    let mut connection = PgConnection::connect_with(&options)
-        .await
-        .map_err(|e| fail("connecting to the v1 database", &e))?;
-    let mut snapshot = connection
-        .begin()
-        .await
-        .map_err(|e| fail("opening the v1 snapshot", &e))?;
-    for sql in [
-        "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ,READ ONLY",
-        "SET LOCAL TIME ZONE 'UTC'",
-    ] {
-        sqlx::query(sql)
-            .execute(&mut *snapshot)
-            .await
-            .map_err(|e| fail("opening the v1 snapshot", &e))?;
-    }
+    let mut connection = connect(source_dsn).await?;
+    let mut snapshot = open(&mut connection).await?;
     let mut report = MigrationReport {
         dry_run,
         ..MigrationReport::default()
     };
     let source = read(&mut snapshot, &mut report).await?;
-    let workspace = source
-        .rows("key_workspace")
-        .first()
-        .and_then(|w| uuid(w, "identity"))
-        .ok_or("the v1 database has no workspace identity")?;
-    report.workspace = workspace;
-    report.source_instance = workspace.to_string();
-
-    let mut mapper = Mapper {
-        source: &source,
-        report: &mut report,
-        workspace,
-        items: vec![],
-        owners: HashMap::new(),
-        lead: Id::nil(),
-        enabled: HashSet::new(),
-        handles: HashMap::new(),
-        products: HashSet::new(),
-        labels: HashMap::new(),
-        pages: HashSet::new(),
+    let keys = Keys {
+        current: kek.as_deref(),
+        previous: previous.as_deref(),
     };
-    mapper.actors()?;
-    mapper.projects()?;
-    // Pages reserve their names before a long draft may ask for one.
-    mapper.docs()?;
-    mapper.tasks()?;
-    mapper.files()?;
-    mapper.keys(workspace, kek.as_deref(), previous.as_deref())?;
-    let lead = mapper.lead;
-    let items = mapper.items;
+    let Mapped { items, plan, lead } = map(&source, &mut report, Some(keys))?;
+    let workspace = report.workspace;
+    report.rest.workspace = workspace;
+    report.rest.dry_run = dry_run;
 
     if let (false, true, Some(pool)) = (dry_run, report.blockers.is_empty(), target_pool) {
-        apply(pool, &mut snapshot, &mut report, lead, items).await?;
+        apply(pool, &mut snapshot, &mut report, lead, items, plan).await?;
         return Ok(report);
     }
+    plan.outline(&mut report.rest);
     match target_pool {
         Some(pool) => {
             let what = "reading earlier imports";
@@ -1394,6 +1360,93 @@ pub async fn migrate_v1(
         }
     }
     Ok(report)
+}
+
+async fn connect(dsn: &str) -> Result<PgConnection, String> {
+    let options = PgConnectOptions::from_str(dsn)
+        .map_err(|_| "the v1 connection string is not valid".to_owned())?
+        .application_name("zack-migrate-v1")
+        .disable_statement_logging();
+    PgConnection::connect_with(&options)
+        .await
+        .map_err(|e| fail("connecting to the v1 database", &e))
+}
+/// One read-only snapshot for the whole run.
+async fn open(connection: &mut PgConnection) -> Result<crate::Tx<'_>, String> {
+    let what = "opening the v1 snapshot";
+    let mut snapshot = connection.begin().await.map_err(|e| fail(what, &e))?;
+    for sql in [
+        "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ,READ ONLY",
+        "SET LOCAL TIME ZONE 'UTC'",
+    ] {
+        sqlx::query(sql)
+            .execute(&mut *snapshot)
+            .await
+            .map_err(|e| fail(what, &e))?;
+    }
+    Ok(snapshot)
+}
+
+struct Keys<'a> {
+    current: Option<&'a [u8; 32]>,
+    previous: Option<&'a [u8; 32]>,
+}
+struct Mapped<'a> {
+    items: Vec<Item>,
+    plan: rest::Plan<'a>,
+    lead: Id,
+}
+/// Every v1 row in its v2 form. Stored keys only take part when their keys are given.
+fn map<'a>(
+    source: &'a Source,
+    report: &mut MigrationReport,
+    keys: Option<Keys<'_>>,
+) -> Result<Mapped<'a>, String> {
+    let workspace = source
+        .rows("key_workspace")
+        .first()
+        .and_then(|w| uuid(w, "identity"))
+        .ok_or("the v1 database has no workspace identity")?;
+    report.workspace = workspace;
+    report.source_instance = workspace.to_string();
+    let mut mapper = Mapper {
+        source,
+        report,
+        workspace,
+        items: vec![],
+        owners: HashMap::new(),
+        lead: Id::nil(),
+        enabled: HashSet::new(),
+        handles: HashMap::new(),
+        products: HashSet::new(),
+        labels: HashMap::new(),
+        pages: HashSet::new(),
+        imported: HashSet::new(),
+        drafts: HashMap::new(),
+        extras: vec![],
+        verdicts: vec![],
+    };
+    mapper.actors()?;
+    mapper.projects()?;
+    // Pages reserve their names before a long draft may ask for one.
+    mapper.docs()?;
+    mapper.tasks()?;
+    mapper.requests()?;
+    mapper.files()?;
+    if let Some(keys) = keys {
+        mapper.keys(workspace, keys.current, keys.previous)?;
+    }
+    let archive = archive::plan(&mapper, source);
+    mapper.report.notes.extend(archive.columns());
+    Ok(Mapped {
+        lead: mapper.lead,
+        items: mapper.items,
+        plan: rest::Plan {
+            extras: mapper.extras,
+            verdicts: mapper.verdicts,
+            archive,
+        },
+    })
 }
 
 /// A key that v1 rotated after its import.
@@ -1544,6 +1597,7 @@ async fn apply(
     report: &mut MigrationReport,
     lead: Id,
     items: Vec<Item>,
+    plan: rest::Plan<'_>,
 ) -> Result<(), String> {
     let workspace = report.workspace;
     let begin = |e: sqlx::Error| fail("preparing the workspace", &e);
@@ -1582,11 +1636,6 @@ async fn apply(
     if !report.blockers.is_empty() {
         return tx.rollback().await.map_err(begin);
     }
-    if items.is_empty() && rotations.is_empty() {
-        report.applied = true;
-        return tx.rollback().await.map_err(begin);
-    }
-
     for item in &items {
         let what = format!("{} {}", item.source, item.id);
         let mut row = item.row.clone();
@@ -1608,18 +1657,9 @@ async fn apply(
                 .await
                 .map_err(|e| fail(&what, &e))?;
         }
-        sqlx::query(
-            "INSERT INTO migration_map(workspace_id,source_instance,source_table,source_id,target_ref,digest) VALUES($1,$2,$3,$4,$5,$6)",
-        )
-        .bind(workspace)
-        .bind(&report.source_instance)
-        .bind(item.source)
-        .bind(&item.id)
-        .bind(item.target.to_string())
-        .bind(item.digest.as_slice())
-        .execute(&mut *tx)
-        .await
-        .map_err(|e| fail(&what, &e))?;
+        remember(&mut tx, workspace, &report.source_instance, item)
+            .await
+            .map_err(|e| fail(&what, &e))?;
     }
 
     for r in &rotations {
@@ -1651,33 +1691,39 @@ async fn apply(
         }
     }
 
-    let finish = "recording the import";
-    let mut frame = Frame::default();
-    let subject = object("actor", lead);
-    let change = Change {
-        subject: subject.clone(),
-        field: "imported".into(),
-        before: None,
-        after: Some(json!(items.len() + rotations.len())),
-    };
-    frame.event(
-        "migrate.v1",
-        vec![subject],
-        vec![change],
-        false,
-        Audience::workspace(),
-    );
-    let origin = Origin {
-        workspace,
-        actor: lead,
-        connection: None,
-    };
-    frame.stage(&mut tx, origin).await.map_err(code(finish))?;
-    next_seq(&mut tx, workspace).await.map_err(code(finish))?;
-    // Replicas of an earlier import start over.
-    bump_epoch(&mut tx, workspace).await.map_err(code(finish))?;
-    tx.commit().await.map_err(|e| fail(finish, &e))?;
+    rest::fill(&mut tx, snapshot, workspace, plan, &mut report.rest).await?;
+    let rows = (items.len() + rotations.len()) as u64 + report.rest.changes();
+    if rows == 0 {
+        tx.rollback().await.map_err(begin)?;
+    } else {
+        rest::record(&mut tx, workspace, lead, rows).await?;
+        tx.commit()
+            .await
+            .map_err(|e| fail("recording the import", &e))?;
+    }
     report.applied = true;
+    report.rest.applied = true;
+    Ok(())
+}
+
+/// The entry that makes a second run leave this row alone.
+async fn remember(
+    tx: &mut crate::Tx<'_>,
+    workspace: Id,
+    instance: &str,
+    item: &Item,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "INSERT INTO migration_map(workspace_id,source_instance,source_table,source_id,target_ref,digest) VALUES($1,$2,$3,$4,$5,$6)",
+    )
+    .bind(workspace)
+    .bind(instance)
+    .bind(item.source)
+    .bind(&item.id)
+    .bind(item.target.to_string())
+    .bind(item.digest.as_slice())
+    .execute(&mut **tx)
+    .await?;
     Ok(())
 }
 
