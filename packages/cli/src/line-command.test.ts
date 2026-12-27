@@ -2299,6 +2299,15 @@ it.each(["claude", "codex"])(
       if (own) {
         expect(line.output()).toContain("can run commands on this computer");
         expect(answered(id)).toMatchObject({ private: true, format: "md" });
+        const failed = topic("7", "Error after answer");
+        await until(() => door.answers.some((a) => a.ref === `${failed}.2`));
+        expect(door.answers.filter((a) => a.replyTo === failed)).toMatchObject([
+          { private: true, format: "md", text: "Done" },
+          {
+            private: true,
+            text: expect.stringContaining("ended with an error"),
+          },
+        ]);
         door.chat = undefined;
         const older = topic("8", "Older server");
         const app = door.say("From the app", { from: "zack", chat: "private" });
@@ -2427,7 +2436,14 @@ it("keeps private steps generic, takes private additions and refuses an unconfir
     },
   ]);
   door.chat = "private";
+  const refused = topic("3", "Denied with answer");
+  await until(() => door.answers.some((a) => a.ref === `${refused}.2`));
+  expect(door.answers.filter((a) => a.replyTo === refused)).toMatchObject([
+    { private: true, format: "md", text: "I could still answer" },
+    { private: true, text: expect.stringContaining("refused permission") },
+  ]);
   for (const [prompt, answer] of [
+    ["Denied without answer", "refused permission"],
     ["Noisy hook", "Done"],
     ["Broken hook", "Claude Code"],
     ["Wrong mode", "permission mode"],

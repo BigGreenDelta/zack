@@ -257,11 +257,13 @@ if (codex) {
       output_tokens: 7 * n,
     },
   });
+  if (prompt.includes("Error after answer")) process.exit(1);
   process.exit(0);
 }
 const result = (text, failed = false) =>
   say({
     type: "result",
+    subtype: failed ? "error" : "success",
     is_error: failed,
     ...(prompt.includes("Denied") && {
       permission_denials: [{ tool_name: "Bash", tool_input: "hidden input" }],
@@ -279,11 +281,26 @@ const result = (text, failed = false) =>
       },
     },
   });
+if (prompt.includes("Denied with answer")) {
+  say({
+    type: "result",
+    subtype: "success",
+    is_error: true,
+    permission_denials: [{ tool_name: "Bash", tool_input: "hidden input" }],
+    result: "I could still answer",
+  });
+  process.exit(1);
+}
+if (prompt.includes("Denied without answer")) {
+  result("hidden diagnostic", true);
+  process.exit(1);
+}
 if (prompt.startsWith("/compact") && (own || args.includes("--safe-mode"))) {
   say({ type: "system", subtype: "compact_boundary" });
   say({ type: "user", message: { content: "private summary" } });
   result("");
 } else result("Done");
+if (prompt.includes("Error after answer")) process.exit(1);
 if (pending.length) {
   if (!process.stdin.readableEnded)
     await new Promise((resolve) => process.stdin.once("end", resolve));

@@ -727,14 +727,33 @@ export async function claudeAgent(options: AgentOptions): Promise<LineAgent> {
     });
     await saved;
     if (wrongMode) throw new AgentFailed("listener.permissionMode");
-    if (denied && (ended.code !== 0 || result?.is_error || !input.onDenied))
-      throw new AgentFailed("listener.permissionDenied");
     if (extra.length)
       throw new AgentFailed(
         "listener.moreTools",
         extra.length === 1 && extra[0] === "Bash"
           ? "not allowed: Bash"
           : `not allowed: ${extra.length} unexpected`,
+      );
+    // Auto and plan can return a successful answer with is_error and exit 1
+    // after a denial. Other error results can contain program diagnostics.
+    if (denied && (ended.code !== 0 || result?.is_error || !input.onDenied)) {
+      if (
+        began &&
+        input.onDenied &&
+        (result?.subtype === "success" || result?.is_error === false) &&
+        typeof result.result === "string"
+      )
+        return [...answers, result.result].filter(Boolean).join("\n\n");
+      throw new AgentFailed("listener.permissionDenied");
+    }
+    if (
+      began &&
+      ended.code !== 0 &&
+      result?.is_error === false &&
+      result.result
+    )
+      input.onAnswered?.(
+        [...answers, result.result].filter(Boolean).join("\n\n"),
       );
     // A replay after the result need not have a result of its own.
     if (
@@ -912,6 +931,7 @@ export async function codexAgent(options: AgentOptions): Promise<LineAgent> {
     );
     let answer = "";
     let failed = "";
+    let completed = false;
     let began = false;
     const shown = new Set<string>();
     let saved = Promise.resolve();
@@ -961,7 +981,10 @@ export async function codexAgent(options: AgentOptions): Promise<LineAgent> {
           ) {
             failed = row.error.message || "failed";
             return true;
-          } else if (row.type === "turn.completed") return true;
+          } else if (row.type === "turn.completed") {
+            completed = true;
+            return true;
+          }
           if (!input.onStep) return;
           // Some tools first give their arguments on completion. Show each once.
           const id = row.item?.id;
@@ -980,6 +1003,7 @@ export async function codexAgent(options: AgentOptions): Promise<LineAgent> {
     );
     await saved;
     if (ended.code === 0 && !failed) return answer;
+    if (completed && answer) input.onAnswered?.(answer);
     if (!began && /no rollout found/i.test(ended.stderr))
       throw new AgentFailed(
         "listener.codexLost",
