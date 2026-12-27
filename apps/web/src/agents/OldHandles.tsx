@@ -4,7 +4,7 @@ import { errorText, op, opQuery } from "../lib/api";
 import { Button } from "../ui/Button";
 import { toast } from "../ui/Toast";
 
-const preview = opQuery("actor.mentions", {});
+const preview = opQuery("actor.mentions_preview", {});
 
 /** All visible cards share one scan, including after a partial replacement. */
 export function OldHandles({ id }: { id: string }) {

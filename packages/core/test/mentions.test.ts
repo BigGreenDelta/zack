@@ -2,6 +2,7 @@ import { eq } from "drizzle-orm";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { agentIdFor } from "../src/agent-handles.ts";
 import { createCrmContact } from "../src/crm.ts";
+import { writeTransaction } from "../src/db/index.ts";
 import { agentAlias } from "../src/db/schema-ours.ts";
 import { enableTestAreas } from "../src/db/testing.ts";
 import {
@@ -76,7 +77,7 @@ it("counts delivery spellings and keeps ambiguous names reserved", async () => {
   const task = await callOp(ctx, "task.create", { title: "Fruit", body });
   const read = () =>
     test.db.query.task.findFirst({ where: eq(s.task.id, task.id) });
-  expect(await callOp(ctx, "actor.mentions", {})).toContainEqual(
+  expect(await callOp(ctx, "actor.mentions_preview", {})).toContainEqual(
     expect.objectContaining({
       id: replace.id,
       mentions: 4,
@@ -98,6 +99,30 @@ it("counts delivery spellings and keeps ambiguous names reserved", async () => {
   expect((await read())?.body).toBe(body);
 });
 
+it.skipIf(!process.env.ZACK_TEST_POSTGRES_URL)(
+  "previews on a separate connection while the write lock is held",
+  async () => {
+    const ctx = as(member);
+    const agent = await rename(ctx, "owl", "snowy");
+    await callOp(ctx, "task.create", { title: "Ask @owl" });
+    await writeTransaction(ctx.db, async () => {
+      const deadline = {
+        signal: new AbortController().signal,
+        expiresAt: performance.now() + 5000,
+      };
+      const preview = await callOp(
+        { ...ctx, deadline },
+        "actor.mentions_preview",
+        {},
+      );
+      expect(preview).toContainEqual(
+        expect.objectContaining({ id: agent.id, mentions: 1, replaced: 0 }),
+      );
+    });
+    expect(await agentIdFor(ctx.db, "owl")).toBe(agent.id);
+  },
+);
+
 it("replaces 500 occurrences, keeps new ones and frees the old handle until undone", async () => {
   const ctx = as();
   const replace = await rename(ctx, "swift", "fast");
@@ -106,7 +131,11 @@ it("replaces 500 occurrences, keeps new ones and frees the old handle until undo
     title: "Ask @swift",
     body: before,
   });
-  const preview = await callOp(ctx, "actor.mentions", {});
+  const preview = await callOp(
+    { ...ctx, readonly: true },
+    "actor.mentions_preview",
+    {},
+  );
   expect(preview).toContainEqual(
     expect.objectContaining({ id: replace.id, places: 1, mentions: 500 }),
   );
@@ -546,7 +575,7 @@ it("releases unused aliases without touching delivered messages or a previous hi
   const replace = await rename(ctx, "wren", "wheels");
   const sent = await sendRelayMessage(ctx, { to: "lee", body: "Ask @wren" });
   const history = await test.db.select().from(s.event).orderBy(s.event.id);
-  expect(await callOp(ctx, "actor.mentions", {})).toContainEqual(
+  expect(await callOp(ctx, "actor.mentions_preview", {})).toContainEqual(
     expect.objectContaining({ id: replace.id, mentions: 0, places: 0 }),
   );
   const changed = await invokeOpWithEvents(ctx, "actor.mentions", { replace });
@@ -617,7 +646,7 @@ it("scans past the usual list limit and undoes 500 separate changes together", a
   expect(changed.events).toHaveLength(1);
   expect(changed.data).toMatchObject([{ handles: [], replaced: 500 }]);
   await callOp(ctx, "history.revert", { id: changed.events?.[0] ?? "" });
-  expect(await callOp(ctx, "actor.mentions", {})).toContainEqual(
+  expect(await callOp(ctx, "actor.mentions_preview", {})).toContainEqual(
     expect.objectContaining({ id: replace.id, mentions: 500, places: 500 }),
   );
 }, 60000);

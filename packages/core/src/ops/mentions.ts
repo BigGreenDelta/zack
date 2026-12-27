@@ -174,66 +174,77 @@ async function clean(
   return report;
 }
 
+async function scan(ctx: RunContext, replace?: { id: string; handle: string }) {
+  app(ctx);
+  const actors = await ctx.db
+    .select()
+    .from(s.actor)
+    .where(
+      and(
+        mine(ctx),
+        isNull(s.actor.removedAt),
+        replace ? eq(s.actor.id, replace.id) : undefined,
+      ),
+    );
+  if (replace) {
+    if (!actors.length)
+      forbidden("Choose your own profile or one of your agents.");
+    if (actors[0].handle !== replace.handle)
+      conflict("The handle has changed.");
+  }
+  const aliases = await ctx.db
+    .select()
+    .from(agentAlias)
+    .where(
+      inArray(
+        agentAlias.agentId,
+        actors.map((a) => a.id),
+      ),
+    )
+    .orderBy(agentAlias.handle);
+  if (!aliases.length) return [];
+  const places = await mentionPlaces(
+    ctx,
+    aliases.map((a) => a.handle),
+  );
+  const dashed = places.flatMap((place) =>
+    Array.from(
+      JSON.stringify(place.fields).matchAll(
+        /@([a-z0-9][a-z0-9-]*-)(?![\w-])/gi,
+      ),
+      (m) => m[1].toLowerCase(),
+    ),
+  );
+  const free = await mentionFallbacks(ctx.db, dashed);
+  const reports = [];
+  for (const actor of actors) {
+    const names = aliases
+      .filter((a) => a.agentId === actor.id)
+      .map((a) => a.handle);
+    if (names.length)
+      reports.push(await clean(ctx, actor, names, places, free, !!replace));
+  }
+  return reports;
+}
+
+export const mentionsPreview = defineOp({
+  name: "actor.mentions_preview",
+  kind: "read",
+  mcp: "code-only",
+  summary: "Count old mentions in the signed-in app.",
+  input: z.strictObject({}),
+  handler: (ctx) => scan(ctx),
+});
+
 export const mentions = defineOp({
   name: "actor.mentions",
   kind: "write",
   mcp: "code-only",
-  summary: "Preview or replace old mentions in the signed-in app.",
+  summary: "Replace old mentions in the signed-in app.",
   input: z.strictObject({
-    replace: z.strictObject({ id: recordId, handle: actorRef }).optional(),
+    replace: z.strictObject({ id: recordId, handle: actorRef }),
   }),
-  async handler(ctx, { replace }) {
-    app(ctx);
-    const actors = await ctx.db
-      .select()
-      .from(s.actor)
-      .where(
-        and(
-          mine(ctx),
-          isNull(s.actor.removedAt),
-          replace ? eq(s.actor.id, replace.id) : undefined,
-        ),
-      );
-    if (replace) {
-      if (!actors.length)
-        forbidden("Choose your own profile or one of your agents.");
-      if (actors[0].handle !== replace.handle)
-        conflict("The handle has changed.");
-    }
-    const aliases = await ctx.db
-      .select()
-      .from(agentAlias)
-      .where(
-        inArray(
-          agentAlias.agentId,
-          actors.map((a) => a.id),
-        ),
-      )
-      .orderBy(agentAlias.handle);
-    if (!aliases.length) return [];
-    const places = await mentionPlaces(
-      ctx,
-      aliases.map((a) => a.handle),
-    );
-    const dashed = places.flatMap((place) =>
-      Array.from(
-        JSON.stringify(place.fields).matchAll(
-          /@([a-z0-9][a-z0-9-]*-)(?![\w-])/gi,
-        ),
-        (m) => m[1].toLowerCase(),
-      ),
-    );
-    const free = await mentionFallbacks(ctx.db, dashed);
-    const reports = [];
-    for (const actor of actors) {
-      const names = aliases
-        .filter((a) => a.agentId === actor.id)
-        .map((a) => a.handle);
-      if (names.length)
-        reports.push(await clean(ctx, actor, names, places, free, !!replace));
-    }
-    return reports;
-  },
+  handler: (ctx, { replace }) => scan(ctx, replace),
 });
 
 export async function undoMentions(

@@ -365,7 +365,7 @@ Old mentions, saved filters and links still find the same agent. Suggestions use
 
 Choose `Replace and drop` on your agent's card or in Settings under your own profile. The workspace owner can do this for any agent. Each old handle becomes available when no matching mention remains. The count includes texts you cannot edit, without identifying them. Try again once a writer has finished or access has changed.
 
-- The signed-in apps use `actor.mentions`. Its list of current texts is in `ops/mention-places.ts`. A task and its shared draft count separately. The editor's typing lock protects the whole text and its publication together.
+- The signed-in apps read counts with `actor.mentions_preview`. The write `actor.mentions` scans again under the write lock. The list of current texts is in `ops/mention-places.ts`. A task and its shared draft count separately. The editor's typing lock protects the whole text and its publication together.
 - Code, addresses, delivered messages, history and old page versions stay as written. Ambiguous spellings count as remaining mentions and keep the handle reserved. A page gets a new version and keeps its fade and review dates.
 - The workspace owner can replace mentions in anyone's ordinary comments. Other people can change their own comments and their agents' comments. This includes resolved comments and tasks in the trash. The author, timestamps and delivery stay the same.
 - Undo in History restores the spellings and released handles together. It checks access again and refuses if a text changed or somebody took a released handle. The undo data holds offsets and spellings, never the surrounding draft.

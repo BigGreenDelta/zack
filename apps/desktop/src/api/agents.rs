@@ -522,7 +522,7 @@ impl Http {
                 .map_err(|_| ApiError::offline())
         };
         Ok(match page {
-            AgentsPage::Mentions => AgentsData::Mentions(self.call("actor.mentions", json!({}))?),
+            AgentsPage::Mentions => AgentsData::Mentions(self.call("actor.mentions_preview", json!({}))?),
             AgentsPage::Prompt(language) => {
                 let body: Value = self.client
                     .get(format!("{}/api/v1/onboarding.prompt", self.config.url))
