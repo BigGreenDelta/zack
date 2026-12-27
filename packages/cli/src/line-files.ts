@@ -10,7 +10,8 @@ import {
 import { homedir } from "node:os";
 import { extname, isAbsolute, join, relative, sep } from "node:path";
 import { maxFileSize } from "@zack/core/file-limit";
-import { parseTree } from "jsonc-parser";
+import { questionList } from "@zack/core/line-question";
+import { parseTree, visit } from "jsonc-parser";
 import { mkdir, open, rename, rm, rmdir, unlink } from "./home-fs.ts";
 
 const mb = 1024 * 1024;
@@ -338,6 +339,27 @@ async function clearTurn(root: Root, device?: string) {
   });
 }
 
+function questions(bytes: Buffer) {
+  const text = new TextDecoder("utf8", { fatal: true }).decode(bytes);
+  const value = JSON.parse(text);
+  // JSON.parse silently takes the last of two identical keys.
+  const objects: Set<string>[] = [];
+  visit(text, {
+    onObjectBegin: () => {
+      objects.push(new Set());
+    },
+    onObjectProperty(key) {
+      const keys = objects[objects.length - 1];
+      if (keys.has(key)) refused();
+      keys.add(key);
+    },
+    onObjectEnd: () => {
+      objects.pop();
+    },
+  });
+  return questionList.parse(value);
+}
+
 function selected(bytes: Buffer): string {
   const text = new TextDecoder("utf8", { fatal: true }).decode(bytes);
   const data = JSON.parse(text);
@@ -488,6 +510,16 @@ export async function openLineFiles(folder: string, home: string) {
         files,
         add: (input: IncomingFile, data: Uint8Array) =>
           add(input, data).catch(refused),
+        questionPath: `${name}/questions.json`,
+        questions: async () => {
+          try {
+            await checkRoot(work);
+            const bytes = await checked(turn, "questions.json", 4096, true);
+            return bytes && questions(bytes);
+          } catch {
+            refused();
+          }
+        },
         snapshot: () => snapshot().catch(refused),
         close: () => clean(name).catch(refused),
       };

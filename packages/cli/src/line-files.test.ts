@@ -427,3 +427,59 @@ it("rejects overlapping, linked and replaced roots", async () => {
   await expect(turn.snapshot()).rejects.toThrow(refused);
   await expect(files.start()).rejects.toThrow(refused);
 });
+
+const question = {
+  header: "Trip",
+  prompt: "When?",
+  options: [{ label: "Today", description: "Morning" }, { label: "Friday" }],
+  multiple: true,
+};
+it("reads up to four questions separately from the outgoing file", async () => {
+  expect(await turn.questions()).toBeUndefined();
+  const path = join(folder, turn.questionPath);
+  const list = Array(4).fill(question);
+  await writeFile(path, JSON.stringify(list).padEnd(4096));
+  await select("note.txt");
+  await writeFile(join(folder, "note.txt"), one);
+  expect(await turn.questions()).toEqual(list);
+  expect(await turn.snapshot()).toMatchObject({ name: "note.txt" });
+});
+
+it("rejects malformed questions without quoting their contents", async () => {
+  const path = join(folder, turn.questionPath);
+  const valid = JSON.stringify([question]);
+  for (const bytes of [
+    "",
+    "[]",
+    "{}",
+    valid.slice(1),
+    Buffer.from([255]),
+    valid.padEnd(4097),
+    valid.replace('"prompt":', '"prompt":"X","prompt":'),
+    JSON.stringify(Array(5).fill(question)),
+    ...[
+      { header: "x".repeat(65) },
+      { prompt: "x".repeat(801) },
+      { prompt: "  " },
+      { multiple: false },
+      { recipient: "elsewhere" },
+      { options: [{ label: "one" }] },
+      { options: Array.from({ length: 9 }, (_, i) => ({ label: String(i) })) },
+      ...[
+        { label: "Today " },
+        { label: "x".repeat(61) },
+        { label: "x", description: "y".repeat(101) },
+      ].map((option) => ({ options: [question.options[0], option] })),
+    ].map((fields) => JSON.stringify([question, { ...question, ...fields }])),
+  ]) {
+    await writeFile(path, bytes);
+    await expect(turn.questions()).rejects.toThrow(refused);
+  }
+  await unlink(path);
+  await writeFile(manifest, valid);
+  await link(manifest, path);
+  await expect(turn.questions()).rejects.toThrow(refused);
+  await unlink(path);
+  await symlink(manifest, path);
+  await expect(turn.questions()).rejects.toThrow(refused);
+});
