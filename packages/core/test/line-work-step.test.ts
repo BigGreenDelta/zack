@@ -44,6 +44,8 @@ it("takes the word out of a text and keeps every other word", () => {
     ["`", undefined],
   ])
     expect(withoutSilentWord(text as string), text).toBe(rest ?? text);
+  expect(withoutSilentWord(`Done ${"[".repeat(60)}`)).toMatch(/^Done /);
+  expect(withoutSilentWord("[[no-".repeat(20))).toBe("");
   expect(onlySilentWord("No-reply.")).toBe(true);
   expect(onlySilentWord("No reply from Bob")).toBe(false);
 });

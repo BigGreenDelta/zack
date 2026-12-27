@@ -28,7 +28,9 @@ export function withoutSilentWord(text: string) {
     if (next === rest) return rest === text || !empty.test(rest) ? rest : "";
     rest = next;
   }
-  return "";
+  // Only pieces of the word are left, or an answer that must not get lost.
+  const pieces = /no|r(?:e(?:p(?:ly?)?)?)?/giu;
+  return empty.test(rest.replace(pieces, "")) ? "" : rest;
 }
 
 /** Nothing but the word, even without its brackets. */

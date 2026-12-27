@@ -720,6 +720,8 @@ it("leaves the line about a voice message out of a title only", async () => {
     "[Voice message, 0:07. Transcribed by the bot with example-model on its own speech server. Words can be misheard.]";
   for (const [prompt, title] of [
     [`${note}\nCall Bob`, "Call Bob"],
+    [`${note}\n\nCall Bob`, "Call Bob"],
+    [`> Who?\n\n${note}\n\nCall Bob`, "> Who?\n\nCall Bob"],
     [`${cutOffNote}\n\n${note}\nCall Bob`, "Call Bob"],
     [`> Who?\n\n${note}\nCall Bob`, "> Who?\n\nCall Bob"],
     [`Read this:\n${note}`, `Read this:\n${note}`.slice(0, 60)],

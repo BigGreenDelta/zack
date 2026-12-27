@@ -7,6 +7,8 @@ const note =
 it("leaves out only the first line about a voice message", () => {
   expect(withoutVoiceNote(`${note}\nCall Bob`)).toBe("Call Bob");
   expect(withoutVoiceNote(`${note}\r\nCall Bob`)).toBe("Call Bob");
+  // The bot leaves an empty line after it.
+  expect(withoutVoiceNote(`${note}\n\nCall Bob`)).toBe("Call Bob");
   expect(withoutVoiceNote(`${note}\n${note}\nCall Bob`)).toBe(
     `${note}\nCall Bob`,
   );
