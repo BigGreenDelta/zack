@@ -2999,6 +2999,27 @@ mod capture_draft_tests {
     }
 
     #[test]
+    fn the_search_window_shows_its_hits_before_the_saved_chats() {
+        let mut state = mock_state();
+        state.open_palette(&mut Tx::default());
+        state.palette.as_mut().unwrap().query.text = "kiln".into();
+        let shown = |state: &State| {
+            let (_, hits) = state.palette.as_ref().unwrap().hits.as_ref().unwrap();
+            (hits.docs.len(), hits.saved.len())
+        };
+        let chat = |id: &str| Ok(Loaded::SearchSaved(vec![api::SavedHit { id: id.into(), title: "Chat".into() }]));
+        let page = Hits { docs: vec![api::DocSummary { slug: "kiln".into(), title: "Kiln".into() }], ..Hits::default() };
+        // Without the mock nothing answers by itself: only what is given here arrives.
+        state.mock = None;
+        state.loaded(Page::Search("kiln".into(), i18n::lang()), Ok(Loaded::Search("kiln".into(), page)));
+        assert_eq!(shown(&state), (1, 0));
+        state.loaded(Page::SearchSaved("kil".into()), chat("1"));
+        assert_eq!(shown(&state), (1, 0), "an answer to earlier words is dropped");
+        state.loaded(Page::SearchSaved("kiln".into()), chat("1"));
+        assert_eq!(shown(&state), (1, 1));
+    }
+
+    #[test]
     fn escape_keeps_key_and_quick_idea_drafts() {
         let mut tx = Tx::default();
         let mut state = mock_state();
