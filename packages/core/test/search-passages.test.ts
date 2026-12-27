@@ -181,9 +181,11 @@ describe("passages in search", () => {
       '"Die Glasurproben gehen jeden zweiten Mittwoch per Kurier an Moosbach."',
     );
     expect(text).toContain("source: Call 03.06. · wiki:glasur-absprachen");
-    // The lists keep their contract: every word must match there, so a
-    // whole question names no page; the passages answer it.
-    expect(result.docs).toEqual([]);
+    // Ours: a whole question names the pages too, by its telling words.
+    expect(result.docs.map((doc) => doc.slug).sort()).toEqual([
+      "glasur-absprachen",
+      "kunde-moosbach",
+    ]);
     const words = await callOp(ctx(agent), "search", {
       query: "Glasurproben Moosbach",
     });

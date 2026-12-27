@@ -2,7 +2,8 @@
 
 <!-- operations: doc draft search palette file -->
 
-Use `search` to match wiki titles and bodies. Use `doc.list` for a project’s
+Use `search` to match wiki titles and bodies, with keywords or a whole question
+in English, German or Russian. Use `doc.list` for a project’s
 pages (use limit and offset to page) and `doc.get` with the page slug for its current Markdown. Create a
 page with `doc.create` using a unique lowercase slug. Keep related pages in
 the same project. Link pages with Markdown such as `[Team notes](/wiki/team-notes)`.

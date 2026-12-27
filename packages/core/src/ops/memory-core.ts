@@ -42,6 +42,14 @@ import {
   pageRecipient,
   settleSuggestionsCard,
 } from "./page-notices.ts";
+import {
+  hasAll,
+  hitsOf,
+  plainDigits,
+  queryWords,
+  saysAll,
+  worthShowing,
+} from "./search-words.ts";
 import { shownChange } from "./suggestion-changes.ts";
 import {
   awaitingDecision,
@@ -1283,9 +1291,9 @@ export function buildSnippet(
     .replace(/\s+/g, " ")
     .trim();
   if (!combined) return "";
-  const lower = combined.toLowerCase();
+  const lower = plainDigits(combined).toLowerCase();
   let hit = -1;
-  for (const word of query.toLowerCase().split(/\s+/)) {
+  for (const word of plainDigits(query).toLowerCase().split(/\s+/)) {
     if (word.length < 2) continue;
     const at = lower.indexOf(word.slice(0, Math.max(3, word.length - 2)));
     if (at >= 0 && (hit < 0 || at < hit)) hit = at;
@@ -1303,19 +1311,11 @@ export function buildSnippet(
 
 // ---- Search ----
 
-function prefixQuery(query: string) {
-  const words = query
-    .toLowerCase()
-    .split(/[^\p{L}\p{N}]+/u)
-    .filter((word) => word.length >= 2)
-    .slice(0, 8);
-  return words.length ? words.map((word) => `${word}:*`).join(" & ") : null;
-}
-
 /**
- * Full-text (German stemming plus prefix for compounds) and trigram typo
- * search over page faces, accepted Verlauf and tasks. Every match predicate
- * is backed by an index; ranking runs on the matched rows only.
+ * Full-text and trigram typo search over page faces, accepted Verlauf and
+ * tasks. Ours: the words are looked for in German, English and Russian, and a
+ * record needs the most telling of them, not all (search-words.ts). Every match
+ * predicate is backed by an index; ranking runs on the matched rows only.
  */
 export async function searchMemory(
   ctx: OpContext,
@@ -1332,29 +1332,28 @@ export async function searchMemory(
   const qLower = q.toLowerCase();
   const scope = input.project ? await getProject(ctx, input.project) : null;
   const settings = await getMemorySettings(ctx);
-  const words = prefixQuery(q);
-  const tsDe = sql`websearch_to_tsquery('german', ${q})`;
-  const tsPrefix = words ? sql`to_tsquery('simple', ${words})` : null;
+  const { terms, phrases, needed } = await queryWords(ctx.db, q);
+  const words = terms.map(({ word }) => word);
+  // Its name makes up for missing small words, not for a phrase.
+  const enough = needed
+    ? or(
+        sql`found.hits >= ${needed}`,
+        phrases.length ? undefined : sql`named.id is not null`,
+      )
+    : undefined;
+  const shown = words.join(" ") || q;
   const typo = qLower.length >= 4;
   const escaped = qLower.replace(/[\\%_]/g, "\\$&");
   const contains = `%${escaped}%`;
   const startsWith = `${escaped}%`;
-  const docText = s.docSearchText(s.doc);
   const taskNum = await numberForTask(ctx.db, q);
 
-  // Names, words and typos apart: with all of them in one "or", Postgres
-  // parses every page's text, because it does not know what that costs.
-  const docHits = sql`${s.doc.id} in (
+  // Names and typos apart: with all of them in one "or", Postgres parses
+  // every page's text, because it does not know what that costs.
+  const docNamed = sql`(
     select ${s.doc.id} from ${s.doc} where ${or(
       eq(s.doc.slug, qLower),
       sql`${s.doc.aliases} @> array[${qLower}]::text[]`,
-    )}
-    union
-    select ${s.doc.id} from ${s.doc} where ${or(
-      sql`to_tsvector('german', ${docText}) @@ ${tsDe}`,
-      tsPrefix
-        ? sql`to_tsvector('simple', ${docText}) @@ ${tsPrefix}`
-        : undefined,
     )}
     union
     select ${s.doc.id} from ${s.doc} where ${or(
@@ -1364,43 +1363,33 @@ export async function searchMemory(
         ? sql`${qLower} <% lower(coalesce(${s.doc.standMd}, ''))`
         : undefined,
     )}
-    union
-    select ${s.docEntry.docId} from ${s.docEntry}
-    where ${s.docEntry.reviewState} = 'accepted' and (
-      to_tsvector('german', ${s.docEntry.text}) @@ ${tsDe}
-      ${tsPrefix ? sql`or to_tsvector('simple', ${s.docEntry.text}) @@ ${tsPrefix}` : sql``}
-    )
   )`;
   const docTier = sql<number>`case
-    when ${s.doc.slug} = ${qLower} or lower(${s.doc.title}) = ${qLower} then 0
+    when ${s.doc.fadedAt} is not null or ${s.doc.archivedAt} is not null or ${s.doc.staleFlaggedAt} is not null then 3
+    when ${s.doc.slug} = ${qLower} or lower(${s.doc.title}) = ${qLower} or ${s.doc.aliases} @> array[${qLower}]::text[] then 0
     when lower(${s.doc.title}) like ${startsWith} escape '\\' then 1
     when lower(${s.doc.title}) like ${contains} escape '\\' then 2
     else 3 end`;
   const docScore = sql<number>`(
-    ts_rank_cd(to_tsvector('german', ${docText}), ${tsDe}) * 2
-    + word_similarity(${qLower}, lower(${s.doc.title})) * 1.5
-    + case when ${s.doc.verifiedAt} is not null and ${s.doc.staleFlaggedAt} is null then 0.5 else 0 end
-    - case when ${s.doc.staleFlaggedAt} is not null then 0.4 else 0 end
-  )`;
+    coalesce(found.score, 0)
+    + word_similarity(${qLower}, lower(${s.doc.title})) * 0.5
+    + case when ${s.doc.verifiedAt} is not null and ${s.doc.staleFlaggedAt} is null then 0.1 else 0 end
+  ) * case when ${s.doc.fadedAt} is not null or ${s.doc.archivedAt} is not null then 0.4 when ${s.doc.staleFlaggedAt} is not null then 0.7 else 1 end`;
 
   const taskText = s.taskSearchText(s.task);
-  const taskHits = sql`${s.task.id} in (
+  const taskNamed = sql`(
     select ${s.task.id} from ${s.task} where ${or(
       taskNum ? eq(s.task.num, taskNum) : undefined,
-      sql`to_tsvector('german', ${taskText}) @@ ${tsDe}`,
-      tsPrefix
-        ? sql`to_tsvector('simple', ${taskText}) @@ ${tsPrefix}`
-        : undefined,
       sql`lower(${s.task.title}) like ${contains} escape '\\'`,
       typo ? sql`${qLower} <% lower(${s.task.title})` : undefined,
     )}
     union
-    select ${s.comment.taskId} from ${s.comment}
+    select ${s.comment.taskId} as id from ${s.comment}
     where lower(${s.comment.body}) like ${contains} escape '\\'
   )`;
   const projectText = sql`(${s.project.name} || ' ' || ${s.project.slug} || ' ' || coalesce(${s.project.statusText}, ''))`;
 
-  const [docRows, taskRows, projectRows] = await Promise.all([
+  const [docsFound, tasksFound, projectRows] = await Promise.all([
     ctx.db
       .select({
         id: s.doc.id,
@@ -1419,8 +1408,16 @@ export async function searchMemory(
         staleFlaggedAt: s.doc.staleFlaggedAt,
         fadedAt: s.doc.fadedAt,
         archivedAt: s.doc.archivedAt,
+        share: sql<number | null>`found.share`,
+        score: sql<number | null>`found.score`,
+        named: sql<boolean>`named.id is not null`,
       })
       .from(s.doc)
+      .leftJoin(
+        sql`${hitsOf("page", words)} found`,
+        sql`found.id = ${s.doc.id}`,
+      )
+      .leftJoin(sql`${docNamed} named`, sql`named.id = ${s.doc.id}`)
       .leftJoin(s.project, eq(s.project.id, s.doc.projectId))
       .where(
         and(
@@ -1430,16 +1427,18 @@ export async function searchMemory(
             ? undefined
             : and(isNull(s.doc.archivedAt), isNull(s.doc.fadedAt)),
           scope ? eq(s.doc.projectId, scope.id) : undefined,
-          docHits,
+          sql`(found.id is not null or named.id is not null)`,
+          saysAll(
+            [
+              s.docSearchText(s.doc),
+              sql`(select string_agg(${s.docEntry.text}, ' | ') from ${s.docEntry} where ${s.docEntry.docId} = ${s.doc.id} and ${s.docEntry.reviewState} = 'accepted')`,
+            ],
+            phrases,
+          ),
+          enough,
         ),
       )
-      .orderBy(
-        sql`case when ${s.doc.fadedAt} is not null or ${s.doc.archivedAt} is not null then 2 when ${s.doc.staleFlaggedAt} is not null then 1 else 0 end`,
-        docTier,
-        desc(docScore),
-        desc(s.doc.updatedAt),
-        s.doc.slug,
-      )
+      .orderBy(docTier, desc(docScore), desc(s.doc.updatedAt), s.doc.slug)
       .limit(max),
     ctx.db
       .select({
@@ -1448,8 +1447,15 @@ export async function searchMemory(
         body: s.task.body,
         status: s.task.status,
         project: s.project.slug,
+        share: sql<number | null>`found.share`,
+        named: sql<boolean>`named.id is not null`,
       })
       .from(s.task)
+      .leftJoin(
+        sql`${hitsOf("task", words)} found`,
+        sql`found.id = ${s.task.id}`,
+      )
+      .leftJoin(sql`${taskNamed} named`, sql`named.id = ${s.task.id}`)
       .leftJoin(s.project, eq(s.project.id, s.task.projectId))
       .where(
         and(
@@ -1463,13 +1469,17 @@ export async function searchMemory(
             "done",
           ]),
           scope ? eq(s.task.projectId, scope.id) : undefined,
-          taskHits,
+          sql`(found.id is not null or named.id is not null)`,
+          saysAll([taskText], phrases),
+          enough,
         ),
       )
       .orderBy(
         sql`case when ${taskNum ? eq(s.task.num, taskNum) : sql`false`} then 0
           when lower(${s.task.title}) like ${startsWith} escape '\\' then 1
           when lower(${s.task.title}) like ${contains} escape '\\' then 2 else 3 end`,
+        // A comment that says all of it is worth as much as a text with every word.
+        sql`greatest(found.score, case when named.id is not null then 1 end) desc nulls last`,
         desc(s.task.updatedAt),
         s.task.num,
       )
@@ -1494,7 +1504,7 @@ export async function searchMemory(
           or(
             eq(s.project.slug, qLower),
             sql`lower(${projectText}) like ${contains} escape '\\'`,
-            sql`to_tsvector('german', ${projectText}) @@ ${tsDe}`,
+            and(hasAll(projectText, words), saysAll([projectText], phrases)),
             typo ? sql`${qLower} <% lower(${projectText})` : undefined,
           ),
         ),
@@ -1512,6 +1522,8 @@ export async function searchMemory(
       .limit(max),
   ]);
 
+  const docRows = worthShowing(docsFound);
+  const taskRows = worthShowing(tasksFound);
   const entryHits = docRows.length
     ? await ctx.db
         .selectDistinctOn([s.docEntry.docId], {
@@ -1519,6 +1531,10 @@ export async function searchMemory(
           text: s.docEntry.text,
         })
         .from(s.docEntry)
+        .innerJoin(
+          sql`${hitsOf("entry", words)} found`,
+          sql`found.id = ${s.docEntry.id}`,
+        )
         .where(
           and(
             inArray(
@@ -1526,15 +1542,9 @@ export async function searchMemory(
               docRows.map((d) => d.id),
             ),
             eq(s.docEntry.reviewState, "accepted"),
-            or(
-              sql`to_tsvector('german', ${s.docEntry.text}) @@ ${tsDe}`,
-              tsPrefix
-                ? sql`to_tsvector('simple', ${s.docEntry.text}) @@ ${tsPrefix}`
-                : undefined,
-            ),
           ),
         )
-        .orderBy(s.docEntry.docId, desc(s.docEntry.at))
+        .orderBy(s.docEntry.docId, sql`found.share desc`, desc(s.docEntry.at))
     : [];
   const key = await taskLabels(
     ctx.db,
@@ -1551,7 +1561,7 @@ export async function searchMemory(
       project: d.project,
       snippet: buildSnippet(
         [d.standMd, entryByDoc.get(d.id), d.bodyMd],
-        q,
+        shown,
         180,
         true,
       ),
@@ -1565,7 +1575,7 @@ export async function searchMemory(
       title: t.title,
       status: t.status,
       project: t.project,
-      snippet: buildSnippet([t.body], q, 120),
+      snippet: buildSnippet([t.body], shown, 120),
       open: `task.get ${key(t.num)}`,
     })),
     projects: projectRows.map((p) => ({
@@ -1574,7 +1584,7 @@ export async function searchMemory(
       tier: p.tier,
       dormant: Boolean(p.dormantAt),
       archived: Boolean(p.archivedAt),
-      snippet: buildSnippet([p.statusText], q, 140),
+      snippet: buildSnippet([p.statusText], shown, 140),
       open: `project.get ${p.slug}`,
     })),
   };
