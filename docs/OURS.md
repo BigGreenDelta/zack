@@ -328,7 +328,7 @@ The author's search reads a query as German, and a page has to have all of its w
 | Rule | How |
 | --- | --- |
 | Which words count | Small words of any of the three languages do not ("can", "der", "наш"). In quotes or as the only word they do |
-| When a word matches | The same stem in one of the languages, or a word that begins with it. ё is е. A part of a file name, a link or a mail address is a word |
+| When a word matches | The same stem in one of the languages, or a word that begins with it. ё is е. A part of a file name, a link or a mail address is a word: `compose` finds `docker-compose.yml`. A part of one written together is not: `controller` does not find `KilnController` |
 | What is shown | Records with the most telling words. A rare word counts for more than one that many records have. Less than half of the best, or less than two fifths of everything, is left out |
 | Order | A word in the title or another name of a page counts three times, one in the summary twice |
 | Quotes and minus | A page or task must say a `"phrase"` exactly, and must not have a `-word` |
