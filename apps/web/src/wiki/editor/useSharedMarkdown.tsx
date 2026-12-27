@@ -369,8 +369,8 @@ export function useSharedMarkdown<Row>(options: Options<Row>) {
         if (markdown === null) return;
         const mine = pending(markdown);
         const old = waiting.current?.row ?? base.current;
-        if (mine !== undefined && largePage(doc))
-          copy.current?.flush({
+        if (copy.current && mine !== undefined && largePage(doc))
+          copy.current.flush({
             base: waiting.current?.source ?? text(old),
             mine,
           });
@@ -420,9 +420,12 @@ export function useSharedMarkdown<Row>(options: Options<Row>) {
           }
           // Newer keys already scheduled their own snapshot. Avoid another
           // expensive writeBack in the middle of typing on a large page.
-          if (doc === latestDoc.current || !largePage(latestDoc.current)) {
-            if (copy.current && !copy.current.flush()) setRestored(false);
-          }
+          if (
+            copy.current &&
+            (doc === latestDoc.current || !largePage(latestDoc.current)) &&
+            !copy.current.flush()
+          )
+            setRestored(false);
           if (!blocked.current) setStatus("saved");
         }
       } while (again.current);
