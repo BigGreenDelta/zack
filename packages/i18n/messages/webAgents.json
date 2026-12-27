@@ -1,4 +1,28 @@
 {
+  "webAgents.signIns": {
+    "en": "Sign-ins",
+    "de": "Anmeldungen"
+  },
+  "webAgents.noSignIns": {
+    "en": "No sign-ins yet. Copy the prompt above to connect this agent.",
+    "de": "Noch keine Anmeldung. Kopier oben den Prompt, um diesen Agent zu verbinden."
+  },
+  "webAgents.noOtherSignIns": {
+    "en": "No sign-ins yet. The agent’s owner can connect it with the prompt above.",
+    "de": "Noch keine Anmeldung. Wer den Agent besitzt, kann ihn mit dem Prompt oben verbinden."
+  },
+  "webAgents.lost": {
+    "en": "Lost",
+    "de": "Getrennt"
+  },
+  "webAgents.never": {
+    "en": "Never",
+    "de": "Nie"
+  },
+  "webAgents.customAccess": {
+    "en": "Custom",
+    "de": "Eigene"
+  },
   "webAgents.openDrafts": {
     "en": "Open drafts",
     "de": "Offene Entwürfe"

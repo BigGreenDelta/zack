@@ -30,6 +30,7 @@ import { AgentDraftLimit } from "./AgentDraftLimit";
 import { AgentProfile } from "./AgentProfile";
 import { PersonalChores } from "./ChoreActivity";
 import { ChoreSwitch } from "./ChoreSwitch";
+import { Connections, DisconnectAll } from "./Connections";
 import { allAgentsQuery } from "./queries";
 import { Tokens } from "./Tokens";
 import { WorkerDelivery } from "./Workers";
@@ -43,6 +44,7 @@ export function AgentList({ requested }: { requested: boolean }) {
   const me = useMe();
   const { byId } = useActors();
   const agents = useQuery(allAgentsQuery).data ?? [];
+  const { data: connections } = useQuery(opQuery("connection.list", {}));
   const client = useQueryClient();
   const [editing, setEditing] = useState<Actor | null>(null);
   const update = async (
@@ -187,6 +189,12 @@ export function AgentList({ requested }: { requested: boolean }) {
                 ]}
               />
             </header>
+            {connections && (
+              <Connections
+                rows={connections.filter((row) => row.agent === agent.handle)}
+                own={agent.ownerId === me.id}
+              />
+            )}
             <AgentProjects agent={agent.handle} />
             {agent.ownerId === me.id && <ChoreSwitch id={agent.id} />}
             {!agent.disabledAt && me.kind === "human" && (
@@ -209,6 +217,11 @@ export function AgentList({ requested }: { requested: boolean }) {
           </article>
         );
       })}
+      <DisconnectAll
+        count={
+          connections?.filter((row) => row.owner === me.handle).length ?? 0
+        }
+      />
       <PersonalChores />
       {adding ? (
         <AgentForm onDone={doneAdding} />
@@ -287,6 +300,8 @@ function AgentForm({ agent, onDone }: { agent?: Actor; onDone: () => void }) {
         });
       await client.invalidateQueries({ queryKey: opKey("actor.list") });
       await client.invalidateQueries({ queryKey: opKey("ai.chores") });
+      if (agent)
+        await client.invalidateQueries({ queryKey: opKey("connection.list") });
       onDone();
     } catch (failure) {
       setError(errorText(failure));

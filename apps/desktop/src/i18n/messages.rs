@@ -13425,6 +13425,8 @@ pub fn web_agents_create_agent_in(l: Lang) -> &'static str { match l { Lang::En 
 pub fn web_agents_create_agent() -> &'static str { web_agents_create_agent_in(lang()) }
 pub fn web_agents_create_token_in(l: Lang) -> &'static str { match l { Lang::En => "Create token", Lang::De => "Token anlegen" } }
 pub fn web_agents_create_token() -> &'static str { web_agents_create_token_in(lang()) }
+pub fn web_agents_custom_access_in(l: Lang) -> &'static str { match l { Lang::En => "Custom", Lang::De => "Eigene" } }
+pub fn web_agents_custom_access() -> &'static str { web_agents_custom_access_in(lang()) }
 pub fn web_agents_default_agent_in(l: Lang) -> &'static str { match l { Lang::En => "Default agent", Lang::De => "Standard-Agent" } }
 pub fn web_agents_default_agent() -> &'static str { web_agents_default_agent_in(lang()) }
 pub fn web_agents_default_for_agent_tasks_in(l: Lang) -> &'static str { match l { Lang::En => "Default for agent tasks", Lang::De => "Standard für Agent-Aufgaben" } }
@@ -13495,6 +13497,8 @@ pub fn web_agents_last_online<T0: std::fmt::Display>(v_time: T0) -> String { web
 #[allow(unused_variables)]
 pub fn web_agents_last_used_in<T0: std::fmt::Display>(l: Lang, v_when: T0) -> String { match l { Lang::En => ["last used ".to_string(), v_when.to_string()].concat(), Lang::De => ["zuletzt ".to_string(), v_when.to_string()].concat() } }
 pub fn web_agents_last_used<T0: std::fmt::Display>(v_when: T0) -> String { web_agents_last_used_in(lang(), v_when) }
+pub fn web_agents_lost_in(l: Lang) -> &'static str { match l { Lang::En => "Lost", Lang::De => "Getrennt" } }
+pub fn web_agents_lost() -> &'static str { web_agents_lost_in(lang()) }
 pub fn web_agents_machines_in(l: Lang) -> &'static str { match l { Lang::En => "Machines for agent tasks", Lang::De => "Rechner für Agent-Aufgaben" } }
 pub fn web_agents_machines() -> &'static str { web_agents_machines_in(lang()) }
 pub fn web_agents_manual_connect_in(l: Lang) -> &'static str { match l { Lang::En => "Connect manually", Lang::De => "Von Hand verbinden" } }
@@ -13521,6 +13525,8 @@ pub fn web_agents_name_in(l: Lang) -> &'static str { match l { Lang::En => "Name
 pub fn web_agents_name() -> &'static str { web_agents_name_in(lang()) }
 pub fn web_agents_name_example_in(l: Lang) -> &'static str { match l { Lang::En => "Claude Code on the laptop", Lang::De => "Claude Code auf dem Laptop" } }
 pub fn web_agents_name_example() -> &'static str { web_agents_name_example_in(lang()) }
+pub fn web_agents_never_in(l: Lang) -> &'static str { match l { Lang::En => "Never", Lang::De => "Nie" } }
+pub fn web_agents_never() -> &'static str { web_agents_never_in(lang()) }
 pub fn web_agents_never_used_in(l: Lang) -> &'static str { match l { Lang::En => "never used", Lang::De => "noch nie benutzt" } }
 pub fn web_agents_never_used() -> &'static str { web_agents_never_used_in(lang()) }
 pub fn web_agents_no_activity_in(l: Lang) -> &'static str { match l { Lang::En => "Agent activity appears here when an agent starts working.", Lang::De => "Noch nichts. Sobald ein Agent arbeitet, steht es hier." } }
@@ -13540,8 +13546,12 @@ pub fn web_agents_no_machine_in<T0: std::fmt::Display>(l: Lang, v_link: T0) -> S
 pub fn web_agents_no_machine<T0: std::fmt::Display>(v_link: T0) -> String { web_agents_no_machine_in(lang(), v_link) }
 pub fn web_agents_no_machine_online_in(l: Lang) -> &'static str { match l { Lang::En => "No machine is online. Set a default in Agents.", Lang::De => "Kein Rechner online. Lege unter Agents einen Standard fest." } }
 pub fn web_agents_no_machine_online() -> &'static str { web_agents_no_machine_online_in(lang()) }
+pub fn web_agents_no_other_sign_ins_in(l: Lang) -> &'static str { match l { Lang::En => "No sign-ins yet. The agent’s owner can connect it with the prompt above.", Lang::De => "Noch keine Anmeldung. Wer den Agent besitzt, kann ihn mit dem Prompt oben verbinden." } }
+pub fn web_agents_no_other_sign_ins() -> &'static str { web_agents_no_other_sign_ins_in(lang()) }
 pub fn web_agents_no_owner_in(l: Lang) -> &'static str { match l { Lang::En => "no owner", Lang::De => "ohne Besitzer" } }
 pub fn web_agents_no_owner() -> &'static str { web_agents_no_owner_in(lang()) }
+pub fn web_agents_no_sign_ins_in(l: Lang) -> &'static str { match l { Lang::En => "No sign-ins yet. Copy the prompt above to connect this agent.", Lang::De => "Noch keine Anmeldung. Kopier oben den Prompt, um diesen Agent zu verbinden." } }
+pub fn web_agents_no_sign_ins() -> &'static str { web_agents_no_sign_ins_in(lang()) }
 pub fn web_agents_not_used_yet_in(l: Lang) -> &'static str { match l { Lang::En => "not used yet", Lang::De => "noch nicht benutzt" } }
 pub fn web_agents_not_used_yet() -> &'static str { web_agents_not_used_yet_in(lang()) }
 pub fn web_agents_nothing_yet_in(l: Lang) -> &'static str { match l { Lang::En => "Nothing yet.", Lang::De => "Noch nichts." } }
@@ -13636,6 +13646,8 @@ pub fn web_agents_settings_tokens_in(l: Lang) -> &'static str { match l { Lang::
 pub fn web_agents_settings_tokens() -> &'static str { web_agents_settings_tokens_in(lang()) }
 pub fn web_agents_should_agent_do_this_in(l: Lang) -> &'static str { match l { Lang::En => "Should an agent take this on?", Lang::De => "Soll es ein Agent lösen?" } }
 pub fn web_agents_should_agent_do_this() -> &'static str { web_agents_should_agent_do_this_in(lang()) }
+pub fn web_agents_sign_ins_in(l: Lang) -> &'static str { match l { Lang::En => "Sign-ins", Lang::De => "Anmeldungen" } }
+pub fn web_agents_sign_ins() -> &'static str { web_agents_sign_ins_in(lang()) }
 pub fn web_agents_skill_update_failed_in(l: Lang) -> &'static str { match l { Lang::En => "Skill update failed.", Lang::De => "Skill-Update fehlgeschlagen." } }
 pub fn web_agents_skill_update_failed() -> &'static str { web_agents_skill_update_failed_in(lang()) }
 pub fn web_agents_slack_channel_in(l: Lang) -> &'static str { match l { Lang::En => "Slack channel ID", Lang::De => "Slack-Kanal-ID" } }
