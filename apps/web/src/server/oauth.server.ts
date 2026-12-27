@@ -7,6 +7,7 @@ import {
 } from "better-auth/oauth2";
 import { and, eq, gt, isNotNull, isNull, or, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
+import { connectionCli } from "../../../../packages/core/src/db/schema-ours";
 import {
   connectionClaim,
   familyClaim,
@@ -81,8 +82,17 @@ export async function oauthActor(
   const db = transaction ?? (await getRuntime()).db;
   const owner = alias(s.actor, "owner");
   const [row] = await db
-    .select({ connection: s.agentConnection, agent: s.actor, owner })
+    .select({
+      connection: s.agentConnection,
+      agent: s.actor,
+      owner,
+      version: connectionCli.version,
+    })
     .from(s.agentConnection)
+    .leftJoin(
+      connectionCli,
+      eq(connectionCli.connectionId, s.agentConnection.id),
+    )
     .innerJoin(s.actor, eq(s.actor.id, s.agentConnection.agentId))
     .innerJoin(owner, eq(owner.id, s.agentConnection.ownerId))
     .where(
@@ -121,6 +131,22 @@ export async function oauthActor(
     if (!family) return null;
   }
   if (transaction && claims.exp * 1000 <= Date.now()) return null;
+  const version = request.headers.get("x-zack-cli-version");
+  if (
+    touch &&
+    version &&
+    version !== row.version &&
+    version !== "unknown" &&
+    version.length <= 80
+  )
+    await db
+      .insert(connectionCli)
+      .values({ connectionId, version })
+      .onConflictDoUpdate({
+        target: connectionCli.connectionId,
+        set: { version },
+        setWhere: sql`${connectionCli.version} <> ${version}`,
+      });
   const last = row.connection.lastUsedAt
     ? Date.parse(row.connection.lastUsedAt)
     : 0;

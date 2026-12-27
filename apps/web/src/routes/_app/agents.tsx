@@ -5,7 +5,6 @@ import { AgentList } from "../../agents/AgentList";
 import { AgentSettings } from "../../agents/AgentSettings";
 import { Autonomy } from "../../agents/Autonomy";
 import { RecentAgentWork } from "../../agents/Connect";
-import { Connections } from "../../agents/Connections";
 import { PromptHero } from "../../agents/PromptHero";
 import { allAgentsQuery, promptQuery, tokensQuery } from "../../agents/queries";
 import { TeamTabs } from "../../classic/TeamTabs";
@@ -79,7 +78,6 @@ function Agents() {
           title={t("webAgents.yourAgents")}
           hint={t("webAgents.yourAgentsHint")}
         >
-          <Connections />
           <Autonomy />
           <AgentList requested={neu === true} />
           <Fold summary={t("webAgents.recentAgents")}>

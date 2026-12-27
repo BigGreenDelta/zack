@@ -1146,7 +1146,11 @@ export function Palette({ close }: { close: () => void }) {
           category: "result",
           icon: <IconSettings size={14} />,
           hint: item.sectionTitle,
-          onSelect: run(() => openSettingsAt(item.section, item.id)),
+          onSelect: run(() =>
+            item.section === "agents"
+              ? void navigate({ to: "/agents", hash: item.id })
+              : openSettingsAt(item.section, item.id),
+          ),
         });
 
     // 10. Server search hits (only when query is non-empty)
