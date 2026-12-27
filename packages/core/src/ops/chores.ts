@@ -5,6 +5,7 @@ import { z } from "zod";
 import { scopesFor } from "../access.ts";
 import { asServer } from "../acl/identity.ts";
 import { inPerson } from "../acl/rights.ts";
+import { retryFiling } from "../chores/filing.ts";
 import { returnUnpicked } from "../chores/queue.ts";
 import { retryWiki } from "../chores/retry.ts";
 import { appendScope, requestedScope } from "../chores/scope.ts";
@@ -36,14 +37,20 @@ async function candidate(ctx: RunContext, agent: string) {
   );
 }
 
-async function setSwitch(ctx: RunContext, agentId: string, enabled: boolean) {
-  const values = { agentId, enabled };
-  await ctx.db
+async function setSwitch(
+  ctx: RunContext,
+  agentId: string,
+  enabled: boolean,
+  atOnce?: number,
+) {
+  const values = { enabled, ...(atOnce && { atOnce }) };
+  const [row] = await ctx.db
     .insert(choreAgent)
-    .values(values)
-    .onConflictDoUpdate({ target: choreAgent.agentId, set: { enabled } });
+    .values({ agentId, ...values })
+    .onConflictDoUpdate({ target: choreAgent.agentId, set: values })
+    .returning({ enabled: choreAgent.enabled, atOnce: choreAgent.atOnce });
   if (!enabled) await returnUnpicked(ctx.db, ctx.now, agentId);
-  return { enabled };
+  return row;
 }
 const show = defineOp({
   name: "ai.chores",
@@ -61,9 +68,13 @@ const retry = defineOp({
   name: "ai.chore_retry",
   mcp: "code-only",
   kind: "write",
-  summary: "Queue a failed wiki check again using the current pages.",
+  summary:
+    "Queue a failed wiki check again using the current pages, or go on filing my source.",
   input: z.strictObject({ id: z.uuid() }),
   async handler(ctx, { id }) {
+    member(ctx);
+    if (await asServer(ctx.db, () => retryFiling(ctx, id)))
+      return { queued: true };
     ownerInApp(ctx);
     return { queued: await asServer(ctx.db, () => retryWiki(ctx, id)) };
   },
@@ -73,15 +84,26 @@ const toggle = defineOp({
   name: "ai.chore_switch",
   mcp: "code-only",
   kind: "write",
-  summary: "Let one of my agents do shared background work, or stop it.",
-  input: z.strictObject({ agent: actorRef, enabled: z.boolean() }),
-  async handler(ctx, { agent, enabled }) {
+  summary:
+    "Let one of my agents do shared background work, or stop it. Sets how many chores it runs at once.",
+  input: z.strictObject({
+    agent: actorRef,
+    enabled: z.boolean(),
+    atOnce: z
+      .number()
+      .int()
+      .min(1)
+      .max(8)
+      .optional()
+      .describe("Chores at the same time. Starts at 1."),
+  }),
+  async handler(ctx, { agent, enabled, atOnce }) {
     member(ctx);
     return asServer(ctx.db, async () => {
       const who = await candidate(ctx, agent);
       if (who.personId !== ctx.actor.id)
         forbidden("Only the agent's own person can change this switch.");
-      return setSwitch(ctx, who.id, enabled);
+      return setSwitch(ctx, who.id, enabled, atOnce);
     });
   },
 });

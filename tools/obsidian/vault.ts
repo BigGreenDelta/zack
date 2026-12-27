@@ -113,6 +113,39 @@ export async function readVault(root: string): Promise<Vault> {
   return vault;
 }
 
+/**
+ * Takes notes, files and folders out of what was read. A name that ends in
+ * `/` is a folder with all in it; `keep` wins over `skip`. A name that fits
+ * nothing is a mistake, and a page would stay or go that should not.
+ */
+export function leaveOut(vault: Vault, skip: string[], keep: string[]) {
+  const fits = (name: string, path: string) =>
+    name.endsWith("/") ? path.startsWith(name) : path === name;
+  const paths = [
+    ...vault.notes.keys(),
+    ...vault.files.keys(),
+    ...vault.folders.map((path) => `${path}/`),
+  ];
+  for (const name of new Set([...skip, ...keep]))
+    if (!paths.some((path) => fits(name, path)))
+      throw new Error(
+        `"${name}" is no note, file or folder of the vault. A folder's name ends with "/".`,
+      );
+  const out = (path: string) =>
+    skip.some((name) => fits(name, path)) &&
+    !keep.some((name) => fits(name, path));
+  const notes = new Map([...vault.notes].filter(([path]) => out(path)));
+  const files = [...vault.files.keys()].filter(out);
+  for (const path of notes.keys()) vault.notes.delete(path);
+  for (const path of files) vault.files.delete(path);
+  const left = [...vault.notes.keys(), ...vault.files.keys()];
+  vault.folders = vault.folders.filter(
+    (folder) =>
+      !out(`${folder}/`) || left.some((path) => path.startsWith(`${folder}/`)),
+  );
+  return { notes, files };
+}
+
 /** Not `svg`: Zack sends every file as plain bytes, and browsers draw no SVG from that. */
 const image = /\.(?:png|jpe?g|gif|webp|bmp|avif)$/i;
 export const isImage = (path: string) => image.test(path);

@@ -3,7 +3,7 @@
   "mail.signInSubject": "Вход в Zack",
   "mail.signInPreview": "Ссылка для входа или код {code}.",
   "mail.signInHeading": "Вход в Zack",
-  "mail.signInLede": "Ссылка действует пять минут, в том браузере, где ты её запрашиваешь.",
+  "mail.signInLede": "Ссылка действует пять минут, в том же браузере, откуда был запрос.",
   "mail.signInAction": "Войти",
   "mail.signInCodeLabel": "Или введи этот код",
   "mail.signInCodeHint": "Для приложения на компьютере или другого устройства.",

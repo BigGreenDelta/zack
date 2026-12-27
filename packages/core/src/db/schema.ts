@@ -381,7 +381,7 @@ export const workspaceSettings = pgTable(
   {
     id: uuid("id").default(workspaceSettingsId).primaryKey(),
     createdAt: created(),
-    /** `en`, `de`, or `auto` (what each person's browser asks for). */
+    /** `en`, `de`, `ru`, or `auto` (what each person's browser asks for). */
     defaultLanguage: text("default_language").notNull().default("en"),
   },
   (t) => [
@@ -391,7 +391,7 @@ export const workspaceSettings = pgTable(
     ),
     check(
       "workspace_settings_language",
-      sql`${t.defaultLanguage} in ('en', 'de', 'auto')`,
+      sql`${t.defaultLanguage} in ('en', 'de', 'ru', 'auto')`,
     ),
   ],
 );
@@ -445,6 +445,8 @@ export const actor = pgTable(
        * (default), only the owner's own agents, or nobody.
        */
       draftLimit?: number;
+      /** A person's choice: new wiki pages by their agents need no approval. */
+      newPages?: "publish";
       questions?: "workspace" | "own" | "approval";
     }>(),
     hourlyRateCents: integer("hourly_rate_cents"),

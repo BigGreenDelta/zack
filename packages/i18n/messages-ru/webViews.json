@@ -44,9 +44,9 @@
   "webViews.sortByColumn": "Сортировать по столбцу",
   "webViews.sort": "Сортировка",
   "webViews.blockedSuffix": " · заблокировано",
-  "webViews.trashEmptyHint": "Сюда попадают отклонённые и просроченные задачи. Их можно вернуть одним нажатием.",
+  "webViews.trashEmptyHint": "Сюда попадают убранные задачи и те, у которых вышел срок хранения. Их можно восстановить одним нажатием.",
   "webViews.trashEmpty": "Корзина пуста.",
-  "webViews.restore": "Вернуть",
+  "webViews.restore": "Восстановить",
   "webViews.toToday": "На сегодня",
   "webViews.trashedAgo": "В корзине: {ago}",
   "webViews.trashed": "В корзине"

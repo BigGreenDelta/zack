@@ -538,6 +538,8 @@ export const choreAgent = pgTable("ours_chore_agent", {
   seenAt: time("seen_at"),
   connectionId: uuid("connection_id"),
   pauseUntil: time("pause_until"),
+  /** How many chores it runs at the same time (ai.chore_switch). */
+  atOnce: integer("at_once").notNull().default(1),
 });
 
 /** A null project covers the workspace. A deleted scope never becomes wider. */
@@ -593,16 +595,19 @@ export const chore = pgTable(
     attempts: integer("attempts").notNull().default(0),
     retried: boolean("retried").notNull().default(false),
     reason: text("reason", {
-      enum: ["format", "program", "timeout", "changed", "access"],
+      enum: ["format", "program", "timeout", "changed", "access", "cap"],
     }),
+    urgent: boolean("urgent").notNull().default(false),
     retryOf: uuid("retry_of"),
     finishedAt: time("finished_at"),
     answer: jsonb("answer"),
   },
   (t) => [
-    uniqueIndex("ours_chore_one_lease")
-      .on(t.agentId)
-      .where(sql`${t.state} = 'leased'`),
+    index("ours_chore_leases").on(t.agentId).where(sql`${t.state} = 'leased'`),
+    // A source is filed once, whatever became of the chore.
+    uniqueIndex("ours_chore_one_source")
+      .on(sql`(${t.subject}->>'source')`)
+      .where(sql`${t.subject}->>'kind' = 'file'`),
     index("ours_chore_state").on(t.state, t.createdAt),
   ],
 );

@@ -14,7 +14,7 @@ import { type Db, writeTransaction } from "../db/index.ts";
 import * as s from "../db/schema.ts";
 import { Audit } from "../events.ts";
 import { getFile } from "../files.ts";
-import { resolvedWorkspaceLanguage } from "../language.ts";
+import { languageOfActor, resolvedWorkspaceLanguage } from "../language.ts";
 import { type VoiceFailure, voiceFailureText } from "../voice-failure.ts";
 import type { OpContext } from "./define.ts";
 import { checkText } from "./fields.ts";
@@ -24,6 +24,11 @@ export const transcriberFor = (ctx: OpContext) =>
   ctx.transcriber === undefined
     ? createTranscriber(process.env)
     : ctx.transcriber;
+
+/** The language of whoever recorded it, which is the likely one of the speech. */
+export const speakerLanguage = async (ctx: OpContext, actorId: string) =>
+  (actorId === ctx.actor.id && ctx.readerLanguage) ||
+  (await languageOfActor(ctx.db, actorId));
 
 export const transcriptionUnavailable = t(
   "de",
@@ -129,7 +134,8 @@ export async function processVoice(ctx: OpContext, source: Source) {
     }
     try {
       const file = await getFile(ctx, source.voiceFileId ?? "");
-      text = (await provider.transcribe(file)).trim();
+      const speaker = await speakerLanguage(ctx, source.createdBy);
+      text = (await provider.transcribe(file, speaker)).trim();
       if (!text) throw new Error("Empty transcript.");
     } catch {
       const reason = "transcription_failed";

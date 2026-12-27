@@ -299,6 +299,22 @@
     "en": "Approval for everything",
     "de": "Alles mit Freigabe"
   },
+  "webAgents.newPages": {
+    "en": "New wiki pages by your agents",
+    "de": "Neue Wiki-Seiten deiner Agents"
+  },
+  "webAgents.newPagesDraft": {
+    "en": "Wait for my approval",
+    "de": "Warten auf meine Freigabe"
+  },
+  "webAgents.newPagesPublish": {
+    "en": "Published at once",
+    "de": "Sofort veröffentlicht"
+  },
+  "webAgents.newPagesHint": {
+    "en": "A page published at once is listed under “Noted” in your Inbox, where you can undo it. Playbooks, imports and pages that already wait still need your approval.",
+    "de": "Eine sofort veröffentlichte Seite steht in deiner Inbox unter „Notiert“ und lässt sich dort zurücknehmen. Playbooks, Importe und schon wartende Seiten brauchen weiter deine Freigabe."
+  },
   "webAgents.whatCanAgentsDo": {
     "en": "What can your agents do on their own?",
     "de": "Was dürfen deine Agents selbst tun?"
@@ -806,6 +822,18 @@
   "webAgents.choreHelp": {
     "en": "Let the owner choose this agent for shared wiki checks on your computer.",
     "de": "Der Inhaber kann diesen Agent für gemeinsame Wiki-Prüfungen auf deinem Rechner auswählen."
+  },
+  "webAgents.choreAtOnce": {
+    "en": "Chores at the same time",
+    "de": "Aufgaben gleichzeitig"
+  },
+  "webAgents.choreUrgent": {
+    "en": "Urgent",
+    "de": "Dringend"
+  },
+  "webAgents.choreCap": {
+    "en": "Today’s limit for new pages is reached. The rest follows tomorrow",
+    "de": "Das heutige Limit für neue Seiten ist erreicht. Der Rest folgt morgen"
   },
   "webAgents.choreOffline": {
     "en": "The listener is not running. This agent can’t do chores until zack line runs on its computer.",

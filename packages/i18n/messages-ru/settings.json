@@ -21,7 +21,7 @@
   "settings.handle": "Ник",
   "settings.reclaimHandle": "Сообщения для @{handle} теперь будут приходить тебе, а не твоему агенту.",
   "settings.handleHint": "По нему тебя упоминают и назначают тебе задачи, агенты тоже.",
-  "settings.saving": "Сохранение …",
+  "settings.saving": "Сохранение…",
   "settings.save": "Сохранить",
   "settings.signedInAs": "Вход выполнен: @{handle}",
   "settings.signOut": "Выйти",

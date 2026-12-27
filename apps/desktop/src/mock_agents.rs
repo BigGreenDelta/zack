@@ -224,6 +224,9 @@ impl Mock {
                     person.autonomy_preset = Some(preset.into());
                 }
             }
+            AgentsEdit::NewPages(mode) => {
+                self.data.me.capability_profile.get_or_insert_with(Default::default).new_pages = Some(mode.into());
+            }
             AgentsEdit::ActionPolicy { agent, kind, mode } => {
                 let actor = self.data.actors.iter_mut().find(|row| row.handle == agent && row.owner_id.as_deref() == Some(self.data.me.id.as_str()))
                     .ok_or_else(|| ApiError::local(messages::desktop_mock_agents_owned_agent_not_found()))?;

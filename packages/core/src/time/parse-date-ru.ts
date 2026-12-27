@@ -263,10 +263,13 @@ const wholeMonth = new RegExp(
   `^\\s*(?:в\\s+)?(${month})(?:\\s+(20\\d{2}))?\\s*$`,
   "iu",
 );
-/** "31.12" without the last dot, which only a Russian reader means as a day. */
-const shortDate = compile(
-  "(?:(?:в|на|к|до)\\s+)?([0-3]?\\d)\\.(0[1-9]|1[0-2])",
-);
+/**
+ * "31.12" without the last dot, which only a Russian reader means as a day.
+ * Only as the whole text, with a time at most: in a sentence it is just as
+ * often a version or a price ("до 18.02").
+ */
+const shortDate =
+  /^\s*((?:(?:в|на|к|до)\s+)?([0-3]?\d)\.(0[1-9]|1[0-2]))(?:\s+(?:(?:в|к)\s+)?\d{1,2}:\d{2})?\s*$/iu;
 
 export type RussianDate = {
   text: string;
@@ -303,14 +306,11 @@ export function readRussianDate(
           english(match.slice(1)),
         );
   }
-  if (locale === "ru")
-    for (const match of text.matchAll(shortDate))
-      if (text[match.index + match[0].length] !== ".")
-        add(
-          match.index,
-          match.index + match[0].length,
-          `bis ${match[1]}.${match[2]}.`,
-        );
+  const short = locale === "ru" ? shortDate.exec(text) : null;
+  if (short) {
+    const start = text.search(/\S/u);
+    add(start, start + short[1].length, `bis ${short[2]}.${short[3]}.`);
+  }
   if (!pieces.length) return undefined;
   pieces.sort((a, b) => a.start - b.start);
 

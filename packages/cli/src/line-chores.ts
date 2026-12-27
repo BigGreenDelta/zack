@@ -19,6 +19,8 @@ type Chore = {
   prompt: string;
   schema: object;
   leaseSeconds: number;
+  /** Set by the server. An older one has no such limit and gets one at a time. */
+  atOnce?: number;
 };
 type Result =
   | { text: string }
@@ -251,8 +253,32 @@ export async function runChores(
     await post(`${path}/failed`, { reason: "program" });
   }
 
+  const running = new Set<Promise<void>>();
+  let atOnce = 1;
+  async function run(job: Chore, saved: Credentials) {
+    try {
+      await work(job);
+    } catch {
+      // No server or child output in the log. An unreported lease expires.
+      await pause(10_000);
+    } finally {
+      // The keyring reader stops with the listener. Use this poll's login
+      // and a fresh signal for a bounded, best-effort return of its lease.
+      if (signal.aborted)
+        await post(
+          `${encodeURIComponent(job.id)}/failed`,
+          { reason: "stopped" },
+          { stop: AbortSignal.timeout(3000), saved },
+        ).catch(() => undefined);
+    }
+  }
+
   while (!signal.aborted) {
     try {
+      if (running.size >= atOnce) {
+        await Promise.race(running);
+        continue;
+      }
       if (waiting()) {
         await pause(100);
         continue;
@@ -273,22 +299,14 @@ export async function runChores(
       const job = await next.json();
       if (job.idle) await pause(job.again * 1000);
       else {
-        try {
-          await work(job);
-        } finally {
-          // The keyring reader stops with the listener. Use this poll's login
-          // and a fresh signal for a bounded, best-effort return of its lease.
-          if (signal.aborted)
-            await post(
-              `${encodeURIComponent(job.id)}/failed`,
-              { reason: "stopped" },
-              { stop: AbortSignal.timeout(3000), saved: auth },
-            );
-        }
+        atOnce = job.atOnce ?? 1;
+        const task = run(job, auth).finally(() => running.delete(task));
+        running.add(task);
       }
     } catch {
       // No server or child output in the log. An unreported lease expires.
       await pause(10_000);
     }
   }
+  await Promise.all(running);
 }

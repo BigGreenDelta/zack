@@ -11,6 +11,7 @@ const help = `Copy an Obsidian vault into Zack's wiki, refresh it, and bring it 
   bun tools/obsidian/main.ts import <folder> [--page <slug>] [--project <slug>] [--parent <slug>]
                                     [--dry-run] [--report <file>] [--overwrite <note>]...
                                     [--allow-archive] [--final]
+                                    [--skip <note or folder/>]... [--keep <note or folder/>]...
   bun tools/obsidian/main.ts export <page> <folder>
   bun tools/obsidian/main.ts compare <folder> <folder>
 
@@ -19,7 +20,10 @@ the folder only; with them it also shows what a refresh would change.
 --report writes the note names to a file and prints numbers only.
 --overwrite replaces a page someone changed in Zack; "all" for every one.
 --allow-archive goes on when the folder has no notes, or many of them are gone.
---final makes ordinary pages of them, which no later import touches.`;
+--final makes ordinary pages of them, which no later import touches. What the
+notes' properties say is then a section "Details" at the end of each page.
+--skip leaves a note, a file or a "folder/" out and archives its pages;
+--keep brings something in it along all the same.`;
 
 async function main() {
   const { values, positionals } = parseArgs({
@@ -33,6 +37,8 @@ async function main() {
       "dry-run": { type: "boolean" },
       "allow-archive": { type: "boolean" },
       final: { type: "boolean" },
+      skip: { type: "string", multiple: true },
+      keep: { type: "string", multiple: true },
       help: { type: "boolean", short: "h" },
     },
   });
@@ -57,6 +63,8 @@ async function main() {
       overwrite: values.overwrite,
       allowArchive: values["allow-archive"],
       final: values.final,
+      skip: values.skip,
+      keep: values.keep,
     });
     console.log(reportNumbers(report));
     if (values.report)

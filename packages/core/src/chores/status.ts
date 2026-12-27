@@ -17,12 +17,13 @@ export async function candidates(ctx: RunContext) {
     seenAt: string | null;
     online: boolean;
     pauseUntil: string | null;
+    atOnce: number;
     writable: boolean;
     readOnlyConnections: string[];
   }>(
     await ctx.db.execute(sql`
     select a.id,a.handle agent,a.name,p.handle person,p.id "personId",
-      coalesce(c.enabled,false) enabled,c.seen_at "seenAt",c.pause_until "pauseUntil",
+      coalesce(c.enabled,false) enabled,c.seen_at "seenAt",c.pause_until "pauseUntil",coalesce(c.at_once,1) "atOnce",
       coalesce(${online(ctx.now)},false) online,
       array(select k.id::text from agent_connection k where k.agent_id=a.id and k.owner_id=p.id
         and k.revoked_at is null and k.issued_at is not null and k.scopes=array['zack:read']::text[]
@@ -151,14 +152,19 @@ export async function dashboard(ctx: RunContext) {
     retried: boolean;
     retryId: string | null;
     agent: string | null;
+    urgent: boolean;
+    source: { id: string; title: string } | null;
     createdAt: string;
     finishedAt: string | null;
   }>(
     await db.execute(sql`
     select c.job,c.state,c.reason,c.attempts,(c.retried or c.retry_of is not null or c.attempts>1) retried,
-      case when ${owner} and ${retryable} then c.id end "retryId",
-      a.handle agent,c.created_at "createdAt",c.finished_at "finishedAt"
+      case when (${owner} and ${retryable}) or (c.state='failed' and c.subject->>'kind'='file') then c.id end "retryId",
+      a.handle agent,c.urgent,
+      case when f.id is not null then json_build_object('id',f.id,'title',f.title) end source,
+      c.created_at "createdAt",c.finished_at "finishedAt"
       from ours_chore c left join actor a on a.id=c.agent_id
+      left join source f on c.subject->>'kind'='file' and f.id::text=c.subject->>'source'
       where ((${owner} and c.subject->>'kind'='wiki') or c.subject->>'person'=${ctx.actor.id})
       and (c.finished_at is null or c.finished_at>=date_trunc('week',${ctx.now.toISOString()}::timestamptz,${ctx.tz ?? process.env.ZACK_TZ ?? "Europe/Berlin"}))
       order by c.created_at desc`),

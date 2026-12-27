@@ -77,6 +77,12 @@ export async function whoPicksUp(ctx: RunContext, actorId: string) {
   return { person, agent, handle: agent?.handle ?? person.handle };
 }
 
+/** An import or a fact that was not taken back names the source. */
+export const cited = sql`exists (select 1 from ${s.docEntry}
+  where ${s.docEntry.createdAt} >= ${s.source.createdAt}
+    and ${s.docEntry.reviewState} in ('accepted', 'pending')
+    and strpos(concat_ws(' ', ${s.docEntry.source}, ${s.docEntry.sourceRef}), ${s.source.id}::text) > 0)`;
+
 /** Older leftovers are history: nobody wants last month read now. */
 const leftoverDays = 14;
 
@@ -93,10 +99,6 @@ export async function leftUndone(
   areas: AreaState,
 ) {
   const since = new Date(+ctx.now - leftoverDays * 86_400_000).toISOString();
-  const cited = sql`exists (select 1 from ${s.docEntry}
-    where ${s.docEntry.createdAt} >= ${s.source.createdAt}
-      and ${s.docEntry.reviewState} in ('accepted', 'pending')
-      and strpos(concat_ws(' ', ${s.docEntry.source}, ${s.docEntry.sourceRef}), ${s.source.id}::text) > 0)`;
   const filed = areas.wiki
     ? cited
     : sql`(${cited} or exists (select 1 from ${s.timelineEntry}

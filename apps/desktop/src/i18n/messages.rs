@@ -11145,6 +11145,8 @@ pub fn server_ai_job_memory_stand_in(l: Lang) -> &'static str { match l { Lang::
 pub fn server_ai_job_memory_stand() -> &'static str { server_ai_job_memory_stand_in(lang()) }
 pub fn server_ai_job_source_extract_in(l: Lang) -> &'static str { match l { Lang::En => "Transcripts and threads to proposals", Lang::De => "Transkripte und Threads zu Vorschlägen" } }
 pub fn server_ai_job_source_extract() -> &'static str { server_ai_job_source_extract_in(lang()) }
+pub fn server_ai_job_source_file_in(l: Lang) -> &'static str { match l { Lang::En => "Wiki: file saved conversations", Lang::De => "Wiki: gespeicherte Gespräche einsortieren" } }
+pub fn server_ai_job_source_file() -> &'static str { server_ai_job_source_file_in(lang()) }
 pub fn server_ai_job_source_voice_in(l: Lang) -> &'static str { match l { Lang::En => "Voice memos to task text", Lang::De => "Sprachnotizen zu Aufgabentext" } }
 pub fn server_ai_job_source_voice() -> &'static str { server_ai_job_source_voice_in(lang()) }
 #[allow(unused_variables)]
@@ -11554,6 +11556,9 @@ pub fn server_inbox_digest_stand<T0: std::fmt::Display, T1: std::fmt::Display>(v
 pub fn server_inbox_digest_title_in(l: Lang, v_count: i64) -> String { match l { Lang::En => [{ if v_count.abs() == 1 { ["Memory: ".to_string(), int(l, v_count), " item for you".to_string()].concat() } else { ["Memory: ".to_string(), int(l, v_count), " items for you".to_string()].concat() } }].concat(), Lang::De => [{ if v_count.abs() == 1 { ["Gedächtnis: ".to_string(), int(l, v_count), " Punkt für dich".to_string()].concat() } else { ["Gedächtnis: ".to_string(), int(l, v_count), " Punkte für dich".to_string()].concat() } }].concat() } }
 pub fn server_inbox_digest_title(v_count: i64) -> String { server_inbox_digest_title_in(lang(), v_count) }
 #[allow(unused_variables)]
+pub fn server_inbox_doc_created_in<T0: std::fmt::Display, T1: std::fmt::Display>(l: Lang, v_handle: T0, v_title: T1) -> String { match l { Lang::En => ["@".to_string(), v_handle.to_string(), " published the new page “".to_string(), v_title.to_string(), "”".to_string()].concat(), Lang::De => ["@".to_string(), v_handle.to_string(), " hat die neue Seite „".to_string(), v_title.to_string(), "“ veröffentlicht".to_string()].concat() } }
+pub fn server_inbox_doc_created<T0: std::fmt::Display, T1: std::fmt::Display>(v_handle: T0, v_title: T1) -> String { server_inbox_doc_created_in(lang(), v_handle, v_title) }
+#[allow(unused_variables)]
 pub fn server_inbox_doc_edited_in<T0: std::fmt::Display, T1: std::fmt::Display>(l: Lang, v_handle: T0, v_title: T1) -> String { match l { Lang::En => ["@".to_string(), v_handle.to_string(), " edited “".to_string(), v_title.to_string(), "”".to_string()].concat(), Lang::De => ["@".to_string(), v_handle.to_string(), " hat „".to_string(), v_title.to_string(), "“ geändert".to_string()].concat() } }
 pub fn server_inbox_doc_edited<T0: std::fmt::Display, T1: std::fmt::Display>(v_handle: T0, v_title: T1) -> String { server_inbox_doc_edited_in(lang(), v_handle, v_title) }
 #[allow(unused_variables)]
@@ -11766,6 +11771,17 @@ pub fn server_inbox_runaway_cutoff_title_in<T0: std::fmt::Display>(l: Lang, v_ti
 pub fn server_inbox_runaway_cutoff_title<T0: std::fmt::Display>(v_time: T0) -> String { server_inbox_runaway_cutoff_title_in(lang(), v_time) }
 pub fn server_inbox_runaway_long_title_in(l: Lang) -> &'static str { match l { Lang::En => "Timer has been running a long time", Lang::De => "Timer läuft schon lange" } }
 pub fn server_inbox_runaway_long_title() -> &'static str { server_inbox_runaway_long_title_in(lang()) }
+pub fn server_inbox_secret_key_in(l: Lang) -> &'static str { match l { Lang::En => "private key", Lang::De => "privater Schlüssel" } }
+pub fn server_inbox_secret_key() -> &'static str { server_inbox_secret_key_in(lang()) }
+pub fn server_inbox_secret_other_in(l: Lang) -> &'static str { match l { Lang::En => "other secret", Lang::De => "anderes Geheimnis" } }
+pub fn server_inbox_secret_other() -> &'static str { server_inbox_secret_other_in(lang()) }
+pub fn server_inbox_secret_password_in(l: Lang) -> &'static str { match l { Lang::En => "password", Lang::De => "Passwort" } }
+pub fn server_inbox_secret_password() -> &'static str { server_inbox_secret_password_in(lang()) }
+pub fn server_inbox_secret_token_in(l: Lang) -> &'static str { match l { Lang::En => "access token", Lang::De => "Zugangstoken" } }
+pub fn server_inbox_secret_token() -> &'static str { server_inbox_secret_token_in(lang()) }
+#[allow(unused_variables)]
+pub fn server_inbox_source_secrets_in<T0: std::fmt::Display, T1: std::fmt::Display, T2: std::fmt::Display>(l: Lang, v_kinds: T0, v_source: T1, v_title: T2) -> String { match l { Lang::En => ["Change these: ".to_string(), v_kinds.to_string(), ". Readable in “".to_string(), v_title.to_string(), "” until now, removed there (".to_string(), v_source.to_string(), ").".to_string()].concat(), Lang::De => ["Bitte ändern: ".to_string(), v_kinds.to_string(), ". Stand bis jetzt lesbar in „".to_string(), v_title.to_string(), "“, dort entfernt (".to_string(), v_source.to_string(), ").".to_string()].concat() } }
+pub fn server_inbox_source_secrets<T0: std::fmt::Display, T1: std::fmt::Display, T2: std::fmt::Display>(v_kinds: T0, v_source: T1, v_title: T2) -> String { server_inbox_source_secrets_in(lang(), v_kinds, v_source, v_title) }
 pub fn server_inbox_ssh_check_name_in(l: Lang) -> &'static str { match l { Lang::En => "check", Lang::De => "pruefung" } }
 pub fn server_inbox_ssh_check_name() -> &'static str { server_inbox_ssh_check_name_in(lang()) }
 pub fn server_inbox_ssh_fingerprint_check_in(l: Lang) -> &'static str { match l { Lang::En => "Compare the fingerprint over a second channel.", Lang::De => "Fingerabdruck über einen zweiten Kanal vergleichen." } }
@@ -13397,10 +13413,14 @@ pub fn web_agents_chore_all_added_in(l: Lang) -> &'static str { match l { Lang::
 pub fn web_agents_chore_all_added() -> &'static str { web_agents_chore_all_added_in(lang()) }
 pub fn web_agents_chore_allow_in(l: Lang) -> &'static str { match l { Lang::En => "Allow", Lang::De => "Erlauben" } }
 pub fn web_agents_chore_allow() -> &'static str { web_agents_chore_allow_in(lang()) }
+pub fn web_agents_chore_at_once_in(l: Lang) -> &'static str { match l { Lang::En => "Chores at the same time", Lang::De => "Aufgaben gleichzeitig" } }
+pub fn web_agents_chore_at_once() -> &'static str { web_agents_chore_at_once_in(lang()) }
 pub fn web_agents_chore_budget_in(l: Lang) -> &'static str { match l { Lang::En => "API budget and models", Lang::De => "API-Budget und Modelle" } }
 pub fn web_agents_chore_budget() -> &'static str { web_agents_chore_budget_in(lang()) }
 pub fn web_agents_chore_cancel_in(l: Lang) -> &'static str { match l { Lang::En => "Cancel request", Lang::De => "Anfrage zurückziehen" } }
 pub fn web_agents_chore_cancel() -> &'static str { web_agents_chore_cancel_in(lang()) }
+pub fn web_agents_chore_cap_in(l: Lang) -> &'static str { match l { Lang::En => "Today’s limit for new pages is reached. The rest follows tomorrow", Lang::De => "Das heutige Limit für neue Seiten ist erreicht. Der Rest folgt morgen" } }
+pub fn web_agents_chore_cap() -> &'static str { web_agents_chore_cap_in(lang()) }
 pub fn web_agents_chore_change_in(l: Lang) -> &'static str { match l { Lang::En => "Change scope", Lang::De => "Bereich ändern" } }
 pub fn web_agents_chore_change() -> &'static str { web_agents_chore_change_in(lang()) }
 pub fn web_agents_chore_changed_in(l: Lang) -> &'static str { match l { Lang::En => "No longer needed", Lang::De => "Nicht mehr nötig" } }
@@ -13512,6 +13532,8 @@ pub fn web_agents_chore_title() -> &'static str { web_agents_chore_title_in(lang
 #[allow(unused_variables)]
 pub fn web_agents_chore_tries_in<T0: std::fmt::Display>(l: Lang, v_count: T0) -> String { match l { Lang::En => [v_count.to_string(), " tries".to_string()].concat(), Lang::De => [v_count.to_string(), " Versuche".to_string()].concat() } }
 pub fn web_agents_chore_tries<T0: std::fmt::Display>(v_count: T0) -> String { web_agents_chore_tries_in(lang(), v_count) }
+pub fn web_agents_chore_urgent_in(l: Lang) -> &'static str { match l { Lang::En => "Urgent", Lang::De => "Dringend" } }
+pub fn web_agents_chore_urgent() -> &'static str { web_agents_chore_urgent_in(lang()) }
 #[allow(unused_variables)]
 pub fn web_agents_chore_view_allowed_in<T0: std::fmt::Display>(l: Lang, v_agent: T0) -> String { match l { Lang::En => ["@".to_string(), v_agent.to_string(), " can now view this project and its subprojects.".to_string()].concat(), Lang::De => ["@".to_string(), v_agent.to_string(), " kann jetzt dieses Projekt und seine Unterprojekte sehen.".to_string()].concat() } }
 pub fn web_agents_chore_view_allowed<T0: std::fmt::Display>(v_agent: T0) -> String { web_agents_chore_view_allowed_in(lang(), v_agent) }
@@ -13687,6 +13709,14 @@ pub fn web_agents_never_in(l: Lang) -> &'static str { match l { Lang::En => "Nev
 pub fn web_agents_never() -> &'static str { web_agents_never_in(lang()) }
 pub fn web_agents_never_used_in(l: Lang) -> &'static str { match l { Lang::En => "never used", Lang::De => "noch nie benutzt" } }
 pub fn web_agents_never_used() -> &'static str { web_agents_never_used_in(lang()) }
+pub fn web_agents_new_pages_in(l: Lang) -> &'static str { match l { Lang::En => "New wiki pages by your agents", Lang::De => "Neue Wiki-Seiten deiner Agents" } }
+pub fn web_agents_new_pages() -> &'static str { web_agents_new_pages_in(lang()) }
+pub fn web_agents_new_pages_draft_in(l: Lang) -> &'static str { match l { Lang::En => "Wait for my approval", Lang::De => "Warten auf meine Freigabe" } }
+pub fn web_agents_new_pages_draft() -> &'static str { web_agents_new_pages_draft_in(lang()) }
+pub fn web_agents_new_pages_hint_in(l: Lang) -> &'static str { match l { Lang::En => "A page published at once is listed under “Noted” in your Inbox, where you can undo it. Playbooks, imports and pages that already wait still need your approval.", Lang::De => "Eine sofort veröffentlichte Seite steht in deiner Inbox unter „Notiert“ und lässt sich dort zurücknehmen. Playbooks, Importe und schon wartende Seiten brauchen weiter deine Freigabe." } }
+pub fn web_agents_new_pages_hint() -> &'static str { web_agents_new_pages_hint_in(lang()) }
+pub fn web_agents_new_pages_publish_in(l: Lang) -> &'static str { match l { Lang::En => "Published at once", Lang::De => "Sofort veröffentlicht" } }
+pub fn web_agents_new_pages_publish() -> &'static str { web_agents_new_pages_publish_in(lang()) }
 pub fn web_agents_no_access_in(l: Lang) -> &'static str { match l { Lang::En => "No access", Lang::De => "Kein Zugriff" } }
 pub fn web_agents_no_access() -> &'static str { web_agents_no_access_in(lang()) }
 pub fn web_agents_no_activity_in(l: Lang) -> &'static str { match l { Lang::En => "Agent activity appears here when an agent starts working.", Lang::De => "Noch nichts. Sobald ein Agent arbeitet, steht es hier." } }

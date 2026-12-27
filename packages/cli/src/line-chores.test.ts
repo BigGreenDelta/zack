@@ -72,3 +72,49 @@ it.each([200, 409])(
     expect(send.mock.calls[6][1]).toMatch(/next$/);
   },
 );
+
+it.each([
+  [undefined, 1],
+  [2, 2],
+])(
+  "runs chores side by side up to the server's limit of %s",
+  async (atOnce, most) => {
+    const controller = new AbortController();
+    let id = 0;
+    let running = 0;
+    let peak = 0;
+    let ended = 0;
+    const until = async (done: () => boolean) => {
+      while (!done()) await new Promise((resolve) => setTimeout(resolve, 1));
+    };
+    vi.mocked(sleep).mockImplementation(async () => undefined);
+    vi.mocked(fetchApi)
+      .mockReset()
+      .mockImplementation(async (_url, path) => {
+        if (!path.endsWith("/next")) return Response.json({ state: "done" });
+        if (id === 4) {
+          await until(() => ended === 4);
+          controller.abort();
+          return new Response(null, { status: 204 });
+        }
+        return Response.json({ id: `job-${++id}`, leaseSeconds: 30, atOnce });
+      });
+    const run = vi.fn(async () => {
+      peak = Math.max(peak, ++running);
+      await until(() => peak >= most);
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      running--;
+      ended++;
+      return { text: "answer" };
+    });
+    await runChores(
+      { name: "claude", run },
+      async () => ({ url: "https://example.test", token: "test" }),
+      () => false,
+      controller.signal,
+    );
+    expect(run).toHaveBeenCalledTimes(4);
+    expect(peak).toBe(most);
+    expect(running).toBe(0);
+  },
+);

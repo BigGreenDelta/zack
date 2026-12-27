@@ -6,7 +6,8 @@
  */
 
 export type Target =
-  | { kind: "note"; slug: string }
+  /** `leftOut`: its page is archived, because `skip` names the note. */
+  | { kind: "note"; slug: string; leftOut?: boolean }
   | { kind: "file"; id: string; image: boolean };
 
 /** What a link in one note points at, and how a page is named in a link. */
@@ -25,6 +26,8 @@ export type Kept = {
   links?: Record<string, string | string[]>;
   /** Callout heads in order: [in Zack, in Obsidian]. */
   callouts?: [string, string][];
+  /** The section made of the properties, with the empty lines before it. */
+  details?: string;
   /** The whole note, when the steps above cannot be undone exactly. */
   full?: string;
 };
@@ -74,12 +77,12 @@ export function readFields(note: string): Fields {
       continue;
     }
     if (!key) continue;
-    const item = /^\s*-\s+(.*)$/.exec(line);
+    const item = /^\s*-(?:\s+(.*))?$/.exec(line);
     const before = fields[key];
     if (item)
       fields[key] = [
         ...(Array.isArray(before) ? before : before ? [before] : []),
-        unquote(item[1]),
+        unquote(item[1] ?? ""),
       ].filter(Boolean);
     else if (line.trim() && !Array.isArray(before))
       fields[key] = `${before} ${line.trim()}`.trim();
@@ -242,10 +245,10 @@ export const baseName = (path: string) =>
   path.slice(path.lastIndexOf("/") + 1).replace(/\.md$/i, "");
 
 /** The text Obsidian shows for a link without its own label. */
-const shownAs = (target: string, part: string) =>
+export const shownAs = (target: string, part: string) =>
   [baseName(target), ...part.split("#")].filter(Boolean).join(" > ");
 
-function pageLink(slug: string, part: string, label: string) {
+export function pageLink(slug: string, part: string, label: string) {
   return `[${escapeLabel(label)}](/wiki/${slug}${part ? `#${encode(part)}` : ""})`;
 }
 function fileLink(
@@ -396,6 +399,30 @@ export function stripBanner(page: string) {
   return page.replace(/^(?:>[^\n]*(?:\n|$))+\n?/, "");
 }
 
+/** Puts the section with the properties at the end of a page's text. */
+export function addDetails(text: string, details: string) {
+  if (!details) return text;
+  if (!text) return details;
+  // Code that nobody closed would go on to the end of the page. In a list or
+  // quote it ends there, and one more fence would open code.
+  const probe = `${text}\n\n#`;
+  const open = codeRanges(probe).find(
+    ([start, end]) => start < text.length && end === probe.length,
+  );
+  const mark = open && /^(`{3,}|~{3,})/.exec(text.slice(open[0]))?.[1];
+  const line = text.endsWith("\n") ? "" : "\n";
+  return `${text}${line}${mark ? `${mark}\n` : ""}\n${details}`;
+}
+export function stripDetails(page: string, kept: Kept) {
+  if (!kept.details) return page;
+  // Someone may have changed the empty lines around it.
+  for (const text of [kept.details, kept.details.trim()]) {
+    const at = page.lastIndexOf(text);
+    if (at >= 0) return page.slice(0, at) + page.slice(at + text.length);
+  }
+  return page;
+}
+
 export type Converted = {
   page: string;
   kept: Kept;
@@ -412,8 +439,8 @@ export function convertNote(
   path: string,
   self: string,
   links: Links,
-  /** Without the box that says where the note is changed. */
-  plain = false,
+  /** The last section of a page that is no copy: it has no box at the top. */
+  details?: string,
 ): Converted {
   const { head, body } = splitHead(note, title);
   const unresolved: string[] = [];
@@ -496,15 +523,23 @@ export function convertNote(
       : {}),
     ...(callouts.length ? { callouts } : {}),
   };
-  const top = plain ? "" : banner(path, readFields(note));
   // PostgreSQL text cannot hold a zero byte; such a note is kept whole.
-  const page = (text && top ? `${top}\n\n${text}` : top || text).replaceAll(
-    "\0",
-    "\uFFFD",
+  const storable = (value: string) => value.replaceAll("\0", "\uFFFD");
+  const top = details === undefined ? banner(path, readFields(note)) : "";
+  const page = storable(
+    top ? (text ? `${top}\n\n${text}` : top) : addDetails(text, details ?? ""),
   );
+  if (details) kept.details = page.slice(storable(text).length);
   return {
     page,
-    kept: restorePage(page, kept, links) === note ? kept : { head, full: note },
+    kept:
+      restorePage(page, kept, links) === note
+        ? kept
+        : {
+            head,
+            ...(kept.details ? { details: kept.details } : {}),
+            full: note,
+          },
     unresolved,
     callouts: callouts.length,
     places,
@@ -517,7 +552,7 @@ export function restorePage(
   kept: Kept,
   links: Pick<Links, "noteName" | "fileName">,
 ) {
-  let text = stripBanner(page);
+  let text = stripDetails(stripBanner(page), kept);
   let from = 0;
   for (const [now, before] of kept.callouts ?? []) {
     const at = text.indexOf(now, from);
