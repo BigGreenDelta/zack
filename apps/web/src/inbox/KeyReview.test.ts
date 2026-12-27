@@ -159,14 +159,26 @@ it("leaves unrelated grants out of a partial decision receipt", () => {
 });
 
 it.each([
-  ["en", "Zack CLI auf laptop", "Zack CLI on laptop (verified installation)"],
-  ["de", "Zack CLI on laptop", "Zack CLI auf laptop (bestätigte Installation)"],
+  [
+    "en",
+    "Zack CLI auf laptop",
+    "Zack CLI on laptop (verified installation)",
+    false,
+  ],
+  [
+    "de",
+    "Zack CLI on laptop",
+    "Zack CLI auf laptop (bestätigte Installation)",
+    false,
+  ],
+  ["de", "Codex on maple", "Codex on maple (bestätigte Installation)", true],
 ] as const)(
   "localizes the key card installation in %s",
-  (language, machine, expected) => {
+  (language, machine, expected, named) => {
     const request = {
       ...card([item(["TOKEN"], null)]),
       machine,
+      named,
       installation: true,
     };
     const keys = ["team/TOKEN"];

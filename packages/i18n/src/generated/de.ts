@@ -2710,6 +2710,7 @@ Unter Windows oder ohne Shell lies ${p.origin}/setup.md. Frag nie nach einem Pas
   "webHistory.runHeartbeat": (p: { ref: string | number }) => `arbeitet weiter an ${p.ref}`,
   "webHistory.runStart": (p: { ref: string | number }) => `hat die Arbeit an ${p.ref} begonnen`,
   "webHistory.showChange": "Änderung zeigen",
+  "webHistory.signInRenamed": (p: { name: string | number }) => `hat eine Anmeldung in „${p.name}“ umbenannt`,
   "webHistory.someone": "Jemand",
   "webHistory.someoneAccusative": "jemanden",
   "webHistory.someoneDative": "jemandem",

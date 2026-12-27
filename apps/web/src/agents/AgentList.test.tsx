@@ -83,6 +83,7 @@ it.each(["member", "owner"])("groups sign-ins by agent for a %s", (role) => {
       ...row,
       id: "a2",
       client: "Codex on pine",
+      signInName: "Evening shift",
       access: "read",
       wakeStatus: "active",
     },
@@ -110,6 +111,9 @@ it.each(["member", "owner"])("groups sign-ins by agent for a %s", (role) => {
   const [fern = "", pine] = sun.match(/<details.*?<\/details>/gs) ?? [];
   expect(fern).toContain("Sample");
   expect(pine).not.toContain("Sample");
+  expect(pine).toContain("Rename");
+  expect(pine).toContain("Evening shift");
+  expect(pine).not.toContain("pine");
   const summary = fern.split("</summary>")[0];
   expect(summary).toContain("Codex on fern");
   expect(summary).toContain("until 20 Mar");

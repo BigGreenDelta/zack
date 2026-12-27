@@ -136,6 +136,7 @@ pub struct KeyPart {
 pub struct PriorKeyRelease {
     pub handle: String,
     pub machine: Option<String>,
+    pub named: bool,
     pub installation: bool,
     pub until: String,
     pub names: Vec<String>,
@@ -156,6 +157,7 @@ pub struct KeyCard {
     pub reason: String,
     pub minutes: u32,
     pub machine: Option<String>,
+    pub named: bool,
     pub installation: bool,
     pub task: Option<u32>,
     pub items: Vec<KeyPart>,
@@ -972,9 +974,9 @@ pub fn key_sentence(card: &KeyCard, me: &str) -> String {
     messages::desktop_requests_agent_wants_keys(&card.agent.handle, keys)
 }
 
-pub fn key_machine_label(machine: Option<&str>, installation: bool) -> String {
+pub fn key_machine_label(machine: Option<&str>, installation: bool, named: bool) -> String {
     use crate::i18n::messages;
-    match machine.map(crate::views::connection_name) {
+    match machine.map(|name| if named { name.to_owned() } else { crate::views::connection_name(name) }) {
         Some(machine) if installation => messages::key_extensions_verified_installation(machine),
         Some(machine) => messages::key_extensions_reported_machine(machine),
         None => messages::key_extensions_any_machine().into(),
@@ -991,7 +993,7 @@ pub fn key_release_lines(card: &KeyCard, until: impl Fn(&str) -> String) -> Vec<
     let mut lines = Vec::new();
     for part in &card.items {
         let Some(prior) = &part.prior else { continue };
-        let machine = key_machine_label(prior.machine.as_deref(), prior.installation);
+        let machine = key_machine_label(prior.machine.as_deref(), prior.installation, prior.named);
         lines.push(messages::key_extensions_prior(&prior.handle, &part.bundle, machine, until(&prior.until)));
         for difference in &prior.differences {
             let text = match difference.as_str() {
@@ -1005,7 +1007,7 @@ pub fn key_release_lines(card: &KeyCard, until: impl Fn(&str) -> String) -> Vec<
         }
     }
     if key_extension(card) {
-        let machine = key_machine_label(card.machine.as_deref(), card.installation);
+        let machine = key_machine_label(card.machine.as_deref(), card.installation, card.named);
         lines.push(messages::key_extensions_extend_prompt(&card.agent.handle, machine));
     }
     lines
@@ -1089,7 +1091,7 @@ pub fn key_facts(card: &KeyCard) -> Vec<(String, String)> {
         let purpose = if !part.purpose.is_empty() && !part.personal { format!(" · {}", part.purpose) } else { String::new() };
         facts.push((name, format!("{}{purpose}", list_names(&part.keys))));
     }
-    facts.push((messages::key_extensions_machine().into(), key_machine_label(card.machine.as_deref(), card.installation)));
+    facts.push((messages::key_extensions_machine().into(), key_machine_label(card.machine.as_deref(), card.installation, card.named)));
     if let Some(task) = card.task {
         facts.push((messages::desktop_requests_task().into(), format!("Z-{task}")));
     }
@@ -2270,6 +2272,9 @@ mod tests {
         assert!(matches!(&actions[0].reply, Reply::Keys(keys) if keys.iter().map(String::as_str).eq(offered)));
         let (_, card) = request.key_review().unwrap();
         let lines = key_release_lines(card, |_| "16:00".into());
+        for name in ["Codex on maple", "Codex auf maple"] {
+            assert!(key_machine_label(Some(name), true, true).contains(name));
+        }
         assert!(lines[0].contains("@wren-ash") && lines[0].contains("amber-box") && lines[0].contains("16:00"));
     }
 

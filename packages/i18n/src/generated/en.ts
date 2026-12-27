@@ -2710,6 +2710,7 @@ On Windows or without a shell, read ${p.origin}/setup.md. Never ask me for a pas
   "webHistory.runHeartbeat": (p: { ref: string | number }) => `continues working on ${p.ref}`,
   "webHistory.runStart": (p: { ref: string | number }) => `started working on ${p.ref}`,
   "webHistory.showChange": "Show change",
+  "webHistory.signInRenamed": (p: { name: string | number }) => `renamed a sign-in to “${p.name}”`,
   "webHistory.someone": "Someone",
   "webHistory.someoneAccusative": "someone",
   "webHistory.someoneDative": "someone",
