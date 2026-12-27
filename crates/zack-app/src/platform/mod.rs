@@ -36,6 +36,8 @@ pub struct Shell {
     pub focused: bool,
     /// A link that arrived before the workspace did.
     pub(crate) link: Option<links::Link>,
+    /// Light or dark, as the system last heard it.
+    scheme: Option<rune::ColorScheme>,
     zoom: window::Zoom,
     place: window::Place,
 }
@@ -118,6 +120,7 @@ pub fn attach(app: App<State>, dir: Option<PathBuf>) -> App<State> {
 /// Runs after every poll of the state, also while the window is hidden.
 pub fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     window::poll(s, now);
+    frame::dress(s, tx);
     let linked = links::poll(s, tx);
     let updated = update::poll(s, tx);
     let asked = notify::rehearse(s, now, tx);

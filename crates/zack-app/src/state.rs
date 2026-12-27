@@ -1093,6 +1093,7 @@ impl State {
         }
     }
     pub(crate) fn arm(&mut self, tx: &mut Tx) {
+        crate::platform::frame::dress(self, tx);
         let now = tx.clock();
         self.timers
             .extend(self.pending.drain(..).map(|(d, t)| (now + d, t)));

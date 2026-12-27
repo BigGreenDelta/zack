@@ -49,6 +49,9 @@ menu() { events "click menu item \"$2\" of menu \"$1\" of menu bar 1" > /dev/nul
 shot() { win; screencapture -x -l"$W" "$out/$1.png"; }
 desktop() { screencapture -x "$out/$1.png"; }
 
+"$work/desk" mode >> "$report" & display=$!
+trap 'kill $display 2>/dev/null' EXIT
+sleep 4
 note "$(sw_vers -productVersion) $(uname -m), $(desk screen | tr '\n' ' ')"
 desk move 5 500
 

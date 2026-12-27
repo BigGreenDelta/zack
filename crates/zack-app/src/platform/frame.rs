@@ -4,7 +4,9 @@
 //! Windows and GNOME on Wayland put caption buttons over it at the trailing edge (or the leading one,
 //! if the desktop says so). X11, KDE and full screen take nothing. Everything below follows from the
 //! insets Rune reports, so no platform is named here.
-use rune::{ChromeInsets, Titlebar};
+use crate::state::State;
+use crate::theme::Theme;
+use rune::{ChromeInsets, ColorScheme, Titlebar, Tx};
 
 /// The strip above the sidebar header. DESIGN_SYSTEM.md, layout.
 const STRIP: f32 = 28.0;
@@ -25,6 +27,23 @@ pub fn titlebar() -> Titlebar {
         CAPTION
     };
     Titlebar::new(height).traffic_lights(LEFT, LEFT)
+}
+
+/// What the system draws on our window follows our theme, not the system's: caption buttons, menus,
+/// the edge of the window.
+pub fn scheme(theme: Theme) -> ColorScheme {
+    if theme.is_dark() {
+        ColorScheme::Dark
+    } else {
+        ColorScheme::Light
+    }
+}
+
+pub fn dress(s: &mut State, tx: &mut Tx) {
+    let now = scheme(s.t.theme);
+    if s.shell.scheme.replace(now).is_some_and(|old| old != now) {
+        tx.set_color_scheme(now);
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]

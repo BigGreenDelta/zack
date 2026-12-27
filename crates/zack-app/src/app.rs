@@ -270,7 +270,10 @@ pub fn run(args: Args) -> Result<(), String> {
         .ok()
         .filter(|_| still)
         .and_then(|f| platform::frame::pretend(&f));
-    let app = App::new(spec()).with_state(state).on_key_capture(capture);
+    let app = App::new(spec())
+        .color_scheme(platform::frame::scheme(state.t.theme))
+        .with_state(state)
+        .on_key_capture(capture);
     platform::attach(app, data_dir()).run();
     Ok(())
 }

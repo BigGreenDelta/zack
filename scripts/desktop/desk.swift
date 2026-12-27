@@ -40,6 +40,19 @@ case "drag":
 case "screen":
     for s in NSScreen.screens { print(Int(s.frame.width), Int(s.frame.height), s.backingScaleFactor) }
     print("screen capture allowed:", CGPreflightScreenCaptureAccess(), "control allowed:", AXIsProcessTrusted())
+case "modes", "mode":
+    // The largest desktop up to 1920 wide, with doubled pixels if there is a choice.
+    let main = CGMainDisplayID()
+    let all = CGDisplayCopyAllDisplayModes(main, [kCGDisplayShowDuplicateLowResolutionModes: true] as CFDictionary) as! [CGDisplayMode]
+    if args[0] == "modes" { for m in all { print(m.width, m.height, m.pixelWidth / m.width) } }
+    let fits = all.filter { $0.width <= 1920 && $0.isUsableForDesktopGUI() }
+    if let m = fits.max(by: { ($0.width * $0.height, $0.pixelWidth) < ($1.width * $1.height, $1.pixelWidth) }) {
+        CGDisplaySetDisplayMode(main, m, nil)
+        sleep(2)
+        print("desktop \(m.width) x \(m.height), \(m.pixelWidth / m.width) pixels per point")
+        // The mode belongs to this process. Stay until somebody ends it.
+        if args[0] == "mode" { fflush(stdout); pause() }
+    }
 default:
-    fatalError("window <pid> | click x y [n] | right x y | move x y | drag x y x y | screen")
+    fatalError("window <pid> | click x y [n] | right x y | move x y | drag x y x y | screen | mode")
 }
