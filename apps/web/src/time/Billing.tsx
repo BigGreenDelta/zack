@@ -375,11 +375,10 @@ export function BillingView({ today }: { today: string }) {
                   {(cursors.length > 1 || query.data?.before) && (
                     <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-meta">
                       <span>
-                        {t("webTime.seite", { length: cursors.length })}{" "}
-                        {pending.length}{" "}
-                        {pending.length === 1
-                          ? t("webTime.leistung")
-                          : t("webTime.leistungen")}
+                        {t("desktopTime.billingPageSummary", {
+                          pages: cursors.length,
+                          count: pending.length,
+                        })}
                       </span>
                       <div className="flex gap-1">
                         <Button

@@ -1,0 +1,8 @@
+{
+  "desktopTime.actions": "Действия",
+  "desktopTime.billingOverview": "{hours} ч · {count, plural, one {# клиент} few {# клиента} many {# клиентов} other {# клиента}}",
+  "desktopTime.billingPageSummary": "Страница {pages} · {count, plural, one {# запись} few {# записи} many {# записей} other {# записи}}",
+  "desktopTime.delete": "Удалить",
+  "desktopTime.invoiceOpen": "Открыто",
+  "desktopTime.teamDaysEmpty": "{count, plural, one {# день без записей} few {# дня без записей} many {# дней без записей} other {# дня без записей}}"
+}
