@@ -12,12 +12,29 @@ import { readPrompt } from "./line-input.mjs";
 const args = process.argv.slice(2);
 if (args.includes("--help")) {
   console.log(
-    "--restricted --strict-mcp-config --setting-sources --permission-prompts --tools",
+    "--restricted --strict-mcp-config --setting-sources --permission-prompts --tools --safe-mode",
   );
   process.exit(0);
 }
 const flag = (name) => args[args.indexOf(name) + 1];
 const say = (row) => console.log(JSON.stringify(row));
+if (args.join(" ") === "debug models --bundled") {
+  const entry = (slug, visibility, efforts) => ({
+    slug,
+    display_name: slug.toUpperCase(),
+    visibility,
+    supported_reasoning_levels: efforts.map((effort) => ({ effort })),
+  });
+  say({
+    models: [
+      entry("tiny", "list", ["low", "high"]),
+      entry("large", "list", ["medium", "high"]),
+      entry("secret", "hide", ["medium"]),
+      entry("--flag", "list", ["low"]),
+    ],
+  });
+  process.exit(0);
+}
 const codex = args[0] === "exec";
 const resumed = args.includes(codex ? "resume" : "--resume");
 const session = codex
@@ -30,6 +47,7 @@ const message = join(process.env.HOME, process.env.ZACK_LINE_MESSAGE);
 const init = {
   type: "system",
   subtype: "init",
+  model: "claude-sample",
   tools: flag("--tools").split(","),
   permissionMode: "dontAsk",
 };
@@ -70,6 +88,10 @@ appendFileSync(
   message,
   `${JSON.stringify({
     session,
+    model: args.includes("--model") ? flag("--model") : undefined,
+    effort: args.includes("--effort") ? flag("--effort") : undefined,
+    safe: args.includes("--safe-mode"),
+    disabled: args.includes("--disable-slash-commands"),
     streaming: args.includes("--input-format"),
     prompt,
     resumed,
@@ -91,6 +113,18 @@ if (path && prompt.includes("Ask twice") && !prompt.includes("was cut off")) {
   );
   writeFileSync(`${message}.asked`, "");
 }
+if (prompt.includes("Measure") && !codex) {
+  for (const output_tokens of [1, 3])
+    say({
+      type: "assistant",
+      message: {
+        id: "same",
+        usage: { input_tokens: 5, cache_read_input_tokens: 2, output_tokens },
+        content: [],
+      },
+    });
+  writeFileSync(`${message}.measured`, "");
+}
 if (prompt.includes("Hold here")) {
   while (!existsSync(`${message}.go`)) {
     if (parent !== process.ppid) process.exit(0);
@@ -108,19 +142,51 @@ if (codex) {
     type: "item.completed",
     item: { type: "agent_message", text: "Done" },
   });
-  say({ type: "turn.completed" });
+  // Codex reports the whole conversation, including earlier invocations.
+  const totals = join(process.env.HOME, `${session}.turns`);
+  appendFileSync(totals, "x");
+  const n = readFileSync(totals).length;
+  say({
+    type: "turn.completed",
+    usage: {
+      input_tokens: 53 * n,
+      cached_input_tokens: 50 * n,
+      output_tokens: 7 * n,
+    },
+  });
   process.exit(0);
 }
-say({ type: "result", is_error: false, result: "Done" });
+const result = (text, failed = false) =>
+  say({
+    type: "result",
+    is_error: failed,
+    result: text,
+    duration_ms: 73,
+    total_cost_usd: 200,
+    model_usage_since_last_result: {
+      "claude-sample": {
+        inputTokens: 4,
+        cacheCreationInputTokens: 1,
+        cacheReadInputTokens: 3,
+        outputTokens: 2,
+        costUSD: 0.125,
+      },
+    },
+  });
+if (prompt.startsWith("/compact") && args.includes("--safe-mode")) {
+  say({ type: "system", subtype: "compact_boundary" });
+  say({ type: "user", message: { content: "private summary" } });
+  result("");
+} else result("Done");
 if (pending.length) {
   if (!process.stdin.readableEnded)
     await new Promise((resolve) => process.stdin.once("end", resolve));
   say(init);
   for (const row of pending) say({ ...row, isReplay: true });
   if (prompt.includes("Fail late")) {
-    say({ type: "result", is_error: true, result: "private usage limit" });
+    result("private usage limit", true);
     process.exit(1);
   }
   if (prompt.includes("Exit late")) process.exit(0);
-  say({ type: "result", is_error: false, result: "Also done" });
+  result("Also done");
 }

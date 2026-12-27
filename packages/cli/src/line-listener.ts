@@ -1,6 +1,7 @@
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileTransferMs, lineFileWaitMs } from "@zack/core/file-limit";
+import { effortName, modelName } from "@zack/core/line-model";
 import type { LineQuestion } from "@zack/core/line-question";
 import { isLanguage, type PlainKey, t } from "@zack/i18n";
 import {
@@ -28,6 +29,7 @@ import {
   promptFor,
 } from "./line-follow-ups.ts";
 import { splitMarkdown } from "./line-markdown.ts";
+import { claudeCommand } from "./line-model.ts";
 import {
   askInstruction,
   enqueueQuestion,
@@ -63,6 +65,7 @@ import {
   receipt,
   uploadHeaders,
 } from "./line-transfer.ts";
+import { turnUsage } from "./line-usage.ts";
 import { sseFrames } from "./relay-command.ts";
 
 const day = 24 * 60 * 60_000;
@@ -257,6 +260,7 @@ export async function runLine(options: LineOptions) {
     connectedMs + (ready ? performance.now() - readyAt : 0);
   let enabled = false;
   let questionsEnabled = false;
+  let usageEnabled = false;
   let linkId: string | undefined;
   let link = new AbortController();
   const wrongProfile = () =>
@@ -459,6 +463,7 @@ export async function runLine(options: LineOptions) {
     messages: Queued[];
     abort: AbortController;
     said: string[];
+    usage?: ReturnType<typeof turnUsage>;
   };
   const running = new Map<string, Run>();
   let events: ReturnType<typeof lineEvents> | undefined;
@@ -466,6 +471,8 @@ export async function runLine(options: LineOptions) {
     return lineEvents({
       instance: data.instance,
       followUps,
+      choices: agent.choices,
+      commands: usageEnabled ? agent.commands : undefined,
       program: agent.name === "Codex" ? "codex" : "claude",
       runs: () =>
         Array.from(running.values(), ({ id, startedAt, taken }) => ({
@@ -488,6 +495,15 @@ export async function runLine(options: LineOptions) {
     events?.changed();
   }
   const own = (key: PlainKey) => t(data.language, key);
+  const sessionCommand = (message: Queued) =>
+    usageEnabled &&
+    !!agent.commands?.length &&
+    message.from === "telegram" &&
+    !!message.linkId &&
+    !message.pick &&
+    !message.context &&
+    !hasFiles(message) &&
+    claudeCommand(message.text);
   const isOld = (message: LineMessage) =>
     Date.now() - Date.parse(message.at) > day;
 
@@ -522,6 +538,7 @@ export async function runLine(options: LineOptions) {
       resume,
       markdown,
       questions,
+      usage,
     }: {
       parent?: Queued;
       file?: SpoolFile;
@@ -529,6 +546,7 @@ export async function runLine(options: LineOptions) {
       resume?: boolean;
       markdown?: string;
       questions?: LineQuestion[];
+      usage?: Run["usage"];
     } = {},
   ) {
     const outgoing = parts(
@@ -563,6 +581,8 @@ export async function runLine(options: LineOptions) {
           outgoing.length + 1,
           !!unsafe || !!file,
         );
+      const last = state.outbox.at(-1);
+      if (usage && last?.replyTo === parent.id) last.used = usage.read();
     });
     ring("send");
   }
@@ -634,6 +654,8 @@ export async function runLine(options: LineOptions) {
   ) {
     const [head] = first;
     const parent = first[first.length - 1];
+    const native =
+      sessionCommand(head) && !summary && first.length === 1 && !retry.length;
     const groups = [first, ...retry];
     const messages = groups.flat();
     // Existing work already waits for its own turn. Only later arrivals can join.
@@ -650,7 +672,8 @@ export async function runLine(options: LineOptions) {
       id: parent.id,
       parent,
       taken: [],
-      scoped: messages.some(hasFiles) || !!head.context || !!head.pick,
+      scoped:
+        native || messages.some(hasFiles) || !!head.context || !!head.pick,
       startedAt: new Date().toISOString(),
       messages,
       abort,
@@ -778,7 +801,7 @@ export async function runLine(options: LineOptions) {
         if (expired()) return own("line.fileExpired");
         if (!enabled) return own("line.filesOff");
       }
-      if (workspace) turn = await workspace.start();
+      if (workspace && !native) turn = await workspace.start();
       const files =
         enabled && head.linkId && !summary ? turn?.files : undefined;
       const context = head.context;
@@ -836,8 +859,17 @@ export async function runLine(options: LineOptions) {
         });
       stop.throwIfAborted();
       if (expired()) return own("line.fileExpired");
-      const formatted = !!events;
+      const formatted = !!events && (!native || head.text === "/context");
+      // App turns advance the same Codex totals even without a bot receipt.
+      const usage = turnUsage(session);
+      if (usageEnabled && head.from === "telegram" && head.linkId)
+        current.usage = usage;
       const result = await agent.run({
+        usage,
+        language: data.language,
+        command: native,
+        model: head.model,
+        effort: head.effort,
         markdown: formatted,
         followUps:
           accepting && formatted
@@ -847,14 +879,18 @@ export async function runLine(options: LineOptions) {
         onAnswered: (text) => {
           if (formatted) markdown = text;
         },
-        prompt: interrupted && !summary ? `${cutOffNote}\n\n${prompt}` : prompt,
+        prompt: native
+          ? head.text
+          : interrupted && !summary
+            ? `${cutOffNote}\n\n${prompt}`
+            : prompt,
         files,
         session: { ...session },
         onSaid: (text) => {
-          if (!stop.aborted && workspace) current.said.push(text);
+          if (!native && !stop.aborted && workspace) current.said.push(text);
         },
         onStep: (step) => {
-          if (stop.aborted || !events) return;
+          if (native || stop.aborted || !events) return;
           // A summary can quote the name or caption of an attachment.
           if (!current.scoped) events.step(current.id, step);
           else if (!step.said)
@@ -965,6 +1001,7 @@ export async function runLine(options: LineOptions) {
         resume,
         markdown,
         questions,
+        usage: current.usage,
       });
       ended(current);
     } finally {
@@ -981,7 +1018,9 @@ export async function runLine(options: LineOptions) {
     head: Queued,
     reading = signal,
     isCommand = (message: Queued) =>
-      !!message.pick || !!lineCommandIn(message.text),
+      !!message.pick ||
+      !!lineCommandIn(message.text) ||
+      sessionCommand(message),
   ) {
     const pieces = [head];
     const open = openQuestion(data, head.thread);
@@ -1023,6 +1062,11 @@ export async function runLine(options: LineOptions) {
 
   async function work(head: Queued) {
     const open = openQuestion(data, head.thread);
+    if (sessionCommand(head)) {
+      if (head.runs >= 3) await cutOff([head]);
+      else await answer([head]);
+      return;
+    }
     if (open && repliesTo(head, open)) {
       if (hasFiles(head)) {
         const count = open.replies
@@ -1087,6 +1131,7 @@ export async function runLine(options: LineOptions) {
           !m.confirmed ||
           hasFiles(m) ||
           !sameConversation(head, m) ||
+          sessionCommand(m) ||
           (open && repliesTo(m, open)) ||
           !isOld(m),
       );
@@ -1139,6 +1184,7 @@ export async function runLine(options: LineOptions) {
               continue;
             const collecting =
               open &&
+              !sessionCommand(head) &&
               repliesTo(head, open) &&
               open.replies.length + 1 < open.list.length;
             const needsSlot = !fresh && !collecting;
@@ -1193,6 +1239,7 @@ export async function runLine(options: LineOptions) {
     const metadata = events
       ? {
           resume: part.resume,
+          ...(usageEnabled && { used: part.used }),
           format: part.format,
           ...(questionsEnabled && { question: part.question }),
         }
@@ -1212,7 +1259,13 @@ export async function runLine(options: LineOptions) {
       return receipt(
         await post(
           "files/text",
-          { linkId, replyTo, ref, text: scopedText, ...metadata },
+          {
+            linkId,
+            replyTo,
+            ref,
+            text: scopedText,
+            ...metadata,
+          },
           stop,
         ),
       );
@@ -1231,7 +1284,9 @@ export async function runLine(options: LineOptions) {
         "files/answer",
         {
           method: "POST",
-          headers: uploadHeaders(part),
+          headers: uploadHeaders(
+            usageEnabled ? part : { ...part, used: undefined },
+          ),
           body,
           signal: AbortSignal.any([stop, expiry]),
         },
@@ -1323,6 +1378,7 @@ export async function runLine(options: LineOptions) {
         if (part.file && !stale(reason)) {
           notice = {
             ref: `${part.replyTo}.${part.noticeNumber ?? 1}`,
+            used: part.used,
             thread: part.thread,
             text: own("line.fileNotice"),
             scopedText: own(fileNotice(reason, true)),
@@ -1362,6 +1418,7 @@ export async function runLine(options: LineOptions) {
     files?: number;
     events?: number;
     question?: number;
+    used?: number;
     linkId?: string | null;
   }) {
     const old = data.scope;
@@ -1412,6 +1469,7 @@ export async function runLine(options: LineOptions) {
       }
     }
     enabled = !!workspace && row.files === 1;
+    usageEnabled = !!workspace && row.events === 1 && row.used === 1;
     questionsEnabled = !!workspace && row.events === 1 && row.question === 1;
     linkId = next;
     const language = row.person?.language;
@@ -1465,6 +1523,7 @@ export async function runLine(options: LineOptions) {
       run.abort.abort();
       await finish(run.messages, own("listener.stopped"), {
         parent: run.parent,
+        usage: run.usage,
         unsafe: run.scoped,
         markdown: run.said.join("\n\n"),
       });
@@ -1528,7 +1587,10 @@ export async function runLine(options: LineOptions) {
             ),
           );
         }
-        state.outbox.push(...parts(message, own(said)));
+        const notice = parts(message, own(said));
+        if (current?.usage && message.from === "telegram" && message.linkId)
+          notice[notice.length - 1].used = current.usage.read();
+        state.outbox.push(...notice);
       });
       if (current) ended(current);
       ring("send");
@@ -1623,6 +1685,10 @@ export async function runLine(options: LineOptions) {
             text: row.text,
             at: String(row.at),
             from: row.from,
+            ...(row.from === "telegram" && {
+              model: modelName.safeParse(row.model).data,
+              effort: effortName.safeParse(row.effort).data,
+            }),
             ...(row.pick === true && { pick: true }),
             thread: row.thread ?? undefined,
             linkId: row.linkId ?? undefined,

@@ -173,9 +173,15 @@ async function prepare(parsed: Parsed) {
   const folder = await agentFolder(wanted, lineHome());
   const name = flags.agent as "claude" | "codex";
   const program = await findProgram(flags.program ?? name);
-  if (name === "claude") await requireClaudeLimits(program);
+  const commands = name === "claude" && (await requireClaudeLimits(program));
   const make = name === "claude" ? claudeAgent : codexAgent;
-  const agent = await make({ folder, program, model: flags.model, web });
+  const agent = await make({
+    folder,
+    program,
+    model: flags.model,
+    web,
+    commands,
+  });
   return { agent, minutes, parallel, folder, program };
 }
 

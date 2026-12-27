@@ -12,6 +12,7 @@ import {
   linkOfMember,
   ownAgents,
 } from "./line.ts";
+import { type LineChoices, lineChoices } from "./line-model.ts";
 import { scrubSecrets } from "./relay.ts";
 
 export const eventsEnabled = () => process.env.ZACK_LINE_EVENTS !== "off";
@@ -36,6 +37,7 @@ export const agentEventInput = z.discriminatedUnion("kind", [
     seq: z.int().positive(),
     program: word,
     caps: z.array(word).max(16),
+    choices: lineChoices.optional(),
     runs: z
       .array(
         z.object({
@@ -73,6 +75,7 @@ type Destination = {
 export type LineState = Destination & {
   program: string;
   caps: string[];
+  choices?: LineChoices;
   runs: {
     id: string;
     ref: string | null;
@@ -92,7 +95,7 @@ export type AgentFeed = {
   memberId: string;
   recent: number[];
   seq: number;
-  state?: Pick<LineState, "linkId" | "program" | "caps" | "runs">;
+  state?: Pick<LineState, "linkId" | "program" | "caps" | "choices" | "runs">;
   valid: () => Promise<boolean>;
   stop: (event: ListenerEvent) => boolean;
 };
@@ -171,7 +174,13 @@ export async function agentEvent(
   // A newer state or a replacement may have arrived during the reads.
   if (!current(feed) || seq <= feed.seq) return { sent: false };
   feed.seq = seq;
-  feed.state = { linkId: one.link.id, program, caps, runs };
+  feed.state = {
+    linkId: one.link.id,
+    program,
+    caps,
+    choices: input.choices,
+    runs,
+  };
   return { sent: (await lineOpen.bot?.forward?.(feed)) ?? false };
 }
 

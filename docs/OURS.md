@@ -448,6 +448,16 @@ The bot asks for `events=1` on its stream. A listener with a workspace asks for 
 
 The direct message keeps the thread for text and files. Answers take their thread from the parent. An interrupted answer can carry `resume: true`.
 
+### Models and usage on the Telegram line
+
+The listener advertises `choices` in its state. The bot can add `model` and `effort` to text or file messages. A turn uses the first message's choices through retries. Additions leave the running program alone. Without a valid pick, the listener uses its configured model or the program's own default.
+
+- Claude Code offers four aliases and five effort levels. It also accepts a full Claude model ID.
+- Codex lists up to 12 visible models from `debug models --bundled` and the effort levels they share. With no catalog it offers no picker.
+- With `used: 1` in the agent stream's ready event and a Claude Code that offers `--safe-mode`, the listener advertises `context`, `usage` and `compact`. Each runs on its own in the thread. Use `/compact` alone or add up to 512 characters on the same line. Other program turns keep slash commands disabled.
+- With that server, the last part of the answer can carry `used` to the bot. Count each answer ID once. Fresh input (`in`, including cache writes) and cache reads (`cached`) are separate. Output is `out`. The listener omits unknown costs in `usd`. Time in `ms` comes from the result or the listener's clock.
+- Codex reports conversation totals. The listener saves them with the session and sends the difference. On the first resume without saved totals it omits token counts. A turn interrupted before the next report can count towards the next completed turn.
+
 ### Questions on the Telegram line
 
 A built-in listener gets `question: 1` in the agent stream's `ready` with events enabled. It gives the program a fresh path to `questions.json` inside the turn folder, even when file transfers are off. The file is optional. Write a JSON array in UTF-8 of at most 4,096 bytes. It can accompany `send.json`. An invalid list leaves the ordinary answer intact.
@@ -460,7 +470,7 @@ A built-in listener gets `question: 1` in the agent stream's `ready` with events
 - Optional fields are `header` (64 characters), `description` per option (100) and `multiple: true` for several choices.
 - The listener sends one question after the answer and any attachment. Each reply in that thread advances the list. The last reply starts one turn with all the questions and answers. Files keep their usual expiry and the turn takes up to ten in total.
 - A tap is a reply with ref `pick.<number>`. Even `/new` and `/stop` on buttons are answers. Typed commands clear the thread's questions. A late tap on a previous question keeps the original quote and gets its own turn.
-- The line keeps question text and picks in reserved DM metadata. Only the line projects that content. Keep the updated server in place. Earlier servers can expose that metadata to generic relay readers. An older bot gets readable numbered text.
+- The person and their agent can read questions, chosen words and replies in their direct chat. An older bot gets readable numbered text. Keep the updated server in place to hide the structured questions and usage in `_line` from ordinary chat reads.
 - Questions have no timeout. The listener keeps the open list with the link in private state. Finish the list before using an older listener to answer messages. The previous version can start and stop with the list intact but cannot advance it.
 
 ### Photos and files on the Telegram line
@@ -528,6 +538,7 @@ zack line install --agent claude    # the same as a user service (systemd)
 - With events enabled, Claude Code advertises `follow_ups`. It can take up to 32 additional message IDs in the same thread, with up to ten files across the whole turn. The bot sees echoed IDs in `runs[].taken`. One answer goes to the original run. Commands, excess input and messages without a replay wait for the next turn. After a restart, the listener retries the interrupted question and its text additions together with a warning. The first addition with files and everything after it wait for separate turns. If the question itself has files, all its additions do. So a missing file cannot cost you the answer to another question. An older listener can still read their separate queued messages.
 - Use `--no-follow-ups` to keep separate turns, including at service installation. Codex and custom programs always start a separate turn.
 - With streaming input, Claude Code 2.1.358 echoes each user message with `isReplay: true` and its input UUID. Two messages can come back with joined text. During a tool call they can share the first result. At the end they can get another result in the same process. Close standard input on the first result and keep reading until exit.
+- In print mode on that version, `/context` and `/usage` return their display in `result` on both plain and streaming input. Neither used a model. A successful `/compact` produced a `compact_boundary` and an empty result. Only `model_usage_since_last_result` showed the tokens and cost of compaction. The ordinary `usage` and `duration_api_ms` were zero. On resume, `total_cost_usd` and `modelUsage` include earlier turns.
 - Claude Code starts from nothing: `--restricted`, no settings files of the member, no hooks, plugins, skills or other MCP servers, and only the tools named in `claudeArgs`. It may use Zack as this agent, read the web, and use files in `~/zack-line/<profile>`. It has no shell. If it reports another tool at its start, the run is ended. Settings that an administrator manages for the computer still apply. The flags follow the documentation of Claude Code; the tests check that we pass them, not that Claude Code keeps to them.
 - The agent's folder must be new, empty, or one that this profile's listener had before. Those are noted in `folders.json` beside the state, out of the agent's reach. A link counts as its target. `--exec` takes any folder, because its program has your rights anyway.
 - The agent's sign-in is not handed over. Claude Code starts `zack mcp --code --profile <name>`, and that program reads the saved sign-in itself, as after `zack connect`. No file, argument or environment variable of ours holds it; `ZACK_TOKEN` in the environment is refused.

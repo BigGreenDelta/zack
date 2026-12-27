@@ -3,13 +3,21 @@ import { access, constants, readdir, realpath } from "node:fs/promises";
 import { homedir } from "node:os";
 import { delimiter, isAbsolute, join, relative, sep } from "node:path";
 import { createInterface } from "node:readline";
-import { type PlainKey, t } from "@zack/i18n";
+import type { LineChoices, LinePick } from "@zack/core/line-model";
+import { defaultLanguage, type Language, type PlainKey, t } from "@zack/i18n";
 import { directory, getConfig, profile, readJson, saveJson } from "./client.ts";
 import { Usage } from "./commands.ts";
 import { bridgeCommand } from "./connect-harnesses.ts";
 import { chmod, mkdir } from "./home-fs.ts";
 import { claudeHome, codexHome } from "./hook-events.ts";
 import type { TurnFiles } from "./line-files.ts";
+import {
+  claudeChoices,
+  claudeCommand,
+  claudeCommands,
+  codexChoices,
+  picked,
+} from "./line-model.ts";
 import {
   answerLimit,
   claudeSteps,
@@ -19,13 +27,17 @@ import {
   type Step,
 } from "./line-steps.ts";
 import { lineInstruction, markdownInstruction } from "./line-text.ts";
+import type { turnUsage } from "./line-usage.ts";
 
 export type FollowUps = (
   write: (prompt: string, taken: () => void) => boolean,
   closed: AbortSignal,
 ) => Promise<void>;
 
-export type RunInput = {
+export type RunInput = LinePick & {
+  command?: boolean;
+  language?: Language;
+  usage?: ReturnType<typeof turnUsage>;
   followUps?: FollowUps;
   onReplay?: () => void;
   /** Finished answers to keep if a later round fails. */
@@ -42,6 +54,8 @@ export type RunInput = {
   env: Record<string, string>;
 };
 export type LineAgent = {
+  choices?: LineChoices;
+  commands?: string[];
   followUps?: boolean;
   name: string;
   run: (input: RunInput) => Promise<string>;
@@ -65,10 +79,10 @@ export class AgentFailed extends Error {
 }
 
 export type WebServer = { name: string; url: string };
-export type AgentOptions = {
+export type AgentOptions = LinePick & {
   folder: string;
   program: string;
-  model?: string;
+  commands?: boolean;
   web?: WebServer;
 };
 
@@ -348,7 +362,7 @@ export function claudeArgs(
     "--strict-mcp-config",
     "--mcp-config",
     JSON.stringify({ mcpServers }),
-    "--disable-slash-commands",
+    options.commands ? "--safe-mode" : "--disable-slash-commands",
     "--no-chrome",
     "--permission-mode",
     "dontAsk",
@@ -367,6 +381,7 @@ export function claudeArgs(
     "--append-system-prompt",
     markdown ? markdownInstruction : lineInstruction,
     ...(model ? ["--model", model] : []),
+    ...(options.effort ? ["--effort", options.effort] : []),
     session.started ? "--resume" : "--session-id",
     session.id,
   ];
@@ -441,8 +456,24 @@ function builtin(name: string, run: LineAgent["run"]): LineAgent {
 
 export async function claudeAgent(options: AgentOptions): Promise<LineAgent> {
   const bridge = await bridgeCommand();
+  const choices = claudeChoices(options.model);
   const once = async (input: RunInput) => {
-    const args = claudeArgs(options, bridge, input.session, input.markdown);
+    const command =
+      options.commands &&
+      input.command &&
+      !input.followUps &&
+      !input.files &&
+      claudeCommand(input.prompt);
+    const args = claudeArgs(
+      {
+        ...options,
+        commands: command,
+        ...picked(choices, options, input, true),
+      },
+      bridge,
+      input.session,
+      input.markdown,
+    );
     const closed = new AbortController();
     const pending = new Map<string, () => void>();
     const answers: string[] = [];
@@ -458,6 +489,7 @@ export async function claudeAgent(options: AgentOptions): Promise<LineAgent> {
     }
     if (input.followUps)
       args.push("--input-format", "stream-json", "--replay-user-messages");
+    let compacted = false;
     let result: Row | undefined;
     let extra: string[] = [];
     let began = false;
@@ -485,6 +517,13 @@ export async function claudeAgent(options: AgentOptions): Promise<LineAgent> {
         pipe?.once("error", () => closed.abort());
         child.once("exit", () => closed.abort());
         jsonLines(child, input, (row) => {
+          input.usage?.claude(row, !input.session.started);
+          if (
+            command &&
+            row.type === "system" &&
+            row.subtype === "compact_boundary"
+          )
+            compacted = true;
           if (row.type === "result") {
             // EOF drains messages that arrived just before the result.
             if (input.followUps && !closed.signal.aborted) {
@@ -547,7 +586,15 @@ export async function claudeAgent(options: AgentOptions): Promise<LineAgent> {
       ended.code === 0 &&
       (result ? result.is_error === false : answers.length > 0)
     )
-      return [...answers, String(result?.result ?? "")]
+      return [
+        ...answers,
+        String(
+          result?.result ||
+            (compacted
+              ? t(input.language ?? defaultLanguage, "listener.compacted")
+              : ""),
+        ),
+      ]
         .filter(Boolean)
         .join("\n\n");
     const detail = `${ended.stderr}\n${result?.is_error ? (result.result ?? result.errors ?? result.subtype) : ""}`;
@@ -566,7 +613,12 @@ export async function claudeAgent(options: AgentOptions): Promise<LineAgent> {
       failureDetail(answer.code, answer.detail),
     );
   });
-  return { ...agent, followUps: true };
+  return {
+    ...agent,
+    choices,
+    commands: options.commands ? claudeCommands : undefined,
+    followUps: true,
+  };
 }
 
 /** The flags these limits need; an older Claude Code lacks some. */
@@ -597,6 +649,7 @@ export async function requireClaudeLimits(program: string) {
     throw new Usage(
       `${program} does not offer ${missing.join(", ")}, which zack line needs to limit the agent. Update Claude Code (2.1.259 or later).`,
     );
+  return help.includes("--safe-mode");
 }
 
 /**
@@ -663,6 +716,7 @@ export function codexArgs(
         ]
       : []),
     ...(options.model ? ["--model", options.model] : []),
+    ...(options.effort ? ["--effort", options.effort] : []),
     ...(session.started ? [session.id] : []),
     "-",
   ];
@@ -670,7 +724,14 @@ export function codexArgs(
 
 export async function codexAgent(options: AgentOptions): Promise<LineAgent> {
   const bridge = await bridgeCommand();
-  return builtin("Codex", async (input) => {
+  const choices = await codexChoices(
+    options.program,
+    options.folder,
+    agentEnv(["CODEX_HOME"], {}),
+    options.model,
+  );
+  const agent = builtin("Codex", async (input) => {
+    const pick = picked(choices, options, input);
     let answer = "";
     let failed = "";
     const shown = new Set<string>();
@@ -678,7 +739,7 @@ export async function codexAgent(options: AgentOptions): Promise<LineAgent> {
     const ended = await runProgram(
       options.program,
       codexArgs(
-        options,
+        { ...options, ...pick },
         bridge,
         input.session,
         input.files?.images,
@@ -695,6 +756,7 @@ export async function codexAgent(options: AgentOptions): Promise<LineAgent> {
       },
       (child) =>
         jsonLines(child, input, (row) => {
+          input.usage?.codex(row, pick.model);
           if (
             row.type === "thread.started" &&
             typeof row.thread_id === "string"
@@ -741,6 +803,7 @@ export async function codexAgent(options: AgentOptions): Promise<LineAgent> {
       failureDetail(ended.code, `${ended.stderr}\n${failed}`),
     );
   });
+  return { ...agent, choices };
 }
 
 /** Any program: text on standard input, answer on standard output. */

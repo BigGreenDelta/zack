@@ -17,6 +17,12 @@ import {
   LineFileError,
   lineFileMetadata,
 } from "./line-files.ts";
+import {
+  type LinePick,
+  type LineUsed,
+  linePick,
+  lineUsed,
+} from "./line-model.ts";
 import { type LineQuestion, lineQuestion } from "./line-question.ts";
 import type { Actor, OpContext } from "./ops/define.ts";
 import {
@@ -428,7 +434,11 @@ export async function repeated(
 }
 
 // Private line data shares the DM's transaction, visibility and replay cursor.
-function content(row: Message): { text: string; question?: LineQuestion } {
+function content(row: Message): {
+  text: string;
+  question?: LineQuestion;
+  used?: LineUsed;
+} {
   return row.metadata._line
     ? JSON.parse(row.metadata._line)
     : { text: row.body };
@@ -440,7 +450,7 @@ export async function store(
   from: Actor,
   to: string,
   via: string,
-  input: {
+  input: LinePick & {
     text: string;
     ref: string;
     link?: string;
@@ -448,37 +458,45 @@ export async function store(
     parts?: string;
     thread?: string | null;
     question?: LineQuestion;
+    silent?: boolean;
+    used?: LineUsed;
     resume?: boolean;
     format?: "md";
   },
 ) {
   try {
     const text = scrubSecrets(input.text).slice(0, relayBodyLimit);
-    const privateText =
-      input.question ||
-      (via === fromTelegram && input.replyTo && /^pick\.\d+$/.test(input.ref));
-    const payload = privateText
-      ? JSON.stringify({ text, question: input.question }, (_, value) =>
-          typeof value === "string" ? scrubSecrets(value) : value,
-        )
-      : undefined;
+    const payload =
+      input.question || input.used
+        ? JSON.stringify(
+            { text, question: input.question, used: input.used },
+            (_, value) =>
+              typeof value === "string" ? scrubSecrets(value) : value,
+          )
+        : undefined;
     return await sendRelayMessage(
       { ...ctx, actor: from, via: via as OpContext["via"] },
       {
         channel: dmChannel(from.id, to),
-        // "[redacted]" can be longer than what it replaces.
-        body: payload ? "?" : text,
+        body: text,
         replyToId: input.replyTo,
         metadata: {
           ref: input.ref,
           ...(input.link && { link: input.link }),
           ...(input.parts && { files: "1", parts: input.parts }),
           ...(input.thread && { thread: input.thread }),
+          ...(input.model && { model: input.model }),
+          ...(input.effort && { effort: input.effort }),
           ...(input.format && { format: input.format }),
           ...(input.resume && { resume: "1" }),
         },
       },
-      payload,
+      {
+        payload,
+        hidePreview:
+          !!input.silent ||
+          (via === fromTelegram && input.ref.startsWith("pick.")),
+      },
     );
   } catch (error) {
     if (error instanceof OpError && /^Slow down/.test(error.message))
@@ -495,6 +513,7 @@ const messageText = z
   .refine((text) => text.trim() !== "", "Write a text.");
 
 export const sendInput = z.object({
+  ...linePick,
   ref,
   thread: z
     .string()
@@ -610,6 +629,8 @@ export function sendToAgent(
         text: input.text,
         ref: input.ref,
         thread: input.thread,
+        model: input.model,
+        effort: input.effort,
         link: link.id,
         replyTo: input.replyTo,
       }),
@@ -654,6 +675,7 @@ async function isTaken(db: Db, agentId: string, id: string) {
 }
 
 export const answerInput = z.object({
+  used: lineUsed.optional(),
   // Never echo a rejected key, label or value in a validation error.
   question: z
     .custom<LineQuestion>((value) => lineQuestion.safeParse(value).success)
@@ -679,7 +701,7 @@ export function sendToPerson(
       ? await messageById(ctx.db, input.replyTo)
       : undefined;
     if (
-      input.question &&
+      (input.question || input.used) &&
       (parent?.metadata.via !== fromTelegram ||
         parent.senderId !== person.id ||
         parent.recipientId !== agent.id)
@@ -698,32 +720,21 @@ export function sendToPerson(
       throw new LineError("unknown", "Message not found.");
     const { id, createdAt } =
       before ??
-      (await store(
-        // Telegram tells this person already; no second push, unless the bot is away.
-        input.question || (link && lineOpen.bot)
-          ? { ...ctx, push: silent }
-          : ctx,
-        agent,
-        person.id,
-        fromListener,
-        {
-          text: input.text,
-          ref: input.ref,
-          question: input.question,
-          resume: input.resume,
-          format: input.format,
-          replyTo: input.replyTo,
-          link: parent?.metadata.via === fromTelegram ? link?.id : undefined,
-        },
-      ));
+      (await store(ctx, agent, person.id, fromListener, {
+        text: input.text,
+        ref: input.ref,
+        // Never push a question. Telegram delivers ordinary answers while online.
+        silent: !!input.question || !!(link && lineOpen.bot),
+        question: input.question,
+        used: input.used,
+        resume: input.resume,
+        format: input.format,
+        replyTo: input.replyTo,
+        link: parent?.metadata.via === fromTelegram ? link?.id : undefined,
+      }));
     return { id, linked: !!link, ...(input.question && { at: createdAt }) };
   });
 }
-export const silent: NonNullable<OpContext["push"]> = {
-  publicKey: "",
-  origin: "https://localhost",
-  send: async () => 201,
-};
 
 // --------------------------------------------------------- the bot's stream
 
@@ -753,7 +764,7 @@ export async function forMember(
       await project(db, rows, parents, member.id, "out", options, link.id)
     ).map(({ row, parent, extra }) => {
       const agent = byId.get(row.senderId) as LineAgent;
-      const { text, question } = content(row);
+      const { text, question, used } = content(row);
       return {
         place: { at: row.createdAt, id: row.id },
         data: {
@@ -762,6 +773,7 @@ export async function forMember(
           ...(options?.events && {
             thread: telegramThread(parent),
             ...(question && { question }),
+            ...(used && { used }),
             ...(parent &&
               row.metadata.via === fromListener &&
               row.metadata.ref === `${parent.id}.waiting` && { waiting: true }),
@@ -1074,6 +1086,11 @@ export async function forAgent(
           data: {
             id: row.id,
             text: content(row).text,
+            ...(options?.events &&
+              row.metadata.via === fromTelegram && {
+                model: row.metadata.model,
+                effort: row.metadata.effort,
+              }),
             ...(options?.events &&
               row.metadata.via === fromTelegram &&
               row.metadata.ref?.startsWith("pick.") && { pick: true }),

@@ -118,11 +118,11 @@ export async function receipt(
   };
 }
 
-export function uploadHeaders({ linkId, replyTo, ref, file }: Part) {
+export function uploadHeaders({ linkId, replyTo, ref, file, used }: Part) {
   if (!file) throw new Refused("input");
   const { name, mime, kind } = file;
   const meta = Buffer.from(
-    JSON.stringify({ linkId, replyTo, ref, name, mime, kind }),
+    JSON.stringify({ linkId, replyTo, ref, name, mime, kind, used }),
   ).toString("base64url");
   if (meta.length > 4096) throw new Refused("input");
   return { ...privateHeaders, "content-type": binary, "x-line-meta": meta };

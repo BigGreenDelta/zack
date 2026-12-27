@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { readdir, readFile } from "node:fs/promises";
 import { homedir, uptime } from "node:os";
 import { dirname, join } from "node:path";
+import type { LinePick, LineUsed } from "@zack/core/line-model";
 import type { LineQuestion } from "@zack/core/line-question";
 import { defaultLanguage, type Language } from "@zack/i18n";
 import { profile, readJson } from "./client.ts";
@@ -39,7 +40,7 @@ export type LineAttachment = IncomingFile & {
   part: string;
   kind: "photo" | "document";
 };
-export type LineMessage = {
+export type LineMessage = LinePick & {
   id: string;
   text: string;
   at: string;
@@ -77,12 +78,18 @@ export type Part = {
   resume?: boolean;
   format?: "md";
   question?: LineQuestion;
+  used?: LineUsed;
   linkId?: string;
   scopedText?: string;
   file?: SpoolFile;
   noticeNumber?: number;
 };
-type Session = { id: string; started: boolean };
+export type Session = {
+  id: string;
+  started: boolean;
+  /** Last token totals reported for this Codex conversation. */
+  total?: Pick<LineUsed, "in" | "cached" | "out">;
+};
 export type LineData = {
   /** Names this listener to Zack across restarts. */
   instance: string;

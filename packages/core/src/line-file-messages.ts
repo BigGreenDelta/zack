@@ -23,7 +23,6 @@ import {
   reachable,
   repeated,
   replyAgent,
-  silent,
   store,
   whileLinked,
 } from "./line.ts";
@@ -34,10 +33,11 @@ import {
   type LineUpload,
   stageLineFile,
 } from "./line-files.ts";
+import type { LinePick, LineUsed } from "./line-model.ts";
 import type { LineQuestion } from "./line-question.ts";
 import { dmChannel, scrubSecrets } from "./relay.ts";
 
-type Turn = { linkId: string; ref: string; thread?: string | null };
+type Turn = LinePick & { linkId: string; ref: string; thread?: string | null };
 type Prepare = Turn & { parts: string[]; replyTo?: string; replyPart?: string };
 type Upload = Pick<LineUpload, "name" | "mime" | "kind" | "data">;
 type Put = Turn & Upload & { agentId: string; part: string };
@@ -48,7 +48,7 @@ type TextAnswer = {
   format?: "md";
   question?: LineQuestion;
 };
-type Answer = { linkId: string; ref: string; replyTo: string };
+type Answer = { linkId: string; ref: string; replyTo: string; used?: LineUsed };
 type Route = { agentId: string; replyTo?: string };
 type Receipt = Awaited<ReturnType<typeof lineReceipt>> & { parts: string[] };
 
@@ -248,6 +248,8 @@ async function incoming(
           link: linkId,
           parts: parts.join(","),
           thread: input.thread,
+          model: input.model,
+          effort: input.effort,
           replyTo,
         });
         const { redacted } = await bindLineFiles(
@@ -390,16 +392,18 @@ async function answer(
           });
         }
         const { id, createdAt } = await store(
-          { ...ctx, push: silent },
+          ctx,
           sender,
           person.id,
           fromListener,
           {
+            silent: true,
             text: file ? await notice(ctx.db, person.id) : input.text,
             link: linkId,
             ref,
             replyTo,
             parts: file ? "1" : undefined,
+            used: input.used,
             question: file ? undefined : input.question,
             format: file ? undefined : input.format,
             resume: file ? undefined : input.resume,
