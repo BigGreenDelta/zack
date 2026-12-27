@@ -47,6 +47,10 @@
     "en": "Compacted",
     "de": "Kontext gekürzt."
   },
+  "listener.groupCut": {
+    "en": "I shortened the answer to fit in this chat.",
+    "de": "Ich habe die Antwort gekürzt, damit sie in diesen Chat passt."
+  },
   "listener.noWords": {
     "en": "I finished, but without an answer in words.",
     "de": "Ich bin fertig, aber ohne eine Antwort in Worten."

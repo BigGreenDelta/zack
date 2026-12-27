@@ -10331,6 +10331,8 @@ pub fn listener_cut_off_in(l: Lang) -> &'static str { match l { Lang::En => "I c
 pub fn listener_cut_off() -> &'static str { listener_cut_off_in(lang()) }
 pub fn listener_folder_gone_in(l: Lang) -> &'static str { match l { Lang::En => "I could not answer: I cannot use the chosen project folder from here. Send /new to go on in my own folder, then your message again.", Lang::De => "Ich konnte nicht antworten: Den gewählten Projektordner kann ich von hier aus nicht benutzen. Schick /new, dann geht es in meinem eigenen Ordner weiter, und dann deine Nachricht noch einmal." } }
 pub fn listener_folder_gone() -> &'static str { listener_folder_gone_in(lang()) }
+pub fn listener_group_cut_in(l: Lang) -> &'static str { match l { Lang::En => "I shortened the answer to fit in this chat.", Lang::De => "Ich habe die Antwort gekürzt, damit sie in diesen Chat passt." } }
+pub fn listener_group_cut() -> &'static str { listener_group_cut_in(lang()) }
 pub fn listener_more_tools_in(l: Lang) -> &'static str { match l { Lang::En => "I did not start: this version of Claude Code gives me more tools than zack line allows. Please look at the log of zack line on the computer.", Lang::De => "Ich habe nicht angefangen: Diese Version von Claude Code gibt mir mehr Werkzeuge, als zack line erlaubt. Bitte sieh im Log von zack line auf dem Computer nach." } }
 pub fn listener_more_tools() -> &'static str { listener_more_tools_in(lang()) }
 pub fn listener_new_conversation_in(l: Lang) -> &'static str { match l { Lang::En => "New conversation. I no longer know the old one.", Lang::De => "Neues Gespräch. Das alte kenne ich nicht mehr." } }
